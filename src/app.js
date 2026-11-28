@@ -22,11 +22,11 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js'
 attachScale(map)
-import {nationalLayer,swiss} from './map/layers/national.js?v=tile-coverage-v1'
+import {nationalLayer,swiss} from './map/layers/national.js?v=cached-border-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection})
-import {france} from './map/layers/national.js?v=tile-coverage-v1'
+import {france} from './map/layers/national.js?v=cached-border-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=tile-coverage-v1'
+import {norway} from './map/layers/national.js?v=cached-border-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 document.querySelector('#projection').addEventListener('change',event=>{
