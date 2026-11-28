@@ -53,3 +53,6 @@ addAntarcticaLayer(map)
 
 import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=snow-serial-v6'
 addSnowSeasonLayer(map)
+
+import {addCadastreLayer} from './map/layers/cadastre.js?v=cadastre-v1'
+addCadastreLayer(map)

@@ -27,3 +27,8 @@ An experimental bounded contour engine and reproducible Grieger comparisons are 
 Snow-season estimates are calculated client-side from 20 completed September–August winters, with separate 95% onset and melt endpoints. Enable “Snow season · 95%” in the layer menu; choose duration/start/end and tap a cell for dates. A worker fetches 111×111 areas from the seNorge THREDDS archive in September–December, January–April and May–August windows. Web Locks serialize downloads across tabs; a shared persisted cooldown honors rate limits. One snow year is processed at a time and saved as a resumable checkpoint. Encoded 111×111 native-cell chunks persist in IndexedDB, and 111×111 display tiles aggregate them up to native 1 km resolution. Collection continues when hidden, with active areas prioritized. Existing annual caches are retained. See [the snow-season method](docs/snow-season.md).
 
 The disk button below the zoom controls opens a read-only IndexedDB usage overview by layer. It shows saved payload sizes and item counts, including older snow-season summaries. Refresh updates the figures; the separate browser estimate covers all storage on the origin, including database overhead and other caches.
+
+Enable “Norway · Property boundaries” for Kartverket's prerendered cadastral overlay.
+Tap a parcel to fetch its full polygon and public attributes, highlight it and open
+a details sheet. Parcel geometry is fetched only on selection and cached for the
+session. The selection survives projection changes; disabling the layer clears it.

@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cadastre integration check</title>
+<link rel="stylesheet" href="/src/styles/main.css">
+<style>#layers{position:absolute;top:0;left:0;background:white;z-index:3}</style>
+<script type="importmap">{"imports":{"ol/":"https://esm.sh/ol@10.6.1/","proj4":"https://esm.sh/proj4@2.19.10"}}</script>
+<div id="map"></div><div id="layers"></div>
+<script type="module">
+import Map from 'ol/Map.js';import View from 'ol/View.js';import {transform} from 'ol/proj.js';
+import '../src/map/projections/index.js';import {CadastreLayer} from '../src/map/layers/cadastre.js';
+window.map=new Map({target:'map',view:new View({center:transform([262823,6649465],'EPSG:25833','EPSG:3857'),resolution:1})});
+window.cadastre=new CadastreLayer(map);window.changeProjection=code=>map.setView(new View({projection:code,center:transform([262823,6649465],'EPSG:25833',code),resolution:1}));
+</script>

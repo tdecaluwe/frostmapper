@@ -5,3 +5,36 @@ The base map is OpenTopoMap, using OpenStreetMap and SRTM data. The overlays use
 The Swiss and metropolitan French clip paths come from the supplied demo. Norway was extracted without simplification from the supplied World_Countries_Boundaries.geojson using its ISO2 fields (NO, SJ). French overseas regions are not included. The source attributes credit WHO and Fondation Jean-Jacques Laffont - Toulouse Sciences Economiques. Borders are approximate and should not be treated as authoritative. 
 
 Peirce's approximation and affine/pipeline helpers were adapted from the supplied demo. The Grieger projection is deferred pending a verified oblique transformation and comparison with reference results.
+
+## Norwegian cadastral overlay
+
+Kartverket's **Matrikkelen – Eiendomskart Teig** is open under CC BY 4.0.
+The app credits Kartverket in the map attribution and parcel details sheet.
+Provider overview: https://www.kartverket.no/api-og-data/eiendomsdata/apent-tilgjengelige-data-og-tjenester
+
+- Raster display: `https://wms.geonorge.no/skwms1/wms.matrikkelkart`, layers
+  `eiendomsgrense,teig`, transparent PNG, EPSG:3857. Provider scale limits govern
+  when boundaries and labels appear. OpenLayers handles tile caching and reprojection,
+  with the existing source-stitch memory guard. The overlay is initially disabled.
+- Selection: `https://wfs.geonorge.no/skwms1/wfs.matrikkelen-eiendomskart-teig`,
+  WFS 2.0 `app:Teig`. An exact FES point-intersection filter names **app:område**
+  explicitly, rather than the feature's separate representative-point geometry.
+  The service returns full GML 3.2 polygons and public attributes in EPSG:25833
+  (ETRS89 / UTM zone 33). OpenLayers parses GML; no additional dependency is used.
+- `ParcelService` owns queries, parsing and a 24-entry session cache in native
+  coordinates. No vector data is prefetched or persisted. `ParcelPanel` owns the
+  details sheet; `CadastreLayer` owns visibility, cancellation, selection and
+  projection-aware highlighting. Stale responses cannot replace a newer selection.
+- Multiple intersecting parcels can be chosen from the sheet's selector. Empty
+  results and errors are explicit; ownership records are not part of this layer.
+
+Both endpoints were checked with a GitHub Pages Origin header and returned
+`Access-Control-Allow-Origin: *`. A live EPSG:3857 GetMap returned a transparent
+PNG; a live point query in Oslo returned parcel 208/898, registered area 4046.6 m².
+The captured public response in `tests/fixtures/cadastre/oslo-parcel.gml` is
+© Kartverket, CC BY 4.0. The provider currently sometimes reports numberReturned=0
+while including members; the parser uses the actual members.
+
+`tests/cadastre-browser.cjs` checks touch selection at 390×844, raster-only panning,
+attribute parsing, cache reuse, four view projections (including Grieger), late
+response cancellation, service errors and clearing the selection.
