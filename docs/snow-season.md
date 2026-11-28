@@ -254,12 +254,13 @@ the same tile share work, each receiving its own transferable pixel buffer.
 Visible tiles at the current display scale take priority over preload tiles.
 A changed depth/metric cancels obsolete queued and running renders.
 
-Each saved winter marks affected native tiles dirty, without clearing their images or
-invalidating in-flight initial loads. Refreshes are coalesced and published only
-after replacement pixels are available; OpenLayers retains the previous
-reprojection while the next revision renders. Hidden and off-viewport refreshes
-wait until needed. Background collection continues independently. Fully bounded
-and incomplete scalar summaries are both cached, preserving their quality fields.
+Each saved winter marks affected native tiles dirty. Refreshes are coalesced,
+run one at a time behind new tile requests, and start when the map is idle.
+Reprojected tiles retain their source dependencies and update in place when
+drawn after movement. Other cached zoom levels stay available for zoom
+transitions. The worker applies the opacity bands before transferring the
+finished pixels. Hidden and off-viewport refreshes wait until needed.
+Background collection continues independently.
 
 The progress indicator distinguishes network fetching, annual calculation and
 checkpoint saving. Cached inspections normally update

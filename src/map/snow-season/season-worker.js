@@ -8,6 +8,8 @@ import {chunksForExtent} from './chunk-grid.js?v=snow-serial-v6'
 import {SnowCollectionQueue} from './collection-queue.js?v=snow-incremental-v1'
 import {renderSnowTile} from './tile-renderer.js?v=snow-incremental-v1'
 import {displayTileExtent,SNOW_RESOLUTIONS} from './chunk-grid.js?v=snow-serial-v6'
+import {applySnowOpacityBands} from './opacity-bands.js?v=snow-incremental-v1'
+import {CHUNK_SIZE} from './annual-chunk-codec.js?v=snow-incremental-v1'
 import {SnowRenderQueue} from './render-queue.js?v=snow-incremental-v1'
 const FETCH_CONCURRENCY=1
 const estimator=new SnowSeasonEstimator(),cohort=estimator.cohort,pool=new SnowArchiveRequestPool({concurrency:FETCH_CONCURRENCY,onChange:()=>progress()}),source=new SnowArchiveSource({pool,depthBands:true})
@@ -17,7 +19,7 @@ const store=new SnowSeasonStore(`v3/annual-depths/${cohort.firstEndYear}/${cohor
  changedChunks.add(address.key)
  if(!changeTimer)changeTimer=setTimeout(()=>{changeTimer=null;postMessage({type:'chunks',keys:[...changedChunks]});changedChunks.clear()},500)
 }})
-const renders=new SnowRenderQueue((data,options)=>renderSnowTile(store,data,options),{priority:data=>(intersectsViewport({extent:displayTileExtent(data.z,data.x,data.y)},queue.extent)?1000:0)-10*Math.abs(data.z-preferredZ)+data.z/100})
+const renders=new SnowRenderQueue((data,options)=>renderSnowTile(store,data,options),{priority:data=>(data.refresh?-2000:0)+(intersectsViewport({extent:displayTileExtent(data.z,data.x,data.y)},queue.extent)?1000:0)-10*Math.abs(data.z-preferredZ)+data.z/100})
 function progress(){if(!progressTimer)progressTimer=setTimeout(()=>{progressTimer=null;postMessage({type:'progress',generation,completed:queue.completed,total:queue.total,active:pool.active,processing:calculating.size,preparing:loading.size,collecting,paused:Date.now()<pauseUntil})},200)}
 const collector=new SnowChunkCollector({source,store,cohort,gate:snowDownloadGate(),onProcessing:(key,active)=>{if(active)calculating.add(key);else calculating.delete(key);progress()}})
 function backoff(){
@@ -62,12 +64,11 @@ onmessage=async({data})=>{
   if(data.type==='flush'){await store.flush();postMessage({type:'flushed',id:data.id});return}
   if(data.type==='inspect'){const value=await store.get(data.key,data.minimumDepth??0);postMessage({type:'inspection',id:data.id,value});return}
   if(data.type==='render'){
-   const pixels=await renders.request(data)
-   const {seasonLengths,bands}=pixels
+   const rendered=await renders.request(data),seasonLengths=rendered.seasonLengths
+   const pixels=applySnowOpacityBands(rendered,CHUNK_SIZE,data.x,data.y)
    const transfer=[pixels.buffer]
    if(seasonLengths)transfer.push(seasonLengths.buffer)
-   if(bands)transfer.push(bands.buffer)
-   postMessage({type:'tile',id:data.id,pixels,seasonLengths,bands},transfer);return
+   postMessage({type:'tile',id:data.id,pixels,seasonLengths},transfer);return
   }
  }catch(error){postMessage({type:'request-error',id:data.id,message:error.message||String(error)})}
 }
