@@ -11,7 +11,7 @@ export async function mergeProperties(directory='properties.d',output='_site/dat
   sources.push(data.metadata)
   for(const feature of data.features){
    const p=feature.properties,c=feature.geometry?.coordinates
-   if(!p?.source||!p.sourceId||feature.geometry?.type!=='Point'||c?.length!==2||!c.every(Number.isFinite)||Math.abs(c[0])>180||Math.abs(c[1])>90)throw new Error(`Invalid property in ${file}`)
+   if(!p?.source||!p.sourceId||feature.geometry!==null&&(feature.geometry?.type!=='Point'||c?.length!==2||!c.every(Number.isFinite)||Math.abs(c[0])>180||Math.abs(c[1])>90||c[0]===0&&c[1]===0))throw new Error(`Invalid property in ${file}`)
    const id=`${p.source}:${p.sourceId}`;if(features.has(id))throw new Error(`Duplicate property ID: ${id}`)
    features.set(id,{...feature,id})
   }

@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {searchPage,adDetails,listing} from './extract.mjs'
+import {searchPage,adDetails,listing,precisePositionCoordinates,featureCoordinates} from './extract.mjs'
+import {resolveLocation} from './locations.mjs'
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 /** Serial requests, bounded retries, and an independent state cache. */
 export class FinnCollector{
@@ -49,26 +50,28 @@ export class FinnCollector{
   try{this.state=JSON.parse(await fs.readFile(this.stateFile,'utf8'))}catch{}
   const {ads,searches}=await this.inventory(),ids=new Set(ads.map(a=>String(a.id)))
   for(const id of Object.keys(this.state))if(!ids.has(id))delete this.state[id]
-  // Missing/changed entries first; later runs progressively enrich the rest.
-  ads.sort((a,b)=>Number(Boolean(this.state[a.id]?.properties.detailFetchedAt))-Number(Boolean(this.state[b.id]?.properties.detailFetchedAt))||Number(b.area_plot?.size??0)-Number(a.area_plot?.size??0))
+  // Recover missing search locations before spending the batch on previews.
+  const unlocated=ad=>!precisePositionCoordinates(ad.coordinates)&&!featureCoordinates(this.state[ad.id])
+  ads.sort((a,b)=>Number(unlocated(b))-Number(unlocated(a))||Number(Boolean(this.state[a.id]?.properties.detailFetchedAt))-Number(Boolean(this.state[b.id]?.properties.detailFetchedAt))||Number(b.area_plot?.size??0)-Number(a.area_plot?.size??0))
   let attempts=0
   for(const ad of ads){
    const old=this.state[ad.id],stale=!old?.properties.detailFetchedAt||old.properties.listedUpdatedAt!==(Number.isFinite(ad.timestamp)?new Date(ad.timestamp).toISOString():null)||Date.now()-Date.parse(old.properties.detailFetchedAt)>7*86400000
    let feature=listing(ad,null,old)
-   if(!feature){this.errors.push({id:String(ad.id),message:'No usable listing coordinates'});continue}
-   if(old?.properties.detailFetchedAt)feature={...feature,properties:{...old.properties,title:feature.properties.title,askingPriceNok:feature.properties.askingPriceNok,totalPriceNok:feature.properties.totalPriceNok}}
-   if((stale||!old?.properties.preview)&&attempts<this.detailLimit){
+   if(old?.properties.detailFetchedAt){const fresh=feature.properties;feature={...feature,properties:{...old.properties,title:fresh.title,askingPriceNok:fresh.askingPriceNok,totalPriceNok:fresh.totalPriceNok,locationSource:fresh.locationSource,locationStatus:fresh.locationStatus,locationEstimated:fresh.locationEstimated,locationRecovered:fresh.locationRecovered,locationNote:fresh.locationNote,locationEvidence:fresh.locationEvidence,coordinateAccuracy:fresh.coordinateAccuracy,locationCheckedAt:fresh.locationCheckedAt}}}
+   const needsLocation=!feature.geometry&&(!old?.properties.locationCheckedAt||stale),needsPreview=Boolean(feature.geometry&&feature.properties.imageUrl&&!old?.properties.preview)
+   if((needsLocation||stale||needsPreview)&&attempts<this.detailLimit){
     attempts++
     try{
      const detail=adDetails(await (await this.request(feature.properties.url)).text());feature=listing(ad,detail,old)
+     if(!feature.geometry){const recovered=await resolveLocation(detail,async url=>(await this.request(url)).json(),{onError:e=>this.errors.push({id:String(ad.id),message:`Location lookup: ${e.message}`})});feature=listing(ad,detail,old,recovered)}
      if(!feature.properties.preview||old?.properties.imageUrl!==feature.properties.imageUrl)feature.properties.preview=await this.preview(feature.properties.imageUrl)
     }catch(e){this.errors.push({id:String(ad.id),message:e.message});console.warn(ad.id,e.message)}
    }
-   if(feature)this.state[ad.id]=feature
+   this.state[ad.id]=feature
    if(attempts&&attempts%20===0&&this.savedAttempts!==attempts){await this.saveState();this.savedAttempts=attempts;console.log(`FINN detail attempts: ${attempts}/${this.detailLimit}`)}
   }
   await this.saveState()
-  const features=Object.values(this.state),collection={type:'FeatureCollection',metadata:{source:'finn',generatedAt:new Date().toISOString(),minimumSourceAreaM2:this.minimumArea,searches,inventoryComplete:true,count:features.length,enriched:features.filter(f=>f.properties.detailFetchedAt).length,embeddedPreviews:features.filter(f=>f.properties.preview).length,errors:this.errors},features}
+  const features=Object.values(this.state),collection={type:'FeatureCollection',metadata:{source:'finn',generatedAt:new Date().toISOString(),minimumSourceAreaM2:this.minimumArea,searches,inventoryComplete:true,locationSchemaVersion:1,count:features.length,unlocated:features.filter(f=>!f.geometry).length,recoveredLocations:features.filter(f=>f.properties.locationRecovered).length,estimatedLocations:features.filter(f=>f.properties.locationEstimated).length,enriched:features.filter(f=>f.properties.detailFetchedAt).length,embeddedPreviews:features.filter(f=>f.properties.preview).length,errors:this.errors},features}
   await fs.mkdir(path.dirname(this.output),{recursive:true});await fs.writeFile(this.output,JSON.stringify(collection));await fs.writeFile(path.join(path.dirname(this.stateFile),'finn-source.geojson'),JSON.stringify(collection));console.log(JSON.stringify({...collection.metadata,errors:this.errors.length}));return collection
  }
  async saveState(){await fs.mkdir(path.dirname(this.stateFile),{recursive:true});await fs.writeFile(`${this.stateFile}.tmp`,JSON.stringify(this.state));await fs.rename(`${this.stateFile}.tmp`,this.stateFile)}

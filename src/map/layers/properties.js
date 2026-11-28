@@ -9,8 +9,8 @@ import Fill from 'ol/style/Fill.js'
 import Stroke from 'ol/style/Stroke.js'
 import Text from 'ol/style/Text.js'
 import {fromLonLat} from 'ol/proj.js'
-import {PropertyPanel} from '../properties/panel.js?v=properties-pixels-v1'
-import {filterProperty,hectaresFromSlider,snowDecision} from '../properties/filters.js?v=properties-pixels-v1'
+import {PropertyPanel} from '../properties/panel.js?v=property-locations-v1'
+import {filterProperty,hectaresFromSlider,snowDecision} from '../properties/filters.js?v=property-locations-v1'
 const node=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e}
 export class PropertyListingsLayer{
  constructor(map,{snowLayer,cadastre,url=new URL('../../../data/properties.geojson.gz',import.meta.url)}={}){
@@ -27,7 +27,7 @@ export class PropertyListingsLayer{
   const snow=node('label');snow.textContent='Minimum snow season ';this.daysOutput=node('output','Any');snow.append(this.daysOutput);this.days=node('input');Object.assign(this.days,{type:'range',min:'0',max:'365',step:'1',value:'0',id:'properties-days'});this.days.setAttribute('aria-label','Minimum snow-season length in days')
   const depthLabel=node('label','Minimum snow depth');this.cm=node('select');this.cm.id='properties-depth';this.cm.setAttribute('aria-label','Minimum snow depth for property filter');for(const n of [0,5,10,15,20]){const o=node('option',n?`≥ ${n} cm`:'> 0 cm');o.value=String(n);this.cm.append(o)}this.cm.value=String(this.depth);depthLabel.append(this.cm)
   const unknown=node('label');this.unknown=node('input');this.unknown.type='checkbox';unknown.append(this.unknown,' Include unknown snow data')
-  const note=node('small','Advertised plot area can include shared land. Snow filtering samples the existing snow layer’s loaded tile pixels.');this.box.append(area,this.area,snow,this.days,depthLabel,unknown,this.status,note);document.querySelector('#layers').append(row,this.box)
+  const note=node('small','Advertised plot area can include shared land. Snow filtering samples the existing snow layer’s loaded tile pixels. Lighter dashed markers have estimated locations.');this.box.append(area,this.area,snow,this.days,depthLabel,unknown,this.status,note);document.querySelector('#layers').append(row,this.box)
   this.toggle.onchange=()=>{this.layer.setVisible(this.toggle.checked);this.box.hidden=!this.toggle.checked;if(this.toggle.checked)this.load();else{this.panel.hide()}}
   show.onclick=async()=>{this.toggle.checked=true;this.layer.setVisible(true);this.box.hidden=false;await this.load();if(this.source.getFeatures().length)mapFit(this.map,this.source.getExtent())}
   const change=()=>{this.filters.minimumHa=hectaresFromSlider(this.area.value);this.filters.minimumDays=Number(this.days.value);this.filters.includeUnknown=this.unknown.checked;this.depth=Number(this.cm.value);if(this.snowLayer.minimumDepth!==this.depth)this.snowLayer.setMinimumDepth(this.depth);if(this.filters.minimumDays>0)this.showSnowLayer();this.areaOutput.textContent=`${this.filters.minimumHa.toLocaleString(undefined,{maximumFractionDigits:1})} ha`;this.daysOutput.textContent=this.filters.minimumDays?`${this.filters.minimumDays} days`:'Any';this.schedule()}
@@ -40,7 +40,7 @@ export class PropertyListingsLayer{
    const r=await fetch(this.url,{cache:'no-cache'});if(!r.ok)throw new Error(`Property feed HTTP ${r.status}`)
    const data=this.url.pathname.endsWith('.gz')?await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json():await r.json()
    if(data.type!=='FeatureCollection'||!Array.isArray(data.features))throw new Error('Invalid property feed')
-   this.metadata=data.metadata;this.features=data.features.filter(f=>f.geometry?.type==='Point'&&f.geometry.coordinates?.length===2&&f.geometry.coordinates.every(Number.isFinite)&&typeof f.id==='string');this.byId=new Map(this.features.map(f=>[f.id,f]));this.loaded=true;this.rebuild()
+   this.metadata=data.metadata;this.features=data.features.filter(f=>f.geometry?.type==='Point'&&f.geometry.coordinates?.length===2&&f.geometry.coordinates.every(Number.isFinite)&&!(f.geometry.coordinates[0]===0&&f.geometry.coordinates[1]===0)&&typeof f.id==='string');this.byId=new Map(this.features.map(f=>[f.id,f]));this.loaded=true;this.rebuild()
   })().catch(e=>{this.status.textContent=`Property listings unavailable: ${e.message}`}).finally(()=>{this.loading=null});return this.loading
  }
  schedule(){clearTimeout(this.timer);this.timer=setTimeout(()=>this.rebuild(),100)}
@@ -50,11 +50,11 @@ export class PropertyListingsLayer{
   for(const f of this.features){const record=this.filters.minimumDays>0?this.snowLayer.sampleSeasonLength(f.geometry.coordinates):null,areaMatch=filterProperty(f.properties,{...this.filters,minimumDays:0},record);if(areaMatch&&this.filters.minimumDays&&snowDecision(record,this.filters.minimumDays)===null)pending++
    if(!filterProperty(f.properties,this.filters,record))continue
    const point=fromLonLat(f.geometry.coordinates,projection);if(!point.every(Number.isFinite))continue
-   const feature=new Feature({geometry:new Point(point),listingId:f.id,unknown:snowDecision(record,this.filters.minimumDays)===null});display.push(feature);matched++
+   const feature=new Feature({geometry:new Point(point),listingId:f.id,locationEstimated:Boolean(f.properties.locationEstimated),unknown:snowDecision(record,this.filters.minimumDays)===null});display.push(feature);matched++
   }
   this.source.clear();this.source.addFeatures(display)
-  const sourceMeta=this.metadata?.sources??[],enriched=sourceMeta.reduce((n,s)=>n+(s.enriched??0),0),updated=this.metadata?.generatedAt
-  this.status.textContent=`${matched.toLocaleString()} / ${this.features.length.toLocaleString()} listings${pending?` · ${pending.toLocaleString()} snow estimates pending/unavailable`:''}${updated?` · updated ${new Date(updated).toLocaleString()}`:''}${enriched<this.features.length?` · ${enriched.toLocaleString()} detailed listings enriched`:''}`
+  const sourceMeta=this.metadata?.sources??[],unlocated=sourceMeta.reduce((n,s)=>n+(s.unlocated??0),0),estimatedCount=sourceMeta.reduce((n,s)=>n+(s.estimatedLocations??0),0),enriched=sourceMeta.reduce((n,s)=>n+(s.enriched??0),0),updated=this.metadata?.generatedAt
+  this.status.textContent=`${matched.toLocaleString()} / ${this.features.length.toLocaleString()} listings${estimatedCount?` · ${estimatedCount} estimated locations`:''}${unlocated?` · ${unlocated} without location omitted`:''}${pending?` · ${pending.toLocaleString()} snow estimates pending/unavailable`:''}${updated?` · updated ${new Date(updated).toLocaleString()}`:''}${enriched<this.features.length?` · ${enriched.toLocaleString()} detailed listings enriched`:''}`
   if(this.selected&&!this.panel.root.hidden)this.panel.updateSnow(this.snowLayer.sampleSeasonLength(this.selected.geometry.coordinates),this.depth)
  }
 
@@ -67,8 +67,8 @@ export class PropertyListingsLayer{
  }
 
  style(feature){
-  const members=feature.get('features'),count=members.length,unknown=members.every(f=>f.get('unknown')),key=`${count}/${unknown}`
-  if(!this.styles.has(key))this.styles.set(key,new Style({image:new Circle({radius:count>1?13:7,fill:new Fill({color:unknown?'#777':'#b45718'}),stroke:new Stroke({color:'white',width:2})}),text:count>1?new Text({text:String(count),fill:new Fill({color:'white'}),font:'bold 11px system-ui'}):undefined}))
+  const members=feature.get('features'),count=members.length,unknown=members.every(f=>f.get('unknown')),estimated=members.some(f=>f.get('locationEstimated')),key=`${count}/${unknown}/${estimated}`
+  if(!this.styles.has(key))this.styles.set(key,new Style({image:new Circle({radius:count>1?13:7,fill:new Fill({color:unknown?'#777':estimated?'#d49443':'#b45718'}),stroke:new Stroke({color:'white',width:2,lineDash:estimated?[2,2]:undefined})}),text:count>1?new Text({text:String(count),fill:new Fill({color:'white'}),font:'bold 11px system-ui'}):undefined}))
   return this.styles.get(key)
  }
 }

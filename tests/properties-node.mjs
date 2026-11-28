@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import {searchPage,listing,adDetails} from '../tools/finn/extract.mjs'
+import {searchPage,listing,adDetails,positionCoordinates,precisePositionCoordinates} from '../tools/finn/extract.mjs'
+import {resolveLocation} from '../tools/finn/locations.mjs'
 import {FinnCollector} from '../tools/finn/collect.mjs'
 import {mergeProperties} from '../tools/properties-merge.mjs'
 import {filterProperty,hectaresFromSlider} from '../src/map/properties/filters.js'
@@ -22,6 +23,41 @@ test('safe hydration parsing finds structured listings and fails closed on schem
  assert.equal(searchPage(search([ad(1)])).ads[0].id,'1');assert.equal(adDetails(html({ad:detail})).plot.area,50000)
  assert.throws(()=>searchPage('<script>alert(1)</script>'));assert.throws(()=>searchPage(html({result_size:{match_count:1},paging:{last:1},ads:[]})))
  const f=listing(ad(1),detail);assert.equal(f.id,'finn:1');assert.match(f.properties.description,/5 ha/);assert.match(f.properties.description,/Smallholding/);assert.equal(f.properties.plotAreaM2,50000)
+})
+test('missing and area-only locations stay unknown; detail pins and verified cached pins take priority',()=>{
+ for(const position of [{lat:0,lon:0},{lat:62,lon:''},{lat:null,lon:7},{lat:NaN,lon:7}])assert.equal(positionCoordinates(position),null)
+ assert.equal(precisePositionCoordinates({lat:62,lon:7,accuracy:5}),null)
+ const missing={...ad(1),coordinates:undefined};assert.equal(searchPage(search([missing])).ads.length,1);assert.equal(listing(missing).geometry,null)
+ const known=listing(missing,detail);assert.deepEqual(known.geometry.coordinates,[7,62]);assert.equal(known.properties.locationRecovered,true)
+ const cached=listing({...ad(1),coordinates:{lat:61,lon:8}},null,known);assert.deepEqual(cached.geometry.coordinates,[7,62])
+ const noSize={...detail};delete noSize.size;assert.equal(adDetails(html({ad:noSize})).plot.area,50000)
+})
+test('location recovery accepts an exact unique address, not fuzzy or ambiguous matches',async()=>{
+ const d={location:{streetAddress:'Exampleveien 9A',postalCode:'1234'}},address={postnummer:'1234',nummer:9,bokstav:'A',adressenavn:'Exampleveien',adresseid:'a1',adressetekst:'Exampleveien 9A',representasjonspunkt:{lat:62,lon:7}}
+ const recovered=await resolveLocation(d,async()=>({metadata:{totaltAntallTreff:1},adresser:[address]}));assert.equal(recovered.source,'kartverket-address');assert.deepEqual(recovered.coordinates,[7,62])
+ assert.equal(await resolveLocation(d,async()=>({metadata:{totaltAntallTreff:2},adresser:[address,address]})),null)
+ assert.equal(await resolveLocation(d,async()=>({metadata:{totaltAntallTreff:1},adresser:[{...address,nummer:10}]})),null)
+ const feature=listing({...ad(1),coordinates:null},null,null,recovered);assert.equal(feature.properties.locationEstimated,true);assert.equal(feature.properties.locationSource,'kartverket-address')
+})
+test('cadastral fallback uses a single identified main parcel, never an average of ambiguous parcels',async()=>{
+ const d={cadastres:[{municipalityNumber:1875,landNumber:35,titleNumber:17}]},properties={kommunenummer:'1875',gardsnummer:35,bruksnummer:17,festenummer:0,seksjonsnummer:0,'hovedområde':true,lokalid:123},feature={type:'Feature',properties,geometry:{type:'Point',coordinates:[15.5,68.1]}}
+ const recovered=await resolveLocation(d,async()=>({features:[feature]}));assert.equal(recovered.source,'kartverket-parcel');assert.deepEqual(recovered.coordinates,[15.5,68.1])
+ assert.equal(await resolveLocation(d,async()=>({features:[feature,feature]})),null)
+ assert.equal(await resolveLocation(d,async()=>({features:[{...feature,properties:{...properties,bruksnummer:18}}]})),null)
+ assert.equal(await resolveLocation({cadastres:[...d.cadastres,{municipalityNumber:1875,landNumber:35,titleNumber:18}]},async()=>{throw new Error('must not guess among property IDs')}),null)
+})
+test('missing locations are enriched first, unresolved listings remain null geometry and are not retried every run',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'location-test-')),stateFile=path.join(dir,'cache/finn.json'),output=path.join(dir,'properties.d/finn.geojson');let calls=[]
+ const missing={...ad(2),coordinates:{lat:0,lon:0,accuracy:5}},normal={...ad(1),area_plot:{size:1000000}}
+ try{
+  const fetchImpl=async url=>{url=new URL(url);if(url.hostname==='images.finncdn.no')return new Response(new Uint8Array([1]),{headers:{'Content-Type':'image/webp'}});if(url.pathname.endsWith('search.html'))return new Response(search([normal,missing]));calls.push(url.searchParams.get('finnkode'));return new Response(html({ad:detail}))}
+  const first=await new FinnCollector({fetchImpl,spacingMs:0,detailLimit:1,stateFile,output}).run();assert.deepEqual(calls,['2']);assert.equal(first.metadata.recoveredLocations,1);assert.equal(first.features.find(f=>f.properties.sourceId==='2').properties.locationSource,'finn-detail')
+  const unresolved={...ad(3),coordinates:null},coarse={...detail,location:{position:{lat:62,lng:7,accuracy:5}},cadastres:[]};calls=[]
+  const fetchMissing=async url=>{url=new URL(url);if(url.hostname==='images.finncdn.no')return new Response(new Uint8Array([1]),{headers:{'Content-Type':'image/webp'}});if(url.pathname.endsWith('search.html'))return new Response(search([unresolved]));calls.push('detail');return new Response(html({ad:coarse}))}
+  const options={fetchImpl:fetchMissing,spacingMs:0,detailLimit:1,stateFile,output},second=await new FinnCollector(options).run();assert.equal(second.features[0].geometry,null);assert.equal(second.metadata.unlocated,1)
+  await new FinnCollector(options).run();assert.equal(calls.length,1)
+  const merged=await mergeProperties(path.dirname(output),path.join(dir,'site/out.geojson'));assert.equal(merged.features[0].geometry,null)
+ }finally{await fs.rm(dir,{recursive:true,force:true})}
 })
 test('logarithmic minimum land area and snow filters include exact boundaries',()=>{
  assert.equal(hectaresFromSlider(0),1);assert.equal(hectaresFromSlider(100),10);assert.equal(hectaresFromSlider(300),1000)

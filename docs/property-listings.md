@@ -107,3 +107,30 @@ of a large property.
 `tests/properties-node.mjs` checks safe extraction, enrichment resume, embedded
 previews, source merging/cleanup, namespaced IDs, filter boundaries, numeric tile pixels and buffer ownership. `tests/properties-browser.cjs` checks touch selection at
 390×844, gzip loading, the logarithmic area range and independent snow filters.
+
+## Location recovery
+
+FINN search results sometimes contain `[0, 0]` placeholders or omit coordinates.
+These are not real locations and are never shown as pins. Listings without
+coordinates remain in the source inventory, so they can be enriched instead of
+being silently discarded. Location work takes priority over ordinary previews.
+
+The collector first checks the detail-page position. FINN area-level locations
+(accuracy code 5 / `showPin=false`) are not treated as property pins. If necessary,
+it tries an exact unique street/house-number/postcode match using Kartverket's
+address service, then an exact cadastral-ID lookup through
+`https://api.kartverket.no/eiendom/v1/geokoding`. A cadastral result must identify a
+single parcel or an unambiguous registered main parcel; multiple candidate main
+parcels and multiple unrelated property IDs are not averaged or guessed.
+
+Registry-derived points are estimates, with source, evidence, boundary quality
+and an explanatory note retained in GeoJSON. They use lighter dashed markers and
+are labelled in the detail sheet. A parcel representative point is not necessarily
+a building location. Unresolved entries have `geometry:null`, are omitted from the
+map and counted explicitly. Failed/ambiguous locations are revisited when the ad
+changes or its weekly detail refresh is due, rather than every collection run.
+
+Audit on 2026-11-28: 23 published placeholders. Eight had proper FINN detail-page
+pins, seven could be located by an unambiguous cadastral main-parcel lookup, and
+eight had insufficient/ambiguous information and were left off the map. This
+includes correcting the parser for property types without a floor-area field.

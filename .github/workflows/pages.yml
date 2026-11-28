@@ -45,7 +45,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REQUESTED_LIMIT: ${{ inputs.detail_limit }}
         run: |
-          if [ "$EVENT_NAME" = push ] && [ -s .cache/properties/finn-source.geojson ]; then
+          if [ "$EVENT_NAME" = push ] && [ -s .cache/properties/finn-source.geojson ] && node --input-type=module -e "import fs from 'node:fs';process.exit(JSON.parse(fs.readFileSync('.cache/properties/finn-source.geojson')).metadata.locationSchemaVersion>=1?0:1)"; then
             cp .cache/properties/finn-source.geojson properties.d/finn.geojson
           else
             if [ "$EVENT_NAME" = schedule ]; then
