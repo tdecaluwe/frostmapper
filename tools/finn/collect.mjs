@@ -3,6 +3,8 @@ import path from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {searchPage,adDetails,listing,precisePositionCoordinates,featureCoordinates} from './extract.mjs'
 import {resolveLocation} from './locations.mjs'
+const FILTERED_CATEGORIES = ['homes', 'leisuresale', 'plots', 'leisureplots', 'businessplots']
+const INVENTORY_SCHEMA_VERSION = 2
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 /** Serial requests, bounded retries, and an independent state cache. */
 export class FinnCollector{
@@ -19,20 +21,59 @@ export class FinnCollector{
   }
  }
  async inventory(){
-  const found=new Map(),ranges=[[this.minimumArea,null]],searches=[]
-  while(ranges.length){
-   const [lo,hi]=ranges.shift(),url=new URL('https://www.finn.no/realestate/homes/search.html');url.searchParams.set('plot_area_from',lo);if(hi!==null)url.searchParams.set('plot_area_to',hi)
-   const first=searchPage(await (await this.request(url)).text())
-   // FINN caps paging at 50. Partition into overlapping plot-area bands so
-   // exact boundary values and fractional areas cannot fall between ranges.
-   if(first.count>first.pages*50){
-    const mid=hi===null?lo*10:Math.floor(Math.sqrt(lo*hi))
-    if(mid<=lo||mid===hi)throw new Error('FINN results exceed paging limit within an indivisible plot-area band')
-    ranges.unshift([lo,mid],[mid,hi]);continue
+  const found = new Map(), searches = []
+  for (const category of [...FILTERED_CATEGORIES, 'businesssale']) {
+   const supportsAreaFilter = category !== 'businesssale'
+   const ranges = [[this.minimumArea, null]]
+   while (ranges.length) {
+    const [minimum, maximum] = ranges.shift()
+    const url = new URL(`https://www.finn.no/realestate/${category}/search.html`)
+    if (supportsAreaFilter) {
+     url.searchParams.set('plot_area_from', minimum)
+     if (maximum !== null) url.searchParams.set('plot_area_to', maximum)
+    }
+
+    const first = searchPage(await (await this.request(url)).text())
+    // FINN caps paging at 50. Split searches with a supported area filter
+    // into overlapping bands so exact boundary values remain eligible.
+    if (first.count > first.pages * 50) {
+     const midpoint = maximum === null ? minimum * 10 : Math.floor(Math.sqrt(minimum * maximum))
+     if (!supportsAreaFilter || midpoint <= minimum || midpoint === maximum)
+      throw new Error(`FINN ${category} search exceeds supported pagination`)
+     ranges.unshift([minimum, midpoint], [midpoint, maximum])
+     continue
+    }
+
+    const search = {category, url: url.href, reportedCount: first.count, eligibleCount: 0, unknownAreaCount: 0}
+    const seen = new Set()
+    const addPage = page => {
+     for (const ad of page.ads) {
+      const id = String(ad.id)
+      if (seen.has(id)) continue
+      seen.add(id)
+      const area = ad.area_plot?.size
+      if (!Number.isFinite(area) || area <= 0) search.unknownAreaCount++
+      if (!Number.isFinite(area) || area < this.minimumArea) continue
+      search.eligibleCount++
+      const existing = found.get(id)
+      if (!existing) {
+       found.set(id, {...ad, searchCategories: [category]})
+      } else if (!existing.searchCategories.includes(category)) {
+       existing.searchCategories.push(category)
+      }
+     }
+    }
+    addPage(first)
+    for (let page = 2; page <= first.pages; page++) {
+     if (page % 10 === 0) console.log(`FINN ${category} page ${page}/${first.pages}`)
+     url.searchParams.set('page', page)
+     const next = searchPage(await (await this.request(url)).text())
+     if (Number(next.page) !== page || !next.ads.length)
+      throw new Error(`Incomplete FINN ${category} search at page ${page}`)
+     addPage(next)
+    }
+    searches.push(search)
    }
-   searches.push({url:url.href,reportedCount:first.count})
-   for(const ad of first.ads)found.set(String(ad.id),ad)
-   for(let page=2;page<=first.pages;page++){if(page%10===0)console.log(`FINN inventory page ${page}/${first.pages}`);url.searchParams.set('page',page);for(const ad of searchPage(await (await this.request(url)).text()).ads)found.set(String(ad.id),ad)}
   }
   if(!found.size)throw new Error('Refusing to replace listings with an empty inventory')
   return {ads:[...found.values()],searches}
@@ -57,7 +98,7 @@ export class FinnCollector{
   for(const ad of ads){
    const old=this.state[ad.id],stale=!old?.properties.detailFetchedAt||old.properties.listedUpdatedAt!==(Number.isFinite(ad.timestamp)?new Date(ad.timestamp).toISOString():null)||Date.now()-Date.parse(old.properties.detailFetchedAt)>7*86400000
    let feature=listing(ad,null,old)
-   if(old?.properties.detailFetchedAt){const fresh=feature.properties;feature={...feature,properties:{...old.properties,title:fresh.title,askingPriceNok:fresh.askingPriceNok,totalPriceNok:fresh.totalPriceNok,locationSource:fresh.locationSource,locationStatus:fresh.locationStatus,locationEstimated:fresh.locationEstimated,locationRecovered:fresh.locationRecovered,locationNote:fresh.locationNote,locationEvidence:fresh.locationEvidence,coordinateAccuracy:fresh.coordinateAccuracy,locationCheckedAt:fresh.locationCheckedAt}}}
+   if(old?.properties.detailFetchedAt){const fresh=feature.properties;feature={...feature,properties:{...old.properties,url:fresh.url,searchCategories:fresh.searchCategories,title:fresh.title,askingPriceNok:fresh.askingPriceNok,totalPriceNok:fresh.totalPriceNok,locationSource:fresh.locationSource,locationStatus:fresh.locationStatus,locationEstimated:fresh.locationEstimated,locationRecovered:fresh.locationRecovered,locationNote:fresh.locationNote,locationEvidence:fresh.locationEvidence,coordinateAccuracy:fresh.coordinateAccuracy,locationCheckedAt:fresh.locationCheckedAt}}}
    const needsLocation=!feature.geometry&&(!old?.properties.locationCheckedAt||stale),needsPreview=Boolean(feature.geometry&&feature.properties.imageUrl&&!old?.properties.preview)
    if((needsLocation||stale||needsPreview)&&attempts<this.detailLimit){
     attempts++
@@ -71,7 +112,7 @@ export class FinnCollector{
    if(attempts&&attempts%20===0&&this.savedAttempts!==attempts){await this.saveState();this.savedAttempts=attempts;console.log(`FINN detail attempts: ${attempts}/${this.detailLimit}`)}
   }
   await this.saveState()
-  const features=Object.values(this.state),collection={type:'FeatureCollection',metadata:{source:'finn',generatedAt:new Date().toISOString(),minimumSourceAreaM2:this.minimumArea,searches,inventoryComplete:true,locationSchemaVersion:1,count:features.length,unlocated:features.filter(f=>!f.geometry).length,recoveredLocations:features.filter(f=>f.properties.locationRecovered).length,estimatedLocations:features.filter(f=>f.properties.locationEstimated).length,enriched:features.filter(f=>f.properties.detailFetchedAt).length,embeddedPreviews:features.filter(f=>f.properties.preview).length,errors:this.errors},features}
+  const features=Object.values(this.state),collection={type:'FeatureCollection',metadata:{source:'finn',generatedAt:new Date().toISOString(),minimumSourceAreaM2:this.minimumArea,searches,inventoryComplete:true,inventorySchemaVersion:INVENTORY_SCHEMA_VERSION,locationSchemaVersion:1,count:features.length,unlocated:features.filter(f=>!f.geometry).length,recoveredLocations:features.filter(f=>f.properties.locationRecovered).length,estimatedLocations:features.filter(f=>f.properties.locationEstimated).length,enriched:features.filter(f=>f.properties.detailFetchedAt).length,embeddedPreviews:features.filter(f=>f.properties.preview).length,errors:this.errors},features}
   await fs.mkdir(path.dirname(this.output),{recursive:true});await fs.writeFile(this.output,JSON.stringify(collection));await fs.writeFile(path.join(path.dirname(this.stateFile),'finn-source.geojson'),JSON.stringify(collection));console.log(JSON.stringify({...collection.metadata,errors:this.errors.length}));return collection
  }
  async saveState(){await fs.mkdir(path.dirname(this.stateFile),{recursive:true});await fs.writeFile(`${this.stateFile}.tmp`,JSON.stringify(this.state));await fs.rename(`${this.stateFile}.tmp`,this.stateFile)}

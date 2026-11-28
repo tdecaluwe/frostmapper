@@ -53,7 +53,15 @@ export function featureCoordinates(feature){
  const c=feature?.geometry?.type==='Point'?feature.geometry.coordinates:null
  return c?.length===2?(feature.properties?.locationEstimated?positionCoordinates:precisePositionCoordinates)({lon:c[0],lat:c[1],accuracy:feature.properties?.coordinateAccuracy}):null
 }
-const TYPES={Enebolig:'Detached house',Leilighet:'Apartment',Rekkehus:'Terraced house',Tomannsbolig:'Semi-detached house',Gårdsbruk:'Farm',Småbruk:'Smallholding',Hytte:'Cabin',Fritidsbolig:'Holiday home'}
+function listingUrl(ad,id){
+ try {
+  const url = new URL(ad.canonical_url, 'https://www.finn.no')
+  const isAdPage = /^\/realestate\/(?:homes|leisuresale|plots|leisureplots|businesssale|businessplots|project|newbuildings)\/ad[.]html$/.test(url.pathname)
+  if (url.origin === 'https://www.finn.no' && !url.username && !url.password && isAdPage && url.searchParams.get('finnkode') === id) return url.href
+ } catch {}
+ return `https://www.finn.no/realestate/homes/ad.html?finnkode=${id}`
+}
+const TYPES={Tomt:'Residential plot',Hyttetomt:'Cabin plot',Næringstomt:'Commercial plot','Gårdsbruk/Småbruk':'Farm or smallholding',Enebolig:'Detached house',Leilighet:'Apartment',Rekkehus:'Terraced house',Tomannsbolig:'Semi-detached house',Gårdsbruk:'Farm',Småbruk:'Smallholding',Hytte:'Cabin',Fritidsbolig:'Holiday home'}
 export function englishDescription(p){
  const parts=[`${TYPES[p.propertyType]??p.propertyType??'Property'} in ${p.address||'Norway'}.`]
  if(p.plotAreaM2)parts.push(`Advertised plot: ${(p.plotAreaM2/10000).toLocaleString('en',{maximumFractionDigits:2})} ha${p.plotOwned===true?' (owned)':p.plotOwned===false?' (leasehold)':''}.`)
@@ -72,7 +80,7 @@ export function listing(ad,detail=null,previous=null,recovered=null){
  const fromOld=!detailPoint&&!recovered&&Boolean(useOldDetail||!searchPoint&&oldPoint)
  const position=detailPoint?detail.location.position:fromOld?null:ad.coordinates
  const id=String(ad.id),cadastres=detail?.cadastres??[],plotAreaM2=number(detail?.plot?.area??ad.area_plot?.size)
- const p={source:'finn',sourceId:id,url:`https://www.finn.no/realestate/homes/ad.html?finnkode=${id}`,
+ const p={source:'finn',sourceId:id,url:listingUrl(ad,id),searchCategories:ad.searchCategories??[],
   title:clean(ad.heading),address:clean(ad.location),propertyType:detail?.propertyType??ad.property_type_description,
   plotAreaM2,plotOwned:detail?.plot?.owned??null,plotMayBeShared:(detail?.propertyType??ad.property_type_description)==='Leilighet'||cadastres.some(c=>c.sectionNumber>0),
   livingAreaM2:number(detail?.size?.usable??ad.area_range?.size_from),bedrooms:number(detail?.bedrooms??ad.number_of_bedrooms),rooms:number(detail?.rooms),builtYear:number(detail?.constructionYear),

@@ -5,10 +5,14 @@ embedded images, source state or temporary source files enter Git history.
 
 ## Pipeline
 
-1. `tools/finn/collect.mjs` collects the public **Bolig til salgs** search with
-   `plot_area_from=10000`, no maximum plot size, and no location, price or type
-   exclusions. FINN's UI stops at 6000 m², but the server accepted 10000 m² on
-   2026-11-28 (2161 results). The largest observed advertised plot was 4202.2 ha.
+1. `tools/finn/collect.mjs` collects residential sales, holiday homes,
+   residential plots, cabin plots, commercial plots and commercial properties
+   across Norway. The threshold is 10,000 m² of advertised plot area, with
+   no upper limit. The commercial property search ignores the server's area
+   parameter, so the collector checks its advertised plot areas locally.
+   Listings without a positive advertised plot area are counted separately
+   in the search metadata. FINN IDs are deduplicated across categories and
+   listings retain their original detail-page URLs.
 2. Each source writes a FeatureCollection into **`properties.d/`**, currently
    `properties.d/finn.geojson`. A future Hemnet adapter uses the same contract;
    Hemnet collection is not implemented in this first FINN version.
@@ -53,7 +57,7 @@ workflow run can override that batch size. Existing detail data is reused unless
 an advert changes or a week passes. Ads absent from the next complete inventory
 are removed. Actions caches are expendable: eviction triggers a fresh collection.
 A cold collection may take a few minutes; complete enrichment can span several
-scheduled runs. Code-only pushes reuse the previous complete source file.
+scheduled runs. Code-only pushes reuse the previous complete source file when its inventory version matches.
 
 The GeoJSON includes asking/total prices, advertised plot and floor area, property
 and ownership types, rooms/bedrooms, construction year, broker, energy label,

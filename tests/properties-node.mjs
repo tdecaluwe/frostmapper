@@ -65,6 +65,28 @@ test('logarithmic minimum land area and snow filters include exact boundaries',(
  assert.equal(filterProperty(p,{minimumDays:100},{days:100}),true);assert.equal(filterProperty(p,{minimumDays:100},{days:99}),false);assert.equal(filterProperty(p,{minimumDays:100}),false);assert.equal(filterProperty(p,{minimumDays:100,includeUnknown:true}),true)
 
 })
+test('collector includes all domestic sale categories, deduplicates and keeps their detail URLs',async()=>{
+ const requests=[]
+ const cabin={...ad(2),canonical_url:'https://www.finn.no/realestate/leisuresale/ad.html?finnkode=2'}
+ const plot={...ad(3),canonical_url:'https://www.finn.no/realestate/plots/ad.html?finnkode=3'}
+ const farm={...ad(4),canonical_url:'https://www.finn.no/realestate/businesssale/ad.html?finnkode=4',area_plot:{size:10000}}
+ const categoryAds={homes:[ad(1)],leisuresale:[cabin],plots:[plot],leisureplots:[plot],businessplots:[ad(5)],businesssale:[farm,{...ad(6),area_plot:{size:9999}},{...ad(7),area_plot:null}]}
+ const collector=new FinnCollector({spacingMs:0,fetchImpl:async url=>{
+  requests.push(url)
+  const category=url.pathname.split('/')[2]
+  return new Response(search(categoryAds[category]))
+ }})
+ const {ads,searches}=await collector.inventory()
+ assert.equal(requests.length,6)
+ assert.ok(requests.slice(0,-1).every(url=>url.searchParams.get('plot_area_from')==='10000'))
+ assert.equal(requests.at(-1).searchParams.has('plot_area_from'),false)
+ assert.deepEqual(ads.map(ad=>ad.id),['1','2','3','5','4'])
+ assert.deepEqual(listing(ads[2]).properties.searchCategories,['plots','leisureplots'])
+ assert.equal(listing(ads[1]).properties.url,cabin.canonical_url)
+ assert.equal(listing(ads.at(-1)).properties.url,farm.canonical_url)
+ assert.equal(searches.at(-1).unknownAreaCount,1)
+ assert.equal(listing({...cabin,canonical_url:'https://example.com/'}).properties.url,ad(2).canonical_url)
+})
 test('collector resumes detail enrichment, embeds thumbnails, and merger cleans source files',async()=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'property-test-'));let details=0,active=0,maximum=0
  const fetchImpl=async url=>{url=new URL(url);active++;maximum=Math.max(maximum,active);await Promise.resolve();active--
