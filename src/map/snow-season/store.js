@@ -1,5 +1,5 @@
-import {emptyChunk,setChunkCell,chunkRecord,chunkValue,compressChunk,decompressChunk} from './annual-chunk-codec.js?v=snow-serial-v6'
-import {chunkCell,chunkKey} from './chunk-grid.js?v=snow-serial-v6'
+import {emptyChunk,setChunkCell,chunkRecord,chunkValue,compressChunk,decompressChunk} from './annual-chunk-codec.js?v=snow-incremental-v1'
+import {chunkCell,chunkKey,nativeCell,inSnowDomain} from './chunk-grid.js?v=snow-serial-v6'
 const EXPIRY=30*86400000
 /** Encoded 111x111 blocks only; raw historical time series never reach IndexedDB. */
 export class SnowSeasonStore{
@@ -57,13 +57,15 @@ export class SnowSeasonStore{
  }
  async saveChunk(chunk,{notify=false}={}){
   const key=chunkKey(chunk.cx,chunk.cy);this.memory.set(key,chunk);this.dirty.add(key)
-  if(notify)this.onChange({cx:chunk.cx,cy:chunk.cy,key})
   await this.flush()
+  if(notify)this.onChange({cx:chunk.cx,cy:chunk.cy,key})
  }
  record(chunk,index,minimumDepth=0){return chunkRecord(chunk,index,minimumDepth)}
  value(chunk,index,metric,minimumDepth=0){return chunkValue(chunk,index,metric,minimumDepth)}
  async get(key,minimumDepth=0){
-  const address=chunkCell(key),chunk=await this.getChunk(address.cx,address.cy)
+  const address=chunkCell(key)
+  if(!inSnowDomain(nativeCell(address.cx,address.cy,address.index)))return null
+  const chunk=await this.getChunk(address.cx,address.cy)
   return this.record(chunk,address.index,minimumDepth)
  }
  async put(key,record){

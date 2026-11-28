@@ -52,27 +52,43 @@ function calendar(ms,start){
 }
 function actual(index,year){const d=new Date(REFERENCE+index*DAY),m=d.getUTCMonth();return Date.UTC(m>=8?year-1:year,m,d.getUTCDate())}
 /** Independent 95% endpoint quantiles, derived entirely from annual words. */
-export function summarizeAnnualSeasons({data,known},cohort,minimumDepth=0){
+export function summarizeAnnualSeasons({data,known},cohort,minimumDepth=0,completedYears=null){
  const level=depthIndex(minimumDepth),runs=[],starts=[],ends=[]
- let unknownYears=0
+ let loadedYears=0,unknownYears=0
  for(let y=0;y<cohort.years;y++){
+  if(completedYears!==null&&!(completedYears&(1<<y))){runs.push(null);continue}
+  loadedYears++
   if(known[y]<=level){unknownYears++;runs.push(null);continue}
   const year=cohort.firstEndYear+y,[s,e]=yearCodec(year).decode(data.subarray(y*8,y*8+8))[level]
   const run=s===e?{s:365,e:-1}: {s:calendar(seasonStart(year)+s*DAY,true),e:calendar(seasonStart(year)+(e-1)*DAY,false)}
   runs.push(run);starts.push(run.s);ends.push(run.e)
  }
- const required=Math.ceil(.95*cohort.years-1e-12),quantile=(a,fill,index)=>a.concat(Array(unknownYears).fill(fill)).sort((a,b)=>a-b)[index]
- const startLo=quantile(starts,0,required-1),startHi=quantile(starts,365,required-1)
- const endLo=quantile(ends,-1,cohort.years-required),endHi=quantile(ends,364,cohort.years-required)
+ const provisional=loadedYears<cohort.years,missing=cohort.years-starts.length
+ const required=n=>Math.ceil(.95*n-1e-12)
+ const quantile=(a,fill,index)=>a.concat(Array(missing).fill(fill)).sort((a,b)=>a-b)[index]
+ const upperRank=required(cohort.years)-1,lowerRank=cohort.years-required(cohort.years)
+ const startLo=quantile(starts,0,upperRank),startHi=quantile(starts,365,upperRank)
+ const endLo=quantile(ends,-1,lowerRank),endHi=quantile(ends,364,lowerRank)
  const lengthBounds={minimum:Math.max(0,endLo-startHi+1),maximum:Math.max(0,endHi-startLo+1)}
- const common={status:unknownYears?'bounded':'complete',minimumDepth,unknownYears,lengthBounds,start:null,end:null,days:null,wholeYears:null}
- if(!lengthBounds.maximum)return {...common,days:0}
- if(startLo!==startHi||endLo!==endHi)return common
+ const common={status:provisional?'provisional':unknownYears?'bounded':'complete',minimumDepth,loadedYears,unknownYears,lengthBounds,start:null,end:null,days:null,wholeYears:null}
+ let start=startLo,end=endLo
+ if(provisional){
+  // The inverse empirical CDF estimates the same endpoint quantiles on the
+  // available winters. Keep real snow-free winters in both distributions.
+  const n=starts.length
+  if(!n)return common
+  start=starts.sort((a,b)=>a-b)[required(n)-1]
+  end=ends.sort((a,b)=>a-b)[n-required(n)]
+ }else{
+  if(!lengthBounds.maximum)return {...common,days:0}
+  if(startLo!==startHi||endLo!==endHi)return common
+ }
+ if(end<start)return {...common,days:0}
  let total=0,whole=0
  for(let y=0;y<cohort.years;y++){
   const year=cohort.firstEndYear+y
-  total+=(actual(endLo,year)-actual(startLo,year))/DAY+1
-  if(runs[y]&&runs[y].s<=startLo&&runs[y].e>=endLo)whole++
+  total+=(actual(end,year)-actual(start,year))/DAY+1
+  if(runs[y]&&runs[y].s<=start&&runs[y].e>=end)whole++
  }
- return {...common,start:md(startLo),end:md(endLo),days:total/cohort.years,wholeYears:{minimum:whole,maximum:whole+unknownYears}}
+ return {...common,start:md(start),end:md(end),days:total/cohort.years,wholeYears:{minimum:whole,maximum:whole+missing}}
 }

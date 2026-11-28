@@ -29,7 +29,16 @@ export class SnowRenderQueue{
   this.active=next;next.preempted=false;next.controller=new AbortController()
   Promise.resolve().then(()=>this.render(next.data,{signal:next.controller.signal})).then(pixels=>{
    if(next.controller.signal.aborted)throw next.controller.signal.reason
-   this.jobs.delete(next.key);for(let i=0;i<next.waiters.length;i++){const value=i===next.waiters.length-1?pixels:pixels.slice();if(value!==pixels&&pixels.seasonLengths)value.seasonLengths=pixels.seasonLengths.slice();next.waiters[i].resolve(value)};next.waiters=[]
+   this.jobs.delete(next.key)
+   for(let i=0;i<next.waiters.length;i++){
+    const value=i===next.waiters.length-1?pixels:pixels.slice()
+    if(value!==pixels){
+     if(pixels.seasonLengths)value.seasonLengths=pixels.seasonLengths.slice()
+     if(pixels.bands)value.bands=pixels.bands.slice()
+    }
+    next.waiters[i].resolve(value)
+   }
+   next.waiters=[]
   }).catch(error=>{
    if(next.preempted&&next.selection===this.selection&&next.waiters.length)return
    this.jobs.delete(next.key);for(const waiter of next.waiters)waiter.reject(error);next.waiters=[]

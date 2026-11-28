@@ -26,7 +26,7 @@ export class PropertyPanel{
   this.updateSnow(snow,depth)
  }
  updateSnow(record,depth){
-  this.snow.textContent=Number.isFinite(record?.days)?`${depth?`≥ ${depth}`:'> 0'} cm: ${record.days.toFixed(1)} days · ${(record.resolution/1000).toLocaleString()} km tile pixel · separate 95% endpoints over 20 winters`:'No loaded snow-season pixel at this location yet.'
+  this.snow.textContent=Number.isFinite(record?.days)?`${depth?`≥ ${depth}`:'> 0'} cm: ${record.days.toFixed(1)} days · ${(record.resolution/1000).toLocaleString()} km tile pixel · separate 95% endpoints using up to 20 winters`:'No loaded snow-season pixel at this location yet.'
   this.check.hidden=Boolean(record)
  }
  hide(){this.root.hidden=true;this.feature=null}

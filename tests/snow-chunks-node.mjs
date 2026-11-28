@@ -42,43 +42,34 @@ test('derived 111x111 tiles aggregate scalar values, preserve unknowns, and shar
  await assert.rejects(()=>renderSnowTile(store,{z:5,x:0,y:0,metric:'length'}))
 })
 
+import {emptyChunk as emptyAnnualChunk} from '../src/map/snow-season/annual-chunk-codec.js'
 import {SnowCollectionQueue} from '../src/map/snow-season/collection-queue.js'
-function seededRandom(seed=12345){return ()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}}
-test('queue credits cached cells in bulk and never samples known, reserved or completed cells',()=>{
- const c=emptyChunk(0,0);c.known.fill(255)
- const pending=[0,31,32,63,64,150,800,900,CHUNK_CELLS-1]
- for(const i of pending)c.known[i>>>3]&=~(1<<(i&7))
- const q=new SnowCollectionQueue({random:seededRandom()});q.addChunk(c);assert.equal(q.total,CHUNK_CELLS);assert.equal(q.completed,CHUNK_CELLS-pending.length)
- const cells=[];for(let i=0;i<pending.length;i++)cells.push(q.take())
- assert.equal(q.take(),null);assert.equal(new Set(cells.map(c=>c.key)).size,pending.length)
- assert.deepEqual(cells.map(c=>chunkCell(c.key).index).sort((a,b)=>a-b),pending)
- for(const cell of cells){q.complete(cell);q.complete(cell)}
- assert.equal(q.completed,CHUNK_CELLS);assert.equal(q.take(),null)
+test('queue credits persisted cell-winters and ranks chunks by Gaussian times missing winters',()=>{
+ const q=new SnowCollectionQueue(),center=emptyAnnualChunk(0,0),near=emptyAnnualChunk(1,0),full=emptyAnnualChunk(2,0)
+ center.completedYears=(1<<10)-1
+ full.known.fill(255)
+ for(const chunk of [center,near,full])q.addChunk(chunk)
+ assert.equal(q.total,3*CHUNK_CELLS*20)
+ assert.equal(q.completed,CHUNK_CELLS*30)
+ // At one sigma, twenty remaining winters outweigh ten at the center.
+ q.setViewport(displayTileExtent(4,0,0),{'0/0':0,'1/0':1,'2/0':0})
+ let area=q.takeBlock();assert.equal(area.key,'1/0')
+ q.completeYear(area,16);q.releaseBlock(area)
+ area=q.takeBlock();assert.equal(area.key,'0/0')
+ q.releaseBlock(area)
+ // A pan immediately changes the next choice; a held or complete chunk is skipped.
+ q.setViewport(displayTileExtent(4,1,0),{'0/0':1000,'1/0':0,'2/0':0})
+ area=q.takeBlock();assert.equal(area.key,'1/0')
+ assert.equal(q.takeBlock().key,'0/0');assert.equal(q.takeBlock(),null)
+ q.completeYear(area,0);q.releaseBlock(area);assert.equal(q.takeBlock(),null)
 })
-test('queue preserves visible priority across pans and makes failed reservations available again',()=>{
- const q=new SnowCollectionQueue({random:seededRandom()}),a=emptyChunk(0,0),b=emptyChunk(5,5);q.addChunk(a);q.addChunk(b)
- q.setViewport(displayTileExtent(4,0,0));const old=q.take();assert.equal(chunkCell(old.key).cx,0)
- q.setViewport(displayTileExtent(4,5,5));const current=q.take();assert.equal(chunkCell(current.key).cx,5)
- q.retry(current);assert.equal(q.completed,0);assert.equal(q.reserved.size,1)
- const job=q.jobs.get('5/5'),index=chunkCell(current.key).index;assert.ok(job.pending[index>>>5]&(1<<(index&31)))
- q.complete(old);assert.equal(q.completed,1)
- for(let i=0;i<100;i++){const c=q.take();assert.equal(chunkCell(c.key).cx,5);q.complete(c)}
-})
-test('random coverage reaches the viewport edges with only a mild centre bias',()=>{
- let central=0;const quadrants=[0,0,0,0]
- for(let trial=0;trial<200;trial++){
-  const q=new SnowCollectionQueue({random:seededRandom(901+trial)});q.setViewport(displayTileExtent(4,0,0));q.addChunk(emptyChunk(0,0))
-  for(let i=0;i<100;i++){const c=q.take(),index=chunkCell(c.key).index,col=index%CHUNK_SIZE,row=Math.floor(index/CHUNK_SIZE);if(col>=CHUNK_SIZE*.25&&col<CHUNK_SIZE*.75&&row>=CHUNK_SIZE*.25&&row<CHUNK_SIZE*.75)central++;quadrants[Number(col>=CHUNK_SIZE/2)+2*Number(row>=CHUNK_SIZE/2)]++;q.complete(c)}
- }
- assert.ok(central/20000>.275&&central/20000<.32,`central share ${central/20000}`)
- assert.ok(quadrants.every(n=>n>4500&&n<5500),`quadrants ${quadrants}`)
-})
-test('queue handles partial edge chunks, clipped viewports and a completely cached domain',()=>{
- const q=new SnowCollectionQueue({random:seededRandom()}),edge=emptyChunk(10,13);edge.known.fill(255);q.setViewport(displayTileExtent(4,10,13));q.addChunk(edge);assert.equal(q.total,85*107);assert.equal(q.completed,85*107);assert.equal(q.take(),null)
- const r=new SnowCollectionQueue({random:seededRandom()});r.addChunk(emptyChunk(0,0));r.setViewport([-75000,7999500,-74500,8000000]);const only=r.take();assert.equal(chunkCell(only.key).index,0);assert.equal(r.take({background:false}),null);r.complete(only);assert.ok(r.take())
-})
-test('wide views sample across distant visible chunks rather than a central crop',()=>{
- const q=new SnowCollectionQueue({random:seededRandom(2026)});q.setViewport([-75000,8000000-7*CHUNK_METRES,-75000+7*CHUNK_METRES,8000000]);q.addChunk(emptyChunk(0,0));q.addChunk(emptyChunk(6,6));let left=0,right=0
- for(let i=0;i<100;i++){const cell=q.take();if(chunkCell(cell.key).cx===0)left++;else right++;q.complete(cell)}
- assert.ok(left>30&&right>30,`visible chunks ${left}/${right}`)
+test('Gaussian coordinates use half the shorter viewport side and clip edge chunks',()=>{
+ const q=new SnowCollectionQueue(),edge=emptyAnnualChunk(10,13)
+ q.addChunk(edge)
+ const tile=displayTileExtent(4,0,0),[left,bottom,right,top]=tile
+ q.setViewport([left,bottom+CHUNK_METRES/4,right,top-CHUNK_METRES/4])
+ const a={extent:tile},b={extent:[left+CHUNK_METRES/4,bottom,right+CHUNK_METRES/4,top]}
+ assert.equal(q.distance(a),0);assert.equal(q.distance(b),1)
+ const block=q.takeBlock()
+ assert.equal(block.cells,85*107);assert.equal(q.total,85*107*20)
 })

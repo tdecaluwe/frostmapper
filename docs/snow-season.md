@@ -102,17 +102,18 @@ advertised theme start date.
 - `interval-codec.js`: bounded arithmetic coding of five half-open intervals
   into exactly eight bytes, including empty intervals and leap years.
 - `annual-chunk-codec.js`: year-major interval words, three-bit quality prefixes,
-  pending mask, binary format, selected-depth summary cache and native DEFLATE.
+  annual checkpoint bitmap, binary format, selected-depth summary cache and native DEFLATE.
 - `chunk-codec.js`: legacy two-byte codec, retained for diagnostic tests.
 - `chunk-grid.js`: 111×111 storage/display geometry.
 - `store.js`: IndexedDB `chunks` store, partial-block persistence, bounded decoded
   memory and 30-day expiry. The new namespace ignores older formats; no migration.
-- `collection-queue.js`: pending-cell bitsets, weighted viewport sampling and
-  fetch-block reservations that exclude cells already known or in flight.
+- `collection-queue.js`: Gaussian chunk priorities, annual progress and
+  reservations.
 - `season-worker.js`: background scheduling, estimation, caching, display and
   inspection requests.
 - `tile-renderer.js`: cooperative worker-side aggregation of cached scalar
   summaries into display pixels.
+- `opacity-bands.js`: diagonal full/half-opacity bands for partial display pixels.
 - `render-queue.js`: shared rendering, viewport/scale priority, preemption of
   preload work and cancellation of obsolete depth/metric selections.
 - `raster-source.js`: canvas-backed OpenLayers source, updated on chunk changes.
@@ -157,19 +158,20 @@ Streaming response progress keeps healthy large downloads from appearing stalled
 
 `chunk-collector.js` processes one September–August winter at a time. Daily depth
 bands occupy one nibble per uncached cell/day: at most 2,254,743 bytes for one
-111×111 leap-year history (about 2.15 MiB). Two active collectors need at most
-4.30 MiB for packed histories, plus one ~5.78 MiB response, transient body copies,
-lookup arrays, decoded chunks and runtime overhead. These are component estimates,
-not an RSS limit. Ordinary background work uses one collector; a new foreground
-area may use a second. Raw histories are never persisted and are released after
-annual estimation. Processing yields regularly.
+111×111 leap-year history (about 2.15 MiB). There is one active collector
+per worker. Raw histories are never persisted and are released after annual
+estimation. Processing yields regularly.
 
 Annual encoded words are saved before releasing the region lock. A 20-bit annual
 completion bitmap occupies the existing SSC3 header's reserved word at byte 28.
-Older chunks read as bitmap zero; known cells are preserved and excluded from
-calculation. Pending cells become visible only after their entire 20-year cohort
-is complete. Reopening a tab rechecks disk under the region lock and skips saved
-years. No cache migration or namespace change is required.
+Older completed cells are preserved. The renderer and inspector can use each
+checkpoint immediately after it is saved. Reopening a tab rechecks disk under
+the region lock and skips saved years.
+
+New chunks use a shared, deterministic shuffle of the cohort so that early
+samples span the archive and neighbouring chunks use the same winters at the
+same stage. Existing chronological checkpoints contribute their saved winters,
+then follow the shuffled order for the remaining years.
 
 A small sequential transport sample on 2026-11-27 (two requests per size, same
 123-day period near Tafjordsfjella) measured 37×37 at 2.120–2.805 s and 111×111 at
@@ -212,20 +214,34 @@ summaries use small typed arrays and are invalidated on writes or depth changes.
 
 ### Display and scheduling
 
-Display tiles are 111×111 pixels, at 16, 8, 4, 2 and 1 km per pixel. At native
-resolution a display tile matches one storage chunk. Coarser tiles average
-valid scalar values before applying the palette, with alpha reflecting the
-known valid fraction. Missing/pending cells are transparent. Zooming beyond
-native resolution enlarges the same native cells.
+Display tiles contain 111×111 data pixels at 16, 8, 4, 2 and 1 km per pixel.
+At native resolution a display tile matches one storage chunk. Coarser tiles
+average available scalar values before applying the palette, with alpha
+reflecting the valid spatial fraction. Pixels with no usable observations remain
+transparent.
 
-Collection continues with the layer hidden. Pending visible cells are sampled
-randomly, with the centre weighted up to 1.5 times the baseline. Selecting a cell
-reserves its entire fetch block's pending cells before dispatch, preventing
-duplicate overlapping work. Fully cached fetch blocks are skipped. A partially
-cached block's response necessarily includes cached cells, but they are neither
-recalculated nor overwritten. Cached cells immediately count in the same tally
-as newly computed cells. Panning changes priorities without discarding queued
-work. A fresh format version starts a fresh tally, as requested.
+Provisional start and end dates use empirical 95% endpoint quantiles of the
+loaded winters with certain intervals at the selected depth. Observed
+snow-free winters count, and winters whose intervals remain unknown are omitted
+from the provisional estimate. The small-sample quantiles can move as more
+winters arrive, especially in the tails. The inspector shows the loaded winter
+count. Once all years are loaded, the existing full-cohort method bounds any
+remaining unknown intervals.
+
+The diagonal bands alternate normal and half layer opacity. Normal opacity
+occupies one third of the cycle up to and including 50% loaded, two thirds above
+50%, and the entire cycle at 100%. At coarse scales the band width uses the mean
+completion of the contributing cells, and the half-opacity band dims only
+the provisional contribution. Band phase is continuous across tiles of the same
+scale.
+
+Collection continues with the layer hidden. After each saved winter, the worker
+ranks pending chunks by missing winters times `exp(-d² / (2σ²))`. The distance
+`d` is from the chunk centre to the viewport centre in screen pixels, and
+`σ` is half the shorter viewport side. Fully loaded chunks have zero priority.
+Panning changes the next dispatch while the current winter finishes. The
+progress counter credits cached and newly saved cell-winters. A partially
+cached block's response can include completed cells, which the collector skips.
 
 Aggregation, archive decoding, compression and seasonal statistics run in the
 worker. OpenLayers receives RGBA tiles and handles map reprojection. Changing
@@ -238,15 +254,15 @@ the same tile share work, each receiving its own transferable pixel buffer.
 Visible tiles at the current display scale take priority over preload tiles.
 A changed depth/metric cancels obsolete queued and running renders.
 
-New cells mark affected native tiles dirty, without clearing their images or
+Each saved winter marks affected native tiles dirty, without clearing their images or
 invalidating in-flight initial loads. Refreshes are coalesced and published only
 after replacement pixels are available; OpenLayers retains the previous
 reprojection while the next revision renders. Hidden and off-viewport refreshes
 wait until needed. Background collection continues independently. Fully bounded
 and incomplete scalar summaries are both cached, preserving their quality fields.
 
-The progress indicator counts only actual annual calculation as processing,
-excluding network waits and disk flushes. Cached inspections normally update
+The progress indicator distinguishes network fetching, annual calculation and
+checkpoint saving. Cached inspections normally update
 without a loading message; the message appears only after 150 ms. Moving the map,
 changing depth or hiding the layer cancels the old readout, so a late result
 cannot reopen it for the wrong view.

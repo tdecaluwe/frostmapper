@@ -2,6 +2,7 @@ import TileImageSource from 'ol/source/TileImage.js'
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
+import {applySnowOpacityBands,BAND_SCALE} from './opacity-bands.js?v=snow-incremental-v1'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {depthIndex} from './depths.js?v=snow-serial-v6'
 import {CHUNK_SIZE} from './chunk-codec.js?v=snow-serial-v6'
@@ -27,9 +28,10 @@ export class SnowSeasonRasterSource extends TileImageSource{
   this.requestTile({z,x,y,metric:this.metric,minimumDepth:this.minimumDepth,selection:epoch,includeSeasonLengths:true}).then(pixels=>{
    if(epoch!==this.epoch){if(!refresh)tile.setState(TileState.EMPTY);return}
    if(refresh&&this.nativeTiles.get(key)!==tile)return
-   const canvas=tile.getImage()??document.createElement('canvas');canvas.width=CHUNK_SIZE;canvas.height=CHUNK_SIZE
+   const size=pixels.bands?CHUNK_SIZE*BAND_SCALE:CHUNK_SIZE
+   const canvas=tile.getImage()??document.createElement('canvas');canvas.width=size;canvas.height=size
    tile.seasonLengths=pixels.seasonLengths??null
-   canvas.getContext('2d').putImageData(new ImageData(pixels,CHUNK_SIZE,CHUNK_SIZE),0,0);tile.setImage(canvas);this.dispatchEvent('season-pixels')
+   canvas.getContext('2d').putImageData(new ImageData(applySnowOpacityBands(pixels,CHUNK_SIZE,x,y),size,size),0,0);tile.setImage(canvas);this.dispatchEvent('season-pixels')
    // Reprojection canvases need a new source key, but only after their native
    // images are ready. Until then OL can keep drawing the previous revision.
    if(refresh&&!this.publishTimer)this.publishTimer=setTimeout(()=>{this.publishTimer=null;this.revision++;this.setKey(this.imageKey())},0)

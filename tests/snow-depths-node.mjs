@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {snowDepthBand} from '../src/map/snow-season/depths.js'
 import {PackedSnowDepthHistory,SnowArchiveSource} from '../src/map/snow-season/archive-source.js'
 import {yearCodec,seasonDays,seasonStart,estimateAnnualSeasons,summarizeAnnualSeasons} from '../src/map/snow-season/annual-seasons.js'
-import {emptyChunk,setChunkCell,chunkRecord,chunkValue,encodeChunk,decodeChunk,compressChunk,decompressChunk,CHUNK_CELLS,annualCell} from '../src/map/snow-season/annual-chunk-codec.js'
+import {emptyChunk,setChunkCell,setChunkYearCell,chunkRecord,chunkValue,encodeChunk,decodeChunk,compressChunk,decompressChunk,CHUNK_CELLS,annualCell} from '../src/map/snow-season/annual-chunk-codec.js'
 import {SnowSeasonEstimator} from '../src/map/snow-season/season-estimator.js'
 import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
 import {archiveQuery,archiveFixture} from './helpers/snow-archive-fixture.mjs'
@@ -96,4 +96,37 @@ test('one archive download retains every depth band; SWE establishes only positi
  const loaded=await source.load({bx:0,by:0,cells:[{localIndex:0}]},{startDate:'2023-09-01',endDate:'2024-08-31'}),value=loaded.inputForCell(0)
  assert.equal(calls.filter(v=>v.theme==='sd').length,3);assert.equal(calls.filter(v=>v.theme==='swe').length,1)
  assert.equal(value.bands[0],5);assert.equal(value.bands[missing-Date.UTC(2023,8,1)/DAY],6);assert.equal(loaded.history.data.byteLength,183)
+})
+
+import {applySnowOpacityBands,BAND_SCALE} from '../src/map/snow-season/opacity-bands.js'
+test('partial tiles estimate loaded winters and show exact full/half opacity shares',async()=>{
+ const c=emptyChunk(0,0,{firstEndYear:2022,years:4})
+ const store={value:chunkValue,getChunk:async()=>c}
+ const request={z:4,x:0,y:0,metric:'length',includeSeasonLengths:true}
+ assert.equal(chunkRecord(c,0),null)
+ setChunkYearCell(c,0,2,estimateAnnualSeasons(pattern(cohort),cohort));c.completedYears=1<<2
+ const first=chunkRecord(c,0)
+ assert.equal(first.loadedYears,1);assert.equal(first.unknownYears,0);assert.equal(first.start,'10-01')
+ assert.equal(first.end,'06-30');assert.ok(first.days>270)
+ for(const [mask,thirds] of [[4,1],[5,1],[7,2]]){
+  c.completedYears=mask
+  const pixels=await renderSnowTile(store,request)
+  assert.deepEqual([...pixels.bands.slice(0,2)],[thirds,128])
+  assert.ok(Number.isFinite(pixels.seasonLengths[0]))
+  const size=6,flat=new Uint8ClampedArray(size**2*4).fill(255)
+  flat.bands=new Uint8Array(size**2*2)
+  for(let i=0;i<flat.bands.length;i+=2)flat.bands.set([thirds,128],i)
+  const image=applySnowOpacityBands(flat,size,0,0)
+  assert.equal(image.length,(size*BAND_SCALE)**2*4)
+  assert.equal(image.filter((value,i)=>i%4===3&&value===255).length,(size*BAND_SCALE)**2*thirds/3)
+  assert.equal(image[3],image[(size*BAND_SCALE-1)*4+size*BAND_SCALE*4+3])
+ }
+ setChunkYearCell(c,0,1,estimateAnnualSeasons({startDate:'2022-09-01',bands:new Uint8Array(365)}, {firstEndYear:2023,years:1}))
+ c.completedYears=6
+ assert.equal(chunkRecord(c,0).days,0,'a genuinely snow-free sampled winter counts')
+ setChunkCell(c,0,estimateAnnualSeasons(pattern(c),c))
+ c.completedYears=0
+ const complete=await renderSnowTile(store,request)
+ assert.equal(complete.bands,undefined);assert.equal(complete[3],255)
+ assert.equal(chunkRecord(c,0).status,'complete','older completed caches still render')
 })

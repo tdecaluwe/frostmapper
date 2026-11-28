@@ -3,10 +3,11 @@ import proj4 from 'proj4'
 import {register} from 'ol/proj/proj4.js'
 import {get as getProjection,transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
-import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=properties-pixels-v1'
+import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=snow-incremental-v1'
 import {SNOW_EXTENT,cellKey} from '../snow-season/grid.js?v=snow-serial-v6'
 import {SnowSeasonEstimator} from '../snow-season/season-estimator.js?v=snow-serial-v6'
 import {SNOW_DEPTHS_CM} from '../snow-season/depths.js?v=snow-serial-v6'
+import {chunksForExtent,displayTileExtent,SNOW_RESOLUTIONS} from '../snow-season/chunk-grid.js?v=snow-serial-v6'
 import {SnowTabRecovery} from '../snow-season/tab-recovery.js?v=snow-serial-v6'
 
 export class SnowSeasonLayer{
@@ -17,6 +18,11 @@ export class SnowSeasonLayer{
   proj4.defs('EPSG:32633','+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs');register(proj4);getProjection('EPSG:32633').setExtent(SNOW_EXTENT)
   this.source=new SnowSeasonRasterSource(tile=>this.request('render',tile));this.layer=new TileLayer({properties:{storageLabel:'Snow season · 95%',storageId:'snow-season',storageStores:[{database:'frostmapper-snow-network',store:'state'},{database:'frostmapper-snow-seasons',store:'chunks'},{database:'frostmapper-snow-seasons',store:'summaries'}]},source:this.source,visible:false,opacity:.6,zIndex:9,preload:1});this.layer.set('name','snow-season');map.addLayer(this.layer)
   this.source.setActive(false)
+  this.chunkCenters=chunksForExtent(SNOW_EXTENT).map(({cx,cy,key})=>{
+   const [west,south,east,north]=displayTileExtent(SNOW_RESOLUTIONS.length-1,cx,cy)
+   return {key,coordinate:[(west+Math.min(east,SNOW_EXTENT[2]))/2,(Math.max(south,SNOW_EXTENT[1])+north)/2]}
+  })
+  this.centerProjection=null
   this.createControls();map.on('moveend',()=>this.updateView());map.on('change:view',()=>this.updateView());map.on('singleclick',event=>this.inspect(event.coordinate))
   const selected=new URL(location.href).searchParams.get('snow')
   if(['1','length','start','end'].includes(selected)){this.toggle.checked=true;if(selected!=='1'){this.metric=selected;this.selector.value=selected}this.enable()}
@@ -43,7 +49,7 @@ export class SnowSeasonLayer{
   const status=document.createElement('small');status.id='snow-season-status';status.className='snow-season-status';status.setAttribute('role','status');status.textContent='Starting background snow collection…'
   const readout=document.createElement('div');readout.id='snow-season-readout';readout.className='snow-season-map-readout';readout.hidden=true;readout.setAttribute('role','status');document.body.append(readout)
   const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.className='snow-season-retry';retry.hidden=true
-  const cohort=new SnowSeasonEstimator().cohort,note=document.createElement('small');note.className='snow-season-note';note.textContent=`NVE · 1 km · ${cohort.firstEndYear}–${cohort.lastEndYear} winters. 95% per endpoint.`;panel.append(note)
+  const cohort=new SnowSeasonEstimator().cohort,note=document.createElement('small');note.className='snow-season-note';note.textContent=`NVE · 1 km · ${cohort.firstEndYear}–${cohort.lastEndYear} winters. 95% per endpoint. Bands mark provisional estimates.`;panel.append(note)
   root.append(status,retry,panel);document.querySelector('#layers').append(root)
   Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,retry,depth,depthOutput})
   depth.addEventListener('input',()=>this.setMinimumDepth(Number(depth.value)))
@@ -86,19 +92,24 @@ export class SnowSeasonLayer{
  }
  ensureWorker(){
   if(this.worker)return true
-  try{this.worker=new Worker(new URL('../snow-season/season-worker.js?v=properties-pixels-v1',import.meta.url),{type:'module'})}catch{this.status.dataset.state='error';this.status.textContent='Snow worker unavailable';this.retry.hidden=false;return false}
+  try{this.worker=new Worker(new URL('../snow-season/season-worker.js?v=snow-incremental-v1',import.meta.url),{type:'module'})}catch{this.status.dataset.state='error';this.status.textContent='Snow worker unavailable';this.retry.hidden=false;return false}
   const worker=this.worker
   worker.onmessage=({data})=>{
    if(this.worker!==worker)return
    if(data.id&&this.requests.has(data.id)){
     const pending=this.requests.get(data.id);this.requests.delete(data.id)
-    if(data.type==='request-error')pending.reject(new Error(data.message));else{if(data.type==='tile'&&data.seasonLengths)data.pixels.seasonLengths=data.seasonLengths;pending.resolve(data.type==='tile'?data.pixels:data.value)}
+    if(data.type==='request-error')pending.reject(new Error(data.message))
+    else if(data.type==='tile'){
+     if(data.seasonLengths)data.pixels.seasonLengths=data.seasonLengths
+     if(data.bands)data.pixels.bands=data.bands
+     pending.resolve(data.pixels)
+    }else pending.resolve(data.value)
     return
    }
    if(data.type==='chunks')this.source.chunksChanged(data.keys)
    else if(data.type==='progress'&&!data.paused){
-    this.retry.hidden=true;this.status.dataset.state=data.active||data.processing?'collecting':'idle'
-    this.status.textContent=data.total?`Snow data: ${data.completed.toLocaleString()} / ${data.total.toLocaleString()} cells${data.active?` · fetching ${data.active}`:data.processing?' · calculating…':' · cached'}`:(data.preparing?'Snow data: reading cached chunks…':'Snow data: move to Norway or Sweden to collect')
+    this.retry.hidden=true;this.status.dataset.state=data.collecting?'collecting':'idle'
+    this.status.textContent=data.total?`Snow data: ${data.completed.toLocaleString()} / ${data.total.toLocaleString()} cell-winters${data.active?` · fetching ${data.active}`:data.processing?' · calculating…':data.collecting?' · saving…':' · cached'}`:(data.preparing?'Snow data: reading cached chunks…':'Snow data: move to Norway or Sweden to collect')
    }
    else if(data.type==='error'){this.status.dataset.state='error';this.status.textContent=data.retrying?'Snow connection interrupted · retrying automatically…':`Snow data unavailable: ${data.message}`;this.retry.hidden=false}
   }
@@ -138,7 +149,26 @@ export class SnowSeasonLayer{
   const size=this.map.getSize(),nativeResolution=extent&&size?.[0]&&size?.[1]?Math.max((extent[2]-extent[0])/size[0],(extent[3]-extent[1])/size[1]):null
   this.grid={extent};this.source.setViewport(extent,nativeResolution);if(!this.ensureWorker())return
   // Collection is independent of layer visibility. The worker retains previous jobs.
-  this.worker.postMessage({type:'view',generation:++this.generation,extent,nativeResolution,retry})
+  this.worker.postMessage({type:'view',generation:++this.generation,extent,nativeResolution,distances:this.chunkDistances(view,size),retry})
+ }
+ chunkDistances(view,size){
+  const center=view.getCenter(),projection=view.getProjection()
+  const sigma=size&&view.getResolution()*Math.min(...size)/2
+  if(!center||!sigma)return null
+  if(this.centerProjection!==projection){
+   this.centerProjection=projection
+   this.projectedChunkCenters=this.chunkCenters.map(({key,coordinate})=>{
+    try{return [key,transform(coordinate,'EPSG:32633',projection)]}catch{return [key,[NaN,NaN]]}
+   })
+  }
+  const bounds=projection.getExtent(),worldWidth=projection.canWrapX()&&bounds?bounds[2]-bounds[0]:0
+  const distances={}
+  for(const [key,[x,y]] of this.projectedChunkCenters){
+   let dx=x-center[0]
+   if(worldWidth)dx-=worldWidth*Math.round(dx/worldWidth)
+   distances[key]=(dx/sigma)**2+((y-center[1])/sigma)**2
+  }
+  return distances
  }
  redraw(){this.source.setDepth(this.minimumDepth);this.source.setMetric(this.metric)}
  cancelInspection(){this.inspectionId++;clearTimeout(this.inspectionTimer);this.inspectionTimer=null}
@@ -152,11 +182,12 @@ export class SnowSeasonLayer{
   this.readout.hidden=false
   if(!record){this.readout.textContent='Cell not calculated yet';return}
   if(record.status==='outside-model'){this.readout.textContent='Outside seNorge model coverage';return}
-  if(record.days===null){this.readout.textContent='Historical data incomplete in this cell';return}
-  if(record.days===0){this.readout.textContent='No common snow-season period';return}
+  const provisional=record.status==='provisional'?`Provisional · ${record.loadedYears}/${record.totalYears} winters loaded. `:''
+  if(record.days===null){this.readout.textContent=provisional+'Historical data incomplete in this cell';return}
+  if(record.days===0){this.readout.textContent=provisional+'No common snow-season period';return}
   const date=md=>new Intl.DateTimeFormat(undefined,{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(`2000-${md}T00:00:00Z`))
-  const whole=record.wholeYears,coverage=whole?` Whole period: ${whole.minimum===whole.maximum?whole.minimum:`${whole.minimum}–${whole.maximum}`}/20 winters.`:''
-  this.readout.textContent=`${this.minimumDepth?`≥ ${this.minimumDepth}`:'> 0'} cm · ${record.days} days · ${date(record.start)}–${date(record.end)}.${coverage}${record.unknownYears?' Some winters have incomplete depth data.':''}`
+  const whole=record.wholeYears,coverage=whole&&!provisional?` Whole period: ${whole.minimum===whole.maximum?whole.minimum:`${whole.minimum}–${whole.maximum}`}/${record.totalYears} winters.`:''
+  this.readout.textContent=`${provisional}${this.minimumDepth?`≥ ${this.minimumDepth}`:'> 0'} cm · ${record.days} days · ${date(record.start)}–${date(record.end)}.${coverage}${record.unknownYears?' Some winters have incomplete depth data.':''}`
  }
 }
 export function addSnowSeasonLayer(map){return new SnowSeasonLayer(map)}

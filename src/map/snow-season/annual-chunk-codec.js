@@ -1,7 +1,12 @@
 import {CHUNK_SIZE,CHUNK_CELLS,hasCell} from './chunk-codec.js?v=snow-serial-v6'
-import {summarizeAnnualSeasons} from './annual-seasons.js?v=snow-serial-v6'
+import {summarizeAnnualSeasons} from './annual-seasons.js?v=snow-incremental-v1'
 import {depthIndex} from './depths.js?v=snow-serial-v6'
 export {CHUNK_SIZE,CHUNK_CELLS,hasCell}
+export function countCompletedYears(mask){
+ let count=0
+ for(let bits=mask>>>0;bits;bits&=bits-1)count++
+ return count
+}
 export function emptyChunk(cx,cy,{firstEndYear=new Date().getUTCFullYear()-20,years=20}={}){
  return {cx,cy,firstEndYear,years,data:new Uint8Array(0),quality:new Uint8Array(0),known:new Uint8Array(Math.ceil(CHUNK_CELLS/8)),completedYears:0,revision:0,summary:null}
 }
@@ -15,7 +20,7 @@ export function setChunkCell(chunk,index,annual){
  chunk.known[index>>>3]|=1<<(index&7);chunk.revision++
  if(chunk.summary)chunk.summary.state[index]=0
 }
-/** Partial annual results stay invisible until all cohort years are saved. */
+/** The checkpoint bitmap exposes a year after all its cells have been set. */
 export function setChunkYearCell(chunk,index,year,annual){
  if(!Number.isInteger(index)||index<0||index>=CHUNK_CELLS||!Number.isInteger(year)||year<0||year>=chunk.years||annual.data?.length!==8||annual.known?.length!==1||annual.known[0]>5)throw new RangeError('Invalid partial annual cell')
  if(hasCell(chunk,index))return
@@ -35,11 +40,12 @@ export function annualCell(chunk,index){
  * drawing reads scalar arrays, while only inspections format calendar dates. */
 function summary(chunk,index,minimumDepth){
  depthIndex(minimumDepth)
- if(!hasCell(chunk,index))return null
- if(!chunk.summary||chunk.summary.depth!==minimumDepth)chunk.summary={depth:minimumDepth,state:new Uint8Array(CHUNK_CELLS),start:new Uint16Array(CHUNK_CELLS),end:new Uint16Array(CHUNK_CELLS),total:new Uint16Array(CHUNK_CELLS),unknown:new Uint8Array(CHUNK_CELLS),minimum:new Uint16Array(CHUNK_CELLS),maximum:new Uint16Array(CHUNK_CELLS),wholeMin:new Uint8Array(CHUNK_CELLS),wholeMax:new Uint8Array(CHUNK_CELLS)}
+ const complete=hasCell(chunk,index),mask=complete?null:chunk.completedYears
+ if(!complete&&!mask)return null
+ if(!chunk.summary||chunk.summary.depth!==minimumDepth||chunk.summary.years!==chunk.completedYears)chunk.summary={depth:minimumDepth,years:chunk.completedYears,state:new Uint8Array(CHUNK_CELLS),start:new Uint16Array(CHUNK_CELLS),end:new Uint16Array(CHUNK_CELLS),total:new Uint16Array(CHUNK_CELLS),unknown:new Uint8Array(CHUNK_CELLS),minimum:new Uint16Array(CHUNK_CELLS),maximum:new Uint16Array(CHUNK_CELLS),wholeMin:new Uint8Array(CHUNK_CELLS),wholeMax:new Uint8Array(CHUNK_CELLS)}
  const cache=chunk.summary
  if(!cache.state[index]){
-  const record=summarizeAnnualSeasons(annualCell(chunk,index),{firstEndYear:chunk.firstEndYear,years:chunk.years},minimumDepth)
+  const record=summarizeAnnualSeasons(annualCell(chunk,index),{firstEndYear:chunk.firstEndYear,years:chunk.years},minimumDepth,mask)
   cache.state[index]=record.days===null?3:record.days===0?2:1
   cache.unknown[index]=record.unknownYears;cache.minimum[index]=record.lengthBounds.minimum;cache.maximum[index]=record.lengthBounds.maximum
   if(record.days){
@@ -60,8 +66,9 @@ export function chunkRecord(chunk,index,minimumDepth=0){
  const cache=summary(chunk,index,minimumDepth)
  if(!cache)return null
  const state=cache.state[index],unknownYears=cache.unknown[index]
+ const loadedYears=hasCell(chunk,index)?chunk.years:countCompletedYears(chunk.completedYears)
  const date=n=>new Date(Date.UTC(2001,8,1)+n*86400000).toISOString().slice(5,10)
- return {status:unknownYears?'bounded':'complete',minimumDepth,unknownYears,
+ return {status:loadedYears<chunk.years?'provisional':unknownYears?'bounded':'complete',minimumDepth,loadedYears,totalYears:chunk.years,unknownYears,
   lengthBounds:{minimum:cache.minimum[index],maximum:cache.maximum[index]},
   days:state===3?null:state===2?0:cache.total[index]/chunk.years,
   start:state===1?date(cache.start[index]):null,end:state===1?date(cache.end[index]):null,
