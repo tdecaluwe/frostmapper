@@ -20,24 +20,27 @@ export class SnowSeasonRasterSource extends TileImageSource{
  constructor(requestTile){
   super({projection:'EPSG:32633',tileGrid:new TileGrid({extent:SNOW_EXTENT,origin:[SNOW_EXTENT[0],SNOW_EXTENT[3]],tileSize:CHUNK_SIZE,resolutions:SNOW_RESOLUTIONS}),tileClass:SnowCanvasTile,wrapX:false,interpolate:false,transition:0,tileUrlFunction:coord=>coord.join('/'),attributions:'Snow season estimates: Frostmapper · <a href="https://www.senorge.no/">NVE seNorge</a> (NLOD)'})
   this.requestTile=requestTile;this.metric='length';this.minimumDepth=0;this.nativeTiles=new Map();this.epoch=0
-  this.dirtyTiles=new Set();this.refreshes=new Map();this.refreshTimer=null;this.active=true;this.moving=false;this.preferredZ=SNOW_RESOLUTIONS.length-1
-  this.setTileLoadFunction(tile=>this.requestImage(tile,false));this.setKey(this.imageKey())
+  this.dirtyTiles=new Set();this.refreshBatch=null;this.refreshTimer=null;this.active=true;this.moving=false;this.preferredZ=SNOW_RESOLUTIONS.length-1
+  this.setTileLoadFunction(tile=>this.requestImage(tile));this.setKey(this.imageKey())
  }
  imageKey(){return `snow/${this.metric}/${this.minimumDepth}/${this.epoch}`}
- requestImage(tile,refresh){
-  const [z,x,y]=tile.tileCoord,key=tile.tileCoord.join('/'),epoch=this.epoch
-  this.requestTile({z,x,y,metric:this.metric,minimumDepth:this.minimumDepth,selection:epoch,includeSeasonLengths:true,refresh}).then(pixels=>{
-   if(epoch!==this.epoch){if(!refresh)tile.setState(TileState.EMPTY);return}
-   if(refresh&&this.nativeTiles.get(key)!==tile)return
-   const size=Math.sqrt(pixels.length/4)
-   const canvas=tile.getImage()??document.createElement('canvas')
-   if(canvas.width!==size||canvas.height!==size){canvas.width=size;canvas.height=size}
-   tile.seasonLengths=pixels.seasonLengths??null
-   canvas.getContext('2d').putImageData(new ImageData(pixels,size,size),0,0);tile.setImage(canvas);this.dispatchEvent('season-pixels')
-  }).catch(()=>{if(!refresh)tile.setState(TileState.ERROR)}).finally(()=>{
-   if(this.refreshes.get(key)===tile)this.refreshes.delete(key)
-   this.scheduleRefresh()
-  })
+ requestPixels(tile,refresh){
+  const [z,x,y]=tile.tileCoord
+  return this.requestTile({z,x,y,metric:this.metric,minimumDepth:this.minimumDepth,selection:this.epoch,includeSeasonLengths:true,refresh})
+ }
+ paint(tile,pixels){
+  const size=Math.sqrt(pixels.length/4)
+  const canvas=tile.getImage()??document.createElement('canvas')
+  if(canvas.width!==size||canvas.height!==size){canvas.width=size;canvas.height=size}
+  tile.seasonLengths=pixels.seasonLengths??null
+  canvas.getContext('2d').putImageData(new ImageData(pixels,size,size),0,0);tile.setImage(canvas)
+ }
+ requestImage(tile){
+  const epoch=this.epoch
+  this.requestPixels(tile,false).then(pixels=>{
+   if(epoch!==this.epoch){tile.setState(TileState.EMPTY);return}
+   this.paint(tile,pixels);this.dispatchEvent('season-pixels')
+  }).catch(()=>tile.setState(TileState.ERROR)).finally(()=>this.scheduleRefresh())
  }
 
  /** Read the numeric value of an already loaded native display pixel. No
@@ -88,7 +91,7 @@ export class SnowSeasonRasterSource extends TileImageSource{
  }
  invalidate(){
   clearTimeout(this.refreshTimer);this.refreshTimer=null
-  this.epoch++;this.nativeTiles.clear();this.dirtyTiles.clear();this.refreshes.clear();this.setKey(this.imageKey())
+  this.epoch++;this.nativeTiles.clear();this.dirtyTiles.clear();this.refreshBatch=null;this.setKey(this.imageKey())
  }
  chunksChanged(keys){
   for(const [key,tile] of this.nativeTiles){
@@ -99,18 +102,40 @@ export class SnowSeasonRasterSource extends TileImageSource{
   this.scheduleRefresh()
  }
  scheduleRefresh(){
-  if(!this.active||this.moving||this.refreshTimer||this.refreshes.size||![...this.dirtyTiles].some(key=>this.nativeTiles.get(key)?.getState()===TileState.LOADED&&!this.refreshes.has(key)&&this.inViewport(this.nativeTiles.get(key))))return
+  if(!this.active||this.moving||this.refreshTimer||this.refreshBatch||!this.dirtyTiles.size)return
+  if(![...this.dirtyTiles].some(key=>this.isVisibleAndLoaded(this.nativeTiles.get(key))))return
   this.refreshTimer=setTimeout(()=>{this.refreshTimer=null;this.refreshDirty()},250)
  }
+ isVisibleAndLoaded(tile){return tile?.getState()===TileState.LOADED&&this.inViewport(tile)}
  refreshDirty(){
-  if(!this.active||this.moving||this.refreshes.size)return
+  if(!this.active||this.moving||this.refreshBatch)return
   const keys=[...this.dirtyTiles].sort((a,b)=>Math.abs(Number(a.split('/')[0])-this.preferredZ)-Math.abs(Number(b.split('/')[0])-this.preferredZ))
+  const requests=[]
   for(const key of keys){
    const tile=this.nativeTiles.get(key)
    if(!tile){this.dirtyTiles.delete(key);continue}
-   if(tile.getState()!==TileState.LOADED||this.refreshes.has(key)||!this.inViewport(tile))continue
-   this.dirtyTiles.delete(key);this.refreshes.set(key,tile);this.requestImage(tile,true);return
+   if(!this.isVisibleAndLoaded(tile))continue
+   this.dirtyTiles.delete(key)
+   requests.push(this.requestPixels(tile,true).then(pixels=>({key,tile,pixels}),()=>null))
   }
+  if(!requests.length)return
+  const batch={results:null};this.refreshBatch=batch
+  Promise.all(requests).then(results=>{
+   if(this.refreshBatch!==batch)return
+   batch.results=results;this.publishRefresh()
+  })
+ }
+ publishRefresh(){
+  const batch=this.refreshBatch
+  if(!this.active||this.moving||!batch?.results)return
+  this.refreshBatch=null
+  let changed=false
+  for(const result of batch.results){
+   if(!result||this.nativeTiles.get(result.key)!==result.tile)continue
+   this.paint(result.tile,result.pixels);changed=true
+  }
+  if(changed)this.dispatchEvent('season-pixels')
+  this.scheduleRefresh()
  }
  inViewport(tile){
   if(this.viewport===undefined)return true
@@ -122,10 +147,10 @@ export class SnowSeasonRasterSource extends TileImageSource{
  setMoving(moving){
   this.moving=moving
   if(moving){clearTimeout(this.refreshTimer);this.refreshTimer=null}
-  else this.scheduleRefresh()
+  else{this.publishRefresh();this.scheduleRefresh()}
  }
- setActive(active){this.active=active;if(active)this.scheduleRefresh();else{clearTimeout(this.refreshTimer);this.refreshTimer=null}}
+ setActive(active){this.active=active;if(active){this.publishRefresh();this.scheduleRefresh()}else{clearTimeout(this.refreshTimer);this.refreshTimer=null}}
  setMetric(metric){if(this.metric!==metric){this.metric=metric;this.invalidate()}}
  setDepth(cm){depthIndex(cm);if(this.minimumDepth!==cm){this.minimumDepth=cm;this.invalidate()}}
- disposeInternal(){clearTimeout(this.refreshTimer);this.nativeTiles.clear();this.dirtyTiles.clear();super.disposeInternal()}
+ disposeInternal(){clearTimeout(this.refreshTimer);this.nativeTiles.clear();this.dirtyTiles.clear();this.refreshBatch=null;super.disposeInternal()}
 }

@@ -3,7 +3,7 @@ import proj4 from 'proj4'
 import {register} from 'ol/proj/proj4.js'
 import {get as getProjection,transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
-import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=snow-zoom-v1'
+import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=snow-coverage-v1'
 import {SNOW_EXTENT,cellKey} from '../snow-season/grid.js?v=snow-serial-v6'
 import {SnowSeasonEstimator} from '../snow-season/season-estimator.js?v=snow-serial-v6'
 import {SNOW_DEPTHS_CM} from '../snow-season/depths.js?v=snow-serial-v6'
@@ -25,7 +25,7 @@ export class SnowSeasonLayer{
   this.centerProjection=null
   this.source.on('season-pixels',()=>{if(this.layer.getVisible())map.render()})
   map.on('movestart',()=>this.source.setMoving(true))
-  this.createControls();map.on('moveend',()=>{this.source.setMoving(false);this.updateView();if(this.layer.getVisible())map.render()});map.on('change:view',()=>this.updateView());map.on('singleclick',event=>this.inspect(event.coordinate))
+  this.createControls();map.on('moveend',()=>{this.updateView();this.source.setMoving(false);if(this.layer.getVisible())map.render()});map.on('change:view',()=>this.updateView());map.on('singleclick',event=>this.inspect(event.coordinate))
   const selected=new URL(location.href).searchParams.get('snow')
   if(['1','length','start','end'].includes(selected)){this.toggle.checked=true;if(selected!=='1'){this.metric=selected;this.selector.value=selected}this.enable()}
   this.recovery=new SnowTabRecovery({resume:(force,options)=>this.resumeWorker(force,options),restart:()=>this.restartWorker(),flush:()=>this.worker?.postMessage({type:'flush'})})

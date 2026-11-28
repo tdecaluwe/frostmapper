@@ -254,8 +254,9 @@ the same tile share work, each receiving its own transferable pixel buffer.
 Visible tiles at the current display scale take priority over preload tiles.
 A changed depth/metric cancels obsolete queued and running renders.
 
-Each saved winter marks affected native tiles dirty. Refreshes are coalesced,
-run one at a time behind new tile requests, and start when the map is idle.
+Each saved winter marks affected native tiles dirty. The worker renders pending refreshes behind new tile requests. Visible cached
+zoom levels publish together when the map is idle, so they gain coverage at
+the same time.
 Reprojected tiles retain their source dependencies and update in place when
 drawn after movement. Other cached zoom levels stay available for zoom
 transitions. The worker applies the opacity bands before transferring the

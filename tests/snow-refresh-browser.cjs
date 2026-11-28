@@ -63,5 +63,40 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.evaluate(()=>new Promise(resolve=>map.getView().animate({resolution:100,duration:250},resolve)));
  await page.waitForFunction(()=>sample()[0]===90&&!source.moving);
  const result=await page.evaluate(()=>{clearInterval(monitor);return{frames:frames.length,blankFrames:frames.filter(p=>p[3]===0).length,last:sample(),refreshRequests:jobs.length}});
- assert.equal(result.blankFrames,0);assert.deepEqual(result.last,[90,120,150,255]);assert.deepEqual(errors,[]);console.log(JSON.stringify({...result,initialLoadSurvivedUpdate:true,coalescedRefresh:true,hiddenRefreshPaused:true,errors}));
+ const coverage=await page.evaluate(async()=>{
+  const {SnowSeasonRasterSource,get}=modules
+  const requests=[]
+  const source=new SnowSeasonRasterSource(data=>new Promise(resolve=>requests.push({data,resolve})))
+  const tiles=[4,3,2,1,0].map(z=>source.getTile(z,0,0,1,get('EPSG:32633')))
+  const wait=(predicate)=>new Promise(resolve=>{const timer=setInterval(()=>{if(predicate()){clearInterval(timer);resolve()}},10)})
+  const alpha=()=>tiles.map(tile=>tile.getImage().getContext('2d').getImageData(0,0,1,1).data[3])
+  let commits=0;source.on('season-pixels',()=>commits++)
+  for(const tile of tiles)tile.load()
+  for(const request of requests.splice(0))request.resolve(new Uint8ClampedArray(111*111*4))
+  await wait(()=>tiles.every(tile=>tile.getState()===2))
+  source.chunksChanged(['0/0'])
+  await wait(()=>requests.length===5)
+  const slow=requests.pop()
+  for(const request of requests.splice(0))request.resolve(pixels([30,60,90]))
+  await new Promise(resolve=>setTimeout(resolve,25))
+  const before=alpha(),count=commits
+  slow.resolve(pixels([30,60,90]))
+  await wait(()=>commits>count)
+  const after=alpha();source.dispose();return {before,after,commits:commits-count}
+ });
+ assert.deepEqual(coverage,{before:[0,0,0,0,0],after:[255,255,255,255,255],commits:1});
+ const fallbackRequests=[];
+ const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=1;return c.toDataURL().split(',')[1]}),'base64');
+ const tiles=async route=>{const host=new URL(route.request().url()).hostname;fallbackRequests.push(host);await route.fulfill({status:host==='tile.opentopomap.org'?502:200,contentType:host==='tile.opentopomap.org'?'text/plain':'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:host==='tile.opentopomap.org'?'Bad Gateway':png})};
+ await page.route('https://tile.opentopomap.org/**',tiles);
+ await page.route('https://backup.opentopomap.org/**',tiles);
+ const base=await page.evaluate(async()=>{
+  const [{createOpenTopoMap},{norway}]=await Promise.all([import('/src/map/layers/topographic-base.js'),import('/src/map/layers/national.js')])
+  const {get}=modules,mercator=get('EPSG:3857'),source=createOpenTopoMap(),tile=source.getTile(13,4271,2283,1,mercator)
+  const state=await new Promise(resolve=>{tile.addEventListener('change',()=>{if(tile.getState()>=2)resolve(tile.getState())});tile.load()})
+  return {state,norwayMax:(await norway()).getTileGrid().getMaxZoom()}
+ });
+ assert.deepEqual(fallbackRequests,['tile.opentopomap.org','backup.opentopomap.org']);
+ assert.deepEqual(base,{state:2,norwayMax:18});
+ assert.equal(result.blankFrames,0);assert.deepEqual(result.last,[90,120,150,255]);assert.deepEqual(errors,[]);console.log(JSON.stringify({...result,initialLoadSurvivedUpdate:true,coalescedRefresh:true,hiddenRefreshPaused:true,coverage,fallbackRequests,errors}));
  }finally{await browser.close();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);server.close();process.exitCode=1});
