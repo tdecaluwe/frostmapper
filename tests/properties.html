@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Property listings integration check</title>
+<link rel="stylesheet" href="/src/styles/main.css"><style>#layers{position:absolute;top:0;left:0;width:210px;z-index:3;background:white}</style>
+<script type="importmap">{"imports":{"ol/":"https://esm.sh/ol@10.6.1/","proj4":"https://esm.sh/proj4@2.19.10"}}</script>
+<div id="map"></div><div id="layers"></div>
+<script type="module">
+import Map from 'ol/Map.js';import View from 'ol/View.js';import proj4 from 'proj4';import {register} from 'ol/proj/proj4.js';import {fromLonLat,transform} from 'ol/proj.js';import TileLayer from 'ol/layer/Tile.js';import {SnowSeasonRasterSource} from '../src/map/snow-season/raster-source.js';import {PropertyListingsLayer} from '../src/map/layers/properties.js';
+proj4.defs('EPSG:32633','+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs');register(proj4);
+window.map=new Map({target:'map',view:new View({center:fromLonLat([7,62]),resolution:10})});window.snowCalls=[];
+const source=new SnowSeasonRasterSource(async data=>{snowCalls.push(data);const pixels=new Uint8ClampedArray(111*111*4).fill(255);pixels.seasonLengths=new Float32Array(111*111).fill(data.minimumDepth>=15?0:240);return pixels});
+const layer=new TileLayer({source,visible:false});map.addLayer(layer);window.testSnowLayer={source,layer,minimumDepth:0,toggle:{checked:false},enable(){layer.setVisible(this.toggle.checked);source.setActive(this.toggle.checked)},setMinimumDepth(cm){this.minimumDepth=cm;source.setDepth(cm)},sampleSeasonLength(coordinates){return source.sampleSeasonLength(transform(coordinates,'EPSG:4326','EPSG:32633'))}};
+const snowLayer=window.testSnowLayer;
+window.properties=new PropertyListingsLayer(map,{snowLayer,url:new URL('/feed.geojson.gz',location.href)});
+</script>

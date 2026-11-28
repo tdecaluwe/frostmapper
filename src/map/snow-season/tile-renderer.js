@@ -3,10 +3,11 @@ import {depthIndex} from './depths.js?v=snow-serial-v6'
 import {chunksForExtent,nativeCell,SNOW_RESOLUTIONS,displayTileExtent,inSnowDomain} from './chunk-grid.js?v=snow-serial-v6'
 import {snowColor} from './grid.js?v=snow-serial-v6'
 /** Worker-side aggregation; neither NVE fetching nor statistics enter OL's render loop. */
-export async function renderSnowTile(store,{z,x,y,metric,minimumDepth=0},{signal}={}){
+export async function renderSnowTile(store,{z,x,y,metric,minimumDepth=0,includeSeasonLengths=false},{signal}={}){
  depthIndex(minimumDepth)
  if(!Number.isInteger(z)||z<0||z>=SNOW_RESOLUTIONS.length||!Number.isInteger(x)||!Number.isInteger(y)||!['length','start','end'].includes(metric))throw new RangeError('Invalid snow display tile')
  const extent=displayTileExtent(z,x,y),resolution=SNOW_RESOLUTIONS[z],sums=new Float64Array(CHUNK_CELLS),counts=new Uint16Array(CHUNK_CELLS),scale=resolution/1000
+ const lengthSums=includeSeasonLengths?(metric==='length'?sums:new Float64Array(CHUNK_CELLS)):null,lengthCounts=includeSeasonLengths?(metric==='length'?counts:new Uint16Array(CHUNK_CELLS)):null
  let slice=performance.now()
  for(const {cx,cy} of chunksForExtent(extent)){
   signal?.throwIfAborted()
@@ -16,8 +17,10 @@ export async function renderSnowTile(store,{z,x,y,metric,minimumDepth=0},{signal
    if((index&63)===0&&performance.now()-slice>=4){await new Promise(resolve=>setTimeout(resolve,0));signal?.throwIfAborted();slice=performance.now()}
    if(!hasCell(chunk,index))continue
    const cell=nativeCell(cx,cy,index);if(!inSnowDomain(cell)||cell.x<extent[0]||cell.x>=extent[2]||cell.y<extent[1]||cell.y>=extent[3])continue
+   const col=Math.floor((cell.x-extent[0])/resolution),row=Math.floor((extent[3]-cell.y)/resolution),i=row*CHUNK_SIZE+col
+   if(includeSeasonLengths&&metric!=='length'){const days=store.value(chunk,index,'length',minimumDepth);if(Number.isFinite(days)){lengthSums[i]+=days;lengthCounts[i]++}}
    const value=store.value(chunk,index,metric,minimumDepth);if(value===null||!Number.isFinite(value))continue
-   const col=Math.floor((cell.x-extent[0])/resolution),row=Math.floor((extent[3]-cell.y)/resolution),i=row*CHUNK_SIZE+col;sums[i]+=value;counts[i]++
+   sums[i]+=value;counts[i]++
   }
  }
  const pixels=new Uint8ClampedArray(CHUNK_CELLS*4)
@@ -27,5 +30,6 @@ export async function renderSnowTile(store,{z,x,y,metric,minimumDepth=0},{signal
   const rgb=metric==='start'?snowColor({days:365-value},'length'):color
   pixels.set(rgb,i*4);pixels[i*4+3]=Math.max(1,Math.round(255*counts[i]/(scale*scale)))
  }
+ if(includeSeasonLengths){pixels.seasonLengths=new Float32Array(CHUNK_CELLS).fill(NaN);for(let i=0;i<CHUNK_CELLS;i++)if(lengthCounts[i])pixels.seasonLengths[i]=lengthSums[i]/lengthCounts[i]}
  signal?.throwIfAborted();return pixels
 }

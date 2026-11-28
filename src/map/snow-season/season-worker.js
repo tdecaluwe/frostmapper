@@ -6,9 +6,9 @@ import {SnowChunkCollector} from './chunk-collector.js?v=snow-serial-v6'
 import {snowDownloadGate} from './download-gate.js?v=snow-serial-v6'
 import {chunksForExtent} from './chunk-grid.js?v=snow-serial-v6'
 import {SnowCollectionQueue} from './collection-queue.js?v=snow-serial-v6'
-import {renderSnowTile} from './tile-renderer.js?v=snow-serial-v6'
+import {renderSnowTile} from './tile-renderer.js?v=properties-pixels-v1'
 import {displayTileExtent,SNOW_RESOLUTIONS} from './chunk-grid.js?v=snow-serial-v6'
-import {SnowRenderQueue} from './render-queue.js?v=snow-serial-v6'
+import {SnowRenderQueue} from './render-queue.js?v=properties-pixels-v1'
 const FETCH_CONCURRENCY=1
 const estimator=new SnowSeasonEstimator(),cohort=estimator.cohort,pool=new SnowArchiveRequestPool({concurrency:FETCH_CONCURRENCY,onChange:()=>progress()}),source=new SnowArchiveSource({pool,depthBands:true})
 const queue=new SnowCollectionQueue(),loading=new Map(),areas=new Map(),calculating=new Set(),changedChunks=new Set();let visibleChunks=new Set()
@@ -71,7 +71,7 @@ onmessage=async({data})=>{
   if(data.type==='inspect'){const value=await store.get(data.key,data.minimumDepth??0);postMessage({type:'inspection',id:data.id,value});return}
   if(data.type==='render'){
    const pixels=await renders.request(data)
-   postMessage({type:'tile',id:data.id,pixels},[pixels.buffer]);return
+   const seasonLengths=pixels.seasonLengths;postMessage({type:'tile',id:data.id,pixels,seasonLengths},[pixels.buffer,...(seasonLengths?[seasonLengths.buffer]:[])]);return
   }
  }catch(error){postMessage({type:'request-error',id:data.id,message:error.message||String(error)})}
 }

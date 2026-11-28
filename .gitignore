@@ -1,0 +1,4 @@
+.cache/
+properties.d/
+_site/
+data/properties.geojson*

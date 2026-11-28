@@ -51,8 +51,11 @@ addSkiTrek(map)
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=storage-usage-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=snow-serial-v6'
-addSnowSeasonLayer(map)
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=properties-pixels-v1'
+const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=cadastre-v1'
-addCadastreLayer(map)
+const cadastre=addCadastreLayer(map)
+
+import {addPropertyListings} from './map/layers/properties.js?v=properties-pixels-v1'
+addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

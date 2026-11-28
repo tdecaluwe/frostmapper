@@ -12,7 +12,7 @@ export class SnowRenderQueue{
     this.jobs.delete(key);job.controller?.abort(cancelled());for(const waiter of job.waiters)waiter.reject(cancelled());job.waiters=[]
    }
   }
-  const key=`${selection}/${data.metric}/${data.minimumDepth??0}/${data.z}/${data.x}/${data.y}`
+  const key=`${selection}/${data.metric}/${data.minimumDepth??0}/${data.z}/${data.x}/${data.y}/${Boolean(data.includeSeasonLengths)}`
   let job=this.jobs.get(key)
   if(!job){job={key,data,selection,waiters:[],controller:null,preempted:false};this.jobs.set(key,job)}
   const promise=new Promise((resolve,reject)=>job.waiters.push({resolve,reject}))
@@ -29,7 +29,7 @@ export class SnowRenderQueue{
   this.active=next;next.preempted=false;next.controller=new AbortController()
   Promise.resolve().then(()=>this.render(next.data,{signal:next.controller.signal})).then(pixels=>{
    if(next.controller.signal.aborted)throw next.controller.signal.reason
-   this.jobs.delete(next.key);for(let i=0;i<next.waiters.length;i++)next.waiters[i].resolve(i===next.waiters.length-1?pixels:pixels.slice());next.waiters=[]
+   this.jobs.delete(next.key);for(let i=0;i<next.waiters.length;i++){const value=i===next.waiters.length-1?pixels:pixels.slice();if(value!==pixels&&pixels.seasonLengths)value.seasonLengths=pixels.seasonLengths.slice();next.waiters[i].resolve(value)};next.waiters=[]
   }).catch(error=>{
    if(next.preempted&&next.selection===this.selection&&next.waiters.length)return
    this.jobs.delete(next.key);for(const waiter of next.waiters)waiter.reject(error);next.waiters=[]

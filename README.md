@@ -32,3 +32,10 @@ Enable “Norway · Property boundaries” for Kartverket's prerendered cadastra
 Tap a parcel to fetch its full polygon and public attributes, highlight it and open
 a details sheet. Parcel geometry is fetched only on selection and cached for the
 session. The selection survives projection changes; disabling the layer clears it.
+
+“Property listings · FINN” loads a deployment-only GeoJSON feed with clustered,
+clickable properties. Its own filters select minimum plot size (1–1000 ha on a
+logarithmic slider), snow-season days and snow-depth threshold. Snow filtering reads the existing
+snow-season layer’s loaded numeric tile pixels. The scheduled source →
+`properties.d/` → merged feed → Pages artifact pipeline is described in
+[the property-listing notes](docs/property-listings.md).

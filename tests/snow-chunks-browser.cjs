@@ -35,6 +35,7 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.locator('#snow-season-toggle').uncheck();const hiddenCalls=calls.length,hiddenStatus=await page.locator('#snow-season-status').textContent();await page.waitForTimeout(600);assert.ok(calls.length>hiddenCalls||await page.locator('#snow-season-status').textContent()!==hiddenStatus);await page.locator('#snow-season-toggle').check();
  await page.waitForFunction(async()=>Boolean((await window.snow.request('inspect',{key:'575/7349'}))?.days));
  const inspected=await page.evaluate(()=>window.snow.request('inspect',{key:'575/7349'}));assert.equal(inspected.days,365.25);assert.equal(inspected.start,'09-01');
+ const sampled=await page.evaluate(async()=>{const {transform}=await import('/modules/ol/proj.js');return window.snow.sampleSeasonLength(transform([575500,7349500],'EPSG:32633','EPSG:4326'))});assert.equal(sampled.days,365.25);assert.equal(sampled.resolution,1000);
  // Inspection bypasses a large pending coarse render and should not flash a
  // loading message for an already-cached cell.
  const responsiveness=await page.evaluate(async()=>{
@@ -63,6 +64,7 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.locator('#snow-season-depth').evaluate(el=>{el.value='20';el.dispatchEvent(new Event('input',{bubbles:true}))});
  assert.equal(await page.locator('.snow-season-depth-label output').textContent(),'≥ 20 cm');
  const high=await page.evaluate(()=>window.snow.request('inspect',{key:'575/7349',minimumDepth:20}));assert.equal(high.days,0);
+ await page.waitForFunction(async()=>{const {transform}=await import('/modules/ol/proj.js');return window.snow.sampleSeasonLength(transform([575500,7349500],'EPSG:32633','EPSG:4326'))?.days===0});
  await page.waitForFunction(()=>{const p=window.sampleSnowPixel();return p?.[0]>240&&p[1]>240&&p[2]>180&&p[3]>0});
  assert.equal(await page.evaluate(()=>window.snow.source.minimumDepth),20);
  const afterDepth=await page.evaluate(()=>window.sampleSnowPixel());

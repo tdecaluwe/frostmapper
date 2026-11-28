@@ -3,7 +3,7 @@ import proj4 from 'proj4'
 import {register} from 'ol/proj/proj4.js'
 import {get as getProjection,transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
-import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=snow-serial-v6'
+import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=properties-pixels-v1'
 import {SNOW_EXTENT,cellKey} from '../snow-season/grid.js?v=snow-serial-v6'
 import {SnowSeasonEstimator} from '../snow-season/season-estimator.js?v=snow-serial-v6'
 import {SNOW_DEPTHS_CM} from '../snow-season/depths.js?v=snow-serial-v6'
@@ -46,13 +46,18 @@ export class SnowSeasonLayer{
   const cohort=new SnowSeasonEstimator().cohort,note=document.createElement('small');note.className='snow-season-note';note.textContent=`NVE · 1 km · ${cohort.firstEndYear}–${cohort.lastEndYear} winters. 95% per endpoint.`;panel.append(note)
   root.append(status,retry,panel);document.querySelector('#layers').append(root)
   Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,retry,depth,depthOutput})
-  depth.addEventListener('input',()=>{
-   this.minimumDepth=Number(depth.value);this.cancelInspection();this.readout.hidden=true
-   try{localStorage.setItem('frostmapper.snowMinimumDepthCm',String(this.minimumDepth))}catch{}
-   this.updateDepthLabel();this.redraw()
-  })
+  depth.addEventListener('input',()=>this.setMinimumDepth(Number(depth.value)))
   toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>this.updateView(true))
   this.updateLegend();this.updateDepthLabel()
+ }
+ setMinimumDepth(cm){
+  if(!SNOW_DEPTHS_CM.includes(cm))throw new RangeError('Invalid snow depth')
+  this.minimumDepth=cm;this.depth.value=String(cm);this.cancelInspection();this.readout.hidden=true
+  try{localStorage.setItem('frostmapper.snowMinimumDepthCm',String(cm))}catch{}
+  this.updateDepthLabel();this.redraw()
+ }
+ sampleSeasonLength(lonlat){
+  try{return this.source.sampleSeasonLength(transform(lonlat,'EPSG:4326','EPSG:32633'))}catch{return null}
  }
  updateDepthLabel(){const text=this.minimumDepth?`≥ ${this.minimumDepth} cm`:'> 0 cm';this.depthOutput.value=text;this.depth.setAttribute('aria-valuetext',text)}
  updateLegend(){
@@ -81,13 +86,13 @@ export class SnowSeasonLayer{
  }
  ensureWorker(){
   if(this.worker)return true
-  try{this.worker=new Worker(new URL('../snow-season/season-worker.js?v=snow-serial-v6',import.meta.url),{type:'module'})}catch{this.status.dataset.state='error';this.status.textContent='Snow worker unavailable';this.retry.hidden=false;return false}
+  try{this.worker=new Worker(new URL('../snow-season/season-worker.js?v=properties-pixels-v1',import.meta.url),{type:'module'})}catch{this.status.dataset.state='error';this.status.textContent='Snow worker unavailable';this.retry.hidden=false;return false}
   const worker=this.worker
   worker.onmessage=({data})=>{
    if(this.worker!==worker)return
    if(data.id&&this.requests.has(data.id)){
     const pending=this.requests.get(data.id);this.requests.delete(data.id)
-    if(data.type==='request-error')pending.reject(new Error(data.message));else pending.resolve(data.type==='tile'?data.pixels:data.value)
+    if(data.type==='request-error')pending.reject(new Error(data.message));else{if(data.type==='tile'&&data.seasonLengths)data.pixels.seasonLengths=data.seasonLengths;pending.resolve(data.type==='tile'?data.pixels:data.value)}
     return
    }
    if(data.type==='chunks')this.source.chunksChanged(data.keys)

@@ -1,0 +1,97 @@
+name: Property data and Pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      detail_limit:
+        description: 'Maximum listings to enrich this run (cached entries are reused)'
+        default: '250'
+        type: string
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages-properties
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate data pipeline
+        run: node --test tests/properties-node.mjs
+      - name: Restore source state
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/properties
+          key: properties-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: properties-v1-
+      - name: Prepare static files
+        run: |
+          mkdir -p _site properties.d
+          cp -r src data index.html _site/
+          touch _site/.nojekyll
+      - name: Collect property sources
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_LIMIT: ${{ inputs.detail_limit }}
+        run: |
+          if [ "$EVENT_NAME" = push ] && [ -s .cache/properties/finn-source.geojson ]; then
+            cp .cache/properties/finn-source.geojson properties.d/finn.geojson
+          else
+            if [ "$EVENT_NAME" = schedule ]; then
+              export FINN_DETAIL_LIMIT=600
+            elif [ "$EVENT_NAME" = push ]; then
+              export FINN_DETAIL_LIMIT=25
+            else
+              export FINN_DETAIL_LIMIT="${REQUESTED_LIMIT:-250}"
+            fi
+            if ! node tools/finn/collect.mjs; then
+              if [ -s .cache/properties/finn-source.geojson ]; then
+                echo '::warning::FINN refresh failed; retaining the last complete source snapshot'
+                cp .cache/properties/finn-source.geojson properties.d/finn.geojson
+              else
+                exit 1
+              fi
+            fi
+          fi
+      - name: Merge sources and remove temporary files
+        run: node tools/properties-merge.mjs
+      - name: Save source state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/properties
+          key: properties-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    timeout-minutes: 20
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Wait for automatic branch deployment if necessary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/wait-for-branch-pages.mjs
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

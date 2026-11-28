@@ -24,11 +24,12 @@ export class SnowSeasonRasterSource extends TileImageSource{
  imageKey(){return `snow/${this.metric}/${this.minimumDepth}/${this.epoch}/${this.revision}`}
  requestImage(tile,refresh){
   const [z,x,y]=tile.tileCoord,key=tile.tileCoord.join('/'),epoch=this.epoch
-  this.requestTile({z,x,y,metric:this.metric,minimumDepth:this.minimumDepth,selection:epoch}).then(pixels=>{
+  this.requestTile({z,x,y,metric:this.metric,minimumDepth:this.minimumDepth,selection:epoch,includeSeasonLengths:true}).then(pixels=>{
    if(epoch!==this.epoch){if(!refresh)tile.setState(TileState.EMPTY);return}
    if(refresh&&this.nativeTiles.get(key)!==tile)return
    const canvas=tile.getImage()??document.createElement('canvas');canvas.width=CHUNK_SIZE;canvas.height=CHUNK_SIZE
-   canvas.getContext('2d').putImageData(new ImageData(pixels,CHUNK_SIZE,CHUNK_SIZE),0,0);tile.setImage(canvas)
+   tile.seasonLengths=pixels.seasonLengths??null
+   canvas.getContext('2d').putImageData(new ImageData(pixels,CHUNK_SIZE,CHUNK_SIZE),0,0);tile.setImage(canvas);this.dispatchEvent('season-pixels')
    // Reprojection canvases need a new source key, but only after their native
    // images are ready. Until then OL can keep drawing the previous revision.
    if(refresh&&!this.publishTimer)this.publishTimer=setTimeout(()=>{this.publishTimer=null;this.revision++;this.setKey(this.imageKey())},0)
@@ -36,6 +37,21 @@ export class SnowSeasonRasterSource extends TileImageSource{
    if(this.refreshes.get(key)===tile)this.refreshes.delete(key)
    this.scheduleRefresh()
   })
+ }
+
+ /** Read the numeric value of an already loaded native display pixel. No
+  * fetching, worker RPC, colour inversion or separate tile cache. */
+ sampleSeasonLength(coordinate){
+  if(!this.nativeTiles.size||!coordinate.every(Number.isFinite))return null
+  for(let z=SNOW_RESOLUTIONS.length-1;z>=0;z--){
+   const coord=this.getTileGrid().getTileCoordForCoordAndZ(coordinate,z),tile=this.nativeTiles.get(coord.join('/'))
+   if(!tile||tile.getState()!==TileState.LOADED||!tile.seasonLengths)continue
+   const e=displayTileExtent(...coord),resolution=SNOW_RESOLUTIONS[z],col=Math.floor((coordinate[0]-e[0])/resolution),row=Math.floor((e[3]-coordinate[1])/resolution)
+   if(col<0||col>=CHUNK_SIZE||row<0||row>=CHUNK_SIZE)continue
+   const days=tile.seasonLengths[row*CHUNK_SIZE+col]
+   if(Number.isFinite(days))return {days,resolution,minimumDepth:this.minimumDepth,status:'tile'}
+  }
+  return null
  }
 
  getTileInternal(z,x,y,pixelRatio,projection){
