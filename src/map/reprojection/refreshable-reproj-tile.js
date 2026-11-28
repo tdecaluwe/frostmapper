@@ -1,0 +1,61 @@
+import ReprojTile from 'ol/reproj/Tile.js'
+import TileState from 'ol/TileState.js'
+import {releaseCanvas} from 'ol/dom.js'
+import {canvasPool} from 'ol/reproj.js'
+const recycle=canvas=>{if(canvas){releaseCanvas(canvas.getContext('2d'));canvasPool.push(canvas)}}
+
+/** Adds stale-image refreshes to OL's load-once reprojection lifecycle.
+ * The private sourceTiles_/canvas_/reproject_ contract is pinned to OL 10.6.1. */
+export function RefreshableReprojection(Base){
+ return class extends Base{
+  constructor(...args){
+   super(...args)
+   this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null
+   this.dependencyChanged=()=>{this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
+   for(const {tile} of this.dependencies)tile.addEventListener('change',this.dependencyChanged)
+  }
+  attachRefreshQueue(queue){this.refreshQueue=queue;this.refreshGeneration=queue.generation}
+  reproject_(){
+   const previous=this.canvas_,version=this.sourceVersion
+   this.sourceTiles_=this.dependencies.slice()
+   super.reproject_()
+   if(this.state===TileState.LOADED){
+    this.preparedVersion=version
+    if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}
+    if(previous&&previous!==this.publishedImage&&previous!==this.canvas_)recycle(previous)
+   }
+  }
+  needsRefresh(){return this.state===TileState.LOADED&&this.sourceVersion!==this.preparedVersion&&this.sourceVersion!==this.failedVersion}
+  getImage(){
+   const image=this.publishedImage??super.getImage()
+   if(image&&this.needsRefresh())this.refreshQueue?.enqueue(this)
+   return image
+  }
+  prepareRefresh(){
+   if(!this.needsRefresh())return false
+   try{
+    this.reproject_()
+    if(this.state!==TileState.LOADED)throw new Error('Reprojection has no loaded source images')
+    return this.canvas_!==this.publishedImage
+   }catch(error){
+    this.discardRefresh();this.state=TileState.LOADED;this.failedVersion=this.sourceVersion;throw error
+   }
+  }
+  get stagedBytes(){return this.canvas_&&this.canvas_!==this.publishedImage?this.canvas_.width*this.canvas_.height*4:0}
+  publishRefresh(){
+   if(this.canvas_===this.publishedImage)return false
+   const previous=this.publishedImage;this.publishedImage=this.canvas_;this.publishedVersion=this.preparedVersion
+   recycle(previous);this.changed();return true
+  }
+  discardRefresh(){
+   if(this.canvas_!==this.publishedImage)recycle(this.canvas_)
+   this.canvas_=this.publishedImage;this.preparedVersion=this.publishedVersion
+  }
+  release(){
+   for(const {tile} of this.dependencies)tile.removeEventListener('change',this.dependencyChanged)
+   this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[]
+   super.release();this.publishedImage=null
+  }
+ }
+}
+export class RefreshableReprojTile extends RefreshableReprojection(ReprojTile){}

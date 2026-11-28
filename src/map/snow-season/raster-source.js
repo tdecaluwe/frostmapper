@@ -2,8 +2,7 @@ import TileImageSource from 'ol/source/TileImage.js'
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
-import {releaseCanvas} from 'ol/dom.js'
-import {canvasPool} from 'ol/reproj.js'
+import {RefreshableTileSource} from '../reprojection/refreshable-tile-source.js?v=queued-reprojection-v1'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {depthIndex} from './depths.js?v=snow-serial-v6'
 import {CHUNK_SIZE} from './chunk-codec.js?v=snow-serial-v6'
@@ -16,7 +15,7 @@ class SnowCanvasTile extends Tile{
  setImage(canvas){this.image=canvas;this.imageRevision++;this.setState(TileState.LOADED)}
 }
 /** 111x111 display tiles at 16/8/4/2/1 km per pixel, derived from cached chunks. */
-export class SnowSeasonRasterSource extends TileImageSource{
+export class SnowSeasonRasterSource extends RefreshableTileSource(TileImageSource){
  constructor(requestTile){
   super({projection:'EPSG:32633',tileGrid:new TileGrid({extent:SNOW_EXTENT,origin:[SNOW_EXTENT[0],SNOW_EXTENT[3]],tileSize:CHUNK_SIZE,resolutions:SNOW_RESOLUTIONS}),tileClass:SnowCanvasTile,wrapX:false,interpolate:false,transition:0,tileUrlFunction:coord=>coord.join('/'),attributions:'Snow season estimates: Frostmapper · <a href="https://www.senorge.no/">NVE seNorge</a> (NLOD)'})
   this.requestTile=requestTile;this.metric='length';this.minimumDepth=0;this.nativeTiles=new Map();this.epoch=0
@@ -58,30 +57,6 @@ export class SnowSeasonRasterSource extends TileImageSource{
   return null
  }
 
- getTile(z,x,y,pixelRatio,projection){
-  const tile=super.getTile(z,x,y,pixelRatio,projection),sources=tile.sourceTiles_?.slice()
-  if(!sources?.length)return tile
-  // OpenLayers 10.6.1 drops the dependency list after reprojection. Retain it
-  // locally so a visible tile can refresh in place without invalidating the cache.
-  const reproject=tile.reproject_.bind(tile),getImage=tile.getImage.bind(tile)
-  let revisions=[]
-  tile.reproject_=()=>{
-   tile.sourceTiles_=sources.slice()
-   const previous=getImage()
-   revisions=sources.map(({tile:source})=>source.imageRevision)
-   reproject()
-   if(previous&&previous!==getImage()){
-    releaseCanvas(previous.getContext('2d'));canvasPool.push(previous)
-   }
-  }
-  tile.getImage=()=>{
-   const current=getImage()
-   if(current&&!this.moving&&sources.some(({tile:source},i)=>source.imageRevision!==revisions[i]))tile.reproject_()
-   return getImage()
-  }
-  return tile
- }
-
  getTileInternal(z,x,y,pixelRatio,projection){
   const key=`${z}/${x}/${y}`
   if(this.nativeTiles.has(key)){const tile=this.nativeTiles.get(key);this.nativeTiles.delete(key);this.nativeTiles.set(key,tile);return tile}
@@ -91,6 +66,7 @@ export class SnowSeasonRasterSource extends TileImageSource{
  }
  invalidate(){
   clearTimeout(this.refreshTimer);this.refreshTimer=null
+  this.reprojectionRefreshQueue.reset()
   this.epoch++;this.nativeTiles.clear();this.dirtyTiles.clear();this.refreshBatch=null;this.setKey(this.imageKey())
  }
  chunksChanged(keys){
@@ -145,11 +121,11 @@ export class SnowSeasonRasterSource extends TileImageSource{
  }
  setViewport(extent,resolution){this.viewport=extent;if(Number.isFinite(resolution)&&resolution>0)this.preferredZ=this.getTileGrid().getZForResolution(resolution);this.scheduleRefresh()}
  setMoving(moving){
-  this.moving=moving
+  this.moving=moving;this.reprojectionRefreshQueue.setPaused(moving)
   if(moving){clearTimeout(this.refreshTimer);this.refreshTimer=null}
   else{this.publishRefresh();this.scheduleRefresh()}
  }
- setActive(active){this.active=active;if(active){this.publishRefresh();this.scheduleRefresh()}else{clearTimeout(this.refreshTimer);this.refreshTimer=null}}
+ setActive(active){this.active=active;this.reprojectionRefreshQueue.setEnabled(active);if(active){this.publishRefresh();this.scheduleRefresh()}else{clearTimeout(this.refreshTimer);this.refreshTimer=null}}
  setMetric(metric){if(this.metric!==metric){this.metric=metric;this.invalidate()}}
  setDepth(cm){depthIndex(cm);if(this.minimumDepth!==cm){this.minimumDepth=cm;this.invalidate()}}
  disposeInternal(){clearTimeout(this.refreshTimer);this.nativeTiles.clear();this.dirtyTiles.clear();this.refreshBatch=null;super.disposeInternal()}

@@ -34,12 +34,17 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.evaluate(()=>{source.dispose();const {SnowSeasonRasterSource,Map,View,TileLayer,get,transform}=modules;window.held=[];window.hold=false;window.color=[30,60,90];window.frames=[];
   window.source=new SnowSeasonRasterSource(data=>hold?new Promise(resolve=>held.push(resolve)):Promise.resolve(pixels(color)));
   window.map=new Map({target:'map',layers:[new TileLayer({source,preload:0})],view:new View({projection:'EPSG:3857',center:transform([-24500,7949500],'EPSG:32633','EPSG:3857'),resolution:100})});
-  source.on('season-pixels',()=>map.render());
+  source.on(['season-pixels','reprojection-pixels'],()=>map.render());
   map.on('movestart',()=>source.setMoving(true));
   map.on('moveend',()=>{source.setMoving(false);map.render()});
-  window.reprojectionCreations=0;
+  window.reprojectionCreations=0;window.refreshCalls=0;window.refreshCallsInFrame=0;window.inFrame=false;
+  const renderer=map.renderer_,draw=renderer.renderFrame.bind(renderer);renderer.renderFrame=(...args)=>{inFrame=true;try{return draw(...args)}finally{inFrame=false}};
   const getTile=source.getTile.bind(source);
-  source.getTile=(...args)=>{reprojectionCreations++;return getTile(...args)};
+  source.getTile=(...args)=>{reprojectionCreations++;const tile=getTile(...args);
+   if(tile.reproject_){
+    if(Object.hasOwn(tile,'getImage')||Object.hasOwn(tile,'reproject_'))throw Error('Production tile methods must live on the class');
+    const reproject=tile.reproject_.bind(tile);tile.reproject_=()=>{refreshCalls++;if(inFrame)refreshCallsInFrame++;return reproject()};
+   }return tile};
   window.sample=()=>{const c=document.querySelector('#map canvas');return c?Array.from(c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data):[0,0,0,0]};
  });
  await page.waitForFunction(()=>sample()[3]===255);
@@ -62,6 +67,8 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.waitForFunction(()=>sample()[0]===90&&!source.moving);
  await page.evaluate(()=>new Promise(resolve=>map.getView().animate({resolution:100,duration:250},resolve)));
  await page.waitForFunction(()=>sample()[0]===90&&!source.moving);
+ assert.equal(await page.evaluate(()=>refreshCallsInFrame),0,'reprojection stays outside map draw frames');
+ assert.ok(await page.evaluate(()=>refreshCalls)>0);
  const result=await page.evaluate(()=>{clearInterval(monitor);return{frames:frames.length,blankFrames:frames.filter(p=>p[3]===0).length,last:sample(),refreshRequests:jobs.length}});
  const coverage=await page.evaluate(async()=>{
   const {SnowSeasonRasterSource,get}=modules
@@ -85,6 +92,21 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
   const after=alpha();source.dispose();return {before,after,commits:commits-count}
  });
  assert.deepEqual(coverage,{before:[0,0,0,0,0],after:[255,255,255,255,255],commits:1});
+ const lifecycle=await page.evaluate(async()=>{
+  const {SnowSeasonRasterSource,get,transform}=modules
+  const source=new SnowSeasonRasterSource(()=>Promise.resolve(pixels([10,20,30])))
+  const projection=get('EPSG:3857'),grid=source.getTileGridForProjection(projection)
+  const coord=grid.getTileCoordForCoordAndResolution(transform([120500,6908500],'EPSG:32633',projection),100)
+  const tile=source.getTile(...coord,1,projection);tile.load()
+  await new Promise(resolve=>{if(tile.getState()===2)resolve();else tile.addEventListener('change',()=>{if(tile.getState()===2)resolve()})})
+  const old=tile.getImage(),dependency=tile.dependencies[0].tile
+  dependency.changed();tile.prepareRefresh();const pending=tile.canvas_
+  const staged=tile.getImage()===old&&pending!==old
+  tile.release();const version=tile.sourceVersion;dependency.changed()
+  const result={staged,canvasesReleased:old.width===1&&pending.width===1,listenerRemoved:tile.sourceVersion===version,queueRemoved:!source.reprojectionRefreshQueue.jobs.has(tile)}
+  source.dispose();return result
+ });
+ assert.deepEqual(lifecycle,{staged:true,canvasesReleased:true,listenerRemoved:true,queueRemoved:true});
  const fallbackRequests=[];
  const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=1;return c.toDataURL().split(',')[1]}),'base64');
  const tiles=async route=>{const host=new URL(route.request().url()).hostname;fallbackRequests.push(host);await route.fulfill({status:host==='tile.opentopomap.org'?502:200,contentType:host==='tile.opentopomap.org'?'text/plain':'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:host==='tile.opentopomap.org'?'Bad Gateway':png})};

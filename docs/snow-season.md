@@ -258,7 +258,19 @@ Each saved winter marks affected native tiles dirty. The worker renders pending 
 zoom levels publish together when the map is idle, so they gain coverage at
 the same time.
 Reprojected tiles retain their source dependencies and update in place when
-drawn after movement. Other cached zoom levels stay available for zoom
+drawn after movement. `getImage()` returns the previous image and only queues
+a refresh; it never draws a replacement synchronously. The reusable
+`RefreshableTileSource` / `RefreshableReprojection` mixins retain dependencies
+and run refreshes in cooperative tasks with a 4 ms budget between tiles.
+A single OL reprojection cannot be interrupted, so one tile may exceed that
+budget. Prepared canvases publish together when the queue empties, or earlier
+at 32 MiB of staging memory (with up to one tile of overshoot). This cap
+excludes existing images and OL’s stitch canvases. Pausing, hiding or disposing
+cancels pending work and releases staged canvases. Configuration changes
+reject queued tiles from the old generation. The source adapter mirrors the
+ReprojTile construction in pinned OL 10.6.1; triangulation and initial loading
+remain inherited. A `reprojection-pixels` event requests the next frame without
+invalidating the renderer cache. Other cached zoom levels stay available for zoom
 transitions. The worker applies the opacity bands before transferring the
 finished pixels. Hidden and off-viewport refreshes wait until needed.
 Background collection continues independently.
@@ -354,3 +366,16 @@ stalled-window checkpoints, abortable retry delays and hidden-tab watchdogs.
 annual checkpoint recovery and concurrent collectors. `tests/snow-download-browser.cjs`
 uses two real tabs/workers to verify a maximum of one concurrent download,
 persistent cooldown after the owner closes, and lock release on worker termination.
+
+
+The cooperative refresh regression is covered by
+`node --test tests/tile-refresh-queue-node.mjs` and the browser check above,
+including staged-canvas cleanup and dependency listener removal on release.
+`tests/snow-refresh-performance.cjs` compares against commit `405eb18` with
+synthetic pixels at 1920×1080 CSS pixels, DPR 2. A controlled Chromium run
+performed 66 refresh reprojections in both versions: draw-frame reprojections
+fell from 66 to zero, and the longest draw frame from 27.9 ms to 1.3 ms.
+Total reprojection CPU time increased from 15.3 ms to 38.0 ms in that run;
+staging keeps old canvases alive and reduces immediate canvas-pool reuse.
+This is a scheduling improvement, not a claim of lower total rendering cost.
+Timings vary by browser and hardware; initial tile loading is unchanged.
