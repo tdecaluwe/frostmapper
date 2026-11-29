@@ -64,6 +64,7 @@ const server=http.createServer((req,res)=>{
    phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
    return {atlasMs:Math.round(atlasMs),phases};
   });
+  if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}-${run}.png`});
   console.log(JSON.stringify({run,requests,errors:errors.slice(0,5),...result},null,1));
   await page.close();
  }}finally{await browser.close();await new Promise(r=>server.close(r))}
