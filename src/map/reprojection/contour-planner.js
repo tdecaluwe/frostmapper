@@ -1,6 +1,6 @@
 import {get} from 'ol/proj.js'
 import {ContourAtlas} from './contour-atlas-index.js?v=progressive-reproj-v1'
-import {BandMaskPlanner} from './band-mask.js?v=fast-masks-v1'
+import {BandMaskPlanner} from './band-mask.js?v=shared-masks-v1'
 import {DistortionField} from './distortion.js?v=atlas-fast-v2'
 
 // Plans contour band masks synchronously, on demand, while a tile is built.
@@ -12,7 +12,7 @@ import {DistortionField} from './distortion.js?v=atlas-fast-v2'
 // ordinary reprojection for that tile.
 export class ContourPlanner {
  constructor({cacheSize=8192,maxDepth=4,planner=new BandMaskPlanner()}={}){
-  this.cache=new Map();this.atlases=new Map();this.fields=new Map();this.cacheSize=cacheSize;this.maxDepth=maxDepth;this.planner=planner
+  this.cache=new Map();this.ranges=new Map();this.atlases=new Map();this.fields=new Map();this.cacheSize=cacheSize;this.maxDepth=maxDepth;this.planner=planner
  }
  register(id,data){
   this.atlases.set(id,new ContourAtlas(data))
@@ -42,8 +42,8 @@ export class ContourPlanner {
   const atSource=atlas.data.coordinateProjection===atlas.data.source,distortionAt=point=>atSource?field.atSource(point):field.at(point)
   const [left,bottom,right,top]=extent
   const valueAt=(x,y)=>distortionAt([left+x/width*(right-left),top-y/height*(top-bottom)])
-  const spans=this.planner.plan(atlas,extent,width,height,anchorFor(distortionAt,extent,width,height,atlas.steps||atlas.data.steps||1),{minimumStep,valueAt})
-  if(spans)return pack(spans)
+  const spans=this.planner.planPacked(atlas,extent,width,height,anchorFor(distortionAt,extent,width,height,atlas.steps||atlas.data.steps||1),{minimumStep,valueAt})
+  if(spans)return spans
   const children=depth<this.maxDepth?makeChildren?.():null
   if(!children?.length)return null
   const packed=[]
@@ -54,6 +54,20 @@ export class ContourPlanner {
    for(let i=0;i<part.length;i+=4)packed.push(part[i]+dx,part[i+1]+dy,part[i+2],part[i+3])
   }
   return Int32Array.from(packed)
+ }
+ /** Bands present in `request.extent` as [min,max] (see BandMaskPlanner.bandRange), cached. */
+ bandRange(id,key,{extent,width,height,minimumStep=-Infinity}){
+  const fullKey=`${id}|${key}`
+  if(this.ranges.has(fullKey)){const range=this.ranges.get(fullKey);this.ranges.delete(fullKey);this.ranges.set(fullKey,range);return range}
+  const atlas=this.atlases.get(id),field=atlas&&this.fields.get(`${atlas.data.target}|${atlas.data.source}`)
+  let range=null
+  if(atlas&&field){
+   const atSource=atlas.data.coordinateProjection===atlas.data.source,distortionAt=point=>atSource?field.atSource(point):field.at(point)
+   try{range=this.planner.bandRange(atlas,extent,width,height,anchorFor(distortionAt,extent,width,height,atlas.steps||atlas.data.steps||1),{minimumStep})}catch(error){console.error('Contour band range failed:',error)}
+  }
+  this.ranges.set(fullKey,range)
+  while(this.ranges.size>this.cacheSize)this.ranges.delete(this.ranges.keys().next().value)
+  return range
  }
  whenIdle(){return Promise.resolve()}
 }
@@ -74,9 +88,4 @@ export function anchorFor(distortionAt,extent,width,height,steps=1,margin=.15){
   if(distance>bestDistance){best={value,x:fx*width,y:fy*height};bestDistance=distance}
  }
  return best
-}
-function pack(spans){
- const packed=new Int32Array(spans.length*4)
- for(let i=0;i<spans.length;i++){const span=spans[i],offset=i*4;packed[offset]=span.x;packed[offset+1]=span.y;packed[offset+2]=span.width;packed[offset+3]=span.band}
- return packed
 }

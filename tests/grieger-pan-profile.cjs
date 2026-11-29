@@ -57,6 +57,7 @@ const server=http.createServer((req,res)=>{
    // Contour-plan statistics: requests, masks actually computed, their
    // main-thread cost and failures (null → ordinary single-zoom reprojection).
    const plans={requests:0,computed:0,failed:0,ms:0,keys:[]};window.__plans=plans
+   {const planner=manager.planner,range=planner.bandRange?.bind(planner);if(range)planner.bandRange=(atlas,key,request)=>{plans.ranges=(plans.ranges||0)+1;(window.__rangeMessages??=new Map()).set(key,{key,...request});return range(atlas,key,request)}}
    {const planner=manager.planner,plan=planner.plan.bind(planner)
     planner.plan=(atlas,key,request,makeChildren)=>{plans.requests++;const cached=planner.peek(atlas,key);if(cached)return cached;const t=performance.now(),result=plan(atlas,key,request,makeChildren);plans.ms+=performance.now()-t;plans.computed++;plans.keys.push(key);if(!result.spans)plans.failed++;(window.__planMessages??=[]).push({key:`${atlas}|${key}`,...request});return result}}
    // ERROR_PX: override OpenLayers' reprojection error threshold (pixels) on every layer source.
@@ -96,6 +97,8 @@ const server=http.createServer((req,res)=>{
     const manager=window.__frost.contourReprojection,data=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857','source')
     window.__bench={planner:()=>{const p=new ContourPlanner();p.register('bench',data);return p},anchorFor,data,messages:[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]}
    })
+   // Unprofiled timing first: best of three passes over all masks (fresh cache).
+   const unprofiled=await page.evaluate(()=>{const {planner,messages}=window.__bench;let best=Infinity;for(let r=0;r<3;r++){const p=planner(),t=performance.now();for(const m of messages)p.plan('bench',m.key,m);best=Math.min(best,performance.now()-t)}return Math.round(best*1000/messages.length)})
    await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:50});await cdp.send('Profiler.start')
    const bench=await page.evaluate(reps=>{
     const {planner,messages}=window.__bench;let ms=0,spans=0,candidates=0,empty=0
@@ -110,11 +113,11 @@ const server=http.createServer((req,res)=>{
    for(const n of profile.nodes){const ms=dt.get(n.id)||0;if(!ms)continue;all+=ms;const f=n.callFrame,file=(f.url||'').replace(/^https?:\/\/[^/]+/,'').replace(/\?.*$/,''),label=`${f.functionName||'(anon)'} ${file.split('/').pop()}:${f.lineNumber+1}`;self.set(label,(self.get(label)||0)+ms)
     const total=(n.positionTicks||[]).reduce((a,t)=>a+t.ticks,0);if(file.endsWith('band-mask.js')||file.endsWith('contour-planner.js'))for(const t of n.positionTicks||[]){const k=`${file.split('/').pop()}:${t.line}`;lines.set(k,(lines.get(k)||0)+ms*t.ticks/total)}}
    const top=(m,k)=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([l,v])=>`${v.toFixed(0).padStart(5)} ms ${l}`)
-   result.maskBench={...bench,sampledMs:Math.round(all),self:top(self,25),lines:top(lines,20)}
+   result.maskBench={unprofiledUsPerMask:unprofiled,...bench,sampledMs:Math.round(all),self:top(self,25),lines:top(lines,20)}
   }
   // REPLAY=1: recompute every requested mask with the committed planner and
   // the working-tree planner on the main thread; compare time and pixels.
-  if(process.env.REPLAY)result.replay=await page.evaluate(async()=>{
+  if(process.env.REPLAY)result.replay=await page.evaluate(async env_NO_CUTOFF=>{const process={env_NO_CUTOFF};
    const [{BandMaskPlanner:Old},{BandMaskPlanner:New},{ContourAtlas},{DistortionField},{get},{anchorFor:plannerAnchor}]=await Promise.all([import('/__committed/band-mask.js'),import('/src/map/reprojection/band-mask.js?replay'),import('/src/map/reprojection/contour-atlas-index.js'),import('/src/map/reprojection/distortion.js'),import('ol/proj.js'),import('/src/map/reprojection/contour-planner.js?replay')])
    const manager=window.__frost.contourReprojection,atlasData=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857','source'),atlas=new ContourAtlas(atlasData),field=new DistortionField(get(atlasData.target),get(atlasData.source))
    const atSource=atlasData.coordinateProjection===atlasData.source,distortionAt=p=>atSource?field.atSource(p):field.at(p)
@@ -127,10 +130,12 @@ const server=http.createServer((req,res)=>{
     const valueAt=(x,y)=>distortionAt([m.extent[0]+x/m.width*(m.extent[2]-m.extent[0]),m.extent[3]-y/m.height*(m.extent[3]-m.extent[1])])
     let t=performance.now();const anchor=anchorFor(m.extent,m.width,m.height);out.anchorMs+=performance.now()-t
     t=performance.now();const a=old.plan(atlas,m.extent,m.width,m.height,anchor,{minimumStep:m.minimumStep,valueAt});out.oldMs+=performance.now()-t
-    t=performance.now();const b=neu.plan(atlas,m.extent,m.width,m.height,anchor,{minimumStep:m.minimumStep,valueAt});out.newMs+=performance.now()-t
+    // NO_CUTOFF=1: the new planner plans every contour (no minimum step); compared after clamping.
+    t=performance.now();const b=neu.plan(atlas,m.extent,m.width,m.height,anchor,{minimumStep:process.env_NO_CUTOFF?-Infinity:m.minimumStep,valueAt});out.newMs+=performance.now()-t
     out.plans++
     if(!a&&!b){out.bothFailed++;continue}if(!a){out.oldOnlyFailed++;continue}if(!b){out.newOnlyFailed++;continue}
     const ra=raster(a,m.width,m.height),rb=raster(b,m.width,m.height);let diff=0
+    if(process.env_NO_CUTOFF){const floor=Math.ceil(m.minimumStep)-1;for(let i=0;i<rb.length;i++){if(rb[i]<floor)rb[i]=floor;if(ra[i]<floor)ra[i]=floor}}
     for(let i=0;i<ra.length;i++)if(ra[i]!==rb[i]){diff++;out.maxBandDelta=Math.max(out.maxBandDelta,Math.abs(ra[i]-rb[i]))}
     out.pixels+=ra.length;out.differing+=diff;if(diff)out.plansDiffering++
     // Against the field itself, sampled every 8 px. "Near" counts samples
@@ -154,10 +159,12 @@ const server=http.createServer((req,res)=>{
     out.anchors.push({key,anchor:[anchor.x,anchor.y,+(anchor.value*steps).toFixed(2)],points:[[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]].map(([fx,fy])=>{const x=Math.floor(fx*m.width),y=Math.floor(fy*m.height),q=valueAt(x+.5,y+.5);return [fx,fy,Number.isFinite(q)?+(q*steps).toFixed(2):null,Math.max(floor,rb[y*m.width+x])]})})
    }
    out.worst=(out.worst||[]).sort((a,b)=>b[0]-a[0]).slice(0,8)
+   // Footprint band ranges: geometric (bandRange) vs a full raster mask without cut-off.
+   if(neu.bandRange){const r={footprints:0,equal:0,wider:0,narrower:0,maxWidening:0,geometricUs:0,rasterUs:0};for(const m of (window.__rangeMessages||new Map()).values()){const anchor=anchorFor(m.extent,m.width,m.height);if(!anchor)continue;let t=performance.now();const g=neu.bandRange(atlas,m.extent,m.width,m.height,anchor,{});r.geometricUs+=performance.now()-t;t=performance.now();const p=neu.planPacked(atlas,m.extent,m.width,m.height,anchor,{});r.rasterUs+=performance.now()-t;if(!g||!p)continue;let lo=Infinity,hi=-Infinity;for(let i=3;i<p.length;i+=4){lo=Math.min(lo,p[i]);hi=Math.max(hi,p[i])}r.footprints++;if(g[0]===lo&&g[1]===hi)r.equal++;else if(g[0]<=lo&&g[1]>=hi){r.wider++;r.maxWidening=Math.max(r.maxWidening,lo-g[0],g[1]-hi)}else r.narrower++}r.geometricUs=Math.round(r.geometricUs*1000/Math.max(1,r.footprints));r.rasterUs=Math.round(r.rasterUs*1000/Math.max(1,r.footprints));out.ranges=r}
    for(const k of ['oldMs','newMs','anchorMs'])out[k]=+out[k].toFixed(1)
    out.oldUsPerPlan=Math.round(out.oldMs*1000/out.plans);out.newUsPerPlan=Math.round(out.newMs*1000/out.plans);out.anchorUsPerPlan=Math.round(out.anchorMs*1000/out.plans);out.differingFraction=+(out.differing/out.pixels).toExponential(2)
    return out
-  });
+  },!!process.env.NO_CUTOFF);
   // FRAMES=<prefix>: pan east once and capture the screen while it settles.
   if(frameMode){
    // PROFILE=1: sample the main thread (CDP) from the start of the pan until

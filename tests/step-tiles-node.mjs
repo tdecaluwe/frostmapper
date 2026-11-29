@@ -63,6 +63,7 @@ guardReprojection(source)
 const manager=new ContourReprojection({on(){},getView:()=>({getProjection:()=>merc})})
 manager.zoomSupervisor.register(target.getCode(),merc.getCode(),'source').data={steps:4,minStep:-32,maxStep:32}
 manager.sourcePlan=()=>({ready:true,complete:true,spans:Int32Array.from(Array.from({length:256},(_,y)=>[0,y,256,0]).flat())})
+manager.planner.bandRange=()=>[0,0]
 manager.addSource(source)
 const t0=source.getTile(12,2,2,1,target),t1=source.getTile(13,2,2,1,target),t2=source.getTile(14,2,2,1,target)
 assert.equal(t0.payload,t1.payload)

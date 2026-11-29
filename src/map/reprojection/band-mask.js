@@ -1,128 +1,230 @@
 // Produce per-row spans from the shared vector contours. Every span refers to
 // a distortion band; clipping and reprojection are the renderer's job.
+//
+// The planner runs on the main thread for every tile mask, so the hot path
+// allocates almost nothing per row: flattened segments, row crossings and the
+// output spans live in flat typed arrays reused across masks.
 export class BandMaskPlanner {
- constructor({maxDepth=16,curveError=.2,rowsPerChunk=64}={}){this.maxDepth=maxDepth;this.curveError=curveError;this.rowsPerChunk=rowsPerChunk}
- uniform(width,height,band,start=0){return Array.from({length:height},(_,index)=>({x:0,y:start+index,width,height:1,band}))}
+ constructor({maxDepth=16,curveError=.2}={}){
+  this.maxDepth=maxDepth;this.curveError=curveError
+  this.segments=new Float64Array(6*256);this.output=new Int32Array(4*512)
+  this.rowCounts=new Int32Array(256);this.rowStarts=new Int32Array(257)
+  this.crossX=new Float64Array(256);this.crossStep=new Float64Array(256);this.crossDelta=new Int8Array(256);this.crossOriented=new Uint8Array(256)
+ }
+ /** Spans as objects {x,y,width,band}, or null when the mask cannot be resolved. */
  plan(atlas,extent,width,height,anchorValue,options={}){
-  const spans=[]
-  for(const chunk of this.planChunks(atlas,extent,width,height,anchorValue,{...options,rowsPerChunk:height})){
-   if(chunk.failed)return null
-   if(chunk.spans)spans.push(...chunk.spans)
-  }
+  const packed=this.planPacked(atlas,extent,width,height,anchorValue,options)
+  if(!packed)return null
+  const spans=new Array(packed.length/4)
+  for(let i=0,j=0;i<packed.length;i+=4,j++)spans[j]={x:packed[i],y:packed[i+1],width:packed[i+2],band:packed[i+3]}
   return spans
  }
- *planChunks(atlas,extent,width,height,anchorValue,{minimumStep=-Infinity,rowsPerChunk=this.rowsPerChunk,valueAt=null}={}){
+ /** The bands present in a tile, as [min,max], without rasterising: the
+  * anchor's band plus both sides of every contour that enters the tile. Used
+  * to choose source zooms. Null when the anchor is unusable. */
+ bandRange(atlas,extent,width,height,anchorValue,{minimumStep=-Infinity}={}){
+  const anchor=typeof anchorValue==='number'?{value:anchorValue}:anchorValue
+  if(!anchor||!Number.isFinite(anchor.value))return null
+  const [x0,y0,x1,y1]=atlas.data.extent,[left,bottom,right,top]=extent
+  const steps=atlas.steps||atlas.data.steps||1,anchorBand=Math.floor(anchor.value*steps)
+  const candidates=atlas.query([(left-x0)/(x1-x0),(bottom-y0)/(y1-y0),(right-x0)/(x1-x0),(top-y0)/(y1-y0)]).filter(item=>item.step>=minimumStep)
+  let min=anchorBand,max=anchorBand
+  if(!candidates.length)return [min,max]
+  const minLevel=atlas.data.minStep!==undefined?atlas.data.minStep/steps:atlas.data.minQuarter!==undefined?atlas.data.minQuarter/4:-80
+  const maxLevel=atlas.data.maxStep!==undefined?atlas.data.maxStep/steps:atlas.data.maxQuarter!==undefined?atlas.data.maxQuarter/4:80
+  if(anchor.value<minLevel||anchor.value>maxLevel)return null
+  const sx=width/(right-left)*(x1-x0),ox=(x0-left)/(right-left)*width,sy=-height/(top-bottom)*(y1-y0),oy=(top-y0)/(top-bottom)*height
+  const maxDepth=this.maxDepth,curveError=this.curveError
+  // Liang-Barsky: does segment a→d touch [0,width]×[0,height]?
+  const segmentEnters=(ax,ay,dx,dy)=>{
+   let t0=0,t1=1;const vx=dx-ax,vy=dy-ay
+   for(const [p,q] of [[-vx,ax],[vx,width-ax],[-vy,ay],[vy,height-ay]]){
+    if(p===0){if(q<0)return false;continue}
+    const r=q/p;if(p<0){if(r>t1)return false;if(r>t0)t0=r}else{if(r<t0)return false;if(r<t1)t1=r}
+   }
+   return true
+  }
+  const enters=(ax,ay,bx,by,cx,cy,dx,dy,depth)=>{
+   const minX=Math.min(ax,bx,cx,dx),maxX=Math.max(ax,bx,cx,dx),minY=Math.min(ay,by,cy,dy),maxY=Math.max(ay,by,cy,dy)
+   if(maxX<0||minX>width||maxY<0||minY>height)return false
+   // A Bezier lies inside its control polygon's hull.
+   if(minX>=0&&maxX<=width&&minY>=0&&maxY<=height)return true
+   const vx=dx-ax,vy=dy-ay,length=Math.hypot(vx,vy),constant=dx*ay-dy*ax
+   const distB=length?Math.abs(vy*bx-vx*by+constant)/length:Math.hypot(bx-ax,by-ay),distC=length?Math.abs(vy*cx-vx*cy+constant)/length:Math.hypot(cx-ax,cy-ay)
+   if(depth>=maxDepth||Math.max(distB,distC)<=curveError)return segmentEnters(ax,ay,dx,dy)
+   const abx=(ax+bx)/2,aby=(ay+by)/2,bcx=(bx+cx)/2,bcy=(by+cy)/2,cdx=(cx+dx)/2,cdy=(cy+dy)/2
+   const abcx=(abx+bcx)/2,abcy=(aby+bcy)/2,bcdx=(bcx+cdx)/2,bcdy=(bcy+cdy)/2,mx=(abcx+bcdx)/2,my=(abcy+bcdy)/2
+   return enters(ax,ay,abx,aby,abcx,abcy,mx,my,depth+1)||enters(mx,my,bcdx,bcdy,cdx,cdy,dx,dy,depth+1)
+  }
+  for(const {curve:c,step} of candidates){
+   if(step-1>=min&&step<=max)continue
+   if(enters(c[0]*sx+ox,c[1]*sy+oy,c[2]*sx+ox,c[3]*sy+oy,c[4]*sx+ox,c[5]*sy+oy,c[6]*sx+ox,c[7]*sy+oy,0)){min=Math.min(min,step-1);max=Math.max(max,step)}
+  }
+  return [min,max]
+ }
+ /** Spans packed as [x,y,width,band,...] in an Int32Array, or null. */
+ planPacked(atlas,extent,width,height,anchorValue,{minimumStep=-Infinity,valueAt=null}={}){
   const anchor=typeof anchorValue==='number'?{value:anchorValue,x:width/2,y:height/2}:anchorValue
-  if(!anchor||!Number.isFinite(anchor.value)){yield {failed:true};return}
+  if(!anchor||!Number.isFinite(anchor.value))return null
   const [x0,y0,x1,y1]=atlas.data.extent,[left,bottom,right,top]=extent
   const norm=[(left-x0)/(x1-x0),(bottom-y0)/(y1-y0),(right-x0)/(x1-x0),(top-y0)/(y1-y0)]
-  const steps=atlas.steps||atlas.data.steps||1,candidates=atlas.query(norm).filter(item=>item.step>=minimumStep),lines=[]
-  const uniformBand=Math.floor(anchor.value*steps)
+  const steps=atlas.steps||atlas.data.steps||1,uniformBand=Math.floor(anchor.value*steps)
+  const candidates=atlas.query(norm).filter(item=>item.step>=minimumStep)
   if(!candidates.length){
-   for(let start=0;start<height;start+=rowsPerChunk)yield {spans:this.uniform(width,Math.min(rowsPerChunk,height-start),uniformBand,start)}
-   yield {complete:true};return
+   const packed=new Int32Array(height*4)
+   for(let row=0;row<height;row++){packed[row*4+1]=row;packed[row*4+2]=width;packed[row*4+3]=uniformBand}
+   return packed
   }
   const minLevel=atlas.data.minStep!==undefined?atlas.data.minStep/steps:atlas.data.minQuarter!==undefined?atlas.data.minQuarter/4:-80
   const maxLevel=atlas.data.maxStep!==undefined?atlas.data.maxStep/steps:atlas.data.maxQuarter!==undefined?atlas.data.maxQuarter/4:80
-  if(anchor.value<minLevel||anchor.value>maxLevel){yield {failed:true};return}
-  const screen=(x,y)=>[(x*(x1-x0)+x0-left)/(right-left)*width,(top-(y*(y1-y0)+y0))/(top-bottom)*height]
-  const midpoint=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2]
+  if(anchor.value<minLevel||anchor.value>maxLevel)return null
+
+  // 1. Flatten candidate curves to screen-space segments [ax,ay,dx,dy,step,oriented].
   // Only crossings inside the tile matter (rows in [0,height), x in [0,width)
   // and the anchor column). A Bezier lies inside its control polygon, so any
   // piece whose control points are all outside one side is skipped. Without
   // this, a long contour is flattened to sub-pixel accuracy far off-tile.
-  const outside=(a,b,c,d)=>Math.max(a[0],b[0],c[0],d[0])<-1||Math.min(a[0],b[0],c[0],d[0])>width+1||Math.max(a[1],b[1],c[1],d[1])<-1||Math.min(a[1],b[1],c[1],d[1])>height+1
-  const flatten=(a,b,c,d,step,oriented,depth)=>{
-   if(outside(a,b,c,d))return
-   const vx=d[0]-a[0],vy=d[1]-a[1],length=Math.hypot(vx,vy)
-   const distance=p=>length?Math.abs(vy*p[0]-vx*p[1]+d[0]*a[1]-d[1]*a[0])/length:Math.hypot(p[0]-a[0],p[1]-a[1])
-   if(depth>=this.maxDepth||Math.max(distance(b),distance(c))<=this.curveError){lines.push({a,d,step,oriented});return}
-   const ab=midpoint(a,b),bc=midpoint(b,c),cd=midpoint(c,d),abc=midpoint(ab,bc),bcd=midpoint(bc,cd),m=midpoint(abc,bcd)
-   flatten(a,ab,abc,m,step,oriented,depth+1);flatten(m,bcd,cd,d,step,oriented,depth+1)
+  const sx=width/(right-left)*(x1-x0),ox=(x0-left)/(right-left)*width,sy=-height/(top-bottom)*(y1-y0),oy=(top-y0)/(top-bottom)*height
+  let segmentCount=0
+  const maxDepth=this.maxDepth,curveError=this.curveError
+  const push=(ax,ay,dx,dy,step,oriented)=>{
+   if(this.segments.length<(segmentCount+1)*6){const grown=new Float64Array(this.segments.length*2);grown.set(this.segments);this.segments=grown}
+   const s=this.segments,o=segmentCount++*6;s[o]=ax;s[o+1]=ay;s[o+2]=dx;s[o+3]=dy;s[o+4]=step;s[o+5]=oriented
   }
-  for(const {curve,step,oriented} of candidates)flatten(screen(curve[0],curve[1]),screen(curve[2],curve[3]),screen(curve[4],curve[5]),screen(curve[6],curve[7]),step,oriented,0)
-  const anchorX=anchor.x,anchorY=anchor.y,rowCrossings=Array.from({length:height},()=>[]),vertical=[]
-  const crossesAt=(a,d,axis,value)=>(a[axis]<=value&&value<d[axis])||(d[axis]<=value&&value<a[axis])
-  const intersect=(a,d,axis,value)=>a[1-axis]+(value-a[axis])/(d[axis]-a[axis])*(d[1-axis]-a[1-axis])
-  for(const {a,d,step,oriented} of lines){
-   // Build the anchor column and screen-row crossing lists in one pass.
-   if(crossesAt(a,d,0,anchorX))vertical.push({coordinate:intersect(a,d,0,anchorX),step,delta:-Math.sign(d[0]-a[0]),oriented})
-   const first=Math.max(0,Math.ceil(Math.min(a[1],d[1])-.5)),end=Math.min(height,Math.ceil(Math.max(a[1],d[1])-.5))
+  const flatten=(ax,ay,bx,by,cx,cy,dx,dy,step,oriented,depth)=>{
+   if(Math.max(ax,bx,cx,dx)<-1||Math.min(ax,bx,cx,dx)>width+1||Math.max(ay,by,cy,dy)<-1||Math.min(ay,by,cy,dy)>height+1)return
+   const vx=dx-ax,vy=dy-ay,length=Math.hypot(vx,vy),constant=dx*ay-dy*ax
+   const distB=length?Math.abs(vy*bx-vx*by+constant)/length:Math.hypot(bx-ax,by-ay),distC=length?Math.abs(vy*cx-vx*cy+constant)/length:Math.hypot(cx-ax,cy-ay)
+   if(depth>=maxDepth||Math.max(distB,distC)<=curveError){push(ax,ay,dx,dy,step,oriented);return}
+   const abx=(ax+bx)/2,aby=(ay+by)/2,bcx=(bx+cx)/2,bcy=(by+cy)/2,cdx=(cx+dx)/2,cdy=(cy+dy)/2
+   const abcx=(abx+bcx)/2,abcy=(aby+bcy)/2,bcdx=(bcx+cdx)/2,bcdy=(bcy+cdy)/2,mx=(abcx+bcdx)/2,my=(abcy+bcdy)/2
+   flatten(ax,ay,abx,aby,abcx,abcy,mx,my,step,oriented,depth+1);flatten(mx,my,bcdx,bcdy,cdx,cdy,dx,dy,step,oriented,depth+1)
+  }
+  for(const {curve:c,step,oriented} of candidates)flatten(c[0]*sx+ox,c[1]*sy+oy,c[2]*sx+ox,c[3]*sy+oy,c[4]*sx+ox,c[5]*sy+oy,c[6]*sx+ox,c[7]*sy+oy,step,oriented?1:0,0)
+  const segments=this.segments
+
+  // 2. Crossings of the anchor column (few; plain objects) and of every row's
+  // centre line, bucketed by row in flat arrays (count, prefix sum, fill).
+  const anchorX=anchor.x,anchorY=anchor.y,vertical=[]
+  if(this.rowCounts.length<height){this.rowCounts=new Int32Array(height);this.rowStarts=new Int32Array(height+1)}
+  const rowCounts=this.rowCounts,rowStarts=this.rowStarts
+  rowCounts.fill(0,0,height)
+  const rowRange=(ay,dy)=>[Math.max(0,Math.ceil(Math.min(ay,dy)-.5)),Math.min(height,Math.ceil(Math.max(ay,dy)-.5))]
+  for(let o=0;o<segmentCount*6;o+=6){
+   const ax=segments[o],ay=segments[o+1],dx=segments[o+2],dy=segments[o+3]
+   if((ax<=anchorX&&anchorX<dx)||(dx<=anchorX&&anchorX<ax))vertical.push({coordinate:ay+(anchorX-ax)/(dx-ax)*(dy-ay),step:segments[o+4],delta:-Math.sign(dx-ax),oriented:segments[o+5]===1})
+   const [first,end]=rowRange(ay,dy)
    for(let row=first;row<end;row++){
     const y=row+.5
-    if(!crossesAt(a,d,1,y))continue
-    const coordinate=intersect(a,d,1,y)
-    if(coordinate>=0&&coordinate<width)rowCrossings[row].push({coordinate,step,delta:Math.sign(d[1]-a[1]),oriented})
+    if(!((ay<=y&&y<dy)||(dy<=y&&y<ay)))continue
+    const x=ax+(y-ay)/(dy-ay)*(dx-ax)
+    if(x>=0&&x<width)rowCounts[row]++
+   }
+  }
+  rowStarts[0]=0
+  for(let row=0;row<height;row++)rowStarts[row+1]=rowStarts[row]+rowCounts[row]
+  const total=rowStarts[height]
+  if(this.crossX.length<total){const size=Math.max(total,this.crossX.length*2);this.crossX=new Float64Array(size);this.crossStep=new Float64Array(size);this.crossDelta=new Int8Array(size);this.crossOriented=new Uint8Array(size)}
+  const crossX=this.crossX,crossStep=this.crossStep,crossDelta=this.crossDelta,crossOriented=this.crossOriented
+  rowCounts.fill(0,0,height)
+  for(let o=0;o<segmentCount*6;o+=6){
+   const ax=segments[o],ay=segments[o+1],dx=segments[o+2],dy=segments[o+3]
+   const [first,end]=rowRange(ay,dy)
+   for(let row=first;row<end;row++){
+    const y=row+.5
+    if(!((ay<=y&&y<dy)||(dy<=y&&y<ay)))continue
+    const x=ax+(y-ay)/(dy-ay)*(dx-ax)
+    if(!(x>=0&&x<width))continue
+    // Insertion into the row's sorted run (rows hold very few crossings);
+    // equal coordinates keep segment order.
+    let i=rowStarts[row]+rowCounts[row]++
+    while(i>rowStarts[row]&&crossX[i-1]>x){crossX[i]=crossX[i-1];crossStep[i]=crossStep[i-1];crossDelta[i]=crossDelta[i-1];crossOriented[i]=crossOriented[i-1];i--}
+    crossX[i]=x;crossStep[i]=segments[o+4];crossDelta[i]=Math.sign(dy-ay);crossOriented[i]=segments[o+5]
    }
   }
   vertical.sort((a,b)=>a.coordinate-b.coordinate)
-  for(const row of rowCrossings)row.sort((a,b)=>a.coordinate-b.coordinate)
-  const lowerBound=(items,value)=>{let low=0,high=items.length;while(low<high){const middle=(low+high)>>1;if(items[middle].coordinate<value)low=middle+1;else high=middle}return low}
-  // Orient a crossing the atlas could not orient from the field's local
-  // gradient along the direction of travel (two field samples).
-  const orient=(crossing,x,y,axis)=>{
-   if(crossing.oriented||!valueAt)return crossing
-   const before=axis?valueAt(x,y-.5):valueAt(x-.5,y),after=axis?valueAt(x,y+.5):valueAt(x+.5,y)
-   if(!Number.isFinite(before)||!Number.isFinite(after)||after===before)return crossing
-   return {...crossing,delta:Math.sign(after-before),oriented:true}
-  }
+
+  // 3. Bands. Crossings the atlas could not orient are oriented from the
+  // field's local gradient along the direction of travel (two samples).
+  const legacyAmbiguous=atlas.data.orientation==='high-left'
+  // Returns the band after crossing a contour of `step` in direction `delta`
+  // (+1: value increases), or null when the transition is ambiguous.
   const cross=(band,step,delta,oriented)=>{
    if(oriented)return delta>0?step:step-1
    // New atlases carry per-curve orientation. If neither the builder nor the
    // local gradient can orient a curve, don't let an old parity heuristic
    // guess which side is higher; subdivision or ordinary reprojection is safer.
-   if(atlas.data.orientation==='high-left')return null
+   if(legacyAmbiguous)return null
    const high=step
    if(band===high)return high-1
    if(band===high-1)return high
    // Legacy contour paths have no direction metadata. If their crossings
    // arrive at an unrelated band, the local graph is ambiguous; do not invent
-   // a transition. The worker subdivides and ultimately uses ordinary
+   // a transition. Callers subdivide and ultimately use ordinary
    // reprojection if the ambiguity persists.
    return null
   }
+  const gradientSign=(x,y,axis)=>{
+   if(!valueAt)return 0
+   const before=axis?valueAt(x,y-.5):valueAt(x-.5,y),after=axis?valueAt(x,y+.5):valueAt(x+.5,y)
+   return Number.isFinite(before)&&Number.isFinite(after)&&after!==before?Math.sign(after-before):0
+  }
+  // `direction`: +1 travelling along +axis, -1 against it.
+  const crossVertical=(band,c,direction)=>{
+   if(!c.oriented){const sign=gradientSign(anchorX,c.coordinate,1);if(sign)return cross(band,c.step,direction*sign,true)}
+   return cross(band,c.step,direction*c.delta,c.oriented)
+  }
+  const crossRow=(band,i,y,direction)=>{
+   if(!crossOriented[i]){const sign=gradientSign(crossX[i],y,0);if(sign)return cross(band,crossStep[i],direction*sign,true)}
+   return cross(band,crossStep[i],direction*crossDelta[i],crossOriented[i]===1)
+  }
   // Band at the anchor column for every row, carried from the single anchor
   // sample through the column's crossings (no per-row field evaluation).
-  const rowBands=new Array(height),anchorVerticalStart=lowerBound(vertical,anchorY)
+  let anchorVerticalStart=0
+  while(anchorVerticalStart<vertical.length&&vertical[anchorVerticalStart].coordinate<anchorY)anchorVerticalStart++
+  const rowBands=new Array(height)
   {
    let band=uniformBand,next=anchorVerticalStart
    for(let row=Math.max(0,Math.ceil(anchorY-.5));row<height;row++){
     const y=row+.5
-    while(band!==null&&next<vertical.length&&vertical[next].coordinate<y){const c=orient(vertical[next],anchorX,vertical[next].coordinate,1);band=cross(band,c.step,c.delta,c.oriented);next++}
+    while(band!==null&&next<vertical.length&&vertical[next].coordinate<y){band=crossVertical(band,vertical[next],1);next++}
     rowBands[row]=band
    }
    band=uniformBand;next=anchorVerticalStart-1
    for(let row=Math.min(height,Math.ceil(anchorY-.5))-1;row>=0;row--){
     const y=row+.5
-    while(band!==null&&next>=0&&vertical[next].coordinate>=y){const c=orient(vertical[next],anchorX,vertical[next].coordinate,1);band=cross(band,c.step,-c.delta,c.oriented);next--}
+    while(band!==null&&next>=0&&vertical[next].coordinate>=y){band=crossVertical(band,vertical[next],-1);next--}
     rowBands[row]=band
    }
   }
-  for(let chunkStart=0;chunkStart<height;chunkStart+=rowsPerChunk){
-   const spans=[],chunkEnd=Math.min(height,chunkStart+rowsPerChunk)
-   for(let row=chunkStart;row<chunkEnd;row++){
-    const y=row+.5,horizontal=rowCrossings[row]
-    let band=rowBands[row]
-    if(band===null){
-     // The column walk met an unorientable crossing: sample this row directly.
-     const value=valueAt?.(anchorX,y)
-     if(!Number.isFinite(value)){yield {failed:true};return}
-     band=Math.floor(value*steps)
-    }
-    const leftEnd=lowerBound(horizontal,anchorX)
-    for(let i=leftEnd-1;i>=0;i--){const c=orient(horizontal[i],horizontal[i].coordinate,y,0);band=cross(band,c.step,-c.delta,c.oriented);if(band===null){yield {failed:true};return}}
-    let start=0
-    for(const crossing of horizontal){
-     const c=orient(crossing,crossing.coordinate,y,0)
-     const end=Math.max(0,Math.min(width,Math.ceil(c.coordinate-.5)))
-     if(end>start)spans.push({y:row,x:start,width:end-start,band})
-     band=cross(band,c.step,c.delta,c.oriented);if(band===null){yield {failed:true};return}
-     start=Math.max(start,end)
-    }
-    if(start<width)spans.push({y:row,x:start,width:width-start,band})
-   }
-   yield {spans}
+
+  // 4. Spans, written straight into the packed output.
+  let output=this.output,length=0
+  const emit=(row,x,w,band)=>{
+   if(output.length<length+4){const grown=new Int32Array(output.length*2);grown.set(output);output=this.output=grown}
+   output[length]=x;output[length+1]=row;output[length+2]=w;output[length+3]=band;length+=4
   }
-  yield {complete:true}
+  for(let row=0;row<height;row++){
+   const y=row+.5,first=rowStarts[row],end=first+rowCounts[row]
+   let band=rowBands[row]
+   if(band===null){
+    // The column walk met an unorientable crossing: sample this row directly.
+    const value=valueAt?.(anchorX,y)
+    if(!Number.isFinite(value))return null
+    band=Math.floor(value*steps)
+   }
+   let leftEnd=first
+   while(leftEnd<end&&crossX[leftEnd]<anchorX)leftEnd++
+   for(let i=leftEnd-1;i>=first;i--){band=crossRow(band,i,y,-1);if(band===null)return null}
+   let start=0
+   for(let i=first;i<end;i++){
+    const stop=Math.max(0,Math.min(width,Math.ceil(crossX[i]-.5)))
+    if(stop>start)emit(row,start,stop-start,band)
+    band=crossRow(band,i,y,1);if(band===null)return null
+    start=Math.max(start,stop)
+   }
+   if(start<width)emit(row,start,width-start,band)
+  }
+  return output.slice(0,length)
  }
 }

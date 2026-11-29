@@ -3,15 +3,11 @@ import {StepTilePool} from './step-tile.js?v=sync-masks-v1'
 import {equivalent} from 'ol/proj.js'
 import {wrapAndSliceX} from 'ol/extent.js'
 import {DistortionField} from './distortion.js?v=atlas-fast-v2'
-import {ContourPlanner} from './contour-planner.js?v=anchor-margin-v1'
+import {ContourPlanner} from './contour-planner.js?v=shared-masks-v1'
 import {SourceTileAssembler} from './source-assembler.js?v=retry-failed-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=antarctica-v1'
 
-function eachSpan(spans,callback){
- if(ArrayBuffer.isView(spans)){for(let i=0;i<spans.length;i+=4)callback(spans[i],spans[i+1],spans[i+2],spans[i+3]);return}
- for(const span of spans)callback(span.x,span.y,span.width,span.band)
-}
 function splitTile(extent,width,height,minimumStep){
  const midX=(extent[0]+extent[2])/2,midY=(extent[1]+extent[3])/2,midPixelX=Math.floor(width/2),midPixelY=Math.floor(height/2)
  const parts=[
@@ -56,28 +52,29 @@ export class ContourReprojection {
   if(this.zoomSupervisor.getAtlas(code,source.getProjection().getCode(),'source'))this.setSignature(code)
   else this.setSignature('none')
  }
- // Synchronous: a tile is always built from its final mask.
- sourcePlan(source,code,key,extent,width,height,minimumStep){
+ // Synchronous: a tile is always built from its final mask. Source masks plan
+ // every contour (no minimum step): bands beyond a requester's zoom range are
+ // clamped by the assembler, so one mask per source tile serves every target
+ // tile and quarter step that uses it.
+ sourcePlan(source,code,key,extent,width,height,minimumStep=-Infinity){
   const sourceCode=source.getProjection().getCode(),id=this.zoomSupervisor.atlasId(code,sourceCode,'source'),versionedKey=`${key}|atlas:${this.zoomSupervisor.getRevision(code,sourceCode,'source')}`
   return this.planner.plan(id,versionedKey,{extent,width,height,minimumStep},()=>splitTile(extent,width,height,minimumStep))
  }
- footprintPlan(source,code,z,coord,sourceExtent,reference,minimumStep,steps){
+ footprintPlan(source,code,z,sourceExtent,reference,steps){
   const sourceProjection=source.getProjection(),parts=wrapAndSliceX(sourceExtent.slice(),sourceProjection,true)
   if(!parts.length)return null
   const sourceGrid=source.getTileGridForProjection(sourceProjection),width=256,height=256
   let lowest=sourceGrid.getMaxZoom(),highest=sourceGrid.getMinZoom()
-  const plans=parts.map((extent,part)=>{
-   const extentKey=extent.map(value=>Math.round(value*1000)).join(','),key=`footprint/${z}/${coord[1]}/${coord[2]}/${width}x${height}/s${minimumStep}/${part}/${extentKey}`
-   return this.sourcePlan(source,code,key,extent,width,height,minimumStep)
-  })
-  if(plans.some(planned=>!planned?.ready||!planned.complete||!planned.spans))return null
-  for(const planned of plans){
-   let minBand=Infinity,maxBand=-Infinity
-   eachSpan(planned.spans,(_x,_y,_width,band)=>{minBand=Math.min(minBand,band);maxBand=Math.max(maxBand,band)})
-   if(minBand!==Infinity){
-    const bounds=this.zoomSupervisor.sourceZoomBoundsForBands(code,sourceProjection.getCode(),z,reference,minBand,maxBand,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),steps)
-    lowest=Math.min(lowest,bounds.minimum);highest=Math.max(highest,bounds.maximum)
-   }
+  // Only the footprint's band range is needed to choose source zooms. It is
+  // found geometrically (no mask) and keyed by extent alone, so the quarter
+  // steps sharing a footprint share it; bands beyond the source grid's zoom
+  // range are clamped below, so no minimum step is needed either.
+  const sourceCode=sourceProjection.getCode(),id=this.zoomSupervisor.atlasId(code,sourceCode,'source'),revision=this.zoomSupervisor.getRevision(code,sourceCode,'source')
+  for(const extent of parts){
+   const range=this.planner.bandRange(id,`range/${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}|atlas:${revision}`,{extent,width,height})
+   if(!range)return null
+   const bounds=this.zoomSupervisor.sourceZoomBoundsForBands(code,sourceCode,z,reference,range[0],range[1],sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),steps)
+   lowest=Math.min(lowest,bounds.minimum);highest=Math.max(highest,bounds.maximum)
   }
   return {lowest,highest,requested:Math.min(sourceGrid.getMaxZoom(),lowest+(highest>lowest?1:0)),maximumZoom:Math.min(highest,lowest+2)}
  }
@@ -107,9 +104,9 @@ export class ContourReprojection {
   const build=function(z,x,y,pixelRatio,target,atlas,coord){
    const src=this.getProjection(),sourceGrid=this.getTileGridForProjection(src),targetGrid=this.getTileGridForProjection(target)
    const reference=Math.log2(sourceGrid.getResolution(0)/targetGrid.getResolution(z))+(targetGrid.phase?.(z)||0)
-   const steps=atlas.steps||manager.zoomSupervisor.steps||1,minimumStep=(reference-sourceGrid.getMaxZoom())*steps,selection={},zoomLookup=manager.zoomSupervisor.sourceZoomLookup(target.getCode(),src.getCode(),z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),atlas.minStep??atlas.minQuarter??-80,atlas.maxStep??atlas.maxQuarter??80,steps)
+   const steps=atlas.steps||manager.zoomSupervisor.steps||1,selection={},zoomLookup=manager.zoomSupervisor.sourceZoomLookup(target.getCode(),src.getCode(),z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),atlas.minStep??atlas.minQuarter??-80,atlas.maxStep??atlas.maxQuarter??80,steps)
    const selectZoom=sourceExtent=>{
-    const result=manager.footprintPlan(this,target.getCode(),z,coord,sourceExtent,reference,minimumStep,steps)
+    const result=manager.footprintPlan(this,target.getCode(),z,sourceExtent,reference,steps)
     if(!result)return undefined
     Object.assign(selection,result);return result.requested
    }
@@ -118,8 +115,8 @@ export class ContourReprojection {
     if(!Number.isFinite(selection.lowest))return originalInternal.call(this,sourceZ,sourceX,sourceY,ratio,projection)
     const sourceCoord=this.getTileCoordForTileUrlFunction([sourceZ,sourceX,sourceY],projection)
     if(!sourceCoord)return originalInternal.call(this,sourceZ,sourceX,sourceY,ratio,projection)
-    const sourceExtent=sourceGrid.getTileCoordExtent(sourceCoord),sourceSize=sourceGrid.getTileSize(sourceZ),sourceWidth=typeof sourceSize==='number'?sourceSize:sourceSize[0],sourceHeight=typeof sourceSize==='number'?sourceSize:sourceSize[1],maximumZoom=selection.maximumZoom,sourceMinimumStep=(reference-maximumZoom)*steps,sourceKey=`${sourceZ}/${sourceCoord[1]}/${sourceCoord[2]}/${sourceWidth}/${sourceHeight}/s${sourceMinimumStep}`
-    const sourcePlan=manager.sourcePlan(this,target.getCode(),sourceKey,sourceExtent,sourceWidth,sourceHeight,sourceMinimumStep)
+    const sourceExtent=sourceGrid.getTileCoordExtent(sourceCoord),sourceSize=sourceGrid.getTileSize(sourceZ),sourceWidth=typeof sourceSize==='number'?sourceSize:sourceSize[0],sourceHeight=typeof sourceSize==='number'?sourceSize:sourceSize[1],maximumZoom=selection.maximumZoom,sourceKey=`${sourceZ}/${sourceCoord[1]}/${sourceCoord[2]}/${sourceWidth}/${sourceHeight}`
+    const sourcePlan=manager.sourcePlan(this,target.getCode(),sourceKey,sourceExtent,sourceWidth,sourceHeight)
     if(!sourcePlan.ready||!sourcePlan.spans)return originalInternal.call(this,sourceZ,sourceX,sourceY,ratio,projection)
     return assembler.getTile(sourceZ,sourceX,sourceY,ratio,projection,{spans:sourcePlan.spans,complete:sourcePlan.complete,reference,steps,zoomLookup,minimumZoom:selection.lowest,maximumZoom,original:originalInternal,cacheKey:this.getKey(),parentCacheKey:originalKey.call(this)})
    }
