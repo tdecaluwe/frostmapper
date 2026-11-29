@@ -1,6 +1,6 @@
 import {formatStorageBytes} from '../storage/usage.js'
-import {tilePlan} from '../../offline/tile-plan.js?v=offline-maps-v2'
-import {tileDownloads,cachedTileUrls,cachedTileBytes} from '../../offline/tile-downloads.js?v=offline-maps-v1'
+import {tilePlan} from '../../offline/tile-plan.js?v=offline-maps-v3'
+import {tileDownloads,availableTiles,cachedTileBytes} from '../../offline/tile-downloads.js?v=offline-maps-v3'
 const node=(tag,text,className)=>{const element=document.createElement(tag);if(text!==undefined)element.textContent=text;if(className)element.className=className;return element}
 export function layerStorageDefinitions(map){
  const result=new Map()
@@ -69,7 +69,7 @@ export class StorageUsageControl{
      // Size estimates use this layer's measured tile size once enough tiles are stored.
      entry.tiles=await cachedTileBytes(layerId).catch(()=>({bytes:0,count:0}))
      entry.plan=tilePlan(layers.get(layerId),this.map,{averageBytes:entry.tiles.count>=20?entry.tiles.bytes/entry.tiles.count:undefined})
-     if(entry.plan?.urls){const stored=await cachedTileUrls(layerId).catch(()=>new Set());entry.available=entry.plan.urls.reduce((n,url)=>n+(stored.has(url)?1:0),0)}
+     if(entry.plan?.total)entry.available=await availableTiles(layerId,entry.plan).catch(()=>0)
     })
    ])
    if(id!==this.sequence||!this.opened)return
@@ -98,16 +98,15 @@ export class StorageUsageControl{
   button.setAttribute('aria-label',`Download ${label} for the current view`);button.title=button.getAttribute('aria-label')
   if(!plan||!plan.total){show('—','',plan?'No tiles of this layer in the current view':'No offline tiles for this layer');button.hidden=true;return}
   button.hidden=false
-  const zooms=`zoom ${plan.minZoom}–${plan.maxZoom}`,size=formatStorageBytes(plan.estimatedBytes)
-  if(plan.tooLarge){show('Too large',`over ${formatStorageBytes(plan.budgetBytes)}`,`More than ${formatStorageBytes(plan.budgetBytes)} to download (over ${plan.total.toLocaleString()} tiles at ${zooms}); zoom in to download.`);button.disabled=true;return}
-  const done=state?.active?state.done:entry.available??0,percent=Math.floor(done/plan.total*100)
-  show(`${percent} %`,`of ${size}`,`${done.toLocaleString()} of ${plan.total.toLocaleString()} tiles at ${zooms} (about ${size} in all)${state?.failed?`; ${state.failed.toLocaleString()} failed`:''}`)
+  const zooms=`zoom ${plan.minZoom}–${plan.maxZoom}`,size=formatStorageBytes(plan.estimatedBytes),about=plan.exact?'':'about '
+  const total=state?.active?state.total:plan.total,done=Math.min(total,state?.active?state.done:entry.available??0),percent=Math.floor(done/total*100)
+  show(`${percent} %`,`of ${plan.exact?'':'~'}${size}`,`${done.toLocaleString()} of ${about}${total.toLocaleString()} tiles at ${zooms} (about ${size} in all)${state?.failed?`; ${state.failed.toLocaleString()} failed`:''}`)
   button.textContent=state?.active?'Downloading…':'Download'
   button.disabled=!!state?.active||done>=plan.total
  }
  download(layerId){
   const plan=this.offline.get(layerId)?.plan
-  if(!plan||plan.tooLarge)return
+  if(!plan?.total)return
   this.downloads.start(layerId,plan).catch(error=>{this.status.textContent=`Download failed: ${error.message}`})
  }
  downloadProgress(layerId){

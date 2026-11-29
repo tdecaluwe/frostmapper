@@ -24,6 +24,11 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  await context.addInitScript(()=>{localStorage.setItem('frostmapper.projection','EPSG:3857')});
  await page.goto(`http://127.0.0.1:${PORT}/?loc=@61.5,9.0,15.50z`);await page.waitForFunction(()=>window.__frost);
  await page.waitForFunction(()=>navigator.serviceWorker.controller,null,{timeout:20000}).catch(()=>{});
+ // Large plans are estimated and generate tiles lazily: for the same view, the
+ // generator must yield exactly the listed tiles, and the estimate stay close.
+ const lazy=await page.evaluate(async()=>{const {tilePlan}=await import('/src/map/offline/../../offline/tile-plan.js?v=offline-maps-v3'.replace('/src/map/offline/../..','/src'));const map=window.__frost.map,layer=map.getLayers().item(0),exact=tilePlan(layer,map),estimated=tilePlan(layer,map,{exactLimit:10});return {exact:exact.exact,estimatedFlag:estimated.exact,total:exact.total,estimate:estimated.total,same:JSON.stringify([...exact.entries()].map(e=>e.url).sort())===JSON.stringify([...estimated.entries()].map(e=>e.url).sort())}});
+ assert.deepEqual([lazy.exact,lazy.estimatedFlag,lazy.same],[true,false,true],JSON.stringify(lazy));
+ assert.ok(lazy.estimate>=lazy.total*0.5&&lazy.estimate<=lazy.total*2,`estimate ${lazy.estimate} vs ${lazy.total} tiles`);
  await page.click('#storage-usage-toggle');
  const cell='tr[data-layer="OpenTopoMap"] .storage-usage-offline',button='tr[data-layer="OpenTopoMap"] button';
  await page.waitForFunction(c=>/%$/.test(document.querySelector(c)?.firstChild?.textContent||''),cell,{timeout:20000});
@@ -44,5 +49,5 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  await context.setOffline(true);down=true;const offlineStart=tileRequests;
  await page.reload();await page.waitForFunction(()=>window.__frost,null,{timeout:20000});
  const pixel=await page.waitForFunction(()=>{const canvas=document.querySelector('#map canvas');if(!canvas)return null;const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,d=ctx.getImageData(w/2|0,h/2|0,1,1).data;return d[0]>150&&d[1]<90&&d[2]<90?[...d]:null},null,{timeout:20000}).then(h=>h.jsonValue());
- console.log(JSON.stringify({downloaded:total,seconds:+seconds.toFixed(1),title:after,offlineCentrePixel:pixel,networkTileRequestsOffline:tileRequests-offlineStart}));
+ console.log(JSON.stringify({lazy,downloaded:total,seconds:+seconds.toFixed(1),title:after,offlineCentrePixel:pixel,networkTileRequestsOffline:tileRequests-offlineStart}));
 }finally{await browser.close();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);server.close();process.exitCode=1});

@@ -44,7 +44,7 @@ snow-season layer’s loaded numeric tile pixels. The scheduled source →
 
 The app starts offline through a service worker (`sw.js`) that keeps the app's own files and pinned library modules. Map tiles are stored only when you download them: the cache overview (disk button) shows, per layer, how much of the current view is available offline at every zoom, and a Download button that stores every source tile overlapping the view, from the lowest zoom to the highest allowed. The service worker then answers those tile requests from the per-layer caches (`frostmapper-tiles:<layer>`).
 
-Downloads go through per-host token buckets, four requests at a time, and pause for `Retry-After` on 429/503. The Download button is disabled when the estimated download exceeds 300 MB (tile count × average tile size: measured from the layer's stored tiles once there are enough, otherwise a per-provider default). Policies per provider (`src/offline/tile-providers.js`):
+Downloads go through per-host token buckets, four requests at a time, and pause for `Retry-After` on 429/503. There is no size or zoom limit: the table shows the estimated download size (tile count × average tile size, measured from the layer's stored tiles once there are enough, otherwise a per-provider default). Views of more than 50,000 tiles are estimated rather than listed, and their tiles are generated during the download. Policies per provider (`src/offline/tile-providers.js`):
 
 | Provider | Rate | Default tile size | Notes |
 | --- | --- | --- | --- |
@@ -55,4 +55,4 @@ Downloads go through per-host token buckets, four requests at a time, and pause 
 | AWS Terrain Tiles (steepness) | 20/s | 100 KB | Elevation tiles with a one-tile border for slope shading. |
 | BAS / ArcGIS Online | 5/s | 25 KB | OGL 3.0. |
 
-Tile counts grow about fourfold per zoom level, so only views zoomed in far enough fit within the 300 MB estimate. Downloaded tiles are not refreshed automatically.
+Tile counts grow about fourfold per zoom level, so wide views quickly become very large and slow downloads (at the OpenTopoMap rate, 100,000 tiles take about 14 hours). Downloaded tiles are not refreshed automatically.
