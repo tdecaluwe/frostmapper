@@ -44,16 +44,15 @@ snow-season layer’s loaded numeric tile pixels. The scheduled source →
 
 The app starts offline through a service worker (`sw.js`) that keeps the app's own files and pinned library modules. Map tiles are stored only when you download them: the cache overview (disk button) shows, per layer, how much of the current view is available offline at every zoom, and a Download button that stores every source tile overlapping the view, from the lowest zoom to the highest allowed. The service worker then answers those tile requests from the per-layer caches (`frostmapper-tiles:<layer>`).
 
-Downloads go through per-host token buckets, four requests at a time, and pause for `Retry-After` on 429/503. Policies per provider (`src/offline/tile-providers.js`):
+Downloads go through per-host token buckets, four requests at a time, and pause for `Retry-After` on 429/503. The Download button is disabled when the estimated download exceeds 300 MB (tile count × average tile size: measured from the layer's stored tiles once there are enough, otherwise a per-provider default). Policies per provider (`src/offline/tile-providers.js`):
 
-| Provider | Rate | Largest download | Notes |
+| Provider | Rate | Default tile size | Notes |
 | --- | --- | --- | --- |
-| OpenTopoMap | 2/s | 3,000 tiles | Volunteer-run; app use welcome, mass downloads not. |
-| Kartverket | 5/s | 10,000 tiles, zoom ≤ 11 | CC BY 4.0, but tiles from zoom 12 contain Geovekst data that may not be copied without the rights holders' permission. |
-| IGN Géoplateforme | 10/s | 20,000 tiles | Etalab 2.0; no published WMTS limit. |
-| swisstopo | 10/s | 20,000 tiles | Fair use 1,200 WMTS requests/min; the capabilities document is stored too. |
-| AWS Terrain Tiles (steepness) | 20/s | 20,000 tiles | Elevation tiles with a one-tile border for slope shading. |
-| BAS / ArcGIS Online | 5/s | 5,000 tiles | OGL 3.0. |
+| OpenTopoMap | 2/s | 32 KB (measured) | Volunteer-run; app use welcome, mass downloads not. |
+| Kartverket | 5/s | 30 KB | CC BY 4.0, but tiles from zoom 12 contain Geovekst data that may not be copied without the rights holders' permission. |
+| IGN Géoplateforme | 10/s | 40 KB | Etalab 2.0; no published WMTS limit. |
+| swisstopo | 10/s | 30 KB | Fair use 1,200 WMTS requests/min; the capabilities document is stored too. |
+| AWS Terrain Tiles (steepness) | 20/s | 100 KB | Elevation tiles with a one-tile border for slope shading. |
+| BAS / ArcGIS Online | 5/s | 25 KB | OGL 3.0. |
 
-Tile counts grow about fourfold per zoom level, so only views zoomed in far enough fit within these limits. Downloaded tiles are not refreshed automatically.
-
+Tile counts grow about fourfold per zoom level, so only views zoomed in far enough fit within the 300 MB estimate. Downloaded tiles are not refreshed automatically.

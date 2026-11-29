@@ -61,12 +61,14 @@ export class StorageUsageControl{
   const id=++this.sequence;this.refreshButton.disabled=true;this.status.textContent='Reading cached data…';this.panel.setAttribute('aria-busy','true')
   try{
    const layers=storageLayers(this.map)
-   const offline=new Map([...layers].map(([layerId,layer])=>[layerId,{plan:tilePlan(layer,this.map)}]))
+   const offline=new Map([...layers].map(([layerId])=>[layerId,{}]))
    const [result,estimate]=await Promise.all([
     this.read(this.getLayers(),id),
     Promise.resolve().then(()=>navigator.storage?.estimate?.()).catch(()=>null),
     ...[...offline].map(async([layerId,entry])=>{
+     // Size estimates use this layer's measured tile size once enough tiles are stored.
      entry.tiles=await cachedTileBytes(layerId).catch(()=>({bytes:0,count:0}))
+     entry.plan=tilePlan(layers.get(layerId),this.map,{averageBytes:entry.tiles.count>=20?entry.tiles.bytes/entry.tiles.count:undefined})
      if(entry.plan?.urls){const stored=await cachedTileUrls(layerId).catch(()=>new Set());entry.available=entry.plan.urls.reduce((n,url)=>n+(stored.has(url)?1:0),0)}
     })
    ])
@@ -93,12 +95,12 @@ export class StorageUsageControl{
   const {plan,availability,button,label}=entry,state=this.downloads.state(layerId)
   button.setAttribute('aria-label',`Download ${label} for the current view`);button.title=button.getAttribute('aria-label')
   if(!plan){availability.textContent='—';availability.title='No offline tiles for this layer';button.disabled=true;return}
-  const zooms=`zoom ${plan.minZoom}–${plan.maxZoom}${plan.provider.maxZoom!==undefined&&plan.maxZoom===plan.provider.maxZoom?` (${plan.provider.name} terms)`:''}`
-  if(plan.tooLarge){availability.textContent='Too large';availability.title=`More than ${plan.provider.maxTiles.toLocaleString()} tiles at ${zooms} (the limit for ${plan.provider.name}); zoom in to download.`;button.disabled=true;return}
+  const zooms=`zoom ${plan.minZoom}–${plan.maxZoom}`,size=formatStorageBytes(plan.estimatedBytes)
+  if(plan.tooLarge){availability.textContent='Too large';availability.title=`More than ${formatStorageBytes(plan.budgetBytes)} to download (over ${plan.total.toLocaleString()} tiles at ${zooms}); zoom in to download.`;button.disabled=true;return}
   if(!plan.total){availability.textContent='—';availability.title='No tiles of this layer in the current view';button.disabled=true;return}
   const done=state?.active?state.done:entry.available??0,percent=plan.total?Math.floor(done/plan.total*100):100
   availability.textContent=`${percent} %`
-  availability.title=`${done.toLocaleString()} of ${plan.total.toLocaleString()} tiles at ${zooms}${state?.failed?`; ${state.failed.toLocaleString()} failed`:''}`
+  availability.title=`${done.toLocaleString()} of ${plan.total.toLocaleString()} tiles at ${zooms} (about ${size} in all)${state?.failed?`; ${state.failed.toLocaleString()} failed`:''}`
   button.textContent=state?.active?'Downloading…':'Download'
   button.disabled=!!state?.active||done>=plan.total
  }
