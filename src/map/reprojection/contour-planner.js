@@ -42,7 +42,7 @@ export class ContourPlanner {
   const atSource=atlas.data.coordinateProjection===atlas.data.source,distortionAt=point=>atSource?field.atSource(point):field.at(point)
   const [left,bottom,right,top]=extent
   const valueAt=(x,y)=>distortionAt([left+x/width*(right-left),top-y/height*(top-bottom)])
-  const spans=this.planner.plan(atlas,extent,width,height,anchorFor(distortionAt,extent,width,height),{minimumStep,valueAt})
+  const spans=this.planner.plan(atlas,extent,width,height,anchorFor(distortionAt,extent,width,height,atlas.steps||atlas.data.steps||1),{minimumStep,valueAt})
   if(spans)return pack(spans)
   const children=depth<this.maxDepth?makeChildren?.():null
   if(!children?.length)return null
@@ -58,13 +58,22 @@ export class ContourPlanner {
  whenIdle(){return Promise.resolve()}
 }
 
-// The first finite field sample among a few interior points of the tile.
-function anchorFor(distortionAt,extent,width,height){
+// The mask carries the anchor's band through the atlas crossings, so the
+// anchor must lie clearly inside one band: next to a contour, the fitted curve
+// and the true level line can fall on opposite sides of it (where the field is
+// flat this is many pixels) and a whole region would inherit the wrong band.
+// Take the first interior sample at least `margin` bands from a level, else
+// the sample farthest from one.
+export function anchorFor(distortionAt,extent,width,height,steps=1,margin=.15){
+ let best=null,bestDistance=-1
  for(const [fx,fy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]){
   const value=distortionAt([extent[0]+fx*(extent[2]-extent[0]),extent[3]-fy*(extent[3]-extent[1])])
-  if(Number.isFinite(value))return {value,x:fx*width,y:fy*height}
+  if(!Number.isFinite(value))continue
+  const scaled=value*steps,distance=Math.abs(scaled-Math.round(scaled))
+  if(distance>=margin)return {value,x:fx*width,y:fy*height}
+  if(distance>bestDistance){best={value,x:fx*width,y:fy*height};bestDistance=distance}
  }
- return null
+ return best
 }
 function pack(spans){
  const packed=new Int32Array(spans.length*4)

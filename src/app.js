@@ -7,7 +7,7 @@ import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=sync-masks-v1'
-import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=sync-masks-v1'
+import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=anchor-margin-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
 const baseSource=createOpenTopoMap()
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[new TileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})],view:createMapView('EPSG:3857',[10,50],4)})

@@ -85,12 +85,13 @@ const server=http.createServer((req,res)=>{
   // REPLAY=1: recompute every requested mask with the committed planner and
   // the working-tree planner on the main thread; compare time and pixels.
   if(process.env.REPLAY)result.replay=await page.evaluate(async()=>{
-   const [{BandMaskPlanner:Old},{BandMaskPlanner:New},{ContourAtlas},{DistortionField},{get}]=await Promise.all([import('/__committed/band-mask.js'),import('/src/map/reprojection/band-mask.js?replay'),import('/src/map/reprojection/contour-atlas-index.js'),import('/src/map/reprojection/distortion.js'),import('ol/proj.js')])
+   const [{BandMaskPlanner:Old},{BandMaskPlanner:New},{ContourAtlas},{DistortionField},{get},{anchorFor:plannerAnchor}]=await Promise.all([import('/__committed/band-mask.js'),import('/src/map/reprojection/band-mask.js?replay'),import('/src/map/reprojection/contour-atlas-index.js'),import('/src/map/reprojection/distortion.js'),import('ol/proj.js'),import('/src/map/reprojection/contour-planner.js?replay')])
    const manager=window.__frost.contourReprojection,atlasData=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857','source'),atlas=new ContourAtlas(atlasData),field=new DistortionField(get(atlasData.target),get(atlasData.source))
    const atSource=atlasData.coordinateProjection===atlasData.source,distortionAt=p=>atSource?field.atSource(p):field.at(p)
-   const anchorFor=(extent,width,height)=>{for(const [fx,fy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]){const v=distortionAt([extent[0]+fx*(extent[2]-extent[0]),extent[3]-fy*(extent[3]-extent[1])]);if(Number.isFinite(v))return {value:v,x:fx*width,y:fy*height}}return null}
+   // The planner's own anchor choice, shared by both planners.
+   const anchorFor=(extent,width,height)=>plannerAnchor(distortionAt,extent,width,height,atlasData.steps||1)
    const raster=(spans,w,h)=>{if(!spans)return null;const r=new Int16Array(w*h).fill(-32768);for(const s of spans)r.fill(s.band,s.y*w+s.x,s.y*w+s.x+s.width);return r}
-   const old=new Old(),neu=new New(),steps=atlasData.steps||1,out={truthChecked:0,oldWrong:0,newWrong:0,oldWrongNear:0,newWrongNear:0,plans:0,oldMs:0,newMs:0,anchorMs:0,bothFailed:0,oldOnlyFailed:0,newOnlyFailed:0,pixels:0,differing:0,maxBandDelta:0,plansDiffering:0}
+   const old=new Old(),neu=new New(),steps=atlasData.steps||1,out={oldRegionErrors:0,newRegionErrors:0,truthChecked:0,oldWrong:0,newWrong:0,oldWrongNear:0,newWrongNear:0,plans:0,oldMs:0,newMs:0,anchorMs:0,bothFailed:0,oldOnlyFailed:0,newOnlyFailed:0,pixels:0,differing:0,maxBandDelta:0,plansDiffering:0}
    const messages=[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]
    for(const m of messages){
     const valueAt=(x,y)=>distortionAt([m.extent[0]+x/m.width*(m.extent[2]-m.extent[0]),m.extent[3]-y/m.height*(m.extent[3]-m.extent[1])])
@@ -104,8 +105,25 @@ const server=http.createServer((req,res)=>{
     out.pixels+=ra.length;out.differing+=diff;if(diff)out.plansDiffering++
     // Against the field itself, sampled every 8 px. "Near" counts samples
     // within 0.2 band of a boundary, where either answer is defensible.
-    for(let py=4;py<m.height;py+=8)for(let px=4;px<m.width;px+=8){const q=valueAt(px+.5,py+.5);if(!Number.isFinite(q))continue;const band=Math.floor(q*steps),near=Math.abs(q*steps-Math.round(q*steps))<.2,i=py*m.width+px;if(near){if(ra[i]!==band)out.oldWrongNear++;if(rb[i]!==band)out.newWrongNear++;continue}out.truthChecked++;if(ra[i]!==band)out.oldWrong++;if(rb[i]!==band)out.newWrong++}
+    let checked=0,oldW=0,newW=0;for(let py=4;py<m.height;py+=8)for(let px=4;px<m.width;px+=8){const q=valueAt(px+.5,py+.5);if(!Number.isFinite(q))continue;const floor=Math.ceil(m.minimumStep)-1,clamp=b=>Math.max(floor,b),band=clamp(Math.floor(q*steps)),near=q*steps>=floor+1&&Math.abs(q*steps-Math.round(q*steps))<.2,i=py*m.width+px;if(near){if(clamp(ra[i])!==band)out.oldWrongNear++;if(clamp(rb[i])!==band)out.newWrongNear++;continue}out.truthChecked++;checked++;if(clamp(ra[i])!==band){out.oldWrong++;oldW++}if(clamp(rb[i])!==band){out.newWrong++;newW++}}
+    // Bands below the mask's minimum step are clamped (those contours are
+    // omitted by design and the zoom is clamped). Region errors: a mask with >5% of samples in the wrong band (boundary jitter is far below that).
+    if(checked){if(oldW/checked>.05)out.oldRegionErrors++;if(newW/checked>.05){out.newRegionErrors++;(out.worst??=[]).push([+(newW/checked).toFixed(2),+(oldW/checked).toFixed(2),m.key.split('|')[1]])}}
    }
+   // Anchor diagnostics for the worst masks: true band vs mask band at the
+   // nine candidate anchor points (clamped like the comparison above).
+   out.anchors=[]
+   for(const [,,key] of (out.worst||[]).sort((a,b)=>b[0]-a[0]).slice(0,4)){
+    const m=messages.find(x=>x.key.includes(`|${key}|`));if(!m)continue
+    const valueAt=(x,y)=>distortionAt([m.extent[0]+x/m.width*(m.extent[2]-m.extent[0]),m.extent[3]-y/m.height*(m.extent[3]-m.extent[1])])
+    const anchor=anchorFor(m.extent,m.width,m.height),b=neu.plan(atlas,m.extent,m.width,m.height,anchor,{minimumStep:m.minimumStep,valueAt}),rb=raster(b,m.width,m.height),floor=Math.ceil(m.minimumStep)-1
+    {const [x0,y0,x1,y1]=atlasData.extent,[l,b2,r,t]=m.extent,norm=[(l-x0)/(x1-x0),(b2-y0)/(y1-y0),(r-x0)/(x1-x0),(t-y0)/(y1-y0)],cands=atlas.query(norm).filter(c=>c.step>=m.minimumStep),screen=(x,y)=>[(x*(x1-x0)+x0-l)/(r-l)*m.width,(t-(y*(y1-y0)+y0))/(t-b2)*m.height]
+     const bez=(c,u)=>{const v=1-u;return [v*v*v*c[0]+3*v*v*u*c[2]+3*v*u*u*c[4]+u*u*u*c[6],v*v*v*c[1]+3*v*v*u*c[3]+3*v*u*u*c[5]+u*u*u*c[7]]}
+     const near=cands.map(c=>{const pts=[];for(let i=0;i<=200;i++){const [nx,ny]=bez(c.curve,i/200);const [sx,sy]=screen(nx,ny);if(sx>=-20&&sx<=m.width+20&&sy>=-20&&sy<=m.height+20)pts.push([Math.round(sx),Math.round(sy)])}const checks=[];for(let i=1;i<pts.length-1;i+=Math.max(1,Math.floor(pts.length/4))){const [px,py]=pts[i],[ax,ay]=pts[i-1],[bx,by]=pts[i+1],tx=bx-ax,ty=by-ay,len=Math.hypot(tx,ty)||1,nx=ty/len*2,ny=-tx/len*2;if(px<0||py<0||px>m.width||py>m.height)continue;const hi=valueAt(px+nx,py+ny),lo=valueAt(px-nx,py-ny);checks.push(Number.isFinite(hi)&&Number.isFinite(lo)?(hi>lo?'left-high':'right-high'):'nan')}const fieldAt=pts.filter((_,i)=>i%Math.max(1,Math.floor(pts.length/3))===0).map(([x,y])=>{const v=valueAt(x,y);return Number.isFinite(v)?+(v*steps).toFixed(2):null});return {step:c.step,inside:pts.length,first:pts[0],last:pts.at(-1),fieldAt}}).filter(c=>c.inside)
+     out.curves=(out.curves||[]);out.curves.push({key,candidates:cands.length,near})}
+    out.anchors.push({key,anchor:[anchor.x,anchor.y,+(anchor.value*steps).toFixed(2)],points:[[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]].map(([fx,fy])=>{const x=Math.floor(fx*m.width),y=Math.floor(fy*m.height),q=valueAt(x+.5,y+.5);return [fx,fy,Number.isFinite(q)?+(q*steps).toFixed(2):null,Math.max(floor,rb[y*m.width+x])]})})
+   }
+   out.worst=(out.worst||[]).sort((a,b)=>b[0]-a[0]).slice(0,8)
    for(const k of ['oldMs','newMs','anchorMs'])out[k]=+out[k].toFixed(1)
    out.oldUsPerPlan=Math.round(out.oldMs*1000/out.plans);out.newUsPerPlan=Math.round(out.newMs*1000/out.plans);out.anchorUsPerPlan=Math.round(out.anchorMs*1000/out.plans);out.differingFraction=+(out.differing/out.pixels).toExponential(2)
    return out
