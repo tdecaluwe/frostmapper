@@ -1,6 +1,6 @@
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=offline-v4'
+import {attachNavigation} from './map/controls/navigation.js?v=layer-menus-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -24,11 +24,11 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=offline-v4'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=layer-menus-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=offline-v4'
+import {france} from './map/layers/national.js?v=layer-menus-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=offline-v4'
+import {norway} from './map/layers/national.js?v=layer-menus-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 document.querySelector('#projection').addEventListener('change',event=>{
@@ -43,20 +43,20 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=offline-maps-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=layer-menus-v1'
 addSteepnessLayer(map,contourReprojection)
 
-import {addSkiTrek} from './map/layers/ski-trek.js?v=storage-usage-v1'
+import {addSkiTrek} from './map/layers/ski-trek.js?v=layer-menus-v1'
 addSkiTrek(map)
 
-import {addAntarcticaLayer} from './map/layers/antarctica.js?v=storage-usage-v1'
+import {addAntarcticaLayer} from './map/layers/antarctica.js?v=layer-menus-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=queued-reprojection-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=layer-menus-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=cadastre-v1'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=layer-menus-v1'
 const cadastre=addCadastreLayer(map)
 
-import {addPropertyListings} from './map/layers/properties.js?v=snow-incremental-v1'
+import {addPropertyListings} from './map/layers/properties.js?v=layer-menus-v1'
 addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

@@ -3,18 +3,19 @@ body{font:13px system-ui,sans-serif;color:#20272b}
 #map{position:absolute;inset:0;background:#dce6e9}
 #map .ol-viewport{touch-action:none}
 aside{position:absolute;right:max(.6rem,env(safe-area-inset-right));top:max(.6rem,env(safe-area-inset-top));z-index:2}
-#map-options{border-radius:.4rem}
-#map-options summary{list-style:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;cursor:pointer;margin-left:auto;border-radius:.4rem;background:#fffffff2;box-shadow:0 1px 6px #0003}
-#map-options summary::-webkit-details-marker{display:none}
-#map-options summary:hover,#map-options[open] summary{background:#e8edef}
-#map-options summary:focus-visible,#navigation button:focus-visible{outline:2px solid #15789c;outline-offset:2px}
+.layer-menu{border-radius:.4rem}
+.layer-menu>summary{list-style:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;cursor:pointer;margin-left:auto;border-radius:.4rem;background:#fffffff2;box-shadow:0 1px 6px #0003}
+.layer-menu>summary::-webkit-details-marker{display:none}
+.layer-menu>summary:hover,.layer-menu[open]>summary{background:#e8edef}
+.layer-menu>summary:focus-visible,#navigation button:focus-visible{outline:2px solid #15789c;outline-offset:2px}
 .options-content{margin-top:.4rem;background:#fffffff2;border-radius:.4rem;box-shadow:0 1px 6px #0003;padding:.35rem .6rem .6rem;width:210px;max-width:calc(100vw - 3rem);max-height:calc(100dvh - 6rem);overflow:auto}
+.menu-title{margin:.1rem 0 .4rem;font-size:13px;font-weight:600;color:#263d48}
 .options-content>label{display:block;font-size:11px;color:#56646b;margin-bottom:.2rem}
 #projection{box-sizing:border-box;width:100%;font:inherit;padding:.25rem;border:1px solid #bfc9cd;border-radius:.2rem;background:white;color:inherit}
 #projection-status{margin:.3rem 0;color:#8a2600;font-size:12px}
-#layers{margin-top:.35rem}
-#layers label{display:flex;align-items:center;gap:.3rem;min-height:28px;cursor:pointer}
-#layers input{margin:0;accent-color:#15789c}
+.layer-list{margin-top:.35rem}
+.layer-list label{display:flex;align-items:center;gap:.3rem;min-height:28px;cursor:pointer}
+.layer-list input{margin:0;accent-color:#15789c}
 #navigation{position:absolute;left:max(.6rem,env(safe-area-inset-left));top:max(.6rem,env(safe-area-inset-top));display:flex;align-items:center;z-index:2;background:#fffffff2;border-radius:.4rem;box-shadow:0 1px 6px #0003}
 #navigation .ol-control{position:static;display:flex;background:none;padding:0;border-radius:0}
 #navigation .ol-control+.ol-control{border-left:1px solid #dce3e6}
@@ -35,19 +36,20 @@ aside{position:absolute;right:max(.6rem,env(safe-area-inset-right));top:max(.6re
 .slope-legend i{display:inline-block;width:.8rem;height:.6rem;border-radius:1px}
 .slope-legend small{flex-basis:100%;font-size:10px;color:#56646b}
 .slope-legend .slope-status{color:#8a2600}
-@media(pointer:coarse){#map-options summary,#navigation button{width:44px;height:44px}#layers label{min-height:36px}}
+@media(pointer:coarse){.layer-menu>summary,#navigation button{width:44px;height:44px}.layer-list label{min-height:36px}}
 
 /* One continuous control strip at the screen edge. Popovers open inward. */
 #navigation{left:auto;right:0;top:0;flex-direction:column;align-items:stretch;border-radius:0;}
 #navigation aside{position:static;z-index:auto;}
-#navigation #map-options summary{width:36px;height:36px;margin:0;border-radius:0;box-shadow:none;background:transparent;}
-#navigation #map-options summary:hover,#navigation #map-options[open] summary{background:#e8edef;}
+#navigation .layer-menu>summary{width:36px;height:36px;margin:0;border-radius:0;box-shadow:none;background:transparent;}
+#navigation .layer-menu>summary:hover,#navigation .layer-menu[open]>summary{background:#e8edef;}
 #navigation .options-content{position:absolute;top:0;right:100%;margin:0 .4rem 0 0;max-width:calc(100vw - 4rem);max-height:calc(100dvh - 1.2rem);}
 #navigation .ol-control{flex-direction:column;}
+#navigation .layer-menu+.layer-menu{border-top:1px solid #dce3e6;}
 #navigation .ol-control+.ol-control,#navigation aside+.ol-control{border-left:0;border-top:1px solid #dce3e6;}
 #navigation button{border-radius:0;}
 #navigation .ol-attribution ul{left:auto;right:100%;top:0;margin:0 .4rem 0 0;max-width:calc(100vw - 4rem);max-height:calc(100dvh - 1.2rem);}
-@media(pointer:coarse){#navigation #map-options summary{width:44px;height:44px;}}
+@media(pointer:coarse){#navigation .layer-menu>summary{width:44px;height:44px;}}
 
 .trek-row{display:flex;align-items:center;justify-content:space-between;gap:.3rem;}
 #navigation .trek-row button{width:28px;height:28px;font-size:19px;border-radius:.2rem;}
@@ -68,8 +70,8 @@ aside{position:absolute;right:max(.6rem,env(safe-area-inset-right));top:max(.6re
 #trek-routes .route-menu-row{display:flex;align-items:center;gap:.3rem;margin:.15rem 0;}
 #navigation .route-menu-name{height:auto;min-height:30px;width:100%;font:11px/1.35 system-ui;text-align:left;white-space:normal;border-left:3px solid;padding:.25rem .4rem;color:#263d48;}
 #trek-routes input{flex:none;}
-#layers details>summary{font-size:11px;padding:.3rem 0;cursor:pointer;}
-#layers>div>a{font-size:11px;display:block;padding:.3rem 0;color:#35647a;}
+.layer-list details>summary{font-size:11px;padding:.3rem 0;cursor:pointer;}
+.layer-list>div>a{font-size:11px;display:block;padding:.3rem 0;color:#35647a;}
 .route-details[hidden]{display:none;}
 .route-details{position:fixed;z-index:100;bottom:0;left:0;right:0;box-sizing:border-box;background:#fffffff5;backdrop-filter:blur(8px);box-shadow:0 -2px 12px #1b344a28;border-top:1px solid #d5dfe3;padding:10px 18px calc(10px + env(safe-area-inset-bottom));font:12px/1.4 system-ui;color:#263d48;max-height:55dvh;overflow:auto;}
 .route-details-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;}
@@ -102,9 +104,9 @@ body{position:fixed;inset:0;}
 .snow-season-panel{padding:.15rem 0 .4rem;}
 .snow-season-panel[hidden]{display:none;}
 .snow-season-panel select{width:100%;font:inherit;padding:.25rem;border:1px solid #bfc9cd;border-radius:2px;background:white;color:inherit;}
-#layers .snow-season-depth-label{display:flex;justify-content:space-between;gap:.5rem;min-height:0;margin-top:.5rem;font-size:11px;}
+.layer-list .snow-season-depth-label{display:flex;justify-content:space-between;gap:.5rem;min-height:0;margin-top:.5rem;font-size:11px;}
 .snow-season-depth-label output{font-variant-numeric:tabular-nums;white-space:nowrap;}
-#layers #snow-season-depth{display:block;width:100%;margin:.3rem 0;accent-color:#2c7fb8;}
+.layer-list #snow-season-depth{display:block;width:100%;margin:.3rem 0;accent-color:#2c7fb8;}
 .snow-season-gradient{height:8px;margin-top:.4rem;background:linear-gradient(to right,#ffffcc,#a1dab4,#41b6c4,#2c7fb8,#253494);}
 .snow-season-legend{display:flex;justify-content:space-between;font-size:10px;margin:.15rem 0 .3rem;}
 .snow-season-panel small{display:block;font-size:11px;line-height:1.4;margin:.2rem 0;}

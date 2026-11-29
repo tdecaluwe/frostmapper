@@ -1,3 +1,4 @@
+import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import TileState from 'ol/TileState.js'
@@ -40,7 +41,7 @@ export function addSteepnessLayer(map,contourReprojection){
  }
  const note=document.createElement('small');note.textContent='Terrain estimate · below 15° transparent';legend.append(note)
  const status=document.createElement('small');status.className='slope-status';status.setAttribute('role','status');legend.append(status)
- container.append(legend);document.querySelector('#layers').append(container)
+ container.append(legend);layerMenu('data').append(container)
  const tiles=new SlopeTiles(error=>{status.textContent=`Terrain unavailable: ${error}`})
  const source=new (ZoomBandSource(XYZ))({
   projection:'EPSG:3857',url:'slope://{z}/{x}/{y}',maxZoom:15,wrapX:true,transition:0,interpolate:false,

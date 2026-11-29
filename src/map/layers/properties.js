@@ -1,3 +1,4 @@
+import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
 import Cluster from 'ol/source/Cluster.js'
@@ -27,7 +28,7 @@ export class PropertyListingsLayer{
   const snow=node('label');snow.textContent='Minimum snow season ';this.daysOutput=node('output','Any');snow.append(this.daysOutput);this.days=node('input');Object.assign(this.days,{type:'range',min:'0',max:'365',step:'1',value:'0',id:'properties-days'});this.days.setAttribute('aria-label','Minimum snow-season length in days')
   const depthLabel=node('label','Minimum snow depth');this.cm=node('select');this.cm.id='properties-depth';this.cm.setAttribute('aria-label','Minimum snow depth for property filter');for(const n of [0,5,10,15,20]){const o=node('option',n?`≥ ${n} cm`:'> 0 cm');o.value=String(n);this.cm.append(o)}this.cm.value=String(this.depth);depthLabel.append(this.cm)
   const unknown=node('label');this.unknown=node('input');this.unknown.type='checkbox';unknown.append(this.unknown,' Include unknown snow data')
-  const note=node('small','Advertised plot area can include shared land. Snow filtering samples the existing snow layer’s loaded tile pixels. Lighter dashed markers have estimated locations.');this.box.append(area,this.area,snow,this.days,depthLabel,unknown,this.status,note);document.querySelector('#layers').append(row,this.box)
+  const note=node('small','Advertised plot area can include shared land. Snow filtering samples the existing snow layer’s loaded tile pixels. Lighter dashed markers have estimated locations.');this.box.append(area,this.area,snow,this.days,depthLabel,unknown,this.status,note);layerMenu('property').append(row,this.box)
   this.toggle.onchange=()=>{this.layer.setVisible(this.toggle.checked);this.box.hidden=!this.toggle.checked;if(this.toggle.checked)this.load();else{this.panel.hide()}}
   show.onclick=async()=>{this.toggle.checked=true;this.layer.setVisible(true);this.box.hidden=false;await this.load();if(this.source.getFeatures().length)mapFit(this.map,this.source.getExtent())}
   const change=()=>{this.filters.minimumHa=hectaresFromSlider(this.area.value);this.filters.minimumDays=Number(this.days.value);this.filters.includeUnknown=this.unknown.checked;this.depth=Number(this.cm.value);if(this.snowLayer.minimumDepth!==this.depth)this.snowLayer.setMinimumDepth(this.depth);if(this.filters.minimumDays>0)this.showSnowLayer();this.areaOutput.textContent=`${this.filters.minimumHa.toLocaleString(undefined,{maximumFractionDigits:1})} ha`;this.daysOutput.textContent=this.filters.minimumDays?`${this.filters.minimumDays} days`:'Any';this.schedule()}

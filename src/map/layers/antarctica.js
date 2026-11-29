@@ -1,3 +1,4 @@
+import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
@@ -21,7 +22,7 @@ export function addAntarcticaLayer(map){
  const layer=new TileLayer({properties:{storageLabel:'Antarctica · BAS'},source:createAntarcticSource(),visible:true,zIndex:1,preload:2,cacheSize:512});map.addLayer(layer)
  const row=document.createElement('div');row.className='trek-row'
  const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.checked=true;label.append(input,' Antarctica · BAS');row.append(label)
- const show=document.createElement('button');show.type='button';show.textContent='↗';show.title='Show Antarctica';show.setAttribute('aria-label',show.title);row.append(show);document.querySelector('#layers').append(row)
+ const show=document.createElement('button');show.type='button';show.textContent='↗';show.title='Show Antarctica';show.setAttribute('aria-label',show.title);row.append(show);layerMenu('map').append(row)
  const base=map.getLayers().item(0)
  const update=()=>{base.setVisible(!(layer.getVisible()&&map.getView().getProjection().getCode()==='EPSG:3031'))}
  input.addEventListener('change',()=>{layer.setVisible(input.checked);update()});map.on('change:view',update)

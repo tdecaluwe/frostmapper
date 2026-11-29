@@ -1,3 +1,4 @@
+import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import proj4 from 'proj4'
 import {register} from 'ol/proj/proj4.js'
@@ -52,7 +53,7 @@ export class SnowSeasonLayer{
   const readout=document.createElement('div');readout.id='snow-season-readout';readout.className='snow-season-map-readout';readout.hidden=true;readout.setAttribute('role','status');document.body.append(readout)
   const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.className='snow-season-retry';retry.hidden=true
   const cohort=new SnowSeasonEstimator().cohort,note=document.createElement('small');note.className='snow-season-note';note.textContent=`NVE · 1 km · ${cohort.firstEndYear}–${cohort.lastEndYear} winters. 95% per endpoint. Bands mark provisional estimates.`;panel.append(note)
-  root.append(status,retry,panel);document.querySelector('#layers').append(root)
+  root.append(status,retry,panel);layerMenu('data').append(root)
   Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,retry,depth,depthOutput})
   depth.addEventListener('input',()=>this.setMinimumDepth(Number(depth.value)))
   toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>this.updateView(true))

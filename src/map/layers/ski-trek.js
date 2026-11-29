@@ -1,3 +1,4 @@
+import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
 import {kilometreSegments,trackDistance} from './track-segments.js'
@@ -36,7 +37,7 @@ export class SkiTrekLayer {
   this.show=node('button','↗');this.show.type='button';this.show.title='Show ski trek';this.show.setAttribute('aria-label',this.show.title);this.show.disabled=true;row.append(label,this.show)
   this.menu=node('details');const summary=node('summary','Routes');this.menu.append(summary);this.routeList=node('div');this.routeList.id='trek-routes';this.menu.append(this.routeList)
   this.plan=node('a','Download selected plan GPX');this.plan.href='#';this.plan.download='frostmapper-plan.gpx';this.plan.addEventListener('click',event=>{if(!this.catalog){event.preventDefault();return}this.plan.href=this.catalog.getPlanURL()})
-  this.status=node('small');this.status.setAttribute('role','status');container.append(row,this.menu,this.plan,this.status);document.querySelector('#layers').append(container)
+  this.status=node('small');this.status.setAttribute('role','status');container.append(row,this.menu,this.plan,this.status);layerMenu('routes').append(container)
   this.toggle.addEventListener('change',()=>this.layer.setVisible(this.toggle.checked));this.show.addEventListener('click',()=>{this.toggle.checked=true;this.layer.setVisible(true);this.fit(this.source.getExtent())})
  }
  color(route){if(route.properties.day===6&&route.properties.minimum_id){const peer=this.catalog?.identical(route.properties.id).map(id=>this.catalog.get(id)).find(f=>f.properties.day===5);if(peer)return this.color(peer)}return VARIANTS[route.properties.id]||COLORS[Math.max(0,(route.properties.day||1)-1)]||'#8050a0'}
