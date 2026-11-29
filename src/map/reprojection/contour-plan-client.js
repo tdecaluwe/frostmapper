@@ -1,8 +1,9 @@
 // Cache contour masks prepared off-thread. Keep partial row batches private
-// until a whole tile mask is complete, then refresh sources in a short batch.
+// until a whole tile mask is complete, then notify only the tiles that were
+// built without it, in a short batch.
 export class ContourPlanClient {
  constructor({cacheSize=8192,refreshDelay=64}={}){
-  this.cache=new Map();this.completed=new Set();this.pending=new Set();this.jobs=new Map();this.records=new Map();this.atlases=new Set();this.sources=new Set();this.waiters=[];this.cacheSize=cacheSize;this.refreshDelay=refreshDelay;this.revision=0;this.completeRevision=0;this.timer=null;this.pumpTimer=null
+  this.cache=new Map();this.completed=new Set();this.pending=new Set();this.jobs=new Map();this.records=new Map();this.atlases=new Set();this.watchers=new Map();this.finished=new Set();this.waiters=[];this.cacheSize=cacheSize;this.refreshDelay=refreshDelay;this.timer=null;this.pumpTimer=null
   try{
    this.worker=new Worker(new URL('./contour-plan-worker.js?v=antarctica-v1',import.meta.url),{type:'module'})
    this.worker.onmessage=event=>this.receive(event.data)
@@ -29,14 +30,24 @@ export class ContourPlanClient {
   if(!this.pending.size&&!this.jobs.size&&this.timer===null)return Promise.resolve()
   return new Promise(resolve=>this.waiters.push(resolve))
  }
- enqueue(atlas,key,makeRequest,source,makeChildren=null){
-  const fullKey=`${atlas}|${key}`,cached=this.peek(atlas,key);if(cached){this.sources.add(source);return cached}
+ enqueue(atlas,key,makeRequest,makeChildren=null){
+  const fullKey=`${atlas}|${key}`,cached=this.peek(atlas,key);if(cached)return cached
   if(!this.worker){this.cache.set(fullKey,null);return {ready:false,complete:false,spans:null}}
   if(!this.pending.has(fullKey)){
    this.pending.add(fullKey);this.records.set(fullKey,{atlas,makeChildren,depth:0,partialPacked:new Int32Array(0),partialLength:0});this.jobs.set(fullKey,{atlas,key:fullKey,makeRequest,depth:0});this.schedulePump()
   }
-  this.sources.add(source)
   return {ready:false,complete:false,spans:null}
+ }
+ /** Calls `callback` once any of `keys` (atlas|key) finishes. Returns an
+  * unsubscribe function. Notifications are batched by `refreshDelay`. */
+ watch(keys,callback){
+  for(const key of keys){let set=this.watchers.get(key);if(!set){set=new Set();this.watchers.set(key,set)}set.add(callback)}
+  return ()=>{for(const key of keys){const set=this.watchers.get(key);if(set?.delete(callback)&&!set.size)this.watchers.delete(key)}}
+ }
+ notify(keys){
+  const callbacks=new Set()
+  for(const key of keys){const set=this.watchers.get(key);if(!set)continue;this.watchers.delete(key);for(const callback of set)callbacks.add(callback)}
+  for(const callback of callbacks)callback()
  }
  schedulePump(){
   if(this.pumpTimer!==null)return
@@ -54,9 +65,9 @@ export class ContourPlanClient {
  scheduleRefresh(){
   if(this.timer!==null)return
   this.timer=setTimeout(()=>{
-   this.timer=null;this.revision++;this.completeRevision++
-   const sources=[...this.sources];this.sources.clear()
-   for(const source of sources)source.changed()
+   this.timer=null
+   const keys=[...this.finished];this.finished.clear()
+   this.notify(keys)
    if(!this.pending.size&&!this.jobs.size){for(const resolve of this.waiters)resolve();this.waiters=[]}
   },this.refreshDelay)
  }
@@ -144,16 +155,15 @@ export class ContourPlanClient {
   this.records.delete(key);this.cache.set(key,spans)
   if(complete)this.completed.add(key);else this.completed.delete(key)
   while(this.cache.size>this.cacheSize){const oldest=this.cache.keys().next().value;this.cache.delete(oldest);this.completed.delete(oldest)}
-  this.scheduleRefresh()
+  this.finished.add(key);this.scheduleRefresh()
  }
  fail(){
   if(!this.worker)return
   this.worker.terminate();this.worker=null;this.jobs.clear();this.records.clear();clearTimeout(this.pumpTimer);this.pumpTimer=null
   for(const key of this.pending){this.cache.set(key,null);this.completed.delete(key)}
   this.pending.clear()
-  clearTimeout(this.timer);this.timer=null;this.revision++;this.completeRevision++
-  const sources=[...this.sources];this.sources.clear()
-  for(const source of sources)source.changed()
+  clearTimeout(this.timer);this.timer=null;this.finished.clear()
+  this.notify([...this.watchers.keys()])
   for(const resolve of this.waiters)resolve();this.waiters=[]
  }
 }

@@ -52,6 +52,10 @@ class TilePool {
  clear(){this.entries.clear()}
 }
 
+const spanIdentities=new WeakMap()
+let nextSpanIdentity=0
+function spanIdentity(spans){if(!spanIdentities.has(spans))spanIdentities.set(spans,++nextSpanIdentity);return spanIdentities.get(spans)}
+
 export class AssembledZoomTile extends Tile {
  constructor(coord,parents,spans,extent,grid,width,height,options,fallback,initialZoom=parents.values().next().value?.zoom??coord[0]){
   super(coord,TileState.IDLE,options);this.parents=parents;this.spans=spans;this.extent=extent;this.grid=grid;this.width=width;this.height=height;this.canvas=null;this.listeners=[];this.fallback=fallback;this.initialZoom=initialZoom;this.baseZoom=Math.min(...[...parents.values()].map(parent=>parent.zoom));this.initiallyComplete=false;this.refinementStarted=false;this.refined=false;this.waitingForFirstImage=false
@@ -156,7 +160,9 @@ export class SourceTileAssembler {
   const ratio=source.getTilePixelRatio(pixelRatio),width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   if(width<=0||height<=0||width*height>262144)return original.call(source,z,x,y,pixelRatio,projection)
   if(!spans)return original.call(source,z,x,y,pixelRatio,projection)
-  const key=`${cacheKey}|${reference}|${minimumZoom}|${maximumZoom}|${z}/${normalized[1]}/${normalized[2]}|${width}|${height}`
+  // Spans are identified by object: a completed plan is one cached array,
+  // while each partial read is a fresh view and is never shared.
+  const key=`${cacheKey}|${reference}|${minimumZoom}|${maximumZoom}|${z}/${normalized[1]}/${normalized[2]}|${width}|${height}|spans:${spanIdentity(spans)}`
   return this.assembled.get(key,()=>{
    const min=grid.getMinZoom(),spanCount=ArrayBuffer.isView(spans)?spans.length/4:spans.length,painted=new Int32Array(spanCount*4),counts=new Map()
    let i=0

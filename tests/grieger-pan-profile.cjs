@@ -1,0 +1,70 @@
+// Grieger pan profile: loads the full app with synthetic map tiles, waits for
+// the Mercator→Grieger contour atlas, then pans into new territory and settles.
+// Reports reprojection work, tile construction and main-thread stalls.
+// Usage: OL_NODE_MODULES=<dir with ol, proj4, rbush, quickselect> node tests/grieger-pan-profile.cjs
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const ROOT=process.env.FROST_ROOT||path.resolve(__dirname,'..'),NODE=process.env.OL_NODE_MODULES||path.dirname(path.dirname(require.resolve('ol/package.json')));
+const PORT=Number(process.env.PORT||8781),RUNS=Number(process.env.RUNS||1);
+const rewrite=text=>text.replaceAll('https://esm.sh/ol@10.6.1/','/modules/ol/').replaceAll('https://esm.sh/proj4@2.19.10','/proj4-esm.js').replace('"proj4":"/proj4-esm.js"','"proj4":"/proj4-esm.js","rbush":"/modules/rbush/index.js","quickselect":"/modules/quickselect/index.js"');
+const server=http.createServer((req,res)=>{
+ const rel=new URL(req.url,'http://localhost').pathname;
+ if(rel==='/proj4-esm.js'){res.setHeader('Content-Type','application/javascript');return res.end("import '/modules/proj4/dist/proj4.js';export default globalThis.proj4;")}
+ const file=rel.startsWith('/modules/')?path.join(NODE,rel.slice(9)):path.join(ROOT,rel==='/'?'index.html':rel);
+ try{
+  let body=fs.readFileSync(file);
+  if(/\.(js|html)$/.test(file))body=Buffer.from(rewrite(body.toString()));
+  if(rel==='/src/app.js')body=Buffer.concat([body,Buffer.from('\nwindow.__frost={map,contourReprojection,baseSource}\n')]);
+  res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'application/json');res.end(body)
+ }catch{res.statusCode=404;res.end()}
+});
+(async()=>{
+ await new Promise(r=>server.listen(PORT,'127.0.0.1',r));
+ const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ try{for(let run=0;run<RUNS;run++){
+  const page=await browser.newPage({viewport:{width:1920,height:1080},deviceScaleFactor:1});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  // Synthetic, deterministic, moderately incompressible tiles so decode and
+  // drawImage costs resemble real imagery. Latency is staggered per tile.
+  await page.goto(`http://127.0.0.1:${PORT}/src/styles/main.css`);
+  const pngs=(await page.evaluate(()=>{const out=[];for(let k=0;k<6;k++){const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d');let s=k*7919+1;const rnd=()=>(s=(s*16807)%2147483647)/2147483647;for(let i=0;i<400;i++){ctx.fillStyle=`hsl(${(k*60+rnd()*60)|0},${40+rnd()*40|0}%,${30+rnd()*50|0}%)`;ctx.fillRect(rnd()*256,rnd()*256,4+rnd()*40,4+rnd()*40)}out.push(c.toDataURL().split(',')[1])}return out})).map(b=>Buffer.from(b,'base64'));
+  let requests=0;
+  const tiles=async route=>{const url=route.request().url(),n=[...url].reduce((a,c)=>(a*31+c.charCodeAt(0))>>>0,7);requests++;await new Promise(r=>setTimeout(r,25+n%60));try{await route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:pngs[n%pngs.length]})}catch{}};
+  for(const host of ['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr'])await page.route(`https://${host}/**`,tiles);
+  await page.route(/^https:\/\/(?!(tile|backup)\.opentopomap\.org|cache\.kartverket\.no|data\.geopf\.fr)/,route=>route.abort());
+  await page.addInitScript(()=>{localStorage.setItem('frostmapper.projection','EPSG:3857');localStorage.setItem('frostmapper.rotation','0')});
+  await page.goto(`http://127.0.0.1:${PORT}/?loc=${process.env.LOC||"@-0.6,-90.5,7.00z"}`);
+  await page.waitForFunction(()=>window.__frost);
+  const result=await page.evaluate(async()=>{
+   const {map,contourReprojection:manager}=window.__frost;
+   const [{default:ReprojTile},{default:TileState}]=await Promise.all([import('ol/reproj/Tile.js'),import('ol/TileState.js')]);
+   const stats={reproject:0,reprojectMs:0,getTile:0,getTileMs:0,longTasks:0,longTaskMs:0,maxLongTask:0,frames:[]};
+   const reproject=ReprojTile.prototype.reproject_;ReprojTile.prototype.reproject_=function(...a){const t=performance.now();try{return reproject.apply(this,a)}finally{stats.reproject++;stats.reprojectMs+=performance.now()-t}};
+   const wrapSource=source=>{if(!source||source.__profiled)return;source.__profiled=true;const getTile=source.getTile;source.getTile=function(...a){const t=performance.now();try{return getTile.apply(this,a)}finally{stats.getTile++;stats.getTileMs+=performance.now()-t}}};
+   for(const layer of map.getLayers().getArray())wrapSource(layer.getSource?.());
+   map.getLayers().on('add',e=>wrapSource(e.element.getSource?.()));
+   new PerformanceObserver(list=>{for(const e of list.getEntries()){stats.longTasks++;stats.longTaskMs+=e.duration;stats.maxLongTask=Math.max(stats.maxLongTask,e.duration)}}).observe({type:'longtask',buffered:false});
+   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+   // Settled: no reprojection or tile construction for 1.5 s (bounded).
+   const settle=async(limit=20000)=>{const start=performance.now();let quiet=0,last=-1;while(performance.now()-start<limit){await sleep(250);for(const l of map.getLayers().getArray())if(l.getSource?.())wrapSource(l.getSource());const now=stats.reproject+stats.getTile;if(now===last){if(++quiet>=6)return true}else quiet=0;last=now}return false};
+   const select=document.querySelector('#projection');select.value='FROST:TRIPTYCHIAL';select.dispatchEvent(new Event('change'));
+   const atlasStart=performance.now();
+   while(manager.signature!=='FROST:TRIPTYCHIAL'&&performance.now()-atlasStart<120000)await sleep(100);
+   const atlasMs=performance.now()-atlasStart;
+   await manager.planWorker.whenIdle();await settle();
+   const snapshot=()=>{const {frames,...rest}=stats;return {...rest}};
+   const reset=()=>{Object.assign(stats,{reproject:0,reprojectMs:0,getTile:0,getTileMs:0,longTasks:0,longTaskMs:0,maxLongTask:0,frames:[]})};
+   const phase=async(name,action)=>{reset();const t=performance.now();await action();const pan=performance.now()-t;const frames=stats.frames.slice();const settled=await settle();const all=snapshot();const gaps=frames.slice(1).map((f,i)=>f-frames[i]);gaps.sort((a,b)=>a-b);return {name,actionMs:Math.round(pan),settleMs:Math.round(performance.now()-t-pan),settled,frames:frames.length,p95FrameMs:+(gaps[Math.floor(gaps.length*.95)]||0).toFixed(1),maxFrameMs:+(gaps.at(-1)||0).toFixed(1),...Object.fromEntries(Object.entries(all).map(([k,v])=>[k,typeof v==='number'?+v.toFixed(1):v]))}};
+   const view=map.getView(),size=map.getSize();
+   const pan=(dx,dy,ms)=>new Promise(resolve=>{const start=performance.now(),c0=view.getCenter().slice(),res=view.getResolution();const step=now=>{const f=Math.min(1,(now-start)/ms);stats.frames.push(now);view.setCenter([c0[0]+dx*size[0]*res*f,c0[1]+dy*size[1]*res*f]);if(f<1)requestAnimationFrame(step);else resolve()};view.setHint(1,1);requestAnimationFrame(step)}).finally(()=>view.setHint(1,-1));
+   const phases=[];
+   phases.push(await phase('pan-east-1.5w',()=>pan(1.5,0,2500)));
+   phases.push(await phase('pan-north-1h',()=>pan(0,1,2000)));
+   phases.push(await phase('zoom-in',()=>new Promise(r=>view.animate({zoom:view.getZoom()+1.25,duration:1500},r))));
+   phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
+   return {atlasMs:Math.round(atlasMs),phases};
+  });
+  console.log(JSON.stringify({run,requests,errors:errors.slice(0,5),...result},null,1));
+  await page.close();
+ }}finally{await browser.close();await new Promise(r=>server.close(r))}
+})().catch(e=>{console.error(e);server.close();process.exitCode=1});

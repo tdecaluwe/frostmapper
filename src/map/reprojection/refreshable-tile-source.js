@@ -11,6 +11,13 @@ export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTi
    super(...args)
    this.reprojectionRefreshQueue=new TileRefreshQueue({...refreshOptions,onUpdate:()=>this.dispatchEvent('reprojection-pixels'),onError:error=>this.dispatchEvent({type:'reprojection-error',error})})
   }
+  /** Use a queue shared with other sources (one main-thread budget); its owner
+   * is responsible for rendering on update and for disposing it. */
+  useReprojectionRefreshQueue(queue){
+   if(queue===this.reprojectionRefreshQueue)return
+   if(!this.sharedRefreshQueue)this.reprojectionRefreshQueue.dispose()
+   this.reprojectionRefreshQueue=queue;this.sharedRefreshQueue=true
+  }
   getTile(z,x,y,pixelRatio,projection){
    const sourceProjection=this.getProjection()
    if(!sourceProjection||!projection||equivalent(sourceProjection,projection))return super.getTile(z,x,y,pixelRatio,projection)
@@ -20,6 +27,6 @@ export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTi
    )
    tile.key=this.getKey();tile.attachRefreshQueue(this.reprojectionRefreshQueue);return tile
   }
-  disposeInternal(){this.reprojectionRefreshQueue.dispose();super.disposeInternal()}
+  disposeInternal(){if(!this.sharedRefreshQueue)this.reprojectionRefreshQueue.dispose();super.disposeInternal()}
  }
 }
