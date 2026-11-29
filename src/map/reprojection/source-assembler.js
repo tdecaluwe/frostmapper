@@ -56,19 +56,27 @@ const spanIdentities=new WeakMap()
 let nextSpanIdentity=0
 function spanIdentity(spans){if(!spanIdentities.has(spans))spanIdentities.set(spans,++nextSpanIdentity);return spanIdentities.get(spans)}
 
+// By default the first image waits for every zoom in the mask. Publishing the
+// initial zoom first (`progressive`) shows a homogeneous-zoom image per tile,
+// i.e. a visible tile grid, before the contours appear.
 export class AssembledZoomTile extends Tile {
- constructor(coord,parents,spans,extent,grid,width,height,options,fallback,initialZoom=parents.values().next().value?.zoom??coord[0]){
-  super(coord,TileState.IDLE,options);this.parents=parents;this.spans=spans;this.extent=extent;this.grid=grid;this.width=width;this.height=height;this.canvas=null;this.listeners=[];this.fallback=fallback;this.initialZoom=initialZoom;this.baseZoom=Math.min(...[...parents.values()].map(parent=>parent.zoom));this.initiallyComplete=false;this.refinementStarted=false;this.refined=false;this.waitingForFirstImage=false
+ constructor(coord,parents,spans,extent,grid,width,height,options,fallback,initialZoom=parents.values().next().value?.zoom??coord[0],{progressive=false}={}){
+  super(coord,TileState.IDLE,options);this.progressive=progressive;this.parents=parents;this.spans=spans;this.extent=extent;this.grid=grid;this.width=width;this.height=height;this.canvas=null;this.listeners=[];this.fallback=fallback;this.initialZoom=initialZoom;this.baseZoom=Math.min(...[...parents.values()].map(parent=>parent.zoom));this.initiallyComplete=false;this.refinementStarted=false;this.refined=false;this.waitingForFirstImage=false
  }
  getImage(){return this.canvas}
  load(){
   if(this.state!==TileState.IDLE)return
   this.state=TileState.LOADING;this.changed()
   // OpenLayers ReprojTile snapshots source images once they report LOADED.
-  // Load the zoom selected by the supervisor first. This stays sharp enough
-  // for the current viewport while avoiding the other band-specific requests.
+  // Progressive tiles load the zoom selected by the supervisor first and
+  // refine afterwards; otherwise every band zoom loads before the first image.
   this.initiallyComplete=[...this.parents.values()].every(({tile})=>this.settled(tile))
   for(const {tile} of this.parents.values())this.listen(tile)
+  if(!this.progressive){
+   this.waitingForFirstImage=true
+   for(const {tile} of this.parents.values())if(tile.getState()===TileState.IDLE)tile.load()
+   this.update();return
+  }
   for(const parent of this.parents.values())if((this.initiallyComplete||parent.zoom===this.initialZoom)&&parent.tile.getState()===TileState.IDLE)parent.tile.load()
   this.update()
  }
@@ -79,6 +87,10 @@ export class AssembledZoomTile extends Tile {
   if(this.state===TileState.LOADING){
    if(this.waitingForFirstImage){
     if([...this.parents.values()].some(({tile})=>!this.settled(tile)))return
+    if(!this.loadedParents().length&&this.fallback){
+     const parent=this.fallback();this.fallback=null
+     if(parent){this.parents.set('emergency',parent);this.baseZoom=Math.min(this.baseZoom,parent.zoom);this.listen(parent.tile);if(parent.tile.getState()===TileState.IDLE)parent.tile.load();if(!this.settled(parent.tile))return}
+    }
     const loaded=this.loadedParents();this.unlisten()
     if(!loaded.length){this.state=[...this.parents.values()].some(({tile})=>tile.getState()===TileState.ERROR)?TileState.ERROR:TileState.EMPTY;this.changed();return}
     this.render(loaded);this.refined=true;this.state=TileState.LOADED;this.changed();return

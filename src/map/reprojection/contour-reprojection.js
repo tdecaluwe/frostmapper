@@ -139,18 +139,18 @@ export class ContourReprojection {
    const coord=this.getTileCoordForTileUrlFunction([z,x,y],target)
    if(!coord)return original.call(this,z,x,y,pixelRatio,target)
    const key=this.getKey(),steps=atlas.steps||manager.zoomSupervisor.steps||1,spatialKey=[target.getCode(),key,Math.floor(z/steps),x,y,pixelRatio].join('|'),waits=new Set()
-   const shell=stepTiles.wrap(build.call(this,z,x,y,pixelRatio,target,atlas,coord,waits),[z,x,y],key,spatialKey,{onStale:stale=>manager.rebuilds.add(stale)})
+   const shell=stepTiles.wrap(build.call(this,z,x,y,pixelRatio,target,atlas,coord,waits),[z,x,y],key,spatialKey,{onStale:stale=>manager.rebuilds.add(stale),deferred:waits.size>0})
    if(!(shell instanceof StepTile))return shell
-   const watch=plans=>shell.watch(plans.size?manager.planWorker.watch(plans,()=>{shell.invalidate();manager.map.render()}):null)
-   // Rebuilt lazily, when the stale shell is next drawn; the previous image
-   // stays visible until the replacement has loaded.
+   // A drawn shell is rebuilt lazily, when next drawn, keeping its image until
+   // the replacement has loaded; an undrawn (deferred) one is rebuilt promptly.
+   const watch=plans=>shell.watch(plans.size?manager.planWorker.watch(plans,()=>{shell.invalidate();if(shell.unpublished)manager.rebuilds.add(shell);else manager.map.render()}):null)
    shell.rebuild=()=>{
     if(!shell.payload||this.getKey()!==key)return
     const current=manager.zoomSupervisor.getAtlas(target.getCode(),src.getCode(),'source')
     if(!current)return
     const plans=new Set(),tile=build.call(this,z,x,y,pixelRatio,target,current,coord,plans),payload=stepTiles.acquire(tile,spatialKey)
     if(!payload){tile?.release?.();return}
-    watch(plans);shell.retarget(payload)
+    watch(plans);shell.retarget(payload,{deferred:plans.size>0})
    }
    watch(waits)
    return shell
