@@ -1,6 +1,11 @@
 // Offline start. Keeps the app's own files (code, styles, bundled data), the
 // pinned library modules from esm.sh and the OpenLayers stylesheet, so the app
-// starts without a network. Map tiles and live data are not handled here.
+// starts without a network. Live data is not handled here.
+//
+// Map tiles: requests to the tile hosts below are answered from the offline
+// tile caches ('frostmapper-tiles:<layer>', filled by explicit downloads from
+// the storage overview) and otherwise go to the network. Viewing alone does
+// not store tiles.
 //
 // Versioned files (a ?v= query, pinned CDN URLs) never change: cache first.
 // Everything else (index, data, unversioned modules): network first with a
@@ -9,6 +14,7 @@
 const CACHE='frostmapper-app-v1'
 const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
 const NETWORK_TIMEOUT=4000
+const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','s3.amazonaws.com','tiles.arcgis.com'])
 const scope=new URL(self.registration.scope)
 
 self.addEventListener('install',()=>self.skipWaiting())
@@ -23,7 +29,9 @@ const immutable=url=>CDNS.has(url.origin)||url.searchParams.has('v')
 
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url)
- if(request.method!=='GET'||!cacheable(url))return
+ if(request.method!=='GET')return
+ if(TILE_HOSTS.has(url.host)||url.host.endsWith('.geo.admin.ch')){event.respondWith(tile(request));return}
+ if(!cacheable(url))return
  // All navigations within the app share one cached index page.
  if(request.mode==='navigate'){event.respondWith(networkFirst(request,scope.href));return}
  event.respondWith(immutable(url)?cacheFirst(request):networkFirst(request,request))
@@ -63,6 +71,15 @@ async function cacheFirst(request){
  if(hit)return hit
  try{const response=await fetch(request);await store(request,response.clone());return response}
  catch(error){const older=await cached(request);if(older)return older;throw error}
+}
+
+async function tile(request){
+ for(const name of await caches.keys()){
+  if(!name.startsWith('frostmapper-tiles:'))continue
+  const hit=await (await caches.open(name)).match(request.url)
+  if(hit)return hit
+ }
+ return fetch(request)
 }
 
 async function networkFirst(request,key){

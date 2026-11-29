@@ -140,6 +140,10 @@ body.route-details-open .snow-season-map-readout{bottom:calc(var(--route-panel-h
 .storage-usage-total{margin:.5rem 0;font-weight:600;}
 .storage-usage-note,.storage-usage-origin{margin:.4rem 0;color:#56646b;font-size:10px;}
 .storage-usage-footer{display:flex;justify-content:flex-end;}
+.storage-usage-panel .storage-usage-offline{min-width:3.2em;}
+#navigation .storage-usage-panel td button{min-height:28px;padding:2px 6px;font-size:11px;}
+#navigation .storage-usage-panel td button:disabled{opacity:.55;}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}
 body.route-details-open .storage-usage-panel{max-height:calc(100dvh - var(--route-panel-height,310px) - 1rem);}
 @media(pointer:coarse){#navigation .storage-usage-panel button{min-height:40px;}#navigation .storage-usage-panel .storage-usage-close{min-width:44px;min-height:44px;}}
 

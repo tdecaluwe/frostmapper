@@ -48,7 +48,11 @@ export function addSteepnessLayer(map,contourReprojection){
   attributions:'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen / AWS Terrain Tiles</a> · Norway: © Kartverket'
  })
  source.configureZoomBands(contourReprojection)
- const layer=new TileLayer({properties:{storageLabel:'Steepness'},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
+ // Offline: slope tiles are computed from AWS elevation tiles, each needing its
+ // four neighbours (see slope-worker.js), so downloads fetch those with a
+ // one-tile border, using the worker's wrapping of x and clamping of y.
+ const offlineTiles={margin:1,url:(z,x,y)=>{const n=2**z;return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${((x%n)+n)%n}/${Math.max(0,Math.min(n-1,y))}.png`}}
+ const layer=new TileLayer({properties:{storageLabel:'Steepness',offlineTiles},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{layer.setVisible(toggle.checked);legend.hidden=!toggle.checked})
  return layer

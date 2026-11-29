@@ -1,6 +1,6 @@
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=storage-usage-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=offline-maps-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -24,11 +24,11 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js'
 attachScale(map)
-import {nationalLayer,swiss} from './map/layers/national.js?v=sync-masks-v1'
-nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection})
-import {france} from './map/layers/national.js?v=sync-masks-v1'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=offline-maps-v1'
+nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
+import {france} from './map/layers/national.js?v=offline-maps-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=sync-masks-v1'
+import {norway} from './map/layers/national.js?v=offline-maps-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 document.querySelector('#projection').addEventListener('change',event=>{
@@ -43,7 +43,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=sync-masks-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=offline-maps-v1'
 addSteepnessLayer(map,contourReprojection)
 
 import {addSkiTrek} from './map/layers/ski-trek.js?v=storage-usage-v1'
