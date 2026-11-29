@@ -42,9 +42,17 @@ snow-season layer’s loaded numeric tile pixels. The scheduled source →
 
 ## Offline maps
 
-The app starts offline through a service worker (`sw.js`) that keeps the app's own files and pinned library modules. Map tiles are stored only when you download them: the cache overview (disk button) shows, per layer, how much of the current view is available offline at every zoom, and a Download button that stores every source tile overlapping the view, from the lowest zoom to the highest allowed. The service worker then answers those tile requests from the per-layer caches (`frostmapper-tiles:<layer>`).
+The app starts offline through a service worker (`sw.js`) that keeps the app's own files and pinned library modules. Map tiles are stored only when you download them: the cache overview (disk button) shows, per layer, how much of the current view is available offline at every zoom, with a download button (a ring around it shows progress; pressed again it cancels) and a clear button that removes the layer's stored tiles of the current view. The percentage follows the view; the ring follows the job, which keeps the region it started with. The service worker answers tile requests from the per-layer caches (`frostmapper-tiles:<layer>`).
 
-Downloads go through per-host token buckets, four requests at a time, and pause for `Retry-After` on 429/503. There is no size or zoom limit: the table shows the estimated download size (tile count × average tile size, measured from the layer's stored tiles once there are enough, otherwise a per-provider default). Views of more than 50,000 tiles are estimated rather than listed, and their tiles are generated during the download. Policies per provider (`src/offline/tile-providers.js`):
+How it fits together (`src/offline/`, `src/map/storage/`):
+
+- **Regions** (`tile-region.js`): the tiles a view uses, in any view and source projection. The view is triangulated into the source projection as OpenLayers reprojects, and tiles are classified as outside, on the edge or inside. National layers are restricted to their border (`layers/coverage.js`): a tile counts only where the view and the border meet.
+- **Walks** (`tile-walk.js`): exact tile counts, the list of tiles for a download, and the stored tiles of a region. Only edge tiles are visited (an inside tile counts its whole subtree), so the work follows the region's outline. Large regions are counted exactly up to a budget and extrapolated beyond it.
+- **Store** (`tile-store.js`, `tile-index.js`): tiles in Cache Storage, plus an index of stored tiles as 1-bit mask tiles (256×256 tiles of one zoom, 8 KiB each) and a meta record (bytes, count). Nothing else is persisted, and nothing is loaded at startup: the service worker serves tiles by URL.
+- **Jobs** (`tile-jobs.js`): downloads and clears, with cancel. Downloads go through per-host token buckets, four requests at a time, pause for `Retry-After` on 429/503, and skip stored tiles. Tiles the map loaded this session are requested from the browser's HTTP cache for hosts that allow caching: no server request, and it works offline; a token is still charged. OpenLayers' own tile cache holds decoded images, not the files, so it is not used.
+- **Overview** (`storage-model.js`, `controls/storage-panel.js`): Model–View–Intent. The Lit view renders plain state and emits intents (open, refresh, download, clear, cancel); effects run the work and report results; a pure reducer builds the next state. Stored bytes and percentages update live as tiles arrive and as the view moves.
+
+There is no size or zoom limit; the overview shows the estimated download size (tile count × average tile size, measured from the layer's stored tiles once there are enough, otherwise a per-provider default). Policies per provider (`src/offline/tile-providers.js`):
 
 | Provider | Rate | Default tile size | Notes |
 | --- | --- | --- | --- |

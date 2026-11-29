@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {savedDataBytes,formatStorageBytes,inspectLayerStorage} from '../src/map/storage/usage.js'
-import {layerStorageDefinitions} from '../src/map/controls/storage-usage.js'
+import {layerStorageDefinitions} from '../src/map/storage/layers.js'
 test('saved data counts compressed buffers, typed-array views, blobs and UTF-8 legacy values',()=>{
  assert.equal(savedDataBytes({id:'not part of payload',payload:{format:'deflate',data:new ArrayBuffer(4096)}}),4096)
  assert.equal(savedDataBytes({payload:{data:new Uint8Array(new ArrayBuffer(100),10,20)}}),20)

@@ -1,6 +1,7 @@
 // Token bucket: at most `burst` requests at once, refilled at `rate` per
 // second. `pause(ms)` stops all takes for a while (e.g. after a 429/503 with
-// Retry-After). Callers await take() before each request.
+// Retry-After). Callers await take() before each request, or charge() after
+// a request that turned out to need the network.
 export class TokenBucket{
  constructor({rate,burst=rate,now=()=>Date.now(),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
   Object.assign(this,{rate,burst,now,sleep});this.tokens=burst;this.updated=now();this.pausedUntil=0;this.chain=Promise.resolve()
@@ -20,6 +21,8 @@ export class TokenBucket{
   this.chain=next.catch(()=>{})
   return next
  }
+ /** Spends a token after the fact (may go negative: later takes wait). */
+ charge(){this.refill();this.tokens-=1}
  // Refilling restarts only when the pause ends (no burst right after a 429).
  pause(ms){this.pausedUntil=Math.max(this.pausedUntil,this.now()+ms);this.tokens=0;this.updated=Math.max(this.updated,this.pausedUntil)}
 }

@@ -29,26 +29,28 @@ export function createCoverageIndex(data, projection, grid) {
  }
  const edges=new RBush();edges.load(extents,segments)
  const blocks=new Map()
+ function extentState(extent) {
+  if(edges.getInExtent(extent).some(segment=>segmentIntersects(segment,extent))) return BORDER
+  const point=[(extent[0]+extent[2])/2,(extent[1]+extent[3])/2]
+  let inside=false
+  // Even-odd parity matches the canvas clip, including enclaves and holes.
+  for(const polygon of polygons)if(polygon.intersectsCoordinate(point))inside=!inside
+  return inside?INSIDE:OUTSIDE
+ }
  function stateAt(z,x,y) {
   const bx=Math.floor(x/BLOCK_SIZE),by=Math.floor(y/BLOCK_SIZE),key=`${z}/${bx}/${by}`
   let block=blocks.get(key)
   const index=(y-by*BLOCK_SIZE)*BLOCK_SIZE+(x-bx*BLOCK_SIZE), byte=index>>2, shift=(index&3)*2
   let state=block?(block[byte]>>shift)&3:0
   if(state)return state
-  const extent=grid.getTileCoordExtent([z,x,y])
-  if(edges.getInExtent(extent).some(segment=>segmentIntersects(segment,extent))) state=BORDER
-  else {
-   const point=[(extent[0]+extent[2])/2,(extent[1]+extent[3])/2]
-   let inside=false
-   // Even-odd parity matches the canvas clip, including enclaves and holes.
-   for(const polygon of polygons)if(polygon.intersectsCoordinate(point))inside=!inside
-   state=inside?INSIDE:OUTSIDE
-  }
+  state=extentState(grid.getTileCoordExtent([z,x,y]))
   if(!block){block=new Uint8Array(64);blocks.set(key,block)}
   block[byte]|=state<<shift
   return state
  }
- return function intersectsCountry(tileCoord) {
+ // Tile state against the country: 0 outside, 1 on the border, 2 inside
+ // (the OUTSIDE/PARTIAL/INSIDE of offline/tile-region.js).
+ function classify(tileCoord) {
   const [z,x,y]=tileCoord, minZoom=grid.getMinZoom()
   // Only reuse an ancestor when its actual source-grid extent contains the tile.
   // This keeps the lookup correct for grids with irregular matrix origins or scales.
@@ -57,9 +59,14 @@ export function createCoverageIndex(data, projection, grid) {
    const factor=2**(z-level), px=Math.floor(x/factor),py=Math.floor(y/factor)
    if(level!==z&&!containsExtent(grid.getTileCoordExtent([level,px,py]),tileExtent))continue
    const state=stateAt(level,px,py)
-   if(state===OUTSIDE)return false
-   if(state===INSIDE)return true
+   if(state===OUTSIDE)return 0
+   if(state===INSIDE)return 2
   }
-  return true
+  return 1
  }
+ const intersectsCountry=tileCoord=>classify(tileCoord)!==0
+ intersectsCountry.classify=classify
+ // Any extent, e.g. below the grid's deepest zoom (same states).
+ intersectsCountry.classifyExtent=extent=>[0,0,2,1][extentState(extent)]
+ return intersectsCountry
 }
