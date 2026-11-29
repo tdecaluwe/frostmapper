@@ -52,29 +52,27 @@ const server=http.createServer((req,res)=>{
    const sleep=ms=>new Promise(r=>setTimeout(r,ms));
    // Settled: no reprojection or tile construction for 1.5 s (bounded).
    const settle=async(limit=20000)=>{const start=performance.now();let quiet=0,last=-1;while(performance.now()-start<limit){await sleep(250);for(const l of map.getLayers().getArray())if(l.getSource?.())wrapSource(l.getSource());const now=stats.reproject+stats.getTile;if(now===last){if(++quiet>=6)return true}else quiet=0;last=now}return false};
-   // Contour-plan statistics: worker message types, root plan latency and
-   // outcome (complete, or failed → ordinary single-zoom reprojection).
-   const plans={posted:0,split:0,chunk:0,complete:0,failed:0,rootDone:0,rootFailed:0,latency:[],failedKeys:[]};window.__plans=plans
-   {const w=manager.planWorker,posted=new Map(),post=w.worker.postMessage.bind(w.worker),receive=w.receive.bind(w),finish=w.finish.bind(w)
-    w.worker.postMessage=(m,...r)=>{if(m.type==='plan'){plans.posted++;(plans.keys??=[]).push(m.key);(window.__planMessages??=[]).push(m);if(!posted.has(m.key))posted.set(m.key,performance.now())}return post(m,...r)}
-    w.receive=m=>{if(m.type in plans)plans[m.type]++;if(m.type==='complete')(plans.completedAt??=[]).push(performance.now());return receive(m)}
-    w.finish=(key,spans,complete)=>{if(w.pending.has(key)){const t=posted.get(key);if(t!==undefined)plans.latency.push(performance.now()-t);posted.delete(key);if(complete)plans.rootDone++;else{plans.rootFailed++;if(plans.failedKeys.length<8)plans.failedKeys.push(key)}}return finish(key,spans,complete)}}
+   // Contour-plan statistics: requests, masks actually computed, their
+   // main-thread cost and failures (null → ordinary single-zoom reprojection).
+   const plans={requests:0,computed:0,failed:0,ms:0,keys:[]};window.__plans=plans
+   {const planner=manager.planner,plan=planner.plan.bind(planner)
+    planner.plan=(atlas,key,request,makeChildren)=>{plans.requests++;const cached=planner.peek(atlas,key);if(cached)return cached;const t=performance.now(),result=plan(atlas,key,request,makeChildren);plans.ms+=performance.now()-t;plans.computed++;plans.keys.push(key);if(!result.spans)plans.failed++;(window.__planMessages??=[]).push({key:`${atlas}|${key}`,...request});return result}}
    const select=document.querySelector('#projection');select.value='FROST:TRIPTYCHIAL';select.dispatchEvent(new Event('change'));
    const atlasStart=performance.now();
    while(manager.signature!=='FROST:TRIPTYCHIAL'&&performance.now()-atlasStart<120000)await sleep(100);
    const atlasMs=performance.now()-atlasStart;
-   await manager.planWorker.whenIdle();await settle();
+   await settle();
    const snapshot=()=>{const {frames,...rest}=stats;return {...rest}};
    const reset=()=>{Object.assign(stats,{reproject:0,reprojectMs:0,getTile:0,getTileMs:0,longTasks:0,longTaskMs:0,maxLongTask:0,frames:[]})};
    const phase=async(name,action)=>{reset();const t=performance.now();await action();const pan=performance.now()-t;const frames=stats.frames.slice();const settled=await settle();const all=snapshot();const gaps=frames.slice(1).map((f,i)=>f-frames[i]);gaps.sort((a,b)=>a-b);return {name,actionMs:Math.round(pan),settleMs:Math.round(performance.now()-t-pan),settled,frames:frames.length,p95FrameMs:+(gaps[Math.floor(gaps.length*.95)]||0).toFixed(1),maxFrameMs:+(gaps.at(-1)||0).toFixed(1),...Object.fromEntries(Object.entries(all).map(([k,v])=>[k,typeof v==='number'?+v.toFixed(1):v]))}};
    const view=map.getView(),size=map.getSize();
    const pan=(dx,dy,ms)=>new Promise(resolve=>{const start=performance.now(),c0=view.getCenter().slice(),res=view.getResolution();const step=now=>{const f=Math.min(1,(now-start)/ms);stats.frames.push(now);view.setCenter([c0[0]+dx*size[0]*res*f,c0[1]+dy*size[1]*res*f]);if(f<1)requestAnimationFrame(step);else resolve()};view.setHint(1,1);requestAnimationFrame(step)}).finally(()=>view.setHint(1,-1));
-   const planReport=()=>{const l=plans.latency.slice().sort((a,b)=>a-b),q=f=>Math.round(l[Math.floor(l.length*f)]||0);const {latency,failedKeys,completedAt=[],keys=[],...rest}=plans;const roots=keys.filter(k=>!k.includes('/split-'));rest.footprint=roots.filter(k=>k.includes('|footprint/')).length;rest.source=roots.length-rest.footprint;rest.sourceIgnoringStep=new Set(roots.filter(k=>!k.includes('|footprint/')).map(k=>k.replace(/\/s-?[\d.]+\|/,'|'))).size;rest.footprintIgnoringStep=new Set(roots.filter(k=>k.includes('|footprint/')).map(k=>k.replace(/footprint\/(\d+)\//,(m,z)=>`footprint/${Math.floor(z/4)}/`).replace(/\/s-?[\d.]+\//,'/'))).size;rest.sampleKeys=roots.slice(0,3);let peak=0;for(let i=0,j=0;i<completedAt.length;i++){while(completedAt[i]-completedAt[j]>1000)j++;peak=Math.max(peak,i-j+1)}rest.peakPlansPerSecond=peak;return {...rest,latencyP50:q(.5),latencyP90:q(.9),latencyMax:Math.round(l.at(-1)||0),failedKeys}}
+   const planReport=()=>{const {keys,...rest}=plans;rest.ms=+rest.ms.toFixed(1);rest.usPerMask=Math.round(plans.ms*1000/Math.max(1,plans.computed));rest.footprint=keys.filter(k=>k.startsWith('footprint/')).length;rest.source=keys.length-rest.footprint;rest.sourceIgnoringStep=new Set(keys.filter(k=>!k.startsWith('footprint/')).map(k=>k.replace(/\/s-?[\d.]+\|/,'|'))).size;return rest}
    window.__planReport=planReport
    if(frameMode){
     // Timeline of contour-plan and tile-queue pressure while the pan settles.
     window.__timeline=[];const t0=performance.now()
-    window.__pan=(...args)=>{const id=setInterval(()=>{const q=map.tileQueue_,w=manager.planWorker;window.__timeline.push([Math.round(performance.now()-t0),w.pending.size,w.jobs.size,q.getTilesLoading(),q.getCount(),manager.rebuilds?.jobs.size??-1])},250);setTimeout(()=>clearInterval(id),8500);return pan(...args)}
+    window.__pan=(...args)=>{const id=setInterval(()=>{const q=map.tileQueue_;window.__timeline.push([Math.round(performance.now()-t0),plans.computed,q.getTilesLoading(),q.getCount()])},250);setTimeout(()=>clearInterval(id),8500);return pan(...args)}
     return {atlasMs:Math.round(atlasMs)}
    }
    const phases=[];

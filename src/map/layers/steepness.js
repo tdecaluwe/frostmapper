@@ -1,7 +1,7 @@
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import TileState from 'ol/TileState.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=source-loads'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=sync-masks-v1'
 import {SLOPE_BANDS} from '../terrain/slope.js?v=palette-v2'
 
 class SlopeTiles {

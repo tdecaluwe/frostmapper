@@ -49,7 +49,7 @@ function planWithSplits(atlas,request,makeChildren,depth=0){
 }
 const read=name=>JSON.parse(require('fs').readFileSync(name==='source-frost-triptychial.json'&&process.env.FROSTMAPPER_ATLAS?process.env.FROSTMAPPER_ATLAS:new URL(`./fixtures/contours/${name}`,import.meta.url),'utf8'))
 manager.zoomSupervisor.register(target.getCode(),'EPSG:3857','source').data=read('source-frost-triptychial.json')
-manager.planWorker={revision:0,register(){},peek(){return null},enqueue(id,key,makeRequest,source,makeChildren){const request=makeRequest(),atlas=manager.zoomSupervisor.getAtlas(target.getCode(),'EPSG:3857','source');return {ready:true,complete:true,spans:planWithSplits(new ContourAtlas(atlas),request,makeChildren)}}}
+manager.planner={register(){},plan(id,key,request,makeChildren){const atlas=manager.zoomSupervisor.getAtlas(target.getCode(),'EPSG:3857','source');return {ready:true,complete:true,spans:planWithSplits(new ContourAtlas(atlas),request,makeChildren)}}}
 manager.addSource(source)
 const assembler=manager.assemblers.get(source),assemble=assembler.getTile.bind(assembler),sourceTiles=[]
 assembler.getTile=function(z,x,y,pixelRatio,projection,options){

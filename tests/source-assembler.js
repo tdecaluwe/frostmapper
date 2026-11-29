@@ -12,7 +12,7 @@ const zooms=spans=>ArrayBuffer.isView(spans)?Array.from(spans).filter((_,index)=
 const source=new XYZ({projection:'EPSG:3857',tileUrlFunction:([z])=>`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="hsl(${z*24} 80% 50%)"/></svg>`)}`,maxZoom:14,crossOrigin:'anonymous'})
 guardReprojection(source)
 const manager=new ContourReprojection(map),atlasData=await(await fetch('./fixtures/contours/source-frost-triptychial.json')).json()
-manager.sourceAtlases.set('FROST:TRIPTYCHIAL',atlasData);manager.planWorker.register('FROST:TRIPTYCHIAL:source',atlasData);manager.addSource(source)
+manager.sourceAtlases.set('FROST:TRIPTYCHIAL',atlasData);manager.planner.register('FROST:TRIPTYCHIAL:source',atlasData);manager.addSource(source)
 const atlas=manager.sourceAtlases.get('FROST:TRIPTYCHIAL')
 if(!atlas)errors.push('source projection atlas did not load')
 let reproj
@@ -22,7 +22,7 @@ if(atlas){
  const extent=map.getView().calculateExtent(map.getSize()),z=grid.getZForResolution(map.getView().getResolution()),range=grid.getTileRangeForExtentAndZ(extent,z)
  for(let attempt=0;attempt<3&&!reproj;attempt++){
   for(let y=range.minY;y<=range.maxY&&!reproj;y++)for(let x=range.minX;x<=range.maxX&&!reproj;x++){const tile=source.getTile(z,x,y,1,get('FROST:TRIPTYCHIAL'));if(tile.sourceTiles_?.some(({tile})=>tile instanceof AssembledSourceTile&&new Set(zooms(tile.spans)).size>1))reproj=tile;else tile.release()}
-  if(!reproj)await manager.planWorker.whenIdle()
+  if(!reproj)await manager.planner.whenIdle()
  }
  if(!reproj)errors.push('ReprojTile did not receive assembled source tiles')
 }

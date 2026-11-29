@@ -1,5 +1,5 @@
 import {guardReprojection} from '../layers/reprojection-budget.js?v=contour-bands'
-import {RefreshableTileSource} from './refreshable-tile-source.js?v=queued-reprojection-v1'
+import {RefreshableTileSource} from './refreshable-tile-source.js?v=sync-masks-v1'
 
 // Shared source integration for XYZ and WMTS; the manager owns the atlas and
 // source-tile assembler, while the guard bounds each ReprojTile stitch.

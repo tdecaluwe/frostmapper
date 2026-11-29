@@ -1,7 +1,7 @@
 import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=antarctica-v1'
 
 // Owns projection-pair atlas lifecycles and announces each usable snapshot to
-// the tile-plan worker. It also fixes band-to-source zoom mappings per target
+// the contour planner. It also fixes band-to-source zoom mappings per target
 // zoom so panning cannot change a band’s translation.
 export class ZoomLevelSupervisor {
  constructor({planClient,onAtlasChange=()=>{},preparer=new ContourAtlasPreparer(),steps=4}={}){

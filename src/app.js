@@ -6,8 +6,8 @@ import TileLayer from 'ol/layer/Tile.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=tile-coverage-v1'
-import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=transparent-detail-v1'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=sync-masks-v1'
+import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=sync-masks-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
 const baseSource=createOpenTopoMap()
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[new TileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})],view:createMapView('EPSG:3857',[10,50],4)})
@@ -22,11 +22,11 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js'
 attachScale(map)
-import {nationalLayer,swiss} from './map/layers/national.js?v=cached-border-v1'
+import {nationalLayer,swiss} from './map/layers/national.js?v=sync-masks-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection})
-import {france} from './map/layers/national.js?v=cached-border-v1'
+import {france} from './map/layers/national.js?v=sync-masks-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=cached-border-v1'
+import {norway} from './map/layers/national.js?v=sync-masks-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 document.querySelector('#projection').addEventListener('change',event=>{
@@ -41,7 +41,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=storage-usage-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=sync-masks-v1'
 addSteepnessLayer(map,contourReprojection)
 
 import {addSkiTrek} from './map/layers/ski-trek.js?v=storage-usage-v1'
