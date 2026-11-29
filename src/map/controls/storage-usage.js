@@ -1,5 +1,5 @@
 import {formatStorageBytes} from '../storage/usage.js'
-import {tilePlan} from '../../offline/tile-plan.js?v=offline-maps-v1'
+import {tilePlan} from '../../offline/tile-plan.js?v=offline-maps-v2'
 import {tileDownloads,cachedTileUrls,cachedTileBytes} from '../../offline/tile-downloads.js?v=offline-maps-v1'
 const node=(tag,text,className)=>{const element=document.createElement(tag);if(text!==undefined)element.textContent=text;if(className)element.className=className;return element}
 export function layerStorageDefinitions(map){
@@ -93,14 +93,15 @@ export class StorageUsageControl{
  renderOffline(layerId){
   const entry=this.offline.get(layerId);if(!entry?.availability)return
   const {plan,availability,button,label}=entry,state=this.downloads.state(layerId)
+  // Touch devices show no tooltips: the size is shown in the cell itself.
+  const show=(text,detail,title)=>{availability.replaceChildren(text,...(detail?[node('small',detail)]:[]));availability.title=title}
   button.setAttribute('aria-label',`Download ${label} for the current view`);button.title=button.getAttribute('aria-label')
-  if(!plan){availability.textContent='—';availability.title='No offline tiles for this layer';button.disabled=true;return}
+  if(!plan||!plan.total){show('—','',plan?'No tiles of this layer in the current view':'No offline tiles for this layer');button.hidden=true;return}
+  button.hidden=false
   const zooms=`zoom ${plan.minZoom}–${plan.maxZoom}`,size=formatStorageBytes(plan.estimatedBytes)
-  if(plan.tooLarge){availability.textContent='Too large';availability.title=`More than ${formatStorageBytes(plan.budgetBytes)} to download (over ${plan.total.toLocaleString()} tiles at ${zooms}); zoom in to download.`;button.disabled=true;return}
-  if(!plan.total){availability.textContent='—';availability.title='No tiles of this layer in the current view';button.disabled=true;return}
-  const done=state?.active?state.done:entry.available??0,percent=plan.total?Math.floor(done/plan.total*100):100
-  availability.textContent=`${percent} %`
-  availability.title=`${done.toLocaleString()} of ${plan.total.toLocaleString()} tiles at ${zooms} (about ${size} in all)${state?.failed?`; ${state.failed.toLocaleString()} failed`:''}`
+  if(plan.tooLarge){show('Too large',`over ${formatStorageBytes(plan.budgetBytes)}`,`More than ${formatStorageBytes(plan.budgetBytes)} to download (over ${plan.total.toLocaleString()} tiles at ${zooms}); zoom in to download.`);button.disabled=true;return}
+  const done=state?.active?state.done:entry.available??0,percent=Math.floor(done/plan.total*100)
+  show(`${percent} %`,`of ${size}`,`${done.toLocaleString()} of ${plan.total.toLocaleString()} tiles at ${zooms} (about ${size} in all)${state?.failed?`; ${state.failed.toLocaleString()} failed`:''}`)
   button.textContent=state?.active?'Downloading…':'Download'
   button.disabled=!!state?.active||done>=plan.total
  }

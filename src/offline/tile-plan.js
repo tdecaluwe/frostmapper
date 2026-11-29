@@ -41,6 +41,8 @@ export function tilePlan(layer,map,{averageBytes,budgetBytes=DOWNLOAD_BUDGET_BYT
  }else{
   // Quadtree descent: only children of tiles that exist (the source may skip
   // tiles, e.g. national layers outside their border), stopping past the limit.
+  // A layer whose tiles end before its deepest zoom does not reach the view
+  // (e.g. a country layer elsewhere, matched only by world-scale tiles).
   let parents=null
   for(let z=minZoom;z<=maxZoom;z++){
    const ranges=parts.map(part=>grid.getTileRangeForExtentAndZ(part,z)),found=new Map()
@@ -48,6 +50,7 @@ export function tilePlan(layer,map,{averageBytes,budgetBytes=DOWNLOAD_BUDGET_BYT
    if(!parents){for(const r of ranges)for(let x=r.minX;x<=r.maxX;x++)for(let y=r.minY;y<=r.maxY;y++)visit(x,y)}
    else for(const [px,py] of parents){const r=grid.getTileRangeForTileCoordAndZ([z-1,px,py],z);if(r)for(let x=r.minX;x<=r.maxX;x++)for(let y=r.minY;y<=r.maxY;y++)visit(x,y)}
    if(urls.size>limit)return tooLarge(urls.size)
+   if(!found.size&&parents){plan.urls=[];plan.total=0;return plan}
    parents=[...found.values()]
   }
  }

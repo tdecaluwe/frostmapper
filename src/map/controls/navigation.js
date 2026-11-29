@@ -1,7 +1,7 @@
 import Zoom from 'ol/control/Zoom.js'
 import Rotate from 'ol/control/Rotate.js'
 import Attribution from 'ol/control/Attribution.js'
-import {StorageUsageControl,layerStorageDefinitions} from './storage-usage.js?v=offline-maps-v1'
+import {StorageUsageControl,layerStorageDefinitions} from './storage-usage.js?v=offline-maps-v2'
 
 export function attachNavigation(map){
  const target=document.querySelector('#navigation')
