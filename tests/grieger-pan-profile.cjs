@@ -42,11 +42,11 @@ const server=http.createServer((req,res)=>{
   await page.goto(`http://127.0.0.1:${PORT}/?loc=${process.env.LOC||"@-0.6,-90.5,7.00z"}`);
   await page.waitForFunction(()=>window.__frost);
   const frameMode=!!process.env.FRAMES;
-  const result=await page.evaluate(async frameMode=>{
+  const result=await page.evaluate(async ([frameMode,errorPx])=>{
    const {map,contourReprojection:manager}=window.__frost;
    const [{default:ReprojTile},{default:TileState}]=await Promise.all([import('ol/reproj/Tile.js'),import('ol/TileState.js')]);
    const stats={reproject:0,reprojectMs:0,getTile:0,getTileMs:0,longTasks:0,longTaskMs:0,maxLongTask:0,frames:[]};
-   const reproject=ReprojTile.prototype.reproject_;ReprojTile.prototype.reproject_=function(...a){const t=performance.now();try{return reproject.apply(this,a)}finally{stats.reproject++;stats.reprojectMs+=performance.now()-t}};
+   const reproject=ReprojTile.prototype.reproject_;ReprojTile.prototype.reproject_=function(...a){{const tri=this.triangulation_?.getTriangles().length||0,src=(this.sourceTiles_||[]).length;(window.__warps??=[]).push([tri,src,this.wrappedTileCoord_?.[0]])}const t=performance.now();try{return reproject.apply(this,a)}finally{stats.reproject++;stats.reprojectMs+=performance.now()-t}};
    const wrapSource=source=>{if(!source||source.__profiled)return;source.__profiled=true;const getTile=source.getTile;source.getTile=function(...a){const t=performance.now();try{return getTile.apply(this,a)}finally{stats.getTile++;stats.getTileMs+=performance.now()-t}}};
    for(const layer of map.getLayers().getArray())wrapSource(layer.getSource?.());
    map.getLayers().on('add',e=>wrapSource(e.element.getSource?.()));
@@ -59,6 +59,8 @@ const server=http.createServer((req,res)=>{
    const plans={requests:0,computed:0,failed:0,ms:0,keys:[]};window.__plans=plans
    {const planner=manager.planner,plan=planner.plan.bind(planner)
     planner.plan=(atlas,key,request,makeChildren)=>{plans.requests++;const cached=planner.peek(atlas,key);if(cached)return cached;const t=performance.now(),result=plan(atlas,key,request,makeChildren);plans.ms+=performance.now()-t;plans.computed++;plans.keys.push(key);if(!result.spans)plans.failed++;(window.__planMessages??=[]).push({key:`${atlas}|${key}`,...request});return result}}
+   // ERROR_PX: override OpenLayers' reprojection error threshold (pixels) on every layer source.
+   if(errorPx)for(const l of map.getLayers().getArray()){const src=l.getSource?.();if(src&&'reprojectionErrorThreshold_' in src)src.reprojectionErrorThreshold_=errorPx}
    const select=document.querySelector('#projection');select.value='FROST:TRIPTYCHIAL';select.dispatchEvent(new Event('change'));
    const atlasStart=performance.now();
    while(manager.signature!=='FROST:TRIPTYCHIAL'&&performance.now()-atlasStart<120000)await sleep(100);
@@ -83,7 +85,7 @@ const server=http.createServer((req,res)=>{
    phases.push(await phase('zoom-in',()=>new Promise(r=>view.animate({zoom:view.getZoom()+1.25,duration:1500},r))));
    phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
    return {atlasMs:Math.round(atlasMs),phases,plans:planReport()};
-  },frameMode);
+  },[frameMode,Number(process.env.ERROR_PX||0)]);
   // REPLAY=1: recompute every requested mask with the committed planner and
   // the working-tree planner on the main thread; compare time and pixels.
   if(process.env.REPLAY)result.replay=await page.evaluate(async()=>{
@@ -132,8 +134,23 @@ const server=http.createServer((req,res)=>{
   });
   // FRAMES=<prefix>: pan east once and capture the screen while it settles.
   if(frameMode){
+   // PROFILE=1: sample the main thread (CDP) from the start of the pan until
+   // the last frame, then aggregate self and inclusive time per function.
+   const cdp=process.env.PROFILE?await page.context().newCDPSession(page):null
+   if(cdp){await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:200});await cdp.send('Profiler.start')}
    const started=Date.now();page.evaluate(()=>window.__pan(1.5,0,2500));
    for(const at of [1500,2500,3200,4000,5500,8000]){await new Promise(r=>setTimeout(r,Math.max(0,started+at-Date.now())));await page.screenshot({path:`${process.env.FRAMES}-${run}-${at}ms.png`})}
+   if(cdp){
+    const {profile}=await cdp.send('Profiler.stop'),byId=new Map(profile.nodes.map(n=>[n.id,n])),parent=new Map()
+    for(const n of profile.nodes)for(const c of n.children||[])parent.set(c,n.id)
+    const dt=new Map();for(let i=0;i<profile.samples.length;i++)dt.set(profile.samples[i],(dt.get(profile.samples[i])||0)+(profile.timeDeltas[i]||0)/1000)
+    const label=n=>{const f=n.callFrame,file=(f.url||'').replace(/^https?:\/\/[^/]+/,'').replace(/\?.*$/,'');return `${f.functionName||'(anonymous)'} ${file}:${f.lineNumber+1}`}
+    const self=new Map(),total=new Map();let all=0
+    for(const [id,ms] of dt){const n=byId.get(id);all+=ms;self.set(label(n),(self.get(label(n))||0)+ms);const seen=new Set();for(let cur=id;cur!==undefined;cur=parent.get(cur)){const l=label(byId.get(cur));if(seen.has(l))continue;seen.add(l);total.set(l,(total.get(l)||0)+ms)}}
+    const top=(m,k)=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([l,ms])=>`${ms.toFixed(0).padStart(6)} ms  ${l}`)
+    const warps=await page.evaluate(()=>window.__warps||[]),q=(arr,f)=>{const v=arr.slice().sort((a,b)=>a-b);return v[Math.min(v.length-1,Math.floor(v.length*f))]};result.warps={count:warps.length,triangles:{p50:q(warps.map(w=>w[0]),.5),p90:q(warps.map(w=>w[0]),.9),max:Math.max(...warps.map(w=>w[0])),total:warps.reduce((a,w)=>a+w[0],0)},sources:{p50:q(warps.map(w=>w[1]),.5),p90:q(warps.map(w=>w[1]),.9),max:Math.max(...warps.map(w=>w[1]))}};
+    result.profile={sampledMs:Math.round(all),self:top(self,40),inclusive:top(total,60)}
+   }
    await new Promise(r=>setTimeout(r,600));result.timeline=await page.evaluate(()=>window.__timeline.map(r=>r.join(' ')));result.plans=await page.evaluate(()=>window.__planReport())
   }
   if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}-${run}.png`});
