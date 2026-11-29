@@ -86,6 +86,32 @@ const server=http.createServer((req,res)=>{
    phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
    return {atlasMs:Math.round(atlasMs),phases,plans:planReport()};
   },[frameMode,Number(process.env.ERROR_PX||0)]);
+  // MASK_BENCH=<reps>: replay every requested mask through a fresh planner on
+  // the main thread under the CPU profiler (line-level), and report per-mask
+  // work: candidate curves, output spans and time split by function and line.
+  if(process.env.MASK_BENCH){
+   const reps=Number(process.env.MASK_BENCH)||5,cdp=await page.context().newCDPSession(page)
+   await page.evaluate(async()=>{
+    const [{ContourPlanner,anchorFor}]=await Promise.all([import('/src/map/reprojection/contour-planner.js?bench')])
+    const manager=window.__frost.contourReprojection,data=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857','source')
+    window.__bench={planner:()=>{const p=new ContourPlanner();p.register('bench',data);return p},anchorFor,data,messages:[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]}
+   })
+   await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:50});await cdp.send('Profiler.start')
+   const bench=await page.evaluate(reps=>{
+    const {planner,messages}=window.__bench;let ms=0,spans=0,candidates=0,empty=0
+    for(let r=0;r<reps;r++){const p=planner(),t=performance.now();for(const m of messages){const res=p.plan('bench',m.key,m);if(r===0&&res.spans)spans+=res.spans.length/4}ms+=performance.now()-t}
+    const atlas=planner().atlases.get('bench'),[x0,y0,x1,y1]=window.__bench.data.extent
+    for(const m of messages){const [l,b,rr,t]=m.extent,c=atlas.query([(l-x0)/(x1-x0),(b-y0)/(y1-y0),(rr-x0)/(x1-x0),(t-y0)/(y1-y0)]).filter(c=>c.step>=m.minimumStep).length;candidates+=c;if(!c)empty++}
+    return {masks:messages.length,reps,usPerMask:Math.round(ms*1000/(reps*messages.length)),spansPerMask:Math.round(spans/messages.length),candidatesPerMask:+(candidates/messages.length).toFixed(1),masksWithoutCandidates:empty}
+   },reps)
+   const {profile}=await cdp.send('Profiler.stop')
+   const self=new Map(),lines=new Map();let all=0
+   const dt=new Map();for(let i=0;i<profile.samples.length;i++)dt.set(profile.samples[i],(dt.get(profile.samples[i])||0)+(profile.timeDeltas[i]||0)/1000)
+   for(const n of profile.nodes){const ms=dt.get(n.id)||0;if(!ms)continue;all+=ms;const f=n.callFrame,file=(f.url||'').replace(/^https?:\/\/[^/]+/,'').replace(/\?.*$/,''),label=`${f.functionName||'(anon)'} ${file.split('/').pop()}:${f.lineNumber+1}`;self.set(label,(self.get(label)||0)+ms)
+    const total=(n.positionTicks||[]).reduce((a,t)=>a+t.ticks,0);if(file.endsWith('band-mask.js')||file.endsWith('contour-planner.js'))for(const t of n.positionTicks||[]){const k=`${file.split('/').pop()}:${t.line}`;lines.set(k,(lines.get(k)||0)+ms*t.ticks/total)}}
+   const top=(m,k)=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([l,v])=>`${v.toFixed(0).padStart(5)} ms ${l}`)
+   result.maskBench={...bench,sampledMs:Math.round(all),self:top(self,25),lines:top(lines,20)}
+  }
   // REPLAY=1: recompute every requested mask with the committed planner and
   // the working-tree planner on the main thread; compare time and pixels.
   if(process.env.REPLAY)result.replay=await page.evaluate(async()=>{
