@@ -26,13 +26,14 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  await page.waitForFunction(()=>navigator.serviceWorker.controller,null,{timeout:20000}).catch(()=>{});
  await page.click('#storage-usage-toggle');
  const cell='tr[data-layer="OpenTopoMap"] .storage-usage-offline',button='tr[data-layer="OpenTopoMap"] button';
- await page.waitForFunction(c=>/%$/.test(document.querySelector(c)?.textContent||''),cell,{timeout:20000});
- const before=await page.$eval(cell,el=>({text:el.textContent,title:el.title}));
+ await page.waitForFunction(c=>/%$/.test(document.querySelector(c)?.firstChild?.textContent||''),cell,{timeout:20000});
+ const before=await page.$eval(cell,el=>({text:el.firstChild.textContent,size:el.querySelector('small')?.textContent,title:el.title}));
+ assert.match(before.size||'',/^of [\d.]+ (B|KiB|MiB)$/,'estimated size shown in the cell');
  assert.equal(before.text,'0 %',`nothing stored yet (${before.title})`);
  await page.click(button);
  await page.waitForFunction(b=>document.querySelector(b)?.textContent==='Downloading…',button,{timeout:5000});
  const started=Date.now();
- await page.waitForFunction(c=>document.querySelector(c)?.textContent==='100 %',cell,{timeout:240000});
+ await page.waitForFunction(c=>document.querySelector(c)?.firstChild?.textContent==='100 %',cell,{timeout:240000});
  const after=await page.$eval(cell,el=>el.title),total=Number(after.match(/of ([\d,]+) tiles/)[1].replace(/,/g,''));
  const seconds=(Date.now()-started)/1000;
  assert.ok(total/seconds<=2.6,`OpenTopoMap downloads respect ~2 tiles/s (${total} tiles in ${seconds.toFixed(1)} s)`);
