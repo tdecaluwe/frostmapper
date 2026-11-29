@@ -1,3 +1,4 @@
+import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
@@ -56,5 +57,6 @@ export function addSteepnessLayer(map,contourReprojection){
  const layer=new TileLayer({properties:{storageLabel:'Steepness',offlineTiles},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{layer.setVisible(toggle.checked);legend.hidden=!toggle.checked})
+ persistToggle('layer:steepness',toggle,{layer})
  return layer
 }

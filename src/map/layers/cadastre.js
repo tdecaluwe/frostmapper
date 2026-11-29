@@ -1,3 +1,4 @@
+import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import TileWMS from 'ol/source/TileWMS.js'
@@ -21,6 +22,7 @@ export class CadastreLayer{
   map.addLayer(this.layer);map.addLayer(this.highlight);this.panel=new ParcelPanel(()=>this.clear())
   const label=document.createElement('label');this.input=document.createElement('input');this.input.type='checkbox';this.input.id='cadastre-toggle';label.append(this.input,' Norway · Property boundaries');layerMenu('property').append(label)
   this.input.addEventListener('change',()=>this.layer.setVisible(this.input.checked))
+  persistToggle('layer:cadastre',this.input,{layer:this.layer})
   this.layer.on('change:visible',()=>{this.input.checked=this.layer.getVisible();if(!this.input.checked){this.clear();this.status.hidden=true}})
   // Errors stay in the layer controls; no repeated alerts during tile loading.
   this.status=document.createElement('small');this.status.className='cadastre-status';this.status.hidden=true;label.after(this.status)

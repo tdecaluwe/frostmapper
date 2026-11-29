@@ -18,17 +18,17 @@ enableTileLoadingWhileInteracting(map)
 const contourReprojection=new ContourReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 if(new URL(location.href).searchParams.get('debugBands')==='1')import('./map/reprojection/debug-overlay.js?v=steps-v1').then(({ContourDebugOverlay})=>new ContourDebugOverlay(map,contourReprojection))
-import {readState,syncUrl} from './map/state/url.js?v=contour-bands'
+import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=['EPSG:3857','EPSG:3031','EPSG:3035','EPSG:PEIRCE','FROST:TRIPTYCHIAL'].includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=layer-menus-v1'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=app-state-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=layer-menus-v1'
+import {france} from './map/layers/national.js?v=app-state-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=layer-menus-v1'
+import {norway} from './map/layers/national.js?v=app-state-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 document.querySelector('#projection').addEventListener('change',event=>{
@@ -43,20 +43,20 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=layer-menus-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=app-state-v1'
 addSteepnessLayer(map,contourReprojection)
 
-import {addSkiTrek} from './map/layers/ski-trek.js?v=layer-menus-v1'
+import {addSkiTrek} from './map/layers/ski-trek.js?v=app-state-v1'
 addSkiTrek(map)
 
-import {addAntarcticaLayer} from './map/layers/antarctica.js?v=layer-menus-v1'
+import {addAntarcticaLayer} from './map/layers/antarctica.js?v=app-state-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=layer-menus-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=app-state-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=layer-menus-v1'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=app-state-v1'
 const cadastre=addCadastreLayer(map)
 
-import {addPropertyListings} from './map/layers/properties.js?v=layer-menus-v1'
+import {addPropertyListings} from './map/layers/properties.js?v=app-state-v1'
 addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

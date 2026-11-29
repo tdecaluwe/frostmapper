@@ -1,3 +1,4 @@
+import {persistToggle,changed} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import proj4 from 'proj4'
@@ -19,6 +20,9 @@ export class SnowSeasonLayer{
   proj4.defs('EPSG:32633','+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs');register(proj4);getProjection('EPSG:32633').setExtent(SNOW_EXTENT)
   this.source=new SnowSeasonRasterSource(tile=>this.request('render',tile));this.layer=new TileLayer({properties:{storageLabel:'Snow season · 95%',storageId:'snow-season',storageStores:[{database:'frostmapper-snow-network',store:'state'},{database:'frostmapper-snow-seasons',store:'chunks'},{database:'frostmapper-snow-seasons',store:'summaries'}]},source:this.source,visible:false,opacity:.6,zIndex:9,preload:1});this.layer.set('name','snow-season');map.addLayer(this.layer)
   this.source.setActive(false)
+  // Users of the data without showing the layer (property filters): the
+  // layer then renders transparently, so its tiles load and can be sampled.
+  this.dataUsers=new Set();this.opacity=this.layer.getOpacity()
   this.chunkCenters=chunksForExtent(SNOW_EXTENT).map(({cx,cy,key})=>{
    const [west,south,east,north]=displayTileExtent(SNOW_RESOLUTIONS.length-1,cx,cy)
    return {key,coordinate:[(west+Math.min(east,SNOW_EXTENT[2]))/2,(Math.max(south,SNOW_EXTENT[1])+north)/2]}
@@ -27,6 +31,11 @@ export class SnowSeasonLayer{
   this.source.on(['season-pixels','reprojection-pixels'],()=>{if(this.layer.getVisible())map.render()})
   map.on('movestart',()=>this.source.setMoving(true))
   this.createControls();map.on('moveend',()=>{this.updateView();this.source.setMoving(false);if(this.layer.getVisible())map.render()});map.on('change:view',()=>this.updateView());map.on('singleclick',event=>this.inspect(event.coordinate))
+  persistToggle('layer:snow-season',this.toggle,{extra:{read:()=>({metric:this.metric,depth:this.minimumDepth}),apply:state=>{
+   if(['length','start','end'].includes(state.metric)&&state.metric!==this.metric){this.metric=state.metric;this.selector.value=state.metric;this.updateLegend()}
+   if(SNOW_DEPTHS_CM.includes(state.depth)&&state.depth!==this.minimumDepth)this.setMinimumDepth(state.depth)
+  }}})
+  // A ?snow= link wins over the saved state.
   const selected=new URL(location.href).searchParams.get('snow')
   if(['1','length','start','end'].includes(selected)){this.toggle.checked=true;if(selected!=='1'){this.metric=selected;this.selector.value=selected}this.enable()}
   this.recovery=new SnowTabRecovery({resume:(force,options)=>this.resumeWorker(force,options),restart:()=>this.restartWorker(),flush:()=>this.worker?.postMessage({type:'flush'})})
@@ -56,13 +65,14 @@ export class SnowSeasonLayer{
   root.append(status,retry,panel);layerMenu('data').append(root)
   Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,retry,depth,depthOutput})
   depth.addEventListener('input',()=>this.setMinimumDepth(Number(depth.value)))
-  toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>this.updateView(true))
+  toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;changed();const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>this.updateView(true))
   this.updateLegend();this.updateDepthLabel()
  }
  setMinimumDepth(cm){
   if(!SNOW_DEPTHS_CM.includes(cm))throw new RangeError('Invalid snow depth')
   this.minimumDepth=cm;this.depth.value=String(cm);this.cancelInspection();this.readout.hidden=true
   try{localStorage.setItem('frostmapper.snowMinimumDepthCm',String(cm))}catch{}
+  changed()
   this.updateDepthLabel();this.redraw()
  }
  sampleSeasonLength(lonlat){
@@ -75,9 +85,17 @@ export class SnowSeasonLayer{
   this.legend.replaceChildren(...labels.map(text=>{const span=document.createElement('span');span.textContent=text;return span}))
  }
  enable(){
-  this.panel.hidden=!this.toggle.checked;this.layer.setVisible(this.toggle.checked);this.source.setActive(this.toggle.checked)
-  const url=new URL(location.href);if(this.toggle.checked)url.searchParams.set('snow',this.metric);else url.searchParams.delete('snow');history.replaceState(null,'',url)
-  this.redraw();if(this.toggle.checked)this.updateView();else{this.cancelInspection();this.readout.hidden=true}
+  const shown=this.toggle.checked,needed=shown||this.dataUsers.size>0
+  this.panel.hidden=!shown;this.layer.setOpacity(shown?this.opacity:0);this.layer.setVisible(needed);this.source.setActive(needed)
+  const url=new URL(location.href);if(shown)url.searchParams.set('snow',this.metric);else url.searchParams.delete('snow');history.replaceState(null,'',url)
+  this.redraw();if(needed)this.updateView();if(!shown){this.cancelInspection();this.readout.hidden=true}
+ }
+ /** Loads snow data for `user` (e.g. a property filter) whether or not the
+  * layer is shown; showing stays the user's choice. */
+ useData(user,on){
+  if(on===this.dataUsers.has(user))return
+  if(on)this.dataUsers.add(user);else this.dataUsers.delete(user)
+  this.enable()
  }
  showData(){
   let native

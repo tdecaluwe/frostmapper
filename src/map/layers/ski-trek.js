@@ -1,3 +1,4 @@
+import {persistToggle,savedState} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
@@ -26,7 +27,7 @@ export class SkiTrekLayer {
   this.map=map;this.source=new VectorSource({attributions:'Terrain routes: © Kartverket, NHM DTM 1 m'});this.layer=new VectorLayer({properties:{storageLabel:'Ski routes'},source:this.source,zIndex:30});map.addLayer(this.layer)
   this.profileMarkerElement=node('div',null,'route-profile-marker');this.profileOverlay=new Overlay({element:this.profileMarkerElement,positioning:'center-center',stopEvent:false});map.addOverlay(this.profileOverlay)
   this.styles=new Map();this.visible=new Set();this.inputs=new Map();this.marker=null;this.routeURL=null;this.activeId=null
-  this.panel=new RouteDetailsPanel({onChoose:id=>this.inspect(id,this.hitIds),onClose:()=>{if(this.routeURL)URL.revokeObjectURL(this.routeURL);this.routeURL=null;this.activeId=null;this.clearMarker();this.rebuild()},onFit:id=>this.fitRoute(id),onUse:id=>{this.catalog.select(id);this.visible.add(id);this.rebuild();this.inspect(id)},onDistance:d=>this.inspectDistance(d)})
+  this.panel=new RouteDetailsPanel({onChoose:id=>this.inspect(id,this.hitIds),onClose:()=>{if(this.routeURL)URL.revokeObjectURL(this.routeURL);this.routeURL=null;this.activeId=null;this.clearMarker();this.rebuild()},onFit:id=>this.fitRoute(id),onUse:id=>{this.catalog.select(id);this.visible.add(id);this.rebuild();this.inspect(id);this.saveState()},onDistance:d=>this.inspectDistance(d)})
   this.createControls();map.on('change:view',()=>this.rebuild())
   map.on('singleclick',event=>{const ids=[];map.forEachFeatureAtPixel(event.pixel,f=>{const id=f.get('routeId');if(id)for(const peer of this.catalog.identical(id))if(this.visible.has(peer)&&!ids.includes(peer))ids.push(peer)},{layerFilter:layer=>layer===this.layer,hitTolerance:matchMedia('(pointer:coarse)').matches?12:7});if(ids.length){const id=ids.includes(this.activeId)?this.activeId:ids.find(id=>this.catalog.selected.includes(id))||ids[0];this.inspect(id,ids)}})
   map.on('pointermove',event=>{if(event.dragging||event.originalEvent.pointerType==='touch')return;this.pointer=event.pixel;if(this.hoverFrame)return;this.hoverFrame=requestAnimationFrame(()=>{this.hoverFrame=null;const hit=map.forEachFeatureAtPixel(this.pointer,f=>Boolean(f.get('routeId')),{layerFilter:layer=>layer===this.layer,hitTolerance:6});map.getViewport().style.cursor=hit?'pointer':''})})
@@ -38,7 +39,9 @@ export class SkiTrekLayer {
   this.menu=node('details');const summary=node('summary','Routes');this.menu.append(summary);this.routeList=node('div');this.routeList.id='trek-routes';this.menu.append(this.routeList)
   this.plan=node('a','Download selected plan GPX');this.plan.href='#';this.plan.download='frostmapper-plan.gpx';this.plan.addEventListener('click',event=>{if(!this.catalog){event.preventDefault();return}this.plan.href=this.catalog.getPlanURL()})
   this.status=node('small');this.status.setAttribute('role','status');container.append(row,this.menu,this.plan,this.status);layerMenu('routes').append(container)
-  this.toggle.addEventListener('change',()=>this.layer.setVisible(this.toggle.checked));this.show.addEventListener('click',()=>{this.toggle.checked=true;this.layer.setVisible(true);this.fit(this.source.getExtent())})
+  this.toggle.addEventListener('change',()=>this.layer.setVisible(this.toggle.checked));
+  // Visible routes are restored once the catalog has loaded (load()).
+  this.saveState=persistToggle('layer:ski-trek',this.toggle,{layer:this.layer,extra:{read:()=>this.catalog?{routes:[...this.visible],plan:[...this.catalog.selected]}:{routes:savedState('layer:ski-trek')?.routes,plan:savedState('layer:ski-trek')?.plan}}});this.show.addEventListener('click',()=>{this.toggle.checked=true;this.layer.setVisible(true);this.fit(this.source.getExtent())})
  }
  color(route){if(route.properties.day===6&&route.properties.minimum_id){const peer=this.catalog?.identical(route.properties.id).map(id=>this.catalog.get(id)).find(f=>f.properties.day===5);if(peer)return this.color(peer)}return VARIANTS[route.properties.id]||COLORS[Math.max(0,(route.properties.day||1)-1)]||'#8050a0'}
  label(route){const p=route.properties;return p.day?`${/^1[ab]$/.test(p.id)?p.id:p.day} · ${p.label.startsWith('Lowest')?`${p.start} → ${p.end}`:p.label}`:`${p.start} → ${p.end}${p.label.startsWith('Lowest')?'':` · ${p.label}`}`}
@@ -46,11 +49,13 @@ export class SkiTrekLayer {
   this.catalog=new RouteCatalog(data);for(const id of this.catalog.selected)if(id)this.visible.add(id)
   for(const f of [...(data.day1_options||[]),...(data.day6_options||[]),...(data.additional_routes||[])])this.visible.add(f.properties.id)
   for(const id of ['VP','VJ','JM'])if(this.catalog.get(id))this.visible.add(id)
+  const saved=savedState('layer:ski-trek');if(Array.isArray(saved?.routes))this.visible=new Set(saved.routes.filter(id=>this.catalog.get(id)))
+  if(Array.isArray(saved?.plan))for(const id of saved.plan)if(id)this.catalog.select(id)
   this.show.disabled=false;this.routeList.replaceChildren()
   const routes=[...this.catalog.routes.values()].sort((a,b)=>(a.properties.day||9)-(b.properties.day||9)||a.properties.id.localeCompare(b.properties.id))
   for(const route of routes){
-   const p=route.properties,row=node('div',null,'route-menu-row'),check=node('input');check.type='checkbox';check.checked=this.visible.has(p.id);check.setAttribute('aria-label',`Show route ${p.id}`);check.addEventListener('change',()=>{check.checked?this.visible.add(p.id):this.visible.delete(p.id);this.rebuild()});this.inputs.set(p.id,check)
-   const button=node('button',this.label(route),'route-menu-name');button.type='button';button.style.borderLeftColor=this.color(route);button.addEventListener('click',()=>{this.inspect(p.id);document.querySelector('#map-options').open=false});row.append(check,button);this.routeList.append(row)
+   const p=route.properties,row=node('div',null,'route-menu-row'),check=node('input');check.type='checkbox';check.checked=this.visible.has(p.id);check.setAttribute('aria-label',`Show route ${p.id}`);check.addEventListener('change',()=>{check.checked?this.visible.add(p.id):this.visible.delete(p.id);this.rebuild();this.saveState()});this.inputs.set(p.id,check)
+   const button=node('button',this.label(route),'route-menu-name');button.type='button';button.style.borderLeftColor=this.color(route);button.addEventListener('click',()=>{this.inspect(p.id);const menu=this.routeList.closest('.layer-menu');if(menu)menu.open=false});row.append(check,button);this.routeList.append(row)
   }
   this.status.textContent='';this.rebuild()
  }

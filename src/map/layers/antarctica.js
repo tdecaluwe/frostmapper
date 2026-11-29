@@ -1,3 +1,4 @@
+import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
@@ -25,7 +26,7 @@ export function addAntarcticaLayer(map){
  const show=document.createElement('button');show.type='button';show.textContent='↗';show.title='Show Antarctica';show.setAttribute('aria-label',show.title);row.append(show);layerMenu('map').append(row)
  const base=map.getLayers().item(0)
  const update=()=>{base.setVisible(!(layer.getVisible()&&map.getView().getProjection().getCode()==='EPSG:3031'))}
- input.addEventListener('change',()=>{layer.setVisible(input.checked);update()});map.on('change:view',update)
+ input.addEventListener('change',()=>{layer.setVisible(input.checked);update()});map.on('change:view',update);persistToggle('layer:antarctica',input,{layer})
  show.addEventListener('click',()=>{
   layer.setVisible(true);input.checked=true
   map.setView(createMapView('EPSG:3031',[0,-90],2,0,{exactRotation:true}))
