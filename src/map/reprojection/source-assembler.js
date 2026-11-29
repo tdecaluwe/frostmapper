@@ -60,8 +60,8 @@ function spanIdentity(spans){if(!spanIdentities.has(spans))spanIdentities.set(sp
 // initial zoom first (`progressive`) shows a homogeneous-zoom image per tile,
 // i.e. a visible tile grid, before the contours appear.
 export class AssembledZoomTile extends Tile {
- constructor(coord,parents,spans,extent,grid,width,height,options,fallback,initialZoom=parents.values().next().value?.zoom??coord[0],{progressive=false}={}){
-  super(coord,TileState.IDLE,options);this.progressive=progressive;this.parents=parents;this.spans=spans;this.extent=extent;this.grid=grid;this.width=width;this.height=height;this.canvas=null;this.listeners=[];this.fallback=fallback;this.initialZoom=initialZoom;this.baseZoom=Math.min(...[...parents.values()].map(parent=>parent.zoom));this.initiallyComplete=false;this.refinementStarted=false;this.refined=false;this.waitingForFirstImage=false
+ constructor(coord,parents,spans,extent,grid,width,height,options,fallback,initialZoom=parents.values().next().value?.zoom??coord[0],{progressive=false,reload=null,retryDelays=[2000,8000]}={}){
+  super(coord,TileState.IDLE,options);this.progressive=progressive;this.reload=reload;this.retryDelays=retryDelays;this.retries=0;this.retryTimer=null;this.retrying=false;this.parents=parents;this.spans=spans;this.extent=extent;this.grid=grid;this.width=width;this.height=height;this.canvas=null;this.listeners=[];this.fallback=fallback;this.initialZoom=initialZoom;this.baseZoom=Math.min(...[...parents.values()].map(parent=>parent.zoom));this.initiallyComplete=false;this.refinementStarted=false;this.refined=false;this.waitingForFirstImage=false
  }
  getImage(){return this.canvas}
  load(){
@@ -113,11 +113,35 @@ export class AssembledZoomTile extends Tile {
    if(!this.initiallyComplete)this.startRefinement()
    return
   }
+  if(this.retrying){
+   if([...this.parents.values()].some(({tile})=>!this.settled(tile)))return
+   this.retrying=false;this.unlisten();this.render(this.loadedParents());this.changed();this.scheduleRetry();return
+  }
   if(this.state!==TileState.LOADED||!this.refinementStarted||this.refined)return
   const parents=[...this.parents.values()].filter(parent=>parent.zoom!==this.initialZoom)
   if(parents.some(({tile})=>!this.settled(tile)))return
   this.render(this.loadedParents());this.refined=true;this.unlisten();this.changed()
  }
+ // A failed source image (e.g. a rate-limited or timed-out request) would
+ // otherwise leave the coarse base, or an emergency zoom, across its whole
+ // area for good. Retry failed images a few times; a successful retry
+ // re-renders this tile and its change event refreshes dependent
+ // reprojections through their refresh queue.
+ scheduleRetry(){
+  if(!this.reload||this.retryTimer!==null||this.retrying||this.state!==TileState.LOADED||this.retries>=this.retryDelays.length)return
+  if(![...this.parents.values()].some(({tile})=>tile.getState()===TileState.ERROR))return
+  this.retryTimer=setTimeout(()=>{
+   this.retryTimer=null;if(this.state!==TileState.LOADED)return
+   this.retries++;this.retrying=true
+   for(const [key,parent] of this.parents){
+    if(parent.tile.getState()!==TileState.ERROR)continue
+    const tile=this.reload(parent);this.parents.set(key,{...parent,tile});this.listen(tile)
+    if(tile.getState()===TileState.IDLE)tile.load()
+   }
+   this.update()
+  },this.retryDelays[this.retries])
+ }
+ changed(){super.changed();if(this.state===TileState.LOADED&&this.refined)this.scheduleRetry()}
  zoomParents(zoom){return [...this.parents.values()].filter(parent=>parent.zoom===zoom)}
  loadedParents(){return [...this.parents.values()].filter(({tile})=>tile.getState()===TileState.LOADED)}
  startRefinement(){
@@ -153,7 +177,7 @@ export class AssembledZoomTile extends Tile {
   for(const parent of ordered)if(parent.zoom!==ordered[0].zoom)draw(parent.zoom,parent,true)
   this.canvas=canvas
  }
- release(){this.unlisten();this.parents.clear();this.canvas=null;super.release()}
+ release(){clearTimeout(this.retryTimer);this.retryTimer=null;this.reload=null;this.unlisten();this.parents.clear();this.canvas=null;super.release()}
 }
 
 // Compatibility for consumers of the earlier source assembler prototype.
@@ -200,7 +224,8 @@ export class SourceTileAssembler {
     const zoom=fallbackZoom-1,parentCoord=grid.getTileCoordForCoordAndZ([(extent[0]+extent[2])/2,(extent[1]+extent[3])/2],zoom)
     return {zoom,coord:parentCoord,tile:this.parent(zoom,parentCoord[1],parentCoord[2],pixelRatio,projection,original,parentCacheKey)}
    }:null
-   const tile=new AssembledZoomTile(coord,parents,painted,extent,grid,width,height,source.tileOptions,fallback,z);tile.key=source.getKey();return tile
+   const reload=parent=>({...parent,tile:this.parent(parent.zoom,parent.coord[1],parent.coord[2],pixelRatio,projection,original,parentCacheKey)}).tile
+   const tile=new AssembledZoomTile(coord,parents,painted,extent,grid,width,height,source.tileOptions,fallback,z,{reload});tile.key=source.getKey();return tile
   })
  }
  parent(z,x,y,pixelRatio,projection,original,cacheKey){

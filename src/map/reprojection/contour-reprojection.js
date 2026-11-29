@@ -4,7 +4,7 @@ import {equivalent} from 'ol/proj.js'
 import {wrapAndSliceX} from 'ol/extent.js'
 import {DistortionField} from './distortion.js?v=atlas-fast-v2'
 import {ContourPlanner} from './contour-planner.js?v=anchor-margin-v1'
-import {SourceTileAssembler} from './source-assembler.js?v=sync-masks-v1'
+import {SourceTileAssembler} from './source-assembler.js?v=retry-failed-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=antarctica-v1'
 

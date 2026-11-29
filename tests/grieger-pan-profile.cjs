@@ -31,9 +31,11 @@ const server=http.createServer((req,res)=>{
   // visible in screenshots. Latency is staggered per tile.
   await page.goto(`http://127.0.0.1:${PORT}/src/styles/main.css`);
   const pngs=(await page.evaluate(()=>{const out=[];for(let k=0;k<20;k++){const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d');let s=k*7919+1;const rnd=()=>(s=(s*16807)%2147483647)/2147483647;for(let i=0;i<400;i++){ctx.fillStyle=`hsl(${(k*67+rnd()*20)%360|0},${55+rnd()*30|0}%,${40+rnd()*25|0}%)`;ctx.fillRect(rnd()*256,rnd()*256,4+rnd()*40,4+rnd()*40)}out.push(c.toDataURL().split(',')[1])}return out})).map(b=>Buffer.from(b,'base64'));
-  let requests=0;
+  // FAIL_RATE=0.1: a deterministic fraction of tile requests returns 503;
+  // with FAIL_ONCE=1 each of those URLs fails only on its first request.
+  let requests=0,failedRequests=0;const failedUrls=new Set();
   const zoomOf=url=>Number(url.match(/TileMatrix=(\d+)/i)?.[1]??url.match(/\/(\d+)\/\d+\/\d+\.png/)?.[1]??0);
-  const tiles=async route=>{const url=route.request().url(),n=[...url].reduce((a,c)=>(a*31+c.charCodeAt(0))>>>0,7);requests++;await new Promise(r=>setTimeout(r,25+n%60));try{await route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:pngs[zoomOf(url)%pngs.length]})}catch{}};
+  const tiles=async route=>{const url=route.request().url(),n=[...url].reduce((a,c)=>(a*31+c.charCodeAt(0))>>>0,7);requests++;await new Promise(r=>setTimeout(r,25+n%60));if(((n>>>8)%1000)/1000<Number(process.env.FAIL_RATE||0)&&!(process.env.FAIL_ONCE&&failedUrls.has(url))){failedUrls.add(url);failedRequests++;return route.fulfill({status:503,body:''}).catch(()=>{})}try{await route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:pngs[zoomOf(url)%pngs.length]})}catch{}};
   for(const host of ['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr'])await page.route(`https://${host}/**`,tiles);
   await page.route(/^https:\/\/(?!(tile|backup)\.opentopomap\.org|cache\.kartverket\.no|data\.geopf\.fr)/,route=>route.abort());
   await page.addInitScript(()=>{localStorage.setItem('frostmapper.projection','EPSG:3857');localStorage.setItem('frostmapper.rotation','0')});
@@ -135,7 +137,7 @@ const server=http.createServer((req,res)=>{
    await new Promise(r=>setTimeout(r,600));result.timeline=await page.evaluate(()=>window.__timeline.map(r=>r.join(' ')));result.plans=await page.evaluate(()=>window.__planReport())
   }
   if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}-${run}.png`});
-  console.log(JSON.stringify({run,requests,errors:errors.slice(0,5),...result},null,1));
+  console.log(JSON.stringify({run,requests,failedRequests,errors:errors.slice(0,5),...result},null,1));
   await page.close();
  }}finally{await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);server.close();process.exitCode=1});
