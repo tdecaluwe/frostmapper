@@ -27,9 +27,12 @@ aside{position:absolute;right:max(.6rem,env(safe-area-inset-right));top:max(.6re
 #navigation .ol-attribution button{font-size:17px}
 #navigation .ol-attribution ul{position:absolute;left:0;top:calc(100% + .4rem);box-sizing:border-box;width:max-content;max-width:min(30rem,calc(100vw - 1.2rem));max-height:35dvh;overflow:auto;background:#fffffff2;border-radius:.3rem;box-shadow:0 1px 6px #0003;padding:.6rem;white-space:normal;line-height:1.5;font-size:11px}
 #navigation .ol-attribution.ol-collapsed ul{display:none}
-#scale{position:absolute;bottom:max(1rem,env(safe-area-inset-bottom));left:max(.6rem,env(safe-area-inset-left));background:#fffe;padding:.25rem .4rem;border-radius:.2rem;pointer-events:none}
-#scale-bar{height:4px;border:solid #222;border-width:0 1px 2px}
-#scale-label{font-size:11px}
+#scale{position:absolute;bottom:max(1rem,env(safe-area-inset-bottom));left:max(.6rem,env(safe-area-inset-left));pointer-events:none;line-height:0}
+#scale svg{display:block;overflow:visible}
+#scale text{font:11px system-ui;fill:#111;paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+#scale .scale-dark{fill:#111}#scale .scale-light{fill:#fff}
+#scale .scale-outline{fill:none;stroke:#111;stroke-width:1}#scale .scale-tick{stroke:#111;stroke-width:1}
+#scale-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .slope-legend{display:flex;flex-wrap:wrap;gap:.25rem .5rem;font-size:11px;margin:.2rem 0 .3rem}
 .slope-legend[hidden]{display:none}
 .slope-legend span{display:flex;align-items:center;gap:.2rem}

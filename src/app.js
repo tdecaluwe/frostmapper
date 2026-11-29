@@ -22,7 +22,7 @@ import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=['EPSG:3857','EPSG:3031','EPSG:3035','EPSG:PEIRCE','FROST:TRIPTYCHIAL'].includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
-import {attachScale} from './map/controls/scale.js'
+import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
 import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=app-state-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
