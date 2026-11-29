@@ -1,8 +1,10 @@
 // Cache contour masks prepared off-thread. Keep partial row batches private
 // until a whole tile mask is complete, then notify only the tiles that were
-// built without it, in a short batch.
+// built without it, in a short batch. Only a few plans are in the worker at a
+// time, so a burst of requests cannot build a long worker-side backlog.
 export class ContourPlanClient {
- constructor({cacheSize=8192,refreshDelay=64}={}){
+ constructor({cacheSize=8192,refreshDelay=64,maxInFlight=8}={}){
+  this.maxInFlight=maxInFlight;this.inFlight=0
   this.cache=new Map();this.completed=new Set();this.pending=new Set();this.jobs=new Map();this.records=new Map();this.atlases=new Set();this.watchers=new Map();this.finished=new Set();this.waiters=[];this.cacheSize=cacheSize;this.refreshDelay=refreshDelay;this.timer=null;this.pumpTimer=null
   try{
    this.worker=new Worker(new URL('./contour-plan-worker.js?v=antarctica-v1',import.meta.url),{type:'module'})
@@ -50,18 +52,19 @@ export class ContourPlanClient {
   for(const callback of callbacks)callback()
  }
  schedulePump(){
-  if(this.pumpTimer!==null)return
+  if(this.pumpTimer!==null||!this.jobs.size||this.inFlight>=this.maxInFlight)return
   this.pumpTimer=setTimeout(()=>{
-   this.pumpTimer=null;let count=0
-   for(const [key,job] of this.jobs){
-    this.jobs.delete(key)
-    try{this.worker.postMessage({type:'plan',atlas:job.atlas,key:job.key,depth:job.depth,...job.makeRequest()})}
-    catch{this.finish(key,null,false)}
-    if(++count>=24)break
+   this.pumpTimer=null
+   while(this.inFlight<this.maxInFlight){
+    const job=this.jobs.values().next().value;if(!job)break
+    this.jobs.delete(job.key)
+    try{this.worker.postMessage({type:'plan',atlas:job.atlas,key:job.key,depth:job.depth,...job.makeRequest()});this.inFlight++}
+    catch{this.finish(job.key,null,false)}
    }
-   if(this.jobs.size)this.schedulePump()
   },0)
  }
+ // Each posted plan ends with exactly one split, complete or failed message.
+ settled(){this.inFlight=Math.max(0,this.inFlight-1);this.schedulePump()}
  scheduleRefresh(){
   if(this.timer!==null)return
   this.timer=setTimeout(()=>{
@@ -79,6 +82,7 @@ export class ContourPlanClient {
    this.appendPartial(record,message.spans)
    return
   }
+  if(message.type==='split'||message.type==='complete'||message.type==='failed')this.settled()
   if(message.type==='split'){
    const record=this.records.get(message.key),children=record?.makeChildren?.()
    if(!record||record.depth>=4||!children?.length){this.finish(message.key,this.partialSpans(record),false);return}
@@ -159,7 +163,7 @@ export class ContourPlanClient {
  }
  fail(){
   if(!this.worker)return
-  this.worker.terminate();this.worker=null;this.jobs.clear();this.records.clear();clearTimeout(this.pumpTimer);this.pumpTimer=null
+  this.worker.terminate();this.worker=null;this.jobs.clear();this.records.clear();clearTimeout(this.pumpTimer);this.pumpTimer=null;this.inFlight=0
   for(const key of this.pending){this.cache.set(key,null);this.completed.delete(key)}
   this.pending.clear()
   clearTimeout(this.timer);this.timer=null;this.finished.clear()

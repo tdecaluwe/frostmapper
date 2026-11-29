@@ -26,7 +26,8 @@ async function runPlan(message){
    const [left,bottom,right,top]=message.extent,point=[left+x/message.width*(right-left),top-y/message.height*(top-bottom)]
    return sourceCoordinates?field.atSource(point):field.at(point)
   }:null
-  const chunks=atlas?planner.planChunks(atlas,message.extent,message.width,message.height,anchor,{minimumStep:message.minimumStep,valueAt}):[{failed:true}]
+  // One message per plan: the client no longer uses partial masks.
+  const chunks=atlas?planner.planChunks(atlas,message.extent,message.width,message.height,anchor,{minimumStep:message.minimumStep,valueAt,rowsPerChunk:message.height}):[{failed:true}]
   for(const chunk of chunks){
    if(chunk.failed){
     if(message.depth<4)self.postMessage({type:'split',key:message.key})
