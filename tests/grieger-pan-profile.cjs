@@ -61,7 +61,12 @@ const server=http.createServer((req,res)=>{
    const phase=async(name,action)=>{reset();const t=performance.now();await action();const pan=performance.now()-t;const frames=stats.frames.slice();const settled=await settle();const all=snapshot();const gaps=frames.slice(1).map((f,i)=>f-frames[i]);gaps.sort((a,b)=>a-b);return {name,actionMs:Math.round(pan),settleMs:Math.round(performance.now()-t-pan),settled,frames:frames.length,p95FrameMs:+(gaps[Math.floor(gaps.length*.95)]||0).toFixed(1),maxFrameMs:+(gaps.at(-1)||0).toFixed(1),...Object.fromEntries(Object.entries(all).map(([k,v])=>[k,typeof v==='number'?+v.toFixed(1):v]))}};
    const view=map.getView(),size=map.getSize();
    const pan=(dx,dy,ms)=>new Promise(resolve=>{const start=performance.now(),c0=view.getCenter().slice(),res=view.getResolution();const step=now=>{const f=Math.min(1,(now-start)/ms);stats.frames.push(now);view.setCenter([c0[0]+dx*size[0]*res*f,c0[1]+dy*size[1]*res*f]);if(f<1)requestAnimationFrame(step);else resolve()};view.setHint(1,1);requestAnimationFrame(step)}).finally(()=>view.setHint(1,-1));
-   if(frameMode){window.__pan=pan;return {atlasMs:Math.round(atlasMs)}}
+   if(frameMode){
+    // Timeline of contour-plan and tile-queue pressure while the pan settles.
+    window.__timeline=[];const t0=performance.now()
+    window.__pan=(...args)=>{const id=setInterval(()=>{const q=map.tileQueue_,w=manager.planWorker;window.__timeline.push([Math.round(performance.now()-t0),w.pending.size,w.jobs.size,q.getTilesLoading(),q.getCount(),manager.rebuilds?.jobs.size??-1])},250);setTimeout(()=>clearInterval(id),8500);return pan(...args)}
+    return {atlasMs:Math.round(atlasMs)}
+   }
    const phases=[];
    phases.push(await phase('pan-east-1.5w',()=>pan(1.5,0,2500)));
    phases.push(await phase('pan-south-0.75h',()=>pan(0,-0.75,2000)));
@@ -73,6 +78,7 @@ const server=http.createServer((req,res)=>{
   if(frameMode){
    const started=Date.now();page.evaluate(()=>window.__pan(1.5,0,2500));
    for(const at of [1500,2500,3200,4000,5500,8000]){await new Promise(r=>setTimeout(r,Math.max(0,started+at-Date.now())));await page.screenshot({path:`${process.env.FRAMES}-${run}-${at}ms.png`})}
+   await new Promise(r=>setTimeout(r,600));result.timeline=await page.evaluate(()=>window.__timeline.map(r=>r.join(' ')))
   }
   if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}-${run}.png`});
   console.log(JSON.stringify({run,requests,errors:errors.slice(0,5),...result},null,1));

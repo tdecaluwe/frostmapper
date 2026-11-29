@@ -142,8 +142,9 @@ export class ContourReprojection {
    const shell=stepTiles.wrap(build.call(this,z,x,y,pixelRatio,target,atlas,coord,waits),[z,x,y],key,spatialKey,{onStale:stale=>manager.rebuilds.add(stale),deferred:waits.size>0})
    if(!(shell instanceof StepTile))return shell
    // A drawn shell is rebuilt lazily, when next drawn, keeping its image until
-   // the replacement has loaded; an undrawn (deferred) one is rebuilt promptly.
-   const watch=plans=>shell.watch(plans.size?manager.planWorker.watch(plans,()=>{shell.invalidate();if(shell.unpublished)manager.rebuilds.add(shell);else manager.map.render()}):null)
+   // the replacement has loaded. A waiting shell is rebuilt promptly once OL
+   // has requested it, or when it is first requested.
+   const watch=plans=>shell.watch(plans.size?manager.planWorker.watch(plans,()=>{shell.invalidate();if(!shell.unpublished)manager.map.render();else if(shell.requested)manager.rebuilds.add(shell)}):null)
    shell.rebuild=()=>{
     if(!shell.payload||this.getKey()!==key)return
     const current=manager.zoomSupervisor.getAtlas(target.getCode(),src.getCode(),'source')

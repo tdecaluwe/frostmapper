@@ -9,8 +9,10 @@ const settled=state=>state===TileState.LOADED||state===TileState.ERROR||state===
 // was built without completes). The current image stays visible until the
 // replacement has loaded, so OL's tile cache entry never has to be discarded.
 // A deferred shell has a provisional payload (built while its plans were
-// pending) that it does not load: it reports LOADING, so OL keeps drawing
-// cached alternatives instead of an image at one homogeneous source zoom.
+// pending) that it does not load. Once OL asks it to load, it reports ERROR
+// until the final payload exists: OL then keeps drawing cached alternatives
+// (stale, child or parent tiles) instead of an image at one homogeneous source
+// zoom, and the tile does not hold one of OL's limited loading slots.
 export class StepTile extends ImageTile {
  constructor(coord,key,payload,{onStale=null,deferred=false,deferLimitMs=4000}={}){
   deferred=deferred&&payload.tile.getState()!==TileState.LOADED
@@ -22,11 +24,9 @@ export class StepTile extends ImageTile {
   this.attach(payload)
   if(deferred)this.defer()
  }
- defer(){
-  this.deferred=true
-  // Never wait indefinitely: fall back to the provisional payload.
-  if(this.deferTimer===null)this.deferTimer=setTimeout(()=>{this.deferTimer=null;this.undefer()},this.deferLimitMs)
- }
+ defer(){this.deferred=true;if(this.requested)this.startDeferLimit()}
+ // Never wait indefinitely once requested: fall back to the provisional payload.
+ startDeferLimit(){if(this.deferTimer===null)this.deferTimer=setTimeout(()=>{this.deferTimer=null;this.undefer()},this.deferLimitMs)}
  undefer(){
   if(this.deferTimer!==null){clearTimeout(this.deferTimer);this.deferTimer=null}
   if(!this.deferred)return
@@ -43,8 +43,12 @@ export class StepTile extends ImageTile {
  }
  load(){
   if(!this.deferred){this.payload?.tile.load();return}
-  if(this.state===TileState.IDLE){this.state=TileState.LOADING;this.changed()}
+  if(this.state!==TileState.IDLE)return
+  this.state=TileState.ERROR;this.changed();this.startDeferLimit()
+  if(this.stale)this.onStale?.(this)
  }
+ /** True once OL has asked this shell to load. */
+ get requested(){return this.state!==TileState.IDLE}
  /** True while nothing from this shell has been drawn. */
  get unpublished(){return this.state!==TileState.LOADED}
  /** Marks the payload as superseded; the owner rebuilds it when it is drawn. */
@@ -57,7 +61,7 @@ export class StepTile extends ImageTile {
   if(this.unpublished){
    // Nothing drawn yet: switch directly, and load only a final payload.
    this.dropPending();this.detach();this.attach(payload)
-   if(deferred&&payload.tile.getState()!==TileState.LOADED)this.defer();else this.undefer()
+   if(deferred&&payload.tile.getState()!==TileState.LOADED)this.defer();else{this.deferred=true;this.undefer()}
    return
   }
   // Keep a drawn image rather than replacing it with a provisional one.
