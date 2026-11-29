@@ -1,0 +1,78 @@
+// Offline start. Keeps the app's own files (code, styles, bundled data), the
+// pinned library modules from esm.sh and the OpenLayers stylesheet, so the app
+// starts without a network. Map tiles and live data are not handled here.
+//
+// Versioned files (a ?v= query, pinned CDN URLs) never change: cache first.
+// Everything else (index, data, unversioned modules): network first with a
+// short timeout, so a weak connection falls back to the cached copy quickly.
+// Only the latest version of each same-origin file is kept.
+const CACHE='frostmapper-app-v1'
+const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
+const NETWORK_TIMEOUT=4000
+const scope=new URL(self.registration.scope)
+
+self.addEventListener('install',()=>self.skipWaiting())
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+ for(const key of await caches.keys())if(key.startsWith('frostmapper-app-')&&key!==CACHE)await caches.delete(key)
+ await self.clients.claim()
+})()))
+
+const own=url=>url.origin===scope.origin&&url.pathname.startsWith(scope.pathname)
+const cacheable=url=>(own(url)&&url.pathname!==new URL('sw.js',scope).pathname)||CDNS.has(url.origin)
+const immutable=url=>CDNS.has(url.origin)||url.searchParams.has('v')
+
+self.addEventListener('fetch',event=>{
+ const request=event.request,url=new URL(request.url)
+ if(request.method!=='GET'||!cacheable(url))return
+ // All navigations within the app share one cached index page.
+ if(request.mode==='navigate'){event.respondWith(networkFirst(request,scope.href));return}
+ event.respondWith(immutable(url)?cacheFirst(request):networkFirst(request,request))
+})
+
+// The page reports the files it loaded before this worker controlled it.
+self.addEventListener('message',event=>{
+ if(event.data?.type!=='precache'||!Array.isArray(event.data.urls))return
+ event.waitUntil(precache(event.data.urls))
+})
+
+async function precache(urls){
+ const cache=await caches.open(CACHE)
+ for(const href of urls){
+  let url;try{url=new URL(href)}catch{continue}
+  if(!cacheable(url))continue
+  const key=url.href===scope.href||url.pathname===scope.pathname?scope.href:url.href
+  if(await cache.match(key))continue
+  try{const response=await fetch(url.href,{credentials:'same-origin'});await store(key,response)}catch{}
+ }
+}
+
+async function store(key,response){
+ if(!response.ok&&response.type!=='opaque')return
+ const cache=await caches.open(CACHE),request=typeof key==='string'?new Request(key):key,url=new URL(request.url)
+ if(own(url))for(const old of await cache.keys(request,{ignoreSearch:true}))if(old.url!==request.url&&new URL(old.url).pathname===url.pathname)await cache.delete(old)
+ await cache.put(request,response)
+}
+
+async function cached(key){
+ const cache=await caches.open(CACHE)
+ return await cache.match(key)??await cache.match(key,{ignoreSearch:true})
+}
+
+async function cacheFirst(request){
+ const cache=await caches.open(CACHE),hit=await cache.match(request)
+ if(hit)return hit
+ try{const response=await fetch(request);await store(request,response.clone());return response}
+ catch(error){const older=await cached(request);if(older)return older;throw error}
+}
+
+async function networkFirst(request,key){
+ const network=fetch(request).then(async response=>{if(response.ok)await store(key,response.clone());return response})
+ network.catch(()=>{})
+ const timeout=new Promise((_,reject)=>setTimeout(()=>reject(new Error('timeout')),NETWORK_TIMEOUT))
+ try{return await Promise.race([network,timeout])}
+ catch{
+  const hit=await cached(key)
+  if(hit)return hit
+  return network
+ }
+}

@@ -1,0 +1,14 @@
+// Registers the offline service worker (../../sw.js, scoped to the app root)
+// and, once the page has loaded, hands it the files fetched before it took
+// control, so the very first visit is already enough to start offline.
+// index.html raises the resource-timing buffer (default 250 entries) before
+// the module graph loads, so the list of loaded files is complete.
+export function enableOfflineStart({delayMs=2000}={}){
+ if(!('serviceWorker' in navigator))return
+ const root=new URL('../../',import.meta.url)
+ navigator.serviceWorker.register(new URL('sw.js',root),{scope:root.href}).then(()=>navigator.serviceWorker.ready).then(registration=>{
+  const send=()=>registration.active?.postMessage({type:'precache',urls:[location.href,...performance.getEntriesByType('resource').map(entry=>entry.name)]})
+  if(document.readyState==='complete')setTimeout(send,delayMs)
+  else addEventListener('load',()=>setTimeout(send,delayMs),{once:true})
+ }).catch(error=>console.warn('Offline start unavailable:',error))
+}

@@ -1,0 +1,9 @@
+{
+ "name": "Frostmapper",
+ "short_name": "Frostmapper",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#dce6e9",
+ "theme_color": "#dce6e9"
+}

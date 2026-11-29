@@ -1,3 +1,5 @@
+import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
+enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=storage-usage-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
