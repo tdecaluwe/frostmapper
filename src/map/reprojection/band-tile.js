@@ -12,13 +12,18 @@ import TileState from 'ol/TileState.js'
 // own region, so a narrow band two zooms up stays cheap. The layers are drawn
 // through their masks once all are ready; they are then released unless one
 // failed and may still refresh (it redraws the tile).
-const MARGIN=1
+// Band edges are anti-aliased: each layer above the base is drawn through a
+// softened mask (FEATHER: about two canvas pixels), over a lower layer that
+// reaches EXTEND pixels into the higher bands so there is something to blend
+// with. Layers are reprojected with a margin covering that.
+const EXTEND=3,MARGIN=EXTEND+2
 
 export class BandTile extends Tile{
  /**
   * @param {Array<number>} coord Requested tile coordinate.
-  * @param {Object} options extent (of the wrapped coordinate), resolution,
-  *   width, height (plan pixels), pixelRatio, spans (packed x,y,w,band),
+  * @param {Object} options extent (of the wrapped coordinate), width, height
+  *   (canvas pixels, also those of the plan), resolution (per canvas pixel),
+  *   spans (packed x,y,w,band),
   *   zoomOf(band), reprojected(sourceZoom,keepTriangle), onRefresh().
   */
  constructor(coord,options,tileOptions){
@@ -71,17 +76,31 @@ export class BandTile extends Tile{
   if(this.state===TileState.LOADED){this.composite();this.onRefresh?.()}
  }
  composite(){
-  const ratio=this.pixelRatio,width=Math.round(this.width*ratio),height=Math.round(this.height*ratio)
+  const width=this.width,height=this.height
   const canvas=this.canvas??document.createElement('canvas')
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.clearRect(0,0,width,height)
-  for(const layer of this.layers){
-   const tile=layer.tile;if(!tile||tile.getState()!==TileState.LOADED)continue
-   const image=tile.getImage();if(!image)continue
-   ctx.save();ctx.beginPath()
-   for(let i=0;i<layer.spans.length;i+=3)ctx.rect(layer.spans[i]*ratio,layer.spans[i+1]*ratio,layer.spans[i+2]*ratio,ratio)
-   ctx.clip();ctx.drawImage(image,0,0,width,height);ctx.restore()
-  }
+  const loaded=this.layers.map(layer=>layer.tile?.getState()===TileState.LOADED?layer.tile.getImage():null)
+  // Scratch canvases for masks, freed after compositing.
+  const scratch=()=>{const c=document.createElement('canvas');c.width=width;c.height=height;return c}
+  let mask=null,half=null,layerCanvas=null
+  this.layers.forEach((layer,index)=>{
+   const image=loaded[index];if(!image)return
+   if(index===0){ctx.drawImage(image,0,0,width,height);return}
+   mask??=scratch();layerCanvas??=scratch()
+   if(!half){half=document.createElement('canvas');half.width=Math.max(1,Math.ceil(width/2));half.height=Math.max(1,Math.ceil(height/2))}
+   const m=mask.getContext('2d');m.globalCompositeOperation='source-over';m.clearRect(0,0,width,height);m.fillStyle='#000'
+   // This band and the higher ones, within EXTEND pixels of this band.
+   m.beginPath();for(let k=index;k<this.layers.length;k++){const spans=this.layers[k].spans;for(let i=0;i<spans.length;i+=3)m.rect(spans[i],spans[i+1],spans[i+2],1)}m.fill()
+   if(index<this.layers.length-1){m.globalCompositeOperation='destination-in';m.beginPath();const spans=layer.spans;for(let i=0;i<spans.length;i+=3)m.rect(spans[i]-EXTEND,spans[i+1]-EXTEND,spans[i+2]+2*EXTEND,1+2*EXTEND);m.fill()}
+   // Soften: down to half size and back with smoothing.
+   const h=half.getContext('2d');h.clearRect(0,0,half.width,half.height);h.imageSmoothingEnabled=true;h.drawImage(mask,0,0,half.width,half.height)
+   m.globalCompositeOperation='copy';m.imageSmoothingEnabled=true;m.drawImage(half,0,0,width,height)
+   const l=layerCanvas.getContext('2d');l.globalCompositeOperation='copy';l.drawImage(image,0,0,width,height)
+   l.globalCompositeOperation='destination-in';l.drawImage(mask,0,0);l.globalCompositeOperation='source-over'
+   ctx.drawImage(layerCanvas,0,0)
+  })
+  for(const c of [mask,half,layerCanvas])if(c){c.width=0;c.height=0}
   this.canvas=canvas
  }
  releaseLayers(){

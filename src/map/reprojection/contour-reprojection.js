@@ -7,7 +7,7 @@ import {ContourPlanner} from './contour-planner.js?v=shared-masks-v1'
 import {SourceTileAssembler} from './source-assembler.js?v=canvas-memory-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=atlas-info-v1'
-import {BandTile} from './band-tile.js?v=band-cull-v1'
+import {BandTile} from './band-tile.js?v=band-aa-v1'
 import {toSize} from 'ol/size.js'
 
 // Prototype (?bandTiles=1): target tiles assembled band by band in target
@@ -149,14 +149,15 @@ export class ContourReprojection {
    if(!atlas)return null
    const sourceGrid=this.getTileGridForProjection(src),targetGrid=this.getTileGridForProjection(target),size=toSize(targetGrid.getTileSize(z)),extent=targetGrid.getTileCoordExtent(coord),resolution=targetGrid.getResolution(z)
    const steps=atlas.steps||manager.zoomSupervisor.steps||1,id=manager.zoomSupervisor.atlasId(code,srcCode,'target'),revision=manager.zoomSupervisor.getRevision(code,srcCode,'target')
-   const plan=manager.planner.plan(id,`band/${size[0]}x${size[1]}/${extent.map(value=>Math.round(value*1000)).join(',')}|atlas:${revision}`,{extent,width:size[0],height:size[1],minimumStep:-Infinity},()=>splitTile(extent,size[0],size[1],-Infinity))
+   // Masks are planned at the canvas's own density (exact band edges).
+   const ratio=this.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
+   const plan=manager.planner.plan(id,`band/${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}|atlas:${revision}`,{extent,width,height,minimumStep:-Infinity},()=>splitTile(extent,width,height,-Infinity))
    if(!plan.spans)return null
    const reference=Math.log2(sourceGrid.getResolution(0)/resolution)+(targetGrid.phase?.(z)||0)
    const lookup=manager.zoomSupervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),atlas.minStep??atlas.minQuarter??-80,atlas.maxStep??atlas.maxQuarter??80,steps)
    const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
    const tile=new BandTile([z,x,y],{
-    extent,resolution,width:size[0],height:size[1],spans:plan.spans,zoomOf,
-    pixelRatio:this.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,
+    extent,resolution:(extent[2]-extent[0])/width,width,height,spans:plan.spans,zoomOf,
     // An ordinary reprojection of this tile at a given source zoom, culled to
     // the triangles a band needs (the guard only chooses zoom and triangles).
     reprojected:(sourceZoom,keepTriangle)=>this.getTileAtSourceZoom(z,x,y,pixelRatio,target,sourceZoom,undefined,undefined,null,keepTriangle),
