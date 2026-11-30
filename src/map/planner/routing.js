@@ -53,6 +53,66 @@ export function makeCorridor(a, b) {
  return {columns, rows, nodes, spacing, start: half, end: (columns - 1) * rows + half}
 }
 
+const MAX_REFINEMENT_NODES = 18_000
+
+function gridIndex(corridor, index) {
+ return corridor.gridIndices?.[index] ?? index
+}
+
+export function corridorProgress(corridor, index) {
+ return Math.floor(gridIndex(corridor, index) / corridor.rows) / (corridor.columns - 1)
+}
+
+function interpolateNode(corridor, col, row) {
+ const {nodes, rows, columns} = corridor
+ if (Number.isInteger(col) && Number.isInteger(row)) return nodes[col * rows + row]
+ const left = Math.min(Math.floor(col), columns - 2), bottom = Math.min(Math.floor(row), rows - 2)
+ const a = nodes[left * rows + bottom], b = nodes[(left + 1) * rows + bottom]
+ const c = nodes[left * rows + bottom + 1], d = nodes[(left + 1) * rows + bottom + 1]
+ const x = col - left, y = row - bottom
+ const blend = (a, b, c, d) => (a * (1 - x) + b * x) * (1 - y) + (c * (1 - x) + d * x) * y
+ return [
+  wrap(a[0] + blend(0, wrap(b[0] - a[0]), wrap(c[0] - a[0]), wrap(d[0] - a[0]))),
+  blend(a[1], b[1], c[1], d[1]),
+ ]
+}
+
+// Keep one cell of the previous grid on either side of the path. Store
+// only that band, even when the fine grid would span millions of nodes.
+export function makeRefinementCorridor(corridor, path, minimumSpacing) {
+ const base = corridor.base ?? corridor
+ const pathIndices = new Map(corridor.nodes.map((point, i) => [point, gridIndex(corridor, i)]))
+ const maxSubdivision = Math.min(4, Math.ceil(corridor.spacing / minimumSpacing))
+ for (let subdivision = maxSubdivision; subdivision >= 2; subdivision--) {
+  const rows = (corridor.rows - 1) * subdivision + 1
+  const columns = (corridor.columns - 1) * subdivision + 1
+  const indexByCell = new Map()
+  for (const point of path) {
+   const cell = pathIndices.get(point)
+   const col = Math.floor(cell / corridor.rows) * subdivision
+   const row = (cell % corridor.rows) * subdivision
+   for (let c = Math.max(0, col - subdivision); c <= Math.min(columns - 1, col + subdivision); c++) {
+    for (let r = Math.max(0, row - subdivision); r <= Math.min(rows - 1, row + subdivision); r++) {
+     const index = c * rows + r
+     if (!indexByCell.has(index)) indexByCell.set(index, indexByCell.size)
+    }
+   }
+   if (indexByCell.size > MAX_REFINEMENT_NODES) break
+  }
+  if (indexByCell.size > MAX_REFINEMENT_NODES) continue
+  const scale = (corridor.scale ?? 1) * subdivision
+  const gridIndices = Array.from(indexByCell.keys())
+  const nodes = gridIndices.map(cell => interpolateNode(base, Math.floor(cell / rows) / scale, (cell % rows) / scale))
+  const endpoint = index => {
+   const cell = gridIndex(corridor, index)
+   return indexByCell.get((Math.floor(cell / corridor.rows) * rows + cell % corridor.rows) * subdivision)
+  }
+  return {base, scale, columns, rows, nodes, gridIndices, indexByCell, spacing: base.spacing / scale,
+   start: endpoint(corridor.start), end: endpoint(corridor.end)}
+ }
+ return null
+}
+
 function comesFirst(a, b) {
  return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])
 }
@@ -87,27 +147,28 @@ class MinHeap {
  }
 }
 
-export function findLeg(corridor, heights, grades, weights) {
- const {nodes, rows, columns, start, end} = corridor
+export function findLeg(corridor, heights, grades, weights, traceEdge) {
+ const {nodes, rows, columns, start, end, indexByCell} = corridor
  if (!Number.isFinite(heights[start]) || !Number.isFinite(heights[end])) return null
 
  const travelCost = distanceCost(weights)
  const terrainThreshold = doublingGrade(weights.terrain)
  const terrain = !weights.traverse && weights.terrain > 0
  let nodePenalties
- if (weights.traverse) {
+ if (!traceEdge && weights.traverse) {
   nodePenalties = heights.map((height, index) => {
-   const progress = Math.floor(index / rows) / (columns - 1)
+   const progress = corridorProgress(corridor, index)
    const reference = heights[start] * (1 - progress) + heights[end] * progress
    return Math.abs(height - reference)
   })
- } else if (terrain) {
+ } else if (!traceEdge && terrain) {
   nodePenalties = grades.map(grade => steepnessSurcharge(grade, terrainThreshold))
  }
 
  const costs = new Float64Array(nodes.length).fill(Infinity)
  const lengths = new Float64Array(nodes.length).fill(Infinity)
  const previous = new Int32Array(nodes.length).fill(-1)
+ const settled = new Uint8Array(nodes.length)
  const queue = new MinHeap()
  costs[start] = lengths[start] = 0
  queue.push([0, 0, start])
@@ -115,18 +176,23 @@ export function findLeg(corridor, heights, grades, weights) {
   const [cost, length, index] = queue.pop()
   if (cost !== costs[index] || length !== lengths[index]) continue
   if (index === end) break
-  const col = Math.floor(index / rows), row = index % rows
+  settled[index] = 1
+  const cell = gridIndex(corridor, index)
+  const col = Math.floor(cell / rows), row = cell % rows
   for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
    if ((!dc && !dr) || col + dc < 0 || col + dc >= columns || row + dr < 0 || row + dr >= rows) continue
-   const next = index + dc * rows + dr
-   if (!Number.isFinite(heights[next])) continue
-   const distance = groundDistance(nodes[index], nodes[next])
+   const nextCell = cell + dc * rows + dr
+   const next = indexByCell ? indexByCell.get(nextCell) : nextCell
+   if (next === undefined || settled[next] || !Number.isFinite(heights[next])) continue
+   const traced = traceEdge?.(index, next)
+   if (traceEdge && !traced) continue
+   const distance = traced?.length ?? groundDistance(nodes[index], nodes[next])
    if (!distance) continue
    const averagePenalty = nodePenalties ? (nodePenalties[index] + nodePenalties[next]) / 2 : 0
    const change = Math.abs(heights[next] - heights[index])
-   const edge = weights.traverse
+   const edge = traced?.cost ?? (weights.traverse
     ? distance * averagePenalty
-    : travelCost(distance, change, averagePenalty)
+    : travelCost(distance, change, averagePenalty))
    const nextCost = cost + edge, nextLength = length + distance
    if (!Number.isFinite(nextCost) || nextCost > costs[next] ||
     (nextCost === costs[next] && nextLength >= lengths[next])) continue

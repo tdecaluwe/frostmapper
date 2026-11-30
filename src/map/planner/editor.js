@@ -11,7 +11,7 @@ import Fill from 'ol/style/Fill.js'
 import Stroke from 'ol/style/Stroke.js'
 import {fromLonLat, toLonLat} from 'ol/proj.js'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {directLeg, groundDistance} from './routing.js?v=terrain-routing-v1'
+import {directLeg, groundDistance} from './routing.js?v=terrain-routing-v2'
 
 import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=terrain-routing-v1'
 
@@ -322,7 +322,7 @@ export class RoutePlanner {
   this.timer = setTimeout(() => {
    try {
     if (!this.worker) {
-     this.worker = new Worker(new URL('./route-worker.js?v=terrain-routing-v1', import.meta.url), {type: 'module'})
+     this.worker = new Worker(new URL('./route-worker.js?v=terrain-routing-v2', import.meta.url), {type: 'module'})
      this.worker.onmessage = ({data}) => {
       if (data.id !== this.revision || !this.pending) return
       this.pending = false

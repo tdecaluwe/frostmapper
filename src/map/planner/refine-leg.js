@@ -1,55 +1,55 @@
 import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=terrain-routing-v1'
-import {directLeg} from './routing.js?v=terrain-routing-v1'
+import {corridorProgress, directLeg} from './routing.js?v=terrain-routing-v2'
 
 const LOOK_AHEAD = 16
-const MAX_TRACE_STEPS = 256
+const MAX_TRACE_STEPS = 1024
 const SHORTCUT_SAMPLE_BUDGET = 150_000
 
-export function refineLeg(path, field, corridor, weights) {
- if (path.length <= 2) return path
- const {sample, traceSpacing, heights} = field
+export function makeEdgeScorer(corridor, field, weights) {
+ const {sample, traceSpacing, heights, grades} = field
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
-
- // Use the same waypoint elevation profile as the grid search for Traverse.
- const progress = weights.traverse ? new Map(corridor.nodes.map((point, i) =>
-  [point, Math.floor(i / corridor.rows) / (corridor.columns - 1)])) : null
  const startHeight = heights[corridor.start], finishHeight = heights[corridor.end]
- const reference = point => startHeight + progress.get(point) * (finishHeight - startHeight)
- const ends = path.map(sample)
- let shortcutSamples = 0
+ const reference = index => startHeight + corridorProgress(corridor, index) * (finishHeight - startHeight)
+ const terrainPenalty = grade => weights.terrain ? steepnessSurcharge(grade, terrainThreshold) : 0
+ const penaltyAt = (height, grade, reference) => weights.traverse
+  ? Math.abs(height - reference)
+  : terrainPenalty(grade)
 
- const score = (i, j) => {
-  const a = path[i], b = path[j]
+ return (i, j, reserve = () => true) => {
+  const a = corridor.nodes[i], b = corridor.nodes[j]
   const {length, at} = directLeg(a, b, 1)
   if (!length) return null
   const count = Math.ceil(length / traceSpacing)
-  if (count > MAX_TRACE_STEPS) return null
-  if (j > i + 1) {
-   if (shortcutSamples + count > SHORTCUT_SAMPLE_BUDGET) return null
-   shortcutSamples += count
-  }
+  if (count > MAX_TRACE_STEPS || !reserve(count)) return null
   const step = length / count
-  const start = progress ? reference(a) : 0, end = progress ? reference(b) : 0
-  const terrainPenalty = grade => weights.terrain ? steepnessSurcharge(grade, terrainThreshold) : 0
-  const penaltyAt = (result, t) => weights.traverse
-   ? Math.abs(result.height - (start + (end - start) * t))
-   : terrainPenalty(result.grade)
-
-  let last = ends[i], cost = 0
-  if (!last) return null
-  let lastPenalty = penaltyAt(last, 0)
+  const start = weights.traverse ? reference(i) : 0, end = weights.traverse ? reference(j) : 0
+  let lastHeight = heights[i], cost = 0
+  let lastPenalty = penaltyAt(lastHeight, grades[i], start)
   for (let n = 1; n <= count; n++) {
    const t = n / count
-   const next = n === count ? ends[j] : sample(at(t))
+   const next = n === count ? {height: heights[j], grade: grades[j]} : sample(at(t))
    if (!next) return null
-   const nextPenalty = penaltyAt(next, t)
+   const nextPenalty = penaltyAt(next.height, next.grade, start + (end - start) * t)
    const mean = (lastPenalty + nextPenalty) / 2
-   cost += weights.traverse ? step * mean : travelCost(step, Math.abs(next.height - last.height), mean)
-   last = next
+   cost += weights.traverse ? step * mean : travelCost(step, Math.abs(next.height - lastHeight), mean)
+   lastHeight = next.height
    lastPenalty = nextPenalty
   }
   return Number.isFinite(cost) ? {cost, length} : null
+ }
+}
+
+export function refineLeg(path, field, corridor, weights) {
+ if (path.length <= 2) return path
+ const indices = new Map(corridor.nodes.map((point, i) => [point, i]))
+ const pathIndices = path.map(point => indices.get(point))
+ const score = makeEdgeScorer(corridor, field, weights)
+ let shortcutSamples = 0
+ const reserveShortcut = count => {
+  if (shortcutSamples + count > SHORTCUT_SAMPLE_BUDGET) return false
+  shortcutSamples += count
+  return true
  }
 
  // The original route is always an option. The shortest subsequence under
@@ -65,7 +65,7 @@ export function refineLeg(path, field, corridor, weights) {
   for (let j = i + 1; j <= last; j++) relax(i, j)
  }
  function relax(i, j) {
-  const segment = score(i, j)
+  const segment = score(pathIndices[i], pathIndices[j], j > i + 1 ? reserveShortcut : undefined)
   if (!segment) return
   const cost = costs[i] + segment.cost, length = lengths[i] + segment.length
   const tolerance = 1e-9 * Math.max(1, cost)
