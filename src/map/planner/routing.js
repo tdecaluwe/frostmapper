@@ -1,3 +1,5 @@
+import {doublingGrade, steepnessSurcharge} from './cost.js?v=route-cost-v1'
+
 const R = 6371008.8
 const RAD = Math.PI / 180
 const wrap = lon => ((lon + 540) % 360) - 180
@@ -51,6 +53,10 @@ export function makeCorridor(a, b) {
  return {columns, rows, nodes, spacing, start: half, end: (columns - 1) * rows + half}
 }
 
+function comesFirst(a, b) {
+ return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])
+}
+
 class MinHeap {
  items = []
  push(item) {
@@ -59,7 +65,7 @@ class MinHeap {
   items.push(item)
   while (i > 0) {
    const parent = (i - 1) >> 1
-   if (items[parent][0] <= item[0]) break
+   if (!comesFirst(item, items[parent])) break
    items[i] = items[parent]
    i = parent
   }
@@ -71,8 +77,8 @@ class MinHeap {
   let i = 0
   while (2 * i + 1 < items.length) {
    let child = 2 * i + 1
-   if (child + 1 < items.length && items[child + 1][0] < items[child][0]) child++
-   if (items[child][0] >= last[0]) break
+   if (child + 1 < items.length && comesFirst(items[child + 1], items[child])) child++
+   if (!comesFirst(items[child], last)) break
    items[i] = items[child]
    i = child
   }
@@ -81,17 +87,33 @@ class MinHeap {
  }
 }
 
-export function findLeg(corridor, heights, weights) {
+export function findLeg(corridor, heights, grades, weights) {
  const {nodes, rows, columns, start, end} = corridor
  if (!Number.isFinite(heights[start]) || !Number.isFinite(heights[end])) return null
+
+ const trackThreshold = doublingGrade(weights.track)
+ const terrainThreshold = doublingGrade(weights.terrain)
+ const terrain = !weights.traverse && weights.terrain > 0
+ let nodePenalties
+ if (weights.traverse) {
+  nodePenalties = heights.map((height, index) => {
+   const progress = Math.floor(index / rows) / (columns - 1)
+   const reference = heights[start] * (1 - progress) + heights[end] * progress
+   return Math.abs(height - reference)
+  })
+ } else if (terrain) {
+  nodePenalties = grades.map(grade => steepnessSurcharge(grade, terrainThreshold))
+ }
+
  const costs = new Float64Array(nodes.length).fill(Infinity)
+ const lengths = new Float64Array(nodes.length).fill(Infinity)
  const previous = new Int32Array(nodes.length).fill(-1)
  const queue = new MinHeap()
- costs[start] = 0
- queue.push([0, start])
+ costs[start] = lengths[start] = 0
+ queue.push([0, 0, start])
  while (queue.items.length) {
-  const [cost, index] = queue.pop()
-  if (cost !== costs[index]) continue
+  const [cost, length, index] = queue.pop()
+  if (cost !== costs[index] || length !== lengths[index]) continue
   if (index === end) break
   const col = Math.floor(index / rows), row = index % rows
   for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
@@ -100,14 +122,19 @@ export function findLeg(corridor, heights, weights) {
    if (!Number.isFinite(heights[next])) continue
    const distance = groundDistance(nodes[index], nodes[next])
    if (!distance) continue
-   const change = heights[next] - heights[index]
-   // The tiny distance term breaks ties on completely flat terrain.
-   const edge = (weights.distance + 1e-6) * distance + weights.gain * Math.max(change, 0)
-    + weights.steepness * (change / distance) ** 2 * distance
-   if (cost + edge >= costs[next]) continue
-   costs[next] = cost + edge
+   const averagePenalty = nodePenalties ? (nodePenalties[index] + nodePenalties[next]) / 2 : 0
+   const change = Math.abs(heights[next] - heights[index])
+   const edge = weights.traverse
+    ? distance * averagePenalty
+    : distance * (1 + averagePenalty + steepnessSurcharge(100 * change / distance, trackThreshold))
+       + weights.elevation * change
+   const nextCost = cost + edge, nextLength = length + distance
+   if (!Number.isFinite(nextCost) || nextCost > costs[next] ||
+    (nextCost === costs[next] && nextLength >= lengths[next])) continue
+   costs[next] = nextCost
+   lengths[next] = nextLength
    previous[next] = index
-   queue.push([costs[next], next])
+   queue.push([nextCost, nextLength, next])
   }
  }
  if (previous[end] < 0) return null

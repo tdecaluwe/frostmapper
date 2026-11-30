@@ -11,13 +11,22 @@ import Fill from 'ol/style/Fill.js'
 import Stroke from 'ol/style/Stroke.js'
 import {fromLonLat, toLonLat} from 'ol/proj.js'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {directLeg, groundDistance} from './routing.js?v=planner-v1'
+import {directLeg, groundDistance} from './routing.js?v=route-cost-v1'
 
-const PRESETS = {
- balanced: {distance: 1, gain: 8, steepness: 32},
- direct: {distance: 1, gain: 0, steepness: 0},
- contour: {distance: 0, gain: 0, steepness: 1},
-}
+import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-cost-v1'
+
+const PRESET_ICONS = [
+ ['direct', 'Crow fly', 'M3 18 21 6M3 15v3h3m12-12h3v3'],
+ ['traverse', 'Traverse', 'm2 18 6-10 4 5 3-4 7 9M4 16h16'],
+ ['hiking', 'Hiking', 'M11 11V8l2-2 3 4h3m-8 1 3 3 1 6m-4-9-2 5-3 4m13-8v8M9 8l-2 1v4h3M14 4a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0'],
+ ['crosscountry', 'Crosscountry', 'm12 7 3 4 4 1m-7-5-4 4m4-4-1 7 4 3m-4-3-4 3m-4 3 16-3 2-2M8 11l-2 7m13-6-1 4m-3-12a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0'],
+]
+const format = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1})
+const COST_CONTROLS = [
+ ['elevation', 'Elevation change', 100, 1, value => value ? `${value} m per vertical m` : 'Off'],
+ ['track', 'Track steepness', trackSensitivity(5), 'any', value => value ? `Doubles at ${format.format(doublingGrade(value))}%` : 'Off'],
+ ['terrain', 'Terrain steepness', terrainSensitivity(5), 'any', value => value ? `Doubles at ${format.format(doublingAngle(value))}°` : 'Off'],
+]
 const pointStyle = new Style({image: new CircleStyle({
  radius: 7, fill: new Fill({color: '#673ab7'}), stroke: new Stroke({color: 'white', width: 2}),
 })})
@@ -50,7 +59,8 @@ export class RoutePlanner {
   this.failed = []
   this.undoStack = []
   this.redoStack = []
-  this.weights = {...PRESETS.balanced}
+  this.activePreset = 'hiking'
+  this.weights = {...PRESETS.hiking}
   this.revision = 0
   this.editing = false
   this.lineSource = new VectorSource({wrapX: false, attributions: 'Elevation data · Mapzen Terrain Tiles'})
@@ -108,39 +118,55 @@ export class RoutePlanner {
   container.className = 'route-planner'
   this.editButton = button('Plan a route', () => this.setEditing(!this.editing))
   this.options = element('div')
-  const preset = element('select')
-  const presetLabel = element('label', 'Routing mode')
-  presetLabel.append(preset)
-  for (const [key, label] of Object.entries({balanced: 'Balanced', direct: 'Crow flight', contour: 'Follow elevation', custom: 'Custom'})) {
-   const option = element('option', label)
-   option.value = key
-   preset.append(option)
+  const presets = element('div')
+  presets.className = 'route-presets'
+  presets.setAttribute('role', 'group')
+  presets.setAttribute('aria-label', 'Route presets')
+  const presetButtons = new Map()
+  const inputs = new Map()
+  const traverseHint = element('small', 'Follows waypoint elevations, with distance as a tie-breaker.')
+  const syncOptions = () => {
+   for (const [key, control] of presetButtons) control.setAttribute('aria-pressed', String(this.activePreset === key))
+   for (const [key, {input, output, display}] of inputs) {
+    input.value = this.weights[key]
+    output.value = display(this.weights[key])
+    input.setAttribute('aria-valuetext', output.value)
+   }
+   traverseHint.hidden = !this.weights.traverse
   }
-  this.options.append(presetLabel)
-  const inputs = {}
-  for (const [key, label, step] of [
-   ['distance', 'Distance', 0.25], ['gain', 'Height gain', 0.5], ['steepness', 'Steepness', 1],
-  ]) {
-   const row = element('label', label)
-   const input = element('input')
-   Object.assign(input, {type: 'number', min: '0', max: '1000', step: String(step), value: String(this.weights[key])})
-   inputs[key] = input
-   input.addEventListener('change', () => {
-    input.value = String(Math.max(0, Math.min(1000, input.valueAsNumber || 0)))
-    this.weights[key] = Number(input.value)
-    preset.value = 'custom'
+  for (const [key, label, path] of PRESET_ICONS) {
+   const control = button('', () => {
+    this.activePreset = key
+    this.weights = {...PRESETS[key]}
+    syncOptions()
     this.calculate()
    })
-   this.options.append(row)
-   row.append(input)
+   control.title = label
+   control.setAttribute('aria-label', label)
+   control.innerHTML = `<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`
+   presetButtons.set(key, control)
+   presets.append(control)
   }
-  preset.addEventListener('change', () => {
-   if (preset.value === 'custom') return
-   this.weights = {...PRESETS[preset.value]}
-   for (const key of Object.keys(inputs)) inputs[key].value = String(this.weights[key])
-   this.calculate()
-  })
-  this.options.append(element('small', 'Steepness penalizes grades along the route in both directions.'))
+  this.options.append(presets, traverseHint)
+  for (const [key, label, max, step, display] of COST_CONTROLS) {
+   const row = element('label')
+   row.className = 'route-cost'
+   const caption = element('span', label)
+   const output = element('output')
+   const input = element('input')
+   Object.assign(input, {type: 'range', min: '0', max: String(max), step: String(step)})
+   input.setAttribute('aria-label', label)
+   input.addEventListener('input', () => {
+    this.weights = {...this.weights, [key]: input.valueAsNumber, traverse: false}
+    this.activePreset = null
+    syncOptions()
+    this.calculate()
+   })
+   inputs.set(key, {input, output, display})
+   row.append(caption, output, input)
+   this.options.append(row)
+  }
+  syncOptions()
   container.append(this.editButton, this.options)
   layerMenu('routes')?.append(container)
   this.toolbar = element('div')
@@ -267,7 +293,7 @@ export class RoutePlanner {
   })
  }
  get directMode() {
-  return this.weights.gain === 0 && this.weights.steepness === 0
+  return isDirect(this.weights)
  }
  directPaths(points) {
   return points.slice(1).map((point, index) => directLeg(points[index], point).points)
@@ -288,7 +314,7 @@ export class RoutePlanner {
   this.timer = setTimeout(() => {
    try {
     if (!this.worker) {
-     this.worker = new Worker(new URL('./route-worker.js?v=planner-v1', import.meta.url), {type: 'module'})
+     this.worker = new Worker(new URL('./route-worker.js?v=route-cost-v1', import.meta.url), {type: 'module'})
      this.worker.onmessage = ({data}) => {
       if (data.id !== this.revision || !this.pending) return
       this.pending = false

@@ -1,5 +1,5 @@
 import {elevation} from '../terrain/elevation.js?v=planner-v1'
-import {directLeg, makeCorridor, findLeg} from './routing.js?v=planner-v1'
+import {directLeg, makeCorridor, findLeg} from './routing.js?v=route-cost-v1'
 
 let latest, running = false
 const legs = new Map()
@@ -22,7 +22,7 @@ async function terrain(corridor, cancelled) {
    if (!tiles.has(key)) tiles.set(key, {tx, ty})
    return [tiles.get(key), (py % 256) * 256 + px % 256]
   })
-  return {pixels, fx: x - left, fy: y - top}
+  return {pixels, fx: x - left, fy: y - top, metersPerPixel: 156543.03392804097 * Math.cos(lat * Math.PI / 180) / 2 ** z}
  })
  const requests = [...tiles.values()]
  if (requests.length > 64) throw Error('Terrain corridor spans too many tiles. Add an intermediate waypoint.')
@@ -33,19 +33,32 @@ async function terrain(corridor, cancelled) {
    try { tile.data = await elevation(z, tile.tx, tile.ty) } catch {}
   }
  }))
- return samples.map(sample => {
-  if (!sample) return NaN
+ const heights = new Float64Array(samples.length).fill(NaN)
+ const grades = new Float64Array(samples.length).fill(NaN)
+ samples.forEach((sample, i) => {
+  if (!sample) return
   const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile.data?.[index])
-  const {fx, fy} = sample
-  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+  const {fx, fy, metersPerPixel} = sample
+  heights[i] = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+  // The two derivatives of the bilinear elevation surface describe terrain
+  // slope independently of the heading of the route.
+  const dx = (b - a) * (1 - fy) + (d - c) * fy
+  const dy = (c - a) * (1 - fx) + (d - b) * fx
+  grades[i] = 100 * Math.hypot(dx, dy) / metersPerPixel
  })
+ return {heights, grades}
 }
 
 async function solve(job) {
  const {id, points, weights} = job, paths = [], failed = []
  const cancelled = () => latest?.id !== id
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
-  const a = points[i], b = points[i + 1], direct = directLeg(a, b)
+  let a = points[i], b = points[i + 1]
+  // Solve each pair in a stable direction so reversing the waypoints also
+  // reverses the chosen path, even when the grid has multiple equal optima.
+  const reverse = a[0] > b[0] || (a[0] === b[0] && a[1] > b[1])
+  if (reverse) [a, b] = [b, a]
+  const direct = directLeg(a, b)
   const key = JSON.stringify([a, b, weights])
   let result = legs.get(key)
   if (!result) {
@@ -53,7 +66,8 @@ async function solve(job) {
    else {
     try {
      const corridor = makeCorridor(a, b)
-     result = findLeg(corridor, await terrain(corridor, cancelled), weights)
+     const {heights, grades} = await terrain(corridor, cancelled)
+     if (!cancelled()) result = findLeg(corridor, heights, grades, weights)
     } catch {}
    }
    if (result && !cancelled()) {
@@ -61,7 +75,8 @@ async function solve(job) {
     if (legs.size > 32) legs.delete(legs.keys().next().value)
    }
   }
-  paths.push(result || direct.points)
+  const path = result || direct.points
+  paths.push(reverse ? path.slice().reverse() : path)
   failed.push(!result)
  }
  if (!cancelled()) self.postMessage({id, paths, failed})
