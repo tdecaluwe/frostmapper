@@ -23,7 +23,8 @@ const server=http.createServer((req,res)=>{
  await new Promise(r=>server.listen(PORT,'127.0.0.1',r));
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  try{for(let run=0;run<RUNS;run++){
-  const page=await browser.newPage({viewport:{width:1920,height:1080},deviceScaleFactor:Number(process.env.DPR||1)});
+  // The app's service worker would fetch tiles itself, past page routing.
+  const page=await (await browser.newContext({viewport:{width:1920,height:1080},deviceScaleFactor:Number(process.env.DPR||1),serviceWorkers:'block'})).newPage();
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   // Synthetic, deterministic, moderately incompressible tiles so decode and
   // drawImage costs resemble real imagery. Each source zoom has its own hue, so
@@ -42,7 +43,7 @@ const server=http.createServer((req,res)=>{
   await page.goto(`http://127.0.0.1:${PORT}/?${process.env.QS||""}loc=${process.env.LOC||"@-0.6,-90.5,7.00z"}`);
   await page.waitForFunction(()=>window.__frost);
   const frameMode=!!process.env.FRAMES;
-  const result=await page.evaluate(async ([frameMode,errorPx])=>{
+  const result=await page.evaluate(async ([frameMode,errorPx,waitComplete])=>{
    const {map,contourReprojection:manager}=window.__frost;
    const [{default:ReprojTile},{default:TileState}]=await Promise.all([import('ol/reproj/Tile.js'),import('ol/TileState.js')]);
    // Triangulation time (built in ReprojTile constructors, outside reproject_): top-level addQuad_ calls.
@@ -69,6 +70,9 @@ const server=http.createServer((req,res)=>{
    const select=document.querySelector('#projection');select.value='FROST:TRIPTYCHIAL';select.dispatchEvent(new Event('change'));
    const atlasStart=performance.now();
    while(manager.signature!=='FROST:TRIPTYCHIAL'&&performance.now()-atlasStart<120000)await sleep(100);
+   // WAIT_ATLAS=complete: also wait for the final atlas stage, so later
+   // stages do not redraw every tile during the measured phases.
+   if(waitComplete)while([...manager.zoomSupervisor.entries.values()].some(e=>e.targetCode==='FROST:TRIPTYCHIAL'&&e.anticipated&&e.status!=='ready')&&performance.now()-atlasStart<180000)await sleep(100);
    const atlasMs=performance.now()-atlasStart;
    await settle();
    const snapshot=()=>{const {frames,...rest}=stats;return {...rest}};
@@ -90,7 +94,7 @@ const server=http.createServer((req,res)=>{
    phases.push(await phase('zoom-in',()=>new Promise(r=>view.animate({zoom:view.getZoom()+1.25,duration:1500},r))));
    phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
    return {atlasMs:Math.round(atlasMs),phases,plans:planReport()};
-  },[frameMode,Number(process.env.ERROR_PX||0)]);
+  },[frameMode,Number(process.env.ERROR_PX||0),process.env.WAIT_ATLAS==='complete']);
   // MASK_BENCH=<reps>: replay every requested mask through a fresh planner on
   // the main thread under the CPU profiler (line-level), and report per-mask
   // work: candidate curves, output spans and time split by function and line.
@@ -194,6 +198,6 @@ const server=http.createServer((req,res)=>{
   }
   if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}-${run}.png`});
   console.log(JSON.stringify({run,requests,failedRequests,peakInFlight,peakPerSecond:Math.max(0,...perSecond.values()),busiestSeconds:[...perSecond.values()].sort((a,b)=>b-a).slice(0,8),errors:errors.slice(0,5),...result},null,1));
-  await page.close();
+  await page.context().close();
  }}finally{await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);server.close();process.exitCode=1});

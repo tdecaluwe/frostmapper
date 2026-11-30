@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {reprojectionView} from './refreshable-tile-source.js?v=canvas-memory-v1'
+import {reprojectionView} from './refreshable-tile-source.js?v=band-atlas-v1'
 
 // Reprojected tiles hold canvases at screen density (refreshable-tile-source.js),
 // several MB each, unlike source images. While a tile layer is reprojected its

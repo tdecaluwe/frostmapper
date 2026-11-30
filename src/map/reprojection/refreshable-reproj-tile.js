@@ -20,9 +20,13 @@ export function RefreshableReprojection(Base){
    this.sourceTiles_=this.dependencies.slice()
    // OpenLayers creates its canvases internally: ask for the browser's better
    // resampling filter ('high' instead of bilinear 'low') during this render only.
+   // reproject_ announces the result (changed()) before it returns: listeners
+   // that draw (band tiles composite) must not run under the patch, so the
+   // announcement waits until it is removed.
    const draw=CanvasRenderingContext2D.prototype.drawImage
    CanvasRenderingContext2D.prototype.drawImage=function(...args){this.imageSmoothingQuality='high';return draw.apply(this,args)}
-   try{super.reproject_()}finally{CanvasRenderingContext2D.prototype.drawImage=draw}
+   let announce=false;this.changed=()=>{announce=true}
+   try{super.reproject_()}finally{CanvasRenderingContext2D.prototype.drawImage=draw;delete this.changed;if(announce)this.changed()}
    if(this.state===TileState.LOADED){
     this.preparedVersion=version
     if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}
@@ -54,6 +58,13 @@ export function RefreshableReprojection(Base){
   discardRefresh(){
    if(this.canvas_!==this.publishedImage)recycle(this.canvas_)
    this.canvas_=this.publishedImage;this.preparedVersion=this.publishedVersion
+  }
+  // Hands the published canvas to the caller, who then owns it: release()
+  // will neither pool nor clear it. A staged refresh is discarded.
+  takeImage(){
+   const image=this.publishedImage??this.canvas_
+   if(this.canvas_&&this.canvas_!==image)recycle(this.canvas_)
+   this.canvas_=null;this.publishedImage=null;return image
   }
   release(){
    for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.()}

@@ -7,7 +7,7 @@ import {ContourPlanner} from './contour-planner.js?v=shared-masks-v1'
 import {SourceTileAssembler} from './source-assembler.js?v=canvas-memory-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=atlas-rework-v1'
-import {BandTile} from './band-tile.js?v=band-aa-v1'
+import {BandTile} from './band-tile.js?v=band-atlas-v1'
 import {toSize} from 'ol/size.js'
 
 // Prototype (?bandTiles=1): target tiles assembled band by band in target
@@ -26,6 +26,9 @@ function showAtlasInfo(entry){
  console.info('Contour atlas',line)
 }
 export const BAND_TILES=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('bandTiles')==='1'
+// The one atlas this mode plans with: band tiles plan target tiles in
+// target coordinates; assembled tiles plan source tiles in source ones.
+export const ATLAS=BAND_TILES?'target':'source'
 
 function splitTile(extent,width,height,minimumStep){
  const midX=(extent[0]+extent[2])/2,midY=(extent[1]+extent[3])/2,midPixelX=Math.floor(width/2),midPixelY=Math.floor(height/2)
@@ -54,9 +57,9 @@ export class ContourReprojection {
   this.refreshQueue=new TileRefreshQueue({onUpdate:()=>map.render(),onError:error=>console.error('Tile refinement failed:',error)})
   this.zoomSupervisor=new ZoomLevelSupervisor({planClient:this.planner,steps,onAtlasChange:entry=>{
    if(ATLAS_INFO)showAtlasInfo(entry)
-   if(this.map.getView().getProjection().getCode()!==entry.targetCode)return
+   if(entry.coordinateProjection!==ATLAS||this.map.getView().getProjection().getCode()!==entry.targetCode)return
    const wasActive=this.signature===entry.targetCode
-   this.setSignature(this.zoomSupervisor.getAtlas(entry.targetCode,entry.sourceCode,'source')?entry.targetCode:'none')
+   this.setSignature(this.zoomSupervisor.getAtlas(entry.targetCode,entry.sourceCode,ATLAS)?entry.targetCode:'none')
    if(wasActive)for(const source of this.sources)source.changed()
   }})
   map.on('change:view',()=>{this.refreshQueue.reset();this.update()})
@@ -68,10 +71,8 @@ export class ContourReprojection {
   if(code==='EPSG:3857'){this.setSignature('none');return}
   const source=[...this.sources].find(s=>s.getProjection()?.getCode()==='EPSG:3857')
   if(!source){this.setSignature('none');return}
-  this.zoomSupervisor.anticipateProjectionTranslation(code,source.getProjection().getCode(),'source').catch(error=>console.error('Source contour atlas preparation failed:',error))
-  // Band tiles plan in target coordinates, from an atlas built in them.
-  if(BAND_TILES)this.zoomSupervisor.anticipateProjectionTranslation(code,source.getProjection().getCode(),'target').catch(error=>console.error('Target contour atlas preparation failed:',error))
-  if(this.zoomSupervisor.getAtlas(code,source.getProjection().getCode(),'source'))this.setSignature(code)
+  this.zoomSupervisor.anticipateProjectionTranslation(code,source.getProjection().getCode(),ATLAS).catch(error=>console.error('Contour atlas preparation failed:',error))
+  if(this.zoomSupervisor.getAtlas(code,source.getProjection().getCode(),ATLAS))this.setSignature(code)
   else this.setSignature('none')
  }
  // Synchronous: a tile is always built from its final mask. Source masks plan
@@ -120,7 +121,7 @@ export class ContourReprojection {
   }
   // Masks are planned synchronously, so the key only changes with the atlas
   // itself; OL's tile cache and the assembled-source pools stay valid.
-  source.getKey=function(){const sourceCode=this.getProjection()?.getCode();return `${originalKey.call(this)}|bands:${manager.signature}|atlas:${manager.zoomSupervisor.getRevision(manager.signature,sourceCode,'source')}${BAND_TILES?`/target:${manager.zoomSupervisor.getRevision(manager.signature,sourceCode,'target')}`:''}|${manager.zoomSupervisor.getAtlas(manager.signature,sourceCode,'source')?'ready':'pending'}`}
+  source.getKey=function(){const sourceCode=this.getProjection()?.getCode();return `${originalKey.call(this)}|bands:${manager.signature}|atlas:${ATLAS}:${manager.zoomSupervisor.getRevision(manager.signature,sourceCode,ATLAS)}|${manager.zoomSupervisor.getAtlas(manager.signature,sourceCode,ATLAS)?'ready':'pending'}`}
   source.useReprojectionRefreshQueue?.(this.refreshQueue)
   // Builds an unshared reprojection tile for one target coordinate.
   const build=function(z,x,y,pixelRatio,target,atlas,coord){
@@ -168,11 +169,12 @@ export class ContourReprojection {
    tile.key=this.getKey();return tile
   }
   source.getTile=function(z,x,y,pixelRatio,target){
-   const src=this.getProjection(),atlas=target&&manager.zoomSupervisor.getAtlas(target.getCode(),src?.getCode(),'source')
+   const src=this.getProjection(),atlas=target&&manager.zoomSupervisor.getAtlas(target.getCode(),src?.getCode(),ATLAS)
    if(!atlas||!src||equivalent(src,target))return original.call(this,z,x,y,pixelRatio,target)
    const coord=this.getTileCoordForTileUrlFunction([z,x,y],target)
    if(!coord)return original.call(this,z,x,y,pixelRatio,target)
-   if(BAND_TILES){const tile=bandTile.call(this,z,x,y,pixelRatio,target,coord);if(tile)return tile}
+   // Band tiles: no source atlas, so no assembled fallback.
+   if(BAND_TILES)return bandTile.call(this,z,x,y,pixelRatio,target,coord)??original.call(this,z,x,y,pixelRatio,target)
    const key=this.getKey(),steps=atlas.steps||manager.zoomSupervisor.steps||1,spatialKey=[target.getCode(),key,Math.floor(z/steps),x,y,pixelRatio].join('|')
    return stepTiles.wrap(build.call(this,z,x,y,pixelRatio,target,atlas,coord),[z,x,y],key,spatialKey)
   }

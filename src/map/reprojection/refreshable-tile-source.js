@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=canvas-memory-v1'
+import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=band-atlas-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
