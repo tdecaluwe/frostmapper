@@ -1,5 +1,4 @@
 import {transform} from 'ol/proj.js'
-import {ATLAS} from './contour-reprojection.js?v=band-atlas-v1'
 
 // Optional developer overlay, activated with ?debugBands=1.
 export class ContourDebugOverlay{
@@ -13,9 +12,9 @@ export class ContourDebugOverlay{
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,...size)
-  const atlas=reprojection.zoomSupervisor.getAtlas(reprojection.signature,'EPSG:3857',ATLAS)
+  const atlas=reprojection.zoomSupervisor.getAtlas(reprojection.signature,'EPSG:3857')
   if(!atlas?.paths)return
-  const projection=map.getView().getProjection(),domain=atlas.extent,coordinates=atlas.coordinateProjection??'EPSG:3857'
+  const projection=map.getView().getProjection(),domain=atlas.extent,coordinates=atlas.coordinateProjection
   ctx.lineWidth=2
   for(const {curves,step,quarter} of atlas.paths){
    ctx.strokeStyle=((step??quarter/4)%(atlas.steps||1))===0?'#ff1758':'#00b6ff'

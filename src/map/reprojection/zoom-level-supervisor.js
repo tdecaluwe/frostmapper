@@ -1,4 +1,4 @@
-import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=atlas-rework-v1'
+import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=band-default-v1'
 
 // Owns projection-pair atlas lifecycles and announces each usable snapshot to
 // the contour planner. It also fixes band-to-source zoom mappings per target
@@ -8,15 +8,15 @@ export class ZoomLevelSupervisor {
   if(!Number.isInteger(steps)||steps<1)throw Error('Zoom-level steps must be a positive integer')
   this.planClient=planClient;this.onAtlasChange=onAtlasChange;this.preparer=preparer;this.steps=steps;this.entries=new Map()
  }
- key(targetCode,sourceCode,coordinateProjection){return `${targetCode}|${sourceCode}|${coordinateProjection}|steps=${this.steps}`}
- atlasId(targetCode,sourceCode,coordinateProjection){return `${targetCode}:${sourceCode}:${coordinateProjection}:steps-${this.steps}`}
- register(targetCode,sourceCode='EPSG:3857',coordinateProjection='source'){
+ key(targetCode,sourceCode,coordinateProjection='target'){return `${targetCode}|${sourceCode}|${coordinateProjection}|steps=${this.steps}`}
+ atlasId(targetCode,sourceCode,coordinateProjection='target'){return `${targetCode}:${sourceCode}:${coordinateProjection}:steps-${this.steps}`}
+ register(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   const key=this.key(targetCode,sourceCode,coordinateProjection)
   if(!this.entries.has(key))this.entries.set(key,{key,targetCode,sourceCode,coordinateProjection,steps:this.steps,status:'registered',data:null,revision:0,promise:null,anticipated:false,translations:new Map(),zoomLookups:new Map()})
   return this.entries.get(key)
  }
  // Signal likely future need before a reprojection tile asks for its mask.
- anticipateProjectionTranslation(targetCode,sourceCode='EPSG:3857',coordinateProjection='source'){
+ anticipateProjectionTranslation(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   const entry=this.register(targetCode,sourceCode,coordinateProjection)
   entry.anticipated=true
   if(entry.promise||entry.status==='ready'||entry.status==='failed')return entry.promise
@@ -34,17 +34,17 @@ export class ZoomLevelSupervisor {
   entry.promise.catch(()=>{})
   return entry.promise
  }
- getAtlas(targetCode,sourceCode='EPSG:3857',coordinateProjection='source'){
+ getAtlas(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   return this.register(targetCode,sourceCode,coordinateProjection).data
  }
- getRevision(targetCode,sourceCode='EPSG:3857',coordinateProjection='source'){
+ getRevision(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   return this.register(targetCode,sourceCode,coordinateProjection).revision
  }
- getStatus(targetCode,sourceCode='EPSG:3857',coordinateProjection='source'){
+ getStatus(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   return this.register(targetCode,sourceCode,coordinateProjection).status
  }
  referenceFor(targetCode,sourceCode,targetZoom,reference){
-  const entry=this.register(targetCode,sourceCode,'source'),key=String(targetZoom)
+  const entry=this.register(targetCode,sourceCode),key=String(targetZoom)
   if(!entry.translations.has(key))entry.translations.set(key,reference)
   return entry.translations.get(key)
  }
@@ -53,12 +53,8 @@ export class ZoomLevelSupervisor {
   const fixedReference=this.referenceFor(targetCode,sourceCode,targetZoom,reference)
   return Math.max(minimum,Math.min(maximum,Math.round(fixedReference-band/steps)))
  }
- sourceZoomBoundsForBands(targetCode,sourceCode,targetZoom,reference,minBand,maxBand,minimum,maximum,steps=this.steps){
-  const fixedReference=this.referenceFor(targetCode,sourceCode,targetZoom,reference),low=Math.max(minimum,Math.min(maximum,Math.round(fixedReference-maxBand/steps))),high=Math.max(minimum,Math.min(maximum,Math.round(fixedReference-minBand/steps)))
-  return {minimum:Math.min(low,high),maximum:Math.max(low,high)}
- }
  sourceZoomLookup(targetCode,sourceCode,targetZoom,reference,minimum,maximum,minBand,maxBand,steps=this.steps){
-  const entry=this.register(targetCode,sourceCode,'source'),fixedReference=this.referenceFor(targetCode,sourceCode,targetZoom,reference),key=[targetZoom,fixedReference,minimum,maximum,minBand,maxBand,steps].join('/');let lookup=entry.zoomLookups.get(key)
+  const entry=this.register(targetCode,sourceCode),fixedReference=this.referenceFor(targetCode,sourceCode,targetZoom,reference),key=[targetZoom,fixedReference,minimum,maximum,minBand,maxBand,steps].join('/');let lookup=entry.zoomLookups.get(key)
   if(!lookup){
    const zooms=new Int16Array(maxBand-minBand+1)
    for(let band=minBand;band<=maxBand;band++)zooms[band-minBand]=Math.max(minimum,Math.min(maximum,Math.round(fixedReference-band/steps)))

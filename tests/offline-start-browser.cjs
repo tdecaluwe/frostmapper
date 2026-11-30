@@ -24,6 +24,9 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  // Wait until the worker controls the page and its cache stops growing.
  await page.waitForFunction(()=>navigator.serviceWorker.controller);
  const cacheSize=()=>page.evaluate(async()=>(await (await caches.open('frostmapper-app-v1')).keys()).length);
+ // The page reports what it loaded once the worker is active; precaching
+ // then runs in the worker. Wait for it to start before waiting for it to settle.
+ for(let i=0;i<120&&!await page.evaluate(async()=>(await (await caches.open('frostmapper-app-v1')).keys()).some(r=>new URL(r.url).pathname==='/src/app.js'));i++)await page.waitForTimeout(250);
  let last=-1,now=await cacheSize();for(let i=0;i<40&&now!==last;i++){await page.waitForTimeout(500);last=now;now=await cacheSize()}
  const cached=await page.evaluate(async()=>(await (await caches.open('frostmapper-app-v1')).keys()).map(r=>new URL(r.url).pathname+new URL(r.url).search));
  assert.ok(cached.some(u=>u.startsWith('/src/app.js')),'app entry cached');assert.ok(cached.includes('/'),'index cached');

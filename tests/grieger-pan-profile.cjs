@@ -102,7 +102,7 @@ const server=http.createServer((req,res)=>{
    const reps=Number(process.env.MASK_BENCH)||5,cdp=await page.context().newCDPSession(page)
    await page.evaluate(async()=>{
     const [{ContourPlanner,anchorFor}]=await Promise.all([import('/src/map/reprojection/contour-planner.js?bench')])
-    const manager=window.__frost.contourReprojection,data=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857','source')
+    const manager=window.__frost.contourReprojection,data=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857')
     window.__bench={planner:()=>{const p=new ContourPlanner();p.register('bench',data);return p},anchorFor,data,messages:[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]}
    })
    // Unprofiled timing first: best of three passes over all masks (fresh cache).
@@ -127,7 +127,7 @@ const server=http.createServer((req,res)=>{
   // the working-tree planner on the main thread; compare time and pixels.
   if(process.env.REPLAY)result.replay=await page.evaluate(async env_NO_CUTOFF=>{const process={env_NO_CUTOFF};
    const [{BandMaskPlanner:Old},{BandMaskPlanner:New},{ContourAtlas},{DistortionField},{get},{anchorFor:plannerAnchor}]=await Promise.all([import('/__committed/band-mask.js'),import('/src/map/reprojection/band-mask.js?replay'),import('/src/map/reprojection/contour-atlas-index.js'),import('/src/map/reprojection/distortion.js'),import('ol/proj.js'),import('/src/map/reprojection/contour-planner.js?replay')])
-   const manager=window.__frost.contourReprojection,atlasData=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857','source'),atlas=new ContourAtlas(atlasData),field=new DistortionField(get(atlasData.target),get(atlasData.source))
+   const manager=window.__frost.contourReprojection,atlasData=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857'),atlas=new ContourAtlas(atlasData),field=new DistortionField(get(atlasData.target),get(atlasData.source))
    const atSource=atlasData.coordinateProjection===atlasData.source,distortionAt=p=>atSource?field.atSource(p):field.at(p)
    // The planner's own anchor choice, shared by both planners.
    const anchorFor=(extent,width,height)=>plannerAnchor(distortionAt,extent,width,height,atlasData.steps||1)

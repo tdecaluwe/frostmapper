@@ -108,7 +108,8 @@ export function guardReprojection(source) {
  if(guardedSources.has(source))return
  guardedSources.add(source)
  const getTile=source.getTile
- function guardedTile(z,x,y,pixelRatio,targetProjection,requestedZoom,areaRatio=MAX_SOURCE_AREA_RATIO,nativeRatio=MAX_NATIVE_SOURCE_AREA_RATIO,selectSourceZoom=null,keepTriangle=null){
+ function guardedTile(z,x,y,pixelRatio,targetProjection,requestedZoom,keepTriangle=null){
+  const areaRatio=MAX_SOURCE_AREA_RATIO,nativeRatio=MAX_NATIVE_SOURCE_AREA_RATIO
   const sourceProjection=this.getProjection()
   if(!sourceProjection||!targetProjection||equivalent(sourceProjection,targetProjection))return getTile.call(this,z,x,y,pixelRatio,targetProjection)
   const sourceGrid=this.getTileGridForProjection(sourceProjection)
@@ -151,10 +152,6 @@ export function guardReprojection(source) {
     }
     let sourceZ=Number.isInteger(requestedZoom)?Math.max(this.getMinZoom(),Math.min(this.getMaxZoom(),requestedZoom)):original.call(this,resolution,...args)
     const extent=sourceFootprint(owner,sourceProjection,targetProjection,sourceGrid,targetGrid,coord,resolution,currentTriangulation)
-    if(extent&&selectSourceZoom){
-     const selected=selectSourceZoom(extent,{resolution,sourceZoom:sourceZ})
-     if(Number.isInteger(selected))sourceZ=Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),selected))
-    }
     if(!extent){sourceGrid.getZForResolution.lastZoom=sourceZ;return sourceZ}
     for(;sourceZ>=sourceGrid.getMinZoom();sourceZ--){
      const [width,height]=estimateStitchSize(extent,sourceProjection,sourceGrid,sourceZ,stitchRatio)
@@ -205,6 +202,6 @@ export function guardReprojection(source) {
   }
  }
  source.getTile=function(z,x,y,pixelRatio,targetProjection){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection)}
- // Reuse the same bounds when a contour band requests a specific source zoom.
- source.getTileAtSourceZoom=function(z,x,y,pixelRatio,targetProjection,sourceZoom,areaRatio,nativeRatio,selectSourceZoom,keepTriangle){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection,sourceZoom,areaRatio,nativeRatio,selectSourceZoom,keepTriangle)}
+ // The same bounds for a band layer: a given source zoom, culled triangles.
+ source.getTileAtSourceZoom=function(z,x,y,pixelRatio,targetProjection,sourceZoom,keepTriangle){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection,sourceZoom,keepTriangle)}
 }
