@@ -1,6 +1,7 @@
 import ImageLayer from 'ol/layer/Image.js'
 import ImageCanvasSource from 'ol/source/ImageCanvas.js'
-import {get as getProjection,getPointResolution} from 'ol/proj.js'
+import {get as getProjection,getPointResolution,getTransform} from 'ol/proj.js'
+import {getDistance} from 'ol/sphere.js'
 import {DistortionField} from '../reprojection/distortion.js?v=atlas-fast-v2'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
@@ -28,47 +29,120 @@ function sampler(view,sourceCode){
  return point=>{const v=field.at(point);return v==null||!Number.isFinite(v)?null:v+offset}
 }
 
-// Colour per quarter zoom (hue per whole zoom, lighter per quarter), packed
-// as little-endian RGBA words; built on demand.
+// Values on the render grid (in quarter zooms): each grid point is
+// transformed once and the local scale taken from its neighbours (the same
+// log2 sqrt|det J| as DistortionField, unwrapped across the source's
+// antimeridian). Ground scale uses OpenLayers' point resolution.
+function sampleGrid(view,sourceCode,extent,gw,gh,dx,dy,pointSample){
+ const grid=new Float64Array(gw*gh)
+ const ground=sourceCode==='ground',source=getProjection(ground?'EPSG:4326':sourceCode);if(!source){grid.fill(NaN);return grid}
+ const transform=getTransform(view,source),back=getTransform(source,view),xs=new Float64Array(gw*gh),ys=new Float64Array(gw*gh),point=[0,0]
+ const tolerance=Math.max(dx,dy)*.01
+ const worldWidth=source.canWrapX()?source.getExtent()[2]-source.getExtent()[0]:0,offset=Math.log2((view.getMetersPerUnit()||1)/(source.getMetersPerUnit()||1))
+ for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){
+  point[0]=extent[0]+i*dx;point[1]=extent[3]-j*dy;let p
+  try{p=transform(point,undefined,2)}catch{p=null}
+  // Points outside the source's domain (e.g. clamped beyond 85° in Web
+  // Mercator) do not map back: no value there.
+  let valid=p&&Number.isFinite(p[0])&&Number.isFinite(p[1])
+  if(valid&&!ground){let q;try{q=back(p.slice(),undefined,2)}catch{q=null}valid=q&&Math.abs(q[0]-point[0])+Math.abs(q[1]-point[1])<tolerance+Math.abs(view.canWrapX()?Math.round((q[0]-point[0])/(view.getExtent()[2]-view.getExtent()[0]))*(view.getExtent()[2]-view.getExtent()[0]):0)}
+  const o=j*gw+i;if(valid){xs[o]=p[0];ys[o]=p[1]}else{xs[o]=NaN;ys[o]=NaN}
+ }
+ if(ground){
+  // Metres per view unit: ground distance to the neighbouring grid points.
+  const at=o=>[xs[o],ys[o]],distance=(a,b,span)=>xs[a]===xs[a]&&xs[b]===xs[b]?getDistance(at(a),at(b))/span:NaN
+  for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){
+   const o=j*gw+i,hx=i<gw-1?distance(o,o+1,dx):distance(o-1,o,dx),hy=j<gh-1?distance(o,o+gw,dy):distance(o-gw,o,dy),r=(hx+hy)/2
+   grid[o]=r>0?Math.log2(r)*STEPS:NaN
+  }
+  return grid
+ }
+ const unwrap=(x,reference)=>worldWidth?x-worldWidth*Math.round((x-reference)/worldWidth):x
+ const diff=(o,a,b,span)=>{ // derivative between grid points a and b (span grid steps)
+  if(xs[a]!==xs[a]||xs[b]!==xs[b])return null
+  return [(unwrap(xs[b],xs[o])-unwrap(xs[a],xs[o]))/span,(ys[b]-ys[a])/span]
+ }
+ for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){
+  const o=j*gw+i;if(xs[o]!==xs[o]){grid[o]=NaN;continue}
+  const ex=i>0&&i<gw-1?diff(o,o-1,o+1,2*dx):i<gw-1?diff(o,o,o+1,dx):diff(o,o-1,o,dx)
+  const ey=j>0&&j<gh-1?diff(o,o-gw,o+gw,2*dy):j<gh-1?diff(o,o,o+gw,dy):diff(o,o-gw,o,dy)
+  const det=ex&&ey?Math.abs(ex[0]*ey[1]-ex[1]*ey[0]):NaN
+  grid[o]=det>1e-16?(Math.log2(det)/2+offset)*STEPS:NaN
+ }
+ return grid
+}
+
+// Colour per quarter zoom: hue per whole zoom, lighter per quarter.
 const colours=new Map()
 function colourOf(q){
- let c=colours.get(q);if(c!==undefined)return c
+ let c=colours.get(q);if(c)return c
  const zoom=Math.floor(q/STEPS),hue=HUES[((zoom%HUES.length)+HUES.length)%HUES.length],[r,g,b]=hsl(hue,.55,(62+((q%STEPS+STEPS)%STEPS)*5)/100)
- c=(255<<24|b<<16|g<<8|r)>>>0;colours.set(q,c);return c
+ c=`rgb(${r},${g},${b})`;colours.set(q,c);return c
 }
-const NONE=-2147483648
 
-// Coloured at CSS-pixel resolution, then scaled to the canvas (smooth field;
-// lines one CSS pixel wide): a ninth of the pixels on 3x screens.
+// Clip a polygon (points with values) to value >= level (keepAbove) or < level.
+function clip(points,level,keepAbove){
+ const out=[]
+ for(let i=0;i<points.length;i++){
+  const a=points[i],b=points[(i+1)%points.length],ina=keepAbove?a[2]>=level:a[2]<level,inb=keepAbove?b[2]>=level:b[2]<level
+  if(ina)out.push(a)
+  if(ina!==inb){const t=(level-a[2])/(b[2]-a[2]);out.push([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,level])}
+ }
+ return out
+}
+
+// Vector bands: the value is sampled on a grid and taken as linear on each
+// half cell, where every quarter-zoom band is a convex polygon. Polygons of
+// one colour are filled as one path; contour lines are stroked as two paths
+// (quarter and whole zooms). The canvas anti-aliases the edges.
 function render(extent,resolution,pixelRatio,size,projection,sourceCode,readout){
  const [width,height]=size.map(Math.round),canvas=document.createElement('canvas');canvas.width=width;canvas.height=height
- const w=Math.max(1,Math.round(width/pixelRatio)),h=Math.max(1,Math.round(height/pixelRatio))
- const sample=sampler(projection,sourceCode),gw=Math.ceil(w/GRID)+1,gh=Math.ceil(h/GRID)+1
- const grid=new Float64Array(gw*gh),px=(extent[2]-extent[0])/w,py=(extent[3]-extent[1])/h
- for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const v=sample([extent[0]+i*GRID*px,extent[3]-j*GRID*py]);grid[j*gw+i]=v??NaN}
- const small=document.createElement('canvas');small.width=w;small.height=h
- const sctx=small.getContext('2d'),image=sctx.createImageData(w,h),pixels=new Uint32Array(image.data.buffer),quarter=new Int32Array(w*h)
- for(let y=0;y<h;y++){
-  const gy=y/GRID,j=Math.min(gh-2,Math.floor(gy)),fy=gy-j,row=j*gw,next=row+gw
-  for(let x=0;x<w;x++){
-   const gx=x/GRID,i=Math.min(gw-2,Math.floor(gx)),fx=gx-i
-   const top=grid[row+i]+(grid[row+i+1]-grid[row+i])*fx,bottom=grid[next+i]+(grid[next+i+1]-grid[next+i])*fx,v=top+(bottom-top)*fy,o=y*w+x
-   if(v!==v){quarter[o]=NONE;continue}
-   const q=Math.floor(v*STEPS);quarter[o]=q;pixels[o]=colourOf(q)
+ const sample=sampler(projection,sourceCode),step=GRID*pixelRatio,gw=Math.ceil(width/step)+1,gh=Math.ceil(height/step)+1
+ const px=(extent[2]-extent[0])/width,py=(extent[3]-extent[1])/height
+ const grid=sampleGrid(projection,sourceCode,extent,gw,gh,step*px,step*py,sample)
+ const fills=new Map(),quarterLines=new Path2D(),wholeLines=new Path2D()
+ const triangle=(a,b,c)=>{
+  if(!(a[2]===a[2]&&b[2]===b[2]&&c[2]===c[2]))return
+  const low=Math.floor(Math.min(a[2],b[2],c[2])),high=Math.floor(Math.max(a[2],b[2],c[2]))
+  for(let q=low;q<=high;q++){
+   let polygon=[a,b,c]
+   if(q>low)polygon=clip(polygon,q,true)
+   if(q<high)polygon=clip(polygon,q+1,false)
+   if(polygon.length<3)continue
+   let path=fills.get(q);if(!path){path=new Path2D();fills.set(q,path)}
+   path.moveTo(polygon[0][0],polygon[0][1]);for(let i=1;i<polygon.length;i++)path.lineTo(polygon[i][0],polygon[i][1]);path.closePath()
+  }
+  // Contour segments at each quarter level crossing the triangle.
+  for(let q=low+1;q<=high;q++){
+   const points=[]
+   for(const [p0,p1] of [[a,b],[b,c],[c,a]])if((p0[2]<q)!==(p1[2]<q)){const t=(q-p0[2])/(p1[2]-p0[2]);points.push([p0[0]+(p1[0]-p0[0])*t,p0[1]+(p1[1]-p0[1])*t])}
+   if(points.length===2){const path=q%STEPS===0?wholeLines:quarterLines;path.moveTo(points[0][0],points[0][1]);path.lineTo(points[1][0],points[1][1])}
   }
  }
- // Lines where the quarter changes: thin per quarter, darker per whole zoom.
- const data=image.data
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-  const o=y*w+x,q=quarter[o];if(q===NONE)continue
-  const right=x+1<w?quarter[o+1]:q,below=y+1<h?quarter[o+w]:q
-  const edge=(right!==q&&right!==NONE)||(below!==q&&below!==NONE);if(!edge)continue
-  const whole=(right!==NONE&&Math.floor(right/STEPS)!==Math.floor(q/STEPS))||(below!==NONE&&Math.floor(below/STEPS)!==Math.floor(q/STEPS)),k=whole?.25:.6,p=o*4
-  data[p]*=k;data[p+1]*=k;data[p+2]*=k
+ // Cells whose corners share a band are merged into one rectangle per run;
+ // triangles only where a band edge crosses.
+ for(let j=0;j<gh-1;j++){
+  let runStart=-1,runBand=0
+  const flush=end=>{if(runStart<0)return;let path=fills.get(runBand);if(!path){path=new Path2D();fills.set(runBand,path)}path.rect(runStart*step,j*step,(end-runStart)*step,step);runStart=-1}
+  for(let i=0;i<gw-1;i++){
+   const a=grid[j*gw+i],b=grid[j*gw+i+1],c=grid[(j+1)*gw+i],d=grid[(j+1)*gw+i+1],band=Math.floor(a)
+   if(a===a&&b===b&&c===c&&d===d&&Math.floor(b)===band&&Math.floor(c)===band&&Math.floor(d)===band){
+    if(runStart>=0&&band!==runBand)flush(i)
+    if(runStart<0){runStart=i;runBand=band}
+    continue
+   }
+   flush(i)
+   const x0=i*step,y0=j*step,x1=x0+step,y1=y0+step
+   const tl=[x0,y0,a],tr=[x1,y0,b],bl=[x0,y1,c],br=[x1,y1,d]
+   triangle(tl,tr,br);triangle(tl,br,bl)
+  }
+  flush(gw-1)
  }
- sctx.putImageData(image,0,0)
- const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=true;ctx.drawImage(small,0,0,width,height)
- small.width=0;small.height=0
+ const ctx=canvas.getContext('2d')
+ // Seams between colours fall on band boundaries, which the lines cover.
+ for(const [q,path] of fills){ctx.fillStyle=colourOf(q);ctx.fill(path)}
+ ctx.lineCap='round';ctx.strokeStyle='rgba(30,40,45,.35)';ctx.lineWidth=pixelRatio;ctx.stroke(quarterLines)
+ ctx.strokeStyle='rgba(30,40,45,.7)';ctx.lineWidth=1.6*pixelRatio;ctx.stroke(wholeLines)
  readout(sample,extent)
  return canvas
 }
