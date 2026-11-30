@@ -23,7 +23,7 @@ const PRESET_ICONS = [
 ]
 const format = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1})
 const COST_CONTROLS = [
- ['elevation', 'Elevation change', 100, value => value ? `${value} m per vertical m` : 'Off'],
+ ['elevation', 'Elevation change', 100, value => value ? `${value < 0.1 ? '<0.1' : format.format(value)} m per vertical m` : 'Off'],
  ['track', 'Track steepness', trackSensitivity(5), value => value ? `Doubles at ${format.format(doublingGrade(value))}%` : 'Off'],
  ['terrain', 'Terrain steepness', terrainSensitivity(5), value => value ? `Doubles at ${format.format(doublingAngle(value))}°` : 'Off'],
 ]
@@ -150,19 +150,19 @@ export class RoutePlanner {
   this.options.append(presets, traverseHint)
   for (const [key, label, max, display] of COST_CONTROLS) {
    const steepness = key !== 'elevation'
-   // Use log(1 + run/rise) for slider spacing, with 0 as Off.
-   // The cost model continues to receive the cosine of the doubling angle.
-   const toSlider = steepness ? value => Math.log1p(100 / doublingGrade(value)) : value => value
+   // Log spacing keeps zero as Off. For steepness, the log uses run/rise
+   // while the routing cost receives the cosine of the doubling angle.
+   const toSlider = steepness ? value => Math.log1p(100 / doublingGrade(value)) : Math.log1p
    const fromSlider = steepness ? value => {
     const inverseGrade = Math.expm1(value)
     return inverseGrade / Math.hypot(1, inverseGrade)
-   } : value => value
+   } : value => Math.min(max, Math.expm1(value))
    const row = element('label')
    row.className = 'route-cost'
    const caption = element('span', label)
    const output = element('output')
    const input = element('input')
-   Object.assign(input, {type: 'range', min: '0', max: String(toSlider(max)), step: steepness ? 'any' : '1'})
+   Object.assign(input, {type: 'range', min: '0', max: String(toSlider(max)), step: 'any'})
    input.setAttribute('aria-label', label)
    input.addEventListener('input', () => {
     this.weights = {...this.weights, [key]: fromSlider(input.valueAsNumber), traverse: false}
