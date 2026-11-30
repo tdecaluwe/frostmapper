@@ -1,4 +1,4 @@
-import {guardReprojection} from '../layers/reprojection-budget.js?v=sharp-reproj-v1'
+import {guardReprojection} from '../layers/reprojection-budget.js?v=bas-coverage-v1'
 import {RefreshableTileSource} from './refreshable-tile-source.js?v=canvas-memory-v1'
 
 // Shared source integration for XYZ and WMTS; the manager owns the atlas and

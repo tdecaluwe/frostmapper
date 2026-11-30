@@ -2,7 +2,7 @@ import ImageTile from 'ol/ImageTile.js'
 import TileState from 'ol/TileState.js'
 import Triangulation from 'ol/reproj/Triangulation.js'
 import {ERROR_THRESHOLD} from 'ol/reproj/common.js'
-import {equivalent} from 'ol/proj.js'
+import {equivalent,getTransform} from 'ol/proj.js'
 import {createEmpty,extend,getArea,getIntersection,getWidth,wrapAndSliceX} from 'ol/extent.js'
 
 // The stitched source canvas may use at most 9× the output tile area.
@@ -14,6 +14,36 @@ export const MAX_SOURCE_AREA_RATIO = 9
 export const MAX_NATIVE_SOURCE_AREA_RATIO = 32
 const guardedSources = new WeakSet()
 const BUDGET_EXCEEDED = Symbol('reprojection budget exceeded')
+
+// Sources covering part of the world (e.g. Antarctic polar stereographic):
+// whether a target tile overlaps the source's coverage at all. OpenLayers'
+// triangulation can span a far-away tile's source footprint across the whole
+// coverage (its corners lie far outside it), so such tiles would request and
+// stitch source images they never show. Sampled both ways: coverage points
+// into the target projection (cached), and tile points into the source.
+const COVERAGE_SAMPLES=40,TILE_SAMPLES=8
+const coverageSamples=new WeakMap()
+function coveragePoints(sourceExtent,sourceProjection,targetProjection){
+ let byTarget=coverageSamples.get(sourceProjection);if(!byTarget){byTarget=new Map();coverageSamples.set(sourceProjection,byTarget)}
+ const key=targetProjection.getCode()+'|'+sourceExtent.join(',')
+ if(!byTarget.has(key)){
+  const transform=getTransform(sourceProjection,targetProjection),points=[]
+  for(let i=0;i<=COVERAGE_SAMPLES;i++)for(let j=0;j<=COVERAGE_SAMPLES;j++){
+   try{const p=transform([sourceExtent[0]+(sourceExtent[2]-sourceExtent[0])*i/COVERAGE_SAMPLES,sourceExtent[1]+(sourceExtent[3]-sourceExtent[1])*j/COVERAGE_SAMPLES]);if(Number.isFinite(p[0])&&Number.isFinite(p[1]))points.push(p)}catch{}
+  }
+  byTarget.set(key,points)
+ }
+ return byTarget.get(key)
+}
+export function tileOverlapsCoverage(tileExtent,sourceExtent,sourceProjection,targetProjection){
+ const [minX,minY,maxX,maxY]=tileExtent
+ for(const [x,y] of coveragePoints(sourceExtent,sourceProjection,targetProjection))if(x>=minX&&x<=maxX&&y>=minY&&y<=maxY)return true
+ const transform=getTransform(targetProjection,sourceProjection)
+ for(let i=0;i<=TILE_SAMPLES;i++)for(let j=0;j<=TILE_SAMPLES;j++){
+  try{const [x,y]=transform([minX+(maxX-minX)*i/TILE_SAMPLES,minY+(maxY-minY)*j/TILE_SAMPLES]);if(x>=sourceExtent[0]&&x<=sourceExtent[2]&&y>=sourceExtent[1]&&y<=sourceExtent[3])return true}catch{}
+ }
+ return false
+}
 
 // Mirror ReprojTile's extent handling. We estimate with every candidate tile,
 // including tiles that will later turn out to be empty, to stay conservative.
@@ -84,6 +114,10 @@ export function guardReprojection(source) {
   const sourceGrid=this.getTileGridForProjection(sourceProjection)
   const targetGrid=this.getTileGridForProjection(targetProjection)
   const coord=this.getTileCoordForTileUrlFunction([z,x,y],targetProjection)||[z,x,y]
+  const coverage=!sourceProjection.isGlobal()&&(sourceGrid.getExtent()??sourceProjection.getExtent())
+  if(coverage&&!tileOverlapsCoverage(targetGrid.getTileCoordExtent(coord),coverage,sourceProjection,targetProjection)){
+   const empty=new ImageTile([z,x,y],TileState.EMPTY,'',null,()=>{});empty.key=this.getKey();return empty
+  }
   const original=sourceGrid.getZForResolution
   const hadOwn=Object.prototype.hasOwnProperty.call(sourceGrid,'getZForResolution')
   // The output canvas follows the screen (reprojectionPixelRatio); the stitch
