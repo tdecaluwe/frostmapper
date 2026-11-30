@@ -18,7 +18,11 @@ export function RefreshableReprojection(Base){
   reproject_(){
    const previous=this.canvas_,version=this.sourceVersion
    this.sourceTiles_=this.dependencies.slice()
-   super.reproject_()
+   // OpenLayers creates its canvases internally: ask for the browser's better
+   // resampling filter ('high' instead of bilinear 'low') during this render only.
+   const draw=CanvasRenderingContext2D.prototype.drawImage
+   CanvasRenderingContext2D.prototype.drawImage=function(...args){this.imageSmoothingQuality='high';return draw.apply(this,args)}
+   try{super.reproject_()}finally{CanvasRenderingContext2D.prototype.drawImage=draw}
    if(this.state===TileState.LOADED){
     this.preparedVersion=version
     if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}

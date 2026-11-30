@@ -6,7 +6,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const ROOT=process.env.FROST_ROOT||path.resolve(__dirname,'..'),NODE=process.env.OL_NODE_MODULES||path.dirname(path.dirname(require.resolve('ol/package.json')));
 const PORT=Number(process.env.PORT||8781),RUNS=Number(process.env.RUNS||1);
-const rewrite=text=>text.replaceAll('https://esm.sh/ol@10.6.1/','/modules/ol/').replaceAll('https://esm.sh/proj4@2.19.10','/proj4-esm.js').replace('"proj4":"/proj4-esm.js"','"proj4":"/proj4-esm.js","rbush":"/modules/rbush/index.js","quickselect":"/modules/quickselect/index.js"');
+const rewrite=text=>text.replaceAll('https://esm.sh/ol@10.6.1/','/modules/ol/').replaceAll('https://esm.sh/proj4@2.19.10','/proj4-esm.js').replace('"proj4":"/proj4-esm.js"','"proj4":"/proj4-esm.js","rbush":"/modules/rbush/index.js","quickselect":"/modules/quickselect/index.js"').replace('"lit":"https://esm.sh/lit@3.3.1","lit/":"https://esm.sh/lit@3.3.1/"','"lit":"/modules/lit/index.js","lit/":"/modules/lit/","lit-html":"/modules/lit-html/lit-html.js","lit-html/":"/modules/lit-html/","lit-element/":"/modules/lit-element/","@lit/reactive-element":"/modules/@lit/reactive-element/reactive-element.js","@lit/reactive-element/":"/modules/@lit/reactive-element/"');
 const server=http.createServer((req,res)=>{
  const rel=new URL(req.url,'http://localhost').pathname;
  if(rel==='/__committed/band-mask.js'){res.setHeader('Content-Type','application/javascript');return res.end(require('node:child_process').execFileSync('git',['show',(process.env.COMPARE_REV||'HEAD')+':src/map/reprojection/band-mask.js'],{cwd:path.resolve(__dirname,'..')}))}
@@ -23,7 +23,7 @@ const server=http.createServer((req,res)=>{
  await new Promise(r=>server.listen(PORT,'127.0.0.1',r));
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  try{for(let run=0;run<RUNS;run++){
-  const page=await browser.newPage({viewport:{width:1920,height:1080},deviceScaleFactor:1});
+  const page=await browser.newPage({viewport:{width:1920,height:1080},deviceScaleFactor:Number(process.env.DPR||1)});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   // Synthetic, deterministic, moderately incompressible tiles so decode and
   // drawImage costs resemble real imagery. Each source zoom has its own hue, so

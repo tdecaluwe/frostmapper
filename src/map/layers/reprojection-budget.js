@@ -86,10 +86,14 @@ export function guardReprojection(source) {
   const coord=this.getTileCoordForTileUrlFunction([z,x,y],targetProjection)||[z,x,y]
   const original=sourceGrid.getZForResolution
   const hadOwn=Object.prototype.hasOwnProperty.call(sourceGrid,'getZForResolution')
-  const effectiveRatio=this.getTilePixelRatio(pixelRatio)
+  // The output canvas follows the screen (reprojectionPixelRatio); the stitch
+  // of source images stays at their own resolution, so source pixels are
+  // resampled once (by the warp), not first upscaled into the stitch.
+  const effectiveRatio=this.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??this.getTilePixelRatio(pixelRatio)
+  const stitchRatio=this.getTilePixelRatio(pixelRatio)
   const targetSize=targetGrid.getTileSize(z)
   const [targetWidth,targetHeight]=typeof targetSize==='number'?[targetSize,targetSize]:targetSize
-  const outputArea=Math.round(targetWidth*effectiveRatio)*Math.round(targetHeight*effectiveRatio)
+  const outputArea=Math.round(targetWidth*stitchRatio)*Math.round(targetHeight*stitchRatio)
   const maxArea=outputArea*areaRatio
   const owner=this
   let scale=1
@@ -113,7 +117,7 @@ export function guardReprojection(source) {
     }
     if(!extent)return sourceZ
     for(;sourceZ>=sourceGrid.getMinZoom();sourceZ--){
-     const [width,height]=estimateStitchSize(extent,sourceProjection,sourceGrid,sourceZ,effectiveRatio)
+     const [width,height]=estimateStitchSize(extent,sourceProjection,sourceGrid,sourceZ,stitchRatio)
      // Avoid excessive image loading independently of the stitch budget.
      if(Math.round(width)*Math.round(height)<=outputArea*nativeRatio){
       scale=stitchScale(width,height,maxArea)
@@ -123,12 +127,14 @@ export function guardReprojection(source) {
     throw BUDGET_EXCEEDED
    }
    const tile=getTile.call(this,z,x,y,pixelRatio,targetProjection)
-   if(scale<1 && tile.sourceTileGrid_){
+   // ReprojTile draws the stitch at its own pixel ratio: undo that for the stitch.
+   const stitchFactor=scale*stitchRatio/effectiveRatio
+   if(stitchFactor!==1 && tile.sourceTileGrid_){
     // ReprojTile uses this grid twice: first for the real source extents, then
     // for the stitch resolution. Preserve the former and scale only the latter.
     const stitchGrid=Object.create(sourceGrid)
     stitchGrid.getTileCoordExtent=sourceGrid.getTileCoordExtent.bind(sourceGrid)
-    stitchGrid.getResolution=level=>sourceGrid.getResolution(level)/scale
+    stitchGrid.getResolution=level=>sourceGrid.getResolution(level)/stitchFactor
     tile.sourceTileGrid_=stitchGrid
    }
    return tile

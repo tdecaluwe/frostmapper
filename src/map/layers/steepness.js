@@ -3,7 +3,7 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import TileState from 'ol/TileState.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=sync-masks-v1'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=sharp-reproj-v1'
 import {SLOPE_BANDS} from '../terrain/slope.js?v=palette-v2'
 
 class SlopeTiles {
