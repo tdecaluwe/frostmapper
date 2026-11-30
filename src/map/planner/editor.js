@@ -150,13 +150,13 @@ export class RoutePlanner {
   this.options.append(presets, traverseHint)
   for (const [key, label, max, display] of COST_CONTROLS) {
    const steepness = key !== 'elevation'
-   // Log spacing keeps zero as Off. For steepness, the log uses run/rise
-   // while the routing cost receives the cosine of the doubling angle.
-   const toSlider = steepness ? value => Math.log1p(100 / doublingGrade(value)) : Math.log1p
+   // Steepness uses log inverse grade. Elevation cost grows quadratically
+   // with slider travel, so half travel is one quarter of the maximum.
+   const toSlider = steepness ? value => Math.log1p(100 / doublingGrade(value)) : Math.sqrt
    const fromSlider = steepness ? value => {
     const inverseGrade = Math.expm1(value)
     return inverseGrade / Math.hypot(1, inverseGrade)
-   } : value => Math.min(max, Math.expm1(value))
+   } : value => Math.min(max, value ** 2)
    const row = element('label')
    row.className = 'route-cost'
    const caption = element('span', label)
