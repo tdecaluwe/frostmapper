@@ -150,10 +150,13 @@ export class RoutePlanner {
   this.options.append(presets, traverseHint)
   for (const [key, label, max, display] of COST_CONTROLS) {
    const steepness = key !== 'elevation'
-   // Give gentle doubling angles more slider travel using cos²(θ).
-   // The cost model continues to receive cos(θ).
-   const toSlider = steepness ? value => value ** 2 : value => value
-   const fromSlider = steepness ? Math.sqrt : value => value
+   // Use log(1 + run/rise) for slider spacing, with 0 as Off.
+   // The cost model continues to receive the cosine of the doubling angle.
+   const toSlider = steepness ? value => Math.log1p(100 / doublingGrade(value)) : value => value
+   const fromSlider = steepness ? value => {
+    const inverseGrade = Math.expm1(value)
+    return inverseGrade / Math.hypot(1, inverseGrade)
+   } : value => value
    const row = element('label')
    row.className = 'route-cost'
    const caption = element('span', label)

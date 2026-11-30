@@ -55,7 +55,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=steepness-scale-v2'
+import {RoutePlanner} from './map/planner/editor.js?v=log-inverse-grade-v1'
 new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-default-v1'
