@@ -1,4 +1,4 @@
-import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=antarctica-v1'
+import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=atlas-info-v1'
 import {get as getProjection} from 'ol/proj.js'
 import {invertAtlas} from './atlas-inversion.js?v=band-tiles-v1'
 

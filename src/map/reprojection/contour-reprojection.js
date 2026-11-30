@@ -6,12 +6,25 @@ import {DistortionField} from './distortion.js?v=atlas-fast-v2'
 import {ContourPlanner} from './contour-planner.js?v=shared-masks-v1'
 import {SourceTileAssembler} from './source-assembler.js?v=canvas-memory-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-tiles-v1'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=atlas-info-v1'
 import {BandTile} from './band-tile.js?v=band-cull-v1'
 import {toSize} from 'ol/size.js'
 
 // Prototype (?bandTiles=1): target tiles assembled band by band in target
 // space (band-tile.js), planned with a target-coordinate contour atlas.
+// ?atlasInfo=1: a fingerprint of each atlas snapshot (stage, paths, curves,
+// checksum), to compare a device's atlas with another's.
+const ATLAS_INFO=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('atlasInfo')==='1'
+let atlasInfo=null
+function showAtlasInfo(entry){
+ const data=entry.data;if(!data)return
+ let curves=0,sum=0
+ for(const path of data.paths)for(const curve of path.curves){curves++;for(let i=0;i<curve.length;i++)sum=(sum+Math.round(curve[i]*1e6)*(i+1))%1000000007}
+ if(!atlasInfo){atlasInfo=document.createElement('pre');atlasInfo.style.cssText='position:fixed;left:4px;top:24px;z-index:9;margin:0;padding:3px 5px;background:#000c;color:#fff;font:10px/1.3 ui-monospace,monospace;pointer-events:none';document.body.append(atlasInfo)}
+ const line=`${entry.coordinateProjection} ${entry.status} r${entry.revision}: ${data.paths.length} paths, ${curves} curves, #${sum}`
+ const lines=(atlasInfo.textContent?atlasInfo.textContent.split('\n'):[]).filter(l=>!l.startsWith(entry.coordinateProjection+' '));lines.push(line);atlasInfo.textContent=lines.join('\n')
+ console.info('Contour atlas',line)
+}
 export const BAND_TILES=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('bandTiles')==='1'
 
 function splitTile(extent,width,height,minimumStep){
@@ -40,6 +53,7 @@ export class ContourReprojection {
   // keep the current image visible until the redraw is ready.
   this.refreshQueue=new TileRefreshQueue({onUpdate:()=>map.render(),onError:error=>console.error('Tile refinement failed:',error)})
   this.zoomSupervisor=new ZoomLevelSupervisor({planClient:this.planner,steps,deriveTarget:BAND_TILES,onAtlasChange:entry=>{
+   if(ATLAS_INFO)showAtlasInfo(entry)
    if(this.map.getView().getProjection().getCode()!==entry.targetCode)return
    const wasActive=this.signature===entry.targetCode
    this.setSignature(this.zoomSupervisor.getAtlas(entry.targetCode,entry.sourceCode,entry.coordinateProjection)?entry.targetCode:'none')

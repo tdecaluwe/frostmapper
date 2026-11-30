@@ -26,7 +26,8 @@ export class ContourAtlasPreparer{
   if(!targetDefinition||!sourceDefinition)return Promise.reject(Error('Unsupported contour projection'))
   const key=contourAtlasCacheKey(targetDefinition,sourceDefinition,coordinateProjection,steps)
   try{
-   const cached=localStorage.getItem(key)
+   // ?rebuildAtlas=1 ignores a cached atlas (diagnosing a faulty one).
+   const cached=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('rebuildAtlas')==='1'?null:localStorage.getItem(key)
    if(cached){
     const data=JSON.parse(cached)
     if(data.version===3&&data.target===targetCode&&data.source===sourceCode&&data.steps===steps&&data.coordinateProjection===(coordinateProjection==='source'?sourceCode:targetCode)&&data.targetDefinition===targetDefinition&&data.sourceDefinition===sourceDefinition&&data.highestSourceZoom===MAX_SOURCE_ZOOM){try{onUpdate(data,'complete')}catch(error){console.error('Contour atlas update callback failed:',error)}return Promise.resolve(data)}
