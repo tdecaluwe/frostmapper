@@ -7,7 +7,10 @@ body{font:13px system-ui,sans-serif;color:#20272b}
  --toolbar-slots:8;
  --toolbar-button-limit:calc((100vw - env(safe-area-inset-left) - env(safe-area-inset-right)) / var(--toolbar-slots));
  --button-size:min(44px,var(--toolbar-button-limit));
- position:absolute;inset:0 0 auto;z-index:10;
+ --pane-offset:translateY(-100%);
+ --pane-clip:inset(100% 0 0);
+ --pane-duration:180ms;
+ position:absolute;inset:0 0 auto;z-index:110;
  display:flex;align-items:center;justify-content:space-between;
  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
  background:#fffffff2;box-shadow:0 1px 6px #0003;
@@ -27,18 +30,32 @@ body{font:13px system-ui,sans-serif;color:#20272b}
 #navigation .ol-control,#map-controls .ol-control{position:static;display:flex;background:none;padding:0;border-radius:0}
 #navigation .ol-attribution{max-width:none;text-align:left}
 #navigation .ol-attribution button{font-size:19px}
-#navigation .ol-attribution.ol-collapsed ul{display:none}
-.options-content,.storage-usage-panel,#navigation .ol-attribution ul{
- position:absolute;top:100%;box-sizing:border-box;margin:0;overflow:auto;
- background:#fffffff5;border-radius:.3rem;box-shadow:0 1px 8px #0003;padding:.6rem;
- max-width:calc(100vw - 1rem - env(safe-area-inset-left) - env(safe-area-inset-right));
- max-height:calc(100dvh - var(--button-size) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - .5rem);
+#navigation :is(.options-content,.storage-usage-panel,.ol-attribution ul){
+ position:absolute;inset:100% 0 auto;z-index:3;
+ box-sizing:border-box;margin:0;width:100%;overflow:auto;overscroll-behavior:contain;
+ max-height:calc(100dvh - var(--button-size) - env(safe-area-inset-top));
+ padding:.7rem max(.75rem,env(safe-area-inset-right)) calc(.7rem + env(safe-area-inset-bottom)) max(.75rem,env(safe-area-inset-left));
+ background:#fff;box-shadow:0 1px 8px #0003;
+ transform:none;clip-path:inset(0);
+ transition:transform var(--pane-duration) ease,clip-path var(--pane-duration) ease;
+ transition:transform var(--pane-duration) ease,clip-path var(--pane-duration) ease,display var(--pane-duration) allow-discrete;
 }
-.options-content{left:max(.4rem,env(safe-area-inset-left));width:230px;z-index:2}
-.storage-usage-panel,#navigation .ol-attribution ul{right:max(.4rem,env(safe-area-inset-right));z-index:2}
-.storage-usage-panel{width:330px;font:12px/1.4 system-ui;color:#263d48}
-.storage-usage-panel[hidden]{display:none}
-#navigation .ol-attribution ul{width:max-content;white-space:normal;line-height:1.5;font-size:11px}
+#navigation .layer-menu::details-content{
+ transition:content-visibility var(--pane-duration) allow-discrete;
+}
+#navigation :is(.layer-menu:not([open]) .options-content,.storage-usage-panel[hidden],.ol-attribution.ol-collapsed ul){
+ z-index:2;pointer-events:none;transform:var(--pane-offset);clip-path:var(--pane-clip);
+}
+#navigation :is(.storage-usage-panel[hidden],.ol-attribution.ol-collapsed ul){display:none}
+@starting-style{
+ #navigation :is(.options-content,.storage-usage-panel,.ol-attribution ul){
+  transform:var(--pane-offset);clip-path:var(--pane-clip);
+ }
+}
+@media (prefers-reduced-motion:reduce){#navigation{--pane-duration:0ms}}
+.storage-usage-panel{font:12px/1.4 system-ui;color:#263d48}
+#navigation .ol-attribution ul{white-space:normal;line-height:1.5;font-size:12px;text-shadow:none}
+#navigation .ol-attribution li{display:block;margin-bottom:.3rem}
 .route-planner-status{
  position:absolute;top:100%;right:max(.4rem,env(safe-area-inset-right));
  width:max-content;max-width:calc(100vw - 1rem);box-sizing:border-box;
@@ -60,19 +77,22 @@ body.route-details-open #map-controls{bottom:var(--route-panel-height,310px);pad
 @media (orientation:landscape){
  #navigation{
   --toolbar-button-limit:calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) / var(--toolbar-slots));
+  --pane-offset:translateX(-100%);
+  --pane-clip:inset(0 0 0 100%);
   inset:0 auto 0 0;flex-direction:column;
   padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
  }
  #navigation aside,.toolbar-viewing,.toolbar-editing,.route-planner-toolbar{flex-direction:column}
- .options-content,.storage-usage-panel,#navigation .ol-attribution ul,.route-planner-status{
-  left:100%;right:auto;
+ #navigation :is(.options-content,.storage-usage-panel,.ol-attribution ul){
+  inset:0 auto 0 100%;
+  width:min(24rem,calc(100vw - var(--button-size) - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height:none;
+  padding:calc(.7rem + env(safe-area-inset-top)) .75rem calc(.7rem + env(safe-area-inset-bottom));
+ }
+ .route-planner-status{
+  left:100%;right:auto;top:auto;bottom:max(.4rem,env(safe-area-inset-bottom));
   max-width:calc(100vw - var(--button-size) - env(safe-area-inset-left) - env(safe-area-inset-right) - .5rem);
  }
- .options-content,.storage-usage-panel,#navigation .ol-attribution ul{
-  max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 1rem);
- }
- .options-content{top:max(.4rem,env(safe-area-inset-top))}
- .storage-usage-panel,#navigation .ol-attribution ul,.route-planner-status{top:auto;bottom:max(.4rem,env(safe-area-inset-bottom))}
  body #scale,body .snow-season-map-readout,body .property-panel,body .parcel-panel{
   left:calc(44px + env(safe-area-inset-left) + .6rem)
  }
@@ -140,7 +160,6 @@ body.route-details-open #map-controls{bottom:var(--route-panel-height,310px);pad
 .route-details-actions [hidden]{display:none;}
 .route-details-note{display:block;color:#60747d;font-size:10px;margin-top:5px;}
 body.route-details-open #scale{bottom:calc(var(--route-panel-height,310px) + 10px);}
-body.route-details-open #navigation .options-content{max-height:calc(100dvh - var(--route-panel-height,310px) - 1rem);}
 @media(max-width:650px){.route-details{padding:8px 10px calc(8px + env(safe-area-inset-bottom));max-height:55dvh;}.route-metrics{grid-template-columns:repeat(3,1fr);gap:4px 8px;}.route-metrics dd{font-size:14px;}.route-details h2{font-size:13px;}.route-profile{height:135px;}.route-details-note{font-size:9px;}}
 .route-profile-marker{width:10px;height:10px;border:2px solid white;border-radius:50%;box-shadow:0 0 0 1px #263d48;pointer-events:none;}
 @media(pointer:coarse){.route-details-close{min-width:44px;min-height:44px;}#navigation .route-menu-name{min-height:36px;}}
@@ -172,7 +191,6 @@ body.route-details-open .snow-season-map-readout{bottom:calc(var(--route-panel-h
 .snow-season-retry{font:inherit;padding:2px 6px;}
 .snow-season-retry[hidden]{display:none;}
 
-body.route-details-open .storage-usage-panel,body.route-details-open #navigation .ol-attribution ul{max-height:calc(100dvh - var(--route-panel-height,310px) - 1rem);}
 
 .cadastre-status{display:block;color:#8a2600;font-size:11px;line-height:1.4;}
 .cadastre-status[hidden],.parcel-panel[hidden],.parcel-panel select[hidden]{display:none;}
