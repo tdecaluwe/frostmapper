@@ -1,14 +1,16 @@
 import {createElevationLoader} from './elevation.js?v=winter-sun-v2'
-import {EARTH_RADIUS, SUN_TILE_SIZE} from './winter-sun.js?v=seasonal-sun-v1'
-import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-gpu-v1'
+import {EARTH_RADIUS} from './winter-sun.js?v=seasonal-sun-v1'
+import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-detail-v1'
 
+export const SEASONAL_TILE_SIZE = 128
+const ROWS_PER_PASS = 64
 const SPACING = 2
 const DIRECTIONS = 180 / SPACING
 const GRID = 6, SLOTS = GRID ** 2, MAX_LEVELS = 15
-const DEM_PIXELS = 256 ** 2, SAMPLES = SUN_TILE_SIZE ** 2, ATLAS_TILES = 64
+const DEM_PIXELS = 256 ** 2, SAMPLES_PER_PASS = SEASONAL_TILE_SIZE * ROWS_PER_PASS, ATLAS_TILES = 64
 const FIELD_BYTES = (MAX_LEVELS * SLOTS + 1) * 4
-const BEARING_ROWS = SUN_TILE_SIZE * DIRECTIONS
-const shaderUrl = new URL('./seasonal-horizon.wgsl?v=seasonal-gpu-v1', import.meta.url)
+const BEARING_ROWS = ROWS_PER_PASS * DIRECTIONS
+const shaderUrl = new URL('./seasonal-horizon.wgsl?v=seasonal-detail-v1', import.meta.url)
 const elevation = createElevationLoader({cacheSize:64,maxConcurrent:8})
 const wrap = (value, period) => ((value % period) + period) % period
 
@@ -21,12 +23,12 @@ function rowInputs(z,y) {
  const key = z + '/' + y
  if (latitudes.has(key)) return latitudes.get(key)
  const world = 256 * 2 ** z
- const solar = new Float32Array(BEARING_ROWS * (ALTITUDE_STEPS + 1))
- const angles = new Float32Array(SUN_TILE_SIZE * 2)
+ const solar = new Float32Array(SEASONAL_TILE_SIZE * DIRECTIONS * (ALTITUDE_STEPS + 1))
+ const angles = new Float32Array(SEASONAL_TILE_SIZE * 2)
  const rows = []
  let levels = 1
- for (let row = 0; row < SUN_TILE_SIZE; row++) {
-  const pixelY = y*256 + row*4 + 2.5
+ for (let row = 0; row < SEASONAL_TILE_SIZE; row++) {
+  const pixelY = y*256 + row*2 + 1.5
   const latitude = Math.atan(Math.sinh(Math.PI*(1-2*pixelY/world)))
   const cosLat = Math.cos(latitude), sinLat = Math.sin(latitude)
   angles.set([sinLat,cosLat],row*2)
@@ -47,11 +49,11 @@ function rowInputs(z,y) {
   rows.push(rowSteps)
  }
  const steps = Math.max(1,...rows.map(row=>row.length/4))
- const schedule = new Float32Array(SUN_TILE_SIZE*steps*4)
+ const schedule = new Float32Array(SEASONAL_TILE_SIZE*steps*4)
  rows.forEach((row,index)=>schedule.set(row,index*steps*4))
  const value = {angles,solar,schedule,steps,levels,pixelAngle:2*Math.PI/world}
  latitudes.set(key,value)
- if (latitudes.size > 12) latitudes.delete(latitudes.keys().next().value)
+ if (latitudes.size > 6) latitudes.delete(latitudes.keys().next().value)
  return value
 }
 
@@ -81,16 +83,16 @@ function renderer(device,{planner,marker,scanner,reducer},onLost) {
  const use = GPUBufferUsage
  const create = (size,usage) => device.createBuffer({size,usage})
  const uniform = create(16,use.UNIFORM|use.COPY_DST)
- const angles = create(SUN_TILE_SIZE*8,use.STORAGE|use.COPY_DST)
- const solar = create(BEARING_ROWS*(ALTITUDE_STEPS+1)*4,use.STORAGE|use.COPY_DST)
+ const angles = create(SEASONAL_TILE_SIZE*8,use.STORAGE|use.COPY_DST)
+ const solar = create(SEASONAL_TILE_SIZE*DIRECTIONS*(ALTITUDE_STEPS+1)*4,use.STORAGE|use.COPY_DST)
  const locations = create(MAX_LEVELS*16,use.STORAGE|use.COPY_DST)
  const directory = create(FIELD_BYTES,use.STORAGE|use.COPY_DST)
  const required = create(FIELD_BYTES,use.STORAGE|use.COPY_SRC|use.COPY_DST)
  const requiredReadback = create(FIELD_BYTES,use.COPY_DST|use.MAP_READ)
  const atlas = create(ATLAS_TILES*DEM_PIXELS*4,use.STORAGE|use.COPY_DST)
- const fractions = create(BEARING_ROWS*SUN_TILE_SIZE*4,use.STORAGE)
- const output = create(SAMPLES*4,use.STORAGE|use.COPY_SRC)
- const outputReadback = create(SAMPLES*4,use.COPY_DST|use.MAP_READ)
+ const fractions = create(BEARING_ROWS*SEASONAL_TILE_SIZE*4,use.STORAGE)
+ const output = create(SAMPLES_PER_PASS*4,use.STORAGE|use.COPY_SRC)
+ const outputReadback = create(SAMPLES_PER_PASS*4,use.COPY_DST|use.MAP_READ)
  const slots = new Map()
  let plan, schedule, capacity = 0, groups, lost = false
  device.lost.then(({message})=>{
@@ -112,7 +114,7 @@ function renderer(device,{planner,marker,scanner,reducer},onLost) {
   }
   schedule?.destroy()
   plan?.destroy()
-  schedule = create(SUN_TILE_SIZE*steps*16,use.STORAGE|use.COPY_DST)
+  schedule = create(SEASONAL_TILE_SIZE*steps*16,use.STORAGE|use.COPY_DST)
   plan = create(bytes,use.STORAGE)
   groups = {
    planner:group(planner,[[0,uniform],[1,schedule],[2,plan],[4,locations],[6,solar],[10,angles]]),
@@ -171,7 +173,6 @@ function renderer(device,{planner,marker,scanner,reducer},onLost) {
   const settings = new ArrayBuffer(16)
   new Uint32Array(settings).set([steps,levels])
   new Float32Array(settings)[2] = pixelAngle
-  write(uniform,settings)
   write(angles,lat)
   write(solar,daylight)
   write(schedule,stepData)
@@ -184,32 +185,40 @@ function renderer(device,{planner,marker,scanner,reducer},onLost) {
   }
   write(locations,origins)
 
-  const first = device.createCommandEncoder()
-  first.clearBuffer(required,0,bytes)
-  dispatch(first,planner,groups.planner,BEARING_ROWS*steps)
-  dispatch(first,marker,groups.marker,BEARING_ROWS)
-  const flags = await read(first,required,requiredReadback,bytes,Uint32Array)
-  if (flags[levels*SLOTS]) throw new Error('A terrain ray went outside the tile directory.')
-  // The receiver tile is needed even if every solar direction is inactive.
-  flags[2*GRID+2] = 1
-  const keys = new Map(), entries = []
-  for (let i = 0; i < levels*SLOTS; i++) {
-   if (!flags[i]) continue
-   const level=Math.floor(i/SLOTS), local=i%SLOTS, zoom=z-level
-   const tx=wrap(tileOrigins[level][0]+local%GRID,2**zoom)
-   const ty=tileOrigins[level][1]+Math.floor(local/GRID)
-   const key=zoom+'/'+tx+'/'+ty
-   keys.set(key,{key,z:zoom,x:tx,y:ty})
-   entries.push({i,key})
-  }
-  await uploadTerrain([...keys.values()])
-  const tileDirectory = new Int32Array(levels*SLOTS).fill(-1)
-  for (const {i,key} of entries) tileDirectory[i] = slots.get(key)
-  write(directory,tileDirectory)
+  const pixels = new Float32Array(SEASONAL_TILE_SIZE ** 2)
+  // Reuse the same ray-plan allocation for the top and bottom halves.
+  for (let firstRow = 0; firstRow < SEASONAL_TILE_SIZE; firstRow += ROWS_PER_PASS) {
+   new Uint32Array(settings)[3] = firstRow
+   write(uniform,settings)
+   const first = device.createCommandEncoder()
+   first.clearBuffer(required,0,bytes)
+   dispatch(first,planner,groups.planner,BEARING_ROWS*steps)
+   dispatch(first,marker,groups.marker,BEARING_ROWS)
+   const flags = await read(first,required,requiredReadback,bytes,Uint32Array)
+   if (flags[levels*SLOTS]) throw new Error('A terrain ray went outside the tile directory.')
+   // The receiver tile is needed even if every solar direction is inactive.
+   flags[2*GRID+2] = 1
+   const keys = new Map(), entries = []
+   for (let i = 0; i < levels*SLOTS; i++) {
+    if (!flags[i]) continue
+    const level=Math.floor(i/SLOTS), local=i%SLOTS, zoom=z-level
+    const tx=wrap(tileOrigins[level][0]+local%GRID,2**zoom)
+    const ty=tileOrigins[level][1]+Math.floor(local/GRID)
+    const key=zoom+'/'+tx+'/'+ty
+    keys.set(key,{key,z:zoom,x:tx,y:ty})
+    entries.push({i,key})
+   }
+   await uploadTerrain([...keys.values()])
+   const tileDirectory = new Int32Array(levels*SLOTS).fill(-1)
+   for (const {i,key} of entries) tileDirectory[i] = slots.get(key)
+   write(directory,tileDirectory)
 
-  const second = device.createCommandEncoder()
-  dispatch(second,scanner,groups.scanner,BEARING_ROWS*SUN_TILE_SIZE)
-  dispatch(second,reducer,groups.reducer,SAMPLES)
-  return read(second,output,outputReadback,SAMPLES*4,Float32Array)
+   const second = device.createCommandEncoder()
+   dispatch(second,scanner,groups.scanner,BEARING_ROWS*SEASONAL_TILE_SIZE)
+   dispatch(second,reducer,groups.reducer,SAMPLES_PER_PASS)
+   const strip = await read(second,output,outputReadback,SAMPLES_PER_PASS*4,Float32Array)
+   pixels.set(strip,firstRow*SEASONAL_TILE_SIZE)
+  }
+  return pixels
  }
 }

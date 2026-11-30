@@ -7,10 +7,12 @@ const PERIHELION = 282.9 * Math.PI / 180
 const radiansToBin = ALTITUDE_STEPS * 2 / Math.PI
 const sinAltitudes = Array.from({length:ALTITUDE_STEPS + 1}, (_, bin) => Math.sin(bin / radiansToBin))
 
+export const MAX_SEASONAL_OPACITY = .8
+
 export function paintSeasonalLoss(loss) {
  const pixels = new Uint8ClampedArray(loss.length * 4)
  for (let i = 0; i < loss.length; i++) {
-  if (Number.isFinite(loss[i])) pixels[i * 4 + 3] = Math.round(loss[i] * 255)
+  if (Number.isFinite(loss[i])) pixels[i * 4 + 3] = Math.round(Math.min(MAX_SEASONAL_OPACITY,loss[i]) * 255)
  }
  return pixels
 }

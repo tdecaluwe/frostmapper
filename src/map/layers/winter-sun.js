@@ -5,9 +5,9 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=winter-sun-v1'
-import {SUN_BANDS,SUN_TILE_SIZE} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
-import {paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-opacity-v1'
-import {createSeasonalGpu,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=seasonal-gpu-v1'
+import {SUN_BANDS} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
+import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-detail-v1'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=seasonal-detail-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
@@ -19,8 +19,8 @@ export function addWinterSunLayer(map,contourReprojection){
 export function addSeasonalSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
   id:'seasonal-sun',name:'Dark-season sun loss',requiresGpu:true,
-  bands:[0,.25,.5,.75,1].map(opacity=>({label:opacity*100+'%',color:[0,0,0],opacity})),
-  note:'Share of potential sunshine blocked by terrain from autumn to spring equinox.'
+  bands:[0,.25,.5,.75,1].map(loss=>({label:loss*100+'%',color:[0,0,0],opacity:Math.min(loss,MAX_SEASONAL_OPACITY)})),
+  note:'Share of potential sunshine blocked by terrain from autumn to spring equinox. Opacity is capped at 80%.'
  })
 }
 
@@ -81,8 +81,8 @@ function seasonalTiles(onUnavailable,onTerrainError){
    try{
     renderer??=await createSeasonalGpu(disable)
     const samples=await renderer(...tile.getTileCoord())
-    const preview=new OffscreenCanvas(SUN_TILE_SIZE,SUN_TILE_SIZE)
-    preview.getContext('2d').putImageData(new ImageData(paintSeasonalLoss(samples),SUN_TILE_SIZE,SUN_TILE_SIZE),0,0)
+    const preview=new OffscreenCanvas(SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE)
+    preview.getContext('2d').putImageData(new ImageData(paintSeasonalLoss(samples),SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE),0,0)
     const output=new OffscreenCanvas(256,256),ctx=output.getContext('2d')
     ctx.imageSmoothingEnabled=false
     ctx.drawImage(preview,0,0,256,256)

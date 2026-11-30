@@ -56,8 +56,8 @@ test('seasonal terrain shade crosses tile edges and flat terrain loses no sun', 
  assert.ok(shaded[SUN_TILE_SIZE / 2] < shaded[lastRowCenter])
 })
 
-test('seasonal loss is black with linear opacity and transparent missing values', () => {
- const pixels = paintSeasonalLoss([NaN, -1, 0, .25, .5, .75, 1])
+test('seasonal loss is black with linear opacity capped at 80% and transparent missing values', () => {
+ const pixels = paintSeasonalLoss([NaN, -1, 0, .25, .5, .75, .8, .9, 1])
  assert.deepEqual([...pixels], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 64, 0, 0, 0, 128, 0, 0, 0, 191, 0, 0, 0, 255])
+  0, 0, 0, 64, 0, 0, 0, 128, 0, 0, 0, 191, 0, 0, 0, 204, 0, 0, 0, 204, 0, 0, 0, 204])
 })

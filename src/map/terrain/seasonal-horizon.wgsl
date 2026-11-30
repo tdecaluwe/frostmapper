@@ -1,11 +1,12 @@
-struct Config { steps: u32, levels: u32, pixelAngle: f32, unused: f32 }
+struct Config { steps: u32, levels: u32, pixelAngle: f32, firstRow: u32 }
 struct Sample { x: f32, y: f32, inverseScale: f32, inverseSin: f32, drop: f32, level: u32 }
 const PI = 3.141592653589793;
 const R = 6371008.8;
 const DIRECTIONS = 90u;
 const GRID = 6i;
 const SLOTS_PER_LEVEL = 36u;
-const SIDE = 64u;
+const SIDE = 128u;
+const ROWS_PER_PASS = 64u;
 
 @group(0) @binding(0) var<uniform> cfg: Config;
 @group(0) @binding(1) var<storage, read> schedule: array<vec4f>;
@@ -26,8 +27,8 @@ fn squareSlot(level: u32, x: i32, y: i32) -> u32 {
 @compute @workgroup_size(64)
 fn planRays(@builtin(global_invocation_id) id: vec3u) {
  let i = id.x;
- if (i >= SIDE * DIRECTIONS * cfg.steps) { return; }
- let row = i / (DIRECTIONS * cfg.steps);
+ if (i >= ROWS_PER_PASS * DIRECTIONS * cfg.steps) { return; }
+ let row = i / (DIRECTIONS * cfg.steps) + cfg.firstRow;
  let direction = (i / cfg.steps) % DIRECTIONS;
  let info = schedule[row * cfg.steps + i % cfg.steps];
  let level = u32(info.z);
@@ -35,7 +36,7 @@ fn planRays(@builtin(global_invocation_id) id: vec3u) {
   plan[i] = Sample(0.0,0.0,0.0,0.0,0.0,0u);
   return;
  }
- let y0 = f32(row * 4u) + 2.5;
+ let y0 = f32(row * 2u) + 1.5;
  let angle = (f32(direction / 2u) + 0.5) * PI / f32(DIRECTIONS);
  let east = select(-sin(angle),sin(angle),(direction & 1u) == 1u);
  let sinLat = latitudes[row].x;
@@ -68,7 +69,7 @@ fn planRays(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn markTerrain(@builtin(global_invocation_id) id: vec3u) {
  let ray = id.x;
- if (ray >= SIDE*DIRECTIONS) { return; }
+ if (ray >= ROWS_PER_PASS*DIRECTIONS) { return; }
  var previousWest = 0xffffffffu;
  var previousEast = 0xffffffffu;
  for (var step = 0u; step < cfg.steps; step++) {
@@ -76,8 +77,8 @@ fn markTerrain(@builtin(global_invocation_id) id: vec3u) {
   if (s.inverseScale == 0.0) { break; }
   if (s.inverseScale < 0.0) { continue; }
   let tileY = i32(floor(s.y/256.0));
-  let west = i32(floor((s.x+2.5*s.inverseScale)/256.0));
-  let east = i32(floor((s.x+254.5*s.inverseScale)/256.0));
+  let west = i32(floor((s.x+1.5*s.inverseScale)/256.0));
+  let east = i32(floor((s.x+255.5*s.inverseScale)/256.0));
   if (tileY < 0 || tileY >= GRID || west < 0 || east >= GRID) {
    atomicStore(&needed[cfg.levels*SLOTS_PER_LEVEL],1u);
    return;
@@ -106,14 +107,14 @@ fn sampleDEM(level: u32, x: f32, y: f32) -> f32 {
 @compute @workgroup_size(64)
 fn scanHorizons(@builtin(global_invocation_id) id: vec3u) {
  let i = id.x;
- if (i >= SIDE * SIDE * DIRECTIONS) { return; }
+ if (i >= ROWS_PER_PASS * SIDE * DIRECTIONS) { return; }
  let col = i % SIDE;
- let row = i / (SIDE * DIRECTIONS);
+ let row = i / (SIDE * DIRECTIONS) + cfg.firstRow;
  let ray = i / SIDE;
  let direction = ray % DIRECTIONS;
  let offset = locations[0].xy;
- let x = f32(4u * col) + 2.5;
- let receiver = sampleDEM(0u,offset.x + x,offset.y + f32(4u * row) + 2.5);
+ let x = f32(2u * col) + 1.5;
+ let receiver = sampleDEM(0u,offset.x + x,offset.y + f32(2u * row) + 1.5);
  if (receiver < -90000.0) { fractions[i] = -1.0; return; }
  let table = (row * DIRECTIONS + direction) * 181u;
  if (solar[table+180u] == 0.0) { fractions[i] = 0.0; return; }
@@ -138,7 +139,7 @@ fn scanHorizons(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn sumLoss(@builtin(global_invocation_id) id: vec3u) {
  let i = id.x;
- if (i >= SIDE * SIDE) { return; }
+ if (i >= ROWS_PER_PASS * SIDE) { return; }
  let row = i / SIDE;
  let col = i % SIDE;
  let base = row * SIDE * DIRECTIONS + col;

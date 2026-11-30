@@ -74,5 +74,6 @@ sector and integrates solar longitude numerically in 64 steps, weighted for
 Earth's orbital speed. The lookup tables give cumulative daylight below each
 half-degree elevation threshold. They are reused across tiles at the same
 latitude. WebGPU plans terrain rays, finds the Terrarium tiles they cross, and
-computes sunlight loss. Decoded elevation tiles are shared across adjacent
+computes sunlight loss on a 128×128 grid per tile. The black overlay uses the
+loss fraction as opacity, capped at 80%. Decoded elevation tiles are shared across adjacent
 renders. Terrain resolution and sector sampling can miss narrow ridges.
