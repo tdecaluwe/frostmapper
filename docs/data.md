@@ -38,3 +38,24 @@ while including members; the parser uses the actual members.
 `tests/cadastre-browser.cjs` checks touch selection at 390×844, raster-only panning,
 attribute parsing, cache reuse, four view projections (including Grieger), late
 response cancellation, service errors and clearing the selection.
+
+## Winter solstice sunshine
+
+The **Winter solstice sunshine** data layer shows estimated hours of direct sun
+on the local winter solstice (December in the Northern Hemisphere, June in the
+Southern Hemisphere). It uses the same open [Mapzen / AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)
+Terrarium elevation data as Steepness.
+
+A web worker traces the geometric sun at intervals of up to ten minutes of
+local solar time. It follows great-circle paths through a shared XYZ tile grid,
+with finer elevation samples nearby and progressively coarser samples up to
+400 km away. Paths cross tile boundaries and wrap at the antimeridian. Earth
+curvature is included in the terrain horizon. The layer uses a 64×64 sample
+grid per tile and elevation tiles up to zoom 14. Distant or narrow ridges can
+be lost at the available elevation resolution.
+
+The estimate assumes clear skies and uses terrain only. It excludes atmospheric
+refraction, vegetation and buildings. Elevations below sea level are treated
+as zero because the elevation source includes bathymetry. Polar night is shown
+as zero hours, and pixels with missing elevation samples that could affect the
+result are transparent. Coverage follows the Web Mercator latitude limits.

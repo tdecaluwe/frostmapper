@@ -58,8 +58,10 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=terrain-routing-v2'
 new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=band-default-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=winter-sun-v1'
 addSteepnessLayer(map,contourReprojection)
+import {addWinterSunLayer} from './map/layers/winter-sun.js?v=winter-sun-v1'
+addWinterSunLayer(map,contourReprojection)
 
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v4'
 addDistortionLayer(map)
