@@ -23,9 +23,9 @@ const PRESET_ICONS = [
 ]
 const format = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1})
 const COST_CONTROLS = [
- ['elevation', 'Elevation change', 100, 1, value => value ? `${value} m per vertical m` : 'Off'],
- ['track', 'Track steepness', trackSensitivity(5), 'any', value => value ? `Doubles at ${format.format(doublingGrade(value))}%` : 'Off'],
- ['terrain', 'Terrain steepness', terrainSensitivity(5), 'any', value => value ? `Doubles at ${format.format(doublingAngle(value))}°` : 'Off'],
+ ['elevation', 'Elevation change', 100, value => value ? `${value} m per vertical m` : 'Off'],
+ ['track', 'Track steepness', trackSensitivity(5), value => value ? `Doubles at ${format.format(doublingGrade(value))}%` : 'Off'],
+ ['terrain', 'Terrain steepness', terrainSensitivity(5), value => value ? `Doubles at ${format.format(doublingAngle(value))}°` : 'Off'],
 ]
 const pointStyle = new Style({image: new CircleStyle({
  radius: 7, fill: new Fill({color: '#673ab7'}), stroke: new Stroke({color: 'white', width: 2}),
@@ -127,8 +127,8 @@ export class RoutePlanner {
   const traverseHint = element('small', 'Follows waypoint elevations, with distance as a tie-breaker.')
   const syncOptions = () => {
    for (const [key, control] of presetButtons) control.setAttribute('aria-pressed', String(this.activePreset === key))
-   for (const [key, {input, output, display}] of inputs) {
-    input.value = this.weights[key]
+   for (const [key, {input, output, display, toSlider}] of inputs) {
+    input.value = toSlider(this.weights[key])
     output.value = display(this.weights[key])
     input.setAttribute('aria-valuetext', output.value)
    }
@@ -148,21 +148,26 @@ export class RoutePlanner {
    presets.append(control)
   }
   this.options.append(presets, traverseHint)
-  for (const [key, label, max, step, display] of COST_CONTROLS) {
+  for (const [key, label, max, display] of COST_CONTROLS) {
+   const steepness = key !== 'elevation'
+   // Give gentle doubling angles more slider travel using cos²(θ).
+   // The cost model continues to receive cos(θ).
+   const toSlider = steepness ? value => value ** 2 : value => value
+   const fromSlider = steepness ? Math.sqrt : value => value
    const row = element('label')
    row.className = 'route-cost'
    const caption = element('span', label)
    const output = element('output')
    const input = element('input')
-   Object.assign(input, {type: 'range', min: '0', max: String(max), step: String(step)})
+   Object.assign(input, {type: 'range', min: '0', max: String(toSlider(max)), step: steepness ? 'any' : '1'})
    input.setAttribute('aria-label', label)
    input.addEventListener('input', () => {
-    this.weights = {...this.weights, [key]: input.valueAsNumber, traverse: false}
+    this.weights = {...this.weights, [key]: fromSlider(input.valueAsNumber), traverse: false}
     this.activePreset = null
     syncOptions()
     this.calculate()
    })
-   inputs.set(key, {input, output, display})
+   inputs.set(key, {input, output, display, toSlider})
    row.append(caption, output, input)
    this.options.append(row)
   }
