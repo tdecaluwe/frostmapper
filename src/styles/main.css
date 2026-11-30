@@ -163,3 +163,8 @@ body.route-details-open .parcel-panel{bottom:calc(var(--route-panel-height,310px
 .property-panel select{max-width:100%;font:inherit;}.property-panel [role=status]{font-size:11px;}
 body.route-details-open .property-panel{bottom:calc(var(--route-panel-height,310px) + .6rem);max-height:35dvh;}
 @media(pointer:coarse){.property-panel button{min-height:44px;}.property-panel-header button{min-width:44px;}}
+.distortion-panel{display:grid;gap:.3rem;margin:.2rem 0 .4rem 1.3rem}
+.distortion-panel[hidden]{display:none}
+.distortion-panel select{font:inherit;padding:.15rem;border:1px solid #bfc9cd;border-radius:.2rem;background:white}
+.distortion-value{font-size:12px;font-variant-numeric:tabular-nums}
+.distortion-panel small{color:#56646b;font-size:11px}
