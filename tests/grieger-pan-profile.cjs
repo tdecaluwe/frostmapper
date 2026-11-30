@@ -39,7 +39,7 @@ const server=http.createServer((req,res)=>{
   for(const host of ['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr'])await page.route(`https://${host}/**`,tiles);
   await page.route(/^https:\/\/(?!(tile|backup)\.opentopomap\.org|cache\.kartverket\.no|data\.geopf\.fr)/,route=>route.abort());
   await page.addInitScript(()=>{localStorage.setItem('frostmapper.projection','EPSG:3857');localStorage.setItem('frostmapper.rotation','0')});
-  await page.goto(`http://127.0.0.1:${PORT}/?loc=${process.env.LOC||"@-0.6,-90.5,7.00z"}`);
+  await page.goto(`http://127.0.0.1:${PORT}/?${process.env.QS||""}loc=${process.env.LOC||"@-0.6,-90.5,7.00z"}`);
   await page.waitForFunction(()=>window.__frost);
   const frameMode=!!process.env.FRAMES;
   const result=await page.evaluate(async ([frameMode,errorPx])=>{

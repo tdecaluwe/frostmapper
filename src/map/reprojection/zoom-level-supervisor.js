@@ -1,12 +1,14 @@
 import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=antarctica-v1'
+import {get as getProjection} from 'ol/proj.js'
+import {invertAtlas} from './atlas-inversion.js?v=band-tiles-v1'
 
 // Owns projection-pair atlas lifecycles and announces each usable snapshot to
 // the contour planner. It also fixes band-to-source zoom mappings per target
 // zoom so panning cannot change a band’s translation.
 export class ZoomLevelSupervisor {
- constructor({planClient,onAtlasChange=()=>{},preparer=new ContourAtlasPreparer(),steps=4}={}){
+ constructor({planClient,onAtlasChange=()=>{},preparer=new ContourAtlasPreparer(),steps=4,deriveTarget=false}={}){
   if(!Number.isInteger(steps)||steps<1)throw Error('Zoom-level steps must be a positive integer')
-  this.planClient=planClient;this.onAtlasChange=onAtlasChange;this.preparer=preparer;this.steps=steps;this.entries=new Map()
+  this.planClient=planClient;this.onAtlasChange=onAtlasChange;this.preparer=preparer;this.steps=steps;this.entries=new Map();this.deriveTarget=deriveTarget
  }
  key(targetCode,sourceCode,coordinateProjection){return `${targetCode}|${sourceCode}|${coordinateProjection}|steps=${this.steps}`}
  atlasId(targetCode,sourceCode,coordinateProjection){return `${targetCode}:${sourceCode}:${coordinateProjection}:steps-${this.steps}`}
@@ -24,6 +26,7 @@ export class ZoomLevelSupervisor {
   const onUpdate=(data,stage)=>{
    entry.data=data;entry.revision++;entry.status=stage==='complete'?'ready':'refining'
    this.planClient?.register(this.atlasId(targetCode,sourceCode,coordinateProjection),data)
+   if(this.deriveTarget&&coordinateProjection==='source')this.deriveTargetAtlas(entry,stage)
    this.onAtlasChange(entry,stage)
   }
   entry.promise=this.preparer.prepare(targetCode,sourceCode,coordinateProjection,this.steps,onUpdate).then(data=>{
@@ -33,6 +36,16 @@ export class ZoomLevelSupervisor {
   })
   entry.promise.catch(()=>{})
   return entry.promise
+ }
+ // The target-coordinate atlas follows each source snapshot, inverted
+ // (atlas-inversion.js) rather than built: building in target coordinates
+ // needs the target's inverse transform at every sample.
+ deriveTargetAtlas(sourceEntry,stage){
+  const {targetCode,sourceCode}=sourceEntry,entry=this.register(targetCode,sourceCode,'target')
+  try{entry.data=invertAtlas(sourceEntry.data,getProjection(sourceCode),getProjection(targetCode))}catch(error){console.error('Contour atlas inversion failed:',error);return}
+  entry.revision++;entry.status=sourceEntry.status
+  this.planClient?.register(this.atlasId(targetCode,sourceCode,'target'),entry.data)
+  this.onAtlasChange(entry,stage)
  }
  getAtlas(targetCode,sourceCode='EPSG:3857',coordinateProjection='source'){
   return this.register(targetCode,sourceCode,coordinateProjection).data

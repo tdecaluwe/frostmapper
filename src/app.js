@@ -11,7 +11,7 @@ import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=debug-tiles-v1'
-import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=canvas-memory-v1'
+import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=band-tiles-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=canvas-memory-v1'
 const baseSource=createOpenTopoMap()
