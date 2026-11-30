@@ -12,7 +12,7 @@ import {toSize} from 'ol/size.js'
 
 // Prototype (?bandTiles=1): target tiles assembled band by band in target
 // space (band-tile.js), planned with a target-coordinate contour atlas.
-export const BAND_TILES=new URL(location.href).searchParams.get('bandTiles')==='1'
+export const BAND_TILES=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('bandTiles')==='1'
 
 function splitTile(extent,width,height,minimumStep){
  const midX=(extent[0]+extent[2])/2,midY=(extent[1]+extent[3])/2,midPixelX=Math.floor(width/2),midPixelY=Math.floor(height/2)
