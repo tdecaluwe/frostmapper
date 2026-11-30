@@ -6,7 +6,7 @@ import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
 import TileLayer from 'ol/layer/Tile.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
-import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js'
+import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=sharp-reproj-v1'
 import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=shared-masks-v1'
@@ -21,7 +21,7 @@ const contourReprojection=new ContourReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 if(new URL(location.href).searchParams.get('debugBands')==='1')import('./map/reprojection/debug-overlay.js?v=steps-v1').then(({ContourDebugOverlay})=>new ContourDebugOverlay(map,contourReprojection))
 import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
-function applyState(s){const code=['EPSG:3857','EPSG:3031','EPSG:3035','EPSG:PEIRCE','FROST:TRIPTYCHIAL'].includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
+function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
@@ -33,15 +33,21 @@ nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
 import {norway} from './map/layers/national.js?v=sharp-reproj-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
+// Projections that cannot show the current location are greyed out.
+function updateProjectionOptions(){
+ const viewport=ProjectionViewport.fromMap(map)
+ for(const option of document.querySelector('#projection').options){const available=viewport.canSwitchTo(option.value);option.disabled=!available;option.title=available?'':'Not available at this location'}
+}
+map.on('moveend',updateProjectionOptions);map.on('change:view',updateProjectionOptions);updateProjectionOptions()
 document.querySelector('#projection').addEventListener('change',event=>{
- const selector=event.target,status=document.querySelector('#projection-status'),previous=map.getView().getProjection().getCode()
+ const selector=event.target,previous=map.getView().getProjection().getCode()
  try{
   contourReprojection.zoomSupervisor.anticipateProjectionTranslation(selector.value,'EPSG:3857','source').catch(()=>{})
-  const next=ProjectionViewport.fromMap(map).switchTo(selector.value)
-  map.setView(next.view);status.hidden=true;status.textContent=''
+  map.setView(ProjectionViewport.fromMap(map).switchTo(selector.value).view)
  }catch(error){
+  // Unavailable options are disabled; keep the current projection otherwise.
   if(!(error instanceof ProjectionUnavailableError))throw error
-  selector.value=previous;status.textContent=error.message;status.hidden=false
+  selector.value=previous;updateProjectionOptions()
  }
 })
 

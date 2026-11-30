@@ -34,6 +34,14 @@ export class ProjectionViewport {
  constructor(view,size){this.view=view;this.size=Array.isArray(size)?size.slice():undefined}
  static fromMap(map){return new ProjectionViewport(map.getView(),map.getSize())}
 
+ /** Whether switchTo(code) can keep this location (same checks, no view built). */
+ canSwitchTo(code){
+  const projection=getProjection(code);if(!projection)return false
+  if(this.view.getProjection().getCode()===projection.getCode())return true
+  const center=this.view.getCenter();if(!center||!center.every(Number.isFinite))return false
+  try{const lonLat=transform(center,this.view.getProjection(),'EPSG:4326');if(!lonLat.every(Number.isFinite)||Math.abs(lonLat[1])>90)return false;targetCenter(lonLat,projection);return true}
+  catch{return false}
+ }
  switchTo(code){
   const source=this.view,projection=getProjection(code)
   if(!projection)throw new ProjectionUnavailableError()

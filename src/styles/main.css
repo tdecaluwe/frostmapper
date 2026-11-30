@@ -11,8 +11,8 @@ aside{position:absolute;right:max(.6rem,env(safe-area-inset-right));top:max(.6re
 .options-content{margin-top:.4rem;background:#fffffff2;border-radius:.4rem;box-shadow:0 1px 6px #0003;padding:.35rem .6rem .6rem;width:210px;max-width:calc(100vw - 3rem);max-height:calc(100dvh - 6rem);overflow:auto}
 .menu-title{margin:.1rem 0 .4rem;font-size:13px;font-weight:600;color:#263d48}
 .options-content>label{display:block;font-size:11px;color:#56646b;margin-bottom:.2rem}
+#projection option:disabled{color:#9aa5aa}
 #projection{box-sizing:border-box;width:100%;font:inherit;padding:.25rem;border:1px solid #bfc9cd;border-radius:.2rem;background:white;color:inherit}
-#projection-status{margin:.3rem 0;color:#8a2600;font-size:12px}
 .layer-list{margin-top:.35rem}
 .layer-list label{display:flex;align-items:center;gap:.3rem;min-height:28px;cursor:pointer}
 .layer-list input{margin:0;accent-color:#15789c}
