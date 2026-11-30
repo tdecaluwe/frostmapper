@@ -1,7 +1,7 @@
 import {get,PROJECTION_STRINGS} from '../projections/worker-index.js?v=antarctica-v1'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
-import {BoundedProjectionContourAtlas} from './bounded-contour-atlas-builder.js?v=band-default-v1'
-import {atlasDefinition,GROUND} from './atlas-definitions.js?v=band-default-v1'
+import {BoundedProjectionContourAtlas} from './bounded-contour-atlas-builder.js?v=worker-atlas-v1'
+import {atlasDefinition,GROUND} from './atlas-definitions.js?v=worker-atlas-v1'
 
 self.addEventListener('message',event=>{
  const message=event.data

@@ -1,7 +1,7 @@
 // Projection-pair contour atlas: the scale field of scale-field.js (transform
 // evaluations only) contoured by the compact quadtree engine, in stages.
 import {transform} from 'https://esm.sh/ol@10.6.1/proj.js'
-import {scaleSampler,GROUND} from './scale-field.js?v=band-default-v1'
+import {scaleSampler,GROUND} from './scale-field.js?v=worker-atlas-v1'
 import {CompactContourAtlas} from './compact-contours.js'
 import {BoundedContourAtlas} from './bounded-contours.js'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'

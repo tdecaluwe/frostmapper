@@ -1,8 +1,8 @@
 import {StepTileGrid} from './step-tile-grid.js'
 import {equivalent} from 'ol/proj.js'
-import {ContourPlanner} from './contour-planner.js?v=band-default-v1'
+import {ContourPlanner} from './contour-planner.js?v=worker-atlas-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-default-v1'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=worker-atlas-v1'
 import {BandTile} from './band-tile.js?v=band-atlas-v1'
 import {toSize} from 'ol/size.js'
 

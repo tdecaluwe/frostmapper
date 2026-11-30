@@ -12,7 +12,7 @@
 //   ground            (C = target, O = ECEF):    +½·log2 area(dX/dT)
 //                                                 = log2(metres per unit)
 import {getTransform} from 'https://esm.sh/ol@10.6.1/proj.js'
-import {GROUND} from './atlas-definitions.js?v=band-default-v1'
+import {GROUND} from './atlas-definitions.js?v=worker-atlas-v1'
 
 export {GROUND}
 // WGS84, the ellipsoid of every supported projection's geographic frame.

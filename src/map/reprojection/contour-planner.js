@@ -1,7 +1,7 @@
 import {get} from 'ol/proj.js'
 import {ContourAtlas} from './contour-atlas-index.js?v=progressive-reproj-v1'
 import {BandMaskPlanner} from './band-mask.js?v=band-default-v1'
-import {scaleSampler,GROUND} from './scale-field.js?v=band-default-v1'
+import {scaleSampler,GROUND} from './scale-field.js?v=worker-atlas-v1'
 
 // Plans contour band masks synchronously, on demand, while a tile is built.
 // A mask costs tens of microseconds, so a tile never waits for one and is
