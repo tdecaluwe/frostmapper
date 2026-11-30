@@ -82,7 +82,7 @@ export class RoutePlanner {
    const feature = event.features.item(0)
    const points = this.points.slice()
    const index = feature.get('index'), coordinates = this.lonLat(feature.getGeometry().getCoordinates())
-   if (!coordinates || groundDistance(points[index], coordinates) < 0.05) {
+   if (event.mapBrowserEvent.defaultPrevented || event.mapBrowserEvent.originalEvent.type === 'pointercancel' || !coordinates || groundDistance(points[index], coordinates) < 0.05) {
     this.redraw()
     this.calculate()
     return

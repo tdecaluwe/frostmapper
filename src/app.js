@@ -13,9 +13,11 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=band-cull-v1'
 import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=band-aa-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
+import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=canvas-memory-v1'
 const baseSource=createOpenTopoMap()
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[new TileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})],view:createMapView('EPSG:3857',[10,50],4)})
+handleCancelledTouches(map)
 const navigation = attachNavigation(map)
 enableTileLoadingWhileInteracting(map)
 trackReprojectedTiles(map)
@@ -53,7 +55,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=toolbar-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=touch-cancel-v1'
 new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-cull-v1'
