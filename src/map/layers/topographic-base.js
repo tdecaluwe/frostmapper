@@ -22,6 +22,18 @@ function loadImage(url){
  })
 }
 
+// ?debugTiles=1: each tile is a flat colour per zoom labelled z/x/y, drawn
+// locally (no requests), to see which source tiles a reprojected view uses.
+const DEBUG_TILES=new URL(location.href).searchParams.get('debugTiles')==='1'
+const ZOOM_COLOURS=['#000','#555','#a00','#080','#00c','#c90','#0aa','#a0a','#f70','#7f7','#77f','#fff','#336','#633','#363','#dd7','#7dd','#d7d']
+function debugTile(tile){
+ const [z,x,y]=tile.getTileCoord(),canvas=document.createElement('canvas');canvas.width=canvas.height=256
+ const ctx=canvas.getContext('2d');ctx.fillStyle=ZOOM_COLOURS[z%ZOOM_COLOURS.length];ctx.fillRect(0,0,256,256)
+ ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(1,1,254,254)
+ ctx.font='bold 28px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineWidth=4;ctx.strokeStyle='#000';ctx.fillStyle='#fff'
+ const label=`${z}/${x}/${y}`;ctx.strokeText(label,128,128);ctx.fillText(label,128,128)
+ const image=new Image();image.onload=()=>{if(!tile.disposed)tile.setImage(image)};image.src=canvas.toDataURL()
+}
 export function createOpenTopoMap(){
  return new (ZoomBandSource(XYZ))({
   url:`${PRIMARY}/{z}/{x}/{y}.png`,
@@ -29,6 +41,7 @@ export function createOpenTopoMap(){
   maxZoom:17,
   attributions:'Map data © OpenStreetMap contributors, SRTM | Map style © OpenTopoMap (CC-BY-SA)',
   tileLoadFunction(tile,url){
+   if(DEBUG_TILES){debugTile(tile);return}
    loadImage(url).catch(error=>{
     if(tile.disposed)throw error
     return loadImage(url.replace(PRIMARY,BACKUP))
