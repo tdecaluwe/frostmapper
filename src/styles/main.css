@@ -168,3 +168,11 @@ body.route-details-open .property-panel{bottom:calc(var(--route-panel-height,310
 .distortion-panel select{font:inherit;padding:.15rem;border:1px solid #bfc9cd;border-radius:.2rem;background:white}
 .distortion-value{font-size:12px;font-variant-numeric:tabular-nums}
 .distortion-panel small{color:#56646b;font-size:11px}
+.route-planner{display:grid;gap:.35rem}
+.route-planner label{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin:.3rem 0}
+.route-planner input{width:4.5rem}
+.route-planner button,.route-planner-toolbar button,.route-planner select,.route-planner input{font:inherit}
+.route-planner-toolbar{position:absolute;z-index:8;left:50%;bottom:max(2.2rem,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:calc(100vw - 1rem);display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.4rem;padding:.35rem .5rem;background:#fffffff5;border-radius:.35rem;box-shadow:0 1px 8px #0003}
+.route-planner-toolbar[hidden]{display:none}
+.route-planner-toolbar button{min-height:34px}
+@media(pointer:coarse){.route-planner-toolbar button{min-height:44px}}

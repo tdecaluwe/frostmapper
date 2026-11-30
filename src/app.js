@@ -53,6 +53,9 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
+import {RoutePlanner} from './map/planner/editor.js?v=planner-v1'
+new RoutePlanner(map)
+
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-cull-v1'
 addSteepnessLayer(map,contourReprojection)
 
