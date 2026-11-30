@@ -63,7 +63,7 @@ addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer} from './map/layers/winter-sun.js?v=winter-sun-v1'
 addWinterSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v4'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v5'
 addDistortionLayer(map)
 
 import {addSkiTrek} from './map/layers/ski-trek.js?v=app-state-v1'

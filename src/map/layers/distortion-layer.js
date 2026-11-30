@@ -172,5 +172,18 @@ export function addDistortionLayer(map){
  map.on('pointermove',event=>{if(!layer.getVisible()||event.dragging)return;pointer=event.coordinate;show()})
  map.getViewport().addEventListener('pointerleave',()=>{pointer=null;show()})
  const save=persistToggle('layer:distortion',toggle,{layer,extra:{read:()=>({source:select.value}),apply:state=>{if(DISTORTION_SOURCES.some(([code])=>code===state.source))select.value=state.source}}})
+ const updateReferences=()=>{
+  const current=map.getView().getProjection().getCode()
+  for(const option of select.options)option.disabled=option.value===current
+  if(select.value===current){
+   select.value='ground'
+   sample=null
+   pointer=null
+   source.changed()
+   save()
+  }
+ }
+ map.on('change:view',updateReferences)
+ updateReferences()
  return layer
 }
