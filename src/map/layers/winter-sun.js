@@ -4,7 +4,7 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=winter-sun-v1'
-import {SUN_BANDS} from '../terrain/winter-sun.js?v=winter-sun-v1'
+import {SUN_BANDS} from '../terrain/winter-sun.js?v=winter-sun-v2'
 
 export function addWinterSunLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')
@@ -18,7 +18,7 @@ export function addWinterSunLayer(map,contourReprojection){
  const status=document.createElement('small');status.className='slope-status';status.setAttribute('role','status')
  legend.append(note,status);container.append(legend);layerMenu('data').append(container)
 
- const tiles=new TerrainTiles(new URL('../terrain/winter-sun-worker.js?v=winter-sun-v1',import.meta.url),
+ const tiles=new TerrainTiles(new URL('../terrain/winter-sun-worker.js?v=winter-sun-v2',import.meta.url),
   error=>{status.textContent=`Terrain unavailable: ${error}`})
  const source=new (ZoomBandSource(XYZ))({
   projection:'EPSG:3857',url:'winter-sun://{z}/{x}/{y}',maxZoom:14,wrapX:true,transition:0,interpolate:false,

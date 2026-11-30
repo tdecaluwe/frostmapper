@@ -91,13 +91,12 @@ export async function winterSunTile(z, x, y, elevation) {
  })
 
  const center = rows.some(row => row.minutes > 0) ? tile(z, x, y) : null
- const requests = [...tiles.values()]
- // Bound network concurrency independently of the size of the ray footprint.
- for (let start = 0; start < requests.length; start += 8) {
-  await Promise.all(requests.slice(start, start + 8).map(async entry => {
-   entry.heights = await elevation(entry.level, entry.column, entry.row)
-  }))
- }
+ // The worker shares a bounded elevation loader across its tile jobs.
+ const loads = await Promise.allSettled([...tiles.values()].map(async entry => {
+  entry.heights = await elevation(entry.level, entry.column, entry.row)
+ }))
+ const failed = loads.find(load => load.status === 'rejected')
+ if (failed) throw failed.reason
 
  const result = new Float32Array(SUN_TILE_SIZE ** 2)
  const heights = new Float32Array(SUN_TILE_SIZE)

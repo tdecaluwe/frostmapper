@@ -60,7 +60,7 @@ new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=winter-sun-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer} from './map/layers/winter-sun.js?v=winter-sun-v1'
+import {addWinterSunLayer} from './map/layers/winter-sun.js?v=winter-sun-v2'
 addWinterSunLayer(map,contourReprojection)
 
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v5'

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {createElevationLoader} from '../src/map/terrain/elevation.js'
 import {paintWinterSun, SUN_BANDS, SUN_TILE_SIZE, winterSun, winterSunTile} from '../src/map/terrain/winter-sun.js'
 
 const radians = degrees => degrees * Math.PI / 180
@@ -53,4 +54,25 @@ test('missing terrain produces transparent pixels while zero hours stays visible
  const minutes = await winterSunTile(z,x,y,(level,col,row) => level === z && col === x && row === y ? missing : flat)
  assert.ok(minutes.every(Number.isNaN))
  assert.deepEqual([...paintWinterSun([NaN,0,120])], [0,0,0,0,...SUN_BANDS[0].color,255,...SUN_BANDS[2].color,255])
+})
+
+test('shared elevation fetches respect queue capacity, deduplicate and retry failures', async t => {
+ const requests = []
+ t.mock.method(globalThis,'fetch',url => new Promise(resolve => requests.push({url, resolve})))
+ const load = createElevationLoader({maxConcurrent:2})
+ const downloads = Promise.allSettled([load(2,0,1),load(2,4,1),load(2,1,1),load(2,2,1)])
+ assert.equal(requests.length,2,'one wrapped duplicate and one queued request')
+ assert.match(requests[0].url,/\/2\/0\/1\.png$/)
+ assert.match(requests[1].url,/\/2\/1\/1\.png$/)
+ requests[1].resolve({ok:false,status:503})
+ await new Promise(setImmediate)
+ assert.equal(requests.length,3)
+ assert.match(requests[2].url,/\/2\/2\/1\.png$/)
+ requests[0].resolve({ok:false,status:503})
+ requests[2].resolve({ok:false,status:503})
+ assert.ok((await downloads).every(result => result.status === 'rejected'))
+ const retry = assert.rejects(load(2,0,1),/HTTP 503/)
+ assert.equal(requests.length,4)
+ requests[3].resolve({ok:false,status:503})
+ await retry
 })

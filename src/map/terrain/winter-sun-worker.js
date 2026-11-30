@@ -1,5 +1,7 @@
-import {elevation} from './elevation.js?v=planner-v1'
-import {paintWinterSun, SUN_TILE_SIZE, winterSunTile} from './winter-sun.js?v=winter-sun-v1'
+import {createElevationLoader} from './elevation.js?v=winter-sun-v2'
+import {paintWinterSun, SUN_TILE_SIZE, winterSunTile} from './winter-sun.js?v=winter-sun-v2'
+
+const elevation=createElevationLoader({cacheSize:64,maxConcurrent:8})
 
 async function render({id,z,x,y}){
  try{
@@ -13,6 +15,17 @@ async function render({id,z,x,y}){
  }catch(error){self.postMessage({id,error:error.message})}
 }
 
-// Share the elevation cache and keep one tile's ray plan in memory at a time.
-let queue=Promise.resolve()
-self.onmessage=({data})=>{queue=queue.then(()=>render(data))}
+// Overlap terrain I/O while bounding the number of ray plans in memory.
+const MAX_ACTIVE_JOBS=2
+const jobs=[]
+let activeJobs=0
+function startJobs(){
+ while(activeJobs<MAX_ACTIVE_JOBS&&jobs.length){
+  activeJobs++
+  render(jobs.shift()).finally(()=>{
+   activeJobs--
+   startJobs()
+  })
+ }
+}
+self.onmessage=({data})=>{jobs.push(data);startJobs()}
