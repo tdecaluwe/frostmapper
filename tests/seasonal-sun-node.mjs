@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {seasonalDaylight, seasonalSunTile} from '../src/map/terrain/seasonal-sun.js'
+import {paintSeasonalLoss, seasonalDaylight, seasonalSunTile} from '../src/map/terrain/seasonal-sun.js'
 import {SUN_TILE_SIZE} from '../src/map/terrain/winter-sun.js'
 
 const radians = degrees => degrees * Math.PI / 180
@@ -54,4 +54,10 @@ test('seasonal terrain shade crosses tile edges and flat terrain loses no sun', 
  const lastRowCenter = SUN_TILE_SIZE * (SUN_TILE_SIZE - 1) + SUN_TILE_SIZE / 2
  assert.ok(shaded[lastRowCenter] > .95)
  assert.ok(shaded[SUN_TILE_SIZE / 2] < shaded[lastRowCenter])
+})
+
+test('seasonal loss is black with linear opacity and transparent missing values', () => {
+ const pixels = paintSeasonalLoss([NaN, -1, 0, .25, .5, .75, 1])
+ assert.deepEqual([...pixels], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 64, 0, 0, 0, 128, 0, 0, 0, 191, 0, 0, 0, 255])
 })

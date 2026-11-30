@@ -5,8 +5,8 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=winter-sun-v1'
-import {paintWinterSun,SUN_BANDS,SUN_TILE_SIZE} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
-import {SHADE_BANDS} from '../terrain/seasonal-sun.js?v=seasonal-gpu-v1'
+import {SUN_BANDS,SUN_TILE_SIZE} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
+import {paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-opacity-v1'
 import {createSeasonalGpu,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=seasonal-gpu-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
@@ -18,7 +18,8 @@ export function addWinterSunLayer(map,contourReprojection){
 
 export function addSeasonalSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
-  id:'seasonal-sun',name:'Dark-season sun loss',bands:SHADE_BANDS,requiresGpu:true,
+  id:'seasonal-sun',name:'Dark-season sun loss',requiresGpu:true,
+  bands:[0,.25,.5,.75,1].map(opacity=>({label:opacity*100+'%',color:[0,0,0],opacity})),
   note:'Share of potential sunshine blocked by terrain from autumn to spring equinox.'
  })
 }
@@ -30,7 +31,9 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
  const legend=document.createElement('div');legend.className='slope-legend';legend.hidden=true
  for(const band of bands){
   const item=document.createElement('span'),swatch=document.createElement('i')
-  swatch.style.backgroundColor=`rgb(${band.color.join(',')})`;item.append(swatch,band.label);legend.append(item)
+  swatch.style.backgroundColor='rgba('+band.color.join(',')+','+(band.opacity??1)+')'
+  if(requiresGpu)swatch.style.outline='1px solid #888'
+  item.append(swatch,band.label);legend.append(item)
  }
  const description=document.createElement('small');description.textContent=note
  const status=document.createElement('small');status.className='slope-status';status.setAttribute('role','status')
@@ -53,7 +56,7 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
   attributions:'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen / AWS Terrain Tiles</a> · Norway: © Kartverket'
  })
  source.configureZoomBands(contourReprojection)
- const layer=new TileLayer({source,visible:false,opacity:.65,zIndex:9,preload:0,cacheSize:256})
+ const layer=new TileLayer({source,visible:false,opacity:requiresGpu?1:.65,zIndex:9,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{
   if(toggle.disabled)return
@@ -78,11 +81,8 @@ function seasonalTiles(onUnavailable,onTerrainError){
    try{
     renderer??=await createSeasonalGpu(disable)
     const samples=await renderer(...tile.getTileCoord())
-    for(let i=0;i<samples.length;i++){
-     if(samples[i]<0)samples[i]=NaN
-    }
     const preview=new OffscreenCanvas(SUN_TILE_SIZE,SUN_TILE_SIZE)
-    preview.getContext('2d').putImageData(new ImageData(paintWinterSun(samples,SHADE_BANDS),SUN_TILE_SIZE,SUN_TILE_SIZE),0,0)
+    preview.getContext('2d').putImageData(new ImageData(paintSeasonalLoss(samples),SUN_TILE_SIZE,SUN_TILE_SIZE),0,0)
     const output=new OffscreenCanvas(256,256),ctx=output.getContext('2d')
     ctx.imageSmoothingEnabled=false
     ctx.drawImage(preview,0,0,256,256)

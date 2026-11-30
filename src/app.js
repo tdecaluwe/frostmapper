@@ -60,7 +60,7 @@ new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=winter-sun-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=seasonal-gpu-v1'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=seasonal-opacity-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 

@@ -7,14 +7,13 @@ const PERIHELION = 282.9 * Math.PI / 180
 const radiansToBin = ALTITUDE_STEPS * 2 / Math.PI
 const sinAltitudes = Array.from({length:ALTITUDE_STEPS + 1}, (_, bin) => Math.sin(bin / radiansToBin))
 
-export const SHADE_BANDS = [
- {minimum:0, label:'0–<10%', color:[255,230,149]},
- {minimum:.1, label:'10–<25%', color:[249,188,119]},
- {minimum:.25, label:'25–<50%', color:[219,147,145]},
- {minimum:.5, label:'50–<75%', color:[166,116,173]},
- {minimum:.75, label:'75–<90%', color:[112,91,170]},
- {minimum:.9, label:'90–100%', color:[43,35,78]}
-]
+export function paintSeasonalLoss(loss) {
+ const pixels = new Uint8ClampedArray(loss.length * 4)
+ for (let i = 0; i < loss.length; i++) {
+  if (Number.isFinite(loss[i])) pixels[i * 4 + 3] = Math.round(loss[i] * 255)
+ }
+ return pixels
+}
 
 const acos = value => Math.acos(Math.max(-1, Math.min(1, value)))
 
