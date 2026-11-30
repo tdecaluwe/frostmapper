@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frostmapper WebGPU horizon benchmark</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{max-width:54rem;margin:2.5rem auto;padding:0 1rem}
+h1{line-height:1.15}p{max-width:68ch}button,select{font:inherit;padding:.45rem .7rem}
+.controls{display:flex;flex-wrap:wrap;gap:.7rem;align-items:center;margin:1.4rem 0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:.45rem .5rem;border-bottom:1px solid #8886;text-align:right}
+td:first-child,th:first-child{text-align:left}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<h1>WebGPU horizon benchmark</h1>
+<p>Compare CPU tracing, GPU scanning with CPU-planned rays, and GPU ray planning plus scanning. The test uses synthetic elevation tiles and measures computation only, with no terrain downloads.</p>
+<div class="controls">
+<label>Azimuth spacing <select id="spacing"><option value="5">5°</option><option value="2.5">2.5°</option></select></label>
+<button id="run">Run benchmark</button>
+<button id="save" disabled>Download JSON</button>
+</div>
+<p id="status" role="status">Ready. Keep this tab in the foreground during the test.</p>
+<section id="results" hidden>
+<table>
+<thead><tr><th>Path</th><th>Median</th><th>Fastest</th><th>Slowest</th></tr></thead>
+<tbody id="timings"></tbody>
+</table>
+<p id="accuracy"></p>
+<details><summary>JSON report</summary><pre id="report"></pre></details>
+</section>
+<details>
+<summary>How to open in Safari</summary>
+<p>Open this file in Safari. If WebGPU is unavailable for a local file, serve its folder from your Mac with the command below and open <a href="http://localhost:8000/webgpu-horizon-benchmark.html">the localhost copy</a>. On iPhone or iPad, use an HTTPS-hosted copy.</p>
+<pre>python3 -m http.server 8000 --bind 127.0.0.1</pre>
+</details>
+<script id="shader" type="text/wgsl">
+struct Settings { directions: u32, steps: u32, levels: u32, unused: u32 }
+struct Sample { xy: vec2f, scale: f32, inverseSin: f32, drop: f32, level: f32 }
+const PI = 3.141592653589793;
+const RADIUS = 6371008.8;
+const PIXEL_ANGLE = 2.0 * PI / 1048576.0;
+const MERCATOR = 1.3169578969248166;
+const SIDE = 64u;
+const ATLAS_SIDE = 768u;
+
+@group(0) @binding(0) var<uniform> cfg: Settings;
+@group(0) @binding(1) var<storage, read> distances: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> samples: array<Sample>;
+@group(0) @binding(3) var<storage, read> terrain: array<f32>;
+@group(0) @binding(4) var<storage, read_write> horizons: array<f32>;
+
+@compute @workgroup_size(64)
+fn planRays(@builtin(global_invocation_id) id: vec3u) {
+ let i = id.x;
+ if (i >= SIDE * cfg.directions * cfg.steps) { return; }
+ let row = i / (cfg.directions * cfg.steps);
+ let direction = (i / cfg.steps) % cfg.directions;
+ let stepInfo = distances[i % cfg.steps];
+ let rowOffset = 4.0 * f32(row) + 2.5 - 128.0;
+ let latitude = atan(sinh(MERCATOR - rowOffset * PIXEL_ANGLE));
+ let azimuth = 0.5 * PI + (f32(direction) + 0.5) * PI / f32(cfg.directions);
+ let sinLat = sin(latitude);
+ let cosLat = cos(latitude);
+ let sinArc = sin(stepInfo.x);
+ let halfSin = sin(stepInfo.x * 0.5);
+ let drop = 2.0 * halfSin * halfSin;
+ // Compute differences in coordinates before converting to pixels. Direct
+ // subtraction of nearly equal Mercator coordinates is inaccurate in f32.
+ let deltaSin = cosLat * sinArc * cos(azimuth) - sinLat * drop;
+ let deltaLongitude = atan2(sin(azimuth) * sinArc * cosLat,
+  cosLat * cosLat - drop - sinLat * deltaSin);
+ // Difference of atanh values. The argument stays below 0.12 in this workload.
+ let a = deltaSin / (cosLat * cosLat - sinLat * deltaSin);
+ let a2 = a * a;
+ let mercatorDelta = a * (1.0 + a2 * (1.0/3.0 + a2 * (1.0/5.0 + a2 * (1.0/7.0 + a2/9.0))));
+ let scale = stepInfo.y;
+ let xy = vec2f(deltaLongitude / PIXEL_ANGLE, rowOffset - mercatorDelta / PIXEL_ANGLE) * scale;
+ samples[i] = Sample(xy, scale, 1.0 / sinArc, drop, stepInfo.z);
+}
+
+@compute @workgroup_size(64)
+fn scanHorizons(@builtin(global_invocation_id) id: vec3u) {
+ let i = id.x;
+ if (i >= SIDE * SIDE * cfg.directions) { return; }
+ let column = i % SIDE;
+ let row = i / (SIDE * cfg.directions);
+ let ray = i / SIDE;
+ let receiver = terrain[(258u + 4u * row) * ATLAS_SIDE + 258u + 4u * column];
+ var horizon = 0.0;
+ for (var step = 0u; step < cfg.steps; step++) {
+  let s = samples[ray * cfg.steps + step];
+  let baseX = (4.0 * f32(column) + 2.5 - 128.0) * s.scale;
+  let point = vec2i(floor(s.xy + vec2f(baseX, 0.0))) + vec2i(384);
+  if (any(point < vec2i(0)) || any(point >= vec2i(i32(ATLAS_SIDE)))) {
+   horizons[i] = -999.0;
+   return;
+  }
+  let height = terrain[(u32(s.level) * ATLAS_SIDE + u32(point.y)) * ATLAS_SIDE + u32(point.x)];
+  // Form the height difference first to avoid subtracting two Earth radii in f32.
+  let rise = ((height - receiver) / (RADIUS + height) - s.drop) * s.inverseSin;
+  horizon = max(horizon, rise);
+ }
+ horizons[i] = atan(horizon) * (180.0 / PI);
+}
+</script>
+<script>
+'use strict';
+const side = 64, atlasSide = 768, radius = 6371008.8, mercator = 1.3169578969248166;
+const pixelAngle = 2 * Math.PI / 1048576, iterations = 5, maxDistance = 340000;
+const shadingWGSL = document.getElementById('shader').textContent;
+const $ = id => document.getElementById(id);
+let report;
+
+function workload(spacing) {
+ const directions = Math.round(180 / spacing);
+ const groundPixel = radius * pixelAngle * .5;
+ const distances = [];
+ let scale = 1, level = 0;
+ for (let distance = .75 * groundPixel; distance <= maxDistance; distance += .75 * groundPixel * scale) {
+  if (distance >= 48 * groundPixel * scale) { scale *= 2; level++; }
+  distances.push(distance / radius, 1 / scale, level, 0);
+ }
+ const terrain = new Float32Array((level + 1) * atlasSide ** 2);
+ for (let layer = 0; layer <= level; layer++) {
+  const scale = 2 ** layer * groundPixel;
+  for (let y = 0; y < atlasSide; y++) {
+   const north = (y - 383.5) * scale;
+   for (let x = 0; x < atlasSide; x++) {
+    const east = (x - 383.5) * scale;
+    const ridge = (north - 2800 - .2 * east) / 650;
+    const peak = ((east + 1700) / 850) ** 2 + ((north - 1050) / 950) ** 2;
+    const rolling = 290 + 150 * Math.sin(east / 3350 + .6) * Math.cos(north / 4200);
+    const detail = 70 * Math.sin((east + north) / 1320) + 22 * Math.cos(east / 190);
+    terrain[(layer * atlasSide + y) * atlasSide + x] = Math.max(0,
+     rolling + detail + 780 / (1 + ridge * ridge) + 600 / (1 + peak));
+   }
+  }
+ }
+ return {
+  directions, levels:level + 1, steps:distances.length / 4, distances:Float32Array.from(distances), terrain
+ };
+}
+
+function cpuPlan({directions, steps, distances}) {
+ const plan = new Float32Array(side * directions * steps * 6);
+ let offset = 0;
+ for (let row = 0; row < side; row++) {
+  const latitude = Math.atan(Math.sinh(mercator - (4 * row + 2.5 - 128) * pixelAngle));
+  const sinLat = Math.sin(latitude), cosLat = Math.cos(latitude);
+  for (let direction = 0; direction < directions; direction++) {
+   const azimuth = Math.PI / 2 + (direction + .5) * Math.PI / directions;
+   const east = Math.sin(azimuth), north = Math.cos(azimuth);
+   for (let step = 0; step < steps; step++) {
+    const arc = distances[4 * step], scale = distances[4 * step + 1];
+    const sinArc = Math.sin(arc), cosArc = Math.cos(arc);
+    const targetSin = sinLat * cosArc + cosLat * sinArc * north;
+    const longitude = Math.atan2(east * sinArc * cosLat, cosArc - sinLat * targetSin);
+    plan[offset++] = longitude * scale / pixelAngle;
+    plan[offset++] = (mercator - Math.atanh(targetSin)) * scale / pixelAngle;
+    plan[offset++] = scale;
+    plan[offset++] = 1 / sinArc;
+    plan[offset++] = 2 * Math.sin(arc * .5) ** 2;
+    plan[offset++] = distances[4 * step + 2];
+   }
+  }
+ }
+ return plan;
+}
+
+function cpuScan({directions, steps, terrain}, plan) {
+ const out = new Float32Array(side * side * directions);
+ for (let ray = 0; ray < side * directions; ray++) {
+  const row = Math.floor(ray / directions);
+  const end = (ray + 1) * steps * 6;
+  for (let column = 0; column < side; column++) {
+   const baseX = column * 4 + 2.5 - 128;
+   const receiver = terrain[(258 + 4 * row) * atlasSide + 258 + 4 * column];
+   let horizon = 0;
+   for (let offset = ray * steps * 6; offset < end; offset += 6) {
+    const x = Math.floor(plan[offset] + baseX * plan[offset + 2]) + 384;
+    const y = Math.floor(plan[offset + 1]) + 384;
+    if (x < 0 || y < 0 || x >= atlasSide || y >= atlasSide) {
+     horizon = NaN;
+     break;
+    }
+    const height = terrain[(plan[offset + 5] * atlasSide + y) * atlasSide + x];
+    const rise = ((height - receiver) / (radius + height) - plan[offset + 4]) * plan[offset + 3];
+    horizon = Math.max(horizon, rise);
+   }
+   out[ray * side + column] = Math.atan(horizon) * 180 / Math.PI;
+  }
+ }
+ return out;
+}
+
+async function gpuBenchmark(device, data, cpu) {
+ const {directions, steps, distances, terrain, levels} = data;
+ const size = cpu.horizons.byteLength;
+ const use = GPUBufferUsage;
+ const buffers = [];
+ function buffer(bytes, usage, initial) {
+  const out = device.createBuffer({size:bytes, usage:usage | (initial ? use.COPY_DST : 0)});
+  buffers.push(out);
+  if (initial) device.queue.writeBuffer(out, 0, initial);
+  return out;
+ }
+ const stopSetup = performance.now();
+ try {
+  const shader = device.createShaderModule({code:shadingWGSL});
+  const diagnostics = await shader.getCompilationInfo();
+  const errors = diagnostics.messages.filter(message => message.type === 'error');
+  if (errors.length) throw Error(errors.map(message => message.lineNum + ': ' + message.message).join('\n'));
+  const [planner, scanner] = await Promise.all(['planRays','scanHorizons'].map(entryPoint =>
+   device.createComputePipelineAsync({layout:'auto', compute:{module:shader,entryPoint}})));
+  const settings = buffer(16, use.UNIFORM, new Uint32Array([directions,steps,levels,0]));
+  const schedule = buffer(distances.byteLength, use.STORAGE, distances);
+  const atlas = buffer(terrain.byteLength, use.STORAGE, terrain);
+  const plan = buffer(cpu.plan.byteLength, use.STORAGE, cpu.plan);
+  const gpuPlan = buffer(cpu.plan.byteLength, use.STORAGE);
+  const output = buffer(size, use.STORAGE | use.COPY_SRC);
+  const readback = buffer(size, use.COPY_DST | use.MAP_READ);
+
+  const group = (pipeline, bindings) => device.createBindGroup({
+   layout:pipeline.getBindGroupLayout(0),
+   entries:bindings.map(([binding,buffer]) => ({binding,resource:{buffer}}))
+  });
+  const planGroup = group(planner, [[0,settings],[1,schedule],[2,gpuPlan]]);
+  const scanGroups = [plan,gpuPlan].map(rays => group(scanner, [[0,settings],[2,rays],[3,atlas],[4,output]]));
+  await device.queue.onSubmittedWorkDone();
+  const setupMs = performance.now() - stopSetup;
+
+  async function run(includePlanning) {
+   const start = performance.now();
+   const commands = device.createCommandEncoder();
+   if (includePlanning) {
+    const pass = commands.beginComputePass();
+    pass.setPipeline(planner);
+    pass.setBindGroup(0,planGroup);
+    pass.dispatchWorkgroups(Math.ceil(side * directions * steps / 64));
+    pass.end();
+   }
+   const pass = commands.beginComputePass();
+   pass.setPipeline(scanner);
+   pass.setBindGroup(0,scanGroups[Number(includePlanning)]);
+   pass.dispatchWorkgroups(Math.ceil(side * side * directions / 64));
+   pass.end();
+   commands.copyBufferToBuffer(output,0,readback,0,size);
+   device.queue.submit([commands.finish()]);
+   await readback.mapAsync(GPUMapMode.READ);
+   const horizons = new Float32Array(readback.getMappedRange()).slice();
+   readback.unmap();
+   return {ms:performance.now() - start,horizons};
+  }
+
+  const coldScan = await run(false), coldCombined = await run(true);
+  const runs = [[],[]];
+  for (let i = 0; i < iterations; i++) {
+   const order = i % 2 ? [true,false] : [false,true];
+   for (const combined of order) runs[Number(combined)].push(await run(combined));
+  }
+  return {
+   setupMs,
+   residentUploadBytes:terrain.byteLength,
+   cpuPlanUploadBytes:cpu.plan.byteLength,
+   horizonReadbackBytes:size,
+   coldDispatchMs:[coldScan.ms,coldCombined.ms],
+   scan:summarize(runs[0].map(result => result.ms)),
+   combined:summarize(runs[1].map(result => result.ms)),
+   accuracy:runs.map(results => compare(cpu.horizons, results.at(-1).horizons))
+  };
+ } finally {
+  for (const item of buffers) item.destroy();
+ }
+}
+
+function summarize(values) {
+ const sorted = [...values].sort((a,b) => a - b);
+ return {median:sorted[Math.floor(sorted.length / 2)],min:sorted[0],max:sorted.at(-1),samples:values};
+}
+
+function compare(cpu, gpu) {
+ const errors = [];
+ let nonfinite = 0, outsideAtlas = 0;
+ for (let i = 0; i < cpu.length; i++) {
+  if (gpu[i] === -999) outsideAtlas++;
+  else if (!Number.isFinite(cpu[i]) || !Number.isFinite(gpu[i])) nonfinite++;
+  else errors.push(Math.abs(cpu[i] - gpu[i]));
+ }
+ errors.sort((a,b)=>a-b);
+ return {compared:errors.length,outsideAtlas,nonfinite,
+  p95Degrees:errors[Math.floor(.95 * (errors.length - 1))] ?? null,
+  maxDegrees:errors.at(-1) ?? null,
+  aboveQuarterDegree:errors.filter(error => error > .25).length};
+}
+
+const paint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve,0)));
+function show(result) {
+ const rows = [
+  ['CPU plan + scan',result.cpu.total],
+  ...(result.gpu ? [['GPU scan, plan already uploaded',result.gpu.scan],['GPU plan + scan',result.gpu.combined]] : [])
+ ];
+ $('timings').replaceChildren(...rows.map(([name,time]) => {
+  const tr = document.createElement('tr');
+  for (const value of [name,time.median.toFixed(1)+' ms',time.min.toFixed(1)+' ms',time.max.toFixed(1)+' ms']) {
+   const cell = tr.insertCell(); cell.textContent = value;
+  }
+  return tr;
+ }));
+ $('accuracy').textContent = result.gpu ? result.gpu.accuracy.map((value,i) =>
+  (i ? 'GPU plan + scan' : 'GPU scan') + ' · 95th-percentile horizon difference ' +
+  (value.p95Degrees === null ? 'unavailable' : value.p95Degrees.toFixed(3) + '°') +
+  ' · above 0.25°: ' + value.aboveQuarterDegree + ' · invalid: ' + (value.nonfinite+value.outsideAtlas)
+ ).join(' | ') : result.gpuError;
+ $('report').textContent = JSON.stringify(result,null,2);
+ $('results').hidden = false;
+ $('save').disabled = false;
+}
+
+$('run').onclick = async () => {
+ $('run').disabled = $('save').disabled = true;
+ $('results').hidden = true;
+ $('status').textContent = 'Building the synthetic terrain…';
+ let device;
+ try {
+  await paint();
+  const degrees = Number($('spacing').value);
+  const data = workload(degrees), discarded = cpuPlan(data);
+  cpuScan(data,discarded);
+  $('status').textContent = 'Measuring CPU planning and tracing…';
+  await paint();
+  const planTimes = [], scanTimes = [], totals = [];
+  let plan, horizons;
+  for (let i = 0; i < iterations; i++) {
+   const start = performance.now();
+   plan = cpuPlan(data);
+   const planned = performance.now();
+   horizons = cpuScan(data,plan);
+   const finished = performance.now();
+   planTimes.push(planned - start);
+   scanTimes.push(finished - planned);
+   totals.push(finished - start);
+   await paint();
+  }
+  report = {
+   version:1, date:new Date().toISOString(), userAgent:navigator.userAgent,
+   devicePixelRatio, secureContext:isSecureContext,
+   degrees, iterations, grid:side, directions:data.directions,
+   distancesPerRay:data.steps, elevationLevels:data.levels,
+   terrainChecksPerTile:side ** 2 * data.steps * data.directions,
+   cpu:{total:summarize(totals),plan:summarize(planTimes),scan:summarize(scanTimes),
+    nonfinite:horizons.filter(value => !Number.isFinite(value)).length}
+  };
+  $('status').textContent = 'Measuring WebGPU dispatch and readback…';
+  await paint();
+  try {
+   if (!navigator.gpu) throw Error('WebGPU is unavailable. Try Safari over HTTPS or localhost.');
+   const adapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+   if (!adapter) throw Error('Safari did not return a WebGPU adapter.');
+   const info = adapter.info;
+   report.adapter = info ? {vendor:info.vendor,architecture:info.architecture,device:info.device,
+    description:info.description,isFallbackAdapter:info.isFallbackAdapter} : null;
+   device = await adapter.requestDevice();
+   device.pushErrorScope('validation');
+   try {
+    report.gpu = await gpuBenchmark(device,data,{plan,horizons});
+   } finally {
+    const error = await device.popErrorScope();
+    if (error) throw Error(error.message);
+   }
+  } catch (error) {
+   delete report.gpu;
+   report.gpuError = error.message;
+  }
+  show(report);
+  $('status').textContent = report.gpu ? 'Complete. Download the JSON report to share the timings.' : 'CPU benchmark complete.';
+ } catch (error) {
+  $('status').textContent = 'Benchmark failed. ' + error.message;
+ } finally {
+  device?.destroy();
+  $('run').disabled = false;
+ }
+};
+
+$('save').onclick = () => {
+ const uri = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+ const link = document.createElement('a');
+ link.href = uri;
+ link.download = 'frostmapper-webgpu-' + report.degrees + '-degrees.json';
+ link.click();
+ setTimeout(() => URL.revokeObjectURL(uri),1000);
+};
+</script>
+</html>
