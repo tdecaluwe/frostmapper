@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=layer-menus-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=toolbar-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -16,7 +16,7 @@ import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=canvas-memory-v1'
 const baseSource=createOpenTopoMap()
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[new TileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})],view:createMapView('EPSG:3857',[10,50],4)})
-attachNavigation(map)
+const navigation = attachNavigation(map)
 enableTileLoadingWhileInteracting(map)
 trackReprojectedTiles(map)
 const contourReprojection=new ContourReprojection(map,{steps:4})
@@ -53,8 +53,8 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=planner-v1'
-new RoutePlanner(map)
+import {RoutePlanner} from './map/planner/editor.js?v=toolbar-v1'
+new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-cull-v1'
 addSteepnessLayer(map,contourReprojection)

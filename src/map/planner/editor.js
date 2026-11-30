@@ -41,7 +41,9 @@ function button(text, action) {
 }
 
 export class RoutePlanner {
- constructor(map) {
+ constructor(map, {routeActionsTarget = document.body, setRouteEditing = () => {}} = {}) {
+  this.routeActionsTarget = routeActionsTarget
+  this.setRouteEditing = setRouteEditing
   this.map = map
   this.points = []
   this.paths = []
@@ -149,9 +151,19 @@ export class RoutePlanner {
   this.redoButton = button('Redo', () => this.restore(this.redoStack, this.undoStack))
   this.status = element('small')
   this.status.setAttribute('role', 'status')
-  const done = button('Done', () => this.setEditing(false))
+  const done = button('Done', () => {
+   this.setEditing(false)
+   if (this.editButton.closest('details')?.open) this.editButton.focus()
+   else this.map.getTargetElement()?.focus({preventScroll: true})
+  })
+  for (const [control, icon] of [[this.undoButton, '↶'], [this.redoButton, '↷'], [done, '✓']]) {
+   control.title = control.textContent
+   control.setAttribute('aria-label', control.title)
+   control.textContent = icon
+  }
+  this.status.className = 'route-planner-status'
   this.toolbar.append(this.undoButton, this.redoButton, done, this.status)
-  document.body.append(this.toolbar)
+  this.routeActionsTarget.append(this.toolbar)
   this.setEditing(false)
  }
  setEditing(editing) {
@@ -160,6 +172,7 @@ export class RoutePlanner {
   this.editButton.textContent = editing ? 'Finish editing' : this.points.length ? 'Edit route' : 'Plan a route'
   this.options.hidden = !editing
   this.toolbar.hidden = !editing
+  this.setRouteEditing(editing)
   if (editing) this.editButton.closest('details')?.removeAttribute('open')
   this.updateHistory()
   this.updateStatus()

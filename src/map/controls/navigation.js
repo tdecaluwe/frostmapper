@@ -4,16 +4,60 @@ import Attribution from 'ol/control/Attribution.js'
 import {StorageUsageControl} from './storage-usage.js?v=offline-v4'
 import {attachLayerMenus} from './layer-menus.js?v=layer-menus-v1'
 
-export function attachNavigation(map){
- const target=document.querySelector('#navigation')
+export function attachNavigation(map) {
+ const toolbar = document.querySelector('#navigation')
+ const mapControls = document.querySelector('#map-controls') ?? document.createElement('div')
+ if (!mapControls.isConnected) {
+  mapControls.id = 'map-controls'
+  document.body.append(mapControls)
+ }
+
+ const viewing = document.createElement('div')
+ viewing.className = 'toolbar-viewing'
+ viewing.setAttribute('role', 'group')
+ viewing.setAttribute('aria-label', 'Viewing controls')
+ const editing = document.createElement('div')
+ editing.className = 'toolbar-editing'
+ editing.hidden = true
+ toolbar.prepend(document.querySelector('aside'))
+ toolbar.append(viewing, editing)
+
  map.getControls().clear()
- target.prepend(document.querySelector('aside'))
- const attribution=new Attribution({target,collapsible:true,collapsed:true,label:'©',collapseLabel:'©',tipLabel:'Map credits'});map.addControl(attribution)
- map.addControl(new Rotate({target,autoHide:false,label:'↑',tipLabel:'Reset rotation to north'}))
- map.addControl(new Zoom({target}))
- // Opening a layer menu closes the cache overview, and the other way round.
- let storage=null
- const menus=attachLayerMenus(()=>{if(storage?.opened)storage.close(false)})
- storage=new StorageUsageControl({target,map,onOpen:()=>{menus.close();attribution.setCollapsed(true)}})
- for(const button of target.querySelectorAll('button'))button.setAttribute('aria-label',button.title)
+ map.addControl(new Rotate({target: mapControls, autoHide: false, label: '↑', tipLabel: 'Reset rotation to north'}))
+ map.addControl(new Zoom({target: mapControls}))
+ const attribution = new Attribution({
+  target: viewing, collapsible: true, collapsed: true, label: '©', collapseLabel: '©', tipLabel: 'Map credits',
+ })
+
+ const menus = attachLayerMenus(() => {
+  if (storage.opened) storage.close(false)
+  attribution.setCollapsed(true)
+ })
+ const storage = new StorageUsageControl({
+  target: viewing, map, onOpen: () => {
+   menus.close()
+   attribution.setCollapsed(true)
+  },
+ })
+ map.addControl(attribution)
+ attribution.element.querySelector('button').addEventListener('click', () => {
+  if (attribution.getCollapsed()) return
+  menus.close()
+  if (storage.opened) storage.close(false)
+ })
+
+ for (const target of [viewing, mapControls]) {
+  for (const button of target.querySelectorAll('button[title]')) button.setAttribute('aria-label', button.title)
+ }
+ return {
+  routeActionsTarget: editing,
+  setRouteEditing(active) {
+   if (active) {
+    if (storage.opened) storage.close(false)
+    attribution.setCollapsed(true)
+   }
+   viewing.hidden = active
+   editing.hidden = !active
+  },
+ }
 }
