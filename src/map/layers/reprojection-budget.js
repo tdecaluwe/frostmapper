@@ -108,7 +108,7 @@ export function guardReprojection(source) {
  if(guardedSources.has(source))return
  guardedSources.add(source)
  const getTile=source.getTile
- function guardedTile(z,x,y,pixelRatio,targetProjection,requestedZoom,areaRatio=MAX_SOURCE_AREA_RATIO,nativeRatio=MAX_NATIVE_SOURCE_AREA_RATIO,selectSourceZoom=null){
+ function guardedTile(z,x,y,pixelRatio,targetProjection,requestedZoom,areaRatio=MAX_SOURCE_AREA_RATIO,nativeRatio=MAX_NATIVE_SOURCE_AREA_RATIO,selectSourceZoom=null,keepTriangle=null){
   const sourceProjection=this.getProjection()
   if(!sourceProjection||!targetProjection||equivalent(sourceProjection,targetProjection))return getTile.call(this,z,x,y,pixelRatio,targetProjection)
   const sourceGrid=this.getTileGridForProjection(sourceProjection)
@@ -131,7 +131,7 @@ export function guardReprojection(source) {
   const maxArea=outputArea*areaRatio
   const owner=this
   let scale=1
-  let currentTriangulation
+  let currentTriangulation,sourceBoxes=null
   const getTriangles=Triangulation.prototype.getTriangles
   // ReprojTile calls getTriangles() immediately before selecting source zoom.
   // Capture only this projection pair and only during this synchronous call.
@@ -143,24 +143,45 @@ export function guardReprojection(source) {
   try{
    // ReprojTile selects the source zoom synchronously, before enumerating tiles.
    sourceGrid.getZForResolution=function(resolution,...args){
+    // Culling (band layers): only triangles touching the caller's pixels are
+    // kept, so the source footprint, its tiles and the drawing shrink with them.
+    if(keepTriangle&&currentTriangulation&&!sourceBoxes){
+     currentTriangulation.triangles_=currentTriangulation.triangles_.filter(triangle=>keepTriangle(triangle.target))
+     sourceBoxes=currentTriangulation.triangles_.map(({source:[a,b,c]})=>[Math.min(a[0],b[0],c[0]),Math.min(a[1],b[1],c[1]),Math.max(a[0],b[0],c[0]),Math.max(a[1],b[1],c[1])])
+    }
     let sourceZ=Number.isInteger(requestedZoom)?Math.max(this.getMinZoom(),Math.min(this.getMaxZoom(),requestedZoom)):original.call(this,resolution,...args)
     const extent=sourceFootprint(owner,sourceProjection,targetProjection,sourceGrid,targetGrid,coord,resolution,currentTriangulation)
     if(extent&&selectSourceZoom){
      const selected=selectSourceZoom(extent,{resolution,sourceZoom:sourceZ})
      if(Number.isInteger(selected))sourceZ=Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),selected))
     }
-    if(!extent)return sourceZ
+    if(!extent){sourceGrid.getZForResolution.lastZoom=sourceZ;return sourceZ}
     for(;sourceZ>=sourceGrid.getMinZoom();sourceZ--){
      const [width,height]=estimateStitchSize(extent,sourceProjection,sourceGrid,sourceZ,stitchRatio)
      // Avoid excessive image loading independently of the stitch budget.
      if(Math.round(width)*Math.round(height)<=outputArea*nativeRatio){
       scale=stitchScale(width,height,maxArea)
+      sourceGrid.getZForResolution.lastZoom=sourceZ
       return sourceZ
      }
     }
     throw BUDGET_EXCEEDED
    }
-   const tile=getTile.call(this,z,x,y,pixelRatio,targetProjection)
+   // Source tiles in the footprint's box but under no kept triangle are skipped.
+   let tile
+   if(keepTriangle){
+    const ownInternal=Object.prototype.hasOwnProperty.call(this,'getTileInternal'),internal=this.getTileInternal,worldWidth=sourceProjection.canWrapX()?getWidth(sourceProjection.getExtent()):0
+    this.getTileInternal=function(tz,tx,ty,...rest){
+     if(sourceBoxes&&tz===sourceGrid.getZForResolution.lastZoom){
+      const e=sourceGrid.getTileCoordExtent([tz,tx,ty])
+      const under=box=>[0,worldWidth,-worldWidth].some(shift=>box[0]<e[2]+shift&&box[2]>e[0]+shift&&box[1]<e[3]&&box[3]>e[1])
+      if(!sourceBoxes.some(under))return null
+     }
+     return internal.call(this,tz,tx,ty,...rest)
+    }
+    try{tile=getTile.call(this,z,x,y,pixelRatio,targetProjection)}
+    finally{if(ownInternal)this.getTileInternal=internal;else delete this.getTileInternal}
+   }else tile=getTile.call(this,z,x,y,pixelRatio,targetProjection)
    // ReprojTile draws the stitch at its own pixel ratio: undo that for the stitch.
    const stitchFactor=scale*stitchRatio/effectiveRatio
    if(stitchFactor!==1 && tile.sourceTileGrid_){
@@ -185,5 +206,5 @@ export function guardReprojection(source) {
  }
  source.getTile=function(z,x,y,pixelRatio,targetProjection){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection)}
  // Reuse the same bounds when a contour band requests a specific source zoom.
- source.getTileAtSourceZoom=function(z,x,y,pixelRatio,targetProjection,sourceZoom,areaRatio,nativeRatio,selectSourceZoom){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection,sourceZoom,areaRatio,nativeRatio,selectSourceZoom)}
+ source.getTileAtSourceZoom=function(z,x,y,pixelRatio,targetProjection,sourceZoom,areaRatio,nativeRatio,selectSourceZoom,keepTriangle){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection,sourceZoom,areaRatio,nativeRatio,selectSourceZoom,keepTriangle)}
 }

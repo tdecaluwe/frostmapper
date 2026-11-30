@@ -7,7 +7,7 @@ import {ContourPlanner} from './contour-planner.js?v=shared-masks-v1'
 import {SourceTileAssembler} from './source-assembler.js?v=canvas-memory-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-tiles-v1'
-import {BandTile} from './band-tile.js?v=band-tiles-v1'
+import {BandTile} from './band-tile.js?v=band-cull-v1'
 import {toSize} from 'ol/size.js'
 
 // Prototype (?bandTiles=1): target tiles assembled band by band in target
@@ -141,11 +141,11 @@ export class ContourReprojection {
    const lookup=manager.zoomSupervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),atlas.minStep??atlas.minQuarter??-80,atlas.maxStep??atlas.maxQuarter??80,steps)
    const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
    const tile=new BandTile([z,x,y],{
-    extent:targetGrid.getTileCoordExtent([z,x,y]),resolution,width:size[0],height:size[1],spans:plan.spans,zoomOf,targetGrid,steps,
+    extent,resolution,width:size[0],height:size[1],spans:plan.spans,zoomOf,
     pixelRatio:this.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,
-    // Ordinary reprojected tiles at a given source zoom (the guard only
-    // replaces OpenLayers' zoom selection).
-    reprojected:(cz,cx,cy,sourceZoom,ratio)=>this.getTileAtSourceZoom(cz,cx,cy,ratio,target,sourceZoom),
+    // An ordinary reprojection of this tile at a given source zoom, culled to
+    // the triangles a band needs (the guard only chooses zoom and triangles).
+    reprojected:(sourceZoom,keepTriangle)=>this.getTileAtSourceZoom(z,x,y,pixelRatio,target,sourceZoom,undefined,undefined,null,keepTriangle),
     onRefresh:()=>manager.map.render()
    },this.tileOptions)
    tile.key=this.getKey();return tile

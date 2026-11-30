@@ -8,7 +8,7 @@ import Style from 'ol/style/Style.js'
 import Stroke from 'ol/style/Stroke.js'
 import Fill from 'ol/style/Fill.js'
 import {transform,fromLonLat} from 'ol/proj.js'
-import {guardReprojection} from './reprojection-budget.js?v=bas-coverage-v1'
+import {guardReprojection} from './reprojection-budget.js?v=band-cull-v1'
 import {ParcelService,parcelDetails,PARCEL_PROJECTION,PARCEL_WMS} from '../cadastre/parcel-service.js?v=cadastre-v1'
 import {ParcelPanel} from '../cadastre/parcel-panel.js?v=cadastre-v1'
 
