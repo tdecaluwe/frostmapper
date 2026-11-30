@@ -1,3 +1,5 @@
+import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v1'
+if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=layer-menus-v1'
@@ -8,10 +10,10 @@ import TileLayer from 'ol/layer/Tile.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=sharp-reproj-v1'
-import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=shared-masks-v1'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=canvas-memory-v1'
+import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=canvas-memory-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
-import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=sharp-reproj-v1'
+import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=canvas-memory-v1'
 const baseSource=createOpenTopoMap()
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[new TileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})],view:createMapView('EPSG:3857',[10,50],4)})
 attachNavigation(map)
@@ -26,11 +28,11 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=sharp-reproj-v1'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=canvas-memory-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=sharp-reproj-v1'
+import {france} from './map/layers/national.js?v=canvas-memory-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=sharp-reproj-v1'
+import {norway} from './map/layers/national.js?v=canvas-memory-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 // Projections that cannot show the current location are greyed out.
@@ -51,7 +53,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=sharp-reproj-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=canvas-memory-v1'
 addSteepnessLayer(map,contourReprojection)
 
 import {addSkiTrek} from './map/layers/ski-trek.js?v=app-state-v1'
@@ -60,7 +62,7 @@ addSkiTrek(map)
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=sharp-reproj-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=sharp-reproj-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=canvas-memory-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=sharp-reproj-v1'

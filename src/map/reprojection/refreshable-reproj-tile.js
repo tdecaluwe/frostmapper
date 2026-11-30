@@ -12,7 +12,7 @@ export function RefreshableReprojection(Base){
    super(...args)
    this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null
    this.dependencyChanged=()=>{this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
-   for(const {tile} of this.dependencies)tile.addEventListener('change',this.dependencyChanged)
+   for(const {tile} of this.dependencies){tile.addEventListener('change',this.dependencyChanged);tile.retain?.()}
   }
   attachRefreshQueue(queue){this.refreshQueue=queue;this.refreshGeneration=queue.generation}
   reproject_(){
@@ -56,7 +56,7 @@ export function RefreshableReprojection(Base){
    this.canvas_=this.publishedImage;this.preparedVersion=this.publishedVersion
   }
   release(){
-   for(const {tile} of this.dependencies)tile.removeEventListener('change',this.dependencyChanged)
+   for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.()}
    this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[]
    super.release();this.publishedImage=null
   }

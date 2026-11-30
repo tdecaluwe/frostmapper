@@ -43,13 +43,14 @@ function eachBandSpan(spans,callback){
 // be in use by a ReprojTile or another assembled source tile.
 class TilePool {
  constructor(limit){this.limit=limit;this.entries=new Map()}
+ // Pooled assembled tiles are retained while pooled (see AssembledZoomTile).
  get(key,create){
-  if(this.entries.has(key)){const value=this.entries.get(key);this.entries.delete(key);if(value.getState()!==TileState.ERROR){this.entries.set(key,value);return value}}
-  const value=create();this.entries.set(key,value)
-  if(this.entries.size>this.limit)this.entries.delete(this.entries.keys().next().value)
+  if(this.entries.has(key)){const value=this.entries.get(key);this.entries.delete(key);if(value.getState()!==TileState.ERROR){this.entries.set(key,value);return value}value.drop?.()}
+  const value=create();value.retain?.();this.entries.set(key,value)
+  if(this.entries.size>this.limit){const oldest=this.entries.keys().next().value;this.entries.get(oldest).drop?.();this.entries.delete(oldest)}
   return value
  }
- clear(){this.entries.clear()}
+ clear(){for(const value of this.entries.values())value.drop?.();this.entries.clear()}
 }
 
 const spanIdentities=new WeakMap()
@@ -64,6 +65,13 @@ export class AssembledZoomTile extends Tile {
   super(coord,TileState.IDLE,options);this.progressive=progressive;this.reload=reload;this.retryDelays=retryDelays;this.retries=0;this.retryTimer=null;this.retrying=false;this.parents=parents;this.spans=spans;this.extent=extent;this.grid=grid;this.width=width;this.height=height;this.canvas=null;this.listeners=[];this.fallback=fallback;this.initialZoom=initialZoom;this.baseZoom=Math.min(...[...parents.values()].map(parent=>parent.zoom));this.initiallyComplete=false;this.refinementStarted=false;this.refined=false;this.waitingForFirstImage=false
  }
  getImage(){return this.canvas}
+ // Owners (the pool, and each reprojected tile using this one) retain it; the
+ // last drop frees the canvas at once. Canvases left to garbage collection
+ // count against iOS Safari's total canvas memory limit until collected, and
+ // past that limit new canvases are not drawn (blank, stale or garbage tiles).
+ retain(){this.references=(this.references??0)+1}
+ drop(){if(--this.references<=0)this.free()}
+ free(){if(this.canvas){this.canvas.width=0;this.canvas.height=0;this.canvas=null}this.release()}
  load(){
   if(this.state!==TileState.IDLE)return
   this.state=TileState.LOADING;this.changed()
@@ -151,8 +159,11 @@ export class AssembledZoomTile extends Tile {
   this.update()
  }
  render(loaded){
-  const canvas=document.createElement('canvas');canvas.width=this.width;canvas.height=this.height
+  // Re-renders (refinement, retries) reuse the tile's canvas.
+  const canvas=this.canvas??document.createElement('canvas')
+  if(canvas.width!==this.width||canvas.height!==this.height){canvas.width=this.width;canvas.height=this.height}
   const ctx=canvas.getContext('2d'),[left,bottom,right,top]=this.extent
+  ctx.clearRect(0,0,this.width,this.height)
   ctx.imageSmoothingEnabled=this.interpolate
   const draw=(zoom,{tile,coord},masked)=>{
    if(tile.getState()!==TileState.LOADED)return
@@ -177,7 +188,7 @@ export class AssembledZoomTile extends Tile {
   for(const parent of ordered)if(parent.zoom!==ordered[0].zoom)draw(parent.zoom,parent,true)
   this.canvas=canvas
  }
- release(){clearTimeout(this.retryTimer);this.retryTimer=null;this.reload=null;this.unlisten();this.parents.clear();this.canvas=null;super.release()}
+ release(){clearTimeout(this.retryTimer);this.retryTimer=null;this.reload=null;this.unlisten();this.parents.clear();super.release()}
 }
 
 // Compatibility for consumers of the earlier source assembler prototype.

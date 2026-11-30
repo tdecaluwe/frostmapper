@@ -5,7 +5,7 @@ import XYZ from 'ol/source/XYZ.js'
 import WMTS,{optionsFromCapabilities} from 'ol/source/WMTS.js'
 import WMTSCapabilities from 'ol/format/WMTSCapabilities.js'
 import WMTSTileGrid from 'ol/tilegrid/WMTS.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=sharp-reproj-v1'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=canvas-memory-v1'
 import {clipLayer,restrictTileRequests} from './clip.js?v=offline-v4'
 export function nationalLayer(map,{name,border,source,contourReprojection,offlineExtraUrls=[]}){const layer=new TileLayer({properties:{storageLabel:name,offlineExtraUrls},visible:false,preload:2,cacheSize:16384});map.addLayer(layer);const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';label.append(input,` ${name}`);layerMenu('map').append(label);input.disabled=true;Promise.all([clipLayer(map,layer,new URL(`../../../data/${border}.geojson`,import.meta.url)),source()]).then(([data,s])=>{layer.set('tileCoverage',restrictTileRequests(s,data));if(contourReprojection)s.configureZoomBands(contourReprojection);layer.setSource(s);input.disabled=false;input.checked=true;layer.setVisible(true);persistToggle(`layer:${name}`,input,{layer})}).catch(e=>{label.title=`Layer unavailable: ${e.message}`;console.error(name,e)});input.addEventListener('change',()=>layer.setVisible(input.checked))}
 export const SWISS_CAPABILITIES='https://wmts.geo.admin.ch/EPSG/3857/1.0.0/WMTSCapabilities.xml'

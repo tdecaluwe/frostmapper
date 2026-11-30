@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=sharp-reproj-v1'
+import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=canvas-memory-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
@@ -12,7 +12,7 @@ import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1
 // into the view never upscales. The source zoom does not depend on any of
 // this, and the stitch of source images stays at their own resolution
 // (layers/reprojection-budget.js), so only the output canvas grows.
-export const MAX_REPROJECTION_PIXEL_RATIO=4.5
+export const MAX_REPROJECTION_PIXEL_RATIO=3
 /** The view resolution of the current frame (set by the map, see app.js). */
 export const reprojectionView={resolution:NaN}
 export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
