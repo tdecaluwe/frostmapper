@@ -55,7 +55,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=sqrt-elevation-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=terrain-routing-v1'
 new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-default-v1'

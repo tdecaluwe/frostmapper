@@ -1,4 +1,4 @@
-import {doublingGrade, steepnessSurcharge} from './cost.js?v=route-cost-v1'
+import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=terrain-routing-v1'
 
 const R = 6371008.8
 const RAD = Math.PI / 180
@@ -29,7 +29,7 @@ export function directLeg(a, b, steps = 32) {
  const points = Array.from({length: steps + 1}, (_, i) => offset(angle * i / steps, bearing))
  points[0] = a
  points[steps] = b
- return {points, length: angle * R, offset}
+ return {points, length: angle * R, at: t => offset(angle * t, bearing), offset}
 }
 
 export function makeCorridor(a, b) {
@@ -91,7 +91,7 @@ export function findLeg(corridor, heights, grades, weights) {
  const {nodes, rows, columns, start, end} = corridor
  if (!Number.isFinite(heights[start]) || !Number.isFinite(heights[end])) return null
 
- const trackThreshold = doublingGrade(weights.track)
+ const travelCost = distanceCost(weights)
  const terrainThreshold = doublingGrade(weights.terrain)
  const terrain = !weights.traverse && weights.terrain > 0
  let nodePenalties
@@ -126,8 +126,7 @@ export function findLeg(corridor, heights, grades, weights) {
    const change = Math.abs(heights[next] - heights[index])
    const edge = weights.traverse
     ? distance * averagePenalty
-    : distance * (1 + averagePenalty + steepnessSurcharge(100 * change / distance, trackThreshold))
-       + weights.elevation * change
+    : travelCost(distance, change, averagePenalty)
    const nextCost = cost + edge, nextLength = length + distance
    if (!Number.isFinite(nextCost) || nextCost > costs[next] ||
     (nextCost === costs[next] && nextLength >= lengths[next])) continue

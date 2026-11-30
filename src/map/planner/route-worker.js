@@ -1,5 +1,6 @@
 import {elevation} from '../terrain/elevation.js?v=planner-v1'
-import {directLeg, makeCorridor, findLeg} from './routing.js?v=route-cost-v1'
+import {directLeg, makeCorridor, findLeg} from './routing.js?v=terrain-routing-v1'
+import {refineLeg} from './refine-leg.js?v=terrain-routing-v1'
 
 let latest, running = false
 const legs = new Map()
@@ -10,7 +11,7 @@ async function terrain(corridor, cancelled) {
  // Sample at roughly the grid spacing and cap requests to a small region.
  const z = Math.min(15, Math.max(0, Math.ceil(Math.log2(156543 * Math.cos(latitude) / spacing))))
  const size = 256 * 2 ** z, tiles = new Map()
- const samples = nodes.map(([lon, lat]) => {
+ const locate = ([lon, lat], collect = false) => {
   if (Math.abs(lat) > 85.05112878) return null
   const x = ((lon + 180) / 360) * size - 0.5
   const y = Math.max(0, Math.min(size - 1, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5))
@@ -19,11 +20,12 @@ async function terrain(corridor, cancelled) {
    px = (px + size) % size
    py = Math.min(size - 1, py)
    const tx = Math.floor(px / 256), ty = Math.floor(py / 256), key = tx + '/' + ty
-   if (!tiles.has(key)) tiles.set(key, {tx, ty})
+   if (collect && !tiles.has(key)) tiles.set(key, {tx, ty})
    return [tiles.get(key), (py % 256) * 256 + px % 256]
   })
   return {pixels, fx: x - left, fy: y - top, metersPerPixel: 156543.03392804097 * Math.cos(lat * Math.PI / 180) / 2 ** z}
- })
+ }
+ const samples = nodes.map(node => locate(node, true))
  const requests = [...tiles.values()]
  if (requests.length > 64) throw Error('Terrain corridor spans too many tiles. Add an intermediate waypoint.')
  let cursor = 0
@@ -35,18 +37,28 @@ async function terrain(corridor, cancelled) {
  }))
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
- samples.forEach((sample, i) => {
-  if (!sample) return
-  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile.data?.[index])
+ const read = sample => {
+  if (!sample) return null
+  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.[index])
   const {fx, fy, metersPerPixel} = sample
-  heights[i] = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
-  // The two derivatives of the bilinear elevation surface describe terrain
-  // slope independently of the heading of the route.
+  const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+  if (!Number.isFinite(height)) return null
+  // Differentiate the bilinear DEM in both directions for heading-independent slope.
   const dx = (b - a) * (1 - fy) + (d - c) * fy
   const dy = (c - a) * (1 - fx) + (d - b) * fx
-  grades[i] = 100 * Math.hypot(dx, dy) / metersPerPixel
+  return {height, grade: 100 * Math.hypot(dx, dy) / metersPerPixel}
+ }
+ samples.forEach((sample, i) => {
+  const point = read(sample)
+  if (point) {
+   heights[i] = point.height
+   grades[i] = point.grade
+  }
  })
- return {heights, grades}
+ // Score shortcuts inside the downloaded DEM at half-pixel spacing. Take
+ // the smallest local spacing so this remains conservative at high latitude.
+ const pixelSpacing = samples.reduce((min, sample) => sample ? Math.min(min, sample.metersPerPixel) : min, spacing)
+ return {heights, grades, traceSpacing: pixelSpacing / 2, sample: point => read(locate(point))}
 }
 
 async function solve(job) {
@@ -66,8 +78,11 @@ async function solve(job) {
    else {
     try {
      const corridor = makeCorridor(a, b)
-     const {heights, grades} = await terrain(corridor, cancelled)
-     if (!cancelled()) result = findLeg(corridor, heights, grades, weights)
+     const field = await terrain(corridor, cancelled)
+     if (!cancelled()) {
+      const rough = findLeg(corridor, field.heights, field.grades, weights)
+      if (rough) result = refineLeg(rough, field, corridor, weights)
+     }
     } catch {}
    }
    if (result && !cancelled()) {

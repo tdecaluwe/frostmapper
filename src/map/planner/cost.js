@@ -26,3 +26,12 @@ export function steepnessSurcharge(percentGrade, threshold) {
 export function isDirect(cost) {
  return !cost.traverse && cost.elevation === 0 && cost.track === 0 && cost.terrain === 0
 }
+
+// Track grade uses height change along the leg. Terrain surcharge uses the
+// full ground slope, regardless of the direction of travel.
+export function distanceCost(weights) {
+ const trackThreshold = doublingGrade(weights.track)
+ return (distance, absoluteChange, terrainSurcharge) =>
+  distance * (1 + terrainSurcharge + steepnessSurcharge(100 * absoluteChange / distance, trackThreshold))
+   + weights.elevation * absoluteChange
+}
