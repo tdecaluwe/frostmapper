@@ -60,24 +60,24 @@ new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=winter-sun-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=seasonal-detail-v1'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=seasonal-inspect-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v5'
 addDistortionLayer(map)
 
-import {addSkiTrek} from './map/layers/ski-trek.js?v=app-state-v1'
+import {addSkiTrek} from './map/layers/ski-trek.js?v=seasonal-inspect-v1'
 addSkiTrek(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=band-default-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=band-atlas-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=seasonal-inspect-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=band-default-v1'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=seasonal-inspect-v1'
 const cadastre=addCadastreLayer(map)
 
-import {addPropertyListings} from './map/layers/properties.js?v=finn-abroad-v1'
+import {addPropertyListings} from './map/layers/properties.js?v=seasonal-inspect-v1'
 addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

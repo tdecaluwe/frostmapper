@@ -1,13 +1,16 @@
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import TileState from 'ol/TileState.js'
+import {transform} from 'ol/proj.js'
+import {calculateSourceResolution} from 'ol/reproj.js'
+import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=winter-sun-v1'
 import {SUN_BANDS} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
 import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-detail-v1'
-import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=seasonal-detail-v1'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=seasonal-inspect-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
@@ -51,7 +54,7 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
  const tiles=requiresGpu?seasonalTiles(unavailable,errorStatus):
   new TerrainTiles(new URL('../terrain/winter-sun-worker.js?v=seasonal-gpu-v1',import.meta.url),errorStatus)
  const source=new (ZoomBandSource(XYZ))({
-  projection:'EPSG:3857',url:`${id}://{z}/{x}/{y}`,maxZoom:14,wrapX:true,transition:0,interpolate:false,
+  projection:'EPSG:3857',url:`${id}://{z}/{x}/{y}`,maxZoom:14,wrapX:true,transition:0,interpolate:requiresGpu,
   tileLoadFunction:tile=>tiles.load(tile),
   attributions:'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen / AWS Terrain Tiles</a> · Norway: © Kartverket'
  })
@@ -64,42 +67,115 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
   layer.setVisible(toggle.checked);legend.hidden=!toggle.checked
  })
  persistToggle(`layer:${id}`,toggle,{layer})
- if(requiresGpu&&!navigator.gpu)unavailable(new WebGpuUnavailable('WebGPU is required for this layer.'))
+ if(requiresGpu){
+  inspectSeasonalLoss(map,layer,source,tiles)
+  if(!navigator.gpu)unavailable(new WebGpuUnavailable('WebGPU is required for this layer.'))
+ }
  return layer
+}
+
+function inspectSeasonalLoss(map,layer,source,tiles){
+ const root=document.createElement('section'),title=document.createElement('h3'),readout=document.createElement('p')
+ root.className='seasonal-sun-details'
+ root.hidden=true
+ title.textContent='Dark-season sun loss'
+ readout.setAttribute('role','status')
+ root.append(title,readout)
+ const percent=new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:1})
+ let generation=0
+ const close=()=>{generation++;root.hidden=true}
+ layer.on('change:visible',()=>{if(!layer.getVisible())close()})
+ map.on('change:view',close)
+ registerMapInspection(map,{root,close,inspect:event=>{
+  if(!layer.getVisible())return false
+  root.hidden=false
+  readout.textContent='Reading seasonal sun loss…'
+  const id=++generation
+  sampleSeasonalLoss(map,source,tiles,event.coordinate).then(value=>{
+   if(id!==generation)return
+   if(Number.isFinite(value)&&value>=0){
+    readout.textContent=percent.format(value)+' of potential direct sunlight blocked by terrain. '+
+     percent.format(1-value)+' remains from autumn to spring equinox.'
+   }else readout.textContent='Seasonal sun loss is unavailable at this location.'
+  }).catch(()=>{
+   if(id===generation)readout.textContent='Seasonal sun loss is unavailable at this location.'
+  })
+  return true
+ }})
+}
+
+async function sampleSeasonalLoss(map,source,tiles,coordinate){
+ const view=map.getView(),projection=source.getProjection(),grid=source.getTileGrid()
+ const point=transform(coordinate.slice(),view.getProjection(),projection)
+ const [west,south,east,north]=grid.getExtent(),width=east-west
+ if(!point.every(Number.isFinite)||point[1]<=south||point[1]>north)return NaN
+ point[0]=west+((point[0]-west)%width+width)%width
+ const resolution=calculateSourceResolution(projection,view.getProjection(),coordinate,view.getResolution())
+ if(!Number.isFinite(resolution)||resolution<=0)return NaN
+ const tileCoord=grid.getTileCoordForCoordAndZ(point,grid.getZForResolution(resolution,source.zDirection))
+ const [x0,y0,x1,y1]=grid.getTileCoordExtent(tileCoord),size=SEASONAL_TILE_SIZE
+ const column=Math.max(0,Math.min(size-1,Math.floor((point[0]-x0)/(x1-x0)*size)))
+ const row=Math.max(0,Math.min(size-1,Math.floor((y1-point[1])/(y1-y0)*size)))
+ const samples=await tiles.samples(...tileCoord)
+ return samples[row*size+column]
 }
 
 function seasonalTiles(onUnavailable,onTerrainError){
  let queue=Promise.resolve(), renderer, failed=false
+ const cache=new Map(),pending=new Map()
  function disable(error){
   if(failed)return
   failed=true
   onUnavailable(error)
  }
- return {load(tile){
-  queue=queue.then(async()=>{
-   if(failed){tile.setState(TileState.ERROR);return}
+
+ function samples(z,x,y){
+  const n=2**z
+  x=((x%n)+n)%n
+  const key=[z,x,y].join('/')
+  if(cache.has(key)){
+   const values=cache.get(key)
+   cache.delete(key);cache.set(key,values)
+   return Promise.resolve(values)
+  }
+  if(pending.has(key))return pending.get(key)
+  const next=queue.then(async()=>{
+   if(failed)throw new WebGpuUnavailable('WebGPU is unavailable.')
    try{
     renderer??=await createSeasonalGpu(disable)
-    const samples=await renderer(...tile.getTileCoord())
-    const preview=new OffscreenCanvas(SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE)
-    preview.getContext('2d').putImageData(new ImageData(paintSeasonalLoss(samples),SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE),0,0)
-    const output=new OffscreenCanvas(256,256),ctx=output.getContext('2d')
-    ctx.imageSmoothingEnabled=false
-    ctx.drawImage(preview,0,0,256,256)
-    const image=tile.getImage(),url=URL.createObjectURL(await output.convertToBlob({type:'image/png'}))
-    const clean=()=>{
-     URL.revokeObjectURL(url)
-     image.removeEventListener('load',clean)
-     image.removeEventListener('error',clean)
-    }
-    image.addEventListener('load',clean)
-    image.addEventListener('error',clean)
-    image.src=url
+    const values=await renderer(z,x,y)
+    cache.set(key,values)
+    if(cache.size>128)cache.delete(cache.keys().next().value)
+    return values
    }catch(error){
-    tile.setState(TileState.ERROR)
     if(error instanceof WebGpuUnavailable)disable(error)
-    else onTerrainError(error.message)
+    throw error
    }
-  })
+  }).finally(()=>pending.delete(key))
+  pending.set(key,next)
+  queue=next.catch(()=>{})
+  return next
+ }
+
+ return {samples,async load(tile){
+  try{
+   const values=await samples(...tile.getTileCoord())
+   const preview=new OffscreenCanvas(SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE)
+   preview.getContext('2d').putImageData(new ImageData(paintSeasonalLoss(values),SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE),0,0)
+   const output=new OffscreenCanvas(256,256),ctx=output.getContext('2d')
+   ctx.drawImage(preview,0,0,256,256)
+   const image=tile.getImage(),url=URL.createObjectURL(await output.convertToBlob({type:'image/png'}))
+   const clean=()=>{
+    URL.revokeObjectURL(url)
+    image.removeEventListener('load',clean)
+    image.removeEventListener('error',clean)
+   }
+   image.addEventListener('load',clean)
+   image.addEventListener('error',clean)
+   image.src=url
+  }catch(error){
+   tile.setState(TileState.ERROR)
+   if(!(error instanceof WebGpuUnavailable))onTerrainError(error.message)
+  }
  }}
 }

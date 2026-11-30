@@ -10,7 +10,7 @@ const GRID = 6, SLOTS = GRID ** 2, MAX_LEVELS = 15
 const DEM_PIXELS = 256 ** 2, SAMPLES_PER_PASS = SEASONAL_TILE_SIZE * ROWS_PER_PASS, ATLAS_TILES = 64
 const FIELD_BYTES = (MAX_LEVELS * SLOTS + 1) * 4
 const BEARING_ROWS = ROWS_PER_PASS * DIRECTIONS
-const shaderUrl = new URL('./seasonal-horizon.wgsl?v=seasonal-detail-v1', import.meta.url)
+const shaderUrl = new URL('./seasonal-horizon.wgsl?v=seasonal-inspect-v1', import.meta.url)
 const elevation = createElevationLoader({cacheSize:64,maxConcurrent:8})
 const wrap = (value, period) => ((value % period) + period) % period
 
@@ -118,7 +118,7 @@ function renderer(device,{planner,marker,scanner,reducer},onLost) {
   plan = create(bytes,use.STORAGE)
   groups = {
    planner:group(planner,[[0,uniform],[1,schedule],[2,plan],[4,locations],[6,solar],[10,angles]]),
-   marker:group(marker,[[0,uniform],[2,plan],[9,required]]),
+   marker:group(marker,[[0,uniform],[2,plan],[4,locations],[9,required]]),
    scanner:group(scanner,[[0,uniform],[2,plan],[3,atlas],[4,locations],[5,directory],[6,solar],[7,fractions]]),
    reducer:group(reducer,[[7,fractions],[8,output]]),
   }

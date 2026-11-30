@@ -76,4 +76,7 @@ half-degree elevation threshold. They are reused across tiles at the same
 latitude. WebGPU plans terrain rays, finds the Terrarium tiles they cross, and
 computes sunlight loss on a 128×128 grid per tile. The black overlay uses the
 loss fraction as opacity, capped at 80%. Decoded elevation tiles are shared across adjacent
-renders. Terrain resolution and sector sampling can miss narrow ridges.
+renders. Nearby elevations are interpolated between DEM cell centers, including
+across tile boundaries. Tap the map to read the uncapped loss percentage at that
+location in the shared map details panel. Terrain resolution and sector sampling
+can miss narrow ridges.

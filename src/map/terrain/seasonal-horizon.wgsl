@@ -70,38 +70,76 @@ fn planRays(@builtin(global_invocation_id) id: vec3u) {
 fn markTerrain(@builtin(global_invocation_id) id: vec3u) {
  let ray = id.x;
  if (ray >= ROWS_PER_PASS*DIRECTIONS) { return; }
- var previousWest = 0xffffffffu;
- var previousEast = 0xffffffffu;
+ var previous = vec4i(-1);
  for (var step = 0u; step < cfg.steps; step++) {
   let s = plan[ray*cfg.steps+step];
   if (s.inverseScale == 0.0) { break; }
   if (s.inverseScale < 0.0) { continue; }
-  let tileY = i32(floor(s.y/256.0));
-  let west = i32(floor((s.x+1.5*s.inverseScale)/256.0));
-  let east = i32(floor((s.x+255.5*s.inverseScale)/256.0));
-  if (tileY < 0 || tileY >= GRID || west < 0 || east >= GRID) {
+  var minPoint = vec2i(floor(vec2f(s.x+1.5*s.inverseScale,s.y)));
+  var maxPoint = vec2i(floor(vec2f(s.x+255.5*s.inverseScale,s.y)));
+  if (s.level == 0u) {
+   let limits = locations[0].zw;
+   let y = clamp(s.y,limits.x+0.5,limits.y-0.5) - 0.5;
+   minPoint = vec2i(floor(vec2f(s.x+1.5*s.inverseScale-0.5,y)));
+   maxPoint = vec2i(floor(vec2f(s.x+255.5*s.inverseScale-0.5,y)))+vec2i(1);
+   maxPoint.y = min(maxPoint.y,i32(limits.y)-1);
+  }
+  let minTile = vec2i(floor(vec2f(minPoint)/256.0));
+  let maxTile = vec2i(floor(vec2f(maxPoint)/256.0));
+  if (any(minTile<vec2i(0)) || any(maxTile>=vec2i(GRID))) {
    atomicStore(&needed[cfg.levels*SLOTS_PER_LEVEL],1u);
    return;
   }
-  let westSlot = squareSlot(s.level,west,tileY);
-  let eastSlot = squareSlot(s.level,east,tileY);
-  if (westSlot != previousWest) {
-   atomicStore(&needed[westSlot],1u);
-   previousWest = westSlot;
+  let bounds = vec4i(minTile.x,i32(s.level)*GRID+minTile.y,maxTile.x,i32(s.level)*GRID+maxTile.y);
+  if (any(bounds != previous)) {
+   for (var yTile = minTile.y; yTile <= maxTile.y; yTile++) {
+    for (var xTile = minTile.x; xTile <= maxTile.x; xTile++) {
+     atomicStore(&needed[squareSlot(s.level,xTile,yTile)],1u);
+    }
+   }
+   previous = bounds;
   }
-  if (eastSlot != previousEast && eastSlot != westSlot) {
-   atomicStore(&needed[eastSlot],1u);
-  }
-  previousEast = eastSlot;
  }
 }
 
-fn sampleDEM(level: u32, x: f32, y: f32) -> f32 {
- let point = vec2i(floor(vec2f(x,y)));
+fn terrainCell(level: u32, point: vec2i) -> f32 {
  if (any(point < vec2i(0)) || any(point >= vec2i(GRID*256))) { return -99999.0; }
  let tile = directory[squareSlot(level,point.x/256,point.y/256)];
  if (tile < 0) { return -99999.0; }
  return atlas[tile * 65536 + (point.y % 256) * 256 + (point.x % 256)];
+}
+
+// Interpolate the ground at the actual ray coordinate. The stored elevations
+// represent cell centers, including on both sides of an XYZ tile boundary.
+fn sampleDEM(level: u32, x: f32, y: f32) -> f32 {
+ let limits = locations[level].zw;
+ let location = vec2f(x,clamp(y,limits.x+0.5,limits.y-0.5))-vec2f(0.5);
+ let base = vec2i(floor(location));
+ let weight = fract(location);
+ let east = base+vec2i(1,0);
+ let nextY = min(base.y+1,i32(limits.y)-1);
+ var a: f32;
+ var b: f32;
+ var c: f32;
+ var d: f32;
+ let local = base % vec2i(256);
+ if (all(base >= vec2i(0)) && all(base < vec2i(GRID*256)) &&
+     all(local < vec2i(255)) && nextY != base.y) {
+  let tile = directory[squareSlot(level,base.x/256,base.y/256)];
+  if (tile < 0) { return -99999.0; }
+  let start = tile*65536+local.y*256+local.x;
+  a = atlas[start];
+  b = atlas[start+1];
+  c = atlas[start+256];
+  d = atlas[start+257];
+ } else {
+  a = terrainCell(level,base);
+  b = terrainCell(level,east);
+  c = terrainCell(level,vec2i(base.x,nextY));
+  d = terrainCell(level,vec2i(east.x,nextY));
+ }
+ if (min(min(a,b),min(c,d)) < -90000.0) { return -99999.0; }
+ return mix(mix(a,b,weight.x),mix(c,d,weight.x),weight.y);
 }
 
 @compute @workgroup_size(64)
@@ -114,7 +152,7 @@ fn scanHorizons(@builtin(global_invocation_id) id: vec3u) {
  let direction = ray % DIRECTIONS;
  let offset = locations[0].xy;
  let x = f32(2u * col) + 1.5;
- let receiver = sampleDEM(0u,offset.x + x,offset.y + f32(2u * row) + 1.5);
+ let receiver = terrainCell(0u,vec2i(offset+vec2f(x,f32(2u*row)+1.5)));
  if (receiver < -90000.0) { fractions[i] = -1.0; return; }
  let table = (row * DIRECTIONS + direction) * 181u;
  if (solar[table+180u] == 0.0) { fractions[i] = 0.0; return; }
@@ -124,7 +162,13 @@ fn scanHorizons(@builtin(global_invocation_id) id: vec3u) {
   let s = plan[ray * cfg.steps + step];
   if (s.inverseScale == 0.0) { break; }
   if (s.inverseScale < 0.0) { continue; }
-  let sample = sampleDEM(s.level,s.x + x * s.inverseScale,s.y);
+  let sampleX = s.x + x * s.inverseScale;
+  var sample: f32;
+  if (s.level == 0u) {
+   sample = sampleDEM(s.level,sampleX,s.y);
+  } else {
+   sample = terrainCell(s.level,vec2i(floor(vec2f(sampleX,s.y))));
+  }
   if (sample < -90000.0) { missing = true; continue; }
   let height = max(0.0,sample);
   let rise = ((height - max(0.0,receiver)) / (R + height) - s.drop) * s.inverseSin;
