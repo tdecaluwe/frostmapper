@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=layer-menus-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=toolbar-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -13,10 +13,12 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=band-default-v1'
 import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=band-default-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
+import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=band-atlas-v1'
 const baseSource=createOpenTopoMap()
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[new TileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})],view:createMapView('EPSG:3857',[10,50],4)})
-attachNavigation(map)
+handleCancelledTouches(map)
+const navigation = attachNavigation(map)
 enableTileLoadingWhileInteracting(map)
 trackReprojectedTiles(map)
 const contourReprojection=new ContourReprojection(map,{steps:4})
@@ -53,6 +55,9 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
+import {RoutePlanner} from './map/planner/editor.js?v=route-cost-v1'
+new RoutePlanner(map, navigation)
+
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-default-v1'
 addSteepnessLayer(map,contourReprojection)
 
@@ -71,5 +76,5 @@ const snowSeasons=addSnowSeasonLayer(map)
 import {addCadastreLayer} from './map/layers/cadastre.js?v=band-default-v1'
 const cadastre=addCadastreLayer(map)
 
-import {addPropertyListings} from './map/layers/properties.js?v=app-state-v1'
+import {addPropertyListings} from './map/layers/properties.js?v=finn-abroad-v1'
 addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

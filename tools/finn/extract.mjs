@@ -56,7 +56,7 @@ export function featureCoordinates(feature){
 function listingUrl(ad,id){
  try {
   const url = new URL(ad.canonical_url, 'https://www.finn.no')
-  const isAdPage = /^\/realestate\/(?:homes|leisuresale|plots|leisureplots|businesssale|businessplots|project|newbuildings)\/ad[.]html$/.test(url.pathname)
+  const isAdPage = /^\/realestate\/(?:homes|leisuresale|plots|leisureplots|businesssale|businessplots|abroad|project|newbuildings)\/ad[.]html$/.test(url.pathname)
   if (url.origin === 'https://www.finn.no' && !url.username && !url.password && isAdPage && url.searchParams.get('finnkode') === id) return url.href
  } catch {}
  return `https://www.finn.no/realestate/homes/ad.html?finnkode=${id}`
@@ -80,17 +80,24 @@ export function listing(ad,detail=null,previous=null,recovered=null){
  const fromOld=!detailPoint&&!recovered&&Boolean(useOldDetail||!searchPoint&&oldPoint)
  const position=detailPoint?detail.location.position:fromOld?null:ad.coordinates
  const id=String(ad.id),cadastres=detail?.cadastres??[],plotAreaM2=number(detail?.plot?.area??ad.area_plot?.size)
- const p={source:'finn',sourceId:id,url:listingUrl(ad,id),searchCategories:ad.searchCategories??[],
+ const url=listingUrl(ad,id),searchCategories=ad.searchCategories??[]
+ const isAbroad=searchCategories.includes('abroad')||new URL(url).pathname.startsWith('/realestate/abroad/')
+ // FINN's search cards can show a converted NOK amount while overseas
+ // detail pages quote local currency. Read only amounts identified as NOK.
+ const detailPrice=detail?.price
+ const nokDetail=detailPrice?.currency==='NOK'||(!isAbroad&&!detailPrice?.currency)?detailPrice:null
+ const cardNok=price=>price?.currency_code==='NOK'||(!isAbroad&&!price?.currency_code)?price?.amount:null
+ const p={source:'finn',sourceId:id,url,searchCategories,isAbroad,
   title:clean(ad.heading),address:clean(ad.location),propertyType:detail?.propertyType??ad.property_type_description,
   plotAreaM2,plotOwned:detail?.plot?.owned??null,plotMayBeShared:(detail?.propertyType??ad.property_type_description)==='Leilighet'||cadastres.some(c=>c.sectionNumber>0),
   livingAreaM2:number(detail?.size?.usable??ad.area_range?.size_from),bedrooms:number(detail?.bedrooms??ad.number_of_bedrooms),rooms:number(detail?.rooms),builtYear:number(detail?.constructionYear),
-  askingPriceNok:number(detail?.price?.suggestion??ad.price_suggestion?.amount),totalPriceNok:number(detail?.price?.total??ad.price_total?.amount),
+  askingPriceNok:number(nokDetail?.suggestion??cardNok(ad.price_suggestion)),totalPriceNok:number(nokDetail?.total??cardNok(ad.price_total)),
   ownershipType:detail?.ownershipType??ad.owner_type_description,broker:ad.organisation_name??null,localArea:ad.local_area_name??null,
   coordinateAccuracy:recovered?null:position?.accuracy??(fromOld?previous?.properties?.coordinateAccuracy:null)??null,
   locationSource,locationStatus:coordinates?'located':'unavailable',locationEstimated:Boolean(locationSource?.startsWith('kartverket-')),locationRecovered:!searchPoint&&Boolean(coordinates),
-  locationNote:recovered?.note??(fromOld?previous?.properties.locationNote:null)??(detail&&!coordinates?'No reliable FINN pin or unambiguous registry match.':null),locationEvidence:recovered?.evidence??(fromOld?previous?.properties.locationEvidence:null)??null,
+  locationNote:recovered?.note??(fromOld?previous?.properties.locationNote:null)??(detail&&!coordinates?(isAbroad?'FINN did not provide a precise pin.':'No reliable FINN pin or unambiguous registry match.'):null),locationEvidence:recovered?.evidence??(fromOld?previous?.properties.locationEvidence:null)??null,
   postalCode:detail?.location?.postalCode??previous?.properties?.postalCode??null,cadastres,facilities:detail?.facilities??[],energyLabel:detail?.energyLabel??null,
-  floor:number(detail?.floor),annualMunicipalFeesNok:number(detail?.price?.municipalFees),sharedDebtNok:number(detail?.price?.collectiveDebt),
+  floor:number(detail?.floor),annualMunicipalFeesNok:number(nokDetail?.municipalFees),sharedDebtNok:number(nokDetail?.collectiveDebt),
   descriptionLanguage:'en',descriptionKind:'structured-facts-summary',description:null,
   // Keep a short original excerpt and source link, not a mirror of the advert.
   originalExcerpt:clean(detail?.summaryUnsafe).split(/\s+/).slice(0,Math.max(0,25-clean(ad.heading).split(/\s+/).length)).join(' '),

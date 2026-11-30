@@ -11,7 +11,7 @@ import Fill from 'ol/style/Fill.js'
 import Stroke from 'ol/style/Stroke.js'
 import Text from 'ol/style/Text.js'
 import {fromLonLat} from 'ol/proj.js'
-import {PropertyPanel} from '../properties/panel.js?v=snow-incremental-v1'
+import {PropertyPanel} from '../properties/panel.js?v=finn-abroad-v1'
 import {filterProperty,hectaresFromSlider,snowDecision} from '../properties/filters.js?v=property-locations-v1'
 const node=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e}
 export class PropertyListingsLayer{
