@@ -28,31 +28,47 @@ function sampler(view,sourceCode){
  return point=>{const v=field.at(point);return v==null||!Number.isFinite(v)?null:v+offset}
 }
 
+// Colour per quarter zoom (hue per whole zoom, lighter per quarter), packed
+// as little-endian RGBA words; built on demand.
+const colours=new Map()
+function colourOf(q){
+ let c=colours.get(q);if(c!==undefined)return c
+ const zoom=Math.floor(q/STEPS),hue=HUES[((zoom%HUES.length)+HUES.length)%HUES.length],[r,g,b]=hsl(hue,.55,(62+((q%STEPS+STEPS)%STEPS)*5)/100)
+ c=(255<<24|b<<16|g<<8|r)>>>0;colours.set(q,c);return c
+}
+const NONE=-2147483648
+
+// Coloured at CSS-pixel resolution, then scaled to the canvas (smooth field;
+// lines one CSS pixel wide): a ninth of the pixels on 3x screens.
 function render(extent,resolution,pixelRatio,size,projection,sourceCode,readout){
  const [width,height]=size.map(Math.round),canvas=document.createElement('canvas');canvas.width=width;canvas.height=height
- const sample=sampler(projection,sourceCode),step=GRID*pixelRatio,gw=Math.ceil(width/step)+1,gh=Math.ceil(height/step)+1
- const grid=new Float64Array(gw*gh),px=(extent[2]-extent[0])/width,py=(extent[3]-extent[1])/height
- for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const v=sample([extent[0]+i*step*px,extent[3]-j*step*py]);grid[j*gw+i]=v??NaN}
- // Per pixel: bilinear value, quarter index, colour; then lines where the index changes.
- const ctx=canvas.getContext('2d'),image=ctx.createImageData(width,height),data=image.data,quarter=new Int32Array(width*height)
- for(let y=0;y<height;y++){
-  const gy=y/step,j=Math.min(gh-2,Math.floor(gy)),fy=gy-j
-  for(let x=0;x<width;x++){
-   const gx=x/step,i=Math.min(gw-2,Math.floor(gx)),fx=gx-i,a=grid[j*gw+i],b=grid[j*gw+i+1],c=grid[(j+1)*gw+i],d=grid[(j+1)*gw+i+1],o=(y*width+x)
-   const v=(a*(1-fx)+b*fx)*(1-fy)+(c*(1-fx)+d*fx)*fy
-   if(!Number.isFinite(v)){quarter[o]=-2147483648;continue}
-   const q=Math.floor(v*STEPS),zoom=Math.floor(v),hue=HUES[((zoom%HUES.length)+HUES.length)%HUES.length],light=62+((q%STEPS+STEPS)%STEPS)*5
-   quarter[o]=q;const [r,g,bl]=hsl(hue,.55,light/100);data[o*4]=r;data[o*4+1]=g;data[o*4+2]=bl;data[o*4+3]=255
+ const w=Math.max(1,Math.round(width/pixelRatio)),h=Math.max(1,Math.round(height/pixelRatio))
+ const sample=sampler(projection,sourceCode),gw=Math.ceil(w/GRID)+1,gh=Math.ceil(h/GRID)+1
+ const grid=new Float64Array(gw*gh),px=(extent[2]-extent[0])/w,py=(extent[3]-extent[1])/h
+ for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const v=sample([extent[0]+i*GRID*px,extent[3]-j*GRID*py]);grid[j*gw+i]=v??NaN}
+ const small=document.createElement('canvas');small.width=w;small.height=h
+ const sctx=small.getContext('2d'),image=sctx.createImageData(w,h),pixels=new Uint32Array(image.data.buffer),quarter=new Int32Array(w*h)
+ for(let y=0;y<h;y++){
+  const gy=y/GRID,j=Math.min(gh-2,Math.floor(gy)),fy=gy-j,row=j*gw,next=row+gw
+  for(let x=0;x<w;x++){
+   const gx=x/GRID,i=Math.min(gw-2,Math.floor(gx)),fx=gx-i
+   const top=grid[row+i]+(grid[row+i+1]-grid[row+i])*fx,bottom=grid[next+i]+(grid[next+i+1]-grid[next+i])*fx,v=top+(bottom-top)*fy,o=y*w+x
+   if(v!==v){quarter[o]=NONE;continue}
+   const q=Math.floor(v*STEPS);quarter[o]=q;pixels[o]=colourOf(q)
   }
  }
- const line=Math.max(1,Math.round(pixelRatio))
- for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-  const o=y*width+x,q=quarter[o];if(q===-2147483648)continue
-  let edge=0
-  for(const [dx,dy] of [[line,0],[0,line]]){if(x+dx>=width||y+dy>=height)continue;const n=quarter[o+dy*width+dx];if(n!==q&&n!==-2147483648)edge=Math.max(edge,Math.floor(n/STEPS)!==Math.floor(q/STEPS)?2:1)}
-  if(edge){const k=edge===2?.25:.6;data[o*4]*=k;data[o*4+1]*=k;data[o*4+2]*=k}
+ // Lines where the quarter changes: thin per quarter, darker per whole zoom.
+ const data=image.data
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const o=y*w+x,q=quarter[o];if(q===NONE)continue
+  const right=x+1<w?quarter[o+1]:q,below=y+1<h?quarter[o+w]:q
+  const edge=(right!==q&&right!==NONE)||(below!==q&&below!==NONE);if(!edge)continue
+  const whole=(right!==NONE&&Math.floor(right/STEPS)!==Math.floor(q/STEPS))||(below!==NONE&&Math.floor(below/STEPS)!==Math.floor(q/STEPS)),k=whole?.25:.6,p=o*4
+  data[p]*=k;data[p+1]*=k;data[p+2]*=k
  }
- ctx.putImageData(image,0,0)
+ sctx.putImageData(image,0,0)
+ const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=true;ctx.drawImage(small,0,0,width,height)
+ small.width=0;small.height=0
  readout(sample,extent)
  return canvas
 }

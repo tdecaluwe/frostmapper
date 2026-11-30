@@ -56,7 +56,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {addSteepnessLayer} from './map/layers/steepness.js?v=band-cull-v1'
 addSteepnessLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v1'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v2'
 addDistortionLayer(map)
 
 import {addSkiTrek} from './map/layers/ski-trek.js?v=app-state-v1'
