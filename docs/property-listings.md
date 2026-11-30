@@ -7,12 +7,19 @@ embedded images, source state or temporary source files enter Git history.
 
 1. `tools/finn/collect.mjs` collects residential sales, holiday homes,
    residential plots, cabin plots, commercial plots and commercial properties
-   across Norway. The threshold is 10,000 m² of advertised plot area, with
+   across Norway, plus properties for sale abroad. The threshold is 10,000 m² of advertised plot area, with
    no upper limit. The commercial property search ignores the server's area
    parameter, so the collector checks its advertised plot areas locally.
    Listings without a positive advertised plot area are counted separately
    in the search metadata. FINN IDs are deduplicated across categories and
    listings retain their original detail-page URLs.
+   Overseas listings use FINN's advertised pins. Norwegian registry lookup and
+   parcel inspection apply only to domestic listings. Overseas prices shown
+   in NOK use amounts that FINN quotes in NOK. The original advert carries
+   the local-currency price.
+   The standalone new-build and company-sale searches do not honor the plot
+   area filter. The residential search includes projects that meet the
+   threshold.
 2. Each source writes a FeatureCollection into **`properties.d/`**, currently
    `properties.d/finn.geojson`. A future Hemnet adapter uses the same contract;
    Hemnet collection is not implemented in this first FINN version.

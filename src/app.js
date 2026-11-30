@@ -71,5 +71,5 @@ const snowSeasons=addSnowSeasonLayer(map)
 import {addCadastreLayer} from './map/layers/cadastre.js?v=band-cull-v1'
 const cadastre=addCadastreLayer(map)
 
-import {addPropertyListings} from './map/layers/properties.js?v=app-state-v1'
+import {addPropertyListings} from './map/layers/properties.js?v=finn-abroad-v1'
 addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

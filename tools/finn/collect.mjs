@@ -3,8 +3,8 @@ import path from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {searchPage,adDetails,listing,precisePositionCoordinates,featureCoordinates} from './extract.mjs'
 import {resolveLocation} from './locations.mjs'
-const FILTERED_CATEGORIES = ['homes', 'leisuresale', 'plots', 'leisureplots', 'businessplots']
-const INVENTORY_SCHEMA_VERSION = 2
+const FILTERED_CATEGORIES = ['homes', 'leisuresale', 'plots', 'leisureplots', 'businessplots', 'abroad']
+const INVENTORY_SCHEMA_VERSION = 3
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 /** Serial requests, bounded retries, and an independent state cache. */
 export class FinnCollector{
@@ -98,13 +98,13 @@ export class FinnCollector{
   for(const ad of ads){
    const old=this.state[ad.id],stale=!old?.properties.detailFetchedAt||old.properties.listedUpdatedAt!==(Number.isFinite(ad.timestamp)?new Date(ad.timestamp).toISOString():null)||Date.now()-Date.parse(old.properties.detailFetchedAt)>7*86400000
    let feature=listing(ad,null,old)
-   if(old?.properties.detailFetchedAt){const fresh=feature.properties;feature={...feature,properties:{...old.properties,url:fresh.url,searchCategories:fresh.searchCategories,title:fresh.title,askingPriceNok:fresh.askingPriceNok,totalPriceNok:fresh.totalPriceNok,locationSource:fresh.locationSource,locationStatus:fresh.locationStatus,locationEstimated:fresh.locationEstimated,locationRecovered:fresh.locationRecovered,locationNote:fresh.locationNote,locationEvidence:fresh.locationEvidence,coordinateAccuracy:fresh.coordinateAccuracy,locationCheckedAt:fresh.locationCheckedAt}}}
+   if(old?.properties.detailFetchedAt){const fresh=feature.properties;feature={...feature,properties:{...old.properties,url:fresh.url,searchCategories:fresh.searchCategories,isAbroad:fresh.isAbroad,title:fresh.title,askingPriceNok:fresh.askingPriceNok,totalPriceNok:fresh.totalPriceNok,locationSource:fresh.locationSource,locationStatus:fresh.locationStatus,locationEstimated:fresh.locationEstimated,locationRecovered:fresh.locationRecovered,locationNote:fresh.locationNote,locationEvidence:fresh.locationEvidence,coordinateAccuracy:fresh.coordinateAccuracy,locationCheckedAt:fresh.locationCheckedAt}}}
    const needsLocation=!feature.geometry&&(!old?.properties.locationCheckedAt||stale),needsPreview=Boolean(feature.geometry&&feature.properties.imageUrl&&!old?.properties.preview)
    if((needsLocation||stale||needsPreview)&&attempts<this.detailLimit){
     attempts++
     try{
      const detail=adDetails(await (await this.request(feature.properties.url)).text());feature=listing(ad,detail,old)
-     if(!feature.geometry){const recovered=await resolveLocation(detail,async url=>(await this.request(url)).json(),{onError:e=>this.errors.push({id:String(ad.id),message:`Location lookup: ${e.message}`})});feature=listing(ad,detail,old,recovered)}
+     if(!feature.geometry&&!feature.properties.isAbroad){const recovered=await resolveLocation(detail,async url=>(await this.request(url)).json(),{onError:e=>this.errors.push({id:String(ad.id),message:`Location lookup: ${e.message}`})});feature=listing(ad,detail,old,recovered)}
      if(!feature.properties.preview||old?.properties.imageUrl!==feature.properties.imageUrl)feature.properties.preview=await this.preview(feature.properties.imageUrl)
     }catch(e){this.errors.push({id:String(ad.id),message:e.message});console.warn(ad.id,e.message)}
    }
