@@ -59,3 +59,20 @@ refraction, vegetation and buildings. Elevations below sea level are treated
 as zero because the elevation source includes bathymetry. Polar night is shown
 as zero hours, and pixels with missing elevation samples that could affect the
 result are transparent. Coverage follows the Web Mercator latitude limits.
+
+## Dark-season sun loss
+
+The **Dark-season sun loss** layer estimates the percentage of geometric daylight
+that terrain blocks from the local autumn equinox to the spring equinox. It
+weights by daylight hours across the season. Polar-night days contribute zero
+hours, and cloud cover and solar energy are outside the model.
+
+The layer uses the same cross-tile Terrarium grid and Earth curvature as the
+solstice layer. It requires a hardware WebGPU adapter and traces one terrain horizon per two-degree azimuth sector.
+For each latitude, it integrates solar hour angle analytically within each
+sector and integrates solar longitude numerically in 64 steps, weighted for
+Earth's orbital speed. The lookup tables give cumulative daylight below each
+half-degree elevation threshold. They are reused across tiles at the same
+latitude. WebGPU plans terrain rays, finds the Terrarium tiles they cross, and
+computes sunlight loss. Decoded elevation tiles are shared across adjacent
+renders. Terrain resolution and sector sampling can miss narrow ridges.

@@ -1,5 +1,5 @@
-const EARTH_RADIUS = 6371008.8
-const SOLSTICE = 23.44 * Math.PI / 180
+export const EARTH_RADIUS = 6371008.8
+export const SOLSTICE = 23.44 * Math.PI / 180
 const TILE_SIZE = 256
 const OUTPUT_STEP = 4
 export const SUN_TILE_SIZE = TILE_SIZE / OUTPUT_STEP
@@ -42,7 +42,7 @@ export function winterSun(latitude) {
 const wrap = (x, period) => ((x % period) + period) % period
 const terrainHeight = height => Math.max(0, height)
 
-export async function winterSunTile(z, x, y, elevation) {
+export async function terrainRayTile(z, x, y, elevation, sunlight) {
  const tiles = new Map(), world = TILE_SIZE * 2 ** z
  const firstPixel = wrap(x, 2 ** z) * TILE_SIZE + 2.5
  function tile(level, column, row) {
@@ -55,9 +55,9 @@ export async function winterSunTile(z, x, y, elevation) {
   const pixelY = y * TILE_SIZE + row * OUTPUT_STEP + 2.5
   const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * pixelY / world)))
   const sinLat = Math.sin(latitude), cosLat = Math.cos(latitude)
-  const {minutes, directions} = winterSun(latitude)
+  const sun = sunlight(latitude, pixelY)
   const spacing = 2 * Math.PI * EARTH_RADIUS * cosLat / world
-  const rays = directions.map(({east, north, rise}) => {
+  const rays = sun.directions.map(({east, north, rise}) => {
    const steps = []
    let level = z, scale = 1
    for (let distance = .75 * spacing; distance <= MAX_DISTANCE; distance += .75 * spacing * scale) {
@@ -82,15 +82,15 @@ export async function winterSunTile(z, x, y, elevation) {
     const left = tile(level, leftColumn, tileRow)
     const right = rightColumn === leftColumn ? left : tile(level, rightColumn, tileRow)
     steps.push({left, right, start:start - leftColumn * TILE_SIZE, stride,
-     offset:(targetY % TILE_SIZE) * TILE_SIZE, multiplier,
+     offset:(targetY % TILE_SIZE) * TILE_SIZE, multiplier, sinArc, cosArc,
      curvature:EARTH_RADIUS * (multiplier - 1)})
    }
    return steps
   })
-  return {minutes, rays}
+  return {...sun, rays}
  })
 
- const center = rows.some(row => row.minutes > 0) ? tile(z, x, y) : null
+ const center = rows.some(row => row.rays.length) ? tile(z, x, y) : null
  // The worker shares a bounded elevation loader across its tile jobs.
  const loads = await Promise.allSettled([...tiles.values()].map(async entry => {
   entry.heights = await elevation(entry.level, entry.column, entry.row)
@@ -98,6 +98,15 @@ export async function winterSunTile(z, x, y, elevation) {
  const failed = loads.find(load => load.status === 'rejected')
  if (failed) throw failed.reason
 
+ return {rows, center:center?.heights}
+}
+
+export function receiverHeight(center, row, col) {
+ return terrainHeight(center[(row * OUTPUT_STEP + 2) * TILE_SIZE + col * OUTPUT_STEP + 2])
+}
+
+export async function winterSunTile(z, x, y, elevation) {
+ const {rows, center} = await terrainRayTile(z, x, y, elevation, winterSun)
  const result = new Float32Array(SUN_TILE_SIZE ** 2)
  const heights = new Float32Array(SUN_TILE_SIZE)
  const lit = new Uint8Array(SUN_TILE_SIZE), unknown = new Uint8Array(SUN_TILE_SIZE)
@@ -107,7 +116,7 @@ export async function winterSunTile(z, x, y, elevation) {
   if (!rays.length) continue
   lit.fill(0)
   for (let col = 0; col < SUN_TILE_SIZE; col++) {
-   heights[col] = terrainHeight(center.heights[(row * OUTPUT_STEP + 2) * TILE_SIZE + col * OUTPUT_STEP + 2])
+   heights[col] = receiverHeight(center, row, col)
    unknown[col] = !Number.isFinite(heights[col])
   }
   for (const steps of rays) {
@@ -142,11 +151,11 @@ export async function winterSunTile(z, x, y, elevation) {
  return result
 }
 
-export function paintWinterSun(minutes) {
+export function paintWinterSun(minutes, bands=SUN_BANDS) {
  const pixels = new Uint8ClampedArray(minutes.length * 4)
  for (let i = 0; i < minutes.length; i++) {
   if (!Number.isFinite(minutes[i])) continue
-  const band = SUN_BANDS.findLast(band => minutes[i] >= band.minimum)
+  const band = bands.findLast(band => minutes[i] >= band.minimum)
   pixels.set(band.color, i * 4)
   pixels[i * 4 + 3] = 255
  }
