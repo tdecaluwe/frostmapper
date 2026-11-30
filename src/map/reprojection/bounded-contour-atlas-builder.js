@@ -7,7 +7,7 @@ import {BoundedContourAtlas} from './bounded-contours.js'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
 
 export class BoundedProjectionContourAtlas {
- constructor(target,source,{coordinateProjection=source,scaleSample=null,steps=4,minZoom=-MAX_SOURCE_ZOOM,maxZoom=MAX_SOURCE_ZOOM,tolerance=.01,algorithm='compact',finiteDifferenceStep=null,...options}={}){
+ constructor(target,source,{coordinateProjection=source,scaleSample=null,steps=4,minZoom=-MAX_SOURCE_ZOOM,maxZoom=MAX_SOURCE_ZOOM,tolerance=.01,algorithm='compact',finiteDifferenceStep=null,start=true,...options}={}){
   // Ground (the ellipsoid itself) has no plane: its atlases use target coordinates.
   if(source===GROUND)coordinateProjection=target
   const extent=coordinateProjection.getExtent()
@@ -28,11 +28,31 @@ export class BoundedProjectionContourAtlas {
   }
   this.engine=new Engine({...options,visibility,sample,extent,steps,minZoom,maxZoom,tolerance,periodicX:coordinateProjection.canWrapX()})
   this.complete=false;this.disposed=false;this.data=null;this.stage=null;this.stats=null
-  this.refineBlock()
+  if(start)this.refineBlock()
  }
  refineBlock(){
   if(this.complete||this.disposed)return null
-  const result=this.engine.next()
+  return this.publish(this.engine.next())
+ }
+ // The same stage with its levels extracted by `extract(steps,meshState,local)`
+ // (local(step) extracts here; other engines, e.g. workers, hold the same
+ // field). It resolves to {results,omittedComponents} in any order; the
+ // stage is assembled here.
+ async refineBlockWith(extract){
+  if(this.complete||this.disposed)return null
+  const pass=this.engine.beginPass()
+  let results=[]
+  if(pass.meshReady&&!pass.reason){
+   // If the extractor fails, this engine holds the same mesh: extract here.
+   let extracted=null
+   try{extracted=await extract(pass.steps,this.engine.meshState(),step=>this.engine.levelResult(step))}catch(error){console.warn('Parallel contour extraction failed; continuing here:',error)}
+   if(this.disposed)return null
+   if(extracted){results=extracted.results;this.engine.stats.omittedComponents+=extracted.omittedComponents||0}
+   else results=this.engine.extractLevels(pass.steps)
+  }
+  return this.publish(this.engine.finishPass(pass,results))
+ }
+ publish(result){
   Object.assign(result.atlas,{target:this.targetCode,source:this.sourceCode,coordinateProjection:this.coordinateCode})
   this.data=result.atlas;this.stage=result.stage;this.stats=result.stats;this.complete=result.done
   return result

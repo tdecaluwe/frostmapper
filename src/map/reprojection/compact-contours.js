@@ -30,8 +30,8 @@ export class CompactContourAtlas extends BoundedContourAtlas {
   this.curveFitter=options.curveFitter??'adaptive'
   if(!['adaptive','hybrid'].includes(this.curveFitter))throw Error('Unknown curve fitter')
  }
- next(){
-  const result=super.next()
+ finishPass(pass,results){
+  const result=super.finishPass(pass,results)
   if(result&&this.curveFitter==='adaptive')result.atlas.curveFitting={method:'adaptive-implicit',continuity:'G1',tolerance:result.atlas.quality.sampledAcceptanceTolerance,certified:false}
   else if(result&&this.compress&&(this.compress!=='final'||result.done))result.atlas.compression={continuity:'G1',tolerance:result.atlas.quality.sampledAcceptanceTolerance*.5,certified:false}
   return result

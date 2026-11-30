@@ -1,7 +1,8 @@
 import {get,PROJECTION_STRINGS} from '../projections/worker-index.js?v=antarctica-v1'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
-import {BoundedProjectionContourAtlas} from './bounded-contour-atlas-builder.js?v=worker-atlas-v1'
+import {BoundedProjectionContourAtlas} from './bounded-contour-atlas-builder.js?v=parallel-levels-v1'
 import {atlasDefinition,GROUND} from './atlas-definitions.js?v=worker-atlas-v1'
+import {LevelPool} from './level-pool.js?v=parallel-levels-v1'
 
 self.addEventListener('message',event=>{
  const message=event.data
@@ -9,7 +10,7 @@ self.addEventListener('message',event=>{
 })
 
 async function build(message){
- let atlas
+ let atlas,pool=null
  try{
   const expected=atlasDefinition(PROJECTION_STRINGS,message.targetCode)
   const expectedSource=atlasDefinition(PROJECTION_STRINGS,message.sourceCode)
@@ -25,22 +26,40 @@ async function build(message){
    return atlas
   }
   const publish=(type,stage,atlas)=>self.postMessage({type,stage,id:message.id,data:metadata(atlas)})
-  atlas=new BoundedProjectionContourAtlas(target,source,options)
-  let data=atlas.data
-  publish('update',atlas.stage,data)
+  // Levels are extracted here and, for an expensive atlas, by a pool of
+  // workers as well (each stage's mesh is refined here). The pool starts
+  // once the first mesh refinement shows the build is slow: starting workers
+  // costs more than a cheap atlas takes. Until they are up, levels are
+  // extracted here.
+  atlas=new BoundedProjectionContourAtlas(target,source,{...options,start:false})
+  let data=null,poolUnavailable=false,passStart=0
+  const extract=(steps,state,local)=>{
+   if(!pool&&!poolUnavailable&&performance.now()-passStart>POOL_AFTER_MS){
+    pool=LevelPool.create({targetCode:message.targetCode,sourceCode:message.sourceCode,coordinateProjection:message.coordinateProjection,options})
+    poolUnavailable=!pool
+   }
+   if(pool)return pool.extract(steps,state,local)
+   const results=[]
+   for(const step of steps){const result=local(step);results.push(result);if(result.reason)break}
+   return {results}
+  }
   while(!atlas.complete){
    await yieldWorker()
-   const pass=atlas.refineBlock();data=pass.atlas
+   passStart=performance.now()
+   const pass=await atlas.refineBlockWith(extract);data=pass.atlas
    publish('update',pass.stage,data)
   }
+  pool?.dispose();pool=null
   metadata(data)
   const json=JSON.stringify(data)
   atlas.dispose()
   self.postMessage({type:'ready',id:message.id,data,json})
  }catch(error){
-  atlas?.dispose()
+  atlas?.dispose();pool?.dispose()
   self.postMessage({type:'error',id:message.id,error:String(error?.stack||error)})
  }
 }
+
+const POOL_AFTER_MS=150
 
 function yieldWorker(){return new Promise(resolve=>setTimeout(resolve,0))}

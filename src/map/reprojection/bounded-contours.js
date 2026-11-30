@@ -447,46 +447,74 @@ export class BoundedContourAtlas {
   return paths
  }
  polish(points,closed,level){return polishContour(points,closed,level,{sample:(x,y)=>this.direct(x,y),steps:this.steps,maxVertices:this.maxPathVertices,tolerance:this.fittingTolerance})}
+ // A stage in three steps, so levels can be extracted elsewhere (other
+ // engines holding the same mesh, see meshState): beginPass refines the mesh,
+ // levelResult extracts one level, finishPass publishes them in step order.
  next(){
+  const pass=this.beginPass()
+  const results=pass.meshReady&&!pass.reason?this.extractLevels(pass.steps):[]
+  return this.finishPass(pass,results)
+ }
+ beginPass(){
   if(this.disposed)throw Error('Atlas disposed')
   if(this.complete)return null
   const pass=this.passes[this.pass],start=performance.now()
+  this.resetPassStats()
+  let reason=null,meshReady=false
+  try{this.refineMesh(pass);meshReady=true}catch(error){if(!(error instanceof ContourBudgetError))throw error;reason=error.message}
+  const stride=pass.levelStride??1,steps=[]
+  for(let step=Math.ceil(this.minStep/stride)*stride;step<=this.maxStep;step+=stride)steps.push(step)
+  return {pass,start,reason,meshReady,steps}
+ }
+ resetPassStats(){
+  const pass=this.passes[this.pass]
   this.visibility.zoomOffset=pass.visibilityZoomOffset??0
   this.stats.sampleBudget=this.passSampleLimit;this.stats.componentSampleBudget=this.componentSampleLimit
   this.passVisibilitySamples=0;this.stats.scaleStoppedSearches=0;this.stats.visibilityStoppedSearches=0;this.stats.visibilityLimitedCells=0;this.stats.visibilitySkippedExtrema=0;this.stats.invisibleComponents=0;this.stats.unknownVisibilityComponents=0
-  this.passSamples=0;this.stats.omittedComponents=0;this.stats.omitReasons={};this.stats.omittedLevels=0;this.stats.maxSampledError=0
-  const paths=[];let reason=null,meshReady=false,curveCount=0
+  this.passSamples=0;this.stats.omittedComponents=0;this.stats.omitReasons={};this.stats.omittedLevels=0;this.stats.maxSampledError=0;this.stats.reusedLevels=0
+ }
+ // {step,paths} or {step,omitted:true}; a pass-wide budget stops the list.
+ extractLevels(steps){
+  const results=[]
+  for(const step of steps){
+   const result=this.levelResult(step);results.push(result)
+   if(result.reason)break
+  }
+  return results
+ }
+ levelResult(step){
+  try{return {step,paths:this.extract(step)}}
+  catch(error){
+   if(error instanceof ContourPassBudgetError)return {step,reason:error.message}
+   if(error instanceof ContourBudgetError||error instanceof ContourTopologyError)return {step,omitted:true}
+   throw error
+  }
+ }
+ finishPass({pass,start,reason,meshReady},results){
+  const paths=[];let curveCount=0
   const previousLevels=new Map()
   for(const path of this.data?.paths||[]){if(!previousLevels.has(path.step))previousLevels.set(path.step,[]);previousLevels.get(path.step).push(path)}
-  this.stats.reusedLevels=0
-  try{
-   this.refineMesh(pass);meshReady=true
-   for(let step=Math.ceil(this.minStep/(pass.levelStride??1))*(pass.levelStride??1);step<=this.maxStep;step+=pass.levelStride??1){
-    try{
-     let levelPaths=this.extract(step)
-     const previous=previousLevels.get(step),target=this.fittingTolerance
-     // Keep a previously published complete level if discovery regresses and
-     // its geometry still meets the NEW pass's sampled accuracy requirement.
-     if(previous&&previous.length>levelPaths.length){
-      let valid=true,worst=0
-      outer:for(const p of previous)for(const c of p.curves)for(let j=0;j<=16;j++){
-       const error=Math.abs(this.direct(...bezier(c,j/16))-step/this.steps)
-       if(!finite(error)||error>target){valid=false;break outer}
-       worst=Math.max(worst,error)
-      }
-      if(valid&&this.visibility.enabled)for(const p of previous){const samples=(function*(){for(const c of p.curves)for(let j=0;j<=16;j++)yield bezier(c,j/16)})();if(!this.visible(samples,step/this.steps)){valid=false;break}}
-      if(valid){levelPaths=previous;this.stats.reusedLevels++;this.stats.maxSampledError=Math.max(this.stats.maxSampledError,worst)}
-     }
-     const count=levelPaths.reduce((n,p)=>n+p.curves.length,0)
-     if(curveCount+count>this.maxOutputCurves){this.stats.omittedLevels++;continue}
-     paths.push(...levelPaths);curveCount+=count
-    }catch(error){
-     if(!(error instanceof ContourBudgetError||error instanceof ContourTopologyError))throw error
-     if(error instanceof ContourPassBudgetError)throw error
-     this.stats.omittedLevels++
+  for(const result of results.slice().sort((a,b)=>a.step-b.step)){
+   if(result.reason){reason??=result.reason;continue}
+   if(result.omitted){this.stats.omittedLevels++;continue}
+   const step=result.step;let levelPaths=result.paths
+   const previous=previousLevels.get(step),target=this.fittingTolerance
+   // Keep a previously published complete level if discovery regresses and
+   // its geometry still meets the NEW pass's sampled accuracy requirement.
+   if(previous&&previous.length>levelPaths.length){
+    let valid=true,worst=0
+    outer:for(const p of previous)for(const c of p.curves)for(let j=0;j<=16;j++){
+     const error=Math.abs(this.direct(...bezier(c,j/16))-step/this.steps)
+     if(!finite(error)||error>target){valid=false;break outer}
+     worst=Math.max(worst,error)
     }
+    if(valid&&this.visibility.enabled)for(const p of previous){const samples=(function*(){for(const c of p.curves)for(let j=0;j<=16;j++)yield bezier(c,j/16)})();if(!this.visible(samples,step/this.steps)){valid=false;break}}
+    if(valid){levelPaths=previous;this.stats.reusedLevels++;this.stats.maxSampledError=Math.max(this.stats.maxSampledError,worst)}
    }
-  }catch(error){if(!(error instanceof ContourBudgetError))throw error;reason=error.message}
+   const count=levelPaths.reduce((n,p)=>n+p.curves.length,0)
+   if(curveCount+count>this.maxOutputCurves){this.stats.omittedLevels++;continue}
+   paths.push(...levelPaths);curveCount+=count
+  }
   // A pass interrupted by a work limit never replaces a previous publication.
   const retained=!!reason&&!!this.data
   const quality={certified:false,minScale:this.minStep/this.steps,minPatchPixels:this.visibility.minPatchPixels,visibilityPruning:'sampled-envelope',visibilityHighestZoom:this.visibility.highestZoom,visibilityZoomOffset:this.visibility.zoomOffset,effectiveVisibilityHighestZoom:Math.max(0,this.visibility.highestZoom-this.visibility.zoomOffset),visibilityMetric:'target-axis-span',unknownVisibilityComponents:this.stats.unknownVisibilityComponents,discovery:'stencil-and-local-extremum-search',requestedTolerance:this.tolerance,
@@ -496,10 +524,22 @@ export class BoundedContourAtlas {
   const data=retained?this.data:{version:3,orientation:'high-left',extent:this.extent.slice(),steps:this.steps,minStep:this.minStep,maxStep:this.maxStep,periodicX:this.periodicX,quality,paths:meshReady?paths:[]}
   this.data=data;this.pass++;this.complete=(!!reason&&pass.onBudget!=='continue')||this.pass===this.passes.length
   this.stats.termination=reason||'pass-complete';this.stats.retainedPreviousAtlas=retained
-
   const stats={...this.stats,visibilitySamples:this.visibilitySamples,passVisibilitySamples:this.passVisibilitySamples,passSamples:this.passSamples,elapsedMs:performance.now()-start}
   if(this.complete)this.release()
   return {stage:pass.stage,atlas:data,done:this.complete,stats}
+ }
+ // The refined mesh and extremum seeds (transferable), for engines that
+ // extract levels of this pass. Field values are not included: an engine
+ // samples what it needs (the field is a pure function of position).
+ meshState(){
+  return {pass:this.pass,nodes:this.nodes,children:this.children.slice(0,this.nodes),lo:this.lo.slice(0,this.nodes),hi:this.hi.slice(0,this.nodes),
+   edgeSeeds:[...this.edgeSeeds],centerSeeds:[...this.centerSeeds],seedCount:this.seedCount,nextSeedId:this.nextSeedId}
+ }
+ loadMeshState(state){
+  this.pass=state.pass;this.nodes=state.nodes
+  this.children.fill(0);this.children.set(state.children);this.lo.set(state.lo);this.hi.set(state.hi)
+  this.edgeSeeds=new Map(state.edgeSeeds);this.centerSeeds=new Map(state.centerSeeds);this.seedCount=state.seedCount;this.nextSeedId=state.nextSeedId
+  this.resetPassStats()
  }
  release(){
   for(const k of ['children','lo','hi','keys','values','keyA','keyB','ids','xs','ys','a','b','boundary','seen','order','rootBrackets','rootRefined'])this[k]=null
