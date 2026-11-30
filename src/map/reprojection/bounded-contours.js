@@ -57,7 +57,7 @@ export class BoundedContourAtlas {
   this.rootBrackets=this.visibility.enabled?new Float64Array(maxVertices*6):null
   this.rootRefined=this.visibility.enabled?new Uint8Array(maxVertices):null
   this.workspaceBytes+=(this.rootBrackets?.byteLength||0)+(this.rootRefined?.byteLength||0)
-  this.edgeSeeds=new Map();this.centerSeeds=new Map();this.seedCount=0
+  this.edgeSeeds=new Map();this.centerSeeds=new Map();this.seedCount=0;this.nextSeedId=0;this.cuts=new Map();this.anchors=new Map()
   this.stats={samples:0,cacheHits:0,nodes:1,workspaceBytes:this.workspaceBytes}
  }
  get currentPass(){return this.passes[this.pass]||{}}
@@ -172,15 +172,16 @@ export class BoundedContourAtlas {
  findExtrema(pass){
   // Optimize only flagged deep cells and stencil-bracketed interior extrema.
   // Edge extrema are shared by BOTH cells, preserving mesh conformity.
-  this.edgeSeeds.clear();this.centerSeeds.clear();this.seedCount=0
+  // Searches are kept across passes (null: searched, none found). A seed's
+  // id is stable, so cached boundary cuts keyed by it stay valid.
   const create=point=>{
    if(this.seedCount>=this.maxExtremumSeeds){this.stats.omittedExtremumSeeds=(this.stats.omittedExtremumSeeds||0)+1;return null}
-   return [...point,-(2**50)-this.seedCount++]
+   this.seedCount++;return [...point,-(2**50)-this.nextSeedId++]
   }
   const golden=(p,q,sign)=>{
    const f=t=>this.direct((p[0]+t*(q[0]-p[0]))/this.N,(p[1]+t*(q[1]-p[1]))/this.N)
    let a=0,b=1,c=b-(b-a)*.6180339887498949,d=a+(b-a)*.6180339887498949,fc=f(c),fd=f(d)
-   for(let i=0;i<52;i++){
+   for(let i=0;i<24;i++){
     if((sign===1&&Math.min(fc,fd)<this.minStep/this.steps-.001/this.steps)||(sign===-1&&Math.max(fc,fd)>this.maxStep/this.steps+.001/this.steps)){this.stats.scaleStoppedSearches++;break}
     if(sign===1&&this.visibility.enabled&&i%4===0&&finite(fc)&&finite(fd)){
      const region=[]
@@ -208,6 +209,7 @@ export class BoundedContourAtlas {
       if(this.seedCount>=this.maxExtremumSeeds)return
       const p=edge[i],q=edge[i+1],key=this.edgeSeedKey(p,q)
       if(this.edgeSeeds.has(key))continue
+      this.edgeSeeds.set(key,null)
       const pv=this.value(...p),qv=this.value(...q)
       if(!finite(pv)||!finite(qv))continue
       for(const sign of [1,-1]){
@@ -217,12 +219,14 @@ export class BoundedContourAtlas {
      }
     }
    }
+   if(this.centerSeeds.has(node))return
+   this.centerSeeds.set(node,null)
    const v=this.value(x+h,y+h),corners=[this.value(x,y),this.value(x+size,y),this.value(x,y+size),this.value(x+size,y+size)]
    if(!finite(v)||!corners.every(finite))return
    const sign=v<Math.min(...corners)?1:v>Math.max(...corners)?-1:0
    if(!sign)return
    let best=[x+h,y+h,v],step=h/2
-   for(let i=0;i<80&&step>size*1e-12;i++){
+   for(let i=0;i<80&&step>size*1e-5;i++){
     if((sign===1&&best[2]<this.minStep/this.steps-.001/this.steps)||(sign===-1&&best[2]>this.maxStep/this.steps+.001/this.steps)){this.stats.scaleStoppedSearches++;break}
     if(sign===1&&this.visibility.enabled&&i%4===0){
      const r=step*2,region=[[-r,-r],[r,-r],[r,r],[-r,r]].map(([dx,dy])=>[(best[0]+dx)/this.N,(best[1]+dy)/this.N])
@@ -277,12 +281,14 @@ export class BoundedContourAtlas {
   return id
  }
  solveRoot(ax,ay,bx,by,av,bv,level){
-  let t=(level-av)/(bv-av),x=ax+t*(bx-ax),y=ay+t*(by-ay)
+  // Illinois regula falsi: superlinear on smooth fields, always bracketed.
+  let ga=av-level,gb=bv-level,side=0,t=ga/(ga-gb),x=ax+t*(bx-ax),y=ay+t*(by-ay)
   for(let i=0;i<(this.currentPass.rootIterations??this.rootIterations);i++){
-   const v=this.direct(x,y)
-   if(!finite(v)||Math.abs(v-level)<.001/this.steps)break
-   if((v>=level)===(av>=level)){ax=x;ay=y;av=v}else{bx=x;by=y;bv=v}
-   t=i%2===0?.5:Math.max(.01,Math.min(.99,(level-av)/(bv-av)));x=ax+t*(bx-ax);y=ay+t*(by-ay)
+   const g=this.direct(x,y)-level
+   if(!finite(g)||Math.abs(g)<.001/this.steps)break
+   if((g>=0)===(ga>=0)){ax=x;ay=y;ga=g;if(side===1)gb/=2;side=1}else{bx=x;by=y;gb=g;if(side===-1)ga/=2;side=-1}
+   if(Math.abs(bx-ax)+Math.abs(by-ay)<1e-15)break
+   t=Math.max(.001,Math.min(.999,ga/(ga-gb)));x=ax+t*(bx-ax);y=ay+t*(by-ay)
   }
   return [x,y]
  }
@@ -292,6 +298,19 @@ export class BoundedContourAtlas {
   this.xs[id]=this.periodicX?((x%1)+1)%1:x;this.ys[id]=y;this.rootRefined[id]=1
  }
 
+ // Bisect from an invalid boundary endpoint toward its triangle's valid
+ // vertex: the endpoint lands on the valid side of the domain boundary.
+ snapInside(id){
+  const anchor=this.anchors.get(id);if(!anchor)return
+  let x=this.xs[id],y=this.ys[id]
+  if(finite(this.direct(x,y)))return
+  let ax=anchor[0],ay=anchor[1]
+  if(this.periodicX)ax+=Math.round(x-ax)
+  for(let i=0;i<40;i++){const mx=(ax+x)/2,my=(ay+y)/2;if(finite(this.direct(mx,my))){ax=mx;ay=my}else{x=mx;y=my}}
+  this.xs[id]=this.periodicX?((ax%1)+1)%1:ax;this.ys[id]=ay
+ }
+ // A component left out of the atlas, counted by reason (per pass).
+ omit(reason){this.stats.omittedComponents++;this.stats.omitReasons[reason]=(this.stats.omitReasons[reason]||0)+1}
  clip(valid,invalid){
   let a=valid.slice(),b=invalid.slice()
   for(let i=0;i<32;i++){
@@ -306,23 +325,29 @@ export class BoundedContourAtlas {
    let p=points[i],q=points[(i+1)%3]
    if(!finite(p[2])&&!finite(q[2]))continue
    if(finite(p[2])!==finite(q[2])){
-    const pValid=finite(p[2]),cut=this.clip(pValid?p:q,pValid?q:p);boundaryPoints.push(cut)
     // The key stays that of the original mesh edge after boundary clipping.
-    const keys=[this.vertexKey(p),this.vertexKey(q)]
+    // The domain boundary does not depend on the level: cut each mesh edge
+    // once and reuse it for every level and pass.
+    const keys=[this.vertexKey(p),this.vertexKey(q)],pValid=finite(p[2]),cutKey=keys[0]<keys[1]?`${keys[0]}:${keys[1]}`:`${keys[1]}:${keys[0]}`
+    let cut=this.cuts.get(cutKey)
+    if(!cut){cut=this.clip(pValid?p:q,pValid?q:p);this.cuts.set(cutKey,cut)}
+    boundaryPoints.push(cut)
     const id=this.root(pValid?p:cut,pValid?cut:q,level,false,keys)
     if(id>=0)crossings.push(id)
    }else{const id=this.root(p,q,level);if(id>=0)crossings.push(id)}
   }
   if(boundaryPoints.length===2){
    const id=this.root(boundaryPoints[0],boundaryPoints[1],level,true,[-serial-1,-serial-1])
-   if(id>=0)crossings.push(id)
+   // The chord between two boundary cuts can leave a curved domain: keep a
+   // valid vertex of this triangle to pull the endpoint back inside.
+   if(id>=0){crossings.push(id);const anchor=points.find(p=>finite(p[2]));this.anchors.set(id,[anchor[0]/this.N,anchor[1]/this.N])}
   }
   if(crossings.length===2)this.connect(...crossings)
   else if(crossings.length===4){this.connect(crossings[0],crossings[1]);this.connect(crossings[2],crossings[3])}
   else if(crossings.length!==0)throw new ContourTopologyError(`Unresolved boundary topology: ${crossings.length}`)
  }
  extract(step){
-  const level=step/this.steps;this.vertices=0;this.ids.fill(0);this.a.fill(-1);this.b.fill(-1);this.seen.fill(0)
+  const level=step/this.steps;this.vertices=0;this.anchors.clear();this.ids.fill(0);this.a.fill(-1);this.b.fill(-1);this.seen.fill(0)
   let serial=0
   const visit=(node,x,y,size)=>{
    if(level<this.lo[node]||level>this.hi[node])return
@@ -346,7 +371,7 @@ export class BoundedContourAtlas {
    }
    if(current===first){closed=true;this.order[count++]=first}
    if(count<2)return
-   if(count>this.maxPathVertices){this.stats.omittedComponents++;return}
+   if(count>this.maxPathVertices){this.omit('vertices');return}
    if(this.rootBrackets){
     const engine=this
     const envelope=(function*(){
@@ -358,6 +383,7 @@ export class BoundedContourAtlas {
     if(!this.visible(envelope,level,this.visibility.discoverySafety)){this.stats.invisibleComponents++;return}
     for(let i=0;i<count;i++)this.refineRoot(this.order[i],level)
    }
+   for(let i=0;i<count;i++){const id=this.order[i];if(this.boundary[id])this.snapInside(id)}
    const points=[];let lastX=this.xs[this.order[0]]
    for(let i=0;i<count;i++){
     const id=this.order[i];let x=this.xs[id]
@@ -366,10 +392,10 @@ export class BoundedContourAtlas {
    }
    const firstId=this.order[0],lastId=this.order[count-1]
    const onEdge=id=>this.boundary[id]||this.ys[id]===0||this.ys[id]===1||(!this.periodicX&&(this.xs[id]===0||this.xs[id]===1))
-   if(!closed&&(!onEdge(firstId)||!onEdge(lastId))){this.stats.omittedComponents++;return}
+   if(!closed&&(!onEdge(firstId)||!onEdge(lastId))){this.omit('danglingEnd');return}
    if(!this.visible(points,level,this.visibility.discoverySafety)){this.stats.invisibleComponents++;return}
    const curves=this.curvePolish?this.polish(points,closed,level):smoothPath(points,closed)
-   if(!curves){this.stats.omittedComponents++;return}
+   if(!curves){this.omit('fit');return}
    const display=(function*(){for(const c of curves)for(let j=0;j<=16;j++)yield bezier(c,j/16)})()
    const patchPixels=this.visibility.enabled?this.visibility.pixels(display,level,()=>this.chargeVisibility()):null
    if(this.visibility.enabled&&patchPixels<this.visibility.minPatchPixels){this.stats.invisibleComponents++;return}
@@ -377,10 +403,10 @@ export class BoundedContourAtlas {
    const target=this.fittingTolerance
    let measured=0
    for(const c of curves){
-    if(!c.every(finite)){this.stats.omittedComponents++;return}
+    if(!c.every(finite)){this.omit('nonFinite');return}
     for(let j=0;j<=16;j++){
      const v=this.direct(...bezier(c,j/16)),error=Math.abs(v-level)
-     if(!finite(error)||error>target){this.stats.omittedComponents++;return}
+     if(!finite(error)||error>target){this.omit('validation');return}
      measured=Math.max(measured,error)
     }
    }
@@ -400,7 +426,7 @@ export class BoundedContourAtlas {
      if(finite(l)&&finite(r)&&Math.abs(l-r)>1e-7){vote+=Math.sign(l-r);oriented=true}
     }
    }
-   if(!oriented||vote===0){this.stats.omittedComponents++;return}
+   if(!oriented||vote===0){this.omit('orientation');return}
    reverse=vote<0
    if(reverse){curves.reverse();for(let i=0;i<curves.length;i++){const c=curves[i];curves[i]=[c[6],c[7],c[4],c[5],c[2],c[3],c[0],c[1]]}}
    if(outputCurves+curves.length>this.maxOutputCurves)throw new ContourBudgetError('Level output curve limit reached')
@@ -412,7 +438,7 @@ export class BoundedContourAtlas {
    try{follow(i)}catch(error){
     if(!(error instanceof ContourBudgetError))throw error
     if(error instanceof ContourPassBudgetError||error.message==='Level output curve limit reached')throw error
-    this.stats.omittedComponents++
+    this.omit('budget')
    }finally{this.componentStart=null}
   }
   for(let i=0;i<this.vertices;i++)if(this.b[i]<0&&!this.seen[i]&&this.a[i]>=0)attempt(i)
@@ -428,7 +454,7 @@ export class BoundedContourAtlas {
   this.visibility.zoomOffset=pass.visibilityZoomOffset??0
   this.stats.sampleBudget=this.passSampleLimit;this.stats.componentSampleBudget=this.componentSampleLimit
   this.passVisibilitySamples=0;this.stats.scaleStoppedSearches=0;this.stats.visibilityStoppedSearches=0;this.stats.visibilityLimitedCells=0;this.stats.visibilitySkippedExtrema=0;this.stats.invisibleComponents=0;this.stats.unknownVisibilityComponents=0
-  this.passSamples=0;this.stats.omittedComponents=0;this.stats.omittedLevels=0;this.stats.maxSampledError=0
+  this.passSamples=0;this.stats.omittedComponents=0;this.stats.omitReasons={};this.stats.omittedLevels=0;this.stats.maxSampledError=0
   const paths=[];let reason=null,meshReady=false,curveCount=0
   const previousLevels=new Map()
   for(const path of this.data?.paths||[]){if(!previousLevels.has(path.step))previousLevels.set(path.step,[]);previousLevels.get(path.step).push(path)}
@@ -477,7 +503,7 @@ export class BoundedContourAtlas {
  }
  release(){
   for(const k of ['children','lo','hi','keys','values','keyA','keyB','ids','xs','ys','a','b','boundary','seen','order','rootBrackets','rootRefined'])this[k]=null
-  this.edgeSeeds.clear();this.centerSeeds.clear();this.sample=null;this.visibility.project=null;this.visibility.resolutionAtZoom=null
+  this.edgeSeeds.clear();this.centerSeeds.clear();this.cuts.clear();this.anchors.clear();this.sample=null;this.visibility.project=null;this.visibility.resolutionAtZoom=null
  }
  dispose(){this.release();this.data=null;this.disposed=true}
 }

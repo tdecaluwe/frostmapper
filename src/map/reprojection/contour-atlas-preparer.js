@@ -1,7 +1,8 @@
 import {PROJECTION_STRINGS} from '../projections/index.js?v=antarctica-v1'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
+import {atlasDefinition} from './atlas-definitions.js?v=atlas-rework-v1'
 
-const CACHE_PREFIX='frostmapper:contour-atlas:v13:'
+const CACHE_PREFIX='frostmapper:contour-atlas:v14:'
 
 export function contourAtlasCacheKey(targetDefinition,sourceDefinition,coordinateProjection,steps=4){
  return `${CACHE_PREFIX}${coordinateProjection}:steps=${steps}:${targetDefinition}:${sourceDefinition}`
@@ -15,14 +16,14 @@ export class ContourAtlasPreparer{
  createWorker(){
   if(this.worker)return true
   try{
-   this.worker=new Worker(new URL('./contour-atlas-worker.js?v=antarctica-v1',import.meta.url),{type:'module'})
+   this.worker=new Worker(new URL('./contour-atlas-worker.js?v=atlas-rework-v1',import.meta.url),{type:'module'})
    this.worker.onmessage=event=>this.receive(event.data)
    this.worker.onerror=event=>this.failAll(event.message||'Contour atlas worker failed')
   }catch{this.worker=null}
   return !!this.worker
  }
  prepare(targetCode,sourceCode,coordinateProjection='source',steps=4,onUpdate=()=>{}){
-  const targetDefinition=PROJECTION_STRINGS[targetCode],sourceDefinition=PROJECTION_STRINGS[sourceCode]
+  const targetDefinition=atlasDefinition(PROJECTION_STRINGS,targetCode),sourceDefinition=atlasDefinition(PROJECTION_STRINGS,sourceCode)
   if(!targetDefinition||!sourceDefinition)return Promise.reject(Error('Unsupported contour projection'))
   const key=contourAtlasCacheKey(targetDefinition,sourceDefinition,coordinateProjection,steps)
   try{

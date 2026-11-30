@@ -54,7 +54,9 @@ export function fitFieldContour(input,closed,level,{sample,tolerance=.01,maxSegm
   }
   if(valid){emitted++;result.push(c);return}
   if(end-first>1){const mid=(first+end)>>1;const size=points.length;fit(first,mid,depth+1);const added=points.length-size;fit(mid+added,end+added,depth+1);return}
-  if(depth>=14||chord<Number.EPSILON*8)throw new ContourBudgetError('Implicit curve could not meet sampled accuracy target')
+  // Successful fits need depth 2 at most; failing fragments (near singular
+  // points) would otherwise subdivide exponentially before giving up.
+  if(depth>=6||chord<Number.EPSILON*8)throw new ContourBudgetError('Implicit curve could not meet sampled accuracy target')
   // Insert a corrected knot only when a one-edge span fails validation.
   let p=bezier(c,at)
   for(let j=0;j<12;j++){

@@ -1,21 +1,22 @@
-// Optional Frostmapper integration. This adapter deliberately leaves the
-// existing worker default intact until browser integration is validated.
+// Projection-pair contour atlas: the scale field of scale-field.js (transform
+// evaluations only) contoured by the compact quadtree engine, in stages.
 import {transform} from 'https://esm.sh/ol@10.6.1/proj.js'
-import {DistortionField} from './distortion.js?v=visibility-v1'
+import {scaleSampler,GROUND} from './scale-field.js?v=atlas-rework-v1'
 import {CompactContourAtlas} from './compact-contours.js'
 import {BoundedContourAtlas} from './bounded-contours.js'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
 
 export class BoundedProjectionContourAtlas {
- constructor(target,source,{coordinateProjection=source,scaleSample=null,steps=4,minZoom=-MAX_SOURCE_ZOOM,maxZoom=MAX_SOURCE_ZOOM,tolerance=.01,algorithm='compact',finiteDifferenceStep=100,adaptiveFiniteDifferences=true,sourceDomainPolicy='forward',...options}={}){
+ constructor(target,source,{coordinateProjection=source,scaleSample=null,steps=4,minZoom=-MAX_SOURCE_ZOOM,maxZoom=MAX_SOURCE_ZOOM,tolerance=.01,algorithm='compact',finiteDifferenceStep=null,...options}={}){
+  // Ground (the ellipsoid itself) has no plane: its atlases use target coordinates.
+  if(source===GROUND)coordinateProjection=target
   const extent=coordinateProjection.getExtent()
   if(!extent)throw Error('Contour coordinate projection requires a finite extent')
-  this.targetCode=target.getCode();this.sourceCode=source.getCode();this.coordinateCode=coordinateProjection.getCode()
-  const field=scaleSample?null:new DistortionField(target,source,{step:finiteDifferenceStep,adaptive:adaptiveFiniteDifferences,domainPolicy:sourceDomainPolicy})
-  const sample=scaleSample??(coordinateProjection===source?p=>field.atSource(p):p=>field.at(p))
-  // Source-coordinate atlases use the finite forward domain by default.
-  // Display clipping and optional strict round-trip validation are separate
-  // from numerical scale estimation and visibility-driven discovery.
+  this.targetCode=target.getCode();this.sourceCode=source===GROUND?GROUND:source.getCode();this.coordinateCode=coordinateProjection.getCode()
+  const field=scaleSample?null:scaleSampler(target,source,{coordinate:coordinateProjection===target?'target':'source',step:finiteDifferenceStep})
+  const sample=scaleSample??(p=>field(p)??NaN)
+  // The field's domain (scale-field.js) is where the atlas is needed; the
+  // visibility below only prunes contours too small to see at their zoom.
   if(!['compact','bounded'].includes(algorithm))throw Error('Unknown contour algorithm')
   const Engine=algorithm==='compact'?CompactContourAtlas:BoundedContourAtlas
   const targetExtent=target.getExtent()

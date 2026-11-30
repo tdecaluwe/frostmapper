@@ -6,7 +6,7 @@ import {DistortionField} from './distortion.js?v=atlas-fast-v2'
 import {ContourPlanner} from './contour-planner.js?v=shared-masks-v1'
 import {SourceTileAssembler} from './source-assembler.js?v=canvas-memory-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=atlas-info-v1'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=atlas-rework-v1'
 import {BandTile} from './band-tile.js?v=band-aa-v1'
 import {toSize} from 'ol/size.js'
 
@@ -52,11 +52,11 @@ export class ContourReprojection {
   // reprojection) share one main-thread budget across all band sources and
   // keep the current image visible until the redraw is ready.
   this.refreshQueue=new TileRefreshQueue({onUpdate:()=>map.render(),onError:error=>console.error('Tile refinement failed:',error)})
-  this.zoomSupervisor=new ZoomLevelSupervisor({planClient:this.planner,steps,deriveTarget:BAND_TILES,onAtlasChange:entry=>{
+  this.zoomSupervisor=new ZoomLevelSupervisor({planClient:this.planner,steps,onAtlasChange:entry=>{
    if(ATLAS_INFO)showAtlasInfo(entry)
    if(this.map.getView().getProjection().getCode()!==entry.targetCode)return
    const wasActive=this.signature===entry.targetCode
-   this.setSignature(this.zoomSupervisor.getAtlas(entry.targetCode,entry.sourceCode,entry.coordinateProjection)?entry.targetCode:'none')
+   this.setSignature(this.zoomSupervisor.getAtlas(entry.targetCode,entry.sourceCode,'source')?entry.targetCode:'none')
    if(wasActive)for(const source of this.sources)source.changed()
   }})
   map.on('change:view',()=>{this.refreshQueue.reset();this.update()})
@@ -69,6 +69,8 @@ export class ContourReprojection {
   const source=[...this.sources].find(s=>s.getProjection()?.getCode()==='EPSG:3857')
   if(!source){this.setSignature('none');return}
   this.zoomSupervisor.anticipateProjectionTranslation(code,source.getProjection().getCode(),'source').catch(error=>console.error('Source contour atlas preparation failed:',error))
+  // Band tiles plan in target coordinates, from an atlas built in them.
+  if(BAND_TILES)this.zoomSupervisor.anticipateProjectionTranslation(code,source.getProjection().getCode(),'target').catch(error=>console.error('Target contour atlas preparation failed:',error))
   if(this.zoomSupervisor.getAtlas(code,source.getProjection().getCode(),'source'))this.setSignature(code)
   else this.setSignature('none')
  }
