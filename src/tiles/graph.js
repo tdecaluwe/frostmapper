@@ -11,8 +11,12 @@
 // invalidateTiles...), clear of OpenLayers' own get/changed/load. A level
 // defines:
 //
-//   tileInputs(key)        → [{level, key}]: the tiles this one is computed
-//                            from (none for a root level)
+//   tileInputs(key)        → [{level, key}] (or a promise of it): the tiles
+//                            this one is computed from (none for a root level;
+//                            a derived tile may also have none, e.g. an empty
+//                            area). May depend on other levels' state, as long
+//                            as those levels report changes to it through
+//                            dependentTiles.
 //   computeTile(key, values, {signal}) → value, from the inputs' values in
 //                            order (a root level computes or loads its tiles
 //                            itself; putTile stores one obtained otherwise)
@@ -27,14 +31,16 @@
 //   memory       tiles kept in memory (0 for none, e.g. an OpenLayers source
 //                whose layer caches tiles itself)
 //   inputLevels  the levels this one reads, for the graph walk
+//   root         whether tiles are original data, versioned when stored
+//                (default: a level without inputLevels)
 //   size(value)  bytes of a value, for storage reports (default: estimated)
 
 const cancelled=()=>Object.assign(new Error('Tile request cancelled'),{name:'AbortError'})
 
 export function TileGraph(Base=class{}){
  return class extends Base{
-  initGraph({name,store=null,memory=64,inputLevels=[],size=estimateBytes}={}){
-   this.graph={name:name??this.constructor.name,store,memoryLimit:memory,inputLevels,size,
+  initGraph({name,store=null,memory=64,inputLevels=[],root=!inputLevels.length,size=estimateBytes}={}){
+   this.graph={name:name??this.constructor.name,store,memoryLimit:memory,inputLevels,root,size,
     memory:new Map(),pending:new Map(),versions:new Map(),dependents:new Set(),listeners:new Set()}
    for(const level of inputLevels)level.graph.dependents.add(this)
   }
@@ -46,10 +52,9 @@ export function TileGraph(Base=class{}){
   async tileVersion(key){
    const {versions}=this.graph
    if(versions.has(key))return versions.get(key)
-   const inputs=this.tileInputs(key)
    let version
-   if(!inputs.length)version=(await this.graph.store?.get(key))?.version??null
-   else version=hash((await Promise.all(inputs.map(async ({level,key:input})=>`${level.graph.name}:${input}@${await level.tileVersion(input)}`))).join('|'))
+   if(this.graph.root)version=(await this.graph.store?.get(key))?.version??null
+   else version=await inputsVersion(await this.tileInputs(key))
    if(version!==null)versions.set(key,version)
    return version
   }
@@ -79,7 +84,7 @@ export function TileGraph(Base=class{}){
    })
   }
   async loadTile(key,signal){
-   const inputs=this.tileInputs(key),{store}=this.graph
+   const inputs=this.graph.root?[]:await this.tileInputs(key),{store}=this.graph
    if(store){
     const record=await store.get(key)
     if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){this.rememberTile(key,record.value);return record.value}}
@@ -89,11 +94,10 @@ export function TileGraph(Base=class{}){
    if(signal.aborted)throw cancelled()
    const value=await this.computeTile(key,values,{signal})
    if(signal.aborted)throw cancelled()
-   // Versions as of the inputs just used (they may have been computed now);
+   // The version of the inputs just used (they may have been computed now);
    // a root tile computed here gets a new version of its own.
-   let version
-   if(inputs.length){this.graph.versions.delete(key);version=await this.tileVersion(key)}
-   else{version=newVersion();this.graph.versions.set(key,version)}
+   const version=this.graph.root?newVersion():await inputsVersion(inputs)
+   this.graph.versions.set(key,version)
    if(store)await store.put(key,{version,value,bytes:this.graph.size(value)})
    this.rememberTile(key,value)
    return value
@@ -133,6 +137,10 @@ export function TileGraph(Base=class{}){
   async storageUsage(){return this.graph.store?await this.graph.store.usage():{bytes:0,entries:0}}
   async clearStorage(){this.graph.memory.clear();this.graph.versions.clear();await this.graph.store?.clear()}
  }
+}
+
+async function inputsVersion(inputs){
+ return hash((await Promise.all(inputs.map(async ({level,key})=>`${level.graph.name}:${key}@${await level.tileVersion(key)}`))).join('|'))
 }
 
 /** The levels reachable from `roots` through their inputs, each once. */

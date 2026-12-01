@@ -1,0 +1,128 @@
+// The snow levels (src/map/snow-season/levels.js) against the snow worker's
+// chunk store and renderer, on the same collected winters: display tiles at
+// every zoom, inspections, complete and provisional chunks, a chunk at the
+// model's edge, an empty chunk, and updates as winters arrive. Also summary
+// keys, and reuse of stored levels across sessions (in-memory IndexedDB).
+import assert from 'node:assert/strict'
+import {snowLevels,summaryKey,parseSummaryKey,CHUNK_ZOOM} from '../src/map/snow-season/levels.js'
+import {emptyChunk,setChunkYearCell,finishChunkCells,chunkValue,chunkRecord,CHUNK_CELLS} from '../src/map/snow-season/annual-chunk-codec.js'
+import {yearCodec,seasonDays} from '../src/map/snow-season/annual-seasons.js'
+import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
+import {nativeCell,inSnowDomain} from '../src/map/snow-season/chunk-grid.js'
+import {IndexedDBStore} from '../src/tiles/stores.js'
+import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
+
+const WINDOW=20,LAST=2025,FIRST=LAST-WINDOW+1
+let seed=7;const random=()=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)/2**32
+// One winter of one chunk: nested snow runs per depth, some depths unknown.
+function winter(cx,cy,year){
+ const data=new Uint8Array(CHUNK_CELLS*8),quality=new Uint8Array(CHUNK_CELLS),days=seasonDays(year),codec=yearCodec(year)
+ for(let index=0;index<CHUNK_CELLS;index++){
+  if(!inSnowDomain(nativeCell(cx,cy,index)))continue
+  const certain=random()<.1?Math.floor(random()*5):5,bare=random()<.05
+  let parent=bare?[0,0]:[40+Math.floor(random()*60),200+Math.floor(random()*80)]
+  const intervals=[]
+  for(let level=0;level<5;level++){
+   if(level>=certain){intervals.push([parent[0],parent[0]]);continue}
+   intervals.push(parent)
+   const width=parent[1]-parent[0],shrink=Math.floor(random()*width/4)
+   parent=[parent[0]+shrink,Math.max(parent[0]+shrink,parent[1]-Math.floor(random()*width/4))]
+  }
+  if(parent[1]>days)throw Error('bad run')
+  data.set(codec.encode(intervals),index*8);quality[index]=certain
+ }
+ return {data,quality}
+}
+// Chunks under test: two complete (one at the east edge), one provisional
+// with the newest winter, one provisional without it, one empty.
+const plan={'2/3':WINDOW,'10/3':WINDOW,'3/3':7,'2/2':5,'3/2':0}
+const collected=new Map()
+for(const [chunk,count] of Object.entries(plan)){
+ const [cx,cy]=chunk.split('/').map(Number),years=[]
+ for(let k=0;k<count;k++)years.push(chunk==='2/2'?LAST-1-2*k:LAST-3*k%WINDOW)
+ collected.set(chunk,new Map([...new Set(years)].map(year=>[year,winter(cx,cy,year)])))
+}
+// The worker's chunk with the same winters.
+function oldChunk(cx,cy,winters){
+ const chunk=emptyChunk(cx,cy,{firstEndYear:FIRST,years:WINDOW}),cells=[]
+ for(let index=0;index<CHUNK_CELLS;index++)if(inSnowDomain(nativeCell(cx,cy,index)))cells.push(index)
+ for(const [year,{data,quality}] of winters){
+  for(const index of cells)setChunkYearCell(chunk,index,year-FIRST,{data:data.subarray(index*8,index*8+8),known:quality.subarray(index,index+1)})
+  chunk.completedYears|=1<<(year-FIRST)
+ }
+ if(winters.size===WINDOW)finishChunkCells(chunk,cells)
+ return chunk
+}
+const oldStore=chunks=>({getChunk:async(cx,cy)=>chunks.get(`${cx}/${cy}`)??emptyChunk(cx,cy,{firstEndYear:FIRST,years:WINDOW}),value:chunkValue})
+const sameTile=(actual,expected,label)=>{
+ assert.equal(actual.length,expected.length,label)
+ for(let i=0;i<actual.length;i++)if(actual[i]!==expected[i])assert.fail(`${label}: pixel byte ${i} ${actual[i]} ≠ ${expected[i]}`)
+ assert.deepEqual(Boolean(actual.bands),Boolean(expected.bands),`${label}: bands`)
+ if(expected.bands)assert.deepEqual([...actual.bands],[...expected.bands],`${label}: bands`)
+ for(let i=0;i<CHUNK_CELLS;i++){const a=actual.seasonLengths[i],b=expected.seasonLengths[i];if(Number.isNaN(b)?!Number.isNaN(a):Math.abs(a-b)>1e-3)assert.fail(`${label}: season length ${i} ${a} ≠ ${b}`)}
+}
+const tilesOver=(chunk,z)=>{const [cx,cy]=chunk.split('/').map(Number),shift=CHUNK_ZOOM-z;return [cx>>shift,cy>>shift]}
+const tests=[]
+async function test(name,fn){const started=performance.now();await fn();tests.push(`${name} (${Math.round(performance.now()-started)} ms)`)}
+
+await test('summary keys: newest winter implicit, window length as a sentinel',async()=>{
+ const key=summaryKey([2025,2023,2006],20)
+ assert.equal(key.length,32);assert.equal(key.slice(0,4),(2025).toString(16).padStart(4,'0'))
+ assert.deepEqual(parseSummaryKey(key),{newest:2025,window:20,included:[2006,2023,2025]})
+ // The same winters and window give the same key wherever the window ends.
+ assert.equal(summaryKey([2023,2025],20),summaryKey([2025,2023],20));assert.notEqual(summaryKey([2025],20),summaryKey([2025],21))
+ assert.deepEqual(parseSummaryKey(summaryKey([2025],112)).window,112)
+ assert.equal(summaryKey([],20),null);assert.throws(()=>summaryKey([2025,2005],20));assert.throws(()=>summaryKey([2025],113))
+})
+
+let levels,stores,factory
+const chunks=new Map()
+await test('display tiles equal the worker renderer at every zoom, for every metric',async()=>{
+ factory=memoryIndexedDB()
+ const store=prefix=>new IndexedDBStore({database:'snow-test',prefix,implementation:factory,keyRange:MemoryKeyRange})
+ stores={years:store('years'),summaries:store('summaries'),pyramid:store('pyramid')}
+ levels=snowLevels({stores,window:WINDOW,lastEndYear:LAST})
+ for(const [chunk,winters] of collected){
+  for(const [year,value] of winters)await levels.years.putTile(`${chunk}/${year}`,value)
+  chunks.set(chunk,oldChunk(...chunk.split('/').map(Number),winters))
+ }
+ const old=oldStore(chunks)
+ for(const depth of [0,10])for(const metric of ['length','start','end'])for(let z=CHUNK_ZOOM;z>=0;z--){
+  for(const [x,y] of new Set([...collected.keys()].map(chunk=>tilesOver(chunk,z).join('/'))).values().map(key=>key.split('/').map(Number))){
+   const expected=await renderSnowTile(old,{z,x,y,metric,minimumDepth:depth,includeSeasonLengths:true})
+   sameTile(await levels.tile(depth,metric,z,x,y),expected,`${depth} cm ${metric} ${z}/${x}/${y}`)
+  }
+ }
+})
+await test('inspections equal the worker store',async()=>{
+ for(const chunk of collected.keys())for(const depth of [0,10]){
+  const [cx,cy]=chunk.split('/').map(Number)
+  for(let index=0;index<CHUNK_CELLS;index+=97){
+   const expected=inSnowDomain(nativeCell(cx,cy,index))?chunkRecord(chunks.get(chunk),index,depth):null
+   assert.deepEqual(await levels.inspect(cx,cy,index,depth),expected,`${chunk} cell ${index} at ${depth} cm`)
+  }
+ }
+})
+await test('a new winter updates the tiles over its chunk, and nothing else is recomputed',async()=>{
+ const changed=[];levels.pyramid.onTilesChanged(keys=>changed.push(...keys))
+ let summaries=0;const compute=levels.summaries.compute;levels.summaries.compute=(...args)=>{summaries++;return compute(...args)}
+ const year=LAST-1,value=winter(3,3,year)
+ collected.get('3/3').set(year,value);chunks.set('3/3',oldChunk(3,3,collected.get('3/3')))
+ await levels.years.putTile(`3/3/${year}`,value)
+ assert.ok(changed.includes('0/length/0/0/0')&&changed.includes('20/end/3/1/1'))
+ const old=oldStore(chunks)
+ for(const z of [4,2,0]){const [x,y]=tilesOver('3/3',z);sameTile(await levels.tile(0,'length',z,x,y),await renderSnowTile(old,{z,x,y,metric:'length',minimumDepth:0,includeSeasonLengths:true}),`after update ${z}/${x}/${y}`)}
+ // One new summary (3/3 at 0 cm); the other chunks' summaries came from storage or memory.
+ assert.equal(summaries,1)
+})
+await test('a new session reuses stored summaries and overview tiles',async()=>{
+ const fresh=snowLevels({stores,window:WINDOW,lastEndYear:LAST})
+ let summaries=0,merges=0
+ const compute=fresh.summaries.compute;fresh.summaries.compute=(...args)=>{summaries++;return compute(...args)}
+ const merge=fresh.pyramid.computeTile.bind(fresh.pyramid);fresh.pyramid.computeTile=(...args)=>{merges++;return merge(...args)}
+ const expected=await levels.tile(10,'start',0,0,0)
+ sameTile(await fresh.tile(10,'start',0,0,0),expected,'reloaded 0/0/0')
+ assert.equal(summaries,0);assert.equal(merges,0)
+ assert.deepEqual(await fresh.years.availableYears(2,2),[...collected.get('2/2').keys()].sort((a,b)=>a-b))
+})
+console.log(JSON.stringify({passed:tests},null,1))

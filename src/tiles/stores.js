@@ -8,6 +8,7 @@ export class MemoryStore{
  async delete(key){this.records.delete(key)}
  async clear(){this.records.clear()}
  async usage(){let bytes=0;for(const record of this.records.values())bytes+=record.bytes||0;return {bytes,entries:this.records.size}}
+ async keys(start=''){return [...this.records.keys()].filter(key=>key.startsWith(start)).sort()}
 }
 
 // One object store per database holds several levels, told apart by a key
@@ -49,6 +50,14 @@ export class IndexedDBStore{
  async delete(key){await this.transaction('readwrite',store=>store.delete(this.id(key)))}
  range(){return this.keyRange.bound(`${this.prefix}/`,`${this.prefix}/￿`)}
  async clear(){await this.transaction('readwrite',store=>store.delete(this.range()))}
+ /** This level's keys starting with `start`, in order (without loading values). */
+ async keys(start=''){
+  const keys=await this.transaction('readonly',(store,done)=>{
+   const found=[],from=this.id(start),request=(store.openKeyCursor??store.openCursor).call(store,this.keyRange.bound(from,from+'\uffff'))
+   request.onsuccess=()=>{const cursor=request.result;if(!cursor){done(found);return}found.push(String(cursor.primaryKey).slice(this.prefix.length+1));cursor.continue()}
+  })
+  return keys??[]
+ }
  async usage(){
   return this.transaction('readonly',(store,done)=>{
    let bytes=0,entries=0;const request=store.openCursor(this.range())
