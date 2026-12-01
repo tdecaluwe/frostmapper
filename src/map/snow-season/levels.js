@@ -202,9 +202,9 @@ const aggregateBytes=()=>CHUNK_CELLS*20
  * collected on demand through `collect(cx, cy, year, {signal})` → {endpoints,
  * quality}, if given. */
 export class SnowYears extends TileGraph(){
- constructor({store=null,collect=null,ranges=SNOW_DEPTHS_CM.length}={}){
+ constructor({store=null,collect=null,ranges=SNOW_DEPTHS_CM.length,broadcast}={}){
   super();this.collect=collect;this.ranges=ranges;this.available=new Map()
-  this.initGraph({name:'snow winters',store,memory:48,size:stored=>stored?.data?.byteLength??0})
+  this.initGraph({name:'snow winters',store,memory:48,size:stored=>stored?.data?.byteLength??0,...(broadcast!==undefined?{broadcast}:{})})
  }
  async encodeTile({ranges,packed}){
   const bytes=new Uint8Array(packed.buffer,packed.byteOffset,packed.byteLength)
@@ -217,12 +217,11 @@ export class SnowYears extends TileGraph(){
   if(packed.length!==CHUNK_CELLS*winterLayout(this.ranges).words)throw new Error('Stored winter has the wrong size')
   return {year:Number(key.split('/')[2]),ranges:this.ranges,packed}
  }
- /** A winter another tab stored: known from now on, and everything derived
- * from the chunk's winters updates. */
- async noteStored(cx,cy,year){
-  const key=`${cx}/${cy}/${year}`
-  ;(await this.collected(`${cx}/${cy}`)).add(year)
-  this.invalidateTiles([key])
+ /** Winters another tab stored: known from now on, and everything derived
+ * from them updates. */
+ async tilesStoredElsewhere(keys){
+  for(const key of keys)(await this.collected(chunkOf(key))).add(Number(key.split('/')[2]))
+  this.invalidateTiles(keys)
  }
  /** Stores a collected winter: {endpoints, quality} per cell, as
  * estimateWinterIntervals gives them. */
@@ -338,8 +337,8 @@ export class SnowPyramid extends TileGraph(){
 
 /** The snow levels over the given stores: {years, summaries, chunkTiles,
  * pyramid, tile(depth, metric, z, x, y), inspect(cx, cy, index, depth)}. */
-export function snowLevels({stores={},window=20,lastEndYear,collect=null,computeSummary:compute}={}){
- const years=new SnowYears({store:stores.years,collect})
+export function snowLevels({stores={},window=20,lastEndYear,collect=null,computeSummary:compute,broadcast}={}){
+ const years=new SnowYears({store:stores.years,collect,broadcast})
  const summaries=new SnowSummaries(years,{store:stores.summaries,...(compute?{compute}:{})})
  const chunkTiles=new SnowChunkTiles(years,summaries,{window,lastEndYear})
  const pyramid=new SnowPyramid(chunkTiles,{store:stores.pyramid})

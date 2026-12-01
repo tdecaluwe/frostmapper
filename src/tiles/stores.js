@@ -1,8 +1,10 @@
 // Persistent stores for tile levels (graph.js): records {version,value,bytes}
 // by key. IndexedDBStore for the app, MemoryStore for tests (and as a
 // stand-in where IndexedDB is unavailable).
+// A store's `name` identifies its records across tabs (graph.js announces
+// changes by it); a store without one is private to its tab.
 export class MemoryStore{
- constructor(){this.records=new Map()}
+ constructor({name=null}={}){this.records=new Map();this.name=name}
  async get(key){return this.records.get(key)}
  async put(key,record){this.records.set(key,record)}
  async delete(key){this.records.delete(key)}
@@ -19,6 +21,7 @@ export class IndexedDBStore{
  // IndexedDB and a controlled clock).
  constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now()}){
   Object.assign(this,{database,store,prefix,maximum,implementation,keyRange,now});this.opening=null;this.writes=0
+  this.name=`${database}/${store}/${prefix}`
  }
  id(key){return `${this.prefix}/${key}`}
  open(){

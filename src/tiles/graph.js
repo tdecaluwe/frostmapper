@@ -6,6 +6,12 @@
 // changing a tile changes its version, which makes everything derived from it
 // stale. Storage use is reported by walking the graph (graphStorage).
 //
+// Tabs share stored tiles: a root level whose store has a name announces
+// the tiles it stores (TileBroadcast below), and the same level in other
+// tabs takes them as changed (tilesStoredElsewhere), so everything derived
+// from them updates there too. Derived levels need no announcing: their
+// validity follows from their inputs' versions.
+//
 // TileGraph(Base) is a mixin, so drawn levels (OpenLayers sources) and data
 // levels share it. Its methods are named for tiles (fetchTile, putTile,
 // invalidateTiles...), clear of OpenLayers' own get/changed/load. A level
@@ -31,6 +37,8 @@
 //   decodeTile(stored, key) → the in-memory form back (default: the same),
 //                            e.g. compact in storage, decoded for use. Either
 //                            may return a promise.
+//   tilesStoredElsewhere(keys) → another tab stored these tiles (default:
+//                            they change here; see invalidateTiles).
 //
 // and calls initGraph(options) in its constructor:
 //   name         shown in storage reports
@@ -40,6 +48,8 @@
 //   inputLevels  the levels this one reads, for the graph walk
 //   root         whether tiles are original data, versioned when stored
 //                (default: a level without inputLevels)
+//   broadcast    where a root level announces stored tiles to other tabs
+//                (default: tileBroadcast(); null for none)
 //   size(stored) bytes of a stored value, for storage reports (default:
 //                estimated)
 
@@ -47,15 +57,17 @@ const cancelled=()=>Object.assign(new Error('Tile request cancelled'),{name:'Abo
 
 export function TileGraph(Base=class{}){
  return class extends Base{
-  initGraph({name,store=null,memory=64,inputLevels=[],root=!inputLevels.length,size=estimateBytes}={}){
+  initGraph({name,store=null,memory=64,inputLevels=[],root=!inputLevels.length,size=estimateBytes,broadcast}={}){
    this.graph={name:name??this.constructor.name,store,memoryLimit:memory,inputLevels,root,size,
-    memory:new Map(),pending:new Map(),versions:new Map(),dependents:new Set(),listeners:new Set()}
+    memory:new Map(),pending:new Map(),versions:new Map(),dependents:new Set(),listeners:new Set(),broadcast:null}
    for(const level of inputLevels)level.graph.dependents.add(this)
+   if(root&&store?.name&&broadcast!==null){broadcast??=tileBroadcast();if(broadcast){this.graph.broadcast=broadcast;broadcast.register(this)}}
   }
   tileInputs(){return []}
   dependentTiles(){return []}
   encodeTile(value){return value}
   decodeTile(stored){return stored}
+  tilesStoredElsewhere(keys){this.invalidateTiles(keys)}
 
   /** A root tile's own version (assigned when stored or computed), or for a
    * derived tile a hash of its inputs' versions; memoized until a change. */
@@ -130,6 +142,7 @@ export function TileGraph(Base=class{}){
    this.graph.versions.set(key,version)
    this.rememberTile(key,value)
    this.invalidateTiles([key],{keepVersions:true})
+   this.graph.broadcast?.announce(this,[key])
   }
   /** Tiles of this level changed: drop them from memory (and derived
    * versions), notify listeners, and pass the change on to dependents. */
@@ -150,7 +163,35 @@ export function TileGraph(Base=class{}){
   /** {bytes,entries} this level keeps persistently. */
   async storageUsage(){return this.graph.store?await this.graph.store.usage():{bytes:0,entries:0}}
   async clearStorage(){this.graph.memory.clear();this.graph.versions.clear();await this.graph.store?.clear()}
+  /** Stops announcing and hearing other tabs' tiles. */
+  disposeGraph(){this.graph.broadcast?.unregister(this);this.graph.broadcast=null}
  }
+}
+
+/** Announces stored root tiles between tabs over a BroadcastChannel-like
+ * channel: {store name, keys}; each tab's levels on that store hear them. */
+export class TileBroadcast{
+ constructor(channel){
+  this.channel=channel;this.levels=new Map()
+  channel.onmessage=({data})=>{
+   if(typeof data?.store!=='string'||!Array.isArray(data.keys))return
+   for(const level of this.levels.get(data.store)??[])level.tilesStoredElsewhere(data.keys)
+  }
+ }
+ register(level){const name=level.graph.store.name;if(!this.levels.has(name))this.levels.set(name,new Set());this.levels.get(name).add(level)}
+ unregister(level){this.levels.get(level.graph.store.name)?.delete(level)}
+ announce(level,keys){try{this.channel.postMessage({store:level.graph.store.name,keys})}catch{/* Closed: this tab is leaving. */}}
+ close(){this.channel.close?.()}
+}
+let shared
+/** This tab's broadcast (null without BroadcastChannel). */
+export function tileBroadcast(){
+ if(shared===undefined){
+  const channel=globalThis.BroadcastChannel?new BroadcastChannel('frostmapper-tiles'):null
+  channel?.unref?.() // Node: don't keep the process alive.
+  shared=channel?new TileBroadcast(channel):null
+ }
+ return shared
 }
 
 async function inputsVersion(inputs){

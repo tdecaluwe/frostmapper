@@ -3,7 +3,7 @@
 // cancelled requests, storage reports over the graph, and use as a mixin on a
 // base class with its own get/changed/load (as OpenLayers sources have).
 import assert from 'node:assert/strict'
-import {TileGraph,graphStorage,reachableLevels} from '../src/tiles/graph.js'
+import {TileGraph,TileBroadcast,graphStorage,reachableLevels} from '../src/tiles/graph.js'
 import {MemoryStore} from '../src/tiles/stores.js'
 
 // A base with methods of OpenLayers' names, to check the mixin leaves them alone.
@@ -12,7 +12,7 @@ class SourceLike{get(name){return `property ${name}`}changed(){this.revision=(th
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 // Roots: one number per chunk and year, written by "collection".
 class Years extends TileGraph(SourceLike){
- constructor(store){super();this.initGraph({name:'years',store})}
+ constructor(store,broadcast=null){super();this.initGraph({name:'years',store,broadcast})}
 }
 // Per chunk: the sum of its years' values (keys "c/years").
 class Summary extends TileGraph(SourceLike){
@@ -98,5 +98,21 @@ await test('storage is reported over the graph: shared levels count once',async(
  let bytes=0;for(const store of each)bytes+=(await store.usage()).bytes
  assert.equal(report.total,bytes)
  assert.deepEqual(reachableLevels([pyramid,summary]).map(level=>level.graph.name),['pyramid','summary','years'])
+})
+await test('tabs share stored tiles: a tile stored in one changes what the other derives',async()=>{
+ const stores={years:new MemoryStore({name:'years'}),summary:new MemoryStore()},name=`graph-test-${Math.random()}`
+ const tab=()=>{const broadcast=new TileBroadcast(new BroadcastChannel(name)),years=new Years(stores.years,broadcast),summary=new Summary(years,stores.summary);return {broadcast,years,summary}}
+ const a=tab(),b=tab()
+ await seed(a.years)
+ assert.equal(await b.summary.fetchTile('1'),10+11+12)
+ const changes=[];b.summary.onTilesChanged(keys=>changes.push(...keys))
+ await a.years.putTile('1/0',100)
+ for(let i=0;i<50&&!changes.length;i++)await sleep(2)
+ assert.deepEqual(changes,['1']);assert.equal(await b.summary.fetchTile('1'),100+11+12)
+ // Unnamed stores and derived levels don't announce; a disposed level doesn't hear.
+ assert.equal(a.summary.graph.broadcast,null)
+ b.years.disposeGraph();await a.years.putTile('1/1',0);await sleep(10)
+ assert.equal(await b.summary.fetchTile('1'),100+11+12)
+ a.broadcast.close();b.broadcast.close()
 })
 console.log(JSON.stringify({passed:tests},null,1))

@@ -10,15 +10,15 @@
 //   missing and collection pauses for a while.
 // - resume() cancels jobs whose downloads have stalled (e.g. after the tab
 //   slept) and collects their winters again.
-// - Tabs announce stored winters to each other (BroadcastChannel), so each
-//   draws them at once and doesn't collect them again.
+// - Winters stored in any tab (the tile graph announces them across tabs)
+//   are no longer missing here.
 import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
 import {chunksForExtent,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {SnowRateLimit} from './rate-limit.js?v=snow-levels-v1'
 
 const COLLECT_JOB=new URL('./collect-job.js?v=snow-levels-v1',import.meta.url).href
-const PAUSE_MS=30000,STALL_MS=15000,CHANNEL='frostmapper-snow-winters'
+const PAUSE_MS=30000,STALL_MS=15000
 
 /** The winters of a window [first, first+count) in collection order. */
 export function winterOrder(first,count){
@@ -33,9 +33,8 @@ export function winterOrder(first,count){
 }
 
 export class SnowCollection{
- constructor({levels,window=20,lastEndYear,pool=workerPool(),rate=new SnowRateLimit(),concurrency=2,job=COLLECT_JOB,onStatus=()=>{},now=Date.now,
-  channel=globalThis.BroadcastChannel?new BroadcastChannel(CHANNEL):null}){
-  Object.assign(this,{levels,window,lastEndYear,pool,rate,concurrency,job,onStatus,now,channel})
+ constructor({levels,window=20,lastEndYear,pool=workerPool(),rate=new SnowRateLimit(),concurrency=2,job=COLLECT_JOB,onStatus=()=>{},now=Date.now}){
+  Object.assign(this,{levels,window,lastEndYear,pool,rate,concurrency,job,onStatus,now})
   this.order=winterOrder(lastEndYear-window+1,window)
   this.chunks=new Map();this.jobs=new Map();this.extent=null;this.distances=null
   this.pausedUntil=0;this.error=null;this.timer=null;this.disposed=false
@@ -45,17 +44,17 @@ export class SnowCollection{
   // Another tab may have collected the winter: then it is in the store.
   pool.provide('snow-winter-stored',async({cx,cy,year})=>{
    const stored=Boolean(await levels.years.graph.store?.get(`${cx}/${cy}/${year}`))
-   if(stored)await this.stored(cx,cy,year)
+   if(stored)await levels.years.tilesStoredElsewhere([`${cx}/${cy}/${year}`])
    return stored
   })
-  if(channel)channel.onmessage=({data})=>{if(Number.isInteger(data?.cx)&&Number.isInteger(data?.cy)&&Number.isInteger(data?.year))this.stored(data.cx,data.cy,data.year).catch(error=>this.report(error))}
- }
- // A winter another tab stored: drawn from the store, not collected here.
- async stored(cx,cy,year){
-  await this.levels.years.noteStored(cx,cy,year)
-  const chunk=this.chunks.get(`${cx}/${cy}`)
-  if(chunk?.missing)chunk.missing=chunk.missing.filter(missing=>missing!==year)
-  this.status()
+  // Winters stored here or in another tab are no longer missing.
+  this.unlisten=levels.years.onTilesChanged(keys=>{
+   for(const key of keys){
+    const [cx,cy,year]=key.split('/').map(Number),chunk=this.chunks.get(`${cx}/${cy}`)
+    if(chunk?.missing)chunk.missing=chunk.missing.filter(missing=>missing!==year)
+   }
+   this.status()
+  })
  }
  /** The view (in the snow grid's coordinates) and optional per-chunk
   * distances in view sigmas (squared), as the layer computes them. */
@@ -100,7 +99,7 @@ export class SnowCollection{
   }
   this.status()
  }
- later(ms){if(!this.timer)this.timer=setTimeout(()=>{this.timer=null;this.pump()},ms)}
+ later(ms){if(!this.timer)this.timer=setTimeout(()=>{this.timer=null;this.pump()},Math.min(ms,2**31-1))}
  start(chunk,year){
   const key=`${chunk.cx}/${chunk.cy}/${year}`
   chunk.reserved=true
@@ -112,10 +111,7 @@ export class SnowCollection{
     this.error=result.error;this.pausedUntil=this.now()+Math.max(PAUSE_MS,this.rate.cooldown())
     return
    }
-   if(!result?.stored){
-    await this.levels.years.putWinter(chunk.cx,chunk.cy,year,result)
-    this.channel?.postMessage({cx:chunk.cx,cy:chunk.cy,year})
-   }
+   if(!result?.stored)await this.levels.years.putWinter(chunk.cx,chunk.cy,year,result)
    chunk.missing=chunk.missing.filter(missing=>missing!==year);this.error=null
   },error=>{
    // Cancelled (stalled, or disposed): the winter stays missing.
@@ -143,7 +139,7 @@ export class SnowCollection{
   return status
  }
  dispose(){
-  this.disposed=true;clearTimeout(this.timer);this.channel?.close()
+  this.disposed=true;clearTimeout(this.timer);this.unlisten()
   for(const job of this.jobs.values())job.submitted.cancel()
  }
 }
