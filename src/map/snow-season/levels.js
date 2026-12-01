@@ -1,8 +1,10 @@
 // Snow-season data as tile levels (src/tiles/graph.js):
 //
 //   years     root: one winter of one chunk, as collected. Key "cx/cy/year"
-//             (the winter's end year). {data: 8 bytes per cell, quality: one
-//             byte per cell}, cells in chunk order.
+//             (the winter's end year). Stored as {data: 8 bytes per cell,
+//             quality: one byte per cell}, cells in chunk order; in memory
+//             also decoded to each cell's run at every depth (decodeWinter),
+//             so summaries at any depth start without decoding.
 //   summary   one chunk's statistics over a set of winters at one depth. Key
 //             "cx/cy/depth/<summary key>" (summaryKey below). Per cell what
 //             summarizeAnnualSeasons gives.
@@ -17,7 +19,7 @@
 // summaryRecord reads one cell of a summary for inspection.
 import {TileGraph} from '../../tiles/graph.js?v=snow-levels-v1'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-codec.js?v=snow-serial-v6'
-import {summarizeAnnualSeasons} from './annual-seasons.js?v=snow-incremental-v1'
+import {decodeWinterRuns,summarizeSeasonRuns} from './annual-seasons.js?v=snow-incremental-v1'
 import {SNOW_DEPTHS_CM,depthIndex} from './depths.js?v=snow-serial-v6'
 import {nativeCell,inSnowDomain,SNOW_RESOLUTIONS,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'
 import {SNOW_EXTENT,snowColor} from './grid.js?v=snow-serial-v6'
@@ -63,27 +65,35 @@ export function parseSummaryKey(key){
 
 // ---- Computations (pure; may run on a pool worker) ------------------------
 
+/** A winter in memory form: the stored words and quality, and each cell's
+ * run at every depth (start/end, indexed cell*5+depth level). */
+export function decodeWinter(year,{data,quality}){return {data,quality,...decodeWinterRuns(data,year,CHUNK_CELLS)}}
+
 const day=md=>(Date.parse(`${md>='09-01'?2001:2002}-${md}T00:00:00Z`)-Date.UTC(2001,8,1))/86400000
-/** Statistics of one chunk over the included winters at `minimumDepth`.
- * winters: [{year, data, quality}] in any order. */
+/** Statistics of one chunk over the included winters at `minimumDepth`, as
+ * summarizeAnnualSeasons gives them per cell. winters: [{year, quality,
+ * start, end}] (decodeWinter) in any order. */
 export function computeSummary(cx,cy,minimumDepth,key,winters){
- depthIndex(minimumDepth)
+ const level=depthIndex(minimumDepth)
  const {newest,window,included}=parseSummaryKey(key)
  const firstEndYear=newest-window+1,cohort={firstEndYear,years:window}
  const byYear=new Map(winters.map(winter=>[winter.year,winter]))
  if(included.some(year=>!byYear.has(year)))throw new Error('Missing winter for summary')
- const complete=included.length===window
- let mask=0;if(!complete)for(const year of included)mask|=1<<(year-firstEndYear)
+ // Winters by position in the window (null: not included).
+ const slots=Array.from({length:window},(_,y)=>byYear.get(firstEndYear+y)??null),runs=new Array(window)
  const summary={cx,cy,minimumDepth,key,window,loadedYears:included.length,
   state:new Uint8Array(CHUNK_CELLS),start:new Uint16Array(CHUNK_CELLS),end:new Uint16Array(CHUNK_CELLS),total:new Uint16Array(CHUNK_CELLS),unknown:new Uint8Array(CHUNK_CELLS),
   minimum:new Uint16Array(CHUNK_CELLS),maximum:new Uint16Array(CHUNK_CELLS),wholeMin:new Uint8Array(CHUNK_CELLS),wholeMax:new Uint8Array(CHUNK_CELLS)}
- if(!complete&&window>31)throw new RangeError('Partial summaries support windows up to 31 winters')
- const data=new Uint8Array(window*8),known=new Uint8Array(window)
  for(let index=0;index<CHUNK_CELLS;index++){
   if(!inSnowDomain(nativeCell(cx,cy,index)))continue
-  data.fill(0);known.fill(0)
-  for(const year of included){const winter=byYear.get(year),y=year-firstEndYear;data.set(winter.data.subarray(index*8,index*8+8),y*8);known[y]=winter.quality[index]}
-  const record=summarizeAnnualSeasons({data,known},cohort,minimumDepth,complete?null:mask)
+  let unknown=0
+  for(let y=0;y<window;y++){
+   const winter=slots[y]
+   if(!winter){runs[y]=null;continue}
+   if(winter.quality[index]<=level){unknown++;runs[y]=null;continue}
+   const at=index*5+level;runs[y]={s:winter.start[at],e:winter.end[at]}
+  }
+  const record=summarizeSeasonRuns(runs,cohort,minimumDepth,included.length,unknown)
   summary.state[index]=record.days===null?3:record.days===0?2:1
   summary.unknown[index]=record.unknownYears;summary.minimum[index]=record.lengthBounds.minimum;summary.maximum[index]=record.lengthBounds.maximum
   if(record.days){
@@ -181,8 +191,12 @@ const aggregateBytes=()=>CHUNK_CELLS*20
 export class SnowYears extends TileGraph(){
  constructor({store=null,collect=null}={}){
   super();this.collect=collect;this.available=new Map()
-  this.initGraph({name:'snow winters',store,memory:48,size:value=>value?value.data.byteLength+value.quality.byteLength:0})
+  this.initGraph({name:'snow winters',store,memory:24,size:stored=>stored?stored.data.byteLength+stored.quality.byteLength:0})
  }
+ encodeTile({data,quality}){return {data,quality}}
+ decodeTile(stored,key){return decodeWinter(Number(key.split('/')[2]),stored)}
+ /** Stores a collected winter (words and quality, as estimated). */
+ putWinter(cx,cy,year,stored){return this.putTile(`${cx}/${cy}/${year}`,decodeWinter(year,stored))}
  /** End years of the winters collected for a chunk, in order. */
  async availableYears(cx,cy){return [...await this.collected(`${cx}/${cy}`)].sort((a,b)=>a-b)}
  // The set of a chunk's collected years, listed from the store once.
@@ -193,7 +207,7 @@ export class SnowYears extends TileGraph(){
  async computeTile(key,values,{signal}){
   if(!this.collect)throw new Error(`Winter ${key} is not collected`)
   const [cx,cy,year]=key.split('/').map(Number)
-  return this.collect(cx,cy,year,{signal})
+  return decodeWinter(year,await this.collect(cx,cy,year,{signal}))
  }
  async putTile(key,value,version){
   ;(await this.collected(chunkOf(key))).add(Number(key.split('/')[2]))

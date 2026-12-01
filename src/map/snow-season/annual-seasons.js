@@ -51,18 +51,42 @@ function calendar(ms,start){
  return (Date.UTC(m>=8?2001:2002,m,day)-REFERENCE)/DAY
 }
 function actual(index,year){const d=new Date(REFERENCE+index*DAY),m=d.getUTCMonth();return Date.UTC(m>=8?year-1:year,m,d.getUTCDate())}
+// A winter's run at one depth as calendar indices (0 = Sep 1, 364 = Aug 31);
+// {s:365, e:-1} for no run.
+function calendarRun(year,[s,e]){return s===e?{s:365,e:-1}:{s:calendar(seasonStart(year)+s*DAY,true),e:calendar(seasonStart(year)+(e-1)*DAY,false)}}
+
+/** One winter's runs at every depth for `cells` cells of 8-byte words, as
+ * calendar indices: start and end Int16Arrays indexed cell*5+depth level
+ * (start 365, end -1 for no run). Statistics at any depth then need no
+ * decoding (summarizeSeasonRuns). */
+export function decodeWinterRuns(data,year,cells=data.length/8){
+ const codec=yearCodec(year),start=new Int16Array(cells*5),end=new Int16Array(cells*5)
+ for(let cell=0;cell<cells;cell++){
+  const intervals=codec.decode(data.subarray(cell*8,cell*8+8))
+  for(let level=0;level<5;level++){const run=calendarRun(year,intervals[level]);start[cell*5+level]=run.s;end[cell*5+level]=run.e}
+ }
+ return {start,end}
+}
+
 /** Independent 95% endpoint quantiles, derived entirely from annual words. */
 export function summarizeAnnualSeasons({data,known},cohort,minimumDepth=0,completedYears=null){
- const level=depthIndex(minimumDepth),runs=[],starts=[],ends=[]
+ const level=depthIndex(minimumDepth),runs=[]
  let loadedYears=0,unknownYears=0
  for(let y=0;y<cohort.years;y++){
   if(completedYears!==null&&!(completedYears&(1<<y))){runs.push(null);continue}
   loadedYears++
   if(known[y]<=level){unknownYears++;runs.push(null);continue}
-  const year=cohort.firstEndYear+y,[s,e]=yearCodec(year).decode(data.subarray(y*8,y*8+8))[level]
-  const run=s===e?{s:365,e:-1}: {s:calendar(seasonStart(year)+s*DAY,true),e:calendar(seasonStart(year)+(e-1)*DAY,false)}
-  runs.push(run);starts.push(run.s);ends.push(run.e)
+  const year=cohort.firstEndYear+y
+  runs.push(calendarRun(year,yearCodec(year).decode(data.subarray(y*8,y*8+8))[level]))
  }
+ return summarizeSeasonRuns(runs,cohort,minimumDepth,loadedYears,unknownYears)
+}
+
+/** The statistics of summarizeAnnualSeasons from each winter's run ({s, e}
+ * calendar indices; null for a winter not loaded or of unknown depth). */
+export function summarizeSeasonRuns(runs,cohort,minimumDepth,loadedYears,unknownYears){
+ const starts=[],ends=[]
+ for(const run of runs)if(run){starts.push(run.s);ends.push(run.e)}
  const provisional=loadedYears<cohort.years,missing=cohort.years-starts.length
  const required=n=>Math.ceil(.95*n-1e-12)
  const quantile=(a,fill,index)=>a.concat(Array(missing).fill(fill)).sort((a,b)=>a-b)[index]

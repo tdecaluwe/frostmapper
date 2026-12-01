@@ -83,7 +83,7 @@ await test('display tiles equal the worker renderer at every zoom, for every met
  stores={years:store('years'),summaries:store('summaries'),pyramid:store('pyramid')}
  levels=snowLevels({stores,window:WINDOW,lastEndYear:LAST})
  for(const [chunk,winters] of collected){
-  for(const [year,value] of winters)await levels.years.putTile(`${chunk}/${year}`,value)
+  for(const [year,value] of winters)await levels.years.putWinter(...chunk.split("/").map(Number),year,value)
   chunks.set(chunk,oldChunk(...chunk.split('/').map(Number),winters))
  }
  const old=oldStore(chunks)
@@ -108,7 +108,7 @@ await test('a new winter updates the tiles over its chunk, and nothing else is r
  let summaries=0;const compute=levels.summaries.compute;levels.summaries.compute=(...args)=>{summaries++;return compute(...args)}
  const year=LAST-1,value=winter(3,3,year)
  collected.get('3/3').set(year,value);chunks.set('3/3',oldChunk(3,3,collected.get('3/3')))
- await levels.years.putTile(`3/3/${year}`,value)
+ await levels.years.putWinter(3,3,year,value)
  assert.ok(changed.includes('0/length/0/0/0')&&changed.includes('20/end/3/1/1'))
  const old=oldStore(chunks)
  for(const z of [4,2,0]){const [x,y]=tilesOver('3/3',z);sameTile(await levels.tile(0,'length',z,x,y),await renderSnowTile(old,{z,x,y,metric:'length',minimumDepth:0,includeSeasonLengths:true}),`after update ${z}/${x}/${y}`)}

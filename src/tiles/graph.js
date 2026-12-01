@@ -25,6 +25,12 @@
 //                            it is how changes reach memoized versions and
 //                            cached values.
 //
+// and may override:
+//
+//   encodeTile(value, key) → the stored form of a value, and
+//   decodeTile(stored, key) → the in-memory form back (default: the same),
+//                            e.g. compact in storage, decoded for use.
+//
 // and calls initGraph(options) in its constructor:
 //   name         shown in storage reports
 //   store        persistent records (stores.js); none keeps memory only
@@ -33,7 +39,8 @@
 //   inputLevels  the levels this one reads, for the graph walk
 //   root         whether tiles are original data, versioned when stored
 //                (default: a level without inputLevels)
-//   size(value)  bytes of a value, for storage reports (default: estimated)
+//   size(stored) bytes of a stored value, for storage reports (default:
+//                estimated)
 
 const cancelled=()=>Object.assign(new Error('Tile request cancelled'),{name:'AbortError'})
 
@@ -46,6 +53,8 @@ export function TileGraph(Base=class{}){
   }
   tileInputs(){return []}
   dependentTiles(){return []}
+  encodeTile(value){return value}
+  decodeTile(stored){return stored}
 
   /** A root tile's own version (assigned when stored or computed), or for a
    * derived tile a hash of its inputs' versions; memoized until a change. */
@@ -87,7 +96,7 @@ export function TileGraph(Base=class{}){
    const inputs=this.graph.root?[]:await this.tileInputs(key),{store}=this.graph
    if(store){
     const record=await store.get(key)
-    if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){this.rememberTile(key,record.value);return record.value}}
+    if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){const value=this.decodeTile(record.value,key);this.rememberTile(key,value);return value}}
    }
    if(signal.aborted)throw cancelled()
    const values=await Promise.all(inputs.map(({level,key:input})=>level.fetchTile(input,{signal})))
@@ -98,7 +107,7 @@ export function TileGraph(Base=class{}){
    // a root tile computed here gets a new version of its own.
    const version=this.graph.root?newVersion():await inputsVersion(inputs)
    this.graph.versions.set(key,version)
-   if(store)await store.put(key,{version,value,bytes:this.graph.size(value)})
+   if(store)await this.storeTile(key,value,version)
    this.rememberTile(key,value)
    return value
   }
@@ -111,8 +120,12 @@ export function TileGraph(Base=class{}){
 
   /** A root level stores a new value for a tile; everything derived from it
    * becomes stale. */
+  storeTile(key,value,version){
+   const stored=this.encodeTile(value,key)
+   return this.graph.store.put(key,{version,value:stored,bytes:this.graph.size(stored)})
+  }
   async putTile(key,value,version=newVersion()){
-   if(this.graph.store)await this.graph.store.put(key,{version,value,bytes:this.graph.size(value)})
+   if(this.graph.store)await this.storeTile(key,value,version)
    this.graph.versions.set(key,version)
    this.rememberTile(key,value)
    this.invalidateTiles([key],{keepVersions:true})
