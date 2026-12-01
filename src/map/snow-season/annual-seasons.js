@@ -1,18 +1,21 @@
 import {NestedIntervalCodec} from './interval-codec.js?v=snow-serial-v6'
-import {depthIndex} from './depths.js?v=snow-serial-v6'
+import {depthIndex,SNOW_DEPTHS_CM} from './depths.js?v=snow-serial-v6'
 const DAY=86400000,REFERENCE=Date.UTC(2001,8,1)
 export const seasonStart=year=>Date.UTC(year-1,8,1)
 export const seasonDays=year=>(Date.UTC(year,8,1)-seasonStart(year))/DAY
+/** Nested ranges per winter and cell: one per snow depth. */
+export const SNOW_RANGES=SNOW_DEPTHS_CM.length
 const codecs=new Map()
-export function yearCodec(year){
- const boundaries=seasonDays(year)+1
- if(!codecs.has(boundaries)){
-  const codec=new NestedIntervalCodec(5,boundaries)
-  if(codec.bitLength!==64)throw new Error('Annual snow intervals must occupy exactly eight bytes')
-  codecs.set(boundaries,codec)
- }
- return codecs.get(boundaries)
+/** The stored codec of a winter's `ranges` nested intervals (they depend on
+ * the winter's length). */
+export function yearCodec(year,ranges=SNOW_RANGES){
+ const boundaries=seasonDays(year)+1,key=`${ranges}/${boundaries}`
+ if(!codecs.has(key))codecs.set(key,new NestedIntervalCodec(ranges,boundaries))
+ return codecs.get(key)
 }
+/** Bytes per cell and winter for `ranges` nested intervals, the same for
+ * every winter (a shorter code is padded). Eight for the five depths. */
+export function winterWordBytes(ranges=SNOW_RANGES){return Math.max(yearCodec(2001,ranges).byteLength,yearCodec(2004,ranges).byteLength)}
 function longest(bands,offset,first,last,level,possible){
  let start=first,end=first,begin=-1
  for(let d=first;d<=last;d++){
@@ -28,19 +31,19 @@ function longest(bands,offset,first,last,level,possible){
  */
 export function estimateAnnualSeasons({startDate,bands},cohort){
  if(!(bands instanceof Uint8Array))throw new TypeError('Expected depth bands')
- const source=Date.parse(`${startDate}T00:00:00Z`),years=cohort.years
- const data=new Uint8Array(years*8),known=new Uint8Array(years)
+ const source=Date.parse(`${startDate}T00:00:00Z`),years=cohort.years,bytes=winterWordBytes()
+ const data=new Uint8Array(years*bytes),known=new Uint8Array(years)
  for(let y=0;y<years;y++){
   const year=cohort.firstEndYear+y,offset=(seasonStart(year)-source)/DAY
   let parent=[0,seasonDays(year)],certain=0
   const intervals=[]
-  for(let level=0;level<5;level++){
+  for(let level=0;level<SNOW_RANGES;level++){
    if(certain!==level){intervals.push([parent[0],parent[0]]);continue}
    const lower=longest(bands,offset,...parent,level,false),upper=longest(bands,offset,...parent,level,true)
    if(lower[0]!==upper[0]||lower[1]!==upper[1]){intervals.push([parent[0],parent[0]]);continue}
    parent=lower;intervals.push(parent);certain++
   }
-  data.set(yearCodec(year).encode(intervals),y*8);known[y]=certain
+  data.set(yearCodec(year).encode(intervals),y*bytes);known[y]=certain
  }
  return {data,known}
 }
@@ -68,13 +71,13 @@ export function calendarTables(year){
 
 /** Independent 95% endpoint quantiles, derived entirely from annual words. */
 export function summarizeAnnualSeasons({data,known},cohort,minimumDepth=0,completedYears=null){
- const level=depthIndex(minimumDepth),starts=new Int16Array(cohort.years),ends=new Int16Array(cohort.years)
+ const level=depthIndex(minimumDepth),starts=new Int16Array(cohort.years),ends=new Int16Array(cohort.years),bytes=winterWordBytes()
  let n=0,loadedYears=0,unknownYears=0
  for(let y=0;y<cohort.years;y++){
   if(completedYears!==null&&!(completedYears&(1<<y)))continue
   loadedYears++
   if(known[y]<=level){unknownYears++;continue}
-  const year=cohort.firstEndYear+y,[s,e]=yearCodec(year).decode(data.subarray(y*8,y*8+8))[level],table=calendarTables(year)
+  const year=cohort.firstEndYear+y,[s,e]=yearCodec(year).decode(data.subarray(y*bytes,y*bytes+bytes))[level],table=calendarTables(year)
   starts[n]=s===e?365:table.start[s];ends[n]=s===e?-1:table.end[e];n++
  }
  const result=seasonStatistics(starts,ends,n,cohort,loadedYears)

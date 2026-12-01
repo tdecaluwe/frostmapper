@@ -6,11 +6,11 @@
 import assert from 'node:assert/strict'
 import {snowLevels,summaryKey,parseSummaryKey,CHUNK_ZOOM} from '../src/map/snow-season/levels.js'
 import {emptyChunk,setChunkYearCell,finishChunkCells,chunkValue,chunkRecord,CHUNK_CELLS} from '../src/map/snow-season/annual-chunk-codec.js'
-import {yearCodec,seasonDays} from '../src/map/snow-season/annual-seasons.js'
+import {yearCodec,seasonDays,winterWordBytes} from '../src/map/snow-season/annual-seasons.js'
 import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
 import {nativeCell,inSnowDomain} from '../src/map/snow-season/chunk-grid.js'
 import {IndexedDBStore} from '../src/tiles/stores.js'
-import {packWinter,unpackWinter,winterStart,winterEnd,winterQuality} from '../src/map/snow-season/packed-winter.js'
+import {packWinter,unpackWinter,winterStart,winterEnd,winterQuality,winterLayout} from '../src/map/snow-season/packed-winter.js'
 import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 
 const WINDOW=20,LAST=2025,FIRST=LAST-WINDOW+1
@@ -86,6 +86,32 @@ await test('packed winters read the same intervals and give back the same words'
   }
   const back=unpackWinter(year,packed)
   assert.deepEqual(back.data,stored.data);assert.deepEqual(back.quality,stored.quality)
+ }
+})
+
+await test('both codecs take any number of nested ranges',async()=>{
+ for(let ranges=1;ranges<=8;ranges++)for(const year of [2023,2024]){
+  const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),cells=500,days=seasonDays(year)
+  const data=new Uint8Array(cells*bytes),quality=new Uint8Array(cells),expected=[]
+  for(let cell=0;cell<cells;cell++){
+   // Nested intervals, sometimes empty or touching the winter's ends.
+   let parent=random()<.1?[0,days]:[Math.floor(random()*150),days-Math.floor(random()*150)]
+   const intervals=[]
+   for(let r=0;r<ranges;r++){
+    intervals.push(parent)
+    const width=parent[1]-parent[0],a=Math.floor(random()*(width/3+1)),b=Math.floor(random()*(width/3+1))
+    parent=random()<.2?[parent[0]+a,parent[0]+a]:[parent[0]+a,Math.max(parent[0]+a,parent[1]-b)]
+   }
+   data.set(codec.encode(intervals),cell*bytes);quality[cell]=Math.floor(random()*(ranges+1));expected.push(intervals)
+  }
+  const packed=packWinter(year,{data,quality},{ranges})
+  assert.equal(packed.length,cells*winterLayout(ranges).words)
+  for(let cell=0;cell<cells;cell++){
+   for(let r=0;r<ranges;r++)assert.deepEqual([winterStart(packed,cell,r,ranges),winterEnd(packed,cell,r,ranges)],expected[cell][r],`${ranges} ranges, ${year}, cell ${cell}`)
+   assert.equal(winterQuality(packed,cell,ranges),quality[cell])
+  }
+  const back=unpackWinter(year,packed,{ranges})
+  assert.deepEqual(back.data,data,`${ranges} ranges, ${year}: words`);assert.deepEqual(back.quality,quality)
  }
 })
 

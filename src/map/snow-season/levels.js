@@ -20,7 +20,7 @@
 import {TileGraph} from '../../tiles/graph.js?v=snow-levels-v1'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-codec.js?v=snow-serial-v6'
 import {calendarTables,seasonStatistics} from './annual-seasons.js?v=snow-incremental-v1'
-import {packWinter,unpackWinter} from './packed-winter.js?v=snow-levels-v1'
+import {packWinter,unpackWinter,winterLayout} from './packed-winter.js?v=snow-levels-v1'
 import {SNOW_DEPTHS_CM,depthIndex} from './depths.js?v=snow-serial-v6'
 import {nativeCell,inSnowDomain,SNOW_RESOLUTIONS,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'
 import {SNOW_EXTENT,snowColor} from './grid.js?v=snow-serial-v6'
@@ -66,33 +66,38 @@ export function parseSummaryKey(key){
 
 // ---- Computations (pure; may run on a pool worker) ------------------------
 
-/** A winter in memory form: {year, packed}. */
-export function decodeWinter(year,stored){return {year,packed:packWinter(year,stored,CHUNK_CELLS)}}
+/** A winter in memory form: {year, ranges, packed}. */
+export function decodeWinter(year,stored,ranges=SNOW_DEPTHS_CM.length){return {year,ranges,packed:packWinter(year,stored,{cells:CHUNK_CELLS,ranges})}}
 /** Statistics of one chunk over the included winters at `minimumDepth`, as
- * summarizeAnnualSeasons gives them per cell. winters: [{year, packed}]
- * (decodeWinter) in any order. */
+ * summarizeAnnualSeasons gives them per cell. winters: [{year, ranges,
+ * packed}] (decodeWinter) in any order. */
 export function computeSummary(cx,cy,minimumDepth,key,winters){
  const level=depthIndex(minimumDepth),{newest,window,included}=parseSummaryKey(key)
  const cohort={firstEndYear:newest-window+1,years:window}
  const byYear=new Map(winters.map(winter=>[winter.year,winter]))
  if(included.some(year=>!byYear.has(year)))throw new Error('Missing winter for summary')
  const packed=included.map(year=>byYear.get(year).packed),tables=included.map(year=>calendarTables(year)),count=included.length
+ const ranges=byYear.get(newest).ranges
+ if(winters.some(winter=>winter.ranges!==ranges)||level>=ranges)throw new Error('Winters with different depth ranges')
  const summary={cx,cy,minimumDepth,key,window,loadedYears:count,
   state:new Uint8Array(CHUNK_CELLS),start:new Uint16Array(CHUNK_CELLS),end:new Uint16Array(CHUNK_CELLS),total:new Uint16Array(CHUNK_CELLS),unknown:new Uint8Array(CHUNK_CELLS),
   minimum:new Uint16Array(CHUNK_CELLS),maximum:new Uint16Array(CHUNK_CELLS),wholeMin:new Uint8Array(CHUNK_CELLS),wholeMax:new Uint8Array(CHUNK_CELLS)}
- // This depth's start and end fields (packed-winter.js); level 0's end is split.
- const end=9-level,startWord=Math.floor(level/3),startShift=9*(level%3),endWord=Math.floor(end/3),endShift=9*(end%3)
+ // This depth's fields (packed-winter.js).
+ const layout=winterLayout(ranges),words=layout.words,qualityMask=layout.qualityMask
+ const {word:startWord,shift:startShift,split:startSplit}=layout.start[level],{word:endWord,shift:endShift,split:endSplit}=layout.end[level]
  const starts=new Int16Array(count),ends=new Int16Array(count),record={}
  // Cells inside the model extent (a chunk at its east or south edge is cut).
  const columns=Math.min(CHUNK_SIZE,(SNOW_EXTENT[2]-SNOW_EXTENT[0])/1000-cx*CHUNK_SIZE),rows=Math.min(CHUNK_SIZE,(SNOW_EXTENT[3]-SNOW_EXTENT[1])/1000-cy*CHUNK_SIZE)
  for(let index=0;index<CHUNK_CELLS;index++){
   if(index%CHUNK_SIZE>=columns||index>=rows*CHUNK_SIZE)continue
-  const at=index*3
+  const at=index*words
   let n=0,unknown=0
   for(let w=0;w<count;w++){
    const p=packed[w]
-   if(((p[at]>>>27)&7)<=level){unknown++;continue}
-   const s=(p[at+startWord]>>>startShift)&511,e=level?(p[at+endWord]>>>endShift)&511:(p[at+1]>>>27)|(((p[at+2]>>>27)&15)<<5)
+   if((p[at]&qualityMask)<=level){unknown++;continue}
+   const sw=at+startWord,ew=at+endWord
+   const s=(startSplit?(p[sw]>>>startShift)|(p[sw+1]<<(32-startShift)):p[sw]>>>startShift)&511
+   const e=(endSplit?(p[ew]>>>endShift)|(p[ew+1]<<(32-endShift)):p[ew]>>>endShift)&511
    if(s===e){starts[n]=365;ends[n]=-1}else{starts[n]=tables[w].start[s];ends[n]=tables[w].end[e]}
    n++
   }
@@ -192,17 +197,17 @@ const aggregateBytes=()=>CHUNK_CELLS*20
 /** Collected winters. Tiles are put by collection; a missing one is
  * collected on demand through `collect(cx, cy, year, {signal})`, if given. */
 export class SnowYears extends TileGraph(){
- constructor({store=null,collect=null}={}){
-  super();this.collect=collect;this.available=new Map()
+ constructor({store=null,collect=null,ranges=SNOW_DEPTHS_CM.length}={}){
+  super();this.collect=collect;this.ranges=ranges;this.available=new Map()
   this.initGraph({name:'snow winters',store,memory:48,size:stored=>stored?stored.data.byteLength+stored.quality.byteLength:0})
   // Stored forms at hand (just collected), so they need no re-encoding.
   this.fresh=new WeakMap()
  }
- encodeTile(value){return this.fresh.get(value)??unpackWinter(value.year,value.packed,CHUNK_CELLS)}
- decodeTile(stored,key){return decodeWinter(Number(key.split('/')[2]),stored)}
+ encodeTile(value){return this.fresh.get(value)??unpackWinter(value.year,value.packed,{cells:CHUNK_CELLS,ranges:value.ranges})}
+ decodeTile(stored,key){return decodeWinter(Number(key.split('/')[2]),stored,this.ranges)}
  /** Stores a collected winter (words and quality, as estimated). */
  async putWinter(cx,cy,year,stored){
-  const value=decodeWinter(year,stored);this.fresh.set(value,stored)
+  const value=decodeWinter(year,stored,this.ranges);this.fresh.set(value,stored)
   await this.putTile(`${cx}/${cy}/${year}`,value)
  }
  async storeTile(key,value,version){try{return await super.storeTile(key,value,version)}finally{this.fresh.delete(value)}}
@@ -216,7 +221,7 @@ export class SnowYears extends TileGraph(){
  async computeTile(key,values,{signal}){
   if(!this.collect)throw new Error(`Winter ${key} is not collected`)
   const [cx,cy,year]=key.split('/').map(Number)
-  const stored=await this.collect(cx,cy,year,{signal}),value=decodeWinter(year,stored)
+  const stored=await this.collect(cx,cy,year,{signal}),value=decodeWinter(year,stored,this.ranges)
   this.fresh.set(value,stored)
   return value
  }
