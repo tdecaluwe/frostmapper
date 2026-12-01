@@ -165,4 +165,13 @@ await test('a new session reuses stored summaries and overview tiles',async()=>{
  assert.equal(summaries,0);assert.equal(merges,0)
  assert.deepEqual(await fresh.years.availableYears(2,2),[...collected.get('2/2').keys()].sort((a,b)=>a-b))
 })
+await test('winters are stored compressed and load back as packed',async()=>{
+ const fresh=snowLevels({stores,window:WINDOW,lastEndYear:LAST})
+ const record=await stores.years.get(`2/3/${LAST}`)
+ assert.equal(record.value.format,'packed-deflate');assert.ok(record.bytes<CHUNK_CELLS*12)
+ for(const [year,stored] of collected.get('2/3')){
+  const loaded=await fresh.years.fetchTile(`2/3/${year}`)
+  assert.deepEqual(loaded.packed,packWinter(year,stored),`winter ${year}`)
+ }
+})
 console.log(JSON.stringify({passed:tests},null,1))

@@ -29,7 +29,8 @@
 //
 //   encodeTile(value, key) → the stored form of a value, and
 //   decodeTile(stored, key) → the in-memory form back (default: the same),
-//                            e.g. compact in storage, decoded for use.
+//                            e.g. compact in storage, decoded for use. Either
+//                            may return a promise.
 //
 // and calls initGraph(options) in its constructor:
 //   name         shown in storage reports
@@ -96,7 +97,7 @@ export function TileGraph(Base=class{}){
    const inputs=this.graph.root?[]:await this.tileInputs(key),{store}=this.graph
    if(store){
     const record=await store.get(key)
-    if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){const value=this.decodeTile(record.value,key);this.rememberTile(key,value);return value}}
+    if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){const value=await this.decodeTile(record.value,key);this.rememberTile(key,value);return value}}
    }
    if(signal.aborted)throw cancelled()
    const values=await Promise.all(inputs.map(({level,key:input})=>level.fetchTile(input,{signal})))
@@ -120,8 +121,8 @@ export function TileGraph(Base=class{}){
 
   /** A root level stores a new value for a tile; everything derived from it
    * becomes stale. */
-  storeTile(key,value,version){
-   const stored=this.encodeTile(value,key)
+  async storeTile(key,value,version){
+   const stored=await this.encodeTile(value,key)
    return this.graph.store.put(key,{version,value:stored,bytes:this.graph.size(stored)})
   }
   async putTile(key,value,version=newVersion()){
