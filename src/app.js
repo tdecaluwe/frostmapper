@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=toolbar-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=worker-pool-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -11,7 +11,7 @@ import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=band-default-v1'
-import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=parallel-levels-v1'
+import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=worker-pool-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=band-atlas-v1'
@@ -55,10 +55,10 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-cost-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=worker-pool-v1'
 new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=band-default-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=worker-pool-v1'
 addSteepnessLayer(map,contourReprojection)
 
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v4'

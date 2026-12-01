@@ -1,0 +1,118 @@
+// The shared worker pool (src/workers/pool.js) with in-process workers that
+// run the real runtime (src/workers/runtime.js): suspension during I/O,
+// resumption by priority, affinity and stealing, pinning, cancellation,
+// provider requests, worker failure, one computation per worker.
+import assert from 'node:assert/strict'
+import {WorkerPool} from '../src/workers/pool.js'
+import {createRuntime} from '../src/workers/runtime.js'
+
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const busy=ms=>{const end=performance.now()+ms;while(performance.now()<end);}
+// Handlers by module name. Each sees which worker runs it (ctx.worker) and
+// records computation segments, to check one active job per worker.
+let log=[],active=new Map()
+const segment=(ctx,label,ms=0)=>{
+ const count=(active.get(ctx.worker)||0)+1;active.set(ctx.worker,count)
+ assert.ok(count===1,`two jobs computing at once on worker ${ctx.worker}`)
+ log.push(`${label}@${ctx.worker}`);busy(ms);active.set(ctx.worker,count-1)
+}
+const handlers={
+ compute:{run:async({label,ms=1},ctx)=>{segment(ctx,label,ms);return {result:label}}},
+ // Long computation without blocking this test's single thread: the worker
+ // stays busy for the pool (no ctx.wait) while timers keep running.
+ hold:{run:async({label,ms},ctx)=>{segment(ctx,label);await sleep(ms);return {result:label}}},
+ io:{run:async({label,delay,ms=1},ctx)=>{segment(ctx,label+':start',ms);const value=await ctx.wait(sleep(delay).then(()=>label));segment(ctx,label+':end',ms);return {result:value}}},
+ cached:{run:async({label,key},ctx)=>{segment(ctx,label);ctx.seen??=null;return {result:ctx.worker}}},
+ ask:{run:async({topic},ctx)=>({result:await ctx.request(topic,{n:2})})},
+ // Several waits at once, settling at different times.
+ many:{run:async({label,delays},ctx)=>{segment(ctx,label+':start');const values=await Promise.all(delays.map(d=>ctx.wait(sleep(d).then(()=>d))));segment(ctx,label+':end');return {result:values}}},
+ crash:{run:async()=>{throw Error('boom')}},
+ never:{run:async(payload,ctx)=>{await ctx.wait(new Promise(()=>{}));return {result:'unreachable'}}},
+}
+let workerIds=0
+class FakeWorker{
+ constructor(){
+  this.id=++workerIds;this.listeners={message:[],error:[]};this.terminated=false
+  const id=this.id
+  this.receive=createRuntime(message=>setTimeout(()=>{if(!this.terminated)for(const f of this.listeners.message)f({data:message})}),{load:async name=>({run:(payload,ctx)=>handlers[name].run(payload,Object.assign(ctx,{worker:id}))})})
+ }
+ addEventListener(type,f){this.listeners[type].push(f)}
+ postMessage(message){setTimeout(()=>{if(!this.terminated)this.receive(message)})}
+ terminate(){this.terminated=true}
+ crash(){for(const f of this.listeners.error)f({message:'worker crashed'})}
+}
+const pool=(size,options={})=>{workerIds=0;log=[];active=new Map();return new WorkerPool({size,createWorker:()=>new FakeWorker(),...options})}
+const tests=[]
+async function test(name,fn){await fn();tests.push(name)}
+
+await test('a job waiting on I/O releases its worker; its continuation is queued',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'io',payload:{label:'A',delay:30}}),b=p.submit({module:'compute',payload:{label:'B'}})
+ assert.equal(await b.promise,'B');assert.equal(await a.promise,'A')
+ assert.deepEqual(log,['A:start@1','B@1','A:end@1']);assert.equal(p.stats.suspended,1);assert.equal(p.stats.resumed,1)
+})
+await test('a job may wait on several things at once',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'many',payload:{label:'A',delays:[30,10,20,10]}}),b=p.submit({module:'compute',payload:{label:'B'}})
+ assert.deepEqual(await a.promise,[30,10,20,10]);await b.promise
+ assert.deepEqual(log,['A:start@1','B@1','A:end@1'])
+ // Every suspension was followed by a resumption.
+ assert.ok(p.stats.resumed>=1&&p.stats.suspended===p.stats.resumed)
+})
+await test('a resumed background job waits behind interactive work',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'io',payload:{label:'A',delay:10},priority:'background'})
+ await sleep(5)
+ // Queued while A is suspended: a slow interactive job, then another.
+ const c=p.submit({module:'hold',payload:{label:'C',ms:25},priority:'interactive'}),d=p.submit({module:'compute',payload:{label:'D'},priority:'interactive'})
+ await Promise.all([a.promise,c.promise,d.promise])
+ assert.deepEqual(log,['A:start@1','C@1','D@1','A:end@1'])
+})
+await test('affinity keeps a key on one worker; idle workers steal after a wait',async()=>{
+ const p=pool(2)
+ // Keyed I/O jobs suspend quickly, so their worker stays available to them.
+ const jobs=Array.from({length:6},(_,i)=>p.submit({module:'io',payload:{label:`K${i}`,delay:5},affinity:'k'}))
+ await Promise.all(jobs.map(j=>j.promise))
+ assert.equal(new Set(log.map(entry=>entry.split('@')[1])).size,1,'one worker for one key')
+ // A key whose worker is blocked by long computation is taken over.
+ log=[];const slow=p.submit({module:'hold',payload:{label:'slow',ms:120},affinity:'k'}),next=p.submit({module:'compute',payload:{label:'next'},affinity:'k'})
+ await Promise.all([slow.promise,next.promise])
+ assert.notEqual(log[0].split('@')[1],log[1].split('@')[1]);assert.ok(p.stats.stolen>=1)
+})
+await test('pinned keys are never stolen',async()=>{
+ const p=pool(2)
+ await p.submit({module:'compute',payload:{label:'first'},affinity:'atlas',pinned:true}).promise
+ const slow=p.submit({module:'hold',payload:{label:'slow',ms:80},affinity:'atlas',pinned:true}),next=p.submit({module:'compute',payload:{label:'next'},affinity:'atlas',pinned:true})
+ await Promise.all([slow.promise,next.promise])
+ assert.equal(new Set(log.map(entry=>entry.split('@')[1])).size,1)
+})
+await test('cancelling queued and suspended jobs',async()=>{
+ const p=pool(1)
+ const blocker=p.submit({module:'hold',payload:{label:'blocker',ms:20}}),queued=p.submit({module:'compute',payload:{label:'queued'}})
+ queued.cancel();await assert.rejects(queued.promise,{name:'AbortError'});await blocker.promise
+ const waiting=p.submit({module:'never'});await sleep(10);waiting.cancel()
+ await assert.rejects(waiting.promise,{name:'AbortError'})
+ assert.equal(await p.submit({module:'compute',payload:{label:'after'}}).promise,'after')
+ assert.ok(!log.includes('queued@1'))
+})
+await test('requests to main-thread providers suspend the job',async()=>{
+ const p=pool(1,{providers:{double:({n})=>sleep(5).then(()=>n*2)}})
+ assert.equal(await p.submit({module:'ask',payload:{topic:'double'}}).promise,4)
+ await assert.rejects(p.submit({module:'ask',payload:{topic:'missing'}}).promise)
+})
+await test('errors and worker failures reject their jobs; the pool continues',async()=>{
+ const p=pool(1)
+ await assert.rejects(p.submit({module:'crash'}).promise,/boom/)
+ const stuck=p.submit({module:'never'});await sleep(10)
+ p.workers[0].instance.crash()
+ await assert.rejects(stuck.promise,/worker crashed/)
+ assert.equal(await p.submit({module:'compute',payload:{label:'fresh'}}).promise,'fresh')
+})
+await test('workers are started on demand, up to the pool size',async()=>{
+ const p=pool(3)
+ await Promise.all(Array.from({length:8},(_,i)=>p.submit({module:'hold',payload:{label:`J${i}`,ms:10}}).promise))
+ assert.equal(p.workers.length,3)
+ const q=pool(3);await q.submit({module:'compute',payload:{label:'one'}}).promise;assert.equal(q.workers.length,1)
+})
+console.log(JSON.stringify({passed:tests},null,1))
+process.exit(0)

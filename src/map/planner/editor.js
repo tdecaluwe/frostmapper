@@ -314,7 +314,7 @@ export class RoutePlanner {
   this.timer = setTimeout(() => {
    try {
     if (!this.worker) {
-     this.worker = new Worker(new URL('./route-worker.js?v=route-cost-v1', import.meta.url), {type: 'module'})
+     this.worker = new Worker(new URL('./route-worker.js?v=worker-pool-v1', import.meta.url), {type: 'module'})
      this.worker.onmessage = ({data}) => {
       if (data.id !== this.revision || !this.pending) return
       this.pending = false

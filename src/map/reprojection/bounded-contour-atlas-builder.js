@@ -34,24 +34,6 @@ export class BoundedProjectionContourAtlas {
   if(this.complete||this.disposed)return null
   return this.publish(this.engine.next())
  }
- // The same stage with its levels extracted by `extract(steps,meshState,local)`
- // (local(step) extracts here; other engines, e.g. workers, hold the same
- // field). It resolves to {results,omittedComponents} in any order; the
- // stage is assembled here.
- async refineBlockWith(extract){
-  if(this.complete||this.disposed)return null
-  const pass=this.engine.beginPass()
-  let results=[]
-  if(pass.meshReady&&!pass.reason){
-   // If the extractor fails, this engine holds the same mesh: extract here.
-   let extracted=null
-   try{extracted=await extract(pass.steps,this.engine.meshState(),step=>this.engine.levelResult(step))}catch(error){console.warn('Parallel contour extraction failed; continuing here:',error)}
-   if(this.disposed)return null
-   if(extracted){results=extracted.results;this.engine.stats.omittedComponents+=extracted.omittedComponents||0}
-   else results=this.engine.extractLevels(pass.steps)
-  }
-  return this.publish(this.engine.finishPass(pass,results))
- }
  publish(result){
   Object.assign(result.atlas,{target:this.targetCode,source:this.sourceCode,coordinateProjection:this.coordinateCode})
   this.data=result.atlas;this.stage=result.stage;this.stats=result.stats;this.complete=result.done

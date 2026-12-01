@@ -1,4 +1,4 @@
-import {elevation} from '../terrain/elevation.js?v=planner-v1'
+import {elevation} from '../terrain/elevation.js?v=worker-pool-v1'
 import {directLeg, makeCorridor, findLeg} from './routing.js?v=route-cost-v1'
 
 let latest, running = false

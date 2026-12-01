@@ -5,30 +5,30 @@ import XYZ from 'ol/source/XYZ.js'
 import TileState from 'ol/TileState.js'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {SLOPE_BANDS} from '../terrain/slope.js?v=palette-v2'
+import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
 
+// Steepness tiles are computed by the shared worker pool. Neighbouring
+// tiles (one 8×8 block) share a worker, so the elevation tiles they have in
+// common are decoded once (and downloaded once: the HTTP cache serves
+// repeats); idle workers take blocks over, which trades some repeated
+// decoding for parallelism. A tile OpenLayers releases before it is done
+// has its job cancelled.
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=worker-pool-v1',import.meta.url).href
 class SlopeTiles {
- constructor(onError){this.next=0;this.pending=new Map();this.onError=onError}
+ constructor(onError){this.onError=onError}
  load(tile){
-  if(!this.worker){
-   try{
-    this.worker=new Worker(new URL('../terrain/slope-worker.js?v=palette-v2',import.meta.url),{type:'module'})
-    this.worker.onmessage=({data})=>{
-     const tile=this.pending.get(data.id);this.pending.delete(data.id)
-     if(!tile)return
-     if(data.error){tile.setState(TileState.ERROR);this.onError(data.error);return}
-     const image=tile.getImage(),url=URL.createObjectURL(data.blob)
-     const clean=()=>{URL.revokeObjectURL(url);image.removeEventListener('load',clean);image.removeEventListener('error',clean)}
-     image.addEventListener('load',clean);image.addEventListener('error',clean);image.src=url
-    }
-    this.worker.onerror=()=>{
-     for(const tile of this.pending.values())tile.setState(TileState.ERROR)
-     this.pending.clear();this.worker.terminate();this.worker=null
-     this.onError('Terrain worker unavailable')
-    }
-   }catch(error){tile.setState(TileState.ERROR);this.onError(error.message);return}
-  }
-  const [z,x,y]=tile.getTileCoord(),id=++this.next
-  this.pending.set(id,tile);this.worker.postMessage({id,z,x,y})
+  const [z,x,y]=tile.getTileCoord()
+  const job=workerPool().submit({module:SLOPE_JOB,payload:{z,x,y},priority:'interactive',affinity:`slope/${z}/${x>>3}/${y>>3}`})
+  const released=()=>{if(tile.getState()===TileState.EMPTY)job.cancel()}
+  tile.addEventListener('change',released)
+  job.promise.then(blob=>{
+   const image=tile.getImage(),url=URL.createObjectURL(blob)
+   const clean=()=>{URL.revokeObjectURL(url);image.removeEventListener('load',clean);image.removeEventListener('error',clean)}
+   image.addEventListener('load',clean);image.addEventListener('error',clean);image.src=url
+  },error=>{
+   if(error?.name==='AbortError')return
+   tile.setState(TileState.ERROR);this.onError(error.message)
+  }).finally(()=>tile.removeEventListener('change',released))
  }
 }
 
@@ -51,7 +51,7 @@ export function addSteepnessLayer(map,contourReprojection){
  })
  source.configureZoomBands(contourReprojection)
  // Offline: slope tiles are computed from AWS elevation tiles, each needing its
- // four neighbours (see slope-worker.js), so downloads fetch those with a
+ // four neighbours (see slope-job.js), so downloads fetch those with a
  // one-tile border, using the worker's wrapping of x and clamping of y.
  const offlineTiles={margin:1,url:(z,x,y)=>{const n=2**z;return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${((x%n)+n)%n}/${Math.max(0,Math.min(n-1,y))}.png`}}
  const layer=new TileLayer({properties:{storageLabel:'Steepness',offlineTiles},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})

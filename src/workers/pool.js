@@ -1,0 +1,142 @@
+// One pool of workers for the app's background computations (pool-worker.js,
+// runtime.js). Jobs name a handler module, a priority and optionally an
+// affinity key:
+//
+// - Priorities: 'interactive' (what the user is looking at) runs before
+//   'background' (refinement), first come first served within each.
+// - Affinity: jobs with the same key go to the same worker, so caches kept
+//   in that worker's modules are reused (e.g. decoded elevation tiles). A
+//   worker that would otherwise idle takes over a key whose jobs have waited
+//   STEAL_MS; a pinned key (state that cannot move) never changes worker.
+// - Suspension: a job waiting on I/O (ctx.wait) releases its worker; when
+//   the I/O settles, its continuation is queued like a new job, at the same
+//   priority but bound to that worker (its stack lives there).
+// - A worker runs at most one job's computation at a time.
+const PRIORITY={interactive:0,background:1},STEAL_MS=40,MAX_KEYS=1024
+
+export class WorkerPool{
+ constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=worker-pool-v1',import.meta.url),{type:'module'}),providers={}}={}){
+  this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
+  this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
+  this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0}
+ }
+ /** Answers jobs' ctx.request(topic,data) (and receives ctx.notify) on the main thread. */
+ provide(topic,provider){this.providers[topic]=provider}
+ /** {module,payload,transfer,priority,affinity,pinned} → {id,promise,cancel()} */
+ submit({module,payload,transfer=[],priority='background',affinity=null,pinned=false}){
+  if(!(priority in PRIORITY))throw Error(`Unknown job priority: ${priority}`)
+  const id=++this.sequence
+  const job={id,module,payload,transfer,priority:PRIORITY[priority],affinity,pinned,state:'queued',worker:null}
+  job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject})
+  this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});this.dispatch()
+  return {id,promise:job.promise,cancel:()=>this.cancel(id)}
+ }
+ cancel(id){
+  const job=this.jobs.get(id);if(!job)return
+  this.queue=this.queue.filter(item=>item.job!==job)
+  if(job.worker&&job.state!=='queued')job.worker.instance.postMessage({type:'cancel',id})
+  this.finish(job,'cancelled',null,Object.assign(new Error('Job cancelled'),{name:'AbortError'}))
+  this.dispatch()
+ }
+ enqueue(item){item.order=++this.sequence;this.queue.push(item);this.stats.peakQueue=Math.max(this.stats.peakQueue,this.queue.length)}
+ finish(job,state,result,error){
+  if(!this.jobs.has(job.id))return
+  this.jobs.delete(job.id);job.state=state
+  if(job.worker){job.worker.jobs.delete(job.id);if(job.worker.active===job)job.worker.active=null}
+  if(state==='done'){this.stats.completed++;job.resolve(result)}
+  else{this.stats[state==='cancelled'?'cancelled':'failed']++;job.reject(error)}
+ }
+ // The worker a key is bound to (LRU), if any.
+ bound(key){
+  if(key===null)return null
+  const worker=this.keys.get(key);if(!worker)return null
+  if(!this.workers.includes(worker)){this.keys.delete(key);return null}
+  this.keys.delete(key);this.keys.set(key,worker);return worker
+ }
+ bind(key,worker){
+  if(key===null)return
+  this.keys.delete(key);this.keys.set(key,worker)
+  while(this.keys.size>MAX_KEYS)this.keys.delete(this.keys.keys().next().value)
+ }
+ // Highest priority first, then oldest.
+ better(a,b){return !b||a.job.priority<b.job.priority||(a.job.priority===b.job.priority&&a.order<b.order)}
+ pick(worker,now){
+  let own=null,steal=null
+  for(const item of this.queue){
+   if(item.type==='resume'){if(item.worker===worker&&this.better(item,own))own=item;continue}
+   const owner=this.bound(item.job.affinity)
+   if(!owner||owner===worker){if(this.better(item,own))own=item;continue}
+   if(!item.job.pinned&&owner.active&&now-item.since>=STEAL_MS&&this.better(item,steal))steal=item
+  }
+  return own??steal
+ }
+ dispatch(){
+  clearTimeout(this.timer);this.timer=null
+  const now=performance.now()
+  for(;;){
+   let progressed=false
+   for(const worker of this.workers){
+    if(worker.active||!this.queue.length)continue
+    const item=this.pick(worker,now);if(!item)continue
+    this.queue.splice(this.queue.indexOf(item),1);progressed=true
+    if(item.type==='resume'){worker.active=item.job;item.job.state='running';this.stats.resumed++;worker.instance.postMessage({type:'resume',id:item.job.id});continue}
+    const job=item.job,owner=this.bound(job.affinity)
+    if(owner&&owner!==worker)this.stats.stolen++
+    this.bind(job.affinity,worker)
+    job.worker=worker;job.state='running';worker.active=job;worker.jobs.set(job.id,job);this.stats.started++
+    worker.instance.postMessage({type:'run',id:job.id,module:job.module,payload:job.payload},job.transfer)
+   }
+   if(!progressed)break
+  }
+  // Another worker when every worker is busy and work is waiting that a new
+  // one may take: unbound, or bound to a busy worker for STEAL_MS.
+  const takeable=item=>item.type==='run'&&(!this.bound(item.job.affinity)||!item.job.pinned&&now-item.since>=STEAL_MS)
+  if(this.workers.length<this.size&&this.workers.every(worker=>worker.active)&&this.queue.some(takeable)){this.spawn();return this.dispatch()}
+  // Work bound to busy workers becomes stealable after STEAL_MS.
+  if(this.queue.some(item=>item.type==='run'&&!item.job.pinned))this.timer=setTimeout(()=>this.dispatch(),STEAL_MS)
+ }
+ spawn(){
+  const worker={instance:this.createWorker(),active:null,jobs:new Map()}
+  worker.instance.addEventListener('message',event=>this.receive(worker,event.data))
+  worker.instance.addEventListener('error',event=>this.fail(worker,event.message||'Pool worker failed'))
+  this.workers.push(worker)
+ }
+ receive(worker,message){
+  const job=this.jobs.get(message.id)
+  if(message.type==='request'){
+   const provider=this.providers[message.topic],reply=data=>worker.instance.postMessage({type:'reply',rid:message.rid,...data})
+   if(!provider){reply({error:`No provider for ${message.topic}`});return}
+   Promise.resolve().then(()=>provider(message.data)).then(result=>reply({result}),error=>reply({error:String(error?.message||error)}))
+   return
+  }
+  if(message.type==='notify'){try{this.providers[message.topic]?.(message.data)}catch(error){console.error(`Pool notification ${message.topic} failed:`,error)}return}
+  if(!job){if(worker.active?.id===message.id)worker.active=null;this.dispatch();return}
+  if(message.type==='priority'){if(message.priority in PRIORITY)job.priority=PRIORITY[message.priority];return}
+  if(message.type==='suspend'){job.state='suspended';if(worker.active===job)worker.active=null;this.stats.suspended++}
+  else if(message.type==='resumable'){job.state='resumable';this.enqueue({type:'resume',job,worker,since:performance.now()})}
+  else if(message.type==='done')this.finish(job,'done',message.result)
+  else if(message.type==='error')this.finish(job,message.cancelled?'cancelled':'failed',null,Object.assign(new Error(message.error),{name:message.cancelled?'AbortError':'Error'}))
+  this.dispatch()
+ }
+ // A failed worker's jobs fail; its keys move on with the next job.
+ fail(worker,reason){
+  this.workers=this.workers.filter(other=>other!==worker)
+  this.queue=this.queue.filter(item=>!(item.type==='resume'&&item.worker===worker))
+  for(const job of [...worker.jobs.values()])this.finish(job,'failed',null,Error(reason))
+  try{worker.instance.terminate()}catch{}
+  this.dispatch()
+ }
+ dispose(){
+  clearTimeout(this.timer)
+  for(const job of [...this.jobs.values()])this.finish(job,'cancelled',null,Object.assign(new Error('Pool disposed'),{name:'AbortError'}))
+  for(const worker of this.workers)worker.instance.terminate()
+  this.workers=[];this.queue=[]
+ }
+}
+
+// Cores minus one for the page, at most six.
+export function defaultSize(){return Math.max(1,Math.min(6,(globalThis.navigator?.hardwareConcurrency||2)-1))}
+
+let shared=null
+// The app's pool (created on first use).
+export function workerPool(){return shared??=new WorkerPool()}

@@ -1,10 +1,13 @@
 import {terrariumElevation} from './slope.js?v=palette-v2'
 
 const cache=new Map(),MAX_ELEVATION_TILES=32
-export async function elevation(z,x,y){
+// `wait` wraps the download (a pool job's ctx.wait, which releases the
+// worker meanwhile). The shared download belongs to no single caller, so one
+// caller's cancellation never fails another waiting for the same tile.
+export async function elevation(z,x,y,wait=promise=>promise){
  const n=2**z;x=((x%n)+n)%n;y=Math.max(0,Math.min(n-1,y))
  const key=`${z}/${x}/${y}`
- if(cache.has(key)){const result=cache.get(key);cache.delete(key);cache.set(key,result);return result}
+ if(cache.has(key)){const result=cache.get(key);cache.delete(key);cache.set(key,result);return wait(result)}
  const pending=(async()=>{
   const response=await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${key}.png`,{signal:AbortSignal.timeout(15000)})
   if(!response.ok)throw Error(`Elevation tile: HTTP ${response.status}`)
@@ -20,5 +23,6 @@ export async function elevation(z,x,y){
  })()
  cache.set(key,pending)
  while(cache.size>MAX_ELEVATION_TILES)cache.delete(cache.keys().next().value)
- try{return await pending}catch(error){if(cache.get(key)===pending)cache.delete(key);throw error}
+ pending.catch(()=>{if(cache.get(key)===pending)cache.delete(key)})
+ return wait(pending)
 }

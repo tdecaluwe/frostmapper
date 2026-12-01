@@ -1,4 +1,6 @@
 import './storage-panel.js?v=offline-v4'
+import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
+const USAGE_JOB=new URL('../storage/usage-job.js?v=worker-pool-v1',import.meta.url).href
 import {createStore} from '../storage/mvi.js?v=offline-v4'
 import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=offline-v4'
 export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=offline-v4'
@@ -9,7 +11,7 @@ export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=offl
 // and every new state is handed to the view.
 export class StorageUsageControl{
  constructor({target,map,onOpen=()=>{},effects}){
-  this.onOpen=onOpen;this.worker=null;this.sequence=0
+  this.onOpen=onOpen;this.scan=null
   this.store=createStore(reducer,initialState,[effects??storageEffects(map,{readSaved:layers=>this.readSaved(layers)})])
   const root=document.createElement('div');root.className='storage-usage-control'
   const button=document.createElement('button');button.id='storage-usage-toggle';button.type='button';button.title='Cached data usage';button.setAttribute('aria-label',button.title);button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls','storage-usage-panel')
@@ -28,17 +30,15 @@ export class StorageUsageControl{
   if(state.saved.status==='reading')this.panel.setAttribute('aria-busy','true');else this.panel.removeAttribute('aria-busy')
  }
  open(){this.onOpen();this.store.dispatch({type:'open'});this.panel.updateComplete.then(()=>this.panel.focusHeading())}
- close(restoreFocus=true){this.store.dispatch({type:'close'});this.worker?.terminate();this.worker=null;if(restoreFocus)this.button.focus({preventScroll:true})}
- // IndexedDB payloads are scanned in a worker, only while the overview is open.
+ close(restoreFocus=true){this.store.dispatch({type:'close'});this.scan?.cancel();this.scan=null;if(restoreFocus)this.button.focus({preventScroll:true})}
+ // IndexedDB payloads are scanned by the worker pool, only while the overview is open.
  async readSaved(layers){
-  const id=++this.sequence
   if(!globalThis.Worker){const {inspectLayerStorage}=await import('../storage/usage.js');return inspectLayerStorage(layers)}
-  this.worker?.terminate();const worker=this.worker=new Worker(new URL('../storage/usage-worker.js',import.meta.url),{type:'module'})
-  return new Promise((resolve,reject)=>{
-   const finish=()=>{worker.terminate();if(this.worker===worker)this.worker=null}
-   worker.onmessage=({data})=>{if(data.id!==id)return;finish();if(data.error)reject(new Error(data.error));else resolve(data.result)}
-   worker.onerror=()=>{finish();reject(new Error('Cached data could not be read.'))}
-   worker.postMessage({id,layers})
-  })
+  this.scan?.cancel()
+  const scan=this.scan=workerPool().submit({module:USAGE_JOB,payload:{layers},priority:'interactive'})
+  try{return await scan.promise}
+  // A scan cancelled by closing (or a newer scan) reports nothing.
+  catch(error){if(error?.name==='AbortError')return new Promise(()=>{});throw new Error('Cached data could not be read.')}
+  finally{if(this.scan===scan)this.scan=null}
  }
 }
