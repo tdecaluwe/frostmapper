@@ -19,7 +19,7 @@
 // summaryRecord reads one cell of a summary for inspection.
 import {TileGraph} from '../../tiles/graph.js?v=snow-levels-v1'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-codec.js?v=snow-serial-v6'
-import {calendarTables,seasonStatistics} from './annual-seasons.js?v=snow-incremental-v1'
+import {calendarTables,seasonStatistics} from './annual-seasons.js?v=snow-levels-v2'
 import {packWinter,winterLayout} from './packed-winter.js?v=snow-levels-v1'
 import {SNOW_DEPTHS_CM,depthIndex} from './depths.js?v=snow-serial-v6'
 import {nativeCell,inSnowDomain,SNOW_RESOLUTIONS,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'

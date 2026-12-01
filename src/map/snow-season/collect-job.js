@@ -14,7 +14,7 @@ import {fourMonthWindows,archiveUrl,parseArchiveArray,PackedSnowDepthHistory,tra
 import {retryAfterMs} from './download-gate.js?v=snow-serial-v6'
 import {snowFetchBlock} from './area-grid.js?v=snow-serial-v6'
 import {snowDepthBand} from './depths.js?v=snow-serial-v6'
-import {estimateWinterIntervals,SNOW_RANGES} from './annual-seasons.js?v=snow-incremental-v1'
+import {estimateWinterIntervals,SNOW_RANGES} from './annual-seasons.js?v=snow-levels-v2'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-codec.js?v=snow-serial-v6'
 
 const DAY=86400000,DOWNLOAD_LOCK='frostmapper:senorge:download',ATTEMPTS=3,PROGRESS_MS=1000

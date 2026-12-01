@@ -1,4 +1,4 @@
-import {NestedIntervalCodec} from './interval-codec.js?v=snow-serial-v6'
+import {NestedIntervalCodec} from './interval-codec.js?v=snow-levels-v2'
 import {depthIndex,SNOW_DEPTHS_CM} from './depths.js?v=snow-serial-v6'
 const DAY=86400000,REFERENCE=Date.UTC(2001,8,1)
 export const seasonStart=year=>Date.UTC(year-1,8,1)

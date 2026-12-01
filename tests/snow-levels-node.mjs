@@ -5,9 +5,9 @@
 // keys, and reuse of stored levels across sessions (in-memory IndexedDB).
 import assert from 'node:assert/strict'
 import {snowLevels,summaryKey,parseSummaryKey,CHUNK_ZOOM} from '../src/map/snow-season/levels.js'
-import {emptyChunk,setChunkYearCell,finishChunkCells,chunkValue,chunkRecord,CHUNK_CELLS} from '../src/map/snow-season/annual-chunk-codec.js'
+import {emptyChunk,setChunkYearCell,finishChunkCells,chunkValue,chunkRecord,CHUNK_CELLS} from './helpers/annual-chunk-codec-original.mjs'
 import {yearCodec,seasonDays,winterWordBytes} from '../src/map/snow-season/annual-seasons.js'
-import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
+import {renderSnowTile} from './helpers/snow-tile-renderer-original.mjs'
 import {nativeCell,inSnowDomain} from '../src/map/snow-season/chunk-grid.js'
 import {IndexedDBStore} from '../src/tiles/stores.js'
 import {packWinter,packWinterWords,unpackWinterWords,winterStart,winterEnd,winterQuality,winterLayout} from '../src/map/snow-season/packed-winter.js'

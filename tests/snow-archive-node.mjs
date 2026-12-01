@@ -3,8 +3,7 @@ import assert from 'node:assert/strict'
 import {fourMonthWindows,archiveUrl,parseArchiveArray,PackedSnowHistory,SnowArchiveSource,SnowArchiveRequestPool} from '../src/map/snow-season/archive-source.js'
 import {snowFetchBlock,FETCH_BLOCK_SIZE} from '../src/map/snow-season/area-grid.js'
 import {SnowSeasonEstimator} from '../src/map/snow-season/season-estimator.js'
-import {SnowCollectionQueue,pendingBlockCells} from '../src/map/snow-season/collection-queue.js'
-import {emptyChunk,CHUNK_SIZE,hasCell} from '../src/map/snow-season/annual-chunk-codec.js'
+import {emptyChunk,CHUNK_SIZE,hasCell} from './helpers/annual-chunk-codec-original.mjs'
 import {archiveQuery,archiveFixture} from './helpers/snow-archive-fixture.mjs'
 const DAY=86400000,day=iso=>Date.parse(iso+'T00:00:00Z')/DAY,cohort={startDate:'2023-09-01',endDate:'2024-08-31'},block=snowFetchBlock(0,0),last=block.cells-1
 const tick=()=>new Promise(r=>setTimeout(r,0))
@@ -47,10 +46,6 @@ test('failed supplementary requests resume without downloading completed depth w
 })
 test('request pool reprioritizes queued work, pauses, and enforces a shared limit',async()=>{
  const pool=new SnowArchiveRequestPool({concurrency:1}),order=[];let release;const first=pool.run(()=>new Promise(resolve=>{release=()=>{order.push('first');resolve()}}));await tick();const old=pool.run(()=>order.push('background'),{priority:()=>1}),current=pool.run(()=>order.push('visible'),{priority:()=>0});pool.paused=true;release();await first;await tick();assert.deepEqual(order,['first']);pool.paused=false;pool.pump();await Promise.all([old,current]);assert.deepEqual(order,['first','visible','background']);assert.throws(()=>new SnowArchiveRequestPool({concurrency:0}))
-})
-test('block reservations exclude cached cells and release unsuccessful checkpoints',()=>{
- const c=emptyChunk(0,0);c.known[0]|=1;const q=new SnowCollectionQueue();q.addChunk(c);const block=q.takeBlock(),area={...block,cells:pendingBlockCells(block,c)};assert.equal(area.bx,0);assert.equal(area.by,0);assert.equal(area.cells.length,111*111-1);assert.ok(area.cells.every(cell=>cell.localIndex!==0));assert.equal(new Set(area.cells.map(c=>c.localIndex)).size,area.cells.length)
- assert.equal(q.takeBlock(),null);q.releaseBlock(block);assert.equal(q.completed,20);assert.equal(q.takeBlock().key,block.key);assert.ok(hasCell(c,0))
 })
 test('an entirely missing history stays unknown and does not trigger SWE downloads',async()=>{
  const fixture=fixtureSource({value:NaN}),loaded=await fixture.source.load({bx:0,by:0,cells:[{localIndex:0}]},cohort);assert.equal(fixture.calls.length,3);const result=new SnowSeasonEstimator({referenceYear:2025,years:1}).estimate(loaded.inputForCell(0));assert.equal(result.status,'insufficient-data');assert.equal(result.unknownDays,366);assert.equal(result.period,null)

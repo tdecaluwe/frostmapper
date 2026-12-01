@@ -1,6 +1,8 @@
-import {CHUNK_SIZE,CHUNK_CELLS,hasCell} from './chunk-codec.js?v=snow-serial-v6'
-import {summarizeAnnualSeasons} from './annual-seasons.js?v=snow-incremental-v1'
-import {depthIndex} from './depths.js?v=snow-serial-v6'
+// The snow worker's 20-winter chunks (removed): the reference the snow
+// levels are tested against.
+import {CHUNK_SIZE,CHUNK_CELLS,hasCell} from '../../src/map/snow-season/chunk-codec.js'
+import {summarizeAnnualSeasons} from '../../src/map/snow-season/annual-seasons.js'
+import {depthIndex} from '../../src/map/snow-season/depths.js'
 export {CHUNK_SIZE,CHUNK_CELLS,hasCell}
 export function countCompletedYears(mask){
  let count=0

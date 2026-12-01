@@ -9,8 +9,7 @@ import {resolveLocation} from '../tools/finn/locations.mjs'
 import {FinnCollector} from '../tools/finn/collect.mjs'
 import {mergeProperties} from '../tools/properties-merge.mjs'
 import {filterProperty,hectaresFromSlider} from '../src/map/properties/filters.js'
-import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
-import {SnowRenderQueue} from '../src/map/snow-season/render-queue.js'
+import {renderSnowTile} from './helpers/snow-tile-renderer-original.mjs'
 function html(object){
  const table=[]
  function write(v){if(v===undefined)return -7;const i=table.length;table.push(null);if(v&&typeof v==='object'){if(Array.isArray(v))table[i]=v.map(write);else{const out={};for(const [key,value]of Object.entries(v))out[`_${write(key)}`]=write(value);table[i]=out}}else table[i]=v;return i}
@@ -131,9 +130,4 @@ test('existing snow tiles retain numeric season-length pixels independently of t
   assert.equal(pixels.seasonLengths.length,111*111);assert.equal(pixels.seasonLengths[0],123.5);assert.equal(Number.isNaN(pixels.seasonLengths[1]),true)
  }
  assert.equal((await renderSnowTile(store,{z:4,x:0,y:0,metric:'length'})).seasonLengths,undefined)
-})
-test('coalesced tile replies own their numeric pixel buffers',async()=>{
- const queue=new SnowRenderQueue(async()=>{const pixels=new Uint8ClampedArray(4);pixels.seasonLengths=new Float32Array([120]);return pixels}),request={z:4,x:0,y:0,metric:'length',includeSeasonLengths:true}
- const [a,b]=await Promise.all([queue.request(request),queue.request(request)])
- assert.equal(a.seasonLengths[0],120);assert.equal(b.seasonLengths[0],120);assert.notEqual(a.seasonLengths.buffer,b.seasonLengths.buffer)
 })

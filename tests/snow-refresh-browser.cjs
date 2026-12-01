@@ -14,10 +14,12 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.evaluate(async()=>{
   const [{SnowSeasonRasterSource},{default:Map},{default:View},{default:TileLayer},{default:proj4},{register},{get,transform}]=await Promise.all([import('/src/map/snow-season/raster-source.js'),import('ol/Map.js'),import('ol/View.js'),import('ol/layer/Tile.js'),import('proj4'),import('ol/proj/proj4.js'),import('ol/proj.js')]);
   proj4.defs('EPSG:32633','+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs');register(proj4);
-  window.modules={SnowSeasonRasterSource,Map,View,TileLayer,get,transform};window.jobs=[];
+  window.modules={SnowSeasonRasterSource,Map,View,TileLayer,get,transform};
+  // Chunk 0/0's display data changed (at 0 cm, season length), at every zoom.
+  window.changeChunk=(target=source)=>target.displayChanged([0,1,2,3,4].map(z=>`0/length/${z}/0/0`));window.jobs=[];
   window.source=new SnowSeasonRasterSource(data=>new Promise(resolve=>jobs.push({data,resolve})));
   window.tile=source.getTile(4,0,0,1,get('EPSG:32633'));tile.load();window.initialKey=source.getKey();
-  source.chunksChanged(['0/0']);
+  changeChunk();
   window.pixels=color=>{const p=new Uint8ClampedArray(111*111*4);for(let i=0;i<p.length;i+=4)p.set([...color,255],i);return p};
  });
  await page.waitForTimeout(600);
@@ -26,11 +28,11 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.waitForFunction(()=>jobs.length===2);
  const before=await page.evaluate(()=>({key:source.getKey(),state:tile.getState(),pixel:Array.from(tile.getImage().getContext('2d').getImageData(0,0,1,1).data)}));
  assert.equal(before.state,2);assert.deepEqual(before.pixel,[30,60,90,255]);assert.equal(before.key,await page.evaluate(()=>initialKey));
- await page.evaluate(()=>{source.chunksChanged(['0/0']);source.chunksChanged(['0/0']);source.chunksChanged(['0/0'])});await page.waitForTimeout(400);assert.equal(await page.evaluate(()=>jobs.length),2);
+ await page.evaluate(()=>{changeChunk();changeChunk();changeChunk()});await page.waitForTimeout(400);assert.equal(await page.evaluate(()=>jobs.length),2);
  await page.evaluate(()=>jobs[1].resolve(pixels([60,90,120])));await page.waitForFunction(()=>tile.imageRevision===2);assert.equal(await page.evaluate(()=>source.getKey()),await page.evaluate(()=>initialKey));
  assert.equal(await page.evaluate(()=>tile.getState()),2);await page.waitForFunction(()=>jobs.length===3);
  await page.evaluate(()=>{source.setActive(false);jobs[2].resolve(pixels([90,120,150]))});await page.waitForTimeout(100);
- const hiddenCalls=await page.evaluate(()=>jobs.length);await page.evaluate(()=>source.chunksChanged(['0/0']));await page.waitForTimeout(400);assert.equal(await page.evaluate(()=>jobs.length),hiddenCalls);
+ const hiddenCalls=await page.evaluate(()=>jobs.length);await page.evaluate(()=>changeChunk());await page.waitForTimeout(400);assert.equal(await page.evaluate(()=>jobs.length),hiddenCalls);
  await page.evaluate(()=>{source.dispose();const {SnowSeasonRasterSource,Map,View,TileLayer,get,transform}=modules;window.held=[];window.hold=false;window.color=[30,60,90];window.frames=[];
   window.source=new SnowSeasonRasterSource(data=>hold?new Promise(resolve=>held.push(resolve)):Promise.resolve(pixels(color)));
   window.map=new Map({target:'map',layers:[new TileLayer({source,preload:0})],view:new View({projection:'EPSG:3857',center:transform([-24500,7949500],'EPSG:32633','EPSG:3857'),resolution:100})});
@@ -54,7 +56,7 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  await page.waitForFunction(()=>sample()[3]===255&&!source.moving);
  const initial=await page.evaluate(()=>sample());
  const warmed=await page.evaluate(()=>({key:source.getKey(),tiles:reprojectionCreations}));
- await page.evaluate(()=>{window.monitor=setInterval(()=>frames.push(sample()),16);hold=true;source.chunksChanged(['0/0'])});
+ await page.evaluate(()=>{window.monitor=setInterval(()=>frames.push(sample()),16);hold=true;changeChunk()});
  await page.waitForFunction(()=>held.length>0);await page.waitForTimeout(350);
  assert.deepEqual(await page.evaluate(()=>sample()),initial);
  await page.evaluate(()=>{source.setMoving(true);hold=false;color=[90,120,150];held.splice(0).forEach(resolve=>resolve(pixels(color)))});
@@ -81,7 +83,7 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
   for(const tile of tiles)tile.load()
   for(const request of requests.splice(0))request.resolve(new Uint8ClampedArray(111*111*4))
   await wait(()=>tiles.every(tile=>tile.getState()===2))
-  source.chunksChanged(['0/0'])
+  changeChunk(source)
   await wait(()=>requests.length===5)
   const slow=requests.pop()
   for(const request of requests.splice(0))request.resolve(pixels([30,60,90]))

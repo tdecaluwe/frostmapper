@@ -14,7 +14,10 @@ class SnowCanvasTile extends Tile{
  load(){if(this.state!==TileState.IDLE&&this.state!==TileState.ERROR)return;this.setState(TileState.LOADING);this.loader(this,this.src)}
  setImage(canvas){this.image=canvas;this.imageRevision++;this.setState(TileState.LOADED)}
 }
-/** 111x111 display tiles at 16/8/4/2/1 km per pixel, derived from cached chunks. */
+/** 111x111 display tiles at 16/8/4/2/1 km per pixel, from the snow display
+ * levels (levels.js): requestTile({z,x,y,metric,minimumDepth}) gives a
+ * tile's pixels, and displayChanged(keys) refreshes the tiles whose display
+ * data changed ("depth/metric/z/x/y"). */
 export class SnowSeasonRasterSource extends RefreshableTileSource(TileImageSource){
  constructor(requestTile){
   super({projection:'EPSG:32633',tileGrid:new TileGrid({extent:SNOW_EXTENT,origin:[SNOW_EXTENT[0],SNOW_EXTENT[3]],tileSize:CHUNK_SIZE,resolutions:SNOW_RESOLUTIONS}),tileClass:SnowCanvasTile,wrapX:false,interpolate:false,transition:0,tileUrlFunction:coord=>coord.join('/'),attributions:'Snow season estimates: Frostmapper · <a href="https://www.senorge.no/">NVE seNorge</a> (NLOD)'})
@@ -69,11 +72,13 @@ export class SnowSeasonRasterSource extends RefreshableTileSource(TileImageSourc
   this.reprojectionRefreshQueue.reset()
   this.epoch++;this.nativeTiles.clear();this.dirtyTiles.clear();this.refreshBatch=null;this.setKey(this.imageKey())
  }
- chunksChanged(keys){
-  for(const [key,tile] of this.nativeTiles){
-   if(![TileState.LOADING,TileState.LOADED].includes(tile.getState()))continue
-   const e=displayTileExtent(...tile.tileCoord)
-   if(keys.some(key=>{const [cx,cy]=key.split('/').map(Number),left=SNOW_EXTENT[0]+cx*CHUNK_METRES,top=SNOW_EXTENT[3]-cy*CHUNK_METRES;return e[0]<left+CHUNK_METRES&&e[2]>left&&e[1]<top&&e[3]>top-CHUNK_METRES}))this.dirtyTiles.add(key)
+ displayChanged(keys){
+  // A tile shows its metric and the season lengths: either may have changed.
+  for(const key of keys){
+   const [depth,metric,z,x,y]=key.split('/')
+   if(Number(depth)!==this.minimumDepth||(metric!==this.metric&&metric!=='length'))continue
+   const tile=`${z}/${x}/${y}`,state=this.nativeTiles.get(tile)?.getState()
+   if(state===TileState.LOADING||state===TileState.LOADED)this.dirtyTiles.add(tile)
   }
   this.scheduleRefresh()
  }

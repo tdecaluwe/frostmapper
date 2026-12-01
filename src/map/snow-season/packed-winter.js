@@ -14,7 +14,7 @@
 // words of interval-codec.js (8 bytes per cell for five depths), kept for
 // reference: deflate on the packed words is both smaller and much faster to
 // read on real data.
-import {yearCodec,winterWordBytes,SNOW_RANGES} from './annual-seasons.js?v=snow-incremental-v1'
+import {yearCodec,winterWordBytes,SNOW_RANGES} from './annual-seasons.js?v=snow-levels-v2'
 
 const DAY_BITS=9,DAY_MASK=(1<<DAY_BITS)-1
 const layouts=new Map()

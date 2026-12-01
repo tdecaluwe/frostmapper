@@ -1,8 +1,9 @@
 # Historical snow-season endpoints
 
 The first snow-season component estimates **separate 95% onset and melt dates**,
-using daily model data from NVE/seNorge. It is a pure JavaScript estimator with a tiled OpenLayers display layer, a
-dedicated browser worker, and a private per-browser encoded chunk cache. Histories
+using daily model data from NVE/seNorge. It is a pure JavaScript estimator with a tiled OpenLayers display layer,
+collection and statistics on the shared worker pool, and private per-browser
+tile levels in IndexedDB. Histories
 are fetched directly from NVE; no history archive or calculated regional raster
 is distributed by Frostmapper.
 
@@ -100,26 +101,27 @@ advertised theme start date.
 - `area-grid.js`: 111×111 native fetch geometry and model-edge clipping.
 - `nve-source.js`: point-feed diagnostics and comparison.
 - `interval-codec.js`: bounded arithmetic coding of five half-open intervals
-  into exactly eight bytes, including empty intervals and leap years.
-- `annual-chunk-codec.js`: year-major interval words, three-bit quality prefixes,
-  annual checkpoint bitmap, binary format, selected-depth summary cache and native DEFLATE.
+  into exactly eight bytes, including empty intervals and leap years. Kept for
+  reference (and its decoder's run cache): winter tiles store packed words
+  compressed with deflate instead, which is smaller and faster to read.
 - `chunk-codec.js`: legacy two-byte codec, retained for diagnostic tests.
 - `chunk-grid.js`: 111×111 storage/display geometry.
-- `store.js`: IndexedDB `chunks` store, partial-block persistence, bounded decoded
-  memory and 30-day expiry. The new namespace ignores older formats; no migration.
-- `collection-queue.js`: Gaussian chunk priorities, annual progress and
-  reservations.
-- `season-worker.js`: background scheduling, estimation, caching, display and
-  inspection requests.
-- `tile-renderer.js`: cooperative worker-side aggregation of cached scalar
-  summaries into display pixels.
+- `collect-job.js`: pool job collecting one chunk-winter (depth, then SWE for
+  short gaps) into each cell's nested intervals.
+- `collection.js`: main-thread scheduler: viewport-ranked chunks, the shared
+  shuffled winter order, pause after failures, resubmission of stalled jobs.
+- `rate-limit.js`: download pacing and backoff shared by tabs (`localStorage`).
+- `packed-winter.js`: a winter in memory, 9-bit endpoints and quality in 32-bit
+  words per cell, for any number of nested ranges.
+- `levels.js`: the tile levels (`src/tiles/graph.js`): winters, summaries per
+  chunk, depth and set of winters (a 128-bit key), 1 km display aggregates and
+  the coarser pyramid; rendering and inspection records.
+- `summary-job.js`: pool job computing one summary.
 - `opacity-bands.js`: diagonal full/half-opacity bands for partial display pixels.
-- `render-queue.js`: shared rendering, viewport/scale priority, preemption of
-  preload work and cancellation of obsolete depth/metric selections.
-- `raster-source.js`: canvas-backed OpenLayers source, updated on chunk changes.
-- `layers/snow-season.js`: controls, viewport priority, worker RPC and inspection.
-- `tab-recovery.js`: tab/connection lifecycle, debounced worker liveness probes
-  and one bounded worker replacement when a visible tab cannot reach its worker.
+- `raster-source.js`: canvas-backed OpenLayers source, refreshed when display
+  tiles change.
+- `layers/snow-season.js`: controls, the levels and scheduler, status and
+  inspection.
 
 ### Spatial and temporal fetching
 

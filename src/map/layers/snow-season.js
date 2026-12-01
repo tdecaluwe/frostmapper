@@ -5,20 +5,42 @@ import proj4 from 'proj4'
 import {register} from 'ol/proj/proj4.js'
 import {get as getProjection,transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
-import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=band-atlas-v1'
+import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=snow-levels-v1'
 import {SNOW_EXTENT,cellKey} from '../snow-season/grid.js?v=snow-serial-v6'
 import {SnowSeasonEstimator} from '../snow-season/season-estimator.js?v=snow-serial-v6'
 import {SNOW_DEPTHS_CM} from '../snow-season/depths.js?v=snow-serial-v6'
-import {chunksForExtent,displayTileExtent,SNOW_RESOLUTIONS} from '../snow-season/chunk-grid.js?v=snow-serial-v6'
-import {SnowTabRecovery} from '../snow-season/tab-recovery.js?v=snow-serial-v6'
+import {chunksForExtent,displayTileExtent,chunkCell,SNOW_RESOLUTIONS} from '../snow-season/chunk-grid.js?v=snow-serial-v6'
+import {CHUNK_SIZE} from '../snow-season/chunk-codec.js?v=snow-serial-v6'
+import {applySnowOpacityBands} from '../snow-season/opacity-bands.js?v=snow-incremental-v1'
+import {snowLevels} from '../snow-season/levels.js?v=snow-levels-v1'
+import {SnowCollection} from '../snow-season/collection.js?v=snow-levels-v1'
+import {IndexedDBStore} from '../../tiles/stores.js?v=snow-levels-v1'
+import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
+
+const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=snow-levels-v1',import.meta.url).href
+// Snow data before the tile levels; discarded.
+const OLD_DATABASES=['frostmapper-snow-seasons','frostmapper-snow-network']
 
 export class SnowSeasonLayer{
  constructor(map){
-  this.map=map;this.generation=0;this.metric='length';this.grid=null;this.worker=null;this.requests=new Map();this.requestId=0;this.inspectionId=0
+  this.map=map;this.metric='length';this.grid=null;this.inspectionId=0
   this.minimumDepth=0
   try{const saved=Number(localStorage.getItem('frostmapper.snowMinimumDepthCm'));if(SNOW_DEPTHS_CM.includes(saved))this.minimumDepth=saved}catch{}
   proj4.defs('EPSG:32633','+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs');register(proj4);getProjection('EPSG:32633').setExtent(SNOW_EXTENT)
-  this.source=new SnowSeasonRasterSource(tile=>this.request('render',tile));this.layer=new TileLayer({properties:{storageLabel:'Snow season · 95%',storageId:'snow-season',storageStores:[{database:'frostmapper-snow-network',store:'state'},{database:'frostmapper-snow-seasons',store:'chunks'},{database:'frostmapper-snow-seasons',store:'summaries'}]},source:this.source,visible:false,opacity:.6,zIndex:9,preload:1});this.layer.set('name','snow-season');map.addLayer(this.layer)
+  for(const name of OLD_DATABASES)try{globalThis.indexedDB?.deleteDatabase(name)}catch{}
+  // The data: winters (collected), summaries and display tiles, in one
+  // database; summaries are computed on the worker pool.
+  const cohort=new SnowSeasonEstimator().cohort,store=(prefix,maximum)=>new IndexedDBStore({database:'frostmapper-snow',prefix,maximum})
+  this.levels=snowLevels({stores:{years:store('winters'),summaries:store('summaries',4096),pyramid:store('pyramid',2048)},window:cohort.years,lastEndYear:cohort.lastEndYear,
+   computeSummary:(cx,cy,depth,key,winters,{signal}={})=>{
+    const job=workerPool().submit({module:SUMMARY_JOB,payload:{cx,cy,depth,key,winters:winters.map(({year,ranges,packed})=>({year,ranges,packed}))},priority:'interactive',affinity:`snow-summary/${cx}/${cy}`})
+    signal?.addEventListener('abort',()=>job.cancel(),{once:true})
+    return job.promise
+   }})
+  this.collection=new SnowCollection({levels:this.levels,window:cohort.years,lastEndYear:cohort.lastEndYear,onStatus:status=>this.showStatus(status)})
+  this.source=new SnowSeasonRasterSource(tile=>this.renderTile(tile))
+  for(const level of [this.levels.chunkTiles,this.levels.pyramid])level.onTilesChanged(keys=>this.source.displayChanged(keys))
+  this.layer=new TileLayer({properties:{storageLabel:'Snow season · 95%',storageId:'snow-season',storageStores:[{database:'frostmapper-snow',store:'tiles'}]},source:this.source,visible:false,opacity:.6,zIndex:9,preload:1});this.layer.set('name','snow-season');map.addLayer(this.layer)
   this.source.setActive(false)
   // Users of the data without showing the layer (property filters): the
   // layer then renders transparently, so its tiles load and can be sampled.
@@ -38,7 +60,9 @@ export class SnowSeasonLayer{
   // A ?snow= link wins over the saved state.
   const selected=new URL(location.href).searchParams.get('snow')
   if(['1','length','start','end'].includes(selected)){this.toggle.checked=true;if(selected!=='1'){this.metric=selected;this.selector.value=selected}this.enable()}
-  this.recovery=new SnowTabRecovery({resume:(force,options)=>this.resumeWorker(force,options),restart:()=>this.restartWorker(),flush:()=>this.worker?.postMessage({type:'flush'})})
+  // Back in the tab or online: collect again now, and redo stalled downloads.
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')this.collection.resume()})
+  addEventListener('pageshow',()=>this.collection.resume());addEventListener('online',()=>this.collection.resume({force:true}))
   this.updateView()
  }
  createControls(){
@@ -65,7 +89,7 @@ export class SnowSeasonLayer{
   root.append(status,retry,panel);layerMenu('data').append(root)
   Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,retry,depth,depthOutput})
   depth.addEventListener('input',()=>this.setMinimumDepth(Number(depth.value)))
-  toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;changed();const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>this.updateView(true))
+  toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;changed();const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>{this.retry.hidden=true;this.collection.resume({force:true})})
   this.updateLegend();this.updateDepthLabel()
  }
  setMinimumDepth(cm){
@@ -111,65 +135,24 @@ export class SnowSeasonLayer{
   }
   this.updateView()
  }
- ensureWorker(){
-  if(this.worker)return true
-  try{this.worker=new Worker(new URL('../snow-season/season-worker.js?v=snow-zoom-v1',import.meta.url),{type:'module'})}catch{this.status.dataset.state='error';this.status.textContent='Snow worker unavailable';this.retry.hidden=false;return false}
-  const worker=this.worker
-  worker.onmessage=({data})=>{
-   if(this.worker!==worker)return
-   if(data.id&&this.requests.has(data.id)){
-    const pending=this.requests.get(data.id);this.requests.delete(data.id)
-    if(data.type==='request-error')pending.reject(new Error(data.message))
-    else if(data.type==='tile'){
-     if(data.seasonLengths)data.pixels.seasonLengths=data.seasonLengths
-     pending.resolve(data.pixels)
-    }else pending.resolve(data.value)
-    return
-   }
-   if(data.type==='chunks')this.source.chunksChanged(data.keys)
-   else if(data.type==='progress'&&!data.paused){
-    this.retry.hidden=true;this.status.dataset.state=data.collecting?'collecting':'idle'
-    this.status.textContent=data.total?`Snow data: ${data.completed.toLocaleString()} / ${data.total.toLocaleString()} cell-winters${data.active?` · fetching ${data.active}`:data.processing?' · calculating…':data.collecting?' · saving…':' · cached'}`:(data.preparing?'Snow data: reading cached chunks…':'Snow data: move to Norway or Sweden to collect')
-   }
-   else if(data.type==='error'){this.status.dataset.state='error';this.status.textContent=data.retrying?'Snow connection interrupted · retrying automatically…':`Snow data unavailable: ${data.message}`;this.retry.hidden=false}
-  }
-  worker.onerror=()=>{
-   if(this.worker!==worker)return
-   this.status.dataset.state='error';this.status.textContent='Snow worker unavailable';this.retry.hidden=false
-   for(const pending of this.requests.values())pending.reject(new Error('Snow worker unavailable'))
-   this.requests.clear();worker.terminate();this.worker=null
-  }
-  return true
+ /** A display tile's pixels, with opacity bands marking provisional data. */
+ async renderTile({z,x,y,metric,minimumDepth}){
+  const pixels=await this.levels.tile(minimumDepth,metric,z,x,y),shown=applySnowOpacityBands(pixels,CHUNK_SIZE,x,y)
+  shown.seasonLengths=pixels.seasonLengths
+  return shown
  }
- resumeWorker(force,options){
-  if(!this.worker){this.source.invalidate();this.updateView(true)}
-  return this.request('resume',{force},options)
+ showStatus({winters,collected,active,paused,error}){
+  if(error&&paused){this.status.dataset.state='error';this.status.textContent=`Snow data unavailable: ${error} · retrying automatically…`;this.retry.hidden=false;return}
+  this.retry.hidden=true;this.status.dataset.state=active?'collecting':'idle'
+  this.status.textContent=winters?`Snow data: ${collected.toLocaleString()} / ${winters.toLocaleString()} chunk-winters${active?' · collecting…':collected<winters?'':' · cached'}`:'Snow data: move to Norway or Sweden to collect'
  }
- restartWorker(){
-  this.cancelInspection();this.readout.hidden=true
-  this.worker?.terminate();this.worker=null
-  for(const pending of this.requests.values())pending.reject(new DOMException('Snow worker restarted','AbortError'))
-  this.requests.clear();this.source.invalidate();this.updateView(true)
- }
- request(type,payload,{signal}={}){
-  if(signal?.aborted)return Promise.reject(signal.reason??new DOMException('Snow request cancelled','AbortError'))
-  if(!this.ensureWorker())return Promise.reject(new Error('Snow worker unavailable'))
-  const id=++this.requestId
-  return new Promise((resolve,reject)=>{
-   const cleanup=()=>signal?.removeEventListener('abort',abort)
-   const abort=()=>{this.requests.delete(id);cleanup();reject(signal.reason??new DOMException('Snow request cancelled','AbortError'))}
-   this.requests.set(id,{resolve:value=>{cleanup();resolve(value)},reject:error=>{cleanup();reject(error)}})
-   signal?.addEventListener('abort',abort,{once:true})
-   try{this.worker.postMessage({...payload,type,id})}catch(error){this.requests.delete(id);cleanup();reject(error)}
-  })
- }
- updateView(retry=false){
-  if(retry)this.retry.hidden=true;this.cancelInspection();this.readout.hidden=true;const view=this.map.getView();let extent=null
+ updateView(){
+  this.cancelInspection();this.readout.hidden=true;const view=this.map.getView();let extent=null
   try{extent=transformExtent(view.calculateExtent(this.map.getSize()),view.getProjection(),'EPSG:32633',16);if(!extent.every(Number.isFinite))extent=null}catch{}
   const size=this.map.getSize(),nativeResolution=extent&&size?.[0]&&size?.[1]?Math.max((extent[2]-extent[0])/size[0],(extent[3]-extent[1])/size[1]):null
-  this.grid={extent};this.source.setViewport(extent,nativeResolution);if(!this.ensureWorker())return
-  // Collection is independent of layer visibility. The worker retains previous jobs.
-  this.worker.postMessage({type:'view',generation:++this.generation,extent,nativeResolution,distances:this.chunkDistances(view,size),retry})
+  this.grid={extent};this.source.setViewport(extent,nativeResolution)
+  // Collection is independent of layer visibility.
+  this.collection.setViewport(extent,this.chunkDistances(view,size))
  }
  chunkDistances(view,size){
   const center=view.getCenter(),projection=view.getProjection()
@@ -197,7 +180,7 @@ export class SnowSeasonLayer{
   let native;try{native=transform(coordinate,this.map.getView().getProjection(),'EPSG:32633')}catch{return}
   this.cancelInspection();const inspection=this.inspectionId
   const timer=this.inspectionTimer=setTimeout(()=>{if(inspection===this.inspectionId){this.readout.hidden=false;this.readout.textContent='Reading snow-season data…'}},150)
-  let record;try{record=await this.request('inspect',{key:cellKey(...native),minimumDepth:this.minimumDepth})}catch{if(inspection===this.inspectionId){this.readout.hidden=false;this.readout.textContent='Snow data unavailable'}return}finally{clearTimeout(timer)}
+  let record;try{const {cx,cy,index}=chunkCell(cellKey(...native));record=await this.levels.inspect(cx,cy,index,this.minimumDepth)}catch{if(inspection===this.inspectionId){this.readout.hidden=false;this.readout.textContent='Snow data unavailable'}return}finally{clearTimeout(timer)}
   if(inspection!==this.inspectionId||!this.toggle.checked)return
   this.readout.hidden=false
   if(!record){this.readout.textContent='Cell not calculated yet';return}

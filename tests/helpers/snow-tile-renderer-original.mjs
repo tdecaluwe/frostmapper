@@ -1,7 +1,9 @@
-import {CHUNK_CELLS,CHUNK_SIZE,hasCell,countCompletedYears} from './annual-chunk-codec.js?v=snow-incremental-v1'
-import {depthIndex} from './depths.js?v=snow-serial-v6'
-import {chunksForExtent,nativeCell,SNOW_RESOLUTIONS,displayTileExtent,inSnowDomain} from './chunk-grid.js?v=snow-serial-v6'
-import {snowColor} from './grid.js?v=snow-serial-v6'
+// The snow worker's tile renderer (removed): the reference the snow levels
+// are tested against.
+import {CHUNK_CELLS,CHUNK_SIZE,hasCell,countCompletedYears} from './annual-chunk-codec-original.mjs'
+import {depthIndex} from '../../src/map/snow-season/depths.js'
+import {chunksForExtent,nativeCell,SNOW_RESOLUTIONS,displayTileExtent,inSnowDomain} from '../../src/map/snow-season/chunk-grid.js'
+import {snowColor} from '../../src/map/snow-season/grid.js'
 /** Worker-side aggregation; neither NVE fetching nor statistics enter OL's render loop. */
 export async function renderSnowTile(store,{z,x,y,metric,minimumDepth=0,includeSeasonLengths=false},{signal}={}){
  depthIndex(minimumDepth)

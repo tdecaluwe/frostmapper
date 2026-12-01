@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {snowDepthBand} from '../src/map/snow-season/depths.js'
 import {PackedSnowDepthHistory,SnowArchiveSource} from '../src/map/snow-season/archive-source.js'
 import {yearCodec,seasonDays,seasonStart,estimateAnnualSeasons,summarizeAnnualSeasons} from '../src/map/snow-season/annual-seasons.js'
-import {emptyChunk,setChunkCell,setChunkYearCell,chunkRecord,chunkValue,encodeChunk,decodeChunk,compressChunk,decompressChunk,CHUNK_CELLS,annualCell} from '../src/map/snow-season/annual-chunk-codec.js'
+import {emptyChunk,setChunkCell,setChunkYearCell,chunkRecord,chunkValue,encodeChunk,decodeChunk,compressChunk,decompressChunk,CHUNK_CELLS,annualCell} from './helpers/annual-chunk-codec-original.mjs'
 import {SnowSeasonEstimator} from '../src/map/snow-season/season-estimator.js'
-import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
+import {renderSnowTile} from './helpers/snow-tile-renderer-original.mjs'
 import {archiveQuery,archiveFixture} from './helpers/snow-archive-fixture.mjs'
 const DAY=86400000,cohort={firstEndYear:2024,years:1},input=band=>({startDate:'2023-09-01',bands:new Uint8Array(366).fill(band)})
 function pattern(cohort){
