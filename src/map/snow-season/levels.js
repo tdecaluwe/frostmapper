@@ -217,6 +217,13 @@ export class SnowYears extends TileGraph(){
   if(packed.length!==CHUNK_CELLS*winterLayout(this.ranges).words)throw new Error('Stored winter has the wrong size')
   return {year:Number(key.split('/')[2]),ranges:this.ranges,packed}
  }
+ /** A winter another tab stored: known from now on, and everything derived
+ * from the chunk's winters updates. */
+ async noteStored(cx,cy,year){
+  const key=`${cx}/${cy}/${year}`
+  ;(await this.collected(`${cx}/${cy}`)).add(year)
+  this.invalidateTiles([key])
+ }
  /** Stores a collected winter: {endpoints, quality} per cell, as
  * estimateWinterIntervals gives them. */
  putWinter(cx,cy,year,winter){return this.putTile(`${cx}/${cy}/${year}`,collectedWinter(year,winter,this.ranges))}
