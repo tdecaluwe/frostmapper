@@ -13,8 +13,12 @@ function survival(t,o){
   if(!table){
     const den=falling(t,o);table=byT[t]=new Float64Array(t+1);
     for(let g=0;g<=t;g++)table[g]=falling(t-g,o)/den;
-    const guess=table.guess=new Uint16Array(256);
+    // guess[b] for b/256 ≤ survival < (b+1)/256, and fine[b] for
+    // b/65536 ≤ survival < (b+1)/65536 (the first bucket, where most gaps
+    // of a steep survival fall).
+    const guess=table.guess=new Uint16Array(256),fine=table.fine=new Uint16Array(256);
     for(let b=0,g=t;b<256;b++){while(g>0&&table[g]<(b+.5)/256)g--;guess[255-b]=g;}
+    for(let b=0,g=t;b<256;b++){while(g>0&&table[g]<(b+.5)/65536)g--;fine[255-b]=g;}
   }
   return table;
 }
@@ -294,7 +298,8 @@ export class NestedIntervalCodec {
           // the boundaries fall as the gap grows, so exact steps from the
           // table's guess find what a binary search would.
           const S=survival(t,o);
-          gap=Math.min(z,S.guess[255-Math.min(255,Math.floor((v-base)/R*256))]);
+          const q=(v-base)/R;
+          gap=Math.min(z,q<1/256?S.fine[255-Math.floor(q*65536)]:S.guess[255-Math.min(255,Math.floor(q*256))]);
           while(gap<z&&v<base+Math.floor(R*S[gap+1]))gap++;
           while(gap>0&&!(v<base+Math.floor(R*S[gap])))gap--;
           const upper=S[gap],lower=gap===z?0:S[gap+1];
@@ -317,14 +322,16 @@ export class NestedIntervalCodec {
         position++;
         if(!o)break;
       }
+      // The new bits only add to v, so they are read at once at the end.
+      let r=0;
       for(;;){
         if(hi<HALF){}
         else if(lo>=HALF){lo-=HALF;hi-=HALF;v-=HALF;}
         else if(lo>=QUARTER&&hi<THREE_QUARTERS){lo-=QUARTER;hi-=QUARTER;v-=QUARTER;}
         else break;
-        lo*=2;hi=hi*2+1;
-        v=v*2+((W[bitIndex>>>5]>>>(31-(bitIndex&31)))&1);bitIndex++;
+        lo*=2;hi=hi*2+1;v*=2;r++;
       }
+      if(r){v+=bits(W,bitIndex,r);bitIndex+=r;}
     }
     return out;
   }
