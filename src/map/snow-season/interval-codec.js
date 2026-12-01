@@ -50,18 +50,14 @@ function renormalise(state){
   state.lo=lo;state.hi=hi;
   return {r,D,scale:2**r};
 }
-// The next r bits (r ≤ 52) of the record from bitIndex, as an integer;
-// bits past the code's length B are zero.
-function bits(data,offset,B,bitIndex,r){
-  let value=0;
-  for(let i=bitIndex,last=bitIndex+r;i<last;){
-    if(i>=B){value*=2**(last-i);break;}
-    // Whole bytes where possible.
-    const take=Math.min(8-(i&7),last-i,B-i),byte=data[offset+(i>>>3)];
-    value=value*2**take+((byte>>>(8-(i&7)-take))&((1<<take)-1));i+=take;
-  }
-  return value;
+// A record's code bits as 32-bit words (bits past its length B zero, and
+// zero words after it): the next r bits from bit i (r ≤ 32) as an integer.
+function take(W,i,r){
+  const w=i>>>5,shift=i&31,x=shift?(W[w]<<shift)|(W[w+1]>>>(32-shift)):W[w];
+  return r===32?x>>>0:x>>>(32-r);
 }
+// Any r ≤ 52.
+const bits=(W,i,r)=>r>32?take(W,i,r-32)*4294967296+take(W,i+r-32,32):r?take(W,i,r):0;
 class RunNode{
   constructor(codec,lo,hi,o,z,position,j,entry){
     Object.assign(this,{codec,lo,hi,o,z,position,j,entry});
@@ -231,6 +227,11 @@ export class NestedIntervalCodec {
     for(let i=0;i<6;i++)v=v*256+(offset+i<end?data[offset+i]:0);
     v=v*16+((offset+6<end?data[offset+6]:0)>>>4);
     if(B<52){const padding=2**(52-B);v=Math.floor(v/padding)*padding;}
+    // The record as words for reading bits.
+    const W=this.words??=new Uint32Array(Math.ceil((B+52)/32)+2);
+    W.fill(0);
+    for(let i=0,last=Math.ceil(B/8);i<last;i++)W[i>>>2]|=data[offset+i]<<(24-8*(i&3));
+    if(B&31)W[B>>>5]&=~(0xffffffff>>>(B&31));
     // Cached runs (RunNode below): each decides a run of steps by search.
     // Stops at a state it doesn't cache; the loop below continues from there.
     let node=this.root??=new RunNode(this,0,TOP,n,this.days-1,0,0,null);
@@ -253,7 +254,7 @@ export class NestedIntervalCodec {
         if(v<splits[next-1]){
           if(f+1<node.starts.length){
             const {r,D,scale}=node.ops[f+1];
-            v=(v-D)*scale+bits(data,offset,B,bitIndex,r);bitIndex+=r;
+            v=(v-D)*scale+bits(W,bitIndex,r);bitIndex+=r;
             f++;continue;
           }
           break; // every step a zero: the run used up the remaining days
@@ -267,7 +268,7 @@ export class NestedIntervalCodec {
       if(node.j<k)out[outOffset+2*node.j]=date;else out[outOffset+2*(n-1-node.j)+1]=date;
       node=node.child(m);
       const entry=node.entry;
-      if(entry&&entry.r){v=(v-entry.D)*entry.scale+bits(data,offset,B,bitIndex,entry.r);bitIndex+=entry.r;}
+      if(entry&&entry.r){v=(v-entry.D)*entry.scale+bits(W,bitIndex,entry.r);bitIndex+=entry.r;}
     }
     while(o){
       if(!z){
@@ -322,7 +323,7 @@ export class NestedIntervalCodec {
         else if(lo>=QUARTER&&hi<THREE_QUARTERS){lo-=QUARTER;hi-=QUARTER;v-=QUARTER;}
         else break;
         lo*=2;hi=hi*2+1;
-        v=v*2+(bitIndex<B?(data[offset+(bitIndex>>>3)]>>>(7-(bitIndex&7)))&1:0);bitIndex++;
+        v=v*2+((W[bitIndex>>>5]>>>(31-(bitIndex&31)))&1);bitIndex++;
       }
     }
     return out;
