@@ -10,6 +10,7 @@ import {yearCodec,seasonDays} from '../src/map/snow-season/annual-seasons.js'
 import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
 import {nativeCell,inSnowDomain} from '../src/map/snow-season/chunk-grid.js'
 import {IndexedDBStore} from '../src/tiles/stores.js'
+import {packWinter,unpackWinter,winterStart,winterEnd,winterQuality} from '../src/map/snow-season/packed-winter.js'
 import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 
 const WINDOW=20,LAST=2025,FIRST=LAST-WINDOW+1
@@ -73,6 +74,19 @@ await test('summary keys: newest winter implicit, window length as a sentinel',a
  assert.equal(summaryKey([2023,2025],20),summaryKey([2025,2023],20));assert.notEqual(summaryKey([2025],20),summaryKey([2025],21))
  assert.deepEqual(parseSummaryKey(summaryKey([2025],112)).window,112)
  assert.equal(summaryKey([],20),null);assert.throws(()=>summaryKey([2025,2005],20));assert.throws(()=>summaryKey([2025],113))
+})
+
+await test('packed winters read the same intervals and give back the same words',async()=>{
+ for(const [chunk,winters] of collected)for(const [year,stored] of [...winters].slice(0,3)){
+  const packed=packWinter(year,stored),codec=yearCodec(year)
+  for(let cell=0;cell<CHUNK_CELLS;cell+=7){
+   const intervals=codec.decode(stored.data.subarray(cell*8,cell*8+8))
+   for(let level=0;level<5;level++)assert.deepEqual([winterStart(packed,cell,level),winterEnd(packed,cell,level)],intervals[level],`${chunk}/${year} cell ${cell}`)
+   assert.equal(winterQuality(packed,cell),stored.quality[cell])
+  }
+  const back=unpackWinter(year,packed)
+  assert.deepEqual(back.data,stored.data);assert.deepEqual(back.quality,stored.quality)
+ }
 })
 
 let levels,stores,factory

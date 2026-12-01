@@ -50,69 +50,78 @@ function calendar(ms,start){
  if(m===1&&day===29)return start?181:180 // March 1 / February 28.
  return (Date.UTC(m>=8?2001:2002,m,day)-REFERENCE)/DAY
 }
-function actual(index,year){const d=new Date(REFERENCE+index*DAY),m=d.getUTCMonth();return Date.UTC(m>=8?year-1:year,m,d.getUTCDate())}
-// A winter's run at one depth as calendar indices (0 = Sep 1, 364 = Aug 31);
-// {s:365, e:-1} for no run.
-function calendarRun(year,[s,e]){return s===e?{s:365,e:-1}:{s:calendar(seasonStart(year)+s*DAY,true),e:calendar(seasonStart(year)+(e-1)*DAY,false)}}
+const FEBRUARY_28=180,isLeap=year=>year%4===0&&(year%100!==0||year%400===0)
 
-/** One winter's runs at every depth for `cells` cells of 8-byte words, as
- * calendar indices: start and end Int16Arrays indexed cell*5+depth level
- * (start 365, end -1 for no run). Statistics at any depth then need no
- * decoding (summarizeSeasonRuns). */
-export function decodeWinterRuns(data,year,cells=data.length/8){
- const codec=yearCodec(year),start=new Int16Array(cells*5),end=new Int16Array(cells*5)
- for(let cell=0;cell<cells;cell++){
-  const intervals=codec.decode(data.subarray(cell*8,cell*8+8))
-  for(let level=0;level<5;level++){const run=calendarRun(year,intervals[level]);start[cell*5+level]=run.s;end[cell*5+level]=run.e}
+const tables=new Map()
+/** For one winter, each endpoint offset (days from Sep 1 of that winter, as
+ * the codec stores them) as a calendar index (0 = Sep 1 ... 364 = Aug 31 of
+ * a 365-day reference year): start[s] for a run starting at s, end[e] for a
+ * run ending before e. Feb 29 starts round to Mar 1, ends to Feb 28. */
+export function calendarTables(year){
+ if(!tables.has(year)){
+  const days=seasonDays(year),start=new Int16Array(days+1),end=new Int16Array(days+1)
+  for(let offset=0;offset<=days;offset++){start[offset]=calendar(seasonStart(year)+offset*DAY,true);end[offset]=offset?calendar(seasonStart(year)+(offset-1)*DAY,false):-1}
+  tables.set(year,{start,end})
  }
- return {start,end}
+ return tables.get(year)
 }
 
 /** Independent 95% endpoint quantiles, derived entirely from annual words. */
 export function summarizeAnnualSeasons({data,known},cohort,minimumDepth=0,completedYears=null){
- const level=depthIndex(minimumDepth),runs=[]
- let loadedYears=0,unknownYears=0
+ const level=depthIndex(minimumDepth),starts=new Int16Array(cohort.years),ends=new Int16Array(cohort.years)
+ let n=0,loadedYears=0,unknownYears=0
  for(let y=0;y<cohort.years;y++){
-  if(completedYears!==null&&!(completedYears&(1<<y))){runs.push(null);continue}
+  if(completedYears!==null&&!(completedYears&(1<<y)))continue
   loadedYears++
-  if(known[y]<=level){unknownYears++;runs.push(null);continue}
-  const year=cohort.firstEndYear+y
-  runs.push(calendarRun(year,yearCodec(year).decode(data.subarray(y*8,y*8+8))[level]))
+  if(known[y]<=level){unknownYears++;continue}
+  const year=cohort.firstEndYear+y,[s,e]=yearCodec(year).decode(data.subarray(y*8,y*8+8))[level],table=calendarTables(year)
+  starts[n]=s===e?365:table.start[s];ends[n]=s===e?-1:table.end[e];n++
  }
- return summarizeSeasonRuns(runs,cohort,minimumDepth,loadedYears,unknownYears)
+ const result=seasonStatistics(starts,ends,n,cohort,loadedYears)
+ const common={status:loadedYears<cohort.years?'provisional':unknownYears?'bounded':'complete',minimumDepth,loadedYears,unknownYears,lengthBounds:{minimum:result.minimum,maximum:result.maximum},start:null,end:null,days:null,wholeYears:null}
+ if(result.days===null||result.days===0)return {...common,days:result.days}
+ return {...common,start:md(result.start),end:md(result.end),days:result.days,wholeYears:{minimum:result.whole,maximum:result.whole+cohort.years-n}}
 }
 
-/** The statistics of summarizeAnnualSeasons from each winter's run ({s, e}
- * calendar indices; null for a winter not loaded or of unknown depth). */
-export function summarizeSeasonRuns(runs,cohort,minimumDepth,loadedYears,unknownYears){
- const starts=[],ends=[]
- for(const run of runs)if(run){starts.push(run.s);ends.push(run.e)}
- const provisional=loadedYears<cohort.years,missing=cohort.years-starts.length
- const required=n=>Math.ceil(.95*n-1e-12)
- const quantile=(a,fill,index)=>a.concat(Array(missing).fill(fill)).sort((a,b)=>a-b)[index]
- const upperRank=required(cohort.years)-1,lowerRank=cohort.years-required(cohort.years)
- const startLo=quantile(starts,0,upperRank),startHi=quantile(starts,365,upperRank)
- const endLo=quantile(ends,-1,lowerRank),endHi=quantile(ends,364,lowerRank)
- const lengthBounds={minimum:Math.max(0,endLo-startHi+1),maximum:Math.max(0,endHi-startLo+1)}
- const common={status:provisional?'provisional':unknownYears?'bounded':'complete',minimumDepth,loadedYears,unknownYears,lengthBounds,start:null,end:null,days:null,wholeYears:null}
+const required=n=>Math.ceil(.95*n-1e-12)
+let sortedStarts=new Int16Array(32),sortedEnds=new Int16Array(32)
+const leapCounts=new Map()
+/** The statistics of summarizeAnnualSeasons from the n winters with a known
+ * run at the depth: starts[i]/ends[i] its calendar indices (365/-1 for no
+ * run). Winters of the window not among them are missing (not loaded, or
+ * of unknown depth). → {days (null: undetermined, 0: no common season),
+ * start, end, minimum, maximum (length bounds), whole (winters covering the
+ * whole period, of those known)}. Numeric throughout, for summaries of
+ * whole chunks; `result` may be reused between calls. */
+export function seasonStatistics(starts,ends,n,{firstEndYear,years},loadedYears,result={}){
+ if(sortedStarts.length<n){sortedStarts=new Int16Array(n);sortedEnds=new Int16Array(n)}
+ const S=sortedStarts.subarray(0,n),E=sortedEnds.subarray(0,n)
+ S.set(starts.subarray(0,n));E.set(ends.subarray(0,n));S.sort();E.sort()
+ const missing=years-n,upperRank=required(years)-1,lowerRank=years-required(years)
+ // Quantiles with the missing winters filled in at the bottom (0, -1) or
+ // the top (365, 364).
+ const startLo=upperRank<missing?0:S[upperRank-missing],startHi=upperRank<n?S[upperRank]:365
+ const endLo=lowerRank<missing?-1:E[lowerRank-missing],endHi=lowerRank<n?E[lowerRank]:364
+ result.days=null;result.start=null;result.end=null;result.whole=0
+ result.minimum=Math.max(0,endLo-startHi+1);result.maximum=Math.max(0,endHi-startLo+1)
  let start=startLo,end=endLo
- if(provisional){
+ if(loadedYears<years){
   // The inverse empirical CDF estimates the same endpoint quantiles on the
   // available winters. Keep real snow-free winters in both distributions.
-  const n=starts.length
-  if(!n)return common
-  start=starts.sort((a,b)=>a-b)[required(n)-1]
-  end=ends.sort((a,b)=>a-b)[n-required(n)]
+  if(!n)return result
+  start=S[required(n)-1];end=E[n-required(n)]
  }else{
-  if(!lengthBounds.maximum)return {...common,days:0}
-  if(startLo!==startHi||endLo!==endHi)return common
+  if(!result.maximum){result.days=0;return result}
+  if(startLo!==startHi||endLo!==endHi)return result
  }
- if(end<start)return {...common,days:0}
- let total=0,whole=0
- for(let y=0;y<cohort.years;y++){
-  const year=cohort.firstEndYear+y
-  total+=(actual(end,year)-actual(start,year))/DAY+1
-  if(runs[y]&&runs[y].s<=start&&runs[y].e>=end)whole++
- }
- return {...common,start:md(start),end:md(end),days:total/cohort.years,wholeYears:{minimum:whole,maximum:whole+missing}}
+ if(end<start){result.days=0;return result}
+ // Each winter's period from start to end, in its own calendar: one day more
+ // in leap winters when it spans the end of February.
+ const key=`${firstEndYear}/${years}`
+ if(!leapCounts.has(key)){let count=0;for(let y=0;y<years;y++)count+=isLeap(firstEndYear+y);leapCounts.set(key,count)}
+ const total=years*(end-start+1)+(start<=FEBRUARY_28&&end>FEBRUARY_28?leapCounts.get(key):0)
+ let whole=0
+ for(let i=0;i<n;i++)if(starts[i]<=start&&ends[i]>=end)whole++
+ result.days=total/years;result.start=start;result.end=end;result.whole=whole
+ return result
 }
