@@ -104,7 +104,7 @@ const settle=async collection=>{for(let i=0;i<5000&&busy(collection);i++)await n
 
 await test('the scheduler collects the nearest chunks first, in the shared winter order',async()=>{
  const calls=[],pool=inProcessPool(fixtureFetch({calls})),levels=snowLevels({stores:{years:new MemoryStore()},window:2,lastEndYear:2024})
- const statuses=[],collection=new SnowCollection({levels,window:2,lastEndYear:2024,pool,rate:rate(),concurrency:1,onStatus:status=>statuses.push(status)})
+ const statuses=[],collection=new SnowCollection({channel:null,levels,window:2,lastEndYear:2024,pool,rate:rate(),concurrency:1,onStatus:status=>statuses.push(status)})
  // A view over chunk 2/3, reaching into 3/3.
  collection.setViewport([-75000+2*111000+50000,8000000-4*111000+20000,-75000+3*111000+30000,8000000-3*111000-20000])
  await settle(collection)
@@ -119,7 +119,7 @@ await test('the scheduler collects the nearest chunks first, in the shared winte
 
 await test('a winter another tab stored is not downloaded again',async()=>{
  const store=new MemoryStore(),calls=[]
- const tabB=snowLevels({stores:{years:store},window:1,lastEndYear:2024}),collection=new SnowCollection({levels:tabB,window:1,lastEndYear:2024,pool:inProcessPool(fixtureFetch({calls})),rate:rate(),concurrency:1})
+ const tabB=snowLevels({stores:{years:store},window:1,lastEndYear:2024}),collection=new SnowCollection({channel:null,levels:tabB,window:1,lastEndYear:2024,pool:inProcessPool(fixtureFetch({calls})),rate:rate(),concurrency:1})
  // Tab B lists the chunk's winters first; then tab A stores the missing one.
  await tabB.years.availableYears(2,3)
  const tabA=snowLevels({stores:{years:store},window:1,lastEndYear:2024}),fetchImpl=fixtureFetch()
@@ -132,10 +132,24 @@ await test('a winter another tab stored is not downloaded again',async()=>{
  collection.dispose()
 })
 
+await test('tabs announce stored winters: another tab draws them and skips them',async()=>{
+ const store=new MemoryStore(),name=`snow-test-${Math.random()}`,view=[-75000+2*111000+10000,8000000-4*111000+10000,-75000+3*111000-10000,8000000-3*111000-10000]
+ const tab=channel=>{const levels=snowLevels({stores:{years:store},window:2,lastEndYear:2024});return {levels,collection:new SnowCollection({channel:null,levels,window:2,lastEndYear:2024,pool:inProcessPool(fixtureFetch()),rate:rate(),concurrency:1,channel})}}
+ const a=tab(new BroadcastChannel(name)),b=tab(new BroadcastChannel(name))
+ // B knows the chunk (nothing collected yet) but isn't collecting: paused.
+ b.collection.pausedUntil=Infinity;b.collection.setViewport(view);await settle(b.collection)
+ const changed=[];b.levels.chunkTiles.onTilesChanged(keys=>changed.push(...keys))
+ a.collection.setViewport(view);await settle(a.collection)
+ for(let i=0;i<50&&b.collection.status().collected<2;i++)await new Promise(resolve=>setTimeout(resolve,5))
+ assert.equal(b.collection.status().collected,2);assert.ok(changed.includes('0/length/4/2/3'))
+ assert.deepEqual(await b.levels.years.availableYears(2,3),[2023,2024])
+ a.collection.dispose();b.collection.dispose()
+})
+
 await test('failures pause collection; stalled winters are collected again',async()=>{
  let failing=true
  const levels=snowLevels({window:1,lastEndYear:2024}),limiter=rate()
- const statuses=[],collection=new SnowCollection({levels,window:1,lastEndYear:2024,pool:inProcessPool(fixtureFetch({fail:()=>failing})),rate:limiter,concurrency:1,onStatus:status=>statuses.push(status)})
+ const statuses=[],collection=new SnowCollection({channel:null,levels,window:1,lastEndYear:2024,pool:inProcessPool(fixtureFetch({fail:()=>failing})),rate:limiter,concurrency:1,onStatus:status=>statuses.push(status)})
  collection.setViewport([-75000+2*111000+10000,8000000-4*111000+10000,-75000+3*111000-10000,8000000-3*111000-10000])
  await settle(collection)
  const failed=statuses.at(-1)
@@ -144,7 +158,7 @@ await test('failures pause collection; stalled winters are collected again',asyn
  // The tab returns: retry now, and a stalled download is cancelled and redone.
  failing=false
  let release;const stall=new Promise(resolve=>{release=resolve})
- const stalling=new SnowCollection({levels,window:1,lastEndYear:2024,pool:inProcessPool(fixtureFetch(),{hold:(payload,signal)=>first?(first=false,new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason));stall.then(resolve)})):null}),rate:limiter,concurrency:1})
+ const stalling=new SnowCollection({channel:null,levels,window:1,lastEndYear:2024,pool:inProcessPool(fixtureFetch(),{hold:(payload,signal)=>first?(first=false,new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason));stall.then(resolve)})):null}),rate:limiter,concurrency:1})
  let first=true
  collection.dispose()
  stalling.setViewport([-75000+2*111000+10000,8000000-4*111000+10000,-75000+3*111000-10000,8000000-3*111000-10000])
@@ -164,7 +178,7 @@ await test('through the real pool and worker runtime',async()=>{
   terminate(){}
  }
  const pool=new WorkerPool({size:2,createWorker:()=>new FakeWorker()}),levels=snowLevels({window:2,lastEndYear:2024}),limiter=rate()
- const collection=new SnowCollection({levels,window:2,lastEndYear:2024,pool,rate:limiter,concurrency:2})
+ const collection=new SnowCollection({channel:null,levels,window:2,lastEndYear:2024,pool,rate:limiter,concurrency:2})
  collection.setViewport([-75000+2*111000+10000,8000000-4*111000+10000,-75000+3*111000-10000,8000000-3*111000-10000])
  await settle(collection)
  assert.deepEqual(await levels.years.availableYears(2,3),[2023,2024])
