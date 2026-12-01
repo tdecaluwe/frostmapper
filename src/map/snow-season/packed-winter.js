@@ -39,9 +39,10 @@ function writeField(packed,at,{word,shift,split},value){
 export function packWinter(year,{data,quality},{cells=quality.length,ranges=SNOW_RANGES}={}){
  const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),layout=winterLayout(ranges),packed=new Uint32Array(cells*layout.words)
  if(codec.days>DAY_MASK+1)throw new RangeError('Winter too long for 9-bit days')
+ const endpoints=new Uint16Array(2*ranges)
  for(let cell=0;cell<cells;cell++){
-  const intervals=codec.decode(data.subarray(cell*bytes,cell*bytes+bytes)),at=cell*layout.words
-  for(let r=0;r<ranges;r++){writeField(packed,at,layout.start[r],intervals[r][0]);writeField(packed,at,layout.end[r],intervals[r][1])}
+  codec.decodeInto(data,cell*bytes,endpoints);const at=cell*layout.words
+  for(let r=0;r<ranges;r++){writeField(packed,at,layout.start[r],endpoints[2*r]);writeField(packed,at,layout.end[r],endpoints[2*r+1])}
   packed[at]|=quality[cell]
  }
  return packed
@@ -53,7 +54,7 @@ export function unpackWinter(year,packed,{ranges=SNOW_RANGES,cells=packed.length
  for(let cell=0;cell<cells;cell++){
   const at=cell*layout.words
   for(let r=0;r<ranges;r++){intervals[r][0]=readField(packed,at,layout.start[r]);intervals[r][1]=readField(packed,at,layout.end[r])}
-  data.set(codec.encode(intervals),cell*bytes);quality[cell]=packed[at]&layout.qualityMask
+  codec.encodeInto(intervals,data,cell*bytes);quality[cell]=packed[at]&layout.qualityMask
  }
  return {data,quality}
 }

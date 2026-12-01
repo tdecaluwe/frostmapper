@@ -90,8 +90,8 @@ await test('packed winters read the same intervals and give back the same words'
 })
 
 await test('both codecs take any number of nested ranges',async()=>{
- for(let ranges=1;ranges<=8;ranges++)for(const year of [2023,2024]){
-  const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),cells=500,days=seasonDays(year)
+ for(const ranges of [1,2,3,4,5,6,7,8,9,12,16,32,64,100])for(const year of [2023,2024]){
+  const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),cells=ranges>16?60:500,days=seasonDays(year)
   const data=new Uint8Array(cells*bytes),quality=new Uint8Array(cells),expected=[]
   for(let cell=0;cell<cells;cell++){
    // Nested intervals, sometimes empty or touching the winter's ends.
