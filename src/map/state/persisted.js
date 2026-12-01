@@ -26,8 +26,9 @@ export function saveNow(){
  stored=next
  try{localStorage.setItem(KEY,JSON.stringify(next))}catch{}
 }
-addEventListener('pagehide',saveNow)
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveNow()})
+// Save when the page goes away (only in a page: modules also load in Node tests).
+globalThis.addEventListener?.('pagehide',saveNow)
+globalThis.document?.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveNow()})
 
 /** A layer checkbox: restores and saves whether it is on, plus `extra`
  * ({read,apply}) settings. Restoring goes through the input's own change

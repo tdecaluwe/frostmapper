@@ -21,7 +21,8 @@ const server=http.createServer((req,res)=>{
  await page.getByRole('button',{name:'Refresh cache usage'}).click();await page.waitForFunction(()=>document.querySelector('#storage-usage-panel').getAttribute('aria-busy')===null);assert.match(await row.locator('.bytes').textContent(),/12 KiB/);
  const bounds=await page.locator('#storage-usage-panel').boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=390&&bounds.y+bounds.height<=844,'panel fits iPhone viewport');
  if(ARTIFACTS){fs.mkdirSync(ARTIFACTS,{recursive:true});await page.screenshot({path:path.join(ARTIFACTS,'storage-usage-iphone.png')})}
- await page.keyboard.press('Escape');assert.equal(await page.locator('#storage-usage-panel').isVisible(),false);assert.equal(await page.locator('#storage-usage-toggle').getAttribute('aria-expanded'),'false');assert.equal(await page.locator('#storage-usage-toggle').evaluate(e=>e===document.activeElement),true);
- await page.locator('#storage-usage-toggle').click();await page.locator('#map').click({position:{x:30,y:600}});assert.equal(await page.locator('#storage-usage-panel').isVisible(),false);assert.deepEqual(errors,[]);
+ await page.keyboard.press('Escape');await page.locator('#storage-usage-panel').waitFor({state:'hidden',timeout:5000});// The panel slides out.
+ assert.equal(await page.locator('#storage-usage-toggle').getAttribute('aria-expanded'),'false');assert.equal(await page.locator('#storage-usage-toggle').evaluate(e=>e===document.activeElement),true);
+ await page.locator('#storage-usage-toggle').click();await page.locator('#map').click({position:{x:30,y:600}});await page.locator('#storage-usage-panel').waitFor({state:'hidden',timeout:5000});assert.deepEqual(errors,[]);
  console.log(JSON.stringify({emptyOverviewDoesNotCreateDatabases:true,seededPayloadBytes:stats.total,includesLegacy:true,refreshIncludesNewChunks:true,zeroForUncachedLayers:true,phoneBounds:bounds,escapeAndOutsideDismissal:true,errors},null,2));
  }finally{await browser.close();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);server.close();process.exitCode=1});
