@@ -69,11 +69,12 @@ export function parseSummaryKey(key){
 // Bytes through a compression stream, as an ArrayBuffer.
 const transform=(bytes,stream)=>new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()
 
-/** A winter in memory form: {year, ranges, packed}. */
-export function decodeWinter(year,stored,ranges=SNOW_DEPTHS_CM.length){return {year,ranges,packed:packWinter(year,stored,{cells:CHUNK_CELLS,ranges})}}
+/** A collected winter in memory form: {year, ranges, packed}. winter:
+ * {endpoints, quality} per cell (estimateWinterIntervals). */
+export function collectedWinter(year,winter,ranges=SNOW_DEPTHS_CM.length){return {year,ranges,packed:packWinter(winter,{cells:CHUNK_CELLS,ranges})}}
 /** Statistics of one chunk over the included winters at `minimumDepth`, as
  * summarizeAnnualSeasons gives them per cell. winters: [{year, ranges,
- * packed}] (decodeWinter) in any order. */
+ * packed}] in any order. */
 export function computeSummary(cx,cy,minimumDepth,key,winters){
  const level=depthIndex(minimumDepth),{newest,window,included}=parseSummaryKey(key)
  const cohort={firstEndYear:newest-window+1,years:window}
@@ -198,7 +199,8 @@ const chunkOf=key=>key.split('/').slice(0,2).join('/')
 const aggregateBytes=()=>CHUNK_CELLS*20
 
 /** Collected winters. Tiles are put by collection; a missing one is
- * collected on demand through `collect(cx, cy, year, {signal})`, if given. */
+ * collected on demand through `collect(cx, cy, year, {signal})` → {endpoints,
+ * quality}, if given. */
 export class SnowYears extends TileGraph(){
  constructor({store=null,collect=null,ranges=SNOW_DEPTHS_CM.length}={}){
   super();this.collect=collect;this.ranges=ranges;this.available=new Map()
@@ -215,8 +217,9 @@ export class SnowYears extends TileGraph(){
   if(packed.length!==CHUNK_CELLS*winterLayout(this.ranges).words)throw new Error('Stored winter has the wrong size')
   return {year:Number(key.split('/')[2]),ranges:this.ranges,packed}
  }
- /** Stores a collected winter (codec words and quality, as estimated). */
- putWinter(cx,cy,year,words){return this.putTile(`${cx}/${cy}/${year}`,decodeWinter(year,words,this.ranges))}
+ /** Stores a collected winter: {endpoints, quality} per cell, as
+ * estimateWinterIntervals gives them. */
+ putWinter(cx,cy,year,winter){return this.putTile(`${cx}/${cy}/${year}`,collectedWinter(year,winter,this.ranges))}
  /** End years of the winters collected for a chunk, in order. */
  async availableYears(cx,cy){return [...await this.collected(`${cx}/${cy}`)].sort((a,b)=>a-b)}
  // The set of a chunk's collected years, listed from the store once.
@@ -227,7 +230,7 @@ export class SnowYears extends TileGraph(){
  async computeTile(key,values,{signal}){
   if(!this.collect)throw new Error(`Winter ${key} is not collected`)
   const [cx,cy,year]=key.split('/').map(Number)
-  return decodeWinter(year,await this.collect(cx,cy,year,{signal}),this.ranges)
+  return collectedWinter(year,await this.collect(cx,cy,year,{signal}),this.ranges)
  }
  async putTile(key,value,version){
   ;(await this.collected(chunkOf(key))).add(Number(key.split('/')[2]))

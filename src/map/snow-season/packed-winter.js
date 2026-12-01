@@ -6,10 +6,14 @@
 //
 //   bit 0: quality | endpoint 0 | endpoint 1 | ...   (a field may span two words)
 //
-// For the five depths: 3 + 90 bits in three words, 12 bytes per cell
-// against 9 stored. Reading one range is a shift or two; packing decodes the
-// stored words once, and unpacking re-encodes them exactly with the winter's
-// codec.
+// For the five depths: 3 + 90 bits in three words, 12 bytes per cell.
+// Reading one range is a shift or two. Winters are stored as these words,
+// deflate-compressed (levels.js).
+//
+// packWinterWords/unpackWinterWords convert from and to the arithmetic codec
+// words of interval-codec.js (8 bytes per cell for five depths), kept for
+// reference: deflate on the packed words is both smaller and much faster to
+// read on real data.
 import {yearCodec,winterWordBytes,SNOW_RANGES} from './annual-seasons.js?v=snow-incremental-v1'
 
 const DAY_BITS=9,DAY_MASK=(1<<DAY_BITS)-1
@@ -35,8 +39,26 @@ function writeField(packed,at,{word,shift,split},value){
  if(split)packed[at+word+1]|=value>>>(32-shift)
 }
 
-/** {data: the stored codec words, quality: one byte per cell} → Uint32Array */
-export function packWinter(year,{data,quality},{cells=quality.length,ranges=SNOW_RANGES}={}){
+/** {endpoints: start0, end0, start1, end1, ... per cell (Uint16Array or
+ * array), quality: known ranges per cell} → Uint32Array */
+export function packWinter({endpoints,quality},{cells=quality.length,ranges=SNOW_RANGES}={}){
+ const layout=winterLayout(ranges),packed=new Uint32Array(cells*layout.words)
+ if(endpoints.length!==cells*2*ranges)throw new RangeError('Wrong number of winter endpoints')
+ for(let cell=0;cell<cells;cell++){
+  const at=cell*layout.words,from=cell*2*ranges
+  for(let r=0;r<ranges;r++){
+   const start=endpoints[from+2*r],end=endpoints[from+2*r+1]
+   if(!(start<=end&&end<=DAY_MASK))throw new RangeError('Invalid winter interval')
+   writeField(packed,at,layout.start[r],start);writeField(packed,at,layout.end[r],end)
+  }
+  if(quality[cell]>ranges)throw new RangeError('Invalid winter quality')
+  packed[at]|=quality[cell]
+ }
+ return packed
+}
+
+/** {data: arithmetic codec words, quality} → Uint32Array (reference). */
+export function packWinterWords(year,{data,quality},{cells=quality.length,ranges=SNOW_RANGES}={}){
  const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),layout=winterLayout(ranges),packed=new Uint32Array(cells*layout.words)
  if(codec.days>DAY_MASK+1)throw new RangeError('Winter too long for 9-bit days')
  const endpoints=new Uint16Array(2*ranges)
@@ -47,8 +69,9 @@ export function packWinter(year,{data,quality},{cells=quality.length,ranges=SNOW
  }
  return packed
 }
-/** The stored form back: the same words and quality packWinter was given. */
-export function unpackWinter(year,packed,{ranges=SNOW_RANGES,cells=packed.length/winterLayout(ranges).words}={}){
+/** The codec words back: the same words and quality packWinterWords was
+ * given (reference). */
+export function unpackWinterWords(year,packed,{ranges=SNOW_RANGES,cells=packed.length/winterLayout(ranges).words}={}){
  const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),layout=winterLayout(ranges)
  const data=new Uint8Array(cells*bytes),quality=new Uint8Array(cells),intervals=Array.from({length:ranges},()=>[0,0])
  for(let cell=0;cell<cells;cell++){

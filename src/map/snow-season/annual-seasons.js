@@ -25,25 +25,37 @@ function longest(bands,offset,first,last,level,possible){
  }
  return [start,end]
 }
-/** Main positive-snow season, then longest deeper runs within its parent.
- * Unknown days are tested both bare and covered. Matching winners establish an
- * exact interval for every intermediate assignment, including the tie rule.
+/** One winter's nested snow intervals at every depth, from daily depth
+ * bands (bands[offset] is Sep 1 of the winter): the main positive-snow
+ * season, then the longest deeper run within its parent. Unknown days are
+ * tested both bare and covered; matching winners establish an exact
+ * interval for every intermediate assignment, including the tie rule.
+ * Writes [start, end) offsets from Sep 1 into endpoints[at ...] as start0,
+ * end0, start1, end1, ... (equal for none) and returns the number of depths
+ * established (the rest are unknown).
  */
+export function estimateWinterIntervals(bands,offset,year,endpoints,at=0){
+ let parent=[0,seasonDays(year)],certain=0
+ for(let level=0;level<SNOW_RANGES;level++){
+  let interval=[parent[0],parent[0]]
+  if(certain===level){
+   const lower=longest(bands,offset,...parent,level,false),upper=longest(bands,offset,...parent,level,true)
+   if(lower[0]===upper[0]&&lower[1]===upper[1]){parent=interval=lower;certain++}
+  }
+  endpoints[at+2*level]=interval[0];endpoints[at+2*level+1]=interval[1]
+ }
+ return certain
+}
+/** The same for every winter of a cohort, as codec words (the snow
+ * worker's chunks; see interval-codec.js). */
 export function estimateAnnualSeasons({startDate,bands},cohort){
  if(!(bands instanceof Uint8Array))throw new TypeError('Expected depth bands')
  const source=Date.parse(`${startDate}T00:00:00Z`),years=cohort.years,bytes=winterWordBytes()
- const data=new Uint8Array(years*bytes),known=new Uint8Array(years)
+ const data=new Uint8Array(years*bytes),known=new Uint8Array(years),endpoints=new Uint16Array(2*SNOW_RANGES)
  for(let y=0;y<years;y++){
-  const year=cohort.firstEndYear+y,offset=(seasonStart(year)-source)/DAY
-  let parent=[0,seasonDays(year)],certain=0
-  const intervals=[]
-  for(let level=0;level<SNOW_RANGES;level++){
-   if(certain!==level){intervals.push([parent[0],parent[0]]);continue}
-   const lower=longest(bands,offset,...parent,level,false),upper=longest(bands,offset,...parent,level,true)
-   if(lower[0]!==upper[0]||lower[1]!==upper[1]){intervals.push([parent[0],parent[0]]);continue}
-   parent=lower;intervals.push(parent);certain++
-  }
-  data.set(yearCodec(year).encode(intervals),y*bytes);known[y]=certain
+  const year=cohort.firstEndYear+y
+  known[y]=estimateWinterIntervals(bands,(seasonStart(year)-source)/DAY,year,endpoints)
+  data.set(yearCodec(year).encode(Array.from({length:SNOW_RANGES},(_,r)=>[endpoints[2*r],endpoints[2*r+1]])),y*bytes)
  }
  return {data,known}
 }

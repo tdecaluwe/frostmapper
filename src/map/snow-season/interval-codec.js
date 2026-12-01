@@ -1,4 +1,12 @@
-/** Fixed-length ordered endpoints. Snow years use five half-open intervals. */
+/** Fixed-length ordered endpoints. Snow years use five half-open intervals.
+ *
+ * Kept for reference and for the snow worker's chunks: an arithmetic code of
+ * nested intervals near their entropy (8 bytes per cell for five depths).
+ * Winter tiles (levels.js) instead store packed 9-bit endpoints compressed
+ * with deflate (packed-winter.js), which on real NVE winters is smaller
+ * (49-53 KB against 111 KB a chunk-winter) and over ten times faster to read.
+ * Its decoder caches the runs of its bit-by-bit steps (RunNode), as the
+ * coder's state at each endpoint depends only on the endpoints before it. */
 // Bounded 52-bit arithmetic state, no ranks, tables, or BigInts.
 const falling=(t,o)=>{let p=t;for(let j=1;j<o;j++)p*=t-j;return p;};
 // survival(t,o)[g] = falling(t-g,o)/falling(t,o), the closed-form endpoint's

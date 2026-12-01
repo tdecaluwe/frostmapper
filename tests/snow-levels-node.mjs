@@ -10,14 +10,14 @@ import {yearCodec,seasonDays,winterWordBytes} from '../src/map/snow-season/annua
 import {renderSnowTile} from '../src/map/snow-season/tile-renderer.js'
 import {nativeCell,inSnowDomain} from '../src/map/snow-season/chunk-grid.js'
 import {IndexedDBStore} from '../src/tiles/stores.js'
-import {packWinter,unpackWinter,winterStart,winterEnd,winterQuality,winterLayout} from '../src/map/snow-season/packed-winter.js'
+import {packWinter,packWinterWords,unpackWinterWords,winterStart,winterEnd,winterQuality,winterLayout} from '../src/map/snow-season/packed-winter.js'
 import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 
 const WINDOW=20,LAST=2025,FIRST=LAST-WINDOW+1
 let seed=7;const random=()=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)/2**32
 // One winter of one chunk: nested snow runs per depth, some depths unknown.
 function winter(cx,cy,year){
- const data=new Uint8Array(CHUNK_CELLS*8),quality=new Uint8Array(CHUNK_CELLS),days=seasonDays(year),codec=yearCodec(year)
+ const data=new Uint8Array(CHUNK_CELLS*8),quality=new Uint8Array(CHUNK_CELLS),endpoints=new Uint16Array(CHUNK_CELLS*10),days=seasonDays(year),codec=yearCodec(year)
  for(let index=0;index<CHUNK_CELLS;index++){
   if(!inSnowDomain(nativeCell(cx,cy,index)))continue
   const certain=random()<.1?Math.floor(random()*5):5,bare=random()<.05
@@ -30,9 +30,10 @@ function winter(cx,cy,year){
    parent=[parent[0]+shrink,Math.max(parent[0]+shrink,parent[1]-Math.floor(random()*width/4))]
   }
   if(parent[1]>days)throw Error('bad run')
-  data.set(codec.encode(intervals),index*8);quality[index]=certain
+  data.set(codec.encode(intervals),index*8);quality[index]=certain;endpoints.set(intervals.flat(),index*10)
  }
- return {data,quality}
+ // Intervals for the levels; codec words for the worker's chunks.
+ return {endpoints,quality,data}
 }
 // Chunks under test: two complete (one at the east edge), one provisional
 // with the newest winter, one provisional without it, one empty.
@@ -76,20 +77,22 @@ await test('summary keys: newest winter implicit, window length as a sentinel',a
  assert.equal(summaryKey([],20),null);assert.throws(()=>summaryKey([2025,2005],20));assert.throws(()=>summaryKey([2025],113))
 })
 
-await test('packed winters read the same intervals and give back the same words',async()=>{
+await test('packed winters read back their intervals; codec words convert both ways (reference)',async()=>{
  for(const [chunk,winters] of collected)for(const [year,stored] of [...winters].slice(0,3)){
-  const packed=packWinter(year,stored),codec=yearCodec(year)
+  const packed=packWinter(stored)
+  // The same cells inside the model (outside, zero words decode to anything).
+  const fromWords=packWinterWords(year,stored),[cx,cy]=chunk.split('/').map(Number)
+  for(let cell=0;cell<CHUNK_CELLS;cell++)if(inSnowDomain(nativeCell(cx,cy,cell)))assert.deepEqual(fromWords.subarray(cell*3,cell*3+3),packed.subarray(cell*3,cell*3+3),`${chunk}/${year} cell ${cell}`)
   for(let cell=0;cell<CHUNK_CELLS;cell+=7){
-   const intervals=codec.decode(stored.data.subarray(cell*8,cell*8+8))
-   for(let level=0;level<5;level++)assert.deepEqual([winterStart(packed,cell,level),winterEnd(packed,cell,level)],intervals[level],`${chunk}/${year} cell ${cell}`)
+   for(let level=0;level<5;level++)assert.deepEqual([winterStart(packed,cell,level),winterEnd(packed,cell,level)],[stored.endpoints[cell*10+2*level],stored.endpoints[cell*10+2*level+1]],`${chunk}/${year} cell ${cell}`)
    assert.equal(winterQuality(packed,cell),stored.quality[cell])
   }
-  const back=unpackWinter(year,packed)
+  const back=unpackWinterWords(year,fromWords)
   assert.deepEqual(back.data,stored.data);assert.deepEqual(back.quality,stored.quality)
  }
 })
 
-await test('both codecs take any number of nested ranges',async()=>{
+await test('the packed form and the codec take any number of nested ranges',async()=>{
  for(const ranges of [1,2,3,4,5,6,7,8,9,12,16,32,64,100])for(const year of [2023,2024]){
   const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),cells=ranges>16?60:500,days=seasonDays(year)
   const data=new Uint8Array(cells*bytes),quality=new Uint8Array(cells),expected=[]
@@ -104,13 +107,14 @@ await test('both codecs take any number of nested ranges',async()=>{
    }
    data.set(codec.encode(intervals),cell*bytes);quality[cell]=Math.floor(random()*(ranges+1));expected.push(intervals)
   }
-  const packed=packWinter(year,{data,quality},{ranges})
+  const packed=packWinterWords(year,{data,quality},{ranges})
   assert.equal(packed.length,cells*winterLayout(ranges).words)
+  assert.deepEqual(packWinter({endpoints:expected.flat(2),quality},{ranges}),packed)
   for(let cell=0;cell<cells;cell++){
    for(let r=0;r<ranges;r++)assert.deepEqual([winterStart(packed,cell,r,ranges),winterEnd(packed,cell,r,ranges)],expected[cell][r],`${ranges} ranges, ${year}, cell ${cell}`)
    assert.equal(winterQuality(packed,cell,ranges),quality[cell])
   }
-  const back=unpackWinter(year,packed,{ranges})
+  const back=unpackWinterWords(year,packed,{ranges})
   assert.deepEqual(back.data,data,`${ranges} ranges, ${year}: words`);assert.deepEqual(back.quality,quality)
  }
 })
@@ -171,7 +175,7 @@ await test('winters are stored compressed and load back as packed',async()=>{
  assert.equal(record.value.format,'packed-deflate');assert.ok(record.bytes<CHUNK_CELLS*12)
  for(const [year,stored] of collected.get('2/3')){
   const loaded=await fresh.years.fetchTile(`2/3/${year}`)
-  assert.deepEqual(loaded.packed,packWinter(year,stored),`winter ${year}`)
+  assert.deepEqual(loaded.packed,packWinter(stored),`winter ${year}`)
  }
 })
 console.log(JSON.stringify({passed:tests},null,1))
