@@ -11,11 +11,11 @@ import Fill from 'ol/style/Fill.js'
 import Stroke from 'ol/style/Stroke.js'
 import {fromLonLat, toLonLat} from 'ol/proj.js'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {directLeg, groundDistance} from './routing.js?v=route-cost-v1'
+import {directLeg, groundDistance} from './routing.js?v=terrain-routing-v2'
 
-import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-cost-v1'
+import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=terrain-routing-v1'
 import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
-const ROUTE_JOB = new URL('./route-job.js?v=route-pool-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=terrain-merge-v1', import.meta.url).href
 
 const PRESET_ICONS = [
  ['direct', 'Crow fly', 'M3 18 21 6M3 15v3h3m12-12h3v3'],
@@ -25,9 +25,9 @@ const PRESET_ICONS = [
 ]
 const format = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1})
 const COST_CONTROLS = [
- ['elevation', 'Elevation change', 100, 1, value => value ? `${value} m per vertical m` : 'Off'],
- ['track', 'Track steepness', trackSensitivity(5), 'any', value => value ? `Doubles at ${format.format(doublingGrade(value))}%` : 'Off'],
- ['terrain', 'Terrain steepness', terrainSensitivity(5), 'any', value => value ? `Doubles at ${format.format(doublingAngle(value))}°` : 'Off'],
+ ['elevation', 'Elevation change', 100, value => value ? `${value < 0.1 ? '<0.1' : format.format(value)} m per vertical m` : 'Off'],
+ ['track', 'Track steepness', trackSensitivity(5), value => value ? `Doubles at ${format.format(doublingGrade(value))}%` : 'Off'],
+ ['terrain', 'Terrain steepness', terrainSensitivity(5), value => value ? `Doubles at ${format.format(doublingAngle(value))}°` : 'Off'],
 ]
 const pointStyle = new Style({image: new CircleStyle({
  radius: 7, fill: new Fill({color: '#673ab7'}), stroke: new Stroke({color: 'white', width: 2}),
@@ -129,8 +129,8 @@ export class RoutePlanner {
   const traverseHint = element('small', 'Follows waypoint elevations, with distance as a tie-breaker.')
   const syncOptions = () => {
    for (const [key, control] of presetButtons) control.setAttribute('aria-pressed', String(this.activePreset === key))
-   for (const [key, {input, output, display}] of inputs) {
-    input.value = this.weights[key]
+   for (const [key, {input, output, display, toSlider}] of inputs) {
+    input.value = toSlider(this.weights[key])
     output.value = display(this.weights[key])
     input.setAttribute('aria-valuetext', output.value)
    }
@@ -150,21 +150,29 @@ export class RoutePlanner {
    presets.append(control)
   }
   this.options.append(presets, traverseHint)
-  for (const [key, label, max, step, display] of COST_CONTROLS) {
+  for (const [key, label, max, display] of COST_CONTROLS) {
+   const steepness = key !== 'elevation'
+   // Steepness uses log inverse grade. Elevation cost grows quadratically
+   // with slider travel, so half travel is one quarter of the maximum.
+   const toSlider = steepness ? value => Math.log1p(100 / doublingGrade(value)) : Math.sqrt
+   const fromSlider = steepness ? value => {
+    const inverseGrade = Math.expm1(value)
+    return inverseGrade / Math.hypot(1, inverseGrade)
+   } : value => Math.min(max, value ** 2)
    const row = element('label')
    row.className = 'route-cost'
    const caption = element('span', label)
    const output = element('output')
    const input = element('input')
-   Object.assign(input, {type: 'range', min: '0', max: String(max), step: String(step)})
+   Object.assign(input, {type: 'range', min: '0', max: String(toSlider(max)), step: 'any'})
    input.setAttribute('aria-label', label)
    input.addEventListener('input', () => {
-    this.weights = {...this.weights, [key]: input.valueAsNumber, traverse: false}
+    this.weights = {...this.weights, [key]: fromSlider(input.valueAsNumber), traverse: false}
     this.activePreset = null
     syncOptions()
     this.calculate()
    })
-   inputs.set(key, {input, output, display})
+   inputs.set(key, {input, output, display, toSlider})
    row.append(caption, output, input)
    this.options.append(row)
   }

@@ -1,3 +1,4 @@
+import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {persistToggle,changed} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
@@ -52,7 +53,12 @@ export class SnowSeasonLayer{
   this.centerProjection=null
   this.source.on(['season-pixels','reprojection-pixels'],()=>{if(this.layer.getVisible())map.render()})
   map.on('movestart',()=>this.source.setMoving(true))
-  this.createControls();map.on('moveend',()=>{this.updateView();this.source.setMoving(false);if(this.layer.getVisible())map.render()});map.on('change:view',()=>this.updateView());map.on('singleclick',event=>this.inspect(event.coordinate))
+  this.createControls();map.on('moveend',()=>{this.updateView();this.source.setMoving(false);if(this.layer.getVisible())map.render()});map.on('change:view',()=>this.updateView())
+  registerMapInspection(map,{root:this.readout,close:()=>{this.cancelInspection();this.readout.hidden=true},inspect:event=>{
+   if(!this.toggle.checked)return false
+   this.inspect(event.coordinate)
+   return true
+  }})
   persistToggle('layer:snow-season',this.toggle,{extra:{read:()=>({metric:this.metric,depth:this.minimumDepth}),apply:state=>{
    if(['length','start','end'].includes(state.metric)&&state.metric!==this.metric){this.metric=state.metric;this.selector.value=state.metric;this.updateLegend()}
    if(SNOW_DEPTHS_CM.includes(state.depth)&&state.depth!==this.minimumDepth)this.setMinimumDepth(state.depth)
@@ -83,11 +89,14 @@ export class SnowSeasonLayer{
   const gradient=document.createElement('div');gradient.className='snow-season-gradient';gradient.setAttribute('aria-hidden','true');panel.append(gradient)
   const legend=document.createElement('div');legend.className='snow-season-legend';panel.append(legend)
   const status=document.createElement('small');status.id='snow-season-status';status.className='snow-season-status';status.setAttribute('role','status');status.textContent='Starting background snow collection…'
-  const readout=document.createElement('div');readout.id='snow-season-readout';readout.className='snow-season-map-readout';readout.hidden=true;readout.setAttribute('role','status');document.body.append(readout)
+  const readout=document.createElement('section'),readoutTitle=document.createElement('h3'),readoutText=document.createElement('p')
+  readout.id='snow-season-readout';readout.className='snow-season-map-readout';readout.hidden=true
+  readoutTitle.textContent='Snow season';readoutText.setAttribute('role','status')
+  readout.append(readoutTitle,readoutText);document.body.append(readout)
   const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.className='snow-season-retry';retry.hidden=true
   const cohort=new SnowSeasonEstimator().cohort,note=document.createElement('small');note.className='snow-season-note';note.textContent=`NVE · 1 km · ${cohort.firstEndYear}–${cohort.lastEndYear} winters. 95% per endpoint. Bands mark provisional estimates.`;panel.append(note)
   root.append(status,retry,panel);layerMenu('data').append(root)
-  Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,retry,depth,depthOutput})
+  Object.assign(this,{toggle,panel,selector,gradient,legend,status,readout,readoutText,retry,depth,depthOutput})
   depth.addEventListener('input',()=>this.setMinimumDepth(Number(depth.value)))
   toggle.addEventListener('change',()=>this.enable());selector.addEventListener('change',()=>{this.metric=selector.value;changed();const url=new URL(location.href);url.searchParams.set('snow',this.metric);history.replaceState(null,'',url);this.updateLegend();this.redraw()});show.addEventListener('click',()=>{toggle.checked=true;this.enable();this.showData()});retry.addEventListener('click',()=>{this.retry.hidden=true;this.collection.resume({force:true})})
   this.updateLegend();this.updateDepthLabel()
@@ -174,23 +183,23 @@ export class SnowSeasonLayer{
   return distances
  }
  redraw(){this.source.setDepth(this.minimumDepth);this.source.setMetric(this.metric)}
- cancelInspection(){this.inspectionId++;clearTimeout(this.inspectionTimer);this.inspectionTimer=null}
+ cancelInspection(){this.inspectionId++}
  async inspect(coordinate){
   if(!this.toggle.checked)return
   let native;try{native=transform(coordinate,this.map.getView().getProjection(),'EPSG:32633')}catch{return}
   this.cancelInspection();const inspection=this.inspectionId
-  const timer=this.inspectionTimer=setTimeout(()=>{if(inspection===this.inspectionId){this.readout.hidden=false;this.readout.textContent='Reading snow-season data…'}},150)
-  let record;try{const {cx,cy,index}=chunkCell(cellKey(...native));record=await this.levels.inspect(cx,cy,index,this.minimumDepth)}catch{if(inspection===this.inspectionId){this.readout.hidden=false;this.readout.textContent='Snow data unavailable'}return}finally{clearTimeout(timer)}
+  this.readout.hidden=false;this.readoutText.textContent='Reading snow-season data…'
+  let record;try{const {cx,cy,index}=chunkCell(cellKey(...native));record=await this.levels.inspect(cx,cy,index,this.minimumDepth)}catch{if(inspection===this.inspectionId){this.readout.hidden=false;this.readoutText.textContent='Snow data unavailable'}return}
   if(inspection!==this.inspectionId||!this.toggle.checked)return
   this.readout.hidden=false
-  if(!record){this.readout.textContent='Cell not calculated yet';return}
-  if(record.status==='outside-model'){this.readout.textContent='Outside seNorge model coverage';return}
+  if(!record){this.readoutText.textContent='Cell not calculated yet';return}
+  if(record.status==='outside-model'){this.readoutText.textContent='Outside seNorge model coverage';return}
   const provisional=record.status==='provisional'?`Provisional · ${record.loadedYears}/${record.totalYears} winters loaded. `:''
-  if(record.days===null){this.readout.textContent=provisional+'Historical data incomplete in this cell';return}
-  if(record.days===0){this.readout.textContent=provisional+'No common snow-season period';return}
+  if(record.days===null){this.readoutText.textContent=provisional+'Historical data incomplete in this cell';return}
+  if(record.days===0){this.readoutText.textContent=provisional+'No common snow-season period';return}
   const date=md=>new Intl.DateTimeFormat(undefined,{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(`2000-${md}T00:00:00Z`))
   const whole=record.wholeYears,coverage=whole&&!provisional?` Whole period: ${whole.minimum===whole.maximum?whole.minimum:`${whole.minimum}–${whole.maximum}`}/${record.totalYears} winters.`:''
-  this.readout.textContent=`${provisional}${this.minimumDepth?`≥ ${this.minimumDepth}`:'> 0'} cm · ${record.days} days · ${date(record.start)}–${date(record.end)}.${coverage}${record.unknownYears?' Some winters have incomplete depth data.':''}`
+  this.readoutText.textContent=`${provisional}${this.minimumDepth?`≥ ${this.minimumDepth}`:'> 0'} cm · ${record.days} days · ${date(record.start)}–${date(record.end)}.${coverage}${record.unknownYears?' Some winters have incomplete depth data.':''}`
  }
 }
 export function addSnowSeasonLayer(map){return new SnowSeasonLayer(map)}

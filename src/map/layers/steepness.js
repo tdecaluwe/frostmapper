@@ -13,7 +13,7 @@ import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
 // repeats); idle workers take blocks over, which trades some repeated
 // decoding for parallelism. A tile OpenLayers releases before it is done
 // has its job cancelled.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=worker-pool-v1',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=terrain-merge-v1',import.meta.url).href
 class SlopeTiles {
  constructor(onError){this.onError=onError}
  load(tile){

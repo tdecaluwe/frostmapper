@@ -16,7 +16,7 @@ export class RouteDetailsPanel {
   this.graph.addEventListener('pointerleave',()=>{this.cursor?.setAttribute('visibility','hidden');this.dot?.setAttribute('visibility','hidden');onDistance(null)})
   this.graph.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!this.chart)return;event.preventDefault();event.stopPropagation();const d=event.key==='Home'?0:event.key==='End'?this.chart.distance:(this.inspected||0)+(event.key==='ArrowLeft'?-50:50);this.inspect(d)})
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!this.root.hidden)this.hide()})
-  this.resize=new ResizeObserver(()=>{if(this.root.hidden)return;document.documentElement.style.setProperty('--route-panel-height',`${this.root.getBoundingClientRect().height}px`);this.draw()});this.resize.observe(this.root)
+  this.resize=new ResizeObserver(()=>{if(this.root.hidden)return;if(!this.root.closest('.map-inspection'))document.documentElement.style.setProperty('--route-panel-height',`${this.root.getBoundingClientRect().height}px`);this.draw()});this.resize.observe(this.root)
  }
  show(route,profile,{color,canUse,isSelected,url,choices=[]}){
   this.route=route;this.profile=profile;this.color=color;this.id=route.properties.id;const p=route.properties
@@ -28,7 +28,7 @@ export class RouteDetailsPanel {
   this.note.textContent='Kartverket 1 m terrain. Gain: 5 m sampling, 10 m Gaussian smoothing, 3 m reversal threshold.'
   if(p.minimum_selection)this.note.textContent+=` Minimum search: length limit ${(p.minimum_selection.maximum_distance_m/1000).toFixed(1)} km (2× shortest minimum); cost ≤${Math.round(p.minimum_selection.maximum_cost_m/p.minimum_selection.best_cost_m*100)}% of best.`
   if(p.constraint_checks?.length)this.description.textContent+=` · ${p.constraint_checks.map(c=>c.name==='Midthøa'?`${c.name}: ${Math.round(c.minimum_distance_m)} m`:c.name).join(' · ')}`
-  this.root.hidden=false;document.body.classList.add('route-details-open');this.readout.textContent='';this.inspected=null;this.draw()
+  this.root.hidden=false;if(!this.root.closest('.map-inspection'))document.body.classList.add('route-details-open');this.readout.textContent='';this.inspected=null;this.draw()
  }
  hide(){this.root.hidden=true;document.body.classList.remove('route-details-open');document.documentElement.style.removeProperty('--route-panel-height');this.onDistance(null);this.onClose()}
  draw(){

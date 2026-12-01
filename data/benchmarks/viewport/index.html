@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frostmapper viewport benchmark</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{max-width:53rem;margin:2rem auto;padding:0 1rem}h1{line-height:1.15}
+button{font:inherit;padding:.45rem .75rem;margin-right:.5rem;margin-bottom:.5rem}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{padding:.4rem .3rem;border-bottom:1px solid #8886;text-align:right}
+td:first-child,th:first-child{text-align:left}
+canvas{width:min(100%,512px);height:auto;image-rendering:pixelated;margin-top:1rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<h1>Frostmapper viewport benchmark</h1>
+<p>Four real tiles over western Norway at zoom 12, a 512×512 map view. This test uses 2° horizon sampling. It downloads and decodes Terrarium elevations once before timing either renderer.</p>
+<button id="run">Run viewport benchmark</button><button id="save" disabled>Download JSON</button>
+<p id="status" role="status">Keep this tab in the foreground while the benchmark runs.</p>
+<section id="results" hidden>
+<table><thead><tr><th>Measure</th><th>Complete viewport</th></tr></thead><tbody id="timings"></tbody></table>
+<p id="accuracy"></p>
+<canvas id="view" width="512" height="512" aria-label="Rendered dark-season sun loss viewport"></canvas>
+<details><summary>JSON report</summary><pre id="report"></pre></details>
+</section>
+<script type="module" src="./benchmark.js"></script>
+</html>

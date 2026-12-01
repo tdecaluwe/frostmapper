@@ -1,10 +1,11 @@
+import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {persistToggle,savedState} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
 import {kilometreSegments,trackDistance} from './track-segments.js'
 import {RouteCatalog} from './route-catalog.js?v=route-minima-v1'
-import {RouteDetailsPanel} from './route-details.js?v=route-minima-v1'
+import {RouteDetailsPanel} from './route-details.js?v=seasonal-inspect-v1'
 import Feature from 'ol/Feature.js'
 import Overlay from 'ol/Overlay.js'
 import Point from 'ol/geom/Point.js'
@@ -28,8 +29,20 @@ export class SkiTrekLayer {
   this.profileMarkerElement=node('div',null,'route-profile-marker');this.profileOverlay=new Overlay({element:this.profileMarkerElement,positioning:'center-center',stopEvent:false});map.addOverlay(this.profileOverlay)
   this.styles=new Map();this.visible=new Set();this.inputs=new Map();this.marker=null;this.routeURL=null;this.activeId=null
   this.panel=new RouteDetailsPanel({onChoose:id=>this.inspect(id,this.hitIds),onClose:()=>{if(this.routeURL)URL.revokeObjectURL(this.routeURL);this.routeURL=null;this.activeId=null;this.clearMarker();this.rebuild()},onFit:id=>this.fitRoute(id),onUse:id=>{this.catalog.select(id);this.visible.add(id);this.rebuild();this.inspect(id);this.saveState()},onDistance:d=>this.inspectDistance(d)})
+  this.layer.on('change:visible',()=>{if(!this.layer.getVisible()&&!this.panel.root.hidden)this.panel.hide()})
   this.createControls();map.on('change:view',()=>this.rebuild())
-  map.on('singleclick',event=>{const ids=[];map.forEachFeatureAtPixel(event.pixel,f=>{const id=f.get('routeId');if(id)for(const peer of this.catalog.identical(id))if(this.visible.has(peer)&&!ids.includes(peer))ids.push(peer)},{layerFilter:layer=>layer===this.layer,hitTolerance:matchMedia('(pointer:coarse)').matches?12:7});if(ids.length){const id=ids.includes(this.activeId)?this.activeId:ids.find(id=>this.catalog.selected.includes(id))||ids[0];this.inspect(id,ids)}})
+  registerMapInspection(map,{root:this.panel.root,close:()=>this.panel.hide(),inspect:event=>{
+   if(!this.catalog||!this.layer.getVisible())return false
+   const ids=[]
+   map.forEachFeatureAtPixel(event.pixel,f=>{
+    const id=f.get('routeId')
+    if(id)for(const peer of this.catalog.identical(id))if(this.visible.has(peer)&&!ids.includes(peer))ids.push(peer)
+   },{layerFilter:layer=>layer===this.layer,hitTolerance:matchMedia('(pointer:coarse)').matches?12:7})
+   if(!ids.length)return false
+   const id=ids.includes(this.activeId)?this.activeId:ids.find(id=>this.catalog.selected.includes(id))||ids[0]
+   this.inspect(id,ids)
+   return true
+  }})
   map.on('pointermove',event=>{if(event.dragging||event.originalEvent.pointerType==='touch')return;this.pointer=event.pixel;if(this.hoverFrame)return;this.hoverFrame=requestAnimationFrame(()=>{this.hoverFrame=null;const hit=map.forEachFeatureAtPixel(this.pointer,f=>Boolean(f.get('routeId')),{layerFilter:layer=>layer===this.layer,hitTolerance:6});map.getViewport().style.cursor=hit?'pointer':''})})
   fetch(new URL('../../../data/ski-trek/exposure-routes.geojson?v=route-minima-v1',import.meta.url)).then(r=>{if(!r.ok)throw Error('Tracks unavailable');return r.json()}).then(data=>this.load(data)).catch(error=>{this.status.textContent=error.message})
  }
@@ -98,7 +111,7 @@ export class SkiTrekLayer {
  fitRoute(id){const route=this.catalog.get(id),f=new GeoJSON().readFeature(route,{featureProjection:this.map.getView().getProjection()});this.fit(f.getGeometry().getExtent())}
  fit(extent){
   if(this.map.getView().getProjection().getCode()==='EPSG:3031'){extent=transformExtent(extent,'EPSG:3031','EPSG:3857',16);this.map.setView(createMapView('EPSG:3857',[7.7,62.2],10));document.querySelector('#projection').value='EPSG:3857'}
-  const bottom=this.panel.root.hidden?40:this.panel.root.getBoundingClientRect().height+20;this.map.getView().fit(extent,{size:this.map.getSize(),padding:[50,65,bottom,35],maxZoom:14,duration:250})
+  const bottom=this.panel.root.hidden?40:(this.panel.root.closest('.map-inspection')??this.panel.root).getBoundingClientRect().height+20;this.map.getView().fit(extent,{size:this.map.getSize(),padding:[50,65,bottom,35],maxZoom:14,duration:250})
  }
 }
 export function addSkiTrek(map){return new SkiTrekLayer(map).layer}

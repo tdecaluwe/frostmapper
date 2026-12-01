@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {PRESETS} from '../src/map/planner/cost.js'
+import {makeEdgeScorer, refineLeg} from '../src/map/planner/refine-leg.js'
+import {findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+
+const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
+const path = [start, corner, end]
+const corridor = {nodes: path, columns: 3, rows: 1, start: 0, end: 2}
+const field = (sample, nodes = path) => {
+ const samples = nodes.map(sample)
+ return {
+  heights: samples.map(point => point?.height ?? NaN),
+  grades: samples.map(point => point?.grade ?? NaN),
+  traceSpacing: 3,
+  sample,
+ }
+}
+
+test('refinement straightens a flat route without moving its waypoints', () => {
+ const flat = field(() => ({height: 0, grade: 0}))
+ assert.deepEqual(refineLeg(path, flat, corridor, PRESETS.hiking), [start, end])
+ assert.deepEqual(refineLeg(path, flat, corridor, PRESETS.traverse), [start, end])
+})
+
+test('refinement retains the detour around a steep band between grid samples', () => {
+ const steep = field(([lon, lat]) => ({
+  height: 0,
+  grade: Math.abs(lon - .001) < .0002 && Math.abs(lat) < .0002 ? 100 : 0,
+ }))
+ assert.deepEqual(refineLeg(path, steep, corridor, PRESETS.crosscountry), path)
+})
+
+test('refinement rejects a shortcut across missing elevation data', () => {
+ const missing = field(([lon, lat]) =>
+  Math.abs(lon - .001) < .0002 && Math.abs(lat) < .0002 ? null : {height: 0, grade: 0})
+ assert.deepEqual(refineLeg(path, missing, corridor, PRESETS.hiking), path)
+})
+
+test('a long route finds a narrow gentle passage between the original grid rows', () => {
+ const base = makeCorridor([0, 0], [.18, 0])
+ const rough = base.nodes.filter((_, i) => i % base.rows === base.start)
+ assert.ok(base.spacing > 200)
+ const first = makeRefinementCorridor(base, rough, 8)
+ const middle = first.nodes.filter((_, i) => first.gridIndices[i] % first.rows === first.gridIndices[first.start] % first.rows)
+ const fine = makeRefinementCorridor(first, middle, 8)
+ assert.ok(fine.spacing < 14)
+ assert.ok(fine.nodes.length < 18_000)
+ const terrain = field(([lon, lat]) => ({
+  height: 0,
+  grade: Math.abs(lon - .09) < .0004 && Math.abs(lat + .00045) > .00017 ? 85 : 0,
+ }), fine.nodes)
+ const result = findLeg(fine, terrain.heights, terrain.grades, PRESETS.crosscountry,
+  makeEdgeScorer(fine, terrain, PRESETS.crosscountry))
+ assert.equal(result[0], rough[0])
+ assert.equal(result.at(-1), rough.at(-1))
+ const crossing = result.filter(([lon]) => Math.abs(lon - .09) < .0004)
+ assert.ok(crossing.length > 0)
+ assert.ok(crossing.every(([, lat]) => Math.abs(lat + .00045) <= .00017))
+})
+
+test('edge scoring detects a steep strip with flat endpoint samples', () => {
+ const terrain = field(([lon, lat]) => ({height: 0, grade: Math.abs(lon - .001) < .00005 && lat < .0002 ? 85 : 0}))
+ const score = makeEdgeScorer(corridor, terrain, PRESETS.crosscountry)
+ assert.ok(score(0, 2).cost > score(0, 1).cost + score(1, 2).cost)
+})

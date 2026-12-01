@@ -1,3 +1,4 @@
+import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import VectorLayer from 'ol/layer/Vector.js'
@@ -20,7 +21,14 @@ export class PropertyListingsLayer{
   this.layer=new VectorLayer({properties:{storageLabel:'Property listings · FINN'},source:new Cluster({source:this.source,distance:30}),zIndex:45,visible:false,style:f=>this.style(f)});map.addLayer(this.layer)
   this.panel=new PropertyPanel({onClose:()=>{this.selected=null;this.panel.hide()},onSnow:()=>this.showSnowLayer(),onParcel:()=>{if(!this.selected||!cadastre)return;cadastre.layer.setVisible(true);cadastre.inspect(fromLonLat(this.selected.geometry.coordinates,map.getView().getProjection()));this.panel.hide()}})
   this.controls();snowLayer.source.on(['season-pixels','change'],()=>{this.depth=snowLayer.minimumDepth;this.cm.value=String(this.depth);this.schedule()});map.on('moveend',()=>{if(this.layer.getVisible())this.schedule()});map.on('change:view',()=>this.schedule())
-  map.on('singleclick',event=>{if(!this.layer.getVisible())return;const hit=map.forEachFeatureAtPixel(event.pixel,f=>f,{layerFilter:l=>l===this.layer,hitTolerance:8});if(!hit)return;this.hitIds=hit.get('features').map(f=>f.get('listingId'));this.select(this.hitIds[0])})
+  registerMapInspection(map,{root:this.panel.root,close:()=>{this.selected=null;this.panel.hide()},inspect:event=>{
+   if(!this.layer.getVisible())return false
+   const hit=map.forEachFeatureAtPixel(event.pixel,f=>f,{layerFilter:l=>l===this.layer,hitTolerance:8})
+   if(!hit)return false
+   this.hitIds=hit.get('features').map(f=>f.get('listingId'))
+   this.select(this.hitIds[0])
+   return true
+  }})
  }
  controls(){
   const row=node('div');row.className='trek-row';const label=node('label');this.toggle=node('input');this.toggle.type='checkbox';this.toggle.id='properties-toggle';label.append(this.toggle,' Property listings · FINN');const show=node('button','↗');show.type='button';show.title='Show property listings';row.append(label,show)

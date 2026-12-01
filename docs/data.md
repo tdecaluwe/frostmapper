@@ -38,3 +38,45 @@ while including members; the parser uses the actual members.
 `tests/cadastre-browser.cjs` checks touch selection at 390×844, raster-only panning,
 attribute parsing, cache reuse, four view projections (including Grieger), late
 response cancellation, service errors and clearing the selection.
+
+## Winter solstice sunshine
+
+The **Winter solstice sunshine** data layer shows estimated hours of direct sun
+on the local winter solstice (December in the Northern Hemisphere, June in the
+Southern Hemisphere). It uses the same open [Mapzen / AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)
+Terrarium elevation data as Steepness.
+
+A web worker traces the geometric sun at intervals of up to ten minutes of
+local solar time. It follows great-circle paths through a shared XYZ tile grid,
+with finer elevation samples nearby and progressively coarser samples up to
+400 km away. Paths cross tile boundaries and wrap at the antimeridian. Earth
+curvature is included in the terrain horizon. The layer uses a 64×64 sample
+grid per tile and elevation tiles up to zoom 14. Distant or narrow ridges can
+be lost at the available elevation resolution.
+
+The estimate assumes clear skies and uses terrain only. It excludes atmospheric
+refraction, vegetation and buildings. Elevations below sea level are treated
+as zero because the elevation source includes bathymetry. Polar night is shown
+as zero hours, and pixels with missing elevation samples that could affect the
+result are transparent. Coverage follows the Web Mercator latitude limits.
+
+## Dark-season sun loss
+
+The **Dark-season sun loss** layer estimates the percentage of geometric daylight
+that terrain blocks from the local autumn equinox to the spring equinox. It
+weights by daylight hours across the season. Polar-night days contribute zero
+hours, and cloud cover and solar energy are outside the model.
+
+The layer uses the same cross-tile Terrarium grid and Earth curvature as the
+solstice layer. It requires a hardware WebGPU adapter and traces one terrain horizon per two-degree azimuth sector.
+For each latitude, it integrates solar hour angle analytically within each
+sector and integrates solar longitude numerically in 64 steps, weighted for
+Earth's orbital speed. The lookup tables give cumulative daylight below each
+half-degree elevation threshold. They are reused across tiles at the same
+latitude. WebGPU plans terrain rays, finds the Terrarium tiles they cross, and
+computes sunlight loss on a 128×128 grid per tile. The black overlay uses the
+loss fraction as opacity, capped at 80%. Decoded elevation tiles are shared across adjacent
+renders. Nearby elevations are interpolated between DEM cell centers, including
+across tile boundaries. Tap the map to read the uncapped loss percentage at that
+location in the shared map details panel. Terrain resolution and sector sampling
+can miss narrow ridges.

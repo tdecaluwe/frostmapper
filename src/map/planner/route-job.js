@@ -2,18 +2,24 @@
 // cached per worker; route jobs share the 'route' affinity key, so they
 // usually land on the worker holding the cache. Elevation downloads release
 // the worker (ctx.wait); a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=worker-pool-v1'
-import {directLeg, makeCorridor, findLeg} from './routing.js?v=route-cost-v1'
+import {elevation} from '../terrain/elevation.js?v=terrain-merge-v1'
+import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-routing-v2'
+import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-routing-v2'
 
 const legs = new Map()
+const MAX_TERRAIN_ZOOM = 15
+const MAX_CORRIDOR_TILES = 64
+const METERS_PER_PIXEL = 156543.03392804097
 
 async function terrain(corridor, cancelled, wait) {
  const {nodes, spacing} = corridor
- const latitude = nodes[Math.floor(nodes.length / 2)][1] * Math.PI / 180
- // Sample at roughly the grid spacing and cap requests to a small region.
- const z = Math.min(15, Math.max(0, Math.ceil(Math.log2(156543 * Math.cos(latitude) / spacing))))
- const size = 256 * 2 ** z, tiles = new Map()
- const samples = nodes.map(([lon, lat]) => {
+ const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
+ // Aim for DEM samples at least as close as the graph nodes. Reduce source
+ // zoom for long corridors that would exceed the tile request budget.
+ let z = Math.min(MAX_TERRAIN_ZOOM, Math.max(0, Math.ceil(Math.log2(METERS_PER_PIXEL * Math.cos(latitude) / spacing))))
+ let size = 256 * 2 ** z
+ const tiles = new Map()
+ const locate = ([lon, lat], collect = false) => {
   if (Math.abs(lat) > 85.05112878) return null
   const x = ((lon + 180) / 360) * size - 0.5
   const y = Math.max(0, Math.min(size - 1, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5))
@@ -22,13 +28,19 @@ async function terrain(corridor, cancelled, wait) {
    px = (px + size) % size
    py = Math.min(size - 1, py)
    const tx = Math.floor(px / 256), ty = Math.floor(py / 256), key = tx + '/' + ty
-   if (!tiles.has(key)) tiles.set(key, {tx, ty})
+   if (collect && !tiles.has(key)) tiles.set(key, {tx, ty})
    return [tiles.get(key), (py % 256) * 256 + px % 256]
   })
-  return {pixels, fx: x - left, fy: y - top, metersPerPixel: 156543.03392804097 * Math.cos(lat * Math.PI / 180) / 2 ** z}
- })
+  return {pixels, fx: x - left, fy: y - top, metersPerPixel: METERS_PER_PIXEL * Math.cos(lat * Math.PI / 180) / 2 ** z}
+ }
+ let samples = nodes.map(node => locate(node, true))
+ while (tiles.size > MAX_CORRIDOR_TILES && z > 0) {
+  z--
+  size /= 2
+  tiles.clear()
+  samples = nodes.map(node => locate(node, true))
+ }
  const requests = [...tiles.values()]
- if (requests.length > 64) throw Error('Terrain corridor spans too many tiles. Add an intermediate waypoint.')
  let cursor = 0
  await Promise.all(Array.from({length: Math.min(4, requests.length)}, async () => {
   while (!cancelled() && cursor < requests.length) {
@@ -38,18 +50,51 @@ async function terrain(corridor, cancelled, wait) {
  }))
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
- samples.forEach((sample, i) => {
-  if (!sample) return
-  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile.data?.[index])
+ const read = sample => {
+  if (!sample) return null
+  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.[index])
   const {fx, fy, metersPerPixel} = sample
-  heights[i] = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
-  // The two derivatives of the bilinear elevation surface describe terrain
-  // slope independently of the heading of the route.
+  const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+  if (!Number.isFinite(height)) return null
+  // Differentiate the bilinear DEM in both directions for heading-independent slope.
   const dx = (b - a) * (1 - fy) + (d - c) * fy
   const dy = (c - a) * (1 - fx) + (d - b) * fx
-  grades[i] = 100 * Math.hypot(dx, dy) / metersPerPixel
+  return {height, grade: 100 * Math.hypot(dx, dy) / metersPerPixel}
+ }
+ samples.forEach((sample, i) => {
+  const point = read(sample)
+  if (point) {
+   heights[i] = point.height
+   grades[i] = point.grade
+  }
  })
- return {heights, grades}
+ // Score shortcuts inside the downloaded DEM at half-pixel spacing. Take
+ // the smallest local spacing so this remains conservative at high latitude.
+ const pixelSpacing = samples.reduce((min, sample) => sample ? Math.min(min, sample.metersPerPixel) : min, Infinity)
+ return {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
+}
+
+async function solveTerrainLeg(a, b, weights, cancelled, wait) {
+ let corridor = makeCorridor(a, b)
+ let field = await terrain(corridor, cancelled, wait)
+ if (cancelled()) return null
+ let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
+ if (!path) return null
+
+ const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
+ const minimumSpacing = Math.max(8, METERS_PER_PIXEL * Math.cos(latitude) / 2 ** MAX_TERRAIN_ZOOM)
+ for (let pass = 0; pass < 2; pass++) {
+  const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
+  if (!finer) break
+  const finerField = await terrain(finer, cancelled, wait)
+  if (cancelled()) return null
+  const finerPath = findLeg(finer, finerField.heights, finerField.grades, weights, makeEdgeScorer(finer, finerField, weights))
+  if (!finerPath) break
+  corridor = finer
+  field = finerField
+  path = finerPath
+ }
+ return refineLeg(path, field, corridor, weights)
 }
 
 export async function run({points, weights}, ctx) {
@@ -68,9 +113,7 @@ export async function run({points, weights}, ctx) {
    if (direct.length < 1) result = direct.points
    else {
     try {
-     const corridor = makeCorridor(a, b)
-     const {heights, grades} = await terrain(corridor, cancelled, ctx.wait)
-     if (!cancelled()) result = findLeg(corridor, heights, grades, weights)
+     result = await solveTerrainLeg(a, b, weights, cancelled, ctx.wait)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    if (result && !cancelled()) {

@@ -234,3 +234,14 @@ body.route-details-open .property-panel{bottom:calc(var(--route-panel-height,310
 .route-cost output{color:#56646b;font-size:12px;font-variant-numeric:tabular-nums}
 .route-cost input{grid-column:1/-1;min-width:0;width:100%;height:24px;margin:0}
 .route-planner button{font:inherit}
+
+.map-inspection[hidden],.map-inspection-content>[hidden]{display:none}
+.map-inspection{position:fixed;z-index:100;left:.6rem;bottom:calc(3.35rem + env(safe-area-inset-bottom));width:min(31rem,calc(100vw - 4.7rem));max-height:65dvh;display:flex;flex-direction:column;box-sizing:border-box;color:#263d48;background:#fff;border:1px solid #d5dfe3;border-radius:.45rem;box-shadow:0 2px 12px #1b344a35;font:13px/1.45 system-ui}
+.map-inspection>header{display:flex;align-items:center;justify-content:space-between;padding:0 .55rem 0 .85rem;border-bottom:1px solid #d5dfe3}
+.map-inspection>header h2{margin:0;font-size:15px}
+.map-inspection>header button{min-width:44px;min-height:44px;border:0;background:none;color:inherit;font:25px system-ui;cursor:pointer}
+.map-inspection-content{overflow:auto;overscroll-behavior:contain}
+body .map-inspection .map-inspection-content>*{position:static;width:auto;max-width:none;max-height:none;overflow:visible;margin:0;padding:.65rem .85rem;color:inherit;background:none;border:0;border-bottom:1px solid #e6ecef;border-radius:0;box-shadow:none}
+body .map-inspection .map-inspection-content>:last-child{border-bottom:0}
+.map-inspection :is(.seasonal-sun-details,.snow-season-map-readout) h3{margin:0 0 .3rem;font-size:14px}
+.map-inspection :is(.seasonal-sun-details,.snow-season-map-readout) p{margin:0}

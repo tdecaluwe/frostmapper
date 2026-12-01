@@ -3,7 +3,7 @@
 // jobs of neighbouring tiles share a worker (affinity), so its elevation
 // cache serves the tiles they have in common.
 import {shadeSlope} from './slope.js?v=palette-v2'
-import {elevation} from './elevation.js?v=worker-pool-v1'
+import {elevation} from './elevation.js?v=terrain-merge-v1'
 
 export async function run({z,x,y},ctx){
  const heights=await Promise.all([[x,y],[x-1,y],[x+1,y],[x,y-1],[x,y+1]].map(([tx,ty])=>elevation(z,tx,ty,ctx.wait)))

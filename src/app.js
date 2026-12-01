@@ -55,26 +55,29 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-pool-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=terrain-merge-v1'
 new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=worker-pool-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=terrain-merge-v1'
 addSteepnessLayer(map,contourReprojection)
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=terrain-merge-v1'
+addWinterSunLayer(map,contourReprojection)
+addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v4'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v5'
 addDistortionLayer(map)
 
-import {addSkiTrek} from './map/layers/ski-trek.js?v=app-state-v1'
+import {addSkiTrek} from './map/layers/ski-trek.js?v=seasonal-inspect-v1'
 addSkiTrek(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=band-default-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=snow-levels-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=terrain-merge-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=band-default-v1'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=seasonal-inspect-v1'
 const cadastre=addCadastreLayer(map)
 
-import {addPropertyListings} from './map/layers/properties.js?v=finn-abroad-v1'
+import {addPropertyListings} from './map/layers/properties.js?v=seasonal-inspect-v1'
 addPropertyListings(map,{snowLayer:snowSeasons,cadastre})

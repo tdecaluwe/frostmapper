@@ -1,3 +1,4 @@
+import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
@@ -28,7 +29,11 @@ export class CadastreLayer{
   this.status=document.createElement('small');this.status.className='cadastre-status';this.status.hidden=true;label.after(this.status)
   source.on('tileloaderror',()=>{if(this.layer.getVisible()){this.status.textContent='Property map unavailable. Click lookup can still be used.';this.status.hidden=false}})
   source.on('tileloadend',()=>{this.status.hidden=true})
-  map.on('singleclick',event=>{if(this.layer.getVisible())this.inspect(event.coordinate)})
+  registerMapInspection(map,{root:this.panel.root,close:()=>this.clear(),inspect:event=>{
+   if(!this.layer.getVisible())return false
+   this.inspect(event.coordinate)
+   return true
+  }})
   map.on('change:view',()=>{this.cancel();if(this.parcels.length)this.draw();else this.panel.hide()})
   map.on('movestart',()=>{if(this.controller){this.cancel();if(!this.parcels.length)this.panel.hide()}})
  }
