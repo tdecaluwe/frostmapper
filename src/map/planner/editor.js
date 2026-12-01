@@ -14,6 +14,8 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {directLeg, groundDistance} from './routing.js?v=route-cost-v1'
 
 import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-cost-v1'
+import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
+const ROUTE_JOB = new URL('./route-job.js?v=route-pool-v1', import.meta.url).href
 
 const PRESET_ICONS = [
  ['direct', 'Crow fly', 'M3 18 21 6M3 15v3h3m12-12h3v3'],
@@ -306,31 +308,23 @@ export class RoutePlanner {
   this.pending = !this.directMode && this.points.length > 1
   this.redraw()
   this.updateStatus()
-  // A new message also cancels obsolete terrain work if the route is now direct.
-  if (!this.pending) {
-   this.worker?.postMessage({id, points: [], weights: this.weights})
-   return
-  }
+  // A newer route (or a direct one) cancels obsolete terrain work.
+  this.job?.cancel()
+  this.job = null
+  if (!this.pending) return
   this.timer = setTimeout(() => {
-   try {
-    if (!this.worker) {
-     this.worker = new Worker(new URL('./route-worker.js?v=worker-pool-v1', import.meta.url), {type: 'module'})
-     this.worker.onmessage = ({data}) => {
-      if (data.id !== this.revision || !this.pending) return
-      this.pending = false
-      if (data.error) this.failed = this.paths.map(() => true)
-      else { this.paths = data.paths; this.failed = data.failed }
-      this.redraw()
-      this.updateStatus()
-     }
-     this.worker.onerror = () => {
-      this.worker?.terminate()
-      this.worker = null
-      if (this.pending) this.showFallback()
-     }
-    }
-    this.worker.postMessage({id, points: this.points, weights: this.weights})
-   } catch { this.showFallback() }
+   const job = this.job = workerPool().submit({module: ROUTE_JOB, payload: {points: this.points, weights: this.weights}, priority: 'interactive', affinity: 'route'})
+   job.promise.then(({paths, failed}) => {
+    if (id !== this.revision || !this.pending) return
+    this.pending = false
+    this.paths = paths
+    this.failed = failed
+    this.redraw()
+    this.updateStatus()
+   }, error => {
+    if (error?.name === 'AbortError' || id !== this.revision || !this.pending) return
+    this.showFallback()
+   })
   }, 150)
  }
  showFallback() {

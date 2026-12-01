@@ -1,10 +1,13 @@
+// Pool job (src/workers/pool.js): terrain routes between waypoints. Legs are
+// cached per worker; route jobs share the 'route' affinity key, so they
+// usually land on the worker holding the cache. Elevation downloads release
+// the worker (ctx.wait); a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=worker-pool-v1'
 import {directLeg, makeCorridor, findLeg} from './routing.js?v=route-cost-v1'
 
-let latest, running = false
 const legs = new Map()
 
-async function terrain(corridor, cancelled) {
+async function terrain(corridor, cancelled, wait) {
  const {nodes, spacing} = corridor
  const latitude = nodes[Math.floor(nodes.length / 2)][1] * Math.PI / 180
  // Sample at roughly the grid spacing and cap requests to a small region.
@@ -30,7 +33,7 @@ async function terrain(corridor, cancelled) {
  await Promise.all(Array.from({length: Math.min(4, requests.length)}, async () => {
   while (!cancelled() && cursor < requests.length) {
    const tile = requests[cursor++]
-   try { tile.data = await elevation(z, tile.tx, tile.ty) } catch {}
+   try { tile.data = await elevation(z, tile.tx, tile.ty, wait) } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
  const heights = new Float64Array(samples.length).fill(NaN)
@@ -49,9 +52,9 @@ async function terrain(corridor, cancelled) {
  return {heights, grades}
 }
 
-async function solve(job) {
- const {id, points, weights} = job, paths = [], failed = []
- const cancelled = () => latest?.id !== id
+export async function run({points, weights}, ctx) {
+ const paths = [], failed = []
+ const cancelled = () => ctx.signal.aborted
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
   let a = points[i], b = points[i + 1]
   // Solve each pair in a stable direction so reversing the waypoints also
@@ -66,9 +69,9 @@ async function solve(job) {
    else {
     try {
      const corridor = makeCorridor(a, b)
-     const {heights, grades} = await terrain(corridor, cancelled)
+     const {heights, grades} = await terrain(corridor, cancelled, ctx.wait)
      if (!cancelled()) result = findLeg(corridor, heights, grades, weights)
-    } catch {}
+    } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    if (result && !cancelled()) {
     legs.set(key, result)
@@ -79,18 +82,6 @@ async function solve(job) {
   paths.push(reverse ? path.slice().reverse() : path)
   failed.push(!result)
  }
- if (!cancelled()) self.postMessage({id, paths, failed})
-}
-
-self.onmessage = async ({data}) => {
- latest = data
- if (running) return
- running = true
- try {
-  while (latest) {
-   const job = latest
-   try { await solve(job) } catch { if (latest === job) self.postMessage({id: job.id, error: true}) }
-   if (latest === job) latest = null
-  }
- } finally { running = false }
+ if (cancelled()) throw Object.assign(new Error('Route cancelled'), {name: 'AbortError'})
+ return {result: {paths, failed}}
 }

@@ -55,7 +55,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=worker-pool-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=route-pool-v1'
 new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=worker-pool-v1'
