@@ -139,6 +139,25 @@ export function summaryRecord(summary,index){
  * provisional cells, `completion` sums their fraction of winters loaded. */
 export function emptyAggregate(){return {sums:new Float64Array(CHUNK_CELLS),counts:new Uint16Array(CHUNK_CELLS),partial:new Uint16Array(CHUNK_CELLS),completion:new Float64Array(CHUNK_CELLS)}}
 
+// Stored forms of summaries and display aggregates: their per-cell arrays
+// back to back (wider types first, so each starts aligned), deflate-
+// compressed, with the scalars alongside.
+const SUMMARY_ARRAYS=[['start',Uint16Array],['end',Uint16Array],['total',Uint16Array],['minimum',Uint16Array],['maximum',Uint16Array],['state',Uint8Array],['unknown',Uint8Array],['wholeMin',Uint8Array],['wholeMax',Uint8Array]]
+const AGGREGATE_ARRAYS=[['sums',Float64Array],['completion',Float64Array],['counts',Uint16Array],['partial',Uint16Array]]
+async function packArrays(value,arrays,meta={}){
+ const bytes=new Uint8Array(arrays.reduce((sum,[name])=>sum+value[name].byteLength,0));let offset=0
+ for(const [name] of arrays){const array=value[name];bytes.set(new Uint8Array(array.buffer,array.byteOffset,array.byteLength),offset);offset+=array.byteLength}
+ return globalThis.CompressionStream?{format:'deflate',meta,data:await transform(bytes,new CompressionStream('deflate-raw'))}:{format:'raw',meta,data:bytes.buffer}
+}
+async function unpackArrays(stored,arrays){
+ if(!['deflate','raw'].includes(stored?.format))throw new Error('Unknown stored format')
+ const buffer=stored.format==='raw'?stored.data:await transform(new Uint8Array(stored.data),new DecompressionStream('deflate-raw'))
+ if(buffer.byteLength!==CHUNK_CELLS*arrays.reduce((sum,[,Type])=>sum+Type.BYTES_PER_ELEMENT,0))throw new Error('Stored tile has the wrong size')
+ const value={...stored.meta};let offset=0
+ for(const [name,Type] of arrays){value[name]=new Type(buffer,offset,CHUNK_CELLS);offset+=CHUNK_CELLS*Type.BYTES_PER_ELEMENT}
+ return value
+}
+
 /** Zoom-4 aggregate of one chunk (null summary: nothing collected). */
 export function aggregateSummary(summary,metric){
  const result=emptyAggregate()
@@ -249,7 +268,16 @@ export class SnowYears extends TileGraph(){
 export class SnowSummaries extends TileGraph(){
  constructor(years,{store=null,compute=computeSummary}={}){
   super();this.years=years;this.compute=compute
-  this.initGraph({name:'snow summaries',store,memory:24,inputLevels:[years],size:()=>CHUNK_CELLS*15})
+  this.initGraph({name:'snow summaries',store,memory:24,inputLevels:[years],size:stored=>stored?.data?.byteLength??0})
+ }
+ encodeTile(summary){const {cx,cy,minimumDepth,key,window,loadedYears}=summary;return packArrays(summary,SUMMARY_ARRAYS,{cx,cy,minimumDepth,key,window,loadedYears})}
+ decodeTile(stored){return unpackArrays(stored,SUMMARY_ARRAYS)}
+ // A chunk's summary at a depth replaces the one over fewer winters: once
+ // stored, the chunk's other summaries at that depth are deleted.
+ async storeTile(key,value,version){
+  await super.storeTile(key,value,version)
+  const store=this.graph.store,chunkDepth=key.split('/').slice(0,3).join('/')+'/'
+  for(const other of await store.keys?.(chunkDepth)??[])if(other!==key)await store.delete(other)
  }
  tileInputs(key){
   const [cx,cy,,summary]=key.split('/')
@@ -310,8 +338,10 @@ export class SnowChunkTiles extends TileGraph(){
 export class SnowPyramid extends TileGraph(){
  constructor(chunkTiles,{store=null}={}){
   super();this.chunkTiles=chunkTiles
-  this.initGraph({name:'snow display (overview)',store,memory:32,inputLevels:[chunkTiles],root:false,size:aggregateBytes})
+  this.initGraph({name:'snow display (overview)',store,memory:32,inputLevels:[chunkTiles],root:false,size:stored=>stored?.data?.byteLength??0})
  }
+ encodeTile(aggregate){return packArrays(aggregate,AGGREGATE_ARRAYS)}
+ decodeTile(stored){return unpackArrays(stored,AGGREGATE_ARRAYS)}
  tileInputs(key){
   const [depth,metric,z,x,y]=key.split('/'),level=Number(z)+1===CHUNK_ZOOM?this.chunkTiles:this
   const shift=CHUNK_ZOOM-Number(z)-1,inputs=[]

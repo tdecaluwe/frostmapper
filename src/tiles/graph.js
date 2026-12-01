@@ -208,11 +208,13 @@ export function reachableLevels(roots){
 
 /** Storage by owner (e.g. a map layer): each owner's row sums the levels it
  * reaches, a level reached by several owners is marked shared, and the total
- * counts every level once. owners: [{id, levels:[roots]}]. */
-export async function graphStorage(owners){
+ * counts every level once. owners: [{id, levels:[roots]}]; usageOf(level)
+ * gives a level's {bytes, entries} (default: its storageUsage(); null or a
+ * failure: unknown). */
+export async function graphStorage(owners,{usageOf=level=>level.storageUsage()}={}){
  const reached=new Map()
  for(const owner of owners)for(const level of reachableLevels(owner.levels)){if(!reached.has(level))reached.set(level,new Set());reached.get(level).add(owner.id)}
- const usage=new Map(await Promise.all([...reached.keys()].map(async level=>{try{return [level,await level.storageUsage()]}catch{return [level,null]}})))
+ const usage=new Map(await Promise.all([...reached.keys()].map(async level=>{try{return [level,await usageOf(level)??null]}catch{return [level,null]}})))
  const rows=owners.map(owner=>{
   let bytes=0,entries=0,known=true;const levels=[]
   for(const level of reachableLevels(owner.levels)){

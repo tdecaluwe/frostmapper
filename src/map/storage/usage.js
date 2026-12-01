@@ -54,3 +54,29 @@ export async function inspectLayerStorage(layers,{implementation=globalThis.inde
  for(const db of readings.values()){if(db.error){complete=false;continue}for(const stats of db.result.values())total+=stats.bytes}
  return {rows,total:complete?total:null,supported:Boolean(implementation)}
 }
+
+/** {bytes, entries} of tile-level records in IndexedDB, per location
+ * {database, store, prefix} (src/tiles/stores.js: records {id: prefix/key,
+ * bytes}); null where unreadable. */
+export async function inspectLevelStores(locations,{implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange}={}){
+ if(!implementation)return locations.map(()=>null)
+ const byDatabase=new Map()
+ locations.forEach((location,i)=>{if(!byDatabase.has(location.database))byDatabase.set(location.database,[]);byDatabase.get(location.database).push(i)})
+ const result=locations.map(()=>null)
+ await Promise.all([...byDatabase].map(async([name,indices])=>{
+  const opened=await openExistingDatabase(name,implementation)
+  if(opened.error)return
+  if(!opened.db){for(const i of indices)result[i]={bytes:0,entries:0};return}
+  const db=opened.db
+  try{
+   await Promise.all(indices.map(i=>new Promise(resolve=>{
+    const {store,prefix}=locations[i]
+    if(!db.objectStoreNames.contains(store)){result[i]={bytes:0,entries:0};resolve();return}
+    const stats={bytes:0,entries:0},tx=db.transaction(store,'readonly'),request=tx.objectStore(store).openCursor(keyRange.bound(`${prefix}/`,`${prefix}/\uffff`))
+    request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;stats.bytes+=cursor.value?.bytes||0;stats.entries++;cursor.continue()}
+    tx.oncomplete=()=>{result[i]=stats;resolve()};tx.onerror=tx.onabort=()=>resolve()
+   })))
+  }finally{db.close()}
+ }))
+ return result
+}

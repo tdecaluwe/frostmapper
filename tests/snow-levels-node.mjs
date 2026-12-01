@@ -178,4 +178,15 @@ await test('winters are stored compressed and load back as packed',async()=>{
   assert.deepEqual(loaded.packed,packWinter(stored),`winter ${year}`)
  }
 })
+await test('summaries and overview tiles are stored compressed; a chunk keeps one summary per depth',async()=>{
+ const records=async(store,start='')=>{const keys=await store.keys(start);return Promise.all(keys.map(async key=>[key,await store.get(key)]))}
+ for(const [,record] of [...await records(stores.summaries),...await records(stores.pyramid)]){assert.equal(record.value.format,'deflate');assert.ok(record.bytes<record.value.data.byteLength+1)}
+ // 3/3 at 0 cm was summarised over 7 winters, then 8: only the newer remains.
+ const summaries=(await stores.summaries.keys('3/3/0/')).map(key=>parseSummaryKey(key.split('/')[3]).included.length)
+ assert.deepEqual(summaries,[8])
+ // Read back in a fresh session, they draw the same.
+ const fresh=snowLevels({stores,window:WINDOW,lastEndYear:LAST})
+ sameTile(await fresh.tile(0,'end',1,0,0),await levels.tile(0,'end',1,0,0),'reloaded 1/0/0')
+ assert.deepEqual(await fresh.inspect(3,3,5000,0),await levels.inspect(3,3,5000,0))
+})
 console.log(JSON.stringify({passed:tests},null,1))

@@ -1,9 +1,10 @@
-import './storage-panel.js?v=offline-v4'
+import './storage-panel.js?v=snow-levels-v1'
 import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
-const USAGE_JOB=new URL('../storage/usage-job.js?v=worker-pool-v1',import.meta.url).href
+const USAGE_JOB=new URL('../storage/usage-job.js?v=snow-levels-v1',import.meta.url).href
+import {levelLocations,withLevelStorage} from '../storage/level-usage.js?v=snow-levels-v1'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
-import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=offline-v4'
-export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=offline-v4'
+import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=snow-levels-v1'
+export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=snow-levels-v1'
 
 // The cache overview: a toggle in the navigation bar and the panel view
 // (storage-panel.js) of the storage model (storage-model.js). This control
@@ -31,12 +32,15 @@ export class StorageUsageControl{
  }
  open(){this.onOpen();this.store.dispatch({type:'open'});this.panel.updateComplete.then(()=>this.panel.focusHeading())}
  close(restoreFocus=true){this.store.dispatch({type:'close'});this.scan?.cancel();this.scan=null;if(restoreFocus)this.button.focus({preventScroll:true})}
- // IndexedDB payloads are scanned by the worker pool, only while the overview is open.
+ // IndexedDB payloads are scanned by the worker pool, only while the overview
+ // is open: the layers' stores and the stores of the tile levels they reach.
  async readSaved(layers){
-  if(!globalThis.Worker){const {inspectLayerStorage}=await import('../storage/usage.js');return inspectLayerStorage(layers)}
+  const located=levelLocations(layers),payload={layers:layers.map(({id,label,stores})=>({id,label,stores})),levels:located.map(item=>item.location)}
+  const combine=({stores,levels})=>{const usage=new Map(located.map((item,i)=>[item.level,levels[i]]));return withLevelStorage(stores,layers,level=>usage.has(level)?usage.get(level):level.storageUsage())}
+  if(!globalThis.Worker){const {run}=await import('../storage/usage-job.js?v=snow-levels-v1');return combine((await run(payload)).result)}
   this.scan?.cancel()
-  const scan=this.scan=workerPool().submit({module:USAGE_JOB,payload:{layers},priority:'interactive'})
-  try{return await scan.promise}
+  const scan=this.scan=workerPool().submit({module:USAGE_JOB,payload,priority:'interactive'})
+  try{return await combine(await scan.promise)}
   // A scan cancelled by closing (or a newer scan) reports nothing.
   catch(error){if(error?.name==='AbortError')return new Promise(()=>{});throw new Error('Cached data could not be read.')}
   finally{if(this.scan===scan)this.scan=null}

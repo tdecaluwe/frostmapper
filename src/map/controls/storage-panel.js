@@ -1,5 +1,5 @@
 import {LitElement,html,css,svg,nothing} from 'lit'
-import {formatStorageBytes} from '../storage/usage.js'
+import {formatStorageBytes} from '../storage/usage.js?v=snow-levels-v1'
 
 // View of the storage overview (storage-model.js): renders state and emits
 // intents as `intent` events ({detail:{type,layerId}}); it keeps no state.
@@ -94,7 +94,7 @@ export class StoragePanel extends LitElement{
   const failed=job&&!job.active&&job.failed?`; ${job.failed.toLocaleString()} tiles failed in the last download`:''
   return html`<div role="row" data-layer=${id}>
    <span role="rowheader">${label}</span>
-   <span role="cell" class="bytes">${formatStorageBytes(savedBytes)}</span>
+   <span role="cell" class="bytes" title=${saved?.levels?saved.levels.map(level=>`${level.name}: ${formatStorageBytes(level.bytes??NaN)}${level.shared?' (shared with other layers)':''}`).join('\n'):nothing}>${formatStorageBytes(savedBytes)}</span>
    <span role="cell" class="here" title=${title+failed}>${cell}</span>
    <span role="cell" class="actions">
     ${offline&&(here.total>0||downloading)?html`<frost-progress-button class="download" icon=${downloading?'stop':'download'} .progress=${downloading?progress:null} ?disabled=${!downloading&&(complete||clearing)}

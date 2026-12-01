@@ -24,6 +24,8 @@ export class IndexedDBStore{
   this.name=`${database}/${store}/${prefix}`
  }
  id(key){return `${this.prefix}/${key}`}
+ /** Where the records are, for reading them elsewhere (e.g. a worker). */
+ location(){return {database:this.database,store:this.store,prefix:this.prefix}}
  open(){
   return this.opening??=new Promise((resolve,reject)=>{
    if(!this.implementation){resolve(null);return}

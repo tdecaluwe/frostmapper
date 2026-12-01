@@ -40,7 +40,7 @@ export class SnowSeasonLayer{
   this.collection=new SnowCollection({levels:this.levels,window:cohort.years,lastEndYear:cohort.lastEndYear,onStatus:status=>this.showStatus(status)})
   this.source=new SnowSeasonRasterSource(tile=>this.renderTile(tile))
   for(const level of [this.levels.chunkTiles,this.levels.pyramid])level.onTilesChanged(keys=>this.source.displayChanged(keys))
-  this.layer=new TileLayer({properties:{storageLabel:'Snow season · 95%',storageId:'snow-season',storageStores:[{database:'frostmapper-snow',store:'tiles'}]},source:this.source,visible:false,opacity:.6,zIndex:9,preload:1});this.layer.set('name','snow-season');map.addLayer(this.layer)
+  this.layer=new TileLayer({properties:{storageLabel:'Snow season · 95%',storageId:'snow-season',storageLevels:[this.levels.pyramid]},source:this.source,visible:false,opacity:.6,zIndex:9,preload:1});this.layer.set('name','snow-season');map.addLayer(this.layer)
   this.source.setActive(false)
   // Users of the data without showing the layer (property filters): the
   // layer then renders transparently, so its tiles load and can be sampled.

@@ -1,4 +1,4 @@
-import {layerStorageDefinitions,storageLayers} from './layers.js?v=offline-v4'
+import {layerStorageDefinitions,storageLayers} from './layers.js?v=snow-levels-v1'
 import {layerTiles} from '../../offline/layer-tiles.js?v=offline-v4'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=offline-v4'
