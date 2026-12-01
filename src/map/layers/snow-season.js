@@ -14,9 +14,9 @@ import {chunksForExtent,displayTileExtent,chunkCell,SNOW_RESOLUTIONS} from '../s
 import {CHUNK_SIZE} from '../snow-season/chunk-codec.js?v=snow-serial-v6'
 import {applySnowOpacityBands} from '../snow-season/opacity-bands.js?v=snow-incremental-v1'
 import {snowLevels} from '../snow-season/levels.js?v=snow-levels-v1'
-import {SnowCollection} from '../snow-season/collection.js?v=snow-levels-v1'
+import {SnowCollection} from '../snow-season/collection.js?v=terrain-level-v1'
 import {IndexedDBStore} from '../../tiles/stores.js?v=snow-levels-v1'
-import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
+import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
 
 const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=snow-levels-v1',import.meta.url).href
 // Snow data before the tile levels; discarded.

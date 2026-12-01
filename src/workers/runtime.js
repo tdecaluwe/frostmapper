@@ -40,8 +40,12 @@ export function createRuntime(post,{load=url=>import(url)}={}){
    if(outcome.error)throw outcome.error
    return outcome.value
   }
-  const request=(topic,data)=>wait(new Promise((resolve,reject)=>{const rid=++nextRequest;replies.set(rid,{resolve,reject});post({type:'request',id,rid,topic,data})}))
-  const ctx={signal:controller.signal,wait,request,fetch:(input,init={})=>wait(fetch(input,{...init,signal:controller.signal})),
+  // A request to the page; send() doesn't wait (and so doesn't suspend the
+  // job) and may outlive the job: for work shared between jobs, which each
+  // wait on it themselves.
+  const send=(topic,data)=>new Promise((resolve,reject)=>{const rid=++nextRequest;replies.set(rid,{resolve,reject});post({type:'request',id,rid,topic,data})})
+  const request=(topic,data)=>wait(send(topic,data))
+  const ctx={signal:controller.signal,wait,request,send,fetch:(input,init={})=>wait(fetch(input,{...init,signal:controller.signal})),
    // To the page without waiting for an answer.
    notify:(topic,data,transfer=[])=>post({type:'notify',id,topic,data},transfer),
    // This job's priority from now on (e.g. after its urgent part).

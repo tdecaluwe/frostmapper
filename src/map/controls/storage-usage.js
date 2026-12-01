@@ -1,5 +1,5 @@
 import './storage-panel.js?v=snow-levels-v1'
-import {workerPool} from '../../workers/pool.js?v=worker-pool-v1'
+import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
 const USAGE_JOB=new URL('../storage/usage-job.js?v=snow-levels-v1',import.meta.url).href
 import {levelLocations,withLevelStorage} from '../storage/level-usage.js?v=snow-levels-v1'
 import {createStore} from '../storage/mvi.js?v=offline-v4'

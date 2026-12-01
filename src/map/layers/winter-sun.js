@@ -7,10 +7,14 @@ import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-in
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=winter-sun-v1'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=terrain-level-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-level-v1'
+import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
+
+const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=terrain-level-v1',import.meta.url).href
 import {SUN_BANDS} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
 import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-detail-v1'
-import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=terrain-merge-v1'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=terrain-level-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
@@ -52,14 +56,15 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
  }
  const errorStatus=error=>{status.textContent='Terrain unavailable: '+error}
  const tiles=requiresGpu?seasonalTiles(unavailable,errorStatus):
-  new TerrainTiles(new URL('../terrain/winter-sun-worker.js?v=terrain-merge-v1',import.meta.url),errorStatus)
+  // Few at once: each job holds its tile's ray plan until its terrain arrives.
+  new TerrainTiles({job:WINTER_SUN_JOB,affinity:(z,x,y)=>`winter-sun/${z}/${x>>2}/${y>>2}`,concurrency:4,onError:errorStatus})
  const source=new (ZoomBandSource(XYZ))({
   projection:'EPSG:3857',url:`${id}://{z}/{x}/{y}`,maxZoom:14,wrapX:true,transition:0,interpolate:requiresGpu,
   tileLoadFunction:tile=>tiles.load(tile),
   attributions:'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen / AWS Terrain Tiles</a> · Norway: © Kartverket'
  })
  source.configureZoomBands(contourReprojection)
- const layer=new TileLayer({source,visible:false,opacity:requiresGpu?1:.65,zIndex:9,preload:0,cacheSize:256})
+ const layer=new TileLayer({properties:{storageLabel:name,storageLevels:[elevationTiles(workerPool())]},source,visible:false,opacity:requiresGpu?1:.65,zIndex:9,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{
   if(toggle.disabled)return

@@ -1,9 +1,15 @@
 import {terrariumElevation} from './slope.js?v=palette-v2'
 
-async function fetchElevation(key){
- const response=await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${key}.png`,{signal:AbortSignal.timeout(15000)})
+export const terrariumUrl=key=>`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${key}.png`
+
+async function fetchTerrarium(key){
+ const response=await fetch(terrariumUrl(key),{signal:AbortSignal.timeout(15000)})
  if(!response.ok)throw Error(`Elevation tile: HTTP ${response.status}`)
- const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'})
+ return response.blob()
+}
+/** Heights of a 256×256 Terrarium PNG (Blob or bytes). */
+export async function decodeTerrarium(png){
+ const bitmap=await createImageBitmap(png instanceof Blob?png:new Blob([png],{type:'image/png'}),{colorSpaceConversion:'none',premultiplyAlpha:'none'})
  try{
   if(bitmap.width!==256||bitmap.height!==256)throw Error('Unexpected elevation tile dimensions')
   const context=new OffscreenCanvas(256,256).getContext('2d',{willReadFrequently:true})
@@ -14,20 +20,26 @@ async function fetchElevation(key){
  }finally{bitmap.close()}
 }
 
-/** elevation(z, x, y, wait) → heights of a Terrarium tile, cached (most
- * recent `cacheSize`) with at most `maxConcurrent` downloads at once.
- * `wait` wraps the download (a pool job's ctx.wait, which releases the
- * worker meanwhile). A download is shared and belongs to no single caller,
- * so one caller's cancellation never fails another waiting for the tile. */
-export function createElevationLoader({cacheSize=32,maxConcurrent=Infinity}={}){
+/** elevation(z, x, y, ctx) → heights of a Terrarium tile, decoded and cached
+ * (most recent `cacheSize`), with at most `maxConcurrent` loads at once.
+ *
+ * In a pool job pass its ctx: the tile then comes from the page's shared
+ * elevation level (elevation-level.js, request 'elevation-tile'), and the
+ * job waits with ctx.wait, which releases the worker meanwhile. Elsewhere
+ * (or with a plain `wait` function) it comes from `fetchPng(z,x,y)` if
+ * given (e.g. the level itself, on the page), or is fetched directly. A load is shared
+ * and belongs to no single caller, so one caller's cancellation never fails
+ * another waiting for the same tile. */
+export function createElevationLoader({cacheSize=32,maxConcurrent=Infinity,fetchPng=null}={}){
  const cache=new Map(),pending=new Map(),waiting=[]
  let active=0
 
- async function load(key){
+ async function load(key,send){
   if(active<maxConcurrent)active++
   else await new Promise(resolve=>waiting.push(resolve))
   try{
-   const heights=await fetchElevation(key)
+   const [z,x,y]=key.split('/').map(Number)
+   const heights=await decodeTerrarium(send?await send('elevation-tile',{z,x,y}):fetchPng?await fetchPng(z,x,y):await fetchTerrarium(key))
    cache.set(key,heights)
    if(cache.size>cacheSize)cache.delete(cache.keys().next().value)
    return heights
@@ -40,7 +52,8 @@ export function createElevationLoader({cacheSize=32,maxConcurrent=Infinity}={}){
   }
  }
 
- return function elevation(z,x,y,wait=promise=>promise){
+ return function elevation(z,x,y,ctx){
+  const wait=typeof ctx==='function'?ctx:ctx?.wait??(promise=>promise),send=ctx?.send
   const n=2**z
   x=((x%n)+n)%n
   y=Math.max(0,Math.min(n-1,y))
@@ -50,7 +63,7 @@ export function createElevationLoader({cacheSize=32,maxConcurrent=Infinity}={}){
    cache.delete(key);cache.set(key,heights)
    return wait(Promise.resolve(heights))
   }
-  if(!pending.has(key)){const loading=load(key);loading.catch(()=>{});pending.set(key,loading)}
+  if(!pending.has(key)){const loading=load(key,send);loading.catch(()=>{});pending.set(key,loading)}
   return wait(pending.get(key))
  }
 }

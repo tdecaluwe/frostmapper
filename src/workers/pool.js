@@ -15,7 +15,7 @@
 const PRIORITY={interactive:0,background:1},STEAL_MS=40,MAX_KEYS=1024
 
 export class WorkerPool{
- constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=worker-pool-v1',import.meta.url),{type:'module'}),providers={}}={}){
+ constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=terrain-level-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0}

@@ -1,8 +1,9 @@
 // Pool job (src/workers/pool.js): terrain routes between waypoints. Legs are
 // cached per worker; route jobs share the 'route' affinity key, so they
-// usually land on the worker holding the cache. Elevation downloads release
-// the worker (ctx.wait); a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=terrain-merge-v1'
+// usually land on the worker holding the cache. Elevation tiles come from the
+// page's shared elevation level (elevation-level.js), and waiting for them
+// releases the worker; a newer request cancels this one (ctx.signal).
+import {elevation} from '../terrain/elevation.js?v=terrain-level-v1'
 import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-routing-v2'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-routing-v2'
 
@@ -11,7 +12,7 @@ const MAX_TERRAIN_ZOOM = 15
 const MAX_CORRIDOR_TILES = 64
 const METERS_PER_PIXEL = 156543.03392804097
 
-async function terrain(corridor, cancelled, wait) {
+async function terrain(corridor, cancelled, ctx) {
  const {nodes, spacing} = corridor
  const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
  // Aim for DEM samples at least as close as the graph nodes. Reduce source
@@ -45,7 +46,7 @@ async function terrain(corridor, cancelled, wait) {
  await Promise.all(Array.from({length: Math.min(4, requests.length)}, async () => {
   while (!cancelled() && cursor < requests.length) {
    const tile = requests[cursor++]
-   try { tile.data = await elevation(z, tile.tx, tile.ty, wait) } catch (error) { if (error?.name === 'AbortError') throw error }
+   try { tile.data = await elevation(z, tile.tx, tile.ty, ctx) } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
  const heights = new Float64Array(samples.length).fill(NaN)
@@ -74,9 +75,9 @@ async function terrain(corridor, cancelled, wait) {
  return {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
 }
 
-async function solveTerrainLeg(a, b, weights, cancelled, wait) {
+async function solveTerrainLeg(a, b, weights, cancelled, ctx) {
  let corridor = makeCorridor(a, b)
- let field = await terrain(corridor, cancelled, wait)
+ let field = await terrain(corridor, cancelled, ctx)
  if (cancelled()) return null
  let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
  if (!path) return null
@@ -86,7 +87,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, wait) {
  for (let pass = 0; pass < 2; pass++) {
   const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
   if (!finer) break
-  const finerField = await terrain(finer, cancelled, wait)
+  const finerField = await terrain(finer, cancelled, ctx)
   if (cancelled()) return null
   const finerPath = findLeg(finer, finerField.heights, finerField.grades, weights, makeEdgeScorer(finer, finerField, weights))
   if (!finerPath) break
@@ -113,7 +114,7 @@ export async function run({points, weights}, ctx) {
    if (direct.length < 1) result = direct.points
    else {
     try {
-     result = await solveTerrainLeg(a, b, weights, cancelled, ctx.wait)
+     result = await solveTerrainLeg(a, b, weights, cancelled, ctx)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    if (result && !cancelled()) {

@@ -1,7 +1,7 @@
 import Zoom from 'ol/control/Zoom.js'
 import Rotate from 'ol/control/Rotate.js'
 import Attribution from 'ol/control/Attribution.js'
-import {StorageUsageControl} from './storage-usage.js?v=snow-levels-v1'
+import {StorageUsageControl} from './storage-usage.js?v=terrain-level-v1'
 import {attachLayerMenus} from './layer-menus.js?v=layer-menus-v1'
 
 export function attachNavigation(map) {
