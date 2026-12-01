@@ -14,8 +14,10 @@ export class MemoryStore{
 // prefix. Records are {id, version, value, bytes, used}; `used` orders
 // pruning (oldest first) once a level exceeds `maximum` records.
 export class IndexedDBStore{
- constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB}){
-  Object.assign(this,{database,store,prefix,maximum,implementation});this.opening=null;this.writes=0
+ // implementation, keyRange and now can be replaced (tests use an in-memory
+ // IndexedDB and a controlled clock).
+ constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now()}){
+  Object.assign(this,{database,store,prefix,maximum,implementation,keyRange,now});this.opening=null;this.writes=0
  }
  id(key){return `${this.prefix}/${key}`}
  open(){
@@ -41,11 +43,11 @@ export class IndexedDBStore{
   return record&&{version:record.version,value:record.value,bytes:record.bytes}
  }
  async put(key,{version,value,bytes}){
-  await this.transaction('readwrite',store=>store.put({id:this.id(key),version,value,bytes,used:Date.now()}))
+  await this.transaction('readwrite',store=>store.put({id:this.id(key),version,value,bytes,used:this.now()}))
   if(Number.isFinite(this.maximum)&&++this.writes%32===0)await this.prune()
  }
  async delete(key){await this.transaction('readwrite',store=>store.delete(this.id(key)))}
- range(){return IDBKeyRange.bound(`${this.prefix}/`,`${this.prefix}/￿`)}
+ range(){return this.keyRange.bound(`${this.prefix}/`,`${this.prefix}/￿`)}
  async clear(){await this.transaction('readwrite',store=>store.delete(this.range()))}
  async usage(){
   return this.transaction('readonly',(store,done)=>{
