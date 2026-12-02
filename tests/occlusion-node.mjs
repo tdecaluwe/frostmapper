@@ -9,7 +9,9 @@ import {createXYZ} from 'ol/tilegrid.js'
 import {get as getProjection,transformExtent,fromLonLat} from 'ol/proj.js'
 import {buffer,getWidth} from 'ol/extent.js'
 import {createCoverageIndex} from '../src/map/layers/coverage.js'
-import {tileRegion,OCCLUSION_MARGIN} from '../src/offline/tile-region.js'
+import {tileRegion} from '../src/offline/tile-region.js'
+import {offlineOccluder,ALL_STORED,OCCLUSION_MARGIN} from '../src/offline/occluder.js'
+import {prepareOccluders} from '../src/offline/layer-tiles.js'
 import {countTiles,regionTiles,countStored} from '../src/offline/tile-walk.js'
 import {StoredTileIndex} from '../src/offline/tile-index.js'
 
@@ -39,7 +41,9 @@ test('Norway coverage: land, territorial sea, open sea, Svalbard and the Swedish
 })
 
 const tiles=(extra={})=>({grid,projection:mercator,minZoom:0,maxZoom:14,coverage:null,margin:0,...extra})
-const occluder={classifyExtent:coverage.classifyExtent,extent:coverage.extent,minZoom:0,maxZoom:Infinity}
+// Norway as an offline occluder of Web Mercator tiles (all its tiles stored unless given).
+const lowerTiles={grid,projection:mercator}
+const occluder=(options={})=>offlineOccluder({coverage,grid,projection:mercator,stored:ALL_STORED,...options},lowerTiles)
 async function collect(region){const out=new Set();for await (const [z,x,y] of regionTiles(region))out.add(`${z}/${x}/${y}`);return out}
 // Brute force: tiles overlapping the view, minus those whose padded extent
 // lies inside the border (at a zoom the occluder serves).
@@ -62,23 +66,23 @@ test('offline: tiles under an opaque bordered layer are left out, exactly',async
  const extent=transformExtent([5.2,62.25,6.6,62.65],'EPSG:4326','EPSG:3857')
  const snapshot={extent,projection:mercator,resolution:20}
  const plain=tileRegion(tiles({maxZoom:12}),snapshot)
- const region=tileRegion(tiles({maxZoom:12,occluders:[occluder]}),snapshot)
+ const region=tileRegion(tiles({maxZoom:12,occluders:[occluder()]}),snapshot)
  const expected=bruteForce(extent,{maxZoom:12}),listed=await collect(region),{total,exact}=await countTiles(region)
  assert.deepEqual([...listed].sort(),[...expected].sort())
  assert.equal(exact,true);assert.equal(total,expected.size)
  const all=await countTiles(plain)
  assert.ok(total<all.total*0.5,`most tiles are hidden: ${total} of ${all.total}`)
  // Clearing sees every tile of the view.
- const clearing=tileRegion(tiles({maxZoom:12,occluders:[occluder]}),snapshot,{occlusion:false})
+ const clearing=tileRegion(tiles({maxZoom:12,occluders:[occluder()]}),snapshot,{occlusion:false})
  assert.equal((await countTiles(clearing)).total,all.total)
 })
 
 test('offline: an occluder hides only at the zooms it draws',async()=>{
  const extent=transformExtent([9.5,60.8,10.5,61.2],'EPSG:4326','EPSG:3857'),snapshot={extent,projection:mercator,resolution:20}
- const from8=tileRegion(tiles({maxZoom:11,occluders:[{...occluder,minZoom:8}]}),snapshot)
+ const from8=tileRegion(tiles({maxZoom:11,occluders:[occluder({minZoom:8})]}),snapshot)
  assert.deepEqual([...await collect(from8)].sort(),[...bruteForce(extent,{maxZoom:11,minHidden:8})].sort())
  // An occluder whose tiles end at zoom 10: this layer's zoom 11 is needed there.
- const short=tileRegion(tiles({maxZoom:11,occluders:[{...occluder,maxZoom:10}]}),snapshot)
+ const short=tileRegion(tiles({maxZoom:11,occluders:[occluder({maxZoom:10})]}),snapshot)
  const expected=bruteForce(extent,{maxZoom:11,maxHidden:10}),listed=await collect(short)
  assert.deepEqual([...listed].sort(),[...expected].sort())
  assert.equal((await countTiles(short)).total,expected.size)
@@ -87,10 +91,14 @@ test('offline: an occluder hides only at the zooms it draws',async()=>{
 test('offline: where the occluder\'s tiles are not stored (download failed), this layer\'s tiles are needed',async()=>{
  const extent=transformExtent([9.5,60.8,10.5,61.2],'EPSG:4326','EPSG:3857'),snapshot={extent,projection:mercator,resolution:20}
  const plain=tileRegion(tiles({maxZoom:11}),snapshot),all=await collect(plain)
- // Nothing stored (or the store not loaded yet): nothing hidden.
- const store={},empty=new StoredTileIndex()
- assert.equal((await countTiles(tileRegion(tiles({maxZoom:11,occluders:[{...occluder,store}]}),snapshot))).total,all.size)
- assert.equal((await countTiles(tileRegion(tiles({maxZoom:11,occluders:[{...occluder,store,stored:empty}]}),snapshot))).total,all.size)
+ // Nothing stored: nothing hidden.
+ assert.equal((await countTiles(tileRegion(tiles({maxZoom:11,occluders:[occluder({stored:new StoredTileIndex()})]}),snapshot))).total,all.size)
+ // Through the layer: an occluder needs its store loaded; without one it is left out.
+ const layer={offlineOccluder:(lower,stored)=>offlineOccluder({coverage,grid,projection:mercator,stored},lower)}
+ const withoutStore=await prepareOccluders({...tiles({maxZoom:11}),occluderLayers:[{layer,store:null}]})
+ assert.deepEqual(withoutStore.occluders,[])
+ const loaded=await prepareOccluders({...tiles({maxZoom:11}),occluderLayers:[{layer,store:{load:async()=>{},index:new StoredTileIndex()}}]})
+ assert.equal(loaded.occluders.length,1)
  // The occluder's view downloaded to zoom 11 except one failed tile at zoom 9
  // and everything at zoom 7: hidden everywhere else.
  const stored=new StoredTileIndex()
@@ -101,26 +109,54 @@ test('offline: where the occluder\'s tiles are not stored (download failed), thi
   if(z===9&&!failed&&coverage.classifyExtent(grid.getTileCoordExtent([z,x,y]))===2){failed=[z,x,y];continue}
   stored.add(z,x,y)
  }
- const occluded=tileRegion(tiles({maxZoom:11,occluders:[{...occluder,store,stored,storedMaxZoom:11}]}),snapshot)
+ const occluded=tileRegion(tiles({maxZoom:11,occluders:[occluder({stored,grid:createXYZ({extent:mercator.getExtent(),maxZoom:11})})]}),snapshot)
  const expected=bruteForce(extent,{maxZoom:11,stored:(z,x,y)=>z!==7&&!(failed&&z===failed[0]&&x===failed[1]&&y===failed[2])})
  const listed=await collect(occluded)
  assert.deepEqual([...listed].sort(),[...expected].sort())
  assert.ok(listed.has(failed.join('/')),'the tile under the failed occluder tile is needed')
  assert.ok([...listed].some(k=>k.startsWith('7/')),'zoom 7 needed: the occluder has none stored')
  assert.equal((await countTiles(occluded)).total,expected.size)
- // The occluder draws deeper than this layer (zoom 12, not stored): this
+ // The occluder's grid goes deeper than this layer (zoom 12, not stored): this
  // layer's last zoom is drawn scaled up there, so it is needed.
- const deeper=tileRegion(tiles({maxZoom:11,occluders:[{...occluder,store,stored,storedMaxZoom:12}]}),snapshot)
+ const deeper=tileRegion(tiles({maxZoom:11,occluders:[occluder({stored,grid:createXYZ({extent:mercator.getExtent(),maxZoom:12})})]}),snapshot)
  assert.ok((await collect(deeper)).size>expected.size)
 })
 
 test('offline: stored hidden tiles are not counted as offline here',async()=>{
  const extent=transformExtent([10.6,59.85,10.9,59.97],'EPSG:4326','EPSG:3857'),snapshot={extent,projection:mercator,resolution:20}
- const region=tileRegion(tiles({maxZoom:10,occluders:[occluder]}),snapshot)
+ const region=tileRegion(tiles({maxZoom:10,occluders:[occluder()]}),snapshot)
  const all=tileRegion(tiles({maxZoom:10}),snapshot)
  const index=new StoredTileIndex()
  for await (const [z,x,y] of regionTiles(all))index.add(z,x,y)
  const needed=(await countTiles(region)).total
  assert.equal(await countStored(region,index),needed)
  assert.ok(needed<(await countTiles(all)).total)
+})
+
+test('offline: an occluder in another tile grid (512 px tiles) is mapped by resolution',async()=>{
+ const extent=transformExtent([9.5,60.8,10.5,61.2],'EPSG:4326','EPSG:3857'),snapshot={extent,projection:mercator,resolution:20}
+ // 512 px tiles: the zoom with this layer's resolution at level l is l-1.
+ const grid512=createXYZ({extent:mercator.getExtent(),maxZoom:10,tileSize:512}),coverage512=createCoverageIndex(norway,mercator,grid512)
+ // Its tiles over Norway stored at zooms 0–9, not 10.
+ const stored=new StoredTileIndex()
+ for(let z=0;z<=9;z++){const r=grid512.getTileRangeForExtentAndZ(coverage.extent,z);for(let x=r.minX;x<=r.maxX;x++)for(let y=r.minY;y<=r.maxY;y++)stored.add(z,x,y)}
+ const o=offlineOccluder({coverage:coverage512,grid:grid512,projection:mercator,stored},lowerTiles)
+ const region=tileRegion(tiles({maxZoom:11,occluders:[o]}),snapshot)
+ // Levels up to 10 (its zooms up to 9) are hidden; level 11 needs its zoom 10.
+ const expected=bruteForce(extent,{maxZoom:11,maxHidden:10}),listed=await collect(region)
+ assert.deepEqual([...listed].sort(),[...expected].sort())
+ assert.equal((await countTiles(region)).total,expected.size)
+})
+
+test('offline: an occluder in another projection (EPSG:4326 grid and border)',async()=>{
+ const extent=transformExtent([5.2,62.25,6.6,62.65],'EPSG:4326','EPSG:3857'),snapshot={extent,projection:mercator,resolution:20}
+ const geographic=getProjection('EPSG:4326'),grid4326=createXYZ({extent:[-180,-90,180,90],maxZoom:18})
+ const o=offlineOccluder({coverage:createCoverageIndex(norway,geographic,grid4326),grid:grid4326,projection:geographic,stored:ALL_STORED},lowerTiles)
+ const inGeographic=await collect(tileRegion(tiles({maxZoom:12,occluders:[o]}),snapshot))
+ const inMercator=await collect(tileRegion(tiles({maxZoom:12,occluders:[occluder()]}),snapshot))
+ const all=await collect(tileRegion(tiles({maxZoom:12}),snapshot))
+ // The same tiles, up to the border's straight edges in the other projection.
+ const differ=[...inGeographic].filter(k=>!inMercator.has(k)).length+[...inMercator].filter(k=>!inGeographic.has(k)).length
+ assert.ok(differ<=inMercator.size*0.05,`${differ} of ${inMercator.size} differ`)
+ assert.ok(inGeographic.size<all.size*0.5)
 })

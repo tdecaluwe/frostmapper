@@ -6,39 +6,130 @@ import {getUid} from 'ol/util.js'
 import {getKeyZXY} from 'ol/tilecoord.js'
 import {equivalent,transformExtent} from 'ol/proj.js'
 import {buffer,getWidth,intersects} from 'ol/extent.js'
+import {offlineOccluder} from '../../offline/occluder.js?v=occlusion-v2'
 
 // Tiles hidden under opaque layers are neither requested, decoded nor drawn.
 //
-// An occluder is a tile layer with a border coverage (`tileCoverage`, see
-// coverage.js) that is visible, fully opaque and in range at this view. A
-// tile of a lower layer is COVERED when its extent (plus a few pixels for
-// the clip's antialiasing) lies inside the occluder's border, and the
-// occluder's tiles that the frame draws there are loaded, finished fading
-// in, and fully opaque (their pixels are checked once per image: an empty
-// or partly transparent tile, e.g. beyond the provider's own data, does not
-// cover). A COVERED tile is skipped: the renderer gets no tile, so nothing
-// is created, queued or drawn.
+// Layers take part through the Occludable mixin, in two roles:
+// - below: their renderer (OccludableTileLayerRenderer) asks the layers
+//   above how they cover each tile before creating it;
+// - above: a layer with a border coverage (`tileCoverage`, coverage.js)
+//   answers, on the map (`occlusionOf`) and for offline regions
+//   (`offlineOccluder`, see offline/occluder.js).
 //
-// While the occluder's tiles there are still loading (or not yet created:
-// layers render bottom up), or while a layer that is about to be shown still
-// loads its border (`coverageLoading`, at startup), the lower tile is
-// PENDING: one already loaded (or in flight) is kept and drawn until the
-// occluder's tiles are ready, so the area never goes blank; one not yet
-// requested waits. The occluder's tile settling (loaded, or failed: then
-// it no longer covers) re-renders the map, and the lower tile is skipped or
-// requested then. Hiding the occluder, lowering its opacity or panning off
-// its border makes every tile OPEN again at the next frame; tiles still in
-// the renderer's cache are drawn at once, others are requested.
+// On the map, a tile of a lower layer is COVERED by a layer above when that
+// layer is visible, fully opaque and in range; the tile's extent (plus a few
+// pixels for the clip's antialiasing) lies inside its border; and its tiles
+// that the frame draws there are loaded, finished fading in, and fully opaque
+// (their pixels are checked once per image: an empty or partly transparent
+// tile, e.g. beyond the provider's own data, does not cover). A COVERED tile
+// is skipped: the renderer gets no tile, so nothing is created, queued or
+// drawn.
 //
-// Layers opt in through the Occludable mixin (below): their renderer, a
-// subclass of OpenLayers' CanvasTileLayerRenderer, overrides getTile (OL
+// While those tiles are still loading (or not yet created: layers render
+// bottom up), or while the layer above, about to be shown, still loads its
+// border (`coverageLoading`, at startup), the tile is PENDING: one already
+// loaded (or in flight) is kept and drawn until the layer above is ready, so
+// the area never goes blank; one not yet requested waits. The upper tile
+// settling (loaded, or failed: then it no longer covers) re-renders the map,
+// and the lower tile is skipped or requested then. Hiding the layer above,
+// lowering its opacity or panning off its border makes every tile OPEN again
+// at the next frame; tiles still in the renderer's cache are drawn at once,
+// others are requested.
+//
+// The renderer overrides OpenLayers' CanvasTileLayerRenderer#getTile (OL
 // 10.6.1: enqueueTiles skips a null tile, renderFrame draws tilesByZ only).
-// It works in any view projection: tiles are those of the view's grid, and
-// a reprojected (band) tile skipped here never requests its source tiles.
+// It works in any view projection: tiles are those of the view's grid, and a
+// reprojected (band) tile skipped here never requests its source tiles.
 export const OPEN=0,PENDING=1,COVERED=2
-// Beyond this many occluder tiles per lower tile, do not look (keep it).
+
+/** Whether occlusion is on (the app turns it off with ?occlusion=0). */
+export const tileOcclusion={enabled:true}
+
+// Beyond this many upper tiles per lower tile, do not look (keep it).
 const MAX_OCCLUDER_TILES=16
 const CLIP_MARGIN_PIXELS=2
+
+/** A canvas tile renderer that skips tiles hidden under the layers above. */
+export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
+ getTile(z,x,y,frameState){
+  if(!tileOcclusion.enabled)return super.getTile(z,x,y,frameState)
+  const state=this.occlusion(z,x,y,frameState)
+  if(state===OPEN)return super.getTile(z,x,y,frameState)
+  if(state===COVERED){this.occludedTiles=(this.occludedTiles??0)+1;return null}
+  // PENDING: keep a tile that is loaded or on its way; hold back a new one.
+  const tileState=cachedTile(this,z,x,y)?.getState()
+  if(tileState===TileState.LOADED||tileState===TileState.LOADING)return super.getTile(z,x,y,frameState)
+  this.deferredTiles=(this.deferredTiles??0)+1
+  return null
+ }
+ /** How the layers above cover tile [z,x,y] of this layer's view grid in
+  * this frame: OPEN, PENDING or COVERED. */
+ occlusion(z,x,y,frameState){
+  const states=frameState?.layerStatesArray,layer=this.getLayer()
+  const index=states?states.findIndex(state=>state.layer===layer):-1
+  if(index<0)return OPEN
+  const extent=layer.getSource().getTileGridForProjection(frameState.viewState.projection).getTileCoordExtent([z,x,y])
+  let result=OPEN
+  for(let i=index+1;i<states.length;i++){
+   const state=states[i].layer.occlusionOf?.(extent,frameState,states[i])??OPEN
+   if(state===COVERED)return COVERED
+   if(state===PENDING)result=PENDING
+  }
+  return result
+ }
+}
+
+/** Mixin for tile layers (ol/layer/Tile.js and subclasses): their hidden
+ * tiles are skipped, and, with a `tileCoverage`, they hide the tiles of
+ * Occludable layers below them. */
+export function Occludable(Base){
+ return class extends Base{
+  createRenderer(){return new OccludableTileLayerRenderer(this,{cacheSize:this.getCacheSize()})}
+
+  /** How this layer, as drawn in `frameState` (its `layerState`), covers
+   * `extent` (view projection): OPEN, PENDING or COVERED. */
+  occlusionOf(extent,frameState,layerState){
+   // About to be shown, its border still loading: it may cover anything.
+   if(this.get('coverageLoading'))return PENDING
+   const coverage=this.get('tileCoverage'),source=this.getSource(),viewState=frameState.viewState,projection=viewState.projection
+   if(!coverage||!layerState.visible||layerState.opacity<1||!inView(layerState,viewState)||source?.getState()!=='ready')return OPEN
+   const padded=buffer(extent,CLIP_MARGIN_PIXELS*viewState.resolution)
+   if(layerState.extent&&!intersects(layerState.extent,padded))return OPEN
+   if(coverageState(this,coverage,padded,projection)!==2)return OPEN
+   // Its tiles at the zoom it draws in this view, from its renderer's cache.
+   const grid=source.getTileGridForProjection(projection),z=grid.getZForResolution(viewState.resolution,source.zDirection)
+   const range=grid.getTileRangeForExtentAndZ(buffer(extent,-1e-9*getWidth(extent)),z)
+   if(range.getWidth()*range.getHeight()>MAX_OCCLUDER_TILES)return OPEN
+   const renderer=this.getRenderer(),uid=getUid(renderer)
+   let pending=false
+   for(let x=range.minX;x<=range.maxX;x++)for(let y=range.minY;y<=range.maxY;y++){
+    const tile=cachedTile(renderer,z,x,y),state=tile?.getState()
+    if(!tile||state===TileState.IDLE||state===TileState.LOADING){pending=true;continue}
+    if(state!==TileState.LOADED||!isOpaqueImage(renderer.getTileImage(tile)))return OPEN
+    if(tile.inTransition(uid))pending=true
+   }
+   return pending?PENDING:COVERED
+  }
+
+  /** This layer as an offline occluder of `lower` ({grid, projection} of the
+   * lower layer's tiles), given its own stored-tile index; null when it
+   * hides nothing now (no border, hidden, translucent or not ready). */
+  offlineOccluder(lower,stored){
+   const coverage=this.get('tileCoverage'),source=this.getSource()
+   if(!coverage||!stored||!this.getVisible()||this.getOpacity()<1||source?.getState()!=='ready')return null
+   const grid=source.getTileGrid(),minLayer=this.getMinZoom(),maxLayer=this.getMaxZoom()
+   return offlineOccluder({
+    coverage,grid,projection:source.getProjection(),zDirection:source.zDirection,stored,
+    // OpenLayers draws a layer at view zooms in (minZoom, maxZoom] (taken
+    // as its grid's zooms), from its grid's coarsest zoom.
+    minZoom:Math.max(grid.getMinZoom(),Number.isFinite(minLayer)?Math.floor(minLayer)+1:-Infinity),
+    maxZoom:Number.isFinite(maxLayer)?Math.floor(maxLayer):Infinity
+   },lower)
+  }
+ }
+}
+export const OccludableTileLayer=Occludable(TileLayer)
 
 const opacity=new WeakMap()
 let scratch=null
@@ -70,10 +161,10 @@ function cachedTile(renderer,z,x,y){
  return cache.containsKey(key)?cache.peek(key):null
 }
 
-// Border coverage of an extent (view projection), cached per occluder.
+// Border coverage of an extent (view projection), cached per coverage.
 const coverageCache=new WeakMap()
 function coverageState(layer,coverage,extent,viewProjection){
- const source=layer.getSource(),sourceProjection=source.getProjection()
+ const sourceProjection=layer.getSource().getProjection()
  let byKey=coverageCache.get(coverage)
  if(!byKey){byKey=new Map();coverageCache.set(coverage,byKey)}
  const key=`${viewProjection.getCode()}:${extent.join(',')}`
@@ -92,69 +183,3 @@ function coverageState(layer,coverage,extent,viewProjection){
  }
  return state
 }
-
-/** How the layers above `layer` cover `extent` (view projection) in this
- * frame: OPEN, PENDING or COVERED. */
-export function occlusionState(layer,extent,frameState){
- const states=frameState.layerStatesArray,viewState=frameState.viewState,projection=viewState.projection
- const index=states.findIndex(state=>state.layer===layer)
- if(index<0)return OPEN
- const padded=buffer(extent,CLIP_MARGIN_PIXELS*viewState.resolution)
- let result=OPEN
- for(let i=index+1;i<states.length;i++){
-  const state=states[i],upper=state.layer,coverage=upper.get('tileCoverage')
-  // A layer about to be shown whose border is still loading may hide this tile.
-  if(upper.get('coverageLoading')){result=PENDING;continue}
-  if(!coverage?.classifyExtent||!state.visible||state.opacity<1||!inView(state,viewState))continue
-  const source=upper.getSource()
-  if(!source||source.getState()!=='ready'||!upper.getRenderer)continue
-  if(state.extent&&!intersects(state.extent,padded))continue
-  if(coverageState(upper,coverage,padded,projection)!==2)continue
-  // The occluder's tiles at the zoom it draws in this view.
-  const grid=source.getTileGridForProjection(projection),z=grid.getZForResolution(viewState.resolution,source.zDirection)
-  const inset=buffer(extent,-1e-9*getWidth(extent)),range=grid.getTileRangeForExtentAndZ(inset,z)
-  if(range.getWidth()*range.getHeight()>MAX_OCCLUDER_TILES)continue
-  const renderer=upper.getRenderer(),uid=getUid(renderer)
-  let covers=true,pending=false
-  for(let x=range.minX;x<=range.maxX&&covers;x++)for(let y=range.minY;y<=range.maxY;y++){
-   const tile=cachedTile(renderer,z,x,y),tileState=tile?.getState()
-   if(!tile||tileState===TileState.IDLE||tileState===TileState.LOADING){pending=true;continue}
-   if(tileState!==TileState.LOADED||!isOpaqueImage(renderer.getTileImage?renderer.getTileImage(tile):tile.getImage())){covers=false;break}
-   if(tile.inTransition(uid))pending=true
-  }
-  if(!covers)continue
-  if(!pending)return COVERED
-  result=PENDING
- }
- return result
-}
-
-/** Whether occlusion is on (the app turns it off with ?occlusion=0). */
-export const tileOcclusion={enabled:true}
-
-/** A canvas tile renderer that skips tiles hidden under the layers above. */
-export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
- getTile(z,x,y,frameState){
-  const layer=this.getLayer(),states=frameState?.layerStatesArray
-  if(!tileOcclusion.enabled||!states||states.length<2)return super.getTile(z,x,y,frameState)
-  const grid=layer.getSource().getTileGridForProjection(frameState.viewState.projection)
-  const state=occlusionState(layer,grid.getTileCoordExtent([z,x,y]),frameState)
-  if(state===OPEN)return super.getTile(z,x,y,frameState)
-  if(state===COVERED){this.occludedTiles=(this.occludedTiles??0)+1;return null}
-  // PENDING: keep a tile that is loaded or on its way; hold back a new one.
-  const tileState=cachedTile(this,z,x,y)?.getState()
-  if(tileState===TileState.LOADED||tileState===TileState.LOADING)return super.getTile(z,x,y,frameState)
-  this.deferredTiles=(this.deferredTiles??0)+1
-  return null
- }
-}
-
-/** Mixin for tile layers (ol/layer/Tile.js and subclasses) whose hidden tiles
- * are skipped: the layer renders with OccludableTileLayerRenderer. Layers
- * above it hide its tiles whether or not they use it themselves. */
-export function Occludable(Base){
- return class extends Base{
-  createRenderer(){return new OccludableTileLayerRenderer(this,{cacheSize:this.getCacheSize()})}
- }
-}
-export const OccludableTileLayer=Occludable(TileLayer)

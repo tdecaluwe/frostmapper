@@ -1,9 +1,9 @@
 import {layerStorageDefinitions,storageLayers} from './layers.js?v=tile-owners-v1'
-import {layerTiles} from '../../offline/layer-tiles.js?v=occlusion-v1'
-import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=occlusion-v1'
-import {countStored,countTiles} from '../../offline/tile-walk.js?v=occlusion-v1'
+import {layerTiles,prepareOccluders} from '../../offline/layer-tiles.js?v=occlusion-v2'
+import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=occlusion-v2'
+import {countStored,countTiles} from '../../offline/tile-walk.js?v=occlusion-v2'
 import {TileStore} from '../../offline/tile-store.js?v=offline-v4'
-import {TileJobs} from '../../offline/tile-jobs.js?v=occlusion-v1'
+import {TileJobs} from '../../offline/tile-jobs.js?v=occlusion-v2'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //
@@ -48,7 +48,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
  const idOf=layer=>layer.get('storageId')??layer.get('storageLabel')
  // An occluder hides tiles only where its own tiles are stored (layer-tiles.js).
  const tilesFor=id=>layerTiles(layerFor(id),map,{storeOf:upper=>idOf(upper)?watchStore(idOf(upper)):null})
- async function loadOccluders(tiles){await Promise.all(tiles.occluders.map(async o=>{if(o.store){await o.store.load();o.stored=o.store.index}}))}
+
  const dispatch=action=>store.dispatch(action)
 
  // The current view's tiles of a layer, and how many of them are stored.
@@ -59,7 +59,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
   const controller=new AbortController(),signal=controller.signal;counting.set(layerId+storedOnly,controller)
   const tileStore=watchStore(layerId),region=tileRegion(tiles,viewSnapshot(map))
   try{
-   await tileStore.load();await loadOccluders(tiles)
+   await tileStore.load();await prepareOccluders(tiles)
    if(!region){dispatch({type:'here',layerId,here:{none:false,total:0,exact:true,bytes:0,stored:0}});return}
    const stored=await countStored(region,tileStore.index,{signal})
    if(storedOnly){dispatch({type:'here',layerId,here:{stored}});return}
@@ -104,7 +104,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
   // removes every stored tile of the view.
   const tiles=tilesFor(layerId),region=tileRegion(tiles,viewSnapshot(map),{occlusion:kind==='download'}),here=store.getState().here[layerId]
   if(!tiles||!region)return
-  const tileStore=watchStore(layerId),run=kind==='download'?loadOccluders(tiles).then(()=>jobs.download(layerId,{tiles,region,store:tileStore,total:here?.total??0})):jobs.clear(layerId,{tiles,region,store:tileStore,total:here?.stored??0})
+  const tileStore=watchStore(layerId),run=kind==='download'?prepareOccluders(tiles).then(()=>jobs.download(layerId,{tiles,region,store:tileStore,total:here?.total??0})):jobs.clear(layerId,{tiles,region,store:tileStore,total:here?.stored??0})
   run.catch(error=>dispatch({type:'error',message:`${kind==='download'?'Download':'Clearing'} failed: ${error.message}`}))
  }
 

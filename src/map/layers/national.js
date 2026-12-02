@@ -1,12 +1,12 @@
 import {persistToggle,savedState} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {OccludableTileLayer} from './occlusion.js?v=occlusion-v1'
+import {OccludableTileLayer} from './occlusion.js?v=occlusion-v2'
 import XYZ from 'ol/source/XYZ.js'
 import WMTS,{optionsFromCapabilities} from 'ol/source/WMTS.js'
 import WMTSCapabilities from 'ol/format/WMTSCapabilities.js'
 import WMTSTileGrid from 'ol/tilegrid/WMTS.js'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
-import {clipLayer,restrictTileRequests} from './clip.js?v=occlusion-v1'
+import {clipLayer,restrictTileRequests} from './clip.js?v=occlusion-v2'
 // `coverageLoading` (until the border and source are ready, when the layer
 // will be shown): the layers below wait briefly instead of requesting tiles
 // it may hide (see occlusion.js).

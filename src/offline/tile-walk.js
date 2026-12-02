@@ -1,4 +1,4 @@
-import {INSIDE,OUTSIDE,HIDDEN} from './tile-region.js?v=occlusion-v1'
+import {INSIDE,OUTSIDE,HIDDEN} from './tile-region.js?v=occlusion-v2'
 
 // Walks a tile region (tile-region.js) zoom by zoom. Only PARTIAL tiles are
 // classified further: a tile INSIDE the region contributes its whole subtree

@@ -2,9 +2,16 @@
 
 Where a national layer (Norway, France, Switzerland) is shown, fully opaque,
 the OpenTopoMap tiles under it are neither requested, decoded nor drawn. The
-rule is generic: any tile layer with a border coverage (`tileCoverage`, see
-`src/map/layers/coverage.js`) can hide the tiles of layers below it that
-opt in through the `Occludable` mixin (`src/map/layers/occlusion.js`).
+rule is generic, and lives in the `Occludable` layer mixin
+(`src/map/layers/occlusion.js`), in two roles:
+
+- **below**: an Occludable layer renders with `OccludableTileLayerRenderer`,
+  which asks the layers above how they cover each tile before creating it;
+- **above**: an Occludable layer with a border coverage (`tileCoverage`, see
+  `src/map/layers/coverage.js`) answers, for the map (`occlusionOf`) and for
+  offline downloads (`offlineOccluder`, built on `src/offline/occluder.js`).
+
+OpenTopoMap and the national layers are Occludable.
 
 ## On the map
 
@@ -40,12 +47,19 @@ Add `?occlusion=0` to the URL to draw everything (for comparison).
 
 A download leaves out the tiles that the map would not draw. Offline, the map
 falls back to the lower layer wherever the upper layer's tile is missing, so a
-lower tile counts as hidden only where the upper layer's own tiles are stored
-(`src/offline/tile-region.js`, from the stored-tile index of its store),
-at every zoom it would be drawn at, including the upper layer's deeper zooms
-when the lower layer's tiles are scaled up beyond its own last zoom. Download
-the national layer first: the OpenTopoMap download then fetches only what is
-not covered. Where a national tile failed to download (or was never
+lower tile counts as hidden only where the upper layer's own tiles are stored.
+`offlineOccluder` (`src/offline/occluder.js`) decides this for any pair of
+grids and projections: the lower tile's extent is taken into the upper
+layer's projection and tested against its border; the upper layer's zoom is
+the one it draws at the lower level's resolution (as the map picks it); and
+its tiles over that extent at that zoom must all be in its stored-tile index.
+A lower tile's subtree is dropped when every zoom the upper layer draws from
+there on is stored, including its zooms beyond the lower layer's last (whose
+tiles the map scales up beneath them); a tile hidden at its own zoom only is
+walked through without being counted (`HIDDEN`, see `tile-walk.js`).
+
+Download the national layer first: the OpenTopoMap download then fetches only
+what is not covered. Where a national tile failed to download (or was never
 downloaded), the OpenTopoMap tile there is fetched.
 
 The **offline here** percentage counts the same way: stored tiles of the
