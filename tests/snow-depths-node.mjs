@@ -35,8 +35,9 @@ test('five half-open nested intervals occupy exactly eight bytes including leap 
  let seed=987654321
  for(const year of [2024,2025]){
   const codec=yearCodec(year),days=seasonDays(year),N=days+10
-  const C=choose(N,10),Q=1n<<50n,tail=choose(days+codec.tail,codec.tail)
-  assert.equal(codec.bitLength,64);assert(C*Q<(1n<<64n)*(Q-4n*(BigInt(N*N)+tail+5n)))
+  // every endpoint sequence has its own record within the 64 bits
+  const C=choose(N,10)
+  assert.equal(codec.bitLength,64);assert(C<=1n<<64n&&C>1n<<63n)
   for(let t=0;t<2000;t++){
    const xs=Array.from({length:10},()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%(days+1)}).sort((a,b)=>a-b)
    const pairs=Array.from({length:5},(_,i)=>[xs[i],xs[9-i]])

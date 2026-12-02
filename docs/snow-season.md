@@ -100,13 +100,17 @@ advertised theme start date.
   states, positive-SWE recovery and in-memory retry checkpoints.
 - `area-grid.js`: 111×111 native fetch geometry and model-edge clipping.
 - `nve-source.js`: point-feed diagnostics and comparison.
-- `interval-codec.js`: bounded arithmetic coding of five half-open intervals
-  into exactly eight bytes, including empty intervals and leap years. Kept for
-  reference (and its decoder's run cache): winter tiles store packed words
+- `interval-codec.js`: five half-open intervals in exactly eight bytes,
+  including empty intervals and leap years: the rank of their endpoints among
+  all possible ones (combinatorial number system, integers only, mirrored so
+  season starts lead). Kept for reference: winter tiles store packed words
   compressed with deflate instead, which is smaller and faster to read.
-  Alternatives (spatial context coders with rANS or a range coder, an
-  integer enumerative form of this codec, GPU decoding and statistics) are
-  compared in `data/benchmarks/winter-codecs/`.
+- `arithmetic-interval-codec.js`: the arithmetic code it replaced, same model
+  and size, with a 52-bit state in doubles and a run cache in its decoder.
+  Reference only; the rank deflates smaller (466.8 against 471.8 KB on 12 real
+  winters) and needs no floating point. These and other formats (spatial
+  context coders with rANS or a range coder, blocks, GPU encoders, decoders
+  and statistics) are compared in `data/benchmarks/winter-codecs/`.
 - `chunk-codec.js`: legacy two-byte codec, retained for diagnostic tests.
 - `chunk-grid.js`: 111×111 storage/display geometry.
 - `collect-job.js`: pool job collecting one chunk-winter (depth, then SWE for
@@ -205,9 +209,11 @@ block is 1,971,360 interval bytes + 92,408 quality bytes + 1,541 known-cell byte
 quality information, not an empty interval. No daily histories or per-cell JSON
 summaries reach IndexedDB.
 
-The arithmetic codec uses a 52-bit bounded state and polynomial run-tail
-batching; it needs no runtime BigInts or lookup tables. Tests check the exact
-finite-precision grid-width bound, empty suffixes and leap-year round trips.
+The interval codec ranks each cell's ten endpoints exactly with 32-bit limbs
+and a binomial table made once per winter length; it uses no floating point.
+Tests check its records against an independent BigInt rank, their order, empty
+suffixes and leap-year round trips. The arithmetic codec it replaced (52-bit
+bounded state, polynomial run-tail batching) is kept with its own tests.
 
 Keys include `v3/annual-depths` and the cohort, but **not** the selected depth.
 Older summaries cannot supply the missing depth/year information, so the new

@@ -21,7 +21,7 @@ The GPU benchmark logic is in `gpu-core.mjs` and the CPU comparison in `cpu-core
 | --- | --- | --- |
 | packed | Current form: quality + 10 × 9-bit endpoints, 12 B/cell | yes (shifts) |
 | planar u16 | One u16 plane per endpoint | yes |
-| AC f64 | The current arithmetic codec (`interval-codec.js`), 8 B/cell + quality byte | per cell |
+| AC f64 | The arithmetic codec, now the reference (`arithmetic-interval-codec.js`), 8 B/cell + quality byte | per cell |
 | enumerative | The same uniform model, coded exactly with integers. The rank of the 10 nondecreasing endpoints is computed in the combinatorial number system (u64 as two u32s, binomial table), giving 63.6 bits in a fixed 8 B, stored big-endian. The ranked sequence is mirrored so that the season start is most significant, as in the arithmetic codec. A quality nibble is stored alongside. | per cell |
 | block | Texture-compression style. Each 8×8 (or 4×4) block stores per endpoint a base, a bit width, and whether it is coded as a value or as a gap from the previous endpoint, followed by fixed-width offsets. Sea cells are masked out. A pixel needs only its block header and its own bits. | yes |
 | context | Spatial model: copy from left / up / up-left / up-right, or code quality and then each endpoint's residual from max(MED of neighbours, previous endpoint). The context is the endpoint, the previous residual and the local gradient. Coded with adaptive binary probabilities by an LZMA-style range coder or a two-state interleaved binary rANS. With *n strips*, each strip is an independent stream. | no |
@@ -34,7 +34,7 @@ The sample covers four chunks (Sunnmøre 1/9, Oslo 3/12, Finnmark 8/3, Røros 3/
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **packed (current)** | 147.9 KB | **33.9 KB** | 0.04 | 0.03 | 3.9 | **0.4** |
 | planar u16 | 258.7 KB | 57.1 KB | 0.8 | 0.7 | 8.8 | 1.2 |
-| AC f64 (current codec) | 110.9 KB | 39.3 KB | 17.1 | 7.9 | 19.5 | 8.0 |
+| AC f64 (reference codec) | 110.9 KB | 39.3 KB | 17.1 | 7.9 | 19.5 | 8.0 |
 | enumerative u64 | 104.7 KB | 38.9 KB | 1.2 | 4.3 | 3.3 | 4.6 |
 | block 8×8 | 53.7 KB | 43.6 KB | 5.7 | 3.4 | 6.9 | 4.0 |
 | block 4×4 | 54.2 KB | 46.5 KB | 6.3 | 3.3 | 7.5 | 3.5 |
@@ -51,7 +51,8 @@ Findings:
 - **Deflate on top of an entropy coder does nothing**, so it is left off. It helps the fixed-size formats a lot, because it finds repeated records: AC from 110.9 to 39.3 KB, enumerative from 104.7 to 38.9 KB.
 - **For deflate, byte layout matters as much as the code.** Deflate finds byte strings that repeat, so a fixed-size code compresses well when neighbouring cells' records start with the same bytes. That happens when the most significant bits come from endpoints that neighbours share. In the arithmetic codec, the first decisions (season starts) fill the leading bits. The first enumerative version ranked from the season end down and stored the rank little-endian. It shared 1.5 leading bytes with the left neighbour against the arithmetic codec's 3.3, and deflated to 46.0 KB. Big-endian alone gave 42.5 KB, and mirroring the sequence gives 38.9 KB, slightly smaller than the arithmetic codec. Packed + deflate still wins. Past the first byte where two cells differ, an arithmetic code mixes every remaining endpoint into every remaining bit, while packed fields stay at fixed positions where deflate can still match them.
 - **Independent strips, needed for parallel decoding, cost a lot.** Eight strips add 5%, and 37 strips add 19%, because each strip learns its probabilities from scratch.
-- **The enumerative code is the integer form of the current arithmetic codec's model.** It is the same size (63.6 of 64 bits), and encodes 14× and decodes 1.8× faster on the CPU. It has no floating point and no f64 rounding rules, and it ports to WGSL and GLSL directly. It cannot produce the current codec's bytes, but nothing is stored in that format.
+- **The app's interval codec is now this enumerative code** (`src/map/snow-season/interval-codec.js`, mirrored at each winter's own last day, 466.8 KB with quality nibbles against 467.1 KB for this prototype's fixed day 366). The arithmetic codec stays as a reference (`arithmetic-interval-codec.js`, the "AC f64 (reference codec)" rows).
+- **The enumerative code is the integer form of the arithmetic codec's model.** It is the same size (63.6 of 64 bits), and encodes 14× and decodes 1.8× faster on the CPU. It has no floating point and no f64 rounding rules, and it ports to WGSL and GLSL directly. It cannot produce the current codec's bytes, but nothing is stored in that format.
 
 ## GPU
 

@@ -254,7 +254,7 @@ fn cell(w:u32,c:u32)->vec3<u32>{let i=w*CELLS+c;return vec3<u32>(src[3u*i],src[3
   }
 }`
 
-// ---- the current arithmetic codec (interval-codec.js), bit for bit ----------
+// ---- the reference arithmetic codec (arithmetic-interval-codec.js), bit for bit
 // Its state is 52-bit integers held in doubles; where it multiplies or
 // divides, JavaScript rounds the result to 53 significant bits (to nearest,
 // ties to even) before Math.floor. These integer routines do exactly that:

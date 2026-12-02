@@ -6,15 +6,17 @@ import {CELLS,cellsOf,packedOf} from './model.mjs'
 import * as ctx from './context-codec.mjs'
 import * as en from './enumerative.mjs'
 import * as blk from './block.mjs'
-import {winterWordBytes} from '../../../src/map/snow-season/annual-seasons.js?v=snow-levels-v2'
+import {winterWordBytes,seasonDays} from '../../../src/map/snow-season/annual-seasons.js?v=snow-levels-v2'
+import {ArithmeticIntervalCodec} from '../../../src/map/snow-season/arithmetic-interval-codec.js'
 import {packWinterWords,unpackWinterWords} from '../../../src/map/snow-season/packed-winter.js?v=snow-levels-v1'
 
 const bytesOf=p=>new Uint8Array(p.buffer,p.byteOffset,p.byteLength)
-// AC (current codec): its words + a quality byte plane.
-const acBytes=winterWordBytes()
+// AC: the reference arithmetic codec's words + a quality byte plane.
+const acBytes=winterWordBytes(),acCodecs=new Map()
+const acCodec=year=>{const days=seasonDays(year)+1;if(!acCodecs.has(days))acCodecs.set(days,new ArithmeticIntervalCodec(5,days));return acCodecs.get(days)}
 const ac={
-  encode:(p,w)=>{const {data,quality}=unpackWinterWords(w.year,p);const out=new Uint8Array(data.length+quality.length);out.set(data);out.set(quality,data.length);return out},
-  decode:(b,w)=>packWinterWords(w.year,{data:b.subarray(0,CELLS*acBytes),quality:b.subarray(CELLS*acBytes)})
+  encode:(p,w)=>{const {data,quality}=unpackWinterWords(w.year,p,{codec:acCodec(w.year)});const out=new Uint8Array(data.length+quality.length);out.set(data);out.set(quality,data.length);return out},
+  decode:(b,w)=>packWinterWords(w.year,{data:b.subarray(0,CELLS*acBytes),quality:b.subarray(CELLS*acBytes)},{codec:acCodec(w.year)})
 }
 // planar: each field a u16 plane (the packed words transposed), quality bytes
 const planar={
@@ -24,7 +26,7 @@ const planar={
 export const FORMATS=[
   ['packed (current)',{encode:p=>bytesOf(p).slice(),decode:b=>new Uint32Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.length))}],
   ['planar u16 fields',planar],
-  ['AC f64 (current codec)',ac],
+  ['AC f64 (reference codec)',ac],
   ['enumerative u64 (integer AC)',en],
   ['block 8x8 (random access)',{encode:p=>blk.encode(p,{B:8}),decode:blk.decode}],
   ['block 4x4 (random access)',{encode:p=>blk.encode(p,{B:4}),decode:blk.decode}],

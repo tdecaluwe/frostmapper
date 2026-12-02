@@ -84,7 +84,7 @@ const SPECS={
   },
   'planar u16 fields':fixed(K.PLANAR_SEGMENT_BYTES,K.PLANAR_DECODE,K.PLANAR_ENCODE,()=>({
     bind:(i,o,P)=>({0:i,1:o,2:P}),bindEncode:(i,o,P)=>({0:i,1:o,2:P})})),
-  'AC f64 (current codec)':fixed(K.AC_SEGMENT_BYTES,K.AC_DECODE,K.AC_ENCODE,(gpu,{winters})=>{
+  'AC f64 (reference codec)':fixed(K.AC_SEGMENT_BYTES,K.AC_DECODE,K.AC_ENCODE,(gpu,{winters})=>{
     const params=gpu.buffer(Uint32Array.from(winters.flatMap(w=>{const c=yearCodec(w.year);if(c.bitLength!==64)throw new Error('Unexpected record length');return [c.days,c.tail]})))
     return {bind:(i,o,P)=>({0:i,1:o,2:params,3:P}),bindEncode:(i,o,P)=>({0:i,1:o,2:params,3:P})}
   }),

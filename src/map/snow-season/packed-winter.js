@@ -10,10 +10,11 @@
 // Reading one range is a shift or two. Winters are stored as these words,
 // deflate-compressed (levels.js).
 //
-// packWinterWords/unpackWinterWords convert from and to the arithmetic codec
-// words of interval-codec.js (8 bytes per cell for five depths), kept for
+// packWinterWords/unpackWinterWords convert from and to the interval codec's
+// records (interval-codec.js, 8 bytes per cell for five depths), kept for
 // reference: deflate on the packed words is both smaller and much faster to
-// read on real data.
+// read on real data. Another codec with the same interface can be given, such
+// as the reference arithmetic codec (arithmetic-interval-codec.js).
 import {yearCodec,winterWordBytes,SNOW_RANGES} from './annual-seasons.js?v=snow-levels-v2'
 
 const DAY_BITS=9,DAY_MASK=(1<<DAY_BITS)-1
@@ -57,9 +58,9 @@ export function packWinter({endpoints,quality},{cells=quality.length,ranges=SNOW
  return packed
 }
 
-/** {data: arithmetic codec words, quality} → Uint32Array (reference). */
-export function packWinterWords(year,{data,quality},{cells=quality.length,ranges=SNOW_RANGES}={}){
- const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),layout=winterLayout(ranges),packed=new Uint32Array(cells*layout.words)
+/** {data: interval codec records, quality} → Uint32Array (reference). */
+export function packWinterWords(year,{data,quality},{cells=quality.length,ranges=SNOW_RANGES,codec=yearCodec(year,ranges)}={}){
+ const bytes=winterWordBytes(ranges),layout=winterLayout(ranges),packed=new Uint32Array(cells*layout.words)
  if(codec.days>DAY_MASK+1)throw new RangeError('Winter too long for 9-bit days')
  const endpoints=new Uint16Array(2*ranges)
  for(let cell=0;cell<cells;cell++){
@@ -71,8 +72,8 @@ export function packWinterWords(year,{data,quality},{cells=quality.length,ranges
 }
 /** The codec words back: the same words and quality packWinterWords was
  * given (reference). */
-export function unpackWinterWords(year,packed,{ranges=SNOW_RANGES,cells=packed.length/winterLayout(ranges).words}={}){
- const codec=yearCodec(year,ranges),bytes=winterWordBytes(ranges),layout=winterLayout(ranges)
+export function unpackWinterWords(year,packed,{ranges=SNOW_RANGES,cells=packed.length/winterLayout(ranges).words,codec=yearCodec(year,ranges)}={}){
+ const bytes=winterWordBytes(ranges),layout=winterLayout(ranges)
  const data=new Uint8Array(cells*bytes),quality=new Uint8Array(cells),intervals=Array.from({length:ranges},()=>[0,0])
  for(let cell=0;cell<cells;cell++){
   const at=cell*layout.words
