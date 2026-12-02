@@ -4,9 +4,9 @@
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=mapterhorn-v2'
-import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-routing-v2'
+import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-climb-v1'
 import {isDirect} from './cost.js?v=route-collection-v1'
-import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-routing-v2'
+import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-climb-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15

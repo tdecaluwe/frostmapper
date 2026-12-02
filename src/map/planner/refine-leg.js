@@ -1,5 +1,5 @@
-import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=terrain-routing-v1'
-import {corridorProgress, directLeg} from './routing.js?v=terrain-routing-v2'
+import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=terrain-climb-v1'
+import {corridorProgress, directLeg} from './routing.js?v=terrain-climb-v1'
 
 const LOOK_AHEAD = 16
 const MAX_TRACE_STEPS = 1024

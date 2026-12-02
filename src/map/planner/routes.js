@@ -3,7 +3,7 @@
 // `legCosts`), a style, and the result last computed for them (paths, heights
 // and failed legs per leg, valid while `computedFor` matches).
 // RouteCollection holds them in order and reports every change.
-import {groundDistance} from './routing.js?v=terrain-routing-v2'
+import {groundDistance} from './routing.js?v=terrain-climb-v1'
 
 export const ROUTE_COLORS = ['#673ab7', '#b02a37', '#165dce', '#087b53', '#b05b00', '#ab286f', '#1f8a9e', '#6b7a1f']
 export const DASHES = {solid: undefined, dashed: [8, 6], dotted: [1, 5]}

@@ -83,3 +83,11 @@ test('a route plans each leg with its own weights; crow-fly legs are straight wi
  assert.deepEqual(offline.failed, [false, false])
  assert.ok(offline.heights.flat().every(h => h === null))
 })
+
+test('the terrain surcharge applies to the climb as well as the distance', async () => {
+ const {distanceCost} = await import('../src/map/planner/cost.js')
+ const cost = distanceCost({elevation: 10, track: 0, terrain: 0.5, traverse: false})
+ // 100 m with 5 m of height change: (100 + 10·5) on flat ground, all of it tripled by a surcharge of 2.
+ assert.equal(cost(100, 5, 0), 150)
+ assert.equal(cost(100, 5, 2), 450)
+})
