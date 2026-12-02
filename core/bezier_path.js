@@ -76,6 +76,11 @@ export class BezierPath {
     return p.length > 2 && p.at(-2) === p[0] && p.at(-1) === p[1]
   }
 
+  /** Every curve, as its own flat array (copies). */
+  *curves() {
+    for (let i = 0; i < this.count; i++) yield this.curve(i)
+  }
+
   /** Curve i, as its own flat array (a copy). */
   curve(i) {
     return this.points.slice(6 * i, 6 * i + 8)

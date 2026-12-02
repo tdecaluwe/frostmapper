@@ -1,5 +1,6 @@
 import {get} from 'ol/proj.js'
-import {ContourAtlas} from './contour-atlas-index.js?v=progressive-reproj-v1'
+import {ContourAtlas as ContourAtlasIndex} from './contour-atlas-index.js?v=progressive-reproj-v1'
+import {ContourAtlas} from '../../../geo/contour_atlas.js'
 import {BandMaskPlanner} from './band-mask.js?v=band-default-v1'
 import {scaleSampler,GROUND} from './scale-field.js?v=worker-atlas-v1'
 
@@ -15,7 +16,7 @@ export class ContourPlanner {
   this.cache=new Map();this.atlases=new Map();this.fields=new Map();this.cacheSize=cacheSize;this.maxDepth=maxDepth;this.planner=planner
  }
  register(id,data){
-  this.atlases.set(id,new ContourAtlas(data))
+  this.atlases.set(id,ContourAtlas.readable(data)?new ContourAtlas(data):new ContourAtlasIndex(data))
   // Anchor values come from the field the atlas was built from.
   const coordinate=data.coordinateProjection===data.source?'source':'target',pair=`${data.target}|${data.source}|${coordinate}`
   if(!this.fields.has(pair))this.fields.set(pair,scaleSampler(get(data.target),data.source===GROUND?GROUND:get(data.source),{coordinate}))

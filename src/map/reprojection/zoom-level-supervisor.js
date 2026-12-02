@@ -1,10 +1,15 @@
 import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=responsive-v7'
+import {AtlasPreparer} from './atlas_preparer.js'
+
+// Atlases come from the new tree (geo/contour_atlas.js); ?atlas=legacy builds
+// them with the previous engine, to compare the two.
+const LEGACY_ATLAS=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('atlas')==='legacy'
 
 // Owns projection-pair atlas lifecycles and announces each usable snapshot to
 // the contour planner. It also fixes band-to-source zoom mappings per target
 // zoom so panning cannot change a band’s translation.
 export class ZoomLevelSupervisor {
- constructor({planClient,onAtlasChange=()=>{},preparer=new ContourAtlasPreparer(),steps=4}={}){
+ constructor({planClient,onAtlasChange=()=>{},preparer=LEGACY_ATLAS?new ContourAtlasPreparer():new AtlasPreparer(),steps=4}={}){
   if(!Number.isInteger(steps)||steps<1)throw Error('Zoom-level steps must be a positive integer')
   this.planClient=planClient;this.onAtlasChange=onAtlasChange;this.preparer=preparer;this.steps=steps;this.entries=new Map()
  }

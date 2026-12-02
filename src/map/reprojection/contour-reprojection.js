@@ -6,6 +6,7 @@ import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=responsive-v7'
 import {BandTile} from './band-tile.js?v=responsive-v7'
 import {toSize} from 'ol/size.js'
+import {BezierPath} from '../../../core/bezier_path.js'
 
 // Contour reprojection: each reprojected target tile is assembled band by
 // band in target space (band-tile.js), planned with a target-coordinate
@@ -18,7 +19,7 @@ let atlasInfo=null
 function showAtlasInfo(entry){
  const data=entry.data;if(!data)return
  let curves=0,sum=0
- for(const path of data.paths)for(const curve of path.curves){curves++;for(let i=0;i<curve.length;i++)sum=(sum+Math.round(curve[i]*1e6)*(i+1))%1000000007}
+ for(const path of data.paths)for(const curve of path.curves??new BezierPath(path.points).curves()){curves++;for(let i=0;i<curve.length;i++)sum=(sum+Math.round(curve[i]*1e6)*(i+1))%1000000007}
  if(!atlasInfo){atlasInfo=document.createElement('pre');atlasInfo.style.cssText='position:fixed;left:4px;top:24px;z-index:9;margin:0;padding:3px 5px;background:#000c;color:#fff;font:10px/1.3 ui-monospace,monospace;pointer-events:none';document.body.append(atlasInfo)}
  const line=`${entry.coordinateProjection} ${entry.status} r${entry.revision}: ${data.paths.length} paths, ${curves} curves, #${sum}`
  const lines=(atlasInfo.textContent?atlasInfo.textContent.split('\n'):[]).filter(l=>!l.startsWith(entry.coordinateProjection+' '));lines.push(line);atlasInfo.textContent=lines.join('\n')

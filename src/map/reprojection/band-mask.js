@@ -57,7 +57,8 @@ export class BandMaskPlanner {
    const abcx=(abx+bcx)/2,abcy=(aby+bcy)/2,bcdx=(bcx+cdx)/2,bcdy=(bcy+cdy)/2,mx=(abcx+bcdx)/2,my=(abcy+bcdy)/2
    flatten(ax,ay,abx,aby,abcx,abcy,mx,my,step,oriented,depth+1);flatten(mx,my,bcdx,bcdy,cdx,cdy,dx,dy,step,oriented,depth+1)
   }
-  for(const {curve:c,step,oriented} of candidates)flatten(c[0]*sx+ox,c[1]*sy+oy,c[2]*sx+ox,c[3]*sy+oy,c[4]*sx+ox,c[5]*sy+oy,c[6]*sx+ox,c[7]*sy+oy,step,oriented?1:0,0)
+  // Atlases of the new tree orient every curve (no `oriented`).
+  for(const {curve:c,step,oriented=true} of candidates)flatten(c[0]*sx+ox,c[1]*sy+oy,c[2]*sx+ox,c[3]*sy+oy,c[4]*sx+ox,c[5]*sy+oy,c[6]*sx+ox,c[7]*sy+oy,step,oriented?1:0,0)
   const segments=this.segments
 
   // 2. Crossings of the anchor column (few; plain objects) and of every row's
