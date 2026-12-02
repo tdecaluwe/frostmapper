@@ -2,7 +2,7 @@
 // and its eight neighbours (padHeights), as a PNG. Downloads release the
 // worker (ctx.wait); jobs of neighbouring tiles share a worker (affinity), so
 // its elevation cache serves the tiles they have in common.
-import {SLOPE_HALO,padHeights,shadeSlope} from './slope.js?v=slope-halo-v1'
+import {SLOPE_HALO,padHeights,shadeSlope} from './slope.js?v=feature-smoothing-v1'
 import {elevation} from './elevation.js?v=mapterhorn-v2'
 
 const NEIGHBOURS=[-1,0,1].flatMap(dy=>[-1,0,1].map(dx=>[dx,dy]))

@@ -1,3 +1,4 @@
+import {smoothHeights,smoothingMargin} from './smoothing.js?v=feature-smoothing-v1'
 // HSV: blue-green (165°) to purple (285°), decreasing hue via green/yellow/red.
 export const SLOPE_BANDS=Array.from({length:7},(_,i)=>{
  const hue=(165-i*40+360)%360,saturation=.9,value=.9,c=value*saturation
@@ -19,32 +20,52 @@ export function slopeDegrees(left,right,up,down,spacing){
 // Elevation tile with a halo of `halo` pixels from its eight neighbours
 // ([nw,n,ne,w,centre,e,sw,s,se], row-major), as one (256+2·halo)² grid, so
 // adjacent tiles calculate the same derivatives and smoothing near the edges.
-export function padHeights(tiles,halo=1){
- if(tiles.length!==9||halo<0||halo>256)throw Error('padHeights: nine tiles and a halo of at most 256')
- const size=256+2*halo,out=new Float32Array(size*size)
+// A missing neighbour (null) repeats the centre tile's nearest edge pixels.
+export function padHeights(tiles,halo=SLOPE_HALO){
+ if(tiles.length!==9||!tiles[4]||halo<0||halo>256)throw Error('padHeights: nine tiles (the centre present) and a halo of at most 256')
+ const size=256+2*halo,out=new Float32Array(size*size),centre=tiles[4]
+ const clamp=v=>v<0?0:v>255?255:v
  for(let y=0;y<size;y++){
   const sy=y-halo,ty=sy<0?0:sy<256?1:2,row=(sy+256)%256*256,o=y*size
-  const [west,centre,east]=[tiles[ty*3],tiles[ty*3+1],tiles[ty*3+2]]
-  if(halo)out.set(west.subarray(row+256-halo,row+256),o)
-  out.set(centre.subarray(row,row+256),o+halo)
-  if(halo)out.set(east.subarray(row,row+halo),o+halo+256)
+  for(let tx=0;tx<3;tx++){
+   const from=tx?tx===1?0:0:256-halo,to=tx===1?256:tx?halo:256,at=o+(tx?tx===1?halo:halo+256:0)
+   if(to<=from)continue
+   const tile=tiles[ty*3+tx]
+   if(tile)out.set(tile.subarray(row+from,row+to),at)
+   else{const cy=clamp(sy)*256;for(let i=from;i<to;i++)out[at+i-from]=centre[cy+clamp(i+(tx-1)*256)]}
+  }
  }
  return out
 }
-export const SLOPE_HALO=1
-// `heights`: padHeights(…, SLOPE_HALO) of elevation tile row `tileY` at zoom z.
-export function shadeSlope(heights,z,tileY){
- const output=new Uint8ClampedArray(256*256*4),stride=256+2*SLOPE_HALO
+// Halo for feature-preserving smoothing (smoothing.js) and the Horn
+// gradient of the smoothed heights.
+export const SLOPE_HALO=smoothingMargin()+1
+const rowSpacing=(z,tileY,size,halo)=>Float32Array.from({length:size},(_,y)=>groundSpacing(z,tileY*256+y-halo))
+/** Smoothed heights and slope (tangent, rise over run) of a 256×256
+ * elevation tile row `tileY` at zoom z, from padHeights(…, SLOPE_HALO). */
+export function slopeField(padded,z,tileY){
+ const halo=SLOPE_HALO,n=256+2*halo,spacing=rowSpacing(z,tileY,n,halo)
+ const smoothed=smoothHeights(padded,n,spacing),heights=new Float32Array(65536),grades=new Float32Array(65536)
  for(let y=0;y<256;y++){
-  const spacing=groundSpacing(z,tileY*256+y)
+  const scale=1/(8*spacing[y+halo])
   for(let x=0;x<256;x++){
-   const i=y*256+x,c=(y+SLOPE_HALO)*stride+x+SLOPE_HALO
-   const left=heights[c-1],right=heights[c+1],up=heights[c-stride],down=heights[c+stride]
-   if(![left,right,up,down].every(Number.isFinite))continue
-   const band=slopeBand(slopeDegrees(left,right,up,down,spacing))
-   if(band<0)continue
-   output.set(SLOPE_BANDS[band].color,i*4);output[i*4+3]=255
+   const c=(y+halo)*n+x+halo,i=y*256+x
+   const a=smoothed[c-n-1],b=smoothed[c-n],d=smoothed[c-n+1],l=smoothed[c-1],r=smoothed[c+1],e=smoothed[c+n-1],f=smoothed[c+n],g=smoothed[c+n+1]
+   heights[i]=smoothed[c]
+   grades[i]=Math.hypot((d+2*r+g)-(a+2*l+e),(e+2*f+g)-(a+2*b+d))*scale
   }
+ }
+ return {heights,grades}
+}
+export function bandColors(grades){
+ const output=new Uint8ClampedArray(grades.length*4)
+ for(let i=0;i<grades.length;i++){
+  const grade=grades[i];if(!(grade>=0))continue
+  const band=slopeBand(Math.atan(grade)*180/Math.PI)
+  if(band<0)continue
+  output.set(SLOPE_BANDS[band].color,i*4);output[i*4+3]=255
  }
  return output
 }
+// Band colours (RGBA) of an elevation tile from padHeights(…, SLOPE_HALO).
+export function shadeSlope(padded,z,tileY){return bandColors(slopeField(padded,z,tileY).grades)}

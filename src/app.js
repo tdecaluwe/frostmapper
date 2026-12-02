@@ -62,7 +62,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=terrain-climb-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=slope-halo-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=feature-smoothing-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=idle-cache-v3'
 addWinterSunLayer(map,contourReprojection)
