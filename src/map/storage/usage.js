@@ -1,4 +1,4 @@
-import {usageOf} from '../../tiles/stores.js?v=tile-owners-v1'
+import {usageOf} from '../../tiles/stores.js?v=computed-tiles-v1'
 /** Saved payload sizes, not the browser's private database/index allocation. */
 export function savedDataBytes(entry){
  const data=entry?.payload?.data

@@ -84,4 +84,21 @@ await test('the tile graph reuses IndexedDB records across sessions and recomput
  await second.root.putTile('a/1',10)
  const third=session();assert.equal(await third.sum.fetchTile('a'),14);assert.equal(third.sum.computed,1)
 })
+await test('putMany writes a batch with owners, counts toward pruning, and matches MemoryStore',async()=>{
+ const indexed=store(memoryIndexedDB(),'computed',{maximum:3}),memory=new MemoryStore({maximum:3,now:()=>++clock})
+ for(const s of [indexed,memory]){
+  await s.putMany([1,2].map(i=>({key:`slope/1/0/${i}`,version:'v1',value:`png${i}`,bytes:10})),{owner:'Steepness'})
+  assert.deepEqual(plain(await s.get('slope/1/0/2')),{version:'v1',value:'png2',bytes:10})
+  assert.ok('Steepness' in (await s.get('slope/1/0/1')).owners)
+  // A second owner joins an existing record.
+  await s.putMany([{key:'slope/1/0/1',version:'v1',value:'png1',bytes:10}],{owner:'Other'})
+  assert.deepEqual(Object.keys((await s.get('slope/1/0/1')).owners).sort(),['Other','Steepness'])
+  // Over an owner's limit (the store's maximum without a policy): pruning,
+  // every 32 writes, keeps that owner's most recent ones.
+  await s.putMany(Array.from({length:40},(_,i)=>({key:`sun/2/0/${i}`,version:'v1',value:'x',bytes:1})),{owner:'Sun'})
+  const usage=await s.usage()
+  assert.equal(usage.owners.Sun.entries,3);assert.equal(usage.owners.Steepness.entries,2);assert.equal(usage.entries,5)
+  // (A batch shares one time: which of its records stay is not defined.)
+ }
+})
 console.log(JSON.stringify({passed:tests},null,1))

@@ -5,17 +5,18 @@ import {transform} from 'ol/proj.js'
 import {calculateSourceResolution} from 'ol/reproj.js'
 import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=idle-cache-v3'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=computed-tiles-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=mapterhorn-v2'
-import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=computed-tiles-v1'
+import {computedTiles} from '../terrain/computed-tiles.js?v=computed-tiles-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=computed-tiles-v1'
 import {ELEVATION_ATTRIBUTION} from '../terrain/elevation.js?v=mapterhorn-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 
 const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=mapterhorn-v2',import.meta.url).href
 import {SUN_BANDS} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
 import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-detail-v1'
-import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=mapterhorn-v2'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=computed-tiles-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
@@ -56,9 +57,11 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
   status.textContent=error.message
  }
  const errorStatus=error=>{status.textContent='Terrain unavailable: '+error}
+ // Computed tiles the memory cache drops are kept in IndexedDB (computed-tiles.js).
+ const stored=requiresGpu?null:computedTiles()
  const tiles=requiresGpu?seasonalTiles(unavailable,errorStatus):
   // Few at once: each job holds its tile's ray plan until its terrain arrives.
-  new TerrainTiles({job:WINTER_SUN_JOB,owner:name,affinity:(z,x,y)=>`winter-sun/${z}/${x>>2}/${y>>2}`,concurrency:4,onError:errorStatus})
+  new TerrainTiles({job:WINTER_SUN_JOB,owner:name,stored,kind:id,affinity:(z,x,y)=>`winter-sun/${z}/${x>>2}/${y>>2}`,concurrency:4,onError:errorStatus})
  const source=new (ZoomBandSource(XYZ))({
   projection:'EPSG:3857',url:`${id}://{z}/{x}/{y}`,maxZoom:14,wrapX:true,transition:0,interpolate:requiresGpu,
   tileLoadFunction:tile=>tiles.load(tile),
@@ -67,7 +70,7 @@ function addSunLayer(map,contourReprojection,{id,name,bands,note,requiresGpu=fal
  source.configureZoomBands(contourReprojection)
  const elevationLevel=elevationTiles(workerPool())
  elevationLevel.setPolicy(name,{maximum:600})
- const layer=new TileLayer({properties:{storageLabel:name,storageLevels:[elevationLevel]},source,visible:false,opacity:requiresGpu?1:.65,zIndex:9,preload:0,cacheSize:256})
+ const layer=new TileLayer({properties:{storageLabel:name,storageLevels:stored?[elevationLevel,stored]:[elevationLevel]},source,visible:false,opacity:requiresGpu?1:.65,zIndex:9,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{
   if(toggle.disabled)return

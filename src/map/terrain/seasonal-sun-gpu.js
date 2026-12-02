@@ -1,5 +1,5 @@
 import {createElevationLoader} from './elevation.js?v=mapterhorn-v2'
-import {elevationTiles} from './elevation-level.js?v=mapterhorn-v2'
+import {elevationTiles} from './elevation-level.js?v=computed-tiles-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {EARTH_RADIUS} from './winter-sun.js?v=seasonal-sun-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-detail-v1'

@@ -1,7 +1,7 @@
 import Zoom from 'ol/control/Zoom.js'
 import Rotate from 'ol/control/Rotate.js'
 import Attribution from 'ol/control/Attribution.js'
-import {StorageUsageControl} from './storage-usage.js?v=mapterhorn-v2'
+import {StorageUsageControl} from './storage-usage.js?v=computed-tiles-v1'
 import {attachLayerMenus} from './layer-menus.js?v=layer-menus-v1'
 import {GeolocateControl} from './geolocate.js?v=geolocate-v1'
 

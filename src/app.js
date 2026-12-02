@@ -2,18 +2,18 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=mapterhorn-v2'
+import {attachNavigation} from './map/controls/navigation.js?v=computed-tiles-v1'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=idle-cache-v3'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=computed-tiles-v1'
 import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=responsive-v7'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
-import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=idle-cache-v3'
+import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=computed-tiles-v1'
 import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
 // Tiles hidden under opaque national layers are skipped; ?occlusion=0 draws everything.
 tileOcclusion.enabled=new URL(location.href).searchParams.get('occlusion')!=='0'
@@ -32,13 +32,13 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=idle-cache-v3'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=computed-tiles-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=idle-cache-v3'
+import {france} from './map/layers/national.js?v=computed-tiles-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=idle-cache-v3'
+import {norway} from './map/layers/national.js?v=computed-tiles-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
-import {belgium} from './map/layers/national.js?v=idle-cache-v3'
+import {belgium} from './map/layers/national.js?v=computed-tiles-v1'
 nationalLayer(map,{name:'Belgium',border:'be',source:belgium,contourReprojection})
 
 // Projections that cannot show the current location are greyed out.
@@ -59,12 +59,12 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=mapterhorn-v2'
+import {RoutePlanner} from './map/planner/editor.js?v=computed-tiles-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=idle-cache-v3'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=computed-tiles-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=idle-cache-v3'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=computed-tiles-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
@@ -74,7 +74,7 @@ addDistortionLayer(map)
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=responsive-v7'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=idle-cache-v3'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=computed-tiles-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=responsive-v7'

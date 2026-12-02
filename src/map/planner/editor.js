@@ -22,7 +22,7 @@ import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint,
 import {RouteList} from './route-list.js?v=route-collection-v3'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-collection-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
+import {elevationTiles} from '../terrain/elevation-level.js?v=computed-tiles-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
 
 // Route planning's storage: the elevation tiles its jobs use (owner

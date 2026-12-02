@@ -5,7 +5,7 @@
 // and the total counts every tile once. Tiles stored before owners were
 // recorded (anonymous) count for every layer reaching their level.
 import {reachableLevels} from '../../tiles/graph.js?v=responsive-v7'
-import {ANONYMOUS} from '../../tiles/stores.js?v=tile-owners-v1'
+import {ANONYMOUS} from '../../tiles/stores.js?v=computed-tiles-v1'
 
 /** The levels to read: those in IndexedDB as {level, location}; others
  * (memory stores) report their own usage. */

@@ -38,18 +38,35 @@ export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
 // zooming out over levels seen before (on an iPhone with three data layers,
 // 96 MB against 16 MB: pinch-out 5-7 s instead of 9-12 s with half the image
 // requests, switching back 0.1-0.3 s instead of 1.2-1.4 s). Steepness and
-// sun tiles are not stored, so a dropped one is computed again. 64 MB by
-// default; ?idleMB=<n> overrides it.
-const IDLE_BYTES=(Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleMB'))||64)*1024*1024
-const IDLE_MAX_TILES=4096,DEFAULT_TILE_BYTES=256*256*4
+// sun tiles are computed: one this cache drops is written to IndexedDB
+// (tile.spill, terrain/computed-tiles.js), the cache's second tier, and read
+// from there next time instead of computed again. 32 MB by default
+// (?idleMB=<n> overrides it); once over, the oldest tiles go in a batch of
+// about 4 MB, their spills in one transaction per store.
+const IDLE_BYTES=(Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleMB'))||32)*1024*1024
+const IDLE_BATCH=4*1024*1024,IDLE_MAX_TILES=4096,DEFAULT_TILE_BYTES=256*256*4
 const idlePool={entries:new Map(),bytes:0}
+// Writes dropped tiles' spills ({store, owner, key, version, value, bytes}),
+// one batch per store and owner.
+function spill(tiles){
+ const batches=new Map()
+ for(const tile of tiles){
+  let item=null;try{item=tile.spill?.()}catch{};if(!item)continue
+  let batch=batches.get(item.store);if(!batch){batch=new Map();batches.set(item.store,batch)}
+  const list=batch.get(item.owner)??[];list.push(item);batch.set(item.owner,list)
+ }
+ for(const [store,byOwner] of batches)for(const [owner,items] of byOwner)store.putMany(items,{owner}).catch(()=>{})
+}
 const imageBytes=tile=>{const image=tile.getImage?.(),w=image?.naturalWidth||image?.width,h=image?.naturalHeight||image?.height;return w&&h?w*h*4:tile.getState()===TileState.LOADED?DEFAULT_TILE_BYTES:0}
 function idleAdd(owner,key,entry){
  const bytes=imageBytes(entry.tile);idlePool.entries.set(entry,{owner,key,bytes});idlePool.bytes+=bytes
+ if(idlePool.bytes<=IDLE_BYTES&&idlePool.entries.size<=IDLE_MAX_TILES)return
+ const dropped=[]
  for(const [oldest,item] of idlePool.entries){
-  if(idlePool.bytes<=IDLE_BYTES&&idlePool.entries.size<=IDLE_MAX_TILES)break
-  item.owner.evict(item.key,oldest)
+  if(idlePool.bytes<=IDLE_BYTES-IDLE_BATCH&&idlePool.entries.size<=IDLE_MAX_TILES)break
+  dropped.push(oldest.tile);item.owner.evict(item.key,oldest)
  }
+ spill(dropped)
 }
 function idleRemove(entry){const item=idlePool.entries.get(entry);if(item){idlePool.bytes-=item.bytes;idlePool.entries.delete(entry)}}
 const SHARED=Symbol('shared source tile')

@@ -28,6 +28,8 @@ class Ownership{
   this.touches.get(key).add(owner)
   if(!this.timer){this.timer=setTimeout(()=>{this.timer=null;this.flushStore().catch(()=>{})},this.touchMs);this.timer.unref?.()}
  }
+ /** Counts `n` writes; whether a prune is due (every PRUNE_EVERY writes). */
+ async wrote(n){if(!this.limited())return false;const before=this.writes;this.writes+=n;return Math.floor(before/PRUNE_EVERY)!==Math.floor(this.writes/PRUNE_EVERY)}
  takeTouches(){const touches=this.touches;this.touches=new Map();clearTimeout(this.timer);this.timer=null;return touches}
  // The records to change so each owner keeps at most its limit: [{id, owners}]
  // (owners null: delete), from [{id, owners}].
@@ -57,6 +59,12 @@ export class MemoryStore{
   const time=this.ownership.now()
   this.records.set(key,{...record,owners:withOwners(this.records.get(key)?.owners,ownerList(owner),time)})
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
+ }
+ /** Stores several records ([{key, version, value, bytes}]) at once. */
+ async putMany(entries,{owner}={}){
+  const time=this.ownership.now(),list=ownerList(owner)
+  for(const {key,...record} of entries)this.records.set(key,{...record,owners:withOwners(this.records.get(key)?.owners,list,time)})
+  if(await this.ownership.wrote(entries.length))await this.prune()
  }
  touch(key,owner){this.ownership.touch(key,owner)}
  async flush(){
@@ -150,6 +158,18 @@ export class IndexedDBStore{
    request.onsuccess=()=>store.put({id:this.id(key),version,value,bytes,owners:withOwners(request.result?.owners,list,time)})
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
+ }
+ /** Stores several records ([{key, version, value, bytes}]) in one transaction. */
+ async putMany(entries,{owner}={}){
+  if(!entries.length)return
+  const time=this.ownership.now(),list=ownerList(owner)
+  await this.transaction('readwrite',store=>{
+   for(const {key,version,value,bytes} of entries){
+    const id=this.id(key),request=store.get(id)
+    request.onsuccess=()=>store.put({id,version,value,bytes,owners:withOwners(request.result?.owners,list,time)})
+   }
+  })
+  if(await this.ownership.wrote(entries.length))await this.prune()
  }
  touch(key,owner){this.ownership.touch(key,owner)}
  /** Writes the batched touches. */
