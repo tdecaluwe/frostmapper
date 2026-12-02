@@ -5,7 +5,8 @@
 import * as K from './gpu-codecs-wgsl.mjs'
 import {FORMATS} from './cpu-core.mjs'
 import * as en from './enumerative.mjs'
-import {yearCodec} from '../../../src/map/snow-season/annual-seasons.js?v=snow-levels-v2'
+import {seasonDays} from '../../../src/map/snow-season/annual-seasons.js?v=snow-levels-v2'
+import {ArithmeticIntervalCodec} from '../../../src/map/snow-season/arithmetic-interval-codec.js'
 const CELLS=12321,N=111
 
 class Gpu{
@@ -85,7 +86,7 @@ const SPECS={
   'planar u16 fields':fixed(K.PLANAR_SEGMENT_BYTES,K.PLANAR_DECODE,K.PLANAR_ENCODE,()=>({
     bind:(i,o,P)=>({0:i,1:o,2:P}),bindEncode:(i,o,P)=>({0:i,1:o,2:P})})),
   'AC f64 (reference codec)':fixed(K.AC_SEGMENT_BYTES,K.AC_DECODE,K.AC_ENCODE,(gpu,{winters})=>{
-    const params=gpu.buffer(Uint32Array.from(winters.flatMap(w=>{const c=yearCodec(w.year);if(c.bitLength!==64)throw new Error('Unexpected record length');return [c.days,c.tail]})))
+    const params=gpu.buffer(Uint32Array.from(winters.flatMap(w=>{const c=new ArithmeticIntervalCodec(5,seasonDays(w.year)+1);if(c.bitLength!==64)throw new Error('Unexpected record length');return [c.days,c.tail]})))
     return {bind:(i,o,P)=>({0:i,1:o,2:params,3:P}),bindEncode:(i,o,P)=>({0:i,1:o,2:params,3:P})}
   }),
   'enumerative u64 (integer AC)':fixed(K.ENUM_SEGMENT_BYTES,K.ENUM_DECODE,K.ENUM_ENCODE,gpu=>{
