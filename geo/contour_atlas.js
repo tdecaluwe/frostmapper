@@ -317,22 +317,7 @@ class FieldContourBuilder {
     if (!finite(highestZoom) || highestZoom < 0) throw Error('Invalid highest supported zoom')
     minZoom = Math.max(minZoom, -highestZoom)
     maxZoom = Math.min(maxZoom, highestZoom)
-    if (extent.length !== 4 || !extent.every(finite) || !(extent[2] > extent[0] && extent[3] > extent[1])) throw Error('Invalid field or extent')
-    if (!finite(tolerance) || tolerance <= 0 || !Number.isInteger(steps) || steps < 1 || !finite(minZoom) || !finite(maxZoom) || minZoom > maxZoom) throw Error('Invalid logarithmic ladder')
-    if (!Number.isInteger(maxNodes) || maxNodes < 5 || !Number.isInteger(maxVertices) || maxVertices < 16 || !Number.isInteger(cacheSize) || cacheSize < 16 || (cacheSize & (cacheSize - 1))) throw Error('Invalid workspace capacity')
-    if (!Number.isInteger(rootIterations) || rootIterations < 0 || rootIterations > 64 || !passes.length || passes.some(p => !Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 25
-      || !Number.isInteger(p.minimumDepth) || p.minimumDepth < 0 || p.minimumDepth > p.maxDepth || !Number.isInteger(p.boundaryDepth) || p.boundaryDepth < 0 || p.boundaryDepth > p.maxDepth
-      || !((p.tolerance ?? (p.toleranceMultiplier ?? 1)) > 0) || !finite(p.tolerance ?? (p.toleranceMultiplier ?? 1)))) throw Error('Invalid refinement schedule')
-    for (const p of passes) {
-      if (p.visibilityZoomOffset !== undefined && (!finite(p.visibilityZoomOffset) || p.visibilityZoomOffset < 0)) throw Error('Invalid visibility zoom offset')
-      for (const key of ['fitTolerance', 'fitToleranceMultiplier', 'meshTolerance']) if (p[key] !== undefined && (!finite(p[key]) || p[key] <= 0)) throw Error('Invalid pass accuracy')
-      for (const key of ['sampleBudget', 'componentSampleBudget', 'levelStride']) if (p[key] !== undefined && (!Number.isSafeInteger(p[key]) || p[key] < 1)) throw Error('Invalid pass work limit')
-      if (p.rootIterations !== undefined && (!Number.isInteger(p.rootIterations) || p.rootIterations < 0 || p.rootIterations > 64)) throw Error('Invalid pass root iterations')
-      if (p.extrema !== undefined && typeof p.extrema !== 'boolean') throw Error('Invalid pass extrema option')
-      if (p.onBudget !== undefined && !['stop', 'continue'].includes(p.onBudget)) throw Error('Invalid pass budget policy')
-    }
-    if (!Number.isInteger(maxPathVertices) || maxPathVertices < 4 || maxPathVertices > maxVertices) throw Error('Invalid path workspace capacity')
-    for (const n of [maxSamplesPerPass, maxSamplesPerComponent, maxOutputCurves, maxExtremumSeeds, maxLevels]) if (!Number.isSafeInteger(n) || n < 1) throw Error('Invalid work limit')
+    FieldContourBuilder.#validate({extent, tolerance, steps, minZoom, maxZoom, maxNodes, maxVertices, cacheSize, rootIterations, passes, maxPathVertices, limits: [maxSamplesPerPass, maxSamplesPerComponent, maxOutputCurves, maxExtremumSeeds, maxLevels]})
     Object.assign(this, {maxSamplesPerPass, maxSamplesPerComponent, maxOutputCurves, maxPathVertices, rootIterations, extrema: !!extrema})
     this.visibility = new ContourVisibility({extent, highestZoom, minPatchPixels, ...visibility})
     this.extent = extent.slice()
@@ -361,6 +346,26 @@ class FieldContourBuilder {
     this.#descriptor = descriptor
     this.#meta = meta
     this.#context = context
+  }
+
+  // Throws on invalid options.
+  static #validate({extent, tolerance, steps, minZoom, maxZoom, maxNodes, maxVertices, cacheSize, rootIterations, passes, maxPathVertices, limits}) {
+    if (extent.length !== 4 || !extent.every(finite) || !(extent[2] > extent[0] && extent[3] > extent[1])) throw Error('Invalid field or extent')
+    if (!finite(tolerance) || tolerance <= 0 || !Number.isInteger(steps) || steps < 1 || !finite(minZoom) || !finite(maxZoom) || minZoom > maxZoom) throw Error('Invalid logarithmic ladder')
+    if (!Number.isInteger(maxNodes) || maxNodes < 5 || !Number.isInteger(maxVertices) || maxVertices < 16 || !Number.isInteger(cacheSize) || cacheSize < 16 || (cacheSize & (cacheSize - 1))) throw Error('Invalid workspace capacity')
+    if (!Number.isInteger(rootIterations) || rootIterations < 0 || rootIterations > 64 || !passes.length || passes.some(p => !Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 25
+      || !Number.isInteger(p.minimumDepth) || p.minimumDepth < 0 || p.minimumDepth > p.maxDepth || !Number.isInteger(p.boundaryDepth) || p.boundaryDepth < 0 || p.boundaryDepth > p.maxDepth
+      || !((p.tolerance ?? (p.toleranceMultiplier ?? 1)) > 0) || !finite(p.tolerance ?? (p.toleranceMultiplier ?? 1)))) throw Error('Invalid refinement schedule')
+    for (const p of passes) {
+      if (p.visibilityZoomOffset !== undefined && (!finite(p.visibilityZoomOffset) || p.visibilityZoomOffset < 0)) throw Error('Invalid visibility zoom offset')
+      for (const key of ['fitTolerance', 'fitToleranceMultiplier', 'meshTolerance']) if (p[key] !== undefined && (!finite(p[key]) || p[key] <= 0)) throw Error('Invalid pass accuracy')
+      for (const key of ['sampleBudget', 'componentSampleBudget', 'levelStride']) if (p[key] !== undefined && (!Number.isSafeInteger(p[key]) || p[key] < 1)) throw Error('Invalid pass work limit')
+      if (p.rootIterations !== undefined && (!Number.isInteger(p.rootIterations) || p.rootIterations < 0 || p.rootIterations > 64)) throw Error('Invalid pass root iterations')
+      if (p.extrema !== undefined && typeof p.extrema !== 'boolean') throw Error('Invalid pass extrema option')
+      if (p.onBudget !== undefined && !['stop', 'continue'].includes(p.onBudget)) throw Error('Invalid pass budget policy')
+    }
+    if (!Number.isInteger(maxPathVertices) || maxPathVertices < 4 || maxPathVertices > maxVertices) throw Error('Invalid path workspace capacity')
+    for (const n of limits) if (!Number.isSafeInteger(n) || n < 1) throw Error('Invalid work limit')
   }
 
   /** Yields one ContourAtlas per stage; the last one has `complete` set. */
@@ -574,21 +579,12 @@ class FieldContourBuilder {
       if (result.omitted) { this.stats.omittedLevels++; continue }
       const step = result.step
       let levelPaths = result.paths
-      const previous = previousLevels.get(step), target = this.#fittingTolerance
       // Keep a previously published complete level if discovery regresses and
       // its geometry still meets the NEW pass's sampled accuracy requirement.
+      const previous = previousLevels.get(step)
       if (previous && previous.length > levelPaths.length) {
-        let valid = true, worst = 0
-        outer: for (const p of previous) for (const c of p.curves) for (let j = 0; j <= 16; j++) {
-          const error = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - step / this.steps)
-          if (!finite(error) || error > target) { valid = false; break outer }
-          worst = Math.max(worst, error)
-        }
-        if (valid && this.visibility.enabled) for (const p of previous) {
-          const samples = (function* () { for (const c of p.curves) for (let j = 0; j <= 16; j++) yield BezierCurve.point(c, j / 16) })()
-          if (!this.#visible(samples, step / this.steps)) { valid = false; break }
-        }
-        if (valid) {
+        const worst = this.#reusable(previous, step / this.steps)
+        if (worst !== null) {
           levelPaths = previous
           this.stats.reusedLevels++
           this.stats.maxSampledError = Math.max(this.stats.maxSampledError, worst)
@@ -601,18 +597,9 @@ class FieldContourBuilder {
     }
     // A pass interrupted by a work limit never replaces a previous publication.
     const retained = !!reason && !!this.data
-    const v = this.visibility
-    const quality = {
-      certified: false, minScale: this.minStep / this.steps, minPatchPixels: v.minPatchPixels, visibilityPruning: 'sampled-envelope',
-      visibilityHighestZoom: v.highestZoom, visibilityZoomOffset: v.zoomOffset, effectiveVisibilityHighestZoom: Math.max(0, v.highestZoom - v.zoomOffset),
-      visibilityMetric: 'target-axis-span', unknownVisibilityComponents: this.stats.unknownVisibilityComponents, discovery: 'stencil-and-local-extremum-search',
-      requestedTolerance: this.tolerance, sampledAcceptanceTolerance: this.#fittingTolerance, levelStride: pass.levelStride ?? 1, stage: pass.stage,
-      sampledMaxError: this.stats.maxSampledError, reusedLevels: this.stats.reusedLevels, omittedComponents: this.stats.omittedComponents,
-      omittedLevels: this.stats.omittedLevels, discoveryLimited: !!this.stats.omittedExtremumSeeds, termination: reason || 'pass-complete',
-    }
     const data = retained ? this.data : {
       version: 3, orientation: 'high-left', extent: this.extent.slice(), steps: this.steps, minStep: this.minStep, maxStep: this.maxStep,
-      periodicX: this.periodicX, quality, paths: meshReady ? paths : [],
+      periodicX: this.periodicX, quality: this.#quality(pass, reason), paths: meshReady ? paths : [],
     }
     this.data = data
     this.pass++
@@ -623,6 +610,37 @@ class FieldContourBuilder {
     if (this.complete) this.#release()
     data.curveFitting = {method: 'adaptive-implicit', continuity: 'G1', tolerance: data.quality.sampledAcceptanceTolerance, certified: false}
     return {stage: pass.stage, atlas: data, done: this.complete, stats}
+  }
+
+  // The largest field error sampled along a previous pass's paths of
+  // `level`, or null when they no longer meet the pass's tolerance or
+  // visibility.
+  #reusable(paths, level) {
+    const target = this.#fittingTolerance
+    let worst = 0
+    for (const p of paths) for (const c of p.curves) for (let j = 0; j <= 16; j++) {
+      const error = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - level)
+      if (!finite(error) || error > target) return null
+      worst = Math.max(worst, error)
+    }
+    if (this.visibility.enabled) for (const p of paths) {
+      const samples = (function* () { for (const c of p.curves) for (let j = 0; j <= 16; j++) yield BezierCurve.point(c, j / 16) })()
+      if (!this.#visible(samples, level)) return null
+    }
+    return worst
+  }
+
+  // How a pass's atlas was built, published with it.
+  #quality(pass, reason) {
+    const v = this.visibility, stats = this.stats
+    return {
+      certified: false, minScale: this.minStep / this.steps, minPatchPixels: v.minPatchPixels, visibilityPruning: 'sampled-envelope',
+      visibilityHighestZoom: v.highestZoom, visibilityZoomOffset: v.zoomOffset, effectiveVisibilityHighestZoom: Math.max(0, v.highestZoom - v.zoomOffset),
+      visibilityMetric: 'target-axis-span', unknownVisibilityComponents: stats.unknownVisibilityComponents, discovery: 'stencil-and-local-extremum-search',
+      requestedTolerance: this.tolerance, sampledAcceptanceTolerance: this.#fittingTolerance, levelStride: pass.levelStride ?? 1, stage: pass.stage,
+      sampledMaxError: stats.maxSampledError, reusedLevels: stats.reusedLevels, omittedComponents: stats.omittedComponents,
+      omittedLevels: stats.omittedLevels, discoveryLimited: !!stats.omittedExtremumSeeds, termination: reason || 'pass-complete',
+    }
   }
 
   // --- Field ------------------------------------------------------------
@@ -724,105 +742,127 @@ class FieldContourBuilder {
   // Searches are kept across passes (null: searched, none found). A seed's
   // id is stable, so cached boundary cuts keyed by it stay valid.
   #findExtrema(pass) {
-    const {steps, minStep, maxStep, N} = this, mesh = this.#mesh
-    const omit = () => { this.stats.omittedExtremumSeeds = (this.stats.omittedExtremumSeeds || 0) + 1 }
-    const create = point => {
-      const seed = mesh.addSeed(point)
-      if (!seed) omit()
-      return seed
-    }
-    const golden = (p, q, sign) => {
-      const f = t => this.#direct((p[0] + t * (q[0] - p[0])) / N, (p[1] + t * (q[1] - p[1])) / N)
-      let a = 0, b = 1, c = b - (b - a) * GOLDEN, d = a + (b - a) * GOLDEN, fc = f(c), fd = f(d)
-      for (let i = 0; i < 24; i++) {
-        if ((sign === 1 && Math.min(fc, fd) < minStep / steps - .001 / steps) || (sign === -1 && Math.max(fc, fd) > maxStep / steps + .001 / steps)) {
-          this.stats.scaleStoppedSearches++
-          break
-        }
-        if (sign === 1 && this.visibility.enabled && i % 4 === 0 && finite(fc) && finite(fd)) {
-          const region = []
-          for (let j = 0; j <= 4; j++) {
-            const t = a + (b - a) * j / 4
-            region.push([(p[0] + t * (q[0] - p[0])) / N, (p[1] + t * (q[1] - p[1])) / N])
-          }
-          if (!this.#visible(region, Math.min(fc, fd), this.visibility.discoverySafety)) {
-            this.stats.visibilityStoppedSearches++
-            break
-          }
-        }
-        if (sign * fc < sign * fd) { b = d; d = c; fd = fc; c = b - (b - a) * GOLDEN; fc = f(c) }
-        else { a = c; c = d; fc = fd; d = a + (b - a) * GOLDEN; fd = f(d) }
-      }
-      const t = sign * fc < sign * fd ? c : d, value = sign * fc < sign * fd ? fc : fd
-      return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), value]
-    }
+    const {steps, N} = this, mesh = this.#mesh
     mesh.walk((node, x, y, size, depth) => {
-      if (mesh.seedsFull) { omit(); return false }
+      if (mesh.seedsFull) { this.#omitSeed(); return false }
       if (!mesh.isLeaf(node)) return true
-      const h = size / 2
       if (this.visibility.enabled) {
-        const values = [this.#value(x, y), this.#value(x + size, y), this.#value(x, y + size), this.#value(x + size, y + size), this.#value(x + h, y + h)].filter(finite)
+        const h = size / 2, values = [this.#value(x, y), this.#value(x + size, y), this.#value(x, y + size), this.#value(x + size, y + size), this.#value(x + h, y + h)].filter(finite)
         if (values.length && !this.#visible([[x / N, y / N], [(x + size) / N, y / N], [(x + size) / N, (y + size) / N], [x / N, (y + size) / N]], Math.max(...values) + .25 / steps, this.visibility.discoverySafety)) {
           this.stats.visibilitySkippedExtrema++
           return false
         }
       }
-      if (depth >= pass.maxDepth - 1) {
-        for (let side = 0; side < 4; side++) {
-          const edge = mesh.gridEdgePoints(x, y, size, side)
-          for (let i = 0; i < edge.length - 1; i++) {
-            if (mesh.seedsFull) return false
-            const p = edge[i], q = edge[i + 1]
-            if (mesh.edgeSearched(p, q)) continue
-            mesh.setEdgeSeed(p, q, null)
-            const pv = this.#value(...p), qv = this.#value(...q)
-            if (!finite(pv) || !finite(qv)) continue
-            for (const sign of [1, -1]) {
-              const seed = golden(p, q, sign), bound = sign === 1 ? Math.min(pv, qv) : Math.max(pv, qv)
-              if (finite(seed[2]) && sign * (bound - seed[2]) > .002 / steps) {
-                const created = create(seed)
-                if (created) mesh.setEdgeSeed(p, q, created)
-                break
-              }
-            }
-          }
-        }
-      }
-      if (mesh.centerSearched(node)) return false
-      mesh.setCenterSeed(node, null)
-      const v = this.#value(x + h, y + h), corners = [this.#value(x, y), this.#value(x + size, y), this.#value(x, y + size), this.#value(x + size, y + size)]
-      if (!finite(v) || !corners.every(finite)) return false
-      const sign = v < Math.min(...corners) ? 1 : v > Math.max(...corners) ? -1 : 0
-      if (!sign) return false
-      let best = [x + h, y + h, v], step = h / 2
-      for (let i = 0; i < 80 && step > size * 1e-5; i++) {
-        if ((sign === 1 && best[2] < minStep / steps - .001 / steps) || (sign === -1 && best[2] > maxStep / steps + .001 / steps)) {
-          this.stats.scaleStoppedSearches++
-          break
-        }
-        if (sign === 1 && this.visibility.enabled && i % 4 === 0) {
-          const r = step * 2, region = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([dx, dy]) => [(best[0] + dx) / N, (best[1] + dy) / N])
-          if (!this.#visible(region, best[2], this.visibility.discoverySafety)) {
-            this.stats.visibilityStoppedSearches++
-            break
-          }
-        }
-        let improved = false
-        for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
-          const px = best[0] + dx * step, py = best[1] + dy * step
-          if (px <= x || px >= x + size || py <= y || py >= y + size) continue
-          const value = this.#direct(px / N, py / N)
-          if (finite(value) && sign * (value - best[2]) < 0) { best = [px, py, value]; improved = true }
-        }
-        if (!improved) step /= 2
-      }
-      if (sign * (v - best[2]) > .002 / steps) {
-        const created = create(best)
-        if (created) mesh.setCenterSeed(node, created)
-      }
+      if (depth >= pass.maxDepth - 1 && !this.#seedEdges(x, y, size)) return false
+      this.#seedCenter(node, x, y, size)
       return false
     })
     this.stats.extremumSeeds = mesh.seedCount
+  }
+
+  #omitSeed() {
+    this.stats.omittedExtremumSeeds = (this.stats.omittedExtremumSeeds || 0) + 1
+  }
+
+  // A mesh seed at [x, y, value], or null (counted) when the mesh is full.
+  #addSeed(point) {
+    const seed = this.#mesh.addSeed(point)
+    if (!seed) this.#omitSeed()
+    return seed
+  }
+
+  // Seeds the extrema strictly inside a leaf's grid edge segments, each
+  // segment searched once. False when the mesh's seeds ran out.
+  #seedEdges(x, y, size) {
+    const mesh = this.#mesh, steps = this.steps
+    for (let side = 0; side < 4; side++) {
+      const edge = mesh.gridEdgePoints(x, y, size, side)
+      for (let i = 0; i < edge.length - 1; i++) {
+        if (mesh.seedsFull) return false
+        const p = edge[i], q = edge[i + 1]
+        if (mesh.edgeSearched(p, q)) continue
+        mesh.setEdgeSeed(p, q, null)
+        const pv = this.#value(...p), qv = this.#value(...q)
+        if (!finite(pv) || !finite(qv)) continue
+        for (const sign of [1, -1]) {
+          const seed = this.#edgeExtremum(p, q, sign), bound = sign === 1 ? Math.min(pv, qv) : Math.max(pv, qv)
+          if (finite(seed[2]) && sign * (bound - seed[2]) > .002 / steps) {
+            const created = this.#addSeed(seed)
+            if (created) mesh.setEdgeSeed(p, q, created)
+            break
+          }
+        }
+      }
+    }
+    return true
+  }
+
+  // The minimum (sign 1) or maximum (-1) of the field on grid segment p–q,
+  // by golden-section search: [x, y, value]. Stops early beyond the
+  // ladder's levels, or where a minimum's surroundings are too small to see.
+  #edgeExtremum(p, q, sign) {
+    const {steps, minStep, maxStep, N} = this
+    const f = t => this.#direct((p[0] + t * (q[0] - p[0])) / N, (p[1] + t * (q[1] - p[1])) / N)
+    let a = 0, b = 1, c = b - (b - a) * GOLDEN, d = a + (b - a) * GOLDEN, fc = f(c), fd = f(d)
+    for (let i = 0; i < 24; i++) {
+      if ((sign === 1 && Math.min(fc, fd) < minStep / steps - .001 / steps) || (sign === -1 && Math.max(fc, fd) > maxStep / steps + .001 / steps)) {
+        this.stats.scaleStoppedSearches++
+        break
+      }
+      if (sign === 1 && this.visibility.enabled && i % 4 === 0 && finite(fc) && finite(fd)) {
+        const region = []
+        for (let j = 0; j <= 4; j++) {
+          const t = a + (b - a) * j / 4
+          region.push([(p[0] + t * (q[0] - p[0])) / N, (p[1] + t * (q[1] - p[1])) / N])
+        }
+        if (!this.#visible(region, Math.min(fc, fd), this.visibility.discoverySafety)) {
+          this.stats.visibilityStoppedSearches++
+          break
+        }
+      }
+      if (sign * fc < sign * fd) { b = d; d = c; fd = fc; c = b - (b - a) * GOLDEN; fc = f(c) }
+      else { a = c; c = d; fc = fd; d = a + (b - a) * GOLDEN; fd = f(d) }
+    }
+    const t = sign * fc < sign * fd ? c : d, value = sign * fc < sign * fd ? fc : fd
+    return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), value]
+  }
+
+  // Seeds a leaf's interior extremum when its centre is below (or above)
+  // all its corners: found by pattern search from the centre, searched once.
+  #seedCenter(node, x, y, size) {
+    const mesh = this.#mesh, {steps, minStep, maxStep, N} = this, h = size / 2
+    if (mesh.centerSearched(node)) return
+    mesh.setCenterSeed(node, null)
+    const v = this.#value(x + h, y + h), corners = [this.#value(x, y), this.#value(x + size, y), this.#value(x, y + size), this.#value(x + size, y + size)]
+    if (!finite(v) || !corners.every(finite)) return
+    const sign = v < Math.min(...corners) ? 1 : v > Math.max(...corners) ? -1 : 0
+    if (!sign) return
+    let best = [x + h, y + h, v], step = h / 2
+    for (let i = 0; i < 80 && step > size * 1e-5; i++) {
+      if ((sign === 1 && best[2] < minStep / steps - .001 / steps) || (sign === -1 && best[2] > maxStep / steps + .001 / steps)) {
+        this.stats.scaleStoppedSearches++
+        break
+      }
+      if (sign === 1 && this.visibility.enabled && i % 4 === 0) {
+        const r = step * 2, region = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([dx, dy]) => [(best[0] + dx) / N, (best[1] + dy) / N])
+        if (!this.#visible(region, best[2], this.visibility.discoverySafety)) {
+          this.stats.visibilityStoppedSearches++
+          break
+        }
+      }
+      let improved = false
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+        const px = best[0] + dx * step, py = best[1] + dy * step
+        if (px <= x || px >= x + size || py <= y || py >= y + size) continue
+        const value = this.#direct(px / N, py / N)
+        if (finite(value) && sign * (value - best[2]) < 0) { best = [px, py, value]; improved = true }
+      }
+      if (!improved) step /= 2
+    }
+    if (sign * (v - best[2]) > .002 / steps) {
+      const created = this.#addSeed(best)
+      if (created) mesh.setCenterSeed(node, created)
+    }
   }
 
   // The refined mesh and extremum seeds (transferable), for builders that
@@ -971,114 +1011,139 @@ class FieldContourBuilder {
   }
 
   // One level's paths: the graph of its crossings, walked; each component
-  // checked for visibility, fitted, validated and oriented.
+  // traced, fitted, validated and oriented.
   #extract(step) {
-    const level = step / this.steps, graph = this.#graph, visibility = this.visibility
+    const level = step / this.steps, graph = this.#graph
     graph.reset()
     this.#anchors.clear()
     this.#rootIterations = this.#currentPass.rootIterations ?? this.rootIterations
     this.#mesh.triangles(level, (x, y) => this.#value(x, y), (points, serial) => this.#march(points, level, serial))
     const paths = []
     let outputCurves = 0
-    const follow = first => {
-      const {count, closed} = graph.walk(first), order = graph.order
-      if (count < 2) return
-      if (count > this.maxPathVertices) { this.#omit('vertices'); return }
-      if (this.#brackets) {
-        const b = this.#brackets
-        const envelope = (function* () {
-          for (let i = 0; i < count; i++) {
-            const k = order[i] * 6
-            for (let j = 0; j <= 4; j++) {
-              const t = j / 4
-              yield [b[k] + t * (b[k + 2] - b[k]), b[k + 1] + t * (b[k + 3] - b[k + 1])]
-            }
-          }
-        })()
-        if (!this.#visible(envelope, level, visibility.discoverySafety)) { this.stats.invisibleComponents++; return }
-        for (let i = 0; i < count; i++) this.#refineRoot(order[i], level)
-      }
-      for (let i = 0; i < count; i++) {
-        const id = order[i]
-        if (graph.boundary[id]) this.#snapInside(id)
-      }
-      const points = []
-      let lastX = graph.xs[order[0]]
-      for (let i = 0; i < count; i++) {
-        const id = order[i]
-        let x = graph.xs[id]
-        if (this.periodicX) x += Math.round(lastX - x)
-        points.push([x, graph.ys[id]])
-        lastX = x
-      }
-      const firstId = order[0], lastId = order[count - 1]
-      const onEdge = id => graph.boundary[id] || graph.ys[id] === 0 || graph.ys[id] === 1 || (!this.periodicX && (graph.xs[id] === 0 || graph.xs[id] === 1))
-      if (!closed && (!onEdge(firstId) || !onEdge(lastId))) { this.#omit('danglingEnd'); return }
-      if (!this.#visible(points, level, visibility.discoverySafety)) { this.stats.invisibleComponents++; return }
-      const curves = this.#fit(points, closed, level)
-      if (!curves) { this.#omit('fit'); return }
-      const display = (function* () { for (const c of curves) for (let j = 0; j <= 16; j++) yield BezierCurve.point(c, j / 16) })()
-      const patchPixels = visibility.enabled ? visibility.pixels(display, level, () => this.#chargeVisibility()) : null
-      if (visibility.enabled && patchPixels < visibility.minPatchPixels) { this.stats.invisibleComponents++; return }
-      if (visibility.enabled && !finite(patchPixels)) this.stats.unknownVisibilityComponents++
-      const target = this.#fittingTolerance
-      let measured = 0
-      for (const c of curves) {
-        if (!c.every(finite)) { this.#omit('nonFinite'); return }
-        for (let j = 0; j <= 16; j++) {
-          const v = this.#direct(...BezierCurve.point(c, j / 16)), error = Math.abs(v - level)
-          if (!finite(error) || error > target) { this.#omit('validation'); return }
-          measured = Math.max(measured, error)
-        }
-      }
-      this.stats.maxSampledError = Math.max(this.stats.maxSampledError || 0, measured)
-      // Orient the whole connected path coherently. Never reverse individual
-      // cubic segments: that would break the path's continuity. Use multiple
-      // well-separated normal probes: a single probe near a critical point
-      // can be dominated by coordinate rounding.
-      let oriented = false, vote = 0
-      for (let k = 0; k < Math.min(curves.length, 16); k++) {
-        const curve = curves[Math.floor(k * curves.length / Math.min(curves.length, 16))]
-        for (const t of [.23, .51, .79]) {
-          const u = 1 - t
-          const dx = 3 * (u * u * (curve[2] - curve[0]) + 2 * u * t * (curve[4] - curve[2]) + t * t * (curve[6] - curve[4]))
-          const dy = 3 * (u * u * (curve[3] - curve[1]) + 2 * u * t * (curve[5] - curve[3]) + t * t * (curve[7] - curve[5]))
-          const length = Math.hypot(dx, dy)
-          if (!length) continue
-          const m = BezierCurve.point(curve, t), eps = Math.max(Number.EPSILON * 2, Math.min(length * .05, 1e-6))
-          const l = this.#direct(m[0] - dy / length * eps, m[1] + dx / length * eps), r = this.#direct(m[0] + dy / length * eps, m[1] - dx / length * eps)
-          if (finite(l) && finite(r) && Math.abs(l - r) > 1e-7) { vote += Math.sign(l - r); oriented = true }
-        }
-      }
-      if (!oriented || vote === 0) { this.#omit('orientation'); return }
-      if (vote < 0) {
-        curves.reverse()
-        for (let i = 0; i < curves.length; i++) {
-          const c = curves[i]
-          curves[i] = [c[6], c[7], c[4], c[5], c[2], c[3], c[0], c[1]]
-        }
-      }
-      if (outputCurves + curves.length > this.maxOutputCurves) throw new ContourBudgetError('Level output curve limit reached')
-      outputCurves += curves.length
-      paths.push({
-        step, closed, quality: {sampledMaxError: measured, visibilityZoom: visibility.zoom(level), patchPixels: finite(patchPixels) ? patchPixels : null},
-        orientation: oriented ? 'high-left' : undefined, periodic: closed && Math.abs(points.at(-1)[0] - points[0][0]) > .5, orientations: curves.map(() => oriented), curves,
-      })
-    }
     for (const first of graph.starts()) {
       this.#componentStart = this.#passSamples
+      let path = null
       try {
-        follow(first)
+        path = this.#component(first, step)
       } catch (error) {
-        if (!(error instanceof ContourBudgetError)) throw error
-        if (error instanceof ContourPassBudgetError || error.message === 'Level output curve limit reached') throw error
+        if (!(error instanceof ContourBudgetError) || error instanceof ContourPassBudgetError) throw error
         this.#omit('budget')
       } finally {
         this.#componentStart = null
       }
+      if (!path) continue
+      if (outputCurves + path.curves.length > this.maxOutputCurves) throw new ContourBudgetError('Level output curve limit reached')
+      outputCurves += path.curves.length
+      paths.push(path)
     }
     this.stats.maxGraphVertices = Math.max(this.stats.maxGraphVertices || 0, graph.vertices)
     return paths
+  }
+
+  // The path of the component through graph vertex `first`, or null when it
+  // is left out (counted) or too small to see.
+  #component(first, step) {
+    const level = step / this.steps, visibility = this.visibility
+    const traced = this.#trace(first, level)
+    if (!traced) return null
+    const {points, closed} = traced
+    if (!this.#visible(points, level, visibility.discoverySafety)) { this.stats.invisibleComponents++; return null }
+    const curves = this.#fit(points, closed, level)
+    if (!curves) { this.#omit('fit'); return null }
+    const display = (function* () { for (const c of curves) for (let j = 0; j <= 16; j++) yield BezierCurve.point(c, j / 16) })()
+    const patchPixels = visibility.enabled ? visibility.pixels(display, level, () => this.#chargeVisibility()) : null
+    if (visibility.enabled && patchPixels < visibility.minPatchPixels) { this.stats.invisibleComponents++; return null }
+    if (visibility.enabled && !finite(patchPixels)) this.stats.unknownVisibilityComponents++
+    const measured = this.#measure(curves, level)
+    if (measured === null) return null
+    this.stats.maxSampledError = Math.max(this.stats.maxSampledError || 0, measured)
+    if (!this.#orient(curves)) { this.#omit('orientation'); return null }
+    return {
+      step, closed, quality: {sampledMaxError: measured, visibilityZoom: visibility.zoom(level), patchPixels: finite(patchPixels) ? patchPixels : null},
+      orientation: 'high-left', periodic: closed && Math.abs(points.at(-1)[0] - points[0][0]) > .5, orientations: curves.map(() => true), curves,
+    }
+  }
+
+  // Walks the component through `first` into points (normalized, x
+  // unwrapped along a periodic path): {points, closed}, or null when it is
+  // left out or invisible. Bracketed roots are solved only once the
+  // component's envelope is known to be visible.
+  #trace(first, level) {
+    const graph = this.#graph, {count, closed} = graph.walk(first), order = graph.order
+    if (count < 2) return null
+    if (count > this.maxPathVertices) { this.#omit('vertices'); return null }
+    if (this.#brackets) {
+      const b = this.#brackets
+      const envelope = (function* () {
+        for (let i = 0; i < count; i++) {
+          const k = order[i] * 6
+          for (let j = 0; j <= 4; j++) {
+            const t = j / 4
+            yield [b[k] + t * (b[k + 2] - b[k]), b[k + 1] + t * (b[k + 3] - b[k + 1])]
+          }
+        }
+      })()
+      if (!this.#visible(envelope, level, this.visibility.discoverySafety)) { this.stats.invisibleComponents++; return null }
+      for (let i = 0; i < count; i++) this.#refineRoot(order[i], level)
+    }
+    for (let i = 0; i < count; i++) if (graph.boundary[order[i]]) this.#snapInside(order[i])
+    const points = []
+    let lastX = graph.xs[order[0]]
+    for (let i = 0; i < count; i++) {
+      const id = order[i]
+      let x = graph.xs[id]
+      if (this.periodicX) x += Math.round(lastX - x)
+      points.push([x, graph.ys[id]])
+      lastX = x
+    }
+    // An open path ends on the domain boundary or the extent's edge.
+    const onEdge = id => graph.boundary[id] || graph.ys[id] === 0 || graph.ys[id] === 1 || (!this.periodicX && (graph.xs[id] === 0 || graph.xs[id] === 1))
+    if (!closed && (!onEdge(order[0]) || !onEdge(order[count - 1]))) { this.#omit('danglingEnd'); return null }
+    return {points, closed}
+  }
+
+  // The largest field error sampled along the curves, or null (counted)
+  // when one exceeds the pass's tolerance or is not finite.
+  #measure(curves, level) {
+    const target = this.#fittingTolerance
+    let measured = 0
+    for (const c of curves) {
+      if (!c.every(finite)) { this.#omit('nonFinite'); return null }
+      for (let j = 0; j <= 16; j++) {
+        const error = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - level)
+        if (!finite(error) || error > target) { this.#omit('validation'); return null }
+        measured = Math.max(measured, error)
+      }
+    }
+    return measured
+  }
+
+  // Orients a path's curves with higher values on the left, reversing the
+  // whole path (never single curves: that would break its continuity).
+  // Votes over well-separated normal probes, since a single probe near a
+  // critical point can be dominated by coordinate rounding. False when
+  // undecided.
+  #orient(curves) {
+    let vote = 0
+    for (let k = 0; k < Math.min(curves.length, 16); k++) {
+      const curve = curves[Math.floor(k * curves.length / Math.min(curves.length, 16))]
+      for (const t of [.23, .51, .79]) {
+        const [dx, dy] = BezierCurve.derivative(curve, t), length = Math.hypot(dx, dy)
+        if (!length) continue
+        const m = BezierCurve.point(curve, t), eps = Math.max(Number.EPSILON * 2, Math.min(length * .05, 1e-6))
+        const l = this.#direct(m[0] - dy / length * eps, m[1] + dx / length * eps), r = this.#direct(m[0] + dy / length * eps, m[1] - dx / length * eps)
+        if (finite(l) && finite(r) && Math.abs(l - r) > 1e-7) vote += Math.sign(l - r)
+      }
+    }
+    if (vote === 0) return false
+    if (vote < 0) {
+      curves.reverse()
+      for (let i = 0; i < curves.length; i++) {
+        const c = curves[i]
+        curves[i] = [c[6], c[7], c[4], c[5], c[2], c[3], c[0], c[1]]
+      }
+    }
+    return true
   }
 
   // Fits a traced component; a component that cannot be fitted within its
@@ -1098,132 +1163,70 @@ class FieldContourBuilder {
   // span is accepted by the field, or subdivided. ContourBudgetError beyond
   // maxPathVertices curves.
   #fitCurves(input, closed, level) {
-    const sample = (x, y) => this.#direct(x, y), tolerance = this.#fittingTolerance, maxSegments = this.maxPathVertices
-    let minX = Infinity,
-      minY = Infinity,
-      maxX = -Infinity,
-      maxY = -Infinity
+    const tolerance = this.#fittingTolerance, maxSegments = this.maxPathVertices
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
     for (const p of input) {
       minX = Math.min(minX, p[0])
       maxX = Math.max(maxX, p[0])
       minY = Math.min(minY, p[1])
       maxY = Math.max(maxY, p[1])
     }
-    const scale = Math.hypot(maxX - minX, maxY - minY),
-      spacing = scale * 0.005,
-      points = [input[0]]
-    for (let i = 1; i < input.length - 1; i++)
-      if (Math.hypot(input[i][0] - points.at(-1)[0], input[i][1] - points.at(-1)[1]) > spacing) points.push(input[i])
+    // Thin the points to a fraction of the component's size.
+    const scale = Math.hypot(maxX - minX, maxY - minY), spacing = scale * .005, points = [input[0]]
+    for (let i = 1; i < input.length - 1; i++) if (Math.hypot(input[i][0] - points.at(-1)[0], input[i][1] - points.at(-1)[1]) > spacing) points.push(input[i])
     points.push(input.at(-1))
-    const last = points.length - 1,
-      delta = [points[last][0] - points[0][0], points[last][1] - points[0][1]],
-      tangents = []
-    const gradient = (p, h) => [
-      (sample(p[0] + h, p[1]) - sample(p[0] - h, p[1])) / (2 * h),
-      (sample(p[0], p[1] + h) - sample(p[0], p[1] - h)) / (2 * h),
-    ]
-    for (let i = 0; i <= last; i++) {
-      const p = points[i],
-        a = i ? points[i - 1] : closed ? [points[last - 1][0] - delta[0], points[last - 1][1] - delta[1]] : p,
-        b = i < last ? points[i + 1] : closed ? [points[1][0] + delta[0], points[1][1] + delta[1]] : p
-      let dx = b[0] - a[0],
-        dy = b[1] - a[1]
-      const g = gradient(p, Math.max(scale * 0.001, Number.EPSILON * 4)),
-        n = Math.hypot(...g)
-      if (n > 0 && Number.isFinite(n)) {
-        let x = -g[1] / n,
-          y = g[0] / n
-        if (x * dx + y * dy < 0) {
-          x = -x
-          y = -y
-        }
-        dx = x
-        dy = y
-      }
-      const length = Math.hypot(dx, dy)
-      tangents.push(length ? [dx / length, dy / length] : [0, 0])
-    }
-    if (closed) tangents[last] = tangents[0]
-    const result = []
+    const tangents = this.#tangents(points, closed, scale), last = points.length - 1, result = []
     let emitted = 0
-    function fit(first, end, depth = 0) {
-      if (emitted >= maxSegments)
-        throw new ContourBudgetError(
-          `Implicit curve output budget exhausted at level ${level}; component extent ${maxX - minX} x ${maxY - minY} normalized (diagonal ${scale})`,
-        )
-      const a = points[first],
-        b = points[end],
-        u = tangents[first],
-        v = tangents[end],
-        chord = Math.hypot(b[0] - a[0], b[1] - a[1])
+    // Fits points[first…end] (a span), or its halves; a span may insert
+    // knots, so the second half is shifted by what the first one added.
+    const halves = (first, mid, end, depth) => {
+      const size = points.length
+      fit(first, mid, depth + 1)
+      const added = points.length - size
+      fit(mid + added, end + added, depth + 1)
+    }
+    const fit = (first, end, depth = 0) => {
+      if (emitted >= maxSegments) throw new ContourBudgetError(`Implicit curve output budget exhausted at level ${level}; component extent ${maxX - minX} x ${maxY - minY} normalized (diagonal ${scale})`)
+      const a = points[first], b = points[end], u = tangents[first], v = tangents[end], chord = Math.hypot(b[0] - a[0], b[1] - a[1])
       let arc = 0
       for (let i = first + 1; i <= end; i++) arc += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
-      if (end - first > 32 || arc > chord * 2.5) {
-        const mid = (first + end) >> 1
-        if (mid > first) {
-          const size = points.length
-          fit(first, mid, depth + 1)
-          const added = points.length - size
-          fit(mid + added, end + added, depth + 1)
-          return
-        }
-      }
-      let h = chord / 3,
-        k = chord / 3,
-        c
+      if ((end - first > 32 || arc > chord * 2.5) && (first + end) >> 1 > first) return halves(first, (first + end) >> 1, end, depth)
+      // Handle lengths h, k along the end tangents: Newton on the field
+      // error at t = 1/3 and 2/3.
+      let h = chord / 3, k = chord / 3, c
       const curve = () => [...a, a[0] + u[0] * h, a[1] + u[1] * h, b[0] - v[0] * k, b[1] - v[1] * k, ...b]
       for (let iteration = 0; iteration < 8; iteration++) {
         c = curve()
-        const rows = [],
-          errors = []
+        const rows = [], errors = []
         for (const t of [1 / 3, 2 / 3]) {
-          const p = BezierCurve.point(c, t),
-            e = sample(...p) - level,
-            g = gradient(p, Math.max(chord * 0.0001, Number.EPSILON * 4)),
-            B = 3 * (1 - t) ** 2 * t,
-            C = 3 * (1 - t) * t * t
+          const p = BezierCurve.point(c, t), e = this.#direct(...p) - level, g = this.#gradient(p, Math.max(chord * .0001, Number.EPSILON * 4))
+          const B = 3 * (1 - t) ** 2 * t, C = 3 * (1 - t) * t * t
           errors.push(e)
           rows.push([B * (g[0] * u[0] + g[1] * u[1]), -C * (g[0] * v[0] + g[1] * v[1])])
         }
-        if (Math.max(...errors.map(Math.abs)) < tolerance * 0.1) break
+        if (Math.max(...errors.map(Math.abs)) < tolerance * .1) break
         const det = rows[0][0] * rows[1][1] - rows[0][1] * rows[1][0]
-        if (!Number.isFinite(det) || Math.abs(det) < 1e-30) break
-        const dh = (errors[0] * rows[1][1] - errors[1] * rows[0][1]) / det,
-          dk = (rows[0][0] * errors[1] - rows[1][0] * errors[0]) / det
-        if (!Number.isFinite(dh + dk)) break
-        h = Math.max(chord * 0.01, Math.min(arc, h - dh))
-        k = Math.max(chord * 0.01, Math.min(arc, k - dk))
+        if (!finite(det) || Math.abs(det) < 1e-30) break
+        const dh = (errors[0] * rows[1][1] - errors[1] * rows[0][1]) / det, dk = (rows[0][0] * errors[1] - rows[1][0] * errors[0]) / det
+        if (!finite(dh + dk)) break
+        h = Math.max(chord * .01, Math.min(arc, h - dh))
+        k = Math.max(chord * .01, Math.min(arc, k - dk))
       }
       c = curve()
-      let valid = true,
-        worst = 0,
-        at = 0.5
+      // Accept: within half the tolerance at 15 samples, and turning the
+      // same way as the field's gradient along its length.
+      let valid = true, worst = 0, at = .5
       for (let j = 1; j < 16; j++) {
-        const p = BezierCurve.point(c, j / 16),
-          e = Math.abs(sample(...p) - level)
-        if (!Number.isFinite(e)) {
-          valid = false
-          break
-        }
-        if (e > worst) {
-          worst = e
-          at = j / 16
-        }
+        const e = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - level)
+        if (!finite(e)) { valid = false; break }
+        if (e > worst) { worst = e; at = j / 16 }
       }
-      valid &&= worst <= tolerance * 0.5
+      valid &&= worst <= tolerance * .5
       if (valid) {
-        const ga = gradient(a, Math.max(scale * 0.001, Number.EPSILON * 4)),
-          expected = Math.sign(u[0] * ga[1] - u[1] * ga[0])
-        for (const t of [0.23, 0.51, 0.79]) {
-          const p = BezierCurve.point(c, t),
-            g = gradient(p, Math.max(scale * 0.001, Number.EPSILON * 4)),
-            v = 1 - t,
-            dx = 3 * (v * v * (c[2] - c[0]) + 2 * v * t * (c[4] - c[2]) + t * t * (c[6] - c[4])),
-            dy = 3 * (v * v * (c[3] - c[1]) + 2 * v * t * (c[5] - c[3]) + t * t * (c[7] - c[5]))
-          if (expected * (dx * g[1] - dy * g[0]) < 0) {
-            valid = false
-            break
-          }
+        const ga = this.#gradient(a, Math.max(scale * .001, Number.EPSILON * 4)), expected = Math.sign(u[0] * ga[1] - u[1] * ga[0])
+        for (const t of [.23, .51, .79]) {
+          const g = this.#gradient(BezierCurve.point(c, t), Math.max(scale * .001, Number.EPSILON * 4)), [dx, dy] = BezierCurve.derivative(c, t)
+          if (expected * (dx * g[1] - dy * g[0]) < 0) { valid = false; break }
         }
       }
       if (valid) {
@@ -1231,38 +1234,26 @@ class FieldContourBuilder {
         result.push(c)
         return
       }
-      if (end - first > 1) {
-        const mid = (first + end) >> 1
-        const size = points.length
-        fit(first, mid, depth + 1)
-        const added = points.length - size
-        fit(mid + added, end + added, depth + 1)
-        return
-      }
+      if (end - first > 1) return halves(first, (first + end) >> 1, end, depth)
       // Successful fits need depth 2 at most; failing fragments (near singular
       // points) would otherwise subdivide exponentially before giving up.
       if (depth >= 6 || chord < Number.EPSILON * 8) throw new ContourBudgetError('Implicit curve could not meet sampled accuracy target')
       // Insert a corrected knot only when a one-edge span fails validation.
       let p = BezierCurve.point(c, at)
       for (let j = 0; j < 12; j++) {
-        const e = sample(...p) - level
-        if (!Number.isFinite(e) || Math.abs(e) < tolerance * 0.1) break
-        const g = gradient(p, Math.max(chord * 0.01, Number.EPSILON * 4)),
-          n = g[0] ** 2 + g[1] ** 2
-        if (!(n > 0) || !Number.isFinite(n)) break
-        const d = Math.min(1, (chord * 0.5) / (Math.abs(e) / Math.sqrt(n)))
-        p = [p[0] - (d * e * g[0]) / n, p[1] - (d * e * g[1]) / n]
+        const e = this.#direct(...p) - level
+        if (!finite(e) || Math.abs(e) < tolerance * .1) break
+        const g = this.#gradient(p, Math.max(chord * .01, Number.EPSILON * 4)), n = g[0] ** 2 + g[1] ** 2
+        if (!(n > 0) || !finite(n)) break
+        const d = Math.min(1, chord * .5 / (Math.abs(e) / Math.sqrt(n)))
+        p = [p[0] - d * e * g[0] / n, p[1] - d * e * g[1] / n]
       }
-      const g = gradient(p, Math.max(chord * 0.001, Number.EPSILON * 4)),
-        n = Math.hypot(...g)
+      const g = this.#gradient(p, Math.max(chord * .001, Number.EPSILON * 4)), n = Math.hypot(...g)
       let t = n ? [-g[1] / n, g[0] / n] : u
       if (t[0] * (b[0] - a[0]) + t[1] * (b[1] - a[1]) < 0) t = t.map(x => -x)
       points.splice(end, 0, p)
       tangents.splice(end, 0, t)
-      const size = points.length
-      fit(first, end, depth + 1)
-      const added = points.length - size
-      fit(end + added, end + 1 + added, depth + 1)
+      halves(first, end, end + 1, depth)
     }
     // Fit ranges right to left so insertion cannot invalidate unvisited indices.
     // Reversal is undone without reversing each segment's travel direction.
@@ -1271,50 +1262,70 @@ class FieldContourBuilder {
     for (let i = chunks.length - 1; i >= 0; i--) {
       const before = result.length
       fit(...chunks[i])
-      const part = result.splice(before)
-      chunks[i] = part
+      chunks[i] = result.splice(before)
     }
     const output = chunks.flat()
-    // Harmonize the rare join whose differently sized handles round to
-    // noticeably different directions at coordinate precision limits.
-    for (let i = closed ? 0 : 1; i < output.length; i++) {
-      const a = output[(i + output.length - 1) % output.length],
-        b = output[i],
-        u = [a[6] - a[4], a[7] - a[5]],
-        v = [b[2] - b[0], b[3] - b[1]],
-        n = Math.hypot(...u),
-        m = Math.hypot(...v)
-      if (n && m && (u[0] * v[0] + u[1] * v[1]) / (n * m) < 0.999999) {
-        const dx = u[0] / n + v[0] / m,
-          dy = u[1] / n + v[1] / m,
-          f = Math.min(n, m) / Math.hypot(dx, dy),
-          grid =
-            2 ** (Math.floor(Math.log2(Math.max(Math.abs(a[6]), Math.abs(a[7]), Math.abs(b[0]), Math.abs(b[1]), Number.MIN_VALUE))) - 51),
-          rx = Math.round((dx * f) / grid) * grid,
-          ry = Math.round((dy * f) / grid) * grid,
-          x = b[0] + rx,
-          y = b[1] + ry
-        const ac = a.slice(),
-          bc = b.slice()
-        ac[4] = ac[6] - rx
-        ac[5] = ac[7] - ry
-        bc[2] = x
-        bc[3] = y
-        let safe = true
-        for (const c of [ac, bc])
-          for (const t of [0.125, 0.375, 0.625, 0.875]) {
-            const e = Math.abs(sample(...BezierCurve.point(c, t)) - level)
-            if (!Number.isFinite(e) || e > tolerance) safe = false
-          }
-        if (safe) {
-          a[4] = ac[4]
-          a[5] = ac[5]
-          b[2] = bc[2]
-          b[3] = bc[3]
-        }
+    this.#smoothJoins(output, closed, level, tolerance)
+    return output
+  }
+
+  // The field's central-difference gradient at normalized point p, step h.
+  #gradient(p, h) {
+    return [(this.#direct(p[0] + h, p[1]) - this.#direct(p[0] - h, p[1])) / (2 * h), (this.#direct(p[0], p[1] + h) - this.#direct(p[0], p[1] - h)) / (2 * h)]
+  }
+
+  // Unit tangents at the points: along the level (perpendicular to the
+  // gradient), in the direction of travel; the chord direction where the
+  // gradient vanishes. A closed component's ends share one.
+  #tangents(points, closed, scale) {
+    const last = points.length - 1, delta = [points[last][0] - points[0][0], points[last][1] - points[0][1]], tangents = []
+    for (let i = 0; i <= last; i++) {
+      const p = points[i]
+      const a = i ? points[i - 1] : closed ? [points[last - 1][0] - delta[0], points[last - 1][1] - delta[1]] : p
+      const b = i < last ? points[i + 1] : closed ? [points[1][0] + delta[0], points[1][1] + delta[1]] : p
+      let dx = b[0] - a[0], dy = b[1] - a[1]
+      const g = this.#gradient(p, Math.max(scale * .001, Number.EPSILON * 4)), n = Math.hypot(...g)
+      if (n > 0 && finite(n)) {
+        let x = -g[1] / n, y = g[0] / n
+        if (x * dx + y * dy < 0) { x = -x; y = -y }
+        dx = x
+        dy = y
+      }
+      const length = Math.hypot(dx, dy)
+      tangents.push(length ? [dx / length, dy / length] : [0, 0])
+    }
+    if (closed) tangents[last] = tangents[0]
+    return tangents
+  }
+
+  // Harmonizes the rare join whose differently sized handles round to
+  // noticeably different directions at coordinate precision limits, where
+  // the field accepts it.
+  #smoothJoins(curves, closed, level, tolerance) {
+    for (let i = closed ? 0 : 1; i < curves.length; i++) {
+      const a = curves[(i + curves.length - 1) % curves.length], b = curves[i]
+      const u = [a[6] - a[4], a[7] - a[5]], v = [b[2] - b[0], b[3] - b[1]], n = Math.hypot(...u), m = Math.hypot(...v)
+      if (!(n && m && (u[0] * v[0] + u[1] * v[1]) / (n * m) < .999999)) continue
+      const dx = u[0] / n + v[0] / m, dy = u[1] / n + v[1] / m, f = Math.min(n, m) / Math.hypot(dx, dy)
+      const grid = 2 ** (Math.floor(Math.log2(Math.max(Math.abs(a[6]), Math.abs(a[7]), Math.abs(b[0]), Math.abs(b[1]), Number.MIN_VALUE))) - 51)
+      const rx = Math.round(dx * f / grid) * grid, ry = Math.round(dy * f / grid) * grid
+      const ac = a.slice(), bc = b.slice()
+      ac[4] = ac[6] - rx
+      ac[5] = ac[7] - ry
+      bc[2] = b[0] + rx
+      bc[3] = b[1] + ry
+      let safe = true
+      for (const c of [ac, bc]) for (const t of [.125, .375, .625, .875]) {
+        const e = Math.abs(this.#direct(...BezierCurve.point(c, t)) - level)
+        if (!finite(e) || e > tolerance) safe = false
+      }
+      if (safe) {
+        a[4] = ac[4]
+        a[5] = ac[5]
+        b[2] = bc[2]
+        b[3] = bc[3]
       }
     }
-    return output
   }
 
   // --- Lifetime ---------------------------------------------------------
