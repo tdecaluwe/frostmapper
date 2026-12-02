@@ -328,9 +328,10 @@ fn mul64(a:U64,b:U64)->array<u32,4>{
   }
   return r;
 }
-fn bitlen128(a:array<u32,4>)->u32{for(var i=3i;i>=0;i--){if(a[i]!=0u){return u32(i)*32u+32u-countLeadingZeros(a[i]);}}return 0u;}
-fn bit128(a:array<u32,4>,i:u32)->u32{return (a[i>>5u]>>(i&31u))&1u;}
-fn below128(a:array<u32,4>,i:u32)->bool{
+fn bitlen128(v:array<u32,4>)->u32{var a=v;for(var i=3i;i>=0;i--){if(a[i]!=0u){return u32(i)*32u+32u-countLeadingZeros(a[i]);}}return 0u;}
+fn bit128(v:array<u32,4>,i:u32)->u32{var a=v;return (a[i>>5u]>>(i&31u))&1u;}
+fn below128(v:array<u32,4>,i:u32)->bool{
+  var a=v;
   for(var k=0u;k<4u;k++){
     let lo=k*32u;if(lo>=i){break;}
     let n=min(32u,i-lo);let m=select((1u<<n)-1u,0xffffffffu,n==32u);
@@ -338,7 +339,8 @@ fn below128(a:array<u32,4>,i:u32)->bool{
   }
   return false;
 }
-fn shr128(a:array<u32,4>,s:u32)->U64{ // low 64 bits of a >> s
+fn shr128(v:array<u32,4>,s:u32)->U64{ // low 64 bits of v >> s
+  var a=v;
   var out=ZERO64;
   for(var k=0u;k<2u;k++){
     let bit=s+32u*k;let wi=bit>>5u;let sh=bit&31u;
@@ -491,7 +493,6 @@ export const CONTEXT_MODELS=16+56+350*26
 export const RANS_DECISIONS_PER_CELL=128,SLOT_BYTES_PER_CELL=16
 const CONTEXT_MODEL=`
 const MODELS:u32=${CONTEXT_MODELS}u;const COPY:u32=0u;const QUALITY:u32=16u;const FIELD:u32=72u;const PER:u32=26u;
-const RATES=array<u32,16>(1u,2u,2u,3u,3u,3u,3u,4u,4u,4u,4u,4u,4u,4u,4u,4u);
 var<private> wbase:u32;var<private> mbase:u32;
 fn cw(c:u32)->vec3<u32>{let i=(wbase+c)*3u;return vec3<u32>(pk[i],pk[i+1u],pk[i+2u]);}
 fn qOf(c:u32)->u32{return pk[(wbase+c)*3u]&7u;}
@@ -531,7 +532,8 @@ fn predict(j:u32,lb:i32,prev:i32,nb:array<i32,4>)->vec2<i32>{
 fn codedField(q:u32,k:u32)->u32{if(k<q){return k;}return 10u-2u*q+k;}
 fn update(i:u32,bit:u32){
   let s=model[mbase+i];let p=s&0xffffu;let n=s>>16u;
-  var sh=5u;if(n<16u){sh=RATES[n];}
+  // adaptation shift by observations so far: 1, 2, 2, 3 ×4, 4 ×9, then 5
+  var sh=5u;if(n==0u){sh=1u;}else if(n<3u){sh=2u;}else if(n<7u){sh=3u;}else if(n<16u){sh=4u;}
   var np:u32;if(bit==1u){np=max(31u,p-(p>>sh));}else{np=min(4065u,p+((4096u-p)>>sh));}
   model[mbase+i]=np|(min(n+1u,255u)<<16u);
 }
@@ -542,6 +544,8 @@ fn stripRows(k:u32,S:u32)->vec2<u32>{return vec2<u32>(k*N/S,(k+1u)*N/S);}
 const RC_DECODER=`
 var<private> range:u32;var<private> code:u32;var<private> ip:u32;
 fn byteAt(i:u32)->u32{return (src[i>>2u]>>((i&3u)*8u))&255u;}
+fn saveState(t:u32){st[8u*t]=range;st[8u*t+1u]=code;st[8u*t+2u]=ip;}
+fn loadState(t:u32){range=st[8u*t];code=st[8u*t+1u];ip=st[8u*t+2u];}
 fn coderInit(off:u32){range=0xFFFFFFFFu;code=(byteAt(off+1u)<<24u)|(byteAt(off+2u)<<16u)|(byteAt(off+3u)<<8u)|byteAt(off+4u);ip=off+5u;}
 fn coderDecode(p0:u32)->u32{
   let bound=(range>>12u)*p0;var bit=0u;
@@ -552,6 +556,8 @@ fn coderDecode(p0:u32)->u32{
 const RANS_DECODER=`
 var<private> x0:u32;var<private> x1:u32;var<private> hp:u32;var<private> parity:u32;
 fn hwAt(h:u32)->u32{return (src[h>>1u]>>((h&1u)*16u))&0xffffu;}
+fn saveState(t:u32){st[8u*t]=x0;st[8u*t+1u]=x1;st[8u*t+2u]=hp;st[8u*t+3u]=parity;}
+fn loadState(t:u32){x0=st[8u*t];x1=st[8u*t+1u];hp=st[8u*t+2u];parity=st[8u*t+3u];}
 fn coderInit(off:u32){let h=off>>1u;x0=(hwAt(h)<<16u)|hwAt(h+1u);x1=(hwAt(h+2u)<<16u)|hwAt(h+3u);hp=h+4u;parity=0u;}
 fn coderDecode(p0:u32)->u32{
   var x=select(x0,x1,parity==1u);
@@ -568,6 +574,8 @@ function contextDecode(rans){return PRELUDE+`
 @group(0)@binding(2) var<storage,read_write> pk:array<u32>;
 @group(0)@binding(3) var<storage,read_write> model:array<u32>;
 @group(0)@binding(4) var<uniform> P:vec4<u32>; // x: winters, y: strips
+@group(0)@binding(5) var<storage,read_write> st:array<u32>; // coder state between chunks
+@group(0)@binding(6) var<uniform> C:vec4<u32>; // x: chunk, y: rows per chunk
 `+CONTEXT_MODEL+(rans?RANS_DECODER:RC_DECODER)+`
 fn bitOf(i:u32)->u32{let b=coderDecode(prob(i));update(i,b);return b;}
 fn residual(base:u32)->i32{
@@ -581,11 +589,15 @@ fn residual(base:u32)->i32{
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) nw:vec3<u32>){
   let t=gidx(id,nw,64u);let S=P.y;if(t>=P.x*S){return;}
   let w=t/S;let k=t%S;let rows=stripRows(k,S);
-  wbase=w*CELLS;mbase=t*MODELS;initModel();
-  var off=segs[w]*4u+4u*S;for(var i=0u;i<k;i++){off+=src[segs[w]+i];}
-  coderInit(off);
-  for(var c=rows.x*N;c<rows.y*N;c++){
-    let nb=neighbours(c,rows.x);let cand=candidates(c,rows.x);let cc=copyContext(nb)*4u;
+  let r0=rows.x+C.x*C.y;if(r0>=rows.y){return;}let r1=min(rows.y,r0+C.y);
+  wbase=w*CELLS;mbase=t*MODELS;
+  if(C.x==0u){
+    initModel();
+    var off=segs[w]*4u+4u*S;for(var i=0u;i<k;i++){off+=src[segs[w]+i];}
+    coderInit(off);
+  }else{loadState(t);}
+  for(var c=r0*N;c<r1*N;c++){
+    let nb=neighbours(c,rows.x);var cand=candidates(c,rows.x);let cc=copyContext(nb)*4u;
     let o=(wbase+c)*3u;
     if(bitOf(COPY+cc)==1u){
       let hi=bitOf(COPY+cc+1u);let fromIdx=u32(cand[hi*2u+bitOf(COPY+cc+2u+hi)]);let s=cw(fromIdx);
@@ -605,6 +617,7 @@ fn residual(base:u32)->i32{
     for(var j=q;j<10u-q;j++){f[j]=fill;}
     let p=packCell(f,q);pk[o]=p.x;pk[o+1u]=p.y;pk[o+2u]=p.z;
   }
+  saveState(t);
 }`}
 export const CONTEXT_DECODE_RC=contextDecode(false),CONTEXT_DECODE_RANS=contextDecode(true)
 
@@ -614,6 +627,8 @@ const ENCODE_HEAD=PRELUDE+`
 @group(0)@binding(2) var<storage,read_write> slot:array<u32>;
 @group(0)@binding(4) var<storage,read_write> sinfo:array<u32>; // per thread: stream start (byte in slot), length, overflow
 @group(0)@binding(5) var<uniform> P:vec4<u32>; // x: winters, y: strips, z: slot words per thread, w: decisions per thread
+@group(0)@binding(8) var<storage,read_write> st:array<u32>; // coder state between chunks
+@group(0)@binding(9) var<uniform> C:vec4<u32>; // x: chunk, y: rows per chunk, z: 1 to finish
 `+CONTEXT_MODEL
 const RC_ENCODER=`
 var<private> low:u32;var<private> carry:u32;var<private> range:u32;var<private> cache:u32;var<private> cacheSize:u32;var<private> op:u32;var<private> sbase:u32;var<private> overflow:u32;
@@ -629,6 +644,8 @@ fn shiftLow(){
   }
   cacheSize++;low=(low&0xFFFFFFu)<<8u;carry=0u;
 }
+fn saveState(t:u32){st[8u*t]=low;st[8u*t+1u]=carry;st[8u*t+2u]=range;st[8u*t+3u]=cache;st[8u*t+4u]=cacheSize;st[8u*t+5u]=op;st[8u*t+6u]=overflow;}
+fn loadState(t:u32){low=st[8u*t];carry=st[8u*t+1u];range=st[8u*t+2u];cache=st[8u*t+3u];cacheSize=st[8u*t+4u];op=st[8u*t+5u];overflow=st[8u*t+6u];sbase=t*P.z*4u;}
 fn coderInit(t:u32){low=0u;carry=0u;range=0xFFFFFFFFu;cache=0u;cacheSize=1u;op=0u;sbase=t*P.z*4u;overflow=0u;}
 fn coderEncode(p0:u32,bit:u32){
   let bound=(range>>12u)*p0;
@@ -643,6 +660,8 @@ const RANS_ENCODER=`
 @group(0)@binding(3) var<storage,read_write> dec:array<u32>; // decisions as halfwords: p0 << 1 | bit
 var<private> count:u32;var<private> dbase:u32;var<private> overflow:u32;
 fn setHalf(h:u32,v:u32){let sh=(h&1u)*16u;slot[h>>1u]=(slot[h>>1u]&~(0xffffu<<sh))|(v<<sh);}
+fn saveState(t:u32){st[8u*t]=count;st[8u*t+1u]=overflow;}
+fn loadState(t:u32){count=st[8u*t];overflow=st[8u*t+1u];dbase=t*P.w;}
 fn coderInit(t:u32){count=0u;dbase=t*P.w;overflow=0u;}
 fn coderEncode(p0:u32,bit:u32){
   if(count>=P.w){overflow=1u;return;}
@@ -675,9 +694,12 @@ fn residual(base:u32,r:i32){
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) nw:vec3<u32>){
   let t=gidx(id,nw,64u);let S=P.y;if(t>=P.x*S){return;}
   let w=t/S;let k=t%S;let rows=stripRows(k,S);
-  wbase=w*CELLS;mbase=t*MODELS;initModel();coderInit(t);
-  for(var c=rows.x*N;c<rows.y*N;c++){
-    let nb=neighbours(c,rows.x);let cand=candidates(c,rows.x);let cc=copyContext(nb)*4u;
+  if(C.z==1u){loadState(t);coderFinish(t);return;}
+  let r0=rows.x+C.x*C.y;if(r0>=rows.y){return;}let r1=min(rows.y,r0+C.y);
+  wbase=w*CELLS;mbase=t*MODELS;
+  if(C.x==0u){initModel();coderInit(t);}else{loadState(t);}
+  for(var c=r0*N;c<r1*N;c++){
+    let nb=neighbours(c,rows.x);var cand=candidates(c,rows.x);let cc=copyContext(nb)*4u;
     var copy=-1;for(var i=0;i<4;i++){if(cand[i]>=0&&same(u32(cand[i]),c)){copy=i;break;}}
     bitOf(COPY+cc,select(0u,1u,copy>=0));
     if(copy>=0){let hi=u32(copy)>>1u;bitOf(COPY+cc+1u,hi);bitOf(COPY+cc+2u+hi,u32(copy)&1u);continue;}
@@ -691,7 +713,7 @@ fn residual(base:u32,r:i32){
       residual(FIELD+u32(pc.y)*PER,r);prev=r;lb=v;
     }
   }
-  coderFinish(t);
+  saveState(t);
 }`}
 export const CONTEXT_ENCODE_RC=contextEncode(false),CONTEXT_ENCODE_RANS=contextEncode(true)
 // Packs the strips: lengths, then each strip at its place (one thread lays

@@ -5,7 +5,7 @@ import {runGpuCodecs} from './gpu-codecs.mjs'
 import {SAMPLE} from './winters.mjs'
 const params=new URL(location.href).searchParams,only=params.get('only')?new RegExp(params.get('only')):null
 const winters=await Promise.all(SAMPLE.map(async([cx,cy,,year])=>({year,packed:new Uint32Array(await (await fetch(`./winters/${cx}-${cy}-${year}.bin`)).arrayBuffer())})))
-const device=await (await navigator.gpu.requestAdapter()).requestDevice()
-const result=await runGpuCodecs({device,winters,reps:+(params.get('reps')??5),only,onFormat:(n,r)=>document.body.append(n+' '+JSON.stringify(r)+'\n')})
+const requestDevice=async()=>(await navigator.gpu.requestAdapter()).requestDevice()
+const result=await runGpuCodecs({requestDevice,winters,reps:+(params.get('reps')??5),only,onFormat:(n,r)=>document.body.append(n+' '+JSON.stringify(r)+'\n')})
 window.result=result
 </script>

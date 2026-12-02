@@ -34,11 +34,15 @@ class Gpu{
       return {pipeline,group,x:Math.min(groups,65535),y:Math.ceil(groups/65535)}
     }))
   }
-  encode(encoder,clears,prepared){
-    for(const b of clears)encoder.clearBuffer(b)
-    const pass=encoder.beginComputePass()
-    for(const p of prepared){pass.setPipeline(p.pipeline);pass.setBindGroup(0,p.group);pass.dispatchWorkgroups(p.x,p.y)}
-    pass.end()
+  // One command buffer per pass, so no single submission runs long (mobile
+  // GPUs abort command buffers that exceed a time limit).
+  submit(clears,prepared){
+    prepared.forEach((p,i)=>{
+      const encoder=this.device.createCommandEncoder()
+      if(i===0)for(const b of clears)encoder.clearBuffer(b)
+      const pass=encoder.beginComputePass();pass.setPipeline(p.pipeline);pass.setBindGroup(0,p.group);pass.dispatchWorkgroups(p.x,p.y);pass.end()
+      this.device.queue.submit([encoder.finish()])
+    })
   }
   async read(buffer,size){
     const staging=this.device.createBuffer({size,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST})
@@ -113,11 +117,13 @@ function context(S,rans){return async(gpu,{W,packedBuf,decodedBuf,cpu,packedByte
   const slotWords=Math.ceil(rowsMax*N*K.SLOT_BYTES_PER_CELL/4),decisions=Math.ceil(rowsMax*N*K.RANS_DECISIONS_PER_CELL/2)*2
   const model=gpu.buffer(threads*K.CONTEXT_MODELS*4),slot=gpu.buffer(threads*slotWords*4),info=gpu.buffer(threads*16),lay=gpu.buffer((2*W+threads)*4)
   const outBytes=W*(4*S+slotWords*4*S)+64,outBuf=gpu.buffer(outBytes),dec=rans?gpu.buffer(threads*decisions*2):null
-  const P=gpu.uniform(W,S,slotWords,decisions)
+  const P=gpu.uniform(W,S,slotWords,decisions),state=gpu.buffer(threads*32)
+  // Chunks of rows, each its own dispatch; the coder state carries over.
+  const ROWS=8,chunks=Array.from({length:Math.ceil(rowsMax/ROWS)},(_,c)=>gpu.uniform(c,ROWS,0)),finish=gpu.uniform(0,ROWS,1)
   return {
-    decode:{input:{buffer:inBuf,bytes:seg.bytes},clears:[],passes:[{code:rans?K.CONTEXT_DECODE_RANS:K.CONTEXT_DECODE_RC,bind:{0:inBuf,1:segBuf,2:decodedBuf,3:model,4:P},threads,size:64}]},
+    decode:{input:{buffer:inBuf,bytes:seg.bytes},clears:[],passes:chunks.map(C=>({code:rans?K.CONTEXT_DECODE_RANS:K.CONTEXT_DECODE_RC,bind:{0:inBuf,1:segBuf,2:decodedBuf,3:model,4:P,5:state,6:C},threads,size:64}))},
     encode:{input:{buffer:packedBuf,bytes:packedBytes},clears:[slot,outBuf],passes:[
-      {code:rans?K.CONTEXT_ENCODE_RANS:K.CONTEXT_ENCODE_RC,bind:{0:packedBuf,1:model,2:slot,...(rans?{3:dec}:{}),4:info,5:P},threads,size:64},
+      ...[...chunks,finish].map(C=>({code:rans?K.CONTEXT_ENCODE_RANS:K.CONTEXT_ENCODE_RC,bind:{0:packedBuf,1:model,2:slot,...(rans?{3:dec}:{}),4:info,5:P,8:state,9:C},threads,size:64})),
       {code:K.CONTEXT_LAYOUT,bind:{4:info,5:P,6:lay,7:outBuf},threads:1,size:1},
       {code:K.CONTEXT_COPY,bind:{2:slot,4:info,5:P,6:lay,7:outBuf},threads:threads*slotWords*2,size:256}],
       output:outBuf,outputBytes:outBytes,lengths:lay,
@@ -131,49 +137,75 @@ SPECS['context + rANS, 37 strips']=context(37,true)
 export const GPU_FORMATS=()=>Object.keys(SPECS)
 export function addGpuFormat(name,spec){SPECS[name]=spec}
 
-/** winters: [{year, packed}]. → {format name: {encode: {ms, withTransfers,
- * exact}, decode: {...}}}: ms per batch of all winters. */
-export async function runGpuCodecs({device,winters,reps=10,only=null,progress=()=>{},onFormat=()=>{}}){
-  const W=winters.length,gpu=new Gpu(device),results={}
+/** winters: [{year, packed}]; requestDevice: async () → GPUDevice (called
+ * again if a device is lost). → {format name: {encode: {ms, withTransfers,
+ * exact} or {error}, decode: likewise} or {error}}: ms per batch of all
+ * winters. A format that fails or takes over `timeoutMs` is recorded with
+ * its error, and the next format gets a fresh device if needed. */
+export async function runGpuCodecs({requestDevice,winters,reps=10,only=null,timeoutMs=180000,progress=()=>{},onFormat=()=>{}}){
+  const W=winters.length,results={}
   const packedBytes=new Uint8Array(W*CELLS*12);winters.forEach((w,i)=>packedBytes.set(new Uint8Array(w.packed.buffer,w.packed.byteOffset,w.packed.byteLength),i*CELLS*12))
-  const packedBuf=gpu.buffer(packedBytes),decodedBuf=gpu.buffer(W*CELLS*12)
+  const packedWords=new Uint32Array(packedBytes.buffer)
+  let device=null,gpu=null,lost=null,stale=false,packedBuf,decodedBuf
+  const fresh=async()=>{
+    gpu?.destroy();device?.destroy?.()
+    device=await requestDevice();lost=null;stale=false;device.lost.then(info=>{lost=info})
+    gpu=new Gpu(device);packedBuf=gpu.buffer(packedBytes);decodedBuf=gpu.buffer(W*CELLS*12)
+  }
+  const message=e=>e?.message||e?.name||String(e)||'unknown error'
+  const withTimeout=(promise,what)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(`${what} took over ${timeoutMs/1000} s`)),timeoutMs))])
+  // Mean of up to n runs after a warm-up; slow runs are repeated less
+  // (about 2 s of runs at most).
   const time=async(run,n)=>{
-    await run();await device.queue.onSubmittedWorkDone()
-    const t=performance.now();for(let i=0;i<n;i++)await run();await device.queue.onSubmittedWorkDone()
+    let t=performance.now();await run();await device.queue.onSubmittedWorkDone()
+    n=Math.max(1,Math.min(n,Math.floor(2000/(performance.now()-t))))
+    t=performance.now();for(let i=0;i<n;i++)await run();await device.queue.onSubmittedWorkDone()
     return (performance.now()-t)/n
+  }
+  // Runs one stage and reports GPU errors (validation, memory, lost device).
+  const stage=async(what,body)=>{
+    device.pushErrorScope('validation');device.pushErrorScope('out-of-memory');device.pushErrorScope('internal')
+    let result,thrown=null
+    try{result=await withTimeout(body(),what)}catch(e){thrown=e}
+    const scoped=[]
+    for(let i=0;i<3;i++){try{const e=await withTimeout(device.popErrorScope(),'error check');if(e)scoped.push(e.message||e.constructor?.name)}catch{}}
+    if(lost)return {error:`${what}: GPU device lost (${lost.reason}${lost.message?': '+lost.message:''})`}
+    if(scoped.length)return {error:`${what}: ${scoped.join('; ')}`}
+    if(thrown){if(/took over/.test(message(thrown)))stale=true;return {error:`${what}: ${message(thrown)}`}}
+    return result
   }
   for(const [name,fmt] of FORMATS){
     if(!SPECS[name]||(only&&!only.test(name)))continue
     progress(`GPU codecs: ${name}`);await new Promise(r=>setTimeout(r,0))
+    const row={}
     try{
+      if(!device||lost||stale)await fresh()
       const cpu=winters.map(w=>fmt.encode(w.packed,w))
       const spec=await SPECS[name](gpu,{W,winters,packedBuf,decodedBuf,cpu,packedBytes})
-      const row={}
-      // decode
-      {
-        const d=spec.decode,prepared=await gpu.prepare(d.passes)
-        const run=()=>{const e=device.createCommandEncoder();gpu.encode(e,d.clears,prepared);device.queue.submit([e.finish()])}
+      row.decode=await stage('decode',async()=>{
+        const d=spec.decode,prepared=await gpu.prepare(d.passes),run=()=>gpu.submit(d.clears,prepared)
         run();const got=new Uint32Array((await gpu.read(decodedBuf,W*CELLS*12)).buffer)
-        let bad=0;for(let i=0;i<got.length;i++)if(got[i]!==new Uint32Array(packedBytes.buffer)[i])bad++
+        let bad=0;for(let i=0;i<got.length;i++)if(got[i]!==packedWords[i])bad++
         const ms=await time(async()=>run(),reps)
         const withTransfers=await time(async()=>{device.queue.writeBuffer(d.input.buffer,0,d.input.bytes.buffer,d.input.bytes.byteOffset,Math.floor(d.input.bytes.byteLength/4)*4);run();await gpu.read(decodedBuf,W*CELLS*12)},Math.max(1,Math.ceil(reps/2)))
-        row.decode={ms,withTransfers,exact:bad===0,mismatchedWords:bad}
-      }
-      // encode
-      {
-        const e=spec.encode,prepared=await gpu.prepare(e.passes)
-        const run=()=>{const c=device.createCommandEncoder();gpu.encode(c,e.clears,prepared);device.queue.submit([c.finish()])}
+        return {ms,withTransfers,exact:bad===0,mismatchedWords:bad}
+      })
+      if(lost||stale)await fresh()
+      const spec2=row.decode.error?await SPECS[name](gpu,{W,winters,packedBuf,decodedBuf,cpu,packedBytes}):spec
+      row.encode=await stage('encode',async()=>{
+        const e=spec2.encode,prepared=await gpu.prepare(e.passes),run=()=>gpu.submit(e.clears,prepared)
         const readOut=async()=>{const bytes=await gpu.read(e.output,Math.ceil(e.outputBytes/4)*4);const lay=e.lengths?new Uint32Array((await gpu.read(e.lengths,e.lengths.size)).buffer):null;return e.segmentsOf(bytes,lay)}
         run();const segs=await readOut()
         let bad=0;segs.forEach((s,w)=>{const c=cpu[w];if(s.length!==c.length||s.some((x,i)=>x!==c[i]))bad++})
         const ms=await time(async()=>run(),reps)
         const withTransfers=await time(async()=>{device.queue.writeBuffer(packedBuf,0,packedBytes);run();await readOut()},Math.max(1,Math.ceil(reps/2)))
-        row.encode={ms,withTransfers,exact:bad===0,mismatchedWinters:bad}
-      }
-      results[name]=row
-    }catch(error){results[name]={error:String(error?.message??error)}}
-    onFormat(name,results[name])
+        return {ms,withTransfers,exact:bad===0,mismatchedWinters:bad}
+      })
+    }catch(error){row.error=message(error)}
+    // buffers of this format are no longer needed
+    if(gpu&&!lost){const keep=new Set([packedBuf,decodedBuf]);for(const b of gpu.buffers)if(!keep.has(b))b.destroy();gpu.buffers=[...keep]}
+    results[name]=row;onFormat(name,row)
   }
-  gpu.destroy()
+  gpu?.destroy();device?.destroy?.()
   return results
 }
