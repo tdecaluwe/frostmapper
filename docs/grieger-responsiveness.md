@@ -132,19 +132,29 @@ avoids both.
 4. **Computed tiles as bitmaps.** Steepness and sun jobs encode a PNG in the
    worker, which the page decodes again. Returning a transferred `ImageBitmap`
    skips both (the tiles are not stored).
-5. **Spread the expensive first draw.** A target tile with many triangles can
-   be warped in a later task (or in a worker with `OffscreenCanvas`, using the
-   same triangles) rather than in the frame that first shows it.
+5. **Spread the expensive first draw.** *(Addressed by the WebGL warp, below.)*
 
-## WebGL drawing (under investigation)
+## WebGL drawing
 
 Near the singular point a layer has 200–400 triangles, and OpenLayers' canvas
-warp clips and draws once per triangle. WebGL can draw all of them in one call
-from the same CPU-computed positions (no projection maths on the GPU).
-OpenLayers' own WebGL warp (`ol/reproj/glreproj.js`) is built for data tiles:
-a context per tile and a pixel readback, so it is not usable as it is. A
-standalone benchmark (OpenLayers' `render()` against one shared context, the
-result handed to a 2D canvas) is waiting for phone results. Headless
-Chromium's WebGL is software, so its numbers (canvas 34–46 ms per 768² tile,
-WebGL 12–13 ms) are only indicative. The two agree except along triangle
-edges, where OpenLayers widens each clip by about a pixel to hide seams.
+warp clips and draws once per triangle. Safari pays for these draws at the
+next frame: on the iPhone a 768² tile cost about 13 ms with 2 triangles and
+33 ms with 288 (4 tiles per frame: 51 and 134 ms frames). One WebGL draw of
+all triangles kept 60 fps at every count, about 2.5 ms of script per tile
+including the texture upload and the copy into a 2D canvas.
+
+`webgl-warp.js` warps reprojected tiles this way:
+- **Inputs:** the same as OpenLayers' `render()`. Positions come from the CPU
+  triangulation, so no projection maths runs on the GPU.
+- **Stitch:** the source images are stitched as OpenLayers stitches them.
+- **Sampling:** mipmapped when smoothed, nearest for classified data
+  (steepness).
+- **Output:** the result is copied into an ordinary 2D tile canvas from
+  OpenLayers' pool.
+- **Context:** one WebGL2 context serves every tile.
+
+A tile falls back to the canvas warp without WebGL2, on a lost context, for a
+stitch larger than a texture and for debug edges; `?warp=canvas` forces it.
+Shots differ from the canvas warp on 0.005–0.023 % of pixels (max channel
+difference 17, along feature edges), and `tests/webgl-warp` checks real
+Grieger triangulations (up to 684 triangles), smoothed and unsmoothed.
