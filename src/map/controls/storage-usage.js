@@ -3,7 +3,7 @@ import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
 const USAGE_JOB=new URL('../storage/usage-job.js?v=snow-levels-v1',import.meta.url).href
 import {levelLocations,withLevelStorage} from '../storage/level-usage.js?v=snow-levels-v1'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
-import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=snow-levels-v1'
+import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=tags-aligned-v1'
 export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=snow-levels-v1'
 
 // The cache overview: a toggle in the navigation bar and the panel view

@@ -1,4 +1,4 @@
-import {INSIDE,OUTSIDE} from './tile-region.js'
+import {INSIDE,OUTSIDE} from './tile-region.js?v=offline-v4'
 
 // Walks a tile region (tile-region.js) zoom by zoom. Only PARTIAL tiles are
 // classified further: a tile INSIDE the region contributes its whole subtree

@@ -4,7 +4,7 @@ import proj4 from 'https://esm.sh/proj4@2.19.10'
 import {register} from 'https://esm.sh/ol@10.6.1/proj/proj4.js'
 import {get} from 'https://esm.sh/ol@10.6.1/proj.js'
 import {registerOblique} from './ob-tran.js'
-import {registerPeirce,registerAffine,registerPipeline,definePipeline,PEIRCE_CODE,PEIRCE_EXTENT,PEIRCE_WORLD_EXTENT} from './peirce.js'
+import {registerPeirce,registerAffine,registerPipeline,definePipeline,PEIRCE_CODE,PEIRCE_EXTENT,PEIRCE_WORLD_EXTENT} from './peirce.js?v=triptychial'
 import {PROJECTION_STRINGS,TRIPTYCHIAL_CODE,TRIPTYCHIAL_DEFINITION} from './proj-strings.js?v=antarctica-v1'
 
 registerPeirce(proj4)

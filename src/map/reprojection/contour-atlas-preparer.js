@@ -3,7 +3,7 @@ import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
 import {atlasDefinition,ATLAS_VERSION} from './atlas-definitions.js?v=worker-atlas-v1'
 import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
 
-const ATLAS_JOB=new URL('./contour-atlas-job.js?v=worker-pool-v1',import.meta.url).href,CHUNKS_PER_WORKER=2
+const ATLAS_JOB=new URL('./contour-atlas-job.js?v=tags-aligned-v1',import.meta.url).href,CHUNKS_PER_WORKER=2
 
 const CACHE_PREFIX=`frostmapper:contour-atlas:${ATLAS_VERSION}:`
 

@@ -10,7 +10,7 @@
 //           mesh (kept per worker for its later chunks)
 //
 // The result is the atlas a sequential build makes.
-import {get,PROJECTION_STRINGS} from '../projections/worker-index.js?v=antarctica-v1'
+import {get,PROJECTION_STRINGS} from '../projections/worker-index.js?v=tags-aligned-v1'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
 import {BoundedProjectionContourAtlas} from './bounded-contour-atlas-builder.js?v=worker-pool-v1'
 import {atlasDefinition,GROUND} from './atlas-definitions.js?v=worker-atlas-v1'
