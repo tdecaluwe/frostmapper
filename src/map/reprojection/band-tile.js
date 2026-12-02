@@ -1,5 +1,6 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
+import {withSharedTriangulation} from './shared-triangulation.js?v=responsive-v1'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
@@ -17,6 +18,13 @@ import TileState from 'ol/TileState.js'
 // reaches EXTEND pixels into the higher bands so there is something to blend
 // with. Layers are reprojected with a margin covering that.
 const EXTEND=3,FEATHER=2,MARGIN=EXTEND+2
+// A band covering less than this share of the tile's pixels is drawn at the
+// next coarser layer's zoom instead of as a layer of its own. Next to a
+// projection's singular point the zoom a band calls for grows without bound
+// while its area shrinks fourfold per zoom: a tile there can hold nine zooms,
+// the finest few over a few dozen pixels, each a whole reprojection.
+// ?minBandShare=<share> overrides it (0: every band its own layer, to compare).
+const MIN_LAYER_SHARE=Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('minBandShare')??.01)
 
 // Scratch canvases shared by every band tile (compositing is synchronous),
 // resized to each layer box: whole-canvas draws, so the softening clamps at
@@ -46,11 +54,29 @@ export class BandTile extends Tile{
   const byZoom=new Map(),spans=this.spans
   for(let i=0;i<spans.length;i+=4){
    const zoom=this.zoomOf(spans[i+3]);let layer=byZoom.get(zoom)
-   if(!layer){layer={zoom,spans:[],rows:new Map()};byZoom.set(zoom,layer)}
-   const x=spans[i],y=spans[i+1],w=spans[i+2];layer.spans.push(x,y,w)
+   if(!layer){layer={zoom,spans:[],rows:new Map(),pixels:0};byZoom.set(zoom,layer)}
+   const x=spans[i],y=spans[i+1],w=spans[i+2];layer.spans.push(x,y,w);layer.pixels+=w
    let row=layer.rows.get(y);if(!row){row=[];layer.rows.set(y,row)}row.push(x,x+w)
   }
-  return [...byZoom.values()].sort((a,b)=>a.zoom-b.zoom)
+  const layers=[...byZoom.values()].sort((a,b)=>a.zoom-b.zoom)
+  // Tiny bands join the next coarser layer (the coarsest joins the next finer).
+  const merge=(from,into)=>{
+   into.spans.push(...from.spans);into.pixels+=from.pixels
+   for(const [y,row] of from.rows){const target=into.rows.get(y);if(target)target.push(...row);else into.rows.set(y,row)}
+  }
+  const minimum=this.width*this.height*MIN_LAYER_SHARE
+  for(let i=layers.length-1;i>0;i--)if(layers[i].pixels<minimum){merge(layers[i],layers[i-1]);layers.splice(i,1)}
+  if(layers.length>1&&layers[0].pixels<minimum){merge(layers[0],layers[1]);layers.shift()}
+  // Layers above the base are drawn through a mask over their own surroundings
+  // only (spans dilated by EXTEND, padded for the softening): they are also
+  // reprojected over just that box.
+  for(const layer of layers.slice(1)){
+   const s=layer.spans;let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity
+   for(let i=0;i<s.length;i+=3){x0=Math.min(x0,s[i]);x1=Math.max(x1,s[i]+s[i+2]);y0=Math.min(y0,s[i+1]);y1=Math.max(y1,s[i+1]+1)}
+   const pad=EXTEND+FEATHER,x=Math.max(0,x0-pad),y=Math.max(0,y0-pad)
+   layer.box={x,y,width:Math.min(this.width,x1+pad)-x,height:Math.min(this.height,y1+pad)-y}
+  }
+  return layers
  }
  // Whether a target triangle touches the layer's pixels (box test, with a
  // margin so the warp covers the mask edge).
@@ -67,9 +93,11 @@ export class BandTile extends Tile{
   if(this.state!==TileState.IDLE)return
   if(!this.layers.length){this.state=TileState.EMPTY;this.changed();return}
   this.state=TileState.LOADING;this.changed()
+  // One triangulation for all layers (shared-triangulation.js).
+  withSharedTriangulation(()=>{for(const layer of this.layers)layer.tile=this.reprojected(layer.zoom,this.keep(layer))})
   for(const layer of this.layers){
-   layer.tile=this.reprojected(layer.zoom,this.keep(layer))
    const tile=layer.tile;if(!tile)continue
+   if(layer.box&&tile.reprojectCropped_&&layer.box.width>0&&layer.box.height>0)tile.cropBox=layer.box
    const listener=()=>this.update();tile.addEventListener('change',listener);this.listeners.push([tile,listener])
    if(tile.getState()===TileState.IDLE)tile.load()
   }
@@ -115,11 +143,9 @@ export class BandTile extends Tile{
    if(index<first)return
    const image=layer.tile?.getState()===TileState.LOADED?layer.tile.getImage():null;if(!image)return
    if(index===0){ctx.drawImage(image,0,0,width,height);return}
-   // Only this layer's surroundings: its spans dilated by EXTEND, padded for
-   // the softening. A higher band rarely covers much of the tile.
-   const spans=layer.spans;let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity
-   for(let i=0;i<spans.length;i+=3){x0=Math.min(x0,spans[i]);x1=Math.max(x1,spans[i]+spans[i+2]);y0=Math.min(y0,spans[i+1]);y1=Math.max(y1,spans[i+1]+1)}
-   const pad=EXTEND+FEATHER,bx=Math.max(0,x0-pad),by=Math.max(0,y0-pad),bw=Math.min(width,x1+pad)-bx,bh=Math.min(height,y1+pad)-by
+   // Only this layer's surroundings (its box, see planLayers). A higher band
+   // rarely covers much of the tile.
+   const spans=layer.spans,{x:bx,y:by,width:bw,height:bh}=layer.box
    if(bw<=0||bh<=0)return
    const {mask,half}=scratch(bw,bh),m=mask.getContext('2d')
    m.setTransform(1,0,0,1,-bx,-by);m.globalCompositeOperation='source-over';m.clearRect(bx,by,bw,bh);m.fillStyle='#000'
@@ -131,9 +157,11 @@ export class BandTile extends Tile{
    const h=half.getContext('2d')
    h.globalCompositeOperation='copy';h.imageSmoothingEnabled=true;h.drawImage(mask,0,0,half.width,half.height)
    m.globalCompositeOperation='copy';m.imageSmoothingEnabled=true;m.drawImage(half,0,0,bw,bh)
-   // The layer through the mask, in place: no separate layer canvas.
-   const sx=image.width/width,sy=image.height/height
-   m.globalCompositeOperation='source-in';m.drawImage(image,bx*sx,by*sy,bw*sx,bh*sy,0,0,bw,bh)
+   // The layer through the mask, in place: no separate layer canvas. A
+   // cropped layer's canvas is exactly the box.
+   m.globalCompositeOperation='source-in'
+   if(layer.tile.cropBox)m.drawImage(image,0,0,bw,bh,0,0,bw,bh)
+   else{const sx=image.width/width,sy=image.height/height;m.drawImage(image,bx*sx,by*sy,bw*sx,bh*sy,0,0,bw,bh)}
    ctx.drawImage(mask,bx,by)
   })
  }

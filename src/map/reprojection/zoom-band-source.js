@@ -1,5 +1,5 @@
 import {guardReprojection} from '../layers/reprojection-budget.js?v=band-default-v1'
-import {RefreshableTileSource} from './refreshable-tile-source.js?v=band-atlas-v1'
+import {RefreshableTileSource} from './refreshable-tile-source.js?v=responsive-v1'
 
 // Shared source integration for XYZ and WMTS; the manager (contour-
 // reprojection.js) owns the atlas and builds band tiles, while the guard

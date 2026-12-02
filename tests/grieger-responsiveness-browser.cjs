@@ -26,7 +26,9 @@ const [VW,VH]=(process.env.VIEWPORT||'390x844').split('x').map(Number),DPR=Numbe
 const THROTTLES=(process.env.THROTTLES||'4,6').split(',').map(Number)
 const CODES={grieger:'FROST:TRIPTYCHIAL',mercator:'EPSG:3857'}
 // Fixed views for the same-picture check: [lat, lon, zoom].
-const SHOT_VIEWS={atlantic:[35,-40,7],norway:[61.5,9,10],norway12:[61.2,8.6,12.3],singular:[0.6,-89.2,8],singular11:[0.3,-89.6,11],cut:[45.6,-156.7,7],cut9:[44.6,-157,9.6],wide:[50,0,4]}
+// singularPoint*: centred on the singular point at 90°W on the equator (the
+// top edge's corner), where tiles hold many bands.
+const SHOT_VIEWS=process.env.SHOT_VIEWS?JSON.parse(process.env.SHOT_VIEWS):{atlantic:[35,-40,7],norway:[61.5,9,10],norway12:[61.2,8.6,12.3],singular:[0.6,-89.2,8],singular11:[0.3,-89.6,11],singularPoint8:[0.01,-90,8],singularPoint10:[0.01,-90,10.4],singularPoint12:[0.002,-90,12.2],cut:[45.6,-156.7,7],cut9:[44.6,-157,9.6],wide:[50,0,4]}
 
 // CPU profile aggregation: self time by category and top functions.
 function summariseProfile(profile){
@@ -150,7 +152,7 @@ async function shots(browser,atlas,dir){
  for(const proj of (process.env.PROJS||'grieger,mercator').split(',')){
   const context=await newContext(browser,{projection:CODES[proj],atlas}),page=await context.newPage()
   for(const [name,place] of Object.entries(SHOT_VIEWS)){
-   await page.goto(url('shot=1',place));await waitAtlas(page,CODES[proj])
+   await page.goto(url(`shot=1${process.env.SHOT_QUERY?'&'+process.env.SHOT_QUERY:''}`,place));await waitAtlas(page,CODES[proj])
    // Settled: tile queue and refresh queue idle, nothing rendered for 2.5 s.
    await page.evaluate(async()=>{const {map,contourReprojection:m}=window.__frost;let last=performance.now();map.on('postrender',()=>{last=performance.now()});const t=performance.now();while(performance.now()-t<120000){await new Promise(r=>setTimeout(r,200));const q=map.tileQueue_;if(q.getTilesLoading()===0&&q.getCount()===0&&!m.refreshQueue.jobs.size&&performance.now()-last>2500)return}})
    await page.locator('#map').screenshot({path:path.join(dir,`${proj}-${name}.png`),animations:'disabled'})

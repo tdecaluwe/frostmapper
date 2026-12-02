@@ -128,7 +128,8 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   sctx.clearRect(0,0,sampler.width,sampler.height)
   for(const canvas of map.getViewport().querySelectorAll('.ol-layers canvas'))if(canvas.width&&canvas.height)sctx.drawImage(canvas,0,0,sampler.width,sampler.height)
   const data=sctx.getImageData(0,0,sampler.width,sampler.height).data;let covered=0
-  for(let i=3;i<data.length;i+=4)if(data[i]>200)covered++
+  // Anything drawn counts (tiles fade in with partial alpha).
+  for(let i=3;i<data.length;i+=4)if(data[i]>16)covered++
   return covered/(data.length/4)
  }
  let lastSample=0
@@ -146,8 +147,11 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const {start,end,name}=P.phase,now=performance.now()
   P.coverage.push([now,P.measureCoverage()])
   const finalCoverage=P.coverage.at(-1)[1]
+  // Covered: the first sample after the gesture from which coverage stays at
+  // its final level (the view may legitimately not be full, e.g. past an edge).
+  const target=Math.min(finalCoverage,.995)-.002,after=P.coverage.filter(([t])=>t>=end)
   let coveredAt=end
-  for(let i=P.coverage.length-1;i>=0;i--){const [t,c]=P.coverage[i];if(t<end)break;if(c<finalCoverage-.002){coveredAt=P.coverage[i+1]?.[0]??now;break}}
+  for(let i=after.length-1;i>=0;i--)if(after[i][1]<target){coveredAt=after[i+1]?.[0]??now;break}
   const complete=P.renderComplete.filter(t=>t>=end),completeAt=complete.length?complete.at(-1):end
   const during=P.coverage.filter(([t])=>t>=start&&t<=end).map(([,c])=>c)
   const gaps=(from,to)=>{const r=P.raf.filter(t=>t>=from&&t<=to),g=[];for(let i=1;i<r.length;i++)g.push(r[i]-r[i-1]);return g}
