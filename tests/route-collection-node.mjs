@@ -92,15 +92,17 @@ test('summary: distance, ascent with a 3 m threshold, profile and GPX', () => {
 })
 
 const direct = {elevation: 0, track: 0, terrain: 0, traverse: false}
-test('segment costs follow their segments through waypoint edits', () => {
- const own = {weights: direct, preset: 'direct'}
+const PRESET_HIKING = {elevation: 4, track: .7, terrain: .76, traverse: false}
+test('added waypoints give their new segments the active costs', () => {
+ const own = {weights: direct, preset: 'direct'}, active = {weights: PRESET_HIKING, preset: 'hiking'}
  const route = normalizeRoute({points: [[0, 0], [1, 0], [2, 0], [3, 0]], weights, legCosts: [null, own, null]})
  assert.deepEqual(legWeights(route), [weights, direct, weights])
- // Splitting the segment: both halves keep its costs; appending uses the route's.
- assert.deepEqual(insertWaypoint(route, 2, [1.5, 0]).legCosts, [null, own, own, null])
- assert.deepEqual(insertWaypoint(route, 4, [4, 0]).legCosts, [null, own, null, null])
- assert.deepEqual(insertWaypoint(route, 0, [-1, 0]).legCosts, [null, null, own, null])
- assert.deepEqual(insertWaypoint({points: [], legCosts: []}, 0, [0, 0]).legCosts, [])
+ // Inserted into a segment: both halves; at either end: the new segment.
+ assert.deepEqual(insertWaypoint(route, 2, [1.5, 0], active).legCosts, [null, active, active, null])
+ assert.deepEqual(insertWaypoint(route, 4, [4, 0], active).legCosts, [null, own, null, active])
+ assert.deepEqual(insertWaypoint(route, 0, [-1, 0], active).legCosts, [active, null, own, null])
+ assert.deepEqual(insertWaypoint({points: [], legCosts: []}, 0, [0, 0], active).legCosts, [])
+ assert.deepEqual(insertWaypoint({points: [[0, 0]], legCosts: []}, 1, [1, 0], active).legCosts, [active])
  // Joining segments keeps the first's costs, or else the second's.
  assert.deepEqual(removeWaypoint(route, 1).legCosts, [own, null])
  assert.deepEqual(removeWaypoint(route, 2).legCosts, [null, own])
@@ -112,10 +114,8 @@ test('segment costs follow their segments through waypoint edits', () => {
  assert.notEqual(routeKey(moved), routeKey(route))
  assert.deepEqual(normalizeRoute(serializeRoute(route)).legCosts, [null, own, null])
  assert.equal(serializeRoute(normalizeRoute({points: route.points, weights})).legCosts, undefined)
+ // A segment with the route's costs written out has the same key.
+ assert.equal(routeKey({...route, legCosts: [{weights, preset: null}, own, {weights, preset: null}]}), routeKey(route))
  const routes = new RouteCollection([route])
- const types = []
- routes.subscribe(({type}) => types.push(type))
- routes.update(route.id, {legCosts: [null, null, own]})
- assert.deepEqual(types, ['geometry'])
- assert.deepEqual(routes.duplicate(route.id).legCosts, [null, null, own])
+ assert.deepEqual(routes.duplicate(route.id).legCosts, [null, own, null])
 })

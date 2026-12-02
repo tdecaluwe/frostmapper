@@ -223,12 +223,7 @@ body.route-details-open .property-panel{bottom:calc(var(--route-panel-height,310
 .route-planner button{font:inherit}
 .route-options{display:grid;gap:.1rem;padding-bottom:.6rem;border-bottom:1px solid #e1e7e9}
 .route-options[hidden]{display:none}
-.route-scope{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .6rem;margin:0 0 .45rem}
-.route-scope-label{display:flex;align-items:center;gap:.4rem;flex:1 1 100%;font-size:12px;color:#56646b}
-.route-scope-label select{flex:1;min-width:0;font:12px system-ui;padding:.25rem;border:1px solid #bfc9cd;border-radius:.2rem;background:#fff}
-.route-scope .route-link[hidden]{display:none}
-.route-scope-hint{font-size:10px;color:#56646b}
-@media(pointer:coarse){.route-scope-hint{display:none}}
+.route-add-hint{margin:-.2rem 0 .35rem;font-size:11px;color:#56646b}
 .route-editing-title{margin:0 0 .3rem;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .route-list{display:grid;gap:.4rem}
 .route-list-header{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}

@@ -26,16 +26,16 @@ export function legWeights(route) {
 export const routeKey = route => JSON.stringify([route.points, legWeights(route)])
 export const hasLegCosts = route => legCosts(route).some(Boolean)
 
-/** Waypoint edits that keep segment costs with their segments: an inserted
- * waypoint splits its segment (both halves keep its costs); removing one
- * joins two segments, keeping the first's costs (or else the second's);
- * a waypoint added at the end starts a segment with the route's costs. */
-export function insertWaypoint(route, index, point) {
+/** Waypoint edits. An added waypoint creates segments with `cost` (the
+ * active costs): inserted into a segment, both halves get it; added at
+ * either end, the new segment does. Removing a waypoint joins two segments,
+ * keeping the first's costs (or else the second's). */
+export function insertWaypoint(route, index, point, cost = null) {
  const points = route.points.slice(), costs = legCosts(route)
  points.splice(index, 0, point)
- if (index > 0 && index < route.points.length) costs.splice(index - 1, 0, costs[index - 1])
- else if (index === 0 && route.points.length) costs.unshift(null)
- else if (route.points.length) costs.push(null)
+ if (index > 0 && index < route.points.length) costs.splice(index - 1, 1, cost, cost)
+ else if (index === 0 && route.points.length) costs.unshift(cost)
+ else if (route.points.length) costs.push(cost)
  return {points, legCosts: costs}
 }
 export function removeWaypoint(route, index) {

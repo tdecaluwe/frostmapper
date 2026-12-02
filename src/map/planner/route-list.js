@@ -1,7 +1,7 @@
 // The route overview in the routes menu: routes by group, each with its
 // visibility, name and length, and a menu to edit, rename, reverse,
 // duplicate, style, export or delete it.
-import {ROUTE_COLORS, WIDTHS, DASHES, routeSummary} from './routes.js?v=route-collection-v2'
+import {ROUTE_COLORS, WIDTHS, DASHES, routeSummary} from './routes.js?v=route-collection-v3'
 
 const SEED_GROUP = 'Tafjord ski trek'
 function element(tag, text, className) {

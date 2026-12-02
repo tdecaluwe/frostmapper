@@ -18,8 +18,8 @@ import {persist, savedState} from '../state/persisted.js?v=app-state-v1'
 import {createMapView} from '../projections/view.js?v=viewport-model'
 import {RouteDetailsPanel} from '../layers/route-details.js?v=route-collection-v1'
 import {directLeg, groundDistance} from './routing.js?v=terrain-routing-v2'
-import {RouteCollection, DASHES, routeKey, legCosts, legWeights, hasLegCosts, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-collection-v2'
-import {RouteList} from './route-list.js?v=route-collection-v2'
+import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-collection-v3'
+import {RouteList} from './route-list.js?v=route-collection-v3'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-collection-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=responsive-v7'
@@ -54,8 +54,8 @@ export const kilometres = value => `${(value / 1000).toFixed(value < 10000 ? 2 :
 
 const rgba = (hex, alpha) => [1, 3, 5].map(n => parseInt(hex.slice(n, n + 2), 16)).concat(alpha)
 const styleCache = new Map()
-function lineStyle({color, width, dash}, {state = 'done', emphasis = false, selected = false} = {}) {
- const key = [color, width, dash, state, emphasis, selected].join('|')
+function lineStyle({color, width, dash}, {state = 'done', emphasis = false} = {}) {
+ const key = [color, width, dash, state, emphasis].join('|')
  if (styleCache.has(key)) return styleCache.get(key)
  const own = DASHES[dash]
  // Pending and failed legs: a distinct dash, so a dashed route still shows them.
@@ -66,8 +66,6 @@ function lineStyle({color, width, dash}, {state = 'done', emphasis = false, sele
   new Style({stroke: new Stroke({color: [255, 255, 255, alpha * .95], width: w + 3, lineDash: own && state === 'done' ? undefined : lineDash}), zIndex: emphasis ? 2 : 0}),
   new Style({stroke: new Stroke({color: rgba(color, alpha), width: w, lineDash, lineCap: own ? 'butt' : 'round'}), zIndex: emphasis ? 3 : 1}),
  ]
- // The segment whose costs are being set: a wide translucent band beneath.
- if (selected) style.unshift(new Style({stroke: new Stroke({color: rgba(color, .3), width: w + 14, lineCap: 'round'}), zIndex: emphasis ? 2 : 0}))
  styleCache.set(key, style)
  return style
 }
@@ -264,6 +262,7 @@ export class RoutePlanner {
   const key = routeKey(route), weights = legWeights(route)
   // Any job for earlier waypoints is obsolete (undo can restore a result).
   const previous = this.jobs.get(route.id)
+  if (previous && previous.key === key) return
   previous?.job?.cancel()
   clearTimeout(previous?.timer)
   this.jobs.delete(route.id)
@@ -287,7 +286,7 @@ export class RoutePlanner {
    heights: legs.map(leg => leg.heights ?? leg.path.map(() => null)),
    failed: legs.map(() => false),
   })
-  const entry = {}
+  const entry = {key}
   this.jobs.set(route.id, entry)
   entry.timer = setTimeout(() => {
    routingStorage()
@@ -332,7 +331,6 @@ export class RoutePlanner {
   if (!editing) this.finishEditing()
   this.editing = editing && Boolean(this.active)
   if (!this.editing) this.activeId = null
-  this.selectedLeg = null
   this.translate.setActive(this.editing)
   this.options.hidden = !this.editing
   this.toolbar.hidden = !this.editing
@@ -354,9 +352,14 @@ export class RoutePlanner {
   return this.history.get(id)
  }
  snapshot(route) {
-  // With its result, so undo and redo need no new terrain job.
-  const {points, weights, preset, legCosts, paths, heights, failed, computedFor} = route
-  return {points, weights, preset, legCosts, paths, heights, failed, computedFor}
+  // With its result, so undo and redo need no new terrain job. The active
+  // costs are not part of it: undo restores segments, not the panel.
+  const {points, paths, heights, failed, computedFor} = route
+  return {points, legCosts: this.ownCosts(route), paths, heights, failed, computedFor}
+ }
+ /** Every segment's costs, those without their own taking the route's. */
+ ownCosts(route) {
+  return legCosts(route).map(cost => cost ?? {weights: route.weights, preset: route.preset})
  }
  commit(changes) {
   const route = this.active
@@ -366,20 +369,7 @@ export class RoutePlanner {
   if (history.undo.length > 100) history.undo.shift()
   history.redo.length = 0
   this.routes.update(route.id, changes)
-  this.clampSegment()
   this.updateHistory()
- }
- /** The selected segment (its costs shown and set), or null for the route. */
- selectSegment(leg) {
-  const route = this.active
-  this.selectedLeg = route && Number.isInteger(leg) && leg >= 0 && leg < route.points.length - 1 ? leg : null
-  this.syncOptions()
-  this.drawLines()
- }
- clampSegment() {
-  const route = this.active
-  if (this.selectedLeg != null && (!route || this.selectedLeg >= route.points.length - 1)) this.selectedLeg = null
-  this.syncOptions?.()
  }
  restore(direction) {
   const route = this.active
@@ -389,7 +379,6 @@ export class RoutePlanner {
   if (!from.length) return
   to.push(this.snapshot(route))
   this.routes.update(route.id, from.pop())
-  this.clampSegment()
   this.updateHistory()
  }
  updateHistory() {
@@ -417,37 +406,20 @@ export class RoutePlanner {
   const line = this.map.forEachFeatureAtPixel(event.pixel, feature => feature.get('routeId') === route.id ? feature : undefined, {
    layerFilter: layer => layer === this.lines, hitTolerance: 8,
   })
-  // Shift- or Alt-click on a segment selects it, for its own costs.
-  const keys = event.originalEvent
-  if (line && (keys?.shiftKey || keys?.altKey)) {
-   this.selectSegment(this.selectedLeg === line.get('leg') ? null : line.get('leg'))
-   return
-  }
   const coordinate = line ? line.getGeometry().getClosestPoint(event.coordinate) : event.coordinate
   const point = this.lonLat(coordinate)
   if (!point) return
-  this.commit(insertWaypoint(route, line ? line.get('leg') + 1 : route.points.length, point))
+  const active = {weights: route.weights, preset: route.preset}
+  this.commit(insertWaypoint({...route, legCosts: this.ownCosts(route)}, line ? line.get('leg') + 1 : route.points.length, point, active))
  }
- /** Costs of the selected segment, or of the route (and its segments without their own). */
+ /** The active costs: the panel's, given to segments that adds create.
+  * Existing segments keep theirs, so nothing is computed again. */
  setWeights(weights, preset) {
   const route = this.active
   if (!route) return
-  if (this.selectedLeg != null) {
-   const costs = legCosts(route)
-   costs[this.selectedLeg] = {weights, preset}
-   this.commit({legCosts: costs})
-  } else {
-   this.defaultPreset = preset ?? this.defaultPreset
-   this.commit({weights, preset})
-  }
+  this.defaultPreset = preset ?? this.defaultPreset
+  this.routes.update(route.id, {weights, preset, legCosts: this.ownCosts(route)})
   this.syncOptions()
- }
- resetSegment() {
-  const route = this.active
-  if (!route || this.selectedLeg == null) return
-  const costs = legCosts(route)
-  costs[this.selectedLeg] = null
-  this.commit({legCosts: costs})
  }
 
  // ── Map ──
@@ -488,11 +460,10 @@ export class RoutePlanner {
    paths.forEach((path, leg) => {
     let previous = this.drawCenter, part = []
     const state = pending ? 'pending' : route.failed?.[leg] ? 'failed' : 'done'
-    const selected = route.id === this.activeId && leg === this.selectedLeg
     const flush = () => {
      if (part.length > 1) {
       const feature = new Feature({geometry: new LineString(part), leg, routeId: route.id})
-      feature.setStyle(lineStyle(route.style, {state, emphasis, selected}))
+      feature.setStyle(lineStyle(route.style, {state, emphasis}))
       this.lineSource.addFeature(feature)
      }
      part = []
@@ -560,12 +531,13 @@ export class RoutePlanner {
   this.drawLines()
  }
  costsLabel(route) {
-  const label = cost => PRESET_LABELS[cost?.preset] ?? 'custom costs'
-  const own = legCosts(route).filter(Boolean)
-  if (!own.length) return PRESET_LABELS[route.preset] ?? 'Custom costs'
   const counts = new Map()
-  for (const cost of own) counts.set(label(cost), (counts.get(label(cost)) ?? 0) + 1)
-  return `${PRESET_LABELS[route.preset] ?? 'Custom costs'}; ` + [...counts].map(([name, n]) => `${name.toLowerCase()} on ${n} segment${n > 1 ? 's' : ''}`).join(', ')
+  for (const cost of this.ownCosts(route)) {
+   const name = PRESET_LABELS[cost.preset] ?? 'Custom costs'
+   counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  if (counts.size < 2) return [...counts.keys()][0] ?? PRESET_LABELS[route.preset] ?? 'Custom costs'
+  return [...counts].map(([name, n]) => `${name} ×${n}`).join(', ')
  }
  showDistance(value) {
   const s = this.summary
@@ -619,34 +591,12 @@ export class RoutePlanner {
   const presetButtons = new Map()
   const inputs = new Map()
   const traverseHint = element('small', 'Follows waypoint elevations, with distance as a tie-breaker.')
-  // Which costs the controls show and set: the route's or one segment's.
-  const scope = element('div', null, 'route-scope')
-  const scopeLabel = element('label', null, 'route-scope-label')
-  const segment = element('select')
-  segment.setAttribute('aria-label', 'Costs for')
-  segment.addEventListener('change', () => this.selectSegment(segment.value === '' ? null : Number(segment.value)))
-  scopeLabel.append(element('span', 'Costs for'), segment)
-  const reset = button('Use route costs', () => this.resetSegment())
-  reset.className = 'route-link'
-  const scopeHint = element('small', 'Shift-click a segment on the map to select it.', 'route-scope-hint')
-  scope.append(scopeLabel, reset, scopeHint)
-  this.currentCosts = () => {
-   const route = this.active
-   if (!route) return null
-   const own = this.selectedLeg != null ? legCosts(route)[this.selectedLeg] : null
-   return own ?? {weights: route.weights ?? PRESETS[this.defaultPreset], preset: route.preset}
-  }
+  const addHint = element('small', 'New segments use these costs.', 'route-add-hint')
   this.syncOptions = () => {
    const route = this.active
    if (!route) return
-   const costs = legCosts(route), {weights, preset} = this.currentCosts()
+   const weights = route.weights ?? PRESETS[this.defaultPreset], preset = route.preset
    this.editingTitle.textContent = `Editing · ${route.name}`
-   const label = cost => PRESET_LABELS[cost?.preset] ?? 'Custom'
-   segment.replaceChildren(new Option(`Whole route · ${label(route)}`, ''), ...costs.map((cost, i) =>
-    new Option(`Segment ${i + 1} (waypoints ${i + 1}–${i + 2}) · ${cost ? label(cost) : 'route costs'}`, String(i))))
-   segment.value = this.selectedLeg == null ? '' : String(this.selectedLeg)
-   segment.disabled = costs.length < 1
-   reset.hidden = this.selectedLeg == null || !costs[this.selectedLeg]
    for (const [key, control] of presetButtons) control.setAttribute('aria-pressed', String(preset === key))
    for (const [key, {input, output, display, toSlider}] of inputs) {
     input.value = toSlider(weights[key])
@@ -664,7 +614,7 @@ export class RoutePlanner {
    presetButtons.set(key, control)
    presets.append(control)
   }
-  this.options.append(this.editingTitle, scope, presets, traverseHint)
+  this.options.append(this.editingTitle, addHint, presets, traverseHint)
   for (const [key, label, max, display] of COST_CONTROLS) {
    const steepness = key !== 'elevation'
    // Steepness uses log inverse grade. Elevation cost grows quadratically
@@ -689,7 +639,7 @@ export class RoutePlanner {
    input.addEventListener('change', () => {
     const route = this.active
     if (!route) return
-    this.setWeights({...this.currentCosts().weights, [key]: fromSlider(input.valueAsNumber), traverse: false}, null)
+    this.setWeights({...route.weights, [key]: fromSlider(input.valueAsNumber), traverse: false}, null)
    })
    inputs.set(key, {input, output, display, toSlider})
    row.append(caption, output, input)
