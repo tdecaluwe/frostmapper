@@ -190,13 +190,14 @@ export class ContourAtlas extends Serializable() {
     for (const [pathIndex, record] of this.data.paths.entries()) {
       const path = new BezierPath(record.points), step = record.step, level = step / this.steps
       for (let index = 0; index < path.count; index++) {
-        const input = new BezierPath(path.curve(index)), originId = originals++, [minX, , maxX] = input.bounds
+        const originId = originals++, bounds = path.curveBounds(index)
         // Periodic paths stay continuous in an unwrapped chart. Index copies of
         // each curve in the canonical tile so BOTH sides of the seam are visible.
-        const first = this.periodicX ? Math.ceil(-maxX) : 0, last = this.periodicX ? Math.floor(1 - minX) : 0
+        const first = this.periodicX ? Math.ceil(-bounds[2]) : 0, last = this.periodicX ? Math.floor(1 - bounds[0]) : 0
         for (let shift = first; shift <= last; shift++) {
-          const curve = shift ? input.shifted(shift) : input
-          const segment = {step, level, curve: curve.points, path: pathIndex, index, originId, copyShift: shift, bounds: curve.bounds}
+          const curve = path.curve(index)
+          if (shift) for (let i = 0; i < 8; i += 2) curve[i] += shift
+          const segment = {step, level, curve, path: pathIndex, index, originId, copyShift: shift, bounds: shift ? [bounds[0] + shift, bounds[1], bounds[2] + shift, bounds[3]] : bounds}
           const id = this.#segments.push(segment) - 1
           const [x0, y0, x1, y1] = this.#cellRange(segment.bounds)
           for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
@@ -1112,7 +1113,7 @@ class FieldContourBuilder {
     const target = this.#fittingTolerance
     let measured = 0
     for (let i = 0; i < path.count; i++) {
-      if (!path.curve(i).every(finite)) { this.#omit('nonFinite'); return null }
+      if (!path.finite(i)) { this.#omit('nonFinite'); return null }
       for (let j = 0; j <= 16; j++) {
         const error = Math.abs(this.#direct(...path.point(i, j / 16)) - level)
         if (!finite(error) || error > target) { this.#omit('validation'); return null }

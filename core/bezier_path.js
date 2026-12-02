@@ -81,6 +81,19 @@ export class BezierPath {
     for (let i = 0; i < this.count; i++) yield this.curve(i)
   }
 
+  /** Whether curve i's points are all finite. */
+  finite(i) {
+    const p = this.points
+    for (let k = 6 * i; k < 6 * i + 8; k++) if (!Number.isFinite(p[k])) return false
+    return true
+  }
+
+  /** [minX, minY, maxX, maxY] of curve i's points (the curve lies within). */
+  curveBounds(i) {
+    const p = this.points, k = 6 * i
+    return [Math.min(p[k], p[k + 2], p[k + 4], p[k + 6]), Math.min(p[k + 1], p[k + 3], p[k + 5], p[k + 7]), Math.max(p[k], p[k + 2], p[k + 4], p[k + 6]), Math.max(p[k + 1], p[k + 3], p[k + 5], p[k + 7])]
+  }
+
   /** Curve i, as its own flat array (a copy). */
   curve(i) {
     return this.points.slice(6 * i, 6 * i + 8)
