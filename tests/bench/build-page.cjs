@@ -45,7 +45,7 @@ for(const rel of ['data/no.geojson','data/fr.geojson','data/ch.geojson'])write(r
 for(const name of ['driver.js','tiles.js','tile-worker.js'])write(`bench/${name}`,fs.readFileSync(path.join(__dirname,name)))
 const html=read('index.html'),body=html.slice(html.indexOf('<body>')+6,html.lastIndexOf('</body>')).replace(/<script[\s\S]*?<\/script>/g,'')
 const css=fs.readFileSync(path.join(NODE,'ol/ol.css'),'utf8')+'\n'+read('src/styles/main.css')
-write('index.html',`<title>Grieger Responsiveness Bench</title>
+write('index.html',`<title>${process.env.TITLE||'Grieger Responsiveness Bench'}</title>
 <meta name="description" content="Frostmapper benchmark: Grieger Triptychial against Web Mercator">
 <script>performance.setResourceTimingBufferSize?.(100000);window.__benchEnv={hosted:true,latency:60,app:${JSON.stringify(appRev)}}</script>
 <script type="importmap">${JSON.stringify({imports:IMPORTS})}</script>

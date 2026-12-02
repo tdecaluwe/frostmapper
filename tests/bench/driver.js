@@ -149,9 +149,9 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const finalCoverage=P.coverage.at(-1)[1]
   // Covered: the first sample after the gesture from which coverage stays at
   // its final level (the view may legitimately not be full, e.g. past an edge).
-  const target=Math.min(finalCoverage,.995)-.002,after=P.coverage.filter(([t])=>t>=end)
+  const target=Math.min(finalCoverage,.995)-.002,samples=P.coverage.filter(([t])=>t>=end)
   let coveredAt=end
-  for(let i=after.length-1;i>=0;i--)if(after[i][1]<target){coveredAt=after[i+1]?.[0]??now;break}
+  for(let i=samples.length-1;i>=0;i--)if(samples[i][1]<target){coveredAt=samples[i+1]?.[0]??now;break}
   const complete=P.renderComplete.filter(t=>t>=end),completeAt=complete.length?complete.at(-1):end
   const during=P.coverage.filter(([t])=>t>=start&&t<=end).map(([,c])=>c)
   const gaps=(from,to)=>{const r=P.raf.filter(t=>t>=from&&t<=to),g=[];for(let i=1;i<r.length;i++)g.push(r[i]-r[i-1]);return g}
