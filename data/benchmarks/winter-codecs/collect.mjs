@@ -7,9 +7,9 @@
 // Usage: node collect.mjs [sample|chunk|all]
 import fs from 'node:fs'
 import {pathToFileURL} from 'node:url'
-export const SAMPLE=[[1,9,'Sunnmøre'],[3,12,'Oslo'],[8,3,'Finnmark'],[3,9,'Røros']].flatMap(([cx,cy,name])=>[2018,2020,2023].map(year=>[cx,cy,name,year]))
-export const CHUNK=Array.from({length:20},(_,i)=>[1,9,'Sunnmøre',2006+i])
-if(import.meta.url===pathToFileURL(process.argv[1]).href){
+import {SAMPLE,CHUNK} from './winters.mjs'
+export {SAMPLE,CHUNK}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const {collectWinter}=await import('../../../src/map/snow-season/collect-job.js')
   const {packWinter}=await import('../../../src/map/snow-season/packed-winter.js?v=snow-levels-v1')
   const which=process.argv[2]??'all',list=[...(which!=='chunk'?SAMPLE:[]),...(which!=='sample'?CHUNK:[])]

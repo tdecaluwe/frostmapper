@@ -3,7 +3,7 @@
 // Usage: node bench.mjs [regex of format names]
 import fs from 'node:fs';import zlib from 'node:zlib'
 import {runCpuBenchmark} from './cpu-core.mjs'
-import {SAMPLE} from './collect.mjs'
+import {SAMPLE} from './winters.mjs'
 const DIR=new URL('./winters/',import.meta.url).pathname
 const files=SAMPLE.map(([cx,cy,,year])=>`${cx}-${cy}-${year}.bin`)
 if(files.some(f=>!fs.existsSync(DIR+f)))throw new Error('Run collect.mjs first')

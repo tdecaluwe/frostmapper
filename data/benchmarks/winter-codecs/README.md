@@ -13,7 +13,7 @@ node bench.mjs [regex]      # sizes and CPU times (formats in cpu-core.mjs); eve
 
 The GPU benchmark logic is in `gpu-core.mjs` and the CPU comparison in `cpu-core.mjs`. Both run in the browser too: a hosted page bundles them with the winters and runs both parts on the viewer's machine.
 
-`gpu.html` needs a static server at the repository root, for example `python3 -m http.server`, and the 20 Sunnmøre winters from `collect.mjs`. It checks the WebGL2 and WebGPU code against `computeSummary` and the packed words, then times it. Open it in a browser with a real GPU for meaningful GPU times. `run-gpu.cjs` runs it headless.
+`gpu-codecs.html` checks the GPU duals of every format (see below). `gpu.html` needs a static server at the repository root, for example `python3 -m http.server`, and the 20 Sunnmøre winters from `collect.mjs`. It checks the WebGL2 and WebGPU code against `computeSummary` and the packed words, then times it. Open it in a browser with a real GPU for meaningful GPU times. `run-gpu.cjs` runs it headless.
 
 ## Formats
 
@@ -82,6 +82,17 @@ The first real-GPU run used the hosted page on an iPhone (iOS 18.7, Apple GPU, t
 - The end-to-end cost is now dominated by the CPU inflating the 20 winters (6.6 ms per chunk) and by uploading 3 MB of packed words. The GPU pays off when the winters stay on the GPU between computations, for example when switching depth. That costs about 0.2 ms per chunk instead of about 7 ms. One chunk takes 3 MB packed, or 1.3 MB as blocks.
 - On the CPU the formats rank as in Node. Packed + deflate inflates and decodes in 0.44 ms. The context coders are 10% smaller but take 7.6–10.6 ms to decode. In JavaScriptCore, rANS decodes about 30% faster than the range coder (7.6 against 10.6 ms), unlike V8.
 - WebKit's CompressionStream compresses less than zlib level 6: packed + deflate is 34.4 KB a winter on the phone against 33.9 KB in Chromium and Node. The app's stored winter size therefore depends on the browser that collected it.
+
+## GPU duals of every format
+
+`gpu-codecs.mjs` and `gpu-codecs-wgsl.mjs` give each format a WebGPU encoder and decoder. Each produces the same bytes as the CPU encoder and the same packed words as the CPU decoder. `gpu-codecs.html` checks and times them on the sample winters, and the hosted benchmark runs them next to the CPU versions. Everything uses integers only:
+
+- **Packed, planar, integer arithmetic code:** one thread per cell.
+- **Blocks:** decoded with one thread per cell. Encoding takes three passes: per block (widths and size), one thread laying out offsets, then per block again (its bits, with atomic ORs).
+- **Current arithmetic codec (f64):** one thread per cell. The codec's state is 52-bit integers in doubles, and where it multiplies or divides, JavaScript rounds to 53 significant bits. The shader reproduces each such step exactly with 32-bit limbs. `fdiv(R, m, d) = floor(RNE(RNE(R·m) / d))` covers binary steps and the one-endpoint tail, and `gq(R, A, den) = floor(RNE(R · RNE(A / den)))` covers the closed-form tail. The decoder replaces the CPU's run cache and table-guided search with binary searches over the same boundaries.
+- **Context model with range coder or rANS:** one thread per strip and winter, with the adaptive model in a scratch buffer. The range coder carries in a 33rd bit. rANS records the decisions forwards and codes them backwards. A layout pass and a copy pass then pack the strips as the CPU does.
+
+All 20 GPU encoders and decoders matched the CPU exactly on the 12 sample winters (SwiftShader). Timing them needs a real GPU: run the hosted benchmark.
 
 ## Rendering straight from winters
 
