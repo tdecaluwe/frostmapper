@@ -13,6 +13,7 @@ function parse(url){
  const [layer,...rest]=url.slice('bench-tile:'.length).split('/'),path=rest.join('/')
  if(layer==='otm'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.png/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
  if(layer==='kartverket'){const m=path.match(/(\d+)\/(\d+)\/(\d+)\.png/);return m&&{layer,z:+m[1],x:+m[3],y:+m[2]}}
+ if(layer==='terrain'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.png/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
  if(layer==='geopf'){const q=new URLSearchParams(url.split('?')[1]||''),g=k=>q.get(k)??q.get(k.toUpperCase());return {layer,z:+g('TileMatrix'),x:+g('TileCol'),y:+g('TileRow')}}
  return null
 }
@@ -27,6 +28,14 @@ function tileURL(url){
  urls.set(url,promise)
  while(urls.size>MAX_URLS){const [key,old]=urls.entries().next().value;urls.delete(key);old.then(u=>setTimeout(()=>URL.revokeObjectURL(u),30000))}
  return promise
+}
+// Elevation tiles are fetched (terrain/elevation.js): answer those too.
+function tileBlob(url){return tileURL(url).then(u=>fetchNative(u)).then(r=>r.blob())}
+const fetchNative=globalThis.fetch.bind(globalThis)
+globalThis.fetch=function(input,init){
+ const url=typeof input==='string'?input:input?.url
+ if(typeof url==='string'&&url.startsWith('bench-tile:'))return tileBlob(url).then(blob=>new Response(blob,{status:200,headers:{'Content-Type':'image/png'}}))
+ return fetchNative(input,init)
 }
 const src=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src'),decode=HTMLImageElement.prototype.decode
 Object.defineProperty(HTMLImageElement.prototype,'src',{configurable:true,enumerable:true,

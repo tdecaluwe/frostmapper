@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0'}
+ return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers','')}
 }
 function plan(cfg){
  const steps=[]
@@ -202,10 +202,25 @@ async function meta(P,cfg){
  let server={};if(!HOSTED)try{server=await (await fetch('/bench-stats')).json()}catch{}
  return {device:navigator.userAgent,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],cores:navigator.hardwareConcurrency,app:server.rev??globalThis.__benchEnv?.app,latency:server.latency??globalThis.__benchEnv?.latency,longTaskApi:P.longTaskApi,hosted:HOSTED,date:new Date().toISOString(),cfg}
 }
+// Data layers, switched on through the app's layer menu (as a person would):
+// steepness, sun (winter solstice sunshine), seasonal (dark-season sun loss,
+// WebGPU), snow (snow season; its archive is not reachable here).
+const DATA_LAYERS={steepness:'Steepness',sun:'Winter solstice sunshine',seasonal:'Dark-season sun loss',snow:'Snow season'}
+function enableLayers(cfg){
+ const enabled=[]
+ for(const key of cfg.layers){
+  const label=[...document.querySelectorAll('#layers-data label')].find(l=>l.textContent.includes(DATA_LAYERS[key]??key)),input=label?.querySelector('input')
+  if(!input||input.disabled)continue
+  if(!input.checked)input.click()
+  enabled.push(key)
+ }
+ return enabled
+}
 async function runHosted(frost,cfg,panel){
  const {map,contourReprojection:manager}=frost,select=document.querySelector('#projection')
  let wakeLock=null;try{wakeLock=await navigator.wakeLock?.request('screen')}catch{}
  const P=await installProbe(frost,cfg),state={cfg,results:[],meta:await meta(P,cfg)}
+ state.meta.layers=enableLayers(cfg)
  for(const step of plan(cfg)){
   const code=CODES[step.proj]
   if(map.getView().getProjection().getCode()!==code){select.value=code;select.dispatchEvent(new Event('change'))}
@@ -226,6 +241,7 @@ async function runStep(frost,state,panel){
  if(!await waitAtlas(manager,code)){panel.progress('Atlas not ready, giving up');return}
  const P=await installProbe(frost,cfg)
  state.meta??=await meta(P,cfg)
+ state.meta.layers=enableLayers(cfg)
  await runPlaces(P,frost,state,step,panel)
  wakeLock?.release?.().catch(()=>{})
  state.index++
@@ -291,6 +307,15 @@ function createPanel(){
  return {
   idle(cfg,begin,last){
    el.innerHTML=`<b>Frostmapper benchmark</b><br>Places: ${cfg.places.join(', ')} · ${cfg.runs} runs · ${cfg.projs.join(' vs ')}.<br>Keep the screen on and the page in front; it reloads once per projection. The first Grieger run builds the contour atlas (not measured).`
+   const choice=document.createElement('div');choice.style.margin='6px 0 0'
+   choice.append('Data layers: ')
+   for(const [key,name] of Object.entries(DATA_LAYERS)){
+    if(key==='snow')continue
+    const label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.id=`bench-layer-${key}`;box.checked=cfg.layers.includes(key)
+    box.onchange=()=>{cfg.layers=box.checked?[...new Set([...cfg.layers,key])]:cfg.layers.filter(k=>k!==key)}
+    label.style.marginRight='10px';label.append(box,' '+name);choice.append(label)
+   }
+   el.append(choice)
    el.append(button('Run',()=>begin(cfg)),button('Quick (Norway, 1 run)',()=>begin({...cfg,places:['norway'],runs:1})))
    if(last)el.append(button('Show last results',()=>this.done({meta:last.meta,results:last.results},null)))
   },

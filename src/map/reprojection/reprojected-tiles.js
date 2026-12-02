@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {reprojectionView} from './refreshable-tile-source.js?v=responsive-v1'
+import {reprojectionView} from './refreshable-tile-source.js?v=responsive-v2'
 
 // Reprojected tiles hold canvases at screen density (refreshable-tile-source.js),
 // several MB each, unlike source images. While tile layers are reprojected

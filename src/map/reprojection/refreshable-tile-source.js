@@ -1,4 +1,5 @@
 import {equivalent} from 'ol/proj.js'
+import TileState from 'ol/TileState.js'
 import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 
@@ -20,6 +21,38 @@ export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
  const density=Math.max(1,pixelRatio||1)*Math.min(Math.SQRT2,Math.max(1,coarser||1))
  return source.getTilePixelRatio(pixelRatio)*Math.min(density,MAX_REPROJECTION_PIXEL_RATIO)
 }
+// Source tiles shared by the reprojected tiles of one source. OpenLayers gives
+// every reprojected tile its own source tiles, so neighbouring target tiles,
+// the band layers of one tile, preload and refreshes would each load (and,
+// for computed layers such as steepness, compute in a worker) the same source
+// tile again. Here one tile per z/x/y is shared: reprojections retain it
+// (refreshable-reproj-tile.js) and drop it when released; a tile nobody holds
+// stays available for a while (IDLE_SOURCE_TILES) and is then released, which
+// cancels its loading if it is still loading.
+const IDLE_SOURCE_TILES=64
+const SHARED=Symbol('shared source tile')
+class SharedSourceTiles{
+ constructor(){this.entries=new Map();this.idle=new Map()}
+ get(key,create){
+  const entry=this.entries.get(key)
+  // A failed tile is tried again for a new reprojection, as a new tile would
+  // be (its other holders redraw through their refreshes once it loads).
+  if(entry){if(entry.tile.getState()===TileState.ERROR)entry.tile.load();return entry.tile}
+  const tile=create();if(!tile)return tile
+  const created={tile,refs:0};this.entries.set(key,created);this.rest(key,created)
+  tile.retain=()=>{created.refs++;this.idle.delete(key)}
+  tile.drop=()=>{if(created.refs>0&&--created.refs===0)this.rest(key,created)}
+  return tile
+ }
+ rest(key,entry){
+  this.idle.delete(key);this.idle.set(key,entry)
+  while(this.idle.size>IDLE_SOURCE_TILES){
+   const [oldest,evicted]=this.idle.entries().next().value
+   this.idle.delete(oldest);this.entries.delete(oldest);evicted.tile.release()
+  }
+ }
+ clear(){for(const entry of this.idle.values())entry.tile.release();this.idle.clear();this.entries.clear()}
+}
 export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTile,refreshOptions={}}={}){
  return class extends Base{
   constructor(...args){
@@ -40,10 +73,20 @@ export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTi
    if(!sourceProjection||!projection||equivalent(sourceProjection,projection))return super.getTile(z,x,y,pixelRatio,projection)
    const tile=new ReprojectionTile(
     sourceProjection,this.getTileGridForProjection(sourceProjection),projection,this.getTileGridForProjection(projection),[z,x,y],this.getTileCoordForTileUrlFunction([z,x,y],projection),this.reprojectionPixelRatio(pixelRatio,z,this.getTileGridForProjection(projection)),this.getGutter(),
-    (z,x,y,ratio)=>this.getTileInternal(z,x,y,ratio,sourceProjection),this.reprojectionErrorThreshold_,this.renderReprojectionEdges_,this.tileOptions
+    (z,x,y,ratio)=>this.getTileInternal(z,x,y,ratio,sourceProjection,SHARED),this.reprojectionErrorThreshold_,this.renderReprojectionEdges_,this.tileOptions
    )
    tile.key=this.getKey();tile.attachRefreshQueue(this.reprojectionRefreshQueue);return tile
   }
-  disposeInternal(){if(!this.sharedRefreshQueue)this.reprojectionRefreshQueue.dispose();super.disposeInternal()}
+  // Reprojections ask for shared source tiles (the reprojection guard passes
+  // the marker through when it culls). Keyed by the source's key, so tiles of
+  // an earlier configuration are never reused.
+  getTileInternal(z,x,y,pixelRatio,projection,shared){
+   if(shared!==SHARED)return super.getTileInternal(z,x,y,pixelRatio,projection)
+   this.sharedSourceTiles??=new SharedSourceTiles()
+   const key=`${this.getKey()}|${projection?.getCode()}|${z}/${x}/${y}|${pixelRatio}`
+   return this.sharedSourceTiles.get(key,()=>super.getTileInternal(z,x,y,pixelRatio,projection))
+  }
+  clear(){this.sharedSourceTiles?.clear();super.clear?.()}
+  disposeInternal(){this.sharedSourceTiles?.clear();if(!this.sharedRefreshQueue)this.reprojectionRefreshQueue.dispose();super.disposeInternal()}
  }
 }

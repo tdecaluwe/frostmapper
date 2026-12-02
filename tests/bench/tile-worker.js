@@ -10,4 +10,19 @@ function draw(layer,z,x,y){
  ctx.fillStyle='#000';ctx.font='bold 22px sans-serif';ctx.fillText(`${z}/${x}/${y}`,8,30)
  return canvas.convertToBlob({type:'image/png'})
 }
-self.onmessage=async({data:{id,layer,z,x,y}})=>{try{self.postMessage({id,blob:await draw(layer,z,x,y)})}catch(error){self.postMessage({id,error:String(error)})}}
+// Synthetic Terrarium elevation (steepness and sun layers): rolling hills
+// and valleys of a few wavelengths, slopes from flat to about 45°, a
+// function of Web Mercator metres so neighbouring tiles join.
+function terrain(z,x,y){
+ const canvas=new OffscreenCanvas(256,256),ctx=canvas.getContext('2d'),image=ctx.createImageData(256,256),d=image.data
+ const world=40075016.686,size=world/2**z/256,left=-world/2+x*256*size,top=world/2-y*256*size
+ for(let j=0;j<256;j++)for(let i=0;i<256;i++){
+  const X=left+(i+.5)*size,Y=top-(j+.5)*size
+  const h=1200+700*Math.sin(X/7000)*Math.cos(Y/9000)+260*Math.sin(X/2300+1)*Math.sin(Y/1900)+70*Math.sin(X/600)*Math.cos(Y/700)
+  const v=h+32768,k=(j*256+i)*4
+  d[k]=Math.floor(v/256);d[k+1]=Math.floor(v)%256;d[k+2]=Math.floor((v%1)*256);d[k+3]=255
+ }
+ ctx.putImageData(image,0,0)
+ return canvas.convertToBlob({type:'image/png'})
+}
+self.onmessage=async({data:{id,layer,z,x,y}})=>{try{self.postMessage({id,blob:await (layer==='terrain'?terrain(z,x,y):draw(layer,z,x,y))})}catch(error){self.postMessage({id,error:String(error)})}}

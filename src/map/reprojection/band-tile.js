@@ -1,6 +1,6 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
-import {withSharedTriangulation} from './shared-triangulation.js?v=responsive-v1'
+import {withSharedTriangulation} from './shared-triangulation.js?v=responsive-v2'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
