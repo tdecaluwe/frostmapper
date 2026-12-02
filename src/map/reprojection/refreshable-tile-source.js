@@ -1,8 +1,8 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
-import {NOT_NEEDED} from './tile-demand.js?v=responsive-v7'
-import {reprojectTile} from '../layers/reprojection-budget.js?v=responsive-v7'
-import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v7'
+import {NOT_NEEDED} from './tile-demand.js?v=responsive-v8'
+import {reprojectTile} from '../layers/reprojection-budget.js?v=responsive-v8'
+import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v8'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
@@ -46,7 +46,7 @@ class SharedSourceTiles{
   const created={tile,holders:new Set()};this.entries.set(key,created);this.rest(key,created)
   tile.retain=holder=>{created.holders.add(holder);this.idle.delete(key)}
   tile.drop=holder=>{if(created.holders.delete(holder)&&!created.holders.size)this.rest(key,created)}
-  tile.demand=()=>{let demand=NOT_NEEDED;for(const holder of created.holders)demand=Math.min(demand,holder.demand?.()??0);return demand}
+  tile.demand=()=>{let demand=NOT_NEEDED;for(const holder of created.holders)demand=Math.min(demand,holder.demandFor?.(tile)??holder.demand?.()??0);return demand}
   return tile
  }
  rest(key,entry){

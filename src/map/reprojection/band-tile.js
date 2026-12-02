@@ -1,6 +1,6 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
-import {tileDemand} from './tile-demand.js?v=responsive-v7'
+import {tileDemand} from './tile-demand.js?v=responsive-v8'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
@@ -112,14 +112,19 @@ export class BandTile extends Tile{
   if(this.state===TileState.LOADING){
    if(tiles.some(tile=>tile.getState()===TileState.IDLE||tile.getState()===TileState.LOADING))return
    if(!tiles.some(tile=>tile.getState()===TileState.LOADED)){this.state=tiles.some(tile=>tile.getState()===TileState.ERROR)?TileState.ERROR:TileState.EMPTY;this.changed();return}
-   // Layers are released unless one failed (it may still refresh): then
-   // the base layer's canvas can become this tile's, instead of a copy.
-   const release=!tiles.some(tile=>tile.getState()===TileState.ERROR)
+   // Layers are released unless one failed or is partial (progressive
+   // tiles: it is finished by refreshes): then the base layer's canvas can
+   // become this tile's, instead of a copy.
+   const release=!tiles.some(tile=>tile.getState()===TileState.ERROR||tile.partial)
    this.composite(release);this.state=TileState.LOADED;this.changed()
    if(release)this.releaseLayers()
    return
   }
-  if(this.state===TileState.LOADED){this.composite();this.onRefresh?.()}
+  if(this.state===TileState.LOADED){
+   this.composite();this.onRefresh?.()
+   // The last partial layer finished: the layers can go.
+   if(tiles.length&&!tiles.some(tile=>tile.getState()===TileState.ERROR||tile.partial))this.releaseLayers()
+  }
  }
  composite(adopt=false){
   const width=this.width,height=this.height,base=this.layers[0]?.tile

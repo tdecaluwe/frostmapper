@@ -159,7 +159,7 @@ export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjecti
  const build=(sourceZ,stitchFactor)=>{
   const tileGrid=box?targetGridBox(targetGrid,coord,box,ratio):targetGrid
   const tile=new TileClass(sourceProjection,sourceGridAt(sourceGrid,sourceZ,stitchFactor),targetProjection,tileGrid,[z,x,y],coord,ratio,source.getGutter(),getSourceTile,source.reprojectionErrorThreshold_,source.renderReprojectionEdges_,source.tileOptions)
-  tileGrid.crop?.();tile.key=source.getKey();return tile
+  tileGrid.crop?.();tile.key=source.getKey();tile.sourceProjection=sourceProjection;return tile
  }
  // The tile's triangulation, as OpenLayers' tile computes it (the same one:
  // the shared triangulation hands the tile the triangles computed here,
