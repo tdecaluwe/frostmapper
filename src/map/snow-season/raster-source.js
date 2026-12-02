@@ -5,8 +5,8 @@ import TileGrid from 'ol/tilegrid/TileGrid.js'
 import {RefreshableTileSource} from '../reprojection/refreshable-tile-source.js?v=band-atlas-v1'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {depthIndex} from './depths.js?v=snow-serial-v6'
-import {CHUNK_SIZE} from './chunk-codec.js?v=snow-serial-v6'
-import {SNOW_RESOLUTIONS,displayTileExtent,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'
+import {CHUNK_SIZE} from './chunk-grid.js?v=chunk-grid-v1'
+import {SNOW_RESOLUTIONS,displayTileExtent,CHUNK_METRES} from './chunk-grid.js?v=chunk-grid-v1'
 /** Canvas-backed native tiles; avoids encoding an image just to decode it again. */
 class SnowCanvasTile extends Tile{
  constructor(coord,state,src,crossOrigin,loader,options){super(coord,state,options);this.src=src;this.loader=loader;this.image=null;this.imageRevision=0}

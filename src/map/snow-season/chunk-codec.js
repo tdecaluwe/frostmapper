@@ -1,5 +1,12 @@
-/** Lossless normalized September–August intervals. No OpenLayers or DOM. */
-export const NO_SEASON=0xffff,UNKNOWN_PERIOD=0xfefe,ESCAPE_PERIOD=0xfdfd,CHUNK_SIZE=111,CHUNK_CELLS=CHUNK_SIZE*CHUNK_SIZE
+/** Lossless normalized September–August intervals. No OpenLayers or DOM.
+ *
+ * Reference only: the first snow format, one cell's final season (start and
+ * end) in 16 bits. Likely pairs are coded directly (64,131 of them, every
+ * period of up to 37 days included); rare ones escape to an exception list.
+ * Nothing is stored with it any more. */
+import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-grid.js?v=chunk-grid-v1'
+export {CHUNK_SIZE,CHUNK_CELLS}
+export const NO_SEASON=0xffff,UNKNOWN_PERIOD=0xfefe,ESCAPE_PERIOD=0xfdfd
 const REFERENCE=Date.UTC(2001,8,1),DAY=86400000
 export function monthDay(index){return new Date(REFERENCE+index*DAY).toISOString().slice(5,10)}
 export function dayIndex(md){
@@ -87,5 +94,5 @@ export async function compressChunk(chunk){
 export async function decompressChunk(payload){
  if(payload.format==='raw')return decodeChunk(payload.data)
  if(payload.format!=='deflate'||!globalThis.DecompressionStream)throw new RangeError('Unsupported snow chunk compression')
- const stream=new DecompressionStream('deflate'),result=new Response(stream.readable).arrayBuffer(),writer=stream.writable.getWriter();await writer.write(payload.data);await writer.close();return decodeChunk(await result)
+ const stream=new DecompressionStream('deflate'),result=new Response(stream.readable).arrayBuffer(),writer=stream.writable.getWriter();await writer.write(new Uint8Array(payload.data));await writer.close();return decodeChunk(await result)
 }

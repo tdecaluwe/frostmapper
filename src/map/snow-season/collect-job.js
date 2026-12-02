@@ -15,7 +15,7 @@ import {retryAfterMs} from './download-gate.js?v=snow-serial-v6'
 import {snowFetchBlock} from './area-grid.js?v=snow-serial-v6'
 import {snowDepthBand} from './depths.js?v=snow-serial-v6'
 import {estimateWinterIntervals,SNOW_RANGES} from './annual-seasons.js?v=snow-levels-v2'
-import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-codec.js?v=snow-serial-v6'
+import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-grid.js?v=chunk-grid-v1'
 
 const DAY=86400000,DOWNLOAD_LOCK='frostmapper:senorge:download',ATTEMPTS=3,PROGRESS_MS=1000
 const dayNumber=date=>Date.parse(`${date}T00:00:00Z`)/DAY

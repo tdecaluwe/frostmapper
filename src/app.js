@@ -73,7 +73,7 @@ addSkiTrek(map)
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=band-default-v1'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=tile-owners-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=chunk-grid-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=seasonal-inspect-v1'

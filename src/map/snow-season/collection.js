@@ -13,11 +13,11 @@
 // - Winters stored in any tab (the tile graph announces them across tabs)
 //   are no longer missing here.
 import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
-import {chunksForExtent,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'
+import {chunksForExtent,CHUNK_METRES} from './chunk-grid.js?v=chunk-grid-v1'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {SnowRateLimit} from './rate-limit.js?v=snow-levels-v1'
 
-const COLLECT_JOB=new URL('./collect-job.js?v=snow-levels-v1',import.meta.url).href
+const COLLECT_JOB=new URL('./collect-job.js?v=chunk-grid-v1',import.meta.url).href
 const PAUSE_MS=30000,STALL_MS=15000
 
 /** The winters of a window [first, first+count) in collection order. */
