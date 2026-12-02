@@ -16,7 +16,8 @@ const TOUCH_MS=5000,PRUNE_EVERY=32
 
 // Shared by both stores: ownership bookkeeping over plain records.
 class Ownership{
- constructor({maximum=Infinity,now=()=>Date.now()}){this.maximum=maximum;this.now=now;this.policies=new Map();this.touches=new Map();this.timer=null;this.writes=0}
+ // flush(): the store's, writing the batched touches.
+ constructor({maximum=Infinity,now=()=>Date.now(),flush,touchMs=TOUCH_MS}){this.maximum=maximum;this.now=now;this.flushStore=flush;this.touchMs=touchMs;this.policies=new Map();this.touches=new Map();this.timer=null;this.writes=0}
  /** owner's policy: {maximum} (Infinity: keep everything it used). */
  setPolicy(owner,policy){this.policies.set(owner,policy)}
  limit(owner){return this.policies.get(owner)?.maximum??this.maximum}
@@ -25,7 +26,7 @@ class Ownership{
  touch(key,owner=ANONYMOUS){
   if(!this.touches.has(key))this.touches.set(key,new Set())
   this.touches.get(key).add(owner)
-  if(!this.timer){this.timer=setTimeout(()=>{this.timer=null;this.flush().catch(()=>{})},TOUCH_MS);this.timer.unref?.()}
+  if(!this.timer){this.timer=setTimeout(()=>{this.timer=null;this.flushStore().catch(()=>{})},this.touchMs);this.timer.unref?.()}
  }
  takeTouches(){const touches=this.touches;this.touches=new Map();clearTimeout(this.timer);this.timer=null;return touches}
  // The records to change so each owner keeps at most its limit: [{id, owners}]
@@ -49,7 +50,7 @@ const withOwners=(owners,list,time)=>{const result={...(owners??{})};for(const o
 const ownerList=owner=>owner===undefined||owner===null?[ANONYMOUS]:[].concat(owner)
 
 export class MemoryStore{
- constructor({name=null,maximum=Infinity,now}={}){this.records=new Map();this.name=name;this.ownership=new Ownership({maximum,now})}
+ constructor({name=null,maximum=Infinity,now,touchMs}={}){this.records=new Map();this.name=name;this.ownership=new Ownership({maximum,now,touchMs,flush:()=>this.flush()})}
  async get(key){return this.records.get(key)}
  /** Stores a record; `owner` (one or several) are added to its owners. */
  async put(key,record,{owner}={}){
@@ -78,16 +79,28 @@ export class MemoryStore{
  }
  /** {bytes, entries, owners: {owner: {bytes, entries}}} */
  async usage(){await this.flush();return usageOf(this.records.values())}
+ /** Keys `owner` holds, with their bytes: [{key, bytes}]. */
+ async owned(owner){await this.flush();return [...this.records].filter(([,record])=>record.owners&&owner in record.owners).map(([key,record])=>({key,bytes:record.bytes||0}))}
+ /** Removes `owner` from one record (deleted if no owner is left); true when deleted. */
+ async release(key,owner){
+  const record=this.records.get(key);if(!record?.owners||!(owner in record.owners))return false
+  delete record.owners[owner]
+  if(Object.keys(record.owners).length)return false
+  this.records.delete(key);return true
+ }
  async keys(start=''){return [...this.records.keys()].filter(key=>key.startsWith(start)).sort()}
 }
-/** Usage over records, in total and by owner: {bytes, entries, owners:
- * {owner: {bytes, entries, sharedBytes}}}, sharedBytes being in records
- * other owners have too. */
+/** The owner a claim counts for in usage: a layer's offline download
+ * ('offline:<layer>') counts with the layer. */
+export const ownerFamily=owner=>owner.startsWith('offline:')?owner.slice(8):owner
+/** Usage over records, in total and by owner (families: ownerFamily):
+ * {bytes, entries, owners: {owner: {bytes, entries, sharedBytes}}},
+ * sharedBytes being in records other owners have too. */
 export function usageOf(records){
  let bytes=0,entries=0;const owners={}
  for(const record of records){
   bytes+=record.bytes||0;entries++
-  const list=Object.keys(record.owners??{[ANONYMOUS]:0})
+  const list=[...new Set(Object.keys(record.owners??{[ANONYMOUS]:0}).map(ownerFamily))]
   for(const owner of list){const own=owners[owner]??={bytes:0,entries:0,sharedBytes:0};own.bytes+=record.bytes||0;own.entries++;if(list.length>1)own.sharedBytes+=record.bytes||0}
  }
  return {bytes,entries,owners}
@@ -98,9 +111,9 @@ export function usageOf(records){
 export class IndexedDBStore{
  // implementation, keyRange and now can be replaced (tests use an in-memory
  // IndexedDB and a controlled clock).
- constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now()}){
+ constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now(),touchMs}){
   Object.assign(this,{database,store,prefix,implementation,keyRange});this.opening=null
-  this.ownership=new Ownership({maximum,now})
+  this.ownership=new Ownership({maximum,now,touchMs,flush:()=>this.flush()})
   this.name=`${database}/${store}/${prefix}`
  }
  get maximum(){return this.ownership.maximum}
@@ -172,6 +185,23 @@ export class IndexedDBStore{
   // Unknown (not zero) without IndexedDB.
   if(!await this.open().catch(()=>null))return undefined
   await this.flush();return usageOf(await this.records())
+ }
+ /** Keys `owner` holds, with their bytes: [{key, bytes}]. */
+ async owned(owner){
+  await this.flush()
+  return (await this.records()).filter(record=>record.owners&&owner in record.owners).map(record=>({key:record.id.slice(this.prefix.length+1),bytes:record.bytes||0}))
+ }
+ /** Removes `owner` from one record (deleted if no owner is left); true when deleted. */
+ async release(key,owner){
+  await this.flush()
+  return await this.transaction('readwrite',(store,done)=>{
+   const request=store.get(this.id(key))
+   request.onsuccess=()=>{
+    const record=request.result;if(!record?.owners||!(owner in record.owners)){done(false);return}
+    delete record.owners[owner]
+    if(Object.keys(record.owners).length){store.put(record);done(false)}else{store.delete(record.id);done(true)}
+   }
+  })??false
  }
  // Removes owners beyond their limits from their least recently used records.
  async prune(){

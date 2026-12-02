@@ -181,6 +181,13 @@ export function TileGraph(Base=class{}){
    if(removed.length)this.tilesRemoved(removed)
    return removed
   }
+  /** Removes `owner`'s claim on one stored tile; deleted (tilesRemoved) if
+   * nobody else owns it. True when deleted. */
+  async releaseTile(key,owner){
+   const deleted=await this.graph.store?.release?.(key,owner)??false
+   if(deleted)this.tilesRemoved([key])
+   return deleted
+  }
   /** Stored tiles were deleted: by default they change here (recomputed or
    * fetched again when next asked for). */
   tilesRemoved(keys){this.invalidateTiles(keys)}

@@ -73,4 +73,11 @@ for(const [kind,make] of Object.entries(kinds)){
   assert.equal(usage.bytes,usage.owners.a.bytes)
  })
 }
+await test('batched uses are written by the timer, without an explicit flush',async()=>{
+ for(const store of [new MemoryStore({touchMs:10}),new IndexedDBStore({database:'timer',prefix:'p',touchMs:10,implementation:memoryIndexedDB(),keyRange:MemoryKeyRange})]){
+  await store.put('k',{version:'v',value:1,bytes:1},{owner:'a'})
+  store.touch('k','b');await new Promise(resolve=>setTimeout(resolve,40))
+  assert.deepEqual(Object.keys((await store.get('k')).owners).sort(),['a','b'])
+ }
+})
 console.log(JSON.stringify({passed:tests},null,1))

@@ -66,8 +66,10 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
  function countAll(){for(const {id} of store.getState().layers)countHere(id)}
 
  // Stored tiles change during jobs: update bytes now, the count here soon.
+ // A layer's offline store: its own (`offlineStore`, e.g. a tile level) or
+ // Cache Storage.
  function watchStore(layerId){
-  const tileStore=TileStore.of(layerId)
+  const tileStore=layerFor(layerId)?.get('offlineStore')?.()??TileStore.of(layerId)
   if(!storeSubscriptions.has(layerId)){
    const onChange=()=>{
     dispatch({type:'tiles',layerId,bytes:tileStore.bytes,count:tileStore.count})

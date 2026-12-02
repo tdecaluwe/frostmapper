@@ -3,6 +3,7 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=tile-owners-v1'
+import {LevelTileStore} from '../../offline/level-tile-store.js?v=tile-owners-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
 import {SLOPE_BANDS} from '../terrain/slope.js?v=palette-v2'
 import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
@@ -38,7 +39,9 @@ export function addSteepnessLayer(map,contourReprojection){
  const offlineTiles={margin:1,url:(z,x,y)=>{const n=2**z;return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${((x%n)+n)%n}/${Math.max(0,Math.min(n-1,y))}.png`}}
  const elevationLevel=elevationTiles(workerPool())
  elevationLevel.setPolicy('Steepness',{maximum:1000})
- const layer=new TileLayer({properties:{storageLabel:'Steepness',storageLevels:[elevationLevel],offlineTiles},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
+ // Offline downloads keep their elevation tiles in the same level.
+ const offlineStore=()=>LevelTileStore.of('Steepness',elevationLevel)
+ const layer=new TileLayer({properties:{storageLabel:'Steepness',storageLevels:[elevationLevel],offlineTiles,offlineStore},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{layer.setVisible(toggle.checked);legend.hidden=!toggle.checked})
  persistToggle('layer:steepness',toggle,{layer})
