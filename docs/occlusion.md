@@ -9,7 +9,16 @@ rule is generic, and lives in the `Occludable` layer mixin
   which asks the layers above how they cover each tile before creating it;
 - **above**: an Occludable layer with a border coverage (`tileCoverage`, see
   `src/map/layers/coverage.js`) answers, for the map (`occlusionOf`) and for
-  offline downloads (`offlineOccluder`, built on `src/offline/occluder.js`).
+  offline downloads (`offlineOccluder`).
+
+Both answers go through the layer's `Occluder` (`src/map/layers/occluder.js`),
+which holds what they share: the border test (the extent padded by 2 pixels
+at the resolution it is drawn at, for the clip's antialiasing, in any
+projection) and which of the layer's tiles, at the zoom OpenLayers picks for
+that resolution, cover an extent. They differ only in how they know those
+tiles are there: on the map, loaded, faded in and fully opaque in the
+renderer's cache (or still loading: pending); offline, in the layer's
+stored-tile index.
 
 OpenTopoMap and the national layers are Occludable.
 
@@ -48,8 +57,7 @@ Add `?occlusion=0` to the URL to draw everything (for comparison).
 A download leaves out the tiles that the map would not draw. Offline, the map
 falls back to the lower layer wherever the upper layer's tile is missing, so a
 lower tile counts as hidden only where the upper layer's own tiles are stored.
-`offlineOccluder` (`src/offline/occluder.js`) decides this for any pair of
-grids and projections: the lower tile's extent is taken into the upper
+`Occluder#offline` decides this for any pair of grids and projections: the lower tile's extent is taken into the upper
 layer's projection and tested against its border; the upper layer's zoom is
 the one it draws at the lower level's resolution (as the map picks it); and
 its tiles over that extent at that zoom must all be in its stored-tile index.

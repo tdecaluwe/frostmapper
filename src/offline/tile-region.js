@@ -32,7 +32,7 @@ export function viewSnapshot(map){
 
 /** Tiles of `tiles` (see layer-tiles.js) used by the view `snapshot`.
  * Tiles hidden under the opaque layers above (`tiles.occluders`, see
- * offline/occluder.js) are left out where those layers' own tiles are
+ * map/layers/occluder.js) are left out where those layers' own tiles are
  * stored: where they are not (failed, cancelled or not downloaded), the map
  * shows this layer instead, so its tiles are needed. Pass `{occlusion:false}` for
  * every tile of the view (clearing). */
@@ -70,7 +70,7 @@ export function tileRegion(tiles,snapshot,{occlusion=true}={}){
   }
  }
 }
-// How the occluders (offline/occluder.js) hide a tile: INSIDE (the subtree
+// How the occluders (Occluder#offline, map/layers/occluder.js) hide a tile: INSIDE (the subtree
 // goes) as soon as one hides it all, HIDDEN if one hides it at this zoom,
 // PARTIAL if one may hide part of it deeper, else OUTSIDE.
 function occluded(occluders,z,x,y,maxZoom){

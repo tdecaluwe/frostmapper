@@ -1,9 +1,9 @@
 import {layerStorageDefinitions,storageLayers} from './layers.js?v=tile-owners-v1'
-import {layerTiles,prepareOccluders} from '../../offline/layer-tiles.js?v=occlusion-v2'
-import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=occlusion-v2'
-import {countStored,countTiles} from '../../offline/tile-walk.js?v=occlusion-v2'
+import {layerTiles,prepareOccluders} from '../../offline/layer-tiles.js?v=occlusion-v3'
+import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=occlusion-v3'
+import {countStored,countTiles} from '../../offline/tile-walk.js?v=occlusion-v3'
 import {TileStore} from '../../offline/tile-store.js?v=offline-v4'
-import {TileJobs} from '../../offline/tile-jobs.js?v=occlusion-v2'
+import {TileJobs} from '../../offline/tile-jobs.js?v=occlusion-v3'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //

@@ -10,7 +10,7 @@ import {get as getProjection,transformExtent,fromLonLat} from 'ol/proj.js'
 import {buffer,getWidth} from 'ol/extent.js'
 import {createCoverageIndex} from '../src/map/layers/coverage.js'
 import {tileRegion} from '../src/offline/tile-region.js'
-import {offlineOccluder,ALL_STORED,OCCLUSION_MARGIN} from '../src/offline/occluder.js'
+import {Occluder,ALL_STORED,CLIP_MARGIN_PIXELS} from '../src/map/layers/occluder.js'
 import {prepareOccluders} from '../src/offline/layer-tiles.js'
 import {countTiles,regionTiles,countStored} from '../src/offline/tile-walk.js'
 import {StoredTileIndex} from '../src/offline/tile-index.js'
@@ -43,7 +43,8 @@ test('Norway coverage: land, territorial sea, open sea, Svalbard and the Swedish
 const tiles=(extra={})=>({grid,projection:mercator,minZoom:0,maxZoom:14,coverage:null,margin:0,...extra})
 // Norway as an offline occluder of Web Mercator tiles (all its tiles stored unless given).
 const lowerTiles={grid,projection:mercator}
-const occluder=(options={})=>offlineOccluder({coverage,grid,projection:mercator,stored:ALL_STORED,...options},lowerTiles)
+const offlineOccluder=({coverage:c=coverage,projection=mercator,...options},lower)=>new Occluder({coverage:c,projection}).offline(lower,{grid,stored:ALL_STORED,...options})
+const occluder=(options={})=>offlineOccluder(options,lowerTiles)
 async function collect(region){const out=new Set();for await (const [z,x,y] of regionTiles(region))out.add(`${z}/${x}/${y}`);return out}
 // Brute force: tiles overlapping the view, minus those whose padded extent
 // lies inside the border (at a zoom the occluder serves).
@@ -54,7 +55,7 @@ function bruteForce(extent,{maxZoom,minHidden=0,maxHidden=Infinity,stored=()=>tr
   for(let x=range.minX;x<=range.maxX;x++)for(let y=range.minY;y<=range.maxY;y++){
    const e=grid.getTileCoordExtent([z,x,y])
    if(!(e[0]<extent[2]&&e[2]>extent[0]&&e[1]<extent[3]&&e[3]>extent[1]))continue
-   if(z>=minHidden&&z<=maxHidden&&stored(z,x,y)&&coverage.classifyExtent(buffer(e,OCCLUSION_MARGIN*getWidth(e)))===2)continue
+   if(z>=minHidden&&z<=maxHidden&&stored(z,x,y)&&coverage.classifyExtent(buffer(e,CLIP_MARGIN_PIXELS*getWidth(e)/256))===2)continue
    result.add(`${z}/${x}/${y}`)
   }
  }

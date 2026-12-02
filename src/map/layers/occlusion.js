@@ -4,9 +4,8 @@ import TileState from 'ol/TileState.js'
 import {inView} from 'ol/layer/Layer.js'
 import {getUid} from 'ol/util.js'
 import {getKeyZXY} from 'ol/tilecoord.js'
-import {equivalent,transformExtent} from 'ol/proj.js'
-import {buffer,getWidth,intersects} from 'ol/extent.js'
-import {offlineOccluder} from '../../offline/occluder.js?v=occlusion-v2'
+import {intersects} from 'ol/extent.js'
+import {Occluder} from './occluder.js?v=occlusion-v3'
 
 // Tiles hidden under opaque layers are neither requested, decoded nor drawn.
 //
@@ -15,7 +14,9 @@ import {offlineOccluder} from '../../offline/occluder.js?v=occlusion-v2'
 //   above how they cover each tile before creating it;
 // - above: a layer with a border coverage (`tileCoverage`, coverage.js)
 //   answers, on the map (`occlusionOf`) and for offline regions
-//   (`offlineOccluder`, see offline/occluder.js).
+//   (`offlineOccluder`), both through its Occluder (occluder.js), which
+//   holds what they share: the border test and which of its tiles, at which
+//   zoom, cover an extent.
 //
 // On the map, a tile of a lower layer is COVERED by a layer above when that
 // layer is visible, fully opaque and in range; the tile's extent (plus a few
@@ -48,7 +49,6 @@ export const tileOcclusion={enabled:true}
 
 // Beyond this many upper tiles per lower tile, do not look (keep it).
 const MAX_OCCLUDER_TILES=16
-const CLIP_MARGIN_PIXELS=2
 
 /** A canvas tile renderer that skips tiles hidden under the layers above. */
 export class OccludableTileLayerRenderer extends CanvasTileLayerRenderer{
@@ -87,19 +87,27 @@ export function Occludable(Base){
  return class extends Base{
   createRenderer(){return new OccludableTileLayerRenderer(this,{cacheSize:this.getCacheSize()})}
 
+  /** Its Occluder (occluder.js), while it has a border and a source. */
+  occluder(){
+   const coverage=this.get('tileCoverage'),source=this.getSource()
+   if(!coverage||!source)return null
+   if(this.occluder_?.coverage!==coverage||this.occluderSource_!==source){this.occluder_=new Occluder({coverage,projection:source.getProjection(),zDirection:source.zDirection});this.occluderSource_=source}
+   return this.occluder_
+  }
+
   /** How this layer, as drawn in `frameState` (its `layerState`), covers
    * `extent` (view projection): OPEN, PENDING or COVERED. */
   occlusionOf(extent,frameState,layerState){
    // About to be shown, its border still loading: it may cover anything.
    if(this.get('coverageLoading'))return PENDING
-   const coverage=this.get('tileCoverage'),source=this.getSource(),viewState=frameState.viewState,projection=viewState.projection
-   if(!coverage||!layerState.visible||layerState.opacity<1||!inView(layerState,viewState)||source?.getState()!=='ready')return OPEN
-   const padded=buffer(extent,CLIP_MARGIN_PIXELS*viewState.resolution)
-   if(layerState.extent&&!intersects(layerState.extent,padded))return OPEN
-   if(coverageState(this,coverage,padded,projection)!==2)return OPEN
-   // Its tiles at the zoom it draws in this view, from its renderer's cache.
-   const grid=source.getTileGridForProjection(projection),z=grid.getZForResolution(viewState.resolution,source.zDirection)
-   const range=grid.getTileRangeForExtentAndZ(buffer(extent,-1e-9*getWidth(extent)),z)
+   const occluder=this.occluder(),source=this.getSource(),{projection,resolution}=frameState.viewState
+   if(!occluder||!layerState.visible||layerState.opacity<1||!inView(layerState,frameState.viewState)||source.getState()!=='ready')return OPEN
+   if(layerState.extent&&!intersects(layerState.extent,extent))return OPEN
+   if(occluder.border(extent,projection,resolution)!==2)return OPEN
+   // Its tiles drawn there, in the view's grid, from its renderer's cache:
+   // loaded, opaque and done fading in.
+   const grid=source.getTileGridForProjection(projection),z=occluder.zoom(grid,projection,extent,projection,resolution)
+   const range=occluder.tiles(grid,projection,extent,projection,z)
    if(range.getWidth()*range.getHeight()>MAX_OCCLUDER_TILES)return OPEN
    const renderer=this.getRenderer(),uid=getUid(renderer)
    let pending=false
@@ -112,20 +120,18 @@ export function Occludable(Base){
    return pending?PENDING:COVERED
   }
 
-  /** This layer as an offline occluder of `lower` ({grid, projection} of the
-   * lower layer's tiles), given its own stored-tile index; null when it
-   * hides nothing now (no border, hidden, translucent or not ready). */
+  /** For offline regions of `lower` ({grid, projection}), given its own
+   * stored-tile index: see Occluder#offline. Null when it hides nothing now
+   * (no border, hidden, translucent or not ready). */
   offlineOccluder(lower,stored){
-   const coverage=this.get('tileCoverage'),source=this.getSource()
-   if(!coverage||!stored||!this.getVisible()||this.getOpacity()<1||source?.getState()!=='ready')return null
+   const occluder=this.occluder(),source=this.getSource()
+   if(!occluder||!stored||!this.getVisible()||this.getOpacity()<1||source.getState()!=='ready')return null
    const grid=source.getTileGrid(),minLayer=this.getMinZoom(),maxLayer=this.getMaxZoom()
-   return offlineOccluder({
-    coverage,grid,projection:source.getProjection(),zDirection:source.zDirection,stored,
+   return occluder.offline(lower,{grid,stored,
     // OpenLayers draws a layer at view zooms in (minZoom, maxZoom] (taken
     // as its grid's zooms), from its grid's coarsest zoom.
     minZoom:Math.max(grid.getMinZoom(),Number.isFinite(minLayer)?Math.floor(minLayer)+1:-Infinity),
-    maxZoom:Number.isFinite(maxLayer)?Math.floor(maxLayer):Infinity
-   },lower)
+    maxZoom:Number.isFinite(maxLayer)?Math.floor(maxLayer):Infinity})
   }
  }
 }
@@ -159,27 +165,4 @@ const cacheKey=(source,z,x,y)=>`${getUid(source)},${source.getKey()},${getKeyZXY
 function cachedTile(renderer,z,x,y){
  const source=renderer.getLayer().getSource(),cache=renderer.getTileCache(),key=cacheKey(source,z,x,y)
  return cache.containsKey(key)?cache.peek(key):null
-}
-
-// Border coverage of an extent (view projection), cached per coverage.
-const coverageCache=new WeakMap()
-function coverageState(layer,coverage,extent,viewProjection){
- const sourceProjection=layer.getSource().getProjection()
- let byKey=coverageCache.get(coverage)
- if(!byKey){byKey=new Map();coverageCache.set(coverage,byKey)}
- const key=`${viewProjection.getCode()}:${extent.join(',')}`
- let state=byKey.get(key)
- if(state===undefined){
-  // A wrapping view repeats the world: look at the copy inside it.
-  let e=extent
-  const world=viewProjection.getExtent()
-  if(viewProjection.canWrapX()&&world){const width=getWidth(world),shift=Math.floor(((e[0]+e[2])/2-world[0])/width)*width;if(shift)e=[e[0]-shift,e[1],e[2]-shift,e[3]]}
-  if(!equivalent(viewProjection,sourceProjection)){
-   try{e=transformExtent(e,viewProjection,sourceProjection,8)}catch{e=null}
-  }
-  state=e&&e.every(Number.isFinite)?coverage.classifyExtent(e):0
-  if(byKey.size>20000)byKey.clear()
-  byKey.set(key,state)
- }
- return state
 }

@@ -12,7 +12,7 @@ import {tileProvider} from './tile-providers.js?v=offline-v4'
 // With `map`, `occluderLayers` are the layers above that may hide this one
 // (Occludable layers, see map/layers/occlusion.js), each with its offline
 // store from `storeOf(layer)`; `prepareOccluders` turns them into
-// `occluders` (offline/occluder.js) once their stores are loaded: a layer
+// `occluders` (Occluder#offline, map/layers/occluder.js) once their stores are loaded: a layer
 // hides this one's tiles only where its own tiles are stored, since where its
 // download failed or never ran the map falls back to this layer.
 // Returns null for layers without downloadable tiles.

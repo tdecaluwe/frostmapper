@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=occlusion-v2'
+import {attachNavigation} from './map/controls/navigation.js?v=occlusion-v3'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -14,7 +14,7 @@ import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=band-atlas-v1'
-import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v2'
+import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
 // Tiles hidden under opaque national layers are skipped; ?occlusion=0 draws everything.
 tileOcclusion.enabled=new URL(location.href).searchParams.get('occlusion')!=='0'
 const baseSource=createOpenTopoMap()
@@ -32,11 +32,11 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=occlusion-v2'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=occlusion-v3'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=occlusion-v2'
+import {france} from './map/layers/national.js?v=occlusion-v3'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=occlusion-v2'
+import {norway} from './map/layers/national.js?v=occlusion-v3'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
 
 // Projections that cannot show the current location are greyed out.

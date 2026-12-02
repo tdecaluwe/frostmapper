@@ -2,7 +2,7 @@ import GeoJSON from 'ol/format/GeoJSON.js'
 import {BorderClip} from './border-clip.js?v=cached-border-v1'
 import {unByKey} from 'ol/Observable.js'
 import {createEmpty,extend} from 'ol/extent.js'
-import {createCoverageIndex} from './coverage.js?v=occlusion-v2'
+import {createCoverageIndex} from './coverage.js?v=occlusion-v3'
 export async function clipLayer(map,layer,url){
  const response=await fetch(url);if(!response.ok)throw new Error(`Border: ${response.status}`)
  const data=await response.json(),format=new GeoJSON();let projection,borderClip,borderExtent,worldWidth=0
