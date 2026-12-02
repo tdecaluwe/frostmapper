@@ -8,10 +8,8 @@
 // list of published paths).
 const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process')
 const ROOT=path.resolve(__dirname,'../..'),NODE=path.join(ROOT,'tests/node-deps/node_modules')
-const [out,rev]=process.argv.slice(2)
-if(!out){console.error('usage: build-page.cjs <out-dir> [git-rev]');process.exit(1)}
-const read=rel=>rev?execFileSync('git',['show',`${rev}:${rel}`],{cwd:ROOT,maxBuffer:1<<28}).toString():fs.readFileSync(path.join(ROOT,rel),'utf8')
-const list=dir=>rev?execFileSync('git',['ls-tree','-r','--name-only',rev,dir],{cwd:ROOT}).toString().trim().split('\n'):execFileSync('git',['ls-files','--cached','--others','--exclude-standard',dir],{cwd:ROOT}).toString().trim().split('\n')
+const read=(rev,rel)=>rev?execFileSync('git',['show',`${rev}:${rel}`],{cwd:ROOT,maxBuffer:1<<28}).toString():fs.readFileSync(path.join(ROOT,rel),'utf8')
+const list=(rev,dir)=>rev?execFileSync('git',['ls-tree','-r','--name-only',rev,dir],{cwd:ROOT}).toString().trim().split('\n'):execFileSync('git',['ls-files','--cached','--others','--exclude-standard',dir],{cwd:ROOT}).toString().trim().split('\n')
 const version=name=>require(path.join(NODE,name,'package.json')).version
 const CDN='https://cdn.jsdelivr.net/npm/'
 const OL=`${CDN}ol@${version('ol')}/`,PROJ4=`${CDN}proj4@${version('proj4')}/+esm`
@@ -31,21 +29,27 @@ function rewrite(text){
  // relative module paths (each module has one tag, so instances stay unique).
  return text.replace(/(['"`])(\.{1,2}\/[^'"`?\s]+\.js)\?v=[^'"`]*\1/g,'$1$2$1')
 }
+/**
+ * Writes the app at `rev` (else the working tree) with the benchmark driver
+ * into `out`/`prefix`; returns the paths written (relative to `out`).
+ * framed: a variant page for the runner (build-variants.cjs), a document
+ * of its own.
+ */
+function buildApp(out,rev,{prefix='',title=process.env.TITLE||'Grieger Responsiveness Bench',framed=false}={}){
 let appRev='working tree'
 try{appRev=execFileSync('git',['rev-parse','--short',rev||'HEAD'],{cwd:ROOT}).toString().trim()+(rev?'':'+working tree')}catch{}
 const files=[]
-const write=(rel,body)=>{const file=path.join(out,rel);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,body);files.push(rel)}
-fs.rmSync(out,{recursive:true,force:true})
-for(const rel of list('src').filter(f=>f.endsWith('.js'))){
- let body=rewrite(read(rel))
+const write=(rel,body)=>{const file=path.join(out,prefix,rel);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,body);files.push(path.posix.join(prefix,rel))}
+for(const rel of list(rev,'src').filter(f=>f.endsWith('.js'))){
+ let body=rewrite(read(rev,rel))
  if(rel==='src/app.js')body+=`\nwindow.__frost={map,contourReprojection,baseSource,load:specifier=>import(specifier)}\nimport('../bench/driver.js').then(m=>m.start(window.__frost)).catch(e=>console.error('bench driver',e))\n`
  write(rel,body)
 }
-for(const rel of ['data/no.geojson','data/fr.geojson','data/ch.geojson'])write(rel,read(rel))
+for(const rel of list(rev,'data').filter(f=>/^data\/[a-z]{2}\.geojson$/.test(f)))write(rel,read(rev,rel))
 for(const name of ['driver.js','tiles.js','tile-worker.js'])write(`bench/${name}`,fs.readFileSync(path.join(__dirname,name)))
-const html=read('index.html'),body=html.slice(html.indexOf('<body>')+6,html.lastIndexOf('</body>')).replace(/<script[\s\S]*?<\/script>/g,'')
-const css=fs.readFileSync(path.join(NODE,'ol/ol.css'),'utf8')+'\n'+read('src/styles/main.css')
-write('index.html',`<title>${process.env.TITLE||'Grieger Responsiveness Bench'}</title>
+const html=read(rev,'index.html'),body=html.slice(html.indexOf('<body>')+6,html.lastIndexOf('</body>')).replace(/<script[\s\S]*?<\/script>/g,'')
+const css=fs.readFileSync(path.join(NODE,'ol/ol.css'),'utf8')+'\n'+read(rev,'src/styles/main.css')
+write('index.html',`${framed?'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">':''}<title>${title}</title>
 <meta name="description" content="Frostmapper benchmark: Grieger Triptychial against Web Mercator">
 <script>performance.setResourceTimingBufferSize?.(100000);window.__benchEnv={hosted:true,latency:60,app:${JSON.stringify(appRev)}}</script>
 <script type="importmap">${JSON.stringify({imports:IMPORTS})}</script>
@@ -55,5 +59,14 @@ html,body{height:100%;background:#fff}
 ${body}
 <script type="module">import './bench/tiles.js';import './src/app.js'</script>
 `)
-fs.writeFileSync(path.join(out,'files.json'),JSON.stringify(files.filter(f=>f!=='index.html')))
-console.log(`${files.length} files in ${out} (app ${appRev})`)
+return {files,appRev}
+}
+module.exports={buildApp}
+if(require.main===module){
+ const [out,rev]=process.argv.slice(2)
+ if(!out){console.error('usage: build-page.cjs <out-dir> [git-rev]');process.exit(1)}
+ fs.rmSync(out,{recursive:true,force:true})
+ const {files,appRev}=buildApp(out,rev)
+ fs.writeFileSync(path.join(out,'files.json'),JSON.stringify(files.filter(f=>f!=='index.html')))
+ console.log(`${files.length} files in ${out} (app ${appRev})`)
+}

@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers','')}
+ return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -62,10 +62,16 @@ function navigate(state){
 
 // Hosted mode (tests/bench/build-page.cjs): no server, no reloads; the
 // projection is switched in the page and results go to the page's database.
+// Framed (tests/bench/build-variants.cjs): a variant page in the runner's
+// iframe; it runs its URL's options at once and posts the results to the
+// runner, which saves them.
 const HOSTED=!!globalThis.__benchEnv?.hosted
+const FRAMED=HOSTED&&globalThis.parent!==globalThis
+const post=message=>{try{parent.postMessage({source:'frost-bench',...message},'*')}catch{}}
 
 export async function start(frost){
  const params=new URL(location.href).searchParams,mode=params.get('bench'),panel=createPanel()
+ if(FRAMED)return runHosted(frost,config(params),panel)
  if(HOSTED)return panel.idle(config(params),cfg=>runHosted(frost,cfg,panel),null)
  let state=readState()
  if(mode==='continue'&&state?.active){
@@ -87,15 +93,34 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const [{default:ReprojTile},{default:Triangulation},{default:ImageTile},{default:TileState},{unByKey}]=await Promise.all(['ol/reproj/Tile.js','ol/reproj/Triangulation.js','ol/ImageTile.js','ol/TileState.js','ol/Observable.js'].map(load))
  const bandURL=find(/reprojection\/band-tile\.js/),refreshURL=find(/reprojection\/refreshable-reproj-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
  const [bandModule,refreshModule,{CanonicalZoom}]=await Promise.all([bandURL?load(bandURL):{},refreshURL?load(refreshURL):{},load(zoomURL||'/src/map/projections/canonical-zoom.js')])
- const zero=()=>({bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
- const P={c:zero(),stalls:[],longTasks:[],raf:[],coverage:[],renderComplete:[],phase:null}
+ // Progressive tiles on or off for this run (refreshable-reproj-tile.js).
+ if(refreshModule.progressiveTiles)refreshModule.progressiveTiles.enabled=cfg.progressive!==false
+ const progress=refreshModule.progressStats??{early:0}
+ const zero=()=>({bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
+ // Diagnostics of the final frame: which cells of a 32-wide grid are not
+ // covered ('#' covered, '.' empty; rows joined by '/'), and (shots=1) a small
+ // JPEG of the map.
+ const diagnostics=()=>{
+  if(!cfg.coverage)return {}
+  P.measureCoverage();const data=sctx.getImageData(0,0,sampler.width,sampler.height).data,rows=[]
+  for(let y=0;y<sampler.height;y++){let row='';for(let x=0;x<sampler.width;x++)row+=data[(y*sampler.width+x)*4+3]>16?'#':'.';rows.push(row)}
+  const out={holes:rows.join('/')}
+  if(cfg.shots)try{
+   const size=map.getSize(),shot=document.createElement('canvas');shot.width=Math.round(size[0]/2);shot.height=Math.round(size[1]/2)
+   const c=shot.getContext('2d');c.fillStyle='#f0f';c.fillRect(0,0,shot.width,shot.height)
+   drawLayers(c,shot.width/size[0])
+   out.shot=shot.toDataURL('image/jpeg',.6)
+  }catch{}
+  return out
+ }
+ const P={c:zero(),stalls:[],longTasks:[],raf:[],coverage:[],renderComplete:[],loaded:[],phase:null}
  const time=(obj,name,count,ms)=>{const fn=obj[name];if(!fn)return;obj[name]=function(...a){const t=performance.now();try{return fn.apply(this,a)}finally{P.c[count]++;P.c[ms]+=performance.now()-t}}}
  const BandTile=bandModule.BandTile
  if(BandTile){
   const load=BandTile.prototype.load
-  BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
+  BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
   const update=BandTile.prototype.update
-  BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
+  BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
   time(BandTile.prototype,'composite','composite','compositeMs')
  }
  let depth=0;const addQuad=Triangulation.prototype.addQuad_
@@ -105,7 +130,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{}
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
-  if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
+  if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;if(P.phase&&!P.phase.end)P.c.imagesInGesture++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
   return imageLoad.apply(this,arguments)
  }
  const liveImages=()=>{let n=0;for(const ref of live){const t=ref.deref();if(!t||t.disposed||!t.getImage?.()||t.getState()!==TileState.LOADED){live.delete(ref);continue}n++}return n}
@@ -122,12 +147,22 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const loop=now=>{P.raf.push(now);if(P.raf.length>20000)P.raf.splice(0,10000);requestAnimationFrame(loop)};requestAnimationFrame(loop)
  map.on('rendercomplete',()=>P.renderComplete.push(performance.now()))
  // Coverage from the layer canvases scaled down to 32 px wide.
+ // The layer canvases as shown: OpenLayers places each with a CSS transform
+ // (pixel ratio, and the rotation of a rotated view, drawn into a larger
+ // canvas), from its top left corner.
+ const drawLayers=(ctx,scale)=>{
+  for(const canvas of map.getViewport().querySelectorAll('.ol-layers canvas')){
+   if(!canvas.width||!canvas.height)continue
+   const m=canvas.style.transform.match(/matrix\(([^)]+)\)/),[a,b,c,d,e,f]=m?m[1].split(',').map(Number):[canvas.offsetWidth/canvas.width,0,0,canvas.offsetHeight/canvas.height,0,0]
+   ctx.setTransform(a*scale,b*scale,c*scale,d*scale,e*scale,f*scale);ctx.drawImage(canvas,0,0);ctx.setTransform(1,0,0,1,0,0)
+  }
+ }
  const sampler=document.createElement('canvas'),size=map.getSize();sampler.width=32;sampler.height=Math.max(1,Math.round(32*size[1]/size[0]))
  const sctx=sampler.getContext('2d',{willReadFrequently:true})
  P.measureCoverage=()=>{
   if(!cfg.coverage)return 1
   sctx.clearRect(0,0,sampler.width,sampler.height)
-  for(const canvas of map.getViewport().querySelectorAll('.ol-layers canvas'))if(canvas.width&&canvas.height)sctx.drawImage(canvas,0,0,sampler.width,sampler.height)
+  drawLayers(sctx,sampler.width/size[0])
   const data=sctx.getImageData(0,0,sampler.width,sampler.height).data;let covered=0
   // Anything drawn counts (tiles fade in with partial alpha).
   for(let i=3;i<data.length;i+=4)if(data[i]>16)covered++
@@ -141,7 +176,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const key=map.on('postrender',()=>{lastRender=performance.now()})
   try{while(performance.now()-start<limit){await sleep(100);if(idle()&&performance.now()-lastRender>=quiet)return true}return false}finally{unByKey(key)}
  }
- P.begin=name=>{P.c=zero();P.warp0={...warpModule.warpStats,reasons:{...warpModule.warpStats?.reasons},ms:{...warpModule.warpStats?.ms}};P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
+ P.begin=name=>{P.c=zero();P.loaded.length=0;P.early0=progress.early;P.warp0={...warpModule.warpStats,reasons:{...warpModule.warpStats?.reasons},ms:{...warpModule.warpStats?.ms}};P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
  P.endAction=()=>{P.phase.end=performance.now();P.coverage.push([P.phase.end,P.measureCoverage()])}
  const stats=values=>{if(!values.length)return {n:0};const v=values.slice().sort((a,b)=>a-b),q=p=>v[Math.min(v.length-1,Math.floor(v.length*p))];return {n:v.length,p50:+q(.5).toFixed(1),p95:+q(.95).toFixed(1),max:+v.at(-1).toFixed(1)}}
  P.report=settled=>{
@@ -159,12 +194,17 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const gesture=gaps(start,end),after=gaps(end,completeAt),dropped=g=>Math.round(g.reduce((a,d)=>a+Math.max(0,Math.round(d/16.67)-1),0))
   const stalls=P.stalls.filter(([t])=>t>=start),long=P.longTasks.filter(([t])=>t>=start-1),c=P.c,r1=v=>+v.toFixed(1)
   const sum=list=>({n:list.length,totalMs:Math.round(list.reduce((a,[,d])=>a+d,0)),maxMs:Math.round(Math.max(0,...list.map(([,d])=>d))),over100:list.filter(([,d])=>d>100).length})
-  return {phase:name,settled,gestureMs:Math.round(end-start),coveredMs:Math.round(coveredAt-end),completeMs:Math.round(completeAt-end),finalCoverage:+finalCoverage.toFixed(3),minCoverageDuringGesture:during.length?+Math.min(...during).toFixed(3):null,
+  // Sharp: when the band tiles in view at the view's level (drawn about
+  // 256 pixels wide) had drawn their visible part. Progressive tiles finish
+  // their off-screen part later; that counts for complete only.
+  const viewExtent=map.getView().calculateExtent(map.getSize()),resolution=map.getView().getResolution()
+  const sharp=P.loaded.filter(([t,tile])=>{const e=tile.extent;if(t<end||!e||e[0]>viewExtent[2]||e[2]<viewExtent[0]||e[1]>viewExtent[3]||e[3]<viewExtent[1])return false;const ratio=(e[2]-e[0])/256/resolution;return ratio>0.6&&ratio<1.7}).map(([t])=>t)
+  return {...diagnostics(),phase:name,settled,gestureMs:Math.round(end-start),coveredMs:Math.round(coveredAt-end),completeMs:Math.round(completeAt-end),sharpMs:P.loaded.length?(sharp.length?Math.round(Math.max(...sharp)-end):0):null,finalCoverage:+finalCoverage.toFixed(3),minCoverageDuringGesture:during.length?+Math.min(...during).toFixed(3):null,
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
-   work:{bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
+   work:{bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
     imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),
-    warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
+    warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }
  // Gestures: pan and pinch as interactions (rAF-driven, like DragPan and
@@ -277,6 +317,7 @@ async function runPlaces(P,frost,state,step,panel){
 async function finish(state,panel){
  const data={meta:state.meta,results:state.results}
  let saved=null
+ if(FRAMED){post({type:'done',data:JSON.parse(JSON.stringify(data))});panel.progress('Done');return}
  if(HOSTED){
   // One document per place and run (documents are limited to 256 KiB).
   try{
@@ -318,10 +359,12 @@ function createPanel(){
     label.style.marginRight='10px';label.append(box,' '+name);choice.append(label)
    }
    el.append(choice)
+   const prog=document.createElement('label'),progBox=document.createElement('input');progBox.type='checkbox';progBox.id='bench-progressive';progBox.checked=cfg.progressive!==false
+   progBox.onchange=()=>{cfg.progressive=progBox.checked};prog.append(progBox,' Progressive tiles');const progRow=document.createElement('div');progRow.style.margin='4px 0 0';progRow.append(prog);el.append(progRow)
    el.append(button('Run',()=>begin(cfg)),button('Quick (Norway, 1 run)',()=>begin({...cfg,places:['norway'],runs:1})))
    if(last)el.append(button('Show last results',()=>this.done({meta:last.meta,results:last.results},null)))
   },
-  progress(text){el.innerHTML=`<b>Benchmark running</b> — ${text}`;el.style.maxHeight='3em'},
+  progress(text){el.innerHTML=`<b>Benchmark running</b> — ${text}`;el.style.maxHeight='3em';if(FRAMED)post({type:'progress',text})},
   done(data,saved){
    el.style.maxHeight='60vh'
    const rows=summarise(data.results),projs=[...new Set(data.results.map(r=>r.projection))]

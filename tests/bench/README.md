@@ -68,3 +68,23 @@ with no cached tiles, `pan`, `fling`, `zoom-in`, `pinch-out`, and
   (triangulation), `reproject_` calls (stitch + warp), compositing, refresh
   redraws, source images requested/loaded, map frame render time.
 - `memory`: live canvases and their pixel memory, decoded source tiles.
+
+## Several variants in one run
+
+`node tests/bench/build-variants.cjs <out> <variants.json>` builds a page that
+runs several builds or options one after the other on the device, each in a
+full-screen iframe, and saves every result to the hosted page's database
+(collection `benchRuns`, with the variant's name). For example:
+
+```json
+{"options":"layers=steepness,sun,seasonal&places=norway&runs=1",
+ "repeats":2,
+ "variants":[{"name":"main","rev":"main"},
+             {"name":"no loads during gestures","rev":"main","query":"gestureLoads=0"},
+             {"name":"progressive","rev":"progressive-tiles"}]}
+```
+
+Stored tiles are cleared before each variant (all start cold) and the order
+alternates between repeats. Each phase also reports which cells of the
+screen were left empty (`holes`) and, with `shots=1`, a small JPEG of the
+final frame (`shot`).

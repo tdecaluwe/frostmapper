@@ -11,7 +11,7 @@ import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/v
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=responsive-v7'
 import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=responsive-v7'
-import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
+import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=responsive-v7'
 import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
