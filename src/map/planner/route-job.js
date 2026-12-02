@@ -4,9 +4,9 @@
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=mapterhorn-v2'
-import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=presets-v2'
+import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=route-speed-v1'
 import {isDirect} from './cost.js?v=presets-v2'
-import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=presets-v2'
+import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
 
 const legs = new Map()
@@ -118,7 +118,44 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  // Score shortcuts inside the downloaded DEM at half-pixel spacing. Take
  // the smallest local spacing so this remains conservative at high latitude.
  const pixelSpacing = samples.reduce((min, sample) => sample ? Math.min(min, sample.metersPerPixel) : min, Infinity)
- return {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
+ const field = {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
+ if (smooth) Object.assign(field, pixelSampler(tiles, size))
+ return field
+}
+
+// For scoring segments (refine-leg.js): `toPixel(point)` gives a point's
+// position in this zoom's pixels, and `samplePixel(x, y)` the height and
+// grade there, read as `sample` does (bilinear, pixel centres at .5) but
+// without projecting each sample or allocating per pixel. Segments are then
+// sampled along a straight line in Web Mercator, within a metre of the
+// geodesic over a few kilometres.
+function pixelSampler(tiles, size) {
+ const byKey = new Map()
+ for (const tile of tiles.values()) if (tile.data?.grades) byKey.set(tile.ty * 65536 + tile.tx, tile.data)
+ let lastKey = -1, last = null
+ const value = (px, py, grade) => {
+  px = ((px % size) + size) % size
+  py = py < 0 ? 0 : py >= size ? size - 1 : py
+  const key = (py >> 8) * 65536 + (px >> 8)
+  if (key !== lastKey) { lastKey = key; last = byKey.get(key) }
+  if (!last) return NaN
+  const index = (py & 255) * 256 + (px & 255)
+  return grade ? last.grades[index] : last.heights[index]
+ }
+ const bilinear = (x, y, grade) => {
+  const left = Math.floor(x), top = Math.floor(y), fx = x - left, fy = y - top
+  return (value(left, top, grade) * (1 - fx) + value(left + 1, top, grade) * fx) * (1 - fy)
+   + (value(left, top + 1, grade) * (1 - fx) + value(left + 1, top + 1, grade) * fx) * fy
+ }
+ return {
+  toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5],
+  samplePixel(x, y) {
+   const height = bilinear(x, y, false)
+   if (!Number.isFinite(height)) return null
+   const grade = bilinear(x, y, true)
+   return Number.isFinite(grade) ? {height, grade: 100 * grade} : null
+  },
+ }
 }
 
 async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {

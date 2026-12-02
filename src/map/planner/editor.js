@@ -17,9 +17,9 @@ import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-in
 import {persist, savedState} from '../state/persisted.js?v=app-state-v1'
 import {createMapView} from '../projections/view.js?v=viewport-model'
 import {RouteDetailsPanel} from '../layers/route-details.js?v=route-collection-v1'
-import {directLeg, groundDistance} from './routing.js?v=presets-v2'
-import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=presets-v2'
-import {RouteList} from './route-list.js?v=stale-tags-v1'
+import {directLeg, groundDistance} from './routing.js?v=route-speed-v1'
+import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-speed-v1'
+import {RouteList} from './route-list.js?v=route-speed-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
@@ -32,7 +32,7 @@ function routingStorage() {
  const level = elevationTiles(workerPool())
  if (!routingRegistered) { routingRegistered = true; level.setPolicy('routing', {maximum: 400}); registerStorageOwner({id: 'routing', label: 'Route planning', levels: [level]}) }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-z15-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-speed-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

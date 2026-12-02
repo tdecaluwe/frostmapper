@@ -1,10 +1,22 @@
 import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=presets-v2'
-import {corridorProgress, directLeg} from './routing.js?v=presets-v2'
+import {corridorProgress, directLeg, groundDistance} from './routing.js?v=route-speed-v1'
 
 const MAX_TRACE_STEPS = 1024
 
+// Samples along the straight segment a–b at fraction t: in the field's
+// pixels where it offers them (route-job.js), else along the geodesic.
+function segmentSampler(field, a, b) {
+ if (field.samplePixel) {
+  const [ax, ay] = field.toPixel(a), [bx, by] = field.toPixel(b)
+  return t => field.samplePixel(ax + (bx - ax) * t, ay + (by - ay) * t)
+ }
+ const {at} = directLeg(a, b, 1)
+ return t => field.sample(at(t))
+}
+
 export function makeEdgeScorer(corridor, field, weights) {
- const {sample, traceSpacing, heights, grades} = field
+ const {traceSpacing, heights, grades} = field
+ const fast = Boolean(field.samplePixel)
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
  const startHeight = heights[corridor.start], finishHeight = heights[corridor.end]
@@ -16,17 +28,18 @@ export function makeEdgeScorer(corridor, field, weights) {
 
  return (i, j, reserve = () => true) => {
   const a = corridor.nodes[i], b = corridor.nodes[j]
-  const {length, at} = directLeg(a, b, 1)
+  const length = fast ? groundDistance(a, b) : directLeg(a, b, 1).length
   if (!length) return null
   const count = Math.ceil(length / traceSpacing)
   if (count > MAX_TRACE_STEPS || !reserve(count)) return null
   const step = length / count
+  const between = segmentSampler(field, a, b)
   const start = weights.traverse ? reference(i) : 0, end = weights.traverse ? reference(j) : 0
   let lastHeight = heights[i], cost = 0
   let lastPenalty = penaltyAt(lastHeight, grades[i], start)
   for (let n = 1; n <= count; n++) {
    const t = n / count
-   const next = n === count ? {height: heights[j], grade: grades[j]} : sample(at(t))
+   const next = n === count ? {height: heights[j], grade: grades[j]} : between(t)
    if (!next) return null
    const nextPenalty = penaltyAt(next.height, next.grade, start + (end - start) * t)
    const mean = (lastPenalty + nextPenalty) / 2
@@ -42,7 +55,7 @@ export function makeEdgeScorer(corridor, field, weights) {
 // makeEdgeScorer. Traverse references follow the point's progress along
 // the corridor's axis.
 export function makeSegmentScorer(corridor, field, weights) {
- const {sample, traceSpacing} = field
+ const {traceSpacing} = field, fast = Boolean(field.samplePixel)
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
  const origin = corridor.nodes[corridor.start], finish = corridor.nodes[corridor.end]
@@ -51,24 +64,24 @@ export function makeSegmentScorer(corridor, field, weights) {
  const axis = [(finish[0] - origin[0]) * scale, finish[1] - origin[1]], axisLength = axis[0] ** 2 + axis[1] ** 2
  const progress = ([lon, lat]) => axisLength
   ? Math.max(0, Math.min(1, ((lon - origin[0]) * scale * axis[0] + (lat - origin[1]) * axis[1]) / axisLength)) : 0
- const penaltyAt = (point, value, t) => weights.traverse
+ const penaltyAt = (value, t) => weights.traverse
   ? Math.abs(value.height - (startHeight + t * (finishHeight - startHeight)))
   : weights.terrain ? steepnessSurcharge(value.grade, terrainThreshold) : 0
  let samples = 0
  const score = (a, b) => {
-  const {length, at} = directLeg(a, b, 1)
+  const length = fast ? groundDistance(a, b) : directLeg(a, b, 1).length
   if (!length) return {cost: 0, length: 0}
   const count = Math.ceil(length / traceSpacing)
   if (count > MAX_TRACE_STEPS * 8) return null
   samples += count + 1
-  const step = length / count, ta = progress(a), tb = progress(b)
-  let last = sample(a)
+  const step = length / count, ta = progress(a), tb = progress(b), along = segmentSampler(field, a, b)
+  let last = along(0)
   if (!last) return null
-  let lastPenalty = penaltyAt(a, last, ta), cost = 0
+  let lastPenalty = penaltyAt(last, ta), cost = 0
   for (let n = 1; n <= count; n++) {
-   const t = n / count, point = n === count ? b : at(t), next = sample(point)
+   const t = n / count, next = along(t)
    if (!next) return null
-   const nextPenalty = penaltyAt(point, next, ta + (tb - ta) * t)
+   const nextPenalty = penaltyAt(next, ta + (tb - ta) * t)
    const mean = (lastPenalty + nextPenalty) / 2
    cost += weights.traverse ? step * mean : travelCost(step, Math.abs(next.height - last.height), mean)
    last = next

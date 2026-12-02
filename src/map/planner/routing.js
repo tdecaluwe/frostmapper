@@ -169,11 +169,16 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
  const lengths = new Float64Array(nodes.length).fill(Infinity)
  const previous = new Int32Array(nodes.length).fill(-1)
  const settled = new Uint8Array(nodes.length)
+ // A*: every step costs at least its length (traverse legs excepted), so
+ // the straight-line distance to the end never overestimates.
+ const estimates = new Float64Array(nodes.length).fill(NaN)
+ const useHeuristic = !weights.traverse
+ const estimate = index => useHeuristic ? (Number.isNaN(estimates[index]) ? estimates[index] = groundDistance(nodes[index], nodes[end]) : estimates[index]) : 0
  const queue = new MinHeap()
  costs[start] = lengths[start] = 0
- queue.push([0, 0, start])
+ queue.push([estimate(start), 0, start, 0])
  while (queue.items.length) {
-  const [cost, length, index] = queue.pop()
+  const [, length, index, cost] = queue.pop()
   if (cost !== costs[index] || length !== lengths[index]) continue
   if (index === end) break
   settled[index] = 1
@@ -199,7 +204,7 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
    costs[next] = nextCost
    lengths[next] = nextLength
    previous[next] = index
-   queue.push([nextCost, nextLength, next])
+   queue.push([nextCost + estimate(next), nextLength, next, nextCost])
   }
  }
  if (previous[end] < 0) return null
