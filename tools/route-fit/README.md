@@ -1,5 +1,10 @@
 # Fitting planner routes to the ski trek tracks
 
+> Historical: the app no longer loads these routes, and the “Ski touring”
+> preset is now fixed in `src/map/planner/cost.js` (the weights this fit
+> found), so it is not refitted. The tool also predates the Mapterhorn
+> elevation tiles and no longer runs as is.
+
 `fit-ski-trek.mjs` turns the Tafjord ski trek tracks
 (`data/ski-trek/exposure-routes.geojson`, Kartverket 1 m terrain) into
 ordinary planner routes: waypoints and cost weights for which the app's own

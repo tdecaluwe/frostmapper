@@ -8,7 +8,9 @@ export const PRESETS = {
  traverse: {elevation: 0, track: 0, terrain: 0, traverse: true},
  hiking: {elevation: 4, track: trackSensitivity(30), terrain: terrainSensitivity(40), traverse: false},
  crosscountry: {elevation: 6, track: trackSensitivity(15), terrain: terrainSensitivity(25), traverse: false},
- // Fitted to the Tafjord ski trek tracks (tools/route-fit/fit-ski-trek.mjs).
+ // Fixed values (first fitted to the Tafjord ski trek tracks, no longer refitted):
+ // a metre of height change costs as much as 24 m of distance, the grade
+ // along the track is free, and terrain costs double at 15° ground slope.
  skitour: {elevation: 24, track: 0, terrain: terrainSensitivity(15), traverse: false},
 }
 
