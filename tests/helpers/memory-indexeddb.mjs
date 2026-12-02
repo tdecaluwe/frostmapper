@@ -64,7 +64,10 @@ class ObjectStore{
   while(index<keys.length&&!this.store.records.has(keys[index]))index++
   if(index>=keys.length)return null
   const key=keys[index]
-  return {key,primaryKey:key,value:structuredClone(this.store.records.get(key)),continue:()=>{
+  return {key,primaryKey:key,value:structuredClone(this.store.records.get(key)),
+   update:value=>{this.writable();return this.transaction.request(()=>{this.store.records.set(key,structuredClone(value));return key})},
+   delete:()=>{this.writable();return this.transaction.request(()=>{this.store.records.delete(key)})},
+   continue:()=>{
    this.transaction.pending++
    later(()=>{try{request.result=this.cursor(keys,index+1,request);request.onsuccess?.({target:request})}finally{this.transaction.pending--;this.transaction.check()}})
   }}

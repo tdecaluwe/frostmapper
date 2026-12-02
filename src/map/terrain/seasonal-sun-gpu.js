@@ -1,6 +1,6 @@
-import {createElevationLoader} from './elevation.js?v=terrain-level-v1'
-import {elevationTiles} from './elevation-level.js?v=terrain-level-v1'
-import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
+import {createElevationLoader} from './elevation.js?v=tile-owners-v1'
+import {elevationTiles} from './elevation-level.js?v=tile-owners-v1'
+import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
 import {EARTH_RADIUS} from './winter-sun.js?v=seasonal-sun-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-detail-v1'
 
@@ -14,7 +14,9 @@ const FIELD_BYTES = (MAX_LEVELS * SLOTS + 1) * 4
 const BEARING_ROWS = ROWS_PER_PASS * DIRECTIONS
 const shaderUrl = new URL('./seasonal-horizon.wgsl?v=seasonal-inspect-v1', import.meta.url)
 // Elevation from the shared level (elevation-level.js), decoded here.
-const elevation = createElevationLoader({cacheSize:64,maxConcurrent:8,fetchPng:(z,x,y)=>elevationTiles(workerPool()).png(z,x,y)})
+// The seasonal layer owns the tiles it uses (its storage id).
+const OWNER = 'Dark-season sun loss'
+const elevation = createElevationLoader({cacheSize:64,maxConcurrent:8,fetchPng:(z,x,y)=>elevationTiles(workerPool()).png(z,x,y,{owner:OWNER})})
 const wrap = (value, period) => ((value % period) + period) % period
 
 export class WebGpuUnavailable extends Error {}
@@ -150,7 +152,7 @@ function renderer(device,{planner,marker,scanner,reducer},onLost) {
   const missing = keys.filter(entry=>!slots.has(entry.key))
   if (keys.length > ATLAS_TILES) throw new Error('The terrain footprint exceeds the GPU tile cache.')
   const requested = new Set(keys.map(entry=>entry.key))
-  const fetched = await Promise.all(missing.map(async ({z,x,y})=>elevation(z,x,y)))
+  const fetched = await Promise.all(missing.map(async ({z,x,y})=>elevation(z,x,y,undefined,OWNER)))
   for (let i = 0; i < missing.length; i++) {
    const {key} = missing[i]
    let slot = slots.size

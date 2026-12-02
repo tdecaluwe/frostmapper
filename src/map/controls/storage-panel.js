@@ -1,5 +1,5 @@
 import {LitElement,html,css,svg,nothing} from 'lit'
-import {formatStorageBytes} from '../storage/usage.js?v=snow-levels-v1'
+import {formatStorageBytes} from '../storage/usage.js?v=tile-owners-v1'
 
 // View of the storage overview (storage-model.js): renders state and emits
 // intents as `intent` events ({detail:{type,layerId}}); it keeps no state.
@@ -7,7 +7,8 @@ import {formatStorageBytes} from '../storage/usage.js?v=snow-levels-v1'
 const ICONS={
  download:svg`<path d="M12 5v9m-4-4 4 4 4-4M6 18h12"/>`,
  stop:svg`<rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/>`,
- clear:svg`<path d="M6.5 8h11M10 8V6h4v2m-6 0 .8 10h6.4L16 8M11 11v4m2-4v4"/>`
+ clear:svg`<path d="M6.5 8h11M10 8V6h4v2m-6 0 .8 10h6.4L16 8M11 11v4m2-4v4"/>`,
+ erase:svg`<ellipse cx="11" cy="6.5" rx="6" ry="2.5"/><path d="M5 6.5v9c0 1.4 2.7 2.5 6 2.5M17 6.5v4.5M15 15l5 5m0-5-5 5"/>`
 }
 const RING=2*Math.PI*10.5
 
@@ -100,6 +101,9 @@ export class StoragePanel extends LitElement{
     ${offline&&(here.total>0||downloading)?html`<frost-progress-button class="download" icon=${downloading?'stop':'download'} .progress=${downloading?progress:null} ?disabled=${!downloading&&(complete||clearing)}
       label=${downloading?`Cancel download of ${label} (${(active.done).toLocaleString()} of ${active.total.toLocaleString()} tiles)`:complete?`${label} is stored for the current view`:`Download ${label} for the current view`}
       @click=${event=>this.intent(downloading?'cancel':'download',id,event)}></frost-progress-button>`:nothing}
+    ${saved?.levels&&saved.bytes>0?html`<frost-progress-button class="erase" icon="erase" ?disabled=${state.saved.status==='reading'}
+      label=${`Delete the saved ${label} data (kept where other layers use it)`}
+      @click=${event=>this.intent('clearSaved',id,event)}></frost-progress-button>`:nothing}
     ${offline&&(here.stored>0||clearing)?html`<frost-progress-button class="clear" icon=${clearing?'stop':'clear'} .progress=${clearing?progress:null} ?disabled=${downloading}
       label=${clearing?`Cancel clearing ${label}`:`Remove the stored ${label} tiles of the current view`}
       @click=${event=>this.intent(clearing?'cancel':'clear',id,event)}></frost-progress-button>`:nothing}

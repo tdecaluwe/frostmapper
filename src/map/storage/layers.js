@@ -3,6 +3,10 @@
 // `storageStores`, its IndexedDB stores as {database,store}, and
 // `storageLevels`, the tile levels it draws from (src/tiles/graph.js): the
 // overview counts every level they derive from).
+// Users of stored data that aren't map layers (route planning): {id, label,
+// levels}, listed after the layers.
+const owners=new Map()
+export function registerStorageOwner({id,label,levels}){owners.set(id,{id,label,stores:[],levels})}
 function leafLayers(map){
  const result=[]
  const visit=layer=>{if(layer.getLayers){for(const child of layer.getLayers().getArray())visit(child);return}result.push(layer)}
@@ -19,6 +23,7 @@ export function layerStorageDefinitions(map){
   for(const spec of stores)if(!definition.stores.some(item=>item.database===spec.database&&item.store===spec.store))definition.stores.push(spec)
   if(levels.length){definition.levels??=[];for(const level of levels)if(!definition.levels.includes(level))definition.levels.push(level)}
  }
+ for(const owner of owners.values())if(!result.has(owner.id))result.set(owner.id,{...owner,levels:[...owner.levels]})
  return [...result.values()]
 }
 /** The first map layer of each storage id. */

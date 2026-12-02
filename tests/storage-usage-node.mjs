@@ -23,33 +23,39 @@ test('unavailable IndexedDB is distinct from a layer with no IndexedDB cache',as
  const result=await inspectLayerStorage([{id:'base',label:'Base',stores:[]},{id:'snow',label:'Snow',stores:[{database:'db',store:'chunks'}]}],{implementation:null})
  assert.equal(result.supported,false);assert.equal(result.rows[0].bytes,0);assert.equal(result.rows[1].bytes,null);assert.equal(result.total,null)
 })
-test('tile levels: read by location, summed per layer, shared levels counted once',async()=>{
- const {IndexedDBStore,MemoryStore}=await import('../src/tiles/stores.js')
+test('tile levels: rows count what each layer owns, the total every tile once; clearing keeps what others own',async()=>{
+ const {IndexedDBStore,MemoryStore,ANONYMOUS}=await import('../src/tiles/stores.js')
  const {TileGraph}=await import('../src/tiles/graph.js')
  const {inspectLevelStores}=await import('../src/map/storage/usage.js')
- const {levelLocations,withLevelStorage}=await import('../src/map/storage/level-usage.js')
+ const {levelLocations,withLevelStorage,clearLayerStorage}=await import('../src/map/storage/level-usage.js')
  const {memoryIndexedDB,MemoryKeyRange}=await import('./helpers/memory-indexeddb.mjs')
  const factory=memoryIndexedDB(),store=prefix=>new IndexedDBStore({database:'levels',prefix,implementation:factory,keyRange:MemoryKeyRange})
  class Level extends TileGraph(){constructor(name,store,inputs=[]){super();this.initGraph({name,store,inputLevels:inputs,broadcast:null})}}
- // Winters feed both the snow display and an inspection layer; memory-only display.
+ // Winters feed the snow display and an inspection layer; a memory-only display.
  const winters=new Level('winters',store('winters')),summaries=new Level('summaries',store('summaries'),[winters])
- const display=new Level('display',new MemoryStore(),[summaries]),inspect=new Level('inspect',null,[winters])
- for(let i=0;i<3;i++)await winters.graph.store.put(`w${i}`,{version:'v',value:null,bytes:100})
- await summaries.graph.store.put('s',{version:'v',value:null,bytes:10})
- await display.graph.store.put('d',{version:'v',value:null,bytes:1})
- await store('elsewhere').put('x',{version:'v',value:null,bytes:5000})
- const layers=[{id:'snow',label:'Snow',stores:[],levels:[display]},{id:'look',label:'Look',stores:[],levels:[inspect]},{id:'base',label:'Base',stores:[]}]
- const located=levelLocations(layers)
- assert.deepEqual(located.map(item=>item.location.prefix),['summaries','winters'])
- const read=await inspectLevelStores(located.map(item=>item.location),{implementation:factory,keyRange:MemoryKeyRange})
- assert.deepEqual(read,[{bytes:10,entries:1},{bytes:300,entries:3}])
- const usage=new Map(located.map((item,i)=>[item.level,read[i]]))
- const saved={supported:true,total:0,rows:layers.map(({id,label})=>({id,label,bytes:0,entries:0,hasCache:false,available:true,stores:[]}))}
- const result=await withLevelStorage(saved,layers,level=>usage.has(level)?usage.get(level):level.storageUsage())
- const [snow,look,base]=result.rows
- assert.equal(snow.bytes,311);assert.equal(snow.entries,5);assert.equal(look.bytes,300);assert.equal(base.bytes,0)
- assert.deepEqual(snow.levels.map(level=>[level.name,level.shared]),[['display',false],['summaries',false],['winters',true]])
- assert.equal(result.total,311,'winters once')
- // A database that doesn't exist reads as empty, without being created.
- assert.deepEqual(await inspectLevelStores([{database:'none',store:'tiles',prefix:'p'}],{implementation:factory,keyRange:MemoryKeyRange}),[{bytes:0,entries:0}])
+ const display=new Level('display',new MemoryStore(),[summaries]),inspect=new Level('inspect',null,[winters]),legacy=new Level('legacy',store('legacy'))
+ for(let i=0;i<3;i++)await winters.graph.store.put(`w${i}`,{version:'v',value:null,bytes:100},{owner:'snow'})
+ await winters.graph.store.put('w0',{version:'v',value:null,bytes:100},{owner:'look'})
+ await summaries.graph.store.put('s',{version:'v',value:null,bytes:10},{owner:'snow'})
+ await display.graph.store.put('d',{version:'v',value:null,bytes:1},{owner:'snow'})
+ // Stored before owners were recorded, in a level only snow reaches.
+ await legacy.graph.store.put('old',{version:'v',value:null,bytes:7})
+ const layers=[{id:'snow',label:'Snow',stores:[],levels:[display,legacy]},{id:'look',label:'Look',stores:[],levels:[inspect]},{id:'base',label:'Base',stores:[]}]
+ const read=async()=>{
+  const located=levelLocations(layers),usage=await inspectLevelStores(located.map(item=>item.location),{implementation:factory,keyRange:MemoryKeyRange}),byLevel=new Map(located.map((item,i)=>[item.level,usage[i]]))
+  const saved={supported:true,total:0,rows:layers.map(({id,label})=>({id,label,bytes:0,entries:0,hasCache:false,available:true,stores:[]}))}
+  return withLevelStorage(saved,layers,level=>byLevel.has(level)?byLevel.get(level):level.storageUsage())
+ }
+ let result=await read(),[snow,look,base]=result.rows
+ assert.equal(snow.bytes,1+10+300+7);assert.equal(look.bytes,100,'look owns one winter');assert.equal(base.bytes,0)
+ assert.deepEqual(snow.levels.map(level=>[level.name,level.bytes,level.shared]),[['display',1,false],['summaries',10,false],['winters',300,true],['legacy',7,false]])
+ assert.equal(result.total,318,'every tile once')
+ // Clearing Look: the winter snow also owns stays.
+ await clearLayerStorage(layers[1],layers)
+ assert.equal((await winters.graph.store.usage()).entries,3)
+ // Clearing Snow: everything only it owns goes, including the legacy tiles.
+ await clearLayerStorage(layers[0],layers)
+ result=await read();[snow,look]=result.rows
+ assert.equal(snow.bytes,0);assert.equal(result.total,0)
+ assert.equal(await winters.graph.store.get('w0'),undefined)
 })

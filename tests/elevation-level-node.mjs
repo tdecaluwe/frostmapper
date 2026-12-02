@@ -36,7 +36,7 @@ await test('stored tiles are reused by a new session; failures are not stored',a
  const later=new ElevationTiles({store:store(factory),fetchImpl:s.fetch})
  assert.equal((await later.png(5,3,4)).byteLength,1024)
  assert.deepEqual(s.requests,['5/3/4','5/0/0'])
- assert.deepEqual(await store(factory).usage(),{bytes:1024,entries:1})
+ const usage=await store(factory).usage();assert.deepEqual([usage.bytes,usage.entries],[1024,1])
 })
 await test('downloads are capped',async()=>{
  const s=server({delay:20}),level=new ElevationTiles({fetchImpl:s.fetch,maxDownloads:3})

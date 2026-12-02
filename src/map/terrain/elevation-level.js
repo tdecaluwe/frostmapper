@@ -4,9 +4,9 @@
 // can always be fetched again) and counted by the storage overview. Pool
 // jobs get them through the 'elevation-tile' request (elevation.js), and
 // decode and cache heights on their worker.
-import {TileGraph} from '../../tiles/graph.js?v=snow-levels-v1'
-import {IndexedDBStore} from '../../tiles/stores.js?v=snow-levels-v1'
-import {terrariumUrl} from './elevation.js?v=terrain-level-v1'
+import {TileGraph} from '../../tiles/graph.js?v=tile-owners-v1'
+import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
+import {terrariumUrl} from './elevation.js?v=tile-owners-v1'
 
 const MAX_DOWNLOADS=8
 
@@ -26,7 +26,7 @@ export class ElevationTiles extends TileGraph(){
    return {png:await response.arrayBuffer()}
   }finally{const next=this.waiting.shift();if(next)next();else this.active--}
  }
- /** The PNG bytes of tile z/x/y (x wraps, y clamps). */
+ /** The PNG bytes of tile z/x/y (x wraps, y clamps); options: {owner, signal}. */
  async png(z,x,y,options){
   const n=2**z;x=((x%n)+n)%n;y=Math.max(0,Math.min(n-1,y))
   return (await this.fetchTile(`${z}/${x}/${y}`,options)).png
@@ -36,9 +36,15 @@ export class ElevationTiles extends TileGraph(){
 let shared=null
 const pools=new WeakSet()
 /** The app's elevation level, answering pool jobs' 'elevation-tile'
- * requests on `pool`. */
+ * requests (and recording their 'elevation-used' reports) on `pool`. Each
+ * user sets its own retention policy (setPolicy); tiles stored without an
+ * owner keep up to 1024. */
 export function elevationTiles(pool){
  shared??=new ElevationTiles({store:new IndexedDBStore({database:'frostmapper-terrain',prefix:'elevation',maximum:1024})})
- if(pool&&!pools.has(pool)){pools.add(pool);pool.provide('elevation-tile',({z,x,y})=>shared.png(z,x,y))}
+ if(pool&&!pools.has(pool)){
+  pools.add(pool)
+  pool.provide('elevation-tile',({z,x,y,owner})=>shared.png(z,x,y,{owner}))
+  pool.provide('elevation-used',({z,x,y,owner})=>{const n=2**z;shared.touchTile(`${z}/${((x%n)+n)%n}/${Math.max(0,Math.min(n-1,y))}`,owner)})
+ }
  return shared
 }

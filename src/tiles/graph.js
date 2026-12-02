@@ -6,6 +6,12 @@
 // changing a tile changes its version, which makes everything derived from it
 // stale. Storage use is reported by walking the graph (graphStorage).
 //
+// Owners: a request names who it is for (fetchTile(key, {owner}), e.g. a
+// map layer), and a derived tile asks its inputs for the same owner. Stored
+// records remember their owners (stores.js), each owner has its own
+// retention policy (setPolicy), and clearOwner removes an owner's claim:
+// records nobody else owns are deleted (tilesRemoved).
+//
 // Tabs share stored tiles: a root level whose store has a name announces
 // the tiles it stores (TileBroadcast below), and the same level in other
 // tabs takes them as changed (tilesStoredElsewhere), so everything derived
@@ -84,15 +90,15 @@ export function TileGraph(Base=class{}){
   /** The tile's value: from memory, the store (while valid) or computed.
    * Requests for one tile share one computation, cancelled only when every
    * caller has given up. */
-  fetchTile(key,{signal}={}){
+  fetchTile(key,{signal,owner}={}){
    if(signal?.aborted)return Promise.reject(cancelled())
    const {memory,pending}=this.graph
-   if(memory.has(key)){const entry=memory.get(key);memory.delete(key);memory.set(key,entry);return Promise.resolve(entry.value)}
+   if(memory.has(key)){const entry=memory.get(key);memory.delete(key);memory.set(key,entry);this.touchTile(key,owner);return Promise.resolve(entry.value)}
    let shared=pending.get(key)
    if(!shared){
     const controller=new AbortController()
     shared={controller,callers:0}
-    shared.promise=this.loadTile(key,controller.signal).finally(()=>{if(pending.get(key)===shared)pending.delete(key)})
+    shared.promise=this.loadTile(key,controller.signal,owner).finally(()=>{if(pending.get(key)===shared)pending.delete(key)})
     shared.promise.catch(()=>{})
     pending.set(key,shared)
    }
@@ -102,17 +108,20 @@ export function TileGraph(Base=class{}){
     const settle=()=>{if(settled)return false;settled=true;signal?.removeEventListener('abort',abort);shared.callers--;return true}
     const abort=()=>{if(!settle())return;reject(cancelled());if(shared.callers===0&&pending.get(key)===shared){pending.delete(key);shared.controller.abort()}}
     signal?.addEventListener('abort',abort,{once:true})
-    shared.promise.then(value=>{if(settle())resolve(value)},error=>{if(settle())reject(error)})
+    // Every caller's owner is recorded (the load stored the first's).
+    shared.promise.then(value=>{if(settle()){this.touchTile(key,owner);resolve(value)}},error=>{if(settle())reject(error)})
    })
   }
-  async loadTile(key,signal){
+  // Records that `owner` used a stored tile (batched by the store).
+  touchTile(key,owner){if(owner!==undefined&&this.graph.store?.touch)this.graph.store.touch(key,owner)}
+  async loadTile(key,signal,owner){
    const inputs=this.graph.root?[]:await this.tileInputs(key),{store}=this.graph
    if(store){
     const record=await store.get(key)
     if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){const value=await this.decodeTile(record.value,key);this.rememberTile(key,value);return value}}
    }
    if(signal.aborted)throw cancelled()
-   const values=await Promise.all(inputs.map(({level,key:input})=>level.fetchTile(input,{signal})))
+   const values=await Promise.all(inputs.map(({level,key:input})=>level.fetchTile(input,{signal,owner})))
    if(signal.aborted)throw cancelled()
    const value=await this.computeTile(key,values,{signal})
    if(signal.aborted)throw cancelled()
@@ -120,7 +129,7 @@ export function TileGraph(Base=class{}){
    // a root tile computed here gets a new version of its own.
    const version=this.graph.root?newVersion():await inputsVersion(inputs)
    this.graph.versions.set(key,version)
-   if(store)await this.storeTile(key,value,version)
+   if(store)await this.storeTile(key,value,version,owner)
    this.rememberTile(key,value)
    return value
   }
@@ -133,12 +142,12 @@ export function TileGraph(Base=class{}){
 
   /** A root level stores a new value for a tile; everything derived from it
    * becomes stale. */
-  async storeTile(key,value,version){
+  async storeTile(key,value,version,owner){
    const stored=await this.encodeTile(value,key)
-   return this.graph.store.put(key,{version,value:stored,bytes:this.graph.size(stored)})
+   return this.graph.store.put(key,{version,value:stored,bytes:this.graph.size(stored)},{owner})
   }
-  async putTile(key,value,version=newVersion()){
-   if(this.graph.store)await this.storeTile(key,value,version)
+  async putTile(key,value,version=newVersion(),{owner}={}){
+   if(this.graph.store)await this.storeTile(key,value,version,owner)
    this.graph.versions.set(key,version)
    this.rememberTile(key,value)
    this.invalidateTiles([key],{keepVersions:true})
@@ -161,7 +170,20 @@ export function TileGraph(Base=class{}){
   onTilesChanged(listener){this.graph.listeners.add(listener);return ()=>this.graph.listeners.delete(listener)}
 
   /** {bytes,entries} this level keeps persistently. */
-  async storageUsage(){return this.graph.store?await this.graph.store.usage():{bytes:0,entries:0}}
+  /** {bytes, entries, owners: {owner: {bytes, entries}}} kept persistently. */
+  async storageUsage(){return this.graph.store?await this.graph.store.usage():{bytes:0,entries:0,owners:{}}}
+  /** An owner's retention policy on this level ({maximum} tiles). */
+  setPolicy(owner,policy){this.graph.store?.setPolicy?.(owner,policy)}
+  /** Removes `owner`'s claim on this level's stored tiles; those nobody else
+   * owns are deleted (tilesRemoved). Returns their keys. */
+  async clearOwner(owner){
+   const removed=await this.graph.store?.clearOwner?.(owner)??[]
+   if(removed.length)this.tilesRemoved(removed)
+   return removed
+  }
+  /** Stored tiles were deleted: by default they change here (recomputed or
+   * fetched again when next asked for). */
+  tilesRemoved(keys){this.invalidateTiles(keys)}
   async clearStorage(){this.graph.memory.clear();this.graph.versions.clear();await this.graph.store?.clear()}
   /** Stops announcing and hearing other tabs' tiles. */
   disposeGraph(){this.graph.broadcast?.unregister(this);this.graph.broadcast=null}

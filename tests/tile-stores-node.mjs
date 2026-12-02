@@ -8,6 +8,9 @@ import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 
 let clock=0
 const store=(factory,prefix,options={})=>new IndexedDBStore({database:'tiles-test',prefix,implementation:factory,keyRange:MemoryKeyRange,now:()=>++clock,...options})
+// Records and usage without the ownership details (tested separately).
+const plain=record=>record&&{version:record.version,value:record.value,bytes:record.bytes}
+const total=usage=>usage&&{bytes:usage.bytes,entries:usage.entries}
 const tests=[]
 async function test(name,fn){await fn();tests.push(name)}
 
@@ -28,14 +31,14 @@ await test('records are written, read back, replaced and deleted',async()=>{
  const value=new Float32Array([1,2,3])
  await levels.put('a',{version:'v1',value,bytes:12})
  const record=await levels.get('a')
- assert.deepEqual(record,{version:'v1',value,bytes:12});assert.notEqual(record.value,value)
+ assert.deepEqual(plain(record),{version:'v1',value,bytes:12});assert.notEqual(record.value,value)
  await levels.put('a',{version:'v2',value:'x',bytes:2});assert.equal((await levels.get('a')).version,'v2')
  await levels.delete('a');assert.equal(await levels.get('a'),undefined)
 })
 await test('a new store on the same database sees earlier records (a new session)',async()=>{
  const factory=memoryIndexedDB()
  await store(factory,'years').put('3/2020',{version:'v',value:[1,2],bytes:16})
- assert.deepEqual(await store(factory,'years').get('3/2020'),{version:'v',value:[1,2],bytes:16})
+ assert.deepEqual(plain(await store(factory,'years').get('3/2020')),{version:'v',value:[1,2],bytes:16})
  // A different database is separate.
  assert.equal(await store(factory,'years',{database:'other'}).get('3/2020'),undefined)
 })
@@ -43,12 +46,12 @@ await test('levels in one object store are kept apart by prefix',async()=>{
  const factory=memoryIndexedDB(),years=store(factory,'years'),summary=store(factory,'summary'),similar=store(factory,'years-old')
  for(let i=0;i<3;i++)await years.put(`${i}`,{version:'v',value:null,bytes:10})
  await summary.put('0',{version:'s',value:null,bytes:100});await similar.put('0',{version:'o',value:null,bytes:1000})
- assert.deepEqual(await years.usage(),{bytes:30,entries:3})
- assert.deepEqual(await summary.usage(),{bytes:100,entries:1})
+ assert.deepEqual(total(await years.usage()),{bytes:30,entries:3})
+ assert.deepEqual(total(await summary.usage()),{bytes:100,entries:1})
  assert.equal((await summary.get('0')).version,'s');assert.equal((await years.get('0')).version,'v')
  await years.clear()
- assert.deepEqual(await years.usage(),{bytes:0,entries:0})
- assert.deepEqual(await summary.usage(),{bytes:100,entries:1});assert.deepEqual(await similar.usage(),{bytes:1000,entries:1})
+ assert.deepEqual(total(await years.usage()),{bytes:0,entries:0})
+ assert.deepEqual(total(await summary.usage()),{bytes:100,entries:1});assert.deepEqual(total(await similar.usage()),{bytes:1000,entries:1})
 })
 await test('a level beyond its maximum drops its least recently written records',async()=>{
  const factory=memoryIndexedDB(),levels=store(factory,'display',{maximum:20}),other=store(factory,'other')

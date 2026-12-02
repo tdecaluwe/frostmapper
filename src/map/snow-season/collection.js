@@ -12,7 +12,7 @@
 //   slept) and collects their winters again.
 // - Winters stored in any tab (the tile graph announces them across tabs)
 //   are no longer missing here.
-import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
+import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
 import {chunksForExtent,CHUNK_METRES} from './chunk-grid.js?v=snow-serial-v6'
 import {SNOW_EXTENT} from './grid.js?v=snow-serial-v6'
 import {SnowRateLimit} from './rate-limit.js?v=snow-levels-v1'
@@ -47,11 +47,15 @@ export class SnowCollection{
    if(stored)await levels.years.tilesStoredElsewhere([`${cx}/${cy}/${year}`])
    return stored
   })
-  // Winters stored here or in another tab are no longer missing.
+  // Winters stored (here or in another tab) or deleted change what each
+  // chunk still misses.
   this.unlisten=levels.years.onTilesChanged(keys=>{
-   for(const key of keys){
-    const [cx,cy,year]=key.split('/').map(Number),chunk=this.chunks.get(`${cx}/${cy}`)
-    if(chunk?.missing)chunk.missing=chunk.missing.filter(missing=>missing!==year)
+   const chunks=new Set(keys.map(key=>key.split('/').slice(0,2).join('/')))
+   for(const key of chunks){
+    const chunk=this.chunks.get(key);if(!chunk?.missing)continue
+    levels.years.availableYears(chunk.cx,chunk.cy).then(years=>{
+     const have=new Set(years);chunk.missing=this.order.filter(year=>!have.has(year));this.pump()
+    },error=>this.report(error))
    }
    this.status()
   })
@@ -111,7 +115,7 @@ export class SnowCollection{
     this.error=result.error;this.pausedUntil=this.now()+Math.max(PAUSE_MS,this.rate.cooldown())
     return
    }
-   if(!result?.stored)await this.levels.years.putWinter(chunk.cx,chunk.cy,year,result)
+   if(!result?.stored)await this.levels.years.putWinter(chunk.cx,chunk.cy,year,result,{owner:this.levels.owner})
    chunk.missing=chunk.missing.filter(missing=>missing!==year);this.error=null
   },error=>{
    // Cancelled (stalled, or disposed): the winter stays missing.

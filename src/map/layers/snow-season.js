@@ -13,12 +13,12 @@ import {SNOW_DEPTHS_CM} from '../snow-season/depths.js?v=snow-serial-v6'
 import {chunksForExtent,displayTileExtent,chunkCell,SNOW_RESOLUTIONS} from '../snow-season/chunk-grid.js?v=snow-serial-v6'
 import {CHUNK_SIZE} from '../snow-season/chunk-codec.js?v=snow-serial-v6'
 import {applySnowOpacityBands} from '../snow-season/opacity-bands.js?v=snow-incremental-v1'
-import {snowLevels} from '../snow-season/levels.js?v=snow-levels-v1'
-import {SnowCollection} from '../snow-season/collection.js?v=terrain-level-v1'
-import {IndexedDBStore} from '../../tiles/stores.js?v=snow-levels-v1'
-import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
+import {snowLevels} from '../snow-season/levels.js?v=tile-owners-v1'
+import {SnowCollection} from '../snow-season/collection.js?v=tile-owners-v1'
+import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
+import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
 
-const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=snow-levels-v1',import.meta.url).href
+const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=tile-owners-v1',import.meta.url).href
 // Snow data before the tile levels; discarded.
 const OLD_DATABASES=['frostmapper-snow-seasons','frostmapper-snow-network']
 
@@ -32,7 +32,7 @@ export class SnowSeasonLayer{
   // The data: winters (collected), summaries and display tiles, in one
   // database; summaries are computed on the worker pool.
   const cohort=new SnowSeasonEstimator().cohort,store=(prefix,maximum)=>new IndexedDBStore({database:'frostmapper-snow',prefix,maximum})
-  this.levels=snowLevels({stores:{years:store('winters'),summaries:store('summaries',4096),pyramid:store('pyramid',2048)},window:cohort.years,lastEndYear:cohort.lastEndYear,
+  this.levels=snowLevels({owner:'snow-season',stores:{years:store('winters'),summaries:store('summaries',4096),pyramid:store('pyramid',2048)},window:cohort.years,lastEndYear:cohort.lastEndYear,
    computeSummary:(cx,cy,depth,key,winters,{signal}={})=>{
     const job=workerPool().submit({module:SUMMARY_JOB,payload:{cx,cy,depth,key,winters:winters.map(({year,ranges,packed})=>({year,ranges,packed}))},priority:'interactive',affinity:`snow-summary/${cx}/${cy}`})
     signal?.addEventListener('abort',()=>job.cancel(),{once:true})

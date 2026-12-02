@@ -14,9 +14,18 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {directLeg, groundDistance} from './routing.js?v=terrain-routing-v2'
 
 import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=terrain-routing-v1'
-import {workerPool} from '../../workers/pool.js?v=terrain-level-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-level-v1'
-const ROUTE_JOB = new URL('./route-job.js?v=terrain-level-v1', import.meta.url).href
+import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=tile-owners-v1'
+import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
+
+// Route planning's storage: the elevation tiles its jobs use (owner
+// 'routing'), listed in the storage overview.
+let routingRegistered=false
+function routingStorage(){
+ const level=elevationTiles(workerPool())
+ if(!routingRegistered){routingRegistered=true;level.setPolicy('routing',{maximum:400});registerStorageOwner({id:'routing',label:'Route planning',levels:[level]})}
+}
+const ROUTE_JOB = new URL('./route-job.js?v=tile-owners-v1', import.meta.url).href
 
 const PRESET_ICONS = [
  ['direct', 'Crow fly', 'M3 18 21 6M3 15v3h3m12-12h3v3'],
@@ -54,6 +63,7 @@ function button(text, action) {
 
 export class RoutePlanner {
  constructor(map, {routeActionsTarget = document.body, setRouteEditing = () => {}} = {}) {
+  routingStorage()
   this.routeActionsTarget = routeActionsTarget
   this.setRouteEditing = setRouteEditing
   this.map = map
@@ -322,8 +332,8 @@ export class RoutePlanner {
   this.job = null
   if (!this.pending) return
   this.timer = setTimeout(() => {
-   // Route jobs take elevation from the shared level.
-   elevationTiles(workerPool())
+   // Route jobs take elevation from the shared level, as its 'routing' owner.
+   routingStorage()
    const job = this.job = workerPool().submit({module: ROUTE_JOB, payload: {points: this.points, weights: this.weights}, priority: 'interactive', affinity: 'route'})
    job.promise.then(({paths, failed}) => {
     if (id !== this.revision || !this.pending) return

@@ -17,7 +17,7 @@
 //
 // renderSnowAggregate turns a cells or pyramid tile into display pixels, and
 // summaryRecord reads one cell of a summary for inspection.
-import {TileGraph} from '../../tiles/graph.js?v=snow-levels-v1'
+import {TileGraph} from '../../tiles/graph.js?v=tile-owners-v1'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-codec.js?v=snow-serial-v6'
 import {calendarTables,seasonStatistics} from './annual-seasons.js?v=snow-levels-v2'
 import {packWinter,winterLayout} from './packed-winter.js?v=snow-levels-v1'
@@ -244,7 +244,12 @@ export class SnowYears extends TileGraph(){
  }
  /** Stores a collected winter: {endpoints, quality} per cell, as
  * estimateWinterIntervals gives them. */
- putWinter(cx,cy,year,winter){return this.putTile(`${cx}/${cy}/${year}`,collectedWinter(year,winter,this.ranges))}
+ putWinter(cx,cy,year,winter,{owner}={}){return this.putTile(`${cx}/${cy}/${year}`,collectedWinter(year,winter,this.ranges),undefined,{owner})}
+ /** Deleted winters are no longer collected. */
+ async tilesRemoved(keys){
+  for(const key of keys)(await this.collected(chunkOf(key))).delete(Number(key.split('/')[2]))
+  super.tilesRemoved(keys)
+ }
  /** End years of the winters collected for a chunk, in order. */
  async availableYears(cx,cy){return [...await this.collected(`${cx}/${cy}`)].sort((a,b)=>a-b)}
  // The set of a chunk's collected years, listed from the store once.
@@ -257,9 +262,9 @@ export class SnowYears extends TileGraph(){
   const [cx,cy,year]=key.split('/').map(Number)
   return collectedWinter(year,await this.collect(cx,cy,year,{signal}),this.ranges)
  }
- async putTile(key,value,version){
+ async putTile(key,value,version,options){
   ;(await this.collected(chunkOf(key))).add(Number(key.split('/')[2]))
-  return super.putTile(key,value,version)
+  return super.putTile(key,value,version,options)
  }
  async clearStorage(){this.available.clear();return super.clearStorage()}
 }
@@ -274,8 +279,8 @@ export class SnowSummaries extends TileGraph(){
  decodeTile(stored){return unpackArrays(stored,SUMMARY_ARRAYS)}
  // A chunk's summary at a depth replaces the one over fewer winters: once
  // stored, the chunk's other summaries at that depth are deleted.
- async storeTile(key,value,version){
-  await super.storeTile(key,value,version)
+ async storeTile(key,value,version,owner){
+  await super.storeTile(key,value,version,owner)
   const store=this.graph.store,chunkDepth=key.split('/').slice(0,3).join('/')+'/'
   for(const other of await store.keys?.(chunkDepth)??[])if(other!==key)await store.delete(other)
  }
@@ -366,14 +371,15 @@ export class SnowPyramid extends TileGraph(){
 }
 
 /** The snow levels over the given stores: {years, summaries, chunkTiles,
- * pyramid, tile(depth, metric, z, x, y), inspect(cx, cy, index, depth)}. */
-export function snowLevels({stores={},window=20,lastEndYear,collect=null,computeSummary:compute,broadcast}={}){
+ * pyramid, tile(depth, metric, z, x, y), inspect(cx, cy, index, depth),
+ * owner}. Tiles are used and stored for `owner` (the snow layer). */
+export function snowLevels({stores={},window=20,lastEndYear,collect=null,computeSummary:compute,broadcast,owner}={}){
  const years=new SnowYears({store:stores.years,collect,broadcast})
  const summaries=new SnowSummaries(years,{store:stores.summaries,...(compute?{compute}:{})})
  const chunkTiles=new SnowChunkTiles(years,summaries,{window,lastEndYear})
  const pyramid=new SnowPyramid(chunkTiles,{store:stores.pyramid})
- const aggregate=(depth,metric,z,x,y,options)=>(z===CHUNK_ZOOM?chunkTiles:pyramid).fetchTile(`${depth}/${metric}/${z}/${x}/${y}`,options)
- return {years,summaries,chunkTiles,pyramid,aggregate,
+ const aggregate=(depth,metric,z,x,y,options)=>(z===CHUNK_ZOOM?chunkTiles:pyramid).fetchTile(`${depth}/${metric}/${z}/${x}/${y}`,{owner,...options})
+ return {years,summaries,chunkTiles,pyramid,aggregate,owner,
   /** Display pixels of one tile, as the snow worker rendered them. */
   async tile(depth,metric,z,x,y,options){
    const [values,lengths]=await Promise.all([aggregate(depth,metric,z,x,y,options),metric==='length'?null:aggregate(depth,'length',z,x,y,options)])
@@ -383,6 +389,6 @@ export function snowLevels({stores={},window=20,lastEndYear,collect=null,compute
   async inspect(cx,cy,index,depth,options){
    const key=await chunkTiles.summaryKey(cx,cy)
    if(!key||!inSnowDomain(nativeCell(cx,cy,index)))return null
-   return summaryRecord(await summaries.fetchTile(`${cx}/${cy}/${depth}/${key}`,options),index)
+   return summaryRecord(await summaries.fetchTile(`${cx}/${cy}/${depth}/${key}`,{owner,...options}),index)
   }}
 }

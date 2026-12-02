@@ -3,7 +3,7 @@
 // usually land on the worker holding the cache. Elevation tiles come from the
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=terrain-level-v1'
+import {elevation} from '../terrain/elevation.js?v=tile-owners-v1'
 import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-routing-v2'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-routing-v2'
 
@@ -46,7 +46,7 @@ async function terrain(corridor, cancelled, ctx) {
  await Promise.all(Array.from({length: Math.min(4, requests.length)}, async () => {
   while (!cancelled() && cursor < requests.length) {
    const tile = requests[cursor++]
-   try { tile.data = await elevation(z, tile.tx, tile.ty, ctx) } catch (error) { if (error?.name === 'AbortError') throw error }
+   try { tile.data = await elevation(z, tile.tx, tile.ty, ctx, 'routing') } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
  const heights = new Float64Array(samples.length).fill(NaN)

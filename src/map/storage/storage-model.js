@@ -1,4 +1,4 @@
-import {layerStorageDefinitions,storageLayers} from './layers.js?v=snow-levels-v1'
+import {layerStorageDefinitions,storageLayers} from './layers.js?v=tile-owners-v1'
 import {layerTiles} from '../../offline/layer-tiles.js?v=offline-v4'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'
@@ -7,7 +7,8 @@ import {TileJobs} from '../../offline/tile-jobs.js?v=tags-aligned-v1'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //
-// Intents (from the view): open, close, refresh, download, clear, cancel.
+// Intents (from the view): open, close, refresh, download, clear, cancel,
+// clearSaved (a layer's saved data, where no other layer uses it).
 // Results (from effects): layers, saved, origin, tiles, here, job, error.
 //
 // State, all plain data:
@@ -38,7 +39,7 @@ export function reducer(state,action){
 const VIEW_DEBOUNCE_MS=150,STORED_THROTTLE_MS=300
 
 /** Effects for the storage overview of `map`. */
-export function storageEffects(map,{jobs=new TileJobs(),readSaved,estimate=()=>navigator.storage?.estimate?.()}={}){
+export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=null,estimate=()=>navigator.storage?.estimate?.()}={}){
  let store=null,counting=new Map(),viewTimer=0
  const storeSubscriptions=new Map(),storedTimers=new Map()
  const layerFor=id=>storageLayers(map).get(id)
@@ -106,6 +107,15 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,estimate=()=>n
  const watchLayer=layer=>{if(layer.getLayers){layer.getLayers().forEach(watchLayer);layer.getLayers().on('add',({element})=>watchLayer(element))}else layer.on('change:source',onView)}
  map.getLayers().forEach(watchLayer);map.getLayers().on('add',({element})=>{watchLayer(element);onView()})
 
+ // Deletes a layer's saved data (clearSaved decides what may go), then reads again.
+ async function clearSavedData(layerId){
+  const layers=store.getState().layers,layer=layers.find(item=>item.id===layerId)
+  if(!layer||!clearSaved)return
+  dispatch({type:'saved',saved:{...store.getState().saved,status:'reading'}})
+  try{await clearSaved(layer,layers)}catch(error){dispatch({type:'error',message:`Deleting saved data failed: ${error.message}`})}
+  readAll()
+ }
+
  return (action,current)=>{
   store=current
   switch(action.type){
@@ -114,6 +124,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,estimate=()=>n
    case 'download':startJob('download',action.layerId);break
    case 'clear':startJob('clear',action.layerId);break
    case 'cancel':jobs.cancel(action.layerId);break
+   case 'clearSaved':clearSavedData(action.layerId);break
   }
  }
 }
