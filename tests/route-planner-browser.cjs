@@ -1,5 +1,5 @@
-// Route overview: a new browser starts without routes; saved routes (the
-// ski trek routes as fixtures) load, and routes can be created, renamed, styled, duplicated, reversed, deleted and restored;
+// Route overview: a new browser starts without routes; saved routes
+// (tests/fixtures/planner-routes.json) load, and routes can be created, renamed, styled, duplicated, reversed, deleted and restored;
 // everything is kept across starts. Terrain requests are blocked, so routes
 // edited here fall back to direct legs.
 // Usage: node tests/route-planner-browser.cjs (after npm install --prefix tests/node-deps)
@@ -13,8 +13,8 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  const file=rel.startsWith('/modules/')?path.join(NODE,rel.slice(9)):path.join(ROOT,rel==='/'?'index.html':rel);
  try{let body=fs.readFileSync(file);if(/\.(js|html)$/.test(file))body=Buffer.from(rewrite(body.toString()));if(rel==='/src/app.js')body=Buffer.concat([body,Buffer.from('\nwindow.__frost={map,planner}\n')]);
   res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'application/json');res.end(body)}catch{res.statusCode=404;res.end()}});
-// Fixture routes with computed results (the former ski trek seeds).
-const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'data/ski-trek/planner-routes.json'))).routes;
+// Saved routes with computed results.
+const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'tests/fixtures/planner-routes.json'))).routes;
 (async()=>{await new Promise(r=>server.listen(PORT,'127.0.0.1',r));const browser=await chromium.launch({headless:true,args:['--no-sandbox']});try{
  const context=await browser.newContext({viewport:{width:900,height:700},serviceWorkers:'block'}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -39,10 +39,10 @@ const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'data/ski-trek/planner-rou
  // Every saved route, with its stored terrain result (no job).
  let routes=await state();
  assert.equal(routes.length,SEEDS.length);
- assert.ok(routes.every(r=>r.group==='Tafjord ski trek'&&r.computed&&!r.pending),'saved results need no recomputation');
+ assert.ok(routes.every(r=>r.group==='Example routes'&&r.computed&&!r.pending),'saved results need no recomputation');
  assert.deepEqual(await names(),SEEDS.map(s=>s.name));
  assert.ok(await page.evaluate(()=>window.__frost.planner.lineSource.getFeatures().length)>=SEEDS.length);
- assert.equal(await page.$eval('.route-group-name',n=>n.textContent),'Tafjord ski trek');
+ assert.equal(await page.$eval('.route-group-name',n=>n.textContent),'Example routes');
 
  const menu=async index=>{await page.evaluate(i=>document.querySelectorAll('.route-item-menu')[i].querySelector('summary').click(),index);await page.waitForTimeout(50)};
  const action=async(index,text)=>{await menu(index);await page.evaluate(([i,text])=>[...document.querySelectorAll('.route-item-menu')[i].querySelectorAll('.route-action')].find(b=>b.textContent===text).click(),[index,text])};
@@ -131,7 +131,7 @@ const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'data/ski-trek/planner-rou
  assert.deepEqual(plain(after),plain(before));
  assert.ok(after.filter(r=>r.group).every(r=>!r.pending),'stored results are reused');
  assert.deepEqual(await page.evaluate(()=>window.__frost.planner.routes.list().find(r=>!r.group).legCosts.map(c=>c?.preset??null)),['hiking','direct'],'segment costs kept');
- assert.ok(!(await page.$('.route-restore')),'no ski trek routes to add');
+ assert.ok(!(await page.$('.route-restore')),'no seeded routes to add');
  // One-time reset: a browser whose routes were saved before it starts with
  // none, and none are seeded on the following start either.
  assert.ok((await state()).length>0);
