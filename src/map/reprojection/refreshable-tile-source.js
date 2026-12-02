@@ -33,7 +33,8 @@ export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
 // that queue work (terrain/tile-loader.js) order it by that. A tile nobody
 // holds any more is released at once if it is still loading (which cancels
 // its work); a loaded one stays available for a while (IDLE_SOURCE_TILES).
-const IDLE_SOURCE_TILES=64
+// ?idleTiles=<n> (an experiment): keep more of them.
+const IDLE_SOURCE_TILES=Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleTiles'))||64
 const SHARED=Symbol('shared source tile')
 class SharedSourceTiles{
  constructor(){this.entries=new Map();this.idle=new Map()}
