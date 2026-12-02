@@ -1,11 +1,11 @@
-// The core/ ContourEngine against the engine it replaces
+// ContourAtlas.fromField against the engine it replaces
 // (src/map/reprojection/compact-contours.js), on synthetic fields and option
 // sets chosen to reach budget, boundary, periodic, preview and retention
-// branches: every pass's atlas and statistics identical, and levels
-// extracted on a second engine from the first one's mesh state identical.
+// branches: every stage's atlas and statistics identical. (Levels spread
+// over workers: tests/core/contour_atlas_pool_node.mjs.)
 import assert from 'node:assert/strict'
 import {CompactContourAtlas} from '../../src/map/reprojection/compact-contours.js'
-import {ContourEngine} from '../../core/contours/engine/contour_engine.js'
+import {ContourAtlas} from '../../geo/contour_atlas.js'
 
 const bump = (x, y, cx, cy, r, h) => h * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (r * r))
 const fields = {
@@ -35,9 +35,9 @@ const options = {
   continueOnBudget: {preset: 'responsive', preview: {sampleBudget: 2000}, minZoom: -6, maxZoom: 6},
 }
 const withoutTiming = stats => { const {elapsedMs, ...rest} = stats; return JSON.stringify(rest) }
-const run = (Engine, field, opts) => {
+const runOld = (field, opts) => {
   try {
-    const engine = new Engine({...field, ...opts}), out = []
+    const engine = new CompactContourAtlas({...field, ...opts}), out = []
     for (let i = 0; i < 6 && !engine.complete; i++) {
       const r = engine.next()
       out.push(JSON.stringify([r.stage, r.done, r.atlas]), withoutTiming(r.stats))
@@ -47,32 +47,24 @@ const run = (Engine, field, opts) => {
     return [`error: ${error.message}`]
   }
 }
-// Levels of each pass extracted on a second engine from the first's mesh.
-const spread = (Engine, field, opts) => {
-  const a = new Engine({...field, ...opts}), b = new Engine({...field, ...opts}), out = []
-  while (!a.complete) {
-    const stage = a.beginPass()
-    let results = []
-    if (stage.meshReady && !stage.reason) {
-      b.loadMeshState(a.meshState())
-      results = stage.steps.map(step => b.levelResult(step))
+const runNew = async ({sample, ...field}, opts) => {
+  try {
+    const out = []
+    for await (const atlas of ContourAtlas.fromField(sample, {...field, ...opts})) {
+      out.push(JSON.stringify([atlas.stage, atlas.complete, atlas.data]), withoutTiming(atlas.stats))
     }
-    out.push(JSON.stringify(results), JSON.stringify(a.finishPass(stage, results).atlas))
+    return out
+  } catch (error) {
+    return [`error: ${error.message}`]
   }
-  return out
 }
 let cases = 0
 for (const [fieldName, field] of Object.entries(fields)) for (const [optionName, opts] of Object.entries(options)) {
-  const old = run(CompactContourAtlas, field, opts), neu = run(ContourEngine, field, opts)
-  assert.deepEqual(neu, old, `${fieldName} / ${optionName}`)
-  cases++
-}
-for (const fieldName of ['bumps', 'periodic', 'holes']) {
-  assert.deepEqual(spread(ContourEngine, fields[fieldName], {minZoom: -6, maxZoom: 6}), spread(CompactContourAtlas, fields[fieldName], {minZoom: -6, maxZoom: 6}), `${fieldName}: spread levels`)
+  assert.deepEqual(await runNew(field, opts), runOld(field, opts), `${fieldName} / ${optionName}`)
   cases++
 }
 for (const invalid of [{tolerance: 0}, {cacheSize: 100}, {steps: 1.5}, {preset: 'other'}, {maxPathVertices: 9999}, {passes: [{maxDepth: 30, minimumDepth: 0, boundaryDepth: 0}]}]) {
-  assert.deepEqual(run(ContourEngine, fields.bumps, invalid), run(CompactContourAtlas, fields.bumps, invalid))
+  assert.deepEqual(await runNew(fields.bumps, invalid), runOld(fields.bumps, invalid))
   cases++
 }
-console.log(`ContourEngine matches the current engine in ${cases} cases (fields × options, spread levels, invalid options)`)
+console.log(`ContourAtlas.fromField matches the current engine in ${cases} cases (fields × options, invalid options)`)

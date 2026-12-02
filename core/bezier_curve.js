@@ -2,7 +2,7 @@
  * Cubic Bézier curves stored flat: [x0, y0, x1, y1, x2, y2, x3, y3], with
  * (x0, y0) and (x3, y3) the endpoints and the middle pairs the control points.
  */
-export class CubicBezier {
+export class BezierCurve {
   /** The point of curve `c` at parameter `t` in [0, 1]. */
   static point(c, t) {
     const u = 1 - t

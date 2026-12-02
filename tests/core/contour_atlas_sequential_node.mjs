@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import {get, PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
 import {getTransform} from 'ol/proj.js'
 import {BoundedProjectionContourAtlas} from '../../src/map/reprojection/bounded-contour-atlas-builder.js'
-import {ContourAtlas} from '../../core/contours/contour_atlas.js'
+import {ContourAtlas} from '../../geo/contour_atlas.js'
 
 // Everything the engine produces (not the identity the builders add).
 const KEYS = ['version', 'orientation', 'extent', 'steps', 'minStep', 'maxStep', 'periodicX', 'quality', 'paths', 'curveFitting']

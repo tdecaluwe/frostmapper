@@ -9,7 +9,7 @@ import {get} from 'ol/proj.js'
 import {WorkerPool} from '../../src/workers/pool.js'
 import {ContourAtlasPreparer} from '../../src/map/reprojection/contour-atlas-preparer.js'
 import {PoolExecutor} from '../../src/workers/pool_executor.js'
-import {ContourAtlas} from '../../core/contours/contour_atlas.js'
+import {ContourAtlas} from '../../geo/contour_atlas.js'
 import {NodeWorkerShim} from '../helpers/node_worker_shim.mjs'
 
 const size = Number(process.env.POOL_SIZE ?? 3), runs = Number(process.env.RUNS ?? 2)

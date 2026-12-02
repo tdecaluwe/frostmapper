@@ -1,29 +1,30 @@
 # Architecture
 
-The new file tree is built at the top level (`core/`, `cache/`, …) alongside `src/`, which keeps running the
+The new file tree is built at the top level (`core/`, `geo/`, `cache/`, …) alongside `src/`, which keeps running the
 app unchanged until each part has been ported and verified. Each ported class is
 checked against the module it replaces (`tests/core/`).
 
 ## Packages
 
 ```
-core   ←   cache   ←   data   ←   map  (ol, proj4)
-                         ↖
-                           view (lit)
+core   ←   geo   ←   cache   ←   data   ←   map  (ol, proj4)
+                                   ↖
+                                     view (lit)
 app  →  map + view
 ```
 
 | Package | May import | Owns |
 |---|---|---|
 | `core` | nothing outside `core` | Projection maths, data structures, algorithms. Runs unchanged in Node, workers and tests. No `ol`, `proj4`, `lit`, DOM, storage or network. |
-| `cache` | `core` | Every browser storage API: IndexedDB, Cache Storage, localStorage, memory stores, derived tiles. |
+| `geo` | `core` | Projections, distortion, contour atlases: the geographic domain on top of core. Still no `ol`, `proj4` or `lit`; projections and transforms are passed in. |
+| `cache` | `core`, `geo` | Every browser storage API: IndexedDB, Cache Storage, localStorage, memory stores, derived tiles. |
 | `data` | `core`, `cache` | Our sources, the network, the worker pool and jobs, GPU compute. |
 | `map` | everything below, `ol`, `proj4` | OpenLayers layers, sources, tiles, interactions. Never imports `view`. |
 | `view` | `core`, `cache`, `data`, `lit` | Lit components. Reaches the map only through objects `app` passes in. |
 | `app` | everything | The composition root and the features that combine map and view. |
 
-Inside a package, folders group by domain (`core/contours/field/`, `core/structs/`).
-Imports are relative paths, never import-map aliases: module workers and Node have
+Packages are flat: no subfolders. A package that grows too large is split into
+another package. Imports are relative paths, never import-map aliases: module workers and Node have
 no import map.
 
 
@@ -31,7 +32,7 @@ no import map.
 ## Conventions
 
 - **One class per file.** The file is named after the class in snake_case
-  (`CubicBezier` → `cubic_bezier.js`) and exports it by name.
+  (`BezierCurve` → `bezier_curve.js`) and exports it by name.
 - **No stray helper functions.** A helper belongs to the class that owns its concern,
   as a static method if it needs no instance. Module-level functions that are not
   exported (private helpers) are fine.
@@ -42,7 +43,7 @@ no import map.
   (`StepPreload.install()`).
 - **Background work goes through an executor.** A class describes work as a task
   naming one of its static work methods (`{module: import.meta.url, name, method,
-  payload}`) and hands it to the executor it was given. `core/work/inline_executor.js`
+  payload}`) and hands it to the executor it was given. `core/inline_executor.js`
   runs tasks in-process and documents the interface; the temporary
   `src/workers/pool_executor.js` runs them on the current worker pool.
 - **Dependencies are passed in.** In `core`, a projection is any object with
@@ -57,8 +58,12 @@ Exceptions:
 - **Errors.** Each package keeps its error classes together in one `errors.js`.
 - **Plain data tables** used by several classes (palettes, band lists) may be frozen
   exports.
-- **A class and its dedicated builder** may share a file: `contour_atlas.js` holds
-  `ContourAtlas` and `FieldContourBuilder`.
+- **Private classes.** A file may hold classes it does not export, used only by its
+  class: `geo/contour_atlas.js` exports `ContourAtlas`; its builder
+  (`FieldContourBuilder`) is private, and its work methods are reached through
+  `ContourAtlas.build` and `ContourAtlas.extractLevels`.
+- **Data structures know nothing of what they hold.** `core` structures take
+  callbacks or values, never a field, sampler or projection.
 
 ## Temporary bridges
 
@@ -68,21 +73,32 @@ Nothing in the new tree imports `src/`. While the port is in progress:
   interface to the current worker pool; the job module still exports the pool's
   `run(payload, ctx)` entry point.
 
-## Contours (`core/contours/`)
+## Core (`core/`)
 
 | Class | Role |
 |---|---|
-| `ContourAtlas` | An atlas and its queries; factories `fromField` and `fromDistortion` (async generators, one atlas per stage). |
-| `FieldContourBuilder` | Runs the engine's stages and spreads expensive ones over an executor. |
-| `ContourEngine` | Passes, budgets, visibility, and per-component fitting, validation and orientation. |
-| `QuadtreeMesh` | The conforming quadtree: refinement, extremum seeds, neighbour edges, mesh state. |
-| `ContourGraph` | One level's crossings of the mesh triangles: roots, boundary cuts, path walks. |
-| `FieldSampler` | Field evaluation, the grid value cache, sample budgets. |
-| `FieldCurveFitter` | Fits cubics to a traced component against the field. |
-| `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
-| `ScaleField`, `AreaScale` | The projection distortion field and its finite-difference area scale. |
+| `QuadtreeMesh` | A conforming quadtree over an integer grid: splits, per-node value intervals, seed points, neighbour-aware edges, triangle fans. No field: the owner decides splits and supplies values. |
+| `PolylineGraph` | A graph of degree ≤ 2 whose vertices are deduplicated by a key pair, walked into polylines (open paths and cycles). |
+| `PriorityQueue` | A binary heap with a comparator; `PriorityQueue.numeric(priority)`. |
+| `BezierCurve` | Flat cubic Bézier curves. |
+| `Serializable` | Mixin: tagged plain data (`toData`, `fromData`, `TYPE`, `VERSION`, `READS`). |
+| `AreaScale` | The finite-difference area scale of a map from a plane into R² or R³. |
+| `PairHash`, `TokenBucket` | A pair hash for open addressing; a rate limiter. |
+| `InlineExecutor` | Runs tasks in-process; documents the executor interface. |
 
-The engine is the configuration the app uses of `src/map/reprojection/compact-contours.js`
+## Geo (`geo/`)
+
+| Class | Role |
+|---|---|
+| `ContourAtlas` | An atlas and its queries; factories `fromField` and `fromDistortion` (async generators, one atlas per stage); `Serializable`. |
+| `FieldContourBuilder` (private) | The whole contouring algorithm: stages and budgets, field sampling and its cache, mesh refinement and extremum search, marching triangles into a `PolylineGraph`, curve fitting, validation, orientation, and spreading levels over an executor. |
+| `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
+| `ScaleField` | The projection distortion field. |
+| `AtlasDefinition`, `Wgs84` | Atlas identity and constants; the ellipsoid. |
+
+The builder is the configuration the app uses of `src/map/reprojection/compact-contours.js`
 (the adaptive implicit curve fitter). The research options of the old engines (the hybrid
 fitter with compression, the bounded engine's own polishing) were not ported; the old
-modules stay in `src/` for the research tests. `tests/core/` checks the port against them.
+modules stay in `src/` for the research tests. `tests/core/` checks the port against them:
+`contour_atlas_field_node.mjs` (synthetic fields), `contour_atlas_sequential_node.mjs`
+(projection pairs) and `contour_atlas_pool_node.mjs` (spread over worker threads).

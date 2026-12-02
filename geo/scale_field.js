@@ -1,6 +1,6 @@
-import {AreaScale} from './area_scale.js'
-import {AtlasDefinition} from '../atlas/atlas_definition.js'
-import {Wgs84} from '../../geodesy/wgs84.js'
+import {AreaScale} from '../core/area_scale.js'
+import {AtlasDefinition} from './atlas_definition.js'
+import {Wgs84} from './wgs84.js'
 
 const finite = q => q !== null && q.every(Number.isFinite)
 const inside = (p, extent, periodic) => !extent || p[1] >= extent[1] && p[1] <= extent[3] && (periodic || p[0] >= extent[0] && p[0] <= extent[2])
