@@ -78,8 +78,8 @@ void fields(int w,ivec2 cell,out int q,out int s,out int e){
     }
     uvec2 c=texelFetch(binomials,ivec2(low,j),0).xy;
     hi-=c.x+uint(lo<c.y);lo-=c.y;
-    if(j==9-level)e=low-j;
-    if(j==level)s=low-j;
+    if(j==9-level)s=366-(low-j); // the rank is of the mirrored sequence
+    if(j==level)e=366-(low-j);
     upperB=low;
   }
 }`
@@ -154,7 +154,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>){
     }
     let b=binomials[row+low];
     hi-=b.x+select(0u,1u,lo<b.y);lo-=b.y;
-    f[j]=low-u32(j);upper=low;
+    f[9-j]=366u-(low-u32(j));upper=low; // mirrored sequence
   }
   let o=pack(f,q);
   out[3u*i]=o.x;out[3u*i+1u]=o.y;out[3u*i+2u]=o.z;
