@@ -154,6 +154,7 @@ const methods=[
  {name:'Sobel 5×5',halo:2,run:(u,n,h,s)=>slopeOf(...separable5(u,n,SOBEL5),n,h,s)},
  {name:'Farid 5×5',halo:2,run:(u,n,h,s)=>slopeOf(...separable5(u,n,FARID5),n,h,s)},
  {name:'plane fit 5×5',halo:2,run:(u,n,h,s)=>slopeOf(...fit5(u,n),n,h,s)},
+...[.7,1,1.5].map(sigma=>({name:`Gaussian σ=${sigma} + Horn`,halo:Math.ceil(3*sigma)+1,run:(u,n,h,s)=>slopeOf(...horn(gaussian(u,n,sigma),n),n,h,s)})),
  {name:'Gaussian σ=1 + central',halo:4,run:(u,n,h,s)=>slopeOf(...central(gaussian(u,n,1),n),n,h,s)},
  {name:'Gaussian σ=2 + central',halo:7,run:(u,n,h,s)=>slopeOf(...central(gaussian(u,n,2),n),n,h,s)},
  {name:'Horn + bilateral 5×5',halo:3,run:(u,n,h,s)=>slopeOf(...bilateral(...horn(u,n),n,s[128],.1),n,h,s)},
