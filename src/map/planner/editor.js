@@ -32,7 +32,7 @@ function routingStorage() {
  const level = elevationTiles(workerPool())
  if (!routingRegistered) { routingRegistered = true; level.setPolicy('routing', {maximum: 400}); registerStorageOwner({id: 'routing', label: 'Route planning', levels: [level]}) }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=presets-v2', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-z15-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

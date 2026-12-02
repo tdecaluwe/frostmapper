@@ -49,13 +49,15 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 
 // Heights (and slope, as percent grade) at the corridor's nodes. With
 // `smooth`, from smoothed tiles (smoothedTile); otherwise the raw DEM, its
-// slope from the bilinear surface.
-export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed) {
+// slope from the bilinear surface. `zoom` asks for that DEM zoom instead of
+// the one matching the node spacing (still lowered to stay within the tile
+// budget).
+export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom) {
  const {nodes, spacing} = corridor
  const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
  // Aim for DEM samples at least as close as the graph nodes. Reduce source
  // zoom for long corridors that would exceed the tile request budget.
- let z = Math.min(MAX_TERRAIN_ZOOM, Math.max(0, Math.ceil(Math.log2(METERS_PER_PIXEL * Math.cos(latitude) / spacing))))
+ let z = zoom ?? Math.min(MAX_TERRAIN_ZOOM, Math.max(0, Math.ceil(Math.log2(METERS_PER_PIXEL * Math.cos(latitude) / spacing))))
  let size = 256 * 2 ** z
  const tiles = new Map()
  const locate = ([lon, lat], collect = false) => {
@@ -131,7 +133,11 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {
  for (let pass = 0; pass < 2; pass++) {
   const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
   if (!finer) break
-  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed)
+  // The steepness layer's own zoom (z15, 2.2 m pixels). At the zoom matching
+  // the node spacing (z14 for 8 m) smoothing spans twice the ground, and a
+  // steep patch a few metres across, which the map shows at 30°+, reads as
+  // 20–25° (Danskehytta, 62.100° N 7.532° E: 32° on the map, 25° at z14).
+  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM)
   if (cancelled()) return null
   const finerPath = findLeg(finer, finerField.heights, finerField.grades, weights, makeEdgeScorer(finer, finerField, weights))
   if (!finerPath) break

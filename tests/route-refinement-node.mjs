@@ -129,3 +129,14 @@ test('terrain legs read smoothed grades; crow-fly legs the raw DEM', async () =>
  assert.ok(smoothGrade < rawGrade / 3, `smoothing removes most of it (${smoothGrade.toFixed(2)}%)`)
  assert.ok([...smooth.heights].every(h => Math.abs(h - 500) <= .5), 'heights move at most 0.5 m')
 })
+
+test('refinement reads the steepness layer\'s zoom (z15), not the one matching its 8 m grid', async () => {
+ // At z14 the 7×7 smoothing spans twice the ground, and a steep patch a few
+ // metres across (32° on the map near Danskehytta) reads as 25°.
+ const {planRoute} = await import('../src/map/planner/route-job.js')
+ const zooms = new Set(), flat = new Float32Array(65536).fill(900)
+ const loadTile = async z => { zooms.add(z); return flat }
+ await planRoute([[7.5, 62.1], [7.5, 62.115]], PRESETS.skitour, {loadTile, cache: new Map(), smoothed: new Map()})
+ assert.ok(zooms.has(15), `zooms read: ${[...zooms].sort((a, b) => a - b)}`)
+ assert.ok(!zooms.has(14), 'no pass at z14')
+})
