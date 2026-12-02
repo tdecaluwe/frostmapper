@@ -79,13 +79,14 @@ export async function runGpu(input,post,{allowFallbackAdapter=false}={}){
  return report
 }
 export const GPU_IN_WORKER=!!globalThis.navigator?.gpu
+export {SLOPE_BANDS}
 `
 const worker=`import {runCpu,runGpu,GPU_IN_WORKER} from '__LIBRARY__'
 onmessage=async({data})=>{
  const post=message=>postMessage(message)
  try{
   if(data.type==='cpu'){const results=await runCpu(data,post);postMessage({type:'cpu-done',results})}
-  else if(data.type==='gpu'){const report=await runGpu(data,post);postMessage({type:'gpu-done',report,inWorker:true},report.preview?[report.preview.cpu.buffer,report.preview.gpu.buffer]:[])}
+  else if(data.type==='gpu'){const report=await runGpu(data,post,{allowFallbackAdapter:data.allowSoftware});postMessage({type:'gpu-done',report,inWorker:true},report.preview?[report.preview.cpu.buffer,report.preview.gpu.buffer]:[])}
   else if(data.type==='probe')postMessage({type:'probe',gpu:GPU_IN_WORKER})
  }catch(error){postMessage({type:'error',message:String(error?.stack||error)})}
 }`

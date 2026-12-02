@@ -1,0 +1,191 @@
+<title>Slope Smoothing Bench</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one narrow lab-notebook column; results as instrument readouts. */
+:root{
+ --bg:#f4f6f8;--surface:#ffffff;--fg:#17202a;--muted:#5b6b7a;--line:#d6dde4;--accent:#1f5f8b;--bar:#9fc0d8;--good:#2e7d4f;--warn:#a15c00;
+ --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1418;--surface:#161d23;--fg:#e3e9ee;--muted:#93a3b1;--line:#2a343d;--accent:#7cb6dd;--bar:#2f5a78;--good:#6cc490;--warn:#e0a54a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1418;--surface:#161d23;--fg:#e3e9ee;--muted:#93a3b1;--line:#2a343d;--accent:#7cb6dd;--bar:#2f5a78;--good:#6cc490;--warn:#e0a54a;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--sans)}
+main{max-width:46rem;margin:0 auto;padding-block:28px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:28px}
+h1{font-size:1.6rem;font-weight:600;margin:0;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:.78rem;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px}
+p{margin:0;max-width:65ch}
+.lede{display:grid;gap:8px}.lede p{color:var(--muted)}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:500 .95rem var(--sans);padding:.6em 1.1em;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:var(--bg);cursor:pointer}
+button.secondary{background:transparent;color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.status{display:grid;gap:6px;font-size:.9rem;color:var(--muted)}
+progress{width:100%;height:6px;accent-color:var(--accent)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:16px}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th{text-align:left;font-weight:500;color:var(--muted);font-size:.78rem;padding:0 8px 6px 0;border-bottom:1px solid var(--line)}
+td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.app td:first-child{font-weight:600}
+.bar{height:8px;border-radius:2px;background:var(--bar);min-width:2px}
+td.barcell{width:28%;min-width:60px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0;font-size:.9rem}
+dt{color:var(--muted)}dd{margin:0;font-family:var(--mono);font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
+.ok{color:var(--good)}.warn{color:var(--warn)}
+.previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:16px}
+figure{margin:0;display:grid;gap:6px}figcaption{font-size:.85rem;color:var(--muted)}
+canvas{width:100%;max-width:100%;aspect-ratio:1;image-rendering:pixelated;background:var(--bg);border:1px solid var(--line);border-radius:4px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.8rem;color:var(--muted);margin-top:10px}
+.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:12px;height:12px;border-radius:2px;display:inline-block}
+.note{font-size:.85rem;color:var(--muted)}
+.error{color:var(--warn);font-family:var(--mono);font-size:.8rem;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<main>
+ <header class="lede">
+  <h1>Slope smoothing bench</h1>
+  <p>Times the steepness layer's slope methods on this device: elevation tiles from Tafjordfjella at zoom 14, about 4.5 m per pixel (Mapterhorn, Kartverket lidar). The app shades with feature-preserving smoothing (7×7 window, 15°, 3 passes), on the GPU where WebGPU is available.</p>
+ </header>
+ <section class="controls" aria-label="Run">
+  <button id="quick" disabled>Run quick · 9 tiles</button>
+  <button id="full" class="secondary" disabled>Run full · 36 tiles</button>
+  <button id="copy" class="secondary" disabled>Copy results</button>
+ </section>
+ <section class="status" aria-live="polite">
+  <span id="status">Loading elevation tiles…</span>
+  <progress id="progress" max="1" value="0"></progress>
+  <span class="note">Keep the screen on and this tab in front. A quick run takes about 20 seconds on a phone, a full run a minute or two.</span>
+ </section>
+ <section>
+  <h2>CPU · milliseconds per 256 × 256 tile</h2>
+  <div class="panel table-wrap"><table><thead><tr><th>Method</th><th class="num">Halo</th><th class="num">ms</th><th class="num">× now</th><th></th></tr></thead><tbody id="cpu"></tbody></table></div>
+ </section>
+ <section>
+  <h2>GPU · the app's method on WebGPU</h2>
+  <div class="panel"><dl id="gpu"><dt>Status</dt><dd>Not run yet</dd></dl></div>
+ </section>
+ <section>
+  <h2>One tile, CPU and GPU</h2>
+  <div class="previews">
+   <figure><canvas id="preview-cpu" width="256" height="256" aria-label="Steepness from the CPU"></canvas><figcaption>CPU (the app's fallback)</figcaption></figure>
+   <figure><canvas id="preview-gpu" width="256" height="256" aria-label="Steepness from the GPU"></canvas><figcaption>GPU</figcaption></figure>
+  </div>
+  <div class="legend" id="legend"></div>
+ </section>
+ <section>
+  <h2>This device</h2>
+  <div class="panel"><dl id="device"></dl></div>
+  <p class="note" style="margin-top:10px">Copy results and paste them into the chat to compare devices.</p>
+ </section>
+ <p id="error" class="error" hidden></p>
+</main>
+<script type="module">
+const LIBRARY=/*__LIBRARY__*/,WORKER=/*__WORKER__*/
+const libraryUrl=URL.createObjectURL(new Blob([LIBRARY],{type:'text/javascript'}))
+const workerUrl=URL.createObjectURL(new Blob([WORKER.replace('__LIBRARY__',libraryUrl)],{type:'text/javascript'}))
+const $=id=>document.getElementById(id)
+const SOURCE={z:13,x:[4266,4267,4268,4269],y:[2275,2276,2277,2278]},SIDE=2048,Z=14,TILE_Y0=4550
+const LABELS={'central (current)':'Central difference (before)','Horn 3×3':'Horn 3×3','Sobel 5×5':'Sobel 5×5','Gaussian σ=1 + Horn':'Gaussian σ=1 + Horn',
+ 'feature-preserving 5×5, 15°, ×3 + Horn':'Feature-preserving 5×5','feature-preserving 7×7, 15°, ×3 + Horn (app)':'Feature-preserving 7×7 (app)',
+ 'feature-preserving 11×11, 15°, ×3 + Horn':'Feature-preserving 11×11','Horn + vector TV α=0.03 ×10':'Horn + vector TV ×10'}
+let mosaic=null,results=null
+const fmt=(v,d=1)=>v==null?'–':v.toFixed(d)
+const setStatus=(text,fraction)=>{$('status').textContent=text;if(fraction!=null)$('progress').value=fraction}
+const showError=message=>{$('error').hidden=false;$('error').textContent=message;setStatus('Stopped: something went wrong (details below).')}
+
+function device(){
+ const rows=[['Browser',navigator.userAgent],['CPU cores',navigator.hardwareConcurrency||'unknown'],['WebGPU',navigator.gpu?'available on this page':'not available']]
+ $('device').replaceChildren(...rows.flatMap(([k,v])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;return [dt,dd]}))
+}
+async function legend(){
+ const {SLOPE_BANDS}=await import(libraryUrl)
+ $('legend').replaceChildren(...[[255,255,255,'below 15°'],...SLOPE_BANDS.map(b=>[...b.color,b.label])].map(([r,g,b,label])=>{const s=document.createElement('span'),i=document.createElement('i');i.style.background=`rgb(${r},${g},${b})`;i.style.border='1px solid var(--line)';s.append(i,label);return s}))
+}
+function cpuTable(rows=Object.keys(LABELS).map(method=>({method}))){
+ const base=rows.find(r=>r.method==='central (current)')?.msPerTile,max=Math.max(...rows.map(r=>r.msPerTile||0),1)
+ $('cpu').replaceChildren(...rows.map(r=>{
+  const tr=document.createElement('tr');if(r.method.includes('(app)'))tr.className='app'
+  const cells=[LABELS[r.method]||r.method,r.halo??'–',fmt(r.msPerTile),r.msPerTile&&base?fmt(r.msPerTile/base):'–']
+  cells.forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(i)td.className='num';tr.append(td)})
+  const td=document.createElement('td');td.className='barcell';if(r.msPerTile){const bar=document.createElement('div');bar.className='bar';bar.style.width=`${100*r.msPerTile/max}%`;td.append(bar)};tr.append(td)
+  return tr
+ }))
+}
+function gpuPanel(report,where){
+ const rows=[]
+ if(!report.available)rows.push(['Status',report.reason||'Not available'])
+ else{
+  const a=report.adapter
+  rows.push(['Runs in',where],['Adapter',a?[a.vendor,a.architecture,a.description].filter(Boolean).join(' · ')||'unnamed':'unknown'],
+   ['Start-up',`${fmt(report.setupMs,0)} ms (once per worker)`],['First tile',`${fmt(report.firstTileMs)} ms`],
+   ['One tile at a time',`${fmt(report.latencyMs)} ms per tile`],['Four tiles in flight',`${fmt(report.throughputMs)} ms per tile`],
+   ['Matches the CPU',`${(100*report.agreement).toFixed(3)}% of pixels`])
+  const app=results?.cpu?.find(r=>r.method.includes('(app)'))
+  if(app)rows.push(['Speed-up over CPU',`${fmt(app.msPerTile/report.throughputMs)}× (four in flight)`])
+ }
+ $('gpu').replaceChildren(...rows.flatMap(([k,v])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v
+  if(k==='Matches the CPU')dd.className=report.agreement>0.999?'ok':'warn';return [dt,dd]}))
+}
+function preview(id,pixels){const c=$(id).getContext('2d');c.putImageData(new ImageData(new Uint8ClampedArray(pixels),256,256),0,0)}
+
+async function loadTiles(){
+ const files=SOURCE.x.flatMap(x=>SOURCE.y.map(y=>({x,y})));let done=0
+ const heights=new Float32Array(SIDE*SIDE),context=new OffscreenCanvas(512,512).getContext('2d',{willReadFrequently:true})
+ await Promise.all(files.map(async f=>{
+  const response=await fetch(`tiles/${SOURCE.z}-${f.x}-${f.y}.webp`)
+  if(!response.ok)throw Error(`Elevation tile ${f.x}/${f.y}: HTTP ${response.status}`)
+  const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none'})
+  context.clearRect(0,0,512,512);context.drawImage(bitmap,0,0);bitmap.close()
+  const rgba=context.getImageData(0,0,512,512).data,ox=(f.x-SOURCE.x[0])*512,oy=(f.y-SOURCE.y[0])*512
+  for(let i=0;i<512*512;i++)heights[(oy+(i>>9))*SIDE+ox+(i&511)]=rgba[4*i]*256+rgba[4*i+1]+rgba[4*i+2]/256-32768
+  setStatus(`Loading elevation tiles: ${++done} of ${files.length}`,done/files.length)
+ }))
+ return heights
+}
+
+function run(full){
+ const range=full?[1,2,3,4,5,6]:[2,3,4],tiles=range.flatMap(ty=>range.map(tx=>[tx,ty]))
+ const input={mosaic,side:SIDE,z:Z,tileY0:TILE_Y0,tiles,rounds:2,allowSoftware:location.hash==='#software'}
+ results={mode:full?'full':'quick',tiles:tiles.length,device:{userAgent:navigator.userAgent,cores:navigator.hardwareConcurrency},cpu:[],gpu:null}
+ for(const id of ['quick','full','copy'])$(id).disabled=true
+ $('error').hidden=true;cpuTable();gpuPanel({available:false,reason:'Waiting for the CPU runs'})
+ const worker=new Worker(workerUrl,{type:'module'})
+ worker.onerror=event=>showError(event.message||'The benchmark worker failed to start.')
+ worker.onmessage=async({data})=>{
+  if(data.type==='progress')setStatus(`Running: ${LABELS[data.label]||data.label}`,data.steps>1?data.step/data.steps:null)
+  else if(data.type==='cpu')cpuTable(data.results)
+  else if(data.type==='cpu-done'){results.cpu=data.results;cpuTable(data.results);worker.postMessage({...input,type:'gpu'})}
+  else if(data.type==='gpu-done'){
+   let report=data.report,where='a worker (as in the app)'
+   if(!report.available&&!report.adapter&&navigator.gpu){
+    // No WebGPU in workers here: measure on the page instead.
+    where='the page (this browser has no WebGPU in workers)'
+    const {runGpu}=await import(libraryUrl)
+    report=await runGpu(input,message=>message.type==='progress'&&setStatus(message.label),{allowFallbackAdapter:input.allowSoftware})
+   }
+   worker.terminate()
+   if(report.preview){preview('preview-cpu',report.preview.cpu);preview('preview-gpu',report.preview.gpu);delete report.preview}
+   results.gpu={...report,where};gpuPanel(report,where)
+   setStatus(`Done: ${results.tiles} tiles, median of 2 rounds.`,1)
+   for(const id of ['quick','full','copy'])$(id).disabled=false
+  }
+  else if(data.type==='error'){worker.terminate();showError(data.message);for(const id of ['quick','full'])$(id).disabled=false}
+ }
+ worker.postMessage({...input,type:'cpu'})
+}
+
+$('quick').onclick=()=>run(false)
+$('full').onclick=()=>run(true)
+$('copy').onclick=async()=>{
+ const text=JSON.stringify(results,(k,v)=>typeof v==='number'?Math.round(v*1000)/1000:v,1)
+ try{await navigator.clipboard.writeText(text);$('copy').textContent='Copied'}
+ catch{showError(text);$('copy').textContent='Select the text below'}
+ setTimeout(()=>$('copy').textContent='Copy results',2000)
+}
+device();legend();cpuTable()
+loadTiles().then(heights=>{mosaic=heights;setStatus('Ready. Run quick for a first look, full for steadier numbers.',0);$('quick').disabled=false;$('full').disabled=false},error=>showError(String(error)))
+</script>
