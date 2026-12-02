@@ -1,6 +1,4 @@
-// TEMPORARY: the contour engine is still the one in src/, until it is ported
-// class by class. It has no OpenLayers or proj4 imports.
-import {CompactContourAtlas} from '../../src/map/reprojection/compact-contours.js'
+import {ContourEngine} from './engine/contour_engine.js'
 import {ScaleField} from './field/scale_field.js'
 import {AtlasDefinition} from './atlas/atlas_definition.js'
 import {InlineExecutor} from '../work/inline_executor.js'
@@ -206,7 +204,7 @@ export class FieldContourBuilder {
   constructor(field, {executor = new InlineExecutor(), descriptor = null, meta = {}, context = null,
     extent, periodicX = false, steps = 4, minZoom = -AtlasDefinition.MAX_SOURCE_ZOOM, maxZoom = AtlasDefinition.MAX_SOURCE_ZOOM, tolerance = .01, visibility = {}, ...engineOptions} = {}) {
     const sample = typeof field === 'function' ? p => field(p) ?? NaN : p => field.at(p) ?? NaN
-    this.#engine = new CompactContourAtlas({...engineOptions, visibility, sample, extent, steps, minZoom, maxZoom, tolerance, periodicX})
+    this.#engine = new ContourEngine({...engineOptions, visibility, sample, extent, steps, minZoom, maxZoom, tolerance, periodicX})
     this.#executor = executor
     this.#descriptor = descriptor
     this.#meta = meta

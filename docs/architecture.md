@@ -62,10 +62,27 @@ Exceptions:
 
 ## Temporary bridges
 
-While the port is in progress:
+Nothing in the new tree imports `src/`. While the port is in progress:
 
-- `core/contours/contour_atlas.js` uses the contour engine in
-  `src/map/reprojection/compact-contours.js` (free of OpenLayers and proj4).
 - `src/workers/pool_executor.js` and `pool_executor_job.js` adapt the executor
   interface to the current worker pool; the job module still exports the pool's
   `run(payload, ctx)` entry point.
+
+## Contours (`core/contours/`)
+
+| Class | Role |
+|---|---|
+| `ContourAtlas` | An atlas and its queries; factories `fromField` and `fromDistortion` (async generators, one atlas per stage). |
+| `FieldContourBuilder` | Runs the engine's stages and spreads expensive ones over an executor. |
+| `ContourEngine` | Passes, budgets, visibility, and per-component fitting, validation and orientation. |
+| `QuadtreeMesh` | The conforming quadtree: refinement, extremum seeds, neighbour edges, mesh state. |
+| `ContourGraph` | One level's crossings of the mesh triangles: roots, boundary cuts, path walks. |
+| `FieldSampler` | Field evaluation, the grid value cache, sample budgets. |
+| `FieldCurveFitter` | Fits cubics to a traced component against the field. |
+| `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
+| `ScaleField`, `AreaScale` | The projection distortion field and its finite-difference area scale. |
+
+The engine is the configuration the app uses of `src/map/reprojection/compact-contours.js`
+(the adaptive implicit curve fitter). The research options of the old engines (the hybrid
+fitter with compression, the bounded engine's own polishing) were not ported; the old
+modules stay in `src/` for the research tests. `tests/core/` checks the port against them.
