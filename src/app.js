@@ -32,12 +32,14 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=occlusion-v3'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=belgium-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=occlusion-v3'
+import {france} from './map/layers/national.js?v=belgium-v1'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=occlusion-v3'
+import {norway} from './map/layers/national.js?v=belgium-v1'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
+import {belgium} from './map/layers/national.js?v=belgium-v1'
+nationalLayer(map,{name:'Belgium',border:'be',source:belgium,contourReprojection})
 
 // Projections that cannot show the current location are greyed out.
 function updateProjectionOptions(){

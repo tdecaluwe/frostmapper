@@ -9,6 +9,9 @@ OpenStreetMap, ODbL 1.0), the same file data/fr.geojson was taken from. The
     python3 tools/borders/build-border.py package/map.geo.json NOR \
         'https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png' \
         data/no.geojson
+    python3 tools/borders/build-border.py package/map.geo.json BEL \
+        'https://cartoweb.wmts.ngi.be/1.0.0/topo/default/3857/{z}/{y}/{x}.png' \
+        data/be.geojson --probe-zoom 10
 
 The country's feature is used as is, rounded to 4 decimals (about 10 m) like
 fr.geojson, except that polygon components the provider does not serve at all
