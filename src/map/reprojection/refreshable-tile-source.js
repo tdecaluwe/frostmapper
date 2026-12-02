@@ -32,9 +32,24 @@ export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
 // it is needed, tile-demand.js) is that of its most urgent holder; loaders
 // that queue work (terrain/tile-loader.js) order it by that. A tile nobody
 // holds any more is released at once if it is still loading (which cancels
-// its work); a loaded one stays available for a while (IDLE_SOURCE_TILES).
-// ?idleTiles=<n> (an experiment): keep more of them.
-const IDLE_SOURCE_TILES=Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleTiles'))||64
+// its work); a loaded one stays available, least recently used out, within
+// a memory budget shared by all sources (IDLE_BYTES, decoded image sizes).
+// Kept tiles make coming back cheap: switching back to a projection, or
+// zooming out over levels seen before (on an iPhone, keeping ~1024 instead of
+// 64 tiles made switching back 7x faster and pinch-out request 186 images
+// instead of about 290). ?idleMB=<n> overrides the budget.
+const IDLE_BYTES=(Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleMB'))||96)*1024*1024
+const IDLE_MAX_TILES=4096,DEFAULT_TILE_BYTES=256*256*4
+const idlePool={entries:new Map(),bytes:0}
+const imageBytes=tile=>{const image=tile.getImage?.(),w=image?.naturalWidth||image?.width,h=image?.naturalHeight||image?.height;return w&&h?w*h*4:tile.getState()===TileState.LOADED?DEFAULT_TILE_BYTES:0}
+function idleAdd(owner,key,entry){
+ const bytes=imageBytes(entry.tile);idlePool.entries.set(entry,{owner,key,bytes});idlePool.bytes+=bytes
+ for(const [oldest,item] of idlePool.entries){
+  if(idlePool.bytes<=IDLE_BYTES&&idlePool.entries.size<=IDLE_MAX_TILES)break
+  item.owner.evict(item.key,oldest)
+ }
+}
+function idleRemove(entry){const item=idlePool.entries.get(entry);if(item){idlePool.bytes-=item.bytes;idlePool.entries.delete(entry)}}
 const SHARED=Symbol('shared source tile')
 class SharedSourceTiles{
  constructor(){this.entries=new Map();this.idle=new Map()}
@@ -45,7 +60,7 @@ class SharedSourceTiles{
   if(entry){if(entry.tile.getState()===TileState.ERROR)entry.tile.load();return entry.tile}
   const tile=create();if(!tile)return tile
   const created={tile,holders:new Set()};this.entries.set(key,created);this.rest(key,created)
-  tile.retain=holder=>{created.holders.add(holder);this.idle.delete(key)}
+  tile.retain=holder=>{created.holders.add(holder);this.idle.delete(key);idleRemove(created)}
   tile.drop=holder=>{if(created.holders.delete(holder)&&!created.holders.size)this.rest(key,created)}
   tile.demand=()=>{let demand=NOT_NEEDED;for(const holder of created.holders)demand=Math.min(demand,holder.demand?.()??0);return demand}
   return tile
@@ -53,14 +68,11 @@ class SharedSourceTiles{
  rest(key,entry){
   const state=entry.tile.getState()
   // Unheld and still loading (or failed): not wanted any more.
-  if(entry.tile.retain&&(state===TileState.LOADING||state===TileState.ERROR)){this.idle.delete(key);this.entries.delete(key);entry.tile.release();return}
-  this.idle.delete(key);this.idle.set(key,entry)
-  while(this.idle.size>IDLE_SOURCE_TILES){
-   const [oldest,evicted]=this.idle.entries().next().value
-   this.idle.delete(oldest);this.entries.delete(oldest);evicted.tile.release()
-  }
+  if(entry.tile.retain&&(state===TileState.LOADING||state===TileState.ERROR)){this.idle.delete(key);idleRemove(entry);this.entries.delete(key);entry.tile.release();return}
+  this.idle.delete(key);idleRemove(entry);this.idle.set(key,entry);idleAdd(this,key,entry)
  }
- clear(){for(const entry of this.idle.values())entry.tile.release();this.idle.clear();this.entries.clear()}
+ evict(key,entry){idleRemove(entry);if(this.idle.get(key)===entry){this.idle.delete(key);this.entries.delete(key);entry.tile.release()}}
+ clear(){for(const entry of this.idle.values()){idleRemove(entry);entry.tile.release()}this.idle.clear();this.entries.clear()}
 }
 export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTile,refreshOptions={}}={}){
  return class extends Base{

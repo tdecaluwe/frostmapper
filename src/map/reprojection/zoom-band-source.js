@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {RefreshableTileSource} from './refreshable-tile-source.js?v=idle-tiles-v1'
+import {RefreshableTileSource} from './refreshable-tile-source.js?v=idle-cache-v1'
 
 // Tile sources (XYZ, WMTS) shown in any projection. Reprojected tiles are
 // built within the stitch budgets (layers/reprojection-budget.js) and are

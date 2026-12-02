@@ -96,7 +96,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  // Progressive tiles on or off for this run (refreshable-reproj-tile.js).
  if(refreshModule.progressiveTiles)refreshModule.progressiveTiles.enabled=cfg.progressive!==false
  const progress=refreshModule.progressStats??{early:0}
- const zero=()=>({bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
+ const zero=()=>({reprojZ:{},imagesByZ:{},bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
  // Diagnostics of the final frame: which cells of a 32-wide grid are not
  // covered ('#' covered, '.' empty; rows joined by '/'), and (shots=1) a small
  // JPEG of the map.
@@ -130,12 +130,14 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{}
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
-  if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;if(P.phase&&!P.phase.end)P.c.imagesInGesture++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
+  if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;{const src=String(this.src_??''),name=src.match(/^([a-z-]+:(?:\/\/)?[a-z]*)/i)?.[1]??'?',k=name.replace(/[:/]+$/,'')+' z'+this.tileCoord?.[0];P.c.imagesByZ[k]=(P.c.imagesByZ[k]||0)+1}if(P.phase&&!P.phase.end)P.c.imagesInGesture++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
   return imageLoad.apply(this,arguments)
  }
  const liveImages=()=>{let n=0;for(const ref of live){const t=ref.deref();if(!t||t.disposed||!t.getImage?.()||t.getState()!==TileState.LOADED){live.delete(ref);continue}n++}return n}
- const wrapSource=source=>{if(!source||source.__probed)return;source.__probed=true;time(source,'getTile','getTile','getTileMs');time(source,'reprojectedTile','reprojBuilt','reprojBuildMs')}
- const wrapAll=()=>{for(const layer of map.getAllLayers())wrapSource(layer.getSource?.())}
+ const wrapSource=(source,label)=>{if(!source||source.__probed)return;source.__probed=true;time(source,'getTile','getTile','getTileMs');time(source,'reprojectedTile','reprojBuilt','reprojBuildMs')
+  // Which source zoom each reprojection uses, by target level (band zoom asked, zoom used).
+  const built=source.reprojectedTile;if(built)source.reprojectedTile=function(z,x,y,r,proj,opts={}){const tile=built.apply(this,arguments);const k=`${label} L${z} ${opts.zoom??'-'}→${tile?.sourceZ_??'?'}${P.phase&&!P.phase.end?' gesture':''}`;P.c.reprojZ[k]=(P.c.reprojZ[k]||0)+1;return tile}}
+ const wrapAll=()=>{for(const layer of map.getAllLayers())wrapSource(layer.getSource?.(),layer.get('storageLabel')??'?')}
  wrapAll();setInterval(wrapAll,500)
  time(manager.planner,'plan','plans','planMs')
  const renderFrame=map.renderFrame_
@@ -201,7 +203,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const sharp=P.loaded.filter(([t,tile])=>{const e=tile.extent;if(t<end||!e||e[0]>viewExtent[2]||e[2]<viewExtent[0]||e[1]>viewExtent[3]||e[3]<viewExtent[1])return false;const ratio=(e[2]-e[0])/256/resolution;return ratio>0.6&&ratio<1.7}).map(([t])=>t)
   return {...diagnostics(),phase:name,settled,gestureMs:Math.round(end-start),coveredMs:Math.round(coveredAt-end),completeMs:Math.round(completeAt-end),sharpMs:P.loaded.length?(sharp.length?Math.round(Math.max(...sharp)-end):0):null,finalCoverage:+finalCoverage.toFixed(3),minCoverageDuringGesture:during.length?+Math.min(...during).toFixed(3):null,
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
-   work:{bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
+   work:{reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
     imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),
     warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
