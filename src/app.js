@@ -59,7 +59,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-refine-v2'
+import {RoutePlanner} from './map/planner/editor.js?v=no-seeds-v1'
 const planner=new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=slope-gpu-v1'

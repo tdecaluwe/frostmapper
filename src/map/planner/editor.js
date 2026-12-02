@@ -19,7 +19,7 @@ import {createMapView} from '../projections/view.js?v=viewport-model'
 import {RouteDetailsPanel} from '../layers/route-details.js?v=route-collection-v1'
 import {directLeg, groundDistance} from './routing.js?v=terrain-climb-v1'
 import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-collection-v3'
-import {RouteList} from './route-list.js?v=route-collection-v3'
+import {RouteList} from './route-list.js?v=no-seeds-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-collection-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
@@ -34,8 +34,6 @@ function routingStorage() {
 }
 const ROUTE_JOB = new URL('./route-job.js?v=route-refine-v2', import.meta.url).href
 const ROUTES_RESET = 1
-const SEED_URL = new URL('../../../data/ski-trek/planner-routes.json?v=route-collection-v1', import.meta.url).href
-export const SEED_GROUP = 'Tafjord ski trek'
 
 const PRESET_ICONS = [
  ['direct', 'M3 18 21 6M3 15v3h3m12-12h3v3'],
@@ -191,52 +189,20 @@ export class RoutePlanner {
 
  load() {
   // One-time reset (December 2026): saved routes, planned before the smoothed
-  // terrain and the new refinement, are dropped once per browser, seeded ones
-  // too (the empty list keeps them from being seeded again). A browser with
-  // no saved routes starts as before.
-  const reset = savedState('routes-reset') !== ROUTES_RESET && Array.isArray(savedState('routes'))
+  // terrain and the new refinement, are dropped once per browser (the Tafjord
+  // ski trek routes once seeded here among them). A new browser starts empty.
+  const reset = savedState('routes-reset') !== ROUTES_RESET
   persist('routes-reset', {read: () => ROUTES_RESET})
   const saved = reset ? [] : savedState('routes')
   this.save = persist('routes', {read: () => this.routes.toJSON()})
   if (reset) this.save()
-  if (Array.isArray(saved)) {
-   saved.forEach((data, i) => this.routes.routes.push(normalizeRoute(data, i)))
-   this.afterLoad()
-  } else {
-   this.seed().catch(error => console.warn('Ski trek routes unavailable:', error)).finally(() => this.afterLoad())
-  }
+  if (Array.isArray(saved)) saved.forEach((data, i) => this.routes.routes.push(normalizeRoute(data, i)))
+  this.afterLoad()
  }
  afterLoad() {
   this.list.render()
   this.redraw()
   for (const route of this.routes.list()) this.ensureComputed(route)
- }
- async seedRoutes() {
-  this.seedData ??= fetch(SEED_URL).then(response => {
-   if (!response.ok) throw Error(`HTTP ${response.status}`)
-   return response.json()
-  })
-  return (await this.seedData).routes
- }
- /** Adds the ski trek routes that are missing; on first start, with the
-  * routes shown by the former ski trek layer still shown. */
- async seed({all = false} = {}) {
-  const seeds = await this.seedRoutes()
-  const legacy = all ? null : savedState('layer:ski-trek')
-  for (const data of seeds) {
-   if (this.routes.get(data.id)) continue
-   const id = data.id.replace(/^ski-trek-/, '')
-   const visible = !legacy ? data.visible : legacy.visible !== false && (!Array.isArray(legacy.routes) || legacy.routes.includes(id))
-   this.routes.routes.push(normalizeRoute({...data, visible}, this.routes.routes.length))
-  }
-  this.save()
- }
- async restoreSeeds() {
-  await this.seed({all: true})
-  this.afterLoad()
- }
- async missingSeeds() {
-  try { return (await this.seedRoutes()).filter(data => !this.routes.get(data.id)).length } catch { return 0 }
  }
  changed({type, id, route}) {
   this.save()

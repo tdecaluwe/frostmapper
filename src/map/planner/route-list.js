@@ -3,7 +3,6 @@
 // duplicate, style, export or delete it.
 import {ROUTE_COLORS, WIDTHS, DASHES, routeSummary} from './routes.js?v=route-collection-v3'
 
-const SEED_GROUP = 'Tafjord ski trek'
 function element(tag, text, className) {
  const node = document.createElement(tag)
  if (text) node.textContent = text
@@ -42,10 +41,8 @@ export class RouteList {
   })
   header.append(this.newButton, this.showAll, this.exportLink)
   this.groups = element('div', null, 'route-groups')
-  this.restore = button('', () => planner.restoreSeeds(), 'route-link route-restore')
-  this.restore.hidden = true
   this.empty = element('p', 'No routes yet. Use “New route” and tap the map to add waypoints.', 'route-empty')
-  this.root.append(header, this.groups, this.empty, this.restore)
+  this.root.append(header, this.groups, this.empty)
   document.addEventListener('click', event => {
    if (this.openMenu && !event.target.closest?.('.route-item-menu')) this.closeMenu()
   })
@@ -113,10 +110,6 @@ export class RouteList {
   this.empty.hidden = all.length > 0
   this.showAll.textContent = all.some(route => route.visible) ? 'Hide all' : 'Show all'
   this.showAll.hidden = !all.length
-  this.planner.missingSeeds().then(count => {
-   this.restore.hidden = !count
-   this.restore.textContent = `Add ${SEED_GROUP} routes (${count})`
-  })
  }
  row(route) {
   const {routes} = this.planner
