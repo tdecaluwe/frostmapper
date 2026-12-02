@@ -1,11 +1,12 @@
 import TileState from 'ol/TileState.js'
-import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
-import {elevationTiles} from './elevation-level.js?v=tile-owners-v1'
+import {workerPool} from '../../workers/pool.js?v=responsive-v3'
+import {elevationTiles} from './elevation-level.js?v=responsive-v3'
 
 /** Terrain tiles (steepness, winter sun) computed by pool jobs from the
  * shared elevation level: `job` (a module returning a PNG blob for {z,x,y}),
  * `affinity(z,x,y)` (jobs of nearby tiles share a worker and its decoded
- * elevation), at most `concurrency` jobs at once. `owner` (the layer's
+ * elevation), at most `concurrency` jobs at once, ordered by the tile's
+ * demand when it has one. `owner` (the layer's
  * storage id) owns the elevation tiles its jobs use. A tile OpenLayers releases
  * before it is done has its job cancelled. */
 export class TerrainTiles {
@@ -17,7 +18,9 @@ export class TerrainTiles {
   if(this.active>=this.concurrency){this.queue.push(tile);return}
   this.active++
   const [z,x,y]=tile.getTileCoord()
-  const job=pool.submit({module:this.job,payload:{z,x,y,owner:this.owner},priority:'interactive',affinity:this.affinity(z,x,y)})
+  // Ordered by how soon the tile is needed: a reprojected layer's source
+  // tiles know it from the tiles holding them (reprojection/tile-demand.js).
+  const job=pool.submit({module:this.job,payload:{z,x,y,owner:this.owner},priority:'interactive',rank:()=>tile.demand?.()??0,affinity:this.affinity(z,x,y)})
   const released=()=>{if(tile.getState()===TileState.EMPTY)job.cancel()}
   tile.addEventListener('change',released)
   job.promise.then(blob=>{

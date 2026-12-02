@@ -1,5 +1,6 @@
 import {equivalent} from 'ol/proj.js'
-import {reprojectionView} from './refreshable-tile-source.js?v=responsive-v2'
+import {reprojectionView} from './refreshable-tile-source.js?v=responsive-v3'
+import {setDemandView} from './tile-demand.js?v=responsive-v3'
 
 // Reprojected tiles hold canvases at screen density (refreshable-tile-source.js),
 // several MB each, unlike source images. While tile layers are reprojected
@@ -32,4 +33,6 @@ export function trackReprojectedTiles(map){
  map.getView().on('change:resolution',()=>{reprojectionView.resolution=map.getView().getResolution()})
  map.on('change:view',()=>{update();map.getView().on('change:resolution',()=>{reprojectionView.resolution=map.getView().getResolution()})})
  map.on('moveend',update);update()
+ // The view that orders background work for tiles (tile-demand.js).
+ map.on('postrender',event=>{const projection=event.frameState?.viewState.projection;setDemandView(event.frameState,projection?.canWrapX()?projection.getExtent()[2]-projection.getExtent()[0]:0)})
 }

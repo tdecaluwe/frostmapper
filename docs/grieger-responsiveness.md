@@ -1,0 +1,112 @@
+# Grieger Triptychial responsiveness
+
+How reprojected tiles are produced and scheduled, what was measured, what
+changed, and the design changes proposed next. Measurements come from the
+benchmark in `tests/bench/` (a hosted page run on an iPhone, iOS 18.7, pixel
+ratio 3; and headless Chromium, whose 2D canvas is rasterized in software on
+the main thread, so its canvas costs are an upper bound).
+
+## Pipeline
+
+A Grieger view tile (a *target tile*) of a source in Web Mercator:
+
+1. **Plan**: the contour atlas gives the tile a band plan (pixel spans per
+   distortion band); each band calls for a source zoom (quarter-zoom steps).
+2. **Band layers**: each source zoom present is one OpenLayers reprojection
+   (`ReprojTile`), culled to the triangles touching its pixels
+   (`band-tile.js`, `reprojection-budget.js`).
+3. **Source tiles**: each reprojection lists the source tiles under its
+   triangles and loads them: images from a tile server, or computed tiles
+   (steepness, sun) from worker jobs that need elevation tiles.
+4. **Render**: stitch the source tiles, warp them through the triangles,
+   composite the band layers through feathered masks.
+5. **Draw**: OpenLayers draws the target tiles into the layer canvas each frame.
+
+## Baseline (main, iPhone)
+
+- Map only: Grieger kept 60 fps and completed views in 20–280 ms at open ocean,
+  Norway and near the fold along the top edge, close to Mercator.
+- Near the singular point (90°W on the equator) a target tile held up to ten
+  band layers (source zooms 8–16, the finest covering a few dozen pixels):
+  single frames of 310–670 ms, stalls up to 650 ms.
+- Canvas memory reached 300–365 MB (iOS Safari refuses canvases past its
+  total canvas memory): each reprojected layer had its own 64 MB budget with a
+  floor of 32 tiles (75 MB per layer at pixel ratio 3).
+- With steepness and both sun layers: still no stalls, but views took
+  4–10 s to complete (Mercator 0.2–1.3 s). Grieger requested 8–14× as many
+  source tiles as Mercator: every reprojected tile loaded (and, for computed
+  layers, computed in a worker) its own copy of each source tile.
+
+## Changes
+
+| Change | Picture | Effect |
+| --- | --- | --- |
+| Band layers above the base reprojected over their own pixel box (OpenLayers' `render()` on a cropped extent) | identical | small bands cost their size, not a 768² canvas |
+| One triangulation per target tile, shared by its band layers and by all reprojected layers (`shared-triangulation.js`) | identical | triangulation near the singular point 72–80 → 17–25 ms per gesture |
+| Bands under 1% of a tile's pixels drawn at the next coarser layer's zoom | 0.01–0.05% of pixels in views centred on the singular point | 10 layers → 5 |
+| One canvas budget (128 MB) shared by the reprojected layers | — | memory 365 → 170 MB peak |
+| Source tiles shared by a source's reprojections, held by reference (`refreshable-tile-source.js`) | identical | iPhone, three data layers: 2.3–28× fewer source tiles; zoom-in 9.2 → 3.8 s, pinch-out 10.5 → 3.6 s |
+| Preload in whole zoom levels on step grids (`step-preload.js`) | identical | a zoom-in no longer builds a second and third set of tiles a quarter-zoom coarser |
+| Demand-ordered background work (`tile-demand.js`, below) | identical | work for what is on screen first |
+
+### Demand, one ordering through every queue
+
+A computed source tile passes through four queues: OpenLayers' tile queue
+(ordered by distance from the view centre), the worker pool (two priority
+classes, first come first served), the elevation downloads (eight at once,
+first come first served) and IndexedDB. Only the first knew what was on
+screen, so work for tiles that had left the view, and preload, could run
+before the tiles in view.
+
+Now a tile's *demand* (how soon it is needed: in view by distance from the
+centre, then coarser fallbacks, then out of view) is computed from the last
+rendered frame. It is pulled, not pushed: each queue asks when it chooses the
+next item, so queued work follows the view without being resubmitted.
+
+- A target tile's demand comes from its extent; a reprojection inherits its
+  target tile's; a shared source tile takes that of its most urgent holder.
+- Worker jobs carry a rank (a number or a function); the pool orders by
+  priority class, then rank, then age, and passes the rank to providers.
+- The tile graph's loads take the lowest rank among their waiting callers;
+  the elevation level starts waiting downloads by rank.
+- A source tile nobody holds any more is released at once if still loading,
+  which cancels its worker job.
+
+## Where Grieger still does more work
+
+- **Tile edges**: target tiles do not line up with source tiles, so a target
+  tile at the view edge needs source tiles outside the view. On a Norway
+  zoom-in each layer loads 28 source tiles, 12 of them in view (Mercator: 8,
+  all in view). A target tile is drawn only once all its source tiles are in.
+- **Quarter-zoom levels**: the step grid has four levels per zoom with the
+  same tile geometry, so a zoom gesture passes through more tile generations
+  than in Mercator.
+- **Near the singular point**: tiles with 200–300 triangles per layer are
+  expensive to draw (clip and draw per triangle), and the frame that first
+  draws them pays for it.
+
+## Proposed design changes
+
+1. **Own the reprojection of a target tile.** Today a band layer is an
+   OpenLayers `ReprojTile` steered by patches: the guard replaces
+   `getZForResolution` and `getTileInternal` during construction and captures
+   the triangulation through a prototype patch; source tiles, smoothing and the
+   cropped render are layered on through mixins mirroring OpenLayers' private
+   fields. A small reprojection core would do the same steps explicitly with
+   OpenLayers' public pieces (`Triangulation`, `render()`): plan → shared
+   triangulation → source tile set from a registry → render per band → composite.
+   It is the same picture with fewer moving parts, testable on its own, and
+   independent of OpenLayers' private internals across upgrades.
+2. **A source tile registry per source** (what the shared source tiles have
+   become): it owns loading, demand, cancellation and the idle cache for every
+   consumer, instead of each reprojection loading its own tiles.
+3. **Progressive target tiles.** Draw a target tile as soon as the source
+   tiles under its visible part are in, and redraw it as the rest arrive (the
+   refresh queue already redraws tiles when a source changes). The view is
+   covered as soon as it is in view, not when the slowest edge tile is.
+4. **Computed tiles as bitmaps.** Steepness and sun jobs encode a PNG in the
+   worker, which the page decodes again. Returning a transferred `ImageBitmap`
+   skips both (the tiles are not stored).
+5. **Spread the expensive first draw.** A target tile with many triangles can
+   be warped in a later task (or in a worker with `OffscreenCanvas`, using the
+   same triangles) rather than in the frame that first shows it.

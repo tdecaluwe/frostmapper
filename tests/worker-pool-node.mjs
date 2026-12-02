@@ -95,6 +95,27 @@ await test('cancelling queued and suspended jobs',async()=>{
  assert.equal(await p.submit({module:'compute',payload:{label:'after'}}).promise,'after')
  assert.ok(!log.includes('queued@1'))
 })
+await test('within a priority, lower rank first; a rank function is asked again at each pick',async()=>{
+ const p=pool(1)
+ const first=p.submit({module:'hold',payload:{label:'busy',ms:15},priority:'interactive'})
+ await sleep(2)
+ // Queued in this order; ranks reorder them. B's rank changes while it waits
+ // (as a tile's demand does when the view moves): it then runs before C.
+ let rankB=5
+ const a=p.submit({module:'compute',payload:{label:'A'},priority:'interactive',rank:3})
+ const b=p.submit({module:'compute',payload:{label:'B'},priority:'interactive',rank:()=>rankB})
+ const c=p.submit({module:'compute',payload:{label:'C'},priority:'interactive',rank:1})
+ const d=p.submit({module:'compute',payload:{label:'D'},priority:'background',rank:-10})
+ rankB=0
+ await Promise.all([first,a,b,c,d].map(job=>job.promise))
+ assert.deepEqual(log,['busy@1','B@1','C@1','A@1','D@1'])
+})
+await test('providers see the requesting job\'s rank',async()=>{
+ let seen=null
+ const p=pool(1,{providers:{double:({n},{rank})=>{seen=rank();return n*2}}})
+ assert.equal(await p.submit({module:'ask',payload:{topic:'double'},rank:()=>42}).promise,4)
+ assert.equal(seen,42)
+})
 await test('requests to main-thread providers suspend the job',async()=>{
  const p=pool(1,{providers:{double:({n})=>sleep(5).then(()=>n*2)}})
  assert.equal(await p.submit({module:'ask',payload:{topic:'double'}}).promise,4)

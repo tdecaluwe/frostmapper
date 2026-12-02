@@ -1,6 +1,6 @@
 import {createElevationLoader} from './elevation.js?v=tile-owners-v1'
-import {elevationTiles} from './elevation-level.js?v=tile-owners-v1'
-import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
+import {elevationTiles} from './elevation-level.js?v=responsive-v3'
+import {workerPool} from '../../workers/pool.js?v=responsive-v3'
 import {EARTH_RADIUS} from './winter-sun.js?v=seasonal-sun-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-detail-v1'
 

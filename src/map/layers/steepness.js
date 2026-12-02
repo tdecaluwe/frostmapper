@@ -2,12 +2,12 @@ import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=tile-owners-v1'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=responsive-v3'
 import {LevelTileStore} from '../../offline/level-tile-store.js?v=tile-owners-v1'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=responsive-v2'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=responsive-v3'
 import {SLOPE_BANDS} from '../terrain/slope.js?v=palette-v2'
-import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=tile-owners-v1'
+import {workerPool} from '../../workers/pool.js?v=responsive-v3'
+import {elevationTiles} from '../terrain/elevation-level.js?v=responsive-v3'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a

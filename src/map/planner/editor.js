@@ -14,8 +14,8 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {directLeg, groundDistance} from './routing.js?v=terrain-routing-v2'
 
 import {PRESETS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=terrain-routing-v1'
-import {workerPool} from '../../workers/pool.js?v=tile-owners-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=tile-owners-v1'
+import {workerPool} from '../../workers/pool.js?v=responsive-v3'
+import {elevationTiles} from '../terrain/elevation-level.js?v=responsive-v3'
 import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
 
 // Route planning's storage: the elevation tiles its jobs use (owner

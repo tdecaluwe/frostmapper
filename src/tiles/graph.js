@@ -29,7 +29,7 @@
 //                            area). May depend on other levels' state, as long
 //                            as those levels report changes to it through
 //                            dependentTiles.
-//   computeTile(key, values, {signal}) → value, from the inputs' values in
+//   computeTile(key, values, {signal, rank}) → value, from the inputs' values in
 //                            order (a root level computes or loads its tiles
 //                            itself; putTile stores one obtained otherwise)
 //   dependentTiles(level, keys) → keys of this level that use those tiles of
@@ -90,22 +90,24 @@ export function TileGraph(Base=class{}){
   /** The tile's value: from memory, the store (while valid) or computed.
    * Requests for one tile share one computation, cancelled only when every
    * caller has given up. */
-  fetchTile(key,{signal,owner}={}){
+  fetchTile(key,{signal,owner,rank}={}){
    if(signal?.aborted)return Promise.reject(cancelled())
    const {memory,pending}=this.graph
    if(memory.has(key)){const entry=memory.get(key);memory.delete(key);memory.set(key,entry);this.touchTile(key,owner);return Promise.resolve(entry.value)}
    let shared=pending.get(key)
    if(!shared){
     const controller=new AbortController()
-    shared={controller,callers:0}
-    shared.promise=this.loadTile(key,controller.signal,owner).finally(()=>{if(pending.get(key)===shared)pending.delete(key)})
+    // The load's rank: the lowest (soonest) of the callers still waiting.
+    shared={controller,callers:0,ranks:new Set(),rank:()=>{if(!shared.ranks.size)return 0;let best=Infinity;for(const r of shared.ranks)best=Math.min(best,typeof r==='function'?r():r);return best}}
+    shared.promise=this.loadTile(key,controller.signal,owner,shared.rank).finally(()=>{if(pending.get(key)===shared)pending.delete(key)})
     shared.promise.catch(()=>{})
     pending.set(key,shared)
    }
    shared.callers++
+   const callerRank=rank??0;shared.ranks.add(callerRank)
    return new Promise((resolve,reject)=>{
     let settled=false
-    const settle=()=>{if(settled)return false;settled=true;signal?.removeEventListener('abort',abort);shared.callers--;return true}
+    const settle=()=>{if(settled)return false;settled=true;signal?.removeEventListener('abort',abort);shared.callers--;shared.ranks.delete(callerRank);return true}
     const abort=()=>{if(!settle())return;reject(cancelled());if(shared.callers===0&&pending.get(key)===shared){pending.delete(key);shared.controller.abort()}}
     signal?.addEventListener('abort',abort,{once:true})
     // Every caller's owner is recorded (the load stored the first's).
@@ -114,16 +116,16 @@ export function TileGraph(Base=class{}){
   }
   // Records that `owner` used a stored tile (batched by the store).
   touchTile(key,owner){if(owner!==undefined&&this.graph.store?.touch)this.graph.store.touch(key,owner)}
-  async loadTile(key,signal,owner){
+  async loadTile(key,signal,owner,rank=()=>0){
    const inputs=this.graph.root?[]:await this.tileInputs(key),{store}=this.graph
    if(store){
     const record=await store.get(key)
     if(record){const version=await this.tileVersion(key);if(version!==null&&record.version===version){const value=await this.decodeTile(record.value,key);this.rememberTile(key,value);return value}}
    }
    if(signal.aborted)throw cancelled()
-   const values=await Promise.all(inputs.map(({level,key:input})=>level.fetchTile(input,{signal,owner})))
+   const values=await Promise.all(inputs.map(({level,key:input})=>level.fetchTile(input,{signal,owner,rank})))
    if(signal.aborted)throw cancelled()
-   const value=await this.computeTile(key,values,{signal})
+   const value=await this.computeTile(key,values,{signal,rank})
    if(signal.aborted)throw cancelled()
    // The version of the inputs just used (they may have been computed now);
    // a root tile computed here gets a new version of its own.

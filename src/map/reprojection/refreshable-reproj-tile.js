@@ -2,6 +2,7 @@ import ReprojTile from 'ol/reproj/Tile.js'
 import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
+import {tileDemand} from './tile-demand.js?v=responsive-v3'
 const recycle=canvas=>{if(canvas){releaseCanvas(canvas.getContext('2d'));canvasPool.push(canvas)}}
 
 /** Adds stale-image refreshes to OL's load-once reprojection lifecycle.
@@ -12,8 +13,10 @@ export function RefreshableReprojection(Base){
    super(...args)
    this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null
    this.dependencyChanged=()=>{this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
-   for(const {tile} of this.dependencies){tile.addEventListener('change',this.dependencyChanged);tile.retain?.()}
+   for(const {tile} of this.dependencies){tile.addEventListener('change',this.dependencyChanged);tile.retain?.(this)}
   }
+  /** How soon this reprojection is needed: its band tile's demand, else its own tile's. */
+  demand(){return this.owner?.demand?.()??tileDemand(this.targetTileGrid_?.getTileCoordExtent(this.wrappedTileCoord_))}
   attachRefreshQueue(queue){this.refreshQueue=queue;this.refreshGeneration=queue.generation}
   reproject_(){
    const previous=this.canvas_,version=this.sourceVersion
@@ -90,7 +93,7 @@ export function RefreshableReprojection(Base){
    this.canvas_=null;this.publishedImage=null;return image
   }
   release(){
-   for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.()}
+   for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.(this)}
    this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[]
    super.release();this.publishedImage=null
   }

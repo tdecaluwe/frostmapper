@@ -3,7 +3,11 @@
 // affinity key:
 //
 // - Priorities: 'interactive' (what the user is looking at) runs before
-//   'background' (refinement), first come first served within each.
+//   'background' (refinement). Within each, a job's optional rank (a number,
+//   or a function asked whenever the pool picks the next job, so it can follow
+//   the view; lower first) comes before arrival order.
+//   Requests a job makes to the page (ctx.request) get the job's rank, so
+//   providers can order their own work (e.g. downloads) the same way.
 // - Affinity: jobs with the same key go to the same worker, so caches kept
 //   in that worker's modules are reused (e.g. decoded elevation tiles). A
 //   worker that would otherwise idle takes over a key whose jobs have waited
@@ -22,11 +26,11 @@ export class WorkerPool{
  }
  /** Answers jobs' ctx.request(topic,data) (and receives ctx.notify) on the main thread. */
  provide(topic,provider){this.providers[topic]=provider}
- /** {module,payload,transfer,priority,affinity,pinned} → {id,promise,cancel()} */
- submit({module,payload,transfer=[],priority='background',affinity=null,pinned=false}){
+ /** {module,payload,transfer,priority,rank,affinity,pinned} → {id,promise,cancel()} */
+ submit({module,payload,transfer=[],priority='background',rank=0,affinity=null,pinned=false}){
   if(!(priority in PRIORITY))throw Error(`Unknown job priority: ${priority}`)
   const id=++this.sequence
-  const job={id,module,payload,transfer,priority:PRIORITY[priority],affinity,pinned,state:'queued',worker:null}
+  const job={id,module,payload,transfer,priority:PRIORITY[priority],rank,affinity,pinned,state:'queued',worker:null}
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject})
   this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});this.dispatch()
   return {id,promise:job.promise,cancel:()=>this.cancel(id)}
@@ -58,8 +62,20 @@ export class WorkerPool{
   this.keys.delete(key);this.keys.set(key,worker)
   while(this.keys.size>MAX_KEYS)this.keys.delete(this.keys.keys().next().value)
  }
- // Highest priority first, then oldest.
- better(a,b){return !b||a.job.priority<b.job.priority||(a.job.priority===b.job.priority&&a.order<b.order)}
+ // A job's current rank (asked at most once per dispatch, unless fresh).
+ rankOf(job,fresh=false){
+  if(typeof job.rank!=='function')return job.rank
+  if(fresh){try{return Number(job.rank())||0}catch{return 0}}
+  if(job.rankedAt!==this.dispatches){job.rankedAt=this.dispatches;try{job.ranked=Number(job.rank())||0}catch{job.ranked=0}}
+  return job.ranked
+ }
+ // Highest priority first, then lowest rank, then oldest.
+ better(a,b){
+  if(!b)return true
+  if(a.job.priority!==b.job.priority)return a.job.priority<b.job.priority
+  const ra=this.rankOf(a.job),rb=this.rankOf(b.job)
+  return ra!==rb?ra<rb:a.order<b.order
+ }
  pick(worker,now){
   let own=null,steal=null
   for(const item of this.queue){
@@ -71,7 +87,7 @@ export class WorkerPool{
   return own??steal
  }
  dispatch(){
-  clearTimeout(this.timer);this.timer=null
+  clearTimeout(this.timer);this.timer=null;this.dispatches=(this.dispatches||0)+1
   const now=performance.now()
   for(;;){
    let progressed=false
@@ -106,7 +122,8 @@ export class WorkerPool{
   if(message.type==='request'){
    const provider=this.providers[message.topic],reply=data=>worker.instance.postMessage({type:'reply',rid:message.rid,...data})
    if(!provider){reply({error:`No provider for ${message.topic}`});return}
-   Promise.resolve().then(()=>provider(message.data)).then(result=>reply({result}),error=>reply({error:String(error?.message||error)}))
+   const rank=job?()=>this.rankOf(job,true):()=>0
+   Promise.resolve().then(()=>provider(message.data,{rank})).then(result=>reply({result}),error=>reply({error:String(error?.message||error)}))
    return
   }
   if(message.type==='notify'){try{this.providers[message.topic]?.(message.data)}catch(error){console.error(`Pool notification ${message.topic} failed:`,error)}return}

@@ -43,6 +43,17 @@ await test('downloads are capped',async()=>{
  await Promise.all(Array.from({length:10},(_,i)=>level.png(6,i,0)))
  assert.equal(s.requests.length,10);assert.equal(s.peak,3)
 })
+await test('waiting downloads start soonest-needed first (rank), then oldest',async()=>{
+ const s=server({delay:20}),level=new ElevationTiles({fetchImpl:s.fetch,maxDownloads:1})
+ // The first takes the only slot; the others wait. C's rank drops while it
+ // waits (its tile came into view): it goes first, then B (rank 1), then D and
+ // E (same rank, oldest first).
+ let rankC=9
+ const loads=[level.png(4,0,0),level.png(4,1,0,{rank:1}),level.png(4,2,0,{rank:()=>rankC}),level.png(4,3,0,{rank:5}),level.png(4,4,0,{rank:5})]
+ rankC=0
+ await Promise.all(loads)
+ assert.deepEqual(s.requests,['4/0/0','4/2/0','4/1/0','4/3/0','4/4/0'])
+})
 await test('pool jobs are served by request, and the overview counts the level once',async()=>{
  const providers={},pool={provide:(topic,fn)=>{providers[topic]=fn}}
  const level=elevationTiles(pool);elevationTiles(pool)

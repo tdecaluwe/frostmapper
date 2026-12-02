@@ -1,9 +1,10 @@
 import {StepTileGrid} from './step-tile-grid.js'
+import './step-preload.js?v=responsive-v3'
 import {equivalent} from 'ol/proj.js'
 import {ContourPlanner} from './contour-planner.js?v=worker-atlas-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=tile-owners-v1'
-import {BandTile} from './band-tile.js?v=responsive-v2'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=responsive-v3'
+import {BandTile} from './band-tile.js?v=responsive-v3'
 import {toSize} from 'ol/size.js'
 
 // Contour reprojection: each reprojected target tile is assembled band by

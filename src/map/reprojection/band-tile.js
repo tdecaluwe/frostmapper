@@ -1,6 +1,7 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
 import {withSharedTriangulation} from './shared-triangulation.js?v=responsive-v2'
+import {tileDemand} from './tile-demand.js?v=responsive-v3'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
@@ -50,6 +51,8 @@ export class BandTile extends Tile{
   Object.assign(this,options);this.canvas=null;this.listeners=[];this.layers=this.planLayers()
  }
  getImage(){return this.canvas}
+ /** How soon this tile is needed (tile-demand.js); its layers' source tiles inherit it. */
+ demand(){return tileDemand(this.extent)}
  planLayers(){
   const byZoom=new Map(),spans=this.spans
   for(let i=0;i<spans.length;i+=4){
@@ -97,6 +100,7 @@ export class BandTile extends Tile{
   withSharedTriangulation(()=>{for(const layer of this.layers)layer.tile=this.reprojected(layer.zoom,this.keep(layer))})
   for(const layer of this.layers){
    const tile=layer.tile;if(!tile)continue
+   tile.owner=this
    if(layer.box&&tile.reprojectCropped_&&layer.box.width>0&&layer.box.height>0)tile.cropBox=layer.box
    const listener=()=>this.update();tile.addEventListener('change',listener);this.listeners.push([tile,listener])
    if(tile.getState()===TileState.IDLE)tile.load()

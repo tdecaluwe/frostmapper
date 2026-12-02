@@ -1,6 +1,7 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
-import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v1'
+import {NOT_NEEDED} from './tile-demand.js?v=responsive-v3'
+import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v3'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
@@ -25,10 +26,12 @@ export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
 // every reprojected tile its own source tiles, so neighbouring target tiles,
 // the band layers of one tile, preload and refreshes would each load (and,
 // for computed layers such as steepness, compute in a worker) the same source
-// tile again. Here one tile per z/x/y is shared: reprojections retain it
-// (refreshable-reproj-tile.js) and drop it when released; a tile nobody holds
-// stays available for a while (IDLE_SOURCE_TILES) and is then released, which
-// cancels its loading if it is still loading.
+// tile again. Here one tile per z/x/y is shared by the reprojections holding
+// it (refreshable-reproj-tile.js retains and drops it). Its demand (how soon
+// it is needed, tile-demand.js) is that of its most urgent holder; loaders
+// that queue work (terrain/tile-loader.js) order it by that. A tile nobody
+// holds any more is released at once if it is still loading (which cancels
+// its work); a loaded one stays available for a while (IDLE_SOURCE_TILES).
 const IDLE_SOURCE_TILES=64
 const SHARED=Symbol('shared source tile')
 class SharedSourceTiles{
@@ -39,12 +42,16 @@ class SharedSourceTiles{
   // be (its other holders redraw through their refreshes once it loads).
   if(entry){if(entry.tile.getState()===TileState.ERROR)entry.tile.load();return entry.tile}
   const tile=create();if(!tile)return tile
-  const created={tile,refs:0};this.entries.set(key,created);this.rest(key,created)
-  tile.retain=()=>{created.refs++;this.idle.delete(key)}
-  tile.drop=()=>{if(created.refs>0&&--created.refs===0)this.rest(key,created)}
+  const created={tile,holders:new Set()};this.entries.set(key,created);this.rest(key,created)
+  tile.retain=holder=>{created.holders.add(holder);this.idle.delete(key)}
+  tile.drop=holder=>{if(created.holders.delete(holder)&&!created.holders.size)this.rest(key,created)}
+  tile.demand=()=>{let demand=NOT_NEEDED;for(const holder of created.holders)demand=Math.min(demand,holder.demand?.()??0);return demand}
   return tile
  }
  rest(key,entry){
+  const state=entry.tile.getState()
+  // Unheld and still loading (or failed): not wanted any more.
+  if(entry.tile.retain&&(state===TileState.LOADING||state===TileState.ERROR)){this.idle.delete(key);this.entries.delete(key);entry.tile.release();return}
   this.idle.delete(key);this.idle.set(key,entry)
   while(this.idle.size>IDLE_SOURCE_TILES){
    const [oldest,evicted]=this.idle.entries().next().value
