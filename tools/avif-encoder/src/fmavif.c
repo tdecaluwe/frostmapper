@@ -34,8 +34,9 @@ void fmavif_default_params(fmavif_params *p) {
   p->deltaq_mode = -1;
   p->chroma_deltaq = -1;
   p->aq_mode = -1;
-  p->tune = 1; // AOM_TUNE_SSIM, libavif's default
-  p->cdef = -1;
+  p->tune = 0; // AOM_TUNE_PSNR: lower line error than libavif's SSIM default at equal bytes
+  p->cdef = 1;  // less ringing at equal bytes (all-intra mode switches it off by default)
+  p->nctl = 0;
   p->keep_ratio = 0;
 }
 
@@ -173,6 +174,7 @@ static int encode_plane_set(aom_image_t *img, int w, int h, int mono, int subsam
     if (p->cdef >= 0) CTL(AV1E_SET_ENABLE_CDEF, p->cdef);
   }
 #undef CTL
+  for (int i = 0; i + 1 < p->nctl; i += 2) aom_codec_control(&ctx, p->ctl[i], p->ctl[i + 1]);
   if (aom_codec_encode(&ctx, img, 0, 1, AOM_EFLAG_FORCE_KF)) { FMLOG("encode failed: %s", aom_codec_error_detail(&ctx)); goto fail; }
   // Flush.
   int got = 0;

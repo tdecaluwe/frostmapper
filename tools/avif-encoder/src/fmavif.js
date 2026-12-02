@@ -37,7 +37,7 @@ class NeedsFull extends Error {}
 const leanOk = o => o.speed === 7 && o.tuneScreen === 1 && !o.intrabc && o.palette < 0 && !o.sharpness &&
   o.deltaqMode < 0 && o.chromaDeltaq < 0 && o.aqMode < 0
 
-function instantiate(module) {
+function instantiate(module, noops) {
   let memory
   const fail = () => { throw new Error('fmavif: unsupported system call') }
   const wasi = new Proxy({
@@ -58,7 +58,7 @@ function instantiate(module) {
   // path, e.g. out of memory) traps; the instance is then recreated.
   const env = new Proxy({emscripten_notify_memory_growth() {}, setjmp: () => 0,
     longjmp() { throw new Error('fmavif: libaom internal error') }}, {get: (t, k) => t[k] ?? fail})
-  const placeholder = new Proxy({}, {get: () => () => { throw new NeedsFull('split function reached') }})
+  const placeholder = new Proxy({}, {get: (_, k) => noops?.has(k) ? () => 0 : () => { throw new NeedsFull('split function reached') }})
   const imports = {}
   for (const {module: m} of WebAssembly.Module.imports(module))
     imports[m] ??= m === 'env' ? env : m === 'placeholder' ? placeholder : wasi
@@ -68,9 +68,9 @@ function instantiate(module) {
   return instance.exports
 }
 
-export async function createEncoder(source = new URL('fmavif.wasm', import.meta.url), {full} = {}) {
+export async function createEncoder(source = new URL('fmavif.wasm', import.meta.url), {full, noops} = {}) {
   let module = await compile(source)
-  let x = instantiate(module)
+  let x = instantiate(module, noops)
   let fullLoaded = false
   const useFull = async () => {
     if (fullLoaded) return
@@ -85,20 +85,21 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
     async encodeTile(rgba, options = {}) {
       const {width = 256, height = 256, originalBytes = 0} = options
       const opts = OPTION_NAMES.map(k => options[k] ?? DEFAULTS[k])
+      const ctl = (options.ctl ?? []).flat() // experiments: [[AV1E_id, value], ...]
       if (full && !fullLoaded && !leanOk({...DEFAULTS, ...options})) await useFull()
       if (rgba.length !== width * height * 4) throw new Error('fmavif: bad pixel buffer size')
       const px = new Uint32Array(rgba.buffer, rgba.byteOffset, width * height)
       let same = true
       for (let i = 1, c = px[0]; i < px.length; i++) if (px[i] !== c) { same = false; break }
-      const key = same && `${px[0]}:${width}x${height}:${opts}`
+      const key = same && `${px[0]}:${width}x${height}:${opts}:${ctl}`
       if (key && uniform.has(key)) return keep(uniform.get(key).slice(), originalBytes, opts.at(-1))
       let out
       try {
-        const input = x.fm_alloc(rgba.length), o = x.fm_alloc(4 * opts.length)
+        const input = x.fm_alloc(rgba.length), o = x.fm_alloc(4 * (opts.length + ctl.length))
         new Uint8Array(x.memory.buffer, input, rgba.length).set(rgba)
-        new Int32Array(x.memory.buffer, o, opts.length).set(opts)
+        new Int32Array(x.memory.buffer, o, opts.length + ctl.length).set([...opts.slice(0, -1), ...ctl, opts.at(-1)])
         // keep_ratio is applied here so the uniform-tile cache stays valid.
-        const n = x.fm_encode(input, width, height, o, opts.length - 1, 0)
+        const n = x.fm_encode(input, width, height, o, opts.length - 1 + ctl.length, 0)
         x.fm_dealloc(input); x.fm_dealloc(o)
         if (n < 0) throw new Error('fmavif: encode failed')
         out = new Uint8Array(x.memory.buffer, x.fm_result(), n).slice()
@@ -108,7 +109,7 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
           await useFull()
           return this.encodeTile(rgba, options)
         }
-        x = instantiate(module) // a trap leaves the instance unusable
+        x = instantiate(module, noops) // a trap leaves the instance unusable
         throw e
       }
       if (key) { if (uniform.size > 64) uniform.clear(); uniform.set(key, out.slice()) } // callers may transfer `out`

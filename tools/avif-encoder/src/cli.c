@@ -17,6 +17,7 @@ int main(int argc, char **argv) {
   int i = 1;
   for (; i < argc && strchr(argv[i], '='); i++) {
     char k[64]; int v;
+    if (!strncmp(argv[i], "ctl=", 4)) { int id; if (sscanf(argv[i] + 4, "%d:%d", &id, &v) != 2 || p.nctl >= 32) return 2; p.ctl[p.nctl++] = id; p.ctl[p.nctl++] = v; continue; }
     if (sscanf(argv[i], "%63[^=]=%d", k, &v) != 2) return 2;
 #define F(name) if (!strcmp(k, #name)) { p.name = v; continue; }
     F(quality) F(alpha_quality) F(speed) F(matrix) F(subsample) F(tune_screen) F(intrabc)

@@ -56,7 +56,8 @@ def native_encode(rgba, opts, tmp=None):
   with tempfile.TemporaryDirectory(dir=tmp) as d:
     i, o = os.path.join(d, 'in.rgba'), os.path.join(d, 'out.avif')
     rgba.tofile(i)
-    args = [NATIVE_CLI] + [f'{k}={v}' for k, v in opts.items()] + [i, '256x256', o]
+    args = [NATIVE_CLI] + [f'ctl={a}:{b}' for a, b in opts.get('ctl', [])] + \
+           [f'{k}={v}' for k, v in opts.items() if k != 'ctl'] + [i, '256x256', o]
     out = subprocess.run(args, capture_output=True, text=True, check=True).stdout.split()
     return open(o, 'rb').read(), float(out[2])
 

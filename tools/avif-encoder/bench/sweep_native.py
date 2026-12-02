@@ -14,8 +14,16 @@ import numpy as np
 import common as C
 import metrics as M
 
-BASE = dict(quality=75, speed=7, matrix=6, subsample=0, tune_screen=1, intrabc=0)
+BASE = dict(quality=75, speed=7, matrix=6, subsample=0, tune_screen=1, intrabc=0, tune=0, cdef=1)  # = shipped presets
 QS = [int(q) for q in os.environ.get('QS', '60,65,70,75,80,85,90').split(',')]
+TOOLS = {  # libaom tool switches (AV1E_SET_* ids) probed for code size vs quality
+  'restoration-off': (59, 0), 'tx64-off': (80, 0), 'rect-tx-off': (82, 0), 'flip-idtx-off': (81, 0),
+  'filter-intra-off': (98, 0), 'cfl-off': (101, 0), 'smooth-intra-off': (99, 0), 'paeth-off': (100, 0),
+  'edge-filter-off': (78, 0), 'angle-delta-off': (106, 0), 'directional-off': (145, 0), 'diagonal-off': (141, 0),
+  'dct-only': (119, 1), 'reduced-tx-set': (118, 1), 'rect-part-off': (73, 0), 'ab-part-off': (74, 0),
+  '1to4-part-off': (75, 0), 'order-hint-off': (79, 0), 'ref-mvs-off': (84, 0), 'tx-size-search-off': (146, 0),
+  'default-tx-only': (121, 1), 'auto-intra-tools-off': (151, 1),
+}
 VARIANTS = {
   'baseline': {},
   'speed6': dict(speed=6), 'speed5': dict(speed=5), 'speed8': dict(speed=8),
@@ -34,6 +42,9 @@ VARIANTS = {
   'psnr+cdef+s6': dict(tune=0, cdef=1, speed=6),
   'cdef+s6': dict(cdef=1, speed=6),
 }
+
+
+VARIANTS.update({k: dict(ctl=[v]) for k, v in TOOLS.items()})
 
 
 def job(args):

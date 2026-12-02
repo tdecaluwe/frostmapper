@@ -26,10 +26,15 @@ typedef struct fmavif_params {
   int aq_mode;        // -1 default, else AV1E_SET_AQ_MODE
   int tune;           // AOME_SET_TUNING: 0 psnr, 1 ssim (default, as libavif), -1 libaom default
   int cdef;           // -1 default, else AV1E_SET_ENABLE_CDEF
+  int ctl[32];        // extra libaom controls as (AV1E_* id, value) pairs, experiments only
+  int nctl;           // number of ints used in ctl (2 per control)
   int keep_ratio;     // 0 = always return AVIF; else return 0 (keep original)
                       // unless AVIF <= original_bytes * keep_ratio / 100
 } fmavif_params;
 
+// Defaults are the shipped configuration (speed 7, screen tuning, no IntraBC, PSNR tuning, CDEF on,
+// BT.601 full range, 4:4:4, lossless alpha). The other fields exist for the native research CLI only;
+// the WASM build exposes quality, alpha quality and keep ratio.
 void fmavif_default_params(fmavif_params *p);
 
 // Encodes a w x h RGBA8 image (stride = 4*w). On success returns the AVIF
