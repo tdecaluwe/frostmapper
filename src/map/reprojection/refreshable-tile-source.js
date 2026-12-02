@@ -35,10 +35,12 @@ export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
 // its work); a loaded one stays available, least recently used out, within
 // a memory budget shared by all sources (IDLE_BYTES, decoded image sizes).
 // Kept tiles make coming back cheap: switching back to a projection, or
-// zooming out over levels seen before (on an iPhone, keeping ~1024 instead of
-// 64 tiles made switching back 7x faster and pinch-out request 186 images
-// instead of about 290). ?idleMB=<n> overrides the budget.
-const IDLE_BYTES=(Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleMB'))||96)*1024*1024
+// zooming out over levels seen before (on an iPhone with three data layers,
+// 96 MB against 16 MB: pinch-out 5-7 s instead of 9-12 s with half the image
+// requests, switching back 0.1-0.3 s instead of 1.2-1.4 s). Steepness and
+// sun tiles are not stored, so a dropped one is computed again. 64 MB by
+// default; ?idleMB=<n> overrides it.
+const IDLE_BYTES=(Number(new URL(globalThis.location?.href??'http://localhost/').searchParams.get('idleMB'))||64)*1024*1024
 const IDLE_MAX_TILES=4096,DEFAULT_TILE_BYTES=256*256*4
 const idlePool={entries:new Map(),bytes:0}
 const imageBytes=tile=>{const image=tile.getImage?.(),w=image?.naturalWidth||image?.width,h=image?.naturalHeight||image?.height;return w&&h?w*h*4:tile.getState()===TileState.LOADED?DEFAULT_TILE_BYTES:0}

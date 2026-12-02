@@ -9,11 +9,11 @@ import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=idle-cache-v1'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=idle-cache-v2'
 import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=responsive-v7'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
-import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=idle-cache-v1'
+import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=idle-cache-v2'
 import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
 // Tiles hidden under opaque national layers are skipped; ?occlusion=0 draws everything.
 tileOcclusion.enabled=new URL(location.href).searchParams.get('occlusion')!=='0'
@@ -32,13 +32,13 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=idle-cache-v1'
+import {nationalLayer,swiss,SWISS_CAPABILITIES} from './map/layers/national.js?v=idle-cache-v2'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES]})
-import {france} from './map/layers/national.js?v=idle-cache-v1'
+import {france} from './map/layers/national.js?v=idle-cache-v2'
 nationalLayer(map,{name:'France',border:'fr',source:france,contourReprojection})
-import {norway} from './map/layers/national.js?v=idle-cache-v1'
+import {norway} from './map/layers/national.js?v=idle-cache-v2'
 nationalLayer(map,{name:'Norway',border:'no',source:norway,contourReprojection})
-import {belgium} from './map/layers/national.js?v=idle-cache-v1'
+import {belgium} from './map/layers/national.js?v=idle-cache-v2'
 nationalLayer(map,{name:'Belgium',border:'be',source:belgium,contourReprojection})
 
 // Projections that cannot show the current location are greyed out.

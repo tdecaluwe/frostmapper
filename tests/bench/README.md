@@ -80,7 +80,7 @@ full-screen iframe, and saves every result to the hosted page's database
 {"options":"layers=steepness,sun,seasonal&places=norway&runs=1",
  "repeats":2,
  "variants":[{"name":"main","rev":"main"},
-             {"name":"no loads during gestures","rev":"main","query":"gestureLoads=0"},
+             {"name":"bigger cache","rev":"main","query":"idleMB=128"},
              {"name":"progressive","rev":"progressive-tiles"}]}
 ```
 
