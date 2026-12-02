@@ -91,3 +91,24 @@ test('the terrain surcharge applies to the climb as well as the distance', async
  assert.equal(cost(100, 5, 0), 150)
  assert.equal(cost(100, 5, 2), 450)
 })
+
+test('terrain legs read smoothed grades; crow-fly legs the raw DEM', async () => {
+ const {terrain} = await import('../src/map/planner/route-job.js')
+ // Flat ground at 500 m with Terrarium-sized (±0.25 m) noise.
+ let seed = 1
+ const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+ const tiles = new Map()
+ const loadTile = async (z, x, y) => {
+  const key = `${z}/${x}/${y}`
+  if (!tiles.has(key)) tiles.set(key, Float32Array.from({length: 65536}, () => 500 + Math.round(random() * 2 - 1) * .25))
+  return tiles.get(key)
+ }
+ const corridor = makeCorridor([7.4, 62.2], [7.43, 62.21])
+ const mean = values => values.reduce((a, b) => a + b, 0) / values.length
+ const smooth = await terrain(corridor, () => false, loadTile, true, new Map())
+ const raw = await terrain(corridor, () => false, loadTile, false)
+ const smoothGrade = mean([...smooth.grades].filter(Number.isFinite)), rawGrade = mean([...raw.grades].filter(Number.isFinite))
+ assert.ok(rawGrade > .5, `noise gives the raw DEM a grade (${rawGrade.toFixed(2)}%)`)
+ assert.ok(smoothGrade < rawGrade / 3, `smoothing removes most of it (${smoothGrade.toFixed(2)}%)`)
+ assert.ok([...smooth.heights].every(h => Math.abs(h - 500) <= .5), 'heights move at most 0.5 m')
+})

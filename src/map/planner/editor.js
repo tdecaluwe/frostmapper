@@ -32,7 +32,7 @@ function routingStorage() {
  const level = elevationTiles(workerPool())
  if (!routingRegistered) { routingRegistered = true; level.setPolicy('routing', {maximum: 400}); registerStorageOwner({id: 'routing', label: 'Route planning', levels: [level]}) }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=terrain-climb-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=router-smoothing-v1', import.meta.url).href
 const SEED_URL = new URL('../../../data/ski-trek/planner-routes.json?v=route-collection-v1', import.meta.url).href
 export const SEED_GROUP = 'Tafjord ski trek'
 

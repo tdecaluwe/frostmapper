@@ -7,13 +7,50 @@ import {elevation} from '../terrain/elevation.js?v=mapterhorn-v2'
 import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-climb-v1'
 import {isDirect} from './cost.js?v=route-collection-v1'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-climb-v1'
+import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
 
 const legs = new Map()
+const smoothedTiles = new Map()
 const MAX_TERRAIN_ZOOM = 15
 const MAX_CORRIDOR_TILES = 64
 const METERS_PER_PIXEL = 156543.03392804097
+const NEIGHBOURS = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
+const SMOOTHED_TILES = 32
 
-async function terrain(corridor, cancelled, loadTile) {
+// Terrain legs route on the steepness layer's terrain: heights smoothed as
+// in slope.js (feature-preserving, from the tile and its eight neighbours)
+// and the Horn slope of those heights, so the planner and the map agree on
+// what is steep. A neighbour that cannot be loaded repeats the tile's edge.
+// Finished smoothed tiles are kept in `cache` (most recent SMOOTHED_TILES):
+// one per worker for route jobs, else one per tile loader. Only finished
+// ones, so a cancelled job never cancels another job's tile.
+const smoothedCaches = new WeakMap()
+const cacheFor = loadTile => {
+ if (!smoothedCaches.has(loadTile)) smoothedCaches.set(loadTile, new Map())
+ return smoothedCaches.get(loadTile)
+}
+async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
+ const n = 2 ** z, key = `${z}/${((x % n) + n) % n}/${y}`
+ if (cache.has(key)) {
+  const field = cache.get(key)
+  cache.delete(key)
+  cache.set(key, field)
+  return field
+ }
+ const neighbour = (dx, dy) => y + dy < 0 || y + dy >= n ? null
+  : loadTile(z, x + dx, y + dy).catch(error => { if (error?.name === 'AbortError') throw error; return null })
+ const centre = await loadTile(z, x, y)
+ const tiles = await Promise.all(NEIGHBOURS.map(([dx, dy]) => dx || dy ? neighbour(dx, dy) : centre))
+ const field = slopeField(padHeights(tiles), z, y)
+ cache.set(key, field)
+ if (cache.size > SMOOTHED_TILES) cache.delete(cache.keys().next().value)
+ return field
+}
+
+// Heights (and slope, as percent grade) at the corridor's nodes. With
+// `smooth`, from smoothed tiles (smoothedTile); otherwise the raw DEM, its
+// slope from the bilinear surface.
+export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed) {
  const {nodes, spacing} = corridor
  const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
  // Aim for DEM samples at least as close as the graph nodes. Reduce source
@@ -47,17 +84,23 @@ async function terrain(corridor, cancelled, loadTile) {
  await Promise.all(Array.from({length: Math.min(4, requests.length)}, async () => {
   while (!cancelled() && cursor < requests.length) {
    const tile = requests[cursor++]
-   try { tile.data = await loadTile(z, tile.tx, tile.ty) } catch (error) { if (error?.name === 'AbortError') throw error }
+   try {
+    tile.data = smooth ? await smoothedTile(loadTile, z, tile.tx, tile.ty, smoothed) : {heights: await loadTile(z, tile.tx, tile.ty)}
+   } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
  const read = sample => {
   if (!sample) return null
-  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.[index])
   const {fx, fy, metersPerPixel} = sample
+  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.heights[index])
   const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
   if (!Number.isFinite(height)) return null
+  if (sample.pixels.every(([tile]) => tile?.data?.grades)) {
+   const [ga, gb, gc, gd] = sample.pixels.map(([tile, index]) => tile.data.grades[index])
+   return {height, grade: 100 * ((ga * (1 - fx) + gb * fx) * (1 - fy) + (gc * (1 - fx) + gd * fx) * fy)}
+  }
   // Differentiate the bilinear DEM in both directions for heading-independent slope.
   const dx = (b - a) * (1 - fy) + (d - c) * fy
   const dy = (c - a) * (1 - fx) + (d - b) * fx
@@ -76,9 +119,9 @@ async function terrain(corridor, cancelled, loadTile) {
  return {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
 }
 
-async function solveTerrainLeg(a, b, weights, cancelled, loadTile) {
+async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {
  let corridor = makeCorridor(a, b)
- let field = await terrain(corridor, cancelled, loadTile)
+ let field = await terrain(corridor, cancelled, loadTile, true, smoothed)
  if (cancelled()) return null
  let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
  if (!path) return null
@@ -88,7 +131,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile) {
  for (let pass = 0; pass < 2; pass++) {
   const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
   if (!finer) break
-  const finerField = await terrain(finer, cancelled, loadTile)
+  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed)
   if (cancelled()) return null
   const finerPath = findLeg(finer, finerField.heights, finerField.grades, weights, makeEdgeScorer(finer, finerField, weights))
   if (!finerPath) break
@@ -112,7 +155,7 @@ async function straightLeg(a, b, cancelled, loadTile) {
  const points = directLeg(a, b, steps).points
  let field = null
  try {
-  field = await terrain({nodes: points, spacing: length / steps, start: 0, end: points.length - 1}, cancelled, loadTile)
+  field = await terrain({nodes: points, spacing: length / steps, start: 0, end: points.length - 1}, cancelled, loadTile, false)
  } catch (error) { if (error?.name === 'AbortError') throw error }
  return {points, heights: points.map((_, i) => {
   const height = field?.heights[i]
@@ -123,8 +166,9 @@ async function straightLeg(a, b, cancelled, loadTile) {
 /** Plans `points` with `weights` (one set, or one per leg): per leg the
  * path, its heights (null when unknown) and whether the terrain route failed
  * (then the path is direct). Crow-fly legs are straight and never fail.
- * `loadTile(z, x, y)` resolves to a Terrarium tile's heights. */
-export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs} = {}) {
+ * `loadTile(z, x, y)` resolves to a Terrarium tile's heights; `smoothed`
+ * (a Map) keeps smoothed tiles between calls (default: one per loadTile). */
+export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed} = {}) {
  const paths = [], heights = [], failed = []
  const weightsOf = Array.isArray(weights) ? i => weights[i] : () => weights
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
@@ -142,7 +186,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
    else if (straight) result = await straightLeg(a, b, cancelled, loadTile)
    else {
     try {
-     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile)
+     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    // A straight leg without any heights (offline) is tried again next time.
@@ -164,6 +208,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 export async function run({points, weights}, ctx) {
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
+  smoothed: smoothedTiles,
   loadTile: (z, x, y) => elevation(z, x, y, ctx, 'routing'),
  })
  return {result}
