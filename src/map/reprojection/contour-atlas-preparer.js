@@ -18,7 +18,7 @@ export function contourAtlasCacheKey(targetDefinition,sourceDefinition,coordinat
 // background work after it.
 export class ContourAtlasPreparer{
  constructor({pool=null}={}){
-  this.pending=new Map();this.poolInstance=pool
+  this.pending=new Map();this.poolInstance=pool&&connect(pool)
  }
  get pool(){return this.poolInstance??=connect(workerPool())}
  prepare(targetCode,sourceCode,coordinateProjection='target',steps=4,onUpdate=()=>{}){

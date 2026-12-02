@@ -1,8 +1,8 @@
-# lib/: the restructured Frostmapper
+# Architecture
 
-`lib/` is the new file tree. It is built alongside `src/`, which keeps running the
+The new file tree is built at the top level (`core/`, `cache/`, …) alongside `src/`, which keeps running the
 app unchanged until each part has been ported and verified. Each ported class is
-checked against the module it replaces (`tests/lib/`).
+checked against the module it replaces (`tests/core/`).
 
 ## Packages
 
@@ -26,12 +26,12 @@ Inside a package, folders group by domain (`core/contours/field/`, `core/structs
 Imports are relative paths, never import-map aliases: module workers and Node have
 no import map.
 
-`node tools/check-lib.mjs` checks the rules below and the import boundaries.
+
 
 ## Conventions
 
-- **One class per file.** The file is named after the class in kebab-case
-  (`CubicBezier` → `cubic-bezier.js`) and exports it by name.
+- **One class per file.** The file is named after the class in snake_case
+  (`CubicBezier` → `cubic_bezier.js`) and exports it by name.
 - **No stray helper functions.** A helper belongs to the class that owns its concern,
   as a static method if it needs no instance. Module-level functions that are not
   exported (private helpers) are fine.
@@ -40,6 +40,11 @@ no import map.
   creates it.
 - **No side effects on import.** Patches and registrations are explicit calls
   (`StepPreload.install()`).
+- **Background work goes through an executor.** A class describes work as a task
+  naming one of its static work methods (`{module: import.meta.url, name, method,
+  payload}`) and hands it to the executor it was given. `core/work/inline_executor.js`
+  runs tasks in-process and documents the interface; the temporary
+  `src/workers/pool_executor.js` runs them on the current worker pool.
 - **Dependencies are passed in.** In `core`, a projection is any object with
   `getExtent()`, `canWrapX()` and `getCode()` (an OpenLayers `Projection` qualifies),
   and transforms come from a `transforms(from, to)` function (OpenLayers'
@@ -52,3 +57,15 @@ Exceptions:
 - **Errors.** Each package keeps its error classes together in one `errors.js`.
 - **Plain data tables** used by several classes (palettes, band lists) may be frozen
   exports.
+- **A class and its dedicated builder** may share a file: `contour_atlas.js` holds
+  `ContourAtlas` and `FieldContourBuilder`.
+
+## Temporary bridges
+
+While the port is in progress:
+
+- `core/contours/contour_atlas.js` uses the contour engine in
+  `src/map/reprojection/compact-contours.js` (free of OpenLayers and proj4).
+- `src/workers/pool_executor.js` and `pool_executor_job.js` adapt the executor
+  interface to the current worker pool; the job module still exports the pool's
+  `run(payload, ctx)` entry point.

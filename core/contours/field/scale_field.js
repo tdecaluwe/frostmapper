@@ -1,5 +1,5 @@
-import {AreaScale} from './area-scale.js'
-import {AtlasDefinition} from '../atlas/atlas-definition.js'
+import {AreaScale} from './area_scale.js'
+import {AtlasDefinition} from '../atlas/atlas_definition.js'
 import {Wgs84} from '../../geodesy/wgs84.js'
 
 const finite = q => q !== null && q.every(Number.isFinite)

@@ -1,4 +1,4 @@
-import {CubicBezier} from '../../geometry/cubic-bezier.js'
+import {CubicBezier} from '../../geometry/cubic_bezier.js'
 import {ContourBudgetError} from '../../errors.js'
 
 const finite = Number.isFinite
