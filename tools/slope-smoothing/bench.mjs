@@ -215,7 +215,7 @@ const methods=[
  {name:'feature-preserving 5×5, 15°, ×3 + Horn',halo:7,run:(u,n,h,s)=>slopeOf(...horn(featurePreserving(u,n,s[128],{window:5,threshold:15,iterations:3,maxChange:.5}),n),n,h,s)},
  {name:'z13 Horn (2×2 average)',halo:4,run:(u,n,h,s)=>coarserHorn(u,n,h,s)},
  {name:'Horn + bilateral 5×5',halo:3,run:(u,n,h,s)=>slopeOf(...bilateral(...horn(u,n),n,s[128],.1),n,h,s)},
- ...[10,25].map(k=>({name:`Horn + vector TV ×${k}`,halo:16,run:(u,n,h,s)=>slopeOf(...tvGradient(...horn(u,n),n,.05*s[128],k),n,h,s)})),
+ ...[[.05,10],[.05,25],[.03,10]].map(([a,k])=>({name:`Horn + vector TV α=${a} ×${k}`,halo:16,run:(u,n,h,s)=>slopeOf(...tvGradient(...horn(u,n),n,a*s[128],k),n,h,s)})),
  ...[50,150].map(k=>({name:`TGV² ×${k}`,halo:16,run:(u,n,h,s)=>slopeOf(...tgv2(u,n,.5,1,k),n,h,s)})),
 ]
 
