@@ -3,7 +3,7 @@ import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v3'
-import {warpTile} from './webgl-warp.js?v=responsive-v5'
+import {forgetImage,warpTile} from './webgl-warp.js?v=responsive-v5'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 const recycle=image=>{if(!image)return;if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}else image.close?.()}
 
@@ -24,7 +24,8 @@ export function RefreshableReprojection(Base){
   constructor(...args){
    super(...args)
    this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null
-   this.dependencyChanged=()=>{this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
+   // A changed source tile: its image's texture (webgl-warp.js) is stale.
+   this.dependencyChanged=event=>{forgetImage(event?.target?.getImage?.());this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
    for(const {tile} of this.dependencies){tile.addEventListener('change',this.dependencyChanged);tile.retain?.(this)}
   }
   /** How soon this reprojection is needed: its band tile's demand, else its own tile's. */
