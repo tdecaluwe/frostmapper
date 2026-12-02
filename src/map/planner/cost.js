@@ -7,7 +7,9 @@ export const PRESETS = {
  direct: {elevation: 0, track: 0, terrain: 0, traverse: false},
  traverse: {elevation: 0, track: 0, terrain: 0, traverse: true},
  hiking: {elevation: 4, track: trackSensitivity(30), terrain: terrainSensitivity(40), traverse: false},
- crosscountry: {elevation: 6, track: trackSensitivity(15), terrain: terrainSensitivity(25), traverse: false},
+ // Fixed: a metre of height change costs as much as 10 m of distance, the
+ // grade along the track is free, and terrain costs double at 14° ground slope.
+ crosscountry: {elevation: 10, track: 0, terrain: terrainSensitivity(14), traverse: false},
  // Fixed values (first fitted to the Tafjord ski trek tracks, no longer refitted):
  // a metre of height change costs as much as 24 m of distance, the grade
  // along the track is free, and terrain costs double at 15° ground slope.
