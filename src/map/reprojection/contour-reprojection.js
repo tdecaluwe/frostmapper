@@ -19,7 +19,7 @@ let atlasInfo=null
 function showAtlasInfo(entry){
  const data=entry.data;if(!data)return
  let curves=0,sum=0
- for(const path of data.paths)for(const curve of path.curves??new BezierPath(path.points).curves()){curves++;for(let i=0;i<curve.length;i++)sum=(sum+Math.round(curve[i]*1e6)*(i+1))%1000000007}
+ for(const path of data.paths)for(const curve of new BezierPath(path.points).curves()){curves++;for(let i=0;i<curve.length;i++)sum=(sum+Math.round(curve[i]*1e6)*(i+1))%1000000007}
  if(!atlasInfo){atlasInfo=document.createElement('pre');atlasInfo.style.cssText='position:fixed;left:4px;top:24px;z-index:9;margin:0;padding:3px 5px;background:#000c;color:#fff;font:10px/1.3 ui-monospace,monospace;pointer-events:none';document.body.append(atlasInfo)}
  const line=`${entry.coordinateProjection} ${entry.status} r${entry.revision}: ${data.paths.length} paths, ${curves} curves, #${sum}`
  const lines=(atlasInfo.textContent?atlasInfo.textContent.split('\n'):[]).filter(l=>!l.startsWith(entry.coordinateProjection+' '));lines.push(line);atlasInfo.textContent=lines.join('\n')

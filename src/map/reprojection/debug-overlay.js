@@ -1,4 +1,5 @@
 import {transform} from 'ol/proj.js'
+import {BezierPath} from '../../../core/bezier_path.js'
 
 // Optional developer overlay, activated with ?debugBands=1.
 export class ContourDebugOverlay{
@@ -16,12 +17,13 @@ export class ContourDebugOverlay{
   if(!atlas?.paths)return
   const projection=map.getView().getProjection(),domain=atlas.extent,coordinates=atlas.coordinateProjection
   ctx.lineWidth=2
-  for(const {curves,step,quarter} of atlas.paths){
-   ctx.strokeStyle=((step??quarter/4)%(atlas.steps||1))===0?'#ff1758':'#00b6ff'
-   for(const curve of curves){
+  for(const {points,step} of atlas.paths){
+   ctx.strokeStyle=step%atlas.steps===0?'#ff1758':'#00b6ff'
+   const path=new BezierPath(points)
+   for(let i=0;i<path.count;i++){
     ctx.beginPath();let started=false
-    for(let step=0;step<=24;step++){
-     const t=step/24,u=1-t,x=u*u*u*curve[0]+3*u*u*t*curve[2]+3*u*t*t*curve[4]+t*t*t*curve[6],y=u*u*u*curve[1]+3*u*u*t*curve[3]+3*u*t*t*curve[5]+t*t*t*curve[7]
+    for(let j=0;j<=24;j++){
+     const [x,y]=path.point(i,j/24)
      let pixel
      try{pixel=map.getPixelFromCoordinate(transform([domain[0]+x*(domain[2]-domain[0]),domain[1]+y*(domain[3]-domain[1])],coordinates,projection))}catch{pixel=null}
      if(!pixel||!pixel.every(Number.isFinite)){started=false;continue}

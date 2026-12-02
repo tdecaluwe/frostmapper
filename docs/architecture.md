@@ -2,7 +2,8 @@
 
 The new file tree is built at the top level (`core/`, `geo/`, `cache/`, …) alongside `src/`, which keeps running the
 app unchanged until each part has been ported and verified. Each ported class is
-checked against the module it replaces (`tests/core/`).
+checked against the module it replaces until that module is removed; tests of the
+new tree are under `tests/core/` and `tests/geo/`.
 
 ## Packages
 
@@ -96,9 +97,11 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `ScaleField` | The projection distortion field. |
 | `AtlasDefinition`, `Wgs84` | Atlas identity and constants; the ellipsoid. |
 
-The builder is the configuration the app uses of `src/map/reprojection/compact-contours.js`
-(the adaptive implicit curve fitter). The research options of the old engines (the hybrid
-fitter with compression, the bounded engine's own polishing) were not ported; the old
-modules stay in `src/` for the research tests. `tests/core/` checks the port against them:
-`contour_atlas_field_node.mjs` (synthetic fields), `contour_atlas_sequential_node.mjs`
-(projection pairs) and `contour_atlas_pool_node.mjs` (spread over worker threads).
+The builder is the configuration the app used of the engines it replaced (the adaptive
+implicit curve fitter); their research options were not ported, and the engines are
+removed. It was checked bit-identical to them, and `tests/geo/` keeps it so:
+`contour_atlas_golden_node.mjs` (digests of every stage, recorded when it matched them,
+on synthetic fields and projection pairs), `contour_atlas_pool_node.mjs` (spread over
+worker threads, identical to in-process), `contour_atlas_query_node.mjs` (queries against
+a scan), `contour_bands_node.mjs` (band masks against an independent field),
+`contour_fold_loops_node.mjs`, `contour_visibility_node.mjs` and `scale_field_node.mjs`.

@@ -1,12 +1,16 @@
-// Run: node tests/zoom-contours-node.mjs
-// Compare ready contour plans with an independent finite-difference field.
-import {readFile} from 'node:fs/promises'
-import {registerOblique} from '../src/map/projections/ob-tran.js'
-import {HORIZONTAL_HALF_HEIGHT} from '../src/map/projections/peirce-horizontal.js'
-import {ContourAtlas} from '../src/map/reprojection/contour-atlas-index.js'
-import {BandMaskPlanner} from '../src/map/reprojection/band-mask.js'
+// Run with --experimental-loader ./tests/node-real-ol-loader.mjs.
+// Band masks of the Mercator → Triptychial atlas (Mercator coordinates)
+// against an independent finite-difference field of the projection.
+import {get,getTransform} from 'ol/proj.js'
+import {PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
+import {registerOblique} from '../../src/map/projections/ob-tran.js'
+import {HORIZONTAL_HALF_HEIGHT} from '../../src/map/projections/peirce-horizontal.js'
+import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {BandMaskPlanner} from '../../src/map/reprojection/band-mask.js'
 
-const data=JSON.parse(await readFile(process.env.FROSTMAPPER_ATLAS||new URL('./fixtures/contours/source-frost-triptychial.json',import.meta.url),'utf8'))
+let atlas
+for await (atlas of ContourAtlas.fromDistortion(get('FROST:TRIPTYCHIAL'),get('EPSG:3857'),{coordinate:'source',definitions:PROJECTION_STRINGS,transforms:getTransform}));
+const data=atlas.data
 let oblique
 registerOblique({Proj:{projections:{add:definition=>{oblique=definition}}}})
 const projection=Object.assign(Object.create(oblique),{o_proj:'peirce_q',o_type:'horizontal',o_lat_p:-45,o_lon_p:45,o_scrollx:-.25,a:6378137,k0:1,long0:0})
@@ -20,7 +24,7 @@ function distortion([x,y]){
  const determinant=Math.abs(((b[0]-a[0])*(d[1]-c[1])-(b[1]-a[1])*(d[0]-c[0]))/(4*h*h))
  return determinant>1e-16&&Number.isFinite(determinant)?-Math.log2(determinant)/2:null
 }
-const atlas=new ContourAtlas(data),planner=new BandMaskPlanner(),results=[]
+const planner=new BandMaskPlanner(),results=[]
 for(const z of [6,8,10]){
  const n=2**z,originX=n/4,originY=n/2,size=W/n;let checked=0,wrong=0,skipped=0
  for(const [x,y] of [[originX-1,originY-1],[originX,originY-1],[originX-1,originY],[originX,originY]]){

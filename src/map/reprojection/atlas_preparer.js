@@ -1,8 +1,7 @@
-// TEMPORARY bridge: prepares contour atlases with the new tree
-// (geo/contour_atlas.js) on the current worker pool, with the
-// ContourAtlasPreparer's contract (prepare → stages through onUpdate, then
-// the complete atlas data) and its localStorage cache, until the cache and
-// map packages own both.
+// TEMPORARY bridge: prepares contour atlases (geo/contour_atlas.js) on the
+// current worker pool (prepare → stages through onUpdate, then the complete
+// atlas data) with a localStorage cache, until the cache and map packages
+// own both.
 import {get} from 'ol/proj.js'
 import {PROJECTION_STRINGS} from '../projections/index.js?v=antarctica-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'

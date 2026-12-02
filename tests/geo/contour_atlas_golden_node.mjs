@@ -1,12 +1,23 @@
-// ContourAtlas.fromField against the engine it replaces
-// (src/map/reprojection/compact-contours.js), on synthetic fields and option
-// sets chosen to reach budget, boundary, periodic, preview and retention
-// branches: every stage's atlas and statistics identical. (Levels spread
-// over workers: tests/core/contour_atlas_pool_node.mjs.)
+// Run with --experimental-loader ./tests/node-real-ol-loader.mjs.
+// ContourAtlas builds against recorded digests: every stage's data and
+// statistics, on synthetic fields with option sets chosen to reach budget,
+// boundary, periodic, preview and retention branches, and on projection
+// distortion fields. The digests were recorded when the builder was
+// bit-identical to the engine it replaced; any change to what the builder
+// produces shows here. UPDATE=1 records them anew (say why in the commit).
+// PAIRS adds distortion pairs (the slow FROST:TRIPTYCHIAL>EPSG:3857 is
+// recorded but not run by default).
 import assert from 'node:assert/strict'
-import {CompactContourAtlas} from '../../src/map/reprojection/compact-contours.js'
+import {createHash} from 'node:crypto'
+import {readFile, writeFile} from 'node:fs/promises'
+import {get, PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
+import {getTransform} from 'ol/proj.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
-import {LegacyAtlasData} from '../helpers/legacy_atlas_data.mjs'
+
+const FILE = new URL('../fixtures/contour_atlas_digests.json', import.meta.url)
+const update = process.env.UPDATE === '1'
+const recorded = update ? {} : JSON.parse(await readFile(FILE, 'utf8'))
+const digest = text => createHash('sha256').update(text).digest('hex').slice(0, 16)
 
 const bump = (x, y, cx, cy, r, h) => h * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (r * r))
 const fields = {
@@ -35,37 +46,42 @@ const options = {
   curves: {maxOutputCurves: 40, maxExtremumSeeds: 2, minZoom: -6, maxZoom: 6},
   continueOnBudget: {preset: 'responsive', preview: {sampleBudget: 2000}, minZoom: -6, maxZoom: 6},
 }
-const withoutTiming = stats => { const {elapsedMs, ...rest} = stats; return JSON.stringify(rest) }
-const runOld = (field, opts) => {
+const invalid = [{tolerance: 0}, {cacheSize: 100}, {steps: 1.5}, {preset: 'other'}, {maxPathVertices: 9999}, {passes: [{maxDepth: 30, minimumDepth: 0, boundaryDepth: 0}]}]
+const pairs = ['EPSG:3035>EPSG:3857', 'EPSG:3031>ground', 'EPSG:3857>EPSG:3035@source', 'EPSG:3031>EPSG:3857@source', 'EPSG:3857>ground', ...(process.env.PAIRS?.split(',') ?? [])]
+if (update && !pairs.includes('FROST:TRIPTYCHIAL>EPSG:3857')) pairs.push('FROST:TRIPTYCHIAL>EPSG:3857')
+
+// One line per stage: stage, completeness, data, statistics (less timing).
+const stageText = atlas => { const {elapsedMs, ...stats} = atlas.stats ?? {}; return JSON.stringify([atlas.stage, atlas.complete, atlas.toData(), stats]) }
+const fromField = async ({sample, ...field}, opts) => {
   try {
-    const engine = new CompactContourAtlas({...field, ...opts}), out = []
-    for (let i = 0; i < 6 && !engine.complete; i++) {
-      const r = engine.next()
-      out.push(JSON.stringify([r.stage, r.done, r.atlas]), withoutTiming(r.stats))
-    }
+    const out = []
+    for await (const atlas of ContourAtlas.fromField(sample, {...field, ...opts})) out.push(digest(stageText(atlas)))
     return out
   } catch (error) {
     return [`error: ${error.message}`]
   }
 }
-const runNew = async ({sample, ...field}, opts) => {
-  try {
-    const out = []
-    for await (const atlas of ContourAtlas.fromField(sample, {...field, ...opts})) {
-      out.push(JSON.stringify([atlas.stage, atlas.complete, LegacyAtlasData.of(atlas.data)]), withoutTiming(atlas.stats))
-    }
-    return out
-  } catch (error) {
-    return [`error: ${error.message}`]
+const fromDistortion = async pair => {
+  const [t, s, coordinate = 'target'] = pair.split(/[>@]/), out = []
+  for await (const atlas of ContourAtlas.fromDistortion(get(t), s === 'ground' ? 'ground' : get(s), {coordinate, definitions: PROJECTION_STRINGS, transforms: getTransform})) {
+    out.push(digest(stageText(atlas)))
   }
+  return out
+}
+
+const results = {}, check = (key, value) => {
+  if (update) results[key] = value
+  else assert.deepEqual(value, recorded[key], `${key}: the build differs from the recorded digest`)
 }
 let cases = 0
 for (const [fieldName, field] of Object.entries(fields)) for (const [optionName, opts] of Object.entries(options)) {
-  assert.deepEqual(await runNew(field, opts), runOld(field, opts), `${fieldName} / ${optionName}`)
-  cases++
+  check(`field ${fieldName} / ${optionName}`, await fromField(field, opts)); cases++
 }
-for (const invalid of [{tolerance: 0}, {cacheSize: 100}, {steps: 1.5}, {preset: 'other'}, {maxPathVertices: 9999}, {passes: [{maxDepth: 30, minimumDepth: 0, boundaryDepth: 0}]}]) {
-  assert.deepEqual(await runNew(fields.bumps, invalid), runOld(fields.bumps, invalid))
-  cases++
+for (const opts of invalid) { check(`invalid ${JSON.stringify(opts)}`, await fromField(fields.bumps, opts)); cases++ }
+for (const pair of pairs) {
+  const t0 = performance.now()
+  check(`distortion ${pair}`, await fromDistortion(pair)); cases++
+  console.log(`${pair}: ${(performance.now() - t0).toFixed(0)} ms`)
 }
-console.log(`ContourAtlas.fromField matches the current engine in ${cases} cases (fields × options, invalid options)`)
+if (update) await writeFile(FILE, JSON.stringify(results, null, 1) + '\n')
+console.log(`${update ? 'Recorded' : 'Matched'} ContourAtlas digests in ${cases} cases (fields × options, invalid options, distortion pairs)`)
