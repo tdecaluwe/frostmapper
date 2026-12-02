@@ -1,0 +1,9 @@
+
+== swisstopo: variants at the size of baseline q75 (82.9% of original) ==
+variant       q@iso    pct   psnr    ssim   de99 lineDE  edgeR   ring  stray%     ms
+baseline              82.9  42.26  0.9948   4.33   1.42  0.996 -0.035  0.0020   40.1
+cdef-on               82.9  42.30  0.9949   4.30   1.42  0.996 -0.154  0.0012   40.7
+tune-psnr             83.0  42.34  0.9949   4.32   1.40  0.997 -0.032  0.0129   40.9
+psnr+cdef             83.0  42.39  0.9950   4.28   1.40  0.996 -0.151  0.0013   42.7
+psnr+cdef+s6          82.9  42.99  0.9955   3.85   1.23  0.996 -0.210  0.0002  100.1
+cdef+s6               82.9  42.96  0.9955   3.84   1.24  0.995 -0.209  0.0000   99.1

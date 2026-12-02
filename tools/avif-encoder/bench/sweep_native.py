@@ -15,7 +15,7 @@ import common as C
 import metrics as M
 
 BASE = dict(quality=75, speed=7, matrix=6, subsample=0, tune_screen=1, intrabc=0)
-QS = [60, 65, 70, 75, 80, 85, 90]
+QS = [int(q) for q in os.environ.get('QS', '60,65,70,75,80,85,90').split(',')]
 VARIANTS = {
   'baseline': {},
   'speed6': dict(speed=6), 'speed5': dict(speed=5), 'speed8': dict(speed=8),
@@ -31,6 +31,9 @@ VARIANTS = {
   'qm': dict(qm=1),
   'identity': dict(matrix=0), 'bt709': dict(matrix=1),
   '420': dict(subsample=1),
+  'psnr+cdef': dict(tune=0, cdef=1),
+  'psnr+cdef+s6': dict(tune=0, cdef=1, speed=6),
+  'cdef+s6': dict(cdef=1, speed=6),
 }
 
 

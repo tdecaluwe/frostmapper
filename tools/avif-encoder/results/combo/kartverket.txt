@@ -1,0 +1,9 @@
+
+== kartverket: variants at the size of baseline q75 (20.7% of original) ==
+variant       q@iso    pct   psnr    ssim   de99 lineDE  edgeR   ring  stray%     ms
+baseline              20.7  44.24  0.9951   3.57   1.84  0.987  0.175  0.0146   28.1
+cdef-on               20.7  44.30  0.9953   3.58   1.84  0.986  0.129  0.0099   26.9
+tune-psnr             20.7  44.56  0.9949   3.38   1.66  0.992  0.165  0.0131   25.9
+psnr+cdef             20.7  44.62  0.9951   3.40   1.66  0.992  0.119  0.0090   27.0
+psnr+cdef+s6          20.7  45.28  0.9959   3.14   1.57  0.992  0.071  0.0036   60.0
+cdef+s6               20.7  45.12  0.9961   3.29   1.72  0.990  0.076  0.0036   65.4

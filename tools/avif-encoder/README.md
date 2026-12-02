@@ -1,0 +1,134 @@
+# frostmapper AVIF tile encoder (WebAssembly)
+
+A single-purpose encoder: one 256×256 RGBA tile in, one AVIF file out. libaom 3.15.3
+(BSD-2-Clause) compiled to WebAssembly, all-intra, plus a hand-written AVIF container
+writer (about 150 lines of C: `ftyp`, `meta` with `hdlr`/`pitm`/`iloc`/`iinf`/`iref`/`iprp`,
+`mdat`; alpha as an `auxl` item with the standard `auxC` URN). Not integrated into the app
+(`sw.js` and `tile-downloads.js` are untouched).
+
+```js
+import {createEncoder} from './src/fmavif.js'
+const enc = await createEncoder(new URL('dist/fmavif.wasm', import.meta.url),
+                                {full: new URL('dist/fmavif-full.wasm', import.meta.url)})
+const avif = await enc.encodeTile(imageData.data, {...PRESETS.kartverket, originalBytes: 37000})
+// Uint8Array, or null = "keep the original file" (AVIF not small enough, see keepRatio)
+```
+
+`src/worker.js` wraps this for a Web Worker (`{type:'encode', rgba, preset, originalBytes}` →
+`{avif, ms}`); `src/presets.js` holds the per-layer settings.
+
+## Results (headless Chromium 158, single worker thread, desktop x86-64)
+
+Encoder in a real Web Worker, output decoded by `createImageBitmap`; all metrics are on the
+browser-decoded pixels, composited over white. 520 tiles (z15–16; mountain, city, coast,
+forest, glacier, plus coverage-edge/sea tiles). Raw numbers: `results/browser-*-presets.json`.
+
+| Provider (preset) | Size, whole set | Tiles kept as original | Median / p90 / max ms | Worst PSNR | Line ΔE00 | Ringing | Stray texture |
+|---|---|---|---|---|---|---|---|
+| Kartverket (q75) | **21.8%** | 12/156 (empty tiles) | 45 / 70 / 153 | 39.4 dB | 1.56 | 0.106 | 0.006% |
+| IGN (q75) | **25.8%** | 0/132 | 43 / 67 / 151 | 38.4 dB | 1.76 | 0.162 | 0.008% |
+| OpenTopoMap (q65) | **72.5%** (63.5% on the tiles that were encoded) | 23/88 | 43 / 68 / 162 | 36.5 dB | 1.79 | 0.279 | 0.054% |
+| swisstopo JPEG (q65, keepRatio 75) | **75.0%** (67.1% on encoded) | 26/144 | 60 / 77 / 155 | 37.0 dB | 1.65 | −0.16 | 0.015% |
+
+* Decode: median 4 ms/tile (`createImageBitmap`, no WASM decoder needed).
+* Per terrain (size / original): Kartverket glacier 15.9%, mountain 17.1%, forest 20.7%, coast 24.4%,
+  city 25.8%. OpenTopoMap city 89.5%, mountain 76%, forest 61%, glacier 52%. IGN 18–32%.
+* **WASM vs native**: byte-identical output to the native build of the same code on all 520 tiles
+  (`bench/parity.*`), so the quality is exactly the native libaom quality. Speed is **~1.5× native**
+  (native single-thread median 27.7–39.7 ms, WASM 43–60 ms; Node alone measured 1.4×).
+* Mid-range phone: not measurable here. My estimate is 2.5–4× slower than this desktop, i.e.
+  roughly 110–180 ms median and 170–300 ms p90 per tile; treat as a guess until run on a device.
+* Uniform tiles: 0.1–0.2 ms (cached by colour), and a sea tile is 325 B against a 1.3–1.6 KB PNG.
+  A fully transparent tile is 502 B, more than Kartverket's 334 B PNG, so the keep rule stores the PNG.
+* Alpha: item present only when the tile has any transparency, coded lossless and bit-exact
+  (checked on 12 fully transparent, 91 partial, 417 opaque tiles).
+
+### How the presets were chosen
+
+`bench/sweep_native.py` encodes 24 stratified tiles per provider at 7 qualities for 25 variants and
+interpolates every metric to the file size of the baseline at q75, so variants are compared at equal
+bytes (`results/sweep-*.txt`, `results/combo/*.txt`). Baseline = the avifenc line from the brief.
+
+* Confirmed: 4:2:0 doubles line colour error (Kartverket 1.84 → 4.41); identity/GBR is bigger *and* worse;
+  no screen tuning doubles ringing; palette off is much worse; speed 8 is a cliff (ringing ×4, stray
+  texture ×50); IntraBC adds time and nothing else.
+* No effect at all in this config: `deltaq-mode`, `aq-mode`, `enable-chroma-deltaq`.
+* **New wins at equal size, on all four providers**: `enable-cdef=1` (Kartverket ringing 0.175 → 0.129,
+  stray 0.0146 → 0.0099) and `tune=psnr` instead of libavif's default SSIM (Kartverket line ΔE
+  1.84 → 1.66). Together: ringing 0.119, line ΔE 1.66, same bytes, same speed. That is the shipped preset.
+* Speed 6 on top gives ringing 0.071 / stray 0.0036 but takes ~2× the time (≈85 ms median in WASM, over
+  the 80 ms target); available as `PRESETS.clean`. Speed 5 is ~5× slower.
+* Sharpness 1–3 and quant matrices were worse or neutral.
+
+### Crop sheets
+
+`results/crops-<provider>.png`: original | avifenc reference (aom 3.8.2, q75) | WASM preset, 4× nearest
+neighbour, the most edge-dense 72 px of each tile. On Kartverket and IGN the three columns are
+indistinguishable (thin dark lines, antialiased labels, hillshade). On swisstopo the AVIF is a touch
+softer than the JPEG and visibly has less mosquito noise around text.
+
+## Recommendations
+
+* **Kartverket, IGN**: use the presets; 4–5× smaller, no visible change.
+* **OpenTopoMap**: weak case, the originals are already 256-colour palettes. 66% at q65, 61% at q60 on
+  my sample (your native result was 59%; my sample has more city tiles, which stay near 90%). A quarter
+  of tiles are kept as the original. Lower quality trades size against thin-line colour error and
+  stray texture; the preset sits at the knee.
+* **swisstopo**: re-encoding saves ~25% overall (35% at q60, 16% at q75) and does not look worse, but
+  the gain is small for 60 ms of work plus a generation loss. **Default recommendation: store the JPEG
+  as is.** The preset (q65, keep unless ≥25% smaller) exists if storage matters more.
+* The keep rule (`keepRatio`, percent) applies to every provider: `null` is returned when the AVIF is not
+  at most that percent of `originalBytes`.
+
+## Size of the deliverable (target ≤ ~400 KB gzipped: **not met**)
+
+| File | Raw | gzip -9 | brotli |
+|---|---|---|---|
+| `dist/fmavif.wasm` (primary) | 1.72 MB | **682 KB** | 574 KB |
+| JS glue (`fmavif.js`, `worker.js`, `presets.js`) | 8.4 KB | 3.3 KB | |
+| `dist/fmavif-full.wasm` (lazy fallback only) | 2.80 MB | 1.00 MB | 812 KB |
+
+The primary module holds every function the shipped presets execute (found by profiling the whole
+corpus, then `wasm-split`); an option that reaches anything else throws internally and the encoder
+fetches the full module once and retries (tested). What dominates the primary: code 318 KB gz
+(libaom's forward/inverse transform code ≈ 275 KB raw, encoder core, partition search) and **data
+353 KB gz** (default probability tables, quantizer matrices ≈ 200 KB raw, partition CNN weights).
+Things that did not help: `-O3` (bigger and slower than `-Oz`), `wasm-opt` (emcc already runs it),
+full LTO (−2%), `CONFIG_REALTIME_ONLY` (smaller, but changes all-intra behaviour: files 36% larger,
+so rejected). Ways to get lower, none tried: drop the quantizer-matrix and CNN tables with a libaom
+patch (~15%), or write a purpose-built intra encoder instead of using libaom.
+
+## Build and reproduce
+
+```
+tools/avif-encoder/build.sh native            # emsdk 4.0.10 + libaom 3.15.3 (sha256-pinned) -> dist/fmavif-full.wasm
+python3 tools/avif-encoder/bench/fetch_tiles.py   # ~520 tiles, polite, cached in .cache/ (gitignored)
+tools/avif-encoder/profile_split.sh           # -> dist/fmavif.wasm
+python3 bench/sweep_native.py --provider kartverket
+python3 bench/browser_bench.py --provider kartverket --tag presets   # Chromium via Playwright
+node bench/parity.mjs OUT && python3 bench/parity.py OUT && python3 bench/test_correctness.py OUT
+python3 bench/crop_sheets.py
+```
+
+Needs `avifenc`/`avifdec` (libavif 1.0.4 here) for the reference and validity checks, Python with
+NumPy, Pillow and Playwright. Tile sample: 156 Kartverket, 88 OpenTopoMap (2×2 blocks only, per its
+terms), 132 IGN, 144 swisstopo, fetched one at a time with pauses and a generic User-Agent.
+
+## Correctness
+
+`bench/test_correctness.py`: all 520 outputs pass the structure validator (`avif_boxes.py`: brands,
+`iloc` extents inside `mdat`, mandatory `ispe`/`pixi`/`av1C`, `av1C` consistent with the sequence
+header, alpha `auxl`/`auxC`), decode with `avifdec`, alpha is bit-exact, and Chromium's decode agrees
+with `avifdec` (mean |ΔRGB| ≤ 0.004). Output is deterministic (each tile encoded twice, plus split vs
+full module, plus native: all identical).
+
+## Bugs found on the way
+
+* Emscripten's default 64 KB stack overflowed in libaom's good-quality paths (speed ≤ 6), corrupting
+  memory; the link now uses `-sSTACK_SIZE=1MB`.
+* Cached uniform-tile results were transferred out of the worker and detached; the cache now stores copies.
+
+## Licensing
+
+libaom: BSD-2-Clause (+ AOM patent grant). `fmavif.*`, worker and loader: BSD-2-Clause. Emscripten's
+runtime pieces linked in (libc) are MIT/BSD-style. No GPL anywhere. Provider tiles are never committed.

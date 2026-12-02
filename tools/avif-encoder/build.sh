@@ -53,7 +53,7 @@ if [ ! -f wasm/libaom.a ]; then
 fi
 
 SRC="$HERE/src"
-LINK=(--no-entry -sSTANDALONE_WASM -sFILESYSTEM=0 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=16MB
+LINK=(--no-entry -sSTANDALONE_WASM -sFILESYSTEM=0 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=16MB -sSTACK_SIZE=1MB
       -sEXPORTED_FUNCTIONS=_fm_alloc,_fm_dealloc,_fm_encode,_fm_result,_fm_release)
 emcc -Oz -msimd128 -mfpu=neon -sSUPPORT_LONGJMP=0 -I "libaom-$AOM_VERSION" -I wasm \
   "$SRC/fmavif.c" "$SRC/wasm_api.c" wasm/libaom.a -o "$HERE/dist/fmavif-full.wasm" "${LINK[@]}"

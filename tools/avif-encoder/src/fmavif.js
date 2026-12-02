@@ -78,7 +78,7 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
       let same = true
       for (let i = 1, c = px[0]; i < px.length; i++) if (px[i] !== c) { same = false; break }
       const key = same && `${px[0]}:${width}x${height}:${opts}`
-      if (key && uniform.has(key)) return keep(uniform.get(key), originalBytes, opts.at(-1))
+      if (key && uniform.has(key)) return keep(uniform.get(key).slice(), originalBytes, opts.at(-1))
       let out
       try {
         const input = x.fm_alloc(rgba.length), o = x.fm_alloc(4 * opts.length)
@@ -100,7 +100,7 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
         x = instantiate(module) // a trap leaves the instance unusable
         throw e
       }
-      if (key) { if (uniform.size > 64) uniform.clear(); uniform.set(key, out) }
+      if (key) { if (uniform.size > 64) uniform.clear(); uniform.set(key, out.slice()) } // callers may transfer `out`
       return keep(out, originalBytes, opts.at(-1))
     },
   }
