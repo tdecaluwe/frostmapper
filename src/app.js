@@ -59,10 +59,10 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-speed-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=terrain-field-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=slope-gpu-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=terrain-field-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=idle-cache-v3'
 addWinterSunLayer(map,contourReprojection)

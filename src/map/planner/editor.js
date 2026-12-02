@@ -23,16 +23,22 @@ import {RouteList} from './route-list.js?v=route-speed-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
+import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=terrain-field-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
 
-// Route planning's storage: the elevation tiles its jobs use (owner
-// 'routing'), listed in the storage overview.
+// Route planning's storage: the smoothed terrain and elevation tiles its
+// jobs use (owner 'routing'), listed in the storage overview.
 let routingRegistered = false
 function routingStorage() {
- const level = elevationTiles(workerPool())
- if (!routingRegistered) { routingRegistered = true; level.setPolicy('routing', {maximum: 400}); registerStorageOwner({id: 'routing', label: 'Route planning', levels: [level]}) }
+ const level = elevationTiles(workerPool()), terrain = sharedTerrain(workerPool())
+ if (!routingRegistered) {
+  routingRegistered = true
+  level.setPolicy('routing', {maximum: 400})
+  terrain.setPolicy('routing', {maximum: 256})
+  registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
+ }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-speed-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=terrain-field-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [
@@ -265,7 +271,7 @@ export class RoutePlanner {
   entry.timer = setTimeout(() => {
    routingStorage()
    const job = entry.job = workerPool().submit({
-    module: ROUTE_JOB, payload: {points: route.points, weights}, priority: interactive ? 'interactive' : 'background', affinity: 'route',
+    module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions()}, priority: interactive ? 'interactive' : 'background', affinity: 'route',
    })
    job.promise.then(({paths, heights, failed}) => {
     if (this.jobs.get(route.id) !== entry) return

@@ -9,12 +9,13 @@ import {SLOPE_BANDS} from '../terrain/slope.js?v=feature-smoothing-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
 import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=mapterhorn-v2'
+import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=terrain-field-v1'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
 // worker and its decoded elevation. The storage overview counts the
 // elevation level under this layer.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=slope-gpu-v1',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=terrain-field-v1',import.meta.url).href
 
 export function addSteepnessLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')
@@ -27,9 +28,7 @@ export function addSteepnessLayer(map,contourReprojection){
  const note=document.createElement('small');note.textContent='Terrain estimate · below 15° transparent';legend.append(note)
  const status=document.createElement('small');status.className='slope-status';status.setAttribute('role','status');legend.append(status)
  container.append(legend);layerMenu('data').append(container)
- // ?slopeGpu=0 shades on the CPU (slope-job.js), e.g. to compare.
- const gpu=new URL(location.href).searchParams.get('slopeGpu')!=='0'
- const tiles=new TerrainTiles({job:SLOPE_JOB,owner:'Steepness',payload:{gpu},affinity:(z,x,y)=>`slope/${z}/${x>>3}/${y>>3}`,onError:error=>{status.textContent=`Terrain unavailable: ${error}`}})
+ const tiles=new TerrainTiles({job:SLOPE_JOB,owner:'Steepness',payload:{terrain:terrainOptions()},affinity:(z,x,y)=>`slope/${z}/${x>>3}/${y>>3}`,onError:error=>{status.textContent=`Terrain unavailable: ${error}`}})
  const source=new (ZoomBandSource(XYZ))({
   projection:'EPSG:3857',url:'slope://{z}/{x}/{y}',maxZoom:15,wrapX:true,transition:0,interpolate:false,
   tileLoadFunction:tile=>tiles.load(tile),
@@ -42,9 +41,12 @@ export function addSteepnessLayer(map,contourReprojection){
  const offlineTiles={margin:1,url:(z,x,y)=>sourceUrl(sourceKeyOf(z,x,y))}
  const elevationLevel=elevationTiles(workerPool())
  elevationLevel.setPolicy('Steepness',{maximum:1000})
+ // Smoothed terrain (terrain-field.js), shared with route planning.
+ const terrainLevel=sharedTerrain(workerPool())
+ terrainLevel.setPolicy('Steepness',{maximum:256})
  // Offline downloads keep their elevation tiles in the same level.
  const offlineStore=()=>LevelTileStore.of('Steepness',elevationLevel)
- const layer=new TileLayer({properties:{storageLabel:'Steepness',storageLevels:[elevationLevel],offlineTiles,offlineStore},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
+ const layer=new TileLayer({properties:{storageLabel:'Steepness',storageLevels:[terrainLevel],offlineTiles,offlineStore},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{layer.setVisible(toggle.checked);legend.hidden=!toggle.checked})
  persistToggle('layer:steepness',toggle,{layer})

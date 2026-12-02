@@ -8,9 +8,9 @@ import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routin
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
+import {smoothedField} from '../terrain/terrain-field.js?v=terrain-field-v1'
 
 const legs = new Map()
-const smoothedTiles = new Map()
 const MAX_TERRAIN_ZOOM = 15
 const MAX_CORRIDOR_TILES = 64
 const METERS_PER_PIXEL = 156543.03392804097
@@ -48,7 +48,9 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 }
 
 // Heights (and slope, as percent grade) at the corridor's nodes. With
-// `smooth`, from smoothed tiles (smoothedTile); otherwise the raw DEM, its
+// `smooth`, from smoothed tiles: `smoothed(z, x, y)` where it is a function
+// (the shared terrain, terrain-field.js), else smoothedTile with `smoothed`
+// as its cache; otherwise the raw DEM, its
 // slope from the bilinear surface. `zoom` asks for that DEM zoom instead of
 // the one matching the node spacing (still lowered to stay within the tile
 // budget).
@@ -87,7 +89,9 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
   while (!cancelled() && cursor < requests.length) {
    const tile = requests[cursor++]
    try {
-    tile.data = smooth ? await smoothedTile(loadTile, z, tile.tx, tile.ty, smoothed) : {heights: await loadTile(z, tile.tx, tile.ty)}
+    tile.data = !smooth ? {heights: await loadTile(z, tile.tx, tile.ty)}
+     : typeof smoothed === 'function' ? await smoothed(z, tile.tx, tile.ty)
+     : await smoothedTile(loadTile, z, tile.tx, tile.ty, smoothed)
    } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
@@ -210,7 +214,9 @@ async function straightLeg(a, b, cancelled, loadTile) {
  * path, its heights (null when unknown) and whether the terrain route failed
  * (then the path is direct). Crow-fly legs are straight and never fail.
  * `loadTile(z, x, y)` resolves to a Terrarium tile's heights; `smoothed`
- * (a Map) keeps smoothed tiles between calls (default: one per loadTile). */
+ * is either `(z, x, y)` → a smoothed tile {heights, grades} (the shared
+ * terrain) or a Map keeping tiles smoothed here between calls (default: one
+ * per loadTile). */
 export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed} = {}) {
  const paths = [], heights = [], failed = []
  const weightsOf = Array.isArray(weights) ? i => weights[i] : () => weights
@@ -248,10 +254,10 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
  return {paths, heights, failed}
 }
 
-export async function run({points, weights}, ctx) {
+export async function run({points, weights, terrain = {}}, ctx) {
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
-  smoothed: smoothedTiles,
+  smoothed: (z, x, y) => smoothedField(z, x, y, {ctx, owner: 'routing', ...terrain}),
   loadTile: (z, x, y) => elevation(z, x, y, ctx, 'routing'),
  })
  return {result}
