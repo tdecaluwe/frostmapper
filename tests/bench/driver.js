@@ -60,8 +60,13 @@ function navigate(state){
  location.replace(url)
 }
 
+// Hosted mode (tests/bench/build-page.cjs): no server, no reloads; the
+// projection is switched in the page and results go to the page's database.
+const HOSTED=!!globalThis.__benchEnv?.hosted
+
 export async function start(frost){
  const params=new URL(location.href).searchParams,mode=params.get('bench'),panel=createPanel()
+ if(HOSTED)return panel.idle(config(params),cfg=>runHosted(frost,cfg,panel),null)
  let state=readState()
  if(mode==='continue'&&state?.active){
   // The app stores the view's projection as it unloads, which can undo the
@@ -189,18 +194,43 @@ async function runPhase(P,name,action,limit){
  const settled=await P.settle(limit)
  return P.report(settled)
 }
+async function meta(P,cfg){
+ let server={};if(!HOSTED)try{server=await (await fetch('/bench-stats')).json()}catch{}
+ return {device:navigator.userAgent,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],cores:navigator.hardwareConcurrency,app:server.rev??globalThis.__benchEnv?.app,latency:server.latency??globalThis.__benchEnv?.latency,longTaskApi:P.longTaskApi,hosted:HOSTED,date:new Date().toISOString(),cfg}
+}
+async function runHosted(frost,cfg,panel){
+ const {map,contourReprojection:manager}=frost,select=document.querySelector('#projection')
+ let wakeLock=null;try{wakeLock=await navigator.wakeLock?.request('screen')}catch{}
+ const P=await installProbe(frost,cfg),state={cfg,results:[],meta:await meta(P,cfg)}
+ for(const step of plan(cfg)){
+  const code=CODES[step.proj]
+  if(map.getView().getProjection().getCode()!==code){select.value=code;select.dispatchEvent(new Event('change'))}
+  panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the contour atlas…`)
+  if(!await waitAtlas(manager,code)){panel.progress('The contour atlas did not finish; stopped.');return}
+  P.jump(HOME)
+  await runPlaces(P,frost,state,step,panel)
+ }
+ wakeLock?.release?.().catch(()=>{})
+ await finish(state,panel)
+}
 async function runStep(frost,state,panel){
  const step=state.steps[state.index],code=CODES[step.proj],cfg=state.cfg
  let wakeLock=null;try{wakeLock=await navigator.wakeLock?.request('screen')}catch{}
  panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the contour atlas…`)
- const {map,contourReprojection:manager}=frost
+ const {contourReprojection:manager}=frost
  await sleep(300)
  if(!await waitAtlas(manager,code)){panel.progress('Atlas not ready, giving up');return}
  const P=await installProbe(frost,cfg)
- if(!state.meta){
-  let server={};try{server=await (await fetch('/bench-stats')).json()}catch{}
-  state.meta={device:navigator.userAgent,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],cores:navigator.hardwareConcurrency,app:server.rev,latency:server.latency,longTaskApi:P.longTaskApi,date:new Date().toISOString(),cfg}
- }
+ state.meta??=await meta(P,cfg)
+ await runPlaces(P,frost,state,step,panel)
+ wakeLock?.release?.().catch(()=>{})
+ state.index++
+ if(state.index<state.steps.length)return navigate(state)
+ state.active=false;state.done=true;writeState(state)
+ await finish(state,panel)
+}
+async function runPlaces(P,frost,state,step,panel){
+ const {contourReprojection:manager}=frost,cfg=state.cfg
  await P.settle(60000)
  await hook('step-start',{proj:step.proj,run:step.run})
  for(const place of cfg.places){
@@ -221,12 +251,19 @@ async function runStep(frost,state,panel){
   },60000)
   state.results.push({run:step.run,projection:'grieger',place:'norway',phases:[report]})
  }
- wakeLock?.release?.().catch(()=>{})
- state.index++
- if(state.index<state.steps.length)return navigate(state)
- state.active=false;state.done=true;writeState(state)
+}
+async function finish(state,panel){
  const data={meta:state.meta,results:state.results}
- let saved=null;try{saved=(await (await fetch('/bench-results',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).json()).saved}catch{}
+ let saved=null
+ if(HOSTED){
+  // One document per place and run (documents are limited to 256 KiB).
+  try{
+   const db=await globalThis.claude?.use?.('db')
+   if(db){const session=state.meta.date.replace(/[^0-9]/g,'').slice(0,14);let n=0
+    for(const result of state.results)await db.collection('benchRuns').doc(`${session}-${String(n++).padStart(3,'0')}`).set({session,meta:state.meta,result:JSON.parse(JSON.stringify(result))})
+    saved='this page (Claude can read them)'}
+  }catch(error){console.error('saving results',error)}
+ }else try{saved=(await (await fetch('/bench-results',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).json()).saved}catch{}
  globalThis.__benchResults=data
  await hook('done',data)
  panel.done(data,saved)
