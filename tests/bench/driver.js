@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',shots:params.get('shots')==='1',probe:params.get('probe')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -88,6 +88,48 @@ export async function start(frost){
 }
 
 // ------------------------------------------------------------------ probe
+let P_storageProbe=null
+// Storage probe (probe=1): what keeping computed terrain tiles in IndexedDB
+// would cost against computing them. Re-runs recorded steepness and sun jobs
+// one at a time (elevation already loaded), stores the PNGs in a scratch
+// database, reads each back in its own transaction, and decodes them.
+async function storageProbe(pool,jobs){
+ const out={},q=(v,p)=>{const s=v.slice().sort((a,b)=>a-b);return s.length?+s[Math.min(s.length-1,Math.floor(s.length*p))].toFixed(1):null},stat=v=>({n:v.length,p50:q(v,.5),p95:q(v,.95)})
+ const blobs=[]
+ for(const [kind,list] of Object.entries(jobs)){
+  const times=[],sizes=[],seen=new Set()
+  for(const job of list){
+   const key=JSON.stringify(job.payload);if(seen.has(key))continue;seen.add(key);if(seen.size>20)break
+   const t=performance.now()
+   try{const blob=await pool.submit({module:job.module,payload:job.payload,priority:'interactive',affinity:job.affinity}).promise;times.push(performance.now()-t);if(blob?.size){sizes.push(blob.size);blobs.push(blob)}}catch{}
+  }
+  out[kind]={computeMs:stat(times),bytes:stat(sizes)}
+ }
+ if(!blobs.length)return out
+ const NAME='frost-bench-probe'
+ const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
+ try{
+  await request(indexedDB.deleteDatabase(NAME)).catch(()=>{})
+  const open=indexedDB.open(NAME,1);open.onupgradeneeded=()=>open.result.createObjectStore('tiles')
+  const db=await request(open)
+  const done=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})
+  for(const form of ['blob','buffer']){
+   const values=form==='blob'?blobs:await Promise.all(blobs.map(b=>b.arrayBuffer()))
+   const write=[],read=[]
+   for(let i=0;i<values.length;i++){const t=performance.now(),tx=db.transaction('tiles','readwrite');tx.objectStore('tiles').put(values[i],form+i);await done(tx);write.push(performance.now()-t)}
+   for(let i=0;i<values.length;i++){const t=performance.now(),tx=db.transaction('tiles','readonly'),value=await request(tx.objectStore('tiles').get(form+i));read.push(performance.now()-t);if(!value)throw Error('missing')}
+   out['idb '+form]={writeMs:stat(write),readMs:stat(read)}
+  }
+  db.close();await request(indexedDB.deleteDatabase(NAME)).catch(()=>{})
+ }catch(error){out.idbError=String(error)}
+ const bitmap=[],img=[]
+ for(const blob of blobs){
+  let t=performance.now();try{(await createImageBitmap(blob)).close();bitmap.push(performance.now()-t)}catch{}
+  t=performance.now();const url=URL.createObjectURL(blob),image=new Image();image.src=url;try{await image.decode();img.push(performance.now()-t)}catch{}finally{URL.revokeObjectURL(url)}
+ }
+ out.decodeMs={createImageBitmap:stat(bitmap),img:stat(img)}
+ return out
+}
 async function installProbe({map,contourReprojection:manager,load},cfg){
  const names=performance.getEntriesByType('resource').map(e=>e.name),find=re=>names.find(n=>re.test(n))
  const [{default:ReprojTile},{default:Triangulation},{default:ImageTile},{default:TileState},{unByKey}]=await Promise.all(['ol/reproj/Tile.js','ol/reproj/Triangulation.js','ol/ImageTile.js','ol/TileState.js','ol/Observable.js'].map(load))
@@ -96,6 +138,12 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  // Progressive tiles on or off for this run (refreshable-reproj-tile.js).
  if(refreshModule.progressiveTiles)refreshModule.progressiveTiles.enabled=cfg.progressive!==false
  const progress=refreshModule.progressStats??{early:0}
+ // Terrain jobs (steepness, sun): recorded for the storage probe.
+ const poolURL=find(/workers\/pool\.js/),pool=poolURL?(await load(poolURL)).workerPool?.():null,jobs={}
+ if(pool){const submit=pool.submit.bind(pool);pool.submit=function(options){const job=submit(options),kind=/slope-job/.test(options.module)?'steepness':/winter-sun-job/.test(options.module)?'sun':null
+  if(kind){const list=jobs[kind]??=[];if(list.length<200)list.push({module:options.module,payload:options.payload,affinity:options.affinity})}
+  return job}}
+ P_storageProbe=()=>storageProbe(pool,jobs)
  const zero=()=>({reprojZ:{},imagesByZ:{},bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
  // Diagnostics of the final frame: which cells of a 32-wide grid are not
  // covered ('#' covered, '.' empty; rows joined by '/'), and (shots=1) a small
@@ -273,6 +321,7 @@ async function runHosted(frost,cfg,panel){
   P.jump(HOME)
   await runPlaces(P,frost,state,step,panel)
  }
+ if(cfg.probe&&P_storageProbe){panel.progress('Storage probe…');state.results.push({run:0,projection:'probe',place:'storage',phases:[],probe:await P_storageProbe()})}
  wakeLock?.release?.().catch(()=>{})
  await finish(state,panel)
 }
