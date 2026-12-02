@@ -64,3 +64,22 @@ test('edge scoring detects a steep strip with flat endpoint samples', () => {
  const score = makeEdgeScorer(corridor, terrain, PRESETS.crosscountry)
  assert.ok(score(0, 2).cost > score(0, 1).cost + score(1, 2).cost)
 })
+
+test('a route plans each leg with its own weights; crow-fly legs are straight with heights', async () => {
+ const {planRoute} = await import('../src/map/planner/route-job.js')
+ // A ridge across the middle leg's way, flat elsewhere at 100 m.
+ const heights = new Float32Array(256 * 256).fill(100)
+ const loadTile = async () => heights
+ const direct = {elevation: 0, track: 0, terrain: 0, traverse: false}
+ const points = [[7, 62], [7.01, 62], [7.02, 62]]
+ const result = await planRoute(points, [direct, PRESETS.hiking], {loadTile, cache: new Map()})
+ assert.deepEqual(result.failed, [false, false])
+ assert.ok(result.paths[0].length > 10, 'straight leg densified')
+ assert.ok(result.paths[0].every(([, lat]) => Math.abs(lat - 62) < 1e-6))
+ assert.ok(result.heights[0].every(h => h === 100))
+ assert.ok(result.heights[1].every(h => h === 100))
+ // Offline: a straight leg still succeeds, without heights.
+ const offline = await planRoute(points, direct, {loadTile: async () => { throw Error('offline') }, cache: new Map()})
+ assert.deepEqual(offline.failed, [false, false])
+ assert.ok(offline.heights.flat().every(h => h === null))
+})

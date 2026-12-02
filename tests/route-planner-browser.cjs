@@ -75,6 +75,37 @@ const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'data/ski-trek/planner-rou
  await page.evaluate(()=>document.querySelector('.route-planner-toolbar button[title=Done]').click());
  assert.ok(!(await page.evaluate(()=>window.__frost.planner.editing)));
  assert.equal(await page.$eval('.route-group-name',n=>n.textContent),'My routes');
+ // Segment costs: a third waypoint, then crow fly for the second segment only.
+ const mineId=(await state()).find(r=>!r.group).id;
+ await page.evaluate(id=>window.__frost.planner.edit(id),mineId);
+ await page.mouse.click(size[0]/2+200,size[1]/2-100);await page.waitForTimeout(300);
+ await page.evaluate(()=>{const s=document.querySelector('.route-scope select');s.value='1';s.dispatchEvent(new Event('change'))});
+ assert.equal(await page.evaluate(()=>window.__frost.planner.selectedLeg),1);
+ await page.evaluate(()=>document.querySelector('.route-presets button[title="Crow fly"]').click());
+ const costsOf=()=>page.evaluate(id=>window.__frost.planner.routes.get(id).legCosts.map(c=>c?.preset??null),mineId);
+ assert.deepEqual(await costsOf(),[null,'direct']);
+ assert.equal(await page.$eval('.route-presets button[title="Crow fly"]',b=>b.getAttribute('aria-pressed')),'true');
+ await page.waitForFunction(id=>!window.__frost.planner.isPending(window.__frost.planner.routes.get(id)),mineId,{timeout:20000});
+ // Terrain is blocked here: the terrain segment fails, the crow-fly one does not.
+ assert.deepEqual(await page.evaluate(id=>window.__frost.planner.routes.get(id).failed,mineId),[true,false]);
+ // The route's own costs stay; whole-route changes leave the segment alone.
+ await page.evaluate(()=>{const s=document.querySelector('.route-scope select');s.value='';s.dispatchEvent(new Event('change'))});
+ assert.equal(await page.$eval('.route-presets button[title="Hiking"]',b=>b.getAttribute('aria-pressed')),'true');
+ await page.evaluate(()=>document.querySelector('.route-presets button[title="Crosscountry"]').click());
+ assert.deepEqual(await page.evaluate(id=>{const r=window.__frost.planner.routes.get(id);return [r.preset,r.legCosts.map(c=>c?.preset??null)]},mineId),['crosscountry',[null,'direct']]);
+ // Shift-click on the first segment selects it.
+ const mid=await page.evaluate(id=>{const p=window.__frost.planner,r=p.routes.get(id),path=r.paths[0],c=path[Math.floor(path.length/2)];return p.map.getPixelFromCoordinate(p.project(c,p.drawCenter))},mineId);
+ await page.keyboard.down('Shift');await page.mouse.click(mid[0],mid[1]);await page.keyboard.up('Shift');await page.waitForTimeout(400);
+ assert.equal(await page.evaluate(()=>window.__frost.planner.selectedLeg),0);
+ assert.equal((await state()).find(r=>r.id===mineId).points.length,3,'selecting adds no waypoint');
+ // Splitting the crow-fly segment keeps its costs in both halves; undo restores.
+ await page.evaluate(id=>{const p=window.__frost.planner,r=p.routes.get(id),[a,b]=[r.points[1],r.points[2]];p.selectSegment(null);
+  const c=p.map.getPixelFromCoordinate(p.project([(a[0]+b[0])/2,(a[1]+b[1])/2],p.drawCenter));window.__mid=c},mineId);
+ const split=await page.evaluate(()=>window.__mid);await page.mouse.click(split[0],split[1]);await page.waitForTimeout(400);
+ assert.deepEqual(await costsOf(),[null,'direct','direct']);
+ await page.evaluate(()=>document.querySelector('.route-planner-toolbar button[title=Undo]').click());
+ assert.deepEqual(await costsOf(),[null,'direct']);
+ await page.evaluate(()=>document.querySelector('.route-planner-toolbar button[title=Done]').click());
  // An empty new route is discarded.
  await page.evaluate(()=>document.querySelector('.route-new').click());
  await page.evaluate(()=>document.querySelector('.route-planner-toolbar button[title=Done]').click());
@@ -99,6 +130,7 @@ const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'data/ski-trek/planner-rou
  await page.evaluate(()=>document.querySelector('.route-restore').click());
  await page.waitForFunction(n=>window.__frost.planner.routes.list().length===n,SEEDS.length+2);
  assert.ok((await names()).includes(lastName));
+ assert.deepEqual(await page.evaluate(()=>window.__frost.planner.routes.list().find(r=>!r.group).legCosts.map(c=>c?.preset??null)),[null,'direct'],'segment costs kept');
  assert.deepEqual(errors,[]);
  console.log('route planner browser test passed');
 }finally{await browser.close();server.close()}})().catch(error=>{console.error(error);process.exitCode=1});

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {RouteCollection, normalizeRoute, serializeRoute, reversedRoute, routeSummary, routesGPX, computeKey} from '../src/map/planner/routes.js'
+import {RouteCollection, normalizeRoute, serializeRoute, reversedRoute, routeSummary, routesGPX, routeKey, legWeights, insertWaypoint, removeWaypoint} from '../src/map/planner/routes.js'
 
 const weights = {elevation: 4, track: .9, terrain: .8, traverse: false}
 const computed = () => ({
@@ -11,7 +11,7 @@ const computed = () => ({
 
 test('saved routes keep their result only for the same waypoints and weights', () => {
  const route = normalizeRoute(computed())
- assert.equal(route.computedFor, computeKey(route.points, weights))
+ assert.equal(route.computedFor, routeKey(route))
  assert.equal(serializeRoute(route).paths, undefined, 'failed legs are computed again')
  route.failed = [false, false]
  const saved = serializeRoute(route)
@@ -38,7 +38,7 @@ test('reversing flips waypoints, paths, heights and failed legs', () => {
  assert.deepEqual(reversed.paths[0], [[7.02, 62.01], [7.01, 62]])
  assert.deepEqual(reversed.heights, [[100, 120], [120, 110, 100]])
  assert.deepEqual(reversed.failed, [true, false])
- assert.equal(reversed.computedFor, computeKey(reversed.points, weights))
+ assert.equal(reversed.computedFor, routeKey(reversed))
  assert.deepEqual(reversedRoute(reversed).paths, route.paths)
 })
 
@@ -89,4 +89,33 @@ test('summary: distance, ascent with a 3 m threshold, profile and GPX', () => {
  assert.match(gpx, /<name>A &amp; B<\/name><trkseg>/)
  assert.equal(gpx.match(/<trkpt/g).length, 4)
  assert.equal(gpx.match(/<rtept/g).length, 3)
+})
+
+const direct = {elevation: 0, track: 0, terrain: 0, traverse: false}
+test('segment costs follow their segments through waypoint edits', () => {
+ const own = {weights: direct, preset: 'direct'}
+ const route = normalizeRoute({points: [[0, 0], [1, 0], [2, 0], [3, 0]], weights, legCosts: [null, own, null]})
+ assert.deepEqual(legWeights(route), [weights, direct, weights])
+ // Splitting the segment: both halves keep its costs; appending uses the route's.
+ assert.deepEqual(insertWaypoint(route, 2, [1.5, 0]).legCosts, [null, own, own, null])
+ assert.deepEqual(insertWaypoint(route, 4, [4, 0]).legCosts, [null, own, null, null])
+ assert.deepEqual(insertWaypoint(route, 0, [-1, 0]).legCosts, [null, null, own, null])
+ assert.deepEqual(insertWaypoint({points: [], legCosts: []}, 0, [0, 0]).legCosts, [])
+ // Joining segments keeps the first's costs, or else the second's.
+ assert.deepEqual(removeWaypoint(route, 1).legCosts, [own, null])
+ assert.deepEqual(removeWaypoint(route, 2).legCosts, [null, own])
+ assert.deepEqual(removeWaypoint(route, 0).legCosts, [own, null])
+ assert.deepEqual(removeWaypoint(route, 3).legCosts, [null, own])
+ // Reversed, saved and restored with the route; part of the result's key.
+ assert.deepEqual(reversedRoute(route).legCosts, [null, own, null])
+ const moved = normalizeRoute({...route, legCosts: [own, null, null]})
+ assert.notEqual(routeKey(moved), routeKey(route))
+ assert.deepEqual(normalizeRoute(serializeRoute(route)).legCosts, [null, own, null])
+ assert.equal(serializeRoute(normalizeRoute({points: route.points, weights})).legCosts, undefined)
+ const routes = new RouteCollection([route])
+ const types = []
+ routes.subscribe(({type}) => types.push(type))
+ routes.update(route.id, {legCosts: [null, null, own]})
+ assert.deepEqual(types, ['geometry'])
+ assert.deepEqual(routes.duplicate(route.id).legCosts, [null, null, own])
 })

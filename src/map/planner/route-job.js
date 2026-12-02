@@ -5,6 +5,7 @@
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=tile-owners-v1'
 import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-routing-v2'
+import {isDirect} from './cost.js?v=route-collection-v1'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-routing-v2'
 
 const legs = new Map()
@@ -103,12 +104,31 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile) {
  })}
 }
 
-/** Plans `points` with `weights`: per leg the path, its heights (null when
- * unknown) and whether the terrain route failed (then the path is direct).
+// A straight (crow fly) leg: the geodesic, about every 25 m, with heights
+// where the elevation tiles have them.
+async function straightLeg(a, b, cancelled, loadTile) {
+ const length = directLeg(a, b, 1).length
+ const steps = Math.max(1, Math.min(400, Math.ceil(length / 25)))
+ const points = directLeg(a, b, steps).points
+ let field = null
+ try {
+  field = await terrain({nodes: points, spacing: length / steps, start: 0, end: points.length - 1}, cancelled, loadTile)
+ } catch (error) { if (error?.name === 'AbortError') throw error }
+ return {points, heights: points.map((_, i) => {
+  const height = field?.heights[i]
+  return Number.isFinite(height) ? Math.round(height * 10) / 10 : null
+ })}
+}
+
+/** Plans `points` with `weights` (one set, or one per leg): per leg the
+ * path, its heights (null when unknown) and whether the terrain route failed
+ * (then the path is direct). Crow-fly legs are straight and never fail.
  * `loadTile(z, x, y)` resolves to a Terrarium tile's heights. */
 export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs} = {}) {
  const paths = [], heights = [], failed = []
+ const weightsOf = Array.isArray(weights) ? i => weights[i] : () => weights
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
+  const weights = weightsOf(i), straight = isDirect(weights)
   let a = points[i], b = points[i + 1]
   // Solve each pair in a stable direction so reversing the waypoints also
   // reverses the chosen path, even when the grid has multiple equal optima.
@@ -119,12 +139,14 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
   let result = cache.get(key)
   if (!result) {
    if (direct.length < 1) result = {points: direct.points, heights: direct.points.map(() => null)}
+   else if (straight) result = await straightLeg(a, b, cancelled, loadTile)
    else {
     try {
      result = await solveTerrainLeg(a, b, weights, cancelled, loadTile)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
-   if (result && !cancelled()) {
+   // A straight leg without any heights (offline) is tried again next time.
+   if (result && !cancelled() && !(straight && result.heights.every(h => h === null))) {
     cache.set(key, result)
     if (cache.size > 64) cache.delete(cache.keys().next().value)
    }

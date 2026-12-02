@@ -1,6 +1,7 @@
 // The planner's routes as plain data, independent of the map: each route has
-// waypoints, cost weights, a style, and the result last computed for them
-// (paths, heights and failed legs per leg, valid while `computedFor` matches).
+// waypoints, cost weights (the route's, and optionally its own per segment in
+// `legCosts`), a style, and the result last computed for them (paths, heights
+// and failed legs per leg, valid while `computedFor` matches).
 // RouteCollection holds them in order and reports every change.
 import {groundDistance} from './routing.js?v=terrain-routing-v2'
 
@@ -10,7 +11,40 @@ export const WIDTHS = [2, 3, 4, 6]
 
 const round = value => Math.round(value * 1e6) / 1e6
 const copyPoints = points => points.map(point => [point[0], point[1]])
-export const computeKey = (points, weights) => JSON.stringify([points, weights])
+const copyCost = cost => cost && typeof cost === 'object' && cost.weights && typeof cost.weights === 'object'
+ ? {weights: {...cost.weights}, preset: typeof cost.preset === 'string' ? cost.preset : null} : null
+
+/** Per leg: its own costs ({weights, preset}) or null for the route's. */
+export function legCosts(route) {
+ return Array.from({length: Math.max(0, route.points.length - 1)}, (_, i) => route.legCosts?.[i] ?? null)
+}
+/** The weights each leg is computed with. */
+export function legWeights(route) {
+ return legCosts(route).map(cost => cost?.weights ?? route.weights)
+}
+/** Identifies a computed result: the waypoints and each leg's weights. */
+export const routeKey = route => JSON.stringify([route.points, legWeights(route)])
+export const hasLegCosts = route => legCosts(route).some(Boolean)
+
+/** Waypoint edits that keep segment costs with their segments: an inserted
+ * waypoint splits its segment (both halves keep its costs); removing one
+ * joins two segments, keeping the first's costs (or else the second's);
+ * a waypoint added at the end starts a segment with the route's costs. */
+export function insertWaypoint(route, index, point) {
+ const points = route.points.slice(), costs = legCosts(route)
+ points.splice(index, 0, point)
+ if (index > 0 && index < route.points.length) costs.splice(index - 1, 0, costs[index - 1])
+ else if (index === 0 && route.points.length) costs.unshift(null)
+ else if (route.points.length) costs.push(null)
+ return {points, legCosts: costs}
+}
+export function removeWaypoint(route, index) {
+ const points = route.points.filter((_, i) => i !== index), costs = legCosts(route)
+ if (index === 0) costs.shift()
+ else if (index === route.points.length - 1) costs.pop()
+ else costs.splice(index - 1, 2, costs[index - 1] ?? costs[index])
+ return {points, legCosts: costs}
+}
 
 let counter = 0
 export function newRouteId() {
@@ -28,6 +62,7 @@ export function normalizeRoute(data, index = 0) {
   points,
   weights: data.weights && typeof data.weights === 'object' ? {...data.weights} : null,
   preset: typeof data.preset === 'string' ? data.preset : null,
+  legCosts: Array.from({length: Math.max(0, points.length - 1)}, (_, i) => copyCost(data.legCosts?.[i])),
   style: {
    color: /^#[0-9a-f]{6}$/i.test(style.color) ? style.color : ROUTE_COLORS[index % ROUTE_COLORS.length],
    width: WIDTHS.includes(style.width) ? style.width : 3,
@@ -42,7 +77,7 @@ export function normalizeRoute(data, index = 0) {
    ? data.heights.map((list, i) => Array.isArray(list) && list.length === data.paths[i].length ? list.slice() : data.paths[i].map(() => null))
    : data.paths.map(path => path.map(() => null))
   route.failed = Array.isArray(data.failed) ? data.paths.map((_, i) => Boolean(data.failed[i])) : data.paths.map(() => false)
-  route.computedFor = route.weights ? computeKey(route.points, route.weights) : null
+  route.computedFor = route.weights ? routeKey(route) : null
  }
  return route
 }
@@ -54,7 +89,8 @@ export function serializeRoute(route, {results = true, failed = false} = {}) {
   id: route.id, name: route.name, group: route.group, points: route.points.map(p => p.map(round)),
   weights: route.weights, preset: route.preset, style: {...route.style}, visible: route.visible,
  }
- if (results && route.paths && (failed || !route.failed?.some(Boolean)) && route.computedFor === computeKey(route.points, route.weights)) {
+ if (hasLegCosts(route)) data.legCosts = legCosts(route).map(copyCost)
+ if (results && route.paths && (failed || !route.failed?.some(Boolean)) && route.computedFor === routeKey(route)) {
   data.paths = route.paths.map(path => path.map(p => p.map(round)))
   data.heights = route.heights
   data.failed = route.failed
@@ -70,8 +106,10 @@ export function reversedRoute(route) {
   next.paths = flip(route.paths).map(flip)
   next.heights = route.heights ? flip(route.heights).map(flip) : null
   next.failed = route.failed ? flip(route.failed) : null
-  next.computedFor = route.computedFor === computeKey(route.points, route.weights) ? computeKey(next.points, route.weights) : null
+  next.computedFor = null
  }
+ next.legCosts = flip(legCosts(route))
+ if (route.paths && route.computedFor === routeKey(route)) next.computedFor = routeKey(next)
  return next
 }
 
@@ -178,7 +216,7 @@ export class RouteCollection {
   const route = this.get(id)
   if (!route) return null
   Object.assign(route, changes)
-  this.emit(changes.points || changes.weights ? 'geometry' : 'update', id)
+  this.emit(changes.points || changes.weights || changes.legCosts ? 'geometry' : 'update', id)
   return route
  }
  rename(id, name) {
