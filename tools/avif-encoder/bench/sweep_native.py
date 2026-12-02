@@ -28,7 +28,6 @@ VARIANTS = {
   'aq1': dict(aq_mode=1), 'aq2': dict(aq_mode=2),
   'tune-psnr': dict(tune=0),
   'cdef-on': dict(cdef=1), 'cdef-off': dict(cdef=0),
-  'qm': dict(qm=1),
   'identity': dict(matrix=0), 'bt709': dict(matrix=1),
   '420': dict(subsample=1),
   'psnr+cdef': dict(tune=0, cdef=1),

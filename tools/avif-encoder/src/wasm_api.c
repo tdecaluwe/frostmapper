@@ -15,7 +15,7 @@ EXPORT long fm_encode(const uint8_t *rgba, int w, int h, const int *o, int n, lo
   fmavif_params p; fmavif_default_params(&p);
   int *f[] = {&p.quality, &p.alpha_quality, &p.speed, &p.matrix, &p.subsample, &p.tune_screen,
               &p.intrabc, &p.palette, &p.sharpness, &p.deltaq_mode, &p.chroma_deltaq, &p.aq_mode,
-              &p.tune, &p.cdef, &p.qm, &p.keep_ratio};
+              &p.tune, &p.cdef, &p.keep_ratio};
   for (int i = 0; i < n && i < (int)(sizeof f / sizeof *f); i++) *f[i] = o[i];
   last_out = NULL;
   return fmavif_encode(rgba, w, h, &p, original, &last_out);

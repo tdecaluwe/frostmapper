@@ -36,7 +36,6 @@ void fmavif_default_params(fmavif_params *p) {
   p->aq_mode = -1;
   p->tune = 1; // AOM_TUNE_SSIM, libavif's default
   p->cdef = -1;
-  p->qm = -1;
   p->keep_ratio = 0;
 }
 
@@ -172,7 +171,6 @@ static int encode_plane_set(aom_image_t *img, int w, int h, int mono, int subsam
     if (p->aq_mode >= 0) CTL(AV1E_SET_AQ_MODE, p->aq_mode);
     if (p->tune >= 0) CTL(AOME_SET_TUNING, p->tune);
     if (p->cdef >= 0) CTL(AV1E_SET_ENABLE_CDEF, p->cdef);
-    if (p->qm >= 0) CTL(AV1E_SET_ENABLE_QM, p->qm);
   }
 #undef CTL
   if (aom_codec_encode(&ctx, img, 0, 1, AOM_EFLAG_FORCE_KF)) { FMLOG("encode failed: %s", aom_codec_error_detail(&ctx)); goto fail; }

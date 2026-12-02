@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
     if (sscanf(argv[i], "%63[^=]=%d", k, &v) != 2) return 2;
 #define F(name) if (!strcmp(k, #name)) { p.name = v; continue; }
     F(quality) F(alpha_quality) F(speed) F(matrix) F(subsample) F(tune_screen) F(intrabc)
-    F(palette) F(sharpness) F(deltaq_mode) F(chroma_deltaq) F(aq_mode) F(tune) F(cdef) F(qm)
+    F(palette) F(sharpness) F(deltaq_mode) F(chroma_deltaq) F(aq_mode) F(tune) F(cdef)
     F(keep_ratio)
     fprintf(stderr, "unknown option %s\n", k); return 2;
   }

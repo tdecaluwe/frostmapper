@@ -5,20 +5,22 @@
 //                                   {full: new URL('fmavif-full.wasm', import.meta.url)})
 //   const avif = await enc.encodeTile(imageData.data, {quality: 75})   // Uint8Array | null
 //
-// fmavif.wasm is the profile-split primary module: it holds every function the
-// shipped presets execute. If an unusual option reaches a function that was
-// split out, the call throws NeedsFull internally; the encoder then fetches
-// `full` (the unsplit module, loaded only in that case) and retries.
+// fmavif.wasm is the lean primary module: profile-split (only functions the shipped
+// presets execute) and with the encoder-decision neural-net tables of libaom's
+// slower speeds zeroed (see ../README.md). It is valid only for the options in
+// `leanOk` below (speed 7 with screen tuning, as in the presets). Anything else is
+// routed to `full`, the unmodified module, which is fetched on first use; if a
+// lean call still reaches a split-out function it throws NeedsFull internally and
+// the encoder retries on `full`.
 //
 // encodeTile returns null when `keepRatio` is set and the AVIF would not be at
 // least that much smaller than `originalBytes` (keep the original file).
 
 const OPTION_NAMES = ['quality', 'alphaQuality', 'speed', 'matrix', 'subsample', 'tuneScreen',
-  'intrabc', 'palette', 'sharpness', 'deltaqMode', 'chromaDeltaq', 'aqMode', 'tune', 'cdef', 'qm',
-  'keepRatio']
+  'intrabc', 'palette', 'sharpness', 'deltaqMode', 'chromaDeltaq', 'aqMode', 'tune', 'cdef', 'keepRatio']
 const DEFAULTS = {quality: 75, alphaQuality: 100, speed: 7, matrix: 6, subsample: 0, tuneScreen: 1,
   intrabc: 0, palette: -1, sharpness: 0, deltaqMode: -1, chromaDeltaq: -1, aqMode: -1, tune: 1,
-  cdef: -1, qm: -1, keepRatio: 0}
+  cdef: -1, keepRatio: 0}
 
 async function compile(source) {
   if (source instanceof WebAssembly.Module) return source
@@ -30,6 +32,10 @@ async function compile(source) {
 }
 
 class NeedsFull extends Error {}
+
+// Options the lean module was verified for (byte-identical to the full module on the corpus).
+const leanOk = o => o.speed === 7 && o.tuneScreen === 1 && !o.intrabc && o.palette < 0 && !o.sharpness &&
+  o.deltaqMode < 0 && o.chromaDeltaq < 0 && o.aqMode < 0
 
 function instantiate(module) {
   let memory
@@ -66,6 +72,12 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
   let module = await compile(source)
   let x = instantiate(module)
   let fullLoaded = false
+  const useFull = async () => {
+    if (fullLoaded) return
+    fullLoaded = true
+    module = await compile(full)
+    x = instantiate(module)
+  }
   const uniform = new Map() // RGBA colour of a uniform tile -> encoded bytes (deterministic)
   return {
     get module() { return module },
@@ -73,6 +85,7 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
     async encodeTile(rgba, options = {}) {
       const {width = 256, height = 256, originalBytes = 0} = options
       const opts = OPTION_NAMES.map(k => options[k] ?? DEFAULTS[k])
+      if (full && !fullLoaded && !leanOk({...DEFAULTS, ...options})) await useFull()
       if (rgba.length !== width * height * 4) throw new Error('fmavif: bad pixel buffer size')
       const px = new Uint32Array(rgba.buffer, rgba.byteOffset, width * height)
       let same = true
@@ -92,9 +105,7 @@ export async function createEncoder(source = new URL('fmavif.wasm', import.meta.
         x.fm_release()
       } catch (e) {
         if (e instanceof NeedsFull && full && !fullLoaded) {
-          fullLoaded = true
-          module = await compile(full)
-          x = instantiate(module)
+          await useFull()
           return this.encodeTile(rgba, options)
         }
         x = instantiate(module) // a trap leaves the instance unusable

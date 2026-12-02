@@ -26,7 +26,6 @@ typedef struct fmavif_params {
   int aq_mode;        // -1 default, else AV1E_SET_AQ_MODE
   int tune;           // AOME_SET_TUNING: 0 psnr, 1 ssim (default, as libavif), -1 libaom default
   int cdef;           // -1 default, else AV1E_SET_ENABLE_CDEF
-  int qm;             // -1 default, else enable quant matrices (AV1E_SET_ENABLE_QM)
   int keep_ratio;     // 0 = always return AVIF; else return 0 (keep original)
                       // unless AVIF <= original_bytes * keep_ratio / 100
 } fmavif_params;

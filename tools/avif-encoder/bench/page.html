@@ -6,6 +6,7 @@
 // result with createImageBitmap, and PUTs both back to the local server.
 const params = new URLSearchParams(location.search)
 const wasm = params.get('wasm') || '/tools/avif-encoder/dist/fmavif.wasm'
+const full = params.get('full') || '/tools/avif-encoder/dist/fmavif-full.wasm'
 const worker = new Worker('/tools/avif-encoder/src/worker.js', {type: 'module'})
 let nextId = 1; const pending = new Map()
 worker.onmessage = ({data}) => pending.get(data.id)?.(data)
@@ -14,7 +15,7 @@ const put = (path, bytes) => fetch('/put/' + path, {method: 'PUT', body: bytes})
 
 window.run = async tasks => {
   const t0 = performance.now()
-  const init = await call({type: 'init', wasm: await (await fetch(wasm)).arrayBuffer()})
+  const init = await call({type: 'init', wasm: await (await fetch(wasm)).arrayBuffer(), full: await (await fetch(full)).arrayBuffer()})
   const initMs = performance.now() - t0
   const results = []
   for (const t of tasks) {

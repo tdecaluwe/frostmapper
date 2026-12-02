@@ -25,10 +25,10 @@ forest, glacier, plus coverage-edge/sea tiles). Raw numbers: `results/browser-*-
 
 | Provider (preset) | Size, whole set | Tiles kept as original | Median / p90 / max ms | Worst PSNR | Line ΔE00 | Ringing | Stray texture |
 |---|---|---|---|---|---|---|---|
-| Kartverket (q75) | **21.8%** | 12/156 (empty tiles) | 45 / 70 / 153 | 39.4 dB | 1.56 | 0.106 | 0.006% |
-| IGN (q75) | **25.8%** | 0/132 | 43 / 67 / 151 | 38.4 dB | 1.76 | 0.162 | 0.008% |
-| OpenTopoMap (q65) | **72.5%** (63.5% on the tiles that were encoded) | 23/88 | 43 / 68 / 162 | 36.5 dB | 1.79 | 0.279 | 0.054% |
-| swisstopo JPEG (q65, keepRatio 75) | **75.0%** (67.1% on encoded) | 26/144 | 60 / 77 / 155 | 37.0 dB | 1.65 | −0.16 | 0.015% |
+| Kartverket (q75) | **21.8%** | 12/156 (empty tiles) | 45 / 72 / 154 | 39.4 dB | 1.56 | 0.106 | 0.006% |
+| IGN (q75) | **25.8%** | 0/132 | 43 / 70 / 138 | 38.4 dB | 1.76 | 0.162 | 0.008% |
+| OpenTopoMap (q65) | **72.5%** (63.5% on the tiles that were encoded) | 23/88 | 50 / 79 / 156 | 36.5 dB | 1.79 | 0.279 | 0.054% |
+| swisstopo JPEG (q65, keepRatio 75) | **75.0%** (67.1% on encoded) | 26/144 | 59 / 79 / 157 | 37.0 dB | 1.65 | −0.16 | 0.015% |
 
 * Decode: median 4 ms/tile (`createImageBitmap`, no WASM decoder needed).
 * Per terrain (size / original): Kartverket glacier 15.9%, mountain 17.1%, forest 20.7%, coast 24.4%,
@@ -56,8 +56,9 @@ bytes (`results/sweep-*.txt`, `results/combo/*.txt`). Baseline = the avifenc lin
 * **New wins at equal size, on all four providers**: `enable-cdef=1` (Kartverket ringing 0.175 → 0.129,
   stray 0.0146 → 0.0099) and `tune=psnr` instead of libavif's default SSIM (Kartverket line ΔE
   1.84 → 1.66). Together: ringing 0.119, line ΔE 1.66, same bytes, same speed. That is the shipped preset.
-* Speed 6 on top gives ringing 0.071 / stray 0.0036 but takes ~2× the time (≈85 ms median in WASM, over
-  the 80 ms target); available as `PRESETS.clean`. Speed 5 is ~5× slower.
+* Speed 6 on top gives ringing 0.071 / stray 0.0036 (Chromium, Kartverket: ringing 0.074, line ΔE 1.44,
+  22.4%) but takes 2.6× the time: **117 ms median, 205 ms p90**, over the targets. Available as
+  `PRESETS.clean`, served by the full module. Speed 5 is ~5× slower.
 * Sharpness 1–3 and quant matrices were worse or neutral.
 
 ### Crop sheets
@@ -80,30 +81,49 @@ softer than the JPEG and visibly has less mosquito noise around text.
 * The keep rule (`keepRatio`, percent) applies to every provider: `null` is returned when the AVIF is not
   at most that percent of `originalBytes`.
 
-## Size of the deliverable (target ≤ ~400 KB gzipped: **not met**)
+## Size of the deliverable (target ≤ ~400 KB gzipped: **424 KB, ~6% over**)
 
 | File | Raw | gzip -9 | brotli |
 |---|---|---|---|
-| `dist/fmavif.wasm` (primary) | 1.72 MB | **682 KB** | 574 KB |
-| JS glue (`fmavif.js`, `worker.js`, `presets.js`) | 8.4 KB | 3.3 KB | |
-| `dist/fmavif-full.wasm` (lazy fallback only) | 2.80 MB | 1.00 MB | 812 KB |
+| `dist/fmavif.wasm` (lean module) | 1.39 MB | **420 KB** | 344 KB |
+| JS glue (`fmavif.js`, `worker.js`, `presets.js`) | 9 KB | 3.6 KB | |
+| `dist/fmavif-full.wasm` (fallback, fetched only for other options) | 2.60 MB | 937 KB | 761 KB |
 
-The primary module holds every function the shipped presets execute (found by profiling the whole
-corpus, then `wasm-split`); an option that reaches anything else throws internally and the encoder
-fetches the full module once and retries (tested). What dominates the primary: code 318 KB gz
-(libaom's forward/inverse transform code ≈ 275 KB raw, encoder core, partition search) and **data
-353 KB gz** (default probability tables, quantizer matrices ≈ 200 KB raw, partition CNN weights).
-Things that did not help: `-O3` (bigger and slower than `-Oz`), `wasm-opt` (emcc already runs it),
-full LTO (−2%), `CONFIG_REALTIME_ONLY` (smaller, but changes all-intra behaviour: files 36% larger,
-so rejected). Ways to get lower, none tried: drop the quantizer-matrix and CNN tables with a libaom
-patch (~15%), or write a purpose-built intra encoder instead of using libaom.
+Lean module = code 281 KB gz + data 130 KB gz. How it got there (all steps verified byte-identical
+to the unmodified build on the 520-tile corpus, which is the acceptance test for every step):
+
+1. `-Oz` instead of `-O3`: smaller *and* faster here (50 vs 60 ms).
+2. `CONFIG_QUANT_MATRIX=0` (libaom's own switch; we never use quantizer matrices): −63 KB gz.
+3. `wasm-split` on an execution profile of the shipped presets over the whole corpus: the functions
+   they never run go to a secondary module that is not shipped (−300 KB gz on the code side).
+4. **Zeroing 172 KB of neural-net weights and thresholds** (`src/lean-tables.txt`: partition-pruning,
+   tx-type/tx-split pruning and the intra CNN) in the linked binary. At speed 7 these are not read,
+   so the output is unchanged; zeros gzip to nothing (−160 KB gz). Chosen per symbol by trial
+   (203 of 225 candidate tables were individually zeroable; 22 were needed), then restricted by
+   hand to tables that can only steer *encoder decisions*. Tables that feed entropy coding (CDF
+   defaults, scan orders, `default_nmv_context`, …) are never touched: a zeroed table read on an
+   untested path would otherwise produce an undecodable stream. For the NN tables the worst case is a
+   different, still valid, encode.
+
+**Consequence:** the lean module is only valid for speed 7 with screen tuning (the presets). `fmavif.js`
+routes every other option set (speed ≠ 7, no screen tuning, IntraBC, palette, sharpness, delta-q, AQ) to
+the unmodified full module, loaded on first use; a lean call that reaches a split-out function throws
+internally and is retried on the full module (tested). The loader sends `PRESETS.clean` (speed 6) there.
+
+Tried and rejected: `-O3` (bigger, slower), `wasm-opt` on top of emcc (nothing), full LTO (−2%),
+`CONFIG_REALTIME_ONLY` (smaller, but changes all-intra behaviour: files 36% larger), zeroing whole
+source files (breaks pointer tables), zeroing entropy/scan tables (fails by design, see above).
+What is left: code 281 KB gz (libaom's transform code ≈ 275 KB raw, encoder core, partition search),
+data 130 KB gz (CDF defaults, scan orders, remaining tables). Getting under 400 KB total would need
+~25 KB more; candidates not tried: a narrower transform set (changes output), dropping `film_grain`
+and `restoration` code paths with source patches, or a purpose-built intra encoder.
 
 ## Build and reproduce
 
 ```
 tools/avif-encoder/build.sh native            # emsdk 4.0.10 + libaom 3.15.3 (sha256-pinned) -> dist/fmavif-full.wasm
 python3 tools/avif-encoder/bench/fetch_tiles.py   # ~520 tiles, polite, cached in .cache/ (gitignored)
-tools/avif-encoder/profile_split.sh           # -> dist/fmavif.wasm
+tools/avif-encoder/profile_split.sh           # zero tables + split -> dist/fmavif.wasm (needs the tile cache)
 python3 bench/sweep_native.py --provider kartverket
 python3 bench/browser_bench.py --provider kartverket --tag presets   # Chromium via Playwright
 node bench/parity.mjs OUT && python3 bench/parity.py OUT && python3 bench/test_correctness.py OUT
@@ -124,6 +144,8 @@ full module, plus native: all identical).
 
 ## Bugs found on the way
 
+* Zeroing `default_nmv_context` changed output on 2 of 260 tiles (rarely read): found by comparing
+  the combined set with the single-table trials, bisected, and excluded.
 * Emscripten's default 64 KB stack overflowed in libaom's good-quality paths (speed ≤ 6), corrupting
   memory; the link now uses `-sSTACK_SIZE=1MB`.
 * Cached uniform-tile results were transferred out of the worker and detached; the cache now stores copies.

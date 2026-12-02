@@ -11,7 +11,7 @@ let n = 0
 for (const f of fs.readdirSync(dir)) {
   const provider = f.split('_')[0]
   const px = new Uint8Array(fs.readFileSync(dir + f))
-  for (const preset of new Set([provider, 'clean'])) {
+  for (const preset of [provider]) { // the lean module only has to cover the speed-7 presets
     await enc.encodeTile(px, {...PRESETS[preset], originalBytes: 0}); n++
   }
 }
