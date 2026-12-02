@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=responsive-v7'
+import {attachNavigation} from './map/controls/navigation.js?v=mapterhorn-v2'
 import './map/projections/index.js?v=antarctica-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -59,12 +59,12 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-collection-v3'
+import {RoutePlanner} from './map/planner/editor.js?v=mapterhorn-v2'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=responsive-v7'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=mapterhorn-v2'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=responsive-v7'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=mapterhorn-v2'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 

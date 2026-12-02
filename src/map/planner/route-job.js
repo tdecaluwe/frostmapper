@@ -3,7 +3,7 @@
 // usually land on the worker holding the cache. Elevation tiles come from the
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=tile-owners-v1'
+import {elevation} from '../terrain/elevation.js?v=mapterhorn-v2'
 import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=terrain-routing-v2'
 import {isDirect} from './cost.js?v=route-collection-v1'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=terrain-routing-v2'

@@ -1,5 +1,5 @@
-import {createElevationLoader} from './elevation.js?v=tile-owners-v1'
-import {elevationTiles} from './elevation-level.js?v=responsive-v7'
+import {createElevationLoader} from './elevation.js?v=mapterhorn-v2'
+import {elevationTiles} from './elevation-level.js?v=mapterhorn-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {EARTH_RADIUS} from './winter-sun.js?v=seasonal-sun-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-detail-v1'
@@ -16,7 +16,7 @@ const shaderUrl = new URL('./seasonal-horizon.wgsl?v=seasonal-inspect-v1', impor
 // Elevation from the shared level (elevation-level.js), decoded here.
 // The seasonal layer owns the tiles it uses (its storage id).
 const OWNER = 'Dark-season sun loss'
-const elevation = createElevationLoader({cacheSize:64,maxConcurrent:8,fetchPng:(z,x,y)=>elevationTiles(workerPool()).png(z,x,y,{owner:OWNER})})
+const elevation = createElevationLoader({cacheSize:64,maxConcurrent:8,fetchSource:(z,x,y)=>elevationTiles(workerPool()).source(z,x,y,{owner:OWNER})})
 const wrap = (value, period) => ((value % period) + period) % period
 
 export class WebGpuUnavailable extends Error {}

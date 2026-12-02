@@ -1,4 +1,4 @@
-import {tileProvider} from './tile-providers.js?v=offline-v4'
+import {tileProvider} from './tile-providers.js?v=mapterhorn-v2'
 
 // What a map layer offers offline: its tile grid and projection, the URL of
 // each tile, the provider policy for its host, and what restricts its tiles:

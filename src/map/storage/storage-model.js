@@ -1,9 +1,9 @@
 import {layerStorageDefinitions,storageLayers} from './layers.js?v=tile-owners-v1'
-import {layerTiles} from '../../offline/layer-tiles.js?v=offline-v4'
+import {layerTiles} from '../../offline/layer-tiles.js?v=mapterhorn-v2'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'
 import {TileStore} from '../../offline/tile-store.js?v=offline-v4'
-import {TileJobs} from '../../offline/tile-jobs.js?v=tags-aligned-v1'
+import {TileJobs} from '../../offline/tile-jobs.js?v=mapterhorn-v2'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //

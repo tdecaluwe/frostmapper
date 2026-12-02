@@ -101,6 +101,8 @@ export class TileJobs extends EventTarget{
     // it is paid for afterwards: the host's average rate holds either way.
     if(fromCache)bucket.charge()
     if(response.status===429||response.status===503){bucket.pause(retryAfterMs(response.headers.get('Retry-After'))??30000);continue}
+    // A store that accepts it records a tile the server does not have.
+    if(response.status===404&&store.acceptsMissing){await store.put(url,null,null,coord);return true}
     if(!response.ok)return false
     await store.put(url,await response.blob(),response.headers.get('Content-Type'),coord)
     return true

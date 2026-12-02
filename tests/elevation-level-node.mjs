@@ -1,8 +1,11 @@
 // The shared elevation level (src/map/terrain/elevation-level.js): one
 // download per tile however many ask, stored tiles reused by a new session,
-// downloads capped, failures not stored, and pool jobs served by request.
+// missing tiles served by their nearest ancestor, downloads capped, failures
+// not stored, pool jobs served by request, and elevation tiles extracted
+// from (or interpolated in) source tiles.
 import assert from 'node:assert/strict'
 import {ElevationTiles,elevationTiles} from '../src/map/terrain/elevation-level.js'
+import {elevationFromSource,elevationTilesOf,sourceKeyOf} from '../src/map/terrain/elevation.js'
 import {IndexedDBStore} from '../src/tiles/stores.js'
 import {graphStorage} from '../src/tiles/graph.js'
 import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
@@ -10,37 +13,47 @@ import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const tests=[]
 async function test(name,fn){await fn();tests.push(name)}
-// A Terrarium server: 1 KB per tile, counting requests and concurrency.
-function server({fail=()=>false,delay=10}={}){
+// A Mapterhorn server: 1 KB per tile, counting requests and concurrency;
+// tiles for which `missing(key)` holds answer 404.
+function server({fail=()=>false,missing=()=>false,delay=10}={}){
  const state={requests:[],active:0,peak:0}
  state.fetch=async url=>{
-  const key=url.match(/terrarium\/(\d+\/\d+\/\d+)\.png/)[1];state.requests.push(key)
+  const key=url.match(/tiles\.mapterhorn\.com\/(\d+\/\d+\/\d+)\.webp/)[1];state.requests.push(key)
   state.active++;state.peak=Math.max(state.peak,state.active);await sleep(delay);state.active--
   if(fail(key))return new Response('',{status:503})
+  if(missing(key))return new Response('',{status:404})
   return new Response(new Uint8Array(1024).fill(key.length))
  }
  return state
 }
-const store=factory=>new IndexedDBStore({database:'terrain',prefix:'elevation',implementation:factory,keyRange:MemoryKeyRange})
+const store=factory=>new IndexedDBStore({database:'terrain',prefix:'mapterhorn',implementation:factory,keyRange:MemoryKeyRange})
 
-await test('one download per tile, whoever asks; x wraps and y clamps',async()=>{
+await test('one download per source tile, whoever asks; quarters share it; x wraps and y clamps',async()=>{
  const s=server(),level=new ElevationTiles({fetchImpl:s.fetch})
- const tiles=await Promise.all([level.png(3,1,2),level.png(3,1,2),level.png(3,9,2),level.png(3,1,2)])
- assert.deepEqual(s.requests,['3/1/2']);assert.equal(tiles[0].byteLength,1024)
- await level.png(3,-1,-5);assert.deepEqual(s.requests,['3/1/2','3/7/0'])
+ const tiles=await Promise.all([level.source(3,1,2),level.source(3,0,3),level.source(3,9,2),level.source(3,1,2)])
+ assert.deepEqual(s.requests,['2/0/1']);assert.equal(tiles[0].png.byteLength,1024);assert.equal(tiles[0].key,'2/0/1')
+ await level.source(3,-1,-5);assert.deepEqual(s.requests,['2/0/1','2/3/0'])
+ assert.equal((await level.source(0,0,0)).key,'0/0/0')
+})
+await test('a missing tile falls back to its nearest ancestor, remembered without a request',async()=>{
+ const factory=memoryIndexedDB(),s=server({missing:key=>Number(key.split('/')[0])>=12})
+ const first=await new ElevationTiles({store:store(factory),fetchImpl:s.fetch}).source(15,100,200)
+ assert.equal(first.key,'11/6/12');assert.deepEqual(s.requests,['14/50/100','13/25/50','12/12/25','11/6/12'])
+ const later=await new ElevationTiles({store:store(factory),fetchImpl:s.fetch}).source(15,101,201)
+ assert.equal(later.key,'11/6/12');assert.equal(s.requests.length,4,'stored 404s and ancestor')
 })
 await test('stored tiles are reused by a new session; failures are not stored',async()=>{
- const factory=memoryIndexedDB(),s=server({fail:key=>key==='5/0/0'})
- await new ElevationTiles({store:store(factory),fetchImpl:s.fetch}).png(5,3,4)
- await assert.rejects(new ElevationTiles({store:store(factory),fetchImpl:s.fetch}).png(5,0,0),/503/)
+ const factory=memoryIndexedDB(),s=server({fail:key=>key==='4/0/0'})
+ await new ElevationTiles({store:store(factory),fetchImpl:s.fetch}).source(5,3,4)
+ await assert.rejects(new ElevationTiles({store:store(factory),fetchImpl:s.fetch}).source(5,0,0),/503/)
  const later=new ElevationTiles({store:store(factory),fetchImpl:s.fetch})
- assert.equal((await later.png(5,3,4)).byteLength,1024)
- assert.deepEqual(s.requests,['5/3/4','5/0/0'])
+ assert.equal((await later.source(5,3,4)).png.byteLength,1024)
+ assert.deepEqual(s.requests,['4/1/2','4/0/0'])
  const usage=await store(factory).usage();assert.deepEqual([usage.bytes,usage.entries],[1024,1])
 })
 await test('downloads are capped',async()=>{
  const s=server({delay:20}),level=new ElevationTiles({fetchImpl:s.fetch,maxDownloads:3})
- await Promise.all(Array.from({length:10},(_,i)=>level.png(6,i,0)))
+ await Promise.all(Array.from({length:10},(_,i)=>level.source(7,2*i,0)))
  assert.equal(s.requests.length,10);assert.equal(s.peak,3)
 })
 await test('waiting downloads start soonest-needed first (rank), then oldest',async()=>{
@@ -49,10 +62,25 @@ await test('waiting downloads start soonest-needed first (rank), then oldest',as
  // waits (its tile came into view): it goes first, then B (rank 1), then D and
  // E (same rank, oldest first).
  let rankC=9
- const loads=[level.png(4,0,0),level.png(4,1,0,{rank:1}),level.png(4,2,0,{rank:()=>rankC}),level.png(4,3,0,{rank:5}),level.png(4,4,0,{rank:5})]
+ const loads=[level.source(5,0,0),level.source(5,2,0,{rank:1}),level.source(5,4,0,{rank:()=>rankC}),level.source(5,6,0,{rank:5}),level.source(5,8,0,{rank:5})]
  rankC=0
  await Promise.all(loads)
  assert.deepEqual(s.requests,['4/0/0','4/2/0','4/1/0','4/3/0','4/4/0'])
+})
+await test('elevation tiles from a source tile: quarters copied, z0 averaged, ancestors interpolated',()=>{
+ // Source heights = column index + 1000·row index (512×512).
+ const size=512,heights=new Float32Array(size*size)
+ for(let r=0;r<size;r++)for(let c=0;c<size;c++)heights[r*size+c]=c+1000*r
+ const source={heights,size}
+ const quarter=elevationFromSource(source,'4/3/5',5,7,10)
+ assert.equal(quarter[0],256+1000*0);assert.equal(quarter[255*256+255],511+1000*255)
+ const z0=elevationFromSource(source,'0/0/0',0,0,0)
+ assert.equal(z0[0],.5+1000*.5);assert.equal(z0[256+3],6.5+1000*2.5)
+ // One level finer than the quarter: half-pixel steps between cell centres.
+ const fine=elevationFromSource(source,'4/3/5',6,12,20)
+ assert.equal(fine[0],0,'clamped at the edge');assert.equal(fine[1],.25);assert.equal(fine[3],1.25)
+ assert.deepEqual(elevationTilesOf('4/3/5'),[[5,6,10],[5,7,10],[5,6,11],[5,7,11]])
+ assert.equal(sourceKeyOf(5,7,10),'4/3/5');assert.equal(sourceKeyOf(0,0,0),'0/0/0')
 })
 await test('pool jobs are served by request, and the overview counts the level once',async()=>{
  const providers={},pool={provide:(topic,fn)=>{providers[topic]=fn}}

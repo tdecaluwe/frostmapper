@@ -23,7 +23,7 @@ const IMPORTS={
  'lit-element/':`${CDN}lit-element@${version('lit-element')}/`,
  '@lit/reactive-element':`${CDN}@lit/reactive-element@${version('@lit/reactive-element')}/reactive-element.js`,'@lit/reactive-element/':`${CDN}@lit/reactive-element@${version('@lit/reactive-element')}/`
 }
-const TILE_HOSTS={'https://tile.opentopomap.org':'bench-tile:otm','https://backup.opentopomap.org':'bench-tile:otm','https://cache.kartverket.no':'bench-tile:kartverket','https://data.geopf.fr':'bench-tile:geopf','https://s3.amazonaws.com/elevation-tiles-prod/terrarium':'bench-tile:terrain'}
+const TILE_HOSTS={'https://tile.opentopomap.org':'bench-tile:otm','https://backup.opentopomap.org':'bench-tile:otm','https://cache.kartverket.no':'bench-tile:kartverket','https://data.geopf.fr':'bench-tile:geopf','https://tiles.mapterhorn.com':'bench-tile:terrain'}
 function rewrite(text){
  text=text.replaceAll('https://esm.sh/ol@10.6.1/',OL).replaceAll('https://esm.sh/proj4@2.19.10',PROJ4)
  for(const [host,local] of Object.entries(TILE_HOSTS))text=text.replaceAll(host,local)

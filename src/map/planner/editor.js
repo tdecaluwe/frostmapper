@@ -22,7 +22,7 @@ import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint,
 import {RouteList} from './route-list.js?v=route-collection-v3'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-collection-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {elevationTiles} from '../terrain/elevation-level.js?v=responsive-v7'
+import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
 import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
 
 // Route planning's storage: the elevation tiles its jobs use (owner
@@ -32,7 +32,7 @@ function routingStorage() {
  const level = elevationTiles(workerPool())
  if (!routingRegistered) { routingRegistered = true; level.setPolicy('routing', {maximum: 400}); registerStorageOwner({id: 'routing', label: 'Route planning', levels: [level]}) }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-collection-v2', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=mapterhorn-v2', import.meta.url).href
 const SEED_URL = new URL('../../../data/ski-trek/planner-routes.json?v=route-collection-v1', import.meta.url).href
 export const SEED_GROUP = 'Tafjord ski trek'
 

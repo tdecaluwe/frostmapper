@@ -14,7 +14,7 @@
 const CACHE='frostmapper-app-v1'
 const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
 const NETWORK_TIMEOUT=4000
-const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','s3.amazonaws.com','tiles.arcgis.com'])
+const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','tiles.mapterhorn.com','tiles.arcgis.com'])
 const scope=new URL(self.registration.scope)
 
 self.addEventListener('install',()=>self.skipWaiting())

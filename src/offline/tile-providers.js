@@ -18,8 +18,10 @@ const PROVIDERS=[
  // Free geodata; fair use 1,200 WMTS requests per minute; local caches are
  // anticipated by the WMTS documentation.
  {match:host=>host==='geo.admin.ch'||host.endsWith('.geo.admin.ch'),name:'swisstopo',httpCache:true,rate:10,burst:20,averageBytes:30e3},
- // Open data on AWS (Mapzen terrain tiles, lossless elevation PNGs).
- {match:host=>host==='s3.amazonaws.com',name:'AWS Terrain Tiles',rate:20,burst:40,averageBytes:100e3},
+ // Mapterhorn elevation (lossless Terrarium WebP, 512 px), served through
+ // Cloudflare with a one-week max-age; no published request limit, so a
+ // modest rate for a community-funded project. ~50 KB measured.
+ {match:host=>host==='tiles.mapterhorn.com',name:'Mapterhorn',httpCache:true,rate:10,burst:20,averageBytes:50e3},
  // BAS basemap (OGL 3.0) on ArcGIS Online.
  {match:host=>host==='tiles.arcgis.com',name:'BAS / ArcGIS Online',rate:5,burst:10,averageBytes:25e3}
 ]

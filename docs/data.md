@@ -39,12 +39,37 @@ while including members; the parser uses the actual members.
 attribute parsing, cache reuse, four view projections (including Grieger), late
 response cancellation, service errors and clearing the selection.
 
+## Elevation
+
+Steepness, the sun layers and route planning share one elevation source:
+[Mapterhorn](https://mapterhorn.com) ([attribution](https://mapterhorn.com/attribution)),
+lossless Terrarium-encoded 512×512 WebP tiles from `tiles.mapterhorn.com`. A
+Copernicus GLO-30 base (30 m, to zoom 12) is overlaid with national bare-earth
+terrain models where available, for example Finland (NLS 2 m, to Mapterhorn zoom 14),
+Sweden (Lantmäteriet 1 m), Norway (Kartverket 1 m), Switzerland and much of
+the rest of Europe. Each source is CC BY 4.0, CC0 or the Copernicus licence.
+The server answers 404 where no finer tile exists. Frostmapper then uses the
+nearest coarser tile and interpolates bilinearly between cell centres, and
+stores the 404 so that it is not requested again. Sea is height 0; there is
+no bathymetry.
+
+Terrain code works on 256×256 elevation tiles: tile z/x/y is one quarter of
+Mapterhorn tile z−1/⌊x/2⌋/⌊y/2⌋ (`src/map/terrain/elevation.js`).
+
+Mapzen/AWS Terrain Tiles (Terrarium PNG) were used before. North of 60° they
+are mostly ArcticDEM, a satellite surface model. It includes forest canopy,
+uses ellipsoidal heights (about 27 m above sea level in Lapland) and has gaps
+filled with coarser sea-level data. The canopy showed up as speckled shading
+and the filled gaps as steps of tens of metres, which cast long, straight-edged
+false shadows in the sun layers. Elevation tiles stored by earlier versions
+(IndexedDB prefix `elevation`, and offline Steepness downloads) are deleted on
+first use.
+
 ## Winter solstice sunshine
 
 The **Winter solstice sunshine** data layer shows estimated hours of direct sun
 on the local winter solstice (December in the Northern Hemisphere, June in the
-Southern Hemisphere). It uses the same open [Mapzen / AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)
-Terrarium elevation data as Steepness.
+Southern Hemisphere). It uses the same [elevation](#elevation) as Steepness.
 
 A web worker traces the geometric sun at intervals of up to ten minutes of
 local solar time. It follows great-circle paths through a shared XYZ tile grid,
@@ -56,7 +81,7 @@ be lost at the available elevation resolution.
 
 The estimate assumes clear skies and uses terrain only. It excludes atmospheric
 refraction, vegetation and buildings. Elevations below sea level are treated
-as zero because the elevation source includes bathymetry. Polar night is shown
+as zero. Polar night is shown
 as zero hours, and pixels with missing elevation samples that could affect the
 result are transparent. Coverage follows the Web Mercator latitude limits.
 
@@ -67,13 +92,13 @@ that terrain blocks from the local autumn equinox to the spring equinox. It
 weights by daylight hours across the season. Polar-night days contribute zero
 hours, and cloud cover and solar energy are outside the model.
 
-The layer uses the same cross-tile Terrarium grid and Earth curvature as the
+The layer uses the same cross-tile elevation grid and Earth curvature as the
 solstice layer. It requires a hardware WebGPU adapter and traces one terrain horizon per two-degree azimuth sector.
 For each latitude, it integrates solar hour angle analytically within each
 sector and integrates solar longitude numerically in 64 steps, weighted for
 Earth's orbital speed. The lookup tables give cumulative daylight below each
 half-degree elevation threshold. They are reused across tiles at the same
-latitude. WebGPU plans terrain rays, finds the Terrarium tiles they cross, and
+latitude. WebGPU plans terrain rays, finds the elevation tiles they cross, and
 computes sunlight loss on a 128×128 grid per tile. The black overlay uses the
 loss fraction as opacity, capped at 80%. Decoded elevation tiles are shared across adjacent
 renders. Nearby elevations are interpolated between DEM cell centers, including

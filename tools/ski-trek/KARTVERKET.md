@@ -128,6 +128,6 @@ does not change the native slope field or routing cost.
 
 Click a track for its metrics, profile and GPX. Overlapping tracks have a route
 selector. The selected six-day GPX uses the chosen daily variants. Rendering
-keeps alternating 1 km opacity. The steepness overlay still uses Terrarium;
-it is a different terrain model from these tracks. Snow, ice and avalanche
+keeps alternating 1 km opacity. The steepness overlay uses Mapterhorn, which
+resamples Kartverket's DTM, so it may differ slightly from these tracks. Snow, ice and avalanche
 assessment are outside the cost calculation.
