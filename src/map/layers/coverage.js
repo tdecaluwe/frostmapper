@@ -65,6 +65,8 @@ export function createCoverageIndex(data, projection, grid) {
   return 1
  }
  const intersectsCountry=tileCoord=>classify(tileCoord)!==0
+ // The border's bounding box, in the grid's projection.
+ intersectsCountry.extent=extents.reduce((e,b)=>[Math.min(e[0],b[0]),Math.min(e[1],b[1]),Math.max(e[2],b[2]),Math.max(e[3],b[3])],[Infinity,Infinity,-Infinity,-Infinity])
  intersectsCountry.classify=classify
  // Any extent, e.g. below the grid's deepest zoom (same states).
  intersectsCountry.classifyExtent=extent=>[0,0,2,1][extentState(extent)]

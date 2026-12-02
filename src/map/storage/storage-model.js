@@ -1,9 +1,9 @@
 import {layerStorageDefinitions,storageLayers} from './layers.js?v=tile-owners-v1'
-import {layerTiles} from '../../offline/layer-tiles.js?v=offline-v4'
-import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
-import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'
+import {layerTiles} from '../../offline/layer-tiles.js?v=occlusion-v1'
+import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=occlusion-v1'
+import {countStored,countTiles} from '../../offline/tile-walk.js?v=occlusion-v1'
 import {TileStore} from '../../offline/tile-store.js?v=offline-v4'
-import {TileJobs} from '../../offline/tile-jobs.js?v=tags-aligned-v1'
+import {TileJobs} from '../../offline/tile-jobs.js?v=occlusion-v1'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //
@@ -16,6 +16,8 @@ import {TileJobs} from '../../offline/tile-jobs.js?v=tags-aligned-v1'
 // - saved: IndexedDB payload bytes per layer ({status,supported,rows,total});
 // - tiles[id]: stored offline tiles {bytes,count}, live;
 // - here[id]: the current view for offline layers: {total,exact,bytes,stored},
+//   counting only the tiles the map draws: not those hidden under opaque
+//   layers above whose own tiles there are stored (offline/layer-tiles.js);
 //   or {none:true} without downloadable tiles; live with the view and store;
 // - jobs[id]: the layer's download or clear job {kind,done,total,failed,active}.
 export const initialState={open:false,layers:[],saved:{status:'idle',supported:true,rows:{},total:0},origin:null,tiles:{},here:{},jobs:{},error:''}
@@ -36,14 +38,17 @@ export function reducer(state,action){
  }
 }
 
-const VIEW_DEBOUNCE_MS=150,STORED_THROTTLE_MS=300
+const VIEW_DEBOUNCE_MS=150,STORED_THROTTLE_MS=300,OCCLUDER_THROTTLE_MS=1000
 
 /** Effects for the storage overview of `map`. */
 export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=null,estimate=()=>navigator.storage?.estimate?.()}={}){
- let store=null,counting=new Map(),viewTimer=0
+ let store=null,counting=new Map(),viewTimer=0,occluderTimer=0
  const storeSubscriptions=new Map(),storedTimers=new Map()
  const layerFor=id=>storageLayers(map).get(id)
- const tilesFor=id=>layerTiles(layerFor(id))
+ const idOf=layer=>layer.get('storageId')??layer.get('storageLabel')
+ // An occluder hides tiles only where its own tiles are stored (layer-tiles.js).
+ const tilesFor=id=>layerTiles(layerFor(id),map,{storeOf:upper=>idOf(upper)?watchStore(idOf(upper)):null})
+ async function loadOccluders(tiles){await Promise.all(tiles.occluders.map(async o=>{if(o.store){await o.store.load();o.stored=o.store.index}}))}
  const dispatch=action=>store.dispatch(action)
 
  // The current view's tiles of a layer, and how many of them are stored.
@@ -54,7 +59,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
   const controller=new AbortController(),signal=controller.signal;counting.set(layerId+storedOnly,controller)
   const tileStore=watchStore(layerId),region=tileRegion(tiles,viewSnapshot(map))
   try{
-   await tileStore.load()
+   await tileStore.load();await loadOccluders(tiles)
    if(!region){dispatch({type:'here',layerId,here:{none:false,total:0,exact:true,bytes:0,stored:0}});return}
    const stored=await countStored(region,tileStore.index,{signal})
    if(storedOnly){dispatch({type:'here',layerId,here:{stored}});return}
@@ -73,7 +78,11 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
   if(!storeSubscriptions.has(layerId)){
    const onChange=()=>{
     dispatch({type:'tiles',layerId,bytes:tileStore.bytes,count:tileStore.count})
-    if(!store.getState().open||storedTimers.has(layerId))return
+    if(!store.getState().open)return
+    // A bordered layer's stored tiles decide which tiles of the layers below
+    // are hidden: count those again too (throttled).
+    if(layerFor(layerId)?.get('tileCoverage')&&!occluderTimer)occluderTimer=setTimeout(()=>{occluderTimer=0;countAll()},OCCLUDER_THROTTLE_MS)
+    if(storedTimers.has(layerId))return
     storedTimers.set(layerId,setTimeout(()=>{storedTimers.delete(layerId);countHere(layerId,{storedOnly:true})},STORED_THROTTLE_MS))
    }
    tileStore.addEventListener('change',onChange);storeSubscriptions.set(layerId,onChange)
@@ -91,9 +100,11 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
  }
 
  function startJob(kind,layerId){
-  const tiles=tilesFor(layerId),region=tileRegion(tiles,viewSnapshot(map)),here=store.getState().here[layerId]
+  // A download leaves out tiles hidden under opaque layers above; clearing
+  // removes every stored tile of the view.
+  const tiles=tilesFor(layerId),region=tileRegion(tiles,viewSnapshot(map),{occlusion:kind==='download'}),here=store.getState().here[layerId]
   if(!tiles||!region)return
-  const tileStore=watchStore(layerId),run=kind==='download'?jobs.download(layerId,{tiles,region,store:tileStore,total:here?.total??0}):jobs.clear(layerId,{tiles,region,store:tileStore,total:here?.stored??0})
+  const tileStore=watchStore(layerId),run=kind==='download'?loadOccluders(tiles).then(()=>jobs.download(layerId,{tiles,region,store:tileStore,total:here?.total??0})):jobs.clear(layerId,{tiles,region,store:tileStore,total:here?.stored??0})
   run.catch(error=>dispatch({type:'error',message:`${kind==='download'?'Download':'Clearing'} failed: ${error.message}`}))
  }
 
@@ -105,8 +116,10 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
  })
  const onView=()=>{if(!store?.getState().open)return;clearTimeout(viewTimer);viewTimer=setTimeout(countAll,VIEW_DEBOUNCE_MS)}
  map.on('moveend',onView);map.on('change:view',onView);map.on('change:size',onView)
- // National layers get their source once their border is loaded.
- const watchLayer=layer=>{if(layer.getLayers){layer.getLayers().forEach(watchLayer);layer.getLayers().on('add',({element})=>watchLayer(element))}else layer.on('change:source',onView)}
+ // National layers get their source once their border is loaded; showing,
+ // hiding or fading a layer changes which tiles of the layers below it are
+ // hidden (layer-tiles.js occluders), so counts follow it too.
+ const watchLayer=layer=>{if(layer.getLayers){layer.getLayers().forEach(watchLayer);layer.getLayers().on('add',({element})=>watchLayer(element))}else layer.on(['change:source','change:visible','change:opacity'],onView)}
  map.getLayers().forEach(watchLayer);map.getLayers().on('add',({element})=>{watchLayer(element);onView()})
 
  // Deletes a layer's saved data (clearSaved decides what may go), then reads again.

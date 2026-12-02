@@ -1,9 +1,12 @@
-import {INSIDE,OUTSIDE} from './tile-region.js?v=offline-v4'
+import {INSIDE,OUTSIDE,HIDDEN} from './tile-region.js?v=occlusion-v1'
 
 // Walks a tile region (tile-region.js) zoom by zoom. Only PARTIAL tiles are
 // classified further: a tile INSIDE the region contributes its whole subtree
 // (a rectangle at every deeper zoom) without visiting it, so the work grows
 // with the region's outline, not its area.
+//
+// HIDDEN tiles (under an opaque layer above, see tile-region.js) are walked
+// through like PARTIAL ones but neither counted nor listed.
 //
 // All grids used offline are quadtrees (each tile has the 2×2 tiles below it).
 
@@ -33,17 +36,18 @@ function startTiles(region){
 export async function countTiles(region,{budget=60000,signal}={}){
  const tick=slicer(signal),levels=[]
  let edge=[],inside=0,work=0,z=region.minZoom
- for(const [tz,x,y] of startTiles(region)){const state=region.classify(tz,x,y);work++;if(state===INSIDE)inside++;else if(state!==OUTSIDE)edge.push([tz,x,y])}
+ const edgeTile=(z,x,y,state)=>{const tile=[z,x,y];if(state===HIDDEN)tile.hidden=true;return tile}
+ for(const [tz,x,y] of startTiles(region)){const state=region.classify(tz,x,y);work++;if(state===INSIDE)inside++;else if(state!==OUTSIDE)edge.push(edgeTile(tz,x,y,state))}
  let ratios=null
  for(;;){
-  levels.push({z,inside,edge:edge.length})
+  levels.push({z,inside,edge:edge.filter(tile=>!tile.hidden).length})
   if(z>=region.maxZoom||(!edge.length&&!inside))break
   if(work+edge.length*4>budget)break
   const next=[];let newInside=0
   for(const [pz,px,py] of edge){
    for(let dx=0;dx<2;dx++)for(let dy=0;dy<2;dy++){
     const x=px*2+dx,y=py*2+dy,state=region.classify(pz+1,x,y);work++
-    if(state===INSIDE)newInside++;else if(state!==OUTSIDE)next.push([pz+1,x,y])
+    if(state===INSIDE)newInside++;else if(state!==OUTSIDE)next.push(edgeTile(pz+1,x,y,state))
    }
    await tick()
   }
@@ -54,7 +58,7 @@ export async function countTiles(region,{budget=60000,signal}={}){
  if(!exact){
   // Inside tiles quadruple; edge tiles follow the last measured ratios
   // (about 2× per zoom for a smooth outline, more for a ragged coast).
-  const r=ratios??{inside:2,edge:2};let e=edge.length
+  const r=ratios??{inside:2,edge:2};let e=edge.filter(tile=>!tile.hidden).length
   for(let level=z+1;level<=region.maxZoom;level++){inside=inside*4+e*r.inside;e*=r.edge;total+=inside+e}
  }
  return {total:Math.round(total),exact}
@@ -64,7 +68,7 @@ export async function countTiles(region,{budget=60000,signal}={}){
 export async function*regionTiles(region,{signal}={}){
  const tick=slicer(signal),roots=[]
  let edge=[]
- const visit=(z,x,y,list)=>{const state=region.classify(z,x,y);if(state===INSIDE)roots.push([z,x,y]);else if(state!==OUTSIDE)list.push([z,x,y]);return state}
+ const visit=(z,x,y,list)=>{const state=region.classify(z,x,y);if(state===INSIDE)roots.push([z,x,y]);else if(state!==OUTSIDE){const tile=[z,x,y];if(state===HIDDEN)tile.hidden=true;list.push(tile)}return state}
  for(const [z,x,y] of startTiles(region))visit(z,x,y,edge)
  for(let z=region.minZoom;z<=region.maxZoom;z++){
   for(const root of roots){
@@ -72,8 +76,9 @@ export async function*regionTiles(region,{signal}={}){
    for(let x=root[1]*scale;x<(root[1]+1)*scale;x++)for(let y=root[2]*scale;y<(root[2]+1)*scale;y++){yield [z,x,y];await tick()}
   }
   const next=[]
-  for(const [ez,x,y] of edge){
-   yield [ez,x,y]
+  for(const tile of edge){
+   const [ez,x,y]=tile
+   if(!tile.hidden)yield [ez,x,y]
    if(z<region.maxZoom)for(let dx=0;dx<2;dx++)for(let dy=0;dy<2;dy++)visit(z+1,x*2+dx,y*2+dy,next)
    await tick()
   }
@@ -109,7 +114,7 @@ async function*storedWalk(region,index,{signal,list}){
     }
     continue
    }
-   if(index.has(tz,x,y))yield list?[tz,x,y]:1
+   if(state!==HIDDEN&&index.has(tz,x,y))yield list?[tz,x,y]:1
    if(tz<region.maxZoom&&index.hasBelow(tz,x,y))for(let dx=0;dx<2;dx++)for(let dy=0;dy<2;dy++){const cx=x*2+dx,cy=y*2+dy;if(index.has(tz+1,cx,cy)||index.hasBelow(tz+1,cx,cy))next.push([tz+1,cx,cy])}
    await tick()
   }

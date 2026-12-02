@@ -1,5 +1,5 @@
 import {TokenBucket} from './token-bucket.js?v=offline-v4'
-import {regionTiles,storedTiles} from './tile-walk.js?v=tags-aligned-v1'
+import {regionTiles,storedTiles} from './tile-walk.js?v=occlusion-v1'
 import {retryAfterMs} from '../map/snow-season/download-gate.js?v=snow-serial-v6'
 
 // Downloading and clearing the tiles of a region, one job per layer at a

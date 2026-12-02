@@ -19,6 +19,9 @@ import RBush from 'ol/structs/RBush.js'
 // (its border clip, see layers/coverage.js) classifies tiles the same way;
 // a tile is used when it overlaps both, exactly as OpenLayers requests it.
 export const OUTSIDE=0,PARTIAL=1,INSIDE=2
+// Not used itself (hidden under an occluder, see below), but tiles below it
+// may be: walkers descend into it without counting or listing it.
+export const HIDDEN=3
 
 /** The view as a plain value: the region of the map currently shown. */
 export function viewSnapshot(map){
@@ -27,10 +30,16 @@ export function viewSnapshot(map){
  return {extent:view.calculateExtent(size),projection:view.getProjection(),resolution}
 }
 
-/** Tiles of `tiles` (see layer-tiles.js) used by the view `snapshot`. */
-export function tileRegion(tiles,snapshot){
+/** Tiles of `tiles` (see layer-tiles.js) used by the view `snapshot`.
+ * Tiles hidden under the opaque layers above (`tiles.occluders`, see
+ * layer-tiles.js) are left out where those layers' own tiles are stored:
+ * where they are not (failed, cancelled or not downloaded), the map shows
+ * this layer instead, so its tiles are needed. Pass `{occlusion:false}` for
+ * every tile of the view (clearing). */
+export function tileRegion(tiles,snapshot,{occlusion=true}={}){
  if(!tiles||!snapshot)return null
  const {grid,projection,coverage,margin=0}=tiles,footprint=new Footprint(snapshot,projection)
+ const occluders=occlusion?tiles.occluders??[]:[]
  if(footprint.empty)return null
  const worldRanges=new Map(),world=projection.getExtent(),met=new Map()
  const rangeAt=z=>{
@@ -45,7 +54,10 @@ export function tileRegion(tiles,snapshot){
    if(margin)extent=buffer(extent,margin*getWidth(extent))
    const inView=footprint.classify(extent);if(inView===OUTSIDE)return OUTSIDE
    const inCoverage=coverage?coverage.classify([z,x,y]):INSIDE;if(inCoverage===OUTSIDE)return OUTSIDE
-   if(inView===INSIDE&&inCoverage===INSIDE)return INSIDE
+   const hidden=occluders.length?occluded(occluders,z,x,y,grid.getTileCoordExtent([z,x,y]),tiles.maxZoom):OUTSIDE
+   if(hidden===INSIDE)return OUTSIDE
+   if(hidden===HIDDEN)return HIDDEN
+   if(inView===INSIDE&&inCoverage===INSIDE&&hidden===OUTSIDE)return INSIDE
    // Overlapping the view's edge and the border, the tile is used only where
    // they meet: inside one and overlapping the other, here or below.
    if(inView===PARTIAL&&inCoverage===PARTIAL){
@@ -56,6 +68,42 @@ export function tileRegion(tiles,snapshot){
    return PARTIAL
   }
  }
+}
+// How the occluders hide a tile (its extent in the source projection):
+// INSIDE: hidden at this zoom and every deeper one (the subtree goes);
+// HIDDEN: hidden at this zoom only (look deeper); PARTIAL: perhaps partly,
+// deeper (the tile is used); OUTSIDE: not at all.
+// A tile is hidden when it lies, with the clip's antialiasing margin,
+// inside an occluder's border at a zoom the occluder draws, and the
+// occluder's tile there is available: stored offline (`o.stored`, the tile
+// index of its store `o.store`, in the same grid). Without a store (tests,
+// or a caller that does not track stores) its tiles are taken as available.
+export const OCCLUSION_MARGIN=2/256
+function occluded(occluders,z,x,y,extent,maxZoom){
+ let result=OUTSIDE
+ for(const o of occluders){
+  const padded=buffer(extent,OCCLUSION_MARGIN*getWidth(extent))
+  if(o.extent&&!(padded[0]<o.extent[2]&&padded[2]>o.extent[0]&&padded[1]<o.extent[3]&&padded[3]>o.extent[1]))continue
+  const state=o.classifyExtent(padded)
+  if(state===OUTSIDE)continue
+  if(state!==INSIDE){result=PARTIAL;continue}
+  // A store not yet loaded counts as empty: never hide on a guess.
+  const drawn=level=>level>=o.minZoom&&level<=o.maxZoom&&(o.stored?storedRect(o.stored,level,z,x,y):!o.store)
+  // Beyond this layer's deepest zoom the map scales its last tiles up, while
+  // the occluder may draw deeper ones: those must be there too.
+  const deepest=o.stored?Math.max(maxZoom,o.storedMaxZoom??maxZoom):maxZoom
+  let subtree=true
+  for(let level=z;level<=deepest&&subtree;level++)subtree=drawn(level)
+  if(subtree)return INSIDE
+  if(z<maxZoom&&drawn(z)){result=HIDDEN;continue}
+  if(result===OUTSIDE)result=PARTIAL
+ }
+ return result
+}
+// Whether every tile below [z,x,y] at `level` is in a stored-tile index.
+function storedRect(index,level,z,x,y){
+ const scale=2**(level-z),minX=x*scale,minY=y*scale
+ return index.countRect(level,minX,minY,minX+scale-1,minY+scale-1)===scale*scale
 }
 // Whether view and coverage overlap within `extent`, both overlapping its
 // edge: some quadrant is inside one and overlaps the other, recursively.
