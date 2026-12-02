@@ -4,7 +4,7 @@ import {equivalent} from 'ol/proj.js'
 import {ContourPlanner} from './contour-planner.js?v=worker-atlas-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=responsive-v3'
-import {BandTile} from './band-tile.js?v=responsive-v3'
+import {BandTile} from './band-tile.js?v=responsive-v4'
 import {toSize} from 'ol/size.js'
 
 // Contour reprojection: each reprojected target tile is assembled band by
@@ -72,48 +72,52 @@ export class ContourReprojection {
   this.signature=signature
   for(const source of this.sources)source.changed()
  }
+ // Sources take part through ZoomBandSource (zoom-band-source.js), whose tile
+ // grid, key and tiles come from the methods below.
  addSource(source){
   if(this.sources.has(source))return
-  this.sources.add(source);const original=source.getTile,originalKey=source.getKey,manager=this,supervisor=this.zoomSupervisor
-  const stepGrids=new Map(),originalGrid=source.getTileGridForProjection.bind(source)
-  source.getTileGridForProjection=function(projection){
-   if(equivalent(this.getProjection(),projection))return originalGrid(projection)
-   const code=projection.getCode()
-   if(!stepGrids.has(code))stepGrids.set(code,new StepTileGrid(originalGrid(projection),supervisor.steps))
-   return stepGrids.get(code)
-  }
-  // Plans are synchronous, so the key only changes with the atlas itself.
-  source.getKey=function(){const sourceCode=this.getProjection()?.getCode();return `${originalKey.call(this)}|bands:${manager.signature}|atlas:${supervisor.getRevision(manager.signature,sourceCode)}|${supervisor.getAtlas(manager.signature,sourceCode)?'ready':'pending'}`}
-  source.useReprojectionRefreshQueue?.(this.refreshQueue)
-  // Plan the tile in target space, reproject each band at its own zoom.
-  const bandTile=function(z,x,y,pixelRatio,target,coord,atlas){
-   const src=this.getProjection(),srcCode=src.getCode(),code=target.getCode()
-   const sourceGrid=this.getTileGridForProjection(src),targetGrid=this.getTileGridForProjection(target),size=toSize(targetGrid.getTileSize(z)),extent=targetGrid.getTileCoordExtent(coord),resolution=targetGrid.getResolution(z)
-   const steps=atlas.steps||supervisor.steps||1,id=supervisor.atlasId(code,srcCode),revision=supervisor.getRevision(code,srcCode)
-   // Masks are planned at the canvas's own density (exact band edges).
-   const ratio=this.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
-   const plan=manager.planner.plan(id,`band/${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}|atlas:${revision}`,{extent,width,height,minimumStep:-Infinity},()=>splitTile(extent,width,height,-Infinity))
-   if(!plan.spans)return null
-   const reference=Math.log2(sourceGrid.getResolution(0)/resolution)+(targetGrid.phase?.(z)||0)
-   const lookup=supervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),atlas.minStep??-80,atlas.maxStep??80,steps)
-   const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
-   const tile=new BandTile([z,x,y],{
-    extent,resolution:(extent[2]-extent[0])/width,width,height,spans:plan.spans,zoomOf,
-    // An ordinary reprojection of this tile at a given source zoom, culled to
-    // the triangles a band needs (the guard only chooses zoom and triangles).
-    reprojected:(sourceZoom,keepTriangle)=>this.getTileAtSourceZoom(z,x,y,pixelRatio,target,sourceZoom,keepTriangle),
-    onRefresh:()=>manager.map.render()
-   },this.tileOptions)
-   tile.key=this.getKey();return tile
-  }
-  // Until the atlas (or a tile's plan) is ready: plain reprojection.
-  source.getTile=function(z,x,y,pixelRatio,target){
-   const src=this.getProjection(),atlas=target&&supervisor.getAtlas(target.getCode(),src?.getCode())
-   if(!atlas||!src||equivalent(src,target))return original.call(this,z,x,y,pixelRatio,target)
-   const coord=this.getTileCoordForTileUrlFunction([z,x,y],target)
-   if(!coord)return original.call(this,z,x,y,pixelRatio,target)
-   return bandTile.call(this,z,x,y,pixelRatio,target,coord,atlas)??original.call(this,z,x,y,pixelRatio,target)
-  }
+  this.sources.add(source);source.useReprojectionRefreshQueue?.(this.refreshQueue)
   this.update()
  }
+ /** The step grid (quarter-zoom levels) standing for `grid` in `projection`. */
+ stepGrid(projection,grid){
+  this.stepGrids??=new WeakMap()
+  let grids=this.stepGrids.get(grid);if(!grids){grids=new Map();this.stepGrids.set(grid,grids)}
+  const code=projection.getCode()
+  if(!grids.has(code))grids.set(code,new StepTileGrid(grid,this.zoomSupervisor.steps))
+  return grids.get(code)
+ }
+ /** What a source's key adds: the atlas a tile was planned with (plans are
+  * synchronous, so the key only changes with the atlas itself). */
+ keySuffix(source){
+  const supervisor=this.zoomSupervisor,sourceCode=source.getProjection()?.getCode()
+  return `bands:${this.signature}|atlas:${supervisor.getRevision(this.signature,sourceCode)}|${supervisor.getAtlas(this.signature,sourceCode)?'ready':'pending'}`
+ }
+ /** The band tile for target tile z/x/y of `source`: planned in target space,
+  * each band reprojected at its own zoom; null until the atlas (or the tile's
+  * plan) is ready, when the source reprojects the tile as a whole. */
+ bandTile(source,z,x,y,pixelRatio,target){
+  const src=source.getProjection(),supervisor=this.zoomSupervisor,atlas=target&&src&&supervisor.getAtlas(target.getCode(),src.getCode())
+  if(!atlas||equivalent(src,target))return null
+  const coord=source.getTileCoordForTileUrlFunction([z,x,y],target);if(!coord)return null
+  const srcCode=src.getCode(),code=target.getCode()
+  const sourceGrid=source.getTileGridForProjection(src),targetGrid=source.getTileGridForProjection(target),size=toSize(targetGrid.getTileSize(z)),extent=targetGrid.getTileCoordExtent(coord),resolution=targetGrid.getResolution(z)
+  const steps=atlas.steps||supervisor.steps||1,id=supervisor.atlasId(code,srcCode),revision=supervisor.getRevision(code,srcCode)
+  // Masks are planned at the canvas's own density (exact band edges).
+  const ratio=source.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
+  const plan=this.planner.plan(id,`band/${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}|atlas:${revision}`,{extent,width,height,minimumStep:-Infinity},()=>splitTile(extent,width,height,-Infinity))
+  if(!plan.spans)return null
+  const reference=Math.log2(sourceGrid.getResolution(0)/resolution)+(targetGrid.phase?.(z)||0)
+  const lookup=supervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),atlas.minStep??-80,atlas.maxStep??80,steps)
+  const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
+  const tile=new BandTile([z,x,y],{
+   extent,resolution:(extent[2]-extent[0])/width,width,height,spans:plan.spans,zoomOf,
+   // An ordinary reprojection of this tile at a band's source zoom, of the
+   // band's box only (the whole tile for the base layer).
+   reprojected:(sourceZoom,box,keep)=>source.reprojectedTile(z,x,y,pixelRatio,target,{zoom:sourceZoom,box,keep}),
+   onRefresh:()=>this.map.render()
+  },source.tileOptions)
+  tile.key=source.getKey();return tile
+ }
+
 }

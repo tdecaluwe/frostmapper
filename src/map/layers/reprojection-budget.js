@@ -1,9 +1,12 @@
 import ImageTile from 'ol/ImageTile.js'
 import TileState from 'ol/TileState.js'
+import ReprojTile from 'ol/reproj/Tile.js'
 import Triangulation from 'ol/reproj/Triangulation.js'
 import {ERROR_THRESHOLD} from 'ol/reproj/common.js'
+import {calculateSourceExtentResolution} from 'ol/reproj.js'
 import {equivalent,getTransform} from 'ol/proj.js'
 import {createEmpty,extend,getArea,getIntersection,getWidth,wrapAndSliceX} from 'ol/extent.js'
+import {withSharedTriangulation} from '../reprojection/shared-triangulation.js?v=responsive-v4'
 
 // The stitched source canvas may use at most 9× the output tile area.
 // For a 256×256 tile at pixel ratio 1, this is 589,824 pixels (~2.25 MiB RGBA).
@@ -13,7 +16,6 @@ export const MAX_SOURCE_AREA_RATIO = 9
 // fall back to a coarser source zoom before loading thousands of images.
 export const MAX_NATIVE_SOURCE_AREA_RATIO = 32
 const guardedSources = new WeakSet()
-const BUDGET_EXCEEDED = Symbol('reprojection budget exceeded')
 
 // Sources covering part of the world (e.g. Antarctic polar stereographic):
 // whether a target tile overlaps the source's coverage at all. OpenLayers'
@@ -43,32 +45,6 @@ export function tileOverlapsCoverage(tileExtent,sourceExtent,sourceProjection,ta
   try{const [x,y]=transform([minX+(maxX-minX)*i/TILE_SAMPLES,minY+(maxY-minY)*j/TILE_SAMPLES]);if(x>=sourceExtent[0]&&x<=sourceExtent[2]&&y>=sourceExtent[1]&&y<=sourceExtent[3])return true}catch{}
  }
  return false
-}
-
-// Mirror ReprojTile's extent handling. We estimate with every candidate tile,
-// including tiles that will later turn out to be empty, to stay conservative.
-function sourceFootprint(source,sourceProjection,targetProjection,sourceGrid,targetGrid,tileCoord,sourceResolution,existingTriangulation) {
- const targetExtent=targetGrid.getTileCoordExtent(tileCoord)
- const maxTargetExtent=targetGrid.getExtent()
- const limitedTarget=maxTargetExtent?getIntersection(targetExtent,maxTargetExtent):targetExtent
- const projectionExtent=sourceProjection.getExtent()
- let maxSourceExtent=sourceGrid.getExtent()
- if(projectionExtent)maxSourceExtent=maxSourceExtent?getIntersection(maxSourceExtent,projectionExtent):projectionExtent
- const targetResolution=targetGrid.getResolution(tileCoord[0])
- const threshold=source.reprojectionErrorThreshold_ ?? ERROR_THRESHOLD
- // Reuse OpenLayers' current triangulation when available. If its internal
- // call order changes, retain the conservative independent calculation.
- const triangulation=existingTriangulation || new Triangulation(sourceProjection,targetProjection,limitedTarget,maxSourceExtent,sourceResolution*threshold,targetResolution)
- if(!triangulation.getTriangles().length)return null
- let extent=triangulation.calculateSourceExtent()
- if(maxSourceExtent){
-  if(sourceProjection.canWrapX()){
-   extent[1]=Math.max(maxSourceExtent[1],Math.min(maxSourceExtent[3],extent[1]))
-   extent[3]=Math.max(maxSourceExtent[1],Math.min(maxSourceExtent[3],extent[3]))
-  }else extent=getIntersection(extent,maxSourceExtent)
- }
- if(!extent.every(Number.isFinite))throw BUDGET_EXCEEDED
- return getArea(extent)>0?extent:null
 }
 
 export function estimateStitchSize(sourceExtent,sourceProjection,sourceGrid,z,pixelRatio) {
@@ -104,104 +80,135 @@ function stitchScale(width,height,maxArea) {
  return low
 }
 
+// Grid adapters: OpenLayers' reprojected tile (ol/reproj/Tile.js) is built
+// from a source grid and a target grid. Instead of steering it while it is
+// built, it is given grids that already answer as wanted. In OL 10.6.1 the
+// tile asks the target grid for its tile's extent, the level's resolution and
+// tile size and the grid's extent; and the source grid for the zoom to use
+// (getZForResolution), tile ranges and extents, its extent, and (when
+// drawing) the resolution of the stitch.
+
+// The source grid at a fixed zoom, its stitch drawn at the level's resolution
+// divided by `stitchFactor` (the screen's pixel ratio undone, and the stitch
+// budget). Ranges and extents are the real grid's.
+function sourceGridAt(grid,zoom,stitchFactor){
+ const adapter=Object.create(grid)
+ adapter.getZForResolution=()=>zoom
+ adapter.getTileRangeForExtentAndZ=grid.getTileRangeForExtentAndZ.bind(grid)
+ adapter.getTileCoordExtent=grid.getTileCoordExtent.bind(grid)
+ adapter.getExtent=grid.getExtent.bind(grid)
+ adapter.getResolution=level=>grid.getResolution(level)/stitchFactor
+ return adapter
+}
+// The target grid whose tile at `coord` is a box of it: {x,y,width,height} in
+// canvas pixels at `ratio`, once crop() is called. The tile is built (and
+// triangulated) as the whole tile, so its triangles are the whole tile's (the
+// same as the other band layers'); crop() then makes it draw only the box,
+// on the same pixel grid.
+function targetGridBox(grid,coord,box,ratio){
+ const tile=grid.getTileCoordExtent(coord),pixel=grid.getResolution(coord[0])/ratio
+ const extent=[tile[0]+box.x*pixel,tile[3]-(box.y+box.height)*pixel,tile[0]+(box.x+box.width)*pixel,tile[3]-box.y*pixel]
+ const adapter=Object.create(grid),same=c=>c[0]===coord[0]&&c[1]===coord[1]&&c[2]===coord[2]
+ let cropped=false
+ adapter.crop=()=>{cropped=true}
+ adapter.getTileCoordExtent=(c,dest)=>cropped&&same(c)?extent.slice():grid.getTileCoordExtent(c,dest)
+ adapter.getTileSize=level=>cropped&&level===coord[0]?[box.width/ratio,box.height/ratio]:grid.getTileSize(level)
+ return adapter
+}
+
+// Bounding boxes of the source triangles, for the source tiles under them.
+function sourceBoxes(triangulation){
+ return triangulation.getTriangles().map(({source:[a,b,c]})=>[Math.min(a[0],b[0],c[0]),Math.min(a[1],b[1],c[1]),Math.max(a[0],b[0],c[0]),Math.max(a[1],b[1],c[1])])
+}
+
+/**
+ * A reprojected tile of `source` for target tile z/x/y, within the budgets
+ * above: OpenLayers' reprojected tile (or `TileClass`, a subclass), built
+ * from grid adapters.
+ * - zoom: the source zoom to use (a band's); else OpenLayers' choice.
+ * - box: only this part of the tile ({x,y,width,height} in canvas pixels).
+ * - keep(targetTriangle): only the triangles passing it (a band's pixels);
+ *   only source tiles under them are loaded.
+ * - sourceTile(z,x,y,pixelRatio,projection): the source tiles (default: the
+ *   source's own getTileInternal).
+ * The canvas is at the source's reprojection pixel ratio (the screen's, see
+ * refreshable-tile-source.js); source images are stitched at their own
+ * resolution, scaled down further if the stitch would exceed its budget. If no
+ * source zoom fits the budget the tile is empty.
+ */
+export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjection,zoom=null,box=null,keep=null,TileClass=ReprojTile,sourceTile=null}){
+ const sourceProjection=source.getProjection()
+ const sourceGrid=source.getTileGridForProjection(sourceProjection),targetGrid=source.getTileGridForProjection(targetProjection)
+ const coord=source.getTileCoordForTileUrlFunction([z,x,y],targetProjection)||[z,x,y]
+ const empty=()=>{const tile=new ImageTile([z,x,y],TileState.EMPTY,'',null,()=>{});tile.key=source.getKey();return tile}
+ const coverage=!sourceProjection.isGlobal()&&(sourceGrid.getExtent()??sourceProjection.getExtent())
+ if(coverage&&!tileOverlapsCoverage(targetGrid.getTileCoordExtent(coord),coverage,sourceProjection,targetProjection))return empty()
+ const ratio=source.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??source.getTilePixelRatio(pixelRatio),stitchRatio=source.getTilePixelRatio(pixelRatio)
+ const getTile=sourceTile?(tz,tx,ty,r)=>sourceTile(tz,tx,ty,r,sourceProjection):(tz,tx,ty,r)=>source.getTileInternal(tz,tx,ty,r,sourceProjection)
+ // Culled: source tiles in the footprint's range but under no kept triangle
+ // are not loaded.
+ let under=null
+ const worldWidth=sourceProjection.canWrapX()?getWidth(sourceProjection.getExtent()):0
+ const getSourceTile=(tz,tx,ty,r)=>{
+  if(under){
+   const e=sourceGrid.getTileCoordExtent([tz,tx,ty])
+   if(!under.some(b=>[0,worldWidth,-worldWidth].some(shift=>b[0]<e[2]+shift&&b[2]>e[0]+shift&&b[1]<e[3]&&b[3]>e[1])))return null
+  }
+  return getTile(tz,tx,ty,r)
+ }
+ const build=(sourceZ,stitchFactor)=>{
+  const tileGrid=box?targetGridBox(targetGrid,coord,box,ratio):targetGrid
+  const tile=new TileClass(sourceProjection,sourceGridAt(sourceGrid,sourceZ,stitchFactor),targetProjection,tileGrid,[z,x,y],coord,ratio,source.getGutter(),getSourceTile,source.reprojectionErrorThreshold_,source.renderReprojectionEdges_,source.tileOptions)
+  tileGrid.crop?.();tile.key=source.getKey();return tile
+ }
+ // The tile's triangulation, as OpenLayers' tile computes it (the same one:
+ // the shared triangulation hands the tile the triangles computed here,
+ // culled the same way).
+ const targetExtent=targetGrid.getTileCoordExtent(coord),maxTargetExtent=targetGrid.getExtent()
+ const limitedTarget=maxTargetExtent?getIntersection(targetExtent,maxTargetExtent):targetExtent
+ const projectionExtent=sourceProjection.getExtent()
+ let maxSourceExtent=sourceGrid.getExtent()
+ if(projectionExtent)maxSourceExtent=maxSourceExtent?getIntersection(maxSourceExtent,projectionExtent):projectionExtent
+ const targetResolution=targetGrid.getResolution(coord[0])
+ const sourceResolution=getArea(limitedTarget)?calculateSourceExtentResolution(sourceProjection,targetProjection,limitedTarget,targetResolution):NaN
+ const preferred=Number.isInteger(zoom)?Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),zoom)):Number.isFinite(sourceResolution)&&sourceResolution>0?sourceGrid.getZForResolution(sourceResolution):sourceGrid.getMinZoom()
+ // Invalid geometry: OpenLayers' tile makes itself empty.
+ if(!(Number.isFinite(sourceResolution)&&sourceResolution>0))return build(preferred,stitchRatio/ratio)
+ return withSharedTriangulation(()=>{
+  const triangulation=new Triangulation(sourceProjection,targetProjection,limitedTarget,maxSourceExtent,sourceResolution*(source.reprojectionErrorThreshold_??ERROR_THRESHOLD),targetResolution)
+  if(!triangulation.getTriangles().length)return build(preferred,stitchRatio/ratio)
+  if(keep)under=sourceBoxes(triangulation)
+  let extent=triangulation.calculateSourceExtent()
+  if(maxSourceExtent){
+   if(sourceProjection.canWrapX()){
+    extent[1]=Math.max(maxSourceExtent[1],Math.min(maxSourceExtent[3],extent[1]))
+    extent[3]=Math.max(maxSourceExtent[1],Math.min(maxSourceExtent[3],extent[3]))
+   }else extent=getIntersection(extent,maxSourceExtent)
+  }
+  if(!extent.every(Number.isFinite))return empty()
+  if(!(getArea(extent)>0))return build(preferred,stitchRatio/ratio)
+  // Budgets are relative to the whole tile's area at the source's ratio.
+  const size=targetGrid.getTileSize(z),[w,h]=typeof size==='number'?[size,size]:size
+  const outputArea=Math.round(w*stitchRatio)*Math.round(h*stitchRatio)
+  for(let sourceZ=preferred;sourceZ>=sourceGrid.getMinZoom();sourceZ--){
+   const [width,height]=estimateStitchSize(extent,sourceProjection,sourceGrid,sourceZ,stitchRatio)
+   // Avoid excessive image loading independently of the stitch budget.
+   if(Math.round(width)*Math.round(height)<=outputArea*MAX_NATIVE_SOURCE_AREA_RATIO)return build(sourceZ,stitchScale(width,height,outputArea*MAX_SOURCE_AREA_RATIO)*stitchRatio/ratio)
+  }
+  // No source zoom fits: an empty tile is preferable to an unsafe allocation.
+  return empty()
+ },keep)
+}
+
+// Sources outside the reprojection-aware family (refreshable-tile-source.js
+// builds its tiles with reprojectTile itself) get the same budgets.
 export function guardReprojection(source) {
  if(guardedSources.has(source))return
  guardedSources.add(source)
  const getTile=source.getTile
- function guardedTile(z,x,y,pixelRatio,targetProjection,requestedZoom,keepTriangle=null){
-  const areaRatio=MAX_SOURCE_AREA_RATIO,nativeRatio=MAX_NATIVE_SOURCE_AREA_RATIO
+ source.getTile=function(z,x,y,pixelRatio,targetProjection){
   const sourceProjection=this.getProjection()
   if(!sourceProjection||!targetProjection||equivalent(sourceProjection,targetProjection))return getTile.call(this,z,x,y,pixelRatio,targetProjection)
-  const sourceGrid=this.getTileGridForProjection(sourceProjection)
-  const targetGrid=this.getTileGridForProjection(targetProjection)
-  const coord=this.getTileCoordForTileUrlFunction([z,x,y],targetProjection)||[z,x,y]
-  const coverage=!sourceProjection.isGlobal()&&(sourceGrid.getExtent()??sourceProjection.getExtent())
-  if(coverage&&!tileOverlapsCoverage(targetGrid.getTileCoordExtent(coord),coverage,sourceProjection,targetProjection)){
-   const empty=new ImageTile([z,x,y],TileState.EMPTY,'',null,()=>{});empty.key=this.getKey();return empty
-  }
-  const original=sourceGrid.getZForResolution
-  const hadOwn=Object.prototype.hasOwnProperty.call(sourceGrid,'getZForResolution')
-  // The output canvas follows the screen (reprojectionPixelRatio); the stitch
-  // of source images stays at their own resolution, so source pixels are
-  // resampled once (by the warp), not first upscaled into the stitch.
-  const effectiveRatio=this.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??this.getTilePixelRatio(pixelRatio)
-  const stitchRatio=this.getTilePixelRatio(pixelRatio)
-  const targetSize=targetGrid.getTileSize(z)
-  const [targetWidth,targetHeight]=typeof targetSize==='number'?[targetSize,targetSize]:targetSize
-  const outputArea=Math.round(targetWidth*stitchRatio)*Math.round(targetHeight*stitchRatio)
-  const maxArea=outputArea*areaRatio
-  const owner=this
-  let scale=1
-  let currentTriangulation,sourceBoxes=null
-  const getTriangles=Triangulation.prototype.getTriangles
-  // ReprojTile calls getTriangles() immediately before selecting source zoom.
-  // Capture only this projection pair and only during this synchronous call.
-  Triangulation.prototype.getTriangles=function(...args){
-   const result=getTriangles.apply(this,args)
-   if(this.sourceProj_===sourceProjection && this.targetProj_===targetProjection)currentTriangulation=this
-   return result
-  }
-  try{
-   // ReprojTile selects the source zoom synchronously, before enumerating tiles.
-   sourceGrid.getZForResolution=function(resolution,...args){
-    // Culling (band layers): only triangles touching the caller's pixels are
-    // kept, so the source footprint, its tiles and the drawing shrink with them.
-    if(keepTriangle&&currentTriangulation&&!sourceBoxes){
-     currentTriangulation.triangles_=currentTriangulation.triangles_.filter(triangle=>keepTriangle(triangle.target))
-     sourceBoxes=currentTriangulation.triangles_.map(({source:[a,b,c]})=>[Math.min(a[0],b[0],c[0]),Math.min(a[1],b[1],c[1]),Math.max(a[0],b[0],c[0]),Math.max(a[1],b[1],c[1])])
-    }
-    let sourceZ=Number.isInteger(requestedZoom)?Math.max(this.getMinZoom(),Math.min(this.getMaxZoom(),requestedZoom)):original.call(this,resolution,...args)
-    const extent=sourceFootprint(owner,sourceProjection,targetProjection,sourceGrid,targetGrid,coord,resolution,currentTriangulation)
-    if(!extent){sourceGrid.getZForResolution.lastZoom=sourceZ;return sourceZ}
-    for(;sourceZ>=sourceGrid.getMinZoom();sourceZ--){
-     const [width,height]=estimateStitchSize(extent,sourceProjection,sourceGrid,sourceZ,stitchRatio)
-     // Avoid excessive image loading independently of the stitch budget.
-     if(Math.round(width)*Math.round(height)<=outputArea*nativeRatio){
-      scale=stitchScale(width,height,maxArea)
-      sourceGrid.getZForResolution.lastZoom=sourceZ
-      return sourceZ
-     }
-    }
-    throw BUDGET_EXCEEDED
-   }
-   // Source tiles in the footprint's box but under no kept triangle are skipped.
-   let tile
-   if(keepTriangle){
-    const ownInternal=Object.prototype.hasOwnProperty.call(this,'getTileInternal'),internal=this.getTileInternal,worldWidth=sourceProjection.canWrapX()?getWidth(sourceProjection.getExtent()):0
-    this.getTileInternal=function(tz,tx,ty,...rest){
-     if(sourceBoxes&&tz===sourceGrid.getZForResolution.lastZoom){
-      const e=sourceGrid.getTileCoordExtent([tz,tx,ty])
-      const under=box=>[0,worldWidth,-worldWidth].some(shift=>box[0]<e[2]+shift&&box[2]>e[0]+shift&&box[1]<e[3]&&box[3]>e[1])
-      if(!sourceBoxes.some(under))return null
-     }
-     return internal.call(this,tz,tx,ty,...rest)
-    }
-    try{tile=getTile.call(this,z,x,y,pixelRatio,targetProjection)}
-    finally{if(ownInternal)this.getTileInternal=internal;else delete this.getTileInternal}
-   }else tile=getTile.call(this,z,x,y,pixelRatio,targetProjection)
-   // ReprojTile draws the stitch at its own pixel ratio: undo that for the stitch.
-   const stitchFactor=scale*stitchRatio/effectiveRatio
-   if(stitchFactor!==1 && tile.sourceTileGrid_){
-    // ReprojTile uses this grid twice: first for the real source extents, then
-    // for the stitch resolution. Preserve the former and scale only the latter.
-    const stitchGrid=Object.create(sourceGrid)
-    stitchGrid.getTileCoordExtent=sourceGrid.getTileCoordExtent.bind(sourceGrid)
-    stitchGrid.getResolution=level=>sourceGrid.getResolution(level)/stitchFactor
-    tile.sourceTileGrid_=stitchGrid
-   }
-   return tile
-  }catch(error){
-   if(error!==BUDGET_EXCEEDED)throw error
-   // No source zoom fits: an empty tile is preferable to an unsafe allocation.
-   const empty=new ImageTile([z,x,y],TileState.EMPTY,'',null,()=>{})
-   empty.key=this.getKey()
-   return empty
-  }finally{
-   Triangulation.prototype.getTriangles=getTriangles
-   if(hadOwn)sourceGrid.getZForResolution=original;else delete sourceGrid.getZForResolution
-  }
+  return reprojectTile(this,{z,x,y,pixelRatio,projection:targetProjection})
  }
- source.getTile=function(z,x,y,pixelRatio,targetProjection){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection)}
- // The same bounds for a band layer: a given source zoom, culled triangles.
- source.getTileAtSourceZoom=function(z,x,y,pixelRatio,targetProjection,sourceZoom,keepTriangle){return guardedTile.call(this,z,x,y,pixelRatio,targetProjection,sourceZoom,keepTriangle)}
 }

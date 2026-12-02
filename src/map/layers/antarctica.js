@@ -5,7 +5,7 @@ import TileLayer from 'ol/layer/Tile.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
 import {get as getProjection} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
-import {guardReprojection} from './reprojection-budget.js?v=band-default-v1'
+import {guardReprojection} from './reprojection-budget.js?v=responsive-v4'
 
 // BAS public raster service (OGL 3.0). Its cache uses Antarctic stereographic
 // metres, not Web Mercator XYZ resolutions. Native 3031 also covers the pole.

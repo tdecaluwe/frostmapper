@@ -56,23 +56,22 @@ for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
  if(tile.getState()===TileState.EMPTY && !('sourceZ_' in tile))rejected=true
 }
 if(!rejected)errors.push('oversized tile was not rejected when no coarser zoom was available')
-// The guarded call should reuse OpenLayers' triangulation, not create another.
-const savedGetTriangles=Triangulation.prototype.getTriangles,seen=new Set()
-Triangulation.prototype.getTriangles=function(...args){seen.add(this);return savedGetTriangles.apply(this,args)}
-try{
- const view=get('FROST:TRIPTYCHIAL'),tileGrid=guarded.getTileGridForProjection(view)
+// Tiles are built from grid adapters: nothing global is patched, before,
+// during or after, and the source's grid is left as it was.
+{
+ const view=get('FROST:TRIPTYCHIAL'),tileGrid=guarded.getTileGridForProjection(view),sourceGrid=guarded.getTileGridForProjection(guarded.getProjection())
+ const prototypeMethods=Object.getOwnPropertyNames(Triangulation.prototype).map(name=>Triangulation.prototype[name]),gridOwn=Object.keys(sourceGrid).sort().join()
  const coord=tileGrid.getTileCoordForCoordAndZ(transform([8,47],'EPSG:4326',view),8)
- guarded.getTile(...coord,1,view)
- if(seen.size!==1)errors.push(`expected one triangulation, saw ${seen.size}`)
- if(Triangulation.prototype.getTriangles===savedGetTriangles)errors.push('test hook was not restored')
-}finally{Triangulation.prototype.getTriangles=savedGetTriangles}
-// Both temporary overrides must also be restored if tile creation fails.
+ const tile=guarded.getTile(...coord,1,view)
+ if(!tile.triangulation_?.getTriangles().length)errors.push('reprojected tile has no triangles')
+ if(Object.getOwnPropertyNames(Triangulation.prototype).some((name,i)=>Triangulation.prototype[name]!==prototypeMethods[i]))errors.push('Triangulation prototype changed')
+ if(Object.keys(sourceGrid).sort().join()!==gridOwn)errors.push('source grid changed')
+}
+// A failure while creating source tiles reaches the caller.
 const failing=new XYZ({url:'https://example.test/{z}/{x}/{y}.png'})
-failing.getTile=()=>{throw new Error('test failure')}
+failing.getTileInternal=()=>{throw new Error('test failure')}
 guardReprojection(failing)
-const failingGrid=failing.getTileGridForProjection(failing.getProjection()),savedGridMethod=failingGrid.getZForResolution
-try{failing.getTile(4,1,1,1,get('FROST:TRIPTYCHIAL'));errors.push('expected error from tile creation')}catch(error){if(error.message!=='test failure')errors.push(`unexpected error: ${error.message}`)}
-if(Triangulation.prototype.getTriangles!==savedGetTriangles||failingGrid.getZForResolution!==savedGridMethod)errors.push('temporary hooks not restored after error')
+try{const view=get('FROST:TRIPTYCHIAL'),c=failing.getTileGridForProjection(view).getTileCoordForCoordAndZ(transform([8,47],'EPSG:4326',view),8);failing.getTile(...c,1,view);errors.push('expected error from tile creation')}catch(error){if(error.message!=='test failure')errors.push(`unexpected error: ${error.message}`)}
 if(!checked)errors.push('no reprojected tiles were checked')
 if(!scaled)errors.push('no downscaled stitch canvases were checked')
 document.querySelector('#results').textContent=errors.length?errors.join('\n'):`Passed ${checked} reprojection budget checks (${scaled} scaled)`

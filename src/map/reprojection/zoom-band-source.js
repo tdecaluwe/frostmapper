@@ -1,15 +1,23 @@
-import {guardReprojection} from '../layers/reprojection-budget.js?v=band-default-v1'
-import {RefreshableTileSource} from './refreshable-tile-source.js?v=responsive-v3'
+import {equivalent} from 'ol/proj.js'
+import {RefreshableTileSource} from './refreshable-tile-source.js?v=responsive-v4'
 
-// Shared source integration for XYZ and WMTS; the manager (contour-
-// reprojection.js) owns the atlas and builds band tiles, while the guard
-// bounds each reprojection's stitch. Reprojected tiles are refreshable: when
-// a source tile changes after the first reprojection, the target tile is
-// redrawn through the manager's cooperative refresh queue rather than
-// synchronously in the load callback.
+// Tile sources (XYZ, WMTS) shown in any projection. Reprojected tiles are
+// built within the stitch budgets (layers/reprojection-budget.js) and are
+// refreshable: when a source tile changes after the first reprojection, the
+// target tile is redrawn through the manager's cooperative refresh queue.
+// With a contour manager (contour-reprojection.js, configureZoomBands) the
+// view projection's grid has quarter-zoom levels and each tile is assembled
+// band by band at the source zoom its distortion calls for.
 export function ZoomBandSource(Base){
  return class extends RefreshableTileSource(Base) {
-  constructor(options){super(options);guardReprojection(this)}
-  configureZoomBands(manager){manager.addSource(this)}
+  configureZoomBands(manager){this.zoomBands=manager;manager.addSource(this);this.changed()}
+  getTileGridForProjection(projection){
+   const grid=super.getTileGridForProjection(projection)
+   return this.zoomBands&&!equivalent(this.getProjection(),projection)?this.zoomBands.stepGrid(projection,grid):grid
+  }
+  getKey(){return this.zoomBands?`${super.getKey()}|${this.zoomBands.keySuffix(this)}`:super.getKey()}
+  getTile(z,x,y,pixelRatio,projection){
+   return this.zoomBands?.bandTile(this,z,x,y,pixelRatio,projection)??super.getTile(z,x,y,pixelRatio,projection)
+  }
  }
 }

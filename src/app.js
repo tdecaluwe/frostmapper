@@ -9,8 +9,8 @@ import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=responsive-v3'
-import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=responsive-v3'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=responsive-v4'
+import {ContourReprojection} from './map/reprojection/contour-reprojection.js?v=responsive-v4'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=band-atlas-v1'
@@ -62,9 +62,9 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=responsive-v3'
 new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=responsive-v3'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=responsive-v4'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=responsive-v3'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=responsive-v4'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
@@ -74,13 +74,13 @@ addDistortionLayer(map)
 import {addSkiTrek} from './map/layers/ski-trek.js?v=seasonal-inspect-v1'
 addSkiTrek(map)
 
-import {addAntarcticaLayer} from './map/layers/antarctica.js?v=band-default-v1'
+import {addAntarcticaLayer} from './map/layers/antarctica.js?v=responsive-v4'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=responsive-v3'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=responsive-v4'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=seasonal-inspect-v1'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=responsive-v4'
 const cadastre=addCadastreLayer(map)
 
 import {addPropertyListings} from './map/layers/properties.js?v=seasonal-inspect-v1'

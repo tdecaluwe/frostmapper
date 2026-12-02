@@ -108,7 +108,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   return imageLoad.apply(this,arguments)
  }
  const liveImages=()=>{let n=0;for(const ref of live){const t=ref.deref();if(!t||t.disposed||!t.getImage?.()||t.getState()!==TileState.LOADED){live.delete(ref);continue}n++}return n}
- const wrapSource=source=>{if(!source||source.__probed)return;source.__probed=true;time(source,'getTile','getTile','getTileMs');time(source,'getTileAtSourceZoom','reprojBuilt','reprojBuildMs')}
+ const wrapSource=source=>{if(!source||source.__probed)return;source.__probed=true;time(source,'getTile','getTile','getTileMs');time(source,'reprojectedTile','reprojBuilt','reprojBuildMs')}
  const wrapAll=()=>{for(const layer of map.getAllLayers())wrapSource(layer.getSource?.())}
  wrapAll();setInterval(wrapAll,500)
  time(manager.planner,'plan','plans','planMs')

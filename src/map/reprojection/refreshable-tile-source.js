@@ -1,7 +1,8 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
 import {NOT_NEEDED} from './tile-demand.js?v=responsive-v3'
-import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v3'
+import {reprojectTile} from '../layers/reprojection-budget.js?v=responsive-v4'
+import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v4'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
@@ -78,11 +79,14 @@ export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTi
   getTile(z,x,y,pixelRatio,projection){
    const sourceProjection=this.getProjection()
    if(!sourceProjection||!projection||equivalent(sourceProjection,projection))return super.getTile(z,x,y,pixelRatio,projection)
-   const tile=new ReprojectionTile(
-    sourceProjection,this.getTileGridForProjection(sourceProjection),projection,this.getTileGridForProjection(projection),[z,x,y],this.getTileCoordForTileUrlFunction([z,x,y],projection),this.reprojectionPixelRatio(pixelRatio,z,this.getTileGridForProjection(projection)),this.getGutter(),
-    (z,x,y,ratio)=>this.getTileInternal(z,x,y,ratio,sourceProjection,SHARED),this.reprojectionErrorThreshold_,this.renderReprojectionEdges_,this.tileOptions
-   )
-   tile.key=this.getKey();tile.attachRefreshQueue(this.reprojectionRefreshQueue);return tile
+   return this.reprojectedTile(z,x,y,pixelRatio,projection)
+  }
+  /** A reprojection of target tile z/x/y (reprojection-budget.js): at source
+   * zoom `zoom` (else OpenLayers' choice), of `box` only (else the whole
+   * tile), from shared source tiles, refreshed when they change. */
+  reprojectedTile(z,x,y,pixelRatio,projection,{zoom=null,box=null,keep=null}={}){
+   const tile=reprojectTile(this,{z,x,y,pixelRatio,projection,zoom,box,keep,TileClass:ReprojectionTile,sourceTile:(tz,tx,ty,ratio,sourceProjection)=>this.getTileInternal(tz,tx,ty,ratio,sourceProjection,SHARED)})
+   tile.attachRefreshQueue?.(this.reprojectionRefreshQueue);return tile
   }
   // Reprojections ask for shared source tiles (the reprojection guard passes
   // the marker through when it culls). Keyed by the source's key, so tiles of

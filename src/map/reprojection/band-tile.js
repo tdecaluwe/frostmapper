@@ -1,6 +1,5 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
-import {withSharedTriangulation} from './shared-triangulation.js?v=responsive-v2'
 import {tileDemand} from './tile-demand.js?v=responsive-v3'
 
 // A reprojected target tile assembled in target space, band by band, from
@@ -9,8 +8,8 @@ import {tileDemand} from './tile-demand.js?v=responsive-v3'
 //
 // The tile's band plan (spans of target pixels per distortion band, from a
 // target-coordinate contour atlas) says which source zoom each pixel needs.
-// Each zoom present is one reprojection of this tile at that zoom, culled to
-// the triangles touching its pixels: it draws, fetches and stitches only its
+// Each zoom present is one reprojection of this tile at that zoom (all from
+// the same triangulation), culled to the triangles touching its pixels: it draws, fetches and stitches only its
 // own region, so a narrow band two zooms up stays cheap. The layers are drawn
 // through their masks once all are ready; they are then released unless one
 // failed and may still refresh (it redraws the tile).
@@ -44,7 +43,9 @@ export class BandTile extends Tile{
   * @param {Object} options extent (of the wrapped coordinate), width, height
   *   (canvas pixels, also those of the plan), resolution (per canvas pixel),
   *   spans (packed x,y,w,band),
-  *   zoomOf(band), reprojected(sourceZoom,keepTriangle), onRefresh().
+  *   zoomOf(band), reprojected(sourceZoom,box,keep) (box: canvas pixels, or
+  *   none for the whole tile; keep(targetTriangle): the triangles to keep),
+  *   onRefresh().
   */
  constructor(coord,options,tileOptions){
   super(coord,TileState.IDLE,{...tileOptions,transition:0})
@@ -96,12 +97,11 @@ export class BandTile extends Tile{
   if(this.state!==TileState.IDLE)return
   if(!this.layers.length){this.state=TileState.EMPTY;this.changed();return}
   this.state=TileState.LOADING;this.changed()
-  // One triangulation for all layers (shared-triangulation.js).
-  withSharedTriangulation(()=>{for(const layer of this.layers)layer.tile=this.reprojected(layer.zoom,this.keep(layer))})
+  // The base layer over the whole tile, the others over their own box.
   for(const layer of this.layers){
+   layer.tile=this.reprojected(layer.zoom,layer.box&&layer.box.width>0&&layer.box.height>0?layer.box:null,this.keep(layer))
    const tile=layer.tile;if(!tile)continue
    tile.owner=this
-   if(layer.box&&tile.reprojectCropped_&&layer.box.width>0&&layer.box.height>0)tile.cropBox=layer.box
    const listener=()=>this.update();tile.addEventListener('change',listener);this.listeners.push([tile,listener])
    if(tile.getState()===TileState.IDLE)tile.load()
   }
@@ -161,11 +161,9 @@ export class BandTile extends Tile{
    const h=half.getContext('2d')
    h.globalCompositeOperation='copy';h.imageSmoothingEnabled=true;h.drawImage(mask,0,0,half.width,half.height)
    m.globalCompositeOperation='copy';m.imageSmoothingEnabled=true;m.drawImage(half,0,0,bw,bh)
-   // The layer through the mask, in place: no separate layer canvas. A
-   // cropped layer's canvas is exactly the box.
-   m.globalCompositeOperation='source-in'
-   if(layer.tile.cropBox)m.drawImage(image,0,0,bw,bh,0,0,bw,bh)
-   else{const sx=image.width/width,sy=image.height/height;m.drawImage(image,bx*sx,by*sy,bw*sx,bh*sy,0,0,bw,bh)}
+   // The layer through the mask, in place: no separate layer canvas. Its
+   // canvas is exactly the box.
+   m.globalCompositeOperation='source-in';m.drawImage(image,0,0,bw,bh,0,0,bw,bh)
    ctx.drawImage(mask,bx,by)
   })
  }
