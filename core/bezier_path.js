@@ -30,6 +30,41 @@ export class BezierPath {
     return new BezierPath(points)
   }
 
+  /**
+   * One cubic from its ends and end tangents: from point `a` leaving along
+   * unit vector `u` with handle length `h`, to point `b` arriving along
+   * unit vector `v` with handle length `k`.
+   */
+  static fromTangents(a, u, h, b, v, k) {
+    return new BezierPath([...a, a[0] + u[0] * h, a[1] + u[1] * h, b[0] - v[0] * k, b[1] - v[1] * k, ...b])
+  }
+
+  /** The cubic Bernstein weights at t: of the start, the two handles and the end. */
+  static basis(t) {
+    return [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3]
+  }
+
+  /**
+   * Cubics `a` then `b` (flat, `a` ending where `b` starts) with the handles
+   * at their join made collinear: both turned to the bisecting direction,
+   * the shorter one's length kept, rounded to the coordinates' precision
+   * there (so the join stays collinear once stored). Copies [a, b], or null
+   * when the join is already straight (or a handle is degenerate).
+   */
+  static alignJoin(a, b) {
+    const u = [a[6] - a[4], a[7] - a[5]], v = [b[2] - b[0], b[3] - b[1]], n = Math.hypot(...u), m = Math.hypot(...v)
+    if (!(n && m && (u[0] * v[0] + u[1] * v[1]) / (n * m) < .999999)) return null
+    const dx = u[0] / n + v[0] / m, dy = u[1] / n + v[1] / m, f = Math.min(n, m) / Math.hypot(dx, dy)
+    const grid = 2 ** (Math.floor(Math.log2(Math.max(Math.abs(a[6]), Math.abs(a[7]), Math.abs(b[0]), Math.abs(b[1]), Number.MIN_VALUE))) - 51)
+    const rx = Math.round(dx * f / grid) * grid, ry = Math.round(dy * f / grid) * grid
+    const ac = a.slice(), bc = b.slice()
+    ac[4] = ac[6] - rx
+    ac[5] = ac[7] - ry
+    bc[2] = b[0] + rx
+    bc[3] = b[1] + ry
+    return [ac, bc]
+  }
+
   /** The number of curves. */
   get count() {
     return this.points.length ? (this.points.length - 2) / 6 : 0

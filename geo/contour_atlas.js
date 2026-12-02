@@ -1196,13 +1196,13 @@ class FieldContourBuilder {
       // Handle lengths h, k along the end tangents: Newton on the field
       // error at t = 1/3 and 2/3.
       let h = chord / 3, k = chord / 3, c
-      const curve = () => new BezierPath([...a, a[0] + u[0] * h, a[1] + u[1] * h, b[0] - v[0] * k, b[1] - v[1] * k, ...b])
+      const curve = () => BezierPath.fromTangents(a, u, h, b, v, k)
       for (let iteration = 0; iteration < 8; iteration++) {
         c = curve()
         const rows = [], errors = []
         for (const t of [1 / 3, 2 / 3]) {
           const p = c.point(0, t), e = this.#direct(...p) - level, g = this.#gradient(p, Math.max(chord * .0001, Number.EPSILON * 4))
-          const B = 3 * (1 - t) ** 2 * t, C = 3 * (1 - t) * t * t
+          const [, B, C] = BezierPath.basis(t)
           errors.push(e)
           rows.push([B * (g[0] * u[0] + g[1] * u[1]), -C * (g[0] * v[0] + g[1] * v[1])])
         }
@@ -1300,33 +1300,19 @@ class FieldContourBuilder {
     return tangents
   }
 
-  // Harmonizes the rare join whose differently sized handles round to
-  // noticeably different directions at coordinate precision limits, where
-  // the field accepts it.
+  // Aligns the rare join whose differently sized handles round to
+  // noticeably different directions at coordinate precision limits
+  // (BezierPath.alignJoin), where the field accepts it.
   #smoothJoins(curves, closed, level, tolerance) {
     for (let i = closed ? 0 : 1; i < curves.length; i++) {
-      const a = curves[(i + curves.length - 1) % curves.length], b = curves[i]
-      const u = [a[6] - a[4], a[7] - a[5]], v = [b[2] - b[0], b[3] - b[1]], n = Math.hypot(...u), m = Math.hypot(...v)
-      if (!(n && m && (u[0] * v[0] + u[1] * v[1]) / (n * m) < .999999)) continue
-      const dx = u[0] / n + v[0] / m, dy = u[1] / n + v[1] / m, f = Math.min(n, m) / Math.hypot(dx, dy)
-      const grid = 2 ** (Math.floor(Math.log2(Math.max(Math.abs(a[6]), Math.abs(a[7]), Math.abs(b[0]), Math.abs(b[1]), Number.MIN_VALUE))) - 51)
-      const rx = Math.round(dx * f / grid) * grid, ry = Math.round(dy * f / grid) * grid
-      const ac = a.slice(), bc = b.slice()
-      ac[4] = ac[6] - rx
-      ac[5] = ac[7] - ry
-      bc[2] = b[0] + rx
-      bc[3] = b[1] + ry
+      const before = (i + curves.length - 1) % curves.length, aligned = BezierPath.alignJoin(curves[before], curves[i])
+      if (!aligned) continue
       let safe = true
-      for (const c of [ac, bc]) for (const t of [.125, .375, .625, .875]) {
+      for (const c of aligned) for (const t of [.125, .375, .625, .875]) {
         const e = Math.abs(this.#direct(...new BezierPath(c).point(0, t)) - level)
         if (!finite(e) || e > tolerance) safe = false
       }
-      if (safe) {
-        a[4] = ac[4]
-        a[5] = ac[5]
-        b[2] = bc[2]
-        b[3] = bc[3]
-      }
+      if (safe) [curves[before], curves[i]] = aligned
     }
   }
 
