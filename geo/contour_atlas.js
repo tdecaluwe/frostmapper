@@ -133,7 +133,7 @@ export class ContourAtlas extends Serializable() {
     return FieldContourBuilder.build(payload, context)
   }
 
-  /** Extracts some levels of a build's stage, with the stage's mesh: {results, omittedComponents, ms}. */
+  /** Extracts some levels of a build's stage, with the stage's mesh: {results, stats, ms}. */
   static extractLevels(payload, context) {
     return FieldContourBuilder.extractLevels(payload, context)
   }
@@ -238,6 +238,9 @@ class FieldContourBuilder {
   static CHUNKS_PER_WORKER = 2
   /** Builders holding another build's mesh kept per worker, for its later chunks. */
   static MAX_EXTRACTORS = 2
+  /** The statistics level extraction adds to: counts (summed over chunks) and maxima. */
+  static LEVEL_COUNTS = ['samples', 'omittedComponents', 'invisibleComponents', 'unknownVisibilityComponents', 'unresolvedComponents']
+  static LEVEL_MAXIMA = ['maxSampledError', 'maxGraphVertices']
 
   /**
    * The stages: one publication per entry. Accuracy multipliers are
@@ -387,10 +390,7 @@ class FieldContourBuilder {
           // the workers when spread); for the first stage, its mesh time.
           if ((this.#levelMs ?? refined - started) >= FieldContourBuilder.SPREAD_AFTER_MS) {
             extracted = await this.#spread(stage)
-            if (extracted) {
-              this.#levelMs = extracted.workMs
-              this.stats.omittedComponents += extracted.omittedComponents
-            }
+            if (extracted) this.#levelMs = extracted.workMs
           }
           if (!extracted) {
             const local = performance.now()
@@ -424,26 +424,28 @@ class FieldContourBuilder {
       payload: {descriptor, pass, mesh, steps: steps.filter((step, j) => j % count === i)},
     }))
     const chunks = await executor.runAll(tasks, {priority: this.#published ? 'background' : 'interactive'})
-    const results = []
-    let omittedComponents = 0, workMs = 0
+    const results = [], stats = this.stats
+    let workMs = 0
     for (const chunk of chunks) {
       results.push(...chunk.results)
-      omittedComponents += chunk.omittedComponents
       workMs += chunk.ms
+      for (const key of FieldContourBuilder.LEVEL_COUNTS) stats[key] = (stats[key] ?? 0) + chunk.stats[key]
+      for (const key of FieldContourBuilder.LEVEL_MAXIMA) stats[key] = Math.max(stats[key] ?? 0, chunk.stats[key])
+      for (const [reason, n] of Object.entries(chunk.stats.omitReasons)) stats.omitReasons[reason] = (stats.omitReasons[reason] || 0) + n
     }
-    return {results, omittedComponents, workMs}
+    return {results, workMs}
   }
 
   // {step, paths} or {step, omitted: true} per step; a pass-wide budget
-  // stops the list. With the components the levels left out.
+  // stops the list.
   #extractLevels(steps) {
-    const omitted = this.stats.omittedComponents, results = []
+    const results = []
     for (const step of steps) {
       const result = this.#levelResult(step)
       results.push(result)
       if (result.reason) break
     }
-    return {results, omittedComponents: this.stats.omittedComponents - omitted}
+    return {results}
   }
 
   // --- Work methods (ContourAtlas.build, ContourAtlas.extractLevels) ----
@@ -460,11 +462,21 @@ class FieldContourBuilder {
     }
   }
 
+  // The chunk's statistics are its own: counted from zero, and kept out of
+  // the extractor's (on its own worker, the building builder, which adds
+  // every chunk's statistics when the stage's chunks are in).
   static extractLevels({descriptor, pass, mesh, steps}, context) {
-    const started = performance.now()
-    const extracted = FieldContourBuilder.#extractor(descriptor, pass, mesh, context).#extractLevels(steps)
-    extracted.ms = performance.now() - started
-    return extracted
+    const started = performance.now(), builder = FieldContourBuilder.#extractor(descriptor, pass, mesh, context), kept = builder.stats
+    const stats = builder.stats = {...kept, omitReasons: {}}
+    for (const key of [...FieldContourBuilder.LEVEL_COUNTS, ...FieldContourBuilder.LEVEL_MAXIMA]) stats[key] = 0
+    try {
+      const {results} = builder.#extractLevels(steps)
+      const own = {omitReasons: stats.omitReasons}
+      for (const key of [...FieldContourBuilder.LEVEL_COUNTS, ...FieldContourBuilder.LEVEL_MAXIMA]) own[key] = stats[key]
+      return {results, stats: own, ms: performance.now() - started}
+    } finally {
+      builder.stats = kept
+    }
   }
 
   // A builder holding `pass`'s mesh: the building one on its own worker,
