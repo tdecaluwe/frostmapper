@@ -74,7 +74,7 @@ addDistortionLayer(map)
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=responsive-v7'
 addAntarcticaLayer(map)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=responsive-v7'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=winter-bytes-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=responsive-v7'

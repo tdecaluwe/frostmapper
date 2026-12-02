@@ -103,7 +103,7 @@ advertised theme start date.
 - `interval-codec.js`: five half-open intervals in exactly eight bytes,
   including empty intervals and leap years: the rank of their endpoints among
   all possible ones (combinatorial number system, integers only, mirrored so
-  season starts lead). Kept for reference: winter tiles store packed words
+  season starts lead). Kept for reference: winter tiles store packed cells
   compressed with deflate instead, which is smaller and faster to read.
 - `arithmetic-interval-codec.js`: the arithmetic code it replaced, same model
   and size, with a 52-bit state in doubles and a run cache in its decoder.
@@ -116,8 +116,12 @@ advertised theme start date.
 - `collection.js`: main-thread scheduler: viewport-ranked chunks, the shared
   shuffled winter order, pause after failures, resubmission of stalled jobs.
 - `rate-limit.js`: download pacing and backoff shared by tabs (`localStorage`).
-- `packed-winter.js`: a winter in memory, 9-bit endpoints and quality in 32-bit
-  words per cell, for any number of nested ranges.
+- `packed-winter.js`: a winter in memory and in storage, for any number of
+  nested ranges: per cell the low byte of each endpoint, then a tail with the
+  endpoints' 9th bits and the quality (12 bytes for five depths). Byte-aligned
+  endpoints deflate 4.7% smaller than 9-bit fields packed into 32-bit words
+  (32.3 against 33.9 KB a winter on 12 real chunk-winters), the layout used
+  before; winters stored in it are discarded and collected again.
 - `levels.js`: the tile levels (`src/tiles/graph.js`): winters, summaries per
   chunk, depth and set of winters (a 128-bit key), 1 km display aggregates and
   the coarser pyramid; rendering and inspection records.

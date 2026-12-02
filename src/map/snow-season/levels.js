@@ -1,10 +1,10 @@
 // Snow-season data as tile levels (src/tiles/graph.js):
 //
 //   years     root: one winter of one chunk, as collected. Key "cx/cy/year"
-//             (the winter's end year). In memory packed (packed-winter.js),
-//             so summaries at any depth read intervals without decoding;
-//             stored as the same words, deflate-compressed (about 50 KB a
-//             winter, under a millisecond to load).
+//             (the winter's end year). In memory as 12-byte cells
+//             (packed-winter.js), so summaries at any depth read intervals
+//             without decoding; stored as the same bytes, deflate-compressed
+//             (about 30–45 KB a winter, under a millisecond to load).
 //   summary   one chunk's statistics over a set of winters at one depth. Key
 //             "cx/cy/depth/<summary key>" (summaryKey below). Per cell what
 //             summarizeAnnualSeasons gives.
@@ -20,7 +20,7 @@
 import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-grid.js?v=chunk-grid-v1'
 import {calendarTables,seasonStatistics} from './annual-seasons.js?v=snow-levels-v2'
-import {packWinter,winterLayout} from './packed-winter.js?v=snow-levels-v1'
+import {packWinter,winterLayout} from './packed-winter.js?v=winter-bytes-v1'
 import {SNOW_DEPTHS_CM,depthIndex} from './depths.js?v=snow-serial-v6'
 import {nativeCell,inSnowDomain,SNOW_RESOLUTIONS,CHUNK_METRES} from './chunk-grid.js?v=chunk-grid-v1'
 import {SNOW_EXTENT,snowColor} from './grid.js?v=snow-serial-v6'
@@ -87,21 +87,23 @@ export function computeSummary(cx,cy,minimumDepth,key,winters){
   state:new Uint8Array(CHUNK_CELLS),start:new Uint16Array(CHUNK_CELLS),end:new Uint16Array(CHUNK_CELLS),total:new Uint16Array(CHUNK_CELLS),unknown:new Uint8Array(CHUNK_CELLS),
   minimum:new Uint16Array(CHUNK_CELLS),maximum:new Uint16Array(CHUNK_CELLS),wholeMin:new Uint8Array(CHUNK_CELLS),wholeMax:new Uint8Array(CHUNK_CELLS)}
  // This depth's fields (packed-winter.js).
- const layout=winterLayout(ranges),words=layout.words,qualityMask=layout.qualityMask
- const {word:startWord,shift:startShift,split:startSplit}=layout.start[level],{word:endWord,shift:endShift,split:endSplit}=layout.end[level]
+ const layout=winterLayout(ranges),bytes=layout.bytes,fields=layout.fields
+ const {qualityByte,qualityShift,qualityMask}=layout,qualityWide=qualityShift+layout.qualityBits>8
+ // an endpoint is its low byte and one bit of the cell's tail
+ const startField=layout.start[level],endField=layout.end[level]
+ const startHigh=fields+(startField>>>3),startBit=startField&7,endHigh=fields+(endField>>>3),endBit=endField&7
  const starts=new Int16Array(count),ends=new Int16Array(count),record={}
  // Cells inside the model extent (a chunk at its east or south edge is cut).
  const columns=Math.min(CHUNK_SIZE,(SNOW_EXTENT[2]-SNOW_EXTENT[0])/1000-cx*CHUNK_SIZE),rows=Math.min(CHUNK_SIZE,(SNOW_EXTENT[3]-SNOW_EXTENT[1])/1000-cy*CHUNK_SIZE)
  for(let index=0;index<CHUNK_CELLS;index++){
   if(index%CHUNK_SIZE>=columns||index>=rows*CHUNK_SIZE)continue
-  const at=index*words
+  const at=index*bytes
   let n=0,unknown=0
   for(let w=0;w<count;w++){
-   const p=packed[w]
-   if((p[at]&qualityMask)<=level){unknown++;continue}
-   const sw=at+startWord,ew=at+endWord
-   const s=(startSplit?(p[sw]>>>startShift)|(p[sw+1]<<(32-startShift)):p[sw]>>>startShift)&511
-   const e=(endSplit?(p[ew]>>>endShift)|(p[ew+1]<<(32-endShift)):p[ew]>>>endShift)&511
+   const p=packed[w],qi=at+qualityByte
+   if(((qualityWide?p[qi]|p[qi+1]<<8:p[qi])>>>qualityShift&qualityMask)<=level){unknown++;continue}
+   const s=p[at+startField]|(p[at+startHigh]>>>startBit&1)<<8
+   const e=p[at+endField]|(p[at+endHigh]>>>endBit&1)<<8
    if(s===e){starts[n]=365;ends[n]=-1}else{starts[n]=tables[w].start[s];ends[n]=tables[w].end[e]}
    n++
   }
@@ -227,13 +229,14 @@ export class SnowYears extends TileGraph(){
  }
  async encodeTile({ranges,packed}){
   const bytes=new Uint8Array(packed.buffer,packed.byteOffset,packed.byteLength)
-  return globalThis.CompressionStream?{format:'packed-deflate',ranges,data:await transform(bytes,new CompressionStream('deflate-raw'))}:{format:'packed',ranges,data:bytes.slice().buffer}
+  return globalThis.CompressionStream?{format:'bytes-deflate',ranges,data:await transform(bytes,new CompressionStream('deflate-raw'))}:{format:'bytes',ranges,data:bytes.slice().buffer}
  }
  async decodeTile(stored,key){
-  if(stored?.ranges!==this.ranges||!['packed','packed-deflate'].includes(stored.format))throw new Error('Unknown stored winter format')
-  const bytes=stored.format==='packed'?stored.data:await transform(new Uint8Array(stored.data),new DecompressionStream('deflate-raw'))
-  const packed=new Uint32Array(bytes)
-  if(packed.length!==CHUNK_CELLS*winterLayout(this.ranges).words)throw new Error('Stored winter has the wrong size')
+  // Winters stored before as 9-bit fields in words ('packed', 'packed-deflate') are not read: they were discarded.
+  if(stored?.ranges!==this.ranges||!['bytes','bytes-deflate'].includes(stored.format))throw new Error('Unknown stored winter format')
+  const bytes=stored.format==='bytes'?stored.data:await transform(new Uint8Array(stored.data),new DecompressionStream('deflate-raw'))
+  const packed=new Uint8Array(bytes)
+  if(packed.length!==CHUNK_CELLS*winterLayout(this.ranges).bytes)throw new Error('Stored winter has the wrong size')
   return {year:Number(key.split('/')[2]),ranges:this.ranges,packed}
  }
  /** Winters another tab stored: known from now on, and everything derived

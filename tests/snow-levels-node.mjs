@@ -80,9 +80,9 @@ await test('summary keys: newest winter implicit, window length as a sentinel',a
 await test('packed winters read back their intervals; codec words convert both ways (reference)',async()=>{
  for(const [chunk,winters] of collected)for(const [year,stored] of [...winters].slice(0,3)){
   const packed=packWinter(stored)
-  // The same cells inside the model (outside, zero words decode to anything).
+  // The same cells inside the model (outside, zero records decode to anything).
   const fromWords=packWinterWords(year,stored),[cx,cy]=chunk.split('/').map(Number)
-  for(let cell=0;cell<CHUNK_CELLS;cell++)if(inSnowDomain(nativeCell(cx,cy,cell)))assert.deepEqual(fromWords.subarray(cell*3,cell*3+3),packed.subarray(cell*3,cell*3+3),`${chunk}/${year} cell ${cell}`)
+  for(let cell=0;cell<CHUNK_CELLS;cell++)if(inSnowDomain(nativeCell(cx,cy,cell)))assert.deepEqual(fromWords.subarray(cell*12,cell*12+12),packed.subarray(cell*12,cell*12+12),`${chunk}/${year} cell ${cell}`)
   for(let cell=0;cell<CHUNK_CELLS;cell+=7){
    for(let level=0;level<5;level++)assert.deepEqual([winterStart(packed,cell,level),winterEnd(packed,cell,level)],[stored.endpoints[cell*10+2*level],stored.endpoints[cell*10+2*level+1]],`${chunk}/${year} cell ${cell}`)
    assert.equal(winterQuality(packed,cell),stored.quality[cell])
@@ -90,6 +90,17 @@ await test('packed winters read back their intervals; codec words convert both w
   const back=unpackWinterWords(year,fromWords)
   assert.deepEqual(back.data,stored.data);assert.deepEqual(back.quality,stored.quality)
  }
+})
+
+await test('a packed cell is the low bytes of its endpoints, then their 9th bits and the quality',async()=>{
+ // s0..s4 = 10, 20, 30, 40, 50; e4..e0 = 100, 120, 200, 257, 300 (e1 and e0 over 255)
+ const endpoints=[10,300,20,257,30,200,40,120,50,100]
+ const packed=packWinter({endpoints,quality:[5]},{cells:1})
+ // tail: bit 8 (e1) and bit 9 (e0), quality 5 from bit 10: 0x0300 | 5 << 10 = 0x1700
+ assert.deepEqual([...packed],[10,20,30,40,50,100,120,200,1,44,0x00,0x17])
+ assert.equal(winterLayout(5).bytes,12)
+ for(let r=0;r<5;r++)assert.deepEqual([winterStart(packed,0,r),winterEnd(packed,0,r)],[endpoints[2*r],endpoints[2*r+1]])
+ assert.equal(winterQuality(packed,0),5)
 })
 
 await test('the packed form and the codec take any number of nested ranges',async()=>{
@@ -108,7 +119,7 @@ await test('the packed form and the codec take any number of nested ranges',asyn
    data.set(codec.encode(intervals),cell*bytes);quality[cell]=Math.floor(random()*(ranges+1));expected.push(intervals)
   }
   const packed=packWinterWords(year,{data,quality},{ranges})
-  assert.equal(packed.length,cells*winterLayout(ranges).words)
+  assert.equal(packed.length,cells*winterLayout(ranges).bytes)
   assert.deepEqual(packWinter({endpoints:expected.flat(2),quality},{ranges}),packed)
   for(let cell=0;cell<cells;cell++){
    for(let r=0;r<ranges;r++)assert.deepEqual([winterStart(packed,cell,r,ranges),winterEnd(packed,cell,r,ranges)],expected[cell][r],`${ranges} ranges, ${year}, cell ${cell}`)
@@ -172,7 +183,7 @@ await test('a new session reuses stored summaries and overview tiles',async()=>{
 await test('winters are stored compressed and load back as packed',async()=>{
  const fresh=snowLevels({stores,window:WINDOW,lastEndYear:LAST})
  const record=await stores.years.get(`2/3/${LAST}`)
- assert.equal(record.value.format,'packed-deflate');assert.ok(record.bytes<CHUNK_CELLS*12)
+ assert.equal(record.value.format,'bytes-deflate');assert.ok(record.bytes<CHUNK_CELLS*12)
  for(const [year,stored] of collected.get('2/3')){
   const loaded=await fresh.years.fetchTile(`2/3/${year}`)
   assert.deepEqual(loaded.packed,packWinter(stored),`winter ${year}`)
