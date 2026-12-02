@@ -6,7 +6,7 @@ import {ERROR_THRESHOLD} from 'ol/reproj/common.js'
 import {calculateSourceExtentResolution} from 'ol/reproj.js'
 import {equivalent,getTransform} from 'ol/proj.js'
 import {createEmpty,extend,getArea,getIntersection,getWidth,wrapAndSliceX} from 'ol/extent.js'
-import {withSharedTriangulation} from '../reprojection/shared-triangulation.js?v=responsive-v4'
+import {withSharedTriangulation} from '../reprojection/shared-triangulation.js?v=responsive-v6'
 
 // The stitched source canvas may use at most 9× the output tile area.
 // For a 256×256 tile at pixel ratio 1, this is 589,824 pixels (~2.25 MiB RGBA).

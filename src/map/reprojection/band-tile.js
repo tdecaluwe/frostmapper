@@ -1,6 +1,6 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
-import {tileDemand} from './tile-demand.js?v=responsive-v3'
+import {tileDemand} from './tile-demand.js?v=responsive-v6'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard

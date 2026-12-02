@@ -2,8 +2,8 @@ import ReprojTile from 'ol/reproj/Tile.js'
 import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
-import {tileDemand} from './tile-demand.js?v=responsive-v3'
-import {forgetImage,warpTile} from './webgl-warp.js?v=responsive-v5'
+import {tileDemand} from './tile-demand.js?v=responsive-v6'
+import {forgetImage,warpTile} from './webgl-warp.js?v=responsive-v6'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 const recycle=image=>{if(!image)return;if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}else image.close?.()}
 

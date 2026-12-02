@@ -1,6 +1,6 @@
 import TileState from 'ol/TileState.js'
 import XYZ from 'ol/source/XYZ.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=responsive-v5'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=responsive-v6'
 
 const PRIMARY='https://tile.opentopomap.org'
 const BACKUP='https://backup.opentopomap.org'

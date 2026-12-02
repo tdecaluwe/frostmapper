@@ -1,4 +1,4 @@
-import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=responsive-v3'
+import {ContourAtlasPreparer} from './contour-atlas-preparer.js?v=responsive-v6'
 
 // Owns projection-pair atlas lifecycles and announces each usable snapshot to
 // the contour planner. It also fixes band-to-source zoom mappings per target
