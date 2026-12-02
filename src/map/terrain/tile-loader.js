@@ -1,6 +1,6 @@
 import TileState from 'ol/TileState.js'
-import {workerPool} from '../../workers/pool.js?v=responsive-v6'
-import {elevationTiles} from './elevation-level.js?v=responsive-v6'
+import {workerPool} from '../../workers/pool.js?v=responsive-v7'
+import {elevationTiles} from './elevation-level.js?v=responsive-v7'
 
 /** Terrain tiles (steepness, winter sun) computed by pool jobs from the
  * shared elevation level: `job` (a module returning a PNG blob for {z,x,y}),

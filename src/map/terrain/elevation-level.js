@@ -4,7 +4,7 @@
 // can always be fetched again) and counted by the storage overview. Pool
 // jobs get them through the 'elevation-tile' request (elevation.js), and
 // decode and cache heights on their worker.
-import {TileGraph} from '../../tiles/graph.js?v=responsive-v6'
+import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
 import {terrariumUrl} from './elevation.js?v=tile-owners-v1'
 

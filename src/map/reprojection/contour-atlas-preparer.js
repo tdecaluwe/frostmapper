@@ -1,7 +1,7 @@
 import {PROJECTION_STRINGS} from '../projections/index.js?v=antarctica-v1'
 import {MAX_SOURCE_ZOOM} from './contour-atlas-config.js'
 import {atlasDefinition,ATLAS_VERSION} from './atlas-definitions.js?v=worker-atlas-v1'
-import {workerPool} from '../../workers/pool.js?v=responsive-v6'
+import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 
 const ATLAS_JOB=new URL('./contour-atlas-job.js?v=tags-aligned-v1',import.meta.url).href,CHUNKS_PER_WORKER=2
 

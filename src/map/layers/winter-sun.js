@@ -5,16 +5,16 @@ import {transform} from 'ol/proj.js'
 import {calculateSourceResolution} from 'ol/reproj.js'
 import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=responsive-v6'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=responsive-v7'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=responsive-v6'
-import {elevationTiles} from '../terrain/elevation-level.js?v=responsive-v6'
-import {workerPool} from '../../workers/pool.js?v=responsive-v6'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=responsive-v7'
+import {elevationTiles} from '../terrain/elevation-level.js?v=responsive-v7'
+import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 
 const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=tile-owners-v1',import.meta.url).href
 import {SUN_BANDS} from '../terrain/winter-sun.js?v=seasonal-sun-v1'
 import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=seasonal-detail-v1'
-import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=responsive-v6'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=responsive-v7'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{

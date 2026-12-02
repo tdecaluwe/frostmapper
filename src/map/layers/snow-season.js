@@ -6,19 +6,19 @@ import proj4 from 'proj4'
 import {register} from 'ol/proj/proj4.js'
 import {get as getProjection,transform,transformExtent} from 'ol/proj.js'
 import {createMapView} from '../projections/view.js?v=viewport-model'
-import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=responsive-v6'
+import {SnowSeasonRasterSource} from '../snow-season/raster-source.js?v=responsive-v7'
 import {SNOW_EXTENT,cellKey} from '../snow-season/grid.js?v=snow-serial-v6'
 import {SnowSeasonEstimator} from '../snow-season/season-estimator.js?v=snow-serial-v6'
 import {SNOW_DEPTHS_CM} from '../snow-season/depths.js?v=snow-serial-v6'
 import {chunksForExtent,displayTileExtent,chunkCell,SNOW_RESOLUTIONS} from '../snow-season/chunk-grid.js?v=chunk-grid-v1'
 import {CHUNK_SIZE} from '../snow-season/chunk-grid.js?v=chunk-grid-v1'
 import {applySnowOpacityBands} from '../snow-season/opacity-bands.js?v=snow-incremental-v1'
-import {snowLevels} from '../snow-season/levels.js?v=responsive-v6'
-import {SnowCollection} from '../snow-season/collection.js?v=responsive-v6'
+import {snowLevels} from '../snow-season/levels.js?v=responsive-v7'
+import {SnowCollection} from '../snow-season/collection.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
-import {workerPool} from '../../workers/pool.js?v=responsive-v6'
+import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 
-const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=responsive-v6',import.meta.url).href
+const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=responsive-v7',import.meta.url).href
 // Snow data before the tile levels; discarded.
 const OLD_DATABASES=['frostmapper-snow-seasons','frostmapper-snow-network']
 

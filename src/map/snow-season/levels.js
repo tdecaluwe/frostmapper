@@ -17,7 +17,7 @@
 //
 // renderSnowAggregate turns a cells or pyramid tile into display pixels, and
 // summaryRecord reads one cell of a summary for inspection.
-import {TileGraph} from '../../tiles/graph.js?v=responsive-v6'
+import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
 import {CHUNK_SIZE,CHUNK_CELLS} from './chunk-grid.js?v=chunk-grid-v1'
 import {calendarTables,seasonStatistics} from './annual-seasons.js?v=snow-levels-v2'
 import {packWinter,winterLayout} from './packed-winter.js?v=snow-levels-v1'

@@ -1,7 +1,7 @@
 import './storage-panel.js?v=tile-owners-v1'
-import {workerPool} from '../../workers/pool.js?v=responsive-v6'
+import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 const USAGE_JOB=new URL('../storage/usage-job.js?v=tile-owners-v1',import.meta.url).href
-import {levelLocations,withLevelStorage,clearLayerStorage} from '../storage/level-usage.js?v=responsive-v6'
+import {levelLocations,withLevelStorage,clearLayerStorage} from '../storage/level-usage.js?v=responsive-v7'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
 import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=tile-owners-v1'
 export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=tile-owners-v1'
