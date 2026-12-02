@@ -1173,6 +1173,9 @@ class FieldContourBuilder {
     // Thin the points to a fraction of the component's size.
     const scale = Math.hypot(maxX - minX, maxY - minY), spacing = scale * .005, points = [input[0]]
     for (let i = 1; i < input.length - 1; i++) if (Math.hypot(input[i][0] - points.at(-1)[0], input[i][1] - points.at(-1)[1]) > spacing) points.push(input[i])
+    // The end is always kept: a kept point within spacing of it would make a
+    // (near) zero-length last span.
+    if (points.length > 1 && Math.hypot(input.at(-1)[0] - points.at(-1)[0], input.at(-1)[1] - points.at(-1)[1]) <= spacing) points.pop()
     points.push(input.at(-1))
     const tangents = this.#tangents(points, closed, scale), last = points.length - 1, result = []
     let emitted = 0

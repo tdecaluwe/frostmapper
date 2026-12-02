@@ -7,6 +7,9 @@ export function fitFieldContour(input,closed,level,{sample,tolerance=.01,maxSegm
  for(const p of input){minX=Math.min(minX,p[0]);maxX=Math.max(maxX,p[0]);minY=Math.min(minY,p[1]);maxY=Math.max(maxY,p[1])}
  const scale=Math.hypot(maxX-minX,maxY-minY),spacing=scale*.005,points=[input[0]]
  for(let i=1;i<input.length-1;i++)if(Math.hypot(input[i][0]-points.at(-1)[0],input[i][1]-points.at(-1)[1])>spacing)points.push(input[i])
+ // The end is always kept: a kept point within spacing of it would make a
+ // (near) zero-length last span.
+ if(points.length>1&&Math.hypot(input.at(-1)[0]-points.at(-1)[0],input.at(-1)[1]-points.at(-1)[1])<=spacing)points.pop()
  points.push(input.at(-1))
  const last=points.length-1,delta=[points[last][0]-points[0][0],points[last][1]-points[0][1]],tangents=[]
  const gradient=(p,h)=>[(sample(p[0]+h,p[1])-sample(p[0]-h,p[1]))/(2*h),(sample(p[0],p[1]+h)-sample(p[0],p[1]-h))/(2*h)]
