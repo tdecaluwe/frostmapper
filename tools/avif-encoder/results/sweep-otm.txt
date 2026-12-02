@@ -1,0 +1,1 @@
+otm: 24 tiles x 22 variants x 7 q = 3696 encodes

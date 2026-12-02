@@ -1,0 +1,128 @@
+"""Image-quality metrics for map tiles (NumPy only). All inputs are RGBA uint8
+arrays (H,W,4); tiles are composited over white before comparison.
+
+  psnr, ssim          global, on luma (BT.601)
+  de_mean, de_p99     CIEDE2000 over all pixels
+  line_de             mean dE00 on edge pixels (luminance gradient > 40)
+  edge_ret            mean 3x3-range of output / original on edge pixels
+  ringing             mean increase of 3x3 std in flat original pixels within
+                      3 px of an edge (output minus original)
+  stray               % of flat original pixels (3x3 std < 1.5) whose output
+                      3x3 std exceeds 4
+"""
+import numpy as np
+
+
+def over_white(rgba):
+  a = rgba[..., 3:4].astype(np.float64) / 255
+  return rgba[..., :3] * a + 255 * (1 - a)
+
+
+def luma(rgb):
+  return rgb @ np.array([0.299, 0.587, 0.114])
+
+
+def srgb_to_lab(rgb):
+  c = rgb / 255
+  lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+  m = np.array([[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750],
+                [0.0193339, 0.1191920, 0.9503041]])
+  xyz = lin @ m.T / np.array([0.95047, 1.0, 1.08883])
+  f = np.where(xyz > 216 / 24389, np.cbrt(xyz), (24389 / 27 * xyz + 16) / 116)
+  return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+
+def ciede2000(l1, l2):
+  L1, a1, b1 = l1[..., 0], l1[..., 1], l1[..., 2]
+  L2, a2, b2 = l2[..., 0], l2[..., 1], l2[..., 2]
+  C1, C2 = np.hypot(a1, b1), np.hypot(a2, b2)
+  Cb = (C1 + C2) / 2
+  G = 0.5 * (1 - np.sqrt(Cb ** 7 / (Cb ** 7 + 25 ** 7)))
+  a1p, a2p = (1 + G) * a1, (1 + G) * a2
+  C1p, C2p = np.hypot(a1p, b1), np.hypot(a2p, b2)
+  h1p = np.degrees(np.arctan2(b1, a1p)) % 360
+  h2p = np.degrees(np.arctan2(b2, a2p)) % 360
+  dLp, dCp = L2 - L1, C2p - C1p
+  dh = h2p - h1p
+  dh = np.where(dh > 180, dh - 360, np.where(dh < -180, dh + 360, dh))
+  dh = np.where(C1p * C2p == 0, 0, dh)
+  dHp = 2 * np.sqrt(C1p * C2p) * np.sin(np.radians(dh) / 2)
+  Lbp, Cbp = (L1 + L2) / 2, (C1p + C2p) / 2
+  hs = h1p + h2p
+  hb = np.where(np.abs(h1p - h2p) <= 180, hs / 2, np.where(hs < 360, (hs + 360) / 2, (hs - 360) / 2))
+  hb = np.where(C1p * C2p == 0, hs, hb)
+  T = (1 - 0.17 * np.cos(np.radians(hb - 30)) + 0.24 * np.cos(np.radians(2 * hb))
+       + 0.32 * np.cos(np.radians(3 * hb + 6)) - 0.20 * np.cos(np.radians(4 * hb - 63)))
+  dth = 30 * np.exp(-(((hb - 275) / 25) ** 2))
+  Rc = 2 * np.sqrt(Cbp ** 7 / (Cbp ** 7 + 25 ** 7))
+  Sl = 1 + 0.015 * (Lbp - 50) ** 2 / np.sqrt(20 + (Lbp - 50) ** 2)
+  Sc, Sh = 1 + 0.045 * Cbp, 1 + 0.015 * Cbp * T
+  Rt = -np.sin(np.radians(2 * dth)) * Rc
+  return np.sqrt((dLp / Sl) ** 2 + (dCp / Sc) ** 2 + (dHp / Sh) ** 2 + Rt * (dCp / Sc) * (dHp / Sh))
+
+
+def _win(x, f, k=3):
+  """Apply f to stacked k*k shifted views (edge-replicated)."""
+  p = k // 2
+  xp = np.pad(x, p, mode='edge')
+  h, w = x.shape
+  return f(np.stack([xp[i:i + h, j:j + w] for i in range(k) for j in range(k)]))
+
+
+def box(x, k):
+  p = k // 2
+  xp = np.pad(x, p, mode='edge')
+  c = np.cumsum(np.cumsum(np.pad(xp, ((1, 0), (1, 0))), 0), 1)
+  h, w = x.shape
+  return (c[k:k + h, k:k + w] - c[:h, k:k + w] - c[k:k + h, :w] + c[:h, :w]) / (k * k)
+
+
+def ssim(a, b, k=7):
+  c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+  ma, mb = box(a, k), box(b, k)
+  va, vb, cov = box(a * a, k) - ma ** 2, box(b * b, k) - mb ** 2, box(a * b, k) - ma * mb
+  return float(np.mean(((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma ** 2 + mb ** 2 + c1) * (va + vb + c2))))
+
+
+def dilate(mask, r):
+  m = mask
+  for _ in range(r):
+    p = np.pad(m, 1)
+    m = m | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:] | p[:-2, :-2] | p[2:, 2:] | p[:-2, 2:] | p[2:, :-2]
+  return m
+
+
+def evaluate(orig_rgba, out_rgba):
+  o, d = over_white(orig_rgba), over_white(out_rgba)
+  lo, ld = luma(o), luma(d)
+  mse = np.mean((o - d) ** 2)
+  res = dict(psnr=99.0 if mse == 0 else 10 * np.log10(255 ** 2 / mse), ssim=ssim(lo, ld))
+  de = ciede2000(srgb_to_lab(o), srgb_to_lab(d))
+  res['de_mean'], res['de_p99'] = float(de.mean()), float(np.percentile(de, 99))
+  gy, gx = np.gradient(lo)
+  edge = np.hypot(gx, gy) > 40
+  res['line_de'] = float(de[edge].mean()) if edge.any() else 0.0
+  rng = lambda x: _win(x, lambda s: s.max(0) - s.min(0))
+  std = lambda x: _win(x, lambda s: s.std(0))
+  ro, rd = rng(lo), rng(ld)
+  res['edge_ret'] = float(rd[edge].mean() / max(ro[edge].mean(), 1e-9)) if edge.any() else 1.0
+  so, sd = std(lo), std(ld)
+  flat = so < 1.5
+  near = dilate(edge, 3) & flat
+  res['ringing'] = float((sd - so)[near].mean()) if near.any() else 0.0
+  res['stray'] = float(100 * np.mean(sd[flat] > 4)) if flat.any() else 0.0
+  return res
+
+
+def crop_sheet_region(lo_rgb, size=72):
+  """Top-left corner of the size x size window with the highest edge density."""
+  gy, gx = np.gradient(lo_rgb)
+  e = (np.hypot(gx, gy) > 40).astype(np.float64)
+  s = box(e, size) * size * size
+  h, w = e.shape
+  best, at = -1, (0, 0)
+  for y in range(0, h - size + 1, 4):
+    for x in range(0, w - size + 1, 4):
+      v = s[y + size // 2, x + size // 2]
+      if v > best: best, at = v, (y, x)
+  return at

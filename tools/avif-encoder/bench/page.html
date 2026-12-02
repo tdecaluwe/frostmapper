@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fmavif benchmark page</title>
+<script type="module">
+// Driven by browser_bench.py: encodes tiles in the real worker, decodes the
+// result with createImageBitmap, and PUTs both back to the local server.
+const params = new URLSearchParams(location.search)
+const wasm = params.get('wasm') || '/tools/avif-encoder/dist/fmavif.wasm'
+const worker = new Worker('/tools/avif-encoder/src/worker.js', {type: 'module'})
+let nextId = 1; const pending = new Map()
+worker.onmessage = ({data}) => pending.get(data.id)?.(data)
+const call = (msg, transfer = []) => new Promise(res => { const id = nextId++; pending.set(id, res); worker.postMessage({...msg, id}, transfer) })
+const put = (path, bytes) => fetch('/put/' + path, {method: 'PUT', body: bytes})
+
+window.run = async tasks => {
+  const t0 = performance.now()
+  const init = await call({type: 'init', wasm: await (await fetch(wasm)).arrayBuffer()})
+  const initMs = performance.now() - t0
+  const results = []
+  for (const t of tasks) {
+    const rgba = await (await fetch('/.cache/avif-tiles-rgba/' + t.name + '.rgba')).arrayBuffer()
+    const r0 = performance.now()
+    const out = await call({type: 'encode', rgba, preset: t.preset, options: t.options, originalBytes: t.originalBytes}, [rgba])
+    const roundTrip = performance.now() - r0
+    if (out.error) { results.push({key: t.key, error: out.error}); continue }
+    const rec = {key: t.key, ms: out.ms, roundTrip, bytes: out.avif ? out.avif.byteLength : 0, kept: !out.avif}
+    if (out.avif) {
+      await put(t.key + '.avif', out.avif)
+      const d0 = performance.now()
+      try {
+        const bmp = await createImageBitmap(new Blob([out.avif], {type: 'image/avif'}))
+        const cv = new OffscreenCanvas(bmp.width, bmp.height)
+        const ctx = cv.getContext('2d', {willReadFrequently: true})
+        ctx.drawImage(bmp, 0, 0)
+        const px = ctx.getImageData(0, 0, bmp.width, bmp.height)
+        rec.decodeMs = performance.now() - d0; rec.w = bmp.width; rec.h = bmp.height
+        await put(t.key + '.rgba', px.data)
+      } catch (e) { rec.decodeError = String(e) }
+    }
+    results.push(rec)
+  }
+  return {initMs, results}
+}
+window.ready = true
+</script>
