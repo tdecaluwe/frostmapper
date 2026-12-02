@@ -36,8 +36,9 @@ result.bytes={packed:winters[0].packed.byteLength*20,enumerative:enc.enumerative
 
 // ---- WebGL2: statistics in a fragment shader -------------------------------
 progress('WebGL2: statistics shader');await frame()
-{
-  const canvas=new OffscreenCanvas(N,N),gl=canvas.getContext('webgl2')
+const gl=new OffscreenCanvas(N,N).getContext('webgl2')
+if(!gl)result.webgl=null
+else{
   const debug=gl.getExtension('WEBGL_debug_renderer_info');result.webgl.renderer=gl.getParameter(debug?debug.UNMASKED_RENDERER_WEBGL:gl.RENDERER)
   const shader=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s}
   const program=src=>{const p=gl.createProgram();gl.attachShader(p,shader(gl.VERTEX_SHADER,S.GLSL_VERTEX));gl.attachShader(p,shader(gl.FRAGMENT_SHADER,src));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p}
