@@ -10,9 +10,10 @@ import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
 // triangles and 33 ms with 288, against under 4 ms here at any count. No
 // projection maths runs on the GPU: positions are the triangulation's.
 //
-// One WebGL2 context serves every tile (iOS allows few contexts); the result
-// is copied into an ordinary 2D canvas from OpenLayers' pool, so tiles stay
-// 2D canvases. Returns null when it cannot draw (no WebGL2, a lost context, a
+// One WebGL2 context serves every tile (iOS allows few contexts). Its result
+// becomes the tile image as an ImageBitmap (an OffscreenCanvas hands over its
+// drawing without a copy); without OffscreenCanvas it is copied into a 2D
+// canvas from OpenLayers' pool, which waits for the GPU. Returns null when it cannot draw (no WebGL2, a lost context, a
 // stitch larger than a texture, debug edges): the caller
 // then uses OpenLayers' canvas warp. ?warp=canvas always uses it (to compare).
 // A cross-origin image without CORS cannot be uploaded, so tiles of such
@@ -25,7 +26,8 @@ const FORCE_CANVAS=new URL(globalThis.location?.href??'http://localhost/').searc
 const MAX_LOSSES=3
 let state=null,losses=0,disabled=FORCE_CANVAS
 /** Tiles drawn here and handed back to the canvas warp (for the benchmark). */
-export const warpStats={webgl:0,canvas:0,reasons:{}}
+export const warpStats={webgl:0,canvas:0,reasons:{},ms:{stitch:0,upload:0,draw:0,copy:0}}
+const lap=(name,since)=>{const now=performance.now();warpStats.ms[name]+=now-since;return now}
 let reason=''
 
 const VERTEX=`#version 300 es
@@ -39,8 +41,9 @@ void main(){color=any(lessThan(v_texCoord,vec2(0.0)))||any(greaterThan(v_texCoor
 function setup(){
  if(disabled||typeof document==='undefined')return null
  if(state)return state
- const canvas=document.createElement('canvas');canvas.width=canvas.height=1
- const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,preserveDrawingBuffer:true,antialias:false,depth:false,stencil:false})
+ const offscreen=typeof OffscreenCanvas==='function'&&'transferToImageBitmap' in OffscreenCanvas.prototype
+ const canvas=offscreen?new OffscreenCanvas(1,1):document.createElement('canvas');canvas.width=canvas.height=1
+ const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,preserveDrawingBuffer:!offscreen,antialias:false,depth:false,stencil:false})
  if(!gl){disabled=true;return null}
  const shader=(type,source)=>{const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);return s}
  const program=gl.createProgram()
@@ -55,7 +58,7 @@ function setup(){
  gl.useProgram(program);gl.uniform1i(gl.getUniformLocation(program,'u_texture'),0)
  // A lost context is dropped; the next tile makes a new one (up to a few times).
  canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();if(state?.canvas===canvas)state=null;if(++losses>=MAX_LOSSES)disabled=true})
- state={canvas,gl,program,buffer,texture,vao,size:gl.getUniformLocation(program,'u_size'),maxTexture:gl.getParameter(gl.MAX_TEXTURE_SIZE)}
+ state={canvas,gl,offscreen,program,buffer,texture,vao,size:gl.getUniformLocation(program,'u_size'),maxTexture:gl.getParameter(gl.MAX_TEXTURE_SIZE)}
  return state
 }
 
@@ -85,8 +88,8 @@ function stitch(sources,gutter,pixelRatio,sourceResolution,smooth){
 }
 
 /**
- * OpenLayers' render() arguments (ol/reproj.js, 10.6.1); a 2D canvas of the
- * tile, or null to use OpenLayers' canvas warp.
+ * OpenLayers' render() arguments (ol/reproj.js, 10.6.1); the tile as an
+ * ImageBitmap (or a 2D canvas), or null to use OpenLayers' canvas warp.
  */
 export function warpTile(...args){
  reason='';const canvas=warp(...args)
@@ -103,9 +106,11 @@ function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolu
  const gl3=setup();if(!gl3){reason='unavailable';return null}
  const {gl,canvas}=gl3
  if(gl.isContextLost()){state=null;reason='lost';return null}
+ let t=performance.now()
  const {extent,image,context,scaleX,scaleY}=stitch(sources,gutter,pixelRatio,sourceResolution,smooth)
  try{
   if(!(image.width>0&&image.height>0)||image.width>gl3.maxTexture||image.height>gl3.maxTexture||w>gl3.maxTexture||h>gl3.maxTexture){reason='size';return null}
+  t=lap('stitch',t)
   // Vertices: target pixels (rounded to pixel boundaries, as the canvas warp
   // does), and where they sample the stitched image.
   const left=targetExtent[0],top=targetExtent[3],x0=extent[0],y1=extent[3],sw=image.width/scaleX,sh=image.height/scaleY
@@ -114,7 +119,9 @@ function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolu
    data[i++]=Math.round((target[k][0]-left)/targetResolution*pixelRatio);data[i++]=Math.round((top-target[k][1])/targetResolution*pixelRatio)
    data[i++]=(source[k][0]-x0)/sw;data[i++]=(y1-source[k][1])/sh
   }
-  if(canvas.width<w)canvas.width=w;if(canvas.height<h)canvas.height=h
+  // Offscreen: the canvas is the tile (its whole drawing becomes the bitmap).
+  if(gl3.offscreen){if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h}
+  else{if(canvas.width<w)canvas.width=w;if(canvas.height<h)canvas.height=h}
   gl.useProgram(gl3.program);gl.bindVertexArray(gl3.vao)
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,gl3.texture)
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image)
@@ -122,14 +129,17 @@ function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolu
   // scaled down (as the canvas warp's 'high' quality does). Else nearest.
   if(smooth)gl.generateMipmap(gl.TEXTURE_2D)
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,smooth?gl.LINEAR_MIPMAP_LINEAR:gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,smooth?gl.LINEAR:gl.NEAREST)
+  t=lap('upload',t)
   gl.bindBuffer(gl.ARRAY_BUFFER,gl3.buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW)
   // The tile in the canvas's top-left corner (WebGL's y axis points up).
   gl.viewport(0,canvas.height-h,w,h);gl.uniform2f(gl3.size,w,h)
   gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT)
   gl.drawArrays(gl.TRIANGLES,0,triangles.length*3)
   if(gl.isContextLost()){reason='lost';return null}
+  t=lap('draw',t)
+  if(gl3.offscreen){const bitmap=canvas.transferToImageBitmap();lap('copy',t);return bitmap}
   const output=createCanvasContext2D(w,h,canvasPool)
-  output.drawImage(canvas,0,0,w,h,0,0,w,h)
+  output.drawImage(canvas,0,0,w,h,0,0,w,h);lap('copy',t)
   return output.canvas
  }catch(error){
   reason=error?.name||'error'

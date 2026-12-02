@@ -125,7 +125,9 @@ export class BandTile extends Tile{
   const width=this.width,height=this.height,base=this.layers[0]?.tile
   if(adopt&&!this.canvas&&base?.takeImage&&base.getState()===TileState.LOADED){
    const image=base.getImage()
-   if(image?.width===width&&image.height===height){
+   // A single layer drawn by the WebGL warp (an ImageBitmap): it is the tile.
+   if(image&&!image.getContext&&this.layers.length===1&&image.width===width&&image.height===height){this.canvas=base.takeImage();return}
+   if(image?.getContext&&image.width===width&&image.height===height){
     // OpenLayers leaves its reprojection context scaled by the pixel ratio
     // and blending additively ('lighter'): reset before drawing on it.
     this.canvas=base.takeImage();const ctx=this.canvas.getContext('2d')
@@ -133,6 +135,8 @@ export class BandTile extends Tile{
     this.drawLayers(ctx,1);return
    }
   }
+  // An adopted bitmap cannot be drawn on: a canvas replaces it.
+  if(this.canvas&&!this.canvas.getContext){this.canvas.close?.();this.canvas=null}
   const canvas=this.canvas??document.createElement('canvas')
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.clearRect(0,0,width,height)
@@ -174,7 +178,8 @@ export class BandTile extends Tile{
  }
  release(){
   this.releaseLayers()
-  if(this.canvas){this.canvas.width=0;this.canvas.height=0;this.canvas=null}
+  if(this.canvas?.getContext){this.canvas.width=0;this.canvas.height=0}else this.canvas?.close?.()
+  this.canvas=null
   super.release()
  }
 }
