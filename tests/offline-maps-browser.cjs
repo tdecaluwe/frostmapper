@@ -22,7 +22,7 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  await context.route(/^https:\/\/(tile|backup)\.opentopomap\.org\//,route=>{tileRequests++;return route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:TILE})});
  await context.route(/^https:\/\/(?!(tile|backup)\.opentopomap\.org)/,route=>route.abort());
  await context.addInitScript(()=>{localStorage.setItem('frostmapper.projection','EPSG:3857')});
- await page.goto(`http://127.0.0.1:${PORT}/?loc=@61.5,14.5,15.50z`);await page.waitForFunction(()=>window.__frost);
+ await page.goto(`http://127.0.0.1:${PORT}/?loc=@61.5,9.0,15.50z`);await page.waitForFunction(()=>window.__frost);
  await page.waitForFunction(()=>navigator.serviceWorker.controller,null,{timeout:20000}).catch(()=>{});
  const row='[role=row][data-layer="OpenTopoMap"]',here=row+' .here',download=row+' frost-progress-button.download',clear=row+' frost-progress-button.clear';
  // Shadow DOM: read through the panel's render root.

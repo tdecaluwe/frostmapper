@@ -8,19 +8,13 @@ rule is generic, and lives in the `Occludable` layer mixin
 - **below**: an Occludable layer renders with `OccludableTileLayerRenderer`,
   which asks the layers above how they cover each tile before creating it;
 - **above**: an Occludable layer with a border coverage (`tileCoverage`, see
-  `src/map/layers/coverage.js`) answers, for the map (`occlusionOf`) and for
-  offline downloads (`offlineOccluder`).
-
-Both answers go through the layer's `Occluder` (`src/map/layers/occluder.js`),
-which holds what they share: the border test (the extent padded by 2 pixels
-at the resolution it is drawn at, for the clip's antialiasing, in any
-projection) and which of the layer's tiles, at the zoom OpenLayers picks for
-that resolution, cover an extent. They differ only in how they know those
-tiles are there: on the map, loaded, faded in and fully opaque in the
-renderer's cache (or still loading: pending); offline, in the layer's
-stored-tile index.
+  `src/map/layers/coverage.js`) answers (`occlusionOf`).
 
 OpenTopoMap and the national layers are Occludable.
+
+This is a rendering concern only. Layers can be switched on and off, so
+offline downloads are not affected: downloading a layer stores every tile of
+the view for that layer, and its **offline here** percentage counts them all.
 
 ## On the map
 
@@ -52,30 +46,6 @@ tile, so its source tiles are never requested.
 
 Add `?occlusion=0` to the URL to draw everything (for comparison).
 
-## Offline downloads
-
-A download leaves out the tiles that the map would not draw. Offline, the map
-falls back to the lower layer wherever the upper layer's tile is missing, so a
-lower tile counts as hidden only where the upper layer's own tiles are stored.
-`Occluder#offline` decides this for any pair of grids and projections: the lower tile's extent is taken into the upper
-layer's projection and tested against its border; the upper layer's zoom is
-the one it draws at the lower level's resolution (as the map picks it); and
-its tiles over that extent at that zoom must all be in its stored-tile index.
-A lower tile's subtree is dropped when every zoom the upper layer draws from
-there on is stored, including its zooms beyond the lower layer's last (whose
-tiles the map scales up beneath them); a tile hidden at its own zoom only is
-walked through without being counted (`HIDDEN`, see `tile-walk.js`).
-
-Download the national layer first: the OpenTopoMap download then fetches only
-what is not covered. Where a national tile failed to download (or was never
-downloaded), the OpenTopoMap tile there is fetched.
-
-The **offline here** percentage counts the same way: stored tiles of the
-tiles the map needs for this view, with the current layer visibility and the
-national tiles stored. Showing, hiding or fading a layer, or storing its
-tiles, recounts the layers below. Clearing a view removes every stored tile
-of the layer there, hidden or not.
-
 ## Measurements
 
 `tests/occlusion-browser.cjs` serves synthetic tiles through `page.route`
@@ -97,6 +67,4 @@ after it is switched on over OpenTopoMap; OpenTopoMap back within a frame
 when Norway is hidden; OpenTopoMap drawn under a half-transparent Norway;
 OpenTopoMap loaded when Kartverket's requests fail (network error, HTTP 500)
 or return transparent tiles; no OpenTopoMap request while Kartverket is slow
-(4 s); both layers along the territorial sea limit; and an offline download
-in which Norway's zoom-16 tiles fail, so that only those OpenTopoMap tiles
-inside the border are fetched.
+(4 s); and both layers along the territorial sea limit.

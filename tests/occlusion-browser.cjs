@@ -2,7 +2,7 @@
 // Norway's border (while Kartverket's tiles there are loaded and opaque) are
 // neither requested nor drawn, in Web Mercator and reprojected views; no blank
 // flash while Kartverket loads, fails or is transparent; toggling brings
-// OpenTopoMap back; offline downloads skip hidden tiles. Synthetic tiles.
+// OpenTopoMap back. Synthetic tiles.
 // Usage: PLAYWRIGHT_MODULE=… OL_NODE_MODULES=<dir with ol, proj4, rbush, quickselect, lit> node tests/occlusion-browser.cjs
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),zlib=require('node:zlib');
@@ -19,8 +19,8 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const results={};
 
 // A page with synthetic tile hosts. kartverket: {delay, status, body, abort} per request.
-async function openPage(browser,{loc,projection='EPSG:3857',occlusion=true,kartverket=()=>({}),viewport={width:400,height:300},serviceWorkers='block'}){
- const context=await browser.newContext({viewport,serviceWorkers}),page=await context.newPage(),errors=[];
+async function openPage(browser,{loc,projection='EPSG:3857',occlusion=true,kartverket=()=>({}),viewport={width:400,height:300}}){
+ const context=await browser.newContext({viewport,serviceWorkers:'block'}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const otm=[],kv=[];
  await context.route(/^https:\/\/(tile|backup)\.opentopomap\.org\//,route=>{otm.push(route.request().url().match(/(\d+)\/(\d+)\/(\d+)\.png/).slice(1).map(Number));return route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:RED})});
@@ -127,44 +127,5 @@ async function pan(page,steps=24){return page.evaluate(async steps=>{const t=win
   await t.context.close();
  }
 
- // 6. Offline download across the border. OTM tiles count as hidden only
- // where Norway's own tiles are stored: download Norway first (its zoom-16
- // tiles fail), then OTM: hidden tiles are not fetched, except under the
- // failed Norway tiles, where offline the map falls back to OTM.
- {
-  let failZ16=false;
-  const t=await openPage(browser,{loc:'61.6707,4.149,15.50z',serviceWorkers:'allow',kartverket:z=>failZ16&&z===16?{abort:true}:{}}),{page}=t;await settle(t,1500);
-  const rowOf=layer=>`[role=row][data-layer="${layer}"]`,here=layer=>rowOf(layer)+' .here',download=layer=>rowOf(layer)+' frost-progress-button.download';
-  const waitFor=(selector,test,timeout=20000)=>page.waitForFunction(([selector,test])=>{const root=document.querySelector('#storage-usage-panel')?.shadowRoot,el=root?.querySelector(selector);return new Function('el','label',`return ${test}`)(el,el?.shadowRoot?.querySelector('button'))},[selector,test],{timeout});
-  const needed=()=>page.evaluate(s=>{const m=document.querySelector('#storage-usage-panel').shadowRoot.querySelector(s)?.title.match(/of ~?([\d,]+) tiles/);return m?Number(m[1].replace(/,/g,'')):null},here('OpenTopoMap'));
-  const waitNeeded=(test,timeout=15000)=>page.waitForFunction(([s,test])=>{const m=document.querySelector('#storage-usage-panel').shadowRoot.querySelector(s)?.title.match(/of ~?([\d,]+) tiles/);return m&&new Function('n',`return ${test}`)(Number(m[1].replace(/,/g,'')))},[here('OpenTopoMap'),test],{timeout});
-  await page.click('#storage-usage-toggle');
-  await waitFor(here('OpenTopoMap'),"el&&/ %/.test(el.textContent.trim())");
-  const allTiles=await needed();
-  // Norway's download, with its zoom-16 tiles failing.
-  failZ16=true;const kvStart=t.kv.length;
-  await page.click(download('Norway'));
-  await waitFor(download('Norway'),"label&&/^Cancel download/.test(label.getAttribute('aria-label'))",5000);
-  await waitFor(download('Norway'),"label&&/^Download/.test(label.getAttribute('aria-label'))",240000);
-  const kvFailed=t.kv.slice(kvStart).filter(c=>c[0]===16).length;
-  await waitNeeded(`n<${allTiles}`);
-  const neededAfterNorway=await needed();
-  // OTM's download: only tiles not hidden under stored Norway tiles.
-  const start=t.otm.length;
-  await page.click(download('OpenTopoMap'));
-  await waitFor(here('OpenTopoMap'),"el&&/^100 %/.test(el.textContent.trim())",240000);
-  const fetched=t.otm.slice(start),inside=await page.evaluate(c=>c.filter(x=>window.__t.inside(x)),fetched);
-  // Inside the border: Norway's failed zoom 16, and tiles crossing the view's
-  // edge (Norway stored only the view, so its tiles there are incomplete).
-  const unexpected=await page.evaluate(c=>{const t=window.__t,grid=t.otm.getSource().getTileGrid(),v=t.map.getView().calculateExtent(t.map.getSize());return c.filter(x=>{if(x[0]===16)return false;const e=grid.getTileCoordExtent(x);return e[0]>=v[0]&&e[1]>=v[1]&&e[2]<=v[2]&&e[3]<=v[3]})},inside);
-  assert.ok(inside.some(c=>c[0]===16),'OTM tiles under the failed Norway tiles are fetched');
-  assert.deepEqual(unexpected,[],'no other hidden OTM tile is fetched');
-  assert.equal(fetched.length,neededAfterNorway,'fetched what the overview counted');
-  // Hiding Norway: every OTM tile of the view is needed again.
-  await page.evaluate(()=>window.__t.norway.setVisible(false));
-  await waitNeeded(`n===${allTiles}`);
-  results.offline={otmTilesWithoutNorwayStored:allTiles,kartverketZoom16Failed:kvFailed,otmTilesNeededAfterNorwayDownload:neededAfterNorway,otmFetched:fetched.length,otmFetchedInsideBorder:inside.length,otmFetchedInsideBorderAtZoom16:inside.filter(c=>c[0]===16).length};
-  await t.context.close();
- }
  console.log(JSON.stringify(results,null,1));
 }finally{await browser.close();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);console.error(JSON.stringify(results,null,1));server.close();process.exitCode=1});

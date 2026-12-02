@@ -19,9 +19,6 @@ import RBush from 'ol/structs/RBush.js'
 // (its border clip, see layers/coverage.js) classifies tiles the same way;
 // a tile is used when it overlaps both, exactly as OpenLayers requests it.
 export const OUTSIDE=0,PARTIAL=1,INSIDE=2
-// Not used itself (hidden under an occluder, see below), but tiles below it
-// may be: walkers descend into it without counting or listing it.
-export const HIDDEN=3
 
 /** The view as a plain value: the region of the map currently shown. */
 export function viewSnapshot(map){
@@ -30,13 +27,8 @@ export function viewSnapshot(map){
  return {extent:view.calculateExtent(size),projection:view.getProjection(),resolution}
 }
 
-/** Tiles of `tiles` (see layer-tiles.js) used by the view `snapshot`.
- * Tiles hidden under the opaque layers above (`tiles.occluders`, see
- * map/layers/occluder.js) are left out where those layers' own tiles are
- * stored: where they are not (failed, cancelled or not downloaded), the map
- * shows this layer instead, so its tiles are needed. Pass `{occlusion:false}` for
- * every tile of the view (clearing). */
-export function tileRegion(tiles,snapshot,{occlusion=true}={}){
+/** Tiles of `tiles` (see layer-tiles.js) used by the view `snapshot`. */
+export function tileRegion(tiles,snapshot){
  if(!tiles||!snapshot)return null
  const {grid,projection,coverage,margin=0}=tiles,footprint=new Footprint(snapshot,projection)
  if(footprint.empty)return null
@@ -53,12 +45,7 @@ export function tileRegion(tiles,snapshot,{occlusion=true}={}){
    if(margin)extent=buffer(extent,margin*getWidth(extent))
    const inView=footprint.classify(extent);if(inView===OUTSIDE)return OUTSIDE
    const inCoverage=coverage?coverage.classify([z,x,y]):INSIDE;if(inCoverage===OUTSIDE)return OUTSIDE
-   // Read at each tile: occluders are set once their stores have loaded.
-   const occluders=occlusion?tiles.occluders??[]:[]
-   const hidden=occluders.length?occluded(occluders,z,x,y,tiles.maxZoom):OUTSIDE
-   if(hidden===INSIDE)return OUTSIDE
-   if(hidden===HIDDEN)return HIDDEN
-   if(inView===INSIDE&&inCoverage===INSIDE&&hidden===OUTSIDE)return INSIDE
+   if(inView===INSIDE&&inCoverage===INSIDE)return INSIDE
    // Overlapping the view's edge and the border, the tile is used only where
    // they meet: inside one and overlapping the other, here or below.
    if(inView===PARTIAL&&inCoverage===PARTIAL){
@@ -69,19 +56,6 @@ export function tileRegion(tiles,snapshot,{occlusion=true}={}){
    return PARTIAL
   }
  }
-}
-// How the occluders (Occluder#offline, map/layers/occluder.js) hide a tile: INSIDE (the subtree
-// goes) as soon as one hides it all, HIDDEN if one hides it at this zoom,
-// PARTIAL if one may hide part of it deeper, else OUTSIDE.
-function occluded(occluders,z,x,y,maxZoom){
- let result=OUTSIDE
- for(const o of occluders){
-  const state=o.hides(z,x,y,maxZoom)
-  if(state===INSIDE)return INSIDE
-  if(state===HIDDEN)result=HIDDEN
-  else if(state===PARTIAL&&result===OUTSIDE)result=PARTIAL
- }
- return result
 }
 // Whether view and coverage overlap within `extent`, both overlapping its
 // edge: some quadrant is inside one and overlaps the other, recursively.

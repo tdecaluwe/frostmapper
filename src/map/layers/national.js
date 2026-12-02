@@ -6,7 +6,7 @@ import WMTS,{optionsFromCapabilities} from 'ol/source/WMTS.js'
 import WMTSCapabilities from 'ol/format/WMTSCapabilities.js'
 import WMTSTileGrid from 'ol/tilegrid/WMTS.js'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=band-default-v1'
-import {clipLayer,restrictTileRequests} from './clip.js?v=occlusion-v3'
+import {clipLayer,restrictTileRequests} from './clip.js?v=offline-v4'
 // `coverageLoading` (until the border and source are ready, when the layer
 // will be shown): the layers below wait briefly instead of requesting tiles
 // it may hide (see occlusion.js).
