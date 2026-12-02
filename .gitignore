@@ -2,3 +2,4 @@
 properties.d/
 _site/
 data/properties.geojson*
+tests/bench/results/

@@ -1,0 +1,267 @@
+// In-page responsiveness benchmark (loaded by src/app.js under ?bench when
+// served by tests/bench/server.cjs). Runs the same gestures at the same places
+// in Web Mercator and Grieger Triptychial, on the device's own browser and
+// GPU, and reports per phase:
+// - frames: requestAnimationFrame intervals during the gesture and while
+//   tiles arrive afterwards (p50/p95/max, frames dropped at 60 Hz);
+// - main-thread stalls: a 20 ms heartbeat's lateness above 50 ms (works in
+//   Safari, which has no long-task API), and long tasks where supported;
+// - time from the end of the gesture until the view is covered (no blank
+//   area, sampled from the layer canvases) and complete (OpenLayers'
+//   rendercomplete with the tile and refresh queues idle);
+// - per-tile work (band tiles and layers, reprojections, triangulation,
+//   stitch+warp, compositing, refreshes, source images) and memory.
+//
+// ?bench           panel with Run buttons
+// ?bench=auto      start at once (headless harness); options as below
+// Options (URL): projs=grieger,mercator places=atlantic,norway,singular,cut
+//   runs=2 switch=1 coverage=1
+// A run reloads the page once per projection; progress is kept in
+// sessionStorage. Results are posted to the server (tests/bench/results/).
+
+const STATE='frostmapper:bench'
+const CODES={grieger:'FROST:TRIPTYCHIAL',mercator:'EPSG:3857'}
+// Open ocean; Norway (base + national overlay); next to a Peirce singular
+// point (oblique equator corner at 90°W 0°); next to the fold along
+// Grieger's top edge (a cut).
+export const PLACES={atlantic:[35,-40,7],norway:[61.5,9,10],singular:[0.6,-89.2,8],cut:[45.6,-156.7,7]}
+const HOME=[-30,80,8]
+const PHASES=[
+ ['jump',(P,place)=>P.jump(place)],
+ ['pan',P=>P.pan(.6,.15,600)],
+ ['fling',P=>P.fling(-1.2,-.3)],
+ ['zoom-in',P=>P.zoomBy(1,250)],
+ ['pinch-out',P=>P.pinch(-1.5,700)]
+]
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+const hook=async(...args)=>{try{await globalThis.__benchHook?.(...args)}catch{}}
+
+function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{return null}}
+function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
+function config(params){
+ const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
+ return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0'}
+}
+function plan(cfg){
+ const steps=[]
+ for(let run=0;run<cfg.runs;run++){
+  // Alternate the order so neither projection always runs first.
+  const order=run%2?[...cfg.projs].reverse():cfg.projs
+  for(const proj of order)steps.push({run,proj})
+ }
+ return steps
+}
+function navigate(state){
+ writeState(state)
+ const step=state.steps[state.index]
+ localStorage.setItem('frostmapper.projection',CODES[step.proj]);localStorage.setItem('frostmapper.rotation','0')
+ const url=new URL(location.href);url.searchParams.set('bench','continue');url.searchParams.set('loc',`@${HOME[0]},${HOME[1]},${HOME[2]}z`)
+ addEventListener('pagehide',()=>localStorage.setItem('frostmapper.projection',CODES[step.proj]))
+ location.replace(url)
+}
+
+export async function start(frost){
+ const params=new URL(location.href).searchParams,mode=params.get('bench'),panel=createPanel()
+ let state=readState()
+ if(mode==='continue'&&state?.active){
+  // The app stores the view's projection as it unloads, which can undo the
+  // one set for this step: set it again and reload (a few times at most).
+  const code=CODES[state.steps[state.index].proj]
+  if(frost.map.getView().getProjection().getCode()!==code&&(state.retries=(state.retries||0)+1)<5)return navigate(state)
+  state.retries=0
+  return runStep(frost,state,panel)
+ }
+ const begin=cfg=>navigate({active:true,cfg,steps:plan(cfg),index:0,results:[],meta:null})
+ if(mode==='auto')return begin(config(params))
+ panel.idle(config(params),begin,state?.done?state:null)
+}
+
+// ------------------------------------------------------------------ probe
+async function installProbe({map,contourReprojection:manager,load},cfg){
+ const names=performance.getEntriesByType('resource').map(e=>e.name),find=re=>names.find(n=>re.test(n))
+ const [{default:ReprojTile},{default:Triangulation},{default:ImageTile},{default:TileState},{unByKey}]=await Promise.all(['ol/reproj/Tile.js','ol/reproj/Triangulation.js','ol/ImageTile.js','ol/TileState.js','ol/Observable.js'].map(load))
+ const bandURL=find(/reprojection\/band-tile\.js/),refreshURL=find(/reprojection\/refreshable-reproj-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
+ const [bandModule,refreshModule,{CanonicalZoom}]=await Promise.all([bandURL?load(bandURL):{},refreshURL?load(refreshURL):{},load(zoomURL||'/src/map/projections/canonical-zoom.js')])
+ const zero=()=>({bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
+ const P={c:zero(),stalls:[],longTasks:[],raf:[],coverage:[],renderComplete:[],phase:null}
+ const time=(obj,name,count,ms)=>{const fn=obj[name];if(!fn)return;obj[name]=function(...a){const t=performance.now();try{return fn.apply(this,a)}finally{P.c[count]++;P.c[ms]+=performance.now()-t}}}
+ const BandTile=bandModule.BandTile
+ if(BandTile){
+  const load=BandTile.prototype.load
+  BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
+  const update=BandTile.prototype.update
+  BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
+  time(BandTile.prototype,'composite','composite','compositeMs')
+ }
+ let depth=0;const addQuad=Triangulation.prototype.addQuad_
+ Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
+ time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
+ if(refreshModule.RefreshableReprojTile)time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')
+ const live=new Set(),imageLoad=ImageTile.prototype.load
+ ImageTile.prototype.load=function(){
+  if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
+  return imageLoad.apply(this,arguments)
+ }
+ const liveImages=()=>{let n=0;for(const ref of live){const t=ref.deref();if(!t||t.disposed||!t.getImage?.()||t.getState()!==TileState.LOADED){live.delete(ref);continue}n++}return n}
+ const wrapSource=source=>{if(!source||source.__probed)return;source.__probed=true;time(source,'getTile','getTile','getTileMs');time(source,'getTileAtSourceZoom','reprojBuilt','reprojBuildMs')}
+ const wrapAll=()=>{for(const layer of map.getAllLayers())wrapSource(layer.getSource?.())}
+ wrapAll();setInterval(wrapAll,500)
+ time(manager.planner,'plan','plans','planMs')
+ const renderFrame=map.renderFrame_
+ map.renderFrame_=function(...a){const t=performance.now();try{return renderFrame.apply(this,a)}finally{const d=performance.now()-t;P.c.frames++;P.c.frameMs+=d;P.c.maxFrameMs=Math.max(P.c.maxFrameMs,d)}}
+ try{new PerformanceObserver(list=>{for(const e of list.getEntries())P.longTasks.push([e.startTime,e.duration])}).observe({type:'longtask',buffered:false});P.longTaskApi=true}catch{P.longTaskApi=false}
+ // Heartbeat: lateness of a 20 ms timer beyond 50 ms is a main-thread stall.
+ let expected=performance.now()+20
+ setInterval(()=>{const now=performance.now(),late=now-expected;if(late>50)P.stalls.push([expected,late]);expected=now+20},20)
+ const loop=now=>{P.raf.push(now);if(P.raf.length>20000)P.raf.splice(0,10000);requestAnimationFrame(loop)};requestAnimationFrame(loop)
+ map.on('rendercomplete',()=>P.renderComplete.push(performance.now()))
+ // Coverage from the layer canvases scaled down to 32 px wide.
+ const sampler=document.createElement('canvas'),size=map.getSize();sampler.width=32;sampler.height=Math.max(1,Math.round(32*size[1]/size[0]))
+ const sctx=sampler.getContext('2d',{willReadFrequently:true})
+ P.measureCoverage=()=>{
+  if(!cfg.coverage)return 1
+  sctx.clearRect(0,0,sampler.width,sampler.height)
+  for(const canvas of map.getViewport().querySelectorAll('.ol-layers canvas'))if(canvas.width&&canvas.height)sctx.drawImage(canvas,0,0,sampler.width,sampler.height)
+  const data=sctx.getImageData(0,0,sampler.width,sampler.height).data;let covered=0
+  for(let i=3;i<data.length;i+=4)if(data[i]>200)covered++
+  return covered/(data.length/4)
+ }
+ let lastSample=0
+ map.on('postrender',()=>{const now=performance.now();if(P.phase&&now-lastSample>(P.phase.end?100:250)){lastSample=now;P.coverage.push([now,P.measureCoverage()])}})
+ const idle=()=>{const q=map.tileQueue_;return q.getTilesLoading()===0&&q.getCount()===0&&!manager.refreshQueue.jobs.size&&!manager.refreshQueue.prepared.size}
+ P.settle=async(limit=60000,quiet=1500)=>{
+  const start=performance.now();let lastRender=performance.now()
+  const key=map.on('postrender',()=>{lastRender=performance.now()})
+  try{while(performance.now()-start<limit){await sleep(100);if(idle()&&performance.now()-lastRender>=quiet)return true}return false}finally{unByKey(key)}
+ }
+ P.begin=name=>{P.c=zero();P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
+ P.endAction=()=>{P.phase.end=performance.now();P.coverage.push([P.phase.end,P.measureCoverage()])}
+ const stats=values=>{if(!values.length)return {n:0};const v=values.slice().sort((a,b)=>a-b),q=p=>v[Math.min(v.length-1,Math.floor(v.length*p))];return {n:v.length,p50:+q(.5).toFixed(1),p95:+q(.95).toFixed(1),max:+v.at(-1).toFixed(1)}}
+ P.report=settled=>{
+  const {start,end,name}=P.phase,now=performance.now()
+  P.coverage.push([now,P.measureCoverage()])
+  const finalCoverage=P.coverage.at(-1)[1]
+  let coveredAt=end
+  for(let i=P.coverage.length-1;i>=0;i--){const [t,c]=P.coverage[i];if(t<end)break;if(c<finalCoverage-.002){coveredAt=P.coverage[i+1]?.[0]??now;break}}
+  const complete=P.renderComplete.filter(t=>t>=end),completeAt=complete.length?complete.at(-1):end
+  const during=P.coverage.filter(([t])=>t>=start&&t<=end).map(([,c])=>c)
+  const gaps=(from,to)=>{const r=P.raf.filter(t=>t>=from&&t<=to),g=[];for(let i=1;i<r.length;i++)g.push(r[i]-r[i-1]);return g}
+  const gesture=gaps(start,end),after=gaps(end,completeAt),dropped=g=>Math.round(g.reduce((a,d)=>a+Math.max(0,Math.round(d/16.67)-1),0))
+  const stalls=P.stalls.filter(([t])=>t>=start),long=P.longTasks.filter(([t])=>t>=start-1),c=P.c,r1=v=>+v.toFixed(1)
+  const sum=list=>({n:list.length,totalMs:Math.round(list.reduce((a,[,d])=>a+d,0)),maxMs:Math.round(Math.max(0,...list.map(([,d])=>d))),over100:list.filter(([,d])=>d>100).length})
+  return {phase:name,settled,gestureMs:Math.round(end-start),coveredMs:Math.round(coveredAt-end),completeMs:Math.round(completeAt-end),finalCoverage:+finalCoverage.toFixed(3),minCoverageDuringGesture:during.length?+Math.min(...during).toFixed(3):null,
+   framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
+   work:{bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
+    reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
+    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs)},
+   memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
+ }
+ // Gestures: pan and pinch as interactions (rAF-driven, like DragPan and
+ // PinchZoom), a fling as a short drag and the kinetic animation, zoom-in as
+ // an animated double-tap zoom, jump as a new place with no cached tiles.
+ const view=()=>map.getView()
+ const frames=(ms,step)=>new Promise(resolve=>{const t0=performance.now();const tick=now=>{const f=Math.min(1,Math.max(0,(now-t0)/ms));step(f);if(f<1)requestAnimationFrame(tick);else resolve()};requestAnimationFrame(tick)})
+ P.pan=async(dx,dy,ms)=>{const v=view(),c0=v.getCenter().slice(),res=v.getResolution(),size=map.getSize();v.beginInteraction();await frames(ms,f=>v.setCenter([c0[0]+dx*size[0]*res*f,c0[1]+dy*size[1]*res*f]));v.endInteraction()}
+ P.fling=async(dx,dy)=>{await P.pan(dx*.25,dy*.25,150);const v=view(),c=v.getCenter(),res=v.getResolution(),size=map.getSize();await new Promise(r=>v.animate({center:[c[0]+dx*.75*size[0]*res,c[1]+dy*.75*size[1]*res],duration:900,easing:t=>1-(1-t)**3},r))}
+ P.zoomBy=(delta,ms)=>new Promise(r=>view().animate({zoom:view().getZoom()+delta,duration:ms},r))
+ P.pinch=async(delta,ms)=>{const v=view(),r0=v.getResolution();v.beginInteraction();await frames(ms,f=>v.setResolution(r0/2**(delta*f)));await new Promise(r=>{v.endInteraction(250);setTimeout(r,300)})}
+ P.jump=([lat,lon,zoom])=>{const target=CanonicalZoom.createView(view().getProjection().getCode(),[lon,lat],zoom,0,map.getSize());view().setCenter(target.getCenter());view().setResolution(target.getResolution())}
+ return P
+}
+// Canvas census: canvases the page holds (document.createElement wrapped as
+// early as this module can; canvases created before it loaded are missed).
+const canvases=[]
+{const create=Document.prototype.createElement;Document.prototype.createElement=function(tag,...rest){const element=create.call(this,tag,...rest);if(String(tag).toLowerCase()==='canvas')canvases.push(new WeakRef(element));return element}}
+function canvasCensus(){let live=0,pixels=0;for(let i=canvases.length-1;i>=0;i--){const c=canvases[i].deref();if(!c){canvases.splice(i,1);continue}const a=c.width*c.height;if(a>1){live++;pixels+=a}}return {canvases:live,canvasMB:+(pixels*4/1048576).toFixed(1)}}
+
+// ------------------------------------------------------------------- steps
+async function waitAtlas(manager,code,limit=600000){
+ if(code==='EPSG:3857')return true
+ const t=performance.now()
+ while(performance.now()-t<limit){
+  if(manager.signature===code&&[...manager.zoomSupervisor.entries.values()].filter(e=>e.targetCode===code&&e.anticipated).every(e=>e.status==='ready'))return true
+  await sleep(250)
+ }
+ return false
+}
+async function runPhase(P,name,action,limit){
+ P.begin(name);await action();P.endAction()
+ const settled=await P.settle(limit)
+ return P.report(settled)
+}
+async function runStep(frost,state,panel){
+ const step=state.steps[state.index],code=CODES[step.proj],cfg=state.cfg
+ let wakeLock=null;try{wakeLock=await navigator.wakeLock?.request('screen')}catch{}
+ panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the contour atlas…`)
+ const {map,contourReprojection:manager}=frost
+ await sleep(300)
+ if(!await waitAtlas(manager,code)){panel.progress('Atlas not ready, giving up');return}
+ const P=await installProbe(frost,cfg)
+ if(!state.meta){
+  let server={};try{server=await (await fetch('/bench-stats')).json()}catch{}
+  state.meta={device:navigator.userAgent,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],cores:navigator.hardwareConcurrency,app:server.rev,latency:server.latency,longTaskApi:P.longTaskApi,date:new Date().toISOString(),cfg}
+ }
+ await P.settle(60000)
+ await hook('step-start',{proj:step.proj,run:step.run})
+ for(const place of cfg.places){
+  panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj} · ${place}`)
+  await hook('place-start',{proj:step.proj,place})
+  const phases=[]
+  for(const [name,action] of PHASES)phases.push(await runPhase(P,name,()=>action(P,PLACES[place]),60000))
+  await hook('place-end',{proj:step.proj,place})
+  state.results.push({run:step.run,projection:step.proj,place,phases})
+ }
+ // Switching to Grieger after the atlas is cached: the first frames after it.
+ if(step.proj==='mercator'&&cfg.switch&&cfg.projs.includes('grieger')){
+  panel.progress(`Run ${step.run+1}/${cfg.runs} · switch Mercator → Grieger`)
+  P.jump(PLACES.norway);await P.settle(60000)
+  const report=await runPhase(P,'switch-to-grieger',async()=>{
+   const select=document.querySelector('#projection');select.value=CODES.grieger;select.dispatchEvent(new Event('change'))
+   await waitAtlas(manager,CODES.grieger,120000)
+  },60000)
+  state.results.push({run:step.run,projection:'grieger',place:'norway',phases:[report]})
+ }
+ wakeLock?.release?.().catch(()=>{})
+ state.index++
+ if(state.index<state.steps.length)return navigate(state)
+ state.active=false;state.done=true;writeState(state)
+ const data={meta:state.meta,results:state.results}
+ let saved=null;try{saved=(await (await fetch('/bench-results',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).json()).saved}catch{}
+ globalThis.__benchResults=data
+ await hook('done',data)
+ panel.done(data,saved)
+}
+
+// ------------------------------------------------------------------ panel
+function summarise(results){
+ // Median over runs per projection/place/phase.
+ const groups=new Map()
+ for(const r of results)for(const p of r.phases){const k=`${r.place}|${p.phase}`;if(!groups.has(k))groups.set(k,{});const g=groups.get(k);(g[r.projection]??=[]).push(p)}
+ const median=v=>{const s=v.filter(Number.isFinite).sort((a,b)=>a-b);return s.length?s[s.length>>1]:NaN}
+ const rows=[]
+ for(const [k,g] of groups){const [place,phase]=k.split('|');const row={place,phase};for(const [proj,list] of Object.entries(g))row[proj]={complete:median(list.map(p=>p.completeMs)),covered:median(list.map(p=>p.coveredMs)),gestureP95:median(list.map(p=>p.framesGesture.p95)),dropped:median(list.map(p=>p.framesGesture.dropped+p.framesAfter.dropped)),stalls:median(list.map(p=>p.stalls.totalMs)),maxStall:median(list.map(p=>p.stalls.maxMs))};rows.push(row)}
+ return rows
+}
+function createPanel(){
+ const el=document.createElement('div')
+ el.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:1000;max-height:45vh;overflow:auto;background:#fffe;color:#111;font:12px/1.35 system-ui,sans-serif;border-radius:8px;box-shadow:0 2px 12px #0005;padding:8px'
+ document.body.append(el)
+ const button=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.style.cssText='margin:4px 6px 0 0;padding:8px 10px;font:inherit';b.onclick=fn;return b}
+ return {
+  idle(cfg,begin,last){
+   el.innerHTML=`<b>Frostmapper benchmark</b><br>Places: ${cfg.places.join(', ')} · ${cfg.runs} runs · ${cfg.projs.join(' vs ')}.<br>Keep the screen on and the page in front; it reloads once per projection. The first Grieger run builds the contour atlas (not measured).`
+   el.append(button('Run',()=>begin(cfg)),button('Quick (Norway, 1 run)',()=>begin({...cfg,places:['norway'],runs:1})))
+   if(last)el.append(button('Show last results',()=>this.done({meta:last.meta,results:last.results},null)))
+  },
+  progress(text){el.innerHTML=`<b>Benchmark running</b> — ${text}`;el.style.maxHeight='3em'},
+  done(data,saved){
+   el.style.maxHeight='60vh'
+   const rows=summarise(data.results),projs=[...new Set(data.results.map(r=>r.projection))]
+   const cell=v=>v?`${v.complete} / ${v.covered} / ${v.gestureP95} / ${v.dropped} / ${v.stalls} (${v.maxStall})`:'–'
+   el.innerHTML=`<b>Results</b> ${saved?`saved to ${saved}`:'(not saved on the server: use Copy)'}<br><small>${data.meta?.device??''} · DPR ${data.meta?.dpr} · ${data.meta?.viewport?.join('×')} · app ${data.meta?.app}</small><br>
+    <small>complete ms / covered ms / gesture frame p95 ms / frames dropped / stalls ms (longest)</small>
+    <table style="border-collapse:collapse;margin-top:4px">${'<tr><th>place</th><th>phase</th>'+projs.map(p=>`<th>${p}</th>`).join('')+'</tr>'}${rows.map(r=>`<tr><td>${r.place}</td><td>${r.phase}</td>${projs.map(p=>`<td style="padding:0 6px;white-space:nowrap">${cell(r[p])}</td>`).join('')}</tr>`).join('')}</table>`
+   el.append(button('Copy JSON',()=>navigator.clipboard?.writeText(JSON.stringify(data)).then(()=>alert('Copied'),()=>prompt('Copy',JSON.stringify(data)))),button('Close',()=>el.remove()))
+  }
+ }
+}
