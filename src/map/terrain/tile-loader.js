@@ -7,11 +7,12 @@ import {elevationTiles} from './elevation-level.js?v=mapterhorn-v2'
  * `affinity(z,x,y)` (jobs of nearby tiles share a worker and its decoded
  * elevation), at most `concurrency` jobs at once, ordered by the tile's
  * demand when it has one. `owner` (the layer's
- * storage id) owns the elevation tiles its jobs use. A tile OpenLayers releases
+ * storage id) owns the elevation tiles its jobs use; `payload` is added to
+ * every job's {z,x,y,owner}. A tile OpenLayers releases
  * before it is done has its job cancelled. */
 export class TerrainTiles {
- constructor({job,owner,affinity=()=>null,concurrency=Infinity,onError=()=>{}}){
-  Object.assign(this,{job,owner,affinity,concurrency,onError});this.active=0;this.queue=[]
+ constructor({job,owner,affinity=()=>null,concurrency=Infinity,payload={},onError=()=>{}}){
+  Object.assign(this,{job,owner,affinity,concurrency,payload,onError});this.active=0;this.queue=[]
  }
  load(tile){
   const pool=workerPool();elevationTiles(pool)
@@ -20,7 +21,7 @@ export class TerrainTiles {
   const [z,x,y]=tile.getTileCoord()
   // Ordered by how soon the tile is needed: a reprojected layer's source
   // tiles know it from the tiles holding them (reprojection/tile-demand.js).
-  const job=pool.submit({module:this.job,payload:{z,x,y,owner:this.owner},priority:'interactive',rank:()=>tile.demand?.()??0,affinity:this.affinity(z,x,y)})
+  const job=pool.submit({module:this.job,payload:{...this.payload,z,x,y,owner:this.owner},priority:'interactive',rank:()=>tile.demand?.()??0,affinity:this.affinity(z,x,y)})
   const released=()=>{if(tile.getState()===TileState.EMPTY)job.cancel()}
   tile.addEventListener('change',released)
   job.promise.then(blob=>{

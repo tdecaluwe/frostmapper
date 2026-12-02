@@ -4,7 +4,7 @@
 // 32-bit floats, so a few pixels on a band boundary may differ from the CPU.
 //
 // createSlopeGpu() → {shade(padded, z, tileY) → Promise<Uint8ClampedArray>,
-// device, destroy()}, or throws SlopeGpuUnavailable. `padded` is
+// device, lost, destroy()}, or throws SlopeGpuUnavailable. `padded` is
 // padHeights(…, SLOPE_HALO); tiles with missing heights (NaN) are left to the
 // CPU (shade() rejects with SlopeGpuUnavailable). Several shade() calls may
 // be in flight: each takes a set of buffers from a free list.
@@ -23,18 +23,18 @@ struct Params{n:u32,radius:i32,cosThreshold:f32,maxChange:f32,halo:u32}
 @group(0) @binding(2) var<storage,read> spacing:array<f32>;
 @group(0) @binding(3) var<storage,read_write> normals:array<vec4f>;
 @group(0) @binding(4) var<storage,read_write> smoothed:array<vec4f>;
-@group(0) @binding(5) var<storage,read_write> source:array<f32>;
-@group(0) @binding(6) var<storage,read_write> target:array<f32>;
+@group(0) @binding(5) var<storage,read_write> current:array<f32>;
+@group(0) @binding(6) var<storage,read_write> updated:array<f32>;
 @group(0) @binding(7) var<storage,read_write> colors:array<u32>;
 const BANDS=array<u32,7>(${packed.map(v=>v+'u').join(',')});
 
 fn hornGradient(c:i32,n:i32)->vec2f{
- let a=source[c-n-1];let b=source[c-n];let d=source[c-n+1];let l=source[c-1];let r=source[c+1];let e=source[c+n-1];let f=source[c+n];let g=source[c+n+1];
+ let a=current[c-n-1];let b=current[c-n];let d=current[c-n+1];let l=current[c-1];let r=current[c+1];let e=current[c+n-1];let f=current[c+n];let g=current[c+n+1];
  return vec2f((d+2.0*r+g)-(a+2.0*l+e),(e+2.0*f+g)-(a+2.0*b+d));
 }
 fn inside(id:vec3u,margin:u32)->bool{return id.x>=margin&&id.y>=margin&&id.x<P.n-margin&&id.y<P.n-margin;}
 
-// 1. Unit normals of the Horn gradient (heights are in 'source' too).
+// 1. Unit normals of the Horn gradient (heights are in 'current' too).
 @compute @workgroup_size(${GROUP},${GROUP}) fn surfaceNormals(@builtin(global_invocation_id) id:vec3u){
  if(!inside(id,1u)){return;}
  let n=i32(P.n);let c=i32(id.y)*n+i32(id.x);
@@ -54,7 +54,7 @@ fn inside(id:vec3u,margin:u32)->bool{return id.x>=margin&&id.y>=margin&&id.x<P.n
  }
  smoothed[c]=vec4f(normalize(sum),1.0);
 }
-// 3. One height update: the mean of the neighbours' planes (source → target).
+// 3. One height update: the mean of the neighbours' planes (current → updated).
 @compute @workgroup_size(${GROUP},${GROUP}) fn updateHeights(@builtin(global_invocation_id) id:vec3u){
  if(!inside(id,u32(P.radius)+2u)){return;}
  let n=i32(P.n);let c=i32(id.y)*n+i32(id.x);let s=smoothed[c].xyz;
@@ -65,13 +65,13 @@ fn inside(id:vec3u,margin:u32)->bool{return id.x>=margin&&id.y>=margin&&id.x<P.n
    let d=c+j*n+i;let t=smoothed[d].xyz;
    if(dot(s,t)<=P.cosThreshold){continue;}
    let rise=-t.xy/t.z*spacing[i32(id.y)+j];
-   sum+=source[d]-rise.x*f32(i)-rise.y*f32(j);count+=1.0;
+   sum+=current[d]-rise.x*f32(i)-rise.y*f32(j);count+=1.0;
   }
  }
  let h=heights[c];
- target[c]=select(source[c],clamp(sum/max(count,1.0),h-P.maxChange,h+P.maxChange),count>0.0);
+ updated[c]=select(current[c],clamp(sum/max(count,1.0),h-P.maxChange,h+P.maxChange),count>0.0);
 }
-// 4. Horn slope of the smoothed heights ('source'), as a band colour.
+// 4. Horn slope of the smoothed heights ('current'), as a band colour.
 @compute @workgroup_size(${GROUP},${GROUP}) fn shade(@builtin(global_invocation_id) id:vec3u){
  if(id.x>=256u||id.y>=256u){return;}
  let n=i32(P.n);let y=id.y+P.halo;let c=i32(y)*n+i32(id.x+P.halo);
@@ -91,6 +91,8 @@ export async function createSlopeGpu({options=FEATURE_SMOOTHING,allowFallbackAda
   if(!allowFallbackAdapter&&(adapter.info?.isFallbackAdapter||adapter.isFallbackAdapter))throw Error('Only a software adapter.')
   device=await adapter.requestDevice()
   const module=device.createShaderModule({code:SHADER})
+  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
+  if(errors.length)throw Error('shader: '+errors.map(m=>`${m.lineNum}:${m.linePos} ${m.message}`).join('; '))
   const storage=type=>({buffer:{type}}),C=GPUShaderStage.COMPUTE
   const layout=device.createBindGroupLayout({entries:[{buffer:{type:'uniform'}},storage('read-only-storage'),storage('read-only-storage'),
    storage('storage'),storage('storage'),storage('storage'),storage('storage'),storage('storage')].map((entry,binding)=>({binding,visibility:C,...entry}))})
@@ -151,5 +153,5 @@ function renderer(device,layout,pipelines,{window,threshold,iterations,maxChange
    throw error
   }
  }
- return {shade,device,destroy:()=>device.destroy()}
+ return {shade,device,get lost(){return lost},destroy:()=>device.destroy()}
 }
