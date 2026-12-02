@@ -90,6 +90,60 @@ function bilateral(gx,gy,n,spacing,sigmaRange){
  }
  return [ox,oy]
 }
+// Feature-preserving DEM smoothing (Sun et al. 2007; Stevenson et al. 2010,
+// as in WhiteboxTools): smooth the surface normals over a window, mixing in
+// only neighbours within `threshold` degrees (weight (nᵢ·nⱼ − cos T)²), then
+// move each height towards the planes of its 8 neighbours' smoothed normals,
+// `iterations` times, at most `maxChange` metres in total. Returns heights.
+function featurePreserving(u,n,spacing,{window,threshold,iterations,maxChange}){
+ const N=n*n,r=window>>1,T=Math.cos(threshold*Math.PI/180)
+ const [gx,gy]=horn(u,n),nx=new Float32Array(N),ny=new Float32Array(N),nz=new Float32Array(N)
+ for(let c=0;c<N;c++){const a=-gx[c]/spacing,b=-gy[c]/spacing,l=Math.hypot(a,b,1);nx[c]=a/l;ny[c]=b/l;nz[c]=1/l}
+ const sx=new Float32Array(N),sy=new Float32Array(N),sz=new Float32Array(N).fill(1)
+ for(let y=r+1;y<n-r-1;y++)for(let x=r+1;x<n-r-1;x++){
+  const c=y*n+x,ax=nx[c],ay=ny[c],az=nz[c];let wx=0,wy=0,wz=0
+  for(let j=-r;j<=r;j++)for(let i=-r;i<=r;i++){
+   const d=c+j*n+i,dot=ax*nx[d]+ay*ny[d]+az*nz[d]
+   if(dot<=T)continue
+   const w=(dot-T)**2;wx+=w*nx[d];wy+=w*ny[d];wz+=w*nz[d]
+  }
+  const l=Math.hypot(wx,wy,wz);sx[c]=wx/l;sy[c]=wy/l;sz[c]=wz/l
+ }
+ // Height update: neighbour j's plane predicts z at i as z_j + g_j·(i − j).
+ const px=new Float32Array(N),py=new Float32Array(N)
+ for(let c=0;c<N;c++){px[c]=-sx[c]/sz[c]*spacing;py[c]=-sy[c]/sz[c]*spacing}
+ let z=u.slice(),next=u.slice()
+ for(let it=0;it<iterations;it++){
+  for(let y=r+2;y<n-r-2;y++)for(let x=r+2;x<n-r-2;x++){
+   const c=y*n+x;let sum=0,count=0
+   for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+    if(!i&&!j)continue
+    const d=c+j*n+i
+    if(sx[c]*sx[d]+sy[c]*sy[d]+sz[c]*sz[d]<=T)continue
+    sum+=z[d]-px[d]*i-py[d]*j;count++
+   }
+   next[c]=count?Math.max(u[c]-maxChange,Math.min(u[c]+maxChange,sum/count)):z[c]
+  }
+  ;[z,next]=[next,z]
+ }
+ return z
+}
+// Slope from the next coarser elevation tile: heights averaged 2×2, Horn on
+// that grid, gradient interpolated bilinearly back to the fine pixels.
+function coarserHorn(u,n,h,spacing){
+ const m=n>>1,v=new Float32Array(m*m)
+ for(let Y=0;Y<m;Y++)for(let X=0;X<m;X++){const c=2*Y*n+2*X;v[Y*m+X]=(u[c]+u[c+1]+u[c+n]+u[c+n+1])/4}
+ const [gx,gy]=horn(v,m),out=new Float32Array(65536)
+ for(let y=0;y<256;y++){
+  const fy=(y+h+.5)/2-.5,Y=Math.floor(fy),ty=fy-Y,s=spacing[y]
+  for(let x=0;x<256;x++){
+   const fx=(x+h+.5)/2-.5,X=Math.floor(fx),tx=fx-X,c=Y*m+X
+   const lerp=g=>(g[c]*(1-tx)+g[c+1]*tx)*(1-ty)+(g[c+m]*(1-tx)+g[c+m+1]*tx)*ty
+   out[y*256+x]=Math.atan(Math.hypot(lerp(gx),lerp(gy))/2/s)*DEG
+  }
+ }
+ return out
+}
 // Vector ROF: min ½|g−g0|² + α·TV(g) over both gradient components (coupled
 // isotropic TV), accelerated Chambolle–Pock. α in metres/pixel.
 function tvGradient(g0x,g0y,n,alpha,iterations){
@@ -157,6 +211,9 @@ const methods=[
 ...[.7,1,1.5].map(sigma=>({name:`Gaussian σ=${sigma} + Horn`,halo:Math.ceil(3*sigma)+1,run:(u,n,h,s)=>slopeOf(...horn(gaussian(u,n,sigma),n),n,h,s)})),
  {name:'Gaussian σ=1 + central',halo:4,run:(u,n,h,s)=>slopeOf(...central(gaussian(u,n,1),n),n,h,s)},
  {name:'Gaussian σ=2 + central',halo:7,run:(u,n,h,s)=>slopeOf(...central(gaussian(u,n,2),n),n,h,s)},
+ {name:'feature-preserving 11×11, 15°, ×3 + Horn',halo:10,run:(u,n,h,s)=>slopeOf(...horn(featurePreserving(u,n,s[128],{window:11,threshold:15,iterations:3,maxChange:.5}),n),n,h,s)},
+ {name:'feature-preserving 5×5, 15°, ×3 + Horn',halo:7,run:(u,n,h,s)=>slopeOf(...horn(featurePreserving(u,n,s[128],{window:5,threshold:15,iterations:3,maxChange:.5}),n),n,h,s)},
+ {name:'z13 Horn (2×2 average)',halo:4,run:(u,n,h,s)=>coarserHorn(u,n,h,s)},
  {name:'Horn + bilateral 5×5',halo:3,run:(u,n,h,s)=>slopeOf(...bilateral(...horn(u,n),n,s[128],.1),n,h,s)},
  ...[10,25].map(k=>({name:`Horn + vector TV ×${k}`,halo:16,run:(u,n,h,s)=>slopeOf(...tvGradient(...horn(u,n),n,.05*s[128],k),n,h,s)})),
  ...[50,150].map(k=>({name:`TGV² ×${k}`,halo:16,run:(u,n,h,s)=>slopeOf(...tgv2(u,n,.5,1,k),n,h,s)})),
