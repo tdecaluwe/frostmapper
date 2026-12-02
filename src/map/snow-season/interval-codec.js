@@ -17,6 +17,7 @@
  *
  * Ranks are little-endian arrays of 32-bit limbs, two for five depths. */
 const limbsOf=bits=>Math.max(1,Math.ceil(bits/32))
+const GUESS_BITS=6,GUESS_ROW=65<<GUESS_BITS
 export class NestedIntervalCodec {
   constructor(count, days=365) {
     if (!Number.isInteger(count) || count<1 || count>100 || ![365,366,367].includes(days)) throw new RangeError('Unsupported format');
@@ -41,6 +42,25 @@ export class NestedIntervalCodec {
     this.binomials=new Uint32Array(n*top*L);
     for(let k=0;k<n;k++)for(let m=0;m<top;m++){let v=table[k][m];for(let i=0;i<L;i++){this.binomials[(k*top+m)*L+i]=Number(v&0xFFFFFFFFn);v>>=32n;}}
     this.rank=new Uint32Array(L);
+    // Two limbs (up to ten ranges): a table starts each endpoint's search
+    // near its answer. guess[j*GUESS_ROW + bucket] is the largest b with
+    // C(b, j+1) at most the smallest rank of the bucket (its bit length and
+    // the GUESS_BITS bits after the leading one), so the decoder only steps
+    // upwards from it, about once. 83 KB for five depths.
+    if(L===2){
+      const S=1<<GUESS_BITS,guess=this.guess=new Uint16Array(n*GUESS_ROW);
+      for(let j=0;j<n;j++){
+        let b=j;
+        for(let t=0;t<GUESS_ROW;t++){
+          const len=Math.floor(t/S),m=t%S;
+          if(len<=GUESS_BITS&&m>=(1<<len)){guess[j*GUESS_ROW+t]=guess[j*GUESS_ROW+t-1];continue;} // no rank has this bucket
+          let hi=0,lo=0;
+          if(len<=GUESS_BITS)lo=m;else{const v=S|m,sh=len-1-GUESS_BITS;if(sh>=32)hi=(v<<(sh-32))>>>0;else{lo=(v<<sh)>>>0;hi=sh?v>>>(32-sh):0;}}
+          while(b+1<top){const at=(j*top+b+1)*2,h=this.binomials[at+1];if(h<hi||(h===hi&&this.binomials[at]<=lo))b++;else break;}
+          guess[j*GUESS_ROW+t]=b;
+        }
+      }
+    }
   }
 
   /** The record of `intervals` ([[start, end], ...], nested). */
@@ -119,20 +139,27 @@ export class NestedIntervalCodec {
     this.readRank(data,offset);
     let upper=top;
     if(L===2){
+      const G=this.guess,S=1<<GUESS_BITS;
       let lo=rank[0],hi=rank[1];
-      for(let j=n-1;j>=0;j--){
-        const row=j*top;let low=j,high=upper-1;
-        while(low<high){
-          const mid=(low+high+1)>>>1,at=(row+mid)*2,h=B[at+1];
-          if(h<hi||(h===hi&&B[at]<=lo))low=mid;else high=mid-1;
-        }
-        const at=(row+low)*2,l=B[at];
+      for(let j=n-1;j>0;j--){
+        // start at the guess for the rank's bucket, then step up exactly
+        const len=hi?64-Math.clz32(hi):(lo?32-Math.clz32(lo):0);
+        let bucket;
+        if(len<=GUESS_BITS)bucket=len*S+lo;
+        else{const sh=len-1-GUESS_BITS,v=sh>=32?hi>>>(sh-32):sh?(lo>>>sh)|(hi<<(32-sh)):lo;bucket=len*S+(v&(S-1));}
+        const row=j*top;let b=G[j*GUESS_ROW+bucket];
+        if(b>upper-1)b=upper-1;
+        while(b+1<upper){const at=(row+b+1)*2,h=B[at+1];if(h<hi||(h===hi&&B[at]<=lo))b++;else break;}
+        const at=(row+b)*2,l=B[at];
         hi-=B[at+1];if(lo<l){lo+=4294967296-l;hi--;}else lo-=l;
-        const i=n-1-j,date=last-(low-j);
+        const i=n-1-j,date=last-(b-j);
         if(i<k)out[outOffset+2*i]=date;else out[outOffset+2*(n-1-i)+1]=date;
-        upper=low;
+        upper=b;
       }
-      if(lo||hi)throw new RangeError('Invalid interval record');
+      // the last endpoint: C(b, 1) = b, so b is the remaining rank
+      if(hi||lo>=upper)throw new RangeError('Invalid interval record');
+      const i=n-1,date=last-lo;
+      if(i<k)out[outOffset+2*i]=date;else out[outOffset+2*(n-1-i)+1]=date;
       return out;
     }
     for(let j=n-1;j>=0;j--){
