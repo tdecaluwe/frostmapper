@@ -140,21 +140,50 @@ Near the singular point a layer has 200–400 triangles, and OpenLayers' canvas
 warp clips and draws once per triangle. Safari pays for these draws at the
 next frame: on the iPhone a 768² tile cost about 13 ms with 2 triangles and
 33 ms with 288 (4 tiles per frame: 51 and 134 ms frames). One WebGL draw of
-all triangles kept 60 fps at every count, about 2.5 ms of script per tile
-including the texture upload and the copy into a 2D canvas.
+all triangles kept 60 fps at every count.
 
 `webgl-warp.js` warps reprojected tiles this way:
 - **Inputs:** the same as OpenLayers' `render()`. Positions come from the CPU
   triangulation, so no projection maths runs on the GPU.
-- **Stitch:** the source images are stitched as OpenLayers stitches them.
-- **Sampling:** mipmapped when smoothed, nearest for classified data
-  (steepness).
-- **Output:** the result is copied into an ordinary 2D tile canvas from
-  OpenLayers' pool.
+- **Textures:** each source image is a texture of its own, cached (64 MB),
+  so the target tiles sharing a source tile upload it once.
+- **Drawing:** each source image is drawn through all triangles; a pixel takes
+  it from the image under it. Sampling is mipmapped when smoothed, nearest
+  for classified data (steepness).
+- **Output:** the result is handed over as an `ImageBitmap` from an
+  `OffscreenCanvas` (no copy), and a single-layer band tile uses it as its
+  image.
 - **Context:** one WebGL2 context serves every tile.
 
-A tile falls back to the canvas warp without WebGL2, on a lost context, for a
-stitch larger than a texture and for debug edges; `?warp=canvas` forces it.
-Shots differ from the canvas warp on 0.005–0.023 % of pixels (max channel
-difference 17, along feature edges), and `tests/webgl-warp` checks real
-Grieger triangulations (up to 684 triangles), smoothed and unsmoothed.
+A tile falls back to the canvas warp without WebGL2, on a lost context, for an
+image larger than a texture and for debug edges; `?warp=canvas` forces it.
+
+The first versions stitched the source images into a 2D canvas, as OpenLayers
+does, and copied the result into a 2D canvas. On the iPhone that cost 7–10 ms
+of script per tile: Safari reads a canvas back from the GPU to upload it, and
+waits for the GPU to copy from WebGL. Now a tile costs about 4 ms (pinch-out:
+about 0.5 ms per texture upload, 1.5 ms per hand-over).
+
+iPhone, Norway, steepness, sun and seasonal layers, frames dropped (during the
+gesture + after it):
+
+| Phase | Canvas warp | WebGL, stitched | WebGL, textures | Mercator |
+| --- | --- | --- | --- | --- |
+| jump | 3 | 8 | 4 | 0 |
+| pan | 15 + 1 | 2 + 0 | 1 + 0 | 1 + 0 |
+| fling | 0 | 0 | 1 + 0 | 1 + 0 |
+| zoom-in | 0 + 1 | 2 + 10 | 1 + 3 | 0 + 6 |
+| pinch-out | 2 + 1 | 17 + 6 | 2 + 0 | 1 + 0 |
+| switch to Grieger | 4 | 16 | 2 | — |
+
+Pictures differ from the canvas warp along triangle edges (the canvas warp
+antialiases each clip) and along source tile seams (edge pixels are clamped,
+not blended with the neighbouring tile). With the synthetic tiles, which draw
+a 1-pixel line on every seam, 0.5–3% of pixels differ, 0.06–0.5% beyond a
+pixel's shift. `tests/webgl-warp` checks real Grieger triangulations (up to
+684 triangles), smoothed and unsmoothed.
+
+Views still take longer to complete than in Mercator (zoom-in 3.2–3.8 s
+against 1.1 s): the slowest band tiles wait for computed source tiles, and
+Grieger requests 2.5–7× as many source images (tile edges, quarter-zoom
+levels; see above).
