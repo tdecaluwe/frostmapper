@@ -6,10 +6,11 @@ import {PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
 import {registerOblique} from '../../src/map/projections/ob-tran.js'
 import {HORIZONTAL_HALF_HEIGHT} from '../../src/map/projections/peirce-horizontal.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {DistortionField} from '../../geo/distortion_field.js'
 import {BandMaskPlanner} from '../../src/map/reprojection/band-mask.js'
 
 let atlas
-for await (atlas of ContourAtlas.fromDistortion(get('FROST:TRIPTYCHIAL'),get('EPSG:3857'),{coordinate:'source',definitions:PROJECTION_STRINGS,transforms:getTransform}));
+for await (atlas of ContourAtlas.fromField(new DistortionField(get('FROST:TRIPTYCHIAL'),get('EPSG:3857'),{coordinate:'source',definitions:PROJECTION_STRINGS,transforms:getTransform})));
 const data=atlas.data
 let oblique
 registerOblique({Proj:{projections:{add:definition=>{oblique=definition}}}})

@@ -13,6 +13,7 @@ import {readFile, writeFile} from 'node:fs/promises'
 import {get, PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
 import {getTransform} from 'ol/proj.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {DistortionField} from '../../geo/distortion_field.js'
 
 const FILE = new URL('../fixtures/contour_atlas_digests.json', import.meta.url)
 const update = process.env.UPDATE === '1'
@@ -51,7 +52,12 @@ const pairs = ['EPSG:3035>EPSG:3857', 'EPSG:3031>ground', 'EPSG:3857>EPSG:3035@s
 if (update && !pairs.includes('FROST:TRIPTYCHIAL>EPSG:3857')) pairs.push('FROST:TRIPTYCHIAL>EPSG:3857')
 
 // One line per stage: stage, completeness, data, statistics (less timing).
-const stageText = atlas => { const {elapsedMs, ...stats} = atlas.stats ?? {}; return JSON.stringify([atlas.stage, atlas.complete, atlas.toData(), stats]) }
+// The field's module URL depends on where the repository is: left out.
+const stageText = atlas => {
+  const {elapsedMs, ...stats} = atlas.stats ?? {}, data = atlas.toData()
+  if (data.field) data.field = {...data.field, module: data.field.module.split('/').pop()}
+  return JSON.stringify([atlas.stage, atlas.complete, data, stats])
+}
 const fromField = async ({sample, ...field}, opts) => {
   try {
     const out = []
@@ -63,7 +69,8 @@ const fromField = async ({sample, ...field}, opts) => {
 }
 const fromDistortion = async pair => {
   const [t, s, coordinate = 'target'] = pair.split(/[>@]/), out = []
-  for await (const atlas of ContourAtlas.fromDistortion(get(t), s === 'ground' ? 'ground' : get(s), {coordinate, definitions: PROJECTION_STRINGS, transforms: getTransform})) {
+  const field = new DistortionField(get(t), s === 'ground' ? 'ground' : get(s), {coordinate, definitions: PROJECTION_STRINGS, transforms: getTransform})
+  for await (const atlas of ContourAtlas.fromField(field)) {
     out.push(digest(stageText(atlas)))
   }
   return out

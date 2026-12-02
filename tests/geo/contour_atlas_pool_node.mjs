@@ -1,5 +1,5 @@
 // Run with --experimental-loader ./tests/node-real-ol-loader.mjs.
-// ContourAtlas.fromDistortion through the worker pool on real worker threads
+// A DistortionField's ContourAtlas through the worker pool on real worker threads
 // (levels spread over workers) against the same build in-process: the same
 // stages with the same data. Reports the time to the first stage and to the
 // complete atlas on the pool (RUNS builds per pair).
@@ -9,6 +9,7 @@ import {get, getTransform} from 'ol/proj.js'
 import {WorkerPool} from '../../src/workers/pool.js'
 import {PoolExecutor} from '../../src/workers/pool_executor.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {DistortionField} from '../../geo/distortion_field.js'
 import {NodeWorkerShim} from '../helpers/node_worker_shim.mjs'
 
 const size = Number(process.env.POOL_SIZE ?? 3), runs = Number(process.env.RUNS ?? 2)
@@ -16,7 +17,7 @@ const pairs = (process.env.PAIRS ?? 'FROST:TRIPTYCHIAL>EPSG:3857,EPSG:3035>EPSG:
 
 async function build(t, s, executor) {
   const t0 = performance.now(), stages = []
-  for await (const atlas of ContourAtlas.fromDistortion(get(t), get(s), {executor, definitions: PROJECTION_STRINGS, transforms: getTransform})) {
+  for await (const atlas of ContourAtlas.fromField(new DistortionField(get(t), get(s), {definitions: PROJECTION_STRINGS, transforms: getTransform}), {executor})) {
     stages.push({stage: atlas.stage, ms: performance.now() - t0, json: JSON.stringify(atlas.toData())})
   }
   return {stages, first: stages[0].ms, ms: performance.now() - t0}

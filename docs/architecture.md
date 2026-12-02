@@ -57,6 +57,8 @@ Exceptions:
 - **Mixins.** `export const ZoomBandSource = Base => class extends Base {…}` counts
   as the file's class. One mixin per file, named after it.
 - **Errors.** Each package keeps its error classes together in one `errors.js`.
+- **Abstract classes** are named `Abstract…` (`AbstractField`) and refuse to be
+  constructed themselves.
 - **Plain data tables** used by several classes (palettes, band lists) may be frozen
   exports.
 - **Private classes.** A file may hold classes it does not export, used only by its
@@ -83,7 +85,7 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `PriorityQueue` | A binary heap with a comparator; `PriorityQueue.numeric(priority)`. |
 | `BezierPath` | A continuous chain of cubic Bézier curves, its points flat and shared at the joins (3n + 1 points); one cubic is a path of length 1. Closed when its last point is its first. |
 | `Serializable` | Mixin: tagged plain data (`toData`, `fromData`, `TYPE`, `VERSION`, `READS`). |
-| `AreaScale` | The finite-difference area scale of a map from a plane into R² or R³. |
+| `AbstractField` | The base of scalar fields over a plane (`at`, `extent`, `periodicX`, `visibility`); its `toData()` names the derived class's module, so `AbstractField.revive(data, context)` rebuilds any field on another worker. |
 | `PairHash`, `TokenBucket` | A pair hash for open addressing; a rate limiter. |
 | `InlineExecutor` | Runs tasks in-process; documents the executor interface. |
 
@@ -91,11 +93,11 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 
 | Class | Role |
 |---|---|
-| `ContourAtlas` | An atlas and its queries (format 4: each path's `points` a `BezierPath`; whether a loop wraps the seam is the atlas's `closed`/`periodic`); factories `fromField` and `fromDistortion` (async generators, one atlas per stage); `Serializable`. |
+| `ContourAtlas` | An atlas and its queries (format 4: each path's `points` a `BezierPath`; whether a loop wraps the seam is the atlas's `closed`/`periodic`); factory `fromField` (an async generator, one atlas per stage) of any field; an `AbstractField` is also built on a remote executor and spread over its workers. Knows nothing of projections. `Serializable`. |
 | `FieldContourBuilder` (private) | The whole contouring algorithm: stages and budgets, field sampling and its cache, mesh refinement and extremum search, marching triangles into a `PolylineGraph`, curve fitting, validation, orientation, and spreading levels over an executor. |
 | `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
-| `ScaleField` | The projection distortion field. |
-| `AtlasDefinition`, `Wgs84` | Atlas identity and constants; the ellipsoid. |
+| `DistortionField` | An `AbstractField`: how many zoom levels a tile source is from a view at each point of the source, target or ground plane, from transforms only (`areaScale`: the finite-difference area scale of any map); its data is the projection codes and their definitions. |
+| `AtlasDefinition`, `Wgs84` | Projection definitions and the atlas cache version; the ellipsoid. |
 
 The builder is the configuration the app used of the engines it replaced (the adaptive
 implicit curve fitter); their research options were not ported, and the engines are
@@ -104,4 +106,5 @@ removed. It was checked bit-identical to them, and `tests/geo/` keeps it so:
 on synthetic fields and projection pairs), `contour_atlas_pool_node.mjs` (spread over
 worker threads, identical to in-process), `contour_atlas_query_node.mjs` (queries against
 a scan), `contour_bands_node.mjs` (band masks against an independent field),
-`contour_fold_loops_node.mjs`, `contour_visibility_node.mjs` and `scale_field_node.mjs`.
+`contour_fold_loops_node.mjs`, `contour_visibility_node.mjs` and `distortion_field_node.mjs`
+(against plain differences of the transforms; its data round trip).

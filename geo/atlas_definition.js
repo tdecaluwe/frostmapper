@@ -2,14 +2,14 @@
  * Identifies the two sides of a contour atlas, for cache keys and worker
  * validation. Projection definitions are PROJ strings supplied by the
  * caller; geographic coordinates and the ellipsoid itself (ground, see
- * ScaleField) are added here.
+ * DistortionField) are added here.
  */
 export class AtlasDefinition {
   /** The code of the ellipsoid as an atlas side: an atlas of ground scale. */
   static GROUND = 'ground'
 
   /** Atlas format revision: part of the cache key, so a change rebuilds every cached atlas. */
-  static VERSION = 'v15'
+  static VERSION = 'v16'
 
   /** The highest source zoom an atlas covers. */
   static MAX_SOURCE_ZOOM = 20

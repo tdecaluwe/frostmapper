@@ -318,33 +318,33 @@
   "error: Invalid refinement schedule"
  ],
  "distortion EPSG:3035>EPSG:3857": [
-  "fe4b76b4a1884cf3",
-  "46d25b5fbec1f4c3",
-  "1d62c37bf2daf97a"
+  "613a25313255b2ce",
+  "9afe3475eaddb1b5",
+  "8b93e7a23a914bfd"
  ],
  "distortion EPSG:3031>ground": [
-  "59b60ac70d2fb6da",
-  "3d00569b434e9f29",
-  "47b5167c0df9f0b1"
+  "e3450e5f364467ed",
+  "bb77ef625d2e2e3c",
+  "761bd4d0cc8912b2"
  ],
  "distortion EPSG:3857>EPSG:3035@source": [
-  "bd22468d5c5feba6",
-  "9e2c3c7120af1490",
-  "f89467d6d6ea9ce0"
+  "94bc595c789fa7d6",
+  "a80e53a73ad20c60",
+  "4a4367009b073a59"
  ],
  "distortion EPSG:3031>EPSG:3857@source": [
-  "b8c671fc34efc412",
-  "95ec623caf69eaf9",
-  "bfe6e14c2b660750"
+  "b9ce964f01052f65",
+  "48e7fea7e55ff51d",
+  "c00c0fc5ca2ae9aa"
  ],
  "distortion EPSG:3857>ground": [
-  "ea43b2f5ce7fea78",
-  "6b2e9ae806c3a4f1",
-  "c89ff3f8cb5ce5ca"
+  "bba2f18b360c0fb1",
+  "ba9596dcd9d70940",
+  "24741daf28956b4a"
  ],
  "distortion FROST:TRIPTYCHIAL>EPSG:3857": [
-  "64cc190588c9afa8",
-  "e3ae557956ea163c",
-  "1a81130ed7bf21b8"
+  "7ff5e5835b3e521a",
+  "db41f87f85769dac",
+  "186a942d1346d351"
  ]
 }

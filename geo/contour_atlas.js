@@ -7,8 +7,7 @@ import {InlineExecutor} from '../core/inline_executor.js'
 import {CapacityError, TopologyError} from '../core/errors.js'
 import {ContourBudgetError, ContourPassBudgetError} from './errors.js'
 import {ContourVisibility} from './contour_visibility.js'
-import {ScaleField} from './scale_field.js'
-import {AtlasDefinition} from './atlas_definition.js'
+import {AbstractField} from '../core/abstract_field.js'
 
 const finite = Number.isFinite
 const GOLDEN = .6180339887498949
@@ -24,10 +23,11 @@ const GOLDEN = .6180339887498949
  *
  *   {version: 4, orientation: 'high-left', extent, steps, minStep, maxStep,
  *    periodicX, quality, curveFitting, paths: [{step, closed, periodic,
- *    quality, points}]}
+ *    quality, points}], field}
  *
- * with `points` a BezierPath's. Earlier formats are not read: their atlases
- * are rebuilt.
+ * with `points` a BezierPath's, and `field` the field's data when it has
+ * one (an AbstractField's: what the atlas is of). Earlier formats are not
+ * read: their atlases are rebuilt.
  */
 export class ContourAtlas extends Serializable() {
   static TYPE = 'contour-atlas'
@@ -72,62 +72,50 @@ export class ContourAtlas extends Serializable() {
   // --- Factories --------------------------------------------------------
 
   /**
-   * Builds the contours of `field` (an object with at(p) → number | null,
-   * or a function p → number | null), yielding one ContourAtlas per stage;
+   * Builds the contours of `field`, yielding one ContourAtlas per stage;
    * each is complete, and later ones refine it. Stopping the iteration
    * abandons the build.
    *
-   * @param options.extent the plane's extent (the field's coordinates)
-   * @param options.periodicX whether x wraps around the extent
+   * The field is an AbstractField, or any object with at(p) → number |
+   * null (and optionally extent, periodicX, visibility), or a function
+   * p → number | null. Only an AbstractField is rebuilt on other workers
+   * from its data: with a remote executor its whole build runs there
+   * (stages arrive as they are built) and spreads its levels over the
+   * workers; anything else is built in-process.
+   *
+   * @param options.extent the plane's extent (default: the field's)
+   * @param options.periodicX whether x wraps around the extent (default: the field's)
    * @param options.steps, minZoom, maxZoom the levels: steps per unit
    * @param options.tolerance accepted field error of the final stage
    * @param options.preset, preview, coarse, medium, passes the stages
-   * @param options.visibility ContourVisibility options (project, resolutionAtZoom, worldWidth…)
-   * @param options.executor where spread level work runs (only with a
-   *   `descriptor`, from which other workers rebuild the field)
+   * @param options.visibility ContourVisibility options (default: the field's)
+   * @param options.executor where the build runs (default: in-process)
    * and budgets: maxNodes, cacheSize, maxVertices, maxPathVertices,
    * rootIterations, extrema, highestZoom, maxSamplesPerPass,
    * maxSamplesPerComponent, maxOutputCurves, maxExtremumSeeds, maxLevels,
-   * minPatchPixels. Invalid options throw here, before the first stage.
+   * minPatchPixels. With an AbstractField on a remote executor the options
+   * must be plain data; otherwise invalid options throw here, before the
+   * first stage.
    */
-  static fromField(field, options = {}) {
-    return new FieldContourBuilder(field, options).stages()
+  static fromField(field, {executor = new InlineExecutor(), ...options} = {}) {
+    if (executor.remote && field instanceof AbstractField) return ContourAtlas.#remote(field.toData(), options, executor)
+    return new FieldContourBuilder(field, {...options, executor}).stages()
   }
 
-  /**
-   * The contours of the distortion between two projections (ScaleField):
-   * at each point, how many zoom levels the source is from the target.
-   * With a remote executor the whole build runs there; stages arrive as
-   * they are built.
-   *
-   * @param target the view projection
-   * @param source the tile source projection, or AtlasDefinition.GROUND
-   * @param options.coordinate 'target' or 'source': the atlas plane
-   * @param options.definitions PROJ strings by code (atlas identity, and
-   *   how other workers recreate the projections)
-   * @param options.transforms (from, to) → transform function, locally
-   */
-  static async *fromDistortion(target, source, {executor = new InlineExecutor(), coordinate = 'target', steps = 4, definitions = {}, transforms, ...options} = {}) {
-    const descriptor = distortionDescriptor(target, source, {coordinate, steps, definitions})
-    if (executor.remote) {
-      executor.warm?.(import.meta.url)
-      const task = {module: import.meta.url, name: 'ContourAtlas', method: 'build', payload: {descriptor, options}}
-      for await (const {data, stage, complete} of executor.stream(task, {priority: 'interactive', affinity: `atlas/${descriptor.key}`, pinned: true})) {
-        yield ContourAtlas.fromData(data, {stage, complete})
-      }
-      return
+  static async *#remote(field, options, executor) {
+    executor.warm?.(import.meta.url)
+    const task = {module: import.meta.url, name: 'ContourAtlas', method: 'build', payload: {field, options}}
+    for await (const {data, stage, complete} of executor.stream(task, {priority: 'interactive', affinity: `atlas/${FieldContourBuilder.key(field, options)}`, pinned: true})) {
+      yield ContourAtlas.fromData(data, {stage, complete})
     }
-    const setup = distortionSetup(target, source, descriptor, transforms)
-    yield* ContourAtlas.fromField(setup.field, {...options, ...setup.options, descriptor, executor})
   }
 
   // --- Work methods (run by an executor) --------------------------------
 
   /**
-   * Builds a distortion atlas where the task runs, yielding plain stage
-   * data {data, stage, complete}. Its levels are spread through the
-   * context's executor. Needs context.projection(code),
-   * context.transforms(from, to) and context.definitions.
+   * Builds the atlas of a field's data (AbstractField.revive, with this
+   * context) where the task runs, yielding plain stage data {data, stage,
+   * complete}. Its levels are spread through the context's executor.
    */
   static build(payload, context) {
     return FieldContourBuilder.build(payload, context)
@@ -227,9 +215,9 @@ export class ContourAtlas extends Serializable() {
  *
  * When a stage's levels are expected to take long and the executor has
  * several workers, they are spread over them: each gets the mesh and some
- * levels (extractLevels), and rebuilds the field from the build's
- * descriptor. Grid coordinates are integers 0…N per axis; normalized ones
- * [0, 1]².
+ * levels (extractLevels), and rebuilds the field from its data
+ * (AbstractField.revive) with the build's options. Grid coordinates are
+ * integers 0…N per axis; normalized ones [0, 1]².
  */
 class FieldContourBuilder {
   /** A stage whose levels are expected to take less than this is cheaper to finish in place than to spread. */
@@ -273,8 +261,10 @@ class FieldContourBuilder {
   passVisibilitySamples = 0
 
   #executor
-  #descriptor
-  #meta
+  // The field's data and the build's options (plain), from which other
+  // workers rebuild this builder's field and settings; null: never spread.
+  #field
+  #options
   #context
   #levelMs = null
   #published = 0
@@ -302,22 +292,20 @@ class FieldContourBuilder {
   #anchors = new Map()
 
   /**
-   * @param field at(p) → number | null, or a function p → number | null
+   * @param field see ContourAtlas.fromField
    * @param options.executor runs spread level work (default: in-process)
-   * @param options.descriptor plain data from which a worker rebuilds the
-   *   field (#fromDescriptor); without it, levels are never spread
-   * @param options.meta properties added to every published atlas's data
    * @param options.context the work context, when the build runs as a task
    * and the options of ContourAtlas.fromField
    */
-  constructor(field, {
-    executor = new InlineExecutor(), descriptor = null, meta = {}, context = null,
-    extent = [0, 0, 1, 1], steps = 4, minZoom = -AtlasDefinition.MAX_SOURCE_ZOOM, maxZoom = AtlasDefinition.MAX_SOURCE_ZOOM, periodicX = false,
-    preset = 'balanced', preview, coarse, medium, passes = FieldContourBuilder.passes({preset, steps, preview, coarse, medium}),
-    maxNodes = 65533, cacheSize = 32768, maxVertices = 4096, rootIterations = 56, extrema = true, maxPathVertices = Math.min(2048, maxVertices),
-    highestZoom = 20, tolerance = .01, maxSamplesPerPass = 4000000, maxSamplesPerComponent = 100000, maxOutputCurves = 65536,
-    maxExtremumSeeds = 512, maxLevels = 4096, minScale = null, minPatchPixels = 10, visibility = {},
-  } = {}) {
+  constructor(field, options = {}) {
+    let {
+      executor = new InlineExecutor(), context = null,
+      extent = field.extent ?? [0, 0, 1, 1], steps = 4, minZoom = -Infinity, maxZoom = Infinity, periodicX = field.periodicX ?? false,
+      preset = 'balanced', preview, coarse, medium, passes = FieldContourBuilder.passes({preset, steps, preview, coarse, medium}),
+      maxNodes = 65533, cacheSize = 32768, maxVertices = 4096, rootIterations = 56, extrema = true, maxPathVertices = Math.min(2048, maxVertices),
+      highestZoom = 20, tolerance = .01, maxSamplesPerPass = 4000000, maxSamplesPerComponent = 100000, maxOutputCurves = 65536,
+      maxExtremumSeeds = 512, maxLevels = 4096, minScale = null, minPatchPixels = 10, visibility = field.visibility ?? {},
+    } = options
     const sample = typeof field === 'function' ? p => field(p) ?? NaN : p => field.at(p) ?? NaN
     if (minScale !== null) {
       if (!finite(minScale)) throw Error('Invalid minimum scale')
@@ -352,8 +340,13 @@ class FieldContourBuilder {
     this.stats.workspaceBytes = this.#cacheKeys.byteLength + this.#cacheValues.byteLength + this.#mesh.byteLength + this.#graph.byteLength
       + (this.#brackets?.byteLength || 0) + (this.#refined?.byteLength || 0)
     this.#executor = executor
-    this.#descriptor = descriptor
-    this.#meta = meta
+    if (field instanceof AbstractField) {
+      const {executor: _, context: __, ...plain} = options
+      this.#field = field.toData()
+      this.#options = plain
+    } else {
+      this.#field = this.#options = null
+    }
     this.#context = context
   }
 
@@ -400,7 +393,7 @@ class FieldContourBuilder {
           results = extracted.results
         }
         const published = this.#finishPass(stage, results)
-        Object.assign(published.atlas, this.#meta)
+        if (this.#field) published.atlas.field = this.#field
         yield new ContourAtlas(published.atlas, {stage: published.stage, complete: published.done, stats: published.stats})
         if (published.done) return
         this.#published++
@@ -416,12 +409,12 @@ class FieldContourBuilder {
   // the levels cannot be spread (the build then extracts them itself).
   async #spread(stage) {
     const executor = this.#executor
-    if (!this.#descriptor || !executor.remote || executor.concurrency < 2) return null
+    if (!this.#field || !executor.remote || executor.concurrency < 2) return null
     const steps = stage.steps, count = Math.min(steps.length, executor.concurrency * FieldContourBuilder.CHUNKS_PER_WORKER)
-    const mesh = this.#meshState(), pass = this.pass, descriptor = this.#descriptor
+    const mesh = this.#meshState(), pass = this.pass, field = this.#field, options = this.#options
     const tasks = Array.from({length: count}, (_, i) => ({
       module: import.meta.url, name: 'ContourAtlas', method: 'extractLevels',
-      payload: {descriptor, pass, mesh, steps: steps.filter((step, j) => j % count === i)},
+      payload: {field, options, pass, mesh, steps: steps.filter((step, j) => j % count === i)},
     }))
     const chunks = await executor.runAll(tasks, {priority: this.#published ? 'background' : 'interactive'})
     const results = [], stats = this.stats
@@ -450,9 +443,14 @@ class FieldContourBuilder {
 
   // --- Work methods (ContourAtlas.build, ContourAtlas.extractLevels) ----
 
-  static async *build({descriptor, options = {}}, context) {
-    const builder = FieldContourBuilder.#fromDescriptor(descriptor, context, {...options, executor: context.executor, context})
-    const key = `contour-atlas:building:${descriptor.key}`
+  /** A build's identity: its field's data and options (plain data). */
+  static key(field, options) {
+    return JSON.stringify([field, options])
+  }
+
+  static async *build({field, options = {}}, context) {
+    const builder = new FieldContourBuilder(await AbstractField.revive(field, context), {...options, executor: context.executor, context})
+    const key = `contour-atlas:building:${FieldContourBuilder.key(field, options)}`
     // Level chunks of this build landing on this worker use this builder.
     context.cache.set(key, builder)
     try {
@@ -465,8 +463,8 @@ class FieldContourBuilder {
   // The chunk's statistics are its own: counted from zero, and kept out of
   // the extractor's (on its own worker, the building builder, which adds
   // every chunk's statistics when the stage's chunks are in).
-  static extractLevels({descriptor, pass, mesh, steps}, context) {
-    const started = performance.now(), builder = FieldContourBuilder.#extractor(descriptor, pass, mesh, context), kept = builder.stats
+  static async extractLevels({field, options, pass, mesh, steps}, context) {
+    const started = performance.now(), builder = await FieldContourBuilder.#extractor(field, options, pass, mesh, context), kept = builder.stats
     const stats = builder.stats = {...kept, omitReasons: {}}
     for (const key of [...FieldContourBuilder.LEVEL_COUNTS, ...FieldContourBuilder.LEVEL_MAXIMA]) stats[key] = 0
     try {
@@ -481,19 +479,20 @@ class FieldContourBuilder {
 
   // A builder holding `pass`'s mesh: the building one on its own worker,
   // otherwise one per build (the most recent few).
-  static #extractor(descriptor, pass, mesh, context) {
-    const building = context.cache.get(`contour-atlas:building:${descriptor.key}`)
+  static async #extractor(field, options, pass, mesh, context) {
+    const key = FieldContourBuilder.key(field, options)
+    const building = context.cache.get(`contour-atlas:building:${key}`)
     if (building) return building
     let extractors = context.cache.get('contour-atlas:extractors')
     if (!extractors) context.cache.set('contour-atlas:extractors', extractors = new Map())
-    let entry = extractors.get(descriptor.key)
+    let entry = extractors.get(key)
     if (!entry) {
-      entry = {builder: FieldContourBuilder.#fromDescriptor(descriptor, context), pass: null}
-      extractors.set(descriptor.key, entry)
+      entry = {builder: new FieldContourBuilder(await AbstractField.revive(field, context), options), pass: null}
+      extractors.set(key, entry)
       while (extractors.size > FieldContourBuilder.MAX_EXTRACTORS) {
-        const [key, old] = extractors.entries().next().value
+        const [oldest, old] = extractors.entries().next().value
         old.builder.#dispose()
-        extractors.delete(key)
+        extractors.delete(oldest)
       }
     }
     if (entry.pass !== pass) {
@@ -501,17 +500,6 @@ class FieldContourBuilder {
       entry.pass = pass
     }
     return entry.builder
-  }
-
-  static #fromDescriptor(descriptor, context, options = {}) {
-    const definitions = context.definitions ?? {}
-    if (AtlasDefinition.of(definitions, descriptor.target) !== descriptor.targetDefinition || AtlasDefinition.of(definitions, descriptor.source) !== descriptor.sourceDefinition) {
-      throw Error('Projection definition changed while preparing the atlas')
-    }
-    const target = context.projection(descriptor.target)
-    const source = descriptor.source === AtlasDefinition.GROUND ? AtlasDefinition.GROUND : context.projection(descriptor.source)
-    const setup = distortionSetup(target, source, descriptor, context.transforms)
-    return new FieldContourBuilder(setup.field, {...options, ...setup.options, descriptor})
   }
 
   // --- Passes -----------------------------------------------------------
@@ -1350,46 +1338,5 @@ class FieldContourBuilder {
     this.#release()
     this.data = null
     this.disposed = true
-  }
-}
-
-// What identifies a distortion atlas, as plain data.
-function distortionDescriptor(target, source, {coordinate, steps, definitions}) {
-  const ground = source === AtlasDefinition.GROUND
-  const targetCode = target.getCode(), sourceCode = ground ? AtlasDefinition.GROUND : source.getCode()
-  const targetDefinition = AtlasDefinition.of(definitions, targetCode), sourceDefinition = AtlasDefinition.of(definitions, sourceCode)
-  if (!targetDefinition || !sourceDefinition) throw Error('Unsupported contour projection')
-  // Ground atlases (the ellipsoid as source) are always in target coordinates.
-  const plane = coordinate === 'source' && !ground ? 'source' : 'target'
-  return {
-    kind: 'distortion', target: targetCode, source: sourceCode, coordinate: plane, steps, targetDefinition, sourceDefinition,
-    key: `${plane}:steps=${steps}:${targetDefinition}:${sourceDefinition}`,
-  }
-}
-
-// The field and engine options of a distortion atlas, and the properties
-// its data carries.
-function distortionSetup(target, source, descriptor, transforms) {
-  const plane = descriptor.coordinate === 'source' ? source : target
-  const extent = plane.getExtent()
-  if (!extent) throw Error('Contour coordinate projection requires a finite extent')
-  const field = new ScaleField(target, source, {transforms, coordinate: descriptor.coordinate})
-  const targetExtent = target.getExtent(), toTarget = plane === target ? null : transforms(plane, target)
-  // The field's domain (ScaleField) is where the atlas is needed; the
-  // visibility only prunes contours too small to see at their zoom.
-  const visibility = {
-    project: toTarget ? p => toTarget(p, undefined, p.length) : p => p,
-    resolutionAtZoom: z => (targetExtent ? Math.max(targetExtent[2] - targetExtent[0], targetExtent[3] - targetExtent[1]) : Math.max(extent[2] - extent[0], extent[3] - extent[1])) / 256 / 2 ** z,
-    worldWidth: target.canWrapX() && targetExtent ? targetExtent[2] - targetExtent[0] : 0,
-  }
-  return {
-    field,
-    options: {
-      extent, periodicX: plane.canWrapX(), steps: descriptor.steps, visibility,
-      meta: {
-        target: descriptor.target, source: descriptor.source, coordinateProjection: plane === target ? descriptor.target : descriptor.source,
-        targetDefinition: descriptor.targetDefinition, sourceDefinition: descriptor.sourceDefinition, highestSourceZoom: AtlasDefinition.MAX_SOURCE_ZOOM,
-      },
-    },
   }
 }

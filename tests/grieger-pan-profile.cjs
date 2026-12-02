@@ -126,9 +126,9 @@ const server=http.createServer((req,res)=>{
   // REPLAY=1: recompute every requested mask with the committed planner and
   // the working-tree planner on the main thread; compare time and pixels.
   if(process.env.REPLAY)result.replay=await page.evaluate(async env_NO_CUTOFF=>{const process={env_NO_CUTOFF};
-   const [{BandMaskPlanner:Old},{BandMaskPlanner:New},{ContourAtlas},{DistortionField},{get},{anchorFor:plannerAnchor}]=await Promise.all([import('/__committed/band-mask.js'),import('/src/map/reprojection/band-mask.js?replay'),import('/geo/contour_atlas.js'),import('/src/map/reprojection/distortion.js'),import('ol/proj.js'),import('/src/map/reprojection/contour-planner.js?replay')])
-   const manager=window.__frost.contourReprojection,atlasData=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857'),atlas=new ContourAtlas(atlasData),field=new DistortionField(get(atlasData.target),get(atlasData.source))
-   const atSource=atlasData.coordinateProjection===atlasData.source,distortionAt=p=>atSource?field.atSource(p):field.at(p)
+   const [{BandMaskPlanner:Old},{BandMaskPlanner:New},{ContourAtlas},{DistortionField},{get,getTransform},{anchorFor:plannerAnchor}]=await Promise.all([import('/__committed/band-mask.js'),import('/src/map/reprojection/band-mask.js?replay'),import('/geo/contour_atlas.js'),import('/geo/distortion_field.js'),import('ol/proj.js'),import('/src/map/reprojection/contour-planner.js?replay')])
+   const manager=window.__frost.contourReprojection,atlasData=manager.zoomSupervisor.getAtlas('FROST:TRIPTYCHIAL','EPSG:3857'),atlas=new ContourAtlas(atlasData),f=atlasData.field,field=new DistortionField(get(f.target),get(f.source),{coordinate:f.coordinate,transforms:getTransform})
+   const distortionAt=p=>field.at(p)??NaN
    // The planner's own anchor choice, shared by both planners.
    const anchorFor=(extent,width,height)=>plannerAnchor(distortionAt,extent,width,height,atlasData.steps||1)
    const raster=(spans,w,h)=>{if(!spans)return null;const r=new Int16Array(w*h).fill(-32768);for(const s of spans)r.fill(s.band,s.y*w+s.x,s.y*w+s.x+s.width);return r}

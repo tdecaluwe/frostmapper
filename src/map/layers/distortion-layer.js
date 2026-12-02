@@ -2,7 +2,7 @@ import ImageLayer from 'ol/layer/Image.js'
 import ImageCanvasSource from 'ol/source/ImageCanvas.js'
 import {get as getProjection,getPointResolution,getTransform} from 'ol/proj.js'
 import {getDistance} from 'ol/sphere.js'
-import {DistortionField} from '../reprojection/distortion.js?v=atlas-fast-v2'
+import {DistortionField} from '../../../geo/distortion_field.js'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 
@@ -25,7 +25,9 @@ function sampler(view,sourceCode){
  if(sourceCode==='ground')return point=>{const r=getPointResolution(view,1,point,'m');return Number.isFinite(r)&&r>0?Math.log2(r):null}
  const source=getProjection(sourceCode)
  if(!source)return ()=>null
- const field=new DistortionField(view,source),offset=Math.log2((view.getMetersPerUnit()||1)/(source.getMetersPerUnit()||1))
+ let field
+ try{field=new DistortionField(view,source,{transforms:getTransform})}catch{return ()=>null}
+ const offset=Math.log2((view.getMetersPerUnit()||1)/(source.getMetersPerUnit()||1))
  return point=>{const v=field.at(point);return v==null||!Number.isFinite(v)?null:v+offset}
 }
 

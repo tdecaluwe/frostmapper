@@ -1,7 +1,7 @@
 import {get,getTransform} from 'ol/proj.js'
+import {PROJECTION_STRINGS} from '../projections/index.js?v=antarctica-v1'
 import {ContourAtlas} from '../../../geo/contour_atlas.js'
-import {ScaleField} from '../../../geo/scale_field.js'
-import {AtlasDefinition} from '../../../geo/atlas_definition.js'
+import {DistortionField} from '../../../geo/distortion_field.js'
 import {BandMaskPlanner} from './band-mask.js?v=band-oriented-v1'
 
 // Plans contour band masks synchronously, on demand, while a tile is built.
@@ -18,10 +18,10 @@ export class ContourPlanner {
  register(id,data){
   this.atlases.set(id,new ContourAtlas(data))
   // Anchor values come from the field the atlas was built from.
-  const coordinate=data.coordinateProjection===data.source?'source':'target',pair=`${data.target}|${data.source}|${coordinate}`
-  if(!this.fields.has(pair)){
-   const field=new ScaleField(get(data.target),data.source===AtlasDefinition.GROUND?AtlasDefinition.GROUND:get(data.source),{coordinate,transforms:getTransform})
-   this.fields.set(pair,point=>field.at(point))
+  const key=JSON.stringify(data.field)
+  if(!this.fields.has(key)){
+   const field=DistortionField.fromData(data.field,{projection:get,transforms:getTransform,definitions:PROJECTION_STRINGS})
+   this.fields.set(key,field&&(point=>field.at(point)))
   }
  }
  peek(atlas,key){
@@ -42,7 +42,7 @@ export class ContourPlanner {
   return {ready:!!spans,complete:!!spans,spans}
  }
  compute(id,{extent,width,height,minimumStep},makeChildren,depth){
-  const atlas=this.atlases.get(id),coordinate=atlas?.data.coordinateProjection===atlas?.data.source?'source':'target',field=atlas&&this.fields.get(`${atlas.data.target}|${atlas.data.source}|${coordinate}`)
+  const atlas=this.atlases.get(id),field=atlas&&this.fields.get(JSON.stringify(atlas.data.field))
   if(!atlas||!field)return null
   const distortionAt=point=>field(point)??NaN
   const spans=this.planner.planPacked(atlas,extent,width,height,anchorFor(distortionAt,extent,width,height,atlas.data.steps),{minimumStep})

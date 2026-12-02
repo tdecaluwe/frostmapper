@@ -15,7 +15,8 @@ export class ContourDebugOverlay{
   const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,...size)
   const atlas=reprojection.zoomSupervisor.getAtlas(reprojection.signature,'EPSG:3857')
   if(!atlas?.paths)return
-  const projection=map.getView().getProjection(),domain=atlas.extent,coordinates=atlas.coordinateProjection
+  // The atlas is of a DistortionField: its plane is the coordinate projection.
+  const projection=map.getView().getProjection(),domain=atlas.extent,field=atlas.field,coordinates=field.coordinate==='source'?field.source:field.target
   ctx.lineWidth=2
   for(const {points,step} of atlas.paths){
    ctx.strokeStyle=step%atlas.steps===0?'#ff1758':'#00b6ff'
