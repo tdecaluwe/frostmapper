@@ -64,6 +64,25 @@ Findings:
 
 **Timing:** this container has only SwiftShader, which emulates the GPU on the CPU, so its figures say nothing about real GPUs. For reference, on SwiftShader with 4 vCPU, one chunk's 20-winter statistics took 22 ms from packed words, 37–45 ms from blocks and 61–83 ms from enumerative records. The CPU's `computeSummary` took about 10 ms, and inflating the 20 winters took 14.5 ms in Chromium. Per pixel, the packed shader does about 60 texel fetches and 800 comparisons, which a real GPU handles for a whole chunk in well under a millisecond. Measure on real hardware before relying on that estimate.
 
+### Measured on an iPhone
+
+The first real-GPU run used the hosted page on an iPhone (iOS 18.7, Apple GPU, the Claude app's WebKit view) with 20 repetitions. Every GPU result and every round trip was exact. WebKit's timer counts whole milliseconds, so the GPU figures, averaged over 20 runs, are only good to about ±0.05 ms.
+
+| Step (one chunk, 20 winters) | iPhone | SwiftShader (container) |
+| --- | ---: | ---: |
+| CPU `computeSummary`, one depth | 6.4–7.9 ms | 8.9–11 ms |
+| GPU statistics from packed words | **0.15–0.2 ms** | 22 ms |
+| GPU statistics from 8×8 blocks | 0.25 ms | 37–45 ms |
+| GPU statistics from integer AC records | 0.2–0.35 ms | 61–83 ms |
+| WebGPU decode of all 20 winters, 8×8 blocks | 0.55 ms (2.1 ms with readback) | 32–35 ms |
+| WebGPU decode of all 20 winters, integer AC | 2.35 ms (3.15 ms with readback) | 66–89 ms |
+| CPU inflate of 20 winters (DecompressionStream) | 6.6 ms | 14.5 ms |
+
+- The statistics shader is about 40× faster than `computeSummary` on the same phone. Decoding per pixel costs little: all three input formats take a fraction of a millisecond.
+- The end-to-end cost is now dominated by the CPU inflating the 20 winters (6.6 ms per chunk) and by uploading 3 MB of packed words. The GPU pays off when the winters stay on the GPU between computations, for example when switching depth. That costs about 0.2 ms per chunk instead of about 7 ms. One chunk takes 3 MB packed, or 1.3 MB as blocks.
+- On the CPU the formats rank as in Node. Packed + deflate inflates and decodes in 0.44 ms. The context coders are 10% smaller but take 7.6–10.6 ms to decode. In JavaScriptCore, rANS decodes about 30% faster than the range coder (7.6 against 10.6 ms), unlike V8.
+- WebKit's CompressionStream compresses less than zlib level 6: packed + deflate is 34.4 KB a winter on the phone against 33.9 KB in Chromium and Node. The app's stored winter size therefore depends on the browser that collected it.
+
 ## Rendering straight from winters
 
 The app never decodes winters while drawing. Winters are decoded when a summary (one chunk, one depth, one set of winters) is computed on the worker pool. Summaries and the zoom pyramid are stored, and tiles are painted from them onto canvases, which the app's contour reprojection then reprojects. Decoding in a tile layer therefore means computing the statistics on the GPU from winter textures, as the prototype shader does.
