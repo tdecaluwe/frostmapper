@@ -8,8 +8,10 @@ None of this is used by the app.
 
 ```
 node collect.mjs            # downloads 29 chunk-winters from seNorge into winters/ (~520 MB transferred, 4.3 MB kept)
-node bench.mjs [regex]      # sizes and CPU times; every format is checked against the packed words
+node bench.mjs [regex]      # sizes and CPU times (formats in cpu-core.mjs); every format is checked against the packed words
 ```
+
+The GPU benchmark logic is in `gpu-core.mjs` and the CPU comparison in `cpu-core.mjs`. Both run in the browser too: a hosted page bundles them with the winters and runs both parts on the viewer's machine.
 
 `gpu.html` needs a static server at the repository root, for example `python3 -m http.server`, and the 20 Sunnmøre winters from `collect.mjs`. It checks the WebGL2 and WebGPU code against `computeSummary` and the packed words, then times it. Open it in a browser with a real GPU for meaningful GPU times. `run-gpu.cjs` runs it headless.
 
