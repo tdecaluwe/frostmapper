@@ -5,7 +5,7 @@ import XYZ from 'ol/source/XYZ.js'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=mapterhorn-v2'
 import {LevelTileStore} from '../../offline/level-tile-store.js?v=mapterhorn-v2'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=idle-cache-v3'
-import {SLOPE_BANDS} from '../terrain/slope.js?v=palette-v2'
+import {SLOPE_BANDS} from '../terrain/slope.js?v=slope-halo-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
 import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=mapterhorn-v2'
@@ -14,7 +14,7 @@ import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
 // worker and its decoded elevation. The storage overview counts the
 // elevation level under this layer.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=mapterhorn-v2',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=slope-halo-v1',import.meta.url).href
 
 export function addSteepnessLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')
@@ -35,7 +35,7 @@ export function addSteepnessLayer(map,contourReprojection){
  })
  source.configureZoomBands(contourReprojection)
  // Offline: slope tiles are computed from elevation tiles, each needing its
- // four neighbours (see slope-job.js), so downloads fetch the source tiles
+ // eight neighbours (see slope-job.js), so downloads fetch the source tiles
  // serving those, with a one-tile border (x wraps and y clamps as in the worker).
  const offlineTiles={margin:1,url:(z,x,y)=>sourceUrl(sourceKeyOf(z,x,y))}
  const elevationLevel=elevationTiles(workerPool())
