@@ -32,7 +32,7 @@ no import map.
 ## Conventions
 
 - **One class per file.** The file is named after the class in snake_case
-  (`BezierCurve` → `bezier_curve.js`) and exports it by name.
+  (`BezierPath` → `bezier_path.js`) and exports it by name.
 - **No stray helper functions.** A helper belongs to the class that owns its concern,
   as a static method if it needs no instance. Module-level functions that are not
   exported (private helpers) are fine.
@@ -80,7 +80,7 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `QuadtreeMesh` | A conforming quadtree over an integer grid: splits, per-node value intervals, seed points, neighbour-aware edges, triangle fans. No field: the owner decides splits and supplies values. |
 | `PolylineGraph` | A graph of degree ≤ 2 whose vertices are deduplicated by a key pair, walked into polylines (open paths and cycles). |
 | `PriorityQueue` | A binary heap with a comparator; `PriorityQueue.numeric(priority)`. |
-| `BezierCurve` | Flat cubic Bézier curves. |
+| `BezierPath` | A continuous chain of cubic Bézier curves, its points flat and shared at the joins (3n + 1 points); one cubic is a path of length 1. Closed when its last point is its first. |
 | `Serializable` | Mixin: tagged plain data (`toData`, `fromData`, `TYPE`, `VERSION`, `READS`). |
 | `AreaScale` | The finite-difference area scale of a map from a plane into R² or R³. |
 | `PairHash`, `TokenBucket` | A pair hash for open addressing; a rate limiter. |
@@ -90,7 +90,7 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 
 | Class | Role |
 |---|---|
-| `ContourAtlas` | An atlas and its queries; factories `fromField` and `fromDistortion` (async generators, one atlas per stage); `Serializable`. |
+| `ContourAtlas` | An atlas and its queries (format 4: each path's `points` a `BezierPath`; whether a loop wraps the seam is the atlas's `closed`/`periodic`); factories `fromField` and `fromDistortion` (async generators, one atlas per stage); `Serializable`. |
 | `FieldContourBuilder` (private) | The whole contouring algorithm: stages and budgets, field sampling and its cache, mesh refinement and extremum search, marching triangles into a `PolylineGraph`, curve fitting, validation, orientation, and spreading levels over an executor. |
 | `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
 | `ScaleField` | The projection distortion field. |

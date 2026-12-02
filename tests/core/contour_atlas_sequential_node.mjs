@@ -7,6 +7,7 @@ import {get, PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js
 import {getTransform} from 'ol/proj.js'
 import {BoundedProjectionContourAtlas} from '../../src/map/reprojection/bounded-contour-atlas-builder.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {LegacyAtlasData} from '../helpers/legacy_atlas_data.mjs'
 
 // Everything the engine produces (not the identity the builders add).
 const KEYS = ['version', 'orientation', 'extent', 'steps', 'minStep', 'maxStep', 'periodicX', 'quality', 'paths', 'curveFitting']
@@ -24,7 +25,7 @@ for (const [t, s, coordinate = 'target'] of pairs) {
   t0 = performance.now()
   const newStages = []
   for await (const atlas of ContourAtlas.fromDistortion(T, S, {coordinate, definitions: PROJECTION_STRINGS, transforms: getTransform})) {
-    newStages.push({stage: atlas.stage, json: engineJson(atlas.data), complete: atlas.complete, data: atlas.data})
+    newStages.push({stage: atlas.stage, json: engineJson(LegacyAtlasData.of(atlas.data)), complete: atlas.complete, data: atlas.data})
   }
   const newMs = performance.now() - t0
   assert.equal(newStages.length, oldStages.length, `${t}←${s}: stage count`)

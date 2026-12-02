@@ -10,6 +10,7 @@ import {WorkerPool} from '../../src/workers/pool.js'
 import {ContourAtlasPreparer} from '../../src/map/reprojection/contour-atlas-preparer.js'
 import {PoolExecutor} from '../../src/workers/pool_executor.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {LegacyAtlasData} from '../helpers/legacy_atlas_data.mjs'
 import {NodeWorkerShim} from '../helpers/node_worker_shim.mjs'
 
 const size = Number(process.env.POOL_SIZE ?? 3), runs = Number(process.env.RUNS ?? 2)
@@ -33,7 +34,7 @@ async function runNew(t, s) {
   }
   const ms = performance.now() - t0
   p.dispose()
-  return {ms, first: stages[0].ms, stages: stages.map(x => x.stage), json: JSON.stringify(last.paths), data: last.data}
+  return {ms, first: stages[0].ms, stages: stages.map(x => x.stage), json: JSON.stringify(LegacyAtlasData.of(last.data).paths), data: LegacyAtlasData.of(last.data)}
 }
 
 for (const [t, s] of pairs) {

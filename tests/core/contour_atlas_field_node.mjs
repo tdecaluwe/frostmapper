@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import {CompactContourAtlas} from '../../src/map/reprojection/compact-contours.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
+import {LegacyAtlasData} from '../helpers/legacy_atlas_data.mjs'
 
 const bump = (x, y, cx, cy, r, h) => h * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (r * r))
 const fields = {
@@ -51,7 +52,7 @@ const runNew = async ({sample, ...field}, opts) => {
   try {
     const out = []
     for await (const atlas of ContourAtlas.fromField(sample, {...field, ...opts})) {
-      out.push(JSON.stringify([atlas.stage, atlas.complete, atlas.data]), withoutTiming(atlas.stats))
+      out.push(JSON.stringify([atlas.stage, atlas.complete, LegacyAtlasData.of(atlas.data)]), withoutTiming(atlas.stats))
     }
     return out
   } catch (error) {

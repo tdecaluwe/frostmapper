@@ -9,7 +9,7 @@ export class AtlasDefinition {
   static GROUND = 'ground'
 
   /** Atlas format revision: part of the cache key, so a change rebuilds every cached atlas. */
-  static VERSION = 'v14'
+  static VERSION = 'v15'
 
   /** The highest source zoom an atlas covers. */
   static MAX_SOURCE_ZOOM = 20

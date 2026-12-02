@@ -1,7 +1,7 @@
 import {Serializable} from '../core/serializable.js'
 import {QuadtreeMesh} from '../core/quadtree_mesh.js'
 import {PolylineGraph} from '../core/polyline_graph.js'
-import {BezierCurve} from '../core/bezier_curve.js'
+import {BezierPath} from '../core/bezier_path.js'
 import {PairHash} from '../core/pair_hash.js'
 import {InlineExecutor} from '../core/inline_executor.js'
 import {CapacityError, TopologyError} from '../core/errors.js'
@@ -15,17 +15,23 @@ const GOLDEN = .6180339887498949
 
 /**
  * Contour lines of a scalar field over a plane, at fixed steps (`steps`
- * levels per unit), as cubic Bézier curves, with the queries made on them.
- * Coordinates are normalized to the atlas extent ([0, 1]², x periodic when
- * `periodicX`).
+ * levels per unit), as continuous cubic Bézier paths with higher values on
+ * their left, and the queries made on them. Coordinates are normalized to
+ * the atlas extent ([0, 1]², x periodic when `periodicX`).
  *
  * The data is plain (structured-cloneable, JSON-safe): toData() and
- * fromData() move an atlas between workers and caches.
+ * fromData() move an atlas between workers and caches. Format 4:
+ *
+ *   {version: 4, orientation: 'high-left', extent, steps, minStep, maxStep,
+ *    periodicX, quality, curveFitting, paths: [{step, closed, periodic,
+ *    quality, points}]}
+ *
+ * with `points` a BezierPath's. Earlier formats are not read: their atlases
+ * are rebuilt.
  */
 export class ContourAtlas extends Serializable() {
   static TYPE = 'contour-atlas'
-  static VERSION = 3
-  static READS = [1, 2, 3]
+  static VERSION = 4
   static INDEX_SIZE = 32
 
   #cells = null
@@ -39,12 +45,12 @@ export class ContourAtlas extends Serializable() {
    */
   constructor(data, {stage = null, complete = true, stats = null} = {}) {
     super()
-    if (!ContourAtlas.READS.includes(data?.version) || !Array.isArray(data.extent) || !Array.isArray(data.paths)) throw Error('Invalid contour atlas')
+    if (data?.version !== ContourAtlas.VERSION || !Array.isArray(data.extent) || !Array.isArray(data.paths)) throw Error('Invalid contour atlas')
     this.data = data
     this.stage = stage
     this.complete = complete
     this.stats = stats
-    this.steps = data.steps ?? (data.paths.some(path => path.step === undefined && path.quarter !== undefined) ? 4 : 1)
+    this.steps = data.steps
   }
 
   get periodicX() {
@@ -55,7 +61,6 @@ export class ContourAtlas extends Serializable() {
     return this.data.paths
   }
 
-  // The data keeps the version it was built or read in.
   serialize() {
     return this.data
   }
@@ -136,9 +141,10 @@ export class ContourAtlas extends Serializable() {
   // --- Queries ----------------------------------------------------------
 
   /**
-   * The curve segments whose bounds meet `extent` (normalized coordinates;
-   * for periodic atlases any x, the copies shifted into it): objects
-   * {step, level, curve, oriented, originId, copyShift, bounds}.
+   * The curves whose bounds meet `extent` (normalized coordinates; for
+   * periodic atlases any x, the copies shifted into it): objects
+   * {step, level, curve, path, index, originId, copyShift, bounds}, with
+   * `curve` curve `index` of path `path` (flat, 8 numbers, shifted).
    */
   query(extent) {
     if (!this.periodicX) return this.queryCanonical(extent)
@@ -173,32 +179,31 @@ export class ContourAtlas extends Serializable() {
     return extent.map(value => Math.max(0, Math.min(size - 1, Math.floor(value * size))))
   }
 
-  // The spatial index, built on the first query: atlases that are only
-  // passed along (worker stages, caches) are never indexed.
+  // The spatial index of the curves, built on the first query: atlases that
+  // are only passed along (worker stages, caches) are never indexed.
   #index() {
     if (this.#cells) return
-    const data = this.data, size = ContourAtlas.INDEX_SIZE
+    const size = ContourAtlas.INDEX_SIZE
     this.#cells = new Map()
     this.#segments = []
     let originals = 0
-    for (const path of data.paths) for (let index = 0; index < path.curves.length; index++) {
-      const input = path.curves[index], originId = originals++
-      // Periodic paths stay continuous in an unwrapped chart. Index copies of
-      // each curve in the canonical tile so BOTH sides of the seam are visible.
-      const minX = Math.min(input[0], input[2], input[4], input[6]), maxX = Math.max(input[0], input[2], input[4], input[6])
-      const first = data.periodicX ? Math.ceil(-maxX) : 0, last = data.periodicX ? Math.floor(1 - minX) : 0
-      for (let shift = first; shift <= last; shift++) {
-        const curve = shift ? input.map((v, i) => i % 2 ? v : v + shift) : input
-        const xs = [curve[0], curve[2], curve[4], curve[6]], ys = [curve[1], curve[3], curve[5], curve[7]]
-        const step = path.step ?? (path.quarter === undefined ? 0 : (this.steps === 4 ? path.quarter : path.quarter / 4)), level = step / this.steps
-        const oriented = path.orientations ? path.orientations[index] === true : path.orientation === 'high-left'
-        const segment = {step, level, curve, oriented, originId, copyShift: shift, bounds: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]}
-        const id = this.#segments.push(segment) - 1
-        const [x0, y0, x1, y1] = this.#cellRange(segment.bounds)
-        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-          const key = y * size + x
-          if (!this.#cells.has(key)) this.#cells.set(key, [])
-          this.#cells.get(key).push(id)
+    for (const [pathIndex, record] of this.data.paths.entries()) {
+      const path = new BezierPath(record.points), step = record.step, level = step / this.steps
+      for (let index = 0; index < path.count; index++) {
+        const input = new BezierPath(path.curve(index)), originId = originals++, [minX, , maxX] = input.bounds
+        // Periodic paths stay continuous in an unwrapped chart. Index copies of
+        // each curve in the canonical tile so BOTH sides of the seam are visible.
+        const first = this.periodicX ? Math.ceil(-maxX) : 0, last = this.periodicX ? Math.floor(1 - minX) : 0
+        for (let shift = first; shift <= last; shift++) {
+          const curve = shift ? input.shifted(shift) : input
+          const segment = {step, level, curve: curve.points, path: pathIndex, index, originId, copyShift: shift, bounds: curve.bounds}
+          const id = this.#segments.push(segment) - 1
+          const [x0, y0, x1, y1] = this.#cellRange(segment.bounds)
+          for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+            const key = y * size + x
+            if (!this.#cells.has(key)) this.#cells.set(key, [])
+            this.#cells.get(key).push(id)
+          }
         }
       }
     }
@@ -590,7 +595,7 @@ class FieldContourBuilder {
           this.stats.maxSampledError = Math.max(this.stats.maxSampledError, worst)
         }
       }
-      const count = levelPaths.reduce((n, p) => n + p.curves.length, 0)
+      const count = levelPaths.reduce((n, p) => n + new BezierPath(p.points).count, 0)
       if (curveCount + count > this.maxOutputCurves) { this.stats.omittedLevels++; continue }
       paths.push(...levelPaths)
       curveCount += count
@@ -598,7 +603,7 @@ class FieldContourBuilder {
     // A pass interrupted by a work limit never replaces a previous publication.
     const retained = !!reason && !!this.data
     const data = retained ? this.data : {
-      version: 3, orientation: 'high-left', extent: this.extent.slice(), steps: this.steps, minStep: this.minStep, maxStep: this.maxStep,
+      version: 4, orientation: 'high-left', extent: this.extent.slice(), steps: this.steps, minStep: this.minStep, maxStep: this.maxStep,
       periodicX: this.periodicX, quality: this.#quality(pass, reason), paths: meshReady ? paths : [],
     }
     this.data = data
@@ -618,14 +623,13 @@ class FieldContourBuilder {
   #reusable(paths, level) {
     const target = this.#fittingTolerance
     let worst = 0
-    for (const p of paths) for (const c of p.curves) for (let j = 0; j <= 16; j++) {
-      const error = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - level)
+    for (const p of paths) for (const point of new BezierPath(p.points).samples()) {
+      const error = Math.abs(this.#direct(...point) - level)
       if (!finite(error) || error > target) return null
       worst = Math.max(worst, error)
     }
     if (this.visibility.enabled) for (const p of paths) {
-      const samples = (function* () { for (const c of p.curves) for (let j = 0; j <= 16; j++) yield BezierCurve.point(c, j / 16) })()
-      if (!this.#visible(samples, level)) return null
+      if (!this.#visible(new BezierPath(p.points).samples(), level)) return null
     }
     return worst
   }
@@ -1032,8 +1036,9 @@ class FieldContourBuilder {
         this.#componentStart = null
       }
       if (!path) continue
-      if (outputCurves + path.curves.length > this.maxOutputCurves) throw new ContourBudgetError('Level output curve limit reached')
-      outputCurves += path.curves.length
+      const count = new BezierPath(path.points).count
+      if (outputCurves + count > this.maxOutputCurves) throw new ContourBudgetError('Level output curve limit reached')
+      outputCurves += count
       paths.push(path)
     }
     this.stats.maxGraphVertices = Math.max(this.stats.maxGraphVertices || 0, graph.vertices)
@@ -1048,19 +1053,18 @@ class FieldContourBuilder {
     if (!traced) return null
     const {points, closed} = traced
     if (!this.#visible(points, level, visibility.discoverySafety)) { this.stats.invisibleComponents++; return null }
-    const curves = this.#fit(points, closed, level)
-    if (!curves) { this.#omit('fit'); return null }
-    const display = (function* () { for (const c of curves) for (let j = 0; j <= 16; j++) yield BezierCurve.point(c, j / 16) })()
-    const patchPixels = visibility.enabled ? visibility.pixels(display, level, () => this.#chargeVisibility()) : null
+    const path = this.#fit(points, closed, level)
+    if (!path) { this.#omit('fit'); return null }
+    const patchPixels = visibility.enabled ? visibility.pixels(path.samples(), level, () => this.#chargeVisibility()) : null
     if (visibility.enabled && patchPixels < visibility.minPatchPixels) { this.stats.invisibleComponents++; return null }
     if (visibility.enabled && !finite(patchPixels)) this.stats.unknownVisibilityComponents++
-    const measured = this.#measure(curves, level)
+    const measured = this.#measure(path, level)
     if (measured === null) return null
     this.stats.maxSampledError = Math.max(this.stats.maxSampledError || 0, measured)
-    if (!this.#orient(curves)) { this.#omit('orientation'); return null }
+    if (!this.#orient(path)) { this.#omit('orientation'); return null }
     return {
       step, closed, quality: {sampledMaxError: measured, visibilityZoom: visibility.zoom(level), patchPixels: finite(patchPixels) ? patchPixels : null},
-      orientation: 'high-left', periodic: closed && Math.abs(points.at(-1)[0] - points[0][0]) > .5, orientations: curves.map(() => true), curves,
+      periodic: closed && Math.abs(points.at(-1)[0] - points[0][0]) > .5, points: path.points,
     }
   }
 
@@ -1102,15 +1106,15 @@ class FieldContourBuilder {
     return {points, closed}
   }
 
-  // The largest field error sampled along the curves, or null (counted)
+  // The largest field error sampled along the path, or null (counted)
   // when one exceeds the pass's tolerance or is not finite.
-  #measure(curves, level) {
+  #measure(path, level) {
     const target = this.#fittingTolerance
     let measured = 0
-    for (const c of curves) {
-      if (!c.every(finite)) { this.#omit('nonFinite'); return null }
+    for (let i = 0; i < path.count; i++) {
+      if (!path.curve(i).every(finite)) { this.#omit('nonFinite'); return null }
       for (let j = 0; j <= 16; j++) {
-        const error = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - level)
+        const error = Math.abs(this.#direct(...path.point(i, j / 16)) - level)
         if (!finite(error) || error > target) { this.#omit('validation'); return null }
         measured = Math.max(measured, error)
       }
@@ -1123,26 +1127,21 @@ class FieldContourBuilder {
   // Votes over well-separated normal probes, since a single probe near a
   // critical point can be dominated by coordinate rounding. False when
   // undecided.
-  #orient(curves) {
+  #orient(path) {
     let vote = 0
-    for (let k = 0; k < Math.min(curves.length, 16); k++) {
-      const curve = curves[Math.floor(k * curves.length / Math.min(curves.length, 16))]
+    const n = path.count
+    for (let k = 0; k < Math.min(n, 16); k++) {
+      const i = Math.floor(k * n / Math.min(n, 16))
       for (const t of [.23, .51, .79]) {
-        const [dx, dy] = BezierCurve.derivative(curve, t), length = Math.hypot(dx, dy)
+        const [dx, dy] = path.derivative(i, t), length = Math.hypot(dx, dy)
         if (!length) continue
-        const m = BezierCurve.point(curve, t), eps = Math.max(Number.EPSILON * 2, Math.min(length * .05, 1e-6))
+        const m = path.point(i, t), eps = Math.max(Number.EPSILON * 2, Math.min(length * .05, 1e-6))
         const l = this.#direct(m[0] - dy / length * eps, m[1] + dx / length * eps), r = this.#direct(m[0] + dy / length * eps, m[1] - dx / length * eps)
         if (finite(l) && finite(r) && Math.abs(l - r) > 1e-7) vote += Math.sign(l - r)
       }
     }
     if (vote === 0) return false
-    if (vote < 0) {
-      curves.reverse()
-      for (let i = 0; i < curves.length; i++) {
-        const c = curves[i]
-        curves[i] = [c[6], c[7], c[4], c[5], c[2], c[3], c[0], c[1]]
-      }
-    }
+    if (vote < 0) path.reverse()
     return true
   }
 
@@ -1158,7 +1157,7 @@ class FieldContourBuilder {
     }
   }
 
-  // Fits cubics directly to a traced component (normalized points; a
+  // Fits a BezierPath directly to a traced component (normalized points; a
   // closed one repeats its first point), against the field itself: each
   // span is accepted by the field, or subdivided. ContourBudgetError beyond
   // maxPathVertices curves.
@@ -1194,12 +1193,12 @@ class FieldContourBuilder {
       // Handle lengths h, k along the end tangents: Newton on the field
       // error at t = 1/3 and 2/3.
       let h = chord / 3, k = chord / 3, c
-      const curve = () => [...a, a[0] + u[0] * h, a[1] + u[1] * h, b[0] - v[0] * k, b[1] - v[1] * k, ...b]
+      const curve = () => new BezierPath([...a, a[0] + u[0] * h, a[1] + u[1] * h, b[0] - v[0] * k, b[1] - v[1] * k, ...b])
       for (let iteration = 0; iteration < 8; iteration++) {
         c = curve()
         const rows = [], errors = []
         for (const t of [1 / 3, 2 / 3]) {
-          const p = BezierCurve.point(c, t), e = this.#direct(...p) - level, g = this.#gradient(p, Math.max(chord * .0001, Number.EPSILON * 4))
+          const p = c.point(0, t), e = this.#direct(...p) - level, g = this.#gradient(p, Math.max(chord * .0001, Number.EPSILON * 4))
           const B = 3 * (1 - t) ** 2 * t, C = 3 * (1 - t) * t * t
           errors.push(e)
           rows.push([B * (g[0] * u[0] + g[1] * u[1]), -C * (g[0] * v[0] + g[1] * v[1])])
@@ -1217,7 +1216,7 @@ class FieldContourBuilder {
       // same way as the field's gradient along its length.
       let valid = true, worst = 0, at = .5
       for (let j = 1; j < 16; j++) {
-        const e = Math.abs(this.#direct(...BezierCurve.point(c, j / 16)) - level)
+        const e = Math.abs(this.#direct(...c.point(0, j / 16)) - level)
         if (!finite(e)) { valid = false; break }
         if (e > worst) { worst = e; at = j / 16 }
       }
@@ -1225,13 +1224,13 @@ class FieldContourBuilder {
       if (valid) {
         const ga = this.#gradient(a, Math.max(scale * .001, Number.EPSILON * 4)), expected = Math.sign(u[0] * ga[1] - u[1] * ga[0])
         for (const t of [.23, .51, .79]) {
-          const g = this.#gradient(BezierCurve.point(c, t), Math.max(scale * .001, Number.EPSILON * 4)), [dx, dy] = BezierCurve.derivative(c, t)
+          const g = this.#gradient(c.point(0, t), Math.max(scale * .001, Number.EPSILON * 4)), [dx, dy] = c.derivative(0, t)
           if (expected * (dx * g[1] - dy * g[0]) < 0) { valid = false; break }
         }
       }
       if (valid) {
         emitted++
-        result.push(c)
+        result.push(c.points)
         return
       }
       if (end - first > 1) return halves(first, (first + end) >> 1, end, depth)
@@ -1239,7 +1238,7 @@ class FieldContourBuilder {
       // points) would otherwise subdivide exponentially before giving up.
       if (depth >= 6 || chord < Number.EPSILON * 8) throw new ContourBudgetError('Implicit curve could not meet sampled accuracy target')
       // Insert a corrected knot only when a one-edge span fails validation.
-      let p = BezierCurve.point(c, at)
+      let p = c.point(0, at)
       for (let j = 0; j < 12; j++) {
         const e = this.#direct(...p) - level
         if (!finite(e) || Math.abs(e) < tolerance * .1) break
@@ -1266,7 +1265,7 @@ class FieldContourBuilder {
     }
     const output = chunks.flat()
     this.#smoothJoins(output, closed, level, tolerance)
-    return output
+    return BezierPath.fromCurves(output)
   }
 
   // The field's central-difference gradient at normalized point p, step h.
@@ -1316,7 +1315,7 @@ class FieldContourBuilder {
       bc[3] = b[1] + ry
       let safe = true
       for (const c of [ac, bc]) for (const t of [.125, .375, .625, .875]) {
-        const e = Math.abs(this.#direct(...BezierCurve.point(c, t)) - level)
+        const e = Math.abs(this.#direct(...new BezierPath(c).point(0, t)) - level)
         if (!finite(e) || e > tolerance) safe = false
       }
       if (safe) {
