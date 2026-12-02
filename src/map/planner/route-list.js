@@ -1,7 +1,7 @@
 // The route overview in the routes menu: routes by group, each with its
 // visibility, name and length, and a menu to edit, rename, reverse,
 // duplicate, style, export or delete it.
-import {ROUTE_COLORS, WIDTHS, DASHES, routeSummary} from './routes.js?v=route-collection-v3'
+import {ROUTE_COLORS, WIDTHS, DASHES, routeSummary} from './routes.js?v=presets-v2'
 
 function element(tag, text, className) {
  const node = document.createElement(tag)
