@@ -124,6 +124,19 @@ const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'data/ski-trek/planner-rou
  await page.waitForFunction(n=>window.__frost.planner.routes.list().length===n,SEEDS.length+2);
  assert.ok((await names()).includes(lastName));
  assert.deepEqual(await page.evaluate(()=>window.__frost.planner.routes.list().find(r=>!r.group).legCosts.map(c=>c?.preset??null)),['hiking','direct'],'segment costs kept');
+ // One-time reset: a browser whose routes were saved before it starts with
+ // none, and none are seeded on the following start either.
+ assert.ok((await state()).length>0);
+ await page.addInitScript(()=>{
+  if(sessionStorage.getItem('before-reset'))return
+  sessionStorage.setItem('before-reset','1')
+  const key='frostmapper.state.v1',stored=JSON.parse(localStorage.getItem(key));delete stored['routes-reset'];localStorage.setItem(key,JSON.stringify(stored))
+ });
+ for(let start=0;start<2;start++){
+  await page.goto(`http://127.0.0.1:${PORT}/?loc=@62.200000,7.650000,10.00z`);await page.waitForFunction(()=>window.__frost?.planner);await page.waitForTimeout(600);
+  assert.equal((await state()).length,0,`no routes after the reset (start ${start+1})`);
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('frostmapper.state.v1')).routes),[]);
+ }
  assert.deepEqual(errors,[]);
  console.log('route planner browser test passed');
 }finally{await browser.close();server.close()}})().catch(error=>{console.error(error);process.exitCode=1});

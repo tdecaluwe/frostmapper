@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {PRESETS} from '../src/map/planner/cost.js'
-import {makeEdgeScorer, refineLeg} from '../src/map/planner/refine-leg.js'
-import {findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+import {makeEdgeScorer, makeSegmentScorer, refineLeg} from '../src/map/planner/refine-leg.js'
+import {directLeg, findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
 
 const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
 const path = [start, corner, end]
@@ -23,18 +23,35 @@ test('refinement straightens a flat route without moving its waypoints', () => {
  assert.deepEqual(refineLeg(path, flat, corridor, PRESETS.traverse), [start, end])
 })
 
-test('refinement retains the detour around a steep band between grid samples', () => {
- const steep = field(([lon, lat]) => ({
-  height: 0,
-  grade: Math.abs(lon - .001) < .0002 && Math.abs(lat) < .0002 ? 100 : 0,
- }))
- assert.deepEqual(refineLeg(path, steep, corridor, PRESETS.crosscountry), path)
+// Points every metre along a route.
+const dense = route => route.flatMap((point, i) => i ? directLeg(route[i - 1], point, Math.max(1, Math.ceil(directLeg(route[i - 1], point, 1).length))).points.slice(1) : [point])
+const routeCost = (route, terrain, weights) => route.slice(1).reduce((sum, point, i) => sum + makeSegmentScorer(corridor, terrain, weights)(route[i], point).cost, 0)
+
+test('refinement keeps the detour around a steep band between grid samples, rounding it off', () => {
+ const inBand = ([lon, lat]) => Math.abs(lon - .001) < .0002 && Math.abs(lat) < .0002
+ const steep = field(point => ({height: 0, grade: inBand(point) ? 100 : 0}))
+ const result = refineLeg(path, steep, corridor, PRESETS.crosscountry)
+ assert.deepEqual([result[0], result.at(-1)], [start, end])
+ assert.ok(!dense(result).some(inBand), 'the route stays out of the steep band')
+ assert.ok(routeCost(result, steep, PRESETS.crosscountry) <= routeCost(path, steep, PRESETS.crosscountry) + 1e-6)
+ assert.ok(result.length > 3, 'the corner is rounded into a curve')
 })
 
 test('refinement rejects a shortcut across missing elevation data', () => {
- const missing = field(([lon, lat]) =>
-  Math.abs(lon - .001) < .0002 && Math.abs(lat) < .0002 ? null : {height: 0, grade: 0})
- assert.deepEqual(refineLeg(path, missing, corridor, PRESETS.hiking), path)
+ const gap = ([lon, lat]) => Math.abs(lon - .001) < .0002 && Math.abs(lat) < .0002
+ const missing = field(point => gap(point) ? null : {height: 0, grade: 0})
+ const result = refineLeg(path, missing, corridor, PRESETS.hiking)
+ assert.deepEqual([result[0], result.at(-1)], [start, end])
+ assert.ok(!dense(result).some(gap), 'the route stays where there is elevation data')
+})
+
+test('a staircase across a flat lake becomes one straight line', () => {
+ // 45° and straight grid steps, as an 8-connected grid draws a shallow diagonal.
+ const stairs = [[0, 0]]
+ for (let i = 1; i <= 40; i++) stairs.push([stairs.at(-1)[0] + .0001, stairs.at(-1)[1] + (i % 3 ? 0 : .0001)])
+ const lake = field(() => ({height: 812, grade: 0}), stairs)
+ const lakeCorridor = {nodes: stairs, columns: stairs.length, rows: 1, start: 0, end: stairs.length - 1, spacing: 8}
+ assert.deepEqual(refineLeg(stairs, lake, lakeCorridor, PRESETS.hiking), [stairs[0], stairs.at(-1)])
 })
 
 test('a long route finds a narrow gentle passage between the original grid rows', () => {

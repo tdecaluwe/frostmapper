@@ -32,7 +32,8 @@ function routingStorage() {
  const level = elevationTiles(workerPool())
  if (!routingRegistered) { routingRegistered = true; level.setPolicy('routing', {maximum: 400}); registerStorageOwner({id: 'routing', label: 'Route planning', levels: [level]}) }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=router-smoothing-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-refine-v2', import.meta.url).href
+const ROUTES_RESET = 1
 const SEED_URL = new URL('../../../data/ski-trek/planner-routes.json?v=route-collection-v1', import.meta.url).href
 export const SEED_GROUP = 'Tafjord ski trek'
 
@@ -189,8 +190,15 @@ export class RoutePlanner {
  // ── Routes: loading, saving, computing ──
 
  load() {
-  const saved = savedState('routes')
+  // One-time reset (December 2026): saved routes, planned before the smoothed
+  // terrain and the new refinement, are dropped once per browser, seeded ones
+  // too (the empty list keeps them from being seeded again). A browser with
+  // no saved routes starts as before.
+  const reset = savedState('routes-reset') !== ROUTES_RESET && Array.isArray(savedState('routes'))
+  persist('routes-reset', {read: () => ROUTES_RESET})
+  const saved = reset ? [] : savedState('routes')
   this.save = persist('routes', {read: () => this.routes.toJSON()})
+  if (reset) this.save()
   if (Array.isArray(saved)) {
    saved.forEach((data, i) => this.routes.routes.push(normalizeRoute(data, i)))
    this.afterLoad()
