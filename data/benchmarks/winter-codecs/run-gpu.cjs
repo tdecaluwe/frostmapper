@@ -1,0 +1,5 @@
+const {chromium}=require('playwright')
+;(async()=>{const b=await chromium.launch({args:['--enable-unsafe-webgpu']});const p=await b.newPage()
+p.on('console',m=>{if(m.type()==='error')console.log('console:',m.text())});p.on('pageerror',e=>{console.log('pageerror:',e.message);process.exit(1)})
+await p.goto('http://127.0.0.1:8766'+__dirname+'/gpu.html'+(process.argv[2]||''))
+await p.waitForFunction(()=>window.result,null,{timeout:600000});console.log(JSON.stringify(await p.evaluate(()=>window.result),null,1));await b.close()})()

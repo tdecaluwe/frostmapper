@@ -1,0 +1,70 @@
+# Winter codec prototypes
+
+These prototypes test whether a winter tile (one chunk, one September–August winter, 111×111 cells × five nested depth intervals) could be stored or decoded better than the current format, which is packed 9-bit endpoints compressed with deflate (`src/map/snow-season/packed-winter.js`). The tests also check whether the GPU can decode winters, or compute the displayed statistics directly from them.
+
+None of this is used by the app.
+
+## Running
+
+```
+node collect.mjs            # downloads 29 chunk-winters from seNorge into winters/ (~520 MB transferred, 4.3 MB kept)
+node bench.mjs [regex]      # sizes and CPU times; every format is checked against the packed words
+```
+
+`gpu.html` needs a static server at the repository root, for example `python3 -m http.server`, and the 20 Sunnmøre winters from `collect.mjs`. It checks the WebGL2 and WebGPU code against `computeSummary` and the packed words, then times it. Open it in a browser with a real GPU for meaningful GPU times. `run-gpu.cjs` runs it headless.
+
+## Formats
+
+| Format | Idea | Random access |
+| --- | --- | --- |
+| packed | Current form: quality + 10 × 9-bit endpoints, 12 B/cell | yes (shifts) |
+| planar u16 | One u16 plane per endpoint | yes |
+| AC f64 | The current arithmetic codec (`interval-codec.js`), 8 B/cell + quality byte | per cell |
+| enumerative | The same uniform model, coded exactly with integers. The rank of the 10 nondecreasing endpoints is computed in the combinatorial number system (u64 as two u32s, binomial table), giving 63.6 bits in a fixed 8 B. A quality nibble is stored alongside. | per cell |
+| block | Texture-compression style. Each 8×8 (or 4×4) block stores per endpoint a base, a bit width, and whether it is coded as a value or as a gap from the previous endpoint, followed by fixed-width offsets. Sea cells are masked out. A pixel needs only its block header and its own bits. | yes |
+| context | Spatial model: copy from left / up / up-left / up-right, or code quality and then each endpoint's residual from max(MED of neighbours, previous endpoint). The context is the endpoint, the previous residual and the local gradient. Coded with adaptive binary probabilities by an LZMA-style range coder or a two-state interleaved binary rANS. With *n strips*, each strip is an independent stream. | no |
+
+## Results
+
+The sample covers four chunks (Sunnmøre 1/9, Oslo 3/12, Finnmark 8/3, Røros 3/9) × winters 2018, 2020 and 2023. All figures are averages per chunk-winter on Node 22 (4 vCPU). Deflate is raw deflate at zlib level 6, as `CompressionStream` uses, applied to each format's bytes.
+
+| Format | Bytes | + deflate | Encode ms | Decode ms | Encode ms (+ deflate) | Decode ms (+ inflate) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **packed (current)** | 147.9 KB | **33.9 KB** | 0.04 | 0.03 | 3.9 | **0.4** |
+| planar u16 | 258.7 KB | 57.1 KB | 0.8 | 0.7 | 8.8 | 1.2 |
+| AC f64 (current codec) | 110.9 KB | 39.3 KB | 17.1 | 7.9 | 19.5 | 8.0 |
+| enumerative u64 | 104.7 KB | 46.0 KB | 0.9 | 3.7 | 2.8 | 4.0 |
+| block 8×8 | 53.7 KB | 43.6 KB | 5.7 | 3.4 | 6.9 | 4.0 |
+| block 4×4 | 54.2 KB | 46.5 KB | 6.3 | 3.3 | 7.5 | 3.5 |
+| context + range coder | **30.5 KB** | (no gain) | 11.5 | 10.8 | – | – |
+| context + rANS | 30.5 KB | (no gain) | 25.2 | 11.1 | – | – |
+| context + rANS, 8 strips | 32.0 KB | (no gain) | 23.3 | 11.1 | – | – |
+| context + rANS, 37 strips | 36.4 KB | (no gain) | 18.9 | 10.5 | – | – |
+
+Findings:
+
+- **Deflate on the packed words is hard to beat.** Neighbouring 1 km cells often repeat whole records, and the sea cells are all zero. Deflate's string matches exploit both. On this data, order-0 statistics of the fields or their spatial deltas are larger than deflate's output.
+- **The spatial context model gains 10%.** It saves 3.4 KB per winter, and decodes about 25× slower than native inflate (10.8 ms against 0.4 ms) in JavaScript. An idealised static model of the same kind comes to about 28 KB, so even a much better coder in this family wins little. Finer contexts lost to dilution.
+- **rANS and the range coder give the same size with the same model.** That is expected: the model sets the size, and decoding time is spent in the model. rANS encodes 2× slower here because it has to code backwards from a recorded pass. Interleaved rANS is usually chosen for decode throughput, and in JavaScript with an adaptive model that advantage does not appear.
+- **Deflate on top of an entropy coder does nothing**, so it is left off. It helps the fixed-size formats a lot, because it finds repeated records: AC from 110.9 to 39.3 KB, enumerative from 104.7 to 46.0 KB. Storing the enumerative ranks big-endian would bring that to 42.5 KB, which is still worse than AC + deflate and packed + deflate.
+- **Independent strips, needed for parallel decoding, cost a lot.** Eight strips add 5%, and 37 strips add 19%, because each strip learns its probabilities from scratch.
+- **The enumerative code is the integer form of the current arithmetic codec's model.** It is the same size (63.6 of 64 bits), and encodes 19× and decodes 2× faster on the CPU. It has no floating point and no f64 rounding rules, and it ports to WGSL and GLSL directly. It cannot produce the current codec's bytes, but nothing is stored in that format.
+
+## GPU
+
+`gpu.html` uses one chunk (Sunnmøre 1/9) and its 20 cohort winters (2006–2025).
+
+**Exactness (the main result here):**
+
+- WebGL2 fragment shader (GLSL ES 3.00, integers only), one fragment per cell. It reads the cell's 20 winters, extracts the depth's interval, maps it through each winter's calendar table, and computes the 95% quantiles by rank selection, the whole-years rule and the leap-day total. For depths 0, 10 and 20 cm, its state, start, end and total match `computeSummary` on every cell. It does so with the winters given as packed words, as enumerative records (decoded per pixel by binary search over the binomial table) or as 8×8 blocks (decoded per pixel by popcount and bit extraction).
+- WGSL compute shaders that decode every cell of all 20 winters back to packed words reproduce the words exactly for both the enumerative and the block format.
+
+**Timing:** this container has only SwiftShader, which emulates the GPU on the CPU, so its figures say nothing about real GPUs. For reference, on SwiftShader with 4 vCPU, one chunk's 20-winter statistics took 22 ms from packed words, 37–45 ms from blocks and 61–83 ms from enumerative records. The CPU's `computeSummary` took about 10 ms, and inflating the 20 winters took 14.5 ms in Chromium. Per pixel, the packed shader does about 60 texel fetches and 800 comparisons, which a real GPU handles for a whole chunk in well under a millisecond. Measure on real hardware before relying on that estimate.
+
+## Rendering straight from winters
+
+The app never decodes winters while drawing. Winters are decoded when a summary (one chunk, one depth, one set of winters) is computed on the worker pool. Summaries and the zoom pyramid are stored, and tiles are painted from them onto canvases, which the app's contour reprojection then reprojects. Decoding in a tile layer therefore means computing the statistics on the GPU from winter textures, as the prototype shader does.
+
+- **Inside OpenLayers' `WebGLTile` layer: no, not without replacing its renderer.** OpenLayers 10.6 creates a WebGL1 context (`ol/webgl.js`). Its shaders are GLSL ES 1.00, with no unsigned integers, bit operations or integer textures. `DataTile` data is uploaded only as `UNSIGNED_BYTE` or `FLOAT`, and style expressions have no loops. None of the decoders fit. A subclass with its own WebGL2 renderer could do it, but the layer would also have to reproject in the shader for every projection the app supports, bypassing the contour reprojection.
+- **Practical route: the GPU as the summary engine.** Run the shader above, or a WGSL compute version, for one chunk and depth, read back a 111×111 result, and feed the existing aggregate, pyramid and canvas pipeline. Upload the packed words as they come out of inflate (148 KB per winter, 3 MB per chunk). The packed words need no entropy decoding on the GPU and gave the fastest shader. Blocks would cut GPU memory 2.75× at some cost per pixel.
+- Entropy-coded formats (deflate, the context coders) cannot be decoded per pixel. They are sequential, so they would stay a storage format inflated on the CPU, where native inflate is already the fastest step.

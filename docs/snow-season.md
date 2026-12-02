@@ -104,6 +104,9 @@ advertised theme start date.
   into exactly eight bytes, including empty intervals and leap years. Kept for
   reference (and its decoder's run cache): winter tiles store packed words
   compressed with deflate instead, which is smaller and faster to read.
+  Alternatives (spatial context coders with rANS or a range coder, an
+  integer enumerative form of this codec, GPU decoding and statistics) are
+  compared in `data/benchmarks/winter-codecs/`.
 - `chunk-codec.js`: legacy two-byte codec, retained for diagnostic tests.
 - `chunk-grid.js`: 111×111 storage/display geometry.
 - `collect-job.js`: pool job collecting one chunk-winter (depth, then SWE for
