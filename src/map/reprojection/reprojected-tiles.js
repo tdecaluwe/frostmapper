@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {reprojectionView} from './refreshable-tile-source.js?v=responsive-v4'
+import {reprojectionView} from './refreshable-tile-source.js?v=responsive-v5'
 import {setDemandView} from './tile-demand.js?v=responsive-v3'
 
 // Reprojected tiles hold canvases at screen density (refreshable-tile-source.js),

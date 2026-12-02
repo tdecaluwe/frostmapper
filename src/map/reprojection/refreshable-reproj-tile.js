@@ -1,12 +1,23 @@
 import ReprojTile from 'ol/reproj/Tile.js'
 import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
-import {canvasPool} from 'ol/reproj.js'
+import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v3'
+import {warpTile} from './webgl-warp.js?v=responsive-v5'
 const recycle=canvas=>{if(canvas){releaseCanvas(canvas.getContext('2d'));canvasPool.push(canvas)}}
 
+// OpenLayers' canvas warp, with the browser's better resampling filter
+// ('high' instead of bilinear 'low'): OpenLayers creates its canvases
+// internally, so drawImage is patched during this render only.
+function canvasWarp(args){
+ const draw=CanvasRenderingContext2D.prototype.drawImage
+ CanvasRenderingContext2D.prototype.drawImage=function(...a){this.imageSmoothingQuality='high';return draw.apply(this,a)}
+ try{return renderReprojected(...args)}finally{CanvasRenderingContext2D.prototype.drawImage=draw}
+}
+
 /** Adds stale-image refreshes to OL's load-once reprojection lifecycle.
- * The private sourceTiles_/canvas_/reproject_ contract is pinned to OL 10.6.1. */
+ * The private sourceTiles_/canvas_/reproject_ contract (and the fields
+ * reproject_ reads) is pinned to OL 10.6.1. */
 export function RefreshableReprojection(Base){
  return class extends Base{
   constructor(...args){
@@ -21,20 +32,33 @@ export function RefreshableReprojection(Base){
   reproject_(){
    const previous=this.canvas_,version=this.sourceVersion
    this.sourceTiles_=this.dependencies.slice()
-   // OpenLayers creates its canvases internally: ask for the browser's better
-   // resampling filter ('high' instead of bilinear 'low') during this render only.
-   // reproject_ announces the result (changed()) before it returns: listeners
-   // that draw (band tiles composite) must not run under the patch, so the
-   // announcement waits until it is removed.
-   const draw=CanvasRenderingContext2D.prototype.drawImage
-   CanvasRenderingContext2D.prototype.drawImage=function(...args){this.imageSmoothingQuality='high';return draw.apply(this,args)}
-   let announce=false;this.changed=()=>{announce=true}
-   try{super.reproject_()}finally{CanvasRenderingContext2D.prototype.drawImage=draw;delete this.changed;if(announce)this.changed()}
+   this.warp_()
    if(this.state===TileState.LOADED){
     this.preparedVersion=version
     if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}
     if(previous&&previous!==this.publishedImage&&previous!==this.canvas_)recycle(previous)
    }
+  }
+  // OpenLayers' reproject_ (10.6.1): the loaded source images, warped
+  // through the triangulation, with WebGL (webgl-warp.js) or else OpenLayers'
+  // canvas warp.
+  warp_(){
+   const sources=[]
+   for(const {tile,offset} of this.sourceTiles_){
+    if(tile?.getState()!==TileState.LOADED)continue
+    const extent=this.sourceTileGrid_.getTileCoordExtent(tile.tileCoord);extent[0]+=offset;extent[2]+=offset
+    const clipExtent=this.clipExtent_?.slice();if(clipExtent){clipExtent[0]+=offset;clipExtent[2]+=offset}
+    sources.push({extent,clipExtent,image:tile.getImage()})
+   }
+   this.sourceTiles_.length=0
+   if(!sources.length)this.state=TileState.ERROR
+   else{
+    const z=this.wrappedTileCoord_[0],size=this.targetTileGrid_.getTileSize(z)
+    const args=[typeof size==='number'?size:size[0],typeof size==='number'?size:size[1],this.pixelRatio_,this.sourceTileGrid_.getResolution(this.sourceZ_),this.sourceTileGrid_.getExtent(),this.targetTileGrid_.getResolution(z),this.targetTileGrid_.getTileCoordExtent(this.wrappedTileCoord_),this.triangulation_,sources,this.gutter_,this.renderEdges_,this.interpolate]
+    this.canvas_=warpTile(...args)??canvasWarp(args)
+    this.state=TileState.LOADED
+   }
+   this.changed()
   }
   needsRefresh(){return this.state===TileState.LOADED&&this.sourceVersion!==this.preparedVersion&&this.sourceVersion!==this.failedVersion}
   getImage(){

@@ -153,6 +153,8 @@ async function shots(browser,atlas,dir){
   const context=await newContext(browser,{projection:CODES[proj],atlas}),page=await context.newPage()
   for(const [name,place] of Object.entries(SHOT_VIEWS)){
    await page.goto(url(`shot=1${process.env.SHOT_QUERY?'&'+process.env.SHOT_QUERY:''}`,place));await waitAtlas(page,CODES[proj])
+   // SHOT_LAYERS=Steepness,…: data layers switched on (labels in the layer menu).
+   if(process.env.SHOT_LAYERS)await page.evaluate(names=>{for(const name of names){const input=[...document.querySelectorAll('#layers-data label')].find(l=>l.textContent.includes(name))?.querySelector('input');if(input&&!input.disabled&&!input.checked)input.click()}},process.env.SHOT_LAYERS.split(','))
    // Settled: tile queue and refresh queue idle, nothing rendered for 2.5 s.
    await page.evaluate(async()=>{const {map,contourReprojection:m}=window.__frost;let last=performance.now();map.on('postrender',()=>{last=performance.now()});const t=performance.now();while(performance.now()-t<120000){await new Promise(r=>setTimeout(r,200));const q=map.tileQueue_;if(q.getTilesLoading()===0&&q.getCount()===0&&!m.refreshQueue.jobs.size&&performance.now()-last>2500)return}})
    await page.locator('#map').screenshot({path:path.join(dir,`${proj}-${name}.png`),animations:'disabled'})
