@@ -48,6 +48,26 @@ function fit5(u,n){
  }
  return [gx,gy]
 }
+// Separable 5×5 gradient: derivative taps `d` along the axis, smoothing taps
+// `p` across it. Sobel 5×5 (the 5×5 Horn): d=[-1,-2,0,2,1]/8, p=[1,4,6,4,1]/16.
+// Farid–Simoncelli: taps optimised for rotation-invariant gradients.
+const SOBEL5={d:[-1,-2,0,2,1].map(v=>v/8),p:[1,4,6,4,1].map(v=>v/16)}
+const FARID5={d:[-0.109603762960254,-0.276690988455557,0,0.276690988455557,0.109603762960254],
+ p:[0.0376593171958126,0.249153396177344,0.426374573253687,0.249153396177344,0.0376593171958126]}
+function separable5(u,n,{d,p}){
+ const N=n*n,hd=new Float32Array(N),hp=new Float32Array(N),gx=new Float32Array(N),gy=new Float32Array(N)
+ for(let y=0;y<n;y++)for(let x=2;x<n-2;x++){
+  const c=y*n+x;let a=0,b=0
+  for(let i=0;i<5;i++){const v=u[c+i-2];a+=d[i]*v;b+=p[i]*v}
+  hd[c]=a;hp[c]=b
+ }
+ for(let y=2;y<n-2;y++)for(let x=2;x<n-2;x++){
+  const c=y*n+x;let a=0,b=0
+  for(let i=0;i<5;i++){const o=c+(i-2)*n;a+=p[i]*hd[o];b+=d[i]*hp[o]}
+  gx[c]=a;gy[c]=b
+ }
+ return [gx,gy]
+}
 function gaussian(u,n,sigma){
  const r=Math.ceil(3*sigma),k=Float32Array.from({length:2*r+1},(_,i)=>Math.exp(-((i-r)**2)/(2*sigma*sigma)))
  const sum=k.reduce((a,b)=>a+b);k.forEach((v,i)=>k[i]=v/sum)
@@ -131,6 +151,8 @@ function tgv2(f,n,alpha1,alpha0,iterations){
 const methods=[
  {name:'central (current)',halo:1,run:(u,n,h,s)=>slopeOf(...central(u,n),n,h,s)},
  {name:'Horn 3×3',halo:1,run:(u,n,h,s)=>slopeOf(...horn(u,n),n,h,s)},
+ {name:'Sobel 5×5',halo:2,run:(u,n,h,s)=>slopeOf(...separable5(u,n,SOBEL5),n,h,s)},
+ {name:'Farid 5×5',halo:2,run:(u,n,h,s)=>slopeOf(...separable5(u,n,FARID5),n,h,s)},
  {name:'plane fit 5×5',halo:2,run:(u,n,h,s)=>slopeOf(...fit5(u,n),n,h,s)},
  {name:'Gaussian σ=1 + central',halo:4,run:(u,n,h,s)=>slopeOf(...central(gaussian(u,n,1),n),n,h,s)},
  {name:'Gaussian σ=2 + central',halo:7,run:(u,n,h,s)=>slopeOf(...central(gaussian(u,n,2),n),n,h,s)},
