@@ -48,6 +48,7 @@ A Grieger view tile (a *target tile*) of a source in Web Mercator:
 | Source tiles shared by a source's reprojections, held by reference (`refreshable-tile-source.js`) | identical | iPhone, three data layers: 2.3–28× fewer source tiles; zoom-in 9.2 → 3.8 s, pinch-out 10.5 → 3.6 s |
 | Preload in whole zoom levels on step grids (`step-preload.js`) | identical | a zoom-in no longer builds a second and third set of tiles a quarter-zoom coarser |
 | Demand-ordered background work (`tile-demand.js`, below) | identical | work for what is on screen first |
+| Reprojected tiles built from grid adapters (`reprojectTile`, below) | identical (max channel difference 1) | same source images and renders; no construction-time patches |
 
 ### Demand, one ordering through every queue
 
@@ -72,6 +73,29 @@ next item, so queued work follows the view without being resubmitted.
 - A source tile nobody holds any more is released at once if still loading,
   which cancels its worker job.
 
+### One factory for reprojected tiles
+
+Every reprojected tile (band layers, overlays, Antarctica, cadastre) is
+built by `reprojectTile` (`reprojection-budget.js`) from OpenLayers' own
+`ReprojTile` and two grid adapters, rather than by patching OpenLayers while
+it builds the tile:
+
+- the **source grid** answers with the chosen source zoom, and its stitch
+  resolution is scaled for the screen's pixel ratio and the stitch budget;
+- for a band layer, the **target grid** triangulates the whole tile (the same
+  triangles as the other layers, from the shared triangulation) and then
+  draws only the layer's box.
+
+A band layer keeps only the triangles touching its pixels (a culling scope of
+the shared triangulation) and loads only the source tiles under them.
+`ZoomBandSource` overrides three methods (grid, key, `getTile`).
+
+A first version triangulated each band layer's box on its own. That changed
+the picture by a pixel or two at the band edges, and for diagonal bands,
+whose box covers most of the tile, it loaded up to 1.7× as many source tiles
+and stitched them more coarsely. Culling the whole tile's triangulation
+avoids both.
+
 ## Where Grieger still does more work
 
 - **Tile edges**: target tiles do not line up with source tiles, so a target
@@ -87,7 +111,8 @@ next item, so queued work follows the view without being resubmitted.
 
 ## Proposed design changes
 
-1. **Own the reprojection of a target tile.** Today a band layer is an
+1. **Own the reprojection of a target tile.** *(Done differently: grid
+   adapters, see above. OpenLayers still builds the tiles.)* Today a band layer is an
    OpenLayers `ReprojTile` steered by patches: the guard replaces
    `getZForResolution` and `getTileInternal` during construction and captures
    the triangulation through a prototype patch; source tiles, smoothing and the
@@ -110,3 +135,16 @@ next item, so queued work follows the view without being resubmitted.
 5. **Spread the expensive first draw.** A target tile with many triangles can
    be warped in a later task (or in a worker with `OffscreenCanvas`, using the
    same triangles) rather than in the frame that first shows it.
+
+## WebGL drawing (under investigation)
+
+Near the singular point a layer has 200–400 triangles, and OpenLayers' canvas
+warp clips and draws once per triangle. WebGL can draw all of them in one call
+from the same CPU-computed positions (no projection maths on the GPU).
+OpenLayers' own WebGL warp (`ol/reproj/glreproj.js`) is built for data tiles:
+a context per tile and a pixel readback, so it is not usable as it is. A
+standalone benchmark (OpenLayers' `render()` against one shared context, the
+result handed to a 2D canvas) is waiting for phone results. Headless
+Chromium's WebGL is software, so its numbers (canvas 34–46 ms per 768² tile,
+WebGL 12–13 ms) are only indicative. The two agree except along triangle
+edges, where OpenLayers widens each clip by about a pixel to hide seams.
