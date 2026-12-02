@@ -12,7 +12,7 @@ const MAX_TERRAIN_ZOOM = 15
 const MAX_CORRIDOR_TILES = 64
 const METERS_PER_PIXEL = 156543.03392804097
 
-async function terrain(corridor, cancelled, ctx) {
+async function terrain(corridor, cancelled, loadTile) {
  const {nodes, spacing} = corridor
  const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
  // Aim for DEM samples at least as close as the graph nodes. Reduce source
@@ -46,7 +46,7 @@ async function terrain(corridor, cancelled, ctx) {
  await Promise.all(Array.from({length: Math.min(4, requests.length)}, async () => {
   while (!cancelled() && cursor < requests.length) {
    const tile = requests[cursor++]
-   try { tile.data = await elevation(z, tile.tx, tile.ty, ctx, 'routing') } catch (error) { if (error?.name === 'AbortError') throw error }
+   try { tile.data = await loadTile(z, tile.tx, tile.ty) } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
  const heights = new Float64Array(samples.length).fill(NaN)
@@ -75,9 +75,9 @@ async function terrain(corridor, cancelled, ctx) {
  return {heights, grades, traceSpacing: Math.min(spacing, pixelSpacing) / 2, sample: point => read(locate(point))}
 }
 
-async function solveTerrainLeg(a, b, weights, cancelled, ctx) {
+async function solveTerrainLeg(a, b, weights, cancelled, loadTile) {
  let corridor = makeCorridor(a, b)
- let field = await terrain(corridor, cancelled, ctx)
+ let field = await terrain(corridor, cancelled, loadTile)
  if (cancelled()) return null
  let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
  if (!path) return null
@@ -87,7 +87,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, ctx) {
  for (let pass = 0; pass < 2; pass++) {
   const finer = makeRefinementCorridor(corridor, path, minimumSpacing)
   if (!finer) break
-  const finerField = await terrain(finer, cancelled, ctx)
+  const finerField = await terrain(finer, cancelled, loadTile)
   if (cancelled()) return null
   const finerPath = findLeg(finer, finerField.heights, finerField.grades, weights, makeEdgeScorer(finer, finerField, weights))
   if (!finerPath) break
@@ -95,12 +95,19 @@ async function solveTerrainLeg(a, b, weights, cancelled, ctx) {
   field = finerField
   path = finerPath
  }
- return refineLeg(path, field, corridor, weights)
+ const refined = refineLeg(path, field, corridor, weights)
+ // Heights along the drawn path, for the elevation profile.
+ return {points: refined, heights: refined.map(point => {
+  const height = field.sample(point)?.height
+  return Number.isFinite(height) ? Math.round(height * 10) / 10 : null
+ })}
 }
 
-export async function run({points, weights}, ctx) {
- const paths = [], failed = []
- const cancelled = () => ctx.signal.aborted
+/** Plans `points` with `weights`: per leg the path, its heights (null when
+ * unknown) and whether the terrain route failed (then the path is direct).
+ * `loadTile(z, x, y)` resolves to a Terrarium tile's heights. */
+export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs} = {}) {
+ const paths = [], heights = [], failed = []
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
   let a = points[i], b = points[i + 1]
   // Solve each pair in a stable direction so reversing the waypoints also
@@ -109,23 +116,33 @@ export async function run({points, weights}, ctx) {
   if (reverse) [a, b] = [b, a]
   const direct = directLeg(a, b)
   const key = JSON.stringify([a, b, weights])
-  let result = legs.get(key)
+  let result = cache.get(key)
   if (!result) {
-   if (direct.length < 1) result = direct.points
+   if (direct.length < 1) result = {points: direct.points, heights: direct.points.map(() => null)}
    else {
     try {
-     result = await solveTerrainLeg(a, b, weights, cancelled, ctx)
+     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    if (result && !cancelled()) {
-    legs.set(key, result)
-    if (legs.size > 32) legs.delete(legs.keys().next().value)
+    cache.set(key, result)
+    if (cache.size > 64) cache.delete(cache.keys().next().value)
    }
   }
-  const path = result || direct.points
+  const path = result?.points || direct.points
+  const height = result?.heights || path.map(() => null)
   paths.push(reverse ? path.slice().reverse() : path)
+  heights.push(reverse ? height.slice().reverse() : height)
   failed.push(!result)
  }
  if (cancelled()) throw Object.assign(new Error('Route cancelled'), {name: 'AbortError'})
- return {result: {paths, failed}}
+ return {paths, heights, failed}
+}
+
+export async function run({points, weights}, ctx) {
+ const result = await planRoute(points, weights, {
+  cancelled: () => ctx.signal.aborted,
+  loadTile: (z, x, y) => elevation(z, x, y, ctx, 'routing'),
+ })
+ return {result}
 }

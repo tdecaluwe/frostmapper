@@ -59,8 +59,8 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=responsive-v7'
-new RoutePlanner(map, navigation)
+import {RoutePlanner} from './map/planner/editor.js?v=route-collection-v1'
+const planner=new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=responsive-v7'
 addSteepnessLayer(map,contourReprojection)
@@ -70,9 +70,6 @@ addSeasonalSunLayer(map,contourReprojection)
 
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v5'
 addDistortionLayer(map)
-
-import {addSkiTrek} from './map/layers/ski-trek.js?v=seasonal-inspect-v1'
-addSkiTrek(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=responsive-v7'
 addAntarcticaLayer(map)

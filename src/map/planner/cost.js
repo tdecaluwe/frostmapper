@@ -8,6 +8,12 @@ export const PRESETS = {
  traverse: {elevation: 0, track: 0, terrain: 0, traverse: true},
  hiking: {elevation: 4, track: trackSensitivity(30), terrain: terrainSensitivity(40), traverse: false},
  crosscountry: {elevation: 6, track: trackSensitivity(15), terrain: terrainSensitivity(25), traverse: false},
+ // Fitted to the Tafjord ski trek tracks (tools/route-fit/fit-ski-trek.mjs).
+ skitour: {elevation: 24, track: 0, terrain: terrainSensitivity(15), traverse: false},
+}
+
+export const PRESET_LABELS = {
+ direct: 'Crow fly', traverse: 'Traverse', hiking: 'Hiking', crosscountry: 'Crosscountry', skitour: 'Ski touring',
 }
 
 export function doublingGrade(sensitivity) {
