@@ -3,6 +3,7 @@ import Rotate from 'ol/control/Rotate.js'
 import Attribution from 'ol/control/Attribution.js'
 import {StorageUsageControl} from './storage-usage.js?v=tile-owners-v1'
 import {attachLayerMenus} from './layer-menus.js?v=layer-menus-v1'
+import {GeolocateControl} from './geolocate.js?v=geolocate-v1'
 
 export function attachNavigation(map) {
  const toolbar = document.querySelector('#navigation')
@@ -25,6 +26,7 @@ export function attachNavigation(map) {
  map.getControls().clear()
  map.addControl(new Rotate({target: mapControls, autoHide: false, label: '↑', tipLabel: 'Reset rotation to north'}))
  map.addControl(new Zoom({target: mapControls}))
+ map.addControl(new GeolocateControl({target: mapControls}))
  const attribution = new Attribution({
   target: viewing, collapsible: true, collapsed: true, label: '©', collapseLabel: '©', tipLabel: 'Map credits',
  })

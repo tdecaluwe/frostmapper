@@ -73,6 +73,11 @@ body{font:13px system-ui,sans-serif;color:#20272b}
 #map-controls .ol-control+.ol-control{box-shadow:inset 0 1px #dce3e6}
 #map-controls button{font-size:24px}
 #map-controls .ol-rotate{opacity:1;visibility:visible}
+#map-controls .frost-geolocate[data-status=found] button{color:#15789c}
+#map-controls .frost-geolocate[data-status=error] button{color:#b3261e}
+#map-controls .frost-geolocate[data-status=busy] svg{animation:frost-geolocate-pulse 1s ease-in-out infinite alternate}
+@keyframes frost-geolocate-pulse{to{opacity:.3}}
+@media (prefers-reduced-motion:reduce){#map-controls .frost-geolocate[data-status=busy] svg{animation:none;opacity:.5}}
 body.route-details-open #map-controls{bottom:var(--route-panel-height,310px);padding-bottom:0}
 @media (orientation:landscape){
  #navigation{

@@ -28,6 +28,8 @@ Snow-season estimates are calculated client-side from 20 completed September–A
 
 Tiles fully hidden under a visible, opaque national layer are not requested or drawn; see [hidden tiles](docs/occlusion.md).
 
+The target button below the zoom controls centres the map on your current location (the browser asks for permission on first use), zooms in and marks the position with its accuracy circle. If the current projection cannot show that location, the button turns red and its tooltip says so. `tests/geolocate-browser.cjs` checks it with a simulated position.
+
 The disk button below the zoom controls opens a read-only IndexedDB usage overview by layer. It shows saved payload sizes and item counts, Refresh updates the figures; the separate browser estimate covers all storage on the origin, including database overhead and other caches.
 
 Enable “Norway · Property boundaries” for Kartverket's prerendered cadastral overlay.
