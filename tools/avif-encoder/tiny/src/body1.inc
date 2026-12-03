@@ -25,6 +25,14 @@ typedef struct {
 } enc_t;
 static enc_t E;
 
+// tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
+static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k; } P = {0.20f, 0.42f, 0, 0, 0, 0, 0, 4};
+void tiny_param(const char *name, double v) {
+  if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
+  else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v;
+}
+
 static inline int morton(int x4, int y4) {
   int m = 0;
   for (int i = 0; i < 6; i++) m |= ((x4 >> i & 1) << (2 * i)) | ((y4 >> i & 1) << (2 * i + 1));

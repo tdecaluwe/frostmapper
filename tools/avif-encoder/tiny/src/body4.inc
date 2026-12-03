@@ -1,7 +1,6 @@
 
 // ================================================================ block coding (decision pass)
 static const uint8_t intra_ctx[13] = {0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0};
-static float quant_round = 0.42f;            // rounding offset of the dead-zone quantiser
 
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
@@ -27,7 +26,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   for (int pos = 0; pos < n * n; pos++) {
     float q = (pos == 0 ? dc_q : ac_q) * (shift ? 2.0f : 1.0f);   // 32x32: dequant divides by 2
     float a = coef[pos] < 0 ? -coef[pos] : coef[pos];
-    int l = (int)(a / q + quant_round);
+    int l = (int)(a / q + P.qr);
     lev[pos] = (int16_t)(coef[pos] < 0 ? -l : l);
   }
   for (int c = 0; c < n * n; c++) if (lev[scan[c]]) eob = c + 1;
@@ -148,7 +147,7 @@ static float eval_leaf(int x, int y, int lvl) {
       cand[nc].sad = sad_pred(x, y, n, pred) + (m != DC_PRED) * 0; cand[nc].mode = m; cand[nc].ad = ad; nc++;
     }
   }
-  int K = n >= 32 ? 3 : 4;
+  int K = P.k;
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) memcpy(&save_rec[p][r * n], &E.rec[p][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;

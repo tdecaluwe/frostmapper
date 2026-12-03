@@ -168,6 +168,14 @@ typedef struct {
 } enc_t;
 static enc_t E;
 
+// tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
+static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k; } P = {0.20f, 0.42f, 0, 0, 0, 0, 0, 4};
+void tiny_param(const char *name, double v) {
+  if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
+  else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v;
+}
+
 static inline int morton(int x4, int y4) {
   int m = 0;
   for (int i = 0; i < 6; i++) m |= ((x4 >> i & 1) << (2 * i)) | ((y4 >> i & 1) << (2 * i + 1));
@@ -504,7 +512,6 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
 
 // ================================================================ block coding (decision pass)
 static const uint8_t intra_ctx[13] = {0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0};
-static float quant_round = 0.42f;            // rounding offset of the dead-zone quantiser
 
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
@@ -530,7 +537,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   for (int pos = 0; pos < n * n; pos++) {
     float q = (pos == 0 ? dc_q : ac_q) * (shift ? 2.0f : 1.0f);   // 32x32: dequant divides by 2
     float a = coef[pos] < 0 ? -coef[pos] : coef[pos];
-    int l = (int)(a / q + quant_round);
+    int l = (int)(a / q + P.qr);
     lev[pos] = (int16_t)(coef[pos] < 0 ? -l : l);
   }
   for (int c = 0; c < n * n; c++) if (lev[scan[c]]) eob = c + 1;
@@ -651,7 +658,7 @@ static float eval_leaf(int x, int y, int lvl) {
       cand[nc].sad = sad_pred(x, y, n, pred) + (m != DC_PRED) * 0; cand[nc].mode = m; cand[nc].ad = ad; nc++;
     }
   }
-  int K = n >= 32 ? 3 : 4;
+  int K = P.k;
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) memcpy(&save_rec[p][r * n], &E.rec[p][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
@@ -866,13 +873,13 @@ long tiny_encode_planes(int quality, uint8_t **out) {
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
-  E.lambda = 0.0286f * E.dcq * E.dcq * 0.20f;      // SSE per bit; tuned later
+  E.lambda = 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, def_mode, sizeof E.mc);
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
   seq_header(&o, FW, FH, 0);
-  fhdr_t f = {.qidx = E.qidx};
+  fhdr_t f = {.qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
   bitw_t b = {0};
   frame_header(&b, &f, 0);
   bits_align(&b);

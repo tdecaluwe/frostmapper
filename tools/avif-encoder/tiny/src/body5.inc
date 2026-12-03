@@ -111,13 +111,13 @@ long tiny_encode_planes(int quality, uint8_t **out) {
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
-  E.lambda = 0.0286f * E.dcq * E.dcq * 0.20f;      // SSE per bit; tuned later
+  E.lambda = 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, def_mode, sizeof E.mc);
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
   seq_header(&o, FW, FH, 0);
-  fhdr_t f = {.qidx = E.qidx};
+  fhdr_t f = {.qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
   bitw_t b = {0};
   frame_header(&b, &f, 0);
   bits_align(&b);
