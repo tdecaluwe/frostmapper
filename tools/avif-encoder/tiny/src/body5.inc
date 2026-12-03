@@ -1,0 +1,140 @@
+
+// ================================================================ partition decision
+static uint8_t mi_lvl[MI][MI];
+
+static int part_ctx_dec(int x, int y, int lvl) {
+  int x4 = x >> 2, y4 = y >> 2;
+  int ab = y > 0 && mi_lvl[y4 - 1][x4] < lvl, lf = x > 0 && mi_lvl[y4][x4 - 1] < lvl;
+  return (lvl - 1) * 4 + lf * 2 + ab;
+}
+static void set_lvl(int x, int y, int n, int lvl) {
+  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) mi_lvl[(y >> 2) + r][(x >> 2) + c] = lvl;
+}
+
+static float decide(int x, int y, int lvl) {
+  int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
+  float jn = eval_leaf(x, y, lvl);
+  if (lvl == 0) { E.split[0][idx] = 0; set_lvl(x, y, n, 0); return jn; }
+  int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
+  sink_t k = {0, 0};
+  S(&k, E.mc.partition[pc], 0, nsym);
+  jn += E.lambda * k.cost / 256.0f;
+  // snapshot the NONE result
+  static uint8_t sr[5][3][64 * 64]; static int16_t sq[5][3][64 * 64];
+  for (int p = 0; p < 3; p++) {
+    for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
+    memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
+  }
+  blk_t save_b = E.bl[lvl][idx];
+  uint8_t svs[16][16], svy[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
+  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; }
+  sink_t k2 = {0, 0};
+  S(&k2, E.mc.partition[pc], 3, nsym);
+  float js = E.lambda * k2.cost / 256.0f;
+  int h = n >> 1;
+  set_lvl(x, y, n, lvl - 1);   // children see neighbours at their own level; set by each child
+  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+  if (jn <= js) {
+    E.split[lvl][idx] = 0;
+    for (int p = 0; p < 3; p++) {
+      for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
+      memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2);
+    }
+    E.bl[lvl][idx] = save_b;
+    for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; }
+    set_lvl(x, y, n, lvl);
+    return jn;
+  }
+  E.split[lvl][idx] = 1;
+  return js;
+}
+
+// ================================================================ write pass
+static uint8_t w_lvl[MI][MI], w_skip[MI][MI], w_ymode[MI][MI];
+static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
+
+static void write_block(rc_t *rc, int x, int y, int lvl) {
+  int n = 4 << lvl, lg = lvl + 2, idx = (y / n) * (FW / n) + (x / n), x4 = x >> 2, y4 = y >> 2, u = n >> 2;
+  blk_t *b = &E.bl[lvl][idx];
+  sink_t k = {rc, 0};
+  int sc = (y > 0 ? w_skip[y4 - 1][x4] : 0) + (x > 0 ? w_skip[y4][x4 - 1] : 0);
+  S(&k, E.mc.skip[sc], b->skip, 2);
+  int am = y > 0 ? w_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? w_ymode[y4][x4 - 1] : DC_PRED;
+  S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
+  if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
+  int cfl_ok = n <= 32;
+  S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
+  if (b->uvmode == UV_CFL) {
+    int js = b->cfl_js, su = (js + 1) / 3, sv = (js + 1) % 3;
+    S(&k, E.mc.cfl_sign, js, 8);
+    if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], b->cfl_idx >> 4, 16);
+    if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], b->cfl_idx & 15, 16);
+  }
+  if (!b->skip) {
+    for (int p = 0; p < 3; p++) {
+      const int16_t *lev = qcoef(p, x, y);
+      uint8_t *a = &w_aec[p][x4], *l = &w_lec[p][y4];
+      int dcs = 0;
+      for (int i = 0; i < u; i++) { int sa = a[i] >> 3, sl = l[i] >> 3; dcs += (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0); }
+      int dctx = dcs < 0 ? 1 : dcs == 0 ? 0 : 2;
+      int sctx = 0;
+      if (p > 0) { int aa = 0, ll = 0; for (int i = 0; i < u; i++) { aa |= a[i] != 0; ll |= l[i] != 0; } sctx = 7 + aa + ll; }
+      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : TX_DCT, b->ymode, sctx, dctx);
+      for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
+    }
+  } else {
+    for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
+  }
+  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; }
+}
+
+static void write_tree(rc_t *rc, int x, int y, int lvl) {
+  int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
+  if (lvl == 0) { write_block(rc, x, y, 0); return; }
+  int x4 = x >> 2, y4 = y >> 2;
+  int ab = y > 0 && w_lvl[y4 - 1][x4] < lvl, lf = x > 0 && w_lvl[y4][x4 - 1] < lvl;
+  int pc = (lvl - 1) * 4 + lf * 2 + ab;
+  int sp = E.split[lvl][idx];
+  sink_t k = {rc, 0};
+  S(&k, E.mc.partition[pc], sp ? 3 : 0, lvl == 1 ? 4 : 10);
+  if (!sp) { write_block(rc, x, y, lvl); return; }
+  int h = n >> 1;
+  for (int i = 0; i < 4; i++) write_tree(rc, x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+}
+
+// ================================================================ frame driver
+static const uint8_t *fc_planes;
+
+// Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
+long tiny_encode_planes(int quality, uint8_t **out) {
+  init_costs(); init_transforms();
+  int q = ((100 - quality) * 63 + 50) / 100;
+  E.qidx = quantizer_to_qindex(q);
+  E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
+  E.lambda = 0.0286f * E.dcq * E.dcq * 0.20f;      // SSE per bit; tuned later
+  int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
+  memcpy(&E.mc, def_mode, sizeof E.mc);
+  memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
+  bytes_t o = {0};
+  seq_header(&o, FW, FH, 0);
+  fhdr_t f = {.qidx = E.qidx};
+  bitw_t b = {0};
+  frame_header(&b, &f, 0);
+  bits_align(&b);
+  rc_t rc; rc_init(&rc);
+#ifdef TINY_TRACE
+  trace_f = fopen("/tmp/enc_trace.txt", "w");
+#endif
+  memset(mi_lvl, 0xff, sizeof mi_lvl);
+  for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
+    if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    decide(sx, sy, 4);
+    write_tree(&rc, sx, sy, 4);
+  }
+  uint8_t *tile; size_t tn = rc_done(&rc, &tile);
+  for (size_t i = 0; i < tn; i++) bput(&b.b, tile[i]);
+  obu(&o, 6, b.b.buf, b.b.n);
+  free(b.b.buf); free(tile); free(rc.pre);
+  *out = o.buf;
+  return (long)o.n;
+}

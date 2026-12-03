@@ -7,6 +7,8 @@
 #include "av1/common/entropy.h"
 #include "av1/common/entropymode.h"
 #include "av1/common/quant_common.h"
+#include "av1/common/scan.h"
+#include "av1/common/txb_common.h"
 #include "../src/ctx.h"
 
 #define CP(dst, src) do { _Static_assert(sizeof(dst) == sizeof(src), #dst); memcpy(dst, src, sizeof(dst)); } while (0)
@@ -52,5 +54,16 @@ int main(void) {
   printf("};\nstatic const uint16_t ac_q[256] = {");
   for (int i = 0; i < 256; i++) printf("%s%d,", i % 16 ? "" : "\n", av1_ac_quant_QTX(i, 0, AOM_BITS_8));
   printf("};\n");
+  static const int txs[4] = {TX_4X4, TX_8X8, TX_16X16, TX_32X32};
+  printf("static const uint16_t scan4[16] = {"); for (int i = 0; i < 16; i++) printf("%d,", av1_scan_orders[TX_4X4][DCT_DCT].scan[i]);
+  printf("};\nstatic const uint16_t scan8[64] = {"); for (int i = 0; i < 64; i++) printf("%d,", av1_scan_orders[TX_8X8][DCT_DCT].scan[i]);
+  printf("};\nstatic const uint16_t scan16[256] = {"); for (int i = 0; i < 256; i++) printf("%s%d,", i % 24 ? "" : "\n", av1_scan_orders[TX_16X16][DCT_DCT].scan[i]);
+  printf("};\nstatic const uint16_t scan32[1024] = {"); for (int i = 0; i < 1024; i++) printf("%s%d,", i % 24 ? "" : "\n", av1_scan_orders[TX_32X32][DCT_DCT].scan[i]);
+  printf("};\n");
+  for (int t = 0; t < 4; t++) {
+    int n = 4 << t; printf("static const int8_t nzoff%d[%d] = {", n, n * n);
+    for (int i = 0; i < n * n; i++) printf("%s%d,", i % 32 ? "" : "\n", av1_nz_map_ctx_offset[txs[t]][i]);
+    printf("};\n");
+  }
   return 0;
 }

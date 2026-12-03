@@ -1,0 +1,17 @@
+// Dev CLI: tiny_cli in.rgba quality out.obu [recon.yuv]   (256x256 RGBA; opaque, BT.601 full-range 4:4:4)
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../src/av1.h"
+void tiny_print_gains(void);
+int main(int argc, char **argv) {
+  if (argc < 4) return 1;
+  uint8_t *rgba = malloc(256 * 256 * 4);
+  FILE *f = fopen(argv[1], "rb"); if (fread(rgba, 1, 256 * 256 * 4, f) != 256 * 256 * 4) return 2; fclose(f);
+  uint8_t *out; long n = tiny_encode_rgba(rgba, atoi(argv[2]), &out);
+  f = fopen(argv[3], "wb"); fwrite("\x12\x00", 1, 2, f); fwrite(out, 1, n, f); fclose(f);
+  if (argc > 4) tiny_dump_recon(argv[4]);
+  if (getenv("TINY_GAINS")) tiny_print_gains();
+  printf("%ld bytes\n", n);
+  return 0;
+}
