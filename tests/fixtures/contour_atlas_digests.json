@@ -1,308 +1,308 @@
 {
  "field bumps / default": [
-  "54bead4c00aa2404",
-  "c97dbf38caa7ebb4",
-  "ce18848a9ff73bdc"
+  "a8ced4c25dbe01aa",
+  "af39be76f6438c79",
+  "681835f6e4210170"
  ],
  "field bumps / coarse": [
-  "1f3ee1f295953db2",
-  "43ca30c972f9cfcf",
-  "e15ff86a7460c9b3"
+  "4b54b09a9ccba3af",
+  "c9b11eff8dfe49ac",
+  "1b5341a19b8cca6c"
  ],
  "field bumps / responsive": [
-  "6a0c574fcebe3411",
-  "c028e2272af3cb52",
-  "d8bbc0de92e7c88e",
-  "a8d89715d66b4d6c"
+  "94cfc13bd5a45f79",
+  "81de5170d50f8ebe",
+  "fc8966d215c7f1b5",
+  "a460ae0423fc6de5"
  ],
  "field bumps / fast": [
-  "fab99fcc040885c9",
-  "802673c4b232aa7f",
-  "790555e398333b2b",
-  "a864194fec7e82c7"
+  "7ac2908af1276bb6",
+  "e937e524f8aaa7e6",
+  "e17dc0981ab1b915",
+  "eba7a242e0533b25"
  ],
  "field bumps / progressive": [
-  "29d5f4ab7afdab01",
-  "721d7e6fd2ad836a",
-  "8005dae18930d0de"
+  "8bfb6b3e0a3fb51c",
+  "6ed72a43122e6ff8",
+  "854c2067827ba56b"
  ],
  "field bumps / invisible": [
-  "0df074a72bdc18ad",
-  "92f73668f3651869",
-  "5ee6eacd39e34828"
+  "c5a4dfa16f479764",
+  "5ceb0cf6c022cb60",
+  "c9fc96c4f67445e2"
  ],
  "field bumps / noExtrema": [
-  "bd9335c374186462",
-  "a5c1d2f1cf1a5350",
-  "8d756ef45b342aee"
+  "6c1d9922cf0d9b19",
+  "1402c5e257d161ae",
+  "4c7d198f174d3015"
  ],
  "field bumps / nodes": [
-  "72f7232a56dbb832"
+  "e67a15f165f131b6"
  ],
  "field bumps / vertices": [
-  "3a92651c7f735499",
-  "bdb1c573d4c55a03",
-  "ef43476ba9ff8ae5"
+  "fea58ec181c3c8a3",
+  "015a91e87860e38d",
+  "8c5171ce87fa1210"
  ],
  "field bumps / samples": [
-  "7b7bd267355b40a8",
-  "a167425144853a89",
-  "2d14f574dd2568c6"
+  "b9befe3a2f1f02db",
+  "5bb92b02fb89847c",
+  "fa30035f3c19a3f2"
  ],
  "field bumps / curves": [
-  "d3643c98e9521ad5",
-  "ab904a96dbc3093e",
-  "d9f83c2755c80163"
+  "bacd31190cd7787d",
+  "4c56a9d7ddecfade",
+  "6ac61d1d4cdcd361"
  ],
  "field bumps / continueOnBudget": [
-  "58606b15518cfb94",
-  "6dbf0fc1700de8cd",
-  "17cc5dfe4a0b93ab",
-  "d3e40b3a52cc414a"
+  "3a4efb3a32cfb341",
+  "1061ec014db1fe61",
+  "24961f50c0d8cb1a",
+  "d61612354f8ce678"
  ],
  "field periodic / default": [
-  "dfe41d361785105a",
-  "c3ab5d5167210fe3",
-  "93c8966ac679e680"
+  "dffaf85b53db85f0",
+  "ab1aec293ded1dae",
+  "03192fa28dae68a0"
  ],
  "field periodic / coarse": [
-  "320adbd6e37d2bac",
-  "18639d0c41f30bfc",
-  "dd698021fe78fdca"
+  "dabb325a0b83fc88",
+  "d3b9b0c9556a6f94",
+  "142110febfd12498"
  ],
  "field periodic / responsive": [
-  "6cfac68b68e951aa",
-  "eeebd7a9d73e3a3c",
-  "98423f577a70d62c",
-  "2637c422a0cfb232"
+  "07afe4f0ccca2226",
+  "61c4571486d400ff",
+  "e44736614866ff1d",
+  "5a4d3ccfa597f173"
  ],
  "field periodic / fast": [
-  "6655a806c7c80228",
-  "b159118fe2ff6d39",
-  "cb160ae7a223d93d",
-  "2c4cb629c8ad6a17"
+  "49c510c997393b53",
+  "1221abb19407ce34",
+  "31a51027b6ce2194",
+  "ae22bb835fd60c20"
  ],
  "field periodic / progressive": [
-  "1a493f516cc51b00",
-  "bad85dd1f4031775",
-  "9513108ab282893f"
+  "36b99d94f8d7eb78",
+  "9199f5295b5baada",
+  "8095eba2c29f7b9d"
  ],
  "field periodic / invisible": [
-  "6e89258d9fb393ad",
-  "2215b3eab181b3c1",
-  "278eebbf317d9aff"
+  "8b0a112103232961",
+  "653e881f6b81126d",
+  "0523d003246bcad3"
  ],
  "field periodic / noExtrema": [
-  "005fa3bcfed70fe2",
-  "59ffca942d704748",
-  "5d3b243d5662aad7"
+  "39e1188064502c97",
+  "6a0ef9a2499aeab5",
+  "65860a38a14102f1"
  ],
  "field periodic / nodes": [
-  "dda7b9ce9fee6868"
+  "ef3cd76a4eef46c6"
  ],
  "field periodic / vertices": [
-  "a641fe31de99832d",
-  "5c7fd90cb70576bb",
-  "841593e6f4964c93"
+  "d09ba3bb9061e868",
+  "2f33e46b3a69b4aa",
+  "94b6899683faa84e"
  ],
  "field periodic / samples": [
-  "c88cf933927c37aa"
+  "efee6814512605f3"
  ],
  "field periodic / curves": [
-  "a3e40fbf97f9eeea",
-  "ccad28af0ac10a0d",
-  "f3bb704846187c39"
+  "232719f26091eb9e",
+  "cd50a14795801893",
+  "c1e6fbbc4d748620"
  ],
  "field periodic / continueOnBudget": [
-  "2b4ecc291341d25f",
-  "755a07ccb7e40f8f",
-  "11a7a6d9335d77ef",
-  "143297bba041d097"
+  "1e1b5269a8902b3c",
+  "ca14a4e31f550121",
+  "6a31382233fe916d",
+  "204cbd84e6f1f29e"
  ],
  "field holes / default": [
-  "76aff158dd34c0fa",
-  "d646d2e71e5ecf2e",
-  "9d9a729b27888092"
+  "ceaabacd6c93735f",
+  "8192546a84ce1b5c",
+  "cffc42c5fe7de682"
  ],
  "field holes / coarse": [
-  "fc8cbd1428c4255a",
-  "88ddbe587d751ad0",
-  "0ddf2fc9232fbe7f"
+  "1fc72fc288bb7c5a",
+  "b65bdc6006896ad5",
+  "f366dbd1fe3295e0"
  ],
  "field holes / responsive": [
-  "28cfc5f0900a0966",
-  "bc95fb6fd423263e",
-  "abb2e4f45ef77eae",
-  "1907ec76f8b85249"
+  "2edef25379a3d93d",
+  "c1028067059e5cd4",
+  "8beb15f0fdf573d4",
+  "bcfa7bec9eb9c922"
  ],
  "field holes / fast": [
-  "dad8e69e96bbbdba",
-  "19f2539d70551b2b",
-  "61c24e2f233a022b",
-  "bcd70ef6b475ed1f"
+  "b4e09872ce54bf57",
+  "3055f960552ffe91",
+  "87ca09fad0af5491",
+  "4acd758e6da39755"
  ],
  "field holes / progressive": [
-  "800cff667ceda8ec",
-  "4f7ed1f353839712",
-  "d080dcac35289a41"
+  "4cad4e21a8f9964e",
+  "3f3707ff8b5e625d",
+  "5a7c789de9c6b31b"
  ],
  "field holes / invisible": [
-  "c412757404efcc41",
-  "e35ba1cdc11170e5",
-  "4f7ec1877005d926"
+  "229637dc4f603cfa",
+  "cda6b457b42afd41",
+  "d3edc5bae02e0e76"
  ],
  "field holes / noExtrema": [
-  "fb6b305d36cbce0b",
-  "5cf78ab2fcb45fba",
-  "78d95be723ec3bce"
+  "dfa8020c3327b6d3",
+  "d488054ee02f27f0",
+  "04d63bda528ed6ac"
  ],
  "field holes / nodes": [
-  "49232bd56ae0f9fc"
+  "e8f8e8fa0f9c5bd5"
  ],
  "field holes / vertices": [
-  "fd0f97e5e36f00cb",
-  "f8c1c4c2f7a246f4",
-  "de2d142fb251172d"
+  "687f4b8fc453d06a",
+  "0a17735a045cec87",
+  "120e5ba8fd59ae7d"
  ],
  "field holes / samples": [
-  "047b0665164c29a5"
+  "ede5b6050cf0c0ce"
  ],
  "field holes / curves": [
-  "d4e87316c064384a",
-  "96203675c8621ad8",
-  "6897a79b0cd2b5e6"
+  "334d97f4fda5a278",
+  "27ebe72040ab61ee",
+  "073a3d16b82b6308"
  ],
  "field holes / continueOnBudget": [
-  "92ba89c33890a893",
-  "24ca3ff7d8227cf5",
-  "85ca16a8932377f8",
-  "87386ed21cf19487"
+  "f0662c9eb9ca1465",
+  "4882b5d47337ed7f",
+  "ea773c6f9ca91d94",
+  "b2be01bf4c44923c"
  ],
  "field singular / default": [
-  "eacf722a56061734",
-  "35a13935f6c6f067",
-  "e6dccbb86a70ed8d"
+  "5d9e0c0fc5454d91",
+  "a4df88b43aaf4bbe",
+  "bd17b789fa302cc5"
  ],
  "field singular / coarse": [
-  "927f8e996e84d851",
-  "178355ee2c106c1c",
-  "e9c0a51a7bd4dcc3"
+  "1b077af66fa0326f",
+  "ab2fb53aa408e4f5",
+  "5f649e13d0624fb7"
  ],
  "field singular / responsive": [
-  "0c1b473581d6b062",
-  "f2b4f6340b8a6ba3",
-  "a8ab7971729b3529",
-  "dfc54b0dbd535b88"
+  "a432a03b225c726f",
+  "16a643c80fcb453e",
+  "b782bfa2a7a55337",
+  "9bbd5cff6429b426"
  ],
  "field singular / fast": [
-  "9b2e6f369a19d032",
-  "07cc824c34af8142",
-  "e0b294c4bf23c348",
-  "d0fe7d493cf03678"
+  "ae1873971f8bf674",
+  "9fdee981ba01ac8c",
+  "2eddf2f5db7576cc",
+  "30680183a307cb16"
  ],
  "field singular / progressive": [
-  "0c23a2db96f476be",
-  "12a43bb5ac22e301",
-  "721e631ab4fe3859"
+  "7f5694b5f199237c",
+  "b10f73cdef25b254",
+  "55f0fc248b974f33"
  ],
  "field singular / invisible": [
-  "84db001480725dc7",
-  "b479cd5c99435331",
-  "f17ccb6f6c840328"
+  "649c5e6d2bcd17bf",
+  "2b3ea2308d3774e6",
+  "4840bc473e987db6"
  ],
  "field singular / noExtrema": [
-  "535e6b69412f0763",
-  "521e42674e1ca9b9",
-  "3c390503a8a1b2f3"
+  "a76f93b20ba0a598",
+  "3f7270cd98bf8fcf",
+  "382463b435be42b1"
  ],
  "field singular / nodes": [
-  "ef8a4f44dcc1bcab"
+  "0d64829758b7d070"
  ],
  "field singular / vertices": [
-  "5673b108dbdcd865",
-  "ce6ffd06b69c88c8",
-  "e9a1d8e3afbc3fd0"
+  "48fd509c39b772fb",
+  "3db11ba864d2508c",
+  "9fa69a50b6cea29b"
  ],
  "field singular / samples": [
-  "63e91807cbcb9351",
-  "195e78af4f2fb3cf"
+  "f21f5150c5e58a8e",
+  "3eff01a952fc5e8e"
  ],
  "field singular / curves": [
-  "ed24fdbf73fe903d",
-  "073ceb14b840a1be",
-  "643c93604c9d8392"
+  "b0d90491c767d72f",
+  "e6c521b90d7b5a24",
+  "989ba68474376f35"
  ],
  "field singular / continueOnBudget": [
-  "271de1c3a23dbbf9",
-  "b64dec74e17e602e",
-  "c74a47345a9abac0",
-  "6b5c0aedf3e953c4"
+  "4aeb6feb78cb0068",
+  "721a55b76617aa13",
+  "2e469e8b970f6c82",
+  "8cd660957330418c"
  ],
  "field throwing / default": [
-  "480a16e4d7829ebc",
-  "5201bcb9bc425203",
-  "fb45815d44007ee1"
+  "9c4ac285dba22312",
+  "b3dadf2c2f4b5be9",
+  "4214c6f0ed56a87d"
  ],
  "field throwing / coarse": [
-  "0bf79c1f238a3450",
-  "6d3aeac29213ba08",
-  "cf2d32226f0f325b"
+  "8d4b97ab38af222a",
+  "f2dccb983c57daa6",
+  "aea299f43a42540d"
  ],
  "field throwing / responsive": [
-  "5387d559944abcdc",
-  "27668936c583f457",
-  "787d0454de185f16",
-  "e219c36db0617d09"
+  "818967da6b6aa84c",
+  "883e4edc33f78a6a",
+  "9591115aea59d35c",
+  "9f98b21b174af8c3"
  ],
  "field throwing / fast": [
-  "25b0f89cad11cb37",
-  "23dd9af124c2709f",
-  "8cd48d5cc4ceb9a7",
-  "fe735866f6f2ce64"
+  "eeb4048d7cfab787",
+  "a1a2e59bf85af13e",
+  "e09eda2940f12881",
+  "500b68b5a4711c07"
  ],
  "field throwing / progressive": [
-  "2075b88e09fc9b1b",
-  "6ed60fb27518b722",
-  "9a54eb1d3e6adb03"
+  "5b48cf290a6ba4a3",
+  "064d3064875fd998",
+  "c905728900e9be77"
  ],
  "field throwing / invisible": [
-  "a407f366734880ee",
-  "3edaa1c422ff8707",
-  "01659e4a7f431401"
+  "b7518b0ebf641379",
+  "5b1cf5328b211a33",
+  "173909d05a6af032"
  ],
  "field throwing / noExtrema": [
-  "140dd5fd51d5e60e",
-  "0685a06c027f4478",
-  "36cd409944be9c36"
+  "8d2b514dc4b5bcef",
+  "f6908ba29ea8d1d1",
+  "ebc5d7de458c7d19"
  ],
  "field throwing / nodes": [
-  "9280776fa62f88c7"
+  "fc4a5e95a9c47be7"
  ],
  "field throwing / vertices": [
-  "05ba606b3667fdca",
-  "516366214dc4c9ef",
-  "b1740149e1531be1"
+  "cdf7aad173c4512b",
+  "74f68e60ce2bdfe4",
+  "d6ed9eceadc454cb"
  ],
  "field throwing / samples": [
-  "4e9bda652b479250",
-  "931b84a2e7956a72",
-  "0fbf018f2c31969a"
+  "1d107be4e00768d8",
+  "53b5300d18a98acb",
+  "d57791506f9efbe5"
  ],
  "field throwing / curves": [
-  "cdaeea587463386a",
-  "992e74941ee8648c",
-  "fc5bc6ab12296b83"
+  "85c86b93d6f630e3",
+  "3417b0b07edb1002",
+  "9383235a58d8c73c"
  ],
  "field throwing / continueOnBudget": [
-  "df23169d7f8fcb43",
-  "2b776df93952f4ea",
-  "b8558ed0ad01dcf6",
-  "51f644fed313d9f1"
+  "60e520882a105458",
+  "43b52b7b2b30e1c5",
+  "41cc8baada01cb6c",
+  "0a7f4e2909c54991"
  ],
  "invalid {\"tolerance\":0}": [
   "error: Invalid logarithmic ladder"
  ],
- "invalid {\"cacheSize\":100}": [
+ "invalid {\"cacheSize\":8}": [
   "error: Invalid workspace capacity"
  ],
  "invalid {\"steps\":1.5}": [
@@ -318,33 +318,33 @@
   "error: Invalid refinement schedule"
  ],
  "distortion EPSG:3035>EPSG:3857": [
-  "613a25313255b2ce",
-  "9afe3475eaddb1b5",
-  "8b93e7a23a914bfd"
+  "88845361240601f1",
+  "c9de0b96b747c3b5",
+  "3507bd8809fb1e94"
  ],
  "distortion EPSG:3031>ground": [
-  "e3450e5f364467ed",
-  "bb77ef625d2e2e3c",
-  "761bd4d0cc8912b2"
+  "61711d905ba898d1",
+  "7ac0227e761c7311",
+  "4f0e1c3708aefc1e"
  ],
  "distortion EPSG:3857>EPSG:3035@source": [
-  "94bc595c789fa7d6",
-  "a80e53a73ad20c60",
-  "4a4367009b073a59"
+  "3c46651a4f4c8a24",
+  "dce40546b7d23110",
+  "8a6506a4de13707f"
  ],
  "distortion EPSG:3031>EPSG:3857@source": [
-  "b9ce964f01052f65",
-  "48e7fea7e55ff51d",
-  "c00c0fc5ca2ae9aa"
+  "deacfd266d33899c",
+  "230b808b2d1577ea",
+  "32ef399fd247ad0d"
  ],
  "distortion EPSG:3857>ground": [
-  "bba2f18b360c0fb1",
-  "ba9596dcd9d70940",
-  "24741daf28956b4a"
+  "638410f97b17346b",
+  "b151d1958275bb9e",
+  "666e2beb3dad7658"
  ],
  "distortion FROST:TRIPTYCHIAL>EPSG:3857": [
-  "7ff5e5835b3e521a",
-  "db41f87f85769dac",
-  "186a942d1346d351"
+  "c048f479103f3290",
+  "a3728dc9e39efe32",
+  "295b745d3c28ed0f"
  ]
 }

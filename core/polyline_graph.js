@@ -1,5 +1,12 @@
-import {PairHash} from './pair_hash.js'
 import {CapacityError, TopologyError} from './errors.js'
+
+// The hash of a vertex's key pair (numbers up to 2^53: both 32-bit halves of
+// each), for the vertex table's slots.
+const pointHash = (a, b) => {
+  let h = Math.imul(a | 0, 73856093) ^ Math.imul((a / 4294967296) | 0, 83492791) ^ Math.imul(b | 0, 19349663) ^ Math.imul((b / 4294967296) | 0, 2654435761)
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b)
+  return (h ^ (h >>> 16)) >>> 0
+}
 
 /**
  * A graph in which every vertex has at most two neighbours, so that it is a
@@ -46,7 +53,7 @@ export class PolylineGraph {
   /** The vertex of a key pair (in either order), or -1. */
   find(ka, kb) {
     if (ka > kb) [ka, kb] = [kb, ka]
-    let slot = PairHash.of(ka, kb) & (this.tableSize - 1)
+    let slot = pointHash(ka, kb) & (this.tableSize - 1)
     while (this.ids[slot]) {
       if (this.keyA[slot] === ka && this.keyB[slot] === kb) return this.ids[slot] - 1
       slot = (slot + 1) & (this.tableSize - 1)
@@ -57,7 +64,7 @@ export class PolylineGraph {
   /** The vertex of a key pair, added at (x, y) if new; `boundary` marks it. */
   add(ka, kb, x, y, boundary = false) {
     if (ka > kb) [ka, kb] = [kb, ka]
-    let slot = PairHash.of(ka, kb) & (this.tableSize - 1)
+    let slot = pointHash(ka, kb) & (this.tableSize - 1)
     while (this.ids[slot]) {
       if (this.keyA[slot] === ka && this.keyB[slot] === kb) return this.ids[slot] - 1
       slot = (slot + 1) & (this.tableSize - 1)

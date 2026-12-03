@@ -47,7 +47,7 @@ const options = {
   curves: {maxOutputCurves: 40, maxExtremumSeeds: 2, minZoom: -6, maxZoom: 6},
   continueOnBudget: {preset: 'responsive', preview: {sampleBudget: 2000}, minZoom: -6, maxZoom: 6},
 }
-const invalid = [{tolerance: 0}, {cacheSize: 100}, {steps: 1.5}, {preset: 'other'}, {maxPathVertices: 9999}, {passes: [{maxDepth: 30, minimumDepth: 0, boundaryDepth: 0}]}]
+const invalid = [{tolerance: 0}, {cacheSize: 8}, {steps: 1.5}, {preset: 'other'}, {maxPathVertices: 9999}, {passes: [{maxDepth: 30, minimumDepth: 0, boundaryDepth: 0}]}]
 const pairs = ['EPSG:3035>EPSG:3857', 'EPSG:3031>ground', 'EPSG:3857>EPSG:3035@source', 'EPSG:3031>EPSG:3857@source', 'EPSG:3857>ground', ...(process.env.PAIRS?.split(',') ?? [])]
 if (update && !pairs.includes('FROST:TRIPTYCHIAL>EPSG:3857')) pairs.push('FROST:TRIPTYCHIAL>EPSG:3857')
 

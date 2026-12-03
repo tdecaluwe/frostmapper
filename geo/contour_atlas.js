@@ -2,7 +2,6 @@ import {Serializable} from '../core/serializable.js'
 import {QuadtreeMesh} from '../core/quadtree_mesh.js'
 import {PolylineGraph} from '../core/polyline_graph.js'
 import {BezierPath} from '../core/bezier_path.js'
-import {PairHash} from '../core/pair_hash.js'
 import {InlineExecutor} from '../core/inline_executor.js'
 import {CapacityError, TopologyError} from '../core/errors.js'
 import {ContourBudgetError, ContourPassBudgetError} from './errors.js'
@@ -271,9 +270,9 @@ class FieldContourBuilder {
 
   // The field, and its grid value cache.
   #sample
-  #cacheKeys
-  #cacheValues
-  #cacheMask
+  // Grid values by key, evicted first in, first out beyond #cacheSize.
+  #cache = new Map()
+  #cacheSize
   #passSamples = 0
   #passLimit = Infinity
   #componentStart = null
@@ -302,7 +301,7 @@ class FieldContourBuilder {
       executor = new InlineExecutor(), context = null,
       extent = field.extent ?? [0, 0, 1, 1], steps = 4, minZoom = -Infinity, maxZoom = Infinity, periodicX = field.periodicX ?? false,
       preset = 'balanced', preview, coarse, medium, passes = FieldContourBuilder.passes({preset, steps, preview, coarse, medium}),
-      maxNodes = 65533, cacheSize = 32768, maxVertices = 4096, rootIterations = 56, extrema = true, maxPathVertices = Math.min(2048, maxVertices),
+      maxNodes = 65533, cacheSize = 65536, maxVertices = 4096, rootIterations = 56, extrema = true, maxPathVertices = Math.min(2048, maxVertices),
       highestZoom = 20, tolerance = .01, maxSamplesPerPass = 4000000, maxSamplesPerComponent = 100000, maxOutputCurves = 65536,
       maxExtremumSeeds = 512, maxLevels = 4096, minScale = null, minPatchPixels = 10, visibility = field.visibility ?? {},
     } = options
@@ -328,16 +327,14 @@ class FieldContourBuilder {
     this.N = 2 ** (Math.max(...passes.map(p => p.maxDepth)) + 1)
     this.stats = {samples: 0, cacheHits: 0, nodes: 1, workspaceBytes: 0}
     this.#sample = sample
-    this.#cacheKeys = new Float64Array(cacheSize).fill(-1)
-    this.#cacheValues = new Float64Array(cacheSize)
-    this.#cacheMask = cacheSize - 1
+    this.#cacheSize = cacheSize
     this.#mesh = new QuadtreeMesh({N: this.N, periodicX: this.periodicX, maxNodes, maxSeeds: maxExtremumSeeds})
     this.#graph = new PolylineGraph(maxVertices)
     if (this.visibility.enabled) {
       this.#brackets = new Float64Array(maxVertices * 6)
       this.#refined = new Uint8Array(maxVertices)
     }
-    this.stats.workspaceBytes = this.#cacheKeys.byteLength + this.#cacheValues.byteLength + this.#mesh.byteLength + this.#graph.byteLength
+    this.stats.workspaceBytes = this.#mesh.byteLength + this.#graph.byteLength
       + (this.#brackets?.byteLength || 0) + (this.#refined?.byteLength || 0)
     this.#executor = executor
     if (field instanceof AbstractField) {
@@ -354,7 +351,7 @@ class FieldContourBuilder {
   static #validate({extent, tolerance, steps, minZoom, maxZoom, maxNodes, maxVertices, cacheSize, rootIterations, passes, maxPathVertices, limits}) {
     if (extent.length !== 4 || !extent.every(finite) || !(extent[2] > extent[0] && extent[3] > extent[1])) throw Error('Invalid field or extent')
     if (!finite(tolerance) || tolerance <= 0 || !Number.isInteger(steps) || steps < 1 || !finite(minZoom) || !finite(maxZoom) || minZoom > maxZoom) throw Error('Invalid logarithmic ladder')
-    if (!Number.isInteger(maxNodes) || maxNodes < 5 || !Number.isInteger(maxVertices) || maxVertices < 16 || !Number.isInteger(cacheSize) || cacheSize < 16 || (cacheSize & (cacheSize - 1))) throw Error('Invalid workspace capacity')
+    if (!Number.isInteger(maxNodes) || maxNodes < 5 || !Number.isInteger(maxVertices) || maxVertices < 16 || !Number.isInteger(cacheSize) || cacheSize < 16) throw Error('Invalid workspace capacity')
     if (!Number.isInteger(rootIterations) || rootIterations < 0 || rootIterations > 64 || !passes.length || passes.some(p => !Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 25
       || !Number.isInteger(p.minimumDepth) || p.minimumDepth < 0 || p.minimumDepth > p.maxDepth || !Number.isInteger(p.boundaryDepth) || p.boundaryDepth < 0 || p.boundaryDepth > p.maxDepth
       || !((p.tolerance ?? (p.toleranceMultiplier ?? 1)) > 0) || !finite(p.tolerance ?? (p.toleranceMultiplier ?? 1)))) throw Error('Invalid refinement schedule')
@@ -669,15 +666,17 @@ class FieldContourBuilder {
   // The field at grid point (x, y), cached.
   #value(x, y) {
     if (this.periodicX) x = ((x % this.N) + this.N) % this.N
-    const key = y * (this.N + 1) + x, slot = PairHash.of(x, y) & this.#cacheMask
-    if (this.#cacheKeys[slot] === key) {
+    const key = y * (this.N + 1) + x, cache = this.#cache
+    const hit = cache.get(key)
+    if (hit !== undefined) {
       this.stats.cacheHits++
-      return this.#cacheValues[slot]
+      return hit
     }
     const e = this.extent, v = this.#evaluate([e[0] + x / this.N * (e[2] - e[0]), e[1] + y / this.N * (e[3] - e[1])])
-    this.#cacheKeys[slot] = key
-    this.#cacheValues[slot] = finite(v) ? v : NaN
-    return this.#cacheValues[slot]
+    if (cache.size >= this.#cacheSize) cache.delete(cache.keys().next().value)
+    const value = finite(v) ? v : NaN
+    cache.set(key, value)
+    return value
   }
 
   // The field at normalized point (x, y), uncached.
@@ -1327,8 +1326,7 @@ class FieldContourBuilder {
   // --- Lifetime ---------------------------------------------------------
 
   #release() {
-    this.#cacheKeys = null
-    this.#cacheValues = null
+    this.#cache.clear()
     this.#sample = null
     this.#mesh.release()
     this.#graph.release()

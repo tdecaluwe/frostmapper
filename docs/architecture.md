@@ -86,7 +86,7 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `BezierPath` | A continuous chain of cubic Bézier curves, its points flat and shared at the joins (3n + 1 points); one cubic is a path of length 1. Closed when its last point is its first. |
 | `Serializable` | Mixin: tagged plain data (`toData`, `fromData`, `TYPE`, `VERSION`, `READS`). |
 | `AbstractField` | The base of scalar fields over a plane (`at`, `extent`, `periodicX`, `visibility`); its `toData()` names the derived class's module, so `AbstractField.revive(data, context)` rebuilds any field on another worker. |
-| `PairHash`, `TokenBucket` | A pair hash for open addressing; a rate limiter. |
+| `TokenBucket` | A rate limiter. |
 | `InlineExecutor` | Runs tasks in-process; documents the executor interface. |
 
 ## Geo (`geo/`)
