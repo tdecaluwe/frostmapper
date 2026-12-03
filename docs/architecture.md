@@ -37,7 +37,7 @@ no import map.
 - **No stray helper functions.** A helper belongs to the class that owns its concern,
   as a static method if it needs no instance. Module-level functions that are not
   exported (private helpers) are fine.
-- **Constants are statics** of the class they belong to (`AtlasDefinition.VERSION`).
+- **Constants are statics** of the class they belong to (`DistortionField.GROUND`).
 - **No module-level mutable state.** State lives on an instance, owned by whoever
   creates it.
 - **No side effects on import.** Patches and registrations are explicit calls
@@ -96,8 +96,8 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `ContourAtlas` | An atlas and its queries (format 4: each path's `points` a `BezierPath`; whether a loop wraps the seam is the atlas's `closed`/`periodic`); factory `fromField` (an async generator, one atlas per stage) of any field; an `AbstractField` is also built on a remote executor and spread over its workers. Knows nothing of projections. `Serializable`. |
 | `FieldContourBuilder` (private) | The whole contouring algorithm: stages and budgets, field sampling and its cache, mesh refinement and extremum search, marching triangles into a `PolylineGraph`, curve fitting, validation, orientation, and spreading levels over an executor. |
 | `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
-| `DistortionField` | An `AbstractField`: how many zoom levels a tile source is from a view at each point of the source, target or ground plane, from transforms only (`areaScale`: the finite-difference area scale of any map); its data is the projection codes and their definitions. |
-| `AtlasDefinition`, `Wgs84` | Projection definitions and the atlas cache version; the ellipsoid. |
+| `DistortionField` | An `AbstractField`: how many zoom levels a tile source is from a view at each point of the source, target or ground plane, from transforms only (`areaScale`: the finite-difference area scale of any map); its data is the projection codes and their definitions (geographic coordinates and `GROUND`, the ellipsoid as a source, are built in). |
+| `Wgs84` | The ellipsoid. |
 
 The builder is the configuration the app used of the engines it replaced (the adaptive
 implicit curve fitter); their research options were not ported, and the engines are

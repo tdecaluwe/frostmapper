@@ -1,7 +1,10 @@
 import {AbstractField} from '../core/abstract_field.js'
-import {AtlasDefinition} from './atlas_definition.js'
 import {Wgs84} from './wgs84.js'
 
+// Definitions the caller need not supply: geographic coordinates, and the
+// ellipsoid as a side (ground).
+const BUILT_IN = {'EPSG:4326': '+proj=longlat +datum=WGS84 +no_defs', ground: 'ground:wgs84-ecef-area'}
+const definition = (strings, code) => strings[code] ?? BUILT_IN[code]
 const finite = q => q !== null && q.every(Number.isFinite)
 const inside = (p, extent, periodic) => !extent || p[1] >= extent[1] && p[1] <= extent[3] && (periodic || p[0] >= extent[0] && p[0] <= extent[2])
 const width = projection => { const e = projection.getExtent(); return projection.canWrapX() && e ? e[2] - e[0] : 0 }
@@ -45,7 +48,7 @@ const area = (u, v) => u.length === 2
  *
  * Projections are any objects with getExtent(), canWrapX() and getCode()
  * (OpenLayers projections qualify); `source` may also be
- * AtlasDefinition.GROUND. `transforms(from, to)` returns a transform
+ * DistortionField.GROUND. `transforms(from, to)` returns a transform
  * function (point, output, dimension) → point (OpenLayers' getTransform
  * qualifies); 'EPSG:4326' must be accepted as geographic coordinates.
  */
@@ -53,6 +56,8 @@ export class DistortionField extends AbstractField {
   static MODULE = import.meta.url
   static TYPE = 'distortion-field'
   static VERSION = 1
+  /** The ellipsoid as the source side: a field of ground scale. */
+  static GROUND = 'ground'
   /** Within this many degrees of a pole the lon/lat chart degenerates. */
   static POLAR = .1
 
@@ -61,7 +66,7 @@ export class DistortionField extends AbstractField {
 
   /**
    * @param target the view projection
-   * @param source the tile source projection, or AtlasDefinition.GROUND
+   * @param source the tile source projection, or DistortionField.GROUND
    * @param options.coordinate 'target' or 'source': the plane (ground: always target)
    * @param options.transforms (from, to) → transform function
    * @param options.definitions PROJ strings by code: the field's identity (toData)
@@ -70,12 +75,12 @@ export class DistortionField extends AbstractField {
   constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null} = {}) {
     super()
     if (typeof transforms !== 'function') throw Error('DistortionField requires a transforms(from, to) function')
-    const ground = source === AtlasDefinition.GROUND || source?.getCode?.() === AtlasDefinition.GROUND
+    const ground = source === DistortionField.GROUND || source?.getCode?.() === DistortionField.GROUND
     if (ground) coordinate = 'target'
     const plane = coordinate === 'source' ? source : target, extent = plane.getExtent(), periodic = plane.canWrapX()
     if (!extent) throw Error('Contour coordinate projection requires a finite extent')
     this.target = target.getCode()
-    this.source = ground ? AtlasDefinition.GROUND : source.getCode()
+    this.source = ground ? DistortionField.GROUND : source.getCode()
     this.coordinate = coordinate
     this.extent = extent
     this.periodicX = periodic
@@ -232,7 +237,7 @@ export class DistortionField extends AbstractField {
   }
 
   serialize() {
-    const targetDefinition = AtlasDefinition.of(this.#definitions, this.target), sourceDefinition = AtlasDefinition.of(this.#definitions, this.source)
+    const targetDefinition = definition(this.#definitions, this.target), sourceDefinition = definition(this.#definitions, this.source)
     if (!targetDefinition || !sourceDefinition) throw Error('Unsupported contour projection')
     return {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
   }
@@ -243,10 +248,10 @@ export class DistortionField extends AbstractField {
    * must define both projections as the data does.
    */
   static deserialize(data, {projection, transforms, definitions = {}} = {}) {
-    if (AtlasDefinition.of(definitions, data.target) !== data.targetDefinition || AtlasDefinition.of(definitions, data.source) !== data.sourceDefinition) {
+    if (definition(definitions, data.target) !== data.targetDefinition || definition(definitions, data.source) !== data.sourceDefinition) {
       throw Error('Projection definition changed while preparing the atlas')
     }
-    const source = data.source === AtlasDefinition.GROUND ? AtlasDefinition.GROUND : projection(data.source)
+    const source = data.source === DistortionField.GROUND ? DistortionField.GROUND : projection(data.source)
     return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions})
   }
 }

@@ -8,7 +8,6 @@ import {PROJECTION_STRINGS} from '../../src/map/projections/index.js'
 import {get, getTransform} from 'ol/proj.js'
 import {AbstractField} from '../../core/abstract_field.js'
 import {DistortionField} from '../../geo/distortion_field.js'
-import {AtlasDefinition} from '../../geo/atlas_definition.js'
 import {Wgs84} from '../../geo/wgs84.js'
 
 const views = ['EPSG:3857', 'EPSG:3031', 'EPSG:3035', 'FROST:TRIPTYCHIAL'], sources = ['EPSG:3857', 'EPSG:3031', 'EPSG:3035']
@@ -53,7 +52,7 @@ for (const t of views) for (const s of sources) {
 }
 assert.ok(compared > 10000, `${compared} points compared`)
 for (const t of views) {
-  const T = get(t), e = T.getExtent(), ground = new DistortionField(T, AtlasDefinition.GROUND, {transforms: getTransform}), lonLat = getTransform(T, 'EPSG:4326')
+  const T = get(t), e = T.getExtent(), ground = new DistortionField(T, DistortionField.GROUND, {transforms: getTransform}), lonLat = getTransform(T, 'EPSG:4326')
   let n = 0, max = 0
   for (let i = 0; i < 1500; i++) {
     const p = point(e), v = ground.at(p)
@@ -69,8 +68,8 @@ for (const t of views) {
 
 // Its data rebuilds the same field from a context's projections.
 const context = {projection: get, transforms: getTransform, definitions: PROJECTION_STRINGS}
-for (const [t, s, coordinate] of [['FROST:TRIPTYCHIAL', 'EPSG:3857', 'target'], ['EPSG:3857', 'EPSG:3035', 'source'], ['EPSG:3031', AtlasDefinition.GROUND, 'source']]) {
-  const field = new DistortionField(get(t), s === AtlasDefinition.GROUND ? s : get(s), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS})
+for (const [t, s, coordinate] of [['FROST:TRIPTYCHIAL', 'EPSG:3857', 'target'], ['EPSG:3857', 'EPSG:3035', 'source'], ['EPSG:3031', DistortionField.GROUND, 'source']]) {
+  const field = new DistortionField(get(t), s === DistortionField.GROUND ? s : get(s), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS})
   const data = field.toData(), copy = await AbstractField.revive(structuredClone(data), context)
   assert.ok(copy instanceof DistortionField)
   assert.deepEqual(copy.toData(), data)
@@ -78,7 +77,7 @@ for (const [t, s, coordinate] of [['FROST:TRIPTYCHIAL', 'EPSG:3857', 'target'], 
   for (let i = 0; i < 200; i++) { const p = point(field.extent); assert.equal(copy.at(p), field.at(p)) }
 }
 // Ground fields are always in target coordinates.
-assert.equal(new DistortionField(get('EPSG:3031'), AtlasDefinition.GROUND, {coordinate: 'source', transforms: getTransform}).coordinate, 'target')
+assert.equal(new DistortionField(get('EPSG:3031'), DistortionField.GROUND, {coordinate: 'source', transforms: getTransform}).coordinate, 'target')
 // Changed definitions are refused; so are projections without one.
 const data = new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms: getTransform, definitions: PROJECTION_STRINGS}).toData()
 assert.throws(() => DistortionField.fromData(data, {...context, definitions: {...PROJECTION_STRINGS, 'EPSG:3035': '+proj=other'}}), /definition changed/)
