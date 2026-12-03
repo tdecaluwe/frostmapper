@@ -5,8 +5,8 @@
 #   tools/avif-encoder/build.sh native     # also build the native benchmark CLI
 #
 # Pinned: emsdk 4.0.10 (emscripten 4.0.10), libaom 3.15.3 (BSD-2-Clause, sha256 below).
-# Outputs: dist/fmavif-full.wasm (unsplit) and, when a profile exists
-# (src/fmavif.prof, made by profile_split.sh), dist/fmavif.wasm (primary).
+# Outputs: $B/fmavif-full.wasm (unsplit intermediate; profile_split.sh turns it into
+# the shipped dist/fmavif.wasm).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -56,8 +56,8 @@ SRC="$HERE/src"
 LINK=(--no-entry -sSTANDALONE_WASM -sFILESYSTEM=0 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=16MB -sSTACK_SIZE=1MB
       -sEXPORTED_FUNCTIONS=_fm_alloc,_fm_dealloc,_fm_encode,_fm_result,_fm_release)
 emcc -Oz -msimd128 -mfpu=neon -sSUPPORT_LONGJMP=0 -I "libaom-$AOM_VERSION" -I wasm \
-  "$SRC/fmavif.c" "$SRC/wasm_api.c" wasm/libaom.a -o "$HERE/dist/fmavif-full.wasm" "${LINK[@]}" -Wl,-Map,"$B/fmavif-full.map"
-ls -l "$HERE/dist/fmavif-full.wasm"
+  "$SRC/fmavif.c" "$SRC/wasm_api.c" wasm/libaom.a -o "$B/fmavif-full.wasm" "${LINK[@]}" -Wl,-Map,"$B/fmavif-full.map"
+ls -l "$B/fmavif-full.wasm"
 
 if [ "${1:-}" = native ]; then
   cmake -S "libaom-$AOM_VERSION" -B native -G Ninja -DCMAKE_BUILD_TYPE=Release \

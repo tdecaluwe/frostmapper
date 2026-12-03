@@ -8,11 +8,14 @@ writer (about 150 lines of C: `ftyp`, `meta` with `hdlr`/`pitm`/`iloc`/`iinf`/`i
 
 ```js
 import {createEncoder} from './src/fmavif.js'
-const enc = await createEncoder(new URL('dist/fmavif.wasm', import.meta.url),
-                                {full: new URL('dist/fmavif-full.wasm', import.meta.url)})
+const enc = await createEncoder(new URL('dist/fmavif.wasm', import.meta.url))
 const avif = await enc.encodeTile(imageData.data, {...PRESETS.kartverket, originalBytes: 37000})
 // Uint8Array, or null = "keep the original file" (AVIF not small enough, see keepRatio)
 ```
+
+The only options are `quality`, `alphaQuality`, `keepRatio` (+ `originalBytes`) and `width`/`height`.
+Everything else (speed 7, screen tuning, PSNR tuning, CDEF, 4:4:4, BT.601) is fixed in the module:
+the size cuts below remove code and tables for all other settings, so those options no longer exist.
 
 `src/worker.js` wraps this for a Web Worker (`{type:'encode', rgba, preset, originalBytes}` →
 `{avif, ms}`); `src/presets.js` holds the per-layer settings.
@@ -57,8 +60,8 @@ bytes (`results/sweep-*.txt`, `results/combo/*.txt`). Baseline = the avifenc lin
   stray 0.0146 → 0.0099) and `tune=psnr` instead of libavif's default SSIM (Kartverket line ΔE
   1.84 → 1.66). Together: ringing 0.119, line ΔE 1.66, same bytes, same speed. That is the shipped preset.
 * Speed 6 on top gives ringing 0.071 / stray 0.0036 (Chromium, Kartverket: ringing 0.074, line ΔE 1.44,
-  22.4%) but takes 2.6× the time: **117 ms median, 205 ms p90**, over the targets. Available as
-  `PRESETS.clean`, served by the full module. Speed 5 is ~5× slower.
+  22.4%) but takes 2.6× the time: **117 ms median, 205 ms p90**, over the targets. It was offered as a `clean`
+  preset; that was dropped together with the other options when the module was cut down (speed 5 is ~5× slower).
 * Sharpness 1–3 and quant matrices were worse or neutral.
 
 ### Crop sheets
@@ -87,7 +90,6 @@ softer than the JPEG and visibly has less mosquito noise around text.
 |---|---|---|---|
 | `dist/fmavif.wasm` (lean module) | 1.39 MB | **420 KB** | 344 KB |
 | JS glue (`fmavif.js`, `worker.js`, `presets.js`) | 9 KB | 3.6 KB | |
-| `dist/fmavif-full.wasm` (fallback, fetched only for other options) | 2.60 MB | 937 KB | 761 KB |
 
 Lean module = code 281 KB gz + data 130 KB gz. How it got there (all steps verified byte-identical
 to the unmodified build on the 520-tile corpus, which is the acceptance test for every step):
@@ -105,23 +107,35 @@ to the unmodified build on the 520-tile corpus, which is the acceptance test for
    untested path would otherwise produce an undecodable stream. For the NN tables the worst case is a
    different, still valid, encode.
 
-**Consequence:** the lean module is only valid for speed 7 with screen tuning (the presets). `fmavif.js`
-routes every other option set (speed ≠ 7, no screen tuning, IntraBC, palette, sharpness, delta-q, AQ) to
-the unmodified full module, loaded on first use; a lean call that reaches a split-out function throws
-internally and is retried on the full module (tested). The loader sends `PRESETS.clean` (speed 6) there.
+**Consequence:** the module is valid only for the shipped configuration. The unmodified build
+(`fmavif-full.wasm`, 2.60 MB / 937 KB gz) is just a build intermediate in the work directory, not shipped; the
+options that needed it (speed, tuning, IntraBC, palette, sharpness, delta-q, AQ, subsampling, matrix, `ctl`) are
+gone from the JS API and from `fm_encode`. They still exist in the native research CLI (`src/cli.c`,
+`fmavif_params`), which the sweeps use. A call that reaches a split-out function traps with an error
+(it never happened on the 520 tiles).
 
 Tried and rejected: `-O3` (bigger, slower), `wasm-opt` on top of emcc (nothing), full LTO (−2%),
 `CONFIG_REALTIME_ONLY` (smaller, but changes all-intra behaviour: files 36% larger), zeroing whole
 source files (breaks pointer tables), zeroing entropy/scan tables (fails by design, see above).
-What is left: code 281 KB gz (libaom's transform code ≈ 275 KB raw, encoder core, partition search),
-data 130 KB gz (CDF defaults, scan orders, remaining tables). Getting under 400 KB total would need
-~25 KB more; candidates not tried: a narrower transform set (changes output), dropping `film_grain`
-and `restoration` code paths with source patches, or a purpose-built intra encoder.
+
+**Second round of cuts (target 200 KB gz was asked for; not reached, 420 KB is the floor of this approach):**
+* Turning off 22 libaom tool switches at runtime (restoration, 64-pt transforms, rect transforms, filter-intra,
+  CfL, smooth/paeth, directional, edge filter, angle delta, DCT-only, reduced tx set, partition shapes, …)
+  and re-profiling: at most −2.5 KB gz (`directional-off`), because the code stays linked and the profile
+  already excluded what was never executed (`results/tools/`, `bench/lean_size.mjs`). Not worth the quality risk.
+* Generic (non-NEON) libaom build: lean module 367 KB gz, but 98 ms median per tile, so it misses the speed target.
+* Stubbing executed-but-irrelevant functions (`bench/stub_search.py`): a first 46-function group saved
+  31 KB gz but changed one rare tile, so every stub has to be proven on the whole corpus. The automated
+  search (about 3 h per pass on 2 cores) was interrupted (two candidate stubs looped forever; the session
+  was then lost) and not completed. Realistic gain: tens of KB, i.e. 350–390 KB, not 200 KB.
+* Honest conclusion: ~200 KB needs a purpose-built intra encoder (fixed block sizes, one transform
+  family, own entropy coder tables), not a trimmed libaom. libaom's CDF defaults, scan orders and
+  transform kernels alone are ~130 KB (data) + ~280 KB (code) gz.
 
 ## Build and reproduce
 
 ```
-tools/avif-encoder/build.sh native            # emsdk 4.0.10 + libaom 3.15.3 (sha256-pinned) -> dist/fmavif-full.wasm
+tools/avif-encoder/build.sh native            # emsdk 4.0.10 + libaom 3.15.3 (sha256-pinned) -> $BUILD_DIR/fmavif-full.wasm (intermediate)
 python3 tools/avif-encoder/bench/fetch_tiles.py   # ~520 tiles, polite, cached in .cache/ (gitignored)
 tools/avif-encoder/profile_split.sh           # zero tables + split -> dist/fmavif.wasm (needs the tile cache)
 python3 bench/sweep_native.py --provider kartverket

@@ -3,11 +3,11 @@
 import fs from 'fs'
 import {createEncoder} from '../src/fmavif.js'
 import {PRESETS} from '../src/presets.js'
-const [out, wasm = new URL('../dist/fmavif.wasm', import.meta.url).pathname] = process.argv.slice(2)
-const full = new URL('../dist/fmavif-full.wasm', import.meta.url).pathname
+const [out, wasm = new URL('../dist/fmavif.wasm', import.meta.url).pathname, full = '/opt/build/fmavif-full.wasm'] = process.argv.slice(2)
+
 const dir = new URL('../../../.cache/avif-tiles-rgba/', import.meta.url).pathname
 fs.mkdirSync(out, {recursive: true})
-const a = await createEncoder(fs.readFileSync(wasm), {full: fs.readFileSync(full)})
+const a = await createEncoder(fs.readFileSync(wasm))
 const b = await createEncoder(fs.readFileSync(full))
 let n = 0, diff = 0
 for (const f of fs.readdirSync(dir)) {
