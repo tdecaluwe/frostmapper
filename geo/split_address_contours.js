@@ -836,7 +836,7 @@ export class SplitAddressContourBuilder {
     for (let i = 1; i < input.length - 1; i++) if (Math.hypot(input[i][0] - points.at(-1)[0], input[i][1] - points.at(-1)[1]) > spacing) points.push(input[i])
     if (points.length > 1 && Math.hypot(input.at(-1)[0] - points.at(-1)[0], input.at(-1)[1] - points.at(-1)[1]) <= spacing) points.pop()
     points.push(input.at(-1))
-    const tangents = this.#tangents(points, closed, scale), last = points.length - 1, result = []
+    const tangent = this.#tangents(points, closed, scale), last = points.length - 1, result = []
     let emitted = 0
     const halves = (first, mid, end, depth) => {
       const size = points.length
@@ -846,7 +846,7 @@ export class SplitAddressContourBuilder {
     }
     const fit = (first, end, depth = 0) => {
       if (emitted >= maxSegments) throw new ContourBudgetError('Implicit curve output budget exhausted')
-      const a = points[first], b = points[end], u = tangents[first], v = tangents[end], chord = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const a = points[first], b = points[end], u = tangent(a), v = tangent(b), chord = Math.hypot(b[0] - a[0], b[1] - a[1])
       let arc = 0
       for (let i = first + 1; i <= end; i++) arc += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
       if ((end - first > 32 || arc > chord * 2.5) && (first + end) >> 1 > first) return halves(first, (first + end) >> 1, end, depth)
@@ -904,7 +904,7 @@ export class SplitAddressContourBuilder {
       let t = n ? [-g[1] / n, g[0] / n] : u
       if (t[0] * (b[0] - a[0]) + t[1] * (b[1] - a[1]) < 0) t = t.map(x => -x)
       points.splice(end, 0, p)
-      tangents.splice(end, 0, t)
+      tangent.set(p, t)
       halves(first, end, end + 1, depth)
     }
     const chunks = []
@@ -923,12 +923,18 @@ export class SplitAddressContourBuilder {
     return [(this.#direct(p[0] + h, p[1]) - this.#direct(p[0] - h, p[1])) / (2 * h), (this.#direct(p[0], p[1] + h) - this.#direct(p[0], p[1] - h)) / (2 * h)]
   }
 
+  // The unit tangent at a thinned point, computed when a span first ends
+  // there (most points never do): along the level (perpendicular to the
+  // gradient), in the direction of travel between the point's original
+  // neighbours; the chord direction where the gradient vanishes. A closed
+  // component's ends share one. tangent.set(p, t) records an inserted knot's.
   #tangents(points, closed, scale) {
-    const last = points.length - 1, delta = [points[last][0] - points[0][0], points[last][1] - points[0][1]], tangents = []
-    for (let i = 0; i <= last; i++) {
-      const p = points[i]
-      const a = i ? points[i - 1] : closed ? [points[last - 1][0] - delta[0], points[last - 1][1] - delta[1]] : p
-      const b = i < last ? points[i + 1] : closed ? [points[1][0] + delta[0], points[1][1] + delta[1]] : p
+    const base = points.slice(), last = base.length - 1, index = new Map(base.map((p, i) => [p, i])), known = new Map()
+    const delta = [base[last][0] - base[0][0], base[last][1] - base[0][1]]
+    const compute = i => {
+      const p = base[i]
+      const a = i ? base[i - 1] : closed ? [base[last - 1][0] - delta[0], base[last - 1][1] - delta[1]] : p
+      const b = i < last ? base[i + 1] : closed ? [base[1][0] + delta[0], base[1][1] + delta[1]] : p
       let dx = b[0] - a[0], dy = b[1] - a[1]
       const g = this.#gradient(p, Math.max(scale * .001, Number.EPSILON * 4)), n = Math.hypot(...g)
       if (n > 0 && finite(n)) {
@@ -938,10 +944,18 @@ export class SplitAddressContourBuilder {
         dy = y
       }
       const length = Math.hypot(dx, dy)
-      tangents.push(length ? [dx / length, dy / length] : [0, 0])
+      return length ? [dx / length, dy / length] : [0, 0]
     }
-    if (closed) tangents[last] = tangents[0]
-    return tangents
+    const tangent = p => {
+      let t = known.get(p)
+      if (t) return t
+      const i = index.get(p)
+      t = closed && i === last ? tangent(base[0]) : compute(i)
+      known.set(p, t)
+      return t
+    }
+    tangent.set = (p, t) => known.set(p, t)
+    return tangent
   }
 
   #smoothJoins(curves, closed, level, tolerance) {
