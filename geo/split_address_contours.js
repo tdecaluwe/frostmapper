@@ -656,10 +656,21 @@ export class SplitAddressContourBuilder {
     graph.move(id, this.#wrap(ax), ay)
   }
 
-  // The domain boundary on a plane's segment valid–invalid (bisected in
-  // the plane's grid coordinates), located: [u, v, value].
+  // The domain boundary on a plane's segment valid–invalid, located:
+  // [u, v, value]. Bisected in the plane's grid coordinates with the field
+  // the mesh sees there (no transforms), then located; where the end is
+  // invalid only for want of a location, bisected on located points.
   #clip(plane, valid, invalid) {
-    let a = valid.slice(0, 2), b = invalid.slice(0, 2), found = null
+    let a = valid.slice(0, 2), b = invalid.slice(0, 2), value = NaN
+    for (let i = 0; i < 32; i++) {
+      const x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2, v = this.#planeValue(plane, x, y)
+      if (finite(v)) { a = [x, y]; value = v } else b = [x, y]
+    }
+    const loc = finite(value) && this.#locate(plane, a[0], a[1])
+    if (loc) return [loc[0], loc[1], value]
+    a = valid.slice(0, 2)
+    b = invalid.slice(0, 2)
+    let found = null
     for (let i = 0; i < 32; i++) {
       const x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2, r = this.#planeSample(plane, x, y)
       if (finite(r[2])) { a = [x, y]; found = r } else b = [x, y]
