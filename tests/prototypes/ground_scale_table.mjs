@@ -25,18 +25,25 @@ export class GroundScaleTable {
    * @param options.tolerance the largest interpolation error at the checked points
    * @param options.minDepth, maxDepth the refinement bounds
    * @param options.boundaryDepth the deepest a leaf with an undefined value is split (beyond: undefined, the caller falls back)
+   * @param options.singular known singular points [x, y, exponent] (plane coordinates): the table holds the
+   *   field less exponent · log2 of the distance to each (and to its copies one period away), smooth there
+   * @param options.period the plane's period in x (copies of the singular points), or 0
    */
-  constructor(field, {tolerance = 1e-3, minDepth = 4, maxDepth = 20, boundaryDepth = 10} = {}) {
+  constructor(field, {tolerance = 1e-3, minDepth = 4, maxDepth = 20, boundaryDepth = 10, singular = [], period = 0} = {}) {
     this.extent = field.extent
     this.maxDepth = maxDepth
+    this.singular = period ? singular.flatMap(([x, y, k]) => [[x - period, y, k], [x, y, k], [x + period, y, k]]) : singular
+    const scale = Math.max(this.extent[2] - this.extent[0], this.extent[3] - this.extent[1])
+    this.scale = scale
     const N = 2 ** maxDepth, values = new Map(), e = this.extent
     const value = (ix, iy) => {
       const key = iy * (N + 1) + ix
       let v = values.get(key)
       if (v === undefined) {
         this.evaluations++
-        v = field.at([lerp(e[0], e[2], ix / N), lerp(e[1], e[3], iy / N)])
-        v = v === null || !Number.isFinite(v) ? NaN : v
+        const p = [lerp(e[0], e[2], ix / N), lerp(e[1], e[3], iy / N)]
+        v = field.at(p)
+        v = v === null || !Number.isFinite(v) ? NaN : v - this.#singularPart(p)
         values.set(key, v)
       }
       return v
@@ -79,6 +86,13 @@ export class GroundScaleTable {
     this.nodes = nodes
   }
 
+  // The singular part of the field at p: Σ exponent · log2(distance / scale).
+  #singularPart(p) {
+    let sum = 0
+    for (const [x, y, k] of this.singular) sum += k * Math.log2(Math.hypot(p[0] - x, p[1] - y) / this.scale)
+    return sum
+  }
+
   get byteLength() {
     return this.children.byteLength + this.corners.byteLength
   }
@@ -99,18 +113,18 @@ export class GroundScaleTable {
     }
     const k = node * 4, a = this.corners[k], b = this.corners[k + 1], c = this.corners[k + 2], d = this.corners[k + 3]
     const r = lerp(lerp(a, b, u), lerp(c, d, u), v)
-    return Number.isNaN(r) ? undefined : r
+    return Number.isNaN(r) ? undefined : r + (this.singular.length ? this.#singularPart(p) : 0)
   }
 }
 
 /**
  * A pair's distortion d = g_T - g_S over one plane, from the two
- * projections' tables (and their exact ground fields where a table cannot
- * say): one transform per evaluation, to the other plane. Same extent,
+ * projections' tables (and the pair's own field where a table cannot say):
+ * one transform per evaluation, to the other plane. Same extent,
  * periodicity and visibility as the pair's DistortionField.
  */
 export class TablePairField {
-  exact = 0
+  pairFallbacks = 0
 
   /**
    * @param pair the pair's DistortionField (for extent, visibility and its coordinate)
@@ -119,24 +133,26 @@ export class TablePairField {
    * @param otherExtent the other plane's extent (points beyond its y range are undefined)
    */
   constructor(pair, own, other, toOther, otherExtent, sign) {
-    Object.assign(this, {own, other, toOther, otherExtent, sign, extent: pair.extent, periodicX: pair.periodicX, visibility: pair.visibility})
-  }
-
-  #g({table, field}, p) {
-    const v = table.at(p)
-    if (v !== undefined) return v
-    this.exact++
-    return field.at(p)
+    Object.assign(this, {pair, own, other, toOther, otherExtent, sign, extent: pair.extent, periodicX: pair.periodicX, visibility: pair.visibility})
   }
 
   at(p) {
-    const a = this.#g(this.own, p)
-    if (a === null || a === undefined) return null
     let q
     try { q = this.toOther(p.slice(), undefined, 2) } catch { return null }
-    if (!q || !Number.isFinite(q[0]) || !Number.isFinite(q[1]) || q[1] < this.otherExtent[1] || q[1] > this.otherExtent[3]) return null
-    const b = this.#g(this.other, q)
-    if (b === null || b === undefined) return null
+    if (!q || !Number.isFinite(q[0]) || !Number.isFinite(q[1])) return null
+    // Just beyond the other plane's extent the pair can still be defined (its
+    // stencil decides): the pair's own field in a thin margin, undefined beyond.
+    const e = this.otherExtent, margin = (e[3] - e[1]) * 1e-3
+    if (q[1] < e[1] || q[1] > e[3]) {
+      if (q[1] < e[1] - margin || q[1] > e[3] + margin) return null
+      this.pairFallbacks++
+      return this.pair.at(p)
+    }
+    // Where a table cannot say (near the domain boundary or a singular
+    // point, where the ground fields' stencils are least reliable): the
+    // pair's own field.
+    const a = this.own.table.at(p), b = a === undefined ? undefined : this.other.table.at(q)
+    if (b === undefined) { this.pairFallbacks++; return this.pair.at(p) }
     // Target coordinates: d = g_own - g_other; source coordinates: d = g_other - g_own.
     return this.sign * (a - b)
   }

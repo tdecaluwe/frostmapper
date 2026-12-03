@@ -2,7 +2,8 @@
 // fields against atlases from per-projection ground scale tables (build
 // time, evaluations, field error along every path, band masks in source
 // coordinates). Run with --experimental-loader ./tests/node-real-ol-loader.mjs;
-// env: TOLERANCE (table), C (target | source | both).
+// env: TOLERANCE, MAX_DEPTH, BOUNDARY_DEPTH (tables), SINGULAR=0 (no singular term),
+// C (target | source | both), LEVELS=1 (paths per level that differ).
 import {get, getTransform} from 'ol/proj.js'
 import {PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
@@ -12,11 +13,16 @@ import {GroundScaleTable, TablePairField} from './ground_scale_table.mjs'
 import {bandCheck} from './band_check.mjs'
 
 const T = get('FROST:TRIPTYCHIAL'), Src = get('EPSG:3857'), opts = {transforms: getTransform, definitions: PROJECTION_STRINGS}
-const tolerance = +(process.env.TOLERANCE ?? 1e-3), boundaryDepth = +(process.env.BOUNDARY_DEPTH ?? 10)
+const tolerance = +(process.env.TOLERANCE ?? 1e-3), boundaryDepth = +(process.env.BOUNDARY_DEPTH ?? 10), maxDepth = +(process.env.MAX_DEPTH ?? 14)
 const ground = {T: new DistortionField(T, 'ground', opts), S: new DistortionField(Src, 'ground', opts)}
 const tables = {}
+// Triptychial (oblique Peirce quincuncial) is conformal except at four points, the images of
+// (±90°, 0°), (-180°, 45°) and (0°, -45°): (±S, ±S) with S half the extent's height, where the
+// ground scale goes as log2 of the distance (exponent 1). SINGULAR=0 leaves them out.
+const S = T.getExtent()[3], singular = {T: process.env.SINGULAR === '0' ? [] : [[S, S, 1], [S, -S, 1], [-S, S, 1], [-S, -S, 1]], S: []}
+const period = {T: T.getExtent()[2] - T.getExtent()[0], S: 0}
 for (const [k, field] of Object.entries(ground)) {
-  const t0 = performance.now(), table = new GroundScaleTable(field, {tolerance, boundaryDepth})
+  const t0 = performance.now(), table = new GroundScaleTable(field, {tolerance, boundaryDepth, maxDepth, singular: singular[k], period: period[k]})
   tables[k] = {table, field}
   console.log(`table ${k === 'T' ? 'Triptychial' : 'Mercator'}: ${(performance.now() - t0).toFixed(0)} ms, ${table.evaluations} evaluations, ${table.nodes} nodes, ${(table.byteLength / 1e6).toFixed(1)} MB`)
 }
@@ -67,5 +73,5 @@ for (const coordinate of planes) {
     const x = count(exact.atlas), y = count(fromTables.atlas)
     console.log('  paths per level that differ (exact / tables):', Object.keys({...x, ...y}).sort((a, b) => a - b).filter(k => x[k] !== y[k]).map(k => `${k}: ${x[k] ?? 0}/${y[k] ?? 0}`).join(', '))
   }
-  console.log(`${coordinate} tables: ${fromTables.ms.toFixed(0)} ms, ${fromTables.atlas.stats.samples} evaluations (${combined.exact} exact fallbacks), ${fromTables.atlas.data.paths.length} paths, ${errors(fromTables.atlas, pair)}${bands(fromTables.atlas)}`)
+  console.log(`${coordinate} tables: ${fromTables.ms.toFixed(0)} ms, ${fromTables.atlas.stats.samples} evaluations (${combined.pairFallbacks} from the pair field), ${fromTables.atlas.data.paths.length} paths, ${errors(fromTables.atlas, pair)}${bands(fromTables.atlas)}`)
 }
