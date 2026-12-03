@@ -687,14 +687,21 @@ class FieldContourBuilder {
     return finite(v) ? v : NaN
   }
 
+  // Charges a visibility evaluation to the pass's sample budget.
+  #charge = () => this.#chargeVisibility()
+
   #chargeVisibility() {
     if (this.passVisibilitySamples >= this.#passSampleLimit) throw new ContourPassBudgetError('Pass visibility evaluation limit reached')
     this.passVisibilitySamples++
     this.visibilitySamples++
   }
 
-  #visible(points, level, safety = 1) {
-    return this.visibility.visible(points, level, () => this.#chargeVisibility(), safety)
+  #visible(points, level) {
+    return this.visibility.visible(points, level, this.#charge)
+  }
+
+  #discoverable(points, level) {
+    return this.visibility.discoverable(points, level, this.#charge)
   }
 
   // --- Mesh -------------------------------------------------------------
@@ -718,7 +725,7 @@ class FieldContourBuilder {
       // Below the visibility threshold, stop discovering features contained
       // inside this cell. Existing crossing contours are still extracted/fitted.
       const visible = depth < pass.minimumDepth || !valid.length || !this.visibility.enabled
-        || this.#visible(coords.map(p => [p[0] / this.N, p[1] / this.N]), Math.max(...valid) + tolerance, this.visibility.discoverySafety)
+        || this.#discoverable(coords.map(p => [p[0] / this.N, p[1] / this.N]), Math.max(...valid) + tolerance)
       if (!visible) this.stats.visibilityLimitedCells++
       const shouldSplit = depth < pass.minimumDepth || (visible && ((mixed && (depth < pass.boundaryDepth || Math.max(...valid) - Math.min(...valid) > .25 / steps)) || error > tolerance))
       if (shouldSplit && depth >= pass.maxDepth) depthLimited++
@@ -753,7 +760,7 @@ class FieldContourBuilder {
       if (!mesh.isLeaf(node)) return true
       if (this.visibility.enabled) {
         const h = size / 2, values = [this.#value(x, y), this.#value(x + size, y), this.#value(x, y + size), this.#value(x + size, y + size), this.#value(x + h, y + h)].filter(finite)
-        if (values.length && !this.#visible([[x / N, y / N], [(x + size) / N, y / N], [(x + size) / N, (y + size) / N], [x / N, (y + size) / N]], Math.max(...values) + .25 / steps, this.visibility.discoverySafety)) {
+        if (values.length && !this.#discoverable([[x / N, y / N], [(x + size) / N, y / N], [(x + size) / N, (y + size) / N], [x / N, (y + size) / N]], Math.max(...values) + .25 / steps)) {
           this.stats.visibilitySkippedExtrema++
           return false
         }
@@ -820,7 +827,7 @@ class FieldContourBuilder {
           const t = a + (b - a) * j / 4
           region.push([(p[0] + t * (q[0] - p[0])) / N, (p[1] + t * (q[1] - p[1])) / N])
         }
-        if (!this.#visible(region, Math.min(fc, fd), this.visibility.discoverySafety)) {
+        if (!this.#discoverable(region, Math.min(fc, fd))) {
           this.stats.visibilityStoppedSearches++
           break
         }
@@ -850,7 +857,7 @@ class FieldContourBuilder {
       }
       if (sign === 1 && this.visibility.enabled && i % 4 === 0) {
         const r = step * 2, region = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([dx, dy]) => [(best[0] + dx) / N, (best[1] + dy) / N])
-        if (!this.#visible(region, best[2], this.visibility.discoverySafety)) {
+        if (!this.#discoverable(region, best[2])) {
           this.stats.visibilityStoppedSearches++
           break
         }
@@ -1053,10 +1060,10 @@ class FieldContourBuilder {
     const traced = this.#trace(first, level)
     if (!traced) return null
     const {points, closed} = traced
-    if (!this.#visible(points, level, visibility.discoverySafety)) { this.stats.invisibleComponents++; return null }
+    if (!this.#discoverable(points, level)) { this.stats.invisibleComponents++; return null }
     const path = this.#fit(points, closed, level)
     if (!path) { this.#omit('fit'); return null }
-    const patchPixels = visibility.enabled ? visibility.pixels(path.samples(), level, () => this.#chargeVisibility()) : null
+    const patchPixels = visibility.enabled ? visibility.pixels(path.samples(), level, this.#charge) : null
     if (visibility.enabled && patchPixels < visibility.minPatchPixels) { this.stats.invisibleComponents++; return null }
     if (visibility.enabled && !finite(patchPixels)) this.stats.unknownVisibilityComponents++
     const measured = this.#measure(path, level)
@@ -1088,7 +1095,7 @@ class FieldContourBuilder {
           }
         }
       })()
-      if (!this.#visible(envelope, level, this.visibility.discoverySafety)) { this.stats.invisibleComponents++; return null }
+      if (!this.#discoverable(envelope, level)) { this.stats.invisibleComponents++; return null }
       for (let i = 0; i < count; i++) this.#refineRoot(order[i], level)
     }
     for (let i = 0; i < count; i++) if (graph.boundary[order[i]]) this.#snapInside(order[i])
@@ -1329,8 +1336,7 @@ class FieldContourBuilder {
     this.#refined = null
     this.#cuts.clear()
     this.#anchors.clear()
-    this.visibility.project = null
-    this.visibility.resolutionAtZoom = null
+    this.visibility.release()
   }
 
   #dispose() {

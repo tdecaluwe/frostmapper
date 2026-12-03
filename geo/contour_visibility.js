@@ -3,8 +3,22 @@
  * measured in the displayed projection, through `project` (atlas extent
  * coordinates → display coordinates); it uses projection evaluations only,
  * no field derivatives.
+ *
+ * A contour of level l (≤ 0, relative to the finest) is shown at zoom
+ * highestZoom − zoomOffset + l, clamped to [0, highestZoom − zoomOffset];
+ * a builder lowers zoomOffset stage by stage to admit smaller patches.
  */
 export class ContourVisibility {
+  /**
+   * @param options.minPatchPixels the smallest visible patch, in display pixels (0: everything is visible)
+   * @param options.highestZoom the zoom of the finest level
+   * @param options.extent the atlas extent [minX, minY, maxX, maxY]
+   * @param options.project atlas extent coordinates → display coordinates
+   * @param options.resolutionAtZoom zoom → display units per pixel
+   * @param options.worldWidth the display's world width, for unwrapping x across a seam (0: none)
+   * @param options.discoverySafety how much larger than measured a patch may be while it is still being discovered (≥ 1)
+   * @param options.zoomOffset how many zooms below highestZoom the finest level is shown
+   */
   constructor({
     minPatchPixels = 10,
     highestZoom = 20,
@@ -15,15 +29,13 @@ export class ContourVisibility {
     discoverySafety = 2,
     zoomOffset = 0,
   } = {}) {
-    if (!Number.isFinite(zoomOffset) || zoomOffset < 0 || !Number.isFinite(highestZoom) || highestZoom < 0
-      || !extent || extent.length !== 4 || typeof extent.every !== 'function' || !extent.every(Number.isFinite)
-      || extent[2] <= extent[0] || extent[3] <= extent[1]
-      || !Number.isFinite(minPatchPixels) || minPatchPixels < 0 || !Number.isFinite(worldWidth) || worldWidth < 0
-      || !Number.isFinite(discoverySafety) || discoverySafety < 1
-      || typeof project !== 'function' || typeof resolutionAtZoom !== 'function') {
-      throw Error('Invalid contour visibility settings')
-    }
-    Object.assign(this, {minPatchPixels, highestZoom, project, resolutionAtZoom, worldWidth, discoverySafety, zoomOffset, extent: extent.slice()})
+    const nonNegative = x => Number.isFinite(x) && x >= 0
+    const valid = nonNegative(minPatchPixels) && nonNegative(highestZoom) && nonNegative(zoomOffset) && nonNegative(worldWidth)
+      && Number.isFinite(discoverySafety) && discoverySafety >= 1
+      && extent?.length === 4 && [...extent].every(Number.isFinite) && extent[2] > extent[0] && extent[3] > extent[1]
+      && typeof project === 'function' && typeof resolutionAtZoom === 'function'
+    if (!valid) throw Error('Invalid contour visibility settings')
+    Object.assign(this, {minPatchPixels, highestZoom, project, resolutionAtZoom, worldWidth, discoverySafety, zoomOffset, extent: [...extent]})
     this.enabled = minPatchPixels > 0
   }
 
@@ -47,26 +59,39 @@ export class ContourVisibility {
    * Size in display pixels of the points' bounding box (normalized atlas
    * coordinates). Periodic paths stay lifted; projected x is unwrapped along
    * the sequence. Unknown (a failed projection): Infinity, i.e. visible.
+   * `charge()` is called once per projected point.
    */
   pixels(points, level, charge = () => {}) {
     const resolution = this.resolution(level)
     if (!Number.isFinite(resolution)) return Infinity
+    const [x0, y0, x1, y1] = this.extent, width = this.worldWidth
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, lastX = null
     for (const p of points) {
-      const e = this.extent, q = [e[0] + p[0] * (e[2] - e[0]), e[1] + p[1] * (e[3] - e[1])]
       charge()
       let v
-      try { v = this.project(q) } catch { return Infinity }
+      try { v = this.project([x0 + p[0] * (x1 - x0), y0 + p[1] * (y1 - y0)]) } catch { return Infinity }
       if (!v?.every(Number.isFinite)) return Infinity
       let x = v[0]
-      if (this.worldWidth > 0 && lastX !== null) x += Math.round((lastX - x) / this.worldWidth) * this.worldWidth
+      if (width > 0 && lastX !== null) x += Math.round((lastX - x) / width) * width
       lastX = x
       minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, v[1]); maxY = Math.max(maxY, v[1])
     }
     return Math.max(maxX - minX, maxY - minY) / resolution
   }
 
+  /** Whether the points' patch is visible (always, when disabled); `safety` enlarges it. */
   visible(points, level, charge, safety = 1) {
     return !this.enabled || this.pixels(points, level, charge) * safety >= this.minPatchPixels
+  }
+
+  /** Whether a patch still being discovered may be visible: visible() with discoverySafety. */
+  discoverable(points, level, charge) {
+    return this.visible(points, level, charge, this.discoverySafety)
+  }
+
+  /** Drops the projection functions (and what they hold). */
+  release() {
+    this.project = null
+    this.resolutionAtZoom = null
   }
 }
