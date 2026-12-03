@@ -2,8 +2,8 @@
 // evaluations, size, error against the field, band pixels), and the
 // contours recovered from the surface (built on the surface alone, then
 // measured against the field). Run with --experimental-loader
-// ./tests/node-real-ol-loader.mjs; env: C (source | target), TOL, DEPTH,
-// PIXELS (minCellPixels), SKIP_ATLAS.
+// ./tests/node-real-ol-loader.mjs; env: C (source | target), TOL
+// (tolerance), RES (resolution, display pixels), SKIP_ATLAS.
 import {get, getTransform} from 'ol/proj.js'
 import {PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
@@ -35,9 +35,9 @@ if (!process.env.SKIP_ATLAS) {
   console.log(`contour atlas: ${(performance.now() - t0).toFixed(0)} ms, ${direct.stats.samples} evaluations, ${direct.data.paths.length} paths, ${JSON.stringify(direct.data).length} bytes as JSON;`, pathErrors(direct), coordinate === 'source' ? '; bands ' + summary(bandCheck(direct)) : '')
 }
 const t0 = performance.now()
-const surface = new BezierSurface(field, {...(process.env.TOL ? {tolerance: +process.env.TOL} : {}), ...(process.env.DEPTH ? {maxDepth: +process.env.DEPTH} : {}), ...(process.env.PIXELS ? {minCellPixels: +process.env.PIXELS} : {}), ...(process.env.KEEP ? {undefinedUnresolved: false} : {})})
+const surface = BezierSurface.fromField(field, {...(process.env.TOL ? {tolerance: +process.env.TOL} : {}), ...(process.env.RES ? {resolution: +process.env.RES} : {})})
 const ms = performance.now() - t0, s = surface.stats
-console.log(`surface: ${ms.toFixed(0)} ms, ${s.evaluations} evaluations, ${s.vertices} vertices, ${s.nodes} nodes, ${s.byteLength} bytes (float32), max depth ${s.maxDepth}, ${s.passes} passes, leaves stopped by depth ${s.depthLimited}, by pixel size ${s.pixelLimited}`)
+console.log(`surface: ${ms.toFixed(0)} ms, ${s.evaluations} evaluations ${JSON.stringify(s.byKind)}, noise ${s.noise.toExponential(1)} (step ratio ${s.stepRatio.toExponential(1)}${s.noiseLimited ? ', NOISE LIMITED' : ''}), ${s.vertices} vertices, ${s.cuts} cuts, ${s.patches} patches, ${s.nodes} nodes, ${s.byteLength} bytes, max depth ${s.maxDepth}, ${s.passes} passes, ${s.unresolved} unresolved leaves`)
 // Error against the field at random points (fixed seed).
 let seed = 1
 const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
@@ -47,7 +47,7 @@ const t1 = performance.now()
 for (let i = 0; i < 20000; i++) {
   const u = random(), v = random(), truth = field.at([e[0] + u * (e[2] - e[0]), e[1] + v * (e[3] - e[1])])
   if (truth === null) continue
-  const value = surface.at(u, v)
+  const value = surface.atNormalized(u, v)
   if (value === null) { undefinedPoints++; continue }
   errors.push(Math.abs(value - truth))
 }
@@ -56,16 +56,15 @@ const q = f => errors[Math.min(errors.length - 1, Math.floor(f * errors.length))
 console.log(`error at ${errors.length} random points: median ${q(.5)}, 99% ${q(.99)}, 99.9% ${q(.999)}, max ${q(1)}; over ${surface.tolerance}: ${errors.filter(x => x > surface.tolerance).length}; undefined ${undefinedPoints}; ${((performance.now() - t1) / 20000 * 1000).toFixed(1)} µs per lookup with the field`)
 if (coordinate === 'source') {
   const t2 = performance.now()
-  const r = surfaceBandCheck(p => surface.at((p[0] - e[0]) / (e[2] - e[0]), (p[1] - e[1]) / (e[3] - e[1])), 4, [6, 8, 10, 12, 14, 16, 18])
+  const r = surfaceBandCheck(p => surface.at(p), 4, [6, 8, 10, 12, 14, 16, 18])
   console.log('surface bands ' + summary(r), `(${(performance.now() - t2).toFixed(0)} ms)`)
 }
 // Contours recovered from the surface: the contour builder on the surface
 // alone (no field evaluations), then measured against the field.
 {
   const t0 = performance.now(), ext = field.extent
-  const onSurface = {extent: ext, periodicX: field.periodicX, visibility: field.visibility, at: p => surface.at((p[0] - ext[0]) / (ext[2] - ext[0]), (p[1] - ext[1]) / (ext[3] - ext[1]))}
   let recovered
-  for await (recovered of ContourAtlas.fromField(onSurface, {steps: 4}));
+  for await (recovered of ContourAtlas.fromField(surface, {steps: 4}));
   console.log(`recovered contours: ${(performance.now() - t0).toFixed(0)} ms (surface lookups ${recovered.stats.samples}), ${recovered.data.paths.length} paths;`, pathErrors(recovered), coordinate === 'source' ? '; bands ' + summary(bandCheck(recovered)) : '')
   if (direct) {
     const a = perLevel(direct), b = perLevel(recovered), diff = []

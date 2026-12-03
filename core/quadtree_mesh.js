@@ -26,14 +26,16 @@ export class QuadtreeMesh {
   /**
    * @param N, periodicX the grid
    * @param maxNodes node capacity (CapacityError beyond it)
+   * @param initialNodes the capacity allocated at first (default maxNodes); doubled as needed up to maxNodes
    * @param maxSeeds seed capacity (addSeed returns null beyond it)
    */
-  constructor({N, periodicX = false, maxNodes, maxSeeds}) {
-    Object.assign(this, {N, periodicX, maxSeeds})
+  constructor({N, periodicX = false, maxNodes, initialNodes = maxNodes, maxSeeds}) {
+    Object.assign(this, {N, periodicX, maxSeeds, maxNodes})
     this.stride = N + 1
-    this.children = new Uint32Array(maxNodes)
-    this.lo = new Float32Array(maxNodes)
-    this.hi = new Float32Array(maxNodes)
+    const n = Math.min(initialNodes, maxNodes)
+    this.children = new Uint32Array(n)
+    this.lo = new Float32Array(n)
+    this.hi = new Float32Array(n)
   }
 
   get byteLength() {
@@ -44,7 +46,11 @@ export class QuadtreeMesh {
 
   /** Splits a leaf into four: its first child's index (children are SW, SE, NW, NE). */
   split(node) {
-    if (this.nodes + 4 > this.children.length) throw new CapacityError('Quadtree budget exhausted; last published atlas remains usable')
+    if (this.nodes + 4 > this.children.length) {
+      if (this.nodes + 4 > this.maxNodes) throw new CapacityError('Quadtree budget exhausted; last published atlas remains usable')
+      const n = Math.min(this.maxNodes, 2 * this.children.length)
+      for (const k of ['children', 'lo', 'hi']) { const grown = new this[k].constructor(n); grown.set(this[k]); this[k] = grown }
+    }
     const first = this.nodes
     this.children[node] = first
     this.nodes += 4
@@ -274,6 +280,7 @@ export class QuadtreeMesh {
 
   loadState(state) {
     this.nodes = state.nodes
+    if (state.nodes > this.children.length) for (const k of ['children', 'lo', 'hi']) this[k] = new this[k].constructor(Math.min(this.maxNodes, Math.max(state.nodes, 2 * this.children.length)))
     this.children.fill(0)
     this.children.set(state.children)
     this.lo.set(state.lo)
