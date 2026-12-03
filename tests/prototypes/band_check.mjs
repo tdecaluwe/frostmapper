@@ -24,9 +24,9 @@ function distortion([x,y]){
  const determinant=Math.abs(((b[0]-a[0])*(d[1]-c[1])-(b[1]-a[1])*(d[0]-c[0]))/(4*h*h))
  return determinant>1e-16&&Number.isFinite(determinant)?-Math.log2(determinant)/2:null
 }
-export function bandCheck(atlas){const data=atlas.data,extent=data.extent
+export function bandCheck(atlas,zooms=[6,8,10]){const data=atlas.data,extent=data.extent
 const planner=new BandMaskPlanner(),results=[]
-for(const z of [6,8,10]){
+for(const z of zooms){
  const n=2**z,originX=n/4,originY=n/2,size=W/n;let checked=0,wrong=0,skipped=0
  for(const [x,y] of [[originX-1,originY-1],[originX,originY-1],[originX-1,originY],[originX,originY]]){
   const e=[extent[0]+x*size,extent[3]-(y+1)*size,extent[0]+(x+1)*size,extent[3]-y*size],anchor=distortion([(e[0]+e[2])/2,(e[1]+e[3])/2])
@@ -46,3 +46,26 @@ for(const z of [6,8,10]){
 
 
 return results}
+
+// The same check for any band source: at(point) → value (Mercator
+// coordinates) or null, its band floor(value · steps) per pixel.
+export function surfaceBandCheck(at, steps = 4, zooms = [6, 8, 10]) {
+ const results = []
+ for (const z of zooms) {
+  const n = 2 ** z, originX = n / 4, originY = n / 2, size = W / n, extent = [-W / 2, -W / 2, W / 2, W / 2]
+  let checked = 0, wrong = 0, undefinedPixels = 0
+  for (const [x, y] of [[originX - 1, originY - 1], [originX, originY - 1], [originX - 1, originY], [originX, originY]]) {
+   const e = [extent[0] + x * size, extent[3] - (y + 1) * size, extent[0] + (x + 1) * size, extent[3] - y * size]
+   for (let py = 2; py < 256; py += 4) for (let px = 2; px < 256; px += 4) {
+    const p = [e[0] + (px + .5) * size / 256, e[3] - (py + .5) * size / 256], q = distortion(p)
+    if (q === null || Math.abs(q * steps - Math.round(q * steps)) < .2) continue
+    const v = at(p)
+    checked++
+    if (v === null) { undefinedPixels++; continue }
+    if (Math.floor(v * steps) !== Math.floor(q * steps)) wrong++
+   }
+  }
+  results.push({sourceZoom: z, checked, wrong, undefinedPixels})
+ }
+ return results
+}
