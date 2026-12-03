@@ -43,6 +43,12 @@ const FIELDS = {
   steep: {at: ([x]) => 50 * Math.tanh((x - .5) * 200)},
   crack: {at: ([x, y]) => Math.abs(x - .5) < 1e-4 ? null : smooth([x, y]), boundary: ([x]) => Math.abs(Math.abs(x - .5) - 1e-4), note: 'null stripe 2e-4 wide'},
   allnull: {at: () => null, boundary: () => 0, note: 'all null'},
+  erratic: {
+    at: ([x, y]) => smooth([x, y]) + (Math.hypot(x - .4, y - .6) < .05 ? 10 * Math.sin(1e7 * x * y) : 0),
+    truth: ([x, y]) => Math.hypot(x - .4, y - .6) < .05 ? NaN : smooth([x, y]),
+    boundary: ([x, y]) => Math.abs(Math.hypot(x - .4, y - .6) - .05),
+    note: 'erratic disc r .05 (amplitude 10)',
+  },
   infinity: {at: ([x, y]) => x < .2 && y < .2 ? Infinity : smooth([x, y]), boundary: ([x, y]) => x < .2 && y < .2 ? Math.min(.2 - x, .2 - y) : Math.hypot(Math.max(0, x - .2), Math.max(0, y - .2)), note: 'Infinity for x,y<.2'},
 }
 const TOLERANCES = (process.env.TOL ?? '.01,.003,.001').split(',').map(Number)

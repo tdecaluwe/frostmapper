@@ -37,7 +37,7 @@ if (!process.env.SKIP_ATLAS) {
 const t0 = performance.now()
 const surface = BezierSurface.fromField(field, {...(process.env.TOL ? {tolerance: +process.env.TOL} : {}), ...(process.env.RES ? {resolution: +process.env.RES} : {})})
 const ms = performance.now() - t0, s = surface.stats
-console.log(`surface: ${ms.toFixed(0)} ms, ${s.evaluations} evaluations ${JSON.stringify(s.byKind)}, noise ${s.noise.toExponential(1)} (step ratio ${s.stepRatio.toExponential(1)}${s.noiseLimited ? ', NOISE LIMITED' : ''}), ${s.vertices} vertices, ${s.cuts} cuts, ${s.patches} patches, ${s.nodes} nodes, ${s.byteLength} bytes, max depth ${s.maxDepth}, ${s.passes} passes, ${s.unresolved} unresolved leaves`)
+console.log(`surface: ${ms.toFixed(0)} ms, ${s.evaluations} evaluations ${JSON.stringify(s.byKind)}, noise ${s.noise.toExponential(1)} (step ratio ${s.stepRatio.toExponential(1)}${s.noiseLimited ? ', NOISE LIMITED' : ''}), ${s.vertices} vertices, ${s.cuts} cuts, ${s.patches} patches, ${s.nodes} nodes, ${s.byteLength} bytes, max depth ${s.maxDepth}, ${s.passes} passes, ${s.unresolved} unresolved leaves, surface data ${s.data} evaluations (${(100 * s.data / s.evaluations).toFixed(0)}% of all)`)
 // Error against the field at random points (fixed seed).
 let seed = 1
 const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
