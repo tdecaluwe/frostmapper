@@ -120,63 +120,63 @@
   "204cbd84e6f1f29e"
  ],
  "field holes / default": [
-  "ceaabacd6c93735f",
-  "8192546a84ce1b5c",
-  "cffc42c5fe7de682"
+  "d211a3bcb4400cac",
+  "3ba9f1e523bedcc9",
+  "dc2267c9afeb8ba3"
  ],
  "field holes / coarse": [
-  "1fc72fc288bb7c5a",
-  "b65bdc6006896ad5",
-  "f366dbd1fe3295e0"
+  "99e8bad88161c6e3",
+  "cb7fb8a74811069f",
+  "cef3d49b8a9ea5d6"
  ],
  "field holes / responsive": [
-  "2edef25379a3d93d",
-  "c1028067059e5cd4",
-  "8beb15f0fdf573d4",
-  "bcfa7bec9eb9c922"
+  "4a47e74d5c09ed1f",
+  "b136f61ef19f34df",
+  "86b09dbf1260e63d",
+  "d9ef7cdccd4e7e83"
  ],
  "field holes / fast": [
-  "b4e09872ce54bf57",
-  "3055f960552ffe91",
-  "87ca09fad0af5491",
-  "4acd758e6da39755"
+  "1d9feb7c58ae3ce4",
+  "779ec54d21a8310d",
+  "12adca9fc0a00183",
+  "2d99ef148171c808"
  ],
  "field holes / progressive": [
-  "4cad4e21a8f9964e",
-  "3f3707ff8b5e625d",
-  "5a7c789de9c6b31b"
+  "13275768d6b2a37e",
+  "4186dd0433eceb22",
+  "2c6aa9424e112d86"
  ],
  "field holes / invisible": [
-  "229637dc4f603cfa",
-  "cda6b457b42afd41",
-  "d3edc5bae02e0e76"
+  "14c536b85998673e",
+  "7b5803437e086992",
+  "cbf0e10f86a31498"
  ],
  "field holes / noExtrema": [
-  "dfa8020c3327b6d3",
-  "d488054ee02f27f0",
-  "04d63bda528ed6ac"
+  "2acb299bd24815f7",
+  "a8d66513f6bc85f1",
+  "456a74354a67d649"
  ],
  "field holes / nodes": [
   "e8f8e8fa0f9c5bd5"
  ],
  "field holes / vertices": [
-  "687f4b8fc453d06a",
-  "0a17735a045cec87",
-  "120e5ba8fd59ae7d"
+  "d2d16bb94230d900",
+  "c723654c4531aeda",
+  "867bfa071a4d6c19"
  ],
  "field holes / samples": [
   "ede5b6050cf0c0ce"
  ],
  "field holes / curves": [
-  "334d97f4fda5a278",
-  "27ebe72040ab61ee",
-  "073a3d16b82b6308"
+  "f869a42cdaa436d8",
+  "8d9fa12ddd6d53cb",
+  "082a16ace4edc187"
  ],
  "field holes / continueOnBudget": [
   "f0662c9eb9ca1465",
-  "4882b5d47337ed7f",
-  "ea773c6f9ca91d94",
-  "b2be01bf4c44923c"
+  "2918ced3aaab1494",
+  "e3051191367ca129",
+  "996dc710c292b6fc"
  ],
  "field singular / default": [
   "5d9e0c0fc5454d91",
@@ -239,65 +239,65 @@
   "8cd660957330418c"
  ],
  "field throwing / default": [
-  "9c4ac285dba22312",
-  "b3dadf2c2f4b5be9",
-  "4214c6f0ed56a87d"
+  "b6e6e8b7a08cc865",
+  "6cdd3f063c82a4c2",
+  "62673a025f62ce75"
  ],
  "field throwing / coarse": [
-  "8d4b97ab38af222a",
-  "f2dccb983c57daa6",
-  "aea299f43a42540d"
+  "a83e3d16db2af581",
+  "4611f73e4b99aeaa",
+  "6705e7cb6750c280"
  ],
  "field throwing / responsive": [
-  "818967da6b6aa84c",
-  "883e4edc33f78a6a",
-  "9591115aea59d35c",
-  "9f98b21b174af8c3"
+  "76da5fdba9717fd0",
+  "77f8a3a1d0acac39",
+  "921e11f1e2b84a4d",
+  "96ebdd3d9a90a44e"
  ],
  "field throwing / fast": [
-  "eeb4048d7cfab787",
-  "a1a2e59bf85af13e",
-  "e09eda2940f12881",
-  "500b68b5a4711c07"
+  "82abb605bd901c48",
+  "5a8cc4bf531dba88",
+  "05106c5dba4c0f62",
+  "093e201971c17434"
  ],
  "field throwing / progressive": [
-  "5b48cf290a6ba4a3",
-  "064d3064875fd998",
-  "c905728900e9be77"
+  "2e7e16f8e3c454b7",
+  "bb478beb2eff6582",
+  "b9d1f271585c4787"
  ],
  "field throwing / invisible": [
-  "b7518b0ebf641379",
-  "5b1cf5328b211a33",
-  "173909d05a6af032"
+  "d66f0a59739785da",
+  "e1bd1095dd1fd190",
+  "02e3d452c3589279"
  ],
  "field throwing / noExtrema": [
-  "8d2b514dc4b5bcef",
-  "f6908ba29ea8d1d1",
-  "ebc5d7de458c7d19"
+  "f59598dc9ec1b5da",
+  "13bbf1d652c8469d",
+  "9aef2189b3b7e4c8"
  ],
  "field throwing / nodes": [
   "fc4a5e95a9c47be7"
  ],
  "field throwing / vertices": [
-  "cdf7aad173c4512b",
-  "74f68e60ce2bdfe4",
-  "d6ed9eceadc454cb"
+  "31792013a8867c71",
+  "5fd0e878b9f3744b",
+  "f75caf54d2039963"
  ],
  "field throwing / samples": [
-  "1d107be4e00768d8",
-  "53b5300d18a98acb",
-  "d57791506f9efbe5"
+  "5b7c247f81fddd62",
+  "bafa78fcd57aaec4",
+  "1ad6aed95a5ab167"
  ],
  "field throwing / curves": [
-  "85c86b93d6f630e3",
-  "3417b0b07edb1002",
-  "9383235a58d8c73c"
+  "c3d87392c9d92e9c",
+  "65c66b0777dc3fa4",
+  "5c679fa5c660e30e"
  ],
  "field throwing / continueOnBudget": [
-  "60e520882a105458",
-  "43b52b7b2b30e1c5",
-  "41cc8baada01cb6c",
-  "0a7f4e2909c54991"
+  "799741515fd8852e",
+  "ac35938e2d77dd27",
+  "4488a2701f109c59",
+  "c7bccb9909ee8891"
  ],
  "invalid {\"tolerance\":0}": [
   "error: Invalid logarithmic ladder"
@@ -333,9 +333,9 @@
   "8a6506a4de13707f"
  ],
  "distortion EPSG:3031>EPSG:3857@source": [
-  "deacfd266d33899c",
-  "230b808b2d1577ea",
-  "32ef399fd247ad0d"
+  "0146bf322be27790",
+  "06501a43928aba90",
+  "d7dc455d4e7c1656"
  ],
  "distortion EPSG:3857>ground": [
   "638410f97b17346b",
@@ -343,8 +343,8 @@
   "666e2beb3dad7658"
  ],
  "distortion FROST:TRIPTYCHIAL>EPSG:3857": [
-  "c048f479103f3290",
-  "a3728dc9e39efe32",
-  "295b745d3c28ed0f"
+  "68c049dfc1f7aa21",
+  "556b06a990a1f83b",
+  "f6639d0c0f392c59"
  ]
 }

@@ -738,11 +738,26 @@ class FieldContourBuilder {
     }
     // Neighbor subdivision can expose an edge extremum outside a coarse
     // leaf's stencil range. Bounds must include the conforming boundary.
+    // A leaf on the domain boundary is bounded by its valid values and the
+    // cuts of its triangles' edges (made here, once, for every level): every
+    // crossing #march can find there lies between two of them.
     mesh.intervals((node, x, y, size) => {
-      const center = mesh.center(node, x, y, size), values = [center[2] ?? this.#value(center[0], center[1])]
-      for (let side = 0; side < 4; side++) for (const p of mesh.edgePoints(x, y, size, side)) values.push(p[2] ?? this.#value(...p))
-      const valid = values.filter(finite), mixed = valid.length && valid.length < values.length
-      return [mixed ? -Infinity : valid.length ? Math.min(...valid) - tolerance : Infinity, mixed ? Infinity : valid.length ? Math.max(...valid) + tolerance : -Infinity]
+      const withValue = p => p.length >= 3 ? p : [...p, this.#value(...p)]
+      const center = withValue(mesh.center(node, x, y, size)), sides = [], values = [center[2]]
+      for (let side = 0; side < 4; side++) {
+        const edge = mesh.edgePoints(x, y, size, side).map(withValue)
+        sides.push(edge)
+        for (const p of edge) values.push(p[2])
+      }
+      if (values.some(v => !finite(v)) && values.some(finite)) {
+        for (const edge of sides) for (let j = 0; j < edge.length; j++) {
+          for (const q of j < edge.length - 1 ? [center, edge[j + 1]] : [center]) {
+            if (finite(edge[j][2]) !== finite(q[2])) values.push(this.#cut(edge[j], q)[2])
+          }
+        }
+      }
+      const valid = values.filter(finite)
+      return valid.length ? [Math.min(...valid) - tolerance, Math.max(...valid) + tolerance] : [Infinity, -Infinity]
     })
     this.stats.nodes = mesh.nodes
     this.stats.depthLimited = depthLimited
@@ -905,13 +920,7 @@ class FieldContourBuilder {
         // The key stays that of the original mesh edge after boundary clipping.
         // The domain boundary does not depend on the level: cut each mesh edge
         // once and reuse it for every level and pass.
-        const keys = [mesh.vertexKey(p), mesh.vertexKey(q)], pValid = finite(p[2])
-        const cutKey = keys[0] < keys[1] ? `${keys[0]}:${keys[1]}` : `${keys[1]}:${keys[0]}`
-        let cut = this.#cuts.get(cutKey)
-        if (!cut) {
-          cut = this.#clip(pValid ? p : q, pValid ? q : p)
-          this.#cuts.set(cutKey, cut)
-        }
+        const keys = [mesh.vertexKey(p), mesh.vertexKey(q)], pValid = finite(p[2]), cut = this.#cut(p, q)
         boundaryPoints.push(cut)
         const id = this.#root(pValid ? p : cut, pValid ? cut : q, level, false, keys)
         if (id >= 0) crossings.push(id)
@@ -1001,6 +1010,18 @@ class FieldContourBuilder {
       if (finite(this.#direct(mx, my))) { ax = mx; ay = my } else { x = mx; y = my }
     }
     graph.move(id, this.#wrap(ax), ay)
+  }
+
+  // The domain boundary on mesh edge p–q (one end valid), cut once and
+  // kept for every level and pass.
+  #cut(p, q) {
+    const a = this.#mesh.vertexKey(p), b = this.#mesh.vertexKey(q), key = a < b ? `${a}:${b}` : `${b}:${a}`
+    let cut = this.#cuts.get(key)
+    if (!cut) {
+      cut = finite(p[2]) ? this.#clip(p, q) : this.#clip(q, p)
+      this.#cuts.set(key, cut)
+    }
+    return cut
   }
 
   // The domain boundary on segment valid–invalid (grid points).
