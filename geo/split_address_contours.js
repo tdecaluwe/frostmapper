@@ -22,9 +22,12 @@ const box = e => Math.max(e[2] - e[0], e[3] - e[1])
  * marched on one plane only. Each mesh sees the field clamped to s beyond
  * the seam (flat there, so its intervals skip it).
  *
- * Only the addressing is split. A plane-1 grid point is located once in the
- * atlas's plane (one transform, cached with its value); its triangles are
- * marched as if straight between the located vertices. Everything else
+ * Only the addressing is split. Each mesh's values (and its extremum
+ * searches) are evaluated in its own plane, with no transform; a plane-1
+ * vertex is located in the atlas's plane (one transform, cached) only when
+ * a triangle is marched, as if straight between the located vertices.
+ * Where a mesh's defined values all lie on the seam, its undefined ones are
+ * beyond it too: no boundary to refine or clip. Everything else
  * (crossings, fitting, gradients, validation, visibility of components)
  * works in the atlas's plane on the field itself, as FieldContourBuilder.
  *
@@ -83,6 +86,7 @@ export class SplitAddressContourBuilder {
     if (2 * maxExtremumSeeds * this.slots * 2 >= 2 ** 53) throw Error('Seed edge keys exceed a double')
     this.stats = {samples: 0, cacheHits: 0, transforms: 0, seam: s}
     this.#sample = p => own.at(p) ?? NaN
+    this.#farSample = p => far.at(p) ?? NaN
     this.#cacheSize = cacheSize
     this.#toOwn = transforms(otherProjection, ownProjection)
     const plane = (index, field) => ({
@@ -107,6 +111,7 @@ export class SplitAddressContourBuilder {
   passVisibilitySamples = 0
 
   #sample
+  #farSample
   #toOwn
   #cacheSize
   #planes
@@ -251,13 +256,13 @@ export class SplitAddressContourBuilder {
 
   // --- Field ------------------------------------------------------------
 
-  #evaluate(point) {
+  #evaluate(point, sample = this.#sample) {
     if (this.#passSamples >= this.#passLimit) throw new ContourPassBudgetError('Pass sample limit reached')
     if (this.#componentStart !== null && this.#passSamples - this.#componentStart >= this.#componentLimit) throw new ContourBudgetError('Component sample limit reached')
     this.#passSamples++
     this.stats.samples++
     try {
-      return this.#sample(point)
+      return sample(point)
     } catch (error) {
       if (error instanceof ContourBudgetError) throw error
       return NaN
@@ -292,6 +297,16 @@ export class SplitAddressContourBuilder {
     return [u, v]
   }
 
+  // The clamped field at a plane's point (grid coordinates, uncached),
+  // evaluated in that plane: no transform.
+  #planeValue(plane, gx, gy) {
+    const N = this.N
+    if (plane.index === 0) return this.#clamp(plane, this.#direct(gx / N, gy / N))
+    if (plane.periodicX) gx = ((gx % N) + N) % N
+    const e = plane.extent, v = this.#evaluate([e[0] + gx / N * (e[2] - e[0]), e[1] + gy / N * (e[3] - e[1])], this.#farSample)
+    return finite(v) ? this.#clamp(plane, v) : NaN
+  }
+
   // A plane's point (grid coordinates, uncached), located: [u, v, clamped
   // value], the value NaN where it cannot be located or is undefined.
   #planeSample(plane, gx, gy) {
@@ -299,9 +314,7 @@ export class SplitAddressContourBuilder {
     return loc ? [loc[0], loc[1], this.#clamp(plane, this.#direct(loc[0], loc[1]))] : [NaN, NaN, NaN]
   }
 
-  // A plane's mesh value at a grid point (cached): the clamped field at its
-  // location; s where it has none (beyond the atlas's plane, which shows
-  // nothing there).
+  // A plane's mesh value at a grid point (cached), evaluated in that plane.
   #value(plane, x, y) {
     const N = this.N
     if (plane.periodicX) x = ((x % N) + N) % N
@@ -311,20 +324,15 @@ export class SplitAddressContourBuilder {
       this.stats.cacheHits++
       return hit
     }
-    const loc = this.#locate(plane, x, y)
-    const value = loc ? this.#clamp(plane, this.#direct(loc[0], loc[1])) : this.seam
-    if (cache.size >= this.#cacheSize) {
-      const oldest = cache.keys().next().value
-      cache.delete(oldest)
-      plane.locations.delete(oldest)
-    }
+    const value = this.#planeValue(plane, x, y)
+    if (cache.size >= this.#cacheSize) cache.delete(cache.keys().next().value)
     cache.set(key, value)
-    if (plane.index) plane.locations.set(key, loc)
     return value
   }
 
   // A mesh point of a plane in the atlas's plane: [u, v, value], the value
-  // NaN where it has no location.
+  // NaN where it has no location. Only marched vertices are located (once,
+  // cached).
   #own(plane, p) {
     if (plane.index === 0) return [p[0] / this.N, p[1] / this.N, p[2]]
     let loc
@@ -334,7 +342,11 @@ export class SplitAddressContourBuilder {
     } else {
       const N = this.N, x = plane.periodicX ? ((p[0] % N) + N) % N : p[0], key = p[1] * (N + 1) + x
       loc = plane.locations.get(key)
-      if (loc === undefined) loc = this.#locate(plane, p[0], p[1])
+      if (loc === undefined) {
+        loc = this.#locate(plane, p[0], p[1])
+        if (plane.locations.size >= this.#cacheSize) plane.locations.delete(plane.locations.keys().next().value)
+        plane.locations.set(key, loc)
+      }
     }
     return loc ? [loc[0], loc[1], p[2]] : [NaN, NaN, NaN]
   }
@@ -368,7 +380,8 @@ export class SplitAddressContourBuilder {
       maxDepth = Math.max(maxDepth, depth)
       const h = size / 2
       const coords = [[x, y], [x + size, y], [x + size, y + size], [x, y + size], [x + h, y], [x + size, y + h], [x + h, y + size], [x, y + h], [x + h, y + h]]
-      const v = coords.map(p => this.#value(plane, ...p)), valid = v.filter(finite), mixed = valid.length > 0 && valid.length < 9
+      const v = coords.map(p => this.#value(plane, ...p)), valid = v.filter(finite)
+      const mixed = valid.length > 0 && valid.length < 9 && !valid.every(x => x === s)
       let error = 0
       if (valid.length === 9) {
         const deviations = [v[4] - (v[0] + v[1]) / 2, v[5] - (v[1] + v[2]) / 2, v[6] - (v[2] + v[3]) / 2, v[7] - (v[3] + v[0]) / 2, v[8] - (v[0] + v[1] + v[2] + v[3]) / 4]
@@ -389,7 +402,7 @@ export class SplitAddressContourBuilder {
     mesh.intervals((node, x, y, size) => {
       const center = mesh.center(node, x, y, size), values = [center[2] ?? this.#value(plane, center[0], center[1])]
       for (let side = 0; side < 4; side++) for (const p of mesh.edgePoints(x, y, size, side)) values.push(p[2] ?? this.#value(plane, ...p))
-      const valid = values.filter(finite), mixed = valid.length && valid.length < values.length
+      const valid = values.filter(finite), mixed = valid.length && valid.length < values.length && !valid.every(x => x === s)
       return [mixed ? -Infinity : valid.length ? Math.min(...valid) - tolerance : Infinity, mixed ? Infinity : valid.length ? Math.max(...valid) + tolerance : -Infinity]
     })
     plane.depthLimited = depthLimited
@@ -450,7 +463,7 @@ export class SplitAddressContourBuilder {
 
   #edgeExtremum(plane, p, q, sign) {
     const {steps, minStep, maxStep, N} = this
-    const f = t => this.#planeSample(plane, p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))[2]
+    const f = t => this.#planeValue(plane, p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
     let a = 0, b = 1, c = b - (b - a) * GOLDEN, d = a + (b - a) * GOLDEN, fc = f(c), fd = f(d)
     for (let i = 0; i < 24; i++) {
       if ((sign === 1 && Math.min(fc, fd) < minStep / steps - .001 / steps) || (sign === -1 && Math.max(fc, fd) > maxStep / steps + .001 / steps)) {
@@ -500,7 +513,7 @@ export class SplitAddressContourBuilder {
       for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
         const px = best[0] + dx * step, py = best[1] + dy * step
         if (px <= x || px >= x + size || py <= y || py >= y + size) continue
-        const value = this.#planeSample(plane, px, py)[2]
+        const value = this.#planeValue(plane, px, py)
         if (finite(value) && sign * (value - best[2]) < 0) { best = [px, py, value]; improved = true }
       }
       if (!improved) step /= 2
