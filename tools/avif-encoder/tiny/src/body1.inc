@@ -35,7 +35,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
 static int g_pxm = 0;
 static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
-static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles; g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
+static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
 static float g_a64 = 0, g_a32 = 0, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
