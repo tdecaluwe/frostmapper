@@ -50,6 +50,14 @@ in the builder follows from these two, the field's measured noise and the grid's
   and `periodicX`. The builder may only evaluate it at points. A null, a throw or a non-finite
   value means the field is undefined there. Nothing else is known: no derivative, no smoothness
   bound, no noise level.
+- **Domain hook (optional).** A field that clips itself to a known region (a view's extent, say)
+  can say so: `domainParts(p) → [g_k] | null`, smooth constraints with g_k ≤ 0 inside (null where
+  unknown, i.e. where the field itself fails), and `unclipped(p)`, the field without that clip, so
+  that `at(p)` = `unclipped(p)` where every g_k ≤ 0 and null elsewhere. The builder then samples
+  `unclipped`, does not cut that boundary, and clips by g at the query (section 3.7). Real
+  failures are still cut. `DistortionField` provides the hook in source coordinates: the
+  constraints are the image's overshoot past each side of the padded target extent (y only for a
+  wrapped view), in fractions of its larger side. Without the hook the build is unchanged.
 - **`tolerance` τ.** The largest value error, in the max norm.
 - **`resolution`.** The smallest detail refined, in units of the metric. It also sets how closely
   the domain's boundary and jumps are followed. Both must be > 0 (else `Invalid surface accuracy`).
@@ -71,7 +79,11 @@ in the builder follows from these two, the field's measured noise and the grid's
   - Boundary and jump bisection to a bracket under 1/4 unit along the edge; straying and bulge
     allowance 1/2 unit. Each is floored at one grid unit.
 - **Output.** A surface that is continuous except across jump chords. `at()` is null outside the
-  domain (to boundary precision), on unresolved leaves and on noise-limited leaves (section 4.3).
+  domain (to boundary precision; exactly, where the domain hook knows it), on unresolved leaves
+  and on noise-limited leaves (section 4.3). With the hook, the surface keeps the field as
+  `domain`; its data carries `crossed`, a bit per leaf the known boundary may cross, and
+  `deserialize(data, {domain})` takes the field again (like `visibility`). Without it, crossed
+  leaves are not clipped.
 - **Cost.** The number of field evaluations (`stats.evaluations`, by kind in `stats.byKind`).
   Memory and time come second.
 
@@ -275,6 +287,20 @@ d = .05, 8.16 τ at d = 1.3 and ∞ from d ≥ 1.6, because a small piece is see
   passes.
 - **Side gradients** at a jump: differences taken away from the jump and checked against the
   side's vertex gradient (`sideGradient`, `steady`).
+- **Known domain** (the hook of section 1). From depth START_DEPTH, the constraints are read at a
+  leaf's 9 points (corners, side midpoints, centre; cached per grid point, counted in
+  `stats.domainEvaluations`). A constraint's curvature over the leaf is the largest miss of a
+  midpoint from the mean of its ends, along the 8 lines through the 9 points.
+  - **Outside**: one constraint is above twice its curvature at all 9 points, so it is positive
+    on the whole leaf to second order. The leaf gets no surface and no field evaluations.
+  - **Inside**: every constraint is below minus twice its curvature at all its known points. Its
+    children are inside too, and are not tested.
+  - **Crossed**: anything else. The leaf is built on the unclipped field like an interior one, and
+    `at()` tests the constraints there (`crossed`; `stats.crossedLeaves`, `outsideLeaves`).
+  A leaf with a point where the constraints are unknown is never outside: that is a real failure,
+  which the cutter handles. The cost of following a clip boundary (stray and bulge splits, cut
+  bisections, clipped-leaf bounds, the unresolved leaves at the grid floor) goes away. On 3031>3857
+  and 3035>3857 in source coordinates it was 99.8 % of the evaluations (section 7.3).
 
 ### 3.8 Global noise term
 
@@ -923,16 +949,37 @@ with sliver samples in the prototype and 465,914 in the repository.
 | 3035>3857 | 2,337 | 22,522 | 0 | 20,000 | 9.2e-6 | 0 | 0 | 0 | 6 → 6 | 0 / 0 (0) |
 | 3031>ground | 2,313 | 19,531 | 0 | 20,000 | 2.5e-7 | 0 | 0 | 0 | 5 → 5 | 0 / 0 (0) |
 | 3857>3035@source | 2,337 | 22,522 | 0 | 20,000 | 9.2e-6 | 0 | 0 | 0 | 6 → 6 | 0 / 0 (0) |
-| 3031>3857@source | 739,019 | 151,942 | 142 (0) | 7,458 | 5.5e-7 | 0 | 0 | 0 | 21 → 21 | 0 / 0 (0) |
+| 3031>3857@source | 1,480 (+1,056 domain) | 151,942 | 0 (0) | 7,458 | 4.2e-6 | 0 | 0 | 0 | 21 → 21 | 0 / 0 (0) |
 | 3857>ground | 3,488 | 42,888 | 0 | 20,000 | 1.5e-4 | 0 | 0 | 0 | 28 → 28 | 0 / 0 (0) |
-| 3035>3857@source | 506,861 | 103,043 | 97 (0) | 938 | 4.4e-5 | 0 | 0 | 0 | 7 → 7 | 0 / 0 (0) |
+| 3035>3857@source | 1,363 (+1,072 domain) | 103,043 | 0 (0) | 938 | 5.5e-5 | 0 | 0 | 0 | 7 → 7 | 0 / 0 (0) |
 | PEIRCE>ground | 30,112 | 444,230 | 256 (227) | 19,999 | 1.3e-3 | 0 | 0 | 1 | 245 → 248 | 7 / 0 (0) |
 | PEIRCE>3857 | 424,757 | 565,567 | 323 (227) | 19,962 | 1.3e-3 | 0 | 0 | 1 | 268 → 275 | 6 / 1 (0) |
-| 3857>PEIRCE@source | 3,011,879 | 5,217,718 | 82,748 (79,313) | 16,535 | 2.4e-3 | 0 | 3,430 | 0 | 153 → 186 | 5 / 8 (3) |
-| 3031>4326@source | 1,529,570 | 581,915 | 73,693 (0) | 5,417 | 7.2e-4 | 0 | 13 | 0 | 41 → 26 | 0 / 0 (0) |
+| 3857>PEIRCE@source | 1,573,851 (+3,677 domain) | 5,217,718 | 45,091 (43,951) | 16,505 | 3.3e-3 | 1 | 3,460 | 0 | 153 → 195 | 5 / 9 (3) |
+| 3031>4326@source | 1,519,945 (+1,056 domain) | 581,915 | 73,708 (0) | 5,417 | 7.2e-4 | 0 | 13 | 0 | 41 → 26 | 0 / 0 (0) |
 
 The two spurious points (surface defined, field null) are both at uv(1.0000, 0.9991), on PEIRCE's
 extent edge.
+
+The four source-coordinate rows are built with the domain hook (section 3.7), which DistortionField
+provides there. Without it, the same build at dd1d537 gives 3031>3857@source 736,802 evaluations
+(147 unresolved), 3035>3857@source 505,633 (102), 3857>PEIRCE@source 1,942,807 (45,135) and
+3031>4326@source 1,529,618 (73,693). In the two 3857 rows almost all of that went into following the
+target extent's edge in the source plane. A curve there that is not a failure, only a clip, was cut
+and bisected down to the grid floor: stray and bulge splits, cut bisections, clipped-leaf bounds,
+and the unresolved leaves at the floor. With the hook the edge is exact: the boundary distance between
+field and surface, measured on 1,154 and 1,475 crossings of a 1024² raster, is at most 1e-15 of
+the extent, against 3.9 m and 2.9 m before. On PEIRCE@source the hook removes the cuts along the
+padded target extent (35,878 → 3,553). What remains is PEIRCE's own extent edge, which is a real
+failure and is cut as before. The lost points (field defined, surface null) are those of the
+noise-limited leaves there, the same as without the hook. The one point over τ (3.3e-3 at
+uv(1.0000, 0.8562), on the extent edge) is the same without the hook on this point set. On
+3031>4326@source, raster crossings whose definedness the surface got wrong drop from 20 to 0;
+the cost is still in the rows along the pole line (96 % of the evaluations within v < 0.004),
+where the field is singular below the resolution.
+
+Over the 70 digest cases: with the hook stripped from the field, all 70 are identical to dd1d537
+(digests and evaluations). With it, only these four change: 12,347,288 → 10,729,067 evaluations
+(−13.1 %), no new overs, lost unchanged, no spurious points.
 
 ### 7.4 PEIRCE@source (3857>PEIRCE@source)
 
