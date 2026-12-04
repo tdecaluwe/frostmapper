@@ -10,6 +10,8 @@ experiment, and first of all for learning per-tile rules for the photo-mode tool
 | `logrun.py` | runner: builds × settings × q per tile, timed interleaved in one Node process, parallel decode / scoring |
 | `logenc.mjs` | the Node encode worker (one wasm instance per build and parameter-name set) |
 | `logquery.py` | reports: `summary`, `bd`, `time`, `read`, `labels` |
+| `logcost.py` | modelled cost: callgrind calibration of the work counters, NNLS fit → `cost_model.json`, wasm timing check |
+| `logcost_wasm.mjs` | wasm timing worker for `logcost.py` (CPU + wall ms, interleaved, quiet machine only) |
 | `logsample.py` | the ~30k-tile sampling design (seeded) → `plan` table + `log_design.md` |
 | `logfetch.py` | polite streaming fetcher into a capped buffer (bytes deleted once logged) |
 | `test_logleak.py` | dist byte identity, stats build = plain build, config-leak test |
@@ -37,7 +39,14 @@ parent checkout's `.cache`. It is gitignored; override the location with `AVIF_L
   * Settings are stored as a canonical sorted `k=v,...` string (`''` = the build's defaults) plus `settings_json`.
   * Run columns: `phase`, `run_id`, `load1`.
   * Sizes: `bytes`, `colour_bytes`, `alpha_bytes` (OBU payloads, from the stats).
-  * Times: `ms` is the best of the rounds; `ms_all` holds every round. `out_sha`, and `deterministic` (all rounds gave the same bytes).
+  * Speed, primary: `cost_mi`, the modelled cost in millions of native-equivalent instructions (work counters × the native
+    weights in `cost_model.json`, see [Modelled cost](#modelled-cost)). Deterministic and independent of machine load.
+    `cost_wasm_ms`: the same counters × the wasm weights (modelled CPU ms of the dist module on a quiet machine), if fitted.
+  * Speed, secondary: `ms` (wall) and `cpu_ms` (process CPU time, `process.cpuUsage`) are the best of the rounds;
+    `ms_all` / `cpu_all` hold every round. Both depend on machine load.
+  * `out_sha`, and `deterministic` (all rounds gave the same bytes and the same work counters).
+  * Work counters (stats builds with counters), one `w_<name>` column each, summed over the colour and alpha frames: see below.
+  * Rows logged before the counters have `cost_mi`, `cost_wasm_ms`, `cpu_ms` and `w_*` NULL; they stay valid.
   * Decode: `decode_ok` (Pillow / libavif, checked identical to `avifdec`) and `error`.
   * Metrics: `psnr` (uncapped, 99 = exact), `ssim`, `de_mean`, `de_p99`, `line_de`, `edge_ret`, `ringing`, `stray`, `text_ssim`, `glyph_flip`, `text_frac`.
   * No-reference stats of the decoded tile: `nr_sharpness`, `nr_acutance`, `nr_blockiness`, `nr_colours`.
@@ -62,8 +71,21 @@ parent checkout's `.cache`. It is gitignored; override the location with `AVIF_L
   * `fm_config_buf` / `fm_config`: `k=v,...` tiny_param overrides, re-applied before each encode after the tier's `tiny_effort`;
   * `fm_stats`, `fm_stats_count`, `fm_stats_names`.
   * Its output equals the plain build's ([2], for `-O2` and `-O2 -flto`).
+  * `fm_work`, `fm_work_count`, `fm_work_names`: the work counters (uint64) of the last encode.
+* **Work counters** (`WK_FIELDS` in `av1_head.inc`; `WK()` compiles to nothing without `TINY_STATS`): calls, pixels
+  and operations of the hot kernels, summed over the frames of one encode. One-time table set-up is not counted, so the
+  first encode of an instance counts the same as later ones; wasm and native builds give the same counts.
+  `frames`; `leaf`, `leaf_px` (eval_leaf calls, n²); `ll_px` (lossless leaves); `pred`, `pred_px`, `pred_dir_px`
+  (predict_e calls, n², directional n²); `edge_px` (edge filter / upsampling samples); `cp`, `cp_px` (code_plane calls, n²);
+  `tx_px` (quantise n² per transform type tried); `fdct_lee` (Lee DCT n²·log2 n); `fmm_ops` (matrix forward transforms
+  2n³, identity n²); `rdoq_coef`; `itx_px` (inverse transforms n²); `cfl_px`; `sad_px` (SAD / SSE kernels n²);
+  `pal_prep_px`, `pal_build_ops` (k-means values × colours × passes), `pal_fill_px`, `pal_map_px` (colour-map coding n²);
+  `txb_cost` (cost-only coefficient coding calls), `txb_coef` (coefficient scan positions, cost and write passes);
+  `rc_sym` (range-coder symbols); `br` (br_cost calls).
 * The dev CLI (`tiny/gen/tiny_cli.c`) takes the same params from `TINY=...`. `TINY_AVIF=1` writes a full AVIF;
-  `TINY_STATS=1` prints `{"ms", "names", "colour", "alpha"}` JSON on stderr.
+  `TINY_STATS=1` prints `{"ms", "names", "colour", "alpha", "cpu_ms", "work_names", "work"}` JSON on stderr.
+  `-DTINY_CG` + `TINY_CG=1`: callgrind measurement of the encode alone (warm-up encode first, collection toggled around
+  the real one; `valgrind --tool=callgrind --collect-atstart=no`).
 
 **Settings and leaks.** `tiny_effort()` does not reset `photo`, `ief` and `iefc`. The worker therefore lets configs share
 a wasm instance only when they set exactly the same parameter names, so each reconfiguration overwrites all of them.
@@ -88,7 +110,7 @@ python3 logrun.py --stream --phases a,b,c --tiers best,bal,fast --rounds 1 --fol
 # reports
 python3 logquery.py summary
 python3 logquery.py bd   --a 'best|' --b 'fast|'                       # size at equal PSNR per layer, layers weighted equally
-python3 logquery.py time --a 'best|' --b 'fast|'
+python3 logquery.py time --a 'best|' --b 'fast|'                       # modelled cost first, then wasm model, CPU, wall
 python3 logquery.py read --a 'bal|map' --b 'bal|map^deblock'
 python3 logquery.py labels --tool cdef --tier bal --out cdef.csv       # features + base decisions + BD / time / readability deltas
 ```
@@ -100,7 +122,8 @@ python3 logquery.py labels --tool cdef --tier bal --out cdef.csv       # feature
   each round. Only decoding and scoring run in parallel (`--score-jobs`).
 * **Other benchmarks**: before every tile the runner waits while a process matching
   `pareto.py|enc_batch|same.mjs|time.mjs|tcfg` runs. `--no-wait` turns this off, for smoke runs only.
-  Treat sizes and metrics as primary, times as secondary.
+  Treat sizes and metrics as primary. For speed, compare `cost_mi` (the default of `logquery.py time`); wall and CPU
+  times are secondary: the machine is shared and its load swings, CPU time less so than wall time.
 * **Resuming**: the runner skips existing `(tile, build, settings, q, aq)` rows, and a stream tile is deleted only after
   its rows are written. `--force` re-encodes.
 * `logquery.py` config syntax is `BUILD|SETTINGS`:

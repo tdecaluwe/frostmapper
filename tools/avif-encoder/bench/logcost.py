@@ -111,7 +111,7 @@ def cmd_calib(a):
   done = set()
   if os.path.exists(path):
     for l in open(path): r = json.loads(l); done.add((r['file'], r['tier'], r['q'], r['src']))
-  tmp = tempfile.mkdtemp(prefix='logcost-'); exe = build_cli(tmp)
+  tmp = tempfile.mkdtemp(prefix='calib-', dir=d); exe = build_cli(tmp)
   srch = hashlib.sha256(open(exe, 'rb').read()).hexdigest()[:12]
   todo = [s for s in sample(a.per_layer, a.seed) if (s[0]['file'], s[1], s[2], srch) not in done]
   print(f'{len(todo)} encodes to run (cli {srch}), -j {a.jobs}', file=sys.stderr)

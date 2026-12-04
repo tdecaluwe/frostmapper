@@ -1,0 +1,487 @@
+{
+ "version": 1,
+ "counters": [
+  "frames",
+  "leaf",
+  "leaf_px",
+  "ll_px",
+  "pred",
+  "pred_px",
+  "pred_dir_px",
+  "edge_px",
+  "cp",
+  "cp_px",
+  "tx_px",
+  "fdct_lee",
+  "fmm_ops",
+  "rdoq_coef",
+  "itx_px",
+  "cfl_px",
+  "sad_px",
+  "pal_prep_px",
+  "pal_build_ops",
+  "pal_fill_px",
+  "pal_map_px",
+  "txb_cost",
+  "txb_coef",
+  "rc_sym",
+  "br"
+ ],
+ "note": "bench/logcost.py; counters: tiny/src/av1_head.inc WK_FIELDS",
+ "native": {
+  "target": "callgrind Ir of the -O2 native dev CLI (gcc), encode only (TINY_CG)",
+  "unit": "instructions; cost_mi = sum / 1e6",
+  "weights": {
+   "frames": 4454870.0,
+   "leaf": 3998.29,
+   "leaf_px": 38.9845,
+   "ll_px": 87.6974,
+   "pred": 384.293,
+   "pred_px": 21.831,
+   "pred_dir_px": 0.0,
+   "edge_px": 48.5116,
+   "cp": 379.176,
+   "cp_px": 2.88912,
+   "tx_px": 54.0515,
+   "fdct_lee": 0.0,
+   "fmm_ops": 0.0,
+   "rdoq_coef": 157.463,
+   "itx_px": 62.5302,
+   "cfl_px": 33.3948,
+   "sad_px": 0.0,
+   "pal_prep_px": 17.2625,
+   "pal_build_ops": 10.2891,
+   "pal_fill_px": 42.5394,
+   "pal_map_px": 55.3579,
+   "txb_cost": 0.0,
+   "txb_coef": 130.07,
+   "rc_sym": 114.67,
+   "br": 103.546
+  },
+  "cli": "283446734bd2",
+  "n": 570,
+  "test": {
+   "n": 228,
+   "median": 0.74,
+   "p95": 2.85,
+   "max": 7.93,
+   "r2": 0.99938,
+   "bias": -0.05,
+   "tier": {
+    "bal": {
+     "n": 76,
+     "median": 0.6,
+     "p95": 2.88,
+     "max": 3.56,
+     "r2": 0.99899,
+     "bias": -0.14
+    },
+    "best": {
+     "n": 76,
+     "median": 0.78,
+     "p95": 2.38,
+     "max": 7.93,
+     "r2": 0.99944,
+     "bias": -0.11
+    },
+    "fast": {
+     "n": 76,
+     "median": 0.82,
+     "p95": 2.71,
+     "max": 3.5,
+     "r2": 0.99907,
+     "bias": 0.02
+    }
+   },
+   "layer": {
+    "bas": {
+     "n": 12,
+     "median": 1.72,
+     "p95": 7.04,
+     "max": 7.93,
+     "r2": 0.99989,
+     "bias": -1.14
+    },
+    "ch-aerial": {
+     "n": 12,
+     "median": 0.78,
+     "p95": 1.28,
+     "max": 1.29,
+     "r2": 0.99932,
+     "bias": 0.27
+    },
+    "ch-grey": {
+     "n": 12,
+     "median": 1.02,
+     "p95": 1.91,
+     "max": 2.34,
+     "r2": 0.99936,
+     "bias": 0.86
+    },
+    "ch-relief": {
+     "n": 12,
+     "median": 0.59,
+     "p95": 1.26,
+     "max": 1.72,
+     "r2": 0.99961,
+     "bias": 0.37
+    },
+    "ch-slope30": {
+     "n": 12,
+     "median": 0.25,
+     "p95": 1.07,
+     "max": 1.2,
+     "r2": 0.99933,
+     "bias": -0.21
+    },
+    "ch-winter": {
+     "n": 12,
+     "median": 0.67,
+     "p95": 0.88,
+     "max": 0.96,
+     "r2": 0.99967,
+     "bias": 0.51
+    },
+    "ign": {
+     "n": 12,
+     "median": 0.57,
+     "p95": 3.48,
+     "max": 3.68,
+     "r2": 0.99976,
+     "bias": -0.14
+    },
+    "ign-ortho": {
+     "n": 12,
+     "median": 1.32,
+     "p95": 2.59,
+     "max": 2.68,
+     "r2": 0.99859,
+     "bias": -1.32
+    },
+    "ign-scan25": {
+     "n": 12,
+     "median": 0.66,
+     "p95": 1.7,
+     "max": 1.73,
+     "r2": 0.99956,
+     "bias": -0.46
+    },
+    "ign-shade": {
+     "n": 12,
+     "median": 0.52,
+     "p95": 0.68,
+     "max": 0.68,
+     "r2": 0.97785,
+     "bias": 0.08
+    },
+    "ign-slopes": {
+     "n": 12,
+     "median": 0.87,
+     "p95": 1.47,
+     "max": 1.61,
+     "r2": 0.99492,
+     "bias": -0.31
+    },
+    "kartverket": {
+     "n": 12,
+     "median": 0.71,
+     "p95": 1.28,
+     "max": 1.29,
+     "r2": 0.99969,
+     "bias": 0.09
+    },
+    "kv-grey": {
+     "n": 12,
+     "median": 1.21,
+     "p95": 1.58,
+     "max": 1.62,
+     "r2": 0.99608,
+     "bias": 1.21
+    },
+    "kv-raster": {
+     "n": 12,
+     "median": 0.97,
+     "p95": 1.35,
+     "max": 1.52,
+     "r2": 0.99898,
+     "bias": 0.97
+    },
+    "ngi": {
+     "n": 12,
+     "median": 1.1,
+     "p95": 2.95,
+     "max": 3.02,
+     "r2": 0.99843,
+     "bias": -1.1
+    },
+    "nve-steep": {
+     "n": 12,
+     "median": 0.5,
+     "p95": 1.39,
+     "max": 1.61,
+     "r2": 0.99878,
+     "bias": 0.5
+    },
+    "otm": {
+     "n": 12,
+     "median": 0.49,
+     "p95": 1.31,
+     "max": 1.37,
+     "r2": 0.99917,
+     "bias": -0.29
+    },
+    "steep-app": {
+     "n": 12,
+     "median": 2.45,
+     "p95": 3.53,
+     "max": 3.56,
+     "r2": 0.99677,
+     "bias": -2.45
+    },
+    "swisstopo": {
+     "n": 12,
+     "median": 0.53,
+     "p95": 0.95,
+     "max": 0.98,
+     "r2": 0.99984,
+     "bias": -0.33
+    }
+   }
+  },
+  "train": {
+   "n": 342,
+   "median": 0.76,
+   "p95": 1.99,
+   "max": 2.88,
+   "r2": 0.99969,
+   "bias": -0.2
+  },
+  "all": {
+   "n": 570,
+   "median": 0.71,
+   "p95": 2.26,
+   "max": 6.53,
+   "r2": 0.99962,
+   "bias": -0.05
+  }
+ },
+ "wasm_scale": {
+  "ms_per_mi": 0.07944,
+  "test": {
+   "n": 270,
+   "median": 7.96,
+   "p95": 40.19,
+   "max": 59.63,
+   "r2": 0.96497,
+   "bias": 1.4
+  },
+  "note": "wasm cpu ms ~= ms_per_mi * cost_mi (dist modules, quiet machine)"
+ },
+ "wasm": {
+  "target": "CPU ms (process.cpuUsage, best of rounds) of the dist wasm modules in Node v22.23.5, quiet machine",
+  "unit": "ms",
+  "weights": {
+   "frames": 0.579347,
+   "leaf": 0.0,
+   "leaf_px": 4.82261e-06,
+   "ll_px": 1.18424e-05,
+   "pred": 1.48817e-05,
+   "pred_px": 0.0,
+   "pred_dir_px": 7.37421e-07,
+   "edge_px": 7.01231e-06,
+   "cp": 0.000112398,
+   "cp_px": 0.0,
+   "tx_px": 5.68542e-06,
+   "fdct_lee": 0.0,
+   "fmm_ops": 0.0,
+   "rdoq_coef": 2.12068e-05,
+   "itx_px": 0.0,
+   "cfl_px": 6.19268e-07,
+   "sad_px": 2.7313e-07,
+   "pal_prep_px": 8.84088e-07,
+   "pal_build_ops": 1.00531e-06,
+   "pal_fill_px": 3.34047e-06,
+   "pal_map_px": 2.90342e-06,
+   "txb_cost": 0.0,
+   "txb_coef": 1.88145e-05,
+   "rc_sym": 6.63894e-06,
+   "br": 1.44221e-05
+  },
+  "n": 666,
+  "test": {
+   "n": 270,
+   "median": 3.11,
+   "p95": 9.91,
+   "max": 20.68,
+   "r2": 0.99355,
+   "bias": 1.78,
+   "tier": {
+    "bal": {
+     "n": 90,
+     "median": 3.17,
+     "p95": 9.1,
+     "max": 19.25,
+     "r2": 0.99005,
+     "bias": 1.63
+    },
+    "best": {
+     "n": 90,
+     "median": 2.53,
+     "p95": 10.02,
+     "max": 17.34,
+     "r2": 0.99199,
+     "bias": 1.43
+    },
+    "fast": {
+     "n": 90,
+     "median": 3.4,
+     "p95": 9.85,
+     "max": 20.68,
+     "r2": 0.99239,
+     "bias": 2.4
+    }
+   },
+   "layer": {
+    "bas": {
+     "n": 27,
+     "median": 8.43,
+     "p95": 19.82,
+     "max": 20.68,
+     "r2": 0.93803,
+     "bias": -2.5
+    },
+    "ch-aerial": {
+     "n": 18,
+     "median": 1.64,
+     "p95": 6.11,
+     "max": 6.73,
+     "r2": 0.99704,
+     "bias": 0.33
+    },
+    "ch-grey": {
+     "n": 18,
+     "median": 2.63,
+     "p95": 4.77,
+     "max": 4.95,
+     "r2": 0.99319,
+     "bias": 2.63
+    },
+    "ch-slope30": {
+     "n": 27,
+     "median": 2.1,
+     "p95": 7.07,
+     "max": 7.4,
+     "r2": 0.98879,
+     "bias": 1.88
+    },
+    "ch-winter": {
+     "n": 27,
+     "median": 4.41,
+     "p95": 7.5,
+     "max": 8.21,
+     "r2": 0.99082,
+     "bias": 4.41
+    },
+    "ign": {
+     "n": 27,
+     "median": 2.79,
+     "p95": 9.9,
+     "max": 12.19,
+     "r2": 0.98122,
+     "bias": 1.88
+    },
+    "ign-ortho": {
+     "n": 18,
+     "median": 2.42,
+     "p95": 3.75,
+     "max": 3.95,
+     "r2": 0.9963,
+     "bias": -1.88
+    },
+    "ign-scan25": {
+     "n": 9,
+     "median": 1.88,
+     "p95": 4.96,
+     "max": 6.15,
+     "r2": 0.99282,
+     "bias": 1.6
+    },
+    "ign-shade": {
+     "n": 9,
+     "median": 6.21,
+     "p95": 7.58,
+     "max": 7.59,
+     "r2": -15.48102,
+     "bias": 6.21
+    },
+    "ign-slopes": {
+     "n": 9,
+     "median": 5.69,
+     "p95": 6.8,
+     "max": 7.11,
+     "r2": 0.88114,
+     "bias": 5.69
+    },
+    "kartverket": {
+     "n": 9,
+     "median": 4.2,
+     "p95": 10.76,
+     "max": 12.81,
+     "r2": 0.94884,
+     "bias": 3.38
+    },
+    "kv-raster": {
+     "n": 27,
+     "median": 1.87,
+     "p95": 4.45,
+     "max": 5.54,
+     "r2": 0.99088,
+     "bias": 1.53
+    },
+    "ngi": {
+     "n": 18,
+     "median": 3.42,
+     "p95": 5.29,
+     "max": 5.35,
+     "r2": 0.9961,
+     "bias": -0.09
+    },
+    "nve-steep": {
+     "n": 9,
+     "median": 1.76,
+     "p95": 8.9,
+     "max": 10.19,
+     "r2": 0.95165,
+     "bias": 1.01
+    },
+    "otm": {
+     "n": 9,
+     "median": 6.18,
+     "p95": 7.96,
+     "max": 8.21,
+     "r2": 0.98098,
+     "bias": -6.18
+    },
+    "swisstopo": {
+     "n": 9,
+     "median": 1.85,
+     "p95": 3.82,
+     "max": 3.98,
+     "r2": 0.99688,
+     "bias": 1.85
+    }
+   }
+  },
+  "all": {
+   "n": 666,
+   "median": 2.32,
+   "p95": 8.03,
+   "max": 33.12,
+   "r2": 0.9926,
+   "bias": 0.42
+  },
+  "corr_cost_cpu": 0.98739,
+  "corr_cost_wall": 0.98732,
+  "load1_max": 2.83740234375
+ }
+}

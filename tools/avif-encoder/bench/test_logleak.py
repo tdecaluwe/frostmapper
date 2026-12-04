@@ -7,7 +7,8 @@
    plain build of the same flags (for OPT -O2 and -O2 -flto).
 3. no config leak: in one logenc.mjs process, configs A, B0..B3, A, B3..B0, A interleaved (B1-B3 set the same parameter
    names and share one reconfigured instance; A and B0 have their own) give the same bytes as a fresh process running
-   only that config; for the best tier (no per-encode tiny_effort) and the balanced tier.
+   only that config; for the best tier (no per-encode tiny_effort) and the balanced tier. The work counters (fm_work) are
+   compared too: same counts on every re-encode, in shared instances and fresh processes.
 4. (demonstration) reconfiguring ONE instance A -> B -> A does leak when B sets a parameter A leaves at its default
    (tiny_effort does not reset photo / ief / iefc): the reason logrun.py never reconfigures an instance.
 
@@ -31,8 +32,9 @@ def build(out, tier, stats=False, opt=None):
   return out
 
 
-def encode_all(worker_jobs, tiles, qs, order):
-  """worker_jobs: {key: (wasm, settings)}; order: list of keys per (tile, q) step. Returns {(key, tile, q): sha}."""
+def encode_all(worker_jobs, tiles, qs, order, work=False):
+  """worker_jobs: {key: (wasm, settings)}; order: list of keys per (tile, q) step. Returns {(key, tile, q): [sha]}
+  (work=True: sha + the work counters)."""
   w = R.NodeWorker(); out = {}
   try:
     for k, (p, s) in worker_jobs.items(): w.call(cmd='add', key=k, wasm=p, settings=s)
@@ -41,7 +43,7 @@ def encode_all(worker_jobs, tiles, qs, order):
       for q in qs:
         for k in order:
           r = w.call(cmd='enc', key=k, q=q, aq=100, out=None)
-          out.setdefault((k, ti, q), []).append(r['sha'])
+          out.setdefault((k, ti, q), []).append(r['sha'] + (':' + ','.join(map(str, r['work'])) if work else ''))
   finally: w.close()
   return out
 
@@ -78,8 +80,8 @@ def main():
     jobs = {'A1': (st, cfgA), 'A2': (st, cfgA)}; order = ['A1']
     for i, (c, _) in enumerate(cfgs): jobs[f'B{i}'] = (st, c); order.append(f'B{i}')
     order += ['A2'] + order[::-1]
-    r = encode_all(jobs, tiles, qs, order)
-    fresh = {k: encode_all({k: v}, tiles, qs, [k]) for k, v in jobs.items() if k != 'A2'}
+    r = encode_all(jobs, tiles, qs, order, work=True)
+    fresh = {k: encode_all({k: v}, tiles, qs, [k], work=True) for k, v in jobs.items() if k != 'A2'}
     cells = [(ti, q) for ti in range(len(tiles)) for q in qs]
     sameA = all(len(set(r[('A1', ti, q)] + r[('A2', ti, q)] + fresh['A1'][('A1', ti, q)])) == 1 for ti, q in cells)
     print(f'[3] {tier}: A=defaults, A,B0..B3,A,B3..B0,A interleaved (B1-B3 share one reconfigured instance): A == fresh process: {"yes" if sameA else "NO (LEAK)"}'); ok &= sameA
