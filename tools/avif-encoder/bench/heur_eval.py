@@ -104,6 +104,26 @@ def rule_vectors(rules, D):
 
 
 # ---------------------------------------------------------------- real encodes
+def pad_tiles(a, logged):
+  """--pad DB: the bench tiles of DB that were not encoded in the real run, counted per layer as zero change. Allowed
+  only for tiles the rule leaves on today's vector (checked with the Python mirror of the generated C; such tiles encode
+  byte-identically, test_heur_hook.py), so a validation run need only encode the tiles the rule changes (plus a few
+  controls) and still report whole-layer means. BD on mean curves is not padded (shown as nan)."""
+  import json, heur_features as HF, heur_codegen as G, logrun as R
+  rules = json.load(open(a.rules[0])); base = R.baselines(rules['tier'])
+  pdb = HL.connect_ro(a.pad)
+  rows = pdb.execute("SELECT tile_id, provider FROM tiles WHERE origin='bench'").fetchall()
+  feat = HF.table(pdb, [t for t, _ in rows if t not in logged]); out = {}; bad = 0
+  for t, p in rows:
+    if t in logged or t not in feat: continue
+    f = feat[t]
+    if G.py_rule(rules, f) != G.vec_bits(base['photo'] if f['photo'] else base['map']): bad += 1; continue
+    out[p] = out.get(p, 0) + 1
+  if bad: print(f'warning: {bad} unlogged tiles are changed by the rule and are left out of the padding')
+  print(f'padding: {sum(out.values())} unlogged tiles the rule leaves unchanged, counted as zero change')
+  return out
+
+
 def report_real(db, a):
   """Candidate build vs today's build, actual encodes (both logged on the same tiles)."""
   import logquery as Q
@@ -114,6 +134,7 @@ def report_real(db, a):
   RA, RB = Q.fetch(db, ca, qa, cols), Q.fetch(db, cb, qa, cols)
   ts = Q.paired(RA, RB); per = {}
   for t in ts: per.setdefault(RA[t]['provider'], []).append(t)
+  pad = pad_tiles(a, set(ts)) if a.pad else {}
   def lad(d):
     qs = sorted(d['q']); v = np.array([d['q'][q] for q in qs], dtype=object)
     return dict(q=np.array(qs), bytes=np.array([max(x, 1) for x in v[:, 0]], float), psnr=np.minimum(np.array(v[:, 1], float), HL.CAP),
@@ -126,6 +147,7 @@ def report_real(db, a):
     mean = lambda R: {q: dict(bytes=float(np.mean([R[t]['q'][q][0] for t in lst])), psnr=float(np.mean([min(R[t]['q'][q][1], HL.CAP) for t in lst]))) for q in qs}
     bd = Q.bd_curves(mean(RA), mean(RB))
     ds = []; dr = {k: [] for k in HL.READ}; dc = []; chg = 0
+    npad = pad.get(p, 0); ds += [0.0] * npad; dc += [0.0] * npad; [dr[k].extend([0.0] * npad) for k in HL.READ]
     for t in lst:
       la, lb = lad(RA[t]), lad(RB[t])
       if np.array_equal(la['bytes'], lb['bytes']) and np.array_equal(la['psnr'], lb['psnr']): ds.append(0.0); dc.append(np.nanmean(np.log(lb['cost'] / la['cost']))); [dr[k].append(0.0) for k in HL.READ]; continue
@@ -141,7 +163,7 @@ def report_real(db, a):
     fl += [k for k in HL.READ if worse(dr[k], READ_FLOOR[k])]
     if np.nanmean(dc) > COST_TOL: fl.append('cost')
     if fl and C.kind(p) == 'carto': fails_any.append(p)
-    print(f'{p:11s} {len(lst):3d} {chg:3d} {bd:+7.2f} {pct(np.mean(ds)):+7.2f} ' + ' '.join(f'{np.mean(dr[k]):+9.4f}' for k in HL.READ) + f' {pct(np.nanmean(dc)):+6.2f}  {("FAIL " + ",".join(fl)) if fl and C.kind(p) == "carto" else ""}')
+    print(f'{p:11s} {len(lst) + npad:3d} {chg:3d} {bd if not npad else float("nan"):+7.2f} {pct(np.mean(ds)):+7.2f} ' + ' '.join(f'{np.mean(dr[k]):+9.4f}' for k in HL.READ) + f' {pct(np.nanmean(dc)):+6.2f}  {("FAIL " + ",".join(fl)) if fl and C.kind(p) == "carto" else ""}')
   print(f'carto layers flagged: {", ".join(fails_any) or "none"} (flag: paired mean over tiles above 2 SE and the floor; cost above +0.5 %)')
 
 
@@ -174,6 +196,7 @@ def main():
   ap.add_argument('--rules', action='append', default=[], help='heur_train.py output (one per tier)')
   ap.add_argument('--a'); ap.add_argument('--b'); ap.add_argument('--providers')
   ap.add_argument('--also', action='append', default=[], metavar='DB:ORIGIN')
+  ap.add_argument('--pad', metavar='DB', help='real: count the bench tiles of DB not encoded (and unchanged by --rules) as zero change')
   a = ap.parse_args()
   db = HL.connect_ro(a.db)
   if a.mode == 'real': return report_real(db, a)

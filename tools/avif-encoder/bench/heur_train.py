@@ -209,7 +209,9 @@ class Searcher:
 def predict(tree, feat, n=None):
   """tree over feature dict of arrays -> leaf value per tile."""
   n = n or len(next(iter(feat.values())))
-  out = np.zeros(n, dtype=object if 'leaf' in tree and isinstance(tree['leaf'], (list, tuple)) else np.int64)
+  def leaves_of(t): return [t['leaf']] if 'leaf' in t else leaves_of(t['l']) + leaves_of(t['r'])
+  vec = any(isinstance(x, (list, tuple, str)) for x in leaves_of(tree))      # joint tree: tool vectors / 'today'
+  out = np.zeros(n, dtype=object if vec else np.int64)
   def rec(t, idx):
     if 'leaf' in t:
       for i in idx: out[i] = t['leaf']
