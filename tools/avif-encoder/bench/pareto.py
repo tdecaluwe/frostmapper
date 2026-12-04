@@ -35,18 +35,22 @@ def score(tile, avif_path):
 def main():
   ap = argparse.ArgumentParser()
   ap.add_argument('--providers', default='kartverket,swisstopo,ign,otm')
-  ap.add_argument('--per-terrain', type=int, default=2)
+  ap.add_argument('--per-terrain', type=int, default=0, help='tiles per terrain class (0 = all 520 tiles; small subsets skew timings)')
   ap.add_argument('--qs', default='55,65,75,85')
   ap.add_argument('--encoders', default='libaom,tiny,tiny-bal,tiny-fast')
-  ap.add_argument('--rounds', type=int, default=5)
+  ap.add_argument('--rounds', type=int, default=3)
+  ap.add_argument('--time-qs', default='75', help='qualities to time (the frontier uses q75)')
+  ap.add_argument('--extra', action='append', default=[], help='extra encoder name=module.wasm (e.g. a previous build)')
+  ap.add_argument('--out', default=os.path.join(C.RESULTS, 'pareto.json'))
   a = ap.parse_args()
-  qs = [int(x) for x in a.qs.split(',')]
-  results = {}
+  qs = [int(x) for x in a.qs.split(',')]; tqs = {int(x) for x in a.time_qs.split(',')}
+  for x in a.extra: n, w = x.split('=', 1); WASM[n] = w
+  results = {}; n_tiles = 0
   for prov in a.providers.split(','):
-    tiles = C.subset(C.manifest(prov), per_terrain=a.per_terrain)
-    print(prov, len(tiles), 'tiles', file=sys.stderr)
+    tiles = C.subset(C.manifest(prov), per_terrain=a.per_terrain or None)
+    print(prov, len(tiles), 'tiles', file=sys.stderr); n_tiles += len(tiles)
     results[prov] = {}
-    encs = a.encoders.split(',')
+    encs = a.encoders.split(',') + [x.split('=', 1)[0] for x in a.extra]
     for q in qs:
       with tempfile.TemporaryDirectory() as d:
         for enc in encs:
@@ -58,17 +62,21 @@ def main():
           orig = np.array([t['bytes'] for t in tiles], float)
           row.update(pct=float(np.mean(sizes / orig) * 100), bytes=float(sizes.mean()))
           results[prov].setdefault(enc, {})[q] = row
+        if q not in tqs: continue
         # timing: all encoders interleaved in one process (round-robin per tile and round), best of --rounds per tile,
         # so machine-load changes affect every encoder equally
         r = subprocess.run(['node', os.path.join(HERE, 'time_interleaved.mjs'), str(q), str(a.rounds), os.path.join(d, 'list.txt')] +
                            [f'{e}={WASM[e]}' for e in encs], capture_output=True, text=True, check=True)
         tm = json.loads(r.stdout)
-      for enc in encs:
+      for enc in encs if q in tqs else []:
         row = results[prov][enc][q]
         times = np.array([tm[enc][C.tile_name(t) + '.rgba'] for t in tiles])
         row.update(ms_med=float(np.median(times)), ms_p90=float(np.percentile(times, 90)), ms_mean=float(times.mean()))
-        print(f'{prov} {enc} q{q}: {row["pct"]:.1f}% psnr {row["psnr"]:.2f} ring {row["ringing"]:.3f} lineDE {row["line_de"]:.2f} ms med {row["ms_med"]:.0f} p90 {row["ms_p90"]:.0f}', file=sys.stderr)
-  json.dump(results, open(os.path.join(C.RESULTS, 'pareto.json'), 'w'), indent=1)
+      for enc in encs:
+        row = results[prov][enc][q]; tms = f' ms med {row["ms_med"]:.0f} p90 {row["ms_p90"]:.0f}' if 'ms_med' in row else ''
+        print(f'{prov} {enc} q{q}: {row["pct"]:.1f}% psnr {row["psnr"]:.2f} ring {row["ringing"]:.3f} lineDE {row["line_de"]:.2f}{tms}', file=sys.stderr)
+  results['_meta'] = dict(tiles=n_tiles, rounds=a.rounds, time_qs=sorted(tqs))
+  json.dump(results, open(a.out, 'w'), indent=1)
 
 
 if __name__ == '__main__':

@@ -50,14 +50,16 @@ def main():
   ap = argparse.ArgumentParser()
   ap.add_argument('--speeds', default='5,6,7,8,9')
   ap.add_argument('--providers', default='kartverket,swisstopo,ign,otm')
+  ap.add_argument('--per-terrain', type=int, default=0, help='0 = all tiles (match pareto.py)')
+  ap.add_argument('--rounds', type=int, default=3)
   a = ap.parse_args()
   par = json.load(open(os.path.join(C.RESULTS, 'pareto.json')))
   out = {}
   for prov in a.providers.split(','):
-    tiles = C.subset(C.manifest(prov), per_terrain=2)
+    tiles = C.subset(C.manifest(prov), per_terrain=a.per_terrain or None)
     P = par[prov]
     ref = P['libaom']['75']                     # libaom wasm, speed 7, q75: the reference point
-    nat = ladders(tiles, list(map(int, a.speeds.split(','))))
+    nat = ladders(tiles, list(map(int, a.speeds.split(','))), a.rounds)
     scale = ref['ms_med'] / nat[7][75]['ms']    # wasm / native time ratio for libaom
     res = {}
     for s, rows in nat.items():
@@ -87,7 +89,7 @@ def write_md(out):
        'is both smaller and faster).', '',
        '| provider | ' + ' | '.join(next(iter(out.values()))['points'].keys()) + ' |',
        '|---|' + '---|' * len(next(iter(out.values()))['points'])]
-  for prov, d in out.items():
+  for prov, d in ((k, v) for k, v in out.items() if not k.startswith('_')):
     cells = []
     for k, v in d['points'].items():
       c = f"{v['size']:+.1f}% / {v['ms']:.0f}"
