@@ -838,6 +838,20 @@ static void init_iscan(void) {
     }
   }
 }
+// Default CDFs, unpacked once from defaults.h (rows stored without their closing 0 and counter, an all-zero row as 0).
+static ModeCtx def_mc;
+static CoefCtx def_cc[4];
+static const uint16_t *unpack_rows(const uint16_t *p, cdf_t *d, const uint16_t (*shape)[2], int nf) {
+  for (int f = 0; f < nf; f++) for (int r = 0, w = shape[f][1]; r < shape[f][0]; r++, d += w) {
+    int n = *p ? w - 2 : 1;
+    memset(d, 0, (size_t)w * sizeof *d); memcpy(d, p, (size_t)n * sizeof *d); p += n;
+  }
+  return p;
+}
+static void unpack_cdfs(void) {
+  const uint16_t *p = unpack_rows(def_cdfs, (cdf_t *)&def_mc, mode_shape, sizeof mode_shape / sizeof *mode_shape);
+  for (int b = 0; b < 4; b++) p = unpack_rows(p, (cdf_t *)&def_cc[b], coef_shape, sizeof coef_shape / sizeof *coef_shape);
+}
 static const int eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
 static const int eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 
@@ -2722,6 +2736,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     init_transforms();
     init_iscan();
     init_eob_index();
+    unpack_cdfs();
     tables_ready = 1;
 #ifdef TINY_STATS
     memcpy(tiny_wk, wk0, sizeof wk0);
@@ -2739,8 +2754,8 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
-  memcpy(&E.mc, def_mode, sizeof E.mc);
-  memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
+  memcpy(&E.mc, &def_mc, sizeof E.mc);
+  memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;
 #ifdef TINY_STATS

@@ -284,6 +284,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     init_transforms();
     init_iscan();
     init_eob_index();
+    unpack_cdfs();
     tables_ready = 1;
 #ifdef TINY_STATS
     memcpy(tiny_wk, wk0, sizeof wk0);
@@ -301,8 +302,8 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
-  memcpy(&E.mc, def_mode, sizeof E.mc);
-  memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
+  memcpy(&E.mc, &def_mc, sizeof E.mc);
+  memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;
 #ifdef TINY_STATS
