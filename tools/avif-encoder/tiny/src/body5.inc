@@ -306,7 +306,20 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, &def_mc, sizeof E.mc);
-  g_fion = E.lossless && g_fi;
+  g_fion = 0;
+  if (E.lossless && g_fi) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
+    int ns = 0, nb = 0;       // elsewhere its per-block flag costs time and saves nothing
+    for (int y = 4; y < FH; y += 4) for (int x = 4; x < FW; x += 4, nb++) {
+      int mx = 0;
+      for (int r = -1; r < 4; r++) for (int c = -1; c < 4; c++) {
+        int v = E.src[0][y + r][x + c];
+        if (c < 3) { int d = abs(E.src[0][y + r][x + c + 1] - v); if (d > mx) mx = d; }
+        if (r < 3) { int d = abs(E.src[0][y + r + 1][x + c] - v); if (d > mx) mx = d; }
+      }
+      ns += mx > 0 && mx < g_fis;
+    }
+    g_fion = ns * 1000 >= nb * g_fif;
+  }
   { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
     for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }
   memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);

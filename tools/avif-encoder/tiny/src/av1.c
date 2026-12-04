@@ -131,7 +131,7 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief = 2, g_iefc = 11000, g_ief_on;
-static int g_fi = 1, g_fion, g_fis = 16;   // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis; on in this frame
+static int g_fi = 1, g_fion, g_fis = 16, g_fif = 250;   // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
@@ -240,7 +240,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
@@ -2371,7 +2371,7 @@ static const int8_t fi_taps[5][8][7] = {
   {{-2, 8, 0, 0, 0, 10, 0}, {-1, 3, 8, 0, 0, 6, 0}, {-1, 2, 3, 8, 0, 4, 0}, {0, 1, 2, 3, 8, 2, 0}, {-1, 4, 0, 0, 0, 3, 10}, {-1, 3, 4, 0, 0, 4, 6}, {-1, 2, 3, 4, 0, 4, 4}, {-1, 2, 2, 3, 4, 3, 3}},
   {{-12, 14, 0, 0, 0, 14, 0}, {-10, 0, 14, 0, 0, 12, 0}, {-9, 0, 0, 14, 0, 11, 0}, {-8, 0, 0, 0, 14, 10, 0}, {-10, 12, 0, 0, 0, 0, 14}, {-9, 1, 12, 0, 0, 0, 12}, {-8, 0, 0, 12, 0, 1, 11}, {-7, 0, 0, 1, 12, 1, 9}}};
 // Largest step between neighbouring pixels of the 4x4 block at (x, y) with its above row and left column.
-__attribute__((noinline, minsize)) static int fi_step(const edges_t *e, int x, int y) {
+static int fi_step(const edges_t *e, int x, int y) {
   int g[5][5], mx = 0;
   for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) g[r][c] = r == 0 ? e->above[c] : c == 0 ? e->left[r] : E.src[0][y + r - 1][x + c - 1];
   for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) {
@@ -2380,16 +2380,15 @@ __attribute__((noinline, minsize)) static int fi_step(const edges_t *e, int x, i
   }
   return mx;
 }
-__attribute__((noinline, minsize)) static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
-  for (int i2 = 0; i2 < 2; i2++) {
-    int p[7];
-    for (int i = 0; i < 5; i++) p[i] = i2 == 0 ? ed->above[i] : i == 0 ? ed->left[i2 * 2] : dst[(i2 * 2 - 1) * 4 + i - 1];
-    for (int i = 5; i < 7; i++) p[i] = ed->left[1 + i2 * 2 + i - 5];
-    for (int i4 = 0; i4 < 8; i4++) {
-      int s = 0; for (int i = 0; i < 7; i++) s += fi_taps[fm][i4][i] * p[i];
-      s = s >= 0 ? (s + 8) >> 4 : -((-s + 8) >> 4);
-      dst[(i2 * 2 + (i4 >> 2)) * 4 + (i4 & 3)] = (uint8_t)(s < 0 ? 0 : s > 255 ? 255 : s);
-    }
+static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
+  static int16_t tt[5][7][8]; static int init;   // taps transposed so the 8 outputs of a patch vectorise
+  if (!init) { for (int m = 0; m < 5; m++) for (int i = 0; i < 7; i++) for (int o = 0; o < 8; o++) tt[m][i][o] = fi_taps[m][o][i]; init = 1; }
+  int p[7] = {ed->above[0], ed->above[1], ed->above[2], ed->above[3], ed->above[4], ed->left[1], ed->left[2]};
+  for (int h = 0; h < 2; h++) {
+    int16_t s[8] = {0};
+    for (int i = 0; i < 7; i++) for (int o = 0; o < 8; o++) s[o] += tt[fm][i][o] * p[i];
+    for (int o = 0; o < 8; o++) { int v = (s[o] + 8) >> 4; dst[h * 8 + o] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }   // == Round2Signed after the clamp
+    p[0] = ed->left[2]; for (int i = 0; i < 4; i++) p[1 + i] = dst[4 + i]; p[5] = ed->left[3]; p[6] = ed->left[4];
   }
 }
 
@@ -2803,7 +2802,20 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, &def_mc, sizeof E.mc);
-  g_fion = E.lossless && g_fi;
+  g_fion = 0;
+  if (E.lossless && g_fi) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
+    int ns = 0, nb = 0;       // elsewhere its per-block flag costs time and saves nothing
+    for (int y = 4; y < FH; y += 4) for (int x = 4; x < FW; x += 4, nb++) {
+      int mx = 0;
+      for (int r = -1; r < 4; r++) for (int c = -1; c < 4; c++) {
+        int v = E.src[0][y + r][x + c];
+        if (c < 3) { int d = abs(E.src[0][y + r][x + c + 1] - v); if (d > mx) mx = d; }
+        if (r < 3) { int d = abs(E.src[0][y + r + 1][x + c] - v); if (d > mx) mx = d; }
+      }
+      ns += mx > 0 && mx < g_fis;
+    }
+    g_fion = ns * 1000 >= nb * g_fif;
+  }
   { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
     for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }
   memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);

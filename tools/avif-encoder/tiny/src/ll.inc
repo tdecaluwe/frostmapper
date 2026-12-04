@@ -23,7 +23,7 @@ static const int8_t fi_taps[5][8][7] = {
   {{-2, 8, 0, 0, 0, 10, 0}, {-1, 3, 8, 0, 0, 6, 0}, {-1, 2, 3, 8, 0, 4, 0}, {0, 1, 2, 3, 8, 2, 0}, {-1, 4, 0, 0, 0, 3, 10}, {-1, 3, 4, 0, 0, 4, 6}, {-1, 2, 3, 4, 0, 4, 4}, {-1, 2, 2, 3, 4, 3, 3}},
   {{-12, 14, 0, 0, 0, 14, 0}, {-10, 0, 14, 0, 0, 12, 0}, {-9, 0, 0, 14, 0, 11, 0}, {-8, 0, 0, 0, 14, 10, 0}, {-10, 12, 0, 0, 0, 0, 14}, {-9, 1, 12, 0, 0, 0, 12}, {-8, 0, 0, 12, 0, 1, 11}, {-7, 0, 0, 1, 12, 1, 9}}};
 // Largest step between neighbouring pixels of the 4x4 block at (x, y) with its above row and left column.
-__attribute__((noinline, minsize)) static int fi_step(const edges_t *e, int x, int y) {
+static int fi_step(const edges_t *e, int x, int y) {
   int g[5][5], mx = 0;
   for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) g[r][c] = r == 0 ? e->above[c] : c == 0 ? e->left[r] : E.src[0][y + r - 1][x + c - 1];
   for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) {
@@ -32,16 +32,15 @@ __attribute__((noinline, minsize)) static int fi_step(const edges_t *e, int x, i
   }
   return mx;
 }
-__attribute__((noinline, minsize)) static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
-  for (int i2 = 0; i2 < 2; i2++) {
-    int p[7];
-    for (int i = 0; i < 5; i++) p[i] = i2 == 0 ? ed->above[i] : i == 0 ? ed->left[i2 * 2] : dst[(i2 * 2 - 1) * 4 + i - 1];
-    for (int i = 5; i < 7; i++) p[i] = ed->left[1 + i2 * 2 + i - 5];
-    for (int i4 = 0; i4 < 8; i4++) {
-      int s = 0; for (int i = 0; i < 7; i++) s += fi_taps[fm][i4][i] * p[i];
-      s = s >= 0 ? (s + 8) >> 4 : -((-s + 8) >> 4);
-      dst[(i2 * 2 + (i4 >> 2)) * 4 + (i4 & 3)] = (uint8_t)(s < 0 ? 0 : s > 255 ? 255 : s);
-    }
+static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
+  static int16_t tt[5][7][8]; static int init;   // taps transposed so the 8 outputs of a patch vectorise
+  if (!init) { for (int m = 0; m < 5; m++) for (int i = 0; i < 7; i++) for (int o = 0; o < 8; o++) tt[m][i][o] = fi_taps[m][o][i]; init = 1; }
+  int p[7] = {ed->above[0], ed->above[1], ed->above[2], ed->above[3], ed->above[4], ed->left[1], ed->left[2]};
+  for (int h = 0; h < 2; h++) {
+    int16_t s[8] = {0};
+    for (int i = 0; i < 7; i++) for (int o = 0; o < 8; o++) s[o] += tt[fm][i][o] * p[i];
+    for (int o = 0; o < 8; o++) { int v = (s[o] + 8) >> 4; dst[h * 8 + o] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }   // == Round2Signed after the clamp
+    p[0] = ed->left[2]; for (int i = 0; i < 4; i++) p[1 + i] = dst[4 + i]; p[5] = ed->left[3]; p[6] = ed->left[4];
   }
 }
 
