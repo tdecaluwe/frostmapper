@@ -75,8 +75,8 @@ def cv_score(Lb, V, cfg):
 def pct(x): return 100 * (math.exp(x) - 1)
 
 
-def print_layers(Lb, V, cfg=None, out=None):
-  rows = layer_rows(Lb, V)
+def print_layers(Lb, V, cfg=None, out=None, mask=None):
+  rows = layer_rows(Lb, V, mask)
   hdr = f'{"layer":11s} {"cls":6s} {"n":>3s} {"chg":>3s} {"size%":>7s} {"(tol)":>6s} {"bytesw%":>7s} ' + ' '.join(f'{k[:9]:>9s}' for k in HL.READ) + f' {"cost%":>6s}  flags'
   print(hdr, file=out)
   for r in rows:
@@ -187,6 +187,8 @@ def main():
     V = rule_vectors(rules, D)
     print(f'\n=== {path}: tier {tier}, {D.n} tiles; predicted outcome vs today (in-sample on the logged toggles)')
     print_layers(Lb, V)
+    for o in (sorted(set(D.origin)) if len(set(D.origin)) > 1 else []):
+      print(f"\n  {o} tiles only:"); print_layers(Lb, V, mask=D.origin == o)
 
 
 if __name__ == '__main__':
