@@ -632,10 +632,13 @@ static float eval_leaf(int x, int y, int lvl) {
   if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
     long bs = 0;
     for (int p = 1; p < 3; p++) { predict_e(&edc[p - 1], n, DC_PRED, 0, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; bs += d * d; } }
+    long bs_dc = bs;
+    // worth an RD evaluation only when a candidate cuts the DC prediction error to g_uvr of it, and the DC error is at least
+    // g_uve per pixel (thresholds from logged candidates: see RESULTS.md)
+    bs = bs_dc < (long)(g_uve * 2 * n * n) ? 0 : (long)(bs_dc * g_uvr);
 #ifdef TINY_DEV
-    long bs_dc = bs; if (g_uvlog) bs = bs * 15 / 16; else
+    if (g_uvlog) bs = bs_dc * 15 / 16;
 #endif
-    bs >>= 1;                                       // worth an RD evaluation only when it halves the DC prediction error
     int bm = -1, ba = 0;
     for (int ci = 0; ci < 3; ci++) {
       int m = ci == 0 ? V_PRED : ci == 1 ? H_PRED : b->ymode;
@@ -659,7 +662,7 @@ static float eval_leaf(int x, int y, int lvl) {
       c_dir = J + E.lambda * mode_bits(x, y, n, &t) / 256.0f; dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
       if (g_uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
-      if (g_uvlog && bs * 2 > bs_dc) c_dir = 1e30f;   // logged only: keep the shipped decision (halving threshold)
+      if (g_uvlog && (bs > bs_dc * g_uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
 #endif
     }
   }
