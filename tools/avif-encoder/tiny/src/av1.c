@@ -176,7 +176,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
 static int g_pxm = 0;
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
-static float g_a64 = 0, g_a32 = 0, g_f5 = 2.0f;
+static float g_a64 = 0, g_a32 = 100, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 0, 0, 0, 6, 0, 5, 1, 40, 0};
 void tiny_param(const char *name, double v) {
@@ -583,7 +583,7 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
       int mag = q[1] + q[S_] + q[S_ + 1];
       mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
       int ctx = pos == 0 ? mag : (row < 2 && col < 2) ? mag + 7 : mag + 14;
-      cdf_t *cdf = cc->br[txs][pt][ctx];
+      cdf_t *cdf = cc->br[txs > 3 ? 3 : txs][pt][ctx];   // libaom: AOMMIN(txs_ctx, TX_32X32)
       int base_range = level - 3;
       for (int idx = 0; idx < 12; idx += 3) {
         int kk = base_range - idx; if (kk > 3) kk = 3;
@@ -1631,7 +1631,7 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 
 // Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
 // (about 1.5x faster, 3-6% larger on map tiles).
-void tiny_effort(int e) { if (e >= 1) { g_pxm = 1; P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
+void tiny_effort(int e) { if (e >= 1) { g_pxm = 1; g_a32 = 0; P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
 
 // ================================================================ public API
 uint8_t *tiny_plane(int p) { return &E.src[p][0][0]; }

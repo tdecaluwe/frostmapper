@@ -33,7 +33,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
 static int g_pxm = 0;
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
-static float g_a64 = 0, g_a32 = 0, g_f5 = 2.0f;
+static float g_a64 = 0, g_a32 = 100, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 0, 0, 0, 6, 0, 5, 1, 40, 0};
 void tiny_param(const char *name, double v) {

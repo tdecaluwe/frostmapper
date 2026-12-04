@@ -73,7 +73,7 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
       int mag = q[1] + q[S_] + q[S_ + 1];
       mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
       int ctx = pos == 0 ? mag : (row < 2 && col < 2) ? mag + 7 : mag + 14;
-      cdf_t *cdf = cc->br[txs][pt][ctx];
+      cdf_t *cdf = cc->br[txs > 3 ? 3 : txs][pt][ctx];   // libaom: AOMMIN(txs_ctx, TX_32X32)
       int base_range = level - 3;
       for (int idx = 0; idx < 12; idx += 3) {
         int kk = base_range - idx; if (kk > 3) kk = 3;
