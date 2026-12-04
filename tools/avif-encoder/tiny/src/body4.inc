@@ -19,6 +19,11 @@ static void mm_rows##N(const float *in, int rs, int is, const float *M, int ms, 
 }
 MM_ROWS(4) MM_ROWS(8) MM_ROWS(16)
 
+static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
+                                    TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST};   // transform type implied by an intra mode
+static int uv_txtype(int uvmode, int lg) { return uvmode == UV_CFL || lg >= 5 ? TX_DCT : mode_tx[uvmode]; }   // chroma: implied by the uv mode
+static int g_ftx = -1;    // code_plane: force this transform type (chroma of a directional uv mode)
+
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static float q_err;      // squared coefficient-domain error of the last quantise() call
 static float q_cf[32 * 32], q_st[2];   // its coefficients and (DC, AC) quantiser steps, for rdoq()
@@ -217,10 +222,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
-  static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
-                                      TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST};
   int types[5], ntypes = 0;
-  if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
+  if (g_ftx >= 0) types[ntypes++] = g_ftx;
+  else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
   else {
     types[ntypes++] = TX_DCT;
     if (p == 0 && lg <= 4 && P.adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
@@ -374,6 +378,7 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
     if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], t->cfl_idx >> 4, 16);
     if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], t->cfl_idx & 15, 16);
   }
+  if (!E.mono && n >= 8 && is_directional(t->uvmode)) S(&k, E.mc.angle_delta[t->uvmode - 1], t->uad + 3, 7);
   pal_info(&k, mi_lvl, x, y, n, t);
   pal_maps(&k, x, y, n, t);
   tx_depth_sym(&k, E.mi_tx, x, y, n, t->txsp);
@@ -620,6 +625,37 @@ static float eval_leaf(int x, int y, int lvl) {
   float c_dc = J_dc + E.lambda * mode_bits(x, y, n, &tb) / 256.0f;
   float c_cfl = 1e30f;
   if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits(x, y, n, &tb) / 256.0f; }
+  // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
+  // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
+  float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
+  int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
+  if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
+    long bs = 0;
+    for (int p = 1; p < 3; p++) { predict_e(&edc[p - 1], n, DC_PRED, 0, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; bs += d * d; } }
+    bs >>= 1;                                       // worth an RD evaluation only when it halves the DC prediction error
+    int bm = -1, ba = 0;
+    for (int ci = 0; ci < 3; ci++) {
+      int m = ci == 0 ? V_PRED : ci == 1 ? H_PRED : b->ymode;
+      if (ci == 2 && (!is_directional(m) || m == V_PRED || m == H_PRED)) break;
+      for (int a = ci < 2 ? -3 : b->ad; a <= (ci < 2 ? 3 : b->ad); a++) {
+        long s2 = 0;
+        for (int p = 1; p < 3 && s2 < bs; p++) { predict_e(&edc[p - 1], n, m, a, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; s2 += d * d; } }
+        if (s2 < bs) { bs = s2; bm = m; ba = a; }
+      }
+    }
+    if (bm >= 0) {
+      float J = 0; int tx[2]; uint8_t pp[2][32 * 32];
+      g_ftx = uv_txtype(bm, lg);
+      for (int p = 1; p < 3; p++) {
+        predict_e(&edc[p - 1], n, bm, ba, pp[p - 1]);
+        g_nowr = 1; J += code_plane(p, x, y, n, pp[p - 1], lev_dir[p - 1], &eob_dir[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+        recon_to(rec_dir[p - 1], lg, pp[p - 1], lev_dir[p - 1], eob_dir[p - 1], g_ftx);
+      }
+      g_ftx = -1;
+      blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
+      c_dir = J + E.lambda * mode_bits(x, y, n, &t) / 256.0f; dir_m = bm; dir_a = ba;
+    }
+  }
   // ---- chroma palette candidates
   float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
   int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t rec_pal[2][64 * 64];
@@ -650,7 +686,7 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
   }
-  if (best_pn1 && c_pal < c_dc && c_pal < c_cfl) {
+  if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
     uvmode = DC_PRED; Jc = c_pal - (c_dc - J_dc);   // only the incremental mode bits count
     for (int p = 1; p < 3; p++) {
       put_pred(p, x, y, n, rec_pal[p - 1]);
@@ -660,6 +696,13 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16);
     for (int r = 0; r < n; r++) memcpy(&E.pm[1][y + r][x], &best_pm[1][r * n], n);
+  } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
+    uvmode = dir_m; Jc = c_dir - (c_dc - J_dc);
+    for (int p = 1; p < 3; p++) {
+      put_pred(p, x, y, n, rec_dir[p - 1]);
+      memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
+      b->eob[p] = (int16_t)eob_dir[p - 1];
+    }
   } else if (n < 64 && c_cfl < c_dc) {
     uvmode = UV_CFL; Jc = c_cfl - (c_dc - J_dc);
     for (int p = 1; p < 3; p++) {
@@ -683,7 +726,7 @@ static float eval_leaf(int x, int y, int lvl) {
       b->eob[p] = (int16_t)eob_dc[p - 1];
     }
   }
-  b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx;
+  b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
   b->skip = (b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0);
   if (n == 64 && !g_t64) b->skip = 1;
   bestJ = bestY + Jc;

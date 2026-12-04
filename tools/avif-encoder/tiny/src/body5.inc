@@ -50,7 +50,9 @@ static float decide(int x, int y, int lvl) {
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
-  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
+  // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
+  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
   if ((g_photo ? g_smp > -50 : g_sm) && !E.lossless && try_none && lvl == (g_photo ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
@@ -160,6 +162,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
     if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], b->cfl_idx >> 4, 16);
     if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], b->cfl_idx & 15, 16);
   }
+  if (!E.mono && n >= 8 && is_directional(b->uvmode)) S(&k, E.mc.angle_delta[b->uvmode - 1], b->uad + 3, 7);
   pal_info(&k, w_lvl, x, y, n, b);
   pal_maps(&k, x, y, n, b);
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
@@ -195,7 +198,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
       int dctx = dcs < 0 ? 1 : dcs == 0 ? 0 : 2;
       int sctx = 0;
       if (p > 0) { int aa = 0, ll = 0; for (int i = 0; i < u; i++) { aa |= a[i] != 0; ll |= l[i] != 0; } sctx = 7 + aa + ll; }
-      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : TX_DCT, b->ymode, sctx, dctx);
+      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : uv_txtype(b->uvmode, lg), b->ymode, sctx, dctx);
       for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
     }
   } else {
@@ -283,8 +286,11 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
 //  All tiers: rdoq (rq = lambda scale, 0 = off; qr 0.55 rounding before it, 0.42 without), eob trim over up to rqe = 8 non-zero levels,
 //  whole-block drop at <= rqz = 2 (BD-rate -1..-2.2 %, +15..40 % time).
+//  All tiers: exact colour-map rate for palette candidates (pf 0; the estimate was off 2-3x on large sparse / busy maps) and
+//  coarse blocks tried up to pnu = 16 distinct luma values (anti-aliased lines on palette-quantised maps). Directional chroma
+//  (uvd) in tiers 0-1.
 void tiny_effort(int e) {
-  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2;
+  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2; P.pf = 0; P.pnu = 16; g_uvd = e <= 1;
   P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }

@@ -29,7 +29,7 @@ static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   int har = ha && decoded(x + n, y - 1, x, y), hbl = hl && decoded(x - 1, y + n, x, y);
   ed->ha = ha; ed->hl = hl; ed->gen = ++g_egen;
   int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
-  ed->ft = (oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) || (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1]));
+  ed->ft = !p && ((oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) || (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));   // chroma: from the neighbours' uv modes (never smooth)
   int base = 128;
   for (int i = 0; i < n; i++) above[1 + i] = ha ? r[y - 1][x + i] : hl ? r[y][x - 1] : base - 1;
   for (int i = n; i < 2 * n; i++)

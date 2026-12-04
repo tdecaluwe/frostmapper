@@ -155,7 +155,7 @@ enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_
 enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
 
 typedef struct {
-  uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad;
+  uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad, uad;   // uad: chroma angle delta (directional uv mode)
   uint8_t pn[2], pc[24];                // palette sizes (Y, UV) and colours (Y[8], U[8], V[8])
   uint8_t txsp, tt4[4];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
   int16_t eob4[4];                     //   and eobs (raster = morton order)
@@ -184,15 +184,16 @@ static int g_pxm = 0;
 static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
 static int g_slog;   // dev: log split decisions
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
+static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
 static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
 static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
 static float g_a64 = 0, g_a32 = 0, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
-static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa, rq; int rqe, rqz; } P = {0.06f, 0.55f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0, 0, 0.8f, 8, 2};
+static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa, rq; int rqe, rqz; } P = {0.06f, 0.55f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 16, 4, 0, 0, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0, 0, 0.8f, 8, 2};
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
 #endif
@@ -499,7 +500,7 @@ static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   int har = ha && decoded(x + n, y - 1, x, y), hbl = hl && decoded(x - 1, y + n, x, y);
   ed->ha = ha; ed->hl = hl; ed->gen = ++g_egen;
   int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
-  ed->ft = (oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) || (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1]));
+  ed->ft = !p && ((oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) || (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));   // chroma: from the neighbours' uv modes (never smooth)
   int base = 128;
   for (int i = 0; i < n; i++) above[1 + i] = ha ? r[y - 1][x + i] : hl ? r[y][x - 1] : base - 1;
   for (int i = n; i < 2 * n; i++)
@@ -1202,6 +1203,11 @@ static void mm_rows##N(const float *in, int rs, int is, const float *M, int ms, 
 }
 MM_ROWS(4) MM_ROWS(8) MM_ROWS(16)
 
+static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
+                                    TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST};   // transform type implied by an intra mode
+static int uv_txtype(int uvmode, int lg) { return uvmode == UV_CFL || lg >= 5 ? TX_DCT : mode_tx[uvmode]; }   // chroma: implied by the uv mode
+static int g_ftx = -1;    // code_plane: force this transform type (chroma of a directional uv mode)
+
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static float q_err;      // squared coefficient-domain error of the last quantise() call
 static float q_cf[32 * 32], q_st[2];   // its coefficients and (DC, AC) quantiser steps, for rdoq()
@@ -1400,10 +1406,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
-  static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
-                                      TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST};
   int types[5], ntypes = 0;
-  if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
+  if (g_ftx >= 0) types[ntypes++] = g_ftx;
+  else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
   else {
     types[ntypes++] = TX_DCT;
     if (p == 0 && lg <= 4 && P.adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
@@ -1557,6 +1562,7 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
     if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], t->cfl_idx >> 4, 16);
     if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], t->cfl_idx & 15, 16);
   }
+  if (!E.mono && n >= 8 && is_directional(t->uvmode)) S(&k, E.mc.angle_delta[t->uvmode - 1], t->uad + 3, 7);
   pal_info(&k, mi_lvl, x, y, n, t);
   pal_maps(&k, x, y, n, t);
   tx_depth_sym(&k, E.mi_tx, x, y, n, t->txsp);
@@ -1803,6 +1809,37 @@ static float eval_leaf(int x, int y, int lvl) {
   float c_dc = J_dc + E.lambda * mode_bits(x, y, n, &tb) / 256.0f;
   float c_cfl = 1e30f;
   if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits(x, y, n, &tb) / 256.0f; }
+  // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
+  // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
+  float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
+  int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
+  if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
+    long bs = 0;
+    for (int p = 1; p < 3; p++) { predict_e(&edc[p - 1], n, DC_PRED, 0, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; bs += d * d; } }
+    bs >>= 1;                                       // worth an RD evaluation only when it halves the DC prediction error
+    int bm = -1, ba = 0;
+    for (int ci = 0; ci < 3; ci++) {
+      int m = ci == 0 ? V_PRED : ci == 1 ? H_PRED : b->ymode;
+      if (ci == 2 && (!is_directional(m) || m == V_PRED || m == H_PRED)) break;
+      for (int a = ci < 2 ? -3 : b->ad; a <= (ci < 2 ? 3 : b->ad); a++) {
+        long s2 = 0;
+        for (int p = 1; p < 3 && s2 < bs; p++) { predict_e(&edc[p - 1], n, m, a, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; s2 += d * d; } }
+        if (s2 < bs) { bs = s2; bm = m; ba = a; }
+      }
+    }
+    if (bm >= 0) {
+      float J = 0; int tx[2]; uint8_t pp[2][32 * 32];
+      g_ftx = uv_txtype(bm, lg);
+      for (int p = 1; p < 3; p++) {
+        predict_e(&edc[p - 1], n, bm, ba, pp[p - 1]);
+        g_nowr = 1; J += code_plane(p, x, y, n, pp[p - 1], lev_dir[p - 1], &eob_dir[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+        recon_to(rec_dir[p - 1], lg, pp[p - 1], lev_dir[p - 1], eob_dir[p - 1], g_ftx);
+      }
+      g_ftx = -1;
+      blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
+      c_dir = J + E.lambda * mode_bits(x, y, n, &t) / 256.0f; dir_m = bm; dir_a = ba;
+    }
+  }
   // ---- chroma palette candidates
   float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
   int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t rec_pal[2][64 * 64];
@@ -1833,7 +1870,7 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
   }
-  if (best_pn1 && c_pal < c_dc && c_pal < c_cfl) {
+  if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
     uvmode = DC_PRED; Jc = c_pal - (c_dc - J_dc);   // only the incremental mode bits count
     for (int p = 1; p < 3; p++) {
       put_pred(p, x, y, n, rec_pal[p - 1]);
@@ -1843,6 +1880,13 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16);
     for (int r = 0; r < n; r++) memcpy(&E.pm[1][y + r][x], &best_pm[1][r * n], n);
+  } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
+    uvmode = dir_m; Jc = c_dir - (c_dc - J_dc);
+    for (int p = 1; p < 3; p++) {
+      put_pred(p, x, y, n, rec_dir[p - 1]);
+      memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
+      b->eob[p] = (int16_t)eob_dir[p - 1];
+    }
   } else if (n < 64 && c_cfl < c_dc) {
     uvmode = UV_CFL; Jc = c_cfl - (c_dc - J_dc);
     for (int p = 1; p < 3; p++) {
@@ -1866,7 +1910,7 @@ static float eval_leaf(int x, int y, int lvl) {
       b->eob[p] = (int16_t)eob_dc[p - 1];
     }
   }
-  b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx;
+  b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
   b->skip = (b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0);
   if (n == 64 && !g_t64) b->skip = 1;
   bestJ = bestY + Jc;
@@ -1981,7 +2025,9 @@ static float decide(int x, int y, int lvl) {
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
-  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
+  // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
+  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
   if ((g_photo ? g_smp > -50 : g_sm) && !E.lossless && try_none && lvl == (g_photo ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
@@ -2091,6 +2137,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
     if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], b->cfl_idx >> 4, 16);
     if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], b->cfl_idx & 15, 16);
   }
+  if (!E.mono && n >= 8 && is_directional(b->uvmode)) S(&k, E.mc.angle_delta[b->uvmode - 1], b->uad + 3, 7);
   pal_info(&k, w_lvl, x, y, n, b);
   pal_maps(&k, x, y, n, b);
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
@@ -2126,7 +2173,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
       int dctx = dcs < 0 ? 1 : dcs == 0 ? 0 : 2;
       int sctx = 0;
       if (p > 0) { int aa = 0, ll = 0; for (int i = 0; i < u; i++) { aa |= a[i] != 0; ll |= l[i] != 0; } sctx = 7 + aa + ll; }
-      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : TX_DCT, b->ymode, sctx, dctx);
+      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : uv_txtype(b->uvmode, lg), b->ymode, sctx, dctx);
       for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
     }
   } else {
@@ -2214,8 +2261,11 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
 //  All tiers: rdoq (rq = lambda scale, 0 = off; qr 0.55 rounding before it, 0.42 without), eob trim over up to rqe = 8 non-zero levels,
 //  whole-block drop at <= rqz = 2 (BD-rate -1..-2.2 %, +15..40 % time).
+//  All tiers: exact colour-map rate for palette candidates (pf 0; the estimate was off 2-3x on large sparse / busy maps) and
+//  coarse blocks tried up to pnu = 16 distinct luma values (anti-aliased lines on palette-quantised maps). Directional chroma
+//  (uvd) in tiers 0-1.
 void tiny_effort(int e) {
-  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2;
+  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2; P.pf = 0; P.pnu = 16; g_uvd = e <= 1;
   P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }
