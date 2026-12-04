@@ -7,8 +7,8 @@
 // Options: quality (0..100, default 75), alphaQuality (default 100 = lossless), effort (tiny only: 'best' | 'balanced' |
 // 'fast' or 0/1/2, a speed setting on the same quality scale; default = the module's own), keepRatio and
 // originalBytes (encodeTile returns null = "keep the original" unless the AVIF is at most keepRatio %
-// of originalBytes), width/height (default 256), greyMono (tiny only, default false: code tiles with R = G = B everywhere
-// as monochrome AVIF, a little smaller; check your browser decodes 4:0:0 AVIF first). Everything else (speed 7, screen tuning, 4:4:4,
+// of originalBytes), width/height (default 256), greyMono (tiny only, default true: code tiles with R = G = B everywhere
+// as monochrome AVIF: -0.3 % bytes, -3..4 % encode time on them; false if a browser cannot decode 4:0:0 AVIF). Everything else (speed 7, screen tuning, 4:4:4,
 // BT.601, PSNR tuning, CDEF) is fixed in the module, which is profile-split to the code that
 // configuration executes and has libaom's slower-speed decision tables zeroed (see ../README.md).
 // Returns Uint8Array | null.
@@ -74,7 +74,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
   return {
     get exports() { return x }, // for tooling (profiling)
     async encodeTile(rgba, options = {}) {
-      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = false} = options
+      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true} = options
       const e = options.effort ?? DEFAULT_EFFORT[variant] ?? -1   // -1: the module's built-in default
       const effort = typeof e === 'string' ? EFFORTS[e] : e
       if (!Number.isInteger(effort) || effort < -1 || effort > 2) throw new Error(`fmavif: bad effort "${e}"`)

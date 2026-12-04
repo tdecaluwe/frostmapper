@@ -214,7 +214,7 @@ static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes 
 static int g_slog;   // dev: log split decisions
 static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
-static int g_gmono = 0;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
+static int g_gmono = 1;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
 static int g_llr = 1, g_llt = 4;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
 static int g_llk = 2, g_llm = 2, g_lld = 16;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16); k-means only on blocks with a step >= g_lld between neighbours
 static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
