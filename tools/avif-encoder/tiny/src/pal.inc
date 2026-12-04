@@ -73,21 +73,34 @@ static void pal_colors_v(sink_t *k, const uint8_t *v, int n) {
 static const int8_t pal_ctx_lut[9] = {-1, -1, 0, -1, -1, 4, 3, 2, 1};
 // context and (re-ordered) index of the colour at (r,c) of an n x n map
 static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, int *idx) {
-  int nb[3] = {c ? map[r * stride + c - 1] : -1, (c && r) ? map[(r - 1) * stride + c - 1] : -1, r ? map[(r - 1) * stride + c] : -1};
-  int scores[8] = {0}, order[8], w[3] = {2, 1, 2};
-  for (int i = 0; i < 3; i++) if (nb[i] >= 0) scores[nb[i]] += w[i];
-  for (int i = 0; i < 8; i++) order[i] = i;
-  for (int i = 0; i < 3; i++) {
-    int mx = scores[i], mi = i;
-    for (int j = i + 1; j < m; j++) if (scores[j] > mx) { mx = scores[j]; mi = j; }
-    if (mi != i) {
-      int ms = scores[mi], mo = order[mi];
-      for (int q = mi; q > i; q--) { scores[q] = scores[q - 1]; order[q] = order[q - 1]; }
-      scores[i] = ms; order[i] = mo;
-    }
+  (void)m;
+  // distinct neighbour colours with their scores (left 2, top-left 1, top 2), ordered by score desc, colour asc
+  int col[3], sc[3], d = 0, cur = map[r * stride + c];
+  if (c && r) {                                    // interior pixel with three identical neighbours: one colour with score 5
+    int a0 = map[r * stride + c - 1];
+    if (map[(r - 1) * stride + c - 1] == a0 && map[(r - 1) * stride + c] == a0) { *idx = cur == a0 ? 0 : cur < a0 ? cur + 1 : cur; return pal_ctx_lut[5]; }
   }
-  for (int i = 0; i < m; i++) if (order[i] == map[r * stride + c]) { *idx = i; break; }
-  return pal_ctx_lut[scores[0] + scores[1] * 2 + scores[2] * 2];
+  if (c) { col[0] = map[r * stride + c - 1]; sc[0] = 2; d = 1; }
+  if (c && r) {
+    int v = map[(r - 1) * stride + c - 1], i = 0;
+    while (i < d && col[i] != v) i++;
+    if (i < d) sc[i] += 1; else { col[d] = v; sc[d] = 1; d++; }
+  }
+  if (r) {
+    int v = map[(r - 1) * stride + c], i = 0;
+    while (i < d && col[i] != v) i++;
+    if (i < d) sc[i] += 2; else { col[d] = v; sc[d] = 2; d++; }
+  }
+  for (int i = 1; i < d; i++) {
+    int s_ = sc[i], c_ = col[i], j = i - 1;
+    while (j >= 0 && (sc[j] < s_ || (sc[j] == s_ && col[j] > c_))) { sc[j + 1] = sc[j]; col[j + 1] = col[j]; j--; }
+    sc[j + 1] = s_; col[j + 1] = c_;
+  }
+  int below = 0, id = -1;
+  for (int i = 0; i < d; i++) { if (col[i] == cur) id = i; below += col[i] < cur; }
+  *idx = id >= 0 ? id : d + cur - below;
+  int s0 = d > 0 ? sc[0] : 0, s1 = d > 1 ? sc[1] : 0, s2 = d > 2 ? sc[2] : 0;
+  return pal_ctx_lut[s0 + s1 * 2 + s2 * 2];
 }
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t *map = &E.pm[uv][y][x];
@@ -181,6 +194,16 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     m = k;
     int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
     cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
+    if (!uv) {                                       // luma: one dimension (pu[][1] = cen[][1] = 0)
+      int dmin[128];
+      for (int p = 0, a = cen[0][0]; p < nu; p++) { int d0 = pu[p][0] - a; dmin[p] = d0 * d0; }
+      for (int i = 1; i < m; i++) {                  // farthest-point initialisation with incrementally updated distances
+        int best = 0, bd = -1;
+        for (int p = 0; p < nu; p++) if (dmin[p] > bd) { bd = dmin[p]; best = p; }
+        cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
+        for (int p = 0, a = cen[i][0]; p < nu; p++) { int d0 = pu[p][0] - a; d0 *= d0; if (d0 < dmin[p]) dmin[p] = d0; }
+      }
+    } else
     for (int i = 1; i < m; i++) {                    // farthest-point initialisation
       int best = 0, bd = -1;
       for (int p = 0; p < nu; p++) {
@@ -192,12 +215,29 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     }
     for (int it = 0; it < P.pit; it++) {
       int sum[8][2] = {{0}}, cnt[8] = {0};
+      if (!uv) {
+        int c0[8]; for (int q = 0; q < m; q++) c0[q] = cen[q][0];
+        for (int p = 0; p < nu; p++) {
+          int bi = 0, bd = 1 << 30, a = pu[p][0];
+          for (int q = 0; q < m; q++) { int d0 = a - c0[q], d = d0 * d0; if (d < bd) { bd = d; bi = q; } }
+          sum[bi][0] += a * pcnt[p]; cnt[bi] += pcnt[p];
+        }
+        int same = 1;
+        for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
+        if (same) break;                             // centres fixed: every further iteration repeats this one
+        continue;
+      }
       for (int p = 0; p < nu; p++) {
         int bi = 0, bd = 1 << 30;
         for (int q = 0; q < m; q++) { int d0 = pu[p][0] - cen[q][0], d1 = pu[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < bd) { bd = d; bi = q; } }
         sum[bi][0] += pu[p][0] * pcnt[p]; sum[bi][1] += pu[p][1] * pcnt[p]; cnt[bi] += pcnt[p];
       }
-      for (int q = 0; q < m; q++) if (cnt[q]) { cen[q][0] = (sum[q][0] + cnt[q] / 2) / cnt[q]; cen[q][1] = (sum[q][1] + cnt[q] / 2) / cnt[q]; }
+      int same = 1;
+      for (int q = 0; q < m; q++) if (cnt[q]) {
+        int v0 = (sum[q][0] + cnt[q] / 2) / cnt[q], v1 = (sum[q][1] + cnt[q] / 2) / cnt[q];
+        same &= v0 == cen[q][0] && v1 == cen[q][1]; cen[q][0] = v0; cen[q][1] = v1;
+      }
+      if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }
   for (int i = 1; i < m; i++) {                      // sort by first component
@@ -227,6 +267,16 @@ static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m)
       if (d < bd) { bd = d; bi = q; }
     }
     nb[u] = (uint8_t)bi; nd[u] = bd;
+  }
+  if (fast) {                                      // every pixel's colour was prepared by pal_prep: table lookups only
+    for (int r = 0; r < n; r++) {
+      uint8_t *row = &E.pm[uv][y + r][x]; const uint8_t *up = row - FW, *pi = pidx + r * n;
+      int bi = nb[pi[0]]; sse += nd[pi[0]]; row[0] = (uint8_t)bi;
+      if (r) for (int c = 1; c < n; c++) { int u = pi[c], v = nb[u]; sse += nd[u]; row[c] = (uint8_t)v; ch += (v != bi) & (v != up[c]); bi = v; }
+      else for (int c = 1; c < n; c++) { int u = pi[c]; sse += nd[u]; row[c] = nb[u]; }
+    }
+    pal_est = ch * 1.0f + n * n * 0.03f;
+    return sse;
   }
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;

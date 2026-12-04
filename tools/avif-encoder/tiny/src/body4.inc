@@ -2,6 +2,23 @@
 // ================================================================ block coding (decision pass)
 static const uint8_t intra_ctx[13] = {0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0};
 
+// out[r*N + l] = (g) * sum_i in[r*rs + i*is] * M[i*ms + l], N compile-time, accumulated in increasing i (same rounding as the plain loops;
+// adding the +-0 products the old code skipped never changes a sum that starts at +0).
+typedef float v4u __attribute__((vector_size(16), aligned(4)));
+#define MM_ROWS(N) \
+static void mm_rows##N(const float *in, int rs, int is, const float *M, int ms, float *out, float g) { \
+  for (int r = 0; r < N; r++) { \
+    v4 acc[N / 4]; \
+    for (int j = 0; j < N / 4; j++) acc[j] = (v4){0, 0, 0, 0}; \
+    for (int i = 0; i < N; i++) { \
+      float x = in[r * rs + i * is]; v4 xv = {x, x, x, x}; const v4u *m = (const v4u *)(M + i * ms); \
+      for (int j = 0; j < N / 4; j++) acc[j] += xv * m[j]; \
+    } \
+    for (int j = 0; j < N / 4; j++) { if (g != 0.0f) acc[j] *= (v4){g, g, g, g}; *(v4u *)(out + r * N + 4 * j) = acc[j]; } \
+  } \
+}
+MM_ROWS(4) MM_ROWS(8) MM_ROWS(16)
+
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static float q_err;      // squared coefficient-domain error of the last quantise() call
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
@@ -16,28 +33,13 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     float tmp[32 * 32];
     float g = gain_dct[t];
     int vadst = type == TX_ADST_DCT || type == TX_ADST_ADST, hadst = type == TX_DCT_ADST || type == TX_ADST_ADST;
-    // rows (horizontal transform): tmp[r][k] = sum_i res[r][i] * M[i][k]  (vectorises over k)
-    for (int r = 0; r < n; r++) {
-      float *o = tmp + r * n;
-      for (int k = 0; k < n; k++) o[k] = 0;
-      for (int i = 0; i < n; i++) {
-        float x = res[r * n + i];
-        if (x == 0.0f) continue;
-        const float *m = hadst ? admT[t][i] : dctmT[t][i];
-        for (int k = 0; k < n; k++) o[k] += x * m[k];
-      }
-    }
-    // columns (vertical transform): coef[k][l] = g * sum_r tmp[r][k] * M[r][l]   (stored transposed)
-    for (int k = 0; k < n; k++) {
-      float *o = coef + k * n;
-      for (int l = 0; l < n; l++) o[l] = 0;
-      for (int r = 0; r < n; r++) {
-        float x = tmp[r * n + k];
-        if (x == 0.0f) continue;
-        const float *m = vadst ? admT[t][r] : dctmT[t][r];
-        for (int l = 0; l < n; l++) o[l] += x * m[l];
-      }
-      for (int l = 0; l < n; l++) o[l] *= g;
+    const float *Mh = hadst ? &admT[t][0][0] : &dctmT[t][0][0], *Mv = vadst ? &admT[t][0][0] : &dctmT[t][0][0];
+    int msh = hadst ? 16 : 32, msv = vadst ? 16 : 32;
+    // rows (horizontal transform): tmp[r][k] = sum_i res[r][i] * M[i][k]; columns (vertical): coef[k][l] = g * sum_r tmp[r][k] * M[r][l]
+    switch (n) {
+      case 4: mm_rows4(res, 4, 1, Mh, msh, tmp, 0); mm_rows4(tmp, 1, 4, Mv, msv, coef, g); break;
+      case 8: mm_rows8(res, 8, 1, Mh, msh, tmp, 0); mm_rows8(tmp, 1, 8, Mv, msv, coef, g); break;
+      default: mm_rows16(res, 16, 1, Mh, msh, tmp, 0); mm_rows16(tmp, 1, 16, Mv, msv, coef, g); break;
     }
   }
   int shift = lg == 5;
@@ -51,16 +53,47 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     lev[0] = (int16_t)(c0 < 0 ? -l : l);
     float d = a - l * qdc; qe = d * d;
   }
-  for (int pos = 1; pos < n * n; pos++) {          // branch-free so that the compiler can vectorise it
-    float c = coef[pos], a = c < 0 ? -c : c;
-    int l = (int)(a * rac + qr);
-    lev[pos] = (int16_t)(c < 0 ? -l : l);
-    float d = a - (float)l * qac;
-    qe += d * d;
-  }
-  q_err = qe;
+  // Pass 1 (explicitly vectorised, no sequential dependence): levels, squared errors, last non-zero scan position.
+  static float d2[32 * 32];
   const uint16_t *isc = iscan_tab[t];
-  for (int pos = 0; pos < n * n; pos++) { int m = lev[pos] ? isc[pos] + 1 : 0; eob = m > eob ? m : eob; }
+  int nn = n * n, em = lev[0] ? 1 : 0;
+  {
+    typedef int v4i __attribute__((vector_size(16)));
+    typedef short v4s __attribute__((vector_size(8), aligned(2)));
+    typedef unsigned short v4us __attribute__((vector_size(8), aligned(2)));
+    typedef float v4f_u __attribute__((vector_size(16), aligned(4)));
+    v4 vrac = {rac, rac, rac, rac}, vqr = {qr, qr, qr, qr}, vqac = {qac, qac, qac, qac};
+    v4i vem = {0, 0, 0, 0}, one = {1, 1, 1, 1};
+    int p0 = 4;                                         // the first four (DC lane + 3) are handled with the DC lane masked out below
+    {
+      v4 c = *(const v4f_u *)coef, a = (v4)((v4i)c & 0x7fffffff);
+      v4i l = __builtin_convertvector(a * vrac + vqr, v4i), sg = (v4i)c >> 31;
+      v4i lv = (l ^ sg) - sg;
+      v4s ls = __builtin_convertvector(lv, v4s);
+      int16_t keep = lev[0]; *(v4s *)lev = ls; lev[0] = keep;
+      v4 d = a - __builtin_convertvector(l, v4) * vqac;
+      *(v4f_u *)d2 = d * d;
+      v4i m = (__builtin_convertvector(*(const v4us *)isc, v4i) + one) & (l != 0);
+      m[0] = 0;                                         // DC was handled above
+      vem = m;
+    }
+    for (int pos = p0; pos < nn; pos += 4) {
+      v4 c = *(const v4f_u *)(coef + pos), a = (v4)((v4i)c & 0x7fffffff);
+      v4i l = __builtin_convertvector(a * vrac + vqr, v4i), sg = (v4i)c >> 31;
+      v4i lv = (l ^ sg) - sg;
+      *(v4s *)(lev + pos) = __builtin_convertvector(lv, v4s);
+      v4 d = a - __builtin_convertvector(l, v4) * vqac;
+      *(v4f_u *)(d2 + pos) = d * d;
+      v4i m = (__builtin_convertvector(*(const v4us *)(isc + pos), v4i) + one) & (l != 0);
+      v4i gt = m > vem;
+      vem = (m & gt) | (vem & ~gt);
+    }
+    for (int i = 0; i < 4; i++) em = vem[i] > em ? vem[i] : em;
+  }
+  // Pass 2: the error sum keeps the original sequential order (bit-exact)
+  for (int pos = 1; pos < nn; pos++) qe += d2[pos];
+  q_err = qe;
+  eob = em;
   return eob;
 }
 
@@ -117,7 +150,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
                         int ymode, int allow_idtx, int skip_ctx) {
   int lg = ilog2(n);
   float res[32 * 32];
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) res[r * n + c] = (float)(E.src[p][y + r][x + c] - pred[r * n + c]);
+  int ei = 0, mri = 0;                              // integer energy / peak of the residual (exact; used below when the float sum would not round)
+  for (int r = 0; r < n; r++) {
+    const uint8_t *sp = &E.src[p][y + r][x];
+    for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
+  }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32]; uint8_t rec_best[32 * 32];
   static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
@@ -133,7 +170,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
   {
-    float e = 0, mr = 0; for (int i = 0; i < n * n; i++) { e += res[i] * res[i]; float a = res[i] < 0 ? -res[i] : res[i]; if (a > mr) mr = a; }
+    float e = 0, mr = (float)mri;
+    if (ei <= (1 << 24)) e = (float)ei;               // every partial float sum of these integers is exact: same value as the sequential float loop
+    else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < E.acq ? E.dcq : E.acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - P.qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
@@ -297,9 +336,10 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
     (void)ndir;
   }
+  edges_t edy; get_edges(0, x, y, n, edy.above, edy.left, &edy.ha, &edy.hl);
   for (int m = 0; m < 13; m++) {
     if (!dir_ok[m]) continue;
-    predict(0, x, y, n, m, 0, pred);
+    predict_e(&edy, n, m, 0, pred);
     cand[nc].sad = sad_pred(x, y, n, pred); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = P.k;
@@ -313,9 +353,9 @@ static float eval_leaf(int x, int y, int lvl) {
     int m = cand[pick].mode, ad = 0;
     if (n >= 8 && is_directional(m)) {
       int bs = cand[pick].sad;
-      for (int a = -3; a <= 3; a++) if (a) { predict(0, x, y, n, m, a, pred); int s = sad_pred(x, y, n, pred); if (s < bs) { bs = s; ad = a; } }
+      for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, pred); int s = sad_pred(x, y, n, pred); if (s < bs) { bs = s; ad = a; } }
     }
-    predict(0, x, y, n, m, ad, pred);
+    predict_e(&edy, n, m, ad, pred);
     float J;
     int16_t lev[32 * 32]; int eob = 0, tx = 0; static int16_t lev64[32 * 32];
     if (n == 64) {
@@ -334,7 +374,7 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo
   }
   if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
-    predict(0, x, y, n, bestb.ymode, bestb.ad, pred);
+    predict_e(&edy, n, bestb.ymode, bestb.ad, pred);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
@@ -382,7 +422,7 @@ static float eval_leaf(int x, int y, int lvl) {
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
   uint8_t rec_dc[2][64 * 64];
-  float J_dc = 0;
+  float J_dc = 0; edges_t edc[2];
   static int16_t lev64c[2][4][1024]; int eob64c[2][4] = {{0}};
   if (n == 64) {
     for (int p = 1; p < 3; p++) {
@@ -396,7 +436,8 @@ static float eval_leaf(int x, int y, int lvl) {
     }
   } else {
     for (int p = 1; p < 3; p++) {
-      predict(p, x, y, n, DC_PRED, 0, pred);
+      get_edges(p, x, y, n, edc[p - 1].above, edc[p - 1].left, &edc[p - 1].ha, &edc[p - 1].hl);
+      predict_e(&edc[p - 1], n, DC_PRED, 0, pred);
       J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7);
       for (int r = 0; r < n; r++) memcpy(&rec_dc[p - 1][r * n], &E.rec[p][y + r][x], n);
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
@@ -409,7 +450,7 @@ static float eval_leaf(int x, int y, int lvl) {
     J_cfl = 0;
     uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
     for (int p = 1; p < 3; p++) {
-      uint8_t dc[32 * 32]; predict(p, x, y, n, DC_PRED, 0, dc);
+      uint8_t dc[32 * 32]; predict_e(&edc[p - 1], n, DC_PRED, 0, dc);
       int bestA = 0, bestS = 1 << 30;
       long sxy = 0, sxx = 0, s0 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }

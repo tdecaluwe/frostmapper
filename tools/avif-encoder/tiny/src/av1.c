@@ -212,7 +212,7 @@ static void init_costs(void) {
 static inline int sym_cost(const cdf_t *icdf, int s) {   // 1/256 bit
   int hi = s > 0 ? icdf[s - 1] : 32768, lo = icdf[s];
   int p = hi - lo;
-  return cost_tab[(p + 16) >> 5 ? (p + 16) >> 5 : 1];
+  return cost_tab[(p + 16) >> 5];   // cost_tab[0] == cost_tab[1]
 }
 
 // A sink either writes symbols (adapting the CDFs) or accumulates their cost.
@@ -427,9 +427,17 @@ static const int mode_angle[13] = {0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0,
 static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 
 // Predicts an n x n block into dst (stride n).
+typedef struct { int above[130], left[130], ha, hl; } edges_t;
+static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst);
 static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) {
-  int above[130], left[130], ha, hl;
-  get_edges(p, x, y, n, above, left, &ha, &hl);
+  edges_t ed;
+  get_edges(p, x, y, n, ed.above, ed.left, &ed.ha, &ed.hl);
+  predict_e(&ed, n, mode, ad, dst);
+}
+// Same prediction from edge samples gathered once for the block (they lie outside it, so they do not change while its modes are tried).
+static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) {
+  const int *above = ed->above, *left = ed->left;
+  int ha = ed->ha, hl = ed->hl;
   const int *A = above + 1, *L = left + 1;
   int lg = ilog2(n);
   if (mode == DC_PRED) {
@@ -512,8 +520,22 @@ static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) 
 // ================================================================ coefficient coding
 static const uint16_t *scan_tab[4] = {scan4, scan8, scan16, scan32};
 static uint16_t iscan_tab[4][1024];
-static void init_iscan(void) { for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i; }
+static uint16_t cp_ix[4][1024];     // per scan index: index into the padded level array, base-context offset, coeff_br context offset
+static int8_t cp_nz[4][1024];
+static uint8_t cp_br[4][1024];
+static uint16_t lvq[36 * 36];       // padded level array shared by code_txb_cost (all zero between calls)
 static const int8_t *nzoff_tab[4] = {nzoff4, nzoff8, nzoff16, nzoff32};
+static void init_iscan(void) {
+  for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i;
+  for (int t = 0; t < 4; t++) {
+    int n = 4 << t, S_ = n + 4;
+    for (int c = 0; c < n * n; c++) {
+      int pos = scan_tab[t][c], row = pos & (n - 1), col = pos >> (t + 2);
+      cp_ix[t][c] = (uint16_t)(col * S_ + row); cp_nz[t][c] = nzoff_tab[t][pos];
+      cp_br[t][c] = (uint8_t)(pos == 0 ? 0 : (row < 2 && col < 2) ? 7 : 14);
+    }
+  }
+}
 static const int eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
 static const int eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 
@@ -526,8 +548,8 @@ static void write_golomb(sink_t *k, int level) {
 
 // Codes one transform block's coefficients (tx class 2D). `lev` holds signed levels in libaom layout.
 // Returns the entropy-context byte (cul_level | dc_sign << 3) for the neighbours.
-static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
-                    int skip_ctx, int dcs_ctx) {
+static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
+                       int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
   int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;      // 64-point transforms code only their 32x32 low-frequency corner
   CoefCtx *cc = &E.cc;
@@ -606,6 +628,83 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
   cul |= (dc < 0 ? 1 : dc > 0 ? 2 : 0) << 3;
   return cul;
 }
+
+// Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
+static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
+                         int skip_ctx, int dcs_ctx) {
+  int t = lg - 2, pt = plane > 0, txs = t;
+  int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;
+  CoefCtx *cc = &E.cc;
+  int cost = sym_cost(cc->txb_skip[txs][skip_ctx], eob == 0);
+  if (eob == 0) { k->cost += cost; return 0; }
+  if (plane == 0 && lg <= 4 && !E.lossless) {
+    int set = lg == 4 ? 2 : 1, o = lg == 4 ? 0 : 2;
+    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
+    cost += sym_cost(E.mc.intra_ext_tx[set][t][ymode], sym);
+  }
+  int pt_tok = 1;
+  while (pt_tok < 11 && eob >= eob_start[pt_tok + 1]) pt_tok++;
+  int extra = eob - eob_start[pt_tok];
+  switch (lg) {
+    case 2: cost += sym_cost(cc->eob16[pt][0], pt_tok - 1); break;
+    case 3: cost += sym_cost(cc->eob64[pt][0], pt_tok - 1); break;
+    case 4: cost += sym_cost(cc->eob256[pt][0], pt_tok - 1); break;
+    default: cost += sym_cost(cc->eob1024[pt][0], pt_tok - 1); break;
+  }
+  int nb = eob_bits[pt_tok];
+  if (nb > 0) cost += sym_cost(cc->eob_extra[txs][pt][pt_tok - 3], (extra >> (nb - 1)) & 1) + 256 * (nb - 1);
+  const uint16_t *scan = scan_tab[te], *ixt = cp_ix[te];
+  const int8_t *nzt = cp_nz[te];
+  const uint8_t *brt = cp_br[te];
+  int S_ = n + 4;
+  for (int c = 0; c < eob; c++) { int a = abs(lev[scan[c]]); lvq[ixt[c]] = (uint16_t)((a > 63 ? 63 : a) | ((a > 3 ? 3 : a) << 12)); }
+  cdf_t (*base)[5] = cc->base[txs][pt];
+  cdf_t (*br)[5] = cc->br[txs][pt];
+  int cul = 0, nnz = 0;
+  for (int c = eob - 1; c >= 0; c--) {
+    int level = abs(lev[scan[c]]);
+    const uint16_t *q = lvq + ixt[c];
+    int lc = level > 3 ? 3 : level;
+    if (c == eob - 1) {
+      int ctx = c == 0 ? 0 : c <= (n * n) / 8 ? 1 : c <= (n * n) / 4 ? 2 : 3;
+      cost += sym_cost(cc->base_eob[txs][pt][ctx], lc - 1);
+    } else {
+      int ctx = 0;
+      if (c) {
+        int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
+        ctx = ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c];
+      }
+      cost += sym_cost(base[ctx], lc);
+    }
+    if (level) {
+      cul += level; nnz++;
+      if (level > 2) {
+        int mag = ((q[1] + q[S_] + q[S_ + 1]) & 0xfff);
+        mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
+        const cdf_t *cdf = br[mag + brt[c]];
+        int base_range = level - 3;
+        for (int idx = 0; idx < 12; idx += 3) {
+          int kk = base_range - idx; if (kk > 3) kk = 3;
+          cost += sym_cost(cdf, kk);
+          if (kk < 3) break;
+        }
+        if (level > 14) { int x = level - 15 + 1, len = 32 - __builtin_clz(x); cost += 256 * (2 * len - 1); }
+      }
+    }
+  }
+  for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  int dc = lev[0];
+  cost += 256 * nnz;                       // sign bits (the DC sign below is context coded instead of a raw bit)
+  if (dc) cost += sym_cost(cc->dc_sign[pt][dcs_ctx], dc < 0) - 256;
+  k->cost += cost;
+  cul = cul > 7 ? 7 : cul;
+  cul |= (dc < 0 ? 1 : dc > 0 ? 2 : 0) << 3;
+  return cul;
+}
+static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
+                    int skip_ctx, int dcs_ctx) {
+  return k->rc ? code_txb_wr(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx) : code_txb_cost(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+}
 // ================================================================ palette mode
 static int ceil_log2i(int x) { return x < 2 ? 0 : 32 - __builtin_clz(x - 1); }
 static void lit(sink_t *k, int v, int nbits) { for (int i = nbits - 1; i >= 0; i--) BIT(k, v >> i & 1); }
@@ -681,21 +780,34 @@ static void pal_colors_v(sink_t *k, const uint8_t *v, int n) {
 static const int8_t pal_ctx_lut[9] = {-1, -1, 0, -1, -1, 4, 3, 2, 1};
 // context and (re-ordered) index of the colour at (r,c) of an n x n map
 static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, int *idx) {
-  int nb[3] = {c ? map[r * stride + c - 1] : -1, (c && r) ? map[(r - 1) * stride + c - 1] : -1, r ? map[(r - 1) * stride + c] : -1};
-  int scores[8] = {0}, order[8], w[3] = {2, 1, 2};
-  for (int i = 0; i < 3; i++) if (nb[i] >= 0) scores[nb[i]] += w[i];
-  for (int i = 0; i < 8; i++) order[i] = i;
-  for (int i = 0; i < 3; i++) {
-    int mx = scores[i], mi = i;
-    for (int j = i + 1; j < m; j++) if (scores[j] > mx) { mx = scores[j]; mi = j; }
-    if (mi != i) {
-      int ms = scores[mi], mo = order[mi];
-      for (int q = mi; q > i; q--) { scores[q] = scores[q - 1]; order[q] = order[q - 1]; }
-      scores[i] = ms; order[i] = mo;
-    }
+  (void)m;
+  // distinct neighbour colours with their scores (left 2, top-left 1, top 2), ordered by score desc, colour asc
+  int col[3], sc[3], d = 0, cur = map[r * stride + c];
+  if (c && r) {                                    // interior pixel with three identical neighbours: one colour with score 5
+    int a0 = map[r * stride + c - 1];
+    if (map[(r - 1) * stride + c - 1] == a0 && map[(r - 1) * stride + c] == a0) { *idx = cur == a0 ? 0 : cur < a0 ? cur + 1 : cur; return pal_ctx_lut[5]; }
   }
-  for (int i = 0; i < m; i++) if (order[i] == map[r * stride + c]) { *idx = i; break; }
-  return pal_ctx_lut[scores[0] + scores[1] * 2 + scores[2] * 2];
+  if (c) { col[0] = map[r * stride + c - 1]; sc[0] = 2; d = 1; }
+  if (c && r) {
+    int v = map[(r - 1) * stride + c - 1], i = 0;
+    while (i < d && col[i] != v) i++;
+    if (i < d) sc[i] += 1; else { col[d] = v; sc[d] = 1; d++; }
+  }
+  if (r) {
+    int v = map[(r - 1) * stride + c], i = 0;
+    while (i < d && col[i] != v) i++;
+    if (i < d) sc[i] += 2; else { col[d] = v; sc[d] = 2; d++; }
+  }
+  for (int i = 1; i < d; i++) {
+    int s_ = sc[i], c_ = col[i], j = i - 1;
+    while (j >= 0 && (sc[j] < s_ || (sc[j] == s_ && col[j] > c_))) { sc[j + 1] = sc[j]; col[j + 1] = col[j]; j--; }
+    sc[j + 1] = s_; col[j + 1] = c_;
+  }
+  int below = 0, id = -1;
+  for (int i = 0; i < d; i++) { if (col[i] == cur) id = i; below += col[i] < cur; }
+  *idx = id >= 0 ? id : d + cur - below;
+  int s0 = d > 0 ? sc[0] : 0, s1 = d > 1 ? sc[1] : 0, s2 = d > 2 ? sc[2] : 0;
+  return pal_ctx_lut[s0 + s1 * 2 + s2 * 2];
 }
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t *map = &E.pm[uv][y][x];
@@ -789,6 +901,16 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     m = k;
     int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
     cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
+    if (!uv) {                                       // luma: one dimension (pu[][1] = cen[][1] = 0)
+      int dmin[128];
+      for (int p = 0, a = cen[0][0]; p < nu; p++) { int d0 = pu[p][0] - a; dmin[p] = d0 * d0; }
+      for (int i = 1; i < m; i++) {                  // farthest-point initialisation with incrementally updated distances
+        int best = 0, bd = -1;
+        for (int p = 0; p < nu; p++) if (dmin[p] > bd) { bd = dmin[p]; best = p; }
+        cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
+        for (int p = 0, a = cen[i][0]; p < nu; p++) { int d0 = pu[p][0] - a; d0 *= d0; if (d0 < dmin[p]) dmin[p] = d0; }
+      }
+    } else
     for (int i = 1; i < m; i++) {                    // farthest-point initialisation
       int best = 0, bd = -1;
       for (int p = 0; p < nu; p++) {
@@ -800,12 +922,29 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     }
     for (int it = 0; it < P.pit; it++) {
       int sum[8][2] = {{0}}, cnt[8] = {0};
+      if (!uv) {
+        int c0[8]; for (int q = 0; q < m; q++) c0[q] = cen[q][0];
+        for (int p = 0; p < nu; p++) {
+          int bi = 0, bd = 1 << 30, a = pu[p][0];
+          for (int q = 0; q < m; q++) { int d0 = a - c0[q], d = d0 * d0; if (d < bd) { bd = d; bi = q; } }
+          sum[bi][0] += a * pcnt[p]; cnt[bi] += pcnt[p];
+        }
+        int same = 1;
+        for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
+        if (same) break;                             // centres fixed: every further iteration repeats this one
+        continue;
+      }
       for (int p = 0; p < nu; p++) {
         int bi = 0, bd = 1 << 30;
         for (int q = 0; q < m; q++) { int d0 = pu[p][0] - cen[q][0], d1 = pu[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < bd) { bd = d; bi = q; } }
         sum[bi][0] += pu[p][0] * pcnt[p]; sum[bi][1] += pu[p][1] * pcnt[p]; cnt[bi] += pcnt[p];
       }
-      for (int q = 0; q < m; q++) if (cnt[q]) { cen[q][0] = (sum[q][0] + cnt[q] / 2) / cnt[q]; cen[q][1] = (sum[q][1] + cnt[q] / 2) / cnt[q]; }
+      int same = 1;
+      for (int q = 0; q < m; q++) if (cnt[q]) {
+        int v0 = (sum[q][0] + cnt[q] / 2) / cnt[q], v1 = (sum[q][1] + cnt[q] / 2) / cnt[q];
+        same &= v0 == cen[q][0] && v1 == cen[q][1]; cen[q][0] = v0; cen[q][1] = v1;
+      }
+      if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }
   for (int i = 1; i < m; i++) {                      // sort by first component
@@ -836,6 +975,16 @@ static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m)
     }
     nb[u] = (uint8_t)bi; nd[u] = bd;
   }
+  if (fast) {                                      // every pixel's colour was prepared by pal_prep: table lookups only
+    for (int r = 0; r < n; r++) {
+      uint8_t *row = &E.pm[uv][y + r][x]; const uint8_t *up = row - FW, *pi = pidx + r * n;
+      int bi = nb[pi[0]]; sse += nd[pi[0]]; row[0] = (uint8_t)bi;
+      if (r) for (int c = 1; c < n; c++) { int u = pi[c], v = nb[u]; sse += nd[u]; row[c] = (uint8_t)v; ch += (v != bi) & (v != up[c]); bi = v; }
+      else for (int c = 1; c < n; c++) { int u = pi[c]; sse += nd[u]; row[c] = nb[u]; }
+    }
+    pal_est = ch * 1.0f + n * n * 0.03f;
+    return sse;
+  }
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;
     if (fast) { int u = pidx[r * n + c]; bi = nb[u]; bd = nd[u]; }
@@ -860,6 +1009,23 @@ static void pal_pred(int plane, int x, int y, int n, const blk_t *b, uint8_t *pr
 // ================================================================ block coding (decision pass)
 static const uint8_t intra_ctx[13] = {0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0};
 
+// out[r*N + l] = (g) * sum_i in[r*rs + i*is] * M[i*ms + l], N compile-time, accumulated in increasing i (same rounding as the plain loops;
+// adding the +-0 products the old code skipped never changes a sum that starts at +0).
+typedef float v4u __attribute__((vector_size(16), aligned(4)));
+#define MM_ROWS(N) \
+static void mm_rows##N(const float *in, int rs, int is, const float *M, int ms, float *out, float g) { \
+  for (int r = 0; r < N; r++) { \
+    v4 acc[N / 4]; \
+    for (int j = 0; j < N / 4; j++) acc[j] = (v4){0, 0, 0, 0}; \
+    for (int i = 0; i < N; i++) { \
+      float x = in[r * rs + i * is]; v4 xv = {x, x, x, x}; const v4u *m = (const v4u *)(M + i * ms); \
+      for (int j = 0; j < N / 4; j++) acc[j] += xv * m[j]; \
+    } \
+    for (int j = 0; j < N / 4; j++) { if (g != 0.0f) acc[j] *= (v4){g, g, g, g}; *(v4u *)(out + r * N + 4 * j) = acc[j]; } \
+  } \
+}
+MM_ROWS(4) MM_ROWS(8) MM_ROWS(16)
+
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static float q_err;      // squared coefficient-domain error of the last quantise() call
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
@@ -874,28 +1040,13 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     float tmp[32 * 32];
     float g = gain_dct[t];
     int vadst = type == TX_ADST_DCT || type == TX_ADST_ADST, hadst = type == TX_DCT_ADST || type == TX_ADST_ADST;
-    // rows (horizontal transform): tmp[r][k] = sum_i res[r][i] * M[i][k]  (vectorises over k)
-    for (int r = 0; r < n; r++) {
-      float *o = tmp + r * n;
-      for (int k = 0; k < n; k++) o[k] = 0;
-      for (int i = 0; i < n; i++) {
-        float x = res[r * n + i];
-        if (x == 0.0f) continue;
-        const float *m = hadst ? admT[t][i] : dctmT[t][i];
-        for (int k = 0; k < n; k++) o[k] += x * m[k];
-      }
-    }
-    // columns (vertical transform): coef[k][l] = g * sum_r tmp[r][k] * M[r][l]   (stored transposed)
-    for (int k = 0; k < n; k++) {
-      float *o = coef + k * n;
-      for (int l = 0; l < n; l++) o[l] = 0;
-      for (int r = 0; r < n; r++) {
-        float x = tmp[r * n + k];
-        if (x == 0.0f) continue;
-        const float *m = vadst ? admT[t][r] : dctmT[t][r];
-        for (int l = 0; l < n; l++) o[l] += x * m[l];
-      }
-      for (int l = 0; l < n; l++) o[l] *= g;
+    const float *Mh = hadst ? &admT[t][0][0] : &dctmT[t][0][0], *Mv = vadst ? &admT[t][0][0] : &dctmT[t][0][0];
+    int msh = hadst ? 16 : 32, msv = vadst ? 16 : 32;
+    // rows (horizontal transform): tmp[r][k] = sum_i res[r][i] * M[i][k]; columns (vertical): coef[k][l] = g * sum_r tmp[r][k] * M[r][l]
+    switch (n) {
+      case 4: mm_rows4(res, 4, 1, Mh, msh, tmp, 0); mm_rows4(tmp, 1, 4, Mv, msv, coef, g); break;
+      case 8: mm_rows8(res, 8, 1, Mh, msh, tmp, 0); mm_rows8(tmp, 1, 8, Mv, msv, coef, g); break;
+      default: mm_rows16(res, 16, 1, Mh, msh, tmp, 0); mm_rows16(tmp, 1, 16, Mv, msv, coef, g); break;
     }
   }
   int shift = lg == 5;
@@ -909,16 +1060,47 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     lev[0] = (int16_t)(c0 < 0 ? -l : l);
     float d = a - l * qdc; qe = d * d;
   }
-  for (int pos = 1; pos < n * n; pos++) {          // branch-free so that the compiler can vectorise it
-    float c = coef[pos], a = c < 0 ? -c : c;
-    int l = (int)(a * rac + qr);
-    lev[pos] = (int16_t)(c < 0 ? -l : l);
-    float d = a - (float)l * qac;
-    qe += d * d;
-  }
-  q_err = qe;
+  // Pass 1 (explicitly vectorised, no sequential dependence): levels, squared errors, last non-zero scan position.
+  static float d2[32 * 32];
   const uint16_t *isc = iscan_tab[t];
-  for (int pos = 0; pos < n * n; pos++) { int m = lev[pos] ? isc[pos] + 1 : 0; eob = m > eob ? m : eob; }
+  int nn = n * n, em = lev[0] ? 1 : 0;
+  {
+    typedef int v4i __attribute__((vector_size(16)));
+    typedef short v4s __attribute__((vector_size(8), aligned(2)));
+    typedef unsigned short v4us __attribute__((vector_size(8), aligned(2)));
+    typedef float v4f_u __attribute__((vector_size(16), aligned(4)));
+    v4 vrac = {rac, rac, rac, rac}, vqr = {qr, qr, qr, qr}, vqac = {qac, qac, qac, qac};
+    v4i vem = {0, 0, 0, 0}, one = {1, 1, 1, 1};
+    int p0 = 4;                                         // the first four (DC lane + 3) are handled with the DC lane masked out below
+    {
+      v4 c = *(const v4f_u *)coef, a = (v4)((v4i)c & 0x7fffffff);
+      v4i l = __builtin_convertvector(a * vrac + vqr, v4i), sg = (v4i)c >> 31;
+      v4i lv = (l ^ sg) - sg;
+      v4s ls = __builtin_convertvector(lv, v4s);
+      int16_t keep = lev[0]; *(v4s *)lev = ls; lev[0] = keep;
+      v4 d = a - __builtin_convertvector(l, v4) * vqac;
+      *(v4f_u *)d2 = d * d;
+      v4i m = (__builtin_convertvector(*(const v4us *)isc, v4i) + one) & (l != 0);
+      m[0] = 0;                                         // DC was handled above
+      vem = m;
+    }
+    for (int pos = p0; pos < nn; pos += 4) {
+      v4 c = *(const v4f_u *)(coef + pos), a = (v4)((v4i)c & 0x7fffffff);
+      v4i l = __builtin_convertvector(a * vrac + vqr, v4i), sg = (v4i)c >> 31;
+      v4i lv = (l ^ sg) - sg;
+      *(v4s *)(lev + pos) = __builtin_convertvector(lv, v4s);
+      v4 d = a - __builtin_convertvector(l, v4) * vqac;
+      *(v4f_u *)(d2 + pos) = d * d;
+      v4i m = (__builtin_convertvector(*(const v4us *)(isc + pos), v4i) + one) & (l != 0);
+      v4i gt = m > vem;
+      vem = (m & gt) | (vem & ~gt);
+    }
+    for (int i = 0; i < 4; i++) em = vem[i] > em ? vem[i] : em;
+  }
+  // Pass 2: the error sum keeps the original sequential order (bit-exact)
+  for (int pos = 1; pos < nn; pos++) qe += d2[pos];
+  q_err = qe;
+  eob = em;
   return eob;
 }
 
@@ -975,7 +1157,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
                         int ymode, int allow_idtx, int skip_ctx) {
   int lg = ilog2(n);
   float res[32 * 32];
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) res[r * n + c] = (float)(E.src[p][y + r][x + c] - pred[r * n + c]);
+  int ei = 0, mri = 0;                              // integer energy / peak of the residual (exact; used below when the float sum would not round)
+  for (int r = 0; r < n; r++) {
+    const uint8_t *sp = &E.src[p][y + r][x];
+    for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
+  }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32]; uint8_t rec_best[32 * 32];
   static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
@@ -991,7 +1177,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
   {
-    float e = 0, mr = 0; for (int i = 0; i < n * n; i++) { e += res[i] * res[i]; float a = res[i] < 0 ? -res[i] : res[i]; if (a > mr) mr = a; }
+    float e = 0, mr = (float)mri;
+    if (ei <= (1 << 24)) e = (float)ei;               // every partial float sum of these integers is exact: same value as the sequential float loop
+    else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < E.acq ? E.dcq : E.acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - P.qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
@@ -1155,9 +1343,10 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
     (void)ndir;
   }
+  edges_t edy; get_edges(0, x, y, n, edy.above, edy.left, &edy.ha, &edy.hl);
   for (int m = 0; m < 13; m++) {
     if (!dir_ok[m]) continue;
-    predict(0, x, y, n, m, 0, pred);
+    predict_e(&edy, n, m, 0, pred);
     cand[nc].sad = sad_pred(x, y, n, pred); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = P.k;
@@ -1171,9 +1360,9 @@ static float eval_leaf(int x, int y, int lvl) {
     int m = cand[pick].mode, ad = 0;
     if (n >= 8 && is_directional(m)) {
       int bs = cand[pick].sad;
-      for (int a = -3; a <= 3; a++) if (a) { predict(0, x, y, n, m, a, pred); int s = sad_pred(x, y, n, pred); if (s < bs) { bs = s; ad = a; } }
+      for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, pred); int s = sad_pred(x, y, n, pred); if (s < bs) { bs = s; ad = a; } }
     }
-    predict(0, x, y, n, m, ad, pred);
+    predict_e(&edy, n, m, ad, pred);
     float J;
     int16_t lev[32 * 32]; int eob = 0, tx = 0; static int16_t lev64[32 * 32];
     if (n == 64) {
@@ -1192,7 +1381,7 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo
   }
   if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
-    predict(0, x, y, n, bestb.ymode, bestb.ad, pred);
+    predict_e(&edy, n, bestb.ymode, bestb.ad, pred);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
@@ -1240,7 +1429,7 @@ static float eval_leaf(int x, int y, int lvl) {
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
   uint8_t rec_dc[2][64 * 64];
-  float J_dc = 0;
+  float J_dc = 0; edges_t edc[2];
   static int16_t lev64c[2][4][1024]; int eob64c[2][4] = {{0}};
   if (n == 64) {
     for (int p = 1; p < 3; p++) {
@@ -1254,7 +1443,8 @@ static float eval_leaf(int x, int y, int lvl) {
     }
   } else {
     for (int p = 1; p < 3; p++) {
-      predict(p, x, y, n, DC_PRED, 0, pred);
+      get_edges(p, x, y, n, edc[p - 1].above, edc[p - 1].left, &edc[p - 1].ha, &edc[p - 1].hl);
+      predict_e(&edc[p - 1], n, DC_PRED, 0, pred);
       J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7);
       for (int r = 0; r < n; r++) memcpy(&rec_dc[p - 1][r * n], &E.rec[p][y + r][x], n);
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
@@ -1267,7 +1457,7 @@ static float eval_leaf(int x, int y, int lvl) {
     J_cfl = 0;
     uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
     for (int p = 1; p < 3; p++) {
-      uint8_t dc[32 * 32]; predict(p, x, y, n, DC_PRED, 0, dc);
+      uint8_t dc[32 * 32]; predict_e(&edc[p - 1], n, DC_PRED, 0, dc);
       int bestA = 0, bestS = 1 << 30;
       long sxy = 0, sxx = 0, s0 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }

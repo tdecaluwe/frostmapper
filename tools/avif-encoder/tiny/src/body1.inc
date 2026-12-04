@@ -69,7 +69,7 @@ static void init_costs(void) {
 static inline int sym_cost(const cdf_t *icdf, int s) {   // 1/256 bit
   int hi = s > 0 ? icdf[s - 1] : 32768, lo = icdf[s];
   int p = hi - lo;
-  return cost_tab[(p + 16) >> 5 ? (p + 16) >> 5 : 1];
+  return cost_tab[(p + 16) >> 5];   // cost_tab[0] == cost_tab[1]
 }
 
 // A sink either writes symbols (adapting the CDFs) or accumulates their cost.

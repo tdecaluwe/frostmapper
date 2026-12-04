@@ -40,9 +40,17 @@ static const int mode_angle[13] = {0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0,
 static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 
 // Predicts an n x n block into dst (stride n).
+typedef struct { int above[130], left[130], ha, hl; } edges_t;
+static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst);
 static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) {
-  int above[130], left[130], ha, hl;
-  get_edges(p, x, y, n, above, left, &ha, &hl);
+  edges_t ed;
+  get_edges(p, x, y, n, ed.above, ed.left, &ed.ha, &ed.hl);
+  predict_e(&ed, n, mode, ad, dst);
+}
+// Same prediction from edge samples gathered once for the block (they lie outside it, so they do not change while its modes are tried).
+static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) {
+  const int *above = ed->above, *left = ed->left;
+  int ha = ed->ha, hl = ed->hl;
   const int *A = above + 1, *L = left + 1;
   int lg = ilog2(n);
   if (mode == DC_PRED) {
