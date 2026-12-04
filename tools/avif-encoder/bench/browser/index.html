@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AVIF tile encoder benchmark</title>
+<style>
+  :root { --bg: #fbfbfa; --fg: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; --card: #ffffff; --accent: #2f5fb3; --good: #1f7a3a; --bad: #b3261e; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecebe6; --muted: #9b9a93; --line: #31302d; --card: #1e1e1c; --accent: #8fb0ef; --good: #6fcf8a; --bad: #f08a80; } }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, sans-serif }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 16px 60px }
+  h1 { font-size: 20px; margin: 0 0 4px } h2 { font-size: 16px; margin: 28px 0 6px }
+  p.lead { color: var(--muted); margin: 0 0 16px; max-width: 900px }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px }
+  label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted) }
+  label.cb { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); font-size: 13px }
+  input, select { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--fg) }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); cursor: pointer }
+  button.secondary { background: transparent; color: var(--accent) } button:disabled { opacity: .45; cursor: default }
+  #status { margin: 12px 0 0; font-size: 13px; color: var(--muted) }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden } .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s }
+  .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card) }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px }
+  th, td { padding: 5px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line) }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; vertical-align: bottom } th.grp { text-align: center; border-bottom: 1px solid var(--line) }
+  td:first-child, th:first-child { text-align: left } tr:last-child td { border-bottom: 0 }
+  .better { color: var(--good) } .worse { color: var(--bad) } .ref td { font-weight: 600 }
+  .note { font-size: 12px; color: var(--muted); margin-top: 6px }
+  code { font-size: 12px }
+</style>
+<main>
+  <h1>AVIF tile encoder benchmark</h1>
+  <p class="lead">Encodes real map tiles in a Web Worker with libaom (speed 7, as shipped) and the three tiny tiers, timed interleaved per tile
+    (best of N rounds, rotating order). Every AVIF is decoded with <em>this browser's</em> decoder and scored with the same metrics as
+    <code>bench/metrics.py</code>. Tiles are fetched live from the providers. Results update after every tile.</p>
+  <div class="controls">
+    <label>Tiles<select id="n"><option value="48">48 (quick)</option><option value="160">160</option><option value="520" selected>520 (all)</option></select></label>
+    <label>Rounds<input id="rounds" type="number" min="1" max="9" value="3" style="width:64px"></label>
+    <label>Qualities<input id="qs" value="65,75,85" style="width:110px"></label>
+    <span id="encs"></span>
+    <button id="start">Start</button><button id="stop" class="secondary" disabled>Stop</button><button id="export" class="secondary" disabled>Export JSON</button>
+  </div>
+  <div id="status">Idle.</div><div class="bar"><div id="prog"></div></div>
+  <div id="out"></div>
+  <p class="note">Sizes and metrics: per provider, over tiles where every encoder succeeded at every quality. "Size at equal PSNR" interpolates
+    each encoder's mean log-size along its quality ladder to libaom's PSNR at q75; the metric columns interpolate each metric to libaom's q75
+    file size (lower is better for ΔE, ringing, stray and glyph flips; higher for the rest). Time: the encoder call in the worker at q75,
+    best of the rounds. Map data: © Kartverket (CC BY 4.0), © OpenTopoMap (CC-BY-SA) / OpenStreetMap contributors, © swisstopo, © IGN.</p>
+</main>
+<script type="module">
+const ENCODERS = [
+  {name: 'libaom-s7', wasm: '../../dist/fmavif.wasm'},
+  {name: 'tiny', wasm: '../../dist/tiny.wasm'},
+  {name: 'tiny-bal', wasm: '../../dist/tiny-bal.wasm'},
+  {name: 'tiny-fast', wasm: '../../dist/tiny-fast.wasm'},
+]
+const URLS = {
+  kartverket: (z, x, y) => `https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/${z}/${y}/${x}.png`,
+  otm: (z, x, y) => `https://tile.opentopomap.org/${z}/${x}/${y}.png`,
+  swisstopo: (z, x, y) => `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/${z}/${x}/${y}.jpeg`,
+  ign: (z, x, y) => `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}&FORMAT=image/png`,
+}
+const PROVIDERS = ['kartverket', 'swisstopo', 'ign', 'otm']
+const METRICS = [['psnr', 'PSNR', 2, 1], ['ssim', 'SSIM', 4, 1], ['de_p99', 'ΔE p99', 2, -1], ['line_de', 'line ΔE', 2, -1], ['edge_ret', 'edge ret.', 3, 1],
+  ['ringing', 'ringing', 3, -1], ['stray', 'stray %', 3, -1], ['text_ssim', 'text SSIM', 4, 1], ['glyph_flip', 'glyph flip %', 2, -1]]
+const $ = id => document.getElementById(id)
+$('encs').innerHTML = ENCODERS.map((e, i) => `<label class="cb"><input type="checkbox" data-i="${i}" checked ${i === 0 ? 'disabled' : ''}>${e.name}</label>`).join(' ')
+
+let state = null, stopFlag = false
+const tilesList = await (await fetch('tiles.json')).json()
+
+// ---- worker plumbing
+function rpc(worker) {
+  let next = 1; const pend = new Map()
+  worker.onmessage = ({data}) => { const f = pend.get(data.id); if (f) { pend.delete(data.id); f(data) } else if (data.type === 'ready' || data.type === 'error') pend.get(0)?.(data) }
+  return (msg, transfer = []) => new Promise(res => { const id = msg.type === 'init' ? 0 : next++; pend.set(id, res); worker.postMessage({...msg, id}, transfer) })
+}
+
+// ---- aggregation
+const mean = a => a.reduce((s, v) => s + v, 0) / a.length
+const pct = (a, p) => { const s = [...a].sort((x, y) => x - y), i = (s.length - 1) * p; return s[Math.floor(i)] + (s[Math.ceil(i)] - s[Math.floor(i)]) * (i % 1) }
+function interp(x, xs, ys) {   // np.interp (clamped), xs ascending
+  if (x <= xs[0]) return ys[0]; if (x >= xs[xs.length - 1]) return ys[ys.length - 1]
+  for (let i = 1; i < xs.length; i++) if (x <= xs[i]) return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1])
+}
+function summarise(prov) {
+  const {names, qs} = state, done = state.tiles.filter(t => t.provider === prov && t.complete)
+  if (!done.length) return null
+  const ok = done.filter(t => names.every(n => qs.every(q => t.r[n]?.[q]?.metrics)))
+  const errs = Object.fromEntries(names.map(n => [n, done.reduce((s, t) => s + qs.filter(q => t.r[n]?.[q]?.error).length, 0)]))
+  if (!ok.length) return {n: 0, done: done.length, errs}
+  const qRef = qs.includes(75) ? 75 : qs[qs.length >> 1]
+  const lad = {}
+  for (const n of names) lad[n] = qs.map(q => ({q, pct: mean(ok.map(t => t.r[n][q].bytes / t.origBytes * 100)),
+    ...Object.fromEntries(METRICS.map(([k]) => [k, mean(ok.map(t => t.r[n][q].metrics[k]))]))}))
+  const ref = lad[names[0]].find(r => r.q === qRef), rows = {}
+  for (const n of names) {
+    const L = [...lad[n]].sort((a, b) => a.psnr - b.psnr), S = [...lad[n]].sort((a, b) => a.pct - b.pct)
+    const sizeEq = Math.exp(interp(ref.psnr, L.map(r => r.psnr), L.map(r => Math.log(r.pct))))
+    const atSize = Object.fromEntries(METRICS.map(([k]) => [k, interp(Math.log(ref.pct), S.map(r => Math.log(r.pct)), S.map(r => r[k]))]))
+    const ms = ok.map(t => t.r[n][qRef].ms)
+    rows[n] = {sizeVs: (sizeEq / ref.pct - 1) * 100, pctRef: lad[n].find(r => r.q === qRef).pct, msMean: mean(ms), msMed: pct(ms, .5), msP90: pct(ms, .9), atSize}
+  }
+  return {n: ok.length, done: done.length, errs, rows, qRef, refPct: ref.pct}
+}
+
+function render() {
+  const {names} = state
+  let html = ''
+  for (const prov of PROVIDERS) {
+    const s = summarise(prov), fails = state.fetchFail[prov] || 0
+    html += `<h2>${prov} <span class="note">${s ? s.n : 0} tiles scored${fails ? `, ${fails} could not be fetched` : ''}</span></h2>`
+    if (!s || !s.n) { html += `<div class="note">${s ? 'waiting for complete tiles…' : 'no tiles yet'}</div>`; continue }
+    const R = s.rows[names[0]]
+    html += `<div class="scroll"><table><tr><th rowspan="2">encoder</th><th colspan="3" class="grp">time at q${s.qRef} (ms)</th><th colspan="2" class="grp">size</th><th colspan="${METRICS.length}" class="grp">metrics at libaom q${s.qRef} file size</th><th rowspan="2">errors</th></tr><tr>
+      <th>mean</th><th>median</th><th>p90</th><th>% of original at q${s.qRef}</th><th>at equal PSNR vs libaom</th>${METRICS.map(m => `<th>${m[1]}</th>`).join('')}</tr>`
+    for (const n of names) {
+      const r = s.rows[n], ref = n === names[0]
+      const cmp = (v, base, dir, eps) => ref ? '' : (v - base) * dir > eps ? 'better' : (v - base) * dir < -eps ? 'worse' : ''
+      html += `<tr class="${ref ? 'ref' : ''}"><td>${n}</td><td class="${cmp(r.msMean, R.msMean, -1, R.msMean * .03)}">${r.msMean.toFixed(1)}</td><td>${r.msMed.toFixed(1)}</td><td>${r.msP90.toFixed(1)}</td>
+        <td>${r.pctRef.toFixed(1)}%</td><td class="${cmp(r.sizeVs, 0, -1, .5)}">${ref ? '—' : (r.sizeVs >= 0 ? '+' : '') + r.sizeVs.toFixed(1) + '%'}</td>
+        ${METRICS.map(([k, , d, dir]) => `<td class="${cmp(r.atSize[k], R.atSize[k], dir, Math.abs(R.atSize[k]) * .01 + 1e-4)}">${r.atSize[k].toFixed(d)}</td>`).join('')}
+        <td>${s.errs[n] || ''}</td></tr>`
+    }
+    html += '</table></div>'
+  }
+  $('out').innerHTML = html
+}
+
+// ---- run
+async function run() {
+  stopFlag = false; $('start').disabled = true; $('stop').disabled = false; $('export').disabled = false
+  const sel = [...document.querySelectorAll('#encs input')].filter(c => c.checked).map(c => ENCODERS[+c.dataset.i])
+  const qs = $('qs').value.split(',').map(Number).filter(q => q > 0 && q <= 100).sort((a, b) => a - b), rounds = Math.max(1, +$('rounds').value || 1)
+  const list = tilesList.slice(0, +$('n').value)
+  state = {names: sel.map(e => e.name), qs, rounds, tiles: [], fetchFail: {}, started: new Date().toISOString(), ua: navigator.userAgent, cores: navigator.hardwareConcurrency}
+  $('status').textContent = 'Loading encoders…'
+  const enc = rpc(new Worker('encode-worker.js', {type: 'module'})), score = rpc(new Worker('score-worker.js', {type: 'module'}))
+  const init = await enc({type: 'init', encoders: sel.map(e => ({name: e.name, wasm: e.wasm}))})
+  if (init.type === 'error') { $('status').textContent = 'Encoder load failed: ' + init.error; $('start').disabled = false; return }
+  const t0 = performance.now()
+  // fetch + decode the next tile while the current one encodes (one request at a time)
+  const prep = async ([provider, terrain, z, x, y]) => {
+    try {
+      const r = await fetch(URLS[provider](z, x, y), {mode: 'cors', credentials: 'omit'})
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      const bytes = await r.arrayBuffer(), mime = r.headers.get('content-type') || (provider === 'swisstopo' ? 'image/jpeg' : 'image/png')
+      const d = await score({type: 'decode', bytes, mime})
+      if (d.error) throw new Error(d.error)
+      return {provider, terrain, z, x, y, origBytes: bytes.byteLength, rgba: d.rgba}
+    } catch (e) { state.fetchFail[provider] = (state.fetchFail[provider] || 0) + 1; return null }
+  }
+  let nextP = prep(list[0])
+  for (let i = 0; i < list.length && !stopFlag; i++) {
+    const tile = await nextP
+    nextP = i + 1 < list.length ? prep(list[i + 1]) : null
+    if (!tile) { render(); continue }
+    const rec = {provider: tile.provider, terrain: tile.terrain, z: tile.z, x: tile.x, y: tile.y, origBytes: tile.origBytes, r: {}}
+    state.tiles.push(rec)
+    const out = await enc({type: 'tile', rgba: tile.rgba.slice(0), qualities: qs, rounds})
+    const jobs = []
+    for (const n of state.names) for (const q of qs) {
+      const s = out.results?.[n]?.[q] ?? {error: out.error || 'missing'}
+      rec.r[n] ??= {}; rec.r[n][q] = {ms: s.ms, bytes: s.avif?.byteLength, error: s.error}
+      if (s.avif) jobs.push(score({type: 'score', orig: tile.rgba.slice(0), avif: s.avif}, [s.avif]).then(m => { if (m.error) rec.r[n][q].error = 'decode: ' + m.error; else rec.r[n][q].metrics = m.metrics }))
+    }
+    Promise.all(jobs).then(() => { rec.complete = true; render() })
+    const el = (performance.now() - t0) / 1000, eta = el / (i + 1) * (list.length - i - 1)
+    $('status').textContent = `${i + 1} / ${list.length} tiles encoded · ${el.toFixed(0)} s elapsed · ~${Math.ceil(eta / 60)} min left · ${navigator.hardwareConcurrency} cores · ${navigator.userAgent.match(/(Firefox|Edg|Chrome|Version)\/[\d.]+/g)?.join(' ') ?? ''}`
+    $('prog').style.width = ((i + 1) / list.length * 100).toFixed(1) + '%'
+  }
+  $('status').textContent += stopFlag ? ' · stopped' : ' · done'
+  $('start').disabled = false; $('stop').disabled = true
+}
+$('start').onclick = run
+$('stop').onclick = () => { stopFlag = true }
+$('export').onclick = () => {
+  const blob = new Blob([JSON.stringify({...state, summary: Object.fromEntries(PROVIDERS.map(p => [p, summarise(p)]))}, null, 1)], {type: 'application/json'})
+  const a = Object.assign(document.createElement('a'), {href: URL.createObjectURL(blob), download: 'avif-bench-results.json'}); a.click()
+}
+</script>
+</html>
