@@ -136,3 +136,27 @@ export function evaluate(orig, out, w = 256, h = 256) {
   } else { res.text_ssim = 1; res.glyph_flip = 0 }
   return res
 }
+
+// No-reference measures of one image (port of metrics.noref): sharpness (variance of the 4-neighbour Laplacian),
+// acutance (mean gradient magnitude on the image's own edges), blockiness (mean |step| across 4-px grid lines /
+// other neighbours; 1 = no grid), colours (distinct RGB colours after compositing over white).
+export function noref(rgba, w = 256, h = 256) {
+  const n = w * h, rgb = overWhite(rgba, n), l = lumaOf(rgb, n)
+  let s = 0, s2 = 0, m = 0
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const v = 4 * l[y * w + x] - l[(y - 1) * w + x] - l[(y + 1) * w + x] - l[y * w + x - 1] - l[y * w + x + 1]; s += v; s2 += v * v; m++
+  }
+  const sharpness = s2 / m - (s / m) ** 2
+  let ge = 0, ne = 0
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const gx = x === 0 ? l[y * w + 1] - l[y * w] : x === w - 1 ? l[y * w + x] - l[y * w + x - 1] : (l[y * w + x + 1] - l[y * w + x - 1]) / 2
+    const gy = y === 0 ? l[w + x] - l[x] : y === h - 1 ? l[y * w + x] - l[(y - 1) * w + x] : (l[(y + 1) * w + x] - l[(y - 1) * w + x]) / 2
+    const g = Math.hypot(gx, gy); if (g > 40) { ge += g; ne++ }
+  }
+  let gs = 0, gn = 0, is = 0, inn = 0
+  for (let y = 0; y < h; y++) for (let x = 0; x < w - 1; x++) { const d = Math.abs(l[y * w + x + 1] - l[y * w + x]); if (x % 4 === 3) { gs += d; gn++ } else { is += d; inn++ } }
+  for (let y = 0; y < h - 1; y++) for (let x = 0; x < w; x++) { const d = Math.abs(l[(y + 1) * w + x] - l[y * w + x]); if (y % 4 === 3) { gs += d; gn++ } else { is += d; inn++ } }
+  const rint = v => { const f = Math.floor(v), r = v - f; return r > 0.5 || (r === 0.5 && f % 2) ? f + 1 : f }   // numpy rint (half to even)
+  const seen = new Set(); for (let i = 0; i < n; i++) seen.add(rint(rgb[3 * i]) << 16 | rint(rgb[3 * i + 1]) << 8 | rint(rgb[3 * i + 2]))
+  return {sharpness, acutance: ne ? ge / ne : 0, blockiness: gs / gn / Math.max(is / inn, 1e-9), colours: seen.size}
+}

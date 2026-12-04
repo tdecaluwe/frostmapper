@@ -138,3 +138,20 @@ def crop_sheet_region(lo_rgb, size=72):
       v = s[y + size // 2, x + size // 2]
       if v > best: best, at = v, (y, x)
   return at
+
+
+def noref(rgba):
+  """No-reference measures of one image (composited over white, luma unless noted):
+  sharpness  variance of the 4-neighbour Laplacian (interior pixels)
+  acutance   mean gradient magnitude on the image's own edge pixels (gradient > 40)
+  blockiness mean |step| across 4-px grid lines / mean |step| between other neighbours (1 = no grid)
+  colours    number of distinct RGB colours"""
+  rgb = over_white(rgba); l = luma(rgb)
+  lap = 4 * l[1:-1, 1:-1] - l[:-2, 1:-1] - l[2:, 1:-1] - l[1:-1, :-2] - l[1:-1, 2:]
+  gy, gx = np.gradient(l); g = np.hypot(gx, gy); e = g > 40
+  dx, dy = np.abs(np.diff(l, axis=1)), np.abs(np.diff(l, axis=0))
+  onx, ony = (np.arange(l.shape[1] - 1) % 4) == 3, (np.arange(l.shape[0] - 1) % 4) == 3
+  grid = np.concatenate([dx[:, onx].ravel(), dy[ony, :].ravel()]); inner = np.concatenate([dx[:, ~onx].ravel(), dy[~ony, :].ravel()])
+  q = np.rint(rgb).astype(np.int64)
+  return dict(sharpness=float(lap.var()), acutance=float(g[e].mean()) if e.any() else 0.0,
+              blockiness=float(grid.mean() / max(inner.mean(), 1e-9)), colours=int(len(np.unique(q[..., 0] << 16 | q[..., 1] << 8 | q[..., 2]))))

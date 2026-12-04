@@ -44,7 +44,9 @@
   <div id="out"></div>
   <p class="note">Sizes and metrics: per provider, over tiles where every encoder succeeded at every quality. "Size at equal PSNR" interpolates
     each encoder's mean log-size along its quality ladder to libaom's PSNR at q75; the metric columns interpolate each metric to libaom's q75
-    file size (lower is better for ΔE, ringing, stray and glyph flips; higher for the rest). Time: the encoder call in the worker at q75,
+    file size (lower is better for ΔE, ringing, stray and glyph flips; higher for the rest). The no-reference table scores each image on its own
+    (percent = relative to the original): lower sharpness/acutance than the original means blur, blockiness above the original's means a visible
+    block grid, more colours than the original means added noise/fringes on flat map colours. Time: the encoder call in the worker at q75,
     best of the rounds. Map data: © Kartverket (CC BY 4.0), © OpenTopoMap (CC-BY-SA) / OpenStreetMap contributors, © swisstopo, © IGN.</p>
 </main>
 <script type="module">
@@ -63,6 +65,7 @@ const URLS = {
 const PROVIDERS = ['kartverket', 'swisstopo', 'ign', 'otm']
 const METRICS = [['psnr', 'PSNR', 2, 1], ['ssim', 'SSIM', 4, 1], ['de_p99', 'ΔE p99', 2, -1], ['line_de', 'line ΔE', 2, -1], ['edge_ret', 'edge ret.', 3, 1],
   ['ringing', 'ringing', 3, -1], ['stray', 'stray %', 3, -1], ['text_ssim', 'text SSIM', 4, 1], ['glyph_flip', 'glyph flip %', 2, -1]]
+const NOREF = [['sharpness', 'sharpness (Laplacian var.)', 0], ['acutance', 'edge acutance', 1], ['blockiness', 'blockiness (4-px grid)', 3], ['colours', 'distinct colours', 0]]
 const $ = id => document.getElementById(id)
 $('encs').innerHTML = ENCODERS.map((e, i) => `<label class="cb"><input type="checkbox" data-i="${i}" checked ${i === 0 ? 'disabled' : ''}>${e.name}</label>`).join(' ')
 
@@ -92,16 +95,17 @@ function summarise(prov) {
   const qRef = qs.includes(75) ? 75 : qs[qs.length >> 1]
   const lad = {}
   for (const n of names) lad[n] = qs.map(q => ({q, pct: mean(ok.map(t => t.r[n][q].bytes / t.origBytes * 100)),
-    ...Object.fromEntries(METRICS.map(([k]) => [k, mean(ok.map(t => t.r[n][q].metrics[k]))]))}))
+    ...Object.fromEntries([...METRICS, ...NOREF].map(([k]) => [k, mean(ok.map(t => t.r[n][q].metrics[k]))]))}))
   const ref = lad[names[0]].find(r => r.q === qRef), rows = {}
   for (const n of names) {
     const L = [...lad[n]].sort((a, b) => a.psnr - b.psnr), S = [...lad[n]].sort((a, b) => a.pct - b.pct)
     const sizeEq = Math.exp(interp(ref.psnr, L.map(r => r.psnr), L.map(r => Math.log(r.pct))))
-    const atSize = Object.fromEntries(METRICS.map(([k]) => [k, interp(Math.log(ref.pct), S.map(r => Math.log(r.pct)), S.map(r => r[k]))]))
+    const atSize = Object.fromEntries([...METRICS, ...NOREF].map(([k]) => [k, interp(Math.log(ref.pct), S.map(r => Math.log(r.pct)), S.map(r => r[k]))]))
     const ms = ok.map(t => t.r[n][qRef].ms)
     rows[n] = {sizeVs: (sizeEq / ref.pct - 1) * 100, pctRef: lad[n].find(r => r.q === qRef).pct, msMean: mean(ms), msMed: pct(ms, .5), msP90: pct(ms, .9), atSize}
   }
-  return {n: ok.length, done: done.length, errs, rows, qRef, refPct: ref.pct}
+  const orig = Object.fromEntries(NOREF.map(([k]) => [k, mean(ok.map(t => t.nr[k]))]))
+  return {n: ok.length, done: done.length, errs, rows, qRef, refPct: ref.pct, orig}
 }
 
 function render() {
@@ -122,6 +126,10 @@ function render() {
         ${METRICS.map(([k, , d, dir]) => `<td class="${cmp(r.atSize[k], R.atSize[k], dir, Math.abs(R.atSize[k]) * .01 + 1e-4)}">${r.atSize[k].toFixed(d)}</td>`).join('')}
         <td>${s.errs[n] || ''}</td></tr>`
     }
+    html += '</table></div>'
+    html += `<div class="scroll" style="margin-top:8px"><table><tr><th>no-reference (each image on its own, at libaom q${s.qRef} file size)</th>${NOREF.map(m => `<th>${m[1]}</th>`).join('')}</tr>`
+    html += `<tr class="ref"><td>original tile</td>${NOREF.map(([k, , d]) => `<td>${s.orig[k].toFixed(d)}</td>`).join('')}</tr>`
+    for (const n of names) html += `<tr><td>${n}</td>${NOREF.map(([k, , d]) => `<td>${s.rows[n].atSize[k].toFixed(d)} <span class="note">(${(s.rows[n].atSize[k] / s.orig[k] * 100).toFixed(0)}%)</span></td>`).join('')}</tr>`
     html += '</table></div>'
   }
   $('out').innerHTML = html
@@ -147,7 +155,7 @@ async function run() {
       const bytes = await r.arrayBuffer(), mime = r.headers.get('content-type') || (provider === 'swisstopo' ? 'image/jpeg' : 'image/png')
       const d = await score({type: 'decode', bytes, mime})
       if (d.error) throw new Error(d.error)
-      return {provider, terrain, z, x, y, origBytes: bytes.byteLength, rgba: d.rgba}
+      return {provider, terrain, z, x, y, origBytes: bytes.byteLength, rgba: d.rgba, nr: d.nr}
     } catch (e) { state.fetchFail[provider] = (state.fetchFail[provider] || 0) + 1; return null }
   }
   let nextP = prep(list[0])
@@ -155,7 +163,7 @@ async function run() {
     const tile = await nextP
     nextP = i + 1 < list.length ? prep(list[i + 1]) : null
     if (!tile) { render(); continue }
-    const rec = {provider: tile.provider, terrain: tile.terrain, z: tile.z, x: tile.x, y: tile.y, origBytes: tile.origBytes, r: {}}
+    const rec = {provider: tile.provider, terrain: tile.terrain, z: tile.z, x: tile.x, y: tile.y, origBytes: tile.origBytes, nr: tile.nr, r: {}}
     state.tiles.push(rec)
     const out = await enc({type: 'tile', rgba: tile.rgba.slice(0), qualities: qs, rounds})
     const jobs = []
