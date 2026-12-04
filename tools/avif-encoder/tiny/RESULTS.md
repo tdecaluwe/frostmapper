@@ -94,17 +94,17 @@ All 19 layers, 496 extra tiles (other styles of the same agencies, IGN SCAN 25 T
 | steep-app | carto | 32 | 65 | -42.3% / 82 | -42.4% / 58 | -42.3% / 53 | +0.0022 / +0.0022 | -1.26 / -1.26 | -0.014 / -0.014 |
 | ign-shade | carto | 32 | 29 | -4.6% / 19 | -4.6% / 18 | -4.6% / 18 | +0.0000 / +0.0000 | +0.00 / +0.00 | +0.000 / +0.000 |
 | ch-relief | carto | 32 | 48 | +0.6% / 53 | +3.5% / 29 | +5.1% / 14 | -0.0002 / -0.0008 | -0.00 / +0.22 | -0.214 / +0.064 |
-| ign-ortho | aerial | 32 | 46 | +15.9% / 77 | +30.4% / 57 | +48.9% / 26 | -0.0013 / -0.0042 | +0.50 / +1.73 | -0.090 / +0.186 |
-| ch-aerial | aerial | 32 | 54 | +3.7% / 66 | +5.6% / 41 | +10.5% / 23 | -0.0004 / -0.0014 | +0.14 / +0.60 | -0.150 / -0.093 |
+| ign-ortho | aerial | 32 | 46 | +1.2% / 52 | +1.6% / 33 | +2.6% / 17 | -0.0001 / -0.0003 | +0.13 / +0.21 | -0.046 / -0.021 |
+| ch-aerial | aerial | 32 | 56 | -0.1% / 59 | -0.0% / 36 | -0.1% / 19 | +0.0000 / +0.0000 | +0.00 / -0.05 | -0.104 / -0.088 |
 
 | class | tier | mean size at equal PSNR | mean time vs libaom |
 |---|---|---|---|
 | carto | tiny | -9.1% | 1.16x |
 | carto | tiny-bal | -7.7% | 0.79x |
 | carto | tiny-fast | -6.3% | 0.62x |
-| aerial | tiny | +9.8% | 1.45x |
-| aerial | tiny-bal | +18.0% | 1.01x |
-| aerial | tiny-fast | +29.7% | 0.50x |
+| aerial | tiny | +0.6% | 1.09x |
+| aerial | tiny-bal | +0.8% | 0.68x |
+| aerial | tiny-fast | +1.3% | 0.35x |
 
 ## Operating points
 
@@ -112,4 +112,5 @@ All 19 layers, 496 extra tiles (other styles of the same agencies, IGN SCAN 25 T
 * `dist/tiny-bal.wasm` (effort 1): one SAD-ranked mode per block; stops splitting blocks that are both accurate and cheap (`spr`), learned 16x16 stop. About libaom speed 7 time on the map layers and 0.6x on swisstopo, 5-6% smaller on the map layers.
 * `dist/tiny-fast.wasm` (effort 2): looser learned stop, no 4x4 transform split on photo tiles, directional chroma behind a per-block screen (chosen from logged candidates). 0.33-0.7x libaom time.
 * Photo tiles (swisstopo) are detected by distinct-colour count (> 11000): deblocking on, CDEF tuned, edge filter on. Text metrics (`text_ssim`, `glyph_flip`) and ringing are reported at libaom's q75 file size in the first table.
+* Aerial photographs with fewer colours (forest, fields, snow: 2000-11000) are photo tiles too when under 15% of neighbouring luma pixels are equal and under 7% differ by 48+ levels (maps have flat fills or hard lines). On the 1016 tiles no map tile is reclassified (all cartography output byte-identical); on ign-ortho / ch-aerial 22 / 13 of 32 tiles switch, per-tile size at equal PSNR -7.7 / -3.4% (best), -26.5 / -9.5% (fast), 0.7-0.8x time. A 64-tile aerial holdout (other areas, same services; 8 + 1 tiles switch): -2.4 / -0.2% (best), -10.3 / -0.6% (fast).
 * libaom here is the unstripped wasm build (`fmavif-full.wasm`): the shipped lean module traps on 6 of 2080 tile/quality pairs at q55, outside the shipped presets (q65/q75) it was profiled for.

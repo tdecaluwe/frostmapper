@@ -28,6 +28,7 @@ notes = ['\n## Operating points\n',
  '* `dist/tiny-bal.wasm` (effort 1): one SAD-ranked mode per block; stops splitting blocks that are both accurate and cheap (`spr`), learned 16x16 stop. About libaom speed 7 time on the map layers and 0.6x on swisstopo, 5-6% smaller on the map layers.',
  '* `dist/tiny-fast.wasm` (effort 2): looser learned stop, no 4x4 transform split on photo tiles, directional chroma behind a per-block screen (chosen from logged candidates). 0.33-0.7x libaom time.',
  '* Photo tiles (swisstopo) are detected by distinct-colour count (> 11000): deblocking on, CDEF tuned, edge filter on. Text metrics (`text_ssim`, `glyph_flip`) and ringing are reported at libaom\'s q75 file size in the first table.',
+ '* Aerial photographs with fewer colours (forest, fields, snow: 2000-11000) are photo tiles too when under 15% of neighbouring luma pixels are equal and under 7% differ by 48+ levels (maps have flat fills or hard lines). On the 1016 tiles no map tile is reclassified (all cartography output byte-identical); on ign-ortho / ch-aerial 22 / 13 of 32 tiles switch, per-tile size at equal PSNR -7.7 / -3.4% (best), -26.5 / -9.5% (fast), 0.7-0.8x time. A 64-tile aerial holdout (other areas, same services; 8 + 1 tiles switch): -2.4 / -0.2% (best), -10.3 / -0.6% (fast).',
  '* libaom here is the unstripped wasm build (`fmavif-full.wasm`): the shipped lean module traps on 6 of 2080 tile/quality pairs at q55, outside the shipped presets (q65/q75) it was profiled for.']
 import sys
 sys.path.insert(0, HERE); import common as C

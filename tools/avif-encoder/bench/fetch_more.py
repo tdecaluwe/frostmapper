@@ -33,6 +33,8 @@ CHA = [('mountain', 46.02, 7.75), ('glacier', 46.47, 8.06), ('city', 47.37, 8.54
 CH_STEEP = [('mountain', 46.02, 7.75), ('mountain', 46.58, 8.00), ('glacier', 46.47, 8.06), ('forest', 47.20, 7.10)]
 BE = [('city', 50.85, 4.35), ('forest', 50.20, 5.60), ('coast', 51.20, 2.90), ('edge', 50.70, 6.20)]
 AQ = [('mountain', -64.80, -62.90), ('coast', -77.70, 166.70), ('ice', -71.50, 10.00), ('edge', -78.50, -170.0)]
+FR_HO = [('mountain', 44.92, 6.36), ('city', 47.218, -1.554), ('coast', 48.64, -2.03), ('forest', 44.25, -0.95)]   # aerial holdout areas (validation only)
+CH_HO = [('mountain', 46.50, 9.85), ('city', 46.948, 7.447), ('lake', 46.46, 6.60), ('farm', 47.05, 7.95)]
 ELEV = [('mountain', 45.92, 6.87), ('mountain', 61.636, 8.312), ('glacier', 46.47, 8.06), ('forest', 47.20, 7.10), ('flat', 52.30, 5.50)]
 
 P = {   # provider: url template, areas, zooms, w x h tiles per area and zoom, pause
@@ -46,6 +48,8 @@ P = {   # provider: url template, areas, zooms, w x h tiles per area and zoom, p
   'ch-grey':     dict(url=CH, kw=dict(layer='ch.swisstopo.pixelkarte-grau', ext='jpeg'), areas=CHA, zs=(15, 16), wh=(2, 2), pause=0.2),
   'ch-winter':   dict(url=CH, kw=dict(layer='ch.swisstopo.pixelkarte-farbe-winter', ext='jpeg'), areas=CHA, zs=(15, 16), wh=(2, 2), pause=0.2),
   'ch-aerial':   dict(url=CH, kw=dict(layer='ch.swisstopo.swissimage', ext='jpeg'), areas=CHA, zs=(15, 16), wh=(2, 2), pause=0.2),
+  'ign-ortho-ho': dict(url=GEOPF, kw=dict(layer='ORTHOIMAGERY.ORTHOPHOTOS', style='normal', fmt='image/jpeg'), areas=FR_HO, zs=(15, 16), wh=(2, 2), pause=0.5),
+  'ch-aerial-ho': dict(url=CH, kw=dict(layer='ch.swisstopo.swissimage', ext='jpeg'), areas=CH_HO, zs=(15, 16), wh=(2, 2), pause=0.2),
   'ch-slope30':  dict(url=CH, kw=dict(layer='ch.swisstopo.hangneigung-ueber_30', ext='png'), areas=CH_STEEP, zs=(14, 15), wh=(2, 2), pause=0.2),
   'ch-relief':   dict(url=CH, kw=dict(layer='ch.swisstopo.swissalti3d-reliefschattierung', ext='png'), areas=CH_STEEP, zs=(14, 15), wh=(2, 2), pause=0.2),
   'ngi':         dict(url='https://cartoweb.wmts.ngi.be/1.0.0/topo/default/3857/{z}/{y}/{x}.png', kw={}, areas=BE, zs=(15, 16), wh=(2, 2), pause=0.5),
