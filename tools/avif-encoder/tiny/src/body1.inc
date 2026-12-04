@@ -5,7 +5,7 @@
 #define MI 64                       // 4x4 cells per side
 enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
        SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED, UV_CFL = 13 };
-enum { TX_DCT = 0, TX_IDTX = 9 };
+enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
 
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad;
@@ -30,11 +30,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 40, 0};
+static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 0, 0, 0, 6, 1, 40, 0};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -87,7 +87,7 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
 static int g_photo;                           // photographic tile: no palette, no CDEF
-static float dctm[4][32][32], dctmT[4][32][32];               // orthonormal DCT-II matrices (N = 4,8,16,32)
+static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
   i &= 255;
@@ -99,6 +99,7 @@ static float fsqrt(float x) { float r = x > 1 ? x : 1; for (int i = 0; i < 20; i
 
 typedef void (*tf1d)(const int32_t *, int32_t *, int8_t, const int8_t *);
 static const tf1d idct_f[4] = {av1_idct4, av1_idct8, av1_idct16, av1_idct32};
+static const tf1d iadst_f[3] = {av1_iadst4, av1_iadst8, av1_iadst16};
 static const tf1d iid_f[4] = {av1_iidentity4_c, av1_iidentity8_c, av1_iidentity16_c, av1_iidentity32_c};
 static const int8_t inv_shift0[4] = {0, -1, -2, -2};
 static const int8_t stage_range24[20] = {24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24};
@@ -107,7 +108,9 @@ static const int8_t stage_range24[20] = {24, 24, 24, 24, 24, 24, 24, 24, 24, 24,
 static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst) {
   int32_t buf[32 * 32], tin[32], tout[32];
   int tl = lg - 2;
-  tf1d f = type == TX_IDTX ? iid_f[tl] : idct_f[tl];
+  tf1d f = type == TX_IDTX ? iid_f[tl] : idct_f[tl], fc = f;
+  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = iadst_f[tl];       // vertical
+  if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = iadst_f[tl];         // horizontal
   for (int r = 0; r < n; r++) {
     for (int c = 0; c < n; c++) tin[c] = clampi(coef[c * n + r], -32768, 32767);
     f(tin, tout, 12, stage_range24);
@@ -118,7 +121,7 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
   }
   for (int c = 0; c < n; c++) {
     for (int r = 0; r < n; r++) tin[r] = clampi(buf[r * n + c], -32768, 32767);
-    f(tin, tout, 12, stage_range24);
+    fc(tin, tout, 12, stage_range24);
     for (int r = 0; r < n; r++) {
       int v = (tout[r] + 8) >> 4;
       dst[r * FW + c] = (uint8_t)clampi(dst[r * FW + c] + v, 0, 255);
@@ -149,6 +152,18 @@ static void init_transforms(void) {
         dctm[t][k][i] = cos_idx(idx) * (1.0f / 4096) * sc;
         dctmT[t][i][k] = dctm[t][k][i];
       }
+  }
+  for (int t = 0; t < 3; t++) {                // ADST basis from the real inverse transform (unit-norm rows)
+    int n = 4 << t;
+    for (int k = 0; k < n; k++) {
+      int32_t in[16] = {0}, out[16];
+      in[k] = 1 << 14;
+      iadst_f[t](in, out, 12, stage_range24);
+      float nn = 0;
+      for (int i = 0; i < n; i++) nn += (float)out[i] * (float)out[i];
+      nn = fsqrt(nn);
+      for (int i = 0; i < n; i++) admT[t][i][k] = (float)out[i] / nn;
+    }
   }
   // calibrate gains with the real inverse transform
   for (int t = 0; t < 4; t++) {

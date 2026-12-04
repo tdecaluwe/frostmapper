@@ -23,7 +23,8 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
   if (plane == 0 && lg <= 4 && !E.lossless) {   // luma tx type (intra sets), lg 5 = DCT only
     int set = lg == 4 ? 2 : 1;
     // symbol index: DTT4_IDTX_1DDCT (<=8x8): DCT 1, IDTX 0; DTT4_IDTX (16x16): DCT 1, IDTX 0
-    int sym = txtype == TX_IDTX ? 0 : 1;
+    int o = lg == 4 ? 0 : 2;     // set 1 (<= 8x8): IDTX, DCT, V_DCT, H_DCT, ADST_ADST, ADST_DCT, DCT_ADST; set 2 (16x16): IDTX, DCT, ADST_ADST, ADST_DCT, DCT_ADST
+    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
     int nsyms = lg == 4 ? 5 : 7;
     S(k, E.mc.intra_ext_tx[set][t][ymode], sym, nsyms);
   }

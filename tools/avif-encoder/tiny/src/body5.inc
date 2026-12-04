@@ -160,7 +160,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     }
     g_photo = nu > P.photo;
   }
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = g_photo ? 0 : P.cdef_ypri, .cdef_y_sec = g_photo ? 0 : P.cdef_ysec, .cdef_uv_pri = g_photo ? 0 : P.cdef_uvpri, .cdef_uv_sec = g_photo ? 0 : P.cdef_uvsec};
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? 0 : P.cdef_uvsec};
   bitw_t b = {0};
   frame_header(&b, &f, alpha);
   bits_align(&b);

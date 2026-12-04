@@ -13,25 +13,26 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   } else {
     float tmp[32 * 32];
     float g = gain_dct[t];
-    // rows: tmp[r][k] = sum_i res[r][i] * M[i][k]  (M = dctm transposed, vectorises over k)
+    int vadst = type == TX_ADST_DCT || type == TX_ADST_ADST, hadst = type == TX_DCT_ADST || type == TX_ADST_ADST;
+    // rows (horizontal transform): tmp[r][k] = sum_i res[r][i] * M[i][k]  (vectorises over k)
     for (int r = 0; r < n; r++) {
       float *o = tmp + r * n;
       for (int k = 0; k < n; k++) o[k] = 0;
       for (int i = 0; i < n; i++) {
         float x = res[r * n + i];
         if (x == 0.0f) continue;
-        const float *m = dctmT[t][i];
+        const float *m = hadst ? admT[t][i] : dctmT[t][i];
         for (int k = 0; k < n; k++) o[k] += x * m[k];
       }
     }
-    // columns: coef[k][l] = g * sum_r tmp[r][k] * M[r][l]   (stored transposed, as before)
+    // columns (vertical transform): coef[k][l] = g * sum_r tmp[r][k] * M[r][l]   (stored transposed)
     for (int k = 0; k < n; k++) {
       float *o = coef + k * n;
       for (int l = 0; l < n; l++) o[l] = 0;
       for (int r = 0; r < n; r++) {
         float x = tmp[r * n + k];
         if (x == 0.0f) continue;
-        const float *m = dctmT[t][r];
+        const float *m = vadst ? admT[t][r] : dctmT[t][r];
         for (int l = 0; l < n; l++) o[l] += x * m[l];
       }
       for (int l = 0; l < n; l++) o[l] *= g;
@@ -101,8 +102,18 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) res[r * n + c] = (float)(E.src[p][y + r][x + c] - pred[r * n + c]);
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32]; uint8_t rec_best[32 * 32];
-  int mask = allow_idtx == 2 ? 2 : (allow_idtx == 1 && lg <= P.ilg ? 3 : 1);
-  int ntypes = mask == 3 ? 2 : 1;
+  static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
+                                      TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST};
+  int types[5], ntypes = 0;
+  if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
+  else {
+    types[ntypes++] = TX_DCT;
+    if (p == 0 && lg <= 4 && P.adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
+    else if (p == 0 && lg <= 4 && P.adst && !E.lossless && mode_tx[ymode] != TX_DCT) types[ntypes++] = mode_tx[ymode];
+    if (allow_idtx == 1 && lg <= P.ilg) types[ntypes++] = TX_IDTX;
+  }
+  int mask = 0;
+  for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
   {
     float e = 0, mr = 0; for (int i = 0; i < n * n; i++) { e += res[i] * res[i]; float a = res[i] < 0 ? -res[i] : res[i]; if (a > mr) mr = a; }
     float qm = (E.dcq < E.acq ? E.dcq : E.acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - P.qr);
@@ -117,9 +128,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
   }
-  for (int ti = 0; ti < 2; ti++) {
-    if (!(mask >> ti & 1)) continue;
-    int type = ti ? TX_IDTX : TX_DCT;
+  for (int ti = 0; ti < ntypes; ti++) {
+    int type = types[ti];
     int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     float sse = q_err / (gg * gg);
@@ -144,7 +154,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       best_sse = sse;
     }
   }
-  if (ntypes == 2 && P.px && *eob_out) {            // exact rate for the chosen type
+  if (ntypes > 1 && P.px && *eob_out) {            // exact rate for the chosen type
     sink_t k = {0, 0};
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
