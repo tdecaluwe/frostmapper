@@ -208,6 +208,9 @@ def main():
 
   # Token bucket in front of every host: tiles are fetched no faster than the logger consumes them (its measured throughput
   # x --match, over the last --window s), so requests to the map servers are spread over the whole run instead of front-loaded.
+  GROUPS = {'a': ("'a'",), 'bc': ("'a,b'", "'a,b,c'")}
+  group = lambda subsets: 'a' if subsets == 'a' else 'bc'
+  def waiting(g): return db.execute("SELECT count(*) FROM plan WHERE status='fetched' AND subsets IN (%s)" % ','.join(GROUPS[g])).fetchone()[0]
   bucket = Bucket(a.start_rate, a.burst) if a.match > 0 else None
   def pace():
     done = lambda: db.execute("SELECT count(*) FROM plan WHERE status IN ('done', 'missing', 'failed')").fetchone()[0]
@@ -216,16 +219,19 @@ def main():
       with dblock: hist.append((time.time(), done()))
       while hist[-1][0] - hist[0][0] > 300: hist.popleft()
       if hist[-1][0] - hist[0][0] >= 60:
-        bucket.set_rate(max(0.02, a.match * (hist[-1][1] - hist[0][1]) / (hist[-1][0] - hist[0][0])))
+        r = max(0.02, a.match * (hist[-1][1] - hist[0][1]) / (hist[-1][0] - hist[0][0]))
+        with dblock: low = min(waiting(g) for g in GROUPS)
+        bucket.set_rate(max(r, a.start_rate) if low < a.lead // 4 else r)   # a starved runner (one group nearly empty) is never held back
       time.sleep(20)
   if bucket: threading.Thread(target=pace, daemon=True).start()
 
-  def room():
+  def room(g):
+    # the --lead limit applies per runner group (phase-a-only tiles vs phase b/c tiles), so one runner's backlog never starves the other
     while not stop.is_set():
-      with dblock: waiting = db.execute("SELECT count(*) FROM plan WHERE status='fetched'").fetchone()[0]
-      if buffer_bytes() < a.cap_mb * 1e6 and free_gb(BUFFER) > a.min_free_gb and waiting < a.lead:
+      with dblock: w = waiting(g)
+      if buffer_bytes() < a.cap_mb * 1e6 and free_gb(BUFFER) > a.min_free_gb and w < a.lead:
         if not bucket or bucket.take(stop): return True
-      else: time.sleep(15)
+      else: return None   # this group is full: caller tries another tile
     return False
 
   def worker(hname):
@@ -234,7 +240,11 @@ def main():
       with qlock:
         if not hq or h.stopped: return
         r = hq.popleft()
-      if not room(): return
+      ok = room(group(r['subsets']))
+      if ok is None:                       # its group has enough waiting: rotate it to the back, try again shortly
+        with qlock: hq.append(r)
+        time.sleep(2); continue
+      if not ok: return
       try:
         if r['provider'] == 'steep-app': st, data = ('ok', steep_png(elev, r['z'], r['x'], r['y'])); st = st if data else 'missing'
         else: st, data, _ = h.get(r['url'])
