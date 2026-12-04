@@ -239,12 +239,18 @@ def main():
   def worker(hname):
     hq, h = per_host[hname], host(hname)
     while not stop.is_set():
+      with dblock: full = {g for g in GROUPS if waiting(g) >= a.lead}
       with qlock:
         if not hq or h.stopped: return
-        r = hq.popleft()
+        # the first queued tile whose runner group still has room (a full group's tiles keep their place, so the other
+        # group is never stuck behind thousands of them)
+        i = next((k for k, x in enumerate(hq) if group(x['subsets']) not in full), None)
+        if i is None: r = None
+        else: r = hq[i]; del hq[i]
+      if r is None: time.sleep(2); continue
       ok = room(group(r['subsets']))
-      if ok is None:                       # its group has enough waiting: rotate it to the back, try again shortly
-        with qlock: hq.append(r)
+      if ok is None:                       # its group filled up meanwhile: put it back in front, try again shortly
+        with qlock: hq.appendleft(r)
         time.sleep(2); continue
       if not ok: return
       try:
