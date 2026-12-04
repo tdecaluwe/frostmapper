@@ -200,7 +200,9 @@ def main():
 
   q = collections.deque(); qlock = threading.Lock(); stop = threading.Event(); n_done = collections.Counter()
   where = "status='planned'" + {'all': '', 'a': " AND subsets='a'", 'bc': " AND subsets!='a'"}[a.only] + (" AND provider IN (%s)" % ','.join(f"'{p}'" for p in a.providers.split(',')) if a.providers else '')
-  todo = [dict(zip(cols, r)) for r in db.execute(f'SELECT {",".join(cols)} FROM plan WHERE {where} ORDER BY seq')]
+  # phase b/c tiles first (progressive logging: their runner is the priority and they are only ~9% of the plan, so in plain
+  # seq order they arrive slower than it consumes them); the per-group lead still keeps the phase-a runner fed
+  todo = [dict(zip(cols, r)) for r in db.execute(f'SELECT {",".join(cols)} FROM plan WHERE {where} ORDER BY subsets=\'a\', seq')]
   if a.max: todo = todo[:a.max]
   print(f'{len(todo)} tiles to fetch; buffer {buffer_bytes() / 1e6:.0f} MB, free {free_gb(BUFFER):.1f} GB', file=sys.stderr, flush=True)
   per_host = collections.defaultdict(collections.deque)
