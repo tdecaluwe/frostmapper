@@ -94,13 +94,22 @@ Utility relative to today (0 = today; larger = better), per tile:
   * Thresholds are integers, chosen among ≤ 24 quantiles per feature; min leaf 8 tiles.
   * Depth ≤ 2 is an **exact** search: every root split × the best split of each child.
   * Depth 3 is the exact depth 2 plus the best extra split of each leaf.
-* "Keep today's rule" is the tree `photo ≤ 0 → map state, else photo state`. It is always a candidate and the
-  fallback.
+* Each leaf chooses state 0, state 1 or **today** (the tool's state under today's photo decision).
+  * Ties go to today, so a tree only changes tiles where it expects a gain.
+  * "Keep today's rule" is the single leaf `today`; it is always a candidate and the fallback.
+* **Repair.** The per-tile loss cannot see layer aggregates: many small, individually sub-noise readability losses can
+  still add up to a layer regression. So after fitting, leaves are reverted to `today` one at a time, the largest
+  reduction of the excess first, while the tree's in-sample outcome fails the acceptance rule on any cartography layer
+  of the training tiles. Reverted leaves are marked in the printed tree.
 * **Joint model** (`--joint`): one tree whose leaves hold a whole 8-tool vector. Each leaf picks the vector with the
   best summed utility. The asymmetric loss is computed on the vector's combined outcome, so it is not a sum of per-tool
   losses.
-  * Candidates today are the 18 measured vectors: both baselines and their single flips.
-  * With phase-c data the candidate set becomes all 256 vectors, with measured outcomes for the factorial tiles.
+  * Without phase-c data the candidates are today's vector plus the 18 measured vectors: both baselines and their
+    single flips.
+  * Once phase-c rows exist for the tier (`f<bits>` configs at the factorial tier, bal), the candidates are all 256
+    vectors. A tile with a logged factorial ladder uses that vector's **measured** outcome; other tiles use the additive
+    estimate.
+  * This code path was exercised on the first 14 streamed phase-c tiles.
 * **Selection**: leave-one-layer-out CV. Each layer is predicted by the tree trained on all the other layers. The
   holdout tiles (`holdout` column, whole holdout regions) are an extra fold.
   * A depth is eligible only if the held-out predictions pass the acceptance rule on **every cartography layer**.

@@ -104,9 +104,17 @@ def joint_gain_matrix(Lb, vectors, cfg=CFG):
   """(n, K): utility of each tool vector per tile (additive estimate from the nearest baseline, heur_labels.outcomes).
   A vector None = today's vector (utility 0)."""
   D = Lb.D; G = np.zeros((D.n, len(vectors)))
+  Vt = HL.today_vectors(D)
   for k, v in enumerate(vectors):
     if v is None: continue
     o = HL.outcomes(Lb, np.tile(np.array(v), (D.n, 1)))
+    lab = 'f' + ''.join(map(str, v))
+    if lab in D.lad:                            # phase c: measured outcome of the whole vector (from today's baseline ladder)
+      for i, B in enumerate(D.lad[lab]):
+        if B is None or (Vt[i] == np.array(v)).all(): continue
+        d = HL.delta(D.lad['photo' if D.today[i] else 'map'][i], B)
+        o['ds'][i], o['dc'][i] = d['ds'], (0 if math.isnan(d['dc']) else d['dc']); o['unknown'][i] = False
+        for kk in HL.READ: o['dr'][kk][i] = d['dr'][kk]
     G[:, k] = utility(Lb, o, None, cfg)
     G[o['unknown'], k] = -1.0                   # unmeasured combination: strongly avoided
   return G
@@ -115,6 +123,8 @@ def joint_gain_matrix(Lb, vectors, cfg=CFG):
 def joint_candidates(D):
   vm, vp = D.base['map'], D.base['photo']
   out = [None, tuple(vm), tuple(vp)]          # None = today's vector
+  if D.factorial:                             # phase c logged: all 256 vectors (measured where logged, additive elsewhere)
+    return out + [v for v in (tuple(int(b) for b in lab[1:]) for lab in sorted(D.factorial)) if v not in out]
   for b in (vm, vp):
     for i in range(8):
       v = list(b); v[i] = 1 - v[i]
@@ -353,7 +363,7 @@ def main():
     E.print_layers(Lb, V_sel, cfg)
   else:
     vecs = joint_candidates(D)
-    print(f'joint tree over {len(vecs)} candidates: today\'s vector, both baselines and their single flips (measured)')
+    print(f'joint tree over {len(vecs)} candidates: today\'s vector, both baselines, ' + ('all phase-c vectors (measured where logged, additive estimate elsewhere)' if D.factorial else 'their single flips (measured)'))
     best = None; Gj = joint_gain_matrix(Lb, vecs, cfg)
     for d in depths:
       pred = V_today.copy()

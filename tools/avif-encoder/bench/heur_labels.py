@@ -49,11 +49,13 @@ def build_id(db, tier, build=None):
   return max(cand, key=cnt)
 
 
-def grid(tier):
-  """label -> canonical settings for the phase-b grid of a tier, plus 'default' and the null toggles."""
+def grid(tier, factorial_tier='bal'):
+  """label -> canonical settings for the phase-b grid of a tier, plus 'default', the null toggles and (at the factorial
+  tier) the phase-c vectors f<8 bits>. Several labels can share one settings string (a phase-c vector = a baseline)."""
   g = {lab: L.canon_settings(s)[0] for lab, s in R.phase_configs('b', tier)}
   g['default'] = ''
   g.update({k: L.canon_settings(v)[0] for k, v in NULLS.items()})
+  g.update({lab: L.canon_settings(s)[0] for lab, s in R.phase_configs('c', tier, factorial_tier)})
   return g
 
 
@@ -63,20 +65,19 @@ class Data:
 
   def __init__(self, db, tier, origin='bench', build=None, aq=100, providers=None, min_q=4):
     self.tier = tier; self.bid = build_id(db, tier, build); self.grid = grid(tier)
-    lab_of = {v: k for k, v in self.grid.items()}
+    known = set(self.grid.values())
     cols = 'e.tile_id, e.settings, e.q, e.bytes, e.psnr, e.cost_mi, e.s_photo, ' + ', '.join('e.' + k for k in READ)
     w = 'e.build_id=? AND e.aq=? AND e.decode_ok=1 AND t.origin=?'
     p = [self.bid, aq, origin]
     raw = {}
     for r in db.execute(f'SELECT {cols} FROM encodes e JOIN tiles t USING(tile_id) WHERE {w}', p):
-      lab = lab_of.get(r[1])
-      if lab is None: continue
-      raw.setdefault(r[0], {}).setdefault(lab, {})[r[2]] = r[3:]
+      if r[1] not in known: continue
+      raw.setdefault(r[0], {}).setdefault(r[1], {})[r[2]] = r[3:]
     need = ['map', 'photo'] + [f'{m}^{t}' for m in ('map', 'photo') for t in TOOLS]
     meta = {r[0]: r[1:] for r in db.execute('SELECT tile_id, provider, layer_class, holdout, file, terrain, z FROM tiles')}
     ids = []
     for t, d in raw.items():
-      if not all(len(d.get(k, {})) >= min_q for k in need): continue
+      if not all(len(d.get(self.grid[k], {})) >= min_q for k in need): continue
       if providers and meta[t][0] not in providers: continue
       if C.kind(meta[t][0]) == 'data': continue
       ids.append(t)
@@ -93,8 +94,9 @@ class Data:
       ff = [feats[t] for t in ids]
       for k in F.FEATURES + F.DERIVED: self.feat[k] = np.array([f[k] for f in ff], dtype=np.int64)
     self.lad = {}
-    for lab in self.grid:
-      self.lad[lab] = [self._ladder(raw[t].get(lab)) for t in ids]
+    for lab, st in self.grid.items():
+      self.lad[lab] = [self._ladder(raw[t].get(st)) for t in ids]
+    self.factorial = [lab for lab in self.grid if lab.startswith('f') and any(x is not None for x in self.lad[lab])]
     # today's mode: the encoder's own decision in the default encodes, else the rule from the features
     self.today = np.array([self._today(raw[t], i) for i, t in enumerate(ids)], dtype=np.int64)
     self.base = R.baselines(tier)
@@ -109,7 +111,7 @@ class Data:
                 read={k: np.array([np.nan if x is None else x for x in a[:, 4 + i]], float) for i, k in enumerate(READ)})
 
   def _today(self, d, i):
-    dl = d.get('default')
+    dl = d.get('')
     if dl:
       v = next(iter(dl.values()))[3]
       if v is not None: return int(v)
@@ -204,6 +206,11 @@ class Labels:
           fl = [d for b in ('map', 'photo') for t in TOOLS for i, d in enumerate(self.flip[b][t]) if d and D.provider[i] == p and 0 < abs(d['ds']) < e['ds']]
           e[k] = rsd(self.arr(fl, 'dr', k)) if len(fl) >= 5 else float('nan')
       out[p] = e
+    for k in ['ds'] + READ:                                  # layers without an estimate: median over layers
+      vals = [out[p][k] for p in D.layers() if not math.isnan(out[p][k])]
+      fill = float(np.median(vals)) if vals else (0.003 if k == 'ds' else 0.0)
+      for p in D.layers():
+        if math.isnan(out[p][k]): out[p][k] = fill
     out['_pooled'] = pooled
     return out
 
