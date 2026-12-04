@@ -7,7 +7,7 @@ how close it gets to the fewest evaluations, and where each argument stops.
 
 The worst-case constants that the margins rest on, and how they were certified, are in
 [bezier-surface-constants.md](bezier-surface-constants.md) (cited below as *constants §n*; code
-comments cite the same file as "constants.md").
+comments cite it as docs/bezier-surface-constants.md, with the same §n).
 
 Tags used throughout:
 
@@ -19,7 +19,7 @@ Tags used throughout:
 | **[M]** | Measured, on the named fields and parameters only. |
 | **[D]** | A design choice. |
 
-**State of the code.** Everything described here is in the repository as of e9105a0:
+**State of the code.** Everything described here is in the repository as of c16871b:
 
 | Commit | What it added |
 |---|---|
@@ -27,6 +27,8 @@ Tags used throughout:
 | d3d6679 | The noise verdict confirmed at a derived probe step (3.10). |
 | 8056154 | The LP-certified margins and the plain-parent gauge (3.2, 3.3, 3.5). |
 | e9105a0 | Clipped leaves accepted on their own certified bound, with sliver samples (3.6). |
+| bf508ff | The clipped-leaf bound made fast (8): plain loops, a whole-leaf estimate, pruning; same results. |
+| c16871b | Rule E at SPLIT_LOOK_MARGIN on inner-split fans; the clipped leaf's noise term (1 + N)·B and its noise-limited verdict (3.5, 3.6). |
 
 **Sources.** These are the development notes, not files in the repository:
 `exp/rough/proof.md` (Lemma R, Λ, k, the step rule), `exp/ruleE/proof.md` (Lemmas 1 to 3),
@@ -218,11 +220,14 @@ Five mechanisms guard leaves near singular corners. The dense Triptychial corner
 With all of them and rule E (`bs_sm1_pxm_mm2`): 0 over, 564,806 evaluations.
 
 **Rule E** (measured acceptance of an untrusted leaf). `untrustedWithin()`: the leaf's error at its
-children's points, m, with UNTRUSTED_MARGIN·m + (UNTRUSTED_MARGIN + 1)·B ≤ limit, UNTRUSTED_MARGIN
-= 2. `measured()` reads the 16 interior points unless 4·m_v ≤ limit and m_v ≥ LOOK_DROP·gauge
-(constants §3.5): the 8 vertices alone are blind to xy(x² − y²), which made the quartic part
-unbounded before. It is the one acceptance path whose margin is an assumption, not a certificate
-(section 5.6).
+children's points, m, with M·m + (M + 1)·B ≤ limit, M = UNTRUSTED_MARGIN = 2. `measured()` reads
+the 16 interior points unless 2M·m_v ≤ limit and m_v ≥ LOOK_DROP·gauge (constants §3.5): the 8
+vertices alone are blind to xy(x² − y²), which made the quartic part unbounded before. A leaf
+predicted to fail (`untrustedAccepted()`) on a fan with an inner side split takes M =
+SPLIT_LOOK_MARGIN = 5.3 instead, as the veto does: at M = 2 its quartic part reached 1.987 τ there,
+at 5.3 it is ≤ 0.9943 τ over all 171 configurations, and 0.589 τ on every other fan at M = 2
+(constants §3.6) **[C]**. The quartic part of every rule E acceptance is thus within τ; the path
+still rests on an assumption for the r^α class it exists for (section 5.6).
 
 ### 3.6 Clipped leaves: their own certified bound (constants §8.1, §8.3)
 
@@ -237,9 +242,14 @@ d = .05, 8.16 τ at d = 1.3 and ∞ from d ≥ 1.6, because a small piece is see
 - The targets are the degree-4 Bernstein coefficients c of the error on each piece split into 16
   subtriangles, which bound its sup. For any λ with c = λA, |c·q| ≤ ‖λ‖₁; the code takes the
   least-squares λ. K is the largest over the coefficients **[T]** (in the quartic model).
-- **Acceptance.** `within(K, 2, tol)`: K ≤ τ and K + 2·B ≤ τ, where 2 is the roughness coefficient
-  (a measurement with margin 1). The certified error of an accepted clipped piece is therefore τ,
-  like every other path.
+- **Acceptance.** `within(K, 1 + N, tol)`: K ≤ τ and K + (1 + N)·B ≤ τ. Noise moves each row's
+  measurement by B at most, which moves |c·q| by B·Σ|λ_i|/b_i (b_i the row's bound); N is the largest
+  such sum over the coefficients, computed with K (constants §8.4) **[T]**. No fixed coefficient
+  covers it: a row bounded near the floor makes N large. The certified error of an accepted clipped
+  piece is therefore τ, like every other path.
+- **Noise-limited.** If K is finite and fails, and (1 + N)·B ≥ τ alone, the leaf is reported
+  noise-limited (UNRESOLVED | NOISY, `stats.clipNoisy`), not split: splitting shrinks neither B nor,
+  necessarily, N, and a large N would otherwise drive a runaway split.
 - **Slivers** (fix3). If A has rank < 5 (some quartic direction unseen), the leaf first evaluates
   the fewest interior points that complete the rank: a greedy unisolvent set from the children's
   lattice (step size/4), then the grandchildren's (size/8), then each piece's interior degree-4
@@ -288,8 +298,8 @@ c·B on top of its own test:
 |---|---|---|
 | prediction | predicted + (1 + rate)·B ≤ τ | 1 + rate ≤ 2 |
 | look-ahead veto | margin·m + (margin + 1)·B ≤ limit | 2.25 (6.3 on an inner-split fan) |
-| rule E | 2·m + 3·B ≤ limit | 3 |
-| clipped leaf | K + 2·B ≤ τ | 2 |
+| rule E | 2·m + 3·B ≤ limit (5.3·m + 6.3·B predicted to fail on an inner-split fan) | 3 (6.3) |
+| clipped leaf | K + (1 + N)·B ≤ τ | 1 + N, the leaf's own (3.6) |
 
 The code charges max(c·B, τ − limit), never the sum.
 
@@ -383,10 +393,10 @@ charges of 3.9, which each test already includes):
 | veto, inner-split fan | ≤ τ (margin 5.3 ≥ 5.27) | inner-side splits |
 | clipped leaf | ≤ K ≤ τ, per piece, a posteriori | any cut without a jump, rank 5 |
 | rule E, predicted to pass | quartic part ≤ 0.687 τ (0.658 plain) | **assumption** M = 2 for r^α (Lemma 2) |
-| rule E, predicted to fail | quartic part 0.589 τ plain, up to 1.987 τ | **assumption** M = 2 |
+| rule E, predicted to fail | quartic part ≤ 0.589 τ without an inner side split (M = 2); ≤ 0.9943 τ with one (M = 5.3) | **assumption** for r^α (Lemma 2) |
 
-So every acceptance path except rule E is bounded by 1·τ at leading order. The configurations
-enumerated have side splits at 1/2 and at quarters; eighths were not enumerated, and the
+So every acceptance path is bounded by 1·τ at leading order, rule E's in its quartic part only.
+The configurations enumerated have side splits at 1/2 and at quarters; eighths were not enumerated, and the
 `checked()` spoke test to a finer vertex was not modelled (it only adds constraints).
 
 ### 4.2 Assumptions
@@ -401,8 +411,9 @@ enumerated have side splits at 1/2 and at quarters; eighths were not enumerated,
    covers about 95 % of Gaussian samples; uniform noise is 1.73σ). The global noise term makes the
    same assumption.
 4. **A3: the linear Λ bound** beyond the six computed configurations.
-5. **Rule E's margin** M = 2 on untrusted leaves (5.6). It holds on 26 of 28 traced leaves at
-   distance ≥ 10 leaf sizes from the singular point.
+5. **Rule E's margin** M = 2 (5.3 on inner-split fans) on untrusted leaves, for the r^α class
+   (5.6). M = 2 holds on 26 of 28 traced leaves at distance ≥ 10 leaf sizes from the singular point.
+   Their quartic part is certified (4.1).
 6. **Gradient budget.** The vertex data error is within τ/8 (stencil gaps, `jumped`'s 3/4).
 
 ### 4.3 What is reported instead of guaranteed
@@ -410,9 +421,10 @@ enumerated have side splits at 1/2 and at quarters; eighths were not enumerated,
 - **Unresolved** (`stats.unresolved`, `unresolvedArea`): a leaf failing below the resolution or at
   the grid floor, a rough leaf, a blind sliver below the resolution. Null in `at()`.
 - **Noise-limited** (`stats.noisy`, `noisyArea`, `noisyRing`): σ ≥ τ/33.8 confirmed (3.10), and its
-  ring. Null in `at()`. `stats.noiseLimited` flags a field whose global noise exceeds τ/2.
+  ring; and a clipped leaf whose noise charge (1 + N)·B alone reaches τ (3.6, `stats.clipNoisy`).
+  Null in `at()`. `stats.noiseLimited` flags a field whose global noise exceeds τ/2.
 - **Boundary and jump bands** within the bisection precision (1/4 unit) of the true boundary.
-- **Clipped-leaf counters**: `clipChecked`, `clipFailed`, `clipBlind`, `sliverLeaves`,
+- **Clipped-leaf counters**: `clipChecked`, `clipFailed`, `clipBlind`, `clipNoisy`, `sliverLeaves`,
   `sliverSamples`.
 
 ### 4.4 What is proved and what is not
@@ -420,9 +432,9 @@ enumerated have side splits at 1/2 and at quarters; eighths were not enumerated,
 - Given A1, A3 and K5, every leaf accepted on a trusted or clipped path is within τ to leading
   order **[T, C]**. Rule E's leaves are within τ given its margin **[T]** (Lemma 3), and the margin
   cannot be proved (Lemma 2).
-- The noise charge on clipped leaves (2·B) is the measurement form with margin 1. With noise each
-  row's bound grows by up to B, which moves K by up to B·Σ|λ_i|/b_i; that 2·B covers it is not
-  shown **[A]**.
+- The noise charge on clipped leaves is computed per leaf, (1 + N)·B with N = max Σ|λ_i|/b_i, and
+  covers the noise on every row it uses **[T]** (constants §8.4). A fixed charge (the former 2·B)
+  cannot be shown.
 - The statement is about the algorithm under these assumptions, not about f.
 
 ## 5. Optimality
@@ -545,7 +557,9 @@ was recommended and is not implemented.
   certifies no better than (1 + Λ)·a.
 - **Builder [T, given A1 and A3].** It accepts exactly the leaves where the path's c·B fits, and
   reports the rest. Down to σ = τ/33.8 it is optimal within the constant
-  (1 + Λ_min)·NOISE_SPREAD·k ≈ 34 in σ/τ.
+  (1 + Λ_min)·NOISE_SPREAD·k ≈ 34 in σ/τ. A clipped leaf pays (1 + N)·B, its own gain over its rows
+  (3.6): where N is large it can be noise-limited at a σ below τ/33.8, which is the cost of
+  certifying the piece from those rows.
 
 ### 5.6 Rule E: Lemmas 1 to 3 (`exp/ruleE/proof.md`)
 
@@ -559,6 +573,10 @@ was recommended and is not implemented.
   memory on Triptychial (ruleE v1, v3) **[M]**.
 - **Lemma 3 [T].** With local roughness A and margin M for f̄, acceptance is provable iff
   M·m + (M + 1)·A ≤ limit: 2m + 3A ≤ limit for M = 2. Lemma R makes A = B.
+- **Quartic part [C]** (constants §3.6). On the quartic class (not r^α) the margin is certified: 0.589 τ
+  at M = 2 on fans without an inner side split, 0.9943 τ at M = 5.3 on all 171 configurations. So
+  the inner-split fans take 5.3. Lemma 2 is untouched (no M works for every g): for r^α the
+  assumption is on the margin used, 2 or 5.3.
 
 ### 5.7 Anisotropy **[T] for the rates, [M] for the prototypes**
 
@@ -604,10 +622,10 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | SPOKE_MARGIN | 1.25 | C | As above. |
 | LOOK_MARGIN | 1.25 | C | ρ over 24 points 1.178 (constants §2, §3.4). The code comment's 1.15 was a random-search estimate. |
 | VERTEX_MARGIN | 2.75 | C | Vertex-only keep: sup 0.9996 τ (constants §3.3). |
-| SPLIT_LOOK_MARGIN | 5.3 | C | Inner-split fans: the LP needs 5.27 (constants §3.4). |
+| SPLIT_LOOK_MARGIN | 5.3 | C | Inner-split fans: the LP needs 5.27 (constants §3.4); rule E there: 0.9943 τ (constants §3.6). |
 | LOOK_DROP | 1/32 | D | 1/(2·CONVERGENCE); also rule E's interior gate (constants §3.5). |
 | LOOK_RATE = TRUST_RATE | 1/8 | M + A | 2 × 1/16. |
-| UNTRUSTED_MARGIN | 2 | P | Unprovable for r^α (Lemma 2); holds on 26 of 28 traced leaves. |
+| UNTRUSTED_MARGIN | 2 | P | Unprovable for r^α (Lemma 2); holds on 26 of 28 traced leaves. Quartic part 0.589 τ off inner-split fans (C). |
 | veto value-spread gate | surplus ≤ (hi − lo)/2 | A | |
 | BOUND_FLOOR | 1e-3 of τ | S | A group measured 0 is bounded by this (else infinite weight). |
 | RANK_GAIN | 1e-3 | S | A row adds rank only with this orthogonal component. |
@@ -616,7 +634,7 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | NOISE_SPREAD | 2 | P (A1) | 95 % Gaussian; uniform 1.73. |
 | LEBESGUE_BASE, SLOPE | 1.75, 0.42 | M (fit) | Upper line through the 6 computed Λ (3.9). |
 | LEBESGUE_MIN | 2.38 | M | The line at g = 1.5; computed c0 own size 2.27 (appendix). |
-| c per path | 1 + rate, margin + 1, 3, 2 | M | Lemma R. |
+| c per path | 1 + rate, margin + 1, 3 (6.3), 1 + N | M | Lemma R; N computed per clipped leaf (constants §8.4). |
 | NOISE_LIMIT k | 5 | M | 2M + 1, pure noise through rule E. |
 | noise-limited σ* | τ/33.8 | M | 1/(2·k·(1 + Λ_min)). |
 | SMOOTH_SHARE | 1/8 | D | The smooth part of the confirming probe at σ*/8; threshold σ*/4. |
@@ -744,6 +762,49 @@ Triptychial target, dense 4 × 601² around the singular corners; PEIRCE cones (
 Sources: `exp/aniso2/res_base`, `r2_cost`, `r2_v2`; `exp/ruleE/proof.md` §6; `exp/rough/proof.md`
 §6, §9.
 
+### 7.7 Step E (c16871b) against the tables above
+
+Rule E at SPLIT_LOOK_MARGIN on inner-split fans, and the clipped leaf's (1 + N)·B with its
+noise-limited verdict. The same 70 digest cases as for e9105a0 (`port2/out_P10` against `out_P9`;
+the port is identical to its prototype on all 70). 45 cases are unchanged. Over: 19 → 19 (all
+`tiny` and spike .001, as before); max errors equal or lower; lost points unchanged except
+PEIRCE@source.
+
+| Case | Evaluations | Unresolved | Noise-limited | Lost |
+|---|---|---|---|---|
+| bumps .01 / .003 / .001 | +6.2 / +10.4 / +6.8 % | 0 | 0 | 0 |
+| logsing .01 / .003 / .001 | +3.4 / +10.3 / +6.6 % | 34 / 56 / 104 (was 34 / 51 / 95) | 0 | 0 |
+| gridsing .01 / .003 / .001 | +4.7 / +2.3 / +1.6 % | 35 / 48 / 75 (was 24 / 48 / 75) | 0 | 0 |
+| holes .001 | +1.5 % | 2 | 0 | 0 |
+| steep .003 / .001 | +5.3 / +6.4 % | 0 | 0 | 0 |
+| osc2 .01 / .001 | +12.4 / +10.0 % | 0 | 0 | 0 |
+| kink .003 / .001 | +1.0 / +1.9 % | 0 | 0 | 0 |
+| lowsing .0001 | +7.7 % | 280 (was 249) | 0 | 0 |
+| Triptychial source | 49,646 → 54,374 (+9.5 %) | 97 | 0 | 0 |
+| Triptychial target | 465,914 → 466,585 (+0.1 %) | 314 (was 299) | 218 (was 200) | 0 |
+| 3031>3857@source | 739,019 → 736,802 (−0.3 %) | 147 (was 142) | 8 (was 0) | 0 |
+| 3035>3857@source | 506,861 → 505,633 (−0.2 %) | 102 (was 97) | 8 (was 0) | 0 |
+| PEIRCE>ground | 30,112 → 32,111 (+6.6 %) | 259 (was 256) | 230 (was 227) | 0 |
+| PEIRCE>3857 | 424,757 → 424,914 (+0.0 %) | 340 (was 323) | 246 (was 227) | 0 |
+| 3857>PEIRCE@source | 3,011,879 → 3,962,815 (+31.6 %) | 114,755 (was 82,748) | 110,915 (was 79,313) | 3,490 (was 3,455) |
+
+The 70 cases total 13.03M → 14.37M evaluations (+10.3 %).
+
+**Which change costs what.** With the rule E change alone, PEIRCE@source takes 3,964,489
+evaluations; with the clipped-leaf change alone, 3,010,211 (against 3,011,879). Likewise
+Triptychial source (54,374 / 49,646), bumps .003 (8,924 / 8,080) and osc2 .01 (848,769 / 755,091).
+So the cost is rule E's certified margin, not the noise term. The noise-limited verdict on clipped
+leaves saves work wherever it fires (verdict on against off; clipped leaves stopped):
+
+| Case | Evaluations | Leaves | Stopped |
+|---|---|---|---|
+| Triptychial target | 466,585 against 469,428 | 60,120 against 60,338 | 24 |
+| PEIRCE>3857 | 424,914 against 427,960 | 53,724 against 53,987 | 22 |
+| 3031>3857@source | 736,802 against 739,019 | 85,558 against 85,757 | 15 |
+| PEIRCE@source | 3,962,815 against 3,964,489 | 870,777 against 870,931 | 15 |
+
+noisy4 has no clipped leaves (2,466 / 3,282 / 5,843 evaluations, 273 noise-limited at .001).
+
 ## 8. Known limits
 
 - **Memory against the atlas.** The value cache is kept until refinement ends (`dropCaches()` runs
@@ -782,15 +843,40 @@ Sources: `exp/aniso2/res_base`, `r2_cost`, `r2_v2`; `exp/ruleE/proof.md` §6; `e
   are still over.
 - **Clipped-bound runtime.** `clippedBound()` builds and inverts a 5 × 5 normal system and evaluates
   Bernstein bounds on 16 subtriangles per piece for every clipped leaf it decides (22,126 checks on
-  Triptychial target in the fix2 prototype), and the profile attributes most of the Triptychial target
-  build to it. TODO(timing): build times for the clipped-bound runtime and for the tables of
-  section 7, once the fix in progress lands.
+  Triptychial target in the fix2 prototype). At e9105a0 the profile put about 60 of the 70 s
+  Triptychial target build there (array reductions in the Bernstein loop). bf508ff rewrote it with
+  plain loops in the same summation order, flat degree-4 tables, a whole-leaf upper estimate from
+  the piece's own Bernstein coefficients that skips the exact bound when it already passes, and
+  per-coefficient pruning; results are bit-identical (70/70 cases, digests and evaluation counts).
+  Build times (ms, one build at a time, heap 3 GB):
+
+  | Build | before e9105a0 (margins only) | e9105a0 | bf508ff |
+  |---|---|---|---|
+  | Triptychial target | 7,467 | 69,681 | 10,457 |
+  | 3031>3857@source | 6,024 | 117,788 | 12,641 |
+  | 3035>3857@source | 3,758 | 81,172 | 8,323 |
+  | PEIRCE>3857 | 4,766 | 59,202 | 8,077 |
+  | 3857>PEIRCE@source | 88,157 | 153,837 | 85,623 |
+
+  The remaining 1.4 to 2.2× over the margins-only build is the clipped bound and the sliver
+  samples. Step E (c16871b) needs the full N on every coefficient, so it no longer stops at the
+  first failing one. Its port builds Triptychial target in 11.7 s, 3031>3857@source in 15.3 s,
+  3035>3857@source in 9.6 s, PEIRCE>3857 in 10.0 s and PEIRCE@source in 135.3 s (rule E's margin:
+  7.7). The section 7 tables count evaluations, which bf508ff leaves unchanged; step E's changes
+  are in 7.7.
 - **Noise-limited area near singular corners.** Triptychial's corners carry sub-grid roughness
   σ ≈ 3e-4 to 1e-3 (`exp/ruleE/proof.md` §4). In the v3f prototype the dense scan reported
   153.9k px² noise-limited, and 927k of 1.45M dense-scan points were lost (null, not wrong; r7:
   47.9k px², 681k). The bound is about 2× pessimistic: observed max 1.4 to 2.1e-3 at τ = 3e-3.
-- **Rule E** rests on an assumption (Lemma 2); its quartic part reaches 1.987 τ in some
-  configurations when the leaf was predicted to fail.
+- **Rule E** rests on an assumption for the r^α class (Lemma 2). Its quartic part is certified
+  (≤ 0.9943 τ since c16871b; 1.987 τ before, on inner-split fans). The margin costs 10 % of the
+  evaluations over the 70 cases and 32 % on PEIRCE@source (7.7).
+- **Noise limit on inner-split fans.** The veto (since 8056154) and, since c16871b, rule E charge
+  (M + 1)·B with M = 5.3 on a fan with an inner side split, so a leaf of pure noise passes there only
+  if 11.6·B ≤ τ. The noise-limited verdict (3.10) still takes k = 5. A leaf on such a fan with
+  5·B < τ ≤ 11.6·B can never be accepted, yet is not noise-limited: it splits. This is the likely
+  source of PEIRCE@source's added noise-limited leaves (7.7); a path-specific limit is the
+  follow-up.
 - Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
   probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
 
@@ -799,7 +885,8 @@ Sources: `exp/aniso2/res_base`, `r2_cost`, `r2_v2`; `exp/ruleE/proof.md` §6; `e
 1. **Clipped-leaf bound "K ≤ 2τ".** `lp/constants.md` §8.1 read `within(K, 2, tol)` as K ≤ 2τ. In
    `within(v, c, limit)` the 2 is the roughness coefficient c: the test is K ≤ τ and K + 2B ≤ τ.
    The clipped path is bounded by τ like the others. Corrected in
-   [bezier-surface-constants.md](bezier-surface-constants.md) §8.1.
+   [bezier-surface-constants.md](bezier-surface-constants.md) §8.1. Since c16871b the coefficient
+   is the leaf's own 1 + N (§8.4).
 2. **LOOK_MARGIN's comment.** The code comment cites 1.15 for the quartic sup over the look-ahead's
    points (a random-search estimate); the LP gives 1.178 over 24 points and ∞ over the 8 vertices
    alone (constants §2).

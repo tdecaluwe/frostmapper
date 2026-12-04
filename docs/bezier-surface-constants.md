@@ -1,14 +1,14 @@
 # Bézier surface: certified worst-case constants
 
 The margins of `core/surface_builder.js` (PRED_MARGIN, SPOKE_MARGIN, VERTEX_MARGIN,
-SPLIT_LOOK_MARGIN, the plain-parent gauge, rule E's drop gate, the clipped-leaf bound and its
-sliver samples) are certified here by linear programming. Code comments that cite
-"constants.md §n" refer to this file and its section numbers. The design and the proofs that
+SPLIT_LOOK_MARGIN, the plain-parent gauge, rule E's drop gate, the clipped-leaf bound, its
+sliver samples and its noise term) are certified here by linear programming. Code comments cite
+it as docs/bezier-surface-constants.md, with its section numbers as §n. The design and the proofs that
 use these constants are in [bezier-surface.md](bezier-surface.md).
 
 The constants were computed on the prototype `exp/rough/bezier_surface_rough_v2.js` (v3f): section 2
-on it as it was, sections 3 to 8 with the fixes they describe (`fix.diff`, `fix2.diff`, `fix3.diff`). The fixes are in the
-repository as commits 8056154 (section 3) and e9105a0 (sections 8.1 and 8.3). Each port was checked
+on it as it was, sections 3 to 8 with the fixes they describe (`fix.diff`, `fix2.diff`, `fix3.diff`, step E). The fixes are in the
+repository as commits 8056154 (section 3), e9105a0 (sections 8.1 and 8.3) and c16871b (sections 3.6 and 8.4). Each port was checked
 against a reference build of the prototype carrying the same fixes (and the repository's metric and
 probe-step changes): identical digests and evaluation counts on all 70 cases.
 
@@ -16,7 +16,7 @@ All numbers are in tolerance units, with noise 0 (limit = τ). The scripts named
 development notes' `lp/` directory, not in the repository. To reproduce, run
 `python3 run_uniform.py 4 4 exact`, `sweep.py`, `sweep2.py unsplit`, `margin24.py`, `fixes.py`,
 `fixes2.py`, `rate_check.py pred_B veto_V1`, `higher.py`, `remainder.py` and `clipped.py`, then
-`analyze.py <jsonl>`.
+`analyze.py <jsonl>`; for §3.6, `lp2/ruleE_margin.py all 2 5.3` (and `unsplit 2 4 5.3`).
 
 ## 0. Method
 
@@ -96,7 +96,8 @@ configurations with unsplit parent sides. "Max (171)" is the maximum over all co
 | veto V2 | MV, MI ≤ .8 | 0.942 | ∞ | ∞ | ≤ 1 | as above |
 | needed 24-point margin, with residual | MV, MI ≤ 1/c, R ≤ 1 | 1.25 | — | **5.27** (inner side split); 1.25 for every configuration without an inner split | 1.25 | as above |
 | rule E vertex-only (quartic part) | MV ≤ 1/4, R, SP | **∞** | ∞ | ∞ | M = 2 | **no**: blind to xy(x²−y²) |
-| rule E with interior (quartic part) | MV, MI ≤ 1/2, R, SP | 0.589 | 1.987 | 1.987 | M = 2 | quartic-consistent only in the plain fan (Lemma 2 still holds for r^α) |
+| rule E with interior (quartic part) | MV, MI ≤ 1/2, R, SP | 0.589 | 1.987 | 1.987 | M = 2 | **no** on fans with an inner side split; 0.589 on every other fan (§3.6) |
+| rule E, inner-split fans at M = 5.3 | MV, MI ≤ 1/5.3, R, SP | 0.222 | 0.9943 | 0.9943 | SPLIT_LOOK_MARGIN 5.3 (§3.6) | yes (quartic part; Lemma 2 still holds for r^α) |
 | clipped leaf, boundary x + y = d | S ≤ 16, R, SP | 1.75 (d = .05) … 8.16 (d = 1.3) … ∞ (d ≥ 1.6) | | | ≤ 1 | **no uniform constant** |
 
 ### The worst quartic for case B
@@ -169,8 +170,34 @@ LOOK_MARGIN 1.25, for which ρ = 1.178 and the needed margin is 1.25 in all conf
 uses. The quartic part is then 0.658 in the plain fan and ≤ 0.687 over the 45 configurations.
 Before, it was ∞.
 
-The certificates are leading-order (quartic), trusted-rate and unclipped. Clipped leaves and untrusted
-leaves (Lemma 2) remain uncertified.
+### 3.6 Rule E on fans with an inner side split
+
+Rule E's second path (an untrusted leaf predicted to fail, `untrustedAccepted()`) accepts on
+M·m + (M + 1)·B ≤ limit, m the error measured at the children's 8 vertices and 16 interior points,
+with the residual and spokes checked. Its LP set is MV, MI ≤ 1/M, R ≤ 1, SP ≤ 1
+(`lp2/ruleE_margin.py`, all 171 configurations):
+
+| M | plain | max over fans without an inner split (55) | max over all (171) | worst configuration |
+|---|---|---|---|---|
+| 2 (UNTRUSTED_MARGIN) | 0.589 | **0.589** | 1.987 | leaf sides [1,1,2,1], [1,2,1,2]: two opposite sides split |
+| 4 | | | 1.317 | as above |
+| 5.3 (SPLIT_LOOK_MARGIN) | 0.222 | | **0.9943** | as above |
+
+- Every configuration above 0.589 at M = 2 has two opposite sides split (the minimum among them is
+  0.841), and every such fan has an inner (sibling) side split, since a quadrant child's two outer
+  sides are adjacent. Over each adjacent pair of sides, whichever pair is the outer one, the M = 2
+  maximum is 0.589.
+- The side midpoints (RA, as for the veto) lower none of these maxima.
+- **Rule.** `untrustedAccepted()` takes SPLIT_LOOK_MARGIN in place of UNTRUSTED_MARGIN when
+  `innerSplit()`, the same test that selects it for the veto (§3.4). The quartic part of the path is
+  then at most **0.9943** over the 171 configurations. The same margin gates the vertex-only reading
+  in `measured()` (2·M·m_v ≤ limit). No new constant: the LP's needed margin is again the veto's.
+- Rule E's other path (an untrusted leaf predicted to pass) is already bounded by the prediction's
+  set (S ≤ 16/1.8, R, SP ≤ 0.8): 0.9999.
+- Lemma 2 still holds: this certifies the quartic part only, not the r^α class.
+
+The certificates are leading-order (quartic), trusted-rate and unclipped. Clipped leaves (§8) and
+the r^α class of untrusted leaves (Lemma 2) are outside them.
 
 Cost: see `cost/` and section 6.
 
@@ -261,10 +288,9 @@ Setup:
 
 - **Clipped leaves.** No uniform constant exists: a small piece is ∞. Resolved in §8 (fix2) by a per-piece a-posteriori bound;
   without fix2 they are certified only by the boundary resolution.
-- **Untrusted leaves (rule E).** Lemma 2 still applies; this work certifies only the quartic part.
-- **Noise charge on clipped leaves.** The certificate of §8.1 is for noise 0. With noise, each row's
-  bound grows by up to B, which moves K by up to B·Σ|λ_i|/b_i (b_i the row's group bound). The code
-  charges 2·B (a measurement with margin 1); that this covers Σ|λ_i|/b_i is not shown.
+- **Untrusted leaves (rule E).** Lemma 2 still applies; this work certifies only the quartic part,
+  now at most 1 τ on both of its paths (0.9943 predicted to fail, §3.6; 0.9999 predicted to pass).
+- **Noise charge on clipped leaves.** Resolved in §8.4: the charge is computed per leaf, (1 + N)·B.
 - **Range of configurations.** It is limited to splits at 1/2 and at quarters. Deeper side splits (eighths)
   were not enumerated.
 - **The `checked()` spoke test to a finer neighbour's vertex.** It was not modelled; it only adds
@@ -277,11 +303,12 @@ Setup:
 ### 8.1 Clipped leaves: a per-piece a-posteriori certificate
 
 **Rule.** A clipped leaf with no jump chord and a non-blind parent is accepted only if its bound K
-(below) passes `within(K, 2, tol)`: K ≤ τ and K + 2·B ≤ τ, where B is the Lemma R roughness charge
-and 2 is its coefficient (a measurement with margin 1: 1·(m + B) + B). Otherwise it fails, so it is
-split, or reported unresolved below the resolution. (An earlier version of this note read the call as
-"K ≤ 2τ"; the 2 is the noise coefficient, and the error bound accepted is τ.) No tuned constants are involved: K is computed from the leaf's
-own geometry and measurements.
+(below) passes `within(K, 1 + N, tol)`: K ≤ τ and K + (1 + N)·B ≤ τ, where B is the Lemma R roughness
+charge and N the leaf's own noise gain (§8.4; before it the coefficient was a fixed 2). Otherwise it
+fails, so it is split, or reported unresolved below the resolution, or noise-limited (§8.4). (An
+earlier version of this note read the call as "K ≤ 2τ"; the second argument is the noise
+coefficient, and the error bound accepted is τ.) No tuned constants are involved: K and N are
+computed from the leaf's own geometry and measurements.
 
 **Bound.** Every check the leaf already makes is a linear functional of the quartic remainder q, which
 spans u⁴, u³v, u²v², uv³ and v⁴ with u = (x−cx)/size:
@@ -382,7 +409,7 @@ stated in Lemma 2.
 
 **Rule.** Take a clipped leaf whose rows A from §8.1 have rank < 5, meaning blind quartic directions
 remain. Before giving up, it evaluates the fewest interior points that make A full rank, then computes K and
-accepts the leaf if K ≤ 2τ; otherwise it splits.
+accepts the leaf by the rule of §8.1; otherwise it splits.
 
 **Choosing the points.** The choice is a greedy unisolvent set. The candidates are the leaf's interior
 points of the children's lattice (step size/4), then of the grandchildren's lattice (step size/8), then the
@@ -427,3 +454,32 @@ No field has overs or lost points; throws keeps the single lost point it has in 
 
 On Triptychial target, 434 leaves stay blind (from 3,331). These are slivers with no qualifying candidate,
 or with non-finite samples; they are split, or unresolved below the resolution.
+
+### 8.4 Noise on clipped leaves (step E)
+
+**The term.** §8.1 is exact for noise 0. With noise, each row's measurement is off by at most B
+(Lemma R): |ℓ_i·q| ≤ m_i + B, so the scaled row satisfies |r_i·q| ≤ 1 + B/b_i, b_i the row's bound
+(its group's measured maximum, at least BOUND_FLOOR·τ). For c = λA,
+
+    |c·q| ≤ Σ|λ_i| + B·Σ|λ_i|/b_i ≤ K + N·B,   N = max over the coefficients of Σ|λ_i|/b_i,
+
+and the field's own noise at the point adds B: the error is at most K + (1 + N)·B. On the unit-row
+path (§8.3) the same sum is taken with μ_i/|r_i| in place of λ_i.
+
+**No fixed coefficient.** A bound "N ≤ 1" (so that the old charge 2·B covered it) cannot be shown: a
+group measured near 0 (b_i at the floor) with a nonzero λ_i makes N as large as Σ|λ_i|/(10⁻³·τ). So
+the charge is computed per leaf: `clippedBound()` returns [K, N], and the test is
+`within(K, 1 + N, tol)`.
+
+**Noise-limited verdict.** Splitting does not shrink B, and N need not shrink either. If K is finite,
+the test fails, and (1 + N)·B ≥ τ by itself, then no smaller K can pass this leaf. It is then
+reported noise-limited (UNRESOLVED | NOISY, null in `at()`, `stats.clipNoisy`), not split. This
+prevents a runaway split driven by a large N. A blind leaf (K = ∞) is split as before.
+
+**Speed.** The whole-leaf estimate that skips the exact bound (`surely()`) now tests
+K̂ + (1 + N̂)·B against τ, with N̂ the convex-hull upper estimate of N. The per-coefficient pruning
+skips a coefficient only when neither estimate can raise its maximum. There is no early stop, since
+the verdict needs the full N.
+
+**Cost** (evaluations, against e9105a0 + bf508ff; both margins of step E): see bezier-surface.md §7.7.
+
