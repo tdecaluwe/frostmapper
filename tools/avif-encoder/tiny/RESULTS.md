@@ -70,3 +70,10 @@ Node/V8 wasm, decoded with libavif, 12 stratified tiles per provider, PSNR cappe
 | otm | 65 | 106.4 / 41.99 / 2.74 / 55 | 106.8 / 42.50 / 3.02 / 93 | 107.5 / 42.45 / 3.05 / 52 |
 | otm | 75 | 114.2 / 43.57 / 2.27 / 59 | 113.8 / 43.95 / 2.25 / 94 | 114.4 / 43.86 / 2.38 / 60 |
 | otm | 85 | 129.5 / 45.90 / 1.55 / 77 | 128.0 / 45.98 / 1.70 / 114 | 128.8 / 45.91 / 1.65 / 76 |
+
+## Operating points
+
+* `dist/tiny.wasm` (best): full partition search. Smaller than libaom on Kartverket and OpenTopoMap, a few % larger on IGN and swisstopo, about 1.5-1.6x libaom time on the map layers.
+* `dist/tiny-fast.wasm` (`-DTINY_FAST`): stops splitting blocks that are already good enough; same time as libaom wasm on the map layers, 1-7% larger than the best tier.
+* swisstopo (photo tiles, detected by colour count; deblocking on, CDEF off): 1.4-1.5x faster than libaom wasm, about 5% larger at equal PSNR. ADST (mode default, ~0.5%) and an all-types search (-0.3%) do not explain the gap; libaom's shipped preset gives byte-identical files with rect/AB/1-to-4 partitions and rect transforms disabled, so those are not the cause either.
+* Sub-20 ms per tile is not reached by either tier.
