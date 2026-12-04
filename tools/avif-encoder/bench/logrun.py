@@ -21,7 +21,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import common as C, logdb as L
+import common as C, logdb as L, logcost as K
 
 BUSY_RE = re.compile(r'pareto\.py|enc_batch|same\.mjs|time\.mjs|tcfg')
 
@@ -89,7 +89,8 @@ def native_encode(job, rgba_path, q, aq, out):
   if r.returncode: raise RuntimeError(f'native rc {r.returncode}: {r.stderr[-200:]}')
   st = json.loads(r.stderr.strip().split('\n')[-1])
   data = open(out, 'rb').read()
-  return dict(ms=st['ms'], bytes=len(data), sha=hashlib.sha256(data).hexdigest()[:16], stats=dict(colour=st['colour'], alpha=st['alpha']), names=st['names'])
+  return dict(ms=st['ms'], cpu_ms=st.get('cpu_ms'), bytes=len(data), sha=hashlib.sha256(data).hexdigest()[:16], stats=dict(colour=st['colour'], alpha=st['alpha']),
+              names=st['names'], work=st.get('work'), work_names=st.get('work_names'))
 
 
 # ---------------------------------------------------------------- scoring (worker processes)
@@ -220,13 +221,14 @@ def main():
   tmp = tempfile.mkdtemp(prefix='logrun-', dir=os.environ.get('LOGRUN_TMP'))
   pool = ProcessPoolExecutor(a.score_jobs)
   pending = []           # (future, tile ctx)
-  n_rows = 0; n_tiles = 0; t_start = time.time(); stat_names = {}
+  n_rows = 0; n_tiles = 0; t_start = time.time(); stat_names = {}; work_names = {}
 
   def ensure_instance(j):
     if j.kind != 'wasm' or j.key in added: return
     r = node.call(cmd='add', key=j.key, wasm=j.path, settings=j.settings)
-    stat_names[j.key] = r['stats']
+    stat_names[j.key] = r['stats']; work_names[j.key] = r.get('work')
     if r['stats']: L.ensure_stat_columns(db, r['stats'])
+    if r.get('work'): L.ensure_work_columns(db, r['work'])
     added.add(j.key)
 
   def drain(block=False):
@@ -240,6 +242,11 @@ def main():
         row = dict(tile_id=ctx['tile_id'], build_id=j.build_id, settings=j.settings, q=q, aq=a.aq, settings_json=j.sjson, phase=j.phase,
                    run_id=run_id, created=L.now(), load1=e['load1'], bytes=e['bytes'], ms=min(e['ms']), ms_all=json.dumps([round(x, 3) for x in e['ms']]),
                    out_sha=e['sha'], deterministic=int(e['det']), decode_ok=m.get('decode_ok', 0), error=m.get('error'))
+        if all(c is not None for c in e['cpu']): row.update(cpu_ms=min(e['cpu']), cpu_all=json.dumps([round(x, 3) for x in e['cpu']]))
+        if e['work'] and e['work_names']:          # work counters (deterministic: checked equal across rounds) and modelled cost
+          L.ensure_work_columns(db, e['work_names'])
+          wk = dict(zip(e['work_names'], e['work'])); row.update({'w_' + n: v for n, v in wk.items()})
+          row['cost_mi'] = K.predict(wk); row['cost_wasm_ms'] = K.predict(wk, 'wasm')
         for k in L.METRICS: row[k] = m.get(k)
         for k in L.NOREF: row['nr_' + k] = m.get('nr_' + k)
         st, names = e['stats'], e['names']
@@ -280,11 +287,12 @@ def main():
         off = (r + n_tiles) % len(act)
         for j in act[off:] + act[:off]:
           out = os.path.join(d, f'{len(enc)}_{q}.avif') if r == 0 else None
-          if j.kind == 'wasm': res = node.call(cmd='enc', key=j.key, q=q, aq=a.aq, out=out); res['names'] = stat_names.get(j.key)
+          if j.kind == 'wasm': res = node.call(cmd='enc', key=j.key, q=q, aq=a.aq, out=out); res['names'] = stat_names.get(j.key); res['work_names'] = work_names.get(j.key)
           else: res = native_encode(j, rp, q, a.aq, out or os.path.join(d, 'x.avif'))
           e = enc.get((j.key, q))
-          if e is None: enc[(j.key, q)] = dict(ms=[res['ms']], bytes=res['bytes'], sha=res['sha'], det=True, stats=res['stats'], names=res['names'], path=out, load1=os.getloadavg()[0])
-          else: e['ms'].append(res['ms']); e['det'] &= res['sha'] == e['sha']
+          if e is None: enc[(j.key, q)] = dict(ms=[res['ms']], cpu=[res.get('cpu_ms')], bytes=res['bytes'], sha=res['sha'], det=True, stats=res['stats'], names=res['names'],
+                                               work=res.get('work'), work_names=res.get('work_names'), path=out, load1=os.getloadavg()[0])
+          else: e['ms'].append(res['ms']); e['cpu'].append(res.get('cpu_ms')); e['det'] &= res['sha'] == e['sha'] and res.get('work') == e['work']
     items = [(k, q, e['path']) for (k, q), e in enc.items()]
     pending.append((pool.submit(score, (rp, items)), dict(tile_id=tile_id, enc=enc, jobs={j.key: j for j, _ in todo}, dir=d, on_done=on_done)))
     n_tiles += 1

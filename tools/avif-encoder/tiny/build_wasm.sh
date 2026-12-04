@@ -10,7 +10,7 @@ clang --target=wasm32 ${OPT:--O2 -flto} -ffreestanding -fno-builtin-malloc -fno-
   -fvisibility=hidden -fno-math-errno -ffp-contract=off \
   -Wl,--no-entry -Wl,--export=fm_alloc -Wl,--export=fm_dealloc -Wl,--export=fm_encode -Wl,--export=fm_result -Wl,--export=fm_release \
   -Wl,--initial-memory=8388608 -Wl,--max-memory=67108864 -Wl,-z,stack-size=1048576 -Wl,--stack-first -Wl,--gc-sections -Wl,--strip-all \
-  ${STATS:+-DTINY_STATS -Wl,--export=fm_config_buf -Wl,--export=fm_config -Wl,--export=fm_stats -Wl,--export=fm_stats_count -Wl,--export=fm_stats_names} \
+  ${STATS:+-DTINY_STATS -Wl,--export=fm_config_buf -Wl,--export=fm_config -Wl,--export=fm_stats -Wl,--export=fm_stats_count -Wl,--export=fm_stats_names -Wl,--export=fm_work -Wl,--export=fm_work_count -Wl,--export=fm_work_names} \
   $EXTRA -I src/fs -I src src/av1.c src/tavif.c src/wasm_api.c -o "$OUT"
 ls -l "$OUT"
 gzip -9cn "$OUT" | wc -c | xargs echo "gzip bytes:"

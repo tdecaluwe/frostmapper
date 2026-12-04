@@ -17,6 +17,7 @@ static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster 
 // Leaf evaluation for the lossless frame: 4x4 blocks code the exact residual, larger blocks only exist as
 // exact palettes (<= 8 distinct values, zero residual). Returns J = lambda * bits (distortion is zero).
 static float eval_ll(int x, int y, int lvl) {
+  WK(ll_px, (4 << lvl) * (4 << lvl));
   int n = 4 << lvl;
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
   memset(b, 0, sizeof *b);

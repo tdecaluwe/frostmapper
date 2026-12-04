@@ -6,6 +6,29 @@
 #if defined(TINY_DEV) && !defined(TINY_STATS)
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
+// Work counters (TINY_STATS builds only; WK() compiles to nothing in the shipped modules): calls / pixels / operations of the
+// hot kernels, summed over the frames of one encode (colour + alpha). A deterministic, load-independent measure of how much
+// work an encode did; bench/logcost.py fits native instruction counts (callgrind Ir) to them (bench/cost_model.json).
+//   frames: frames coded; leaf / leaf_px: eval_leaf calls and n*n; ll_px: lossless leaves (eval_ll) n*n;
+//   pred / pred_px / pred_dir_px: predict_e calls, n*n, n*n of directional modes; edge_px: dir_edge filter / upsample samples;
+//   cp / cp_px: code_plane calls and n*n; tx_px: quantise n*n per transform type tried; fdct_lee: Lee DCT n*n*log2(n);
+//   fmm_ops: matrix forward transforms (ADST / small DCT) n^3, identity n^2; rdoq_coef: rdoq scan positions;
+//   itx_px: inverse transforms n*n; cfl_px: cfl_pred n*n; sad_px: SAD / SSE kernels n*n; pal_prep_px: pal_prep n*n;
+//   pal_build_ops: k-means distinct values x colours x passes; pal_fill_px: pal_map_fill n*n; pal_map_px: pal_map_code n*n;
+//   txb_cost: code_txb_cost calls; txb_coef: scan positions of code_txb_cost + code_txb_wr; rc_sym: range-coder symbols;
+//   br: br_cost calls.
+#ifdef TINY_STATS
+#define WK_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) X(tx_px) \
+  X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(pal_map_px) \
+  X(txb_cost) X(txb_coef) X(rc_sym) X(br)
+#define X(n) WK_##n,
+enum { WK_FIELDS WK_N };
+#undef X
+static uint64_t tiny_wk[WK_N];
+#define WK(f, v) (tiny_wk[WK_##f] += (uint64_t)(v))
+#else
+#define WK(f, v) ((void)0)
+#endif
 #include "ctx.h"
 #include "defaults.h"
 #include "av1.h"
@@ -54,6 +77,7 @@ static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
 }
 // Encode symbol s of an nsyms-ary alphabet; icdf = libaom-style inverse CDF (32768 - cdf).
 static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
+  WK(rc_sym, 1);
   uint32_t l = r->low, rng = r->rng;
   unsigned fl = s > 0 ? icdf[s - 1] : 32768, fh = icdf[s];
   int N = nsyms - 1;
@@ -326,6 +350,7 @@ static inline v4i vclamp(v4i v, int lo, int hi) {
 
 // Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
 static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
+  WK(itx_px, n * n);
   v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
   int tl = lg - 2, ng = n >> 2;
   vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
@@ -364,6 +389,7 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
 
 // Inverse 64x64 DCT of the 32x32 low-frequency coefficients (libaom layout coef[c * 32 + r]), added to dst (stride FW).
 static void inv_txfm64_add(const int32_t *coef, uint8_t *dst) {
+  WK(itx_px, 64 * 64 * 2);                  // scalar 64-point passes: about twice the per-pixel work of the vector ones
   static int32_t buf[64 * 64];
   int32_t tin[64], tout[64];
   for (int r = 0; r < 32; r++) {
@@ -424,6 +450,7 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   int n = 1 << lg, t = lg - 2;
+  WK(fdct_lee, n * n * lg);
   void (*lf)(const v4 *, v4 *) = lg == 3 ? lee4_8 : lg == 4 ? lee4_16 : lg == 5 ? lee4_32 : lee4_64;
   static float tmp[64 * 64];
   v4 in[64], out[64];
@@ -564,6 +591,7 @@ static int edge_upsample(int n, int delta, int type) { int d = abs(delta); retur
 static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is kept
   static const int ker[3][5] = {{0, 4, 8, 4, 0}, {0, 5, 6, 5, 0}, {2, 4, 4, 4, 2}};
   if (!strength) return;
+  WK(edge_px, sz);
   const int *k = ker[strength - 1];
   int e[136];
   memcpy(e + 2, p, sz * sizeof(int));
@@ -571,6 +599,7 @@ static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is
   for (int i = 1; i < sz; i++) p[i] = (k[0] * e[i] + k[1] * e[i + 1] + k[2] * e[i + 2] + k[3] * e[i + 3] + k[4] * e[i + 4] + 8) >> 4;
 }
 static void edge_up(int *p, int sz) {                      // p[-1..sz-1] -> p[-2..2sz-2]
+  WK(edge_px, sz);
   int in[24];
   in[0] = in[1] = p[-1];
   for (int i = 0; i < sz; i++) in[i + 2] = p[i];
@@ -662,6 +691,7 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
   int ha = ed->ha, hl = ed->hl;
   const int *A = above + 1, *L = left + 1;
   int lg = ilog2(n);
+  WK(pred, 1); WK(pred_px, n * n);
   if (mode == DC_PRED) {
     int v;
     if (ha && hl) { int s = n; for (int i = 0; i < n; i++) s += A[i] + L[i]; v = s >> (lg + 1); }
@@ -696,6 +726,7 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
       dst[r * n + c] = (uint8_t)v;
     }
   } else {  // directional
+    WK(pred_dir_px, n * n);
     int angle = mode_angle[mode] + 3 * ad;
     int dx = 0, dy = 0;
     if (angle < 90) dx = dr_deriv[angle];
@@ -758,6 +789,7 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
   CoefCtx *cc = &E.cc;
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
+  WK(txb_coef, eob);
   if (plane == 0 && lg <= 4 && !E.lossless) {   // luma tx type (intra sets), lg 5 = DCT only
     int set = lg == 4 ? 2 : 1;
     // symbol index: DTT4_IDTX_1DDCT (<=8x8): DCT 1, IDTX 0; DTT4_IDTX (16x16): DCT 1, IDTX 0
@@ -843,6 +875,7 @@ static int eob_cost(int lg, int pt, int eob) {
 }
 // coeff_br symbols (+ Golomb remainder) of a level > 2; br_mag: its context magnitude from the packed level array (see code_txb_cost)
 static int br_cost(const cdf_t *cdf, int level) {
+  WK(br, 1);
   int c = 0;
   for (int i = 0, r = level - 3; i < 4; i++, r -= 3) { c += sym_cost(cdf, r > 3 ? 3 : r); if (r < 3) break; }
   if (level > 14) c += 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
@@ -866,6 +899,7 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
   int t = lg - 2, pt = plane > 0, txs = t;
   int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;
   CoefCtx *cc = &E.cc;
+  WK(txb_cost, 1); WK(txb_coef, eob);
   if (eob == 0) { k->cost += sym_cost(cc->txb_skip[txs][skip_ctx], 1); return 0; }
   int cost = txb_head(plane, lg, txtype, ymode, skip_ctx) + eob_cost(lg, pt, eob);
   const uint16_t *scan = scan_tab[te], *ixt = cp_ix[te];
@@ -1016,6 +1050,7 @@ static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, in
   return pal_ctx_lut[s0 + s1 * 2 + s2 * 2];
 }
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
+  WK(pal_map_px, n * n);
   const uint8_t *map = &E.pm[uv][y][x];
   write_uniform(k, m, map[0]);
   cdf_t (*cdf)[5][9] = uv ? E.mc.pal_uv_color : E.mc.pal_y_color;
@@ -1081,6 +1116,7 @@ static uint8_t pidx[64 * 64];             // unique-colour index of every pixel 
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
   if (PH(PH_PAL)) return 0;
+  WK(pal_prep_px, n * n);
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
@@ -1101,6 +1137,7 @@ static int pal_prep(int uv, int x, int y, int n) {
 static int pal_build(int uv, int k, uint8_t *cols) {
   int nu = pnu, cen[8][2], m;
   if (nu < 2) return 0;
+  WK(pal_build_ops, nu);
   if (k == 0) {
     if (nu > 8) return 0;
     m = nu; for (int i = 0; i < m; i++) { cen[i][0] = pu[i][0]; cen[i][1] = pu[i][1]; }
@@ -1109,6 +1146,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     m = k;
     int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
     cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
+    WK(pal_build_ops, nu * m * (uv ? m : 1));        // farthest-point initialisation (chroma: all centres per value)
     if (!uv) {                                       // luma: one dimension (pu[][1] = cen[][1] = 0)
       int dmin[128];
       for (int p = 0, a = cen[0][0]; p < nu; p++) { int d0 = pu[p][0] - a; dmin[p] = d0 * d0; }
@@ -1129,6 +1167,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
     for (int it = 0; it < P.pit; it++) {
+      WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};
       if (!uv) {
         int c0[8]; for (int q = 0; q < m; q++) c0[q] = cen[q][0];
@@ -1172,6 +1211,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 // nearest-colour map into E.pm; returns the squared error
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
+  WK(pal_fill_px, n * n);
   int sse = 0, ch = 0;
   uint8_t nb[128]; int nd[128];
   int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
@@ -1244,6 +1284,7 @@ static float q_err;      // squared coefficient-domain error of the last quantis
 static float q_cf[32 * 32], q_st[2];   // its coefficients and (DC, AC) quantiser steps, for rdoq()
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
   int n = 1 << lg, t = lg - 2, eob = 0;
+  WK(tx_px, n * n); WK(fmm_ops, type == TX_IDTX ? n * n : type == TX_DCT && lg >= 3 ? 0 : 2 * n * n * n);
   float *coef = q_cf;
   if (type == TX_IDTX) {
     float g = gain_id[t];
@@ -1335,6 +1376,7 @@ static inline int eob_c(int t, int pt, int e) {
 }
 static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
+  WK(rdoq_coef, eob);
   const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
   const int8_t *nzt = cp_nz[t];
   const uint8_t *brt = cp_br[t];
@@ -1389,6 +1431,7 @@ static void dequant_recon(const int16_t *lev, int lg, int type, int dc_q, int ac
 }
 
 static int sse_block(int p, int x, int y, int n) {
+  WK(sad_px, n * n);
   int s = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; s += d * d; }
   return s;
@@ -1429,6 +1472,7 @@ static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *l
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
   int lg = ilog2(n);
+  WK(cp, 1); WK(cp_px, n * n);
   float res[32 * 32];
   int ei = 0, mri = 0;  // Integer residual energy and peak preserve the scalar rounding below.
 #ifdef __wasm_simd128__
@@ -1541,6 +1585,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 
 // 64x64 luma block: DCT64, only the 32x32 low-frequency corner is coded. Returns J (real reconstruction SSE + rate); rec in E.rec.
 static float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int *eob_out, int ymode, int skip_ctx) {
+  WK(cp, 1); WK(cp_px, 64 * 64); WK(tx_px, 64 * 64);
   static float res[64 * 64], coef[64 * 64];
   for (int r = 0; r < 64; r++) for (int c = 0; c < 64; c++) res[r * 64 + c] = (float)(E.src[0][y + r][x + c] - pred[r * 64 + c]);
   fdct2d_lee(res, 6, coef, gain_dct[4]);
@@ -1578,6 +1623,7 @@ static void cfl_ac(int x, int y, int n, int *ac) {
 }
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
+  WK(sad_px, n * n);
 #ifdef __wasm_simd128__
   v128_t sum = wasm_i32x4_splat(0);
   for (int r = 0; r < n; r++) {
@@ -1603,6 +1649,7 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
 }
 
 static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t *dst) {
+  WK(cfl_px, n * n);
   for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
 }
 
@@ -1624,6 +1671,7 @@ static inline v128_t sad_pairs(v128_t a, v128_t b) {
 #endif
 
 static int sad_pred(int x, int y, int n, const uint8_t *pred) {
+  WK(sad_px, n * n);
 #ifdef __wasm_simd128__
   const uint8_t *src = (const uint8_t *)&E.src[0] + y * FW + x;
   v128_t sums = wasm_i32x4_splat(0);
@@ -1706,6 +1754,7 @@ static void dc64(int x, int y) {
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
+  WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;
@@ -2071,6 +2120,7 @@ static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster 
 // Leaf evaluation for the lossless frame: 4x4 blocks code the exact residual, larger blocks only exist as
 // exact palettes (<= 8 distinct values, zero residual). Returns J = lambda * bits (distortion is zero).
 static float eval_ll(int x, int y, int lvl) {
+  WK(ll_px, (4 << lvl) * (4 << lvl));
   int n = 4 << lvl;
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
   memset(b, 0, sizeof *b);
@@ -2267,7 +2317,13 @@ static int tiny_st[2][TS_N];
 int *tiny_stats(void) { return &tiny_st[0][0]; }
 int tiny_stats_count(void) { return TS_N; }
 const char *tiny_stats_names(void) { return ts_names; }
-void tiny_stats_reset(void) { memset(tiny_st, 0, sizeof tiny_st); }
+void tiny_stats_reset(void) { memset(tiny_st, 0, sizeof tiny_st); memset(tiny_wk, 0, sizeof tiny_wk); }
+#define X(n) #n ","
+static const char wk_names[] = WK_FIELDS;
+#undef X
+uint64_t *tiny_work(void) { return tiny_wk; }            // work counters of the encodes since tiny_stats_reset (av1_head.inc)
+int tiny_work_count(void) { return WK_N; }
+const char *tiny_work_names(void) { return wk_names; }
 static void ts_tx(int *s, int t) { s[t == TX_DCT ? TS_tx_dct : t == TX_ADST_DCT ? TS_tx_adst_dct : t == TX_DCT_ADST ? TS_tx_dct_adst : t == TX_ADST_ADST ? TS_tx_adst_adst : t == TX_IDTX ? TS_tx_idtx : TS_tx_other]++; }
 static void ts_block(const blk_t *b, int lvl) {
   int *s = tiny_st[E.mono];
@@ -2379,11 +2435,18 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 long tiny_encode(int alpha, int quality, uint8_t **out) {
   static int tables_ready;
   if (!tables_ready) {
+#ifdef TINY_STATS
+    uint64_t wk0[WK_N]; memcpy(wk0, tiny_wk, sizeof wk0);   // one-time table set-up is not counted (first encode = later ones)
+#endif
     init_costs();
     init_transforms();
     init_iscan();
     tables_ready = 1;
+#ifdef TINY_STATS
+    memcpy(tiny_wk, wk0, sizeof wk0);
+#endif
   }
+  WK(frames, 1);
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
   E.mono = alpha; E.lossless = alpha && quality >= 100;

@@ -37,6 +37,7 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
   CoefCtx *cc = &E.cc;
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
+  WK(txb_coef, eob);
   if (plane == 0 && lg <= 4 && !E.lossless) {   // luma tx type (intra sets), lg 5 = DCT only
     int set = lg == 4 ? 2 : 1;
     // symbol index: DTT4_IDTX_1DDCT (<=8x8): DCT 1, IDTX 0; DTT4_IDTX (16x16): DCT 1, IDTX 0
@@ -122,6 +123,7 @@ static int eob_cost(int lg, int pt, int eob) {
 }
 // coeff_br symbols (+ Golomb remainder) of a level > 2; br_mag: its context magnitude from the packed level array (see code_txb_cost)
 static int br_cost(const cdf_t *cdf, int level) {
+  WK(br, 1);
   int c = 0;
   for (int i = 0, r = level - 3; i < 4; i++, r -= 3) { c += sym_cost(cdf, r > 3 ? 3 : r); if (r < 3) break; }
   if (level > 14) c += 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
@@ -145,6 +147,7 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
   int t = lg - 2, pt = plane > 0, txs = t;
   int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;
   CoefCtx *cc = &E.cc;
+  WK(txb_cost, 1); WK(txb_coef, eob);
   if (eob == 0) { k->cost += sym_cost(cc->txb_skip[txs][skip_ctx], 1); return 0; }
   int cost = txb_head(plane, lg, txtype, ymode, skip_ctx) + eob_cost(lg, pt, eob);
   const uint16_t *scan = scan_tab[te], *ixt = cp_ix[te];

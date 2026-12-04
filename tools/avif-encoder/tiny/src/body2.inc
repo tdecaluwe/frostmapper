@@ -62,6 +62,7 @@ static int edge_upsample(int n, int delta, int type) { int d = abs(delta); retur
 static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is kept
   static const int ker[3][5] = {{0, 4, 8, 4, 0}, {0, 5, 6, 5, 0}, {2, 4, 4, 4, 2}};
   if (!strength) return;
+  WK(edge_px, sz);
   const int *k = ker[strength - 1];
   int e[136];
   memcpy(e + 2, p, sz * sizeof(int));
@@ -69,6 +70,7 @@ static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is
   for (int i = 1; i < sz; i++) p[i] = (k[0] * e[i] + k[1] * e[i + 1] + k[2] * e[i + 2] + k[3] * e[i + 3] + k[4] * e[i + 4] + 8) >> 4;
 }
 static void edge_up(int *p, int sz) {                      // p[-1..sz-1] -> p[-2..2sz-2]
+  WK(edge_px, sz);
   int in[24];
   in[0] = in[1] = p[-1];
   for (int i = 0; i < sz; i++) in[i + 2] = p[i];
@@ -160,6 +162,7 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
   int ha = ed->ha, hl = ed->hl;
   const int *A = above + 1, *L = left + 1;
   int lg = ilog2(n);
+  WK(pred, 1); WK(pred_px, n * n);
   if (mode == DC_PRED) {
     int v;
     if (ha && hl) { int s = n; for (int i = 0; i < n; i++) s += A[i] + L[i]; v = s >> (lg + 1); }
@@ -194,6 +197,7 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
       dst[r * n + c] = (uint8_t)v;
     }
   } else {  // directional
+    WK(pred_dir_px, n * n);
     int angle = mode_angle[mode] + 3 * ad;
     int dx = 0, dy = 0;
     if (angle < 90) dx = dr_deriv[angle];

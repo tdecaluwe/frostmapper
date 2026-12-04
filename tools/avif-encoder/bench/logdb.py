@@ -5,7 +5,8 @@ One database (default <cache>/avif-log/encodes.sqlite, next to .cache/avif-tiles
            sampling strata (terrain, region, holdout, phase subsets) and cheap content features
   builds   one row per encoder binary (id = sha256 of the wasm / native binary): commit, compiler, flags, tier, gzip size
   runs     one row per logrun.py invocation (host, load, Node version, rounds, note)
-  encodes  one row per tile x build x settings x quality x alpha quality: sizes, times, metrics, decision stats
+  encodes  one row per tile x build x settings x quality x alpha quality: sizes, times (wall ms, CPU ms), metrics, decision
+           stats, work counters (w_<name>) and the modelled cost (cost_mi, cost_wasm_ms; logcost.py, cost_model.json)
   plan     the sampling design of streamed tiles (logsample.py) and their fetch / encode status
 """
 import datetime, gzip, hashlib, io, json, os, platform, re, sqlite3, subprocess, sys
@@ -40,7 +41,8 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS encodes (
   tile_id TEXT, build_id TEXT, settings TEXT, q INT, aq INT,
   settings_json TEXT, phase TEXT, run_id INT, created TEXT, load1 REAL,
-  bytes INT, colour_bytes INT, alpha_bytes INT, ms REAL, ms_all TEXT, out_sha TEXT, deterministic INT, decode_ok INT, error TEXT,
+  bytes INT, colour_bytes INT, alpha_bytes INT, ms REAL, ms_all TEXT, cpu_ms REAL, cpu_all TEXT, cost_mi REAL, cost_wasm_ms REAL,
+  out_sha TEXT, deterministic INT, decode_ok INT, error TEXT,
   {', '.join(m + ' REAL' for m in METRICS)}, {', '.join('nr_' + m + ' REAL' for m in NOREF)},
   stats_alpha TEXT,
   PRIMARY KEY (tile_id, build_id, settings, q, aq));
@@ -63,7 +65,22 @@ def connect(path=None):
   db = sqlite3.connect(path, timeout=60, check_same_thread=False)
   db.execute('PRAGMA journal_mode=WAL'); db.execute('PRAGMA synchronous=NORMAL')
   db.executescript(SCHEMA)
+  have = {r[1] for r in db.execute('PRAGMA table_info(encodes)')}
+  for c, t in ADDED_COLUMNS:                       # databases created before these columns: added as NULL for old rows
+    if c not in have: db.execute(f'ALTER TABLE encodes ADD COLUMN {c} {t}')
+  db.commit()
   return db
+
+
+ADDED_COLUMNS = [('cpu_ms', 'REAL'), ('cpu_all', 'TEXT'), ('cost_mi', 'REAL'), ('cost_wasm_ms', 'REAL')]
+
+
+def ensure_work_columns(db, names):
+  """Work counters (colour + alpha frames, stats builds with counters) are columns w_<name>, added on first sight."""
+  have = {r[1] for r in db.execute('PRAGMA table_info(encodes)')}
+  for n in names:
+    if 'w_' + n not in have and re.fullmatch(r'[a-z0-9_]+', n):
+      db.execute(f'ALTER TABLE encodes ADD COLUMN w_{n} INT')
 
 
 def ensure_stat_columns(db, names):

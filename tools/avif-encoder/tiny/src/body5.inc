@@ -159,7 +159,13 @@ static int tiny_st[2][TS_N];
 int *tiny_stats(void) { return &tiny_st[0][0]; }
 int tiny_stats_count(void) { return TS_N; }
 const char *tiny_stats_names(void) { return ts_names; }
-void tiny_stats_reset(void) { memset(tiny_st, 0, sizeof tiny_st); }
+void tiny_stats_reset(void) { memset(tiny_st, 0, sizeof tiny_st); memset(tiny_wk, 0, sizeof tiny_wk); }
+#define X(n) #n ","
+static const char wk_names[] = WK_FIELDS;
+#undef X
+uint64_t *tiny_work(void) { return tiny_wk; }            // work counters of the encodes since tiny_stats_reset (av1_head.inc)
+int tiny_work_count(void) { return WK_N; }
+const char *tiny_work_names(void) { return wk_names; }
 static void ts_tx(int *s, int t) { s[t == TX_DCT ? TS_tx_dct : t == TX_ADST_DCT ? TS_tx_adst_dct : t == TX_DCT_ADST ? TS_tx_dct_adst : t == TX_ADST_ADST ? TS_tx_adst_adst : t == TX_IDTX ? TS_tx_idtx : TS_tx_other]++; }
 static void ts_block(const blk_t *b, int lvl) {
   int *s = tiny_st[E.mono];
@@ -271,11 +277,18 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 long tiny_encode(int alpha, int quality, uint8_t **out) {
   static int tables_ready;
   if (!tables_ready) {
+#ifdef TINY_STATS
+    uint64_t wk0[WK_N]; memcpy(wk0, tiny_wk, sizeof wk0);   // one-time table set-up is not counted (first encode = later ones)
+#endif
     init_costs();
     init_transforms();
     init_iscan();
     tables_ready = 1;
+#ifdef TINY_STATS
+    memcpy(tiny_wk, wk0, sizeof wk0);
+#endif
   }
+  WK(frames, 1);
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
   E.mono = alpha; E.lossless = alpha && quality >= 100;

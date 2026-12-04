@@ -173,6 +173,7 @@ static inline v4i vclamp(v4i v, int lo, int hi) {
 
 // Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
 static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
+  WK(itx_px, n * n);
   v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
   int tl = lg - 2, ng = n >> 2;
   vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
@@ -211,6 +212,7 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
 
 // Inverse 64x64 DCT of the 32x32 low-frequency coefficients (libaom layout coef[c * 32 + r]), added to dst (stride FW).
 static void inv_txfm64_add(const int32_t *coef, uint8_t *dst) {
+  WK(itx_px, 64 * 64 * 2);                  // scalar 64-point passes: about twice the per-pixel work of the vector ones
   static int32_t buf[64 * 64];
   int32_t tin[64], tout[64];
   for (int r = 0; r < 32; r++) {
@@ -271,6 +273,7 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   int n = 1 << lg, t = lg - 2;
+  WK(fdct_lee, n * n * lg);
   void (*lf)(const v4 *, v4 *) = lg == 3 ? lee4_8 : lg == 4 ? lee4_16 : lg == 5 ? lee4_32 : lee4_64;
   static float tmp[64 * 64];
   v4 in[64], out[64];

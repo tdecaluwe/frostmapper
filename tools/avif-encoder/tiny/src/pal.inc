@@ -103,6 +103,7 @@ static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, in
   return pal_ctx_lut[s0 + s1 * 2 + s2 * 2];
 }
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
+  WK(pal_map_px, n * n);
   const uint8_t *map = &E.pm[uv][y][x];
   write_uniform(k, m, map[0]);
   cdf_t (*cdf)[5][9] = uv ? E.mc.pal_uv_color : E.mc.pal_y_color;
@@ -168,6 +169,7 @@ static uint8_t pidx[64 * 64];             // unique-colour index of every pixel 
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
   if (PH(PH_PAL)) return 0;
+  WK(pal_prep_px, n * n);
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
@@ -188,6 +190,7 @@ static int pal_prep(int uv, int x, int y, int n) {
 static int pal_build(int uv, int k, uint8_t *cols) {
   int nu = pnu, cen[8][2], m;
   if (nu < 2) return 0;
+  WK(pal_build_ops, nu);
   if (k == 0) {
     if (nu > 8) return 0;
     m = nu; for (int i = 0; i < m; i++) { cen[i][0] = pu[i][0]; cen[i][1] = pu[i][1]; }
@@ -196,6 +199,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     m = k;
     int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
     cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
+    WK(pal_build_ops, nu * m * (uv ? m : 1));        // farthest-point initialisation (chroma: all centres per value)
     if (!uv) {                                       // luma: one dimension (pu[][1] = cen[][1] = 0)
       int dmin[128];
       for (int p = 0, a = cen[0][0]; p < nu; p++) { int d0 = pu[p][0] - a; dmin[p] = d0 * d0; }
@@ -216,6 +220,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
     for (int it = 0; it < P.pit; it++) {
+      WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};
       if (!uv) {
         int c0[8]; for (int q = 0; q < m; q++) c0[q] = cen[q][0];
@@ -259,6 +264,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 // nearest-colour map into E.pm; returns the squared error
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
+  WK(pal_fill_px, n * n);
   int sse = 0, ch = 0;
   uint8_t nb[128]; int nd[128];
   int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;

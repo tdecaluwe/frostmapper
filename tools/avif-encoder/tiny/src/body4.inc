@@ -29,6 +29,7 @@ static float q_err;      // squared coefficient-domain error of the last quantis
 static float q_cf[32 * 32], q_st[2];   // its coefficients and (DC, AC) quantiser steps, for rdoq()
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
   int n = 1 << lg, t = lg - 2, eob = 0;
+  WK(tx_px, n * n); WK(fmm_ops, type == TX_IDTX ? n * n : type == TX_DCT && lg >= 3 ? 0 : 2 * n * n * n);
   float *coef = q_cf;
   if (type == TX_IDTX) {
     float g = gain_id[t];
@@ -120,6 +121,7 @@ static inline int eob_c(int t, int pt, int e) {
 }
 static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
+  WK(rdoq_coef, eob);
   const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
   const int8_t *nzt = cp_nz[t];
   const uint8_t *brt = cp_br[t];
@@ -174,6 +176,7 @@ static void dequant_recon(const int16_t *lev, int lg, int type, int dc_q, int ac
 }
 
 static int sse_block(int p, int x, int y, int n) {
+  WK(sad_px, n * n);
   int s = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; s += d * d; }
   return s;
@@ -214,6 +217,7 @@ static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *l
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
   int lg = ilog2(n);
+  WK(cp, 1); WK(cp_px, n * n);
   float res[32 * 32];
   int ei = 0, mri = 0;  // Integer residual energy and peak preserve the scalar rounding below.
 #ifdef __wasm_simd128__
@@ -326,6 +330,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 
 // 64x64 luma block: DCT64, only the 32x32 low-frequency corner is coded. Returns J (real reconstruction SSE + rate); rec in E.rec.
 static float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int *eob_out, int ymode, int skip_ctx) {
+  WK(cp, 1); WK(cp_px, 64 * 64); WK(tx_px, 64 * 64);
   static float res[64 * 64], coef[64 * 64];
   for (int r = 0; r < 64; r++) for (int c = 0; c < 64; c++) res[r * 64 + c] = (float)(E.src[0][y + r][x + c] - pred[r * 64 + c]);
   fdct2d_lee(res, 6, coef, gain_dct[4]);
@@ -363,6 +368,7 @@ static void cfl_ac(int x, int y, int n, int *ac) {
 }
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
+  WK(sad_px, n * n);
 #ifdef __wasm_simd128__
   v128_t sum = wasm_i32x4_splat(0);
   for (int r = 0; r < n; r++) {
@@ -388,6 +394,7 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
 }
 
 static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t *dst) {
+  WK(cfl_px, n * n);
   for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
 }
 
@@ -409,6 +416,7 @@ static inline v128_t sad_pairs(v128_t a, v128_t b) {
 #endif
 
 static int sad_pred(int x, int y, int n, const uint8_t *pred) {
+  WK(sad_px, n * n);
 #ifdef __wasm_simd128__
   const uint8_t *src = (const uint8_t *)&E.src[0] + y * FW + x;
   v128_t sums = wasm_i32x4_splat(0);
@@ -491,6 +499,7 @@ static void dc64(int x, int y) {
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
+  WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;

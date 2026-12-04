@@ -85,8 +85,10 @@ int strcmp(const char *a, const char *b) { while (*a && *a == *b) a++, b++; retu
 //                    Settings persist in an instance, so the log runner uses one instance per (build, settings).
 //   fm_stats(): int[2][fm_stats_count()] decision counters of the last encode (colour frame, alpha frame);
 //   fm_stats_names(): their comma-separated names.
+//   fm_work(): uint64[fm_work_count()] work counters of the last encode (colour + alpha frames; names: fm_work_names()).
 void tiny_param(const char *name, double v);
 int *tiny_stats(void); int tiny_stats_count(void); const char *tiny_stats_names(void); void tiny_stats_reset(void);
+uint64_t *tiny_work(void); int tiny_work_count(void); const char *tiny_work_names(void);
 static char cfg_buf[1024];
 static struct { const char *k; double v; } cfg[48];
 static int ncfg;
@@ -121,6 +123,9 @@ static void stats_apply(void) {
 EXPORT int *fm_stats(void) { return tiny_stats(); }
 EXPORT int fm_stats_count(void) { return tiny_stats_count(); }
 EXPORT const char *fm_stats_names(void) { return tiny_stats_names(); }
+EXPORT uint64_t *fm_work(void) { return tiny_work(); }
+EXPORT int fm_work_count(void) { return tiny_work_count(); }
+EXPORT const char *fm_work_names(void) { return tiny_work_names(); }
 #endif
 
 static uint8_t input_buf[256 * 256 * 4];

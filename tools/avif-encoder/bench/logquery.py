@@ -5,7 +5,8 @@ name or build-id prefix; SETTINGS = canonical settings, '' = the build's default
 
     python3 logquery.py summary
     python3 logquery.py bd    --a 'best|' --b 'fast|'                 # size at equal PSNR, per layer, layers weighted equally
-    python3 logquery.py time  --a 'best|' --b 'fast|'                 # paired time ratios (median per layer)
+    python3 logquery.py time  --a 'best|' --b 'fast|'                 # paired speed ratios (median per layer): modelled cost
+                                                                      # (cost_mi, deterministic), then CPU and wall time
     python3 logquery.py read  --a 'best|map' --b 'best|map^deblock'   # readability deltas at equal quality
     python3 logquery.py labels --tool deblock --tier bal --out labels.csv   # per-tile training labels (both baselines)
     python3 logquery.py labels --a 'bal|map' --b 'bal|map^cdef' --out x.json
@@ -96,22 +97,42 @@ def report_bd(db, a):
     if v: print(f'{"mean " + k:20s} {len(v):5d} layers {np.mean(v):+7.2f}  (layers weighted equally)')
 
 
+MEASURES = {'cost': ('e.cost_mi', 'Mi'), 'wasm': ('e.cost_wasm_ms', 'ms'), 'cpu': ('e.cpu_ms', 'ms'), 'wall': ('e.ms', 'ms')}
+
+
 def report_time(db, a):
-  A, B = fetch(db, resolve(db, a.a), a), fetch(db, resolve(db, a.b), a)
+  """Paired per-tile speed ratios B / A. Primary: the modelled cost (cost_mi: work counters x cost_model.json, deterministic,
+  independent of machine load); secondary: wasm-modelled ms, best-of-rounds CPU ms and wall ms (load-dependent).
+  Rows without counters (older logs) have no cost; --measure picks the column the layer summary uses."""
+  ms = list(MEASURES)
+  cols = 'e.q, ' + ', '.join(MEASURES[m][0] for m in ms)
+  A, B = fetch(db, resolve(db, a.a), a, cols), fetch(db, resolve(db, a.b), a, cols)
   ts = [t for t in A if t in B]; per = {}
   for t in ts: per.setdefault(A[t]['provider'], []).append(t)
-  print(f'time {a.b} / {a.a}: median of paired per-tile ratios (best-of-rounds ms), and median ms')
+  prim = a.measure
+  print(f'speed {a.b} / {a.a}: median of paired per-(tile, q) ratios; primary = {prim} ({MEASURES[prim][0]}); n = pairs with that measure')
+  print(f'{"layer":12s} {"tiles":>5s} ' + ' '.join(f'{m + " x":>8s}' for m in ms) + f'  {prim} {"A -> B":>16s} {"n":>5s}')
   agg = {}
   for prov in sorted(per, key=lambda p: (C.kind(p), p)):
-    r, ma, mb = [], [], []
+    rat = {m: [] for m in ms}; va, vb = [], []
     for t in per[prov]:
       for q in set(A[t]['q']) & set(B[t]['q']):
-        x, y = A[t]['q'][q][2], B[t]['q'][q][2]
-        if x and y: r.append(y / x); ma.append(x); mb.append(y)
-    if r:
-      agg.setdefault(C.kind(prov), []).append(np.median(r))
-      print(f'{prov:12s} {len(per[prov]):5d} tiles  ratio {np.median(r):5.2f}x  ms {np.median(ma):6.1f} -> {np.median(mb):6.1f}')
-  for k, v in agg.items(): print(f'mean {k}: {np.mean(v):.2f}x over {len(v)} layers (layers weighted equally)')
+        for i, m in enumerate(ms):
+          x, y = A[t]['q'][q][i], B[t]['q'][q][i]
+          if x and y:
+            rat[m].append(y / x)
+            if m == prim: va.append(x); vb.append(y)
+    med = {m: float(np.median(v)) if v else float('nan') for m, v in rat.items()}
+    for m in ms:
+      if rat[m]: agg.setdefault((C.kind(prov), m), []).append(med[m])
+    if any(rat.values()):
+      unit = MEASURES[prim][1]
+      ab = f'{np.median(va):7.1f} -> {np.median(vb):7.1f} {unit}' if va else f'{"-":>18s}'
+      print(f'{prov:12s} {len(per[prov]):5d} ' + ' '.join(f'{med[m]:8.3f}' for m in ms) + f'  {ab} {len(rat[prim]):5d}')
+  for k in ('carto', 'aerial', 'data'):
+    v = {m: agg.get((k, m)) for m in ms}
+    if any(v.values()): print(f'mean {k:8s} ' + ' '.join(f'{m} {np.mean(x):.3f}x ({len(x)} layers)' for m, x in v.items() if x) + '  (layers weighted equally)')
+  if not any(agg.get((k, prim)) for k in ('carto', 'aerial', 'data')): print(f'no {prim} values (rows logged before the work counters?): try --measure wall')
 
 
 def report_read(db, a):
@@ -136,6 +157,7 @@ def report_read(db, a):
 def label_rows(db, a, cfg_a, cfg_b, extra):
   cols = 'e.q, e.bytes, e.psnr, e.ms, ' + ', '.join('e.' + k for k in READ[1:])
   A, B = fetch(db, cfg_a, a, cols), fetch(db, cfg_b, a, cols)
+  CA, CB = fetch(db, cfg_a, a, 'e.q, e.cost_mi'), fetch(db, cfg_b, a, 'e.q, e.cost_mi')
   feats = ['tile_id', 'provider', 'layer_class', 'z', 'terrain', 'holdout', 'origin'] + L.FEATURES
   out = []
   for t in paired(A, B):
@@ -146,7 +168,10 @@ def label_rows(db, a, cfg_a, cfg_b, extra):
     row['bytes_ratio'] = float(np.mean([B[t]['q'][q][0] / max(A[t]['q'][q][0], 1) for q in qs]))
     row['dpsnr'] = float(np.mean([min(B[t]['q'][q][1], CAP) - min(A[t]['q'][q][1], CAP) for q in qs]))
     ms = [(A[t]['q'][q][2], B[t]['q'][q][2]) for q in qs if A[t]['q'][q][2] and B[t]['q'][q][2]]
-    row['time_ratio'] = float(np.median([y / x for x, y in ms])) if ms else None
+    row['time_ratio'] = float(np.median([y / x for x, y in ms])) if ms else None   # wall ms
+    ca, cb = CA.get(t, {}).get('q', {}), CB.get(t, {}).get('q', {})
+    cr = [cb[q][0] / ca[q][0] for q in qs if ca.get(q, (None,))[0] and cb.get(q, (None,))[0]]
+    row['cost_ratio'] = float(np.median(cr)) if cr else None                          # modelled cost (cost_mi), deterministic
     for i, k in enumerate(READ[1:]):
       v = [B[t]["q"][q][3 + i] - A[t]["q"][q][3 + i] for q in qs if A[t]["q"][q][3 + i] is not None and B[t]["q"][q][3 + i] is not None]
       row['d_' + k] = float(np.mean(v)) if v else None
@@ -180,8 +205,8 @@ def report_summary(db, a):
   print('builds:'); [print('  ', r) for r in db.execute('SELECT substr(build_id, 1, 12), name, tier, flags, gzip_bytes, substr(git_commit, 1, 8), git_dirty FROM builds')]
   print('tiles by origin / class:', db.execute('SELECT origin, layer_class, COUNT(*), SUM(holdout) FROM tiles GROUP BY 1, 2').fetchall())
   print('encodes by phase / tier:')
-  for r in db.execute('SELECT e.phase, b.tier, COUNT(*), COUNT(DISTINCT e.tile_id), COUNT(DISTINCT e.settings), ROUND(AVG(e.ms), 1), SUM(1 - e.decode_ok), SUM(1 - e.deterministic) FROM encodes e JOIN builds b USING(build_id) GROUP BY 1, 2'):
-    print(f'   phase {r[0]} {r[1]}: {r[2]} encodes, {r[3]} tiles, {r[4]} settings, mean {r[5]} ms, {r[6]} decode failures, {r[7]} nondeterministic')
+  for r in db.execute('SELECT e.phase, b.tier, COUNT(*), COUNT(DISTINCT e.tile_id), COUNT(DISTINCT e.settings), ROUND(AVG(e.ms), 1), SUM(1 - e.decode_ok), SUM(1 - e.deterministic), ROUND(AVG(e.cost_mi), 1), COUNT(e.cost_mi) FROM encodes e JOIN builds b USING(build_id) GROUP BY 1, 2'):
+    print(f'   phase {r[0]} {r[1]}: {r[2]} encodes, {r[3]} tiles, {r[4]} settings, mean {r[5]} ms, mean cost {r[8]} Mi ({r[9]} with counters), {r[6]} decode failures, {r[7]} nondeterministic')
   pl = db.execute('SELECT status, COUNT(*) FROM plan GROUP BY 1').fetchall()
   if pl: print('plan:', pl)
   try: print('hosts:', db.execute('SELECT host, requests, ok, missing, errors, backoffs, stopped FROM hosts ORDER BY requests DESC').fetchall())
@@ -195,6 +220,7 @@ def main():
   ap.add_argument('--tool', choices=R.TOOLS); ap.add_argument('--tier', default='bal')
   ap.add_argument('--providers'); ap.add_argument('--holdout', choices=['include', 'exclude', 'only'], default='include')
   ap.add_argument('--origin', choices=['bench', 'stream']); ap.add_argument('--aq', type=int, default=100); ap.add_argument('--out')
+  ap.add_argument('--measure', choices=list(MEASURES), default='cost', help='time: primary speed measure (default: modelled cost)')
   a = ap.parse_args()
   db = L.connect(a.db)
   globals()['report_' + a.report](db, a)

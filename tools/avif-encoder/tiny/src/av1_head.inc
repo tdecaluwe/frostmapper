@@ -6,6 +6,29 @@
 #if defined(TINY_DEV) && !defined(TINY_STATS)
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
+// Work counters (TINY_STATS builds only; WK() compiles to nothing in the shipped modules): calls / pixels / operations of the
+// hot kernels, summed over the frames of one encode (colour + alpha). A deterministic, load-independent measure of how much
+// work an encode did; bench/logcost.py fits native instruction counts (callgrind Ir) to them (bench/cost_model.json).
+//   frames: frames coded; leaf / leaf_px: eval_leaf calls and n*n; ll_px: lossless leaves (eval_ll) n*n;
+//   pred / pred_px / pred_dir_px: predict_e calls, n*n, n*n of directional modes; edge_px: dir_edge filter / upsample samples;
+//   cp / cp_px: code_plane calls and n*n; tx_px: quantise n*n per transform type tried; fdct_lee: Lee DCT n*n*log2(n);
+//   fmm_ops: matrix forward transforms (ADST / small DCT) n^3, identity n^2; rdoq_coef: rdoq scan positions;
+//   itx_px: inverse transforms n*n; cfl_px: cfl_pred n*n; sad_px: SAD / SSE kernels n*n; pal_prep_px: pal_prep n*n;
+//   pal_build_ops: k-means distinct values x colours x passes; pal_fill_px: pal_map_fill n*n; pal_map_px: pal_map_code n*n;
+//   txb_cost: code_txb_cost calls; txb_coef: scan positions of code_txb_cost + code_txb_wr; rc_sym: range-coder symbols;
+//   br: br_cost calls.
+#ifdef TINY_STATS
+#define WK_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) X(tx_px) \
+  X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(pal_map_px) \
+  X(txb_cost) X(txb_coef) X(rc_sym) X(br)
+#define X(n) WK_##n,
+enum { WK_FIELDS WK_N };
+#undef X
+static uint64_t tiny_wk[WK_N];
+#define WK(f, v) (tiny_wk[WK_##f] += (uint64_t)(v))
+#else
+#define WK(f, v) ((void)0)
+#endif
 #include "ctx.h"
 #include "defaults.h"
 #include "av1.h"
@@ -54,6 +77,7 @@ static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
 }
 // Encode symbol s of an nsyms-ary alphabet; icdf = libaom-style inverse CDF (32768 - cdf).
 static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
+  WK(rc_sym, 1);
   uint32_t l = r->low, rng = r->rng;
   unsigned fl = s > 0 ? icdf[s - 1] : 32768, fh = icdf[s];
   int N = nsyms - 1;
