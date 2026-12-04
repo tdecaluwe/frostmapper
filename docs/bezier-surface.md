@@ -954,7 +954,7 @@ with sliver samples in the prototype and 465,914 in the repository.
 | 3035>3857@source | 1,363 (+1,072 domain) | 103,043 | 0 (0) | 938 | 5.5e-5 | 0 | 0 | 0 | 7 → 7 | 0 / 0 (0) |
 | PEIRCE>ground | 30,112 | 444,230 | 256 (227) | 19,999 | 1.3e-3 | 0 | 0 | 1 | 245 → 248 | 7 / 0 (0) |
 | PEIRCE>3857 | 424,757 | 565,567 | 323 (227) | 19,962 | 1.3e-3 | 0 | 0 | 1 | 268 → 275 | 6 / 1 (0) |
-| 3857>PEIRCE@source | 1,573,851 (+3,677 domain) | 5,217,718 | 45,091 (43,951) | 16,505 | 3.3e-3 | 1 | 3,460 | 0 | 153 → 195 | 5 / 9 (3) |
+| 3857>PEIRCE@source | 347,757 (+3,677 domain) | 4,545,054 | 9,460 (6,535) | 19,485 | 1.6e-3 | 0 | 480 | 0 | 168 → 266 | 1 / 11 (0) |
 | 3031>4326@source | 1,519,945 (+1,056 domain) | 581,915 | 73,708 (0) | 5,417 | 7.2e-4 | 0 | 13 | 0 | 41 → 26 | 0 / 0 (0) |
 
 The two spurious points (surface defined, field null) are both at uv(1.0000, 0.9991), on PEIRCE's
@@ -969,36 +969,68 @@ and bisected down to the grid floor: stray and bulge splits, cut bisections, cli
 and the unresolved leaves at the floor. With the hook the edge is exact: the boundary distance between
 field and surface, measured on 1,154 and 1,475 crossings of a 1024² raster, is at most 1e-15 of
 the extent, against 3.9 m and 2.9 m before. On PEIRCE@source the hook removes the cuts along the
-padded target extent (35,878 → 3,553). What remains is PEIRCE's own extent edge, which is a real
-failure and is cut as before. The lost points (field defined, surface null) are those of the
-noise-limited leaves there, the same as without the hook. The one point over τ (3.3e-3 at
-uv(1.0000, 0.8562), on the extent edge) is the same without the hook on this point set. On
+padded target extent (35,878 → 3,553): 1,942,807 → 1,573,851 evaluations, the lost points
+unchanged. PEIRCE's own extent edge is a real failure and is cut as before. Its row is measured
+with DistortionField's edge continuity as well (section 7.4), which takes it on to 347,757. On
 3031>4326@source, raster crossings whose definedness the surface got wrong drop from 20 to 0;
 the cost is still in the rows along the pole line (96 % of the evaluations within v < 0.004),
 where the field is singular below the resolution.
 
 Over the 70 digest cases: with the hook stripped from the field, all 70 are identical to dd1d537
 (digests and evaluations). With it, only these four change: 12,347,288 → 10,729,067 evaluations
-(−13.1 %), no new overs, lost unchanged, no spurious points.
+(−13.1 %), no new overs, lost unchanged, no spurious points. With the edge continuity of section 7.4
+as well: 9,503,039 (−23.0 % in all); PEIRCE@source 347,757, the others within 0.1 %, no new overs.
 
 ### 7.4 PEIRCE@source (3857>PEIRCE@source)
 
-It finishes. At 6d26532 it did not: stopped at 3,061 MB RSS after 51M evaluations
-(`mem2/progress.md`).
+It finishes. At 6d26532 it did not: it stopped at 3,061 MB RSS after 51M evaluations
+(`mem2/progress.md`). With the domain hook and DistortionField's edge continuity:
 
-| | Final |
-|---|---|
-| Evaluations | 3,011,879 (vertex 463,020, gradient 818,741, interior 1,081,209, boundary 153,112, jump 24,357, noise 470,257, sliver 1,183) |
-| Contour atlas evaluations | 5,217,718 |
-| Unresolved leaves (noise-limited) | 82,748 (79,313); ring re-decisions 17,025 |
-| Passes, max depth | 104, 23 |
-| Points | 16,535 compared: max 2.4e-3, 0 over τ, 3,430 lost (21 %), 0 spurious |
-| Recovered contours | 186 paths (atlas 153); 8 over .005, 3 over .01 (atlas: 5 over .005, 0 over .01) |
-| Patches, data | 647,399; 8,559,615 bytes (13.2 per patch) |
-| Memory | 242.8 MB true total, 391.5 MB peak RSS, 36.1 MB output |
+| | Current | bf508ff |
+|---|---|---|
+| Evaluations | 347,757 (vertex 47,499, gradient 112,516, interior 116,220, boundary 20,295, jump 2,796, noise 48,410, sliver 21) | 3,011,879 |
+| Domain evaluations | 3,677 | |
+| Contour atlas evaluations | 4,545,054 | 5,217,718 |
+| Unresolved leaves (noise-limited) | 9,460 (6,535); ring re-decisions 1,433 | 82,748 (79,313); 17,025 |
+| Passes, max depth | 51, 23 | 104, 23 |
+| Points | 19,485 compared: max 1.6e-3, 0 over τ, 480 lost (2.4 %), 0 spurious | 16,535: max 2.4e-3, 0 over, 3,430 lost (21 %) |
+| Recovered contours | 266 paths (atlas 168); 11 over .005, 0 over .01 (atlas: 1 over .005) | 186 (atlas 153); 8 over .005, 3 over .01 |
+| Patches, data | 69,229; 1,040,014 bytes (15.0 per patch) | 647,399; 8,559,615 bytes |
+| Memory (digest harness) | peak heap 66.1 MB, heap + array buffers 71.0 MB; 3.97 MB held | 242.8 MB true total, 391.5 MB peak RSS |
 
-The lost points fall in unresolved leaves, 96 % of which are noise-limited (79,313 of 82,748):
-the field near the extent's edges is heavy-tailed round-off (`exp/rough/proof.md` §7).
+**Edge continuity.** Most of what had looked like heavy-tailed round-off near PEIRCE's extent edges
+was a bias of the field on and near the edge line. The PEIRCE transform snaps source points within
+about 1e-8 of the extent onto the edge, and positions there are off by up to 11 cm, against 1 to
+2 cm elsewhere. A stencil reaching the edge (it spans 2h, h ≤ step) was one-sided and biased:
+
+- On the edge line, 2,270 of 5,952 points were more than τ/2 off the interior's limit (4,276
+  more than τ/10).
+- Points 1 and 2 steps in, whose stencil points land on the edge, were biased too.
+- From 2.5 steps in, the field was clean.
+
+Built on that, the surface followed biased vertex data on the edge, with three consequences:
+
+- **One point over τ.** It was 3.3e-3 at uv(1.0000, 0.8562), 8.6e-6 of the extent inside. The
+  field there was well-conditioned; the surface's edge values sat 2.3e-3 low.
+- **No check saw it.** The leaf was accepted on the untrusted-rate path: rate 0.74, predicted 2.2e-3,
+  error measured at its children's points. Every check point was either on the biased edge line or
+  at least 1/16 of the leaf inside it.
+- **Unresolved edge leaves.** Many edge leaves were unresolved as rough or noise-limited.
+
+DistortionField now extrapolates linearly from the interior within 3 steps of the source plane's
+extent edge, along each edge's normal, from 3, 6 and 12 steps:
+
+- The 3 steps are the stencil's span (2h) plus the one step a stencil point keeps from the edge.
+- It does so only where the field is defined there and linear. The two extrapolations to the edge
+  (from 3 and 6 steps, from 6 and 12) must agree within what the values' own error allows: about
+  2c²/(3 ln 2) each for a stencil accepted at bend c = .02, times 6 for the combination.
+- A singular edge, such as a lon/lat plane's pole (½·log2 of the distance), misses by ½ and keeps
+  its old value.
+
+Points off by more than τ/2 drop to 12 on the edge line (2 to 21 within 4 steps), all within 0.02
+of the corners or at the cone points. The other configurations change by 2e-9 at most. On the
+20,000 points, lost goes from 3,460 to 480 and the over goes away. On the 70 cases, only
+PEIRCE@source moves by more than 0.1 %.
 
 ### 7.5 Memory (true total = heap + array buffers + resizable buffers / peak RSS, MB)
 
