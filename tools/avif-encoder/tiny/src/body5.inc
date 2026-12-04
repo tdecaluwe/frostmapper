@@ -30,6 +30,8 @@ static float activity(int x, int y, int n) {
 static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (g_photo ? 2 : P.cl) || coarse_ok(x, y, n);
+  if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
+  if (lvl == 4 && g_t64 && g_a64 > 0 && !try_none && activity(x, y, n) <= g_a64 * 16) try_none = 1;
   if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && pnu <= 8);
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
@@ -103,6 +105,18 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   pal_maps(&k, x, y, n, b);
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
+      if (lg == 6 && p > 0) {                         // chroma of a 64x64 block: four 32x32 transform blocks (all empty)
+        for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
+          const int16_t *sl = qcoef(p, x, y) + (sy * 2 + sx) * 1024; int seob = b->eob64[p - 1][sy * 2 + sx];
+          uint8_t *a = &w_aec[p][x4 + sx * 8], *l = &w_lec[p][y4 + sy * 8];
+          int dcs = 0;
+          for (int i = 0; i < 8; i++) { int sa = a[i] >> 3, sl = l[i] >> 3; dcs += (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0); }
+          int aa = 0, ll = 0; for (int i = 0; i < 8; i++) { aa |= a[i] != 0; ll |= l[i] != 0; }
+          int cul = code_txb(&k, p, 5, sl, seob, TX_DCT, b->ymode, 10 + aa + ll, dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          for (int i = 0; i < 8; i++) { a[i] = cul; l[i] = cul; }
+        }
+        continue;
+      }
       const int16_t *lev = qcoef(p, x, y);
       uint8_t *a = &w_aec[p][x4], *l = &w_lec[p][y4];
       int dcs = 0;

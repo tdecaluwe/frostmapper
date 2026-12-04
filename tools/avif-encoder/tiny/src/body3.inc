@@ -18,7 +18,8 @@ static void write_golomb(sink_t *k, int level) {
 // Returns the entropy-context byte (cul_level | dc_sign << 3) for the neighbours.
 static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                     int skip_ctx, int dcs_ctx) {
-  int t = lg - 2, n = 1 << lg, pt = plane > 0, txs = t;
+  int t = lg - 2, pt = plane > 0, txs = t;
+  int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;      // 64-point transforms code only their 32x32 low-frequency corner
   CoefCtx *cc = &E.cc;
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
@@ -45,14 +46,14 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
     S(k, cc->eob_extra[txs][pt][pt_tok - 3], (extra >> sh) & 1, 2);
     for (int i = 1; i < nb; i++) BIT(k, (extra >> (nb - 1 - i)) & 1);
   }
-  const uint16_t *scan = scan_tab[t];
-  const int8_t *nzo = nzoff_tab[t];
+  const uint16_t *scan = scan_tab[te];
+  const int8_t *nzo = nzoff_tab[te];
   int S_ = n + 4;
   uint8_t lv[36 * 36], l3[36 * 36];
   memset(lv, 0, (size_t)S_ * (n + 4)); memset(l3, 0, (size_t)S_ * (n + 4));
-  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lg) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
+  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lge) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
   for (int c = eob - 1; c >= 0; c--) {
-    int pos = scan[c], row = pos & (n - 1), col = pos >> lg, level = abs(lev[pos]);
+    int pos = scan[c], row = pos & (n - 1), col = pos >> lge, level = abs(lev[pos]);
     int *dummy = 0; (void)dummy;
     const uint8_t *q = lv + col * S_ + row;
     if (c == eob - 1) {

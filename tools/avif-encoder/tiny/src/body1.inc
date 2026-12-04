@@ -11,6 +11,7 @@ typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad;
   uint8_t pn[2], pc[24];                // palette sizes (Y, UV) and colours (Y[8], U[8], V[8])
   int16_t eob[3];
+  int16_t eob64[2][4];                 // chroma of a 64x64 block: four 32x32 transform blocks per plane
 } blk_t;
 
 typedef struct {
@@ -30,11 +31,14 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
+static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
+static float g_a64 = 0, g_a32 = 0, g_f5 = 2.0f;
+static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 0, 0, 0, 6, 0, 5, 1, 40, 0};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -85,7 +89,7 @@ static inline void BIT(sink_t *k, int b) { if (k->rc) rc_literal_bit(k->rc, b); 
 static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
 
-static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
+static float gain_dct[5], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
 static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
@@ -131,8 +135,29 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
   }
 }
 
-static float lee_c[6][32];                  // 1 / (2 cos((2i+1) pi / 2N)) for N = 2^lg
-static float lee_scale[4][32];              // orthonormal DCT-II scale per output index
+
+// Inverse 64x64 DCT of the 32x32 low-frequency coefficients (libaom layout coef[c * 32 + r]), added to dst (stride FW).
+static void inv_txfm64_add(const int32_t *coef, uint8_t *dst) {
+  static int32_t buf[64 * 64];
+  int32_t tin[64], tout[64];
+  for (int r = 0; r < 32; r++) {
+    int nz = 0;
+    for (int c = 0; c < 32; c++) { tin[c] = clampi(coef[c * 32 + r], -32768, 32767); nz |= tin[c]; }
+    if (!nz) { for (int c = 0; c < 64; c++) buf[r * 64 + c] = 0; continue; }
+    for (int c = 32; c < 64; c++) tin[c] = 0;
+    av1_idct64(tin, tout, 12, stage_range24);
+    for (int c = 0; c < 64; c++) buf[r * 64 + c] = (tout[c] + 2) >> 2;
+  }
+  for (int i = 32 * 64; i < 64 * 64; i++) buf[i] = 0;
+  for (int c = 0; c < 64; c++) {
+    for (int r = 0; r < 64; r++) tin[r] = clampi(buf[r * 64 + c], -32768, 32767);
+    av1_idct64(tin, tout, 12, stage_range24);
+    for (int r = 0; r < 64; r++) dst[r * FW + c] = (uint8_t)clampi(dst[r * FW + c] + ((tout[r] + 8) >> 4), 0, 255);
+  }
+}
+
+static float lee_c[7][32];                  // 1 / (2 cos((2i+1) pi / 2N)) for N = 2^lg
+static float lee_scale[5][64];              // orthonormal DCT-II scale per output index
 // Lee's fast unnormalised DCT-II: X[k] = sum x[n] cos((2n+1) k pi / 2N)
 static void lee_dct(const float *x, float *X, int N, int lg) {
   if (N == 1) { X[0] = x[0]; return; }
@@ -146,7 +171,7 @@ typedef float v4 __attribute__((vector_size(16)));
 // Lee's DCT-II on four independent signals at once (one per vector lane).
 static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
   if (N == 1) { X[0] = x[0]; return; }
-  v4 a[16], b[16], A[16], B[17];
+  v4 a[32], b[32], A[32], B[33];
   int h = N >> 1;
   for (int i = 0; i < h; i++) { a[i] = x[i] + x[N - 1 - i]; b[i] = (x[i] - x[N - 1 - i]) * lee_c[lg][i]; }
   lee_dct4(a, A, h, lg - 1); lee_dct4(b, B, h, lg - 1); B[h] = (v4){0, 0, 0, 0};
@@ -155,8 +180,8 @@ static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   int n = 1 << lg, t = lg - 2;
-  float tmp[32 * 32];
-  v4 in[32], out[32];
+  float tmp[64 * 64];
+  v4 in[64], out[64];
   for (int r0 = 0; r0 < n; r0 += 4) {
     for (int i = 0; i < n; i++) in[i] = (v4){res[r0 * n + i], res[(r0 + 1) * n + i], res[(r0 + 2) * n + i], res[(r0 + 3) * n + i]};
     lee_dct4(in, out, n, lg);
@@ -169,8 +194,8 @@ static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   }
 }
 static void init_transforms(void) {
-  for (int lg = 1; lg <= 5; lg++) for (int i = 0; i < (1 << (lg - 1)); i++) lee_c[lg][i] = 1.0f / (2.0f * cos_idx((2 * i + 1) * 64 / (1 << lg)) * (1.0f / 4096));
-  for (int t = 0; t < 4; t++) for (int k = 0; k < (4 << t); k++) lee_scale[t][k] = fsqrt(k ? 2.0f / (4 << t) : 1.0f / (4 << t));
+  for (int lg = 1; lg <= 6; lg++) for (int i = 0; i < (1 << (lg - 1)); i++) lee_c[lg][i] = 1.0f / (2.0f * cos_idx((2 * i + 1) * 64 / (1 << lg)) * (1.0f / 4096));
+  for (int t = 0; t < 5; t++) for (int k = 0; k < (4 << t); k++) lee_scale[t][k] = fsqrt(k ? 2.0f / (4 << t) : 1.0f / (4 << t));
   for (int t = 0; t < 4; t++) {
     int n = 4 << t;
     for (int k = 0; k < n; k++)
@@ -208,5 +233,11 @@ static void init_transforms(void) {
       else gain_id[t] = 128.0f / v;
       coef[0] = 0;
     }
+  }
+  {                                           // 64x64 DCT (32x32 low-frequency coefficients)
+    int32_t coef[32 * 32] = {0}; uint8_t d[FH * FW];
+    memset(d, 128, sizeof d); coef[0] = 2048;
+    inv_txfm64_add(coef, d);
+    gain_dct[4] = 2048.0f / ((float)(d[0] - 128) * 64);
   }
 }
