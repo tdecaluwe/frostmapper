@@ -83,3 +83,17 @@ the full 1,016-tile benchmark set (19 layers) at q55/65/75/85, interleaved, best
 gzip size: 81,960 B (was 81,971). The stats builds' work counters for palette clustering and coefficient costs now count
 the cheaper work, so `bench/cost_model.json` needs recalibrating before cost numbers from new stats builds are compared
 with the logged ones.
+
+## Prediction reuse and two more SIMD loops
+
+- The luma mode search keeps the prediction of every scanned mode and of the best angle delta. The RD picks and the
+  identity-transform stage copy those predictions instead of recomputing them.
+- `cfl_pred` has a wasm SIMD path: sign-magnitude rounding, then saturating narrows give the same 0..255 clamp.
+- `pal_build` assigns chroma colours to all eight centres at once. Unused centres are padded far away, and the
+  lowest index among equal minima wins, as in the scalar loop.
+
+Byte-identical on the 102-tile sample at q55/65/75/85 for every effort (1,224 encodes). Interleaved timing, 5 rounds
+at q75: best −1.5%, balanced −1.2%, fast −1.7% total time. gzip size: 83,024 B (was 82,777).
+
+Profiled and rejected: a zero-run shortcut in `rdoq`. Only about 20% of the coefficients it visits are zeros, almost
+all next to a nonzero level, so fewer than 1% could skip the context lookup and the bookkeeping cost more than it saved.

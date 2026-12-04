@@ -312,11 +312,28 @@ static int pal_build(int uv, int k, uint8_t *cols) {
         if (same) break;                             // centres fixed: every further iteration repeats this one
         continue;
       }
+#ifdef __wasm_simd128__
+      // all centres at once; the lowest index among equal minima wins, as in the scalar loop
+      int ca[8], cb[8];
+      for (int q = 0; q < 8; q++) { ca[q] = q < m ? cen[q][0] : 16384; cb[q] = q < m ? cen[q][1] : 16384; }
+      v128_t a0 = wasm_v128_load(ca), a1 = wasm_v128_load(ca + 4), b0 = wasm_v128_load(cb), b1 = wasm_v128_load(cb + 4);
+      for (int p = 0; p < nu; p++) {
+        v128_t u = wasm_i32x4_splat(pu[p][0]), v = wasm_i32x4_splat(pu[p][1]);
+        v128_t e0 = wasm_i32x4_sub(u, a0), f0 = wasm_i32x4_sub(v, b0), e1 = wasm_i32x4_sub(u, a1), f1 = wasm_i32x4_sub(v, b1);
+        v128_t d0 = wasm_i32x4_add(wasm_i32x4_mul(e0, e0), wasm_i32x4_mul(f0, f0)), d1 = wasm_i32x4_add(wasm_i32x4_mul(e1, e1), wasm_i32x4_mul(f1, f1));
+        v128_t mn = wasm_i32x4_min(d0, d1);
+        mn = wasm_i32x4_min(mn, wasm_i32x4_shuffle(mn, mn, 2, 3, 0, 1));
+        mn = wasm_i32x4_min(mn, wasm_i32x4_shuffle(mn, mn, 1, 0, 3, 2));
+        int bi = __builtin_ctz((unsigned)(wasm_i32x4_bitmask(wasm_i32x4_eq(d0, mn)) | wasm_i32x4_bitmask(wasm_i32x4_eq(d1, mn)) << 4));
+        sum[bi][0] += pu[p][0] * pcnt[p]; sum[bi][1] += pu[p][1] * pcnt[p]; cnt[bi] += pcnt[p];
+      }
+#else
       for (int p = 0; p < nu; p++) {
         int bi = 0, bd = 1 << 30;
         for (int q = 0; q < m; q++) { int d0 = pu[p][0] - cen[q][0], d1 = pu[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < bd) { bd = d; bi = q; } }
         sum[bi][0] += pu[p][0] * pcnt[p]; sum[bi][1] += pu[p][1] * pcnt[p]; cnt[bi] += pcnt[p];
       }
+#endif
       int same = 1;
       for (int q = 0; q < m; q++) if (cnt[q]) {
         int v0 = (sum[q][0] + cnt[q] / 2) / cnt[q], v1 = (sum[q][1] + cnt[q] / 2) / cnt[q];

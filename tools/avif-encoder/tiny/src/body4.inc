@@ -487,7 +487,22 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
 
 static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t *dst) {
   WK(cfl_px, n * n);
+#ifdef __wasm_simd128__
+  // round_signed6 on magnitudes, then the saturating narrows clamp to 0..255 exactly like clampi
+  v128_t va = wasm_i32x4_splat(alpha), r32 = wasm_i32x4_splat(32);
+  for (int i = 0; i < n * n; i += 16) {
+    v128_t dcv = wasm_v128_load(dc + i), d16[2] = {wasm_u16x8_extend_low_u8x16(dcv), wasm_u16x8_extend_high_u8x16(dcv)}, t[4];
+    for (int j = 0; j < 4; j++) {
+      v128_t v = wasm_i32x4_mul(wasm_v128_load(ac + i + 4 * j), va), sg = wasm_i32x4_shr(v, 31);
+      v128_t r = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(wasm_v128_xor(v, sg), sg), r32), 6);
+      v128_t d = j & 1 ? wasm_u32x4_extend_high_u16x8(d16[j >> 1]) : wasm_u32x4_extend_low_u16x8(d16[j >> 1]);
+      t[j] = wasm_i32x4_add(d, wasm_i32x4_sub(wasm_v128_xor(r, sg), sg));
+    }
+    wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(t[0], t[1]), wasm_i16x8_narrow_i32x4(t[2], t[3])));
+  }
+#else
   for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
+#endif
 }
 
 typedef struct { float J; int bits; } cost_t;
@@ -621,10 +636,11 @@ static float eval_leaf(int x, int y, int lvl) {
     (void)ndir;
   }
   edges_t edy; get_edges(0, x, y, n, &edy);
+  static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   for (int m = 0; m < 13; m++) {
     if (!dir_ok[m]) continue;
-    predict_e(&edy, n, m, 0, pred);
-    cand[nc].sad = sad_pred(x, y, n, pred); cand[nc].mode = m; cand[nc].ad = 0; nc++;
+    predict_e(&edy, n, m, 0, cpred[m]);
+    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = P.k;
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
@@ -642,9 +658,9 @@ static float eval_leaf(int x, int y, int lvl) {
     int m = cand[pick].mode, ad = 0;
     if (n >= 8 && is_directional(m)) {
       int bs = cand[pick].sad;
-      for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, pred); int s = sad_pred(x, y, n, pred); if (s < bs) { bs = s; ad = a; } }
+      for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, apred); int s = sad_pred(x, y, n, apred); if (s < bs) { bs = s; ad = a; memcpy(pred, apred, (size_t)n * n); } }
     }
-    predict_e(&edy, n, m, ad, pred);
+    if (!ad) memcpy(pred, cpred[m], (size_t)n * n);
     float J;
     int16_t lev[32 * 32]; int eob = 0, tx = 0; static int16_t lev64[32 * 32];
     if (n == 64) {
@@ -656,14 +672,14 @@ static float eval_leaf(int x, int y, int lvl) {
     int mb = mode_bits(x, y, n, &tm);
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
-      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx;
+      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, pred, (size_t)n * n);
       if (n < 64) { recon_to(rec_y, lg, pred, lev, eob, tx); memcpy(q_y, lev, n * n * 2); }
       else { for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n); if (g_t64) memcpy(q_y, lev64, 32 * 32 * 2); }
     }
     if (n == 64) for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo (only the 64x64 path writes E.rec here)
   }
   if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
-    predict_e(&edy, n, bestb.ymode, bestb.ad, pred);
+    memcpy(pred, bpred, (size_t)n * n);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
