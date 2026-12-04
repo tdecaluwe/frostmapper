@@ -29,5 +29,31 @@ notes = ['\n## Operating points\n',
  '* `dist/tiny-fast.wasm` (effort 2): looser learned stop, no 4x4 transform split on photo tiles, directional chroma behind a per-block screen (chosen from logged candidates). 0.33-0.7x libaom time.',
  '* Photo tiles (swisstopo) are detected by distinct-colour count (> 11000): deblocking on, CDEF tuned, edge filter on. Text metrics (`text_ssim`, `glyph_flip`) and ringing are reported at libaom\'s q75 file size in the first table.',
  '* libaom here is the unstripped wasm build (`fmavif-full.wasm`): the shipped lean module traps on 6 of 2080 tile/quality pairs at q55, outside the shipped presets (q65/q75) it was profiled for.']
-open(os.path.join(HERE, '..', 'tiny', 'RESULTS.md'), 'w').write('\n'.join(out + fr + notes) + '\n')
+import sys
+sys.path.insert(0, HERE); import common as C
+ext = []
+mp = os.path.join(HERE, '..', 'results', 'pareto_more.json')
+if os.path.exists(mp):
+    m = json.load(open(mp)); allp = {**{k: v for k, v in d.items() if not k.startswith('_')}, **{k: v for k, v in m.items() if not k.startswith('_')}}
+    order = C.PROVIDERS + [p for p in C.CARTO_MORE + C.AERIAL if p in allp and p not in C.PROVIDERS]
+    ext = ['\n## Extended map sample\n',
+           f'All {sum(1 for _ in order)} layers, {m.get("_meta", {}).get("tiles", "?")} extra tiles (other styles of the same agencies, IGN SCAN 25 Touristique, NGI Belgium, the BAS Antarctic basemap, '
+           'slope / hillshade layers and the app\'s own steepness rendering; aerial imagery as a tie-breaker only). Size at equal PSNR vs libaom speed 7 q75; '
+           'median ms at q75; text and ringing metrics are deltas vs libaom at libaom\'s q75 file size (text_ssim higher = better, glyph_flip / ringing lower = better).\n',
+           '| layer | class | tiles | libaom ms | tiny | tiny-bal | tiny-fast | Δtext_ssim (best/fast) | Δglyph_flip pp (best/fast) | Δringing (best/fast) |', '|---|---|---|---|---|---|---|---|---|---|']
+    agg = {}
+    for prov in order:
+        P = allp[prov]; L = P['libaom']; tgt = L['75']['pct']
+        def iso(T):
+            qs = sorted(T, key=int); return float(np.interp(L['75']['psnr'], [T[q]['psnr'] for q in qs], [T[q]['pct'] for q in qs])) / tgt * 100 - 100
+        def at(T, k):
+            qs = sorted(T, key=int); return float(np.interp(tgt, [T[q]['pct'] for q in qs], [T[q].get(k, 0) for q in qs]))
+        n = P.get('_n') or (m.get('_n', {}).get(prov) if prov in m else None) or ''
+        cells = [f"{iso(P[t]):+.1f}% / {P[t]['75']['ms_med']:.0f}" for t in tiers]
+        dt = lambda k, f: ' / '.join(f.format(at(P[t], k) - L['75'][k]) for t in ('tiny', 'tiny-fast'))
+        ext.append(f"| {prov} | {C.kind(prov)} | {n} | {L['75']['ms_med']:.0f} | " + ' | '.join(cells) + f" | {dt('text_ssim', '{:+.4f}')} | {dt('glyph_flip', '{:+.2f}')} | {dt('ringing', '{:+.3f}')} |")
+        for t in tiers: agg.setdefault((C.kind(prov), t), []).append((iso(P[t]), P[t]['75']['ms_med'] / L['75']['ms_med']))
+    ext += ['', '| class | tier | mean size at equal PSNR | mean time vs libaom |', '|---|---|---|---|']
+    for (k, t), v in agg.items(): ext.append(f'| {k} | {t} | {np.mean([a for a, _ in v]):+.1f}% | {np.mean([b for _, b in v]):.2f}x |')
+open(os.path.join(HERE, '..', 'tiny', 'RESULTS.md'), 'w').write('\n'.join(out + fr + ext + notes) + '\n')
 print('\n'.join(out + fr))

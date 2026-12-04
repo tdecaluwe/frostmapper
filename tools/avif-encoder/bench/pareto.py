@@ -45,10 +45,10 @@ def main():
   a = ap.parse_args()
   qs = [int(x) for x in a.qs.split(',')]; tqs = {int(x) for x in a.time_qs.split(',')}
   for x in a.extra: n, w = x.split('=', 1); WASM[n] = w
-  results = {}; n_tiles = 0
+  results = {}; n_tiles = 0; n_per = {}
   for prov in a.providers.split(','):
     tiles = C.subset(C.manifest(prov), per_terrain=a.per_terrain or None)
-    print(prov, len(tiles), 'tiles', file=sys.stderr); n_tiles += len(tiles)
+    print(prov, len(tiles), 'tiles', file=sys.stderr); n_tiles += len(tiles); n_per[prov] = len(tiles)
     results[prov] = {}
     encs = a.encoders.split(',') + [x.split('=', 1)[0] for x in a.extra]
     for q in qs:
@@ -75,7 +75,7 @@ def main():
       for enc in encs:
         row = results[prov][enc][q]; tms = f' ms med {row["ms_med"]:.0f} p90 {row["ms_p90"]:.0f}' if 'ms_med' in row else ''
         print(f'{prov} {enc} q{q}: {row["pct"]:.1f}% psnr {row["psnr"]:.2f} ring {row["ringing"]:.3f} lineDE {row["line_de"]:.2f}{tms}', file=sys.stderr)
-  results['_meta'] = dict(tiles=n_tiles, rounds=a.rounds, time_qs=sorted(tqs))
+  results['_meta'] = dict(tiles=n_tiles, rounds=a.rounds, time_qs=sorted(tqs)); results['_n'] = n_per
   json.dump(results, open(a.out, 'w'), indent=1)
 
 

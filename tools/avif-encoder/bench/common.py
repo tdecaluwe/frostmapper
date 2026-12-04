@@ -10,7 +10,14 @@ RGBA_CACHE = os.path.join(ROOT, '.cache', 'avif-tiles-rgba')
 RESULTS = os.path.join(HERE, '..', 'results')
 # Native build of the same libaom + fmavif.c that goes into the wasm module.
 NATIVE_CLI = os.environ.get('FMAVIF_CLI', '/opt/build/sys/fmavif-cli-native')
-PROVIDERS = ['kartverket', 'otm', 'swisstopo', 'ign']
+PROVIDERS = ['kartverket', 'otm', 'swisstopo', 'ign']   # the app's base maps (presets, parity)
+# Extended sample (fetch_more.py). Decisions are made on cartography; aerial imagery is reported as a tie-breaker only;
+# elevation data tiles (Mapterhorn, Terrarium-encoded) need lossless storage and are not benchmarked as images.
+CARTO_MORE = ['ign-scan25', 'kv-grey', 'kv-raster', 'ch-grey', 'ch-winter', 'ngi', 'bas',
+              'ign-slopes', 'nve-steep', 'ch-slope30', 'steep-app', 'ign-shade', 'ch-relief']
+AERIAL = ['ign-ortho', 'ch-aerial']
+DATA = ['mapterhorn']
+def kind(provider): return 'aerial' if provider in AERIAL else 'data' if provider in DATA else 'carto'
 
 sys.path.insert(0, HERE)
 
