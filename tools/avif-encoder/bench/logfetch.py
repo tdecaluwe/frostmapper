@@ -137,12 +137,33 @@ def store(db, dblock, r, data, url):
 SERVICES = {}
 
 
+class Bucket:
+  """Token bucket: `rate` tokens/s up to `cap`; take() blocks until a token is available."""
+  def __init__(self, rate, cap): self.rate, self.cap, self.tokens, self.t, self.lock = rate, cap, 1.0, time.time(), threading.Lock()
+  def set_rate(self, r):
+    with self.lock: self._fill(); self.rate = r
+  def _fill(self):
+    now = time.time(); self.tokens = min(self.cap, self.tokens + (now - self.t) * self.rate); self.t = now
+  def take(self, stop):
+    while not stop.is_set():
+      with self.lock:
+        self._fill()
+        if self.tokens >= 1: self.tokens -= 1; return True
+        wait = (1 - self.tokens) / self.rate
+      time.sleep(min(wait, 5))
+    return False
+
+
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument('--db', default=L.DB_PATH); ap.add_argument('--cap-mb', type=float, default=500); ap.add_argument('--min-free-gb', type=float, default=3)
   ap.add_argument('--rate', type=float, default=1.5); ap.add_argument('--per-host', type=int, default=2); ap.add_argument('--max-errors', type=int, default=10)
   ap.add_argument('--providers'); ap.add_argument('--max', type=int); ap.add_argument('--refetch', nargs='*')
   ap.add_argument('--only', choices=['all', 'a', 'bc'], default='all', help="a: tiles in phase a only; bc: tiles in phase b or c")
+  ap.add_argument('--match', type=float, default=1.15, help='token bucket: fetch rate = this x the logger\'s measured tile throughput (0 = off)')
+  ap.add_argument('--burst', type=int, default=60, help='token bucket capacity (tiles)')
+  ap.add_argument('--lead', type=int, default=150, help='at most this many fetched tiles waiting to be logged')
+  ap.add_argument('--start-rate', type=float, default=1.0, help='tiles/s until the logger\'s throughput has been measured')
   a = ap.parse_args()
   os.makedirs(BUFFER, exist_ok=True); SERVICES.update(L.services())
   db = L.connect(a.db); db.execute(HOST_SCHEMA); db.commit(); dblock = threading.Lock()
@@ -185,10 +206,26 @@ def main():
   per_host = collections.defaultdict(collections.deque)
   for r in todo: per_host['tiles.mapterhorn.com' if r['provider'] == 'steep-app' else r['host']].append(r)
 
+  # Token bucket in front of every host: tiles are fetched no faster than the logger consumes them (its measured throughput
+  # x --match, over the last --window s), so requests to the map servers are spread over the whole run instead of front-loaded.
+  bucket = Bucket(a.start_rate, a.burst) if a.match > 0 else None
+  def pace():
+    done = lambda: db.execute("SELECT count(*) FROM plan WHERE status IN ('done', 'missing', 'failed')").fetchone()[0]
+    hist = collections.deque()
+    while not stop.is_set():
+      with dblock: hist.append((time.time(), done()))
+      while hist[-1][0] - hist[0][0] > 300: hist.popleft()
+      if hist[-1][0] - hist[0][0] >= 60:
+        bucket.set_rate(max(0.02, a.match * (hist[-1][1] - hist[0][1]) / (hist[-1][0] - hist[0][0])))
+      time.sleep(20)
+  if bucket: threading.Thread(target=pace, daemon=True).start()
+
   def room():
     while not stop.is_set():
-      if buffer_bytes() < a.cap_mb * 1e6 and free_gb(BUFFER) > a.min_free_gb: return True
-      time.sleep(15)
+      with dblock: waiting = db.execute("SELECT count(*) FROM plan WHERE status='fetched'").fetchone()[0]
+      if buffer_bytes() < a.cap_mb * 1e6 and free_gb(BUFFER) > a.min_free_gb and waiting < a.lead:
+        if not bucket or bucket.take(stop): return True
+      else: time.sleep(15)
     return False
 
   def worker(hname):
@@ -221,7 +258,7 @@ def main():
   try:
     while any(t.is_alive() for t in threads):
       time.sleep(30); flush_hosts()
-      print(f'{time.strftime("%H:%M:%S")} fetched {dict(n_done)}; buffer {buffer_bytes() / 1e6:.0f} MB; free {free_gb(BUFFER):.1f} GB; {time.time() - t0:.0f} s', file=sys.stderr, flush=True)
+      print(f'{time.strftime("%H:%M:%S")} fetched {dict(n_done)}; bucket {bucket.rate if bucket else 0:.2f} tiles/s; buffer {buffer_bytes() / 1e6:.0f} MB; free {free_gb(BUFFER):.1f} GB; {time.time() - t0:.0f} s', file=sys.stderr, flush=True)
   except KeyboardInterrupt:
     stop.set()
   flush_hosts()
