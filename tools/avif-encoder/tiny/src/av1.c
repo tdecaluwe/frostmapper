@@ -174,6 +174,7 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
+static int g_pxm = 0;
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
 static float g_a64 = 0, g_a32 = 0, g_f5 = 2.0f;
 static float g_f64 = 0.25f;
@@ -181,7 +182,7 @@ static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cde
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -1017,7 +1018,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       sse = (float)s2;
     }
     float bits;
-    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc))) {
+    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
@@ -1630,7 +1631,7 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 
 // Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
 // (about 1.5x faster, 3-6% larger on map tiles).
-void tiny_effort(int e) { if (e >= 1) { P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
+void tiny_effort(int e) { if (e >= 1) { g_pxm = 1; P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
 
 // ================================================================ public API
 uint8_t *tiny_plane(int p) { return &E.src[p][0][0]; }

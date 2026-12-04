@@ -201,4 +201,4 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 
 // Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
 // (about 1.5x faster, 3-6% larger on map tiles).
-void tiny_effort(int e) { if (e >= 1) { P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
+void tiny_effort(int e) { if (e >= 1) { g_pxm = 1; P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }

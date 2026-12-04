@@ -160,7 +160,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       sse = (float)s2;
     }
     float bits;
-    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc))) {
+    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
