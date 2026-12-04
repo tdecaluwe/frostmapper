@@ -21,9 +21,10 @@ MM_ROWS(4) MM_ROWS(8) MM_ROWS(16)
 
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static float q_err;      // squared coefficient-domain error of the last quantise() call
+static float q_cf[32 * 32], q_st[2];   // its coefficients and (DC, AC) quantiser steps, for rdoq()
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
   int n = 1 << lg, t = lg - 2, eob = 0;
-  float coef[32 * 32];
+  float *coef = q_cf;
   if (type == TX_IDTX) {
     float g = gain_id[t];
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) coef[c * n + r] = res[r * n + c] * g;
@@ -47,6 +48,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   float f5 = shift ? g_f5 : 1.0f, rdc = 1.0f / (dc_q * f5), rac = 1.0f / (ac_q * f5), qdc = dc_q * f5, qac = ac_q * f5;
   (void)scan;
   float qe = 0, qr = P.qr;
+  q_st[0] = qdc; q_st[1] = qac;
   {   // DC
     float c0 = coef[0], a = c0 < 0 ? -c0 : c0;
     int l = (int)(a * rdc + qr);
@@ -94,6 +96,64 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   for (int pos = 1; pos < nn; pos++) qe += d2[pos];
   q_err = qe;
   eob = em;
+  return eob;
+}
+
+// Rate-distortion optimised quantisation (greedy, after libaom's av1_optimize_txb): walks the levels of the last quantise() in reverse
+// scan order and lowers a level by one where dist + lam * rate drops (CDF costs in the real contexts; the neighbours later in the scan
+// are final), then moves the end of block back over up to P.rqe non-zero levels where that pays. lam: coefficient-domain squared error
+// per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
+static int q_rate;
+static int eob_tab[4][2][12][2];              // eob_cost by (lg - 2, plane type, eob token, first extra bit); CDFs of the superblock
+static void eob_tab_init(void) {
+  for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
+    eob_tab[t][pt][k][b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
+}
+static inline int eob_c(int t, int pt, int e) {
+  int k = e < 3 ? e : 33 - __builtin_clz(e - 1), nb = eob_bits[k];
+  return eob_tab[t][pt][k][nb ? (e - eob_start[k]) >> (nb - 1) & 1 : 0];
+}
+static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
+  int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
+  const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
+  const int8_t *nzt = cp_nz[t];
+  const uint8_t *brt = cp_br[t];
+  CoefCtx *cc = &E.cc;
+  cdf_t (*base)[5] = cc->base[t][pt], (*br)[5] = cc->br[t][pt];
+  int rate[1024], rb[1024], tot = 0;          // per scan position: rate as a non-last coefficient, of which the base symbol
+  float dz[1024], qe = q_err;                 // (non-zero levels) distortion added by zeroing it
+  for (int c = eob - 1; c >= 0; c--) {
+    int pos = scan[c], l = abs(lev[pos]), last = c == eob - 1;
+    const uint16_t *q = lvq + ixt[c];
+    const cdf_t *bc;
+    if (last) bc = cc->base_eob[t][pt][c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3];
+    else { int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12; bc = base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0]; }
+    if (!l) { tot += rate[c] = sym_cost(bc, 0); continue; }
+    const cdf_t *brc = l > 2 ? br[br_mag(q, S_) + brt[c]] : 0;
+    float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);   // dd: distortion added by l - 1
+    int b1 = sym_cost(bc, (l > 3 ? 3 : l) - last), r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
+    if (l > last && (l < 3 || dd < lam * 2048)) {   // candidate l - 1 (not 0 for the last one: see the eob pass); >= 8 bits saved is implausible
+      int k = l - 1, b = k < 3 ? sym_cost(bc, k - last) : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
+      if (dd + lam * (r - r1) < 0) { qe += dd; e1 += st; r1 = r; b1 = b; l = k; lev[pos] = (int16_t)(lev[pos] < 0 ? -k : k); }
+    }
+    tot += rate[c] = r1; rb[c] = b1; dz[c] = a * a - e1 * e1;
+    if (l) lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+  }
+  for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  // end of block: new eob e (last coefficient e - 1, coded with its eob context instead of the base one), dropping positions >= e
+  int e0 = eob, ec0 = eob_c(t, pt, eob), acc_r = 0, br_ = 0, nz = 0;
+  float acc_d = 0, best = 0, bd = 0;
+  for (int e = e0 - 1; e >= 1 && nz < P.rqe; e--) {
+    acc_r += rate[e];
+    if (lev[scan[e]]) { acc_d += dz[e]; nz++; }
+    int c = e - 1, l = abs(lev[scan[c]]);
+    if (!l) continue;
+    int dr = eob_c(t, pt, e) - ec0 - acc_r + sym_cost(cc->base_eob[t][pt][c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3], (l > 3 ? 3 : l) - 1) - rb[c];
+    float J = acc_d + lam * dr;
+    if (J < best) { best = J; eob = e; bd = acc_d; br_ = dr; }
+  }
+  for (int c = eob; c < e0; c++) lev[scan[c]] = 0;
+  q_err = qe + bd; q_rate = tot + ec0 + br_;
   return eob;
 }
 
@@ -185,10 +245,13 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
   }
+  int rqon = P.rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried
   for (int ti = 0; ti < ntypes; ti++) {
     int type = types[ti];
     int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
+    int rq = eob && rqon;
+    if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * P.rq * gg * gg * (1.0f / 256));
     float sse = q_err / (gg * gg);
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
       uint8_t cur[FH * FW];
@@ -199,7 +262,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       sse = (float)s2;
     }
     float bits;
-    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
+    if (rq) bits = (q_rate + txb_head(p, lg, type, ymode, skip_ctx)) * (1.0f / 256);   // rdoq's own rate estimate
+    else if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
@@ -211,10 +275,16 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       best_sse = sse;
     }
   }
-  if (ntypes > 1 && P.px && *eob_out) {            // exact rate for the chosen type
+  if (ntypes > 1 && P.px && *eob_out && !rqon) {            // exact rate for the chosen type
     sink_t k = {0, 0};
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
+  }
+  int nzb = 0;
+  if (rqon && *eob_out) for (int i = 0; i < n * n && nzb <= P.rqz; i++) nzb += lev[i] != 0;
+  if (rqon && *eob_out && nzb <= P.rqz) {         // block-level rd choice (at most P.rqz non-zero levels left): no coefficients at all
+    float J0 = (float)ei + E.lambda * sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1) * (1.0f / 256);
+    if (J0 < bestJ) { bestJ = J0; *eob_out = 0; best_type = TX_DCT; memset(lev, 0, n * n * 2); }
   }
   *txtype = best_type;
   if (g_norec || g_nowr) return bestJ;

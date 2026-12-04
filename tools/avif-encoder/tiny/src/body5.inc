@@ -261,6 +261,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    if (P.rq > 0) eob_tab_init();
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
   }
@@ -280,7 +281,10 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  16x16 blocks (tiers 1-2) stop by a learned score (g_sm): predicted split gain per search time from error, rate, activity, error imbalance and quadrant structure.
 //  2 = fast: same with a looser stop (sp 40). Photo tiles are barely affected (the early stop is for palette-style maps only).
 //  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
+//  All tiers: rdoq (rq = lambda scale, 0 = off; qr 0.55 rounding before it, 0.42 without), eob trim over up to rqe = 8 non-zero levels,
+//  whole-block drop at <= rqz = 2 (BD-rate -1..-2.2 %, +15..40 % time).
 void tiny_effort(int e) {
+  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2;
   P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }

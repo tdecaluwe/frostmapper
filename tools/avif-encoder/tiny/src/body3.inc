@@ -111,30 +111,42 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
   return cul;
 }
 
+// Cost (1/256 bit) of the end-of-block position (eob >= 1).
+static int eob_cost(int lg, int pt, int eob) {
+  CoefCtx *cc = &E.cc;
+  int pt_tok = eob < 3 ? eob : 33 - __builtin_clz(eob - 1), nb = eob_bits[pt_tok];
+  const cdf_t *cd = lg == 2 ? cc->eob16[pt][0] : lg == 3 ? cc->eob64[pt][0] : lg == 4 ? cc->eob256[pt][0] : cc->eob1024[pt][0];
+  int c = sym_cost(cd, pt_tok - 1);
+  if (nb > 0) c += sym_cost(cc->eob_extra[lg - 2][pt][pt_tok - 3], ((eob - eob_start[pt_tok]) >> (nb - 1)) & 1) + 256 * (nb - 1);
+  return c;
+}
+// coeff_br symbols (+ Golomb remainder) of a level > 2; br_mag: its context magnitude from the packed level array (see code_txb_cost)
+static int br_cost(const cdf_t *cdf, int level) {
+  int c = 0;
+  for (int i = 0, r = level - 3; i < 4; i++, r -= 3) { c += sym_cost(cdf, r > 3 ? 3 : r); if (r < 3) break; }
+  if (level > 14) c += 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
+  return c;
+}
+static inline int br_mag(const uint16_t *q, int S_) { int m = (((q[1] + q[S_] + q[S_ + 1]) & 0xfff) + 1) >> 1; return m > 6 ? 6 : m; }
+
+// Cost of a non-empty block's txb_skip and transform type symbols.
+static int txb_head(int plane, int lg, int txtype, int ymode, int skip_ctx) {
+  int c = sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 0);
+  if (plane == 0 && lg <= 4 && !E.lossless) {
+    int set = lg == 4 ? 2 : 1, o = lg == 4 ? 0 : 2;
+    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
+    c += sym_cost(E.mc.intra_ext_tx[set][lg - 2][ymode], sym);
+  }
+  return c;
+}
 // Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
 static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                          int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
   int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;
   CoefCtx *cc = &E.cc;
-  int cost = sym_cost(cc->txb_skip[txs][skip_ctx], eob == 0);
-  if (eob == 0) { k->cost += cost; return 0; }
-  if (plane == 0 && lg <= 4 && !E.lossless) {
-    int set = lg == 4 ? 2 : 1, o = lg == 4 ? 0 : 2;
-    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
-    cost += sym_cost(E.mc.intra_ext_tx[set][t][ymode], sym);
-  }
-  int pt_tok = 1;
-  while (pt_tok < 11 && eob >= eob_start[pt_tok + 1]) pt_tok++;
-  int extra = eob - eob_start[pt_tok];
-  switch (lg) {
-    case 2: cost += sym_cost(cc->eob16[pt][0], pt_tok - 1); break;
-    case 3: cost += sym_cost(cc->eob64[pt][0], pt_tok - 1); break;
-    case 4: cost += sym_cost(cc->eob256[pt][0], pt_tok - 1); break;
-    default: cost += sym_cost(cc->eob1024[pt][0], pt_tok - 1); break;
-  }
-  int nb = eob_bits[pt_tok];
-  if (nb > 0) cost += sym_cost(cc->eob_extra[txs][pt][pt_tok - 3], (extra >> (nb - 1)) & 1) + 256 * (nb - 1);
+  if (eob == 0) { k->cost += sym_cost(cc->txb_skip[txs][skip_ctx], 1); return 0; }
+  int cost = txb_head(plane, lg, txtype, ymode, skip_ctx) + eob_cost(lg, pt, eob);
   const uint16_t *scan = scan_tab[te], *ixt = cp_ix[te];
   const int8_t *nzt = cp_nz[te];
   const uint8_t *brt = cp_br[te];
@@ -162,18 +174,7 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
     if (level) {
       cul += level; nnz++;
       lvq[ixt[c]] = (uint16_t)((level > 63 ? 63 : level) | (lc << 12));
-      if (level > 2) {
-        int mag = ((q[1] + q[S_] + q[S_ + 1]) & 0xfff);
-        mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
-        const cdf_t *cdf = br[mag + brt[c]];
-        int base_range = level - 3;
-        for (int idx = 0; idx < 12; idx += 3) {
-          int kk = base_range - idx; if (kk > 3) kk = 3;
-          cost += sym_cost(cdf, kk);
-          if (kk < 3) break;
-        }
-        if (level > 14) { int x = level - 15 + 1, len = 32 - __builtin_clz(x); cost += 256 * (2 * len - 1); }
-      }
+      if (level > 2) cost += br_cost(br[br_mag(q, S_) + brt[c]], level);
     }
   }
   for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;

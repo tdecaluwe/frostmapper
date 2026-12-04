@@ -189,7 +189,7 @@ static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo 
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
 static float g_a64 = 0, g_a32 = 0, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
-static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0};
+static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa, rq; int rqe, rqz; } P = {0.06f, 0.55f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0, 0, 0.8f, 8, 2};
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
@@ -198,7 +198,7 @@ void tiny_param(const char *name, double v) {
 #endif
  else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v; else if (!strcmp(name, "ief")) g_ief = (int)v; else if (!strcmp(name, "iefc")) g_iefc = (int)v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v; else if (!strcmp(name, "ief")) g_ief = (int)v; else if (!strcmp(name, "iefc")) g_iefc = (int)v; else if (!strcmp(name, "rq")) P.rq = v; else if (!strcmp(name, "rqe")) P.rqe = (int)v; else if (!strcmp(name, "rqz")) P.rqz = (int)v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -800,30 +800,42 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
   return cul;
 }
 
+// Cost (1/256 bit) of the end-of-block position (eob >= 1).
+static int eob_cost(int lg, int pt, int eob) {
+  CoefCtx *cc = &E.cc;
+  int pt_tok = eob < 3 ? eob : 33 - __builtin_clz(eob - 1), nb = eob_bits[pt_tok];
+  const cdf_t *cd = lg == 2 ? cc->eob16[pt][0] : lg == 3 ? cc->eob64[pt][0] : lg == 4 ? cc->eob256[pt][0] : cc->eob1024[pt][0];
+  int c = sym_cost(cd, pt_tok - 1);
+  if (nb > 0) c += sym_cost(cc->eob_extra[lg - 2][pt][pt_tok - 3], ((eob - eob_start[pt_tok]) >> (nb - 1)) & 1) + 256 * (nb - 1);
+  return c;
+}
+// coeff_br symbols (+ Golomb remainder) of a level > 2; br_mag: its context magnitude from the packed level array (see code_txb_cost)
+static int br_cost(const cdf_t *cdf, int level) {
+  int c = 0;
+  for (int i = 0, r = level - 3; i < 4; i++, r -= 3) { c += sym_cost(cdf, r > 3 ? 3 : r); if (r < 3) break; }
+  if (level > 14) c += 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
+  return c;
+}
+static inline int br_mag(const uint16_t *q, int S_) { int m = (((q[1] + q[S_] + q[S_ + 1]) & 0xfff) + 1) >> 1; return m > 6 ? 6 : m; }
+
+// Cost of a non-empty block's txb_skip and transform type symbols.
+static int txb_head(int plane, int lg, int txtype, int ymode, int skip_ctx) {
+  int c = sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 0);
+  if (plane == 0 && lg <= 4 && !E.lossless) {
+    int set = lg == 4 ? 2 : 1, o = lg == 4 ? 0 : 2;
+    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
+    c += sym_cost(E.mc.intra_ext_tx[set][lg - 2][ymode], sym);
+  }
+  return c;
+}
 // Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
 static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                          int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
   int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;
   CoefCtx *cc = &E.cc;
-  int cost = sym_cost(cc->txb_skip[txs][skip_ctx], eob == 0);
-  if (eob == 0) { k->cost += cost; return 0; }
-  if (plane == 0 && lg <= 4 && !E.lossless) {
-    int set = lg == 4 ? 2 : 1, o = lg == 4 ? 0 : 2;
-    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
-    cost += sym_cost(E.mc.intra_ext_tx[set][t][ymode], sym);
-  }
-  int pt_tok = 1;
-  while (pt_tok < 11 && eob >= eob_start[pt_tok + 1]) pt_tok++;
-  int extra = eob - eob_start[pt_tok];
-  switch (lg) {
-    case 2: cost += sym_cost(cc->eob16[pt][0], pt_tok - 1); break;
-    case 3: cost += sym_cost(cc->eob64[pt][0], pt_tok - 1); break;
-    case 4: cost += sym_cost(cc->eob256[pt][0], pt_tok - 1); break;
-    default: cost += sym_cost(cc->eob1024[pt][0], pt_tok - 1); break;
-  }
-  int nb = eob_bits[pt_tok];
-  if (nb > 0) cost += sym_cost(cc->eob_extra[txs][pt][pt_tok - 3], (extra >> (nb - 1)) & 1) + 256 * (nb - 1);
+  if (eob == 0) { k->cost += sym_cost(cc->txb_skip[txs][skip_ctx], 1); return 0; }
+  int cost = txb_head(plane, lg, txtype, ymode, skip_ctx) + eob_cost(lg, pt, eob);
   const uint16_t *scan = scan_tab[te], *ixt = cp_ix[te];
   const int8_t *nzt = cp_nz[te];
   const uint8_t *brt = cp_br[te];
@@ -851,18 +863,7 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
     if (level) {
       cul += level; nnz++;
       lvq[ixt[c]] = (uint16_t)((level > 63 ? 63 : level) | (lc << 12));
-      if (level > 2) {
-        int mag = ((q[1] + q[S_] + q[S_ + 1]) & 0xfff);
-        mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
-        const cdf_t *cdf = br[mag + brt[c]];
-        int base_range = level - 3;
-        for (int idx = 0; idx < 12; idx += 3) {
-          int kk = base_range - idx; if (kk > 3) kk = 3;
-          cost += sym_cost(cdf, kk);
-          if (kk < 3) break;
-        }
-        if (level > 14) { int x = level - 15 + 1, len = 32 - __builtin_clz(x); cost += 256 * (2 * len - 1); }
-      }
+      if (level > 2) cost += br_cost(br[br_mag(q, S_) + brt[c]], level);
     }
   }
   for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
@@ -1203,9 +1204,10 @@ MM_ROWS(4) MM_ROWS(8) MM_ROWS(16)
 
 // residual -> coefficients, levels (libaom layout). Returns eob (in scan order).
 static float q_err;      // squared coefficient-domain error of the last quantise() call
+static float q_cf[32 * 32], q_st[2];   // its coefficients and (DC, AC) quantiser steps, for rdoq()
 static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, int ac_q) {
   int n = 1 << lg, t = lg - 2, eob = 0;
-  float coef[32 * 32];
+  float *coef = q_cf;
   if (type == TX_IDTX) {
     float g = gain_id[t];
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) coef[c * n + r] = res[r * n + c] * g;
@@ -1229,6 +1231,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   float f5 = shift ? g_f5 : 1.0f, rdc = 1.0f / (dc_q * f5), rac = 1.0f / (ac_q * f5), qdc = dc_q * f5, qac = ac_q * f5;
   (void)scan;
   float qe = 0, qr = P.qr;
+  q_st[0] = qdc; q_st[1] = qac;
   {   // DC
     float c0 = coef[0], a = c0 < 0 ? -c0 : c0;
     int l = (int)(a * rdc + qr);
@@ -1276,6 +1279,64 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   for (int pos = 1; pos < nn; pos++) qe += d2[pos];
   q_err = qe;
   eob = em;
+  return eob;
+}
+
+// Rate-distortion optimised quantisation (greedy, after libaom's av1_optimize_txb): walks the levels of the last quantise() in reverse
+// scan order and lowers a level by one where dist + lam * rate drops (CDF costs in the real contexts; the neighbours later in the scan
+// are final), then moves the end of block back over up to P.rqe non-zero levels where that pays. lam: coefficient-domain squared error
+// per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
+static int q_rate;
+static int eob_tab[4][2][12][2];              // eob_cost by (lg - 2, plane type, eob token, first extra bit); CDFs of the superblock
+static void eob_tab_init(void) {
+  for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
+    eob_tab[t][pt][k][b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
+}
+static inline int eob_c(int t, int pt, int e) {
+  int k = e < 3 ? e : 33 - __builtin_clz(e - 1), nb = eob_bits[k];
+  return eob_tab[t][pt][k][nb ? (e - eob_start[k]) >> (nb - 1) & 1 : 0];
+}
+static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
+  int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
+  const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
+  const int8_t *nzt = cp_nz[t];
+  const uint8_t *brt = cp_br[t];
+  CoefCtx *cc = &E.cc;
+  cdf_t (*base)[5] = cc->base[t][pt], (*br)[5] = cc->br[t][pt];
+  int rate[1024], rb[1024], tot = 0;          // per scan position: rate as a non-last coefficient, of which the base symbol
+  float dz[1024], qe = q_err;                 // (non-zero levels) distortion added by zeroing it
+  for (int c = eob - 1; c >= 0; c--) {
+    int pos = scan[c], l = abs(lev[pos]), last = c == eob - 1;
+    const uint16_t *q = lvq + ixt[c];
+    const cdf_t *bc;
+    if (last) bc = cc->base_eob[t][pt][c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3];
+    else { int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12; bc = base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0]; }
+    if (!l) { tot += rate[c] = sym_cost(bc, 0); continue; }
+    const cdf_t *brc = l > 2 ? br[br_mag(q, S_) + brt[c]] : 0;
+    float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);   // dd: distortion added by l - 1
+    int b1 = sym_cost(bc, (l > 3 ? 3 : l) - last), r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
+    if (l > last && (l < 3 || dd < lam * 2048)) {   // candidate l - 1 (not 0 for the last one: see the eob pass); >= 8 bits saved is implausible
+      int k = l - 1, b = k < 3 ? sym_cost(bc, k - last) : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
+      if (dd + lam * (r - r1) < 0) { qe += dd; e1 += st; r1 = r; b1 = b; l = k; lev[pos] = (int16_t)(lev[pos] < 0 ? -k : k); }
+    }
+    tot += rate[c] = r1; rb[c] = b1; dz[c] = a * a - e1 * e1;
+    if (l) lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+  }
+  for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  // end of block: new eob e (last coefficient e - 1, coded with its eob context instead of the base one), dropping positions >= e
+  int e0 = eob, ec0 = eob_c(t, pt, eob), acc_r = 0, br_ = 0, nz = 0;
+  float acc_d = 0, best = 0, bd = 0;
+  for (int e = e0 - 1; e >= 1 && nz < P.rqe; e--) {
+    acc_r += rate[e];
+    if (lev[scan[e]]) { acc_d += dz[e]; nz++; }
+    int c = e - 1, l = abs(lev[scan[c]]);
+    if (!l) continue;
+    int dr = eob_c(t, pt, e) - ec0 - acc_r + sym_cost(cc->base_eob[t][pt][c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3], (l > 3 ? 3 : l) - 1) - rb[c];
+    float J = acc_d + lam * dr;
+    if (J < best) { best = J; eob = e; bd = acc_d; br_ = dr; }
+  }
+  for (int c = eob; c < e0; c++) lev[scan[c]] = 0;
+  q_err = qe + bd; q_rate = tot + ec0 + br_;
   return eob;
 }
 
@@ -1367,10 +1428,13 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
   }
+  int rqon = P.rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried
   for (int ti = 0; ti < ntypes; ti++) {
     int type = types[ti];
     int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
+    int rq = eob && rqon;
+    if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * P.rq * gg * gg * (1.0f / 256));
     float sse = q_err / (gg * gg);
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
       uint8_t cur[FH * FW];
@@ -1381,7 +1445,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       sse = (float)s2;
     }
     float bits;
-    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
+    if (rq) bits = (q_rate + txb_head(p, lg, type, ymode, skip_ctx)) * (1.0f / 256);   // rdoq's own rate estimate
+    else if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
@@ -1393,10 +1458,16 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       best_sse = sse;
     }
   }
-  if (ntypes > 1 && P.px && *eob_out) {            // exact rate for the chosen type
+  if (ntypes > 1 && P.px && *eob_out && !rqon) {            // exact rate for the chosen type
     sink_t k = {0, 0};
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
+  }
+  int nzb = 0;
+  if (rqon && *eob_out) for (int i = 0; i < n * n && nzb <= P.rqz; i++) nzb += lev[i] != 0;
+  if (rqon && *eob_out && nzb <= P.rqz) {         // block-level rd choice (at most P.rqz non-zero levels left): no coefficients at all
+    float J0 = (float)ei + E.lambda * sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1) * (1.0f / 256);
+    if (J0 < bestJ) { bestJ = J0; *eob_out = 0; best_type = TX_DCT; memset(lev, 0, n * n * 2); }
   }
   *txtype = best_type;
   if (g_norec || g_nowr) return bestJ;
@@ -2121,6 +2192,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    if (P.rq > 0) eob_tab_init();
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
   }
@@ -2140,7 +2212,10 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  16x16 blocks (tiers 1-2) stop by a learned score (g_sm): predicted split gain per search time from error, rate, activity, error imbalance and quadrant structure.
 //  2 = fast: same with a looser stop (sp 40). Photo tiles are barely affected (the early stop is for palette-style maps only).
 //  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
+//  All tiers: rdoq (rq = lambda scale, 0 = off; qr 0.55 rounding before it, 0.42 without), eob trim over up to rqe = 8 non-zero levels,
+//  whole-block drop at <= rqz = 2 (BD-rate -1..-2.2 %, +15..40 % time).
 void tiny_effort(int e) {
+  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2;
   P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }
