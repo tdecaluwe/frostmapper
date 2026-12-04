@@ -8,36 +8,36 @@
   "at": "d8f06040f3651883"
  },
  "bumps@0.01": {
-  "evaluations": 4974,
-  "at": "c3953df0606c2d65"
+  "evaluations": 5744,
+  "at": "597d6ee94bb0d814"
  },
  "bumps@0.003": {
-  "evaluations": 6887,
-  "at": "f234c011a86d581f"
+  "evaluations": 8080,
+  "at": "3b7e69a4e38a7319"
  },
  "logsing@0.01": {
-  "evaluations": 7054,
+  "evaluations": 8272,
   "at": "bcac88afb02778cf"
  },
  "logsing@0.003": {
-  "evaluations": 10646,
-  "at": "e3064ef84603a5ba"
+  "evaluations": 11588,
+  "at": "532d367e990cfae1"
  },
  "gridsing@0.01": {
-  "evaluations": 6442,
+  "evaluations": 6980,
   "at": "73e633c9ad9c2529"
  },
  "gridsing@0.003": {
-  "evaluations": 8935,
-  "at": "e999f9c118575ca3"
+  "evaluations": 9450,
+  "at": "202f635190c833e2"
  },
  "holes@0.01": {
-  "evaluations": 6992,
-  "at": "7a215057102336b9"
+  "evaluations": 7787,
+  "at": "4ac9680d79d600f0"
  },
  "holes@0.003": {
-  "evaluations": 7276,
-  "at": "fc674226d6ea20b6"
+  "evaluations": 8189,
+  "at": "ae162d47ecf469cd"
  },
  "throws@0.01": {
   "evaluations": 2574,
@@ -48,20 +48,20 @@
   "at": "f502185da1795c71"
  },
  "periodic@0.01": {
-  "evaluations": 3008,
+  "evaluations": 3520,
   "at": "76f7bf3a6790d71c"
  },
  "periodic@0.003": {
-  "evaluations": 5280,
+  "evaluations": 5568,
   "at": "76f7bf3a6790d71c"
  },
  "noisy4@0.01": {
-  "evaluations": 2321,
-  "at": "2a0360722c0bb384"
+  "evaluations": 2466,
+  "at": "bb24887869fd4af5"
  },
  "noisy4@0.003": {
-  "evaluations": 2752,
-  "at": "efb1d5f834c4634f"
+  "evaluations": 3282,
+  "at": "4e1fa62b0ec6833d"
  },
  "jump@0.01": {
   "evaluations": 5840,
@@ -88,12 +88,12 @@
   "at": "04ed9a5712a3448c"
  },
  "kink@0.01": {
-  "evaluations": 2876,
+  "evaluations": 3412,
   "at": "47a4a70fbf54706c"
  },
  "kink@0.003": {
-  "evaluations": 8496,
-  "at": "891539bbbf41edb1"
+  "evaluations": 12294,
+  "at": "3552200af317ac5f"
  },
  "infinity@0.01": {
   "evaluations": 2522,

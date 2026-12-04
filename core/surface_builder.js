@@ -52,6 +52,27 @@ const LOOK_RATE = 1 / 8
 // too, or else the same measured evidence (see decide()).
 const TRUST_RATE = LOOK_RATE
 const UNTRUSTED_MARGIN = 2
+// Margins certified by linear programming (constants.md): to leading
+// (quartic) order, the worst field a leaf's checks admit, over the
+// configurations of finer neighbours on its sides.
+// - The prediction: its surplus·rate times PRED_MARGIN within the
+//   tolerance, the spokes times SPOKE_MARGIN (constants.md §3.2: worst
+//   0.9999 τ over the 45 configurations with the parent's sides unsplit;
+//   without the margins 1.563 τ in the plain fan, up to 35 τ with finer
+//   neighbours). The surplus is the larger of the parent's fan's and its
+//   plain fan's (§3.1: a fan with a finer neighbour's vertex on a side
+//   leaves the surplus blind there; see plainPatches()).
+const PRED_MARGIN = 1.8
+const SPOKE_MARGIN = 1.25
+// - The look-ahead kept on its 8 child vertices alone (the interior not
+//   read): VERTEX_MARGIN times their error within the limit (§3.3: worst
+//   0.9996 τ; 2.11 τ at LOOK_MARGIN).
+const VERTEX_MARGIN = 2.75
+// - The look-ahead on a fan whose side shared with a sibling carries a
+//   finer vertex (the sibling split): the 24 points miss errors the plain
+//   fan's would not (ρ up to 5.27 against 1.178): this margin, the interior
+//   always read, and the residual within the tolerance (§3.4).
+const SPLIT_LOOK_MARGIN = 5.3
 // Local roughness (see FieldSampler.NOISE_SPREAD and LEBESGUE_BASE). A
 // patch is linear in its samples, so noise |n| ≤ a in them moves it by up to
 // Λ·a, and the leaf's error by B = (1 + Λ)·a beyond its smooth part's. Each
@@ -79,8 +100,11 @@ const LEBESGUE_MIN = FieldSampler.LEBESGUE_BASE + 1.5 * FieldSampler.LEBESGUE_SL
 const SMOOTH_SHARE = 1 / 8
 // Parent records: per patch its three corners, then 10 controls.
 const STRIDE = 16
-// A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count, σ.
-const RECORD = 12
+// A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count, σ, plain fan (1) or none (0).
+const RECORD = 13
+// A record's plain fan: its 5 corners [x, y, f, ∂x, ∂y] (centre, then the
+// cell's corners), its 4 patches' centre controls.
+const PLAIN = 5 * 5 + 4
 // A fan triangle's kind in the output, unclipped (else its piece count: 0 none).
 const WHOLE = 255
 // Per-node flags: unresolved; to be written again; noise-limited (unresolved
@@ -182,6 +206,7 @@ export class SurfaceBuilder {
   recordsLength = 0
   recordsDropped = 0
   recordPatches = growable(Float64Array, 2 ** 28)
+  recordPlain = new Float64Array(4 * STRIDE)
   recordChords = new Map()
   // Per node: flags; the signature of the fan it was last decided with (0:
   // never); its patches in the output pool [first, count].
@@ -371,7 +396,7 @@ export class SurfaceBuilder {
   // and per patch its corners' indices (packed) and centre control: the
   // other controls are made again from the corners as they were made
   // (BezierTriangle.controls(), the same doubles), in about half the space.
-  #record(node, own, errors, surplus, seen, noise, x, y, size) {
+  #record(node, own, errors, surplus, seen, noise, x, y, size, plain) {
     if (this.recordsDropped > this.recordsLength / 4 && this.recordsLength > 1 << 16) this.#compactRecords()
     const n = own.patches.length, corners = [], index = []
     for (const {P, data} of own.patches) for (let k = 0; k < 3; k++) {
@@ -383,15 +408,20 @@ export class SurfaceBuilder {
     }
     if (corners.length > 65535) throw Error('SurfaceBuilder: too many corners in a record')
     const m = corners.length, o = this.recordsLength
-    this.recordsLength += RECORD + 5 * m + 2 * n
+    this.recordsLength += RECORD + 5 * m + 2 * n + (plain ? PLAIN : 0)
     ensure(this.records, this.recordsLength)
     const r = this.records
-    r[o] = n; r[o + 1] = node; r[o + 2] = x; r[o + 3] = y; r[o + 4] = surplus === Infinity ? Infinity : 0; r[o + 5] = seen; r[o + 10] = m; r[o + 11] = noise
+    r[o] = n; r[o + 1] = node; r[o + 2] = x; r[o + 3] = y; r[o + 4] = surplus === Infinity ? Infinity : 0; r[o + 5] = seen; r[o + 10] = m; r[o + 11] = noise; r[o + 12] = plain ? 1 : 0
     corners.forEach((point, j) => r.set(point, o + RECORD + 5 * j))
     own.patches.forEach(({c}, i) => {
       r[o + RECORD + 5 * m + 2 * i] = index[3 * i] + index[3 * i + 1] * 2 ** 16 + index[3 * i + 2] * 2 ** 32
       r[o + RECORD + 5 * m + 2 * i + 1] = c[9]
     })
+    if (plain) {
+      const a = o + RECORD + 5 * m + 2 * n
+      for (let k = 0; k < 5; k++) r.set(plain.corners[k], a + 5 * k)
+      for (let i = 0; i < 4; i++) r[a + 25 + i] = plain.c[i]
+    }
     const h = size / 2
     for (let q = 0; q < 4; q++) {
       const qx = x + (q & 1) * h, qy = y + (q >> 1) * h
@@ -405,11 +435,12 @@ export class SurfaceBuilder {
 
   // A record's length in doubles.
   static #recordLength(r, o) {
-    return RECORD + 5 * r[o + 10] + 2 * r[o]
+    return RECORD + 5 * r[o + 10] + 2 * r[o] + (r[o + 12] ? PLAIN : 0)
   }
 
-  // A node's record as {x, y, patches, chords, surplus, local, seen, noise, l}, or
-  // undefined; its patches unpacked into a buffer the next call reuses.
+  // A node's record as {x, y, patches, chords, surplus, local, seen, noise,
+  // plain, l}, or undefined; its patches (and its plain fan's, else plain
+  // null) unpacked into buffers the next call reuses.
   #recordOf(node) {
     const o = node >= 0 ? this.recordAt[node] - 1 : -1
     if (o < 0) return undefined
@@ -427,7 +458,23 @@ export class SurfaceBuilder {
       BezierTriangle.controls(P, D, c)
       c[9] = r[o + RECORD + 5 * m + 2 * i + 1]
     }
-    return {x: r[o + 2], y: r[o + 3], patches: p.subarray(0, STRIDE * n), chords: this.recordChords.get(node) ?? [], surplus: r[o + 4], local: r.subarray(o + 6, o + 10), seen: r[o + 5], noise: r[o + 11], l: [0, 0, 0]}
+    let plain = null
+    if (r[o + 12]) {
+      const a = o + RECORD + 5 * m + 2 * n, q = this.recordPlain
+      for (let i = 0; i < 4; i++) {
+        const c = q.subarray(STRIDE * i + 6, STRIDE * i + 16)
+        for (const [k, j] of [[0, 0], [1, 1 + i], [2, 1 + (i + 1) % 4]]) {
+          const b = a + 5 * j
+          P[k][0] = q[STRIDE * i + 2 * k] = r[b]
+          P[k][1] = q[STRIDE * i + 2 * k + 1] = r[b + 1]
+          D[k][0] = r[b + 2]; D[k][1] = r[b + 3]; D[k][2] = r[b + 4]
+        }
+        BezierTriangle.controls(P, D, c)
+        c[9] = r[a + 25 + i]
+      }
+      plain = {patches: q, l: [0, 0, 0]}
+    }
+    return {x: r[o + 2], y: r[o + 3], patches: p.subarray(0, STRIDE * n), chords: this.recordChords.get(node) ?? [], surplus: r[o + 4], local: r.subarray(o + 6, o + 10), seen: r[o + 5], noise: r[o + 11], plain, l: [0, 0, 0]}
   }
 
   #dropRecord(node) {
@@ -594,7 +641,7 @@ export class SurfaceBuilder {
     this.own = own
     let surplus = Infinity, seen = 1, errors = [], measured = 0
     const keep = () => {
-      this.#record(node, own, errors, surplus, seen, measured, x, y, size)
+      this.#record(node, own, errors, surplus, seen, measured, x, y, size, own.chords.length ? null : this.plainPatches(x, y, size))
       // Its ruler is a leaf's only.
       if (this.rulerAt[node] >= 2) {
         const o = this.rulerAt[node] - 2
@@ -635,7 +682,11 @@ export class SurfaceBuilder {
     // Failing: predicted to, or seen to (a kink: refined to the resolution).
     // Checked at the spokes too when predicted within the model's own
     // uncertainty (a generation's rate) of failing.
-    const predicted = surplus * rate, tol = this.tolerance
+    // Predicted on the larger of the surplus on its parent's fan and on the
+    // parent's plain fan (PRED_MARGIN; the rate and the record keep the
+    // former).
+    const gauge = parent.plain ? Math.max(surplus, SurfaceBuilder.surplus(SurfaceBuilder.errors(own, parent.plain, near))) : surplus
+    const predicted = PRED_MARGIN * gauge * rate, tol = this.tolerance
     // A leaf none of whose data points shows an error, but where some cannot
     // be compared (undefined in the field or outside the parent's clipped
     // patches; the others the parent's own data, error 0 by construction),
@@ -666,8 +717,8 @@ export class SurfaceBuilder {
       if (sigma === null && ok(free)) return true
       return ok(noise())
     }
-    let failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && this.spokes(own, x, y, size, near) > tol ||
-      untrusted && (ruler.size(size) < 1 || !this.untrustedWithin(own, x, y, size, within))
+    let failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, size, near) > tol ||
+      untrusted && (ruler.size(size) < 1 || !this.untrustedWithin(own, x, y, size, within, gauge))
     // Accepted on its prediction: the smooth part's error from noisy points,
     // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
     if (!failing && !within(predicted, 1 + rate, tol)) failing = true
@@ -728,9 +779,9 @@ export class SurfaceBuilder {
     let lo = Infinity, hi = -Infinity
     for (const q of own.points) if (finite(q[2])) { if (q[2] < lo) lo = q[2]; if (q[2] > hi) hi = q[2] }
     if (splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
-      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, x, y, size, surplus, within)) return false }
-      else if (seen <= TRUST_RATE && !this.measuredFailing(own, x, y, size, surplus, within)) return false
-      else if (!blind && this.untrustedAccepted(own, parent, x, y, size, near, predicted, within)) return false
+      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, size, gauge, within)) return false }
+      else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, size, gauge, within)) return false
+      else if (!blind && this.untrustedAccepted(own, parent, x, y, size, near, predicted, within, gauge)) return false
     }
     if (splits) return keep()
     if (failing) this.flags[node] |= UNRESOLVED
@@ -864,10 +915,10 @@ export class SurfaceBuilder {
   // their points sampled for the children anyway), and its error measured at
   // its children's points within the limit (untrustedWithin()). Counted as
   // vetoed.
-  untrustedAccepted(own, parent, x, y, size, near, predicted, within) {
+  untrustedAccepted(own, parent, x, y, size, near, predicted, within, surplus) {
     const s = this.stats, before = s.evaluations, tol = this.tolerance
-    if (this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && this.spokes(own, x, y, size, near) > tol) return false
-    const ok = this.untrustedWithin(own, x, y, size, within)
+    if (this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, size, near) > tol) return false
+    const ok = this.untrustedWithin(own, x, y, size, within, surplus)
     if (ok) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
     return ok
   }
@@ -876,8 +927,35 @@ export class SurfaceBuilder {
   // within the limit: the smooth part's error up to UNTRUSTED_MARGIN times
   // what is measured, plus its roughness, UNTRUSTED_MARGIN + 1 times B
   // (`within`: decide()'s test).
-  untrustedWithin(own, x, y, size, within) {
-    return within(UNTRUSTED_MARGIN * this.measured(own, x, y, size), UNTRUSTED_MARGIN + 1, this.limit())
+  untrustedWithin(own, x, y, size, within, surplus) {
+    return within(UNTRUSTED_MARGIN * this.measured(own, x, y, size, surplus), UNTRUSTED_MARGIN + 1, this.limit())
+  }
+
+  // Whether a side the leaf shares with a sibling carries a finer vertex
+  // (the sibling split): see SPLIT_LOOK_MARGIN.
+  innerSplit(own, x, y, size) {
+    const p = 2 * size, sx = x % p ? x : x + size, sy = y % p ? y : y + size
+    for (const {P} of own.patches) for (const [qx, qy] of P) {
+      if (qx === sx && qy > y && qy < y + size || qy === sy && qx > x && qx < x + size) return true
+    }
+    return false
+  }
+
+  // A cell's plain fan (its centre and corners, whatever its neighbours),
+  // packed for its record ({corners: 5 × [x, y, f, ∂x, ∂y], c: 4 centre
+  // controls}); null where its data is undefined. Its children's surplus is
+  // measured on it too (see PRED_MARGIN): its interior points are the
+  // children's inner side midpoints, which residual() samples anyway.
+  plainPatches(x, y, size) {
+    const sampler = this.sampler, step = this.cutter.noiseStep(size, sampler.local)
+    const k = [[x + size / 2, y + size / 2], [x, y], [x + size, y], [x + size, y + size], [x, y + size]], c = []
+    const D = k.map(p => sampler.vertex(p[0], p[1], size, step))
+    for (let i = 0; i < 4; i++) {
+      const j = [0, 1 + i, 1 + (i + 1) % 4], PD = j.map(m => D[m])
+      if (!PD.every(d => finite(d[0]))) return null
+      c.push(this.patch({P: j.map(m => k[m]), D: PD, J: 0}).c[9])
+    }
+    return {corners: k.map((p, m) => [p[0], p[1], D[m][0], D[m][1], D[m][2]]), c}
   }
 
   // The tolerance less the noise (for a leaf's error measured at points).
@@ -889,10 +967,12 @@ export class SurfaceBuilder {
   // one is undefined): their vertices, then their interior points unless the
   // vertices' error is within the limit with the margin doubled (8 points,
   // none inside the children's patches).
-  measured(own, x, y, size) {
+  measured(own, x, y, size, surplus = 0) {
     const a = this.lookahead(own, x, y, size, false)
     if (a === null) return Infinity
-    if (2 * UNTRUSTED_MARGIN * a <= this.limit()) return a
+    // (The vertices alone are blind to xy(x² − y²): not where their error
+    // fell LOOK_DROP below the surplus, constants.md §3.5.)
+    if (2 * UNTRUSTED_MARGIN * a <= this.limit() && !(a < LOOK_DROP * surplus)) return a
     const b = this.lookahead(own, x, y, size, true)
     return b === null ? Infinity : Math.max(a, b)
   }
@@ -920,16 +1000,19 @@ export class SurfaceBuilder {
   // Whether a leaf predicted to fail does, measured at its children's points
   // (with the margin for the error between them, and for the noise and its
   // roughness: `within`, decide()'s test).
-  measuredFailing(own, x, y, size, surplus, within) {
-    const s = this.stats, before = s.evaluations, limit = this.limit()
+  measuredFailing(own, parent, x, y, size, surplus, within) {
+    const s = this.stats, before = s.evaluations, limit = this.limit(), split = this.innerSplit(own, x, y, size)
     let error = this.lookahead(own, x, y, size, false)
-    if (error !== null && LOOK_MARGIN * error <= limit && error < LOOK_DROP * surplus) {
+    if (error !== null && LOOK_MARGIN * error <= limit && (split || error < LOOK_DROP * surplus || VERTEX_MARGIN * error > limit)) {
       const inner = this.lookahead(own, x, y, size, true)
       error = inner === null ? null : Math.max(error, inner)
     }
     // The margin holds where the leaf's residual is its leading (quartic)
     // term's: then it shrank from the parent's by about 1/16 (LOOK_RATE).
-    const failing = error === null || error > LOOK_RATE * surplus || !within(LOOK_MARGIN * error, LOOK_MARGIN + 1, limit)
+    // A fan split by its sibling: SPLIT_LOOK_MARGIN, and its residual.
+    const margin = split ? SPLIT_LOOK_MARGIN : LOOK_MARGIN
+    const failing = error === null || error > LOOK_RATE * surplus || !within(margin * error, margin + 1, limit) ||
+      split && this.residual(own, parent, x, y, size, () => false) > this.tolerance
     if (!failing) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
     return failing
   }
