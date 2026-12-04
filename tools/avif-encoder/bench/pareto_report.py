@@ -4,12 +4,12 @@ import json, os, numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 d = json.load(open(os.path.join(HERE, '..', 'results', 'pareto.json')))
 keys = ['psnr', 'ssim', 'de_p99', 'line_de', 'edge_ret', 'ringing', 'stray', 'text_ssim', 'glyph_flip', 'ms_med']
-tiers = ['tiny', 'tiny-fast']
+tiers = ['tiny', 'tiny-bal', 'tiny-fast']
 out = ['# Tiny AV1 tile encoder vs libaom (wasm)\n',
-       'Node/V8 wasm, decoded with libavif, 12 stratified tiles per provider, PSNR capped at 60 dB. `tiny` = best-compression tier, `tiny-fast` = fast tier; both interpolated to the libaom q75 file size.',
+       'Node/V8 wasm, decoded with libavif, 12 stratified tiles per provider, PSNR capped at 60 dB. `tiny` = best-compression tier (effort 0), `tiny-bal` = balanced (effort 1), `tiny-fast` = fast (effort 2); all interpolated to the libaom q75 file size.',
        '`text_ssim` / `glyph_flip`: local SSIM and % of stroke pixels that flip dark/light/background, on stroke-dense regions (labels, numbers).\n',
-       '| provider | metric | libaom q75 | tiny | tiny-fast |', '|---|---|---|---|---|']
-fr = ['\n## Frontier: size % of original / PSNR / glyph_flip % / median ms\n', '| provider | q | libaom | tiny | tiny-fast |', '|---|---|---|---|---|']
+       '| provider | metric | libaom q75 | tiny | tiny-bal | tiny-fast |', '|---|---|---|---|---|---|']
+fr = ['\n## Frontier: size % of original / PSNR / glyph_flip % / median ms\n', '| provider | q | libaom | tiny | tiny-bal | tiny-fast |', '|---|---|---|---|---|---|']
 for prov in ['kartverket', 'swisstopo', 'ign', 'otm']:
     L = d[prov]['libaom']; tgt = L['75']['pct']
     def at(T, k):

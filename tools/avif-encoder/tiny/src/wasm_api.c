@@ -87,7 +87,10 @@ EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_
   (void)alpha_quality;                         // alpha is always lossless
   top = 0; last_out = 0;
 #ifdef TINY_FAST
-  tiny_effort(1);
+#define TINY_EFFORT 2
+#endif
+#ifdef TINY_EFFORT
+  tiny_effort(TINY_EFFORT);
 #endif
   return tavif_encode(rgba, w, h, quality, &last_out);
 }
