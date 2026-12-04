@@ -138,6 +138,11 @@ const WHOLE = 255
 // Per-node flags: unresolved; to be written again; noise-limited (unresolved
 // too); decided again once for a neighbour's noise (see build()).
 const UNRESOLVED = 1, STALE = 2, NOISY = 4, AGAIN = 8
+// A field's domain (see SurfaceBuilder): a leaf wholly outside it (no
+// surface), wholly inside it (no clip; so are its children).
+const OUTSIDE = 16, INSIDE = 32
+// The 9 points' lines (row-major indices): rows, columns, diagonals.
+const DOMAIN_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]]
 
 // A typed array on a resizable buffer (pages committed as written), of
 // `length` elements at most.
@@ -211,6 +216,19 @@ const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.deta
  * a neighbour split after it (new edges, new cuts), or whose corner data
  * a neighbour's split has re-estimated, is decided again; so, once, is one
  * accepted before a neighbour sharing a vertex was found noise-limited.
+ *
+ * A field may know part of its domain: a clip of a field defined beyond it
+ * (an extent, say), smooth constraints g_k (≤ 0 inside), as
+ * field.domainParts(p) → [g_k] (null where unknown: where the field itself
+ * fails), with field.unclipped(p) the field without that clip
+ * (field.at(p) = unclipped(p) where every g_k ≤ 0, else null). The surface
+ * is then built on the unclipped field, and that boundary is not cut but
+ * clipped by g at the query (BezierSurface.at()). A leaf one of whose
+ * constraints exceeds twice its curvature at all 9 points (corners, side
+ * midpoints, centre) is outside (no evaluation, no surface); one where every
+ * constraint is below minus twice its curvature at all 9 is inside, and so
+ * are its children; only the others, the leaves the boundary crosses, are
+ * clipped at the query. Where the field truly fails, it is cut as before.
  */
 export class SurfaceBuilder {
   static START_DEPTH = START_DEPTH
@@ -248,12 +266,18 @@ export class SurfaceBuilder {
   poolLength = 0
 
   /**
-   * @param field at(point) → number | null (may throw), extent, periodicX, visibility (kept)
+   * @param field at(point) → number | null (may throw), extent, periodicX,
+   *   visibility (kept); optionally domainParts(point) and unclipped(point) (see above)
    * @param options.tolerance, options.resolution, options.metric see above
    */
   constructor(field, {tolerance, resolution, metric = null}) {
     metric ??= ResolutionMetric.plain(field.extent)
     Object.assign(this, {field, tolerance, resolution, metric})
+    if (typeof field.domainParts === 'function') {
+      if (typeof field.unclipped !== 'function') throw Error('SurfaceBuilder: a field with domainParts() needs unclipped()')
+      this.domainParts = p => field.domainParts(p)
+      this.domainCache = new Map()
+    }
     this.extent = field.extent.slice()
     this.periodicX = !!field.periodicX
     this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0, sliver: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0, clipChecked: 0, clipFailed: 0, clipBlind: 0, sliverLeaves: 0, sliverSamples: 0, clipNoisy: 0}
@@ -265,7 +289,9 @@ export class SurfaceBuilder {
     }
     this.zero = new Ruler(new Float64Array([0]), 0)
     this.mesh = new KdMesh({N: this.N, periodicX: this.periodicX, maxNodes: 1 << 26, initialNodes: 1 << 12})
-    this.sampler = new FieldSampler(field, {N: this.N, tolerance, stats: this.stats, noiseLimit: NOISE_LIMIT})
+    if (this.domainParts) Object.assign(this.stats, {domainEvaluations: 0, outsideLeaves: 0, crossedLeaves: 0})
+    const sampled = this.domainParts ? {extent: field.extent, periodicX: field.periodicX, at: p => field.unclipped(p)} : field
+    this.sampler = new FieldSampler(sampled, {N: this.N, tolerance, stats: this.stats, noiseLimit: NOISE_LIMIT})
     this.cutter = new EdgeCutter(this.sampler)
   }
 
@@ -862,6 +888,15 @@ export class SurfaceBuilder {
   // parent's chords and its own.
   decide(node, x, y, size, depth, parentNode) {
     if (depth < START_DEPTH - 1) return true
+    // Outside the field's domain: no surface (inside: no test below it).
+    if (this.domainParts) {
+      if (parentNode >= 0 && this.flags[parentNode] & INSIDE) this.flags[node] |= INSIDE
+      if (depth >= START_DEPTH && !(this.flags[node] & INSIDE) && this.#outsideDomain(node, x, y, size)) {
+        this.flags[node] |= OUTSIDE
+        this.own = SurfaceBuilder.#empty(this.fan(x, y, size))
+        return false
+      }
+    }
     const ruler = this.ruler(node, x, y, size)
     const parent = this.#recordOf(parentNode), sampler = this.sampler
     // Its forward differences are taken for its parent's local noise.
@@ -1042,6 +1077,49 @@ export class SurfaceBuilder {
     // Failing where its own roughness leaves no acceptance (below the
     // resolution): reported as noise-limited too.
     if (failing && sigma !== null && limitK * B(sigma) >= tol) this.flags[node] |= NOISY
+    return false
+  }
+
+  // A leaf's record with no surface (outside the domain).
+  static #empty(fan) {
+    return {patches: [], triangles: fan.map(T => ({T, D: null, pieces: []}))}
+  }
+
+  // The domain's constraints at grid point (x, y) (cached), null where unknown.
+  #domainAt(x, y) {
+    const N = this.N, e = this.extent, wx = this.periodicX ? ((x % N) + N) % N : x, key = y * (N + 1) + wx
+    const cached = this.domainCache.get(key)
+    if (cached !== undefined) return cached
+    this.stats.domainEvaluations++
+    let g
+    try { g = this.domainParts([e[0] + wx / N * (e[2] - e[0]), e[1] + y / N * (e[3] - e[1])]) } catch { g = null }
+    if (!(Array.isArray(g) && g.length && g.every(finite))) g = null
+    this.domainCache.set(key, g)
+    return g
+  }
+
+  // Whether a leaf is outside the domain: one constraint above twice its
+  // curvature (the largest miss of a midpoint from its ends' mean, along the
+  // 8 lines of the 9 points) at all 9 points, so (to second order) on the
+  // whole leaf. If not, marks it inside where every constraint is below
+  // minus twice its curvature at all its known points (a point where the
+  // domain is unknown, a failure of the field, is the cutter's: such a leaf
+  // is never outside).
+  #outsideDomain(node, x, y, size) {
+    const h = size / 2, G = []
+    for (let j = 0; j <= 2; j++) for (let i = 0; i <= 2; i++) G.push(this.#domainAt(x + i * h, y + j * h))
+    const known = G.filter(Boolean)
+    if (!known.length) return false
+    const K = known[0].length
+    if (!known.every(g => g.length === K)) return false
+    const curvature = k => {
+      let c = 0
+      for (const [a, m, b] of DOMAIN_LINES) if (G[a] && G[m] && G[b]) c = Math.max(c, Math.abs(G[m][k] - (G[a][k] + G[b][k]) / 2))
+      return c
+    }
+    if (known.length === 9) for (let k = 0; k < K; k++) if (Math.min(...G.map(g => g[k])) > 2 * curvature(k)) return true
+    for (let k = 0; k < K; k++) if (!(Math.max(...known.map(g => g[k])) < -2 * curvature(k))) return false
+    this.flags[node] |= INSIDE
     return false
   }
 
@@ -1303,7 +1381,7 @@ export class SurfaceBuilder {
         if (depth > stats.maxDepth) stats.maxDepth = depth
         const signature = this.#signature(this.fan(x, y, size))
         if (this.signature[node] === signature) return false
-        flags[node] &= ~(UNRESOLVED | NOISY)
+        flags[node] &= ~(UNRESOLVED | NOISY | OUTSIDE)
         if (this.decide(node, x, y, size, depth, parent)) {
           this.outCount[node] = 0
           return ++splits
@@ -1320,7 +1398,7 @@ export class SurfaceBuilder {
       // Once: its clipped patches may not rest on the vertex after all.
       if (!splits) mesh.walk((node, x, y, size) => {
         if (!mesh.isLeaf(node)) return true
-        if (flags[node] & (UNRESOLVED | AGAIN) || !this.signature[node]) return true
+        if (flags[node] & (UNRESOLVED | AGAIN | OUTSIDE) || !this.signature[node]) return true
         const own = {patches: this.fan(x, y, size).map(P => ({P}))}, {recorded} = sampler.suspect(SurfaceBuilder.#corners(own))
         if (recorded > 0 && this.noiseLimit(own, x, y, size) * (1 + this.lebesgue(own, size)) * FieldSampler.NOISE_SPREAD * recorded >= this.tolerance) {
           this.signature[node] = 0
@@ -1347,7 +1425,8 @@ export class SurfaceBuilder {
       const signature = this.#signature(this.fan(x, y, size))
       if (flags[node] & STALE || signature !== this.signature[node]) {
         this.signature[node] = signature
-        this.#output(node, x, y, size, this.surface(x, y, size, this.ruler(node, x, y, size)))
+        const fan = flags[node] & OUTSIDE ? null : this.surface(x, y, size, this.ruler(node, x, y, size))
+        this.#output(node, x, y, size, fan ?? SurfaceBuilder.#empty(this.fan(x, y, size)))
       }
       if (flags[node] & UNRESOLVED) {
         unresolved++
@@ -1460,7 +1539,9 @@ export class SurfaceBuilder {
     const mesh = this.mesh, flags = this.flags, pool = this.pool, sampler = this.sampler, vd = sampler.vd
     const kinds = growable(Uint8Array, 2 ** 32), refs = growable(Uint16Array, 2 ** 31), points = growable(Float32Array, 2 ** 31)
     const centres = growable(Float32Array, 2 ** 31), vertices = growable(Float32Array, 2 ** 31), slots = sampler.vertices
-    let nk = 0, nr = 0, np = 0, nc = 0, nv = 0
+    let nk = 0, nr = 0, np = 0, nc = 0, nv = 0, leaf = 0
+    // With a domain: per leaf (a bit, in leaf order) whether it is clipped at the query.
+    const crossed = this.domainParts ? growable(Uint8Array, 2 ** 28) : null
     const vertex = p => {
       const k = sampler.key(p[0], p[1])
       // The sampler's slot table marks a vertex packed (−1 − its index):
@@ -1479,6 +1560,12 @@ export class SurfaceBuilder {
       let o = this.outFirst[node]
       const length = pool[o], pieces = pool[o + 1], offCount = pool[o + 2]
       if (length !== fan.length) throw Error('SurfaceBuilder: a leaf record does not match its fan')
+      if (crossed) {
+        ensure(crossed, (leaf >> 3) + 1)
+        if (!(flags[node] & (INSIDE | OUTSIDE))) crossed[leaf >> 3] |= 1 << (leaf & 7), this.stats.crossedLeaves++
+        else if (flags[node] & OUTSIDE) this.stats.outsideLeaves++
+        leaf++
+      }
       o += 3
       ensure(kinds, nk + length)
       let r = o + length
@@ -1510,6 +1597,7 @@ export class SurfaceBuilder {
       extent: this.extent, periodicX: this.periodicX, visibility: this.field.visibility ?? null, tolerance: this.tolerance, resolution: this.resolution,
       depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, mesh.nodes),
       vertices: fixed(vertices, 3 * nv), kinds: fixed(kinds, nk), refs: fixed(refs, nr), points: fixed(points, np), centres: fixed(centres, nc), stats,
+      ...crossed ? {crossed: fixed(crossed, (leaf + 7) >> 3), domain: this.field} : {},
     }
   }
 }

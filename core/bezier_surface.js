@@ -53,8 +53,17 @@ const PIECE = 10
  *   periodic), its data f, ∂x, ∂y (per grid unit);
  * - centres (Float32Array): per piece (a whole triangle is one) its centre
  *   control point b111; NaN on an unresolved leaf's;
+ * - crossed (Uint8Array, optional): built with a field's domain (see
+ *   SurfaceBuilder: domainParts()), per leaf a bit (leaf i: bit i & 7 of
+ *   byte i >> 3), set where the domain's boundary may cross the leaf;
  * and stats (diagnostics, not part of the format). A piece's other control
  * points are its corners' Hermite data (BezierTriangle.controls()).
+ *
+ * The domain itself is not data (its constraints evaluate the field's own
+ * transforms): fromField() keeps the field as `domain`; deserialize() takes
+ * it again. at() is null where one of domain.domainParts(p) is above 0 (or
+ * where they are unknown) on a crossed leaf; without the domain, crossed
+ * leaves are not clipped.
  */
 export class BezierSurface extends AbstractField {
   static MODULE = import.meta.url
@@ -63,7 +72,9 @@ export class BezierSurface extends AbstractField {
 
   /**
    * @param field an AbstractField, or an object with at(p) → number | null,
-   *   extent, periodicX and optionally visibility (kept, not used)
+   *   extent, periodicX and optionally visibility (kept, not used) and a
+   *   domain: domainParts(p), unclipped(p) (see SurfaceBuilder; kept: at()
+   *   clips by it)
    * @param options.tolerance the largest value error
    * @param options.resolution the smallest detail refined, in metric units
    * @param options.metric (point, value) → [a, b, c] (see ResolutionMetric);
@@ -75,11 +86,12 @@ export class BezierSurface extends AbstractField {
   }
 
   /** From the packed data (see serialize()). */
-  constructor({extent, periodicX = false, visibility = null, tolerance, resolution, depth, children, vertices, kinds, refs, points, centres, stats = {}}) {
+  constructor({extent, periodicX = false, visibility = null, domain = null, tolerance, resolution, depth, children, vertices, kinds, refs, points, centres, crossed = null, stats = {}}) {
     super()
     Object.assign(this, {extent: [...extent], periodicX, visibility, tolerance, resolution, stats})
     this.N = 2 ** depth
     Object.assign(this, {children, vertices, kinds, refs, points, centres})
+    if (crossed) Object.assign(this, {crossed, domain})
     this.#decode()
   }
 
@@ -93,7 +105,9 @@ export class BezierSurface extends AbstractField {
     const {kinds, refs, points} = this, pieces = this.centres.length
     const leafPieces = new Uint32Array(2 * mesh.nodes), corners = new Float32Array(PIECE * pieces), data = new Int32Array(corners.buffer)
     const vertexIndex = new FloatTable()
-    let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0
+    let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0, leaf = 0
+    // With a domain: per node whether at() clips it.
+    const clipped = this.crossed ? new Uint8Array(mesh.nodes) : null
     // A grid corner's vertex (numbered at first use): its data's offset.
     const vertex = p => {
       const key = p[1] * (N + 1) + (periodic ? ((p[0] % N) + N) % N : p[0])
@@ -103,6 +117,7 @@ export class BezierSurface extends AbstractField {
     }
     mesh.walk((node, x, y, size) => {
       if (!mesh.isLeaf(node)) return true
+      if (clipped) clipped[node] = this.crossed[leaf >> 3] >> (leaf & 7) & 1, leaf++
       const c = [x + size / 2, y + size / 2]
       let used = 0
       const grid = (i, p) => {
@@ -135,18 +150,19 @@ export class BezierSurface extends AbstractField {
       off += used
       return true
     })
-    if (nk !== kinds.length || nr !== refs.length || piece !== pieces || 5 * off !== points.length || 3 * vertexCount !== this.vertices.length) {
+    if (clipped && leaf > 8 * this.crossed.length || nk !== kinds.length || nr !== refs.length || piece !== pieces || 5 * off !== points.length || 3 * vertexCount !== this.vertices.length) {
       throw Error('BezierSurface: data inconsistent with its tree')
     }
     for (let i = 0; i < pieces; i++) corners[PIECE * i + 6] = this.centres[i]
     this.leafPieces = leafPieces
+    this.clipped = clipped
     this.pieces = corners
     this.pieceData = data
   }
 
   /** The bytes of the data (what serialize() gives). */
   get dataByteLength() {
-    return this.children.byteLength + this.vertices.byteLength + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength
+    return this.children.byteLength + this.vertices.byteLength + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength + (this.crossed?.byteLength ?? 0)
   }
 
   /** The bytes held: the data and what at() reads. */
@@ -175,6 +191,7 @@ export class BezierSurface extends AbstractField {
       y += iy * size
     }
     const p = this.pieces, data = this.pieceData, lx = (gx - x) / size, ly = (gy - y) / size
+    if (this.clipped?.[node] && this.domain && this.leafPieces[2 * node + 1] && !this.#inDomain(u, v)) return null
     for (let i = this.leafPieces[2 * node], end = i + this.leafPieces[2 * node + 1]; i < end; i++) {
       // Barycentric coordinates (as BezierTriangle.barycentric()).
       const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
@@ -199,13 +216,26 @@ export class BezierSurface extends AbstractField {
     return null
   }
 
-  serialize() {
-    const {extent, periodicX, tolerance, resolution, children, vertices, kinds, refs, points, centres, stats} = this
-    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, kinds, refs, points, centres, stats}
+  // Whether normalized (u, v) is within the domain: every constraint ≤ 0.
+  #inDomain(u, v) {
+    const e = this.extent
+    let g
+    try { g = this.domain.domainParts([e[0] + u * (e[2] - e[0]), e[1] + v * (e[3] - e[1])]) } catch { return false }
+    if (!g?.length) return false
+    for (const x of g) if (!(x <= 0)) return false
+    return true
   }
 
-  /** The visibility (functions) is not data: pass it again, if wanted. */
-  static deserialize(data, {visibility = null} = {}) {
-    return new BezierSurface({...data, visibility})
+  serialize() {
+    const {extent, periodicX, tolerance, resolution, children, vertices, kinds, refs, points, centres, stats} = this
+    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, kinds, refs, points, centres, ...this.crossed ? {crossed: this.crossed} : {}, stats}
+  }
+
+  /**
+   * The visibility (functions) is not data: pass it again, if wanted; so is
+   * the domain (an object with domainParts(), the field it was built from).
+   */
+  static deserialize(data, {visibility = null, domain = null} = {}) {
+    return new BezierSurface({...data, visibility, domain})
   }
 }

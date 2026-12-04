@@ -105,11 +105,36 @@ export class DistortionField extends AbstractField {
     if (coordinate === 'source') {
       const s = forwardStencil(source, target)
       const shown = te ? [te[0] - (te[2] - te[0]) / 64, te[1] - (te[3] - te[1]) / 64, te[2] + (te[2] - te[0]) / 64, te[3] + (te[3] - te[1]) / 64] : null
+      const unclipped = p => {
+        const v = scale(p, s)
+        return v === null ? null : -v
+      }
       this.#sample = p => {
         const q = s.forward(p, undefined, 2)
         if (!finite(q) || !inside(q, shown, tp)) return null
-        const v = scale(p, s)
-        return v === null ? null : -v
+        return unclipped(p)
+      }
+      if (!shown) return
+      // The domain (see SurfaceBuilder): the view's extent, padded, is a clip
+      // of a field defined beyond it; its constraints are the image's
+      // overshoot past each side (wrapped views: in y only), in fractions of
+      // the padded extent's larger side. Unknown where the image fails.
+      const size = box(shown)
+      const parts = p => {
+        const q = s.forward(p, undefined, 2)
+        if (!finite(q)) return null
+        const below = (shown[1] - q[1]) / size, above = (q[1] - shown[3]) / size
+        return tp ? [below, above] : [(shown[0] - q[0]) / size, (q[0] - shown[2]) / size, below, above]
+      }
+      /** The domain's constraints at p (each ≤ 0 inside), or null where the image fails. */
+      this.domainParts = p => {
+        if (!p.every(Number.isFinite)) return null
+        try { return parts(p) } catch { return null }
+      }
+      /** The field without the view's clip: null only where it fails. */
+      this.unclipped = p => {
+        if (!p.every(Number.isFinite)) return null
+        try { return finite(s.forward(p, undefined, 2)) ? unclipped(p) : null } catch { return null }
       }
       return
     }

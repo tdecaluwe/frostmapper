@@ -83,5 +83,22 @@ const data = new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms
 assert.throws(() => DistortionField.fromData(data, {...context, definitions: {...PROJECTION_STRINGS, 'EPSG:3035': '+proj=other'}}), /definition changed/)
 assert.throws(() => new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms: getTransform}).toData(), /Unsupported/)
 assert.throws(() => new AbstractField(), /abstract/)
+// Source coordinates: the view's padded extent is the domain's known part
+// (domainParts, unclipped; see SurfaceBuilder): at() is unclipped() where
+// every constraint is ≤ 0, else null. Target coordinates have none.
+for (const [t, s] of [['EPSG:3035', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3035']]) {
+  const field = new DistortionField(get(t), get(s), {coordinate: 'source', transforms: getTransform})
+  assert.equal(typeof field.domainParts, 'function')
+  let outside = 0
+  for (let i = 0; i < 3000; i++) {
+    const p = point(field.extent), g = field.domainParts(p), u = field.unclipped(p)
+    if (g === null) { assert.equal(field.at(p), null); continue }
+    const clipped = g.some(x => x > 0)
+    if (clipped) outside++
+    assert.equal(field.at(p), clipped ? null : u, `${t}>${s}@source at ${p}`)
+  }
+  assert.ok(outside > 0, `${t}>${s}@source: some points beyond the view`)
+  assert.equal(new DistortionField(get(t), get(s), {transforms: getTransform}).domainParts, undefined)
+}
 console.log(report.join('\n'))
 console.log('DistortionField agrees with plain differences and ground stencils; its data rebuilds the same field')
