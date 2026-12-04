@@ -52,14 +52,13 @@ const LOOK_RATE = 1 / 8
 // too, or else the same measured evidence (see decide()).
 const TRUST_RATE = LOOK_RATE
 const UNTRUSTED_MARGIN = 2
-// Margins certified by linear programming (constants.md): to leading
-// (quartic) order, the worst field a leaf's checks admit, over the
-// configurations of finer neighbours on its sides.
+// Margins certified by linear programming (docs/bezier-surface-constants.md,
+// cited as §): to leading (quartic) order, the worst field a leaf's checks
+// admit, over the configurations of finer neighbours on its sides.
 // - The prediction: its surplus·rate times PRED_MARGIN within the
-//   tolerance, the spokes times SPOKE_MARGIN (constants.md §3.2: worst
-//   0.9999 τ over the 45 configurations with the parent's sides unsplit;
-//   without the margins 1.563 τ in the plain fan, up to 35 τ with finer
-//   neighbours). The surplus is the larger of the parent's fan's and its
+//   tolerance, the spokes times SPOKE_MARGIN (§3.2: worst 0.9999 τ over
+//   the 45 configurations with the parent's sides unsplit; without the
+//   margins 1.563 τ in the plain fan, up to 35 τ with finer neighbours). The surplus is the larger of the parent's fan's and its
 //   plain fan's (§3.1: a fan with a finer neighbour's vertex on a side
 //   leaves the surplus blind there; see plainPatches()).
 const PRED_MARGIN = 1.8
@@ -71,11 +70,15 @@ const VERTEX_MARGIN = 2.75
 // - The look-ahead on a fan whose side shared with a sibling carries a
 //   finer vertex (the sibling split): the 24 points miss errors the plain
 //   fan's would not (ρ up to 5.27 against 1.178): this margin, the interior
-//   always read, and the residual within the tolerance (§3.4).
+//   always read, and the residual within the tolerance (§3.4). Rule E (an
+//   untrusted leaf predicted to fail, measured: untrustedAccepted()) on such
+//   a fan takes it too in place of UNTRUSTED_MARGIN: its quartic part is
+//   then 0.994 τ at most over the 171 configurations, against 1.987 τ at
+//   UNTRUSTED_MARGIN (0.589 τ on every fan without the split; §3.6).
 const SPLIT_LOOK_MARGIN = 5.3
 // A clipped leaf has no uniform constant (a small piece is seen by no
-// check: constants.md §2, §7): it is accepted on its own certified bound
-// (clippedBound(), §8.1). Numerical floors of that computation, far below
+// check: §2, §7): it is accepted on its own certified bound (clippedBound(),
+// §8.1). Numerical floors of that computation, far below
 // anything it decides on:
 // - a group of rows measured 0 is bounded by this fraction of the
 //   tolerance (else its rows would weigh infinitely);
@@ -248,7 +251,7 @@ export class SurfaceBuilder {
     Object.assign(this, {field, tolerance, resolution, metric})
     this.extent = field.extent.slice()
     this.periodicX = !!field.periodicX
-    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0, sliver: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0, clipChecked: 0, clipFailed: 0, clipBlind: 0, sliverLeaves: 0, sliverSamples: 0}
+    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0, sliver: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0, clipChecked: 0, clipFailed: 0, clipBlind: 0, sliverLeaves: 0, sliverSamples: 0, clipNoisy: 0}
     // A plain metric in resolution units per grid unit: isotropic on the
     // grid, exact (powers of two for a power-of-two resolution).
     if (metric.plainPixels) {
@@ -610,7 +613,8 @@ export class SurfaceBuilder {
 
   /**
    * A clipped leaf's certified error (leading order: the field's quartic
-   * part q, 5 coefficients, cubics being exact; constants.md §8). Every
+   * part q, 5 coefficients, cubics being exact;
+   * docs/bezier-surface-constants.md §8). Every
    * error the leaf has measured is a linear function of q, row·q, bounded
    * by what its group measured: the surplus (the parent's pieces at the
    * leaf's data points), the residual and the spokes (its own pieces, at
@@ -628,8 +632,12 @@ export class SurfaceBuilder {
    * unequal bounds may fail the pivot test though they span: then c is
    * represented on the unit rows U = r/|r| (|c·q| ≤ Σ|μ_i|/|r_i|, another
    * exact representation). Nothing is tuned: geometry and measurements.
+   * Returns [K, N]: noise moving each measurement by B at most moves
+   * |c·q| by B·Σ|λ_i|/b_i (b_i the row's bound), N the largest of those
+   * sums (§8.4). `passes(K, N)` (an upper estimate of both, see below)
+   * returns early.
    */
-  clippedBound(own, parent, x, y, size, near, surplus, checks, stop = Infinity, passes = () => false) {
+  clippedBound(own, parent, x, y, size, near, surplus, checks, passes = () => false) {
     const floor = this.tolerance * BOUND_FLOOR, cx = x + size / 2, cy = y + size / 2
     const mono = (px, py) => { const u = (px - cx) / size, v = (py - cy) / size; return [u ** 4, u ** 3 * v, u * u * v * v, u * v ** 3, v ** 4] }
     const grad = (px, py) => {
@@ -656,12 +664,12 @@ export class SurfaceBuilder {
     }
     const pp = parent.patches, parentTriangles = []
     for (let i = 0; i < pp.length; i += STRIDE) parentTriangles.push([[pp[i], pp[i + 1]], [pp[i + 2], pp[i + 3]], [pp[i + 4], pp[i + 5]]])
-    const mine = fit(own.patches.map(({P}) => P)), theirs = fit(parentTriangles), rows = []
+    const mine = fit(own.patches.map(({P}) => P)), theirs = fit(parentTriangles), rows = [], weights = []
     const add = (px, py, fan, bound) => {
       const v = at(fan, px, py)
       if (!v) return
       const m = mono(px, py), r = m.map((mk, k) => (mk - v[k]) / Math.max(bound, floor))
-      if (Math.hypot(...r) * Math.max(bound, floor) > PIVOT) rows.push(r)
+      if (Math.hypot(...r) * Math.max(bound, floor) > PIVOT) rows.push(r), weights.push(Math.max(bound, floor))
     }
     for (const [qx, qy, f] of own.points) if (finite(f) && !near(qx, qy)) add(qx, qy, theirs, surplus)
     for (const [qx, qy] of checks.R) add(qx, qy, mine, checks.r / EDGE_PEAK)
@@ -717,22 +725,27 @@ export class SurfaceBuilder {
     if (!inv) {
       const U = rows.map(r => { const n = Math.hypot(...r); return r.map(t => t / n) })
       inv = invert([0, 1, 2, 3, 4].map(i => [0, 1, 2, 3, 4].map(j => U.reduce((s, r) => s + r[i] * r[j], 0))))
-      if (!inv) return Infinity
+      if (!inv) return [Infinity, 0]
       unitRows = true
     }
     // A (AᵀA)⁻¹, each row times its bound's weight (1 for the weighted rows).
     const W = rows.map(r => { const n = unitRows ? Math.hypot(...r) : 1; return [0, 1, 2, 3, 4].map(j => r.reduce((s, ri, i) => s + ri / n * inv[i][j], 0) / n) })
-    // The largest Σ_r |coef·W_r| over the Bernstein coefficients of each
-    // piece split in 16 (plain loops, in the same order of summation). The
-    // error on a piece is one quartic: its coefficients on a part are convex
-    // combinations of those on the piece, so Σ_k max|coef_k|·Σ_r |W_rk| over
-    // the pieces' own coefficients bounds it from above (ESTIMATE_SLACK
-    // covering the rounding): where that passes (`passes`), it is returned.
-    // Else a coefficient whose own such estimate cannot raise the largest
-    // so far is skipped; past `stop` the bound fails its test whatever it
-    // ends at (returned as is).
-    const nw = W.length, w5 = new Float64Array(5 * nw), spread = new Float64Array(5)
-    for (let r = 0; r < nw; r++) for (let k = 0; k < 5; k++) { w5[5 * r + k] = W[r][k]; spread[k] += Math.abs(W[r][k]) }
+    // K: the largest Σ_r |coef·W_r| over the Bernstein coefficients of
+    // each piece split in 16; N: the largest Σ_r |coef·W_r|/b_r (b_r the
+    // row's bound: what noise moving each measurement by B moves K by, per
+    // B). Plain loops, in the same order of summation. The error on a piece
+    // is one quartic: its coefficients on a part are convex combinations of
+    // those on the piece, so Σ_k max|coef_k|·Σ_r |W_rk| (and /b_r) over the
+    // pieces' own coefficients bound both from above (ESTIMATE_SLACK
+    // covering the rounding): where those pass (`passes`), they are
+    // returned. Else a coefficient whose own such estimates cannot raise
+    // either largest so far is skipped.
+    const nw = W.length, w5 = new Float64Array(5 * nw), spread = new Float64Array(5), spreadN = new Float64Array(5)
+    for (let r = 0; r < nw; r++) for (let k = 0; k < 5; k++) {
+      w5[5 * r + k] = W[r][k]
+      spread[k] += Math.abs(W[r][k])
+      spreadN[k] += Math.abs(W[r][k]) / weights[r]
+    }
     const {points, matrix} = bernstein4(), vals = new Float64Array(75), coef = new Float64Array(75), l = [0, 0, 0]
     // The coefficients (15 × 5, by row) of the error of piece P (its basis
     // patches cs) on its part T.
@@ -750,19 +763,21 @@ export class SurfaceBuilder {
         coef[5 * row + k5] = sum
       }
     }
-    let upper = 0
+    let upper = 0, upperN = 0
     for (const {P, cs} of mine) {
       coefficients(P, cs, P)
-      let estimate = 0
+      let estimate = 0, estimateN = 0
       for (let k5 = 0; k5 < 5; k5++) {
         let most = 0
         for (let row = 0; row < 15; row++) most = Math.max(most, Math.abs(coef[5 * row + k5]))
         estimate += most * spread[k5]
+        estimateN += most * spreadN[k5]
       }
       upper = Math.max(upper, estimate * ESTIMATE_SLACK)
+      upperN = Math.max(upperN, estimateN * ESTIMATE_SLACK)
     }
-    if (passes(upper)) return upper
-    let bound = 0
+    if (passes(upper, upperN)) return [upper, upperN]
+    let bound = 0, noise = 0
     for (const {P, cs} of mine) {
       let tris = [P.map(p => p.slice())]
       for (let level = 0; level < 2; level++) {
@@ -774,21 +789,27 @@ export class SurfaceBuilder {
       for (const T of tris) {
         coefficients(P, cs, T)
         for (let row = 0; row < 15; row++) {
-          let estimate = 0
-          for (let k5 = 0; k5 < 5; k5++) estimate += Math.abs(coef[5 * row + k5]) * spread[k5]
-          if (estimate * ESTIMATE_SLACK <= bound) continue
-          let total = 0
+          let estimate = 0, estimateN = 0
+          for (let k5 = 0; k5 < 5; k5++) {
+            const c = Math.abs(coef[5 * row + k5])
+            estimate += c * spread[k5]
+            estimateN += c * spreadN[k5]
+          }
+          if (estimate * ESTIMATE_SLACK <= bound && estimateN * ESTIMATE_SLACK <= noise) continue
+          let total = 0, totalN = 0
           for (let r = 0; r < nw; r++) {
             let dot = 0
             for (let k5 = 0; k5 < 5; k5++) dot += coef[5 * row + k5] * w5[5 * r + k5]
-            total += Math.abs(dot)
+            const d = Math.abs(dot)
+            total += d
+            totalN += d / weights[r]
           }
           if (total > bound) bound = total
+          if (totalN > noise) noise = totalN
         }
-        if (bound > stop) return bound
       }
     }
-    return bound
+    return [bound, noise]
   }
 
   // Whether a cell's field is rough: noise at its scale, which no
@@ -929,16 +950,25 @@ export class SurfaceBuilder {
     // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
     if (!failing && !within(predicted, 1 + rate, tol)) failing = true
     // Clipped by the boundary: its prediction certifies nothing uniformly (a
-    // small piece is seen by no check); accepted on its certified bound
-    // (its noise charged as a measurement's: c = 2).
+    // small piece is seen by no check); accepted on its certified bound K.
+    // Noise moves each measurement by B at most, so K by N·B, and the error
+    // between the points by B: charged (1 + N)·B (see clippedBound()).
+    // Where that charge alone fills the tolerance, no K passes, here or (as
+    // a rule) in its children, whose pieces are measured as noisily:
+    // noise-limited, not split.
     if (!failing && own.chords.length && !own.chords.some(c => c.jump) && !blind) {
       const R = [], SP = [], r = this.residual(own, parent, x, y, size, near, R), sp = this.spokes(own, x, y, size, near, SP)
-      const bound = this.clippedBound(own, parent, x, y, size, near, surplus, {R, r, SP, sp}, tol, v => surely(v, 2, tol))
+      const [bound, gain] = this.clippedBound(own, parent, x, y, size, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol))
       this.stats.clipChecked++
-      if (!within(bound, 2, tol)) {
+      if (!within(bound, 1 + gain, tol)) {
         failing = true
         this.stats.clipFailed++
         if (bound === Infinity) this.stats.clipBlind++
+        else if ((1 + gain) * B(noise()) >= tol) {
+          this.stats.clipNoisy++
+          this.flags[node] |= UNRESOLVED | NOISY
+          return false
+        }
       }
     }
     // The leaf's chords are predicted off by a quarter of their stray from
@@ -1137,7 +1167,8 @@ export class SurfaceBuilder {
   untrustedAccepted(own, parent, x, y, size, near, predicted, within, surplus) {
     const s = this.stats, before = s.evaluations, tol = this.tolerance
     if (this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, size, near) > tol) return false
-    const ok = this.untrustedWithin(own, x, y, size, within, surplus)
+    // (A fan split by its sibling: SPLIT_LOOK_MARGIN.)
+    const ok = this.untrustedWithin(own, x, y, size, within, surplus, this.innerSplit(own, x, y, size) ? SPLIT_LOOK_MARGIN : UNTRUSTED_MARGIN)
     if (ok) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
     return ok
   }
@@ -1146,8 +1177,8 @@ export class SurfaceBuilder {
   // within the limit: the smooth part's error up to UNTRUSTED_MARGIN times
   // what is measured, plus its roughness, UNTRUSTED_MARGIN + 1 times B
   // (`within`: decide()'s test).
-  untrustedWithin(own, x, y, size, within, surplus) {
-    return within(UNTRUSTED_MARGIN * this.measured(own, x, y, size, surplus), UNTRUSTED_MARGIN + 1, this.limit())
+  untrustedWithin(own, x, y, size, within, surplus, margin = UNTRUSTED_MARGIN) {
+    return within(margin * this.measured(own, x, y, size, surplus, margin), margin + 1, this.limit())
   }
 
   // Whether a side the leaf shares with a sibling carries a finer vertex
@@ -1186,12 +1217,13 @@ export class SurfaceBuilder {
   // one is undefined): their vertices, then their interior points unless the
   // vertices' error is within the limit with the margin doubled (8 points,
   // none inside the children's patches).
-  measured(own, x, y, size, surplus = 0) {
+  measured(own, x, y, size, surplus = 0, margin = UNTRUSTED_MARGIN) {
     const a = this.lookahead(own, x, y, size, false)
     if (a === null) return Infinity
     // (The vertices alone are blind to xy(x² − y²): not where their error
-    // fell LOOK_DROP below the surplus, constants.md §3.5.)
-    if (2 * UNTRUSTED_MARGIN * a <= this.limit() && !(a < LOOK_DROP * surplus)) return a
+    // fell LOOK_DROP below the surplus, docs/bezier-surface-constants.md
+    // §3.5.)
+    if (2 * margin * a <= this.limit() && !(a < LOOK_DROP * surplus)) return a
     const b = this.lookahead(own, x, y, size, true)
     return b === null ? Infinity : Math.max(a, b)
   }

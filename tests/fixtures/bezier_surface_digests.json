@@ -8,28 +8,28 @@
   "at": "d8f06040f3651883"
  },
  "bumps@0.01": {
-  "evaluations": 5744,
-  "at": "597d6ee94bb0d814"
+  "evaluations": 6100,
+  "at": "7859173f1fe4928b"
  },
  "bumps@0.003": {
-  "evaluations": 8080,
-  "at": "3b7e69a4e38a7319"
+  "evaluations": 8924,
+  "at": "2a17e7bbf2d6a9f3"
  },
  "logsing@0.01": {
-  "evaluations": 8272,
-  "at": "bcac88afb02778cf"
+  "evaluations": 8555,
+  "at": "d6c6ae2664be8701"
  },
  "logsing@0.003": {
-  "evaluations": 11588,
-  "at": "532d367e990cfae1"
+  "evaluations": 12777,
+  "at": "e267f259e14a3460"
  },
  "gridsing@0.01": {
-  "evaluations": 6980,
-  "at": "73e633c9ad9c2529"
+  "evaluations": 7308,
+  "at": "531e7b7e0e4b6286"
  },
  "gridsing@0.003": {
-  "evaluations": 9450,
-  "at": "202f635190c833e2"
+  "evaluations": 9668,
+  "at": "551cb601c21f13cd"
  },
  "holes@0.01": {
   "evaluations": 8544,
@@ -92,8 +92,8 @@
   "at": "47a4a70fbf54706c"
  },
  "kink@0.003": {
-  "evaluations": 12294,
-  "at": "3552200af317ac5f"
+  "evaluations": 12414,
+  "at": "a6489a19edbac753"
  },
  "infinity@0.01": {
   "evaluations": 2550,
