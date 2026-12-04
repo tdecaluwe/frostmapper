@@ -60,7 +60,7 @@ def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespe
 def connect(path=None):
   path = path or DB_PATH
   os.makedirs(os.path.dirname(path), exist_ok=True)
-  db = sqlite3.connect(path, timeout=60)
+  db = sqlite3.connect(path, timeout=60, check_same_thread=False)
   db.execute('PRAGMA journal_mode=WAL'); db.execute('PRAGMA synchronous=NORMAL')
   db.executescript(SCHEMA)
   return db

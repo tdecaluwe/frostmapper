@@ -10,8 +10,8 @@ into the SQLite log (logdb.py). See LOGGING.md.
 Builds: --tiers best,bal,fast = stats/settings wasm builds (STATS=1, OPT -O2 -flto) of the current source; their output is
 byte-identical to the dist build of the same flags (test_logleak.py). --wasm name=path adds any wasm (a dist module
 takes no settings). --native name=path adds the dev CLI (tiny/gen/tiny_cli.c, TINY env params, one process per encode).
-Settings: every wasm (build, settings) pair gets its own instance, configured once (tiny_effort does not reset photo / ief /
-iefc, so reconfiguring an instance would leak settings). Timed encodes run one at a time in one Node process, interleaved
+Settings: configs share a wasm instance only if they set exactly the same parameter names (tiny_effort does not reset photo / ief /
+iefc, so a config leaving one at its default must not follow one that set it; test_logleak.py). Timed encodes run one at a time in one Node process, interleaved
 across configs per tile and quality (order rotating each round); only decoding and scoring run in parallel.
 Re-running an identical (tile, build, settings, q, aq) is skipped unless --force.
 """

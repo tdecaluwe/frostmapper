@@ -5,8 +5,9 @@
    committed dist/*.wasm byte for byte (the stats hook and per-tool switches are compiled out).
 2. stats build = shipped output: the STATS=1 build of each tier, with no settings, writes the same AVIF bytes as the
    plain build of the same flags (for OPT -O2 and -O2 -flto).
-3. no config leak: in one logenc.mjs process, configs A, B, A (one instance each, interleaved) give identical bytes for
-   both A encodes, and the same bytes as a fresh process running only that config.
+3. no config leak: in one logenc.mjs process, configs A, B0..B3, A, B3..B0, A interleaved (B1-B3 set the same parameter
+   names and share one reconfigured instance; A and B0 have their own) give the same bytes as a fresh process running
+   only that config; for the best tier (no per-encode tiny_effort) and the balanced tier.
 4. (demonstration) reconfiguring ONE instance A -> B -> A does leak when B sets a parameter A leaves at its default
    (tiny_effort does not reset photo / ief / iefc): the reason logrun.py never reconfigures an instance.
 
@@ -70,16 +71,22 @@ def main():
       same = all(r[('plain', ti, q)] == r[('stats', ti, q)] for ti in range(len(tiles)) for q in qs)
       print(f'[2] {opt} {t}: stats build vs plain build, {len(tiles)} tiles x {len(qs)} q: {"identical" if same else "DIFFERENT"}'); ok &= same
   # 3. no leak across instances (A, B, A interleaved) and vs fresh processes
-  st = build(os.path.join(d, 's-bal.wasm'), 'bal', True, L.OPT)
-  cfgA = ''; cfgs = [('photo=1,ief=1,iefc=5', 'photo / ief / iefc'), (L.canon_settings(R.tool_settings(R.baselines('bal')['photo']))[0], 'photo baseline'),
-                     (L.canon_settings(R.tool_settings((0, 1, 0, 1, 0, 1, 1, 0)))[0], 'mixed tool vector')]
-  for cfgB, label in cfgs:
-    r = encode_all({'A1': (st, cfgA), 'B': (st, cfgB), 'A2': (st, cfgA)}, tiles, qs, ['A1', 'B', 'A2', 'A1', 'B', 'A2'])
-    fa = encode_all({'A': (st, cfgA)}, tiles, qs, ['A']); fb = encode_all({'B': (st, cfgB)}, tiles, qs, ['B'])
-    same = all(len(set(r[('A1', ti, q)] + r[('A2', ti, q)] + fa[('A', ti, q)])) == 1 and len(set(r[('B', ti, q)] + fb[('B', ti, q)])) == 1
-               for ti in range(len(tiles)) for q in qs)
-    differs = sum(r[('A1', ti, q)][0] != r[('B', ti, q)][0] for ti in range(len(tiles)) for q in qs)
-    print(f'[3] A=defaults, B={label}: A,B,A interleaved == fresh processes: {"yes" if same else "NO (LEAK)"}  (B differs from A on {differs}/{len(tiles) * len(qs)})'); ok &= same
+  for tier in ('best', 'bal'):   # best: no per-encode tiny_effort, so a shared instance relies on every name being overwritten
+    st = build(os.path.join(d, f's-{tier}.wasm'), tier, True, L.OPT)
+    cfgA = ''; cfgs = [('photo=1,ief=1,iefc=5', 'photo / ief / iefc'), (L.canon_settings(R.tool_settings(R.baselines(tier)['photo']))[0], 'photo baseline'),
+                       (L.canon_settings(R.tool_settings((0, 1, 0, 1, 0, 1, 1, 0)))[0], 'mixed tool vector'), (L.canon_settings(R.tool_settings(R.baselines(tier)['map']))[0], 'map baseline')]
+    jobs = {'A1': (st, cfgA), 'A2': (st, cfgA)}; order = ['A1']
+    for i, (c, _) in enumerate(cfgs): jobs[f'B{i}'] = (st, c); order.append(f'B{i}')
+    order += ['A2'] + order[::-1]
+    r = encode_all(jobs, tiles, qs, order)
+    fresh = {k: encode_all({k: v}, tiles, qs, [k]) for k, v in jobs.items() if k != 'A2'}
+    cells = [(ti, q) for ti in range(len(tiles)) for q in qs]
+    sameA = all(len(set(r[('A1', ti, q)] + r[('A2', ti, q)] + fresh['A1'][('A1', ti, q)])) == 1 for ti, q in cells)
+    print(f'[3] {tier}: A=defaults, A,B0..B3,A,B3..B0,A interleaved (B1-B3 share one reconfigured instance): A == fresh process: {"yes" if sameA else "NO (LEAK)"}'); ok &= sameA
+    for i, (c, label) in enumerate(cfgs):
+      k = f'B{i}'; same = all(len(set(r[(k, ti, q)] + fresh[k][(k, ti, q)])) == 1 for ti, q in cells)
+      differs = sum(r[('A1', ti, q)][0] != r[(k, ti, q)][0] for ti, q in cells)
+      print(f'[3] {tier}: B{i}={label}: interleaved == fresh process: {"yes" if same else "NO (LEAK)"}  (differs from A on {differs}/{len(cells)})'); ok &= same
   # 4. demonstration: reconfigure one instance
   js = r"""
 import fs from 'fs'
