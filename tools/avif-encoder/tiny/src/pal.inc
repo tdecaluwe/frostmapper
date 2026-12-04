@@ -358,9 +358,9 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 }
 // nearest-colour map into E.pm; returns the squared error
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
-static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
+static void pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
   WK(pal_fill_px, n * n);
-  int sse = 0, ch = 0;
+  int ch = 0;
   uint8_t nb[128]; int nd[128];
   int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
   if (fast) for (int u = 0; u < pnu; u++) {        // nearest colour once per distinct value
@@ -374,12 +374,12 @@ static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m)
   if (fast) {                                      // every pixel's colour was prepared by pal_prep: table lookups only
     for (int r = 0; r < n; r++) {
       uint8_t *row = &E.pm[uv][y + r][x]; const uint8_t *up = row - FW, *pi = pidx + r * n;
-      int bi = nb[pi[0]]; sse += nd[pi[0]]; row[0] = (uint8_t)bi;
-      if (r) for (int c = 1; c < n; c++) { int u = pi[c], v = nb[u]; sse += nd[u]; row[c] = (uint8_t)v; ch += (v != bi) & (v != up[c]); bi = v; }
-      else for (int c = 1; c < n; c++) { int u = pi[c]; sse += nd[u]; row[c] = nb[u]; }
+      int bi = nb[pi[0]]; row[0] = (uint8_t)bi;
+      if (r) for (int c = 1; c < n; c++) { int v = nb[pi[c]]; row[c] = (uint8_t)v; ch += (v != bi) & (v != up[c]); bi = v; }
+      else for (int c = 1; c < n; c++) row[c] = nb[pi[c]];
     }
     pal_est = ch * 1.0f + n * n * 0.03f;
-    return sse;
+    return;
   }
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;
@@ -391,11 +391,10 @@ static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m)
         if (d < bd) { bd = d; bi = q; }
       }
     }
-    E.pm[uv][y + r][x + c] = (uint8_t)bi; sse += bd;
+    E.pm[uv][y + r][x + c] = (uint8_t)bi;
     if ((c && bi != E.pm[uv][y + r][x + c - 1]) && (r && bi != E.pm[uv][y + r - 1][x + c])) ch++;
   }
   pal_est = ch * 1.0f + n * n * 0.03f;
-  return sse;
 }
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, uint8_t *pred) {
   const uint8_t *col = b->pc + plane * 8;

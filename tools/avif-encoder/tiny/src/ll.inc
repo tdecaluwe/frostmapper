@@ -78,7 +78,9 @@ static float eval_ll(int x, int y, int lvl) {
       if (k == 0 && nu == 1) { int v = pu[0][0]; if (v < 255) { cols[0] = (uint8_t)v; cols[1] = (uint8_t)(v + 1); } else { cols[0] = 254; cols[1] = 255; } m = 2; }
       else m = pal_build(0, k, cols);
       if (!m) continue;
-      int sse = pal_map_fill(0, x, y, n, cols, m);
+      pal_map_fill(0, x, y, n, cols, m);
+      int sse = 0;   // nonzero: the palette leaves a residual
+      for (int r = 0; r < n && !sse; r++) for (int c = 0; c < n; c++) if (cols[E.pm[0][y + r][x + c]] != E.src[0][y + r][x + c]) { sse = 1; break; }
       blk_t t = {0}; t.lvl = (uint8_t)lvl; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); t.ymode = DC_PRED; t.skip = sse == 0;
       int mb = mode_bits(x, y, n, &t), bits = 0, lim = bestJ < 1e29f ? (int)(bestJ * 256 / E.lambda) + 1 : 1 << 30;   // stop once worse than the best
       if (sse && mb < lim) {
