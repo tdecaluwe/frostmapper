@@ -215,11 +215,37 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
                         int ymode, int allow_idtx, int skip_ctx) {
   int lg = ilog2(n);
   float res[32 * 32];
-  int ei = 0, mri = 0;                              // integer energy / peak of the residual (exact; used below when the float sum would not round)
+  int ei = 0, mri = 0;  // Integer residual energy and peak preserve the scalar rounding below.
+#ifdef __wasm_simd128__
+  v128_t energy = wasm_i32x4_splat(0);
+  v128_t peak = wasm_i16x8_splat(0);
+  for (int r = 0; r < n; r++) {
+    const uint8_t *src = &E.src[p][y + r][x];
+    const uint8_t *pr = pred + r * n;
+    float *row = res + r * n;
+    for (int c = 0; c < n; c += 8) {
+      v128_t a = n == 4 ? wasm_v128_load32_zero(src + c) : wasm_v128_load64_zero(src + c);
+      v128_t b = n == 4 ? wasm_v128_load32_zero(pr + c) : wasm_v128_load64_zero(pr + c);
+      v128_t d = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(a), wasm_u16x8_extend_low_u8x16(b));
+      energy = wasm_i32x4_add(energy, wasm_i32x4_dot_i16x8(d, d));
+      peak = wasm_i16x8_max(peak, wasm_i16x8_abs(d));
+      wasm_v128_store(row + c, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(d)));
+      if (n != 4)
+        wasm_v128_store(row + c + 4, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(d)));
+    }
+  }
+  int32_t lanes[4];
+  int16_t peaks[8];
+  wasm_v128_store(lanes, energy);
+  wasm_v128_store(peaks, peak);
+  for (int i = 0; i < 4; i++) ei += lanes[i];
+  for (int i = 0; i < 8; i++) if (peaks[i] > mri) mri = peaks[i];
+#else
   for (int r = 0; r < n; r++) {
     const uint8_t *sp = &E.src[p][y + r][x];
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
+#endif
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
   int types[5], ntypes = 0;
@@ -335,6 +361,32 @@ static void cfl_ac(int x, int y, int n, int *ac) {
   int avg = (sum + (n * n >> 1)) >> (2 * ilog2(n));
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) ac[r * n + c] = (E.rec[0][y + r][x + c] << 3) - avg;
 }
+// Compare a candidate prediction against the source without changing reconstruction.
+static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
+#ifdef __wasm_simd128__
+  v128_t sum = wasm_i32x4_splat(0);
+  for (int r = 0; r < n; r++) {
+    const uint8_t *src = &E.src[p][y + r][x];
+    const uint8_t *row = pred + r * n;
+    for (int c = 0; c < n; c += 8) {
+      v128_t a = n == 4 ? wasm_v128_load32_zero(src + c) : wasm_v128_load64_zero(src + c);
+      v128_t b = n == 4 ? wasm_v128_load32_zero(row + c) : wasm_v128_load64_zero(row + c);
+      v128_t d = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(a), wasm_u16x8_extend_low_u8x16(b));
+      sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(d, d));
+    }
+  }
+  return wasm_i32x4_extract_lane(sum, 0) + wasm_i32x4_extract_lane(sum, 1) +
+         wasm_i32x4_extract_lane(sum, 2) + wasm_i32x4_extract_lane(sum, 3);
+#else
+  int sum = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int d = E.src[p][y + r][x + c] - pred[r * n + c];
+    sum += d * d;
+  }
+  return sum;
+#endif
+}
+
 static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t *dst) {
   for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
 }
@@ -349,13 +401,52 @@ static void tx_depth_sym(sink_t *k, uint8_t (*txw)[MI], int x, int y, int n, int
   int ctx = (y > 0 && txw[(y >> 2) - 1][x >> 2] >= n) + (x > 0 && txw[y >> 2][(x >> 2) - 1] >= n);
   S(k, E.mc.tx_size[cat][ctx], depth, cat ? 3 : 2);
 }
+#ifdef __wasm_simd128__
+static inline v128_t sad_pairs(v128_t a, v128_t b) {
+  v128_t diff = wasm_i8x16_sub(wasm_u8x16_max(a, b), wasm_u8x16_min(a, b));
+  return wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(diff));
+}
+#endif
+
+static int sad_pred(int x, int y, int n, const uint8_t *pred) {
+#ifdef __wasm_simd128__
+  const uint8_t *src = (const uint8_t *)&E.src[0] + y * FW + x;
+  v128_t sums = wasm_i32x4_splat(0);
+  if (n == 4) {
+    v128_t rows = wasm_v128_load32_zero(src);
+    rows = wasm_v128_load32_lane(src + FW, rows, 1);
+    rows = wasm_v128_load32_lane(src + 2 * FW, rows, 2);
+    rows = wasm_v128_load32_lane(src + 3 * FW, rows, 3);
+    sums = sad_pairs(rows, wasm_v128_load(pred));
+  } else if (n == 8) {
+    for (int r = 0; r < 8; r += 2) {
+      v128_t rows = wasm_v128_load64_zero(src + r * FW);
+      rows = wasm_v128_load64_lane(src + (r + 1) * FW, rows, 1);
+      sums = wasm_i32x4_add(sums, sad_pairs(rows, wasm_v128_load(pred + r * 8)));
+    }
+  } else {
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c += 16) {
+      v128_t a = wasm_v128_load(&E.src[0][y + r][x + c]);
+      v128_t b = wasm_v128_load(pred + r * n + c);
+      sums = wasm_i32x4_add(sums, sad_pairs(a, b));
+    }
+  }
+  return wasm_i32x4_extract_lane(sums, 0) + wasm_i32x4_extract_lane(sums, 1) +
+         wasm_i32x4_extract_lane(sums, 2) + wasm_i32x4_extract_lane(sums, 3);
+#else
+  int s = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) s += abs(E.src[0][y + r][x + c] - pred[r * n + c]);
+  return s;
+#endif
+}
+
 // SAD of the four 4x4 predictions of an 8x8 block from edge samples gathered once (open loop).
 static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
   int s = 0;
   for (int i = 0; i < 4; i++) {
     uint8_t p4[16]; int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
     predict_e(&e4[i], 4, m, a, p4);
-    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) s += abs(E.src[0][sy + r][sx + c] - p4[r * 4 + c]);
+    s += sad_pred(sx, sy, 4, p4);
   }
   return s;
 }
@@ -389,11 +480,6 @@ static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = txw; }
 }
 
-static int sad_pred(int x, int y, int n, const uint8_t *pred) {
-  int s = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) s += abs(E.src[0][y + r][x + c] - pred[r * n + c]);
-  return s;
-}
 
 static void dc64(int x, int y) {
   for (int p = 1; p < 3; p++) for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
@@ -567,6 +653,7 @@ static float eval_leaf(int x, int y, int lvl) {
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
   uint8_t rec_dc[2][64 * 64];
   float J_dc = 0; edges_t edc[2];
+  uint8_t pred_dc[2][32 * 32];
   static int16_t lev64c[2][4][1024]; int eob64c[2][4] = {{0}};
   if (n == 64) {
     for (int p = 1; p < 3; p++) {
@@ -581,9 +668,10 @@ static float eval_leaf(int x, int y, int lvl) {
   } else {
     for (int p = 1; p < 3; p++) {
       get_edges(p, x, y, n, &edc[p - 1]);
-      predict_e(&edc[p - 1], n, DC_PRED, 0, pred);
-      g_nowr = 1; J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
-      recon_to(rec_dc[p - 1], lg, pred, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
+      uint8_t *dc = pred_dc[p - 1];
+      predict_e(&edc[p - 1], n, DC_PRED, 0, dc);
+      g_nowr = 1; J_dc += code_plane(p, x, y, n, dc, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+      recon_to(rec_dc[p - 1], lg, dc, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
     }
   }
   float J_cfl = 1e30f;
@@ -593,7 +681,7 @@ static float eval_leaf(int x, int y, int lvl) {
     J_cfl = 0;
     uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
     for (int p = 1; p < 3; p++) {
-      uint8_t dc[32 * 32]; predict_e(&edc[p - 1], n, DC_PRED, 0, dc);
+      const uint8_t *dc = pred_dc[p - 1];
       int bestA = 0, bestS = 1 << 30;
       long sxy = 0, sxx = 0, s0 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
@@ -601,20 +689,21 @@ static float eval_leaf(int x, int y, int lvl) {
       est = clampi(est, -16, 16);
       for (int a = clampi(est - 1, -16, 16); a <= clampi(est + 1, -16, 16); a++) {
         uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, a, pp);
-        int s = 0;
-        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pp[r * n + c]; s += d * d; }
+        int s = prediction_sse(p, x, y, n, pp);
         if (s < bestS) { bestS = s; bestA = a; }
       }
       alpha_sel[p - 1] = bestA; s_dc += s0; s_cfl += bestS;
       cfl_pred(dc, ac, n, bestA, ppx[p - 1]);
     }
-    if (s_cfl * 100 > s_dc * P.cg) { J_cfl = 1e30f; alpha_sel[0] = alpha_sel[1] = 0; }
-    else for (int p = 1; p < 3; p++) {
-      g_nowr = 1; J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7); g_nowr = 0;
-      recon_to(rec_cfl[p - 1], lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
-    }
-    if (alpha_sel[0] == 0 && alpha_sel[1] == 0) J_cfl = 1e30f;   // joint sign (0,0) is invalid
-    else {
+    if (s_cfl * 100 > s_dc * P.cg || (!alpha_sel[0] && !alpha_sel[1])) {
+      J_cfl = 1e30f;  // Joint sign (0,0) is invalid and needs no transform evaluation.
+    } else {
+      for (int p = 1; p < 3; p++) {
+        g_nowr = 1;
+        J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
+        g_nowr = 0;
+        recon_to(rec_cfl[p - 1], lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
+      }
       int su = alpha_sel[0] == 0 ? 0 : alpha_sel[0] < 0 ? 1 : 2, sv = alpha_sel[1] == 0 ? 0 : alpha_sel[1] < 0 ? 1 : 2;
       cfl_js = su * 3 + sv - 1;
       cfl_idx = ((abs(alpha_sel[0]) ? abs(alpha_sel[0]) - 1 : 0) << 4) | (abs(alpha_sel[1]) ? abs(alpha_sel[1]) - 1 : 0);
@@ -631,7 +720,7 @@ static float eval_leaf(int x, int y, int lvl) {
   int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
   if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
     long bs = 0;
-    for (int p = 1; p < 3; p++) { predict_e(&edc[p - 1], n, DC_PRED, 0, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; bs += d * d; } }
+    for (int p = 1; p < 3; p++) bs += prediction_sse(p, x, y, n, pred_dc[p - 1]);
     long bs_dc = bs;
     // worth an RD evaluation only when a candidate cuts the DC prediction error to g_uvr of it, and the DC error is at least
     // g_uve per pixel (thresholds from logged candidates: see RESULTS.md)
@@ -645,7 +734,10 @@ static float eval_leaf(int x, int y, int lvl) {
       if (ci == 2 && (!is_directional(m) || m == V_PRED || m == H_PRED)) break;
       for (int a = ci < 2 ? -3 : b->ad; a <= (ci < 2 ? 3 : b->ad); a++) {
         long s2 = 0;
-        for (int p = 1; p < 3 && s2 < bs; p++) { predict_e(&edc[p - 1], n, m, a, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; s2 += d * d; } }
+        for (int p = 1; p < 3 && s2 < bs; p++) {
+          predict_e(&edc[p - 1], n, m, a, pred);
+          s2 += prediction_sse(p, x, y, n, pred);
+        }
         if (s2 < bs) { bs = s2; bm = m; ba = a; }
       }
     }

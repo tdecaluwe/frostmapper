@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
 //   const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'})
-//   worker.postMessage({type: 'init', wasm: urlOrModuleOrBytes})  // optional, async
+//   worker.postMessage({type: 'init', variant: 'tiny-balanced', wasm: urlOrModuleOrBytes})  // optional, async
 //   worker.postMessage({id, type: 'encode', rgba /* ArrayBuffer */, preset: 'kartverket',
 //                       originalBytes: 37000}, [rgba])
 //   -> {id, avif: ArrayBuffer | null, ms}        null = "keep the original file"
@@ -13,17 +13,24 @@ import {createEncoder} from './fmavif.js'
 import {PRESETS} from './presets.js'
 
 let encoder
-const ready = wasm => encoder ??= createEncoder(wasm)
+function ready({wasm, variant}) {
+  encoder ??= createEncoder(wasm, {variant}).catch(error => {
+    encoder = undefined
+    throw error
+  })
+  return encoder
+}
 
 self.onmessage = async ({data}) => {
-  const {id, type} = data
+  const {id, type} = data ?? {}
   try {
     if (type === 'init') {
-      await ready(data.wasm)
+      await ready(data)
       self.postMessage({id, ready: true})
       return
     }
-    const enc = await ready(data.wasm)
+    if (type !== 'encode') throw new Error(`fmavif: unknown worker message "${type}"`)
+    const enc = await ready(data)
     const options = {...(PRESETS[data.preset] ?? PRESETS.default), ...data.options,
       originalBytes: data.originalBytes ?? 0}
     const t0 = performance.now()

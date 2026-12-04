@@ -11,4 +11,4 @@ clang --target=wasm32 ${OPT:--O2} -ffreestanding -fno-builtin-malloc -fno-builti
   -Wl,--initial-memory=8388608 -Wl,--max-memory=67108864 -Wl,-z,stack-size=1048576 -Wl,--stack-first -Wl,--gc-sections -Wl,--strip-all \
   $EXTRA -I src/fs -I src src/av1.c src/tavif.c src/wasm_api.c -o "$OUT"
 ls -l "$OUT"
-gzip -9c "$OUT" | wc -c | xargs echo "gzip bytes:"
+gzip -9cn "$OUT" | wc -c | xargs echo "gzip bytes:"

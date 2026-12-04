@@ -189,29 +189,34 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
   size_t np = (size_t)w * h;
   int opaque = 1;
   for (size_t i = 0; i < np; i++) if (rgba[4 * i + 3] != 255) { opaque = 0; break; }
-  uint8_t *rgb = malloc(np * 3);
-  if (!rgb) return -1;
-  uint8_t *rgba2 = malloc(np * 4);
-  if (!rgba2) { free(rgb); return -1; }
-  if (opaque) memcpy(rgba2, rgba, np * 4);
-  else {
+  uint8_t *rgba2 = NULL;
+  if (!opaque) {
+    uint8_t *rgb = malloc(np * 3);
+    if (!rgb) return -1;
+    rgba2 = malloc(np * 4);
+    if (!rgba2) { free(rgb); return -1; }
     fill_transparent(rgb, rgba, w, h);
-    for (size_t i = 0; i < np; i++) { const uint8_t *s = rgba[4 * i + 3] ? rgba + 4 * i : rgb + 3 * i; memcpy(rgba2 + 4 * i, s, 3); rgba2[4 * i + 3] = 255; }
+    for (size_t i = 0; i < np; i++) {
+      const uint8_t *s = rgba[4 * i + 3] ? rgba + 4 * i : rgb + 3 * i;
+      memcpy(rgba2 + 4 * i, s, 3);
+      rgba2[4 * i + 3] = 255;
+    }
+    free(rgb);
   }
-  free(rgb);
   long result = -1;
   av1_payload color = {0}, alpha = {0};
-  uint8_t *obus = 0; long n = tiny_encode_rgba(rgba2, quality, &obus);
+  uint8_t *obus = NULL;
+  long n = tiny_encode_rgba(opaque ? rgba : rgba2, quality, &obus);
   free(rgba2);
   if (n <= 0) goto done;
-  put(&color.data, obus, n); free(obus);
+  color.data.d = obus; color.data.n = n;
   color.profile = 1; color.level = 0; color.tier = 0;
   if (!opaque) {
     uint8_t *pl = tiny_plane(0);
     for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
     n = tiny_encode(1, alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality, &obus);
     if (n <= 0) goto done;
-    put(&alpha.data, obus, n); free(obus);
+    alpha.data.d = obus; alpha.data.n = n;
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
   }
   buf f = {0};

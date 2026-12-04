@@ -225,7 +225,13 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 long tiny_encode(int alpha, int quality, uint8_t **out) {
-  init_costs(); init_transforms(); init_iscan();
+  static int tables_ready;
+  if (!tables_ready) {
+    init_costs();
+    init_transforms();
+    init_iscan();
+    tables_ready = 1;
+  }
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
   E.mono = alpha; E.lossless = alpha && quality >= 100;

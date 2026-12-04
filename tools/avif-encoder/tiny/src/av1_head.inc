@@ -8,6 +8,9 @@
 #include "av1.h"
 #include "txfm_shim.h"
 #include "txfm1d.inc"
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 // ---------------------------------------------------------------- bit writer / range coder
 typedef struct { uint8_t *buf; size_t n, cap; } bytes_t;
