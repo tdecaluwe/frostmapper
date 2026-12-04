@@ -142,6 +142,7 @@ def main():
   ap.add_argument('--db', default=L.DB_PATH); ap.add_argument('--cap-mb', type=float, default=500); ap.add_argument('--min-free-gb', type=float, default=3)
   ap.add_argument('--rate', type=float, default=1.5); ap.add_argument('--per-host', type=int, default=2); ap.add_argument('--max-errors', type=int, default=10)
   ap.add_argument('--providers'); ap.add_argument('--max', type=int); ap.add_argument('--refetch', nargs='*')
+  ap.add_argument('--only', choices=['all', 'a', 'bc'], default='all', help="a: tiles in phase a only; bc: tiles in phase b or c")
   a = ap.parse_args()
   os.makedirs(BUFFER, exist_ok=True); SERVICES.update(L.services())
   db = L.connect(a.db); db.execute(HOST_SCHEMA); db.commit(); dblock = threading.Lock()
@@ -177,7 +178,7 @@ def main():
     flush_hosts(); return
 
   q = collections.deque(); qlock = threading.Lock(); stop = threading.Event(); n_done = collections.Counter()
-  where = "status='planned'" + (" AND provider IN (%s)" % ','.join(f"'{p}'" for p in a.providers.split(',')) if a.providers else '')
+  where = "status='planned'" + {'all': '', 'a': " AND subsets='a'", 'bc': " AND subsets!='a'"}[a.only] + (" AND provider IN (%s)" % ','.join(f"'{p}'" for p in a.providers.split(',')) if a.providers else '')
   todo = [dict(zip(cols, r)) for r in db.execute(f'SELECT {",".join(cols)} FROM plan WHERE {where} ORDER BY seq')]
   if a.max: todo = todo[:a.max]
   print(f'{len(todo)} tiles to fetch; buffer {buffer_bytes() / 1e6:.0f} MB, free {free_gb(BUFFER):.1f} GB', file=sys.stderr, flush=True)

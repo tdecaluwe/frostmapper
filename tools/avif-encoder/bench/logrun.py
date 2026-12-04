@@ -169,7 +169,7 @@ def main():
   ap.add_argument('--force', action='store_true')
   ap.add_argument('--note', default='')
   ap.add_argument('--max-tiles', type=int)
-  ap.add_argument('--chunk', type=int, default=25, help='tiles between checks for other benchmarks')
+  ap.add_argument('--chunk', type=int, default=1, help='tiles between checks for other benchmarks (a /proc scan, a few ms)')
   ap.add_argument('--no-wait', action='store_true', help='do not wait for other benchmarks')
   ap.add_argument('--poll', type=int, default=180)
   ap.add_argument('--follow', action='store_true', help='stream: keep waiting for fetched tiles until the plan is done')
@@ -323,9 +323,11 @@ def main():
     else:
       i = 0
       while True:
-        rows = db.execute("SELECT key, tile_id, subsets, block FROM plan WHERE status='fetched' ORDER BY seq LIMIT 50").fetchall()
+        # only tiles whose every phase is in --phases (the bytes are deleted afterwards, so a tile is never half-done)
+        ok_sets = [s for s in ('a', 'a,b', 'a,b,c') if set(s.split(',')) <= set(phases or 'abc')]
+        rows = db.execute("SELECT key, tile_id, subsets, block FROM plan WHERE status='fetched' AND subsets IN (%s) ORDER BY seq LIMIT 50" % ','.join('?' * len(ok_sets)), ok_sets).fetchall()
         if not rows:
-          left = db.execute("SELECT COUNT(*) FROM plan WHERE status IN ('planned', 'fetching')").fetchone()[0]
+          left = db.execute("SELECT COUNT(*) FROM plan WHERE status IN ('planned', 'fetching') AND subsets IN (%s)" % ','.join('?' * len(ok_sets)), ok_sets).fetchone()[0]
           if not a.follow or not left: break
           status('waiting for fetcher'); drain(block=False); time.sleep(20); continue
         for key, tid, subsets, _ in rows:
