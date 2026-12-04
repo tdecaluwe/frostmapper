@@ -13,6 +13,7 @@ typedef struct {
   uint8_t txsp, tt4[4];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
   int16_t eob4[4];                     //   and eobs (raster = morton order)
   int16_t eob[3];
+  uint8_t fi;                          // filter intra mode + 1 (lossless 4x4 DC blocks), 0 = none
 } blk_t;
 
 typedef struct {
@@ -22,6 +23,7 @@ typedef struct {
   blk_t bl[5][MI * MI];                 // block record per level (4<<lvl pixels), index (y/s)*(FW/s)+(x/s)
   uint8_t split[5][MI * MI];            // partition decision at level
   ModeCtx mc; CoefCtx cc;
+  cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   int qidx, dcq, acq;
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
@@ -60,7 +62,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;

@@ -131,11 +131,12 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief = 2, g_iefc = 11000, g_ief_on;
+static int g_fi = 0, g_fion;   // filter intra: allowed in lossless (alpha) frames (experimental, off); on in this frame
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
-  bits(&b, 0, 1); bits(&b, 0, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
+  bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, 0, 1);                                           // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)

@@ -540,6 +540,12 @@ static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
 }
 static const uint8_t txb_skip_ctx4[5][5] = {{1, 2, 2, 2, 3}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {3, 5, 5, 5, 6}};
 
+// filter_intra_mode_info (after palette_mode_info): blocks up to 32x32 with DC_PRED and no luma palette, when enabled
+static void fi_syntax(sink_t *k, int n, const blk_t *t) {
+  if (!g_fion || t->ymode != DC_PRED || t->pn[0] || n > 32) return;
+  S(k, E.fi_cdf[n == 4 ? 0 : n == 8 ? 1 : n == 16 ? 2 : 3], t->fi ? 1 : 0, 2);
+  if (t->fi) S(k, E.fim_cdf, t->fi - 1, 5);
+}
 // Mode-info bits for a leaf (decision pass, uses the CDF state at superblock start and neighbour modes).
 static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
   sink_t k = {0, 0};
@@ -559,6 +565,7 @@ static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_co
   }
   if (!E.mono && n >= 8 && is_directional(t->uvmode)) S(&k, E.mc.angle_delta[t->uvmode - 1], t->uad + 3, 7);
   pal_info(&k, mi_lvl, x, y, n, t);
+  fi_syntax(&k, n, t);
   if (luma_map_cost < 0) pal_map(&k, 0, x, y, n, t->pn[0]);
   else k.cost += luma_map_cost;
   pal_map(&k, 1, x, y, n, t->pn[1]);

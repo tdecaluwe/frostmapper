@@ -131,11 +131,12 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief = 2, g_iefc = 11000, g_ief_on;
+static int g_fi = 0, g_fion;   // filter intra: allowed in lossless (alpha) frames (experimental, off); on in this frame
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
-  bits(&b, 0, 1); bits(&b, 0, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
+  bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, 0, 1);                                           // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
@@ -190,6 +191,7 @@ typedef struct {
   uint8_t txsp, tt4[4];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
   int16_t eob4[4];                     //   and eobs (raster = morton order)
   int16_t eob[3];
+  uint8_t fi;                          // filter intra mode + 1 (lossless 4x4 DC blocks), 0 = none
 } blk_t;
 
 typedef struct {
@@ -199,6 +201,7 @@ typedef struct {
   blk_t bl[5][MI * MI];                 // block record per level (4<<lvl pixels), index (y/s)*(FW/s)+(x/s)
   uint8_t split[5][MI * MI];            // partition decision at level
   ModeCtx mc; CoefCtx cc;
+  cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   int qidx, dcq, acq;
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
@@ -237,7 +240,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
@@ -1945,6 +1948,12 @@ static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
 }
 static const uint8_t txb_skip_ctx4[5][5] = {{1, 2, 2, 2, 3}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {3, 5, 5, 5, 6}};
 
+// filter_intra_mode_info (after palette_mode_info): blocks up to 32x32 with DC_PRED and no luma palette, when enabled
+static void fi_syntax(sink_t *k, int n, const blk_t *t) {
+  if (!g_fion || t->ymode != DC_PRED || t->pn[0] || n > 32) return;
+  S(k, E.fi_cdf[n == 4 ? 0 : n == 8 ? 1 : n == 16 ? 2 : 3], t->fi ? 1 : 0, 2);
+  if (t->fi) S(k, E.fim_cdf, t->fi - 1, 5);
+}
 // Mode-info bits for a leaf (decision pass, uses the CDF state at superblock start and neighbour modes).
 static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
   sink_t k = {0, 0};
@@ -1964,6 +1973,7 @@ static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_co
   }
   if (!E.mono && n >= 8 && is_directional(t->uvmode)) S(&k, E.mc.angle_delta[t->uvmode - 1], t->uad + 3, 7);
   pal_info(&k, mi_lvl, x, y, n, t);
+  fi_syntax(&k, n, t);
   if (luma_map_cost < 0) pal_map(&k, 0, x, y, n, t->pn[0]);
   else k.cost += luma_map_cost;
   pal_map(&k, 1, x, y, n, t->pn[1]);
@@ -2352,6 +2362,27 @@ static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster 
   }
 }
 
+// Filter intra prediction of a 4x4 block (spec 7.11.2.3): two 4x2 patches per row pair, each pixel a 7-tap filter of
+// the patch's top-left, four above and two left neighbours (libaom av1_filter_intra_taps).
+static const int8_t fi_taps[5][8][7] = {
+  {{-6, 10, 0, 0, 0, 12, 0}, {-5, 2, 10, 0, 0, 9, 0}, {-3, 1, 1, 10, 0, 7, 0}, {-3, 1, 1, 2, 10, 5, 0}, {-4, 6, 0, 0, 0, 2, 12}, {-3, 2, 6, 0, 0, 2, 9}, {-3, 2, 2, 6, 0, 2, 7}, {-3, 1, 2, 2, 6, 3, 5}},
+  {{-10, 16, 0, 0, 0, 10, 0}, {-6, 0, 16, 0, 0, 6, 0}, {-4, 0, 0, 16, 0, 4, 0}, {-2, 0, 0, 0, 16, 2, 0}, {-10, 16, 0, 0, 0, 0, 10}, {-6, 0, 16, 0, 0, 0, 6}, {-4, 0, 0, 16, 0, 0, 4}, {-2, 0, 0, 0, 16, 0, 2}},
+  {{-8, 8, 0, 0, 0, 16, 0}, {-8, 0, 8, 0, 0, 16, 0}, {-8, 0, 0, 8, 0, 16, 0}, {-8, 0, 0, 0, 8, 16, 0}, {-4, 4, 0, 0, 0, 0, 16}, {-4, 0, 4, 0, 0, 0, 16}, {-4, 0, 0, 4, 0, 0, 16}, {-4, 0, 0, 0, 4, 0, 16}},
+  {{-2, 8, 0, 0, 0, 10, 0}, {-1, 3, 8, 0, 0, 6, 0}, {-1, 2, 3, 8, 0, 4, 0}, {0, 1, 2, 3, 8, 2, 0}, {-1, 4, 0, 0, 0, 3, 10}, {-1, 3, 4, 0, 0, 4, 6}, {-1, 2, 3, 4, 0, 4, 4}, {-1, 2, 2, 3, 4, 3, 3}},
+  {{-12, 14, 0, 0, 0, 14, 0}, {-10, 0, 14, 0, 0, 12, 0}, {-9, 0, 0, 14, 0, 11, 0}, {-8, 0, 0, 0, 14, 10, 0}, {-10, 12, 0, 0, 0, 0, 14}, {-9, 1, 12, 0, 0, 0, 12}, {-8, 0, 0, 12, 0, 1, 11}, {-7, 0, 0, 1, 12, 1, 9}}};
+static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
+  for (int i2 = 0; i2 < 2; i2++) {
+    int p[7];
+    for (int i = 0; i < 5; i++) p[i] = i2 == 0 ? ed->above[i] : i == 0 ? ed->left[i2 * 2] : dst[(i2 * 2 - 1) * 4 + i - 1];
+    for (int i = 5; i < 7; i++) p[i] = ed->left[1 + i2 * 2 + i - 5];
+    for (int i4 = 0; i4 < 8; i4++) {
+      int s = 0; for (int i = 0; i < 7; i++) s += fi_taps[fm][i4][i] * p[i];
+      s = s >= 0 ? (s + 8) >> 4 : -((-s + 8) >> 4);
+      dst[(i2 * 2 + (i4 >> 2)) * 4 + (i4 & 3)] = (uint8_t)(s < 0 ? 0 : s > 255 ? 255 : s);
+    }
+  }
+}
+
 // Leaf evaluation for the lossless frame: 4x4 blocks code the exact residual, larger blocks only exist as
 // exact palettes (<= 8 distinct values, zero residual). Returns J = lambda * bits (distortion is zero).
 static float eval_ll(int x, int y, int lvl) {
@@ -2419,28 +2450,29 @@ static float eval_ll(int x, int y, int lvl) {
   // 4x4 intra: all 13 modes. With g_llt > 0 only the g_llt modes with the smallest estimate (mode bits + ~2 bits per
   // significant level bit) are costed exactly.
   float bestJ = 1e30f; uint8_t pred[16]; edges_t ed; get_edges(0, x, y, 4, &ed);
-  int16_t levs[13][16]; int est[13], mb[13], ord[13], nm = 13;
-  for (int m = 0; m < 13; m++) {
-    predict_e(&ed, 4, m, 0, pred);
+  int16_t levs[18][16]; int est[18], mb[18], ord[18], nc = g_fion ? 18 : 13, nm = nc;   // 13..17: DC_PRED with filter intra mode 0..4
+  for (int m = 0; m < nc; m++) {
+    if (m < 13) predict_e(&ed, 4, m, 0, pred); else fi_pred(&ed, m - 13, pred);
     int res[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
     fwht4(res, levs[m]);
-    blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
+    blk_t t = {0}; t.ymode = (uint8_t)(m < 13 ? m : DC_PRED); t.fi = (uint8_t)(m < 13 ? 0 : m - 12); t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
     int e = 0; for (int c = 0; c < 16; c++) { int v = levs[m][c] < 0 ? -levs[m][c] : levs[m][c]; if (v) e += 256 * 2 * (33 - __builtin_clz((unsigned)v)); }
     est[m] = mb[m] + e; ord[m] = m;
   }
-  if (g_llt > 0 && g_llt < 13) {
-    for (int i = 0; i < g_llt; i++) for (int j = i + 1; j < 13; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+  if (g_llt > 0 && g_llt < nc) {
+    for (int i = 0; i < g_llt; i++) for (int j = i + 1; j < nc; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
     nm = g_llt;
   }
   for (int i = 0; i < nm; i++) {
     int m = ord[i]; const int16_t *lev = levs[m];
     int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
     sink_t k = {0, 0};
-    code_txb(&k, 0, 2, lev, eob, TX_DCT, m, 0, 0);
-    blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = eob == 0;
+    int ym = m < 13 ? m : DC_PRED, fi = m < 13 ? 0 : m - 12;
+    code_txb(&k, 0, 2, lev, eob, TX_DCT, ym, 0, 0);
+    blk_t t = {0}; t.ymode = (uint8_t)ym; t.fi = (uint8_t)fi; t.skip = eob == 0;
     float J = E.lambda * (k.cost + (eob ? mb[m] : mode_bits(x, y, 4, &t))) * (1.0f / 256);
-    if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)m; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
+    if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)ym; b->fi = (uint8_t)fi; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
   set_mi(x, y, 4, b->skip, b->ymode, 4);
@@ -2657,6 +2689,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   }
   if (!E.mono && n >= 8 && is_directional(b->uvmode)) S(&k, E.mc.angle_delta[b->uvmode - 1], b->uad + 3, 7);
   pal_info(&k, w_lvl, x, y, n, b);
+  fi_syntax(&k, n, b);
   pal_maps(&k, x, y, n, b);
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
   if (!b->skip) {
@@ -2753,6 +2786,9 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, &def_mc, sizeof E.mc);
+  g_fion = E.lossless && g_fi;
+  { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
+    for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }
   memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;

@@ -14,6 +14,27 @@ static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster 
   }
 }
 
+// Filter intra prediction of a 4x4 block (spec 7.11.2.3): two 4x2 patches per row pair, each pixel a 7-tap filter of
+// the patch's top-left, four above and two left neighbours (libaom av1_filter_intra_taps).
+static const int8_t fi_taps[5][8][7] = {
+  {{-6, 10, 0, 0, 0, 12, 0}, {-5, 2, 10, 0, 0, 9, 0}, {-3, 1, 1, 10, 0, 7, 0}, {-3, 1, 1, 2, 10, 5, 0}, {-4, 6, 0, 0, 0, 2, 12}, {-3, 2, 6, 0, 0, 2, 9}, {-3, 2, 2, 6, 0, 2, 7}, {-3, 1, 2, 2, 6, 3, 5}},
+  {{-10, 16, 0, 0, 0, 10, 0}, {-6, 0, 16, 0, 0, 6, 0}, {-4, 0, 0, 16, 0, 4, 0}, {-2, 0, 0, 0, 16, 2, 0}, {-10, 16, 0, 0, 0, 0, 10}, {-6, 0, 16, 0, 0, 0, 6}, {-4, 0, 0, 16, 0, 0, 4}, {-2, 0, 0, 0, 16, 0, 2}},
+  {{-8, 8, 0, 0, 0, 16, 0}, {-8, 0, 8, 0, 0, 16, 0}, {-8, 0, 0, 8, 0, 16, 0}, {-8, 0, 0, 0, 8, 16, 0}, {-4, 4, 0, 0, 0, 0, 16}, {-4, 0, 4, 0, 0, 0, 16}, {-4, 0, 0, 4, 0, 0, 16}, {-4, 0, 0, 0, 4, 0, 16}},
+  {{-2, 8, 0, 0, 0, 10, 0}, {-1, 3, 8, 0, 0, 6, 0}, {-1, 2, 3, 8, 0, 4, 0}, {0, 1, 2, 3, 8, 2, 0}, {-1, 4, 0, 0, 0, 3, 10}, {-1, 3, 4, 0, 0, 4, 6}, {-1, 2, 3, 4, 0, 4, 4}, {-1, 2, 2, 3, 4, 3, 3}},
+  {{-12, 14, 0, 0, 0, 14, 0}, {-10, 0, 14, 0, 0, 12, 0}, {-9, 0, 0, 14, 0, 11, 0}, {-8, 0, 0, 0, 14, 10, 0}, {-10, 12, 0, 0, 0, 0, 14}, {-9, 1, 12, 0, 0, 0, 12}, {-8, 0, 0, 12, 0, 1, 11}, {-7, 0, 0, 1, 12, 1, 9}}};
+static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
+  for (int i2 = 0; i2 < 2; i2++) {
+    int p[7];
+    for (int i = 0; i < 5; i++) p[i] = i2 == 0 ? ed->above[i] : i == 0 ? ed->left[i2 * 2] : dst[(i2 * 2 - 1) * 4 + i - 1];
+    for (int i = 5; i < 7; i++) p[i] = ed->left[1 + i2 * 2 + i - 5];
+    for (int i4 = 0; i4 < 8; i4++) {
+      int s = 0; for (int i = 0; i < 7; i++) s += fi_taps[fm][i4][i] * p[i];
+      s = s >= 0 ? (s + 8) >> 4 : -((-s + 8) >> 4);
+      dst[(i2 * 2 + (i4 >> 2)) * 4 + (i4 & 3)] = (uint8_t)(s < 0 ? 0 : s > 255 ? 255 : s);
+    }
+  }
+}
+
 // Leaf evaluation for the lossless frame: 4x4 blocks code the exact residual, larger blocks only exist as
 // exact palettes (<= 8 distinct values, zero residual). Returns J = lambda * bits (distortion is zero).
 static float eval_ll(int x, int y, int lvl) {
@@ -81,28 +102,29 @@ static float eval_ll(int x, int y, int lvl) {
   // 4x4 intra: all 13 modes. With g_llt > 0 only the g_llt modes with the smallest estimate (mode bits + ~2 bits per
   // significant level bit) are costed exactly.
   float bestJ = 1e30f; uint8_t pred[16]; edges_t ed; get_edges(0, x, y, 4, &ed);
-  int16_t levs[13][16]; int est[13], mb[13], ord[13], nm = 13;
-  for (int m = 0; m < 13; m++) {
-    predict_e(&ed, 4, m, 0, pred);
+  int16_t levs[18][16]; int est[18], mb[18], ord[18], nc = g_fion ? 18 : 13, nm = nc;   // 13..17: DC_PRED with filter intra mode 0..4
+  for (int m = 0; m < nc; m++) {
+    if (m < 13) predict_e(&ed, 4, m, 0, pred); else fi_pred(&ed, m - 13, pred);
     int res[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
     fwht4(res, levs[m]);
-    blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
+    blk_t t = {0}; t.ymode = (uint8_t)(m < 13 ? m : DC_PRED); t.fi = (uint8_t)(m < 13 ? 0 : m - 12); t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
     int e = 0; for (int c = 0; c < 16; c++) { int v = levs[m][c] < 0 ? -levs[m][c] : levs[m][c]; if (v) e += 256 * 2 * (33 - __builtin_clz((unsigned)v)); }
     est[m] = mb[m] + e; ord[m] = m;
   }
-  if (g_llt > 0 && g_llt < 13) {
-    for (int i = 0; i < g_llt; i++) for (int j = i + 1; j < 13; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+  if (g_llt > 0 && g_llt < nc) {
+    for (int i = 0; i < g_llt; i++) for (int j = i + 1; j < nc; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
     nm = g_llt;
   }
   for (int i = 0; i < nm; i++) {
     int m = ord[i]; const int16_t *lev = levs[m];
     int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
     sink_t k = {0, 0};
-    code_txb(&k, 0, 2, lev, eob, TX_DCT, m, 0, 0);
-    blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = eob == 0;
+    int ym = m < 13 ? m : DC_PRED, fi = m < 13 ? 0 : m - 12;
+    code_txb(&k, 0, 2, lev, eob, TX_DCT, ym, 0, 0);
+    blk_t t = {0}; t.ymode = (uint8_t)ym; t.fi = (uint8_t)fi; t.skip = eob == 0;
     float J = E.lambda * (k.cost + (eob ? mb[m] : mode_bits(x, y, 4, &t))) * (1.0f / 256);
-    if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)m; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
+    if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)ym; b->fi = (uint8_t)fi; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
   set_mi(x, y, 4, b->skip, b->ymode, 4);
