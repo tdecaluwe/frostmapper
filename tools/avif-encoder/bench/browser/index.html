@@ -30,6 +30,13 @@
   td:first-child, th:first-child { text-align: left } tr:last-child td { border-bottom: 0 }
   .better { color: var(--good) } .worse { color: var(--bad) } .ref td { font-weight: 600 }
   .note { font-size: 12px; color: var(--muted); margin-top: 6px }
+  #chartbox { display: none } #chartbox.on { display: block }
+  .chart { border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 8px 8px 4px; --s1: light-dark(#257de0, #338ced); --s2: light-dark(#f47230, #e76624) }
+  .chart svg { display: block; width: 100%; height: auto; overflow: visible; font: 11px system-ui, sans-serif }
+  .chart .grid { stroke: var(--line); stroke-width: 1 } .chart .axis { fill: var(--muted) } .chart .lbl { fill: var(--fg); font-size: 11px }
+  .chart .zero { stroke: var(--muted); stroke-dasharray: 3 3; stroke-width: 1 }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--fg); margin: 4px 4px 6px } .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px }
+  #tip { position: fixed; pointer-events: none; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / .15); display: none; z-index: 9; white-space: nowrap }
   code { font-size: 12px }
 </style>
 <main>
@@ -47,6 +54,12 @@
   </div>
   <div id="status">Idle.</div><div class="bar"><div id="prog"></div></div>
   <textarea id="json" hidden readonly></textarea>
+  <div id="chartbox">
+    <h2>Trade-off <span class="note">median encode ms at q75 (log) vs size at equal PSNR relative to libaom s7 (log) · lower left is better</span></h2>
+    <div class="controls" style="margin-bottom:8px"><label>Layer<select id="chartsel"></select></label></div>
+    <div class="chart"><div class="legend"><span><i style="background:var(--s1)"></i>libaom (speed presets)</span><span><i style="background:var(--s2)"></i>tiny (efforts)</span></div><div id="chart"></div></div>
+  </div>
+  <div id="tip"></div>
   <div id="out"></div>
   <p class="note">Sizes and metrics: per provider, over tiles where every encoder succeeded at every quality. "Size at equal PSNR" interpolates
     each encoder's mean log-size along its quality ladder to libaom's PSNR at q75; the metric columns interpolate each metric to libaom's q75
@@ -185,11 +198,66 @@ function render() {
     for (const n of names) html += `<tr><td>${n}</td>${NOREF.map(([k, , d]) => `<td>${s.rows[n].atSize[k].toFixed(d)} <span class="note">(${(s.rows[n].atSize[k] / s.orig[k] * 100).toFixed(0)}%)</span></td>`).join('')}</tr>`
     html += '</table></div>'
   }
+  drawChart(S)
   // keep each table's horizontal scroll position across re-renders (results refresh after every tile)
   const keep = Object.fromEntries([...$('out').querySelectorAll('.scroll[data-k]')].map(e => [e.dataset.k, e.scrollLeft]))
   $('out').innerHTML = html
   for (const e of $('out').querySelectorAll('.scroll[data-k]')) if (keep[e.dataset.k]) e.scrollLeft = keep[e.dataset.k]
 }
+
+// ---- trade-off chart: x = median ms at q75, y = size at equal PSNR vs libaom s7, both log; one line per encoder family
+const SHORT = {'libaom-s7': 's7', 'libaom-s8': 's8', 'libaom-s9': 's9', tiny: 'best', 'tiny-bal': 'balanced', 'tiny-fast': 'fast'}
+function chartPoints(S, sel) {
+  const {names} = state, layers = sel.startsWith('mean:') ? Object.keys(S).filter(p => kind(p) === sel.slice(5)) : [sel]
+  if (!layers.length || !layers.every(p => S[p])) return null
+  // means over layers: size as the geometric mean of the ratios, time as the geometric mean of the medians
+  const gm = v => Math.exp(v.reduce((a, x) => a + Math.log(x), 0) / v.length)
+  return names.map(n => ({n, fam: n.startsWith('libaom') ? 1 : 2, ms: gm(layers.map(p => S[p].rows[n].msMed)), r: gm(layers.map(p => 1 + S[p].rows[n].sizeVs / 100)), k: layers.length}))
+}
+function drawChart(S) {
+  const box = $('chartbox'), selEl = $('chartsel')
+  if (!Object.keys(S).length) { box.classList.remove('on'); return }
+  box.classList.add('on')
+  const opts = [...new Set(Object.keys(S).map(kind))].map(k => [`mean:${k}`, `mean of ${k} layers`]).concat(Object.keys(S).map(p => [p, p]))
+  const cur = selEl.value || opts[0][0]
+  selEl.innerHTML = opts.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('')
+  const pts = chartPoints(S, selEl.value)
+  if (!pts) { $('chart').innerHTML = ''; return }
+  const W = Math.max(300, $('chart').clientWidth || 760), H = Math.round(Math.min(380, Math.max(260, W * .5))), m = {l: 52, r: 18, t: 12, b: 36}
+  const lx = pts.map(p => Math.log(p.ms)), ly = pts.map(p => Math.log(p.r))
+  const pad = (a, b, f) => [a - (b - a || 1) * f, b + (b - a || 1) * f]
+  const [x0, x1] = pad(Math.min(...lx), Math.max(...lx), .12), [y0, y1] = pad(Math.min(...ly, 0), Math.max(...ly, 0), .12)
+  const X = v => m.l + (Math.log(v) - x0) / (x1 - x0) * (W - m.l - m.r), Y = r => H - m.b - (Math.log(r) - y0) / (y1 - y0) * (H - m.t - m.b)
+  const xt = [5, 7, 10, 15, 20, 30, 40, 50, 70, 100, 150, 200, 300, 500].filter(v => Math.log(v) >= x0 && Math.log(v) <= x1)
+  const yt = []   // ticks at least 18 px apart, 0% always
+  for (const v of [0, -5, 5, -10, 10, -20, 20, -30, 30, -50, 50, 75, 100, 150, 200, 300].map(v => 1 + v / 100))
+    if (Math.log(v) >= y0 && Math.log(v) <= y1 && yt.every(r => Math.abs(Y(r) - Y(v)) >= 18)) yt.push(v)
+  let g = ''
+  for (const v of xt) g += `<line class="grid" x1="${X(v)}" x2="${X(v)}" y1="${m.t}" y2="${H - m.b}"/><text class="axis" x="${X(v)}" y="${H - m.b + 15}" text-anchor="middle">${v}</text>`
+  for (const r of yt) g += `<line class="${r === 1 ? 'zero' : 'grid'}" x1="${m.l}" x2="${W - m.r}" y1="${Y(r)}" y2="${Y(r)}"/><text class="axis" x="${m.l - 6}" y="${Y(r) + 4}" text-anchor="end">${r === 1 ? '0%' : (r > 1 ? '+' : '') + Math.round((r - 1) * 100) + '%'}</text>`
+  g += `<text class="axis" x="${(m.l + W - m.r) / 2}" y="${H - 4}" text-anchor="middle">${W < 500 ? 'ms at q75 (log)' : 'median encode time at q75 (ms, log scale)'}</text>`
+  g += `<text class="axis" transform="translate(12 ${(m.t + H - m.b) / 2}) rotate(-90)" text-anchor="middle">${W < 500 ? 'size vs s7' : 'size at equal PSNR vs libaom s7'}</text>`
+  for (const fam of [1, 2]) {
+    const P = pts.filter(p => p.fam === fam)   // preset order (s7 -> s9, best -> fast), so a non-monotonic preset shows as a kink
+    if (P.length > 1) g += `<polyline fill="none" stroke="var(--s${fam})" stroke-width="2" stroke-linejoin="round" points="${P.map(p => `${X(p.ms)},${Y(p.r)}`).join(' ')}"/>`
+  }
+  for (const p of pts) {
+    const cx = X(p.ms), cy = Y(p.r), tip = `${p.n}: ${p.ms.toFixed(1)} ms · ${fmtPct((p.r - 1) * 100)} size${p.k > 1 ? ` (${p.k} layers)` : ''}`
+    g += `<circle cx="${cx}" cy="${cy}" r="5" fill="var(--s${p.fam})" stroke="var(--card)" stroke-width="2"/>`
+    g += `<text class="lbl" x="${cx + 8}" y="${cy - 8}">${SHORT[p.n] ?? p.n}</text>`
+    g += `<circle cx="${cx}" cy="${cy}" r="14" fill="transparent" data-tip="${tip}"/>`
+  }
+  $('chart').innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Encode time vs size trade-off">${g}</svg>`
+}
+const fmtPct = v => (Math.abs(v) < .05 ? '0.0' : (v > 0 ? '+' : '') + v.toFixed(1)) + '%'
+addEventListener('resize', () => state && drawChart(Object.fromEntries(PROVIDERS.map(p => [p, summarise(p)]).filter(([, s]) => s && s.n))))
+$('chartsel').onchange = () => state && drawChart(Object.fromEntries(PROVIDERS.map(p => [p, summarise(p)]).filter(([, s]) => s && s.n)))
+document.addEventListener('pointermove', e => {
+  const t = e.target.closest?.('[data-tip]'), tip = $('tip')
+  if (!t) { tip.style.display = 'none'; return }
+  tip.textContent = t.dataset.tip; tip.style.display = 'block'
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px'; tip.style.top = (e.clientY + 14) + 'px'
+})
 
 // ---- run
 async function run() {
