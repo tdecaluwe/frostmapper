@@ -149,6 +149,10 @@ python3 test_heur_hook.py                                       # generated C + 
 # real encodes: stats builds of the current source (with the rule), today vs hr=<tier>, in a side log
 python3 logrun.py --db side.sqlite --bench --tiers bal --set today= --set rule=hr=2 --rounds 1 --score-jobs 1
 python3 heur_eval.py real --db side.sqlite --a 'bal|' --b 'bal|hr=2'
+# or only the tiles the rule changes (+ controls), the rest counted as zero change (checked: rule = today there)
+python3 heur_eval.py real --db side.sqlite --a 'bal|' --b 'bal|hr=2' --rules rules_bal.json --pad <log with the bench tiles>
+# bench dev labels in a side log together with the main log's streamed tiles
+python3 heur_train.py --db side.sqlite --also ~/.cache/avif-log/encodes.sqlite:stream --tier bal --joint --out joint_bal.json
 ```
 
 **Retraining on phase b / c (stream) data**:
@@ -170,4 +174,46 @@ or the rule; `dist/*.wasm` stay byte-identical.
 
 ## Results on the dev labels
 
-(filled in below by the dry run)
+Dry run, 2026-12-04. Labels:
+* bal: the full benchmark set (1016 tiles, phase-b grid) plus the main log's streamed phase-b tiles at that time (857),
+  so 1873 tiles in 19 layers, 117 of them holdout.
+* best / fast: 8 bench tiles per layer plus 26 streamed tiles, so 153 tiles per tier.
+
+Noise: the null toggles (lam x1.005 / x0.995, 16 tiles per layer at bal) give an sd of ds of 0.02 % overall and
+0-0.17 % per layer. The per-tile ladder SE of a flip is 0.05-0.41 %, and the quadratic-fit residual is 0.5-1.9 %.
+
+**Headroom** (`heur_eval.py oracle`, bal; mean size per layer vs today):
+* The whole-mode oracle, per tile the better of the map and photo configs, finds 1-2.2 % on swisstopo, bas, ch-grey,
+  kv-grey, ch-relief, ign-scan25 and the aerial layers, and ~0 elsewhere.
+* Per tool, most of that disappears once readability, cost and the 15x cartography-loss weight are applied.
+  * xmodes and txtypes buy size with +3.5-8.6 % modelled cost.
+  * cdef costs stray, glyph_flip and ringing.
+  * What remains is at most ~0.3-0.8 % on single layers: part and cdef on bas, deblock on kv-raster, txsel on
+    nve-steep.
+
+**Per-tool trees** (LOLO CV, depth <= 3):
+* bal: every tool selects today's rule. Splits that help in-sample fail held out, for example txsel on edge_ret
+  (ch-slope30, ch-grey, kartverket), deblock on line_de, and part on several readability metrics.
+* best: cdef on for tiles with st48 = 0 (CV +0.00002, about zero); all other tools today.
+* fast: xmodes on for ncol <= 1 (CV +0.00015); all other tools today.
+
+**Joint tree**: bal selects depth 1, `ncol <= 1 -> 00000100` (xmodes on, everything else off), today otherwise.
+* LOLO CV: 0 carto failures, carto tile-mean size -0.12 %, bytes-weighted -0.01 %, no readability change, cost within
+  +-0.2 %.
+* Deeper trees fail held out (steep-app, ign-shade).
+* best and fast keep today's rule.
+
+**Real encodes** (stats build with the generated rule, today vs `hr=`):
+* Coverage: every bench tile the rule changes (92) plus 28 controls. The other 896 are padded at zero, and the
+  controls are byte-identical.
+* bal and fast: on 368 of 480 paired encodes, the file is 0-6 bytes smaller and never larger. PSNR is never lower,
+  readability is unchanged, and no carto layer is flagged.
+* Tile-mean size per layer: -0.03 to -0.27 % at bal, -0.01 to -0.13 % at fast.
+* Cost: at most +0.22 % (ign-shade, which is all flat tiles).
+
+**Verdict**: the only rule that beats today's without violating the hard requirement is the ncol <= 1 one: single-colour
+tiles get xmodes on and txsel off. Its gain is a few bytes per flat tile, below the label noise in bytes-weighted terms.
+* It is committed as a candidate (`tiny/src/heur_rule.inc`, stats / dev builds only); the shipped default is unchanged.
+* Retrain once phase b (all tiers) and phase c are logged. The cartography layers with whole-mode headroom (bas,
+  swisstopo, ch-grey, kv-grey, ign-scan25) are where a learned rule could matter, but today they have too few tiles per
+  feature region for a split to hold up in LOLO CV.
