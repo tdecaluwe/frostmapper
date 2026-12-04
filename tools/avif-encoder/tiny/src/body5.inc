@@ -248,10 +248,26 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       unsigned h = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
       if (!seen[h]) { seen[h] = 1; nu++; }
     }
+    // Greyscale tiles have at most 256 colours, so the colour count cannot tell a scanned / shaded relief from a flat map:
+    // there, photo coding when the luma has many soft steps (1..3 levels) between neighbours. Fitted on forced photo / map
+    // encodes of 1016 tiles (cartography decides): chroma deviation < g_gcd, soft-step share > g_gsoft.
+    int gphoto = 0;
+    if (g_gsoft > 0) {
+      long cd = 0, soft = 0;
+      for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) cd += abs(E.src[1][r][c] - 128) + abs(E.src[2][r][c] - 128);
+      if (cd < (long)(g_gcd * FW * FH)) {
+        for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
+          if (c + 1 < FW) { int d = abs(E.src[0][r][c + 1] - E.src[0][r][c]); soft += d >= 1 && d <= 3; }
+          if (r + 1 < FH) { int d = abs(E.src[0][r + 1][c] - E.src[0][r][c]); soft += d >= 1 && d <= 3; }
+        }
+        gphoto = soft > (long)(g_gsoft * 2 * FW * (FH - 1));
+      }
+    }
     if (P.photo) {
-      g_photo = nu > P.photo;
+      g_photo = nu > P.photo || gphoto;
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
     }
+    nu = gphoto ? 1 << 30 : nu;             // greyscale photo tiles also get the intra edge filter
   }
   g_txsel = !E.lossless && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
   g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
