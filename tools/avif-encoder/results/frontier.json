@@ -1,0 +1,208 @@
+{
+ "kartverket": {
+  "scale": 1.6918323848238492,
+  "points": {
+   "libaom s5": {
+    "size": -9.521875722864124,
+    "ms": 273.9161222649053,
+    "native_ms": 161.905,
+    "dominated_by": []
+   },
+   "libaom s6": {
+    "size": -4.348046861941157,
+    "ms": 106.3232062242548,
+    "native_ms": 62.845,
+    "dominated_by": [
+     "tiny"
+    ]
+   },
+   "libaom s7": {
+    "size": 0.02998499712735736,
+    "ms": 43.700030500000025,
+    "native_ms": 25.83,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "libaom s8": {
+    "size": 46.25376336485667,
+    "ms": 25.216761695799473,
+    "native_ms": 14.905,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "libaom s9": {
+    "size": 125.22650497749862,
+    "ms": 24.2185805887534,
+    "native_ms": 14.315,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "tiny": {
+    "size": -6.823620470080854,
+    "ms": 60.50691699999999,
+    "dominated_by": []
+   },
+   "tiny-fast": {
+    "size": -3.0195898156058547,
+    "ms": 22.057919,
+    "dominated_by": []
+   }
+  }
+ },
+ "swisstopo": {
+  "scale": 1.5521772560449043,
+  "points": {
+   "libaom s5": {
+    "size": -7.72848092455898,
+    "ms": 370.1166667039074,
+    "native_ms": 238.45,
+    "dominated_by": []
+   },
+   "libaom s6": {
+    "size": -5.499176463008723,
+    "ms": 162.89324213563248,
+    "native_ms": 104.945,
+    "dominated_by": []
+   },
+   "libaom s7": {
+    "size": -2.842170943040401e-14,
+    "ms": 71.89685049999997,
+    "native_ms": 46.32,
+    "dominated_by": []
+   },
+   "libaom s8": {
+    "size": 0.37423278359756296,
+    "ms": 61.442936680537535,
+    "native_ms": 39.585,
+    "dominated_by": []
+   },
+   "libaom s9": {
+    "size": 17.845360728009638,
+    "ms": 72.52548228869814,
+    "native_ms": 46.724999999999994,
+    "dominated_by": [
+     "libaom s7",
+     "libaom s8",
+     "tiny",
+     "tiny-fast"
+    ]
+   },
+   "tiny": {
+    "size": 3.0521420457102266,
+    "ms": 48.33850000000004,
+    "dominated_by": []
+   },
+   "tiny-fast": {
+    "size": 6.21075958828763,
+    "ms": 23.616742999999985,
+    "dominated_by": []
+   }
+  }
+ },
+ "ign": {
+  "scale": 1.6603856996096156,
+  "points": {
+   "libaom s5": {
+    "size": -11.71599473546695,
+    "ms": 258.4307322157386,
+    "native_ms": 155.64499999999998,
+    "dominated_by": []
+   },
+   "libaom s6": {
+    "size": -5.976040037855881,
+    "ms": 111.60282479926032,
+    "native_ms": 67.215,
+    "dominated_by": []
+   },
+   "libaom s7": {
+    "size": -1.4210854715202004e-14,
+    "ms": 40.405485999999996,
+    "native_ms": 24.335,
+    "dominated_by": []
+   },
+   "libaom s8": {
+    "size": 23.503088402633495,
+    "ms": 23.411438364495577,
+    "native_ms": 14.1,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "libaom s9": {
+    "size": 92.32203874262802,
+    "ms": 16.811405208547356,
+    "native_ms": 10.125,
+    "dominated_by": []
+   },
+   "tiny": {
+    "size": 0.3736858269512737,
+    "ms": 58.42819749999998,
+    "dominated_by": [
+     "libaom s7"
+    ]
+   },
+   "tiny-fast": {
+    "size": 9.60884834684785,
+    "ms": 21.73525699999999,
+    "dominated_by": []
+   }
+  }
+ },
+ "otm": {
+  "scale": 1.6775611861659008,
+  "points": {
+   "libaom s5": {
+    "size": -5.649743578038127,
+    "ms": 304.1753942756011,
+    "native_ms": 181.32,
+    "dominated_by": []
+   },
+   "libaom s6": {
+    "size": -0.9010351397145371,
+    "ms": 167.10186975398537,
+    "native_ms": 99.61,
+    "dominated_by": [
+     "tiny",
+     "tiny-fast"
+    ]
+   },
+   "libaom s7": {
+    "size": 2.842170943040401e-14,
+    "ms": 62.086539499999986,
+    "native_ms": 37.01,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "libaom s8": {
+    "size": 25.708763510757393,
+    "ms": 45.0341300426236,
+    "native_ms": 26.845,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "libaom s9": {
+    "size": 53.16573318832599,
+    "ms": 43.92693965975412,
+    "native_ms": 26.185000000000002,
+    "dominated_by": [
+     "tiny-fast"
+    ]
+   },
+   "tiny": {
+    "size": -2.6249710123570367,
+    "ms": 73.18580800000002,
+    "dominated_by": []
+   },
+   "tiny-fast": {
+    "size": -1.4695854697480968,
+    "ms": 24.858727999999985,
+    "dominated_by": []
+   }
+  }
+ }
+}
