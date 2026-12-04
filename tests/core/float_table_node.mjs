@@ -1,5 +1,5 @@
 // FloatTable against a Map: one- and two-double keys, growth, overwrites,
-// negative and fractional second keys, absent keys.
+// negative and fractional second keys, absent keys; deletion, forEach, clear.
 import assert from 'node:assert/strict'
 import {FloatTable} from '../../core/float_table.js'
 
@@ -27,5 +27,27 @@ for (const arity of [1, 2]) {
     assert.equal(table.get(a, b + 1), undefined)
   }
   assert.ok(table.byteLength >= 16 * table.size)
+}
+// Deletion (backward shift keeps every other key findable), forEach, clear.
+for (const arity of [1, 2]) {
+  const table = new FloatTable(arity), reference = new Map()
+  for (let i = 0; i < 100000; i++) {
+    const a = Math.floor(random() * 4000), b = arity === 2 ? Math.floor(random() * 3) : 0, key = `${a},${b}`
+    if (random() < .4) {
+      assert.equal(table.delete(a, b), reference.has(key))
+      reference.delete(key)
+    } else {
+      const value = random()
+      table.set(a, b, value)
+      reference.set(key, value)
+    }
+  }
+  assert.equal(table.size, reference.size)
+  let n = 0
+  table.forEach((a, b, value) => { n++; assert.equal(reference.get(`${a},${b}`), value) })
+  assert.equal(n, reference.size)
+  table.clear()
+  assert.equal(table.size, 0)
+  assert.equal(table.get(...reference.keys().next().value.split(',').map(Number)), undefined)
 }
 console.log('float table ok')

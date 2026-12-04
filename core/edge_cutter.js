@@ -5,10 +5,11 @@ const finite = Number.isFinite
 // A typed array on a resizable buffer (pages committed as written; views of
 // it stay valid as it grows), of `length` elements at most.
 const growable = (Type, length) => new Type(new ArrayBuffer(0, {maxByteLength: length * Type.BYTES_PER_ELEMENT}))
-// Grows it to hold `length` elements (by a quarter at least).
+// Grows it to hold `length` elements, by a sixteenth at least (in place:
+// no copy, so little slack is needed).
 const ensure = (array, length) => {
   const b = array.buffer, bytes = length * array.BYTES_PER_ELEMENT
-  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.25 / 4096) * 4096)))
+  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.0625 / 4096) * 4096)))
 }
 // A point's position along a grid line through a, b: x (y if vertical).
 const position = (a, b, p) => a[0] === b[0] ? p[1] : p[0]
@@ -28,11 +29,12 @@ const position = (a, b, p) => a[0] === b[0] ? p[1] : p[0]
  * half side, starts from the tightest bracket they give).
  */
 export class EdgeCutter {
-  // Grid lines (by key → id): per line its boundary samples (position
-  // along it, value), a list in the order taken (first, last; per sample
-  // the next, -1 ending it); its jump brackets [{p0, f0, d0, p1, f1, d1, J}]
-  // (few: by id, where there are).
-  lines = new Map()
+  // Grid lines (by key → id; only those with samples or brackets): per
+  // line its boundary samples (position along it, value), a list in the
+  // order taken (first, last; per sample the next, -1 ending it); its jump
+  // brackets [{p0, f0, d0, p1, f1, d1, J}] (few: by id, where there are).
+  lines = new FloatTable(2)
+  lineCount = 0
   lineFirst = growable(Int32Array, 2 ** 28)
   lineLast = growable(Int32Array, 2 ** 28)
   sampleAt = growable(Float64Array, 2 ** 28)
@@ -62,12 +64,19 @@ export class EdgeCutter {
     this.stats = sampler.stats
   }
 
+  /** Gives back its memory (at once); it is not used after. */
+  release() {
+    for (const t of [this.lines, this.cuts, this.cutPoints, this.jumps]) t.clear()
+    for (const a of [this.lineFirst, this.lineLast, this.sampleAt, this.sampleValue, this.sampleNext, this.cutT, this.cutRef, this.cutData]) a.buffer.transfer(0)
+    this.lines = this.cuts = this.cutPoints = this.jumps = this.lineJumps = this.jumpRecords = null
+  }
+
   // The line through grid points a, b: its id.
   #line(a, b) {
-    const key = EdgeCutter.#lineKey(a, b)
-    let l = this.lines.get(key)
+    const [k0, k1] = EdgeCutter.#lineKey(a, b)
+    let l = this.lines.get(k0, k1)
     if (l === undefined) {
-      this.lines.set(key, l = this.lines.size)
+      this.lines.set(k0, k1, l = this.lineCount++)
       ensure(this.lineFirst, l + 1)
       ensure(this.lineLast, l + 1)
       this.lineFirst[l] = this.lineLast[l] = -1
@@ -101,15 +110,18 @@ export class EdgeCutter {
     const gcd = (m, n) => n ? gcd(n, m % n) : Math.abs(m), g = gcd(dx, dy)
     dx /= g; dy /= g
     if (dx < 0 || (dx === 0 && dy < 0)) { dx = -dx; dy = -dy }
-    return `${dx},${dy},${dx * a[1] - dy * a[0]}`
+    // Exact: a cell's edges are at most 2^25 long in x (the grid's 2^26),
+    // the offset an integer within 2^52.
+    return [dx * 2 ** 28 + dy + 2 ** 27, dx * a[1] - dy * a[0] + 0]
   }
+
 
   /**
    * The boundary samples taken strictly between grid points a and b, on
    * their line: calls visit(u, value), u the position along a→b (0…1).
    */
   samplesBetween(a, b, visit) {
-    const line = this.lines.get(EdgeCutter.#lineKey(a, b))
+    const line = this.lines.get(...EdgeCutter.#lineKey(a, b))
     if (line === undefined) return
     const ta = position(a, b, a), tb = position(a, b, b)
     this.#samples(line, (t, f) => { if ((t - ta) * (t - tb) < 0) visit((t - ta) / (tb - ta), f) })
@@ -272,9 +284,9 @@ export class EdgeCutter {
     const sampler = this.sampler, tolerance = sampler.tolerance
     const ex = b[0] - a[0], ey = b[1] - a[1], length = Math.hypot(ex, ey)
     const at = t => [a[0] + t * ex, a[1] + t * ey]
-    const line = this.#line(a, b), pa = position(a, b, a), span = position(a, b, b) - pa
+    const [k0, k1] = EdgeCutter.#lineKey(a, b), pa = position(a, b, a), span = position(a, b, b) - pa
     let lo = 0, hi = 1, fl = da[0], fh = db[0], known = null
-    for (const r of this.lineJumps.get(line) ?? []) {
+    for (const r of this.lineJumps.get(this.lines.get(k0, k1)) ?? []) {
       let t0 = (r.p0 - pa) / span, t1 = (r.p1 - pa) / span, f0 = r.f0, f1 = r.f1, d0 = r.d0, d1 = r.d1
       if (t0 > t1) [t0, t1, f0, f1, d0, d1] = [t1, t0, f1, f0, d1, d0]
       if (t0 >= 0 && t1 <= 1 && t1 - t0 < hi - lo) lo = t0, hi = t1, fl = f0, fh = f1, known = {d0, d1, J: r.J}
@@ -333,6 +345,7 @@ export class EdgeCutter {
     const dl = lo === 0 ? da : known && known.d0 ? known.d0 : this.#sideGradient(pl, fl, h, [-ex, -ey], da, J)
     const dh = hi === 1 ? db : known && known.d1 ? known.d1 : this.#sideGradient(ph, fh, h, [ex, ey], db, J)
     if (!known || steps) {
+      const line = this.#line(a, b)
       if (!this.lineJumps.has(line)) this.lineJumps.set(line, [])
       this.lineJumps.get(line).push({p0: pa + lo * span, f0: fl, d0: dl, p1: pa + hi * span, f1: fh, d1: dh, J})
     }

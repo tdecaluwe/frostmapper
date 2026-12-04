@@ -27,10 +27,11 @@ const BLIND = 1, STEADY = 2
 // A typed array on a resizable buffer (pages committed as written; views of
 // it stay valid as it grows), of `length` elements at most.
 const growable = (Type, length) => new Type(new ArrayBuffer(0, {maxByteLength: length * Type.BYTES_PER_ELEMENT}))
-// Grows it to hold `length` elements (by a quarter at least).
+// Grows it to hold `length` elements, by a sixteenth at least (in place:
+// no copy, so little slack is needed).
 const ensure = (array, length) => {
   const b = array.buffer, bytes = length * array.BYTES_PER_ELEMENT
-  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.25 / 4096) * 4096)))
+  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.0625 / 4096) * 4096)))
 }
 
 /**
@@ -50,20 +51,23 @@ export class FieldSampler {
   // for a noisy field.
   static STEP_RATIO = 2 ** -10
 
-  values = new FloatTable()     // grid key → field value (NaN: undefined)
+  // Grid key → field value (NaN: undefined), but at a vertex: its slot's
+  // value (see value()).
+  values = new FloatTable()
   offGrid = new FloatTable(2)   // (x wrapped, y) off the grid → field value
   vertices = new FloatTable()   // grid key → its current vertex slot
   // Vertex slots (one per estimate: a vertex estimated again for a finer
   // cell gets a new one, and data handed out before keeps its values):
-  // data [f, ∂x, ∂y] per grid unit, the cell size it was estimated for, its
-  // stencils' gaps and forward-difference steps per axis, flags.
+  // data [f, ∂x, ∂y] per grid unit, the cell size it was estimated for (its
+  // exponent), its stencils' gaps per axis, flags; its forward-difference
+  // steps per axis (2·slot + axis − 1 → step; few: only those taken).
   slots = 0
   steadied = []                 // x, y of each vertex steady() changed
   vd = growable(Float64Array, 3 * 2 ** 28)
-  vs = growable(Float64Array, 2 ** 28)
+  vsize = growable(Uint8Array, 2 ** 28)
   vgap = growable(Float64Array, 2 ** 29)
-  vstep = growable(Float64Array, 2 ** 29)
   vflag = growable(Uint8Array, 2 ** 28)
+  vstep = new FloatTable()
 
   /**
    * @param field at(point) → number | null (may throw), extent, periodicX
@@ -105,19 +109,28 @@ export class FieldSampler {
 
   /** The field at a point in grid coordinates (cached). */
   value(x, y, kind) {
-    const grid = Number.isInteger(x) && Number.isInteger(y), a = grid ? this.key(x, y) : this.wrap(x), b = grid ? 0 : y
-    const cache = grid ? this.values : this.offGrid
-    let v = cache.get(a, b)
+    const grid = Number.isInteger(x) && Number.isInteger(y)
+    let v = grid ? this.#cached(this.key(x, y)) : this.offGrid.get(this.wrap(x), y)
     if (v === undefined) {
       v = this.sample(x / this.N, y / this.N, kind)
-      cache.set(a, b, v)
+      if (grid) this.values.set(this.key(x, y), 0, v)
+      else this.offGrid.set(this.wrap(x), y, v)
     }
     return v
   }
 
   /** The cached field at a point (undefined if never sampled). */
   peek(x, y) {
-    return Number.isInteger(x) && Number.isInteger(y) ? this.values.get(this.key(x, y)) : this.offGrid.get(this.wrap(x), y)
+    return Number.isInteger(x) && Number.isInteger(y) ? this.#cached(this.key(x, y)) : this.offGrid.get(this.wrap(x), y)
+  }
+
+  // The cached field at a grid key: a vertex's is its slot's value (kept
+  // once).
+  #cached(k) {
+    const v = this.values.get(k)
+    if (v !== undefined) return v
+    const slot = this.vertices.get(k)
+    return slot === undefined ? undefined : this.vd[3 * slot]
   }
 
   /** Whether a grid point is within the extent (x wraps when periodic). */
@@ -247,14 +260,14 @@ export class FieldSampler {
    */
   vertex(x, y, size) {
     const k = this.key(x, y), old = this.vertices.get(k)
-    if (old !== undefined && !(this.vs[old] > size)) return this.vd.subarray(3 * old, 3 * old + 3)
+    if (old !== undefined && !(this.cellSize(old) > size)) return this.vd.subarray(3 * old, 3 * old + 3)
     const f = this.value(x, y, 'vertex')
     if (old === undefined) this.stats.vertices++
     const v = this.slots++
-    ensure(this.vd, 3 * this.slots); ensure(this.vs, this.slots); ensure(this.vgap, 2 * this.slots); ensure(this.vstep, 2 * this.slots); ensure(this.vflag, this.slots)
+    ensure(this.vd, 3 * this.slots); ensure(this.vsize, this.slots); ensure(this.vgap, 2 * this.slots); ensure(this.vflag, this.slots)
     const d = this.vd.subarray(3 * v, 3 * v + 3)
     d[0] = NaN
-    this.vs[v] = size
+    this.vsize[v] = Math.log2(size)
     if (finite(f)) {
       d[0] = f
       const s = SPACING * size
@@ -267,12 +280,45 @@ export class FieldSampler {
         const h = this.ratio * size, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
         let q = this.oneSided(x, y, f, axis, h)
         if (!serves(q)) q = this.oneSided(x, y, f, axis, -h) ?? q
-        if (serves(q)) { d[axis] = q.g; this.vstep[2 * v + axis - 1] = q.h } else if (p) d[axis] = p.g
+        if (serves(q)) { d[axis] = q.g; if (q.h) this.vstep.set(2 * v + axis - 1, 0, q.h) } else if (p) d[axis] = p.g
         else { d[axis] = 0; this.vflag[v] |= BLIND }
       }
     }
     this.vertices.set(k, 0, v)
+    // Its value is the slot's from now on.
+    this.values.delete(k)
     return d
+  }
+
+  /**
+   * Gives back the caches and the vertices' estimation data (at once): what
+   * is left is each vertex's slot and data (slot(), vd).
+   */
+  dropCaches() {
+    if (!this.values) return
+    for (const t of [this.values, this.offGrid, this.vstep]) t.clear()
+    for (const a of [this.vsize, this.vgap, this.vflag]) a.buffer.transfer(0)
+    // Nothing may read them after: a read throws (no evaluation is ever
+    // taken again for want of a value given back).
+    this.values = this.offGrid = this.vstep = this.vsize = this.vgap = this.vflag = this.steadied = null
+  }
+
+  /** Gives back all its memory (at once); it is not used after. */
+  release() {
+    this.dropCaches()
+    this.vertices.clear()
+    this.vd.buffer.transfer(0)
+    this.vertices = this.vd = null
+  }
+
+  /** The cell size a slot was estimated for (a power of two). */
+  cellSize(slot) {
+    return 2 ** this.vsize[slot]
+  }
+
+  /** A slot's forward-difference step along an axis (1: x, 2: y), signed; 0 if a stencil served. */
+  step(slot, axis) {
+    return this.vstep.get(2 * slot + axis - 1) ?? 0
   }
 
   /** The current vertex slot at a grid point (see vertex()), or -1. */
@@ -291,7 +337,7 @@ export class FieldSampler {
    */
   stepChange(p) {
     const v = this.slot(p[0], p[1]), d = this.vd
-    return v >= 0 && finite(d[3 * v]) ? Math.max(Math.abs(d[3 * v + 1] * this.vstep[2 * v]), Math.abs(d[3 * v + 2] * this.vstep[2 * v + 1])) : 0
+    return v >= 0 && finite(d[3 * v]) ? Math.max(Math.abs(d[3 * v + 1] * this.step(v, 1)), Math.abs(d[3 * v + 2] * this.step(v, 2))) : 0
   }
 
   /**
@@ -306,7 +352,7 @@ export class FieldSampler {
     this.vflag[v] |= STEADY
     const N = this.N
     for (const axis of [1, 2]) {
-      const h = this.vstep[2 * v + axis - 1], g = d[3 * v + axis], change = Math.abs(g * h)
+      const h = this.step(v, axis), g = d[3 * v + axis], change = Math.abs(g * h)
       if (!(change > scale / 2 && change > this.tolerance)) continue
       const qx = p[0] - (axis === 1 ? h : 0), qy = p[1] - (axis === 2 ? h : 0)
       if (!this.inside(qx, qy)) continue

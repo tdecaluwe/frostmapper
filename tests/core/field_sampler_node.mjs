@@ -80,6 +80,6 @@ const grad = ([x, y]) => [2 + 6 * x * y - 4 * x ** 3 - y ** 3, -1 + 3 * x * x + 
   const s = sampler(([x]) => x + (x > .5 + 1e-4 ? 1 : 0))
   const d = s.vertex(N / 2, N / 2, N / 16)
   assert.ok(Math.abs(d[1] * N - 1) < 1e-6, `slope ${d[1] * N}`)
-  assert.notEqual(s.vstep[2 * s.slot(N / 2, N / 2)], 0)
+  assert.notEqual(s.step(s.slot(N / 2, N / 2), 1), 0)
 }
 console.log('field sampler ok')

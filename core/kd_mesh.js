@@ -25,13 +25,14 @@ export class KdMesh {
   /**
    * @param N, periodicX the grid
    * @param maxNodes node capacity (CapacityError beyond it; below 2^30)
-   * @param initialNodes the capacity allocated at first; doubled as needed up to maxNodes
+   * @param initialNodes the capacity allocated at first; grown in place (by a quarter) as needed up to maxNodes
    * @param children an existing tree's (its nodes all used; maxNodes defaults to their count)
    */
   constructor({N, periodicX = false, children = null, maxNodes = children?.length, initialNodes = maxNodes}) {
     if (!(maxNodes <= 2 ** 30)) throw Error('KdMesh: maxNodes must be below 2^30')
     Object.assign(this, {N, periodicX, maxNodes})
-    this.children = children ?? new Uint32Array(Math.min(initialNodes, maxNodes))
+    // (A view tracking a resizable buffer: grown in place.)
+    this.children = children ?? new Uint32Array(new ArrayBuffer(4 * Math.min(initialNodes, maxNodes), {maxByteLength: 4 * maxNodes}))
     if (children) this.nodes = children.length
   }
 
@@ -43,9 +44,7 @@ export class KdMesh {
   split(node) {
     if (this.nodes + 4 > this.children.length) {
       if (this.nodes + 4 > this.maxNodes) throw new CapacityError('KdMesh budget exhausted')
-      const grown = new Uint32Array(Math.min(this.maxNodes, 2 * this.children.length))
-      grown.set(this.children)
-      this.children = grown
+      this.children.buffer.resize(4 * Math.min(this.maxNodes, Math.max(this.nodes + 4, Math.ceil(1.25 * this.children.length))))
     }
     const first = this.nodes
     this.children[node] = first << 2 | KdMesh.XY

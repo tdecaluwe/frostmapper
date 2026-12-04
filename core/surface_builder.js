@@ -1,6 +1,5 @@
 import {BezierTriangle} from './bezier_triangle.js'
 import {EdgeCutter} from './edge_cutter.js'
-import {FloatTable} from './float_table.js'
 import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
@@ -54,6 +53,8 @@ const TRUST_RATE = LOOK_RATE
 const UNTRUSTED_MARGIN = 2
 // Parent records: per patch its three corners, then 10 controls.
 const STRIDE = 16
+// A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count.
+const RECORD = 11
 // A fan triangle's kind in the output, unclipped (else its piece count: 0 none).
 const WHOLE = 255
 // Per-node flags.
@@ -62,11 +63,14 @@ const UNRESOLVED = 1, STALE = 2
 // A typed array on a resizable buffer (pages committed as written), of
 // `length` elements at most.
 const growable = (Type, length) => new Type(new ArrayBuffer(0, {maxByteLength: length * Type.BYTES_PER_ELEMENT}))
-// Grows it to hold `length` elements (by a quarter at least).
+// Grows it to hold `length` elements, by a sixteenth at least (in place:
+// no copy, so little slack is needed).
 const ensure = (array, length) => {
   const b = array.buffer, bytes = length * array.BYTES_PER_ELEMENT
-  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.25 / 4096) * 4096)))
+  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.0625 / 4096) * 4096)))
 }
+// Gives typed arrays' memory back at once (not when collected).
+const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.detached) a.buffer.transfer(0) }
 
 /**
  * Builds the data of a BezierSurface from a field: the refinement of a
@@ -129,11 +133,22 @@ export class SurfaceBuilder {
 
   N = 2 ** (FLOOR_DEPTH + 3)
   // Per node its ruler (a metric field: only those not constant): 0 none
-  // yet, 1 zero, else 2 + its offset in `tensors` (a count, then the tensors).
+  // yet, 1 zero, else 2 + its offset in `tensors` (a count, then the
+  // tensors); a split node's is dropped, its block reused by a ruler of as
+  // many tensors (tensorsFree[n]).
   rulerAt = growable(Uint32Array, 2 ** 28)
   tensors = growable(Float64Array, 2 ** 31)
   tensorsLength = 0
-  parents = new Map()    // split node with leaf children → its record (see #record())
+  tensorsFree = [[], [], [], [], [], []]
+  // Split nodes with leaf children: their records (see #record()), in
+  // `records` (per node its offset + 1, 0 none; compacted once a quarter of it
+  // is dropped records), their chords where they have any.
+  recordAt = growable(Uint32Array, 2 ** 28)
+  records = growable(Float64Array, 2 ** 31)
+  recordsLength = 0
+  recordsDropped = 0
+  recordPatches = growable(Float64Array, 2 ** 28)
+  recordChords = new Map()
   // Per node: flags; the signature of the fan it was last decided with (0:
   // never); its patches in the output pool [first, count].
   flags = growable(Uint8Array, 2 ** 28)
@@ -183,7 +198,9 @@ export class SurfaceBuilder {
   // unless (next to a jump of size J) that point is across the jump: off
   // the edges' surface by half the jump (then not one of its data points).
   patch({P, D, J}) {
-    const c = BezierTriangle.controls(P, D), [l0, l1, l2] = INTERIOR
+    // (A plain array: a typed one would allocate a buffer per patch, freed
+    // only when collected.)
+    const c = BezierTriangle.controls(P, D, Array(10).fill(0)), [l0, l1, l2] = INTERIOR
     const f = this.sampler.value(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1], 'interior')
     const across = J > 0 && Math.abs(f - BezierTriangle.evaluate(c, l0, l1, l2)) > J / 2
     if (finite(f) && !across) BezierTriangle.through(c, l0, l1, l2, f)
@@ -203,9 +220,11 @@ export class SurfaceBuilder {
       triangles.push({T, D, pieces: clipped.pieces})
       chords.push(...clipped.chords)
       for (const piece of clipped.pieces) {
-        const {c, f} = this.patch(piece), [l0, l1, l2] = INTERIOR, P = piece.P
+        const {c, f} = this.patch(piece), [l0, l1, l2] = INTERIOR, P = piece.P, D = piece.D
         const q = [l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]]
-        patches.push({P, c})
+        // (Its corners' data as the controls were made from: a record keeps
+        // these, not the controls.)
+        patches.push({P, c, data: [D[0][0], D[0][1], D[0][2], D[1][0], D[1][1], D[1][2], D[2][0], D[2][1], D[2][2]]})
         points.push([...q, f])
         for (let i = 0; i < 3; i++) points.push([P[i][0], P[i][1], piece.D[i][0]])
       }
@@ -263,22 +282,27 @@ export class SurfaceBuilder {
     }
     if (levels) value = Math.min(value, levels[1])
     const N = this.N, e = this.extent, sx = (e[2] - e[0]) / N, sy = (e[3] - e[1]) / N, k = 1 / (this.resolution * this.resolution)
-    const o = this.tensorsLength
-    ensure(this.tensors, o + 16)
-    const t = this.tensors
+    const q = []
     let n = 0
     for (const [qx, qy] of [[x + size / 2, y + size / 2], [x, y], [x + size, y], [x, y + size], [x + size, y + size]]) {
       let M
       try { M = metric([e[0] + qx * sx, e[1] + qy * sy], value) } catch { M = null }
-      if (!M || !M.every(finite)) { n = 1; t[o + 1] = Infinity; t[o + 2] = 0; t[o + 3] = Infinity; break }
+      if (!M || !M.every(finite)) { n = 1; q[0] = Infinity; q[1] = 0; q[2] = Infinity; break }
       if (!(M[0] || M[1] || M[2])) continue
-      t[o + 1 + 3 * n] = M[0] * sx * sx * k
-      t[o + 2 + 3 * n] = M[1] * sx * sy * k
-      t[o + 3 + 3 * n] = M[2] * sy * sy * k
+      q[3 * n] = M[0] * sx * sx * k
+      q[1 + 3 * n] = M[1] * sx * sy * k
+      q[2 + 3 * n] = M[2] * sy * sy * k
       n++
     }
+    let o = this.tensorsFree[n].pop()
+    if (o === undefined) {
+      o = this.tensorsLength
+      this.tensorsLength += 1 + 3 * n
+      ensure(this.tensors, this.tensorsLength)
+    }
+    const t = this.tensors
     t[o] = n
-    this.tensorsLength = o + 1 + 3 * n
+    for (let i = 0; i < 3 * n; i++) t[o + 1 + i] = q[i]
     this.rulerAt[node] = o + 2
     return new Ruler(t, o)
   }
@@ -307,21 +331,94 @@ export class SurfaceBuilder {
   // A split cell's record, what its children are decided against: its
   // patches packed (STRIDE doubles each: corners, controls), its chords,
   // whether it has a surplus (no: no history), its largest error in each
-  // quadrant (what seen() reads), its rate.
-  static #record(own, errors, surplus, seen, x, y, size) {
-    const patches = new Float64Array(STRIDE * own.patches.length)
-    own.patches.forEach(({P, c}, i) => {
-      for (let k = 0; k < 3; k++) { patches[STRIDE * i + 2 * k] = P[k][0]; patches[STRIDE * i + 2 * k + 1] = P[k][1] }
-      patches.set(c, STRIDE * i + 6)
+  // quadrant (what seen() reads), its rate. Stored as [n, node, x, y,
+  // surplus, seen, local × 4, m], its m distinct corners [x, y, f, ∂x, ∂y]
+  // and per patch its corners' indices (packed) and centre control: the
+  // other controls are made again from the corners as they were made
+  // (BezierTriangle.controls(), the same doubles), in about half the space.
+  #record(node, own, errors, surplus, seen, x, y, size) {
+    if (this.recordsDropped > this.recordsLength / 4 && this.recordsLength > 1 << 16) this.#compactRecords()
+    const n = own.patches.length, corners = [], index = []
+    for (const {P, data} of own.patches) for (let k = 0; k < 3; k++) {
+      const point = [P[k][0], P[k][1], data[3 * k], data[3 * k + 1], data[3 * k + 2]]
+      let j = 0
+      while (j < corners.length && !point.every((v, i) => Object.is(v, corners[j][i]))) j++
+      if (j === corners.length) corners.push(point)
+      index.push(j)
+    }
+    if (corners.length > 65535) throw Error('SurfaceBuilder: too many corners in a record')
+    const m = corners.length, o = this.recordsLength
+    this.recordsLength += RECORD + 5 * m + 2 * n
+    ensure(this.records, this.recordsLength)
+    const r = this.records
+    r[o] = n; r[o + 1] = node; r[o + 2] = x; r[o + 3] = y; r[o + 4] = surplus === Infinity ? Infinity : 0; r[o + 5] = seen; r[o + 10] = m
+    corners.forEach((point, j) => r.set(point, o + RECORD + 5 * j))
+    own.patches.forEach(({c}, i) => {
+      r[o + RECORD + 5 * m + 2 * i] = index[3 * i] + index[3 * i + 1] * 2 ** 16 + index[3 * i + 2] * 2 ** 32
+      r[o + RECORD + 5 * m + 2 * i + 1] = c[9]
     })
-    const h = size / 2, local = new Float64Array(4)
+    const h = size / 2
     for (let q = 0; q < 4; q++) {
       const qx = x + (q & 1) * h, qy = y + (q >> 1) * h
-      let m = 0
-      for (const [ex, ey, e] of errors) if (ex >= qx && ex <= qx + h && ey >= qy && ey <= qy + h && e > m) m = e
-      local[q] = m
+      let e = 0
+      for (const [ex, ey, error] of errors) if (ex >= qx && ex <= qx + h && ey >= qy && ey <= qy + h && error > e) e = error
+      r[o + 6 + q] = e
     }
-    return {x, y, patches, chords: own.chords, surplus: surplus === Infinity ? Infinity : 0, local, seen, l: [0, 0, 0]}
+    if (own.chords.length) this.recordChords.set(node, own.chords)
+    this.recordAt[node] = o + 1
+  }
+
+  // A record's length in doubles.
+  static #recordLength(r, o) {
+    return RECORD + 5 * r[o + 10] + 2 * r[o]
+  }
+
+  // A node's record as {x, y, patches, chords, surplus, local, seen, l}, or
+  // undefined; its patches unpacked into a buffer the next call reuses.
+  #recordOf(node) {
+    const o = node >= 0 ? this.recordAt[node] - 1 : -1
+    if (o < 0) return undefined
+    const r = this.records, n = r[o], m = r[o + 10], p = this.recordPatches, P = [[0, 0], [0, 0], [0, 0]], D = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    ensure(p, STRIDE * n)
+    for (let i = 0; i < n; i++) {
+      const packed = r[o + RECORD + 5 * m + 2 * i], c = p.subarray(STRIDE * i + 6, STRIDE * i + 16)
+      const index = [packed % 2 ** 16, Math.floor(packed / 2 ** 16) % 2 ** 16, Math.floor(packed / 2 ** 32)]
+      for (let k = 0; k < 3; k++) {
+        const a = o + RECORD + 5 * index[k]
+        P[k][0] = p[STRIDE * i + 2 * k] = r[a]
+        P[k][1] = p[STRIDE * i + 2 * k + 1] = r[a + 1]
+        D[k][0] = r[a + 2]; D[k][1] = r[a + 3]; D[k][2] = r[a + 4]
+      }
+      BezierTriangle.controls(P, D, c)
+      c[9] = r[o + RECORD + 5 * m + 2 * i + 1]
+    }
+    return {x: r[o + 2], y: r[o + 3], patches: p.subarray(0, STRIDE * n), chords: this.recordChords.get(node) ?? [], surplus: r[o + 4], local: r.subarray(o + 6, o + 10), seen: r[o + 5], l: [0, 0, 0]}
+  }
+
+  #dropRecord(node) {
+    const o = this.recordAt[node] - 1
+    this.recordsDropped += SurfaceBuilder.#recordLength(this.records, o)
+    this.recordAt[node] = 0
+    this.recordChords.delete(node)
+  }
+
+  // The records kept, moved down over the dropped ones (none is in use:
+  // records are made last in a decision); the buffer shrunk to them.
+  #compactRecords() {
+    const r = this.records, at = this.recordAt
+    let w = 0
+    for (let o = 0; o < this.recordsLength;) {
+      const length = SurfaceBuilder.#recordLength(r, o), node = r[o + 1]
+      if (at[node] === o + 1) {
+        if (w !== o) r.copyWithin(w, o, o + length)
+        at[node] = w + 1
+        w += length
+      }
+      o += length
+    }
+    this.recordsLength = w
+    this.recordsDropped = 0
+    r.buffer.resize(Math.ceil(w * 1.25 / 512) * 4096)
   }
 
   // Their largest.
@@ -455,23 +552,29 @@ export class SurfaceBuilder {
   decide(node, x, y, size, depth, parentNode) {
     if (depth < START_DEPTH - 1) return true
     const ruler = this.ruler(node, x, y, size)
-    const own = this.surface(x, y, size, ruler, this.parents.get(parentNode)?.chords.filter(c => !c.jump))
+    const parent = this.#recordOf(parentNode)
+    const own = this.surface(x, y, size, ruler, parent?.chords.filter(c => !c.jump))
     this.own = own
     let surplus = Infinity, seen = 1, errors = []
     const keep = () => {
-      this.parents.set(node, SurfaceBuilder.#record(own, errors, surplus, seen, x, y, size))
+      this.#record(node, own, errors, surplus, seen, x, y, size)
+      // Its ruler is a leaf's only.
+      if (this.rulerAt[node] >= 2) {
+        const o = this.rulerAt[node] - 2
+        this.tensorsFree[this.tensors[o]].push(o)
+        this.rulerAt[node] = 0
+      }
       // The parent's record serves only its leaf children: once the last of
       // them splits, it is dropped (a fine field holds a million of them).
       if (parentNode >= 0) {
         const first = this.mesh.first(parentNode)
         let leaves = 0
         for (let i = first; i < first + 4; i++) if (i !== node && this.mesh.isLeaf(i)) leaves++
-        if (!leaves) this.parents.delete(parentNode)
+        if (!leaves) this.#dropRecord(parentNode)
       }
       return true
     }
     if (depth < START_DEPTH) return keep()
-    const parent = this.parents.get(parentNode)
     // How far its cuts stray from the parent's chords: grid units, ruler units.
     let stray = 0, strayUnits = 0
     for (const chord of own.chords) for (const c of [chord.p, chord.q]) {
@@ -581,7 +684,7 @@ export class SurfaceBuilder {
     const cx = x + size / 2, cy = y + size / 2, jump = own.chords.some(c => c.jump), budget = tol / 8, done = new Set()
     for (const [p, v] of vertices) {
       const k = `${p}`
-      if (done.has(k) || !(sampler.vs[v] < size) || !(!jump && (sampler.vstep[2 * v] || sampler.vstep[2 * v + 1]) || Math.max(sampler.vgap[2 * v], sampler.vgap[2 * v + 1]) * size > budget)) continue
+      if (done.has(k) || !(sampler.cellSize(v) < size) || !(!jump && (sampler.step(v, 1) || sampler.step(v, 2)) || Math.max(sampler.vgap[2 * v], sampler.vgap[2 * v + 1]) * size > budget)) continue
       done.add(k)
       const mx = (cx + p[0]) / 2, my = (cy + p[1]) / 2
       if (Number.isInteger(mx) && Number.isInteger(my) && finite(SurfaceBuilder.valueOf(own.patches, mx, my)) && miss(mx, my, sampler.value(mx, my, 'vertex'))) return false
@@ -673,7 +776,7 @@ export class SurfaceBuilder {
         return false
       })
     }
-    this.parents.clear()
+    this.recordChords = null
     this.own = null
     // A jump check that changed vertex data after the leaves around it were
     // kept: they are written again from the data as it ends up; so is a
@@ -699,12 +802,23 @@ export class SurfaceBuilder {
     stats.unresolved = unresolved
     stats.unresolvedArea = area
     stats.nodes = mesh.nodes
-    return this.#pack()
+    // What the packing does not read is given back first, the rest after
+    // it: the surface is decoded next.
+    this.sampler.dropCaches()
+    this.cutter.release()
+    release(this.tensors, this.rulerAt, this.signature, this.recordAt, this.records, this.recordPatches)
+    this.cutter = this.tensors = this.rulerAt = this.signature = this.recordAt = this.records = this.recordPatches = null
+    const data = this.#pack()
+    this.sampler.release()
+    release(this.flags, this.outFirst, this.outCount, this.mesh.children)
+    this.sampler = this.flags = this.outFirst = this.outCount = this.mesh = null
+    return data
   }
 
   #growNodes() {
     const n = Math.max(1 << 12, Math.ceil(this.mesh.nodes * 1.25))
-    for (const a of [this.flags, this.signature, this.outFirst, this.outCount, this.rulerAt]) ensure(a, n)
+    for (const a of [this.flags, this.signature, this.outFirst, this.outCount, this.recordAt]) ensure(a, n)
+    if (!this.plain) ensure(this.rulerAt, n)
     this.nodeCapacity = n
   }
 
@@ -714,7 +828,7 @@ export class SurfaceBuilder {
     const sampler = this.sampler
     let h1 = 0x811c9dc5 ^ fan.length, h2 = Math.imul(fan.length + 1, 0x9e3779b1)
     for (const T of fan) {
-      const v = sampler.slot(T[1][0], T[1][1]), c = v < 0 ? 0 : 32 - Math.clz32(sampler.vs[v])
+      const v = sampler.slot(T[1][0], T[1][1]), c = v < 0 ? 0 : sampler.vsize[v] + 1
       h1 = Math.imul(h1 ^ c, 16777619)
       h2 = Math.imul(h2 ^ (c + 0x5bd1e995), 0x85ebca6b) ^ (h2 >>> 13)
     }
@@ -780,13 +894,15 @@ export class SurfaceBuilder {
   #pack() {
     const mesh = this.mesh, flags = this.flags, pool = this.pool, sampler = this.sampler, vd = sampler.vd
     const kinds = growable(Uint8Array, 2 ** 32), refs = growable(Uint16Array, 2 ** 31), points = growable(Float32Array, 2 ** 31)
-    const centres = growable(Float32Array, 2 ** 31), vertices = growable(Float32Array, 2 ** 31), index = new FloatTable()
+    const centres = growable(Float32Array, 2 ** 31), vertices = growable(Float32Array, 2 ** 31), slots = sampler.vertices
     let nk = 0, nr = 0, np = 0, nc = 0, nv = 0
     const vertex = p => {
       const k = sampler.key(p[0], p[1])
-      if (index.get(k) !== undefined) return
-      index.set(k, 0, nv)
-      const v = sampler.slot(p[0], p[1])
+      // The sampler's slot table marks a vertex packed (−1 − its index):
+      // nothing reads it after.
+      const v = slots.get(k)
+      if (v < 0) return
+      slots.set(k, 0, -1 - nv)
       ensure(vertices, 3 * nv + 3)
       vertices[3 * nv] = vd[3 * v]; vertices[3 * nv + 1] = vd[3 * v + 1]; vertices[3 * nv + 2] = vd[3 * v + 2]
       nv++
@@ -820,6 +936,7 @@ export class SurfaceBuilder {
       for (let i = 0; i < 5 * offCount; i++) points[np++] = pool[r++]
       return true
     })
+    release(this.pool)
     this.pool = null
     const fixed = (array, length) => new array.constructor(array.buffer.transferToFixedLength(length * array.BYTES_PER_ELEMENT))
     const stats = this.stats
