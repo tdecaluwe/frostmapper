@@ -42,7 +42,7 @@ static float eval_ll(int x, int y, int lvl) {
     int res[16]; int16_t lev[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
     fwht4(res, lev);
-    int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan4[c]]) eob = c + 1;
+    int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
     sink_t k = {0, 0};
     code_txb(&k, 0, 2, lev, eob, TX_DCT, m, 0, 0);
     blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = eob == 0;

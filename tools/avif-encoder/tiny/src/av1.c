@@ -810,14 +810,24 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
 }
 
 // ================================================================ coefficient coding
-static const uint16_t *scan_tab[4] = {scan4, scan8, scan16, scan32};
+static uint16_t scan_tab[4][1024];  // default (zig-zag) scan of each square transform size, filled by init_iscan
 static uint16_t iscan_tab[4][1024];
 static uint16_t cp_ix[4][1024];     // per scan index: index into the padded level array, base-context offset, coeff_br context offset
 static int8_t cp_nz[4][1024];
 static uint8_t cp_br[4][1024];
 static uint16_t lvq[36 * 36];       // padded level array shared by code_txb_cost (all zero between calls)
-static const int8_t *nzoff_tab[4] = {nzoff4, nzoff8, nzoff16, nzoff32};
+static int8_t nzoff_tab[4][1024];    // base-level context offset of each coefficient position
 static void init_iscan(void) {
+  // The default scans zig-zag over anti-diagonals; the context offset depends on min(row, 4) and min(col, 4) only.
+  static const int8_t off[5][5] = {{0, 1, 6, 6, 21}, {1, 6, 6, 21, 21}, {6, 6, 21, 21, 21}, {6, 21, 21, 21, 21}, {21, 21, 21, 21, 21}};
+  for (int t = 0; t < 4; t++) {
+    int n = 4 << t, i = 0;
+    for (int d = 0; d < 2 * n - 1; d++) for (int k = 0; k < n; k++) {
+      int a = d & 1 ? d - k : k, b = d - a;
+      if (a >= 0 && a < n && b >= 0 && b < n) scan_tab[t][i++] = (uint16_t)(a * n + b);
+    }
+    for (int p = 0; p < n * n; p++) nzoff_tab[t][p] = off[p / n < 4 ? p / n : 4][p % n < 4 ? p % n : 4];
+  }
   for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i;
   for (int t = 0; t < 4; t++) {
     int n = 4 << t, S_ = n + 4;
@@ -2415,7 +2425,7 @@ static float eval_ll(int x, int y, int lvl) {
     int res[16]; int16_t lev[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
     fwht4(res, lev);
-    int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan4[c]]) eob = c + 1;
+    int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
     sink_t k = {0, 0};
     code_txb(&k, 0, 2, lev, eob, TX_DCT, m, 0, 0);
     blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = eob == 0;
