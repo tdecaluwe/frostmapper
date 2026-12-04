@@ -112,7 +112,9 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
   if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = iadst_f[tl];       // vertical
   if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = iadst_f[tl];         // horizontal
   for (int r = 0; r < n; r++) {
-    for (int c = 0; c < n; c++) tin[c] = clampi(coef[c * n + r], -32768, 32767);
+    int nz = 0;
+    for (int c = 0; c < n; c++) { tin[c] = clampi(coef[c * n + r], -32768, 32767); nz |= tin[c]; }
+    if (!nz) { for (int c = 0; c < n; c++) buf[r * n + c] = 0; continue; }     // an all-zero row stays zero
     f(tin, tout, 12, stage_range24);
     for (int c = 0; c < n; c++) {
       int sh = -inv_shift0[tl];
