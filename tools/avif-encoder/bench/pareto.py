@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Pareto benchmark: libaom (lean wasm, shipped preset) vs the tiny encoder (wasm), both run in Node/V8,
+decoded with libavif's avifdec, scored on the cartography metrics.
+
+    python3 pareto.py --providers kartverket,swisstopo,ign,otm --per-terrain 2 --qs 55,65,75,85
+    Results -> results/pareto.json, results/pareto.png
+"""
+import argparse, json, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+import common as C, metrics as M
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WASM = {'libaom': os.environ.get('LIBAOM_WASM', os.path.join(HERE, '..', 'dist', 'fmavif.wasm')), 'tiny': os.environ.get('TINY_WASM', os.path.join(HERE, '..', 'dist', 'tiny.wasm'))}
+KEYS = ['psnr', 'ssim', 'de_mean', 'de_p99', 'line_de', 'edge_ret', 'ringing', 'stray']
+
+
+def encode_all(wasm, q, tiles, d):
+  lst = os.path.join(d, 'list.txt'); names = []
+  with open(lst, 'w') as f:
+    for t in tiles:
+      p = os.path.join(d, C.tile_name(t) + '.rgba'); C.load_rgba(t).tofile(p); f.write(p + '\n'); names.append(os.path.basename(p))
+  out = os.path.join(d, f'out_{q}')
+  r = subprocess.run(['node', os.path.join(HERE, 'enc_batch.mjs'), wasm, str(q), lst, out], capture_output=True, text=True, check=True)
+  return json.loads(r.stdout), out
+
+
+def score(tile, avif_path):
+  orig = C.load_rgba(tile)
+  m = M.evaluate(orig, C.avifdec(open(avif_path, 'rb').read()))
+  return m
+
+
+def main():
+  ap = argparse.ArgumentParser()
+  ap.add_argument('--providers', default='kartverket,swisstopo,ign,otm')
+  ap.add_argument('--per-terrain', type=int, default=2)
+  ap.add_argument('--qs', default='55,65,75,85')
+  ap.add_argument('--encoders', default='libaom,tiny')
+  a = ap.parse_args()
+  qs = [int(x) for x in a.qs.split(',')]
+  results = {}
+  for prov in a.providers.split(','):
+    tiles = C.subset(C.manifest(prov), per_terrain=a.per_terrain)
+    print(prov, len(tiles), 'tiles', file=sys.stderr)
+    results[prov] = {}
+    for enc in a.encoders.split(','):
+      for q in qs:
+        with tempfile.TemporaryDirectory() as d:
+          info, out = encode_all(WASM[enc], q, tiles, d)
+          with ThreadPoolExecutor(8) as ex:
+            ms_ = list(ex.map(lambda t: score(t, os.path.join(out, C.tile_name(t) + '.rgba.avif')), tiles))
+        row = {k: float(np.mean([m[k] for m in ms_])) for k in KEYS if k in ms_[0]}
+        times = np.array([info[C.tile_name(t) + '.rgba']['ms'] for t in tiles])
+        sizes = np.array([info[C.tile_name(t) + '.rgba']['bytes'] for t in tiles], float)
+        orig = np.array([t['bytes'] for t in tiles], float)
+        row.update(pct=float(np.mean(sizes / orig) * 100), bytes=float(sizes.mean()), ms_med=float(np.median(times)), ms_p90=float(np.percentile(times, 90)), ms_mean=float(times.mean()))
+        results[prov].setdefault(enc, {})[q] = row
+        print(f'{prov} {enc} q{q}: {row["pct"]:.1f}% psnr {row["psnr"]:.2f} ring {row["ringing"]:.3f} lineDE {row["line_de"]:.2f} ms med {row["ms_med"]:.0f} p90 {row["ms_p90"]:.0f}', file=sys.stderr)
+  json.dump(results, open(os.path.join(C.RESULTS, 'pareto.json'), 'w'), indent=1)
+
+
+if __name__ == '__main__':
+  main()

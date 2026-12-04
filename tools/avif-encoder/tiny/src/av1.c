@@ -173,11 +173,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 2, 40};
+static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 2, 40};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "cs")) P.cs = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -843,7 +843,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int lg = ilog2(n);
   float res[32 * 32];
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) res[r * n + c] = (float)(E.src[p][y + r][x + c] - pred[r * n + c]);
-  float bestJ = 1e30f; int best_type = TX_DCT;
+  float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32]; uint8_t rec_best[32 * 32];
   int mask = allow_idtx == 2 ? 2 : (allow_idtx == 1 && lg <= P.ilg ? 3 : 1);
   int ntypes = mask == 3 ? 2 : 1;
@@ -868,16 +868,22 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     float sse = q_err / (gg * gg);
     float bits;
-    if (eob == 0 || !P.px) {
+    if (eob == 0 || !P.px || ntypes == 1) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
-    } else bits = proxy_bits(p > 0, type == TX_IDTX, tmp, n * n, eob);
+    } else bits = proxy_bits(p > 0, type == TX_IDTX, tmp, n * n, eob);   // only used to pick the transform type
     float J = sse + E.lambda * bits;
     if (J < bestJ) {
       bestJ = J; best_type = type; *eob_out = eob;
       memcpy(lev, tmp, n * n * 2);
+      best_sse = sse;
     }
+  }
+  if (ntypes == 2 && P.px && *eob_out) {            // exact rate for the chosen type
+    sink_t k = {0, 0};
+    code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
+    bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
   *txtype = best_type;
   {

@@ -83,7 +83,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int lg = ilog2(n);
   float res[32 * 32];
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) res[r * n + c] = (float)(E.src[p][y + r][x + c] - pred[r * n + c]);
-  float bestJ = 1e30f; int best_type = TX_DCT;
+  float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32]; uint8_t rec_best[32 * 32];
   int mask = allow_idtx == 2 ? 2 : (allow_idtx == 1 && lg <= P.ilg ? 3 : 1);
   int ntypes = mask == 3 ? 2 : 1;
@@ -108,16 +108,22 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     float sse = q_err / (gg * gg);
     float bits;
-    if (eob == 0 || !P.px) {
+    if (eob == 0 || !P.px || ntypes == 1) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
-    } else bits = proxy_bits(p > 0, type == TX_IDTX, tmp, n * n, eob);
+    } else bits = proxy_bits(p > 0, type == TX_IDTX, tmp, n * n, eob);   // only used to pick the transform type
     float J = sse + E.lambda * bits;
     if (J < bestJ) {
       bestJ = J; best_type = type; *eob_out = eob;
       memcpy(lev, tmp, n * n * 2);
+      best_sse = sse;
     }
+  }
+  if (ntypes == 2 && P.px && *eob_out) {            // exact rate for the chosen type
+    sink_t k = {0, 0};
+    code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
+    bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
   *txtype = best_type;
   {
