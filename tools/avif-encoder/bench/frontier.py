@@ -58,7 +58,7 @@ def main():
     res = {}
     for s, rows in nat.items():
       res[f'libaom s{s}'] = dict(size=size_at(rows, ref['psnr']) / ref['pct'] * 100 - 100, ms=rows[75]['ms'] * scale, native_ms=rows[75]['ms'])
-    for enc in ('tiny', 'tiny-fast'):
+    for enc in [e for e in ('tiny', 'tiny-bal', 'tiny-fast') if e in P]:
       rows = {int(q): r for q, r in P[enc].items()}
       res[enc] = dict(size=size_at(rows, ref['psnr']) / ref['pct'] * 100 - 100, ms=rows[75]['ms_med'])
     # non-dominated set in (size, ms)
