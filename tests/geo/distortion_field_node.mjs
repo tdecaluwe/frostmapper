@@ -9,6 +9,7 @@ import {get, getTransform} from 'ol/proj.js'
 import {AbstractField} from '../../core/abstract_field.js'
 import {DistortionField} from '../../geo/distortion_field.js'
 import {Wgs84} from '../../geo/wgs84.js'
+import {get as projection} from '../../src/map/projections/worker-index.js'
 
 const views = ['EPSG:3857', 'EPSG:3031', 'EPSG:3035', 'FROST:TRIPTYCHIAL'], sources = ['EPSG:3857', 'EPSG:3031', 'EPSG:3035']
 let seed = 1
@@ -83,6 +84,28 @@ const data = new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms
 assert.throws(() => DistortionField.fromData(data, {...context, definitions: {...PROJECTION_STRINGS, 'EPSG:3035': '+proj=other'}}), /definition changed/)
 assert.throws(() => new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms: getTransform}).toData(), /Unsupported/)
 assert.throws(() => new AbstractField(), /abstract/)
+// Edge continuity: on its source plane's extent edge the field is the
+// interior's limit (PEIRCE's folded edge, where the one-sided stencil was off
+// by up to 0.17), away from its corners and cone points (edge midpoints) where
+// it is noisy just inside too; a singular edge (the poles of a lon/lat plane)
+// is left as it was: undefined on the line, a log singularity inside.
+{
+  const field = new DistortionField(projection('EPSG:3857'), projection('EPSG:PEIRCE'), {coordinate: 'source', transforms: getTransform}), e = field.extent
+  const at = (u, v) => field.at([e[0] + u * (e[2] - e[0]), e[1] + v * (e[3] - e[1])])
+  let n = 0, max = 0
+  for (const P of [(w, d) => [d, w], (w, d) => [1 - d, w], (w, d) => [w, d], (w, d) => [w, 1 - d]]) for (let k = 0; k < 400; k++) {
+    const w = .05 + .9 * (k + .5) / 400
+    if (Math.abs(w - .5) < .02) continue
+    const a = at(...P(w, 0)), b = at(...P(w, 2e-7)), c = at(...P(w, 1e-3))
+    if (a === null || b === null || c === null) continue
+    n++; max = Math.max(max, Math.abs(a - b))
+  }
+  assert.ok(n > 1400 && max < 1e-4, `PEIRCE edge continuity: ${n} points, max ${max}`)
+  const polar = new DistortionField(get('EPSG:3031'), get('EPSG:4326'), {coordinate: 'source', transforms: getTransform})
+  assert.equal(polar.at([10, -90]), null)
+  const near = [-89.9999, -89.99999].map(lat => polar.at([10, lat]))
+  assert.ok(near.every(Number.isFinite) && near[1] - near[0] > .5, `the pole's singularity kept: ${near}`)
+}
 // Source coordinates: the view's padded extent is the domain's known part
 // (domainParts, unclipped; see SurfaceBuilder): at() is unclipped() where
 // every constraint is ≤ 0, else null. Target coordinates have none.

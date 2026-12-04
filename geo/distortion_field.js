@@ -60,6 +60,8 @@ export class DistortionField extends AbstractField {
   static GROUND = 'ground'
   /** Within this many degrees of a pole the lon/lat chart degenerates. */
   static POLAR = .1
+  /** The largest bend a stencil is accepted with (areaScale()'s curvatureTolerance). */
+  static STENCIL_CURVATURE = .02
 
   #sample
   #definitions
@@ -99,9 +101,53 @@ export class DistortionField extends AbstractField {
     const forwardStencil = (from, to) => {
       const forward = transforms(from, to), e = from.getExtent(), wrap = from.canWrapX()
       const step = absoluteStep && from === plane ? absoluteStep : relativeStep * box(e)
-      return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to)}
+      return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to), extent: e, wrap}
     }
-    const scale = (q, {map, step, worldWidth}) => DistortionField.areaScale(q, {map, step, worldWidth})
+    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false}) => {
+      const at = r => DistortionField.areaScale(r, {map, step, worldWidth})
+      if (!e) return at(q)
+      // Near its plane's extent edge a stencil reaches the edge, where a
+      // transform may lose precision (PEIRCE's folded edge snaps points within
+      // ~1e-8 of the extent onto it: values on the edge line were up to 0.17
+      // off). A stencil spans 2h (one-sided quadrants), h ≤ step: a point
+      // within 2·step of the edge may use the edge's points (measured: biased
+      // up to 2.01 steps, not from 2.5). Within reach = 3·step, where a
+      // stencil's points may come within one step of the edge, the field is
+      // extrapolated linearly from the interior along each edge's normal
+      // (continuous at reach), from reach, 2·reach and 4·reach.
+      // Only where the field is defined there and linear there: the two
+      // extrapolations to the edge (from reach and 2·reach, from 2·reach and
+      // 4·reach) agree, 2f1 − 3f2 + f3 within what the values' own errors
+      // allow. A stencil accepted at bend c (≤ STENCIL_CURVATURE) has its
+      // central differences off by about (2c)²/6 relatively, so a value by
+      // e = 2c²/(3 ln 2) (two of them in ½·log2 of an area); the combination,
+      // by (2 + 3 + 1)·e = 2.3e-3 at most. A singular edge (a lon/lat plane's
+      // poles, ½·log2 of the distance) misses by ½: left as it was.
+      const v = at(q)
+      if (v === null) return null
+      const c = DistortionField.STENCIL_CURVATURE, linear = 6 * 2 * c * c / (3 * Math.LN2)
+      const reach = 3 * step, q1 = [q[0], q[1]], near = []
+      for (const axis of wrap ? [1] : [0, 1]) {
+        const low = q[axis] - e[axis], high = e[axis + 2] - q[axis]
+        if (!(Math.min(low, high) < reach) || e[axis + 2] - e[axis] < 4 * reach) continue
+        const sign = low <= high ? 1 : -1
+        q1[axis] = sign > 0 ? e[axis] + reach : e[axis + 2] - reach
+        near.push([axis, sign, Math.min(low, high)])
+      }
+      if (!near.length) return v
+      const f1 = at(q1)
+      if (f1 === null) return v
+      let f = f1
+      for (const [axis, sign, d] of near) {
+        const q2 = [q1[0], q1[1]], q3 = [q1[0], q1[1]]
+        q2[axis] += sign * reach
+        q3[axis] += 3 * sign * reach
+        const f2 = at(q2), f3 = at(q3)
+        if (f2 === null || f3 === null || !(Math.abs(2 * f1 - 3 * f2 + f3) <= linear)) return v
+        f += (f1 - f2) * (reach - Math.max(0, d)) / reach
+      }
+      return f
+    }
     if (coordinate === 'source') {
       const s = forwardStencil(source, target)
       const shown = te ? [te[0] - (te[2] - te[0]) / 64, te[1] - (te[3] - te[1]) / 64, te[2] + (te[2] - te[0]) / 64, te[3] + (te[3] - te[1]) / 64] : null
@@ -205,7 +251,7 @@ export class DistortionField extends AbstractField {
    * and at a fold or cut it tries one-sided quadrants and keeps the
    * straightest. Output x is unwrapped by `worldWidth` for periodic planes.
    */
-  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = .02}) {
+  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE}) {
     const center = map(point)
     if (!finite(center)) return null
     const n = center.length
