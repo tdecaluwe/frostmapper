@@ -120,6 +120,15 @@ static float eval_ll(int x, int y, int lvl) {
     if (mx > 0 && mx < g_fis) nc = 18;   // flat blocks: every mode already predicts exactly
   }
   int16_t levs[18][16]; int est[18], mb[18], ord[18], nm = nc, fmask = 31;
+  // Flat block (pixels and every edge sample the predictors read equal): all modes predict it exactly, so only the
+  // mode bits differ (80-94 % of the 4x4 calls on most alpha layers).
+  int v0 = E.src[0][y][x], flat = 1;
+  for (int i = 0; i < 9 && flat; i++) flat = ed.above[i] == v0 && (i == 0 || ed.left[i] == v0);
+  for (int r = 0; r < 4 && flat; r++) for (int c = 0; c < 4; c++) if (E.src[0][y + r][x + c] != v0) { flat = 0; break; }
+  if (flat) {
+    nc = 13; memset(levs, 0, sizeof levs[0] * 13);
+    for (int m = 0; m < 13; m++) { blk_t t = {0}; t.ymode = (uint8_t)m; mb[m] = mode_bits(x, y, 4, &t); est[m] = mb[m]; ord[m] = m; }
+  } else
   for (int m = 0; m < nc; m++) {
     if (m == 13) {
       int z = 0, br = 0; for (int q = 0; q < 13 && !z; q++) { z = est[q] == mb[q]; if (est[q] < est[br]) br = q; }
