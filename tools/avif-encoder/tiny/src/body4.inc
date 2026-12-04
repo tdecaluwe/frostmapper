@@ -11,16 +11,30 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     float g = gain_id[t];
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) coef[c * n + r] = res[r * n + c] * g;
   } else {
-    float tmp[32 * 32], col[32], oc[32];
-    for (int r = 0; r < n; r++) {
-      lee_dct(res + r * n, oc, n, lg);
-      for (int k = 0; k < n; k++) tmp[r * n + k] = oc[k] * lee_scale[t][k];
-    }
+    float tmp[32 * 32];
     float g = gain_dct[t];
+    // rows: tmp[r][k] = sum_i res[r][i] * M[i][k]  (M = dctm transposed, vectorises over k)
+    for (int r = 0; r < n; r++) {
+      float *o = tmp + r * n;
+      for (int k = 0; k < n; k++) o[k] = 0;
+      for (int i = 0; i < n; i++) {
+        float x = res[r * n + i];
+        if (x == 0.0f) continue;
+        const float *m = dctmT[t][i];
+        for (int k = 0; k < n; k++) o[k] += x * m[k];
+      }
+    }
+    // columns: coef[k][l] = g * sum_r tmp[r][k] * M[r][l]   (stored transposed, as before)
     for (int k = 0; k < n; k++) {
-      for (int r = 0; r < n; r++) col[r] = tmp[r * n + k];
-      lee_dct(col, oc, n, lg);
-      for (int l = 0; l < n; l++) coef[k * n + l] = oc[l] * lee_scale[t][l] * g;
+      float *o = coef + k * n;
+      for (int l = 0; l < n; l++) o[l] = 0;
+      for (int r = 0; r < n; r++) {
+        float x = tmp[r * n + k];
+        if (x == 0.0f) continue;
+        const float *m = dctmT[t][r];
+        for (int l = 0; l < n; l++) o[l] += x * m[l];
+      }
+      for (int l = 0; l < n; l++) o[l] *= g;
     }
   }
   int shift = lg == 5;
@@ -326,11 +340,12 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n <= 32 && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
     int ac[32 * 32]; cfl_ac(x, y, n, ac);
     J_cfl = 0;
+    uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
     for (int p = 1; p < 3; p++) {
       uint8_t dc[32 * 32]; predict(p, x, y, n, DC_PRED, 0, dc);
       int bestA = 0, bestS = 1 << 30;
-      long sxy = 0, sxx = 0;
-      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
+      long sxy = 0, sxx = 0, s0 = 0;
+      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
       int est = sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0;
       est = clampi(est, -16, 16);
       for (int a = clampi(est - 1, -16, 16); a <= clampi(est + 1, -16, 16); a++) {
@@ -339,9 +354,12 @@ static float eval_leaf(int x, int y, int lvl) {
         for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pp[r * n + c]; s += d * d; }
         if (s < bestS) { bestS = s; bestA = a; }
       }
-      alpha_sel[p - 1] = bestA;
-      uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, bestA, pp);
-      J_cfl += code_plane(p, x, y, n, pp, lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
+      alpha_sel[p - 1] = bestA; s_dc += s0; s_cfl += bestS;
+      cfl_pred(dc, ac, n, bestA, ppx[p - 1]);
+    }
+    if (s_cfl * 100 > s_dc * P.cg) { J_cfl = 1e30f; alpha_sel[0] = alpha_sel[1] = 0; }
+    else for (int p = 1; p < 3; p++) {
+      J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
       for (int r = 0; r < n; r++) memcpy(&rec_cfl[p - 1][r * n], &E.rec[p][y + r][x], n);
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
     }

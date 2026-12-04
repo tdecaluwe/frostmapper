@@ -173,11 +173,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 2, 40};
+static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, spl; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 40, 2, 2, 40};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -229,7 +229,7 @@ static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
-static float dctm[4][32][32];               // orthonormal DCT-II matrices (N = 4,8,16,32)
+static float dctm[4][32][32], dctmT[4][32][32];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
   i &= 255;
@@ -289,6 +289,7 @@ static void init_transforms(void) {
         int idx = (2 * i + 1) * k * (64 / n);
         float sc = fsqrt(k ? 2.0f / n : 1.0f / n);
         dctm[t][k][i] = cos_idx(idx) * (1.0f / 4096) * sc;
+        dctmT[t][i][k] = dctm[t][k][i];
       }
   }
   // calibrate gains with the real inverse transform
@@ -771,16 +772,30 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     float g = gain_id[t];
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) coef[c * n + r] = res[r * n + c] * g;
   } else {
-    float tmp[32 * 32], col[32], oc[32];
-    for (int r = 0; r < n; r++) {
-      lee_dct(res + r * n, oc, n, lg);
-      for (int k = 0; k < n; k++) tmp[r * n + k] = oc[k] * lee_scale[t][k];
-    }
+    float tmp[32 * 32];
     float g = gain_dct[t];
+    // rows: tmp[r][k] = sum_i res[r][i] * M[i][k]  (M = dctm transposed, vectorises over k)
+    for (int r = 0; r < n; r++) {
+      float *o = tmp + r * n;
+      for (int k = 0; k < n; k++) o[k] = 0;
+      for (int i = 0; i < n; i++) {
+        float x = res[r * n + i];
+        if (x == 0.0f) continue;
+        const float *m = dctmT[t][i];
+        for (int k = 0; k < n; k++) o[k] += x * m[k];
+      }
+    }
+    // columns: coef[k][l] = g * sum_r tmp[r][k] * M[r][l]   (stored transposed, as before)
     for (int k = 0; k < n; k++) {
-      for (int r = 0; r < n; r++) col[r] = tmp[r * n + k];
-      lee_dct(col, oc, n, lg);
-      for (int l = 0; l < n; l++) coef[k * n + l] = oc[l] * lee_scale[t][l] * g;
+      float *o = coef + k * n;
+      for (int l = 0; l < n; l++) o[l] = 0;
+      for (int r = 0; r < n; r++) {
+        float x = tmp[r * n + k];
+        if (x == 0.0f) continue;
+        const float *m = dctmT[t][r];
+        for (int l = 0; l < n; l++) o[l] += x * m[l];
+      }
+      for (int l = 0; l < n; l++) o[l] *= g;
     }
   }
   int shift = lg == 5;
@@ -1086,11 +1101,12 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n <= 32 && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
     int ac[32 * 32]; cfl_ac(x, y, n, ac);
     J_cfl = 0;
+    uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
     for (int p = 1; p < 3; p++) {
       uint8_t dc[32 * 32]; predict(p, x, y, n, DC_PRED, 0, dc);
       int bestA = 0, bestS = 1 << 30;
-      long sxy = 0, sxx = 0;
-      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
+      long sxy = 0, sxx = 0, s0 = 0;
+      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
       int est = sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0;
       est = clampi(est, -16, 16);
       for (int a = clampi(est - 1, -16, 16); a <= clampi(est + 1, -16, 16); a++) {
@@ -1099,9 +1115,12 @@ static float eval_leaf(int x, int y, int lvl) {
         for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pp[r * n + c]; s += d * d; }
         if (s < bestS) { bestS = s; bestA = a; }
       }
-      alpha_sel[p - 1] = bestA;
-      uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, bestA, pp);
-      J_cfl += code_plane(p, x, y, n, pp, lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
+      alpha_sel[p - 1] = bestA; s_dc += s0; s_cfl += bestS;
+      cfl_pred(dc, ac, n, bestA, ppx[p - 1]);
+    }
+    if (s_cfl * 100 > s_dc * P.cg) { J_cfl = 1e30f; alpha_sel[0] = alpha_sel[1] = 0; }
+    else for (int p = 1; p < 3; p++) {
+      J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
       for (int r = 0; r < n; r++) memcpy(&rec_cfl[p - 1][r * n], &E.rec[p][y + r][x], n);
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
     }
@@ -1274,6 +1293,12 @@ static float decide(int x, int y, int lvl) {
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && P.sp && lvl >= 1 && lvl <= P.spl) {     // good-enough block: do not search smaller partitions
+    long se = 0;
+    for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
+    float q = (float)E.acq * (1.0f / 8);
+    if ((float)se * 100.0f <= P.sp * q * q * (n * n) * 3 / 12.0f) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
   S(&k, E.mc.partition[pc], 0, nsym);
