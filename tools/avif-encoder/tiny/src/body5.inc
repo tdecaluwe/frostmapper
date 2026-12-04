@@ -49,6 +49,8 @@ static float decide(int x, int y, int lvl) {
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
+  if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
@@ -307,7 +309,8 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, &def_mc, sizeof E.mc);
   g_fion = 0;
-  if (E.lossless && g_fi) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
+  g_llsm = 0;
+  if (E.lossless) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
     int ns = 0, nb = 0;       // elsewhere its per-block flag costs time and saves nothing
     for (int y = 4; y < FH; y += 4) for (int x = 4; x < FW; x += 4, nb++) {
       int mx = 0;
@@ -318,7 +321,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       }
       ns += mx > 0 && mx < g_fis;
     }
-    g_fion = ns * 1000 >= nb * g_fif;
+    g_llsm = ns * 1000 >= nb * g_fif; g_fion = g_fi && g_llsm;
   }
   { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
     for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }

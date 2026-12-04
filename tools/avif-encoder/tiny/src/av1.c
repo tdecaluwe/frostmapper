@@ -131,7 +131,7 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief = 2, g_iefc = 11000, g_ief_on;
-static int g_fi = 1, g_fion, g_fis = 16, g_fif = 250, g_fik = 2, g_gdr = 20;   // g_fik: filter modes tried, 0 all five, 1 DC + Paeth, 2 per best regular mode (fi_sel)
+static int g_fi = 1, g_fion, g_llsm, g_fis = 16, g_fif = 250, g_fik = 2, g_gdr = 20;   // g_fik: filter modes tried, 0 all five, 1 DC + Paeth, 2 per best regular mode (fi_sel)
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
@@ -220,7 +220,7 @@ static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
 static int g_gmono = 1;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
 static int g_llr = 1, g_llt = 4;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
-static int g_llk = 2, g_llm = 2, g_lld = 16;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16); k-means only on blocks with a step >= g_lld between neighbours
+static int g_llk = 2, g_llm = 2, g_lld = 16, g_lls = 60, g_llsf = 1;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16); k-means only on blocks with a step >= g_lld between neighbours
 static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
 static float g_uvr = 0.5f, g_uve = 0;   // directional chroma screen: best candidate's prediction SSE <= uvr x DC's, DC SSE >= uve per pixel
 static float g_gcd = 0.5f, g_gsoft = 0.22f;   // greyscale photo test (see tiny_encode)
@@ -241,7 +241,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
@@ -2574,6 +2574,8 @@ static float decide(int x, int y, int lvl) {
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
+  if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
@@ -2832,7 +2834,8 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, &def_mc, sizeof E.mc);
   g_fion = 0;
-  if (E.lossless && g_fi) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
+  g_llsm = 0;
+  if (E.lossless) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
     int ns = 0, nb = 0;       // elsewhere its per-block flag costs time and saves nothing
     for (int y = 4; y < FH; y += 4) for (int x = 4; x < FW; x += 4, nb++) {
       int mx = 0;
@@ -2843,7 +2846,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       }
       ns += mx > 0 && mx < g_fis;
     }
-    g_fion = ns * 1000 >= nb * g_fif;
+    g_llsm = ns * 1000 >= nb * g_fif; g_fion = g_fi && g_llsm;
   }
   { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
     for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }
