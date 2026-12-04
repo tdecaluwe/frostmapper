@@ -17,12 +17,19 @@ static int decoded(int px, int py, int bx, int by) {
   return morton((px & 63) >> 2, (py & 63) >> 2) < morton((bx & 63) >> 2, (by & 63) >> 2);
 }
 
-// edge samples: above[-1..2n-1], left[-1..2n-1] (index +1)
-static void get_edges(int p, int x, int y, int n, int above[130], int left[130], int *have_a, int *have_l) {
+// edge samples: above[-1..2n-1], left[-1..2n-1] (index +1); ft = intra edge filter type (above / left block uses a SMOOTH mode)
+typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; } edges_t;
+static unsigned g_egen;
+static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
+static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
+static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   uint8_t (*r)[FW] = E.rec[p];
+  int *above = ed->above, *left = ed->left;
   int ha = y > 0, hl = x > 0;
   int har = ha && decoded(x + n, y - 1, x, y), hbl = hl && decoded(x - 1, y + n, x, y);
-  *have_a = ha; *have_l = hl;
+  ed->ha = ha; ed->hl = hl; ed->gen = ++g_egen;
+  int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
+  ed->ft = (oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) || (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1]));
   int base = 128;
   for (int i = 0; i < n; i++) above[1 + i] = ha ? r[y - 1][x + i] : hl ? r[y][x - 1] : base - 1;
   for (int i = n; i < 2 * n; i++)
@@ -34,17 +41,117 @@ static void get_edges(int p, int x, int y, int n, int above[130], int left[130],
   above[0] = left[0] = tl;
 }
 
+// ---- intra edge filter / upsampling (spec 7.11.2.9-11; libaom av1_filter_intra_edge / av1_upsample_intra_edge)
+static int edge_strength(int n, int delta, int type) {    // square blocks: blk_wh = 2n
+  int d = abs(delta), wh = 2 * n, s = 0;
+  if (!type) {
+    if (wh <= 8) { if (d >= 56) s = 1; }
+    else if (wh <= 16) { if (d >= 40) s = 1; }
+    else if (wh <= 24) { if (d >= 8) s = 1; if (d >= 16) s = 2; if (d >= 32) s = 3; }
+    else if (wh <= 32) { if (d >= 1) s = 1; if (d >= 4) s = 2; if (d >= 32) s = 3; }
+    else if (d >= 1) s = 3;
+  } else {
+    if (wh <= 8) { if (d >= 40) s = 1; if (d >= 64) s = 2; }
+    else if (wh <= 16) { if (d >= 20) s = 1; if (d >= 48) s = 2; }
+    else if (wh <= 24) { if (d >= 4) s = 3; }
+    else if (d >= 1) s = 3;
+  }
+  return s;
+}
+static int edge_upsample(int n, int delta, int type) { int d = abs(delta); return d && d < 40 && 2 * n <= (type ? 8 : 16); }
+static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is kept
+  static const int ker[3][5] = {{0, 4, 8, 4, 0}, {0, 5, 6, 5, 0}, {2, 4, 4, 4, 2}};
+  if (!strength) return;
+  const int *k = ker[strength - 1];
+  int e[136];
+  memcpy(e + 2, p, sz * sizeof(int));
+  e[0] = e[1] = p[0]; e[sz + 2] = e[sz + 3] = p[sz - 1];
+  for (int i = 1; i < sz; i++) p[i] = (k[0] * e[i] + k[1] * e[i + 1] + k[2] * e[i + 2] + k[3] * e[i + 3] + k[4] * e[i + 4] + 8) >> 4;
+}
+static void edge_up(int *p, int sz) {                      // p[-1..sz-1] -> p[-2..2sz-2]
+  int in[24];
+  in[0] = in[1] = p[-1];
+  for (int i = 0; i < sz; i++) in[i + 2] = p[i];
+  in[sz + 2] = p[sz - 1];
+  p[-2] = in[0];
+  for (int i = 0; i < sz; i++) {
+    int s = (-in[i] + 9 * in[i + 1] + 9 * in[i + 2] - in[i + 3] + 8) >> 4;
+    p[2 * i - 1] = s < 0 ? 0 : s > 255 ? 255 : s;
+    p[2 * i] = in[i + 2];
+  }
+}
+
 static const int dr_deriv[90] = {0,0,0,1023,0,0,547,0,0,372,0,0,0,0,273,0,0,215,0,0,178,0,0,151,0,0,132,0,0,116,0,0,102,0,0,0,90,0,0,80,0,0,71,0,0,64,0,0,57,0,0,51,0,0,45,0,0,0,40,0,0,35,0,0,31,0,0,27,0,0,23,0,0,19,0,0,15,0,0,0,0,11,0,0,7,0,0,3,0,0};
 static const int mode_angle[13] = {0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0, 0, 0};
 
 static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 
+// Filtered / upsampled copy of one edge (side 0 above, 1 left) for a directional prediction, cached per block:
+// the result depends only on (zone 2 or not, strength, upsampling), which the mode / angle-delta search repeats.
+static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
+static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n) {
+  const int *src = side ? ed->left : ed->above;
+  int corner = z2 && 2 * n >= 24;
+  int st = (side ? ed->hl : ed->ha) ? edge_strength(n, delta, ed->ft) : 0, up = edge_upsample(n, delta, ed->ft);
+  if (!corner && !st && !up) return src + 1;
+  if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
+  int key = z2 * 8 + st * 2 + up;
+  int *buf = g_ec[side][key] + 2;                          // buf[-2..]
+  if (!(g_ec_valid[side] >> key & 1)) {
+    g_ec_valid[side] |= 1u << key;
+    memcpy(buf - 1, src, (2 * n + 1) * sizeof(int));
+    if (corner) buf[-1] = (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4;
+    edge_filter(buf - 1, n + 1 + (z2 ? 0 : n), st);
+    if (up) edge_up(buf, z2 ? n : 2 * n);
+  }
+  return buf;
+}
+
+// Directional zones 1-3 from (possibly filtered / upsampled) edges a[-2..], l[-2..]. Inlined with constant ua / ul so the
+// common no-upsampling case keeps plain shifts.
+static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, uint8_t *dst) {
+  if (angle < 90) {                     // z1: above row, going right
+    int maxbx = (n + n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
+    for (int r = 0; r < n; r++) {
+      int pos = (r + 1) * dx, base = pos >> fb, sh = ((pos << ua) & 63) >> 1;
+      for (int c = 0; c < n; c++, base += inc) {
+        if (base < maxbx) dst[r * n + c] = (uint8_t)((a[base] * (32 - sh) + a[base + 1] * sh + 16) >> 5);
+        else dst[r * n + c] = (uint8_t)a[maxbx];
+      }
+    }
+  } else if (angle < 180) {             // z2: both edges
+    int minbx = -(1 << ua), fbx = 6 - ua, fby = 6 - ul;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+      int posx = (c << 6) - (r + 1) * dx;
+      int base_x = posx >> fbx;
+      int v;
+      if (base_x >= minbx) {
+        int sh = ((posx * (1 << ua)) & 63) >> 1;
+        v = (a[base_x] * (32 - sh) + a[base_x + 1] * sh + 16) >> 5;
+      } else {
+        int posy = (r << 6) - (c + 1) * dy;
+        int base_y = posy >> fby, sh = ((posy * (1 << ul)) & 63) >> 1;
+        v = (l[base_y] * (32 - sh) + l[base_y + 1] * sh + 16) >> 5;
+      }
+      dst[r * n + c] = (uint8_t)v;
+    }
+  } else {                              // z3: left column, going down
+    int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;
+    for (int c = 0; c < n; c++) {
+      int pos = (c + 1) * dy, base = pos >> fb, sh = ((pos << ul) & 63) >> 1;
+      for (int r = 0; r < n; r++, base += inc) {
+        if (base < maxby) dst[r * n + c] = (uint8_t)((l[base] * (32 - sh) + l[base + 1] * sh + 16) >> 5);
+        else dst[r * n + c] = (uint8_t)l[maxby];
+      }
+    }
+  }
+}
+
 // Predicts an n x n block into dst (stride n).
-typedef struct { int above[130], left[130], ha, hl; } edges_t;
 static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst);
 static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) {
   edges_t ed;
-  get_edges(p, x, y, n, ed.above, ed.left, &ed.ha, &ed.hl);
+  get_edges(p, x, y, n, &ed);
   predict_e(&ed, n, mode, ad, dst);
 }
 // Same prediction from edge samples gathered once for the block (they lie outside it, so they do not change while its modes are tried).
@@ -86,7 +193,7 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
       }
       dst[r * n + c] = (uint8_t)v;
     }
-  } else {  // directional (no edge filter / upsampling: disabled in the sequence header)
+  } else {  // directional
     int angle = mode_angle[mode] + 3 * ad;
     int dx = 0, dy = 0;
     if (angle < 90) dx = dr_deriv[angle];
@@ -94,38 +201,19 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
     else if (angle > 180) dy = dr_deriv[270 - angle];
     if (angle == 90) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c]; return; }
     if (angle == 180) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r]; return; }
-    int maxbx = n + n - 1;
-    if (angle < 90) {                     // z1: above row, going right
-      for (int r = 0; r < n; r++) {
-        int pos = (r + 1) * dx, base = pos >> 6, sh = (pos & 63) >> 1;
-        for (int c = 0; c < n; c++, base++) {
-          if (base < maxbx) dst[r * n + c] = (uint8_t)((A[base] * (32 - sh) + A[base + 1] * sh + 16) >> 5);
-          else dst[r * n + c] = A[maxbx];
-        }
-      }
-    } else if (angle < 180) {             // z2: both edges
-      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-        int posx = (c << 6) - (r + 1) * dx;
-        int base_x = posx >> 6;
-        int v;
-        if (base_x >= -1) {
-          int sh = (posx & 63) >> 1;
-          v = (above[base_x + 1] * (32 - sh) + above[base_x + 2] * sh + 16) >> 5;
-        } else {
-          int posy = (r << 6) - (c + 1) * dy;
-          int base_y = posy >> 6, sh = (posy & 63) >> 1;
-          v = (left[base_y + 1] * (32 - sh) + left[base_y + 2] * sh + 16) >> 5;
-        }
-        dst[r * n + c] = (uint8_t)v;
-      }
-    } else {                              // z3: left column, going down
-      for (int c = 0; c < n; c++) {
-        int pos = (c + 1) * dy, base = pos >> 6, sh = (pos & 63) >> 1;
-        for (int r = 0; r < n; r++, base++) {
-          if (base < maxbx) dst[r * n + c] = (uint8_t)((L[base] * (32 - sh) + L[base + 1] * sh + 16) >> 5);
-          else dst[r * n + c] = L[maxbx];
-        }
-      }
+    int need_a = angle < 180, need_l = angle > 90;
+    if ((!need_a && !hl) || (!need_l && !ha)) {          // libaom: the only needed edge is missing -> flat block
+      memset(dst, need_l ? (ha ? A[0] : 129) : (hl ? L[0] : 127), n * n);
+      return;
     }
+    const int *a = above + 1, *l = left + 1;
+    int ua = 0, ul = 0;
+    if (g_ief_on) {
+      int z2 = need_a && need_l;
+      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n); }
+      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n); }
+    }
+    if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
+    else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);
   }
 }

@@ -267,6 +267,26 @@ static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t
 
 typedef struct { float J; int bits; } cost_t;
 
+// tx_depth of an intra block > 4x4 (TX_MODE_SELECT only). txw: luma transform width per 4x4 cell of the coded neighbours
+// (libaom get_tx_size_context: neighbour transform at least as wide / high as this block's largest transform).
+static void tx_depth_sym(sink_t *k, uint8_t (*txw)[MI], int x, int y, int n, int depth) {
+  if (!g_txsel || n == 4) return;
+  int cat = ilog2(n) - 3;
+  int ctx = (y > 0 && txw[(y >> 2) - 1][x >> 2] >= n) + (x > 0 && txw[y >> 2][(x >> 2) - 1] >= n);
+  S(k, E.mc.tx_size[cat][ctx], depth, cat ? 3 : 2);
+}
+// SAD of the four 4x4 predictions of an 8x8 block from edge samples gathered once (open loop).
+static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
+  int s = 0;
+  for (int i = 0; i < 4; i++) {
+    uint8_t p4[16]; int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+    predict_e(&e4[i], 4, m, a, p4);
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) s += abs(E.src[0][sy + r][sx + c] - p4[r * 4 + c]);
+  }
+  return s;
+}
+static const uint8_t txb_skip_ctx4[5][5] = {{1, 2, 2, 2, 3}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {3, 5, 5, 5, 6}};
+
 // Mode-info bits for a leaf (decision pass, uses the CDF state at superblock start and neighbour modes).
 static int mode_bits(int x, int y, int n, const blk_t *t) {
   sink_t k = {0, 0};
@@ -286,11 +306,12 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
   }
   pal_info(&k, mi_lvl, x, y, n, t);
   pal_maps(&k, x, y, n, t);
+  tx_depth_sym(&k, E.mi_tx, x, y, n, t->txsp);
   return k.cost;
 }
 
-static void set_mi(int x, int y, int n, int skip, int ymode) {
-  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; }
+static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
+  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = txw; }
 }
 
 static int sad_pred(int x, int y, int n, const uint8_t *pred) {
@@ -331,7 +352,7 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
     (void)ndir;
   }
-  edges_t edy; get_edges(0, x, y, n, edy.above, edy.left, &edy.ha, &edy.hl);
+  edges_t edy; get_edges(0, x, y, n, &edy);
   for (int m = 0; m < 13; m++) {
     if (!dir_ok[m]) continue;
     predict_e(&edy, n, m, 0, pred);
@@ -385,6 +406,53 @@ static float eval_leaf(int x, int y, int lvl) {
       memcpy(q_y, lev, n * n * 2);
     }
   }
+  // ---- 8x8 luma as four 4x4 transform blocks (tx_depth 1): each predicted from the reconstruction of the previous ones
+  int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
+  if (g_txsel && n == 8 && bestY < 1e29f) {
+    g_eox = x; g_eoy = y;
+    int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
+    // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the
+    // source as the not yet reconstructed neighbours), directional ones with their best angle delta
+    int sm[16], sa[16], ns = 1;
+    sm[0] = bestb.ymode; sa[0] = bestb.ad;
+    if (g_txk > 1) {
+      for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
+      edges_t e4[4];
+      for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
+      int os[13], om[13];
+      for (int m = 0; m < 13; m++) { os[m] = sad4x4s(e4, x, y, m, 0); om[m] = m; }
+      for (int k2 = 0; k2 < 13 && ns < g_txk; k2++) {
+        int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
+        int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
+        int m = om[k2], ad = 0;
+        if (g_txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (m == sm[0] && ad == sa[0]) continue;
+        sm[ns] = m; sa[ns++] = ad;
+      }
+    }
+    for (int ci = 0; ci < ns; ci++) {
+      int m = sm[ci], ad = sa[ci];
+      float J = 0; int16_t lv4[64]; int e4[4], t4[4], cul[4];
+      for (int i = 0; i < 4; i++) {
+        int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+        uint8_t p4[16]; predict(0, sx, sy, 4, m, ad, p4);
+        int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
+        J += code_plane(0, sx, sy, 4, p4, lv4 + 16 * i, &e4[i], &t4[i], m, 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+        int s = 0; for (int j = 0; j < 16; j++) s += abs(lv4[16 * i + j]);
+        cul[i] = s > 4 ? 4 : s;
+      }
+      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
+      J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+      if (J < bestY) {
+        bestY = J; bestb.ymode = m; bestb.ad = ad; best_txsp = 1;
+        eob_y = e4[0] | e4[1] | e4[2] | e4[3]; ytx = TX_DCT;
+        for (int i = 0; i < 4; i++) { eob4_b[i] = e4[i]; tt4_b[i] = t4[i]; }
+        memcpy(q_y, lv4, sizeof lv4);
+        for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+      }
+    }
+    g_eox = -1;
+  }
   // ---- luma palette candidates (DC_PRED only)
   static uint8_t best_pm[2][64 * 64];
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
@@ -405,7 +473,7 @@ static float eval_leaf(int x, int y, int lvl) {
       t.skip = n == 64 && !eob;
       J += E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
       if (J < bestY) {
-        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8);
+        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8); best_txsp = 0;
         if (n < 64) recon_to(rec_y, lg, pred, lev, eob, tx); else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
         for (int r = 0; r < n; r++) memcpy(&best_pm[0][r * n], &E.pm[0][y + r][x], n);
         if (n < 64) memcpy(q_y, lev, n * n * 2); else if (g_t64) memcpy(q_y, lev64p, 32 * 32 * 2);
@@ -418,6 +486,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n < 64) memcpy(qy, q_y, n * n * 2); else if (g_t64) memcpy(qy, q_y, 32 * 32 * 2);
   b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8);
   b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
+  b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
@@ -436,7 +505,7 @@ static float eval_leaf(int x, int y, int lvl) {
     }
   } else {
     for (int p = 1; p < 3; p++) {
-      get_edges(p, x, y, n, edc[p - 1].above, edc[p - 1].left, &edc[p - 1].ha, &edc[p - 1].hl);
+      get_edges(p, x, y, n, &edc[p - 1]);
       predict_e(&edc[p - 1], n, DC_PRED, 0, pred);
       g_nowr = 1; J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       recon_to(rec_dc[p - 1], lg, pred, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
@@ -549,7 +618,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n == 64 && !g_t64) b->skip = 1;
   bestJ = bestY + Jc;
   { int mx = 0; for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = abs(E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]); if (d > mx) mx = d; } E.last_sse = (float)mx; }
-  set_mi(x, y, n, b->skip, b->ymode);
+  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? 4 : n);
   (void)save_q; (void)lg;
   return bestJ;
 }

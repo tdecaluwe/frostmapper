@@ -97,11 +97,15 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
   for (size_t i = 0; i < n; i++) bput(out, p[i]);
 }
 
+// enable_intra_edge_filter: 0 off, 1 on, 2 auto = on for photographic colour tiles (> g_iefc distinct colours; it costs
+// bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
+// bit + the matching edge filter / upsampling in prediction).
+static int g_ief = 2, g_iefc = 11000, g_ief_on;
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
-  bits(&b, 0, 1); bits(&b, 0, 1); bits(&b, 0, 1);           // 128 SB, filter intra, intra edge filter
+  bits(&b, 0, 1); bits(&b, 0, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, 0, 1);                                           // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
@@ -114,7 +118,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -136,7 +140,7 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
     bits(b, f->cdef_y_pri, 4); bits(b, f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
-    bits(b, 0, 1);                     // tx_mode_select = 0 (largest)
+    bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }
   bits(b, 0, 1);                       // reduced_tx_set
 }

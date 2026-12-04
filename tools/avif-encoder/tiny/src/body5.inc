@@ -56,8 +56,8 @@ static float decide(int x, int y, int lvl) {
   blk_t save_b = E.bl[lvl][idx];
   static uint8_t spm[5][2][64 * 64];
   for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&spm[lvl][q][r * n], &E.pm[q][y + r][x], n);
-  uint8_t svs[16][16], svy[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
-  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; }
+  uint8_t svs[16][16], svy[16][16], svt[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
+  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; svt[r][c] = E.mi_tx[(y >> 2) + r][(x >> 2) + c]; }
   sink_t k2 = {0, 0};
   S(&k2, E.mc.partition[pc], 3, nsym);
   float js = E.lambda * k2.cost / 256.0f;
@@ -72,7 +72,7 @@ static float decide(int x, int y, int lvl) {
     }
     E.bl[lvl][idx] = save_b;
     for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&E.pm[q][y + r][x], &spm[lvl][q][r * n], n);
-    for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; }
+    for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = svt[r][c]; }
     set_lvl(x, y, n, lvl);
     return jn;
   }
@@ -81,7 +81,7 @@ static float decide(int x, int y, int lvl) {
 }
 
 // ================================================================ write pass
-static uint8_t w_skip[MI][MI], w_ymode[MI][MI];
+static uint8_t w_skip[MI][MI], w_ymode[MI][MI], w_tx[MI][MI];
 static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
 
 static void write_block(rc_t *rc, int x, int y, int lvl) {
@@ -103,8 +103,20 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   }
   pal_info(&k, w_lvl, x, y, n, b);
   pal_maps(&k, x, y, n, b);
+  tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
+      if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
+        for (int i = 0; i < 4; i++) {
+          int cx = x4 + (i & 1), cy = y4 + (i >> 1);
+          uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
+          int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
+          int top = *a & 7, left = *l & 7;
+          int cul = code_txb(&k, 0, 2, qcoef(0, cx * 4, cy * 4), b->eob4[i], b->tt4[i], b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          *a = cul; *l = cul;
+        }
+        continue;
+      }
       if (lg == 6 && p > 0) {                         // chroma of a 64x64 block: four 32x32 transform blocks (all empty)
         for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
           const int16_t *sl = qcoef(p, x, y) + (sy * 2 + sx) * 1024; int seob = b->eob64[p - 1][sy * 2 + sx];
@@ -130,7 +142,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   } else {
     for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
   }
-  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; }
+  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
 }
 
 static void write_tree(rc_t *rc, int x, int y, int lvl) {
@@ -157,25 +169,29 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   E.qidx = alpha ? 0 : quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.lambda = alpha ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
-  memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode);
+  memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, def_mode, sizeof E.mc);
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
-  seq_header(&o, FW, FH, alpha);
   g_photo = 0; g_lowcol = 0;
-  if (!alpha && P.photo) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
+  int nu = 0;
+  if (!alpha && (P.photo || g_ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
-    int nu = 0;
     for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
       unsigned h = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
       if (!seen[h]) { seen[h] = 1; nu++; }
     }
-    g_photo = nu > P.photo;
-    g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
+    if (P.photo) {
+      g_photo = nu > P.photo;
+      g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
+    }
   }
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec};
+  g_txsel = !alpha && (g_txs >= 2 || (g_txs == 1 && g_photo));
+  g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
+  seq_header(&o, FW, FH, alpha);
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};
   bitw_t b = {0};
   frame_header(&b, &f, alpha);
   bits_align(&b);
@@ -203,7 +219,8 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  0 = best: full partition search (defaults; a32 = 0 skips the forced 32x32 try, dr = 3 keeps more directional modes).
 //  1 = balanced: stop splitting blocks that are already good enough (sp 20), one SAD-ranked mode, no identity/exact-rate refinement.
 //  2 = fast: same with a looser stop (sp 40). Photo tiles are barely affected (the early stop is for palette-style maps only).
+//  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
 void tiny_effort(int e) {
-  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1;
-  if (e >= 1) { P.dr = 2; P.k = 1; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; }
+  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1;
+  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; }
 }

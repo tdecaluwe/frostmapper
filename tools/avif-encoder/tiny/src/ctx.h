@@ -21,6 +21,7 @@ typedef struct {  // mode-info CDFs
   cdf_t pal_uv_color[7][5][9];
   cdf_t pal_y_mode[7][3][3];
   cdf_t pal_uv_mode[2][3];
+  cdf_t tx_size[4][3][4];          // intra tx_depth: [max tx size cat][ctx]
 } ModeCtx;
 
 typedef struct {  // coefficient CDFs (depend on base_q_idx bucket)

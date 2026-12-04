@@ -32,7 +32,7 @@ static float eval_ll(int x, int y, int lvl) {
     b->pn[0] = (uint8_t)m; memcpy(b->pc, cols, 8); b->ymode = DC_PRED; b->skip = 1;
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n);
     float J = E.lambda * mode_bits(x, y, n, b) * (1.0f / 256);
-    set_mi(x, y, n, 1, DC_PRED);
+    set_mi(x, y, n, 1, DC_PRED, n);
     return J;
   }
   float bestJ = 1e30f; uint8_t pred[16];
@@ -49,6 +49,6 @@ static float eval_ll(int x, int y, int lvl) {
     if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)m; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
-  set_mi(x, y, 4, b->skip, b->ymode);
+  set_mi(x, y, 4, b->skip, b->ymode, 4);
   return bestJ;
 }

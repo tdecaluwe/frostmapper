@@ -97,11 +97,15 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
   for (size_t i = 0; i < n; i++) bput(out, p[i]);
 }
 
+// enable_intra_edge_filter: 0 off, 1 on, 2 auto = on for photographic colour tiles (> g_iefc distinct colours; it costs
+// bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
+// bit + the matching edge filter / upsampling in prediction).
+static int g_ief = 2, g_iefc = 11000, g_ief_on;
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
-  bits(&b, 0, 1); bits(&b, 0, 1); bits(&b, 0, 1);           // 128 SB, filter intra, intra edge filter
+  bits(&b, 0, 1); bits(&b, 0, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, 0, 1);                                           // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
@@ -114,7 +118,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -136,7 +140,7 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
     bits(b, f->cdef_y_pri, 4); bits(b, f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
-    bits(b, 0, 1);                     // tx_mode_select = 0 (largest)
+    bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }
   bits(b, 0, 1);                       // reduced_tx_set
 }
@@ -153,6 +157,8 @@ enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX =
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad;
   uint8_t pn[2], pc[24];                // palette sizes (Y, UV) and colours (Y[8], U[8], V[8])
+  uint8_t txsp, tt4[4];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
+  int16_t eob4[4];                     //   and eobs (raster = morton order)
   int16_t eob[3];
   int16_t eob64[2][4];                 // chroma of a 64x64 block: four 32x32 transform blocks per plane
 } blk_t;
@@ -168,22 +174,24 @@ typedef struct {
   float lambda, last_sse;
   int mono, lossless;                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
-  uint8_t mi_skip[MI][MI], mi_ymode[MI][MI];
+  uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
 static int g_pxm = 0;
+static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
+static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles; g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
 static float g_a64 = 0, g_a32 = 0, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0};
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "t64")) g_t64 = (int)v; else if (!strcmp(name, "f64")) g_f64 = v; else if (!strcmp(name, "a64")) g_a64 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v; else if (!strcmp(name, "ief")) g_ief = (int)v; else if (!strcmp(name, "iefc")) g_iefc = (int)v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -472,12 +480,19 @@ static int decoded(int px, int py, int bx, int by) {
   return morton((px & 63) >> 2, (py & 63) >> 2) < morton((bx & 63) >> 2, (by & 63) >> 2);
 }
 
-// edge samples: above[-1..2n-1], left[-1..2n-1] (index +1)
-static void get_edges(int p, int x, int y, int n, int above[130], int left[130], int *have_a, int *have_l) {
+// edge samples: above[-1..2n-1], left[-1..2n-1] (index +1); ft = intra edge filter type (above / left block uses a SMOOTH mode)
+typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; } edges_t;
+static unsigned g_egen;
+static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
+static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
+static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   uint8_t (*r)[FW] = E.rec[p];
+  int *above = ed->above, *left = ed->left;
   int ha = y > 0, hl = x > 0;
   int har = ha && decoded(x + n, y - 1, x, y), hbl = hl && decoded(x - 1, y + n, x, y);
-  *have_a = ha; *have_l = hl;
+  ed->ha = ha; ed->hl = hl; ed->gen = ++g_egen;
+  int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
+  ed->ft = (oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) || (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1]));
   int base = 128;
   for (int i = 0; i < n; i++) above[1 + i] = ha ? r[y - 1][x + i] : hl ? r[y][x - 1] : base - 1;
   for (int i = n; i < 2 * n; i++)
@@ -489,17 +504,117 @@ static void get_edges(int p, int x, int y, int n, int above[130], int left[130],
   above[0] = left[0] = tl;
 }
 
+// ---- intra edge filter / upsampling (spec 7.11.2.9-11; libaom av1_filter_intra_edge / av1_upsample_intra_edge)
+static int edge_strength(int n, int delta, int type) {    // square blocks: blk_wh = 2n
+  int d = abs(delta), wh = 2 * n, s = 0;
+  if (!type) {
+    if (wh <= 8) { if (d >= 56) s = 1; }
+    else if (wh <= 16) { if (d >= 40) s = 1; }
+    else if (wh <= 24) { if (d >= 8) s = 1; if (d >= 16) s = 2; if (d >= 32) s = 3; }
+    else if (wh <= 32) { if (d >= 1) s = 1; if (d >= 4) s = 2; if (d >= 32) s = 3; }
+    else if (d >= 1) s = 3;
+  } else {
+    if (wh <= 8) { if (d >= 40) s = 1; if (d >= 64) s = 2; }
+    else if (wh <= 16) { if (d >= 20) s = 1; if (d >= 48) s = 2; }
+    else if (wh <= 24) { if (d >= 4) s = 3; }
+    else if (d >= 1) s = 3;
+  }
+  return s;
+}
+static int edge_upsample(int n, int delta, int type) { int d = abs(delta); return d && d < 40 && 2 * n <= (type ? 8 : 16); }
+static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is kept
+  static const int ker[3][5] = {{0, 4, 8, 4, 0}, {0, 5, 6, 5, 0}, {2, 4, 4, 4, 2}};
+  if (!strength) return;
+  const int *k = ker[strength - 1];
+  int e[136];
+  memcpy(e + 2, p, sz * sizeof(int));
+  e[0] = e[1] = p[0]; e[sz + 2] = e[sz + 3] = p[sz - 1];
+  for (int i = 1; i < sz; i++) p[i] = (k[0] * e[i] + k[1] * e[i + 1] + k[2] * e[i + 2] + k[3] * e[i + 3] + k[4] * e[i + 4] + 8) >> 4;
+}
+static void edge_up(int *p, int sz) {                      // p[-1..sz-1] -> p[-2..2sz-2]
+  int in[24];
+  in[0] = in[1] = p[-1];
+  for (int i = 0; i < sz; i++) in[i + 2] = p[i];
+  in[sz + 2] = p[sz - 1];
+  p[-2] = in[0];
+  for (int i = 0; i < sz; i++) {
+    int s = (-in[i] + 9 * in[i + 1] + 9 * in[i + 2] - in[i + 3] + 8) >> 4;
+    p[2 * i - 1] = s < 0 ? 0 : s > 255 ? 255 : s;
+    p[2 * i] = in[i + 2];
+  }
+}
+
 static const int dr_deriv[90] = {0,0,0,1023,0,0,547,0,0,372,0,0,0,0,273,0,0,215,0,0,178,0,0,151,0,0,132,0,0,116,0,0,102,0,0,0,90,0,0,80,0,0,71,0,0,64,0,0,57,0,0,51,0,0,45,0,0,0,40,0,0,35,0,0,31,0,0,27,0,0,23,0,0,19,0,0,15,0,0,0,0,11,0,0,7,0,0,3,0,0};
 static const int mode_angle[13] = {0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0, 0, 0};
 
 static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 
+// Filtered / upsampled copy of one edge (side 0 above, 1 left) for a directional prediction, cached per block:
+// the result depends only on (zone 2 or not, strength, upsampling), which the mode / angle-delta search repeats.
+static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
+static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n) {
+  const int *src = side ? ed->left : ed->above;
+  int corner = z2 && 2 * n >= 24;
+  int st = (side ? ed->hl : ed->ha) ? edge_strength(n, delta, ed->ft) : 0, up = edge_upsample(n, delta, ed->ft);
+  if (!corner && !st && !up) return src + 1;
+  if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
+  int key = z2 * 8 + st * 2 + up;
+  int *buf = g_ec[side][key] + 2;                          // buf[-2..]
+  if (!(g_ec_valid[side] >> key & 1)) {
+    g_ec_valid[side] |= 1u << key;
+    memcpy(buf - 1, src, (2 * n + 1) * sizeof(int));
+    if (corner) buf[-1] = (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4;
+    edge_filter(buf - 1, n + 1 + (z2 ? 0 : n), st);
+    if (up) edge_up(buf, z2 ? n : 2 * n);
+  }
+  return buf;
+}
+
+// Directional zones 1-3 from (possibly filtered / upsampled) edges a[-2..], l[-2..]. Inlined with constant ua / ul so the
+// common no-upsampling case keeps plain shifts.
+static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, uint8_t *dst) {
+  if (angle < 90) {                     // z1: above row, going right
+    int maxbx = (n + n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
+    for (int r = 0; r < n; r++) {
+      int pos = (r + 1) * dx, base = pos >> fb, sh = ((pos << ua) & 63) >> 1;
+      for (int c = 0; c < n; c++, base += inc) {
+        if (base < maxbx) dst[r * n + c] = (uint8_t)((a[base] * (32 - sh) + a[base + 1] * sh + 16) >> 5);
+        else dst[r * n + c] = (uint8_t)a[maxbx];
+      }
+    }
+  } else if (angle < 180) {             // z2: both edges
+    int minbx = -(1 << ua), fbx = 6 - ua, fby = 6 - ul;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+      int posx = (c << 6) - (r + 1) * dx;
+      int base_x = posx >> fbx;
+      int v;
+      if (base_x >= minbx) {
+        int sh = ((posx * (1 << ua)) & 63) >> 1;
+        v = (a[base_x] * (32 - sh) + a[base_x + 1] * sh + 16) >> 5;
+      } else {
+        int posy = (r << 6) - (c + 1) * dy;
+        int base_y = posy >> fby, sh = ((posy * (1 << ul)) & 63) >> 1;
+        v = (l[base_y] * (32 - sh) + l[base_y + 1] * sh + 16) >> 5;
+      }
+      dst[r * n + c] = (uint8_t)v;
+    }
+  } else {                              // z3: left column, going down
+    int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;
+    for (int c = 0; c < n; c++) {
+      int pos = (c + 1) * dy, base = pos >> fb, sh = ((pos << ul) & 63) >> 1;
+      for (int r = 0; r < n; r++, base += inc) {
+        if (base < maxby) dst[r * n + c] = (uint8_t)((l[base] * (32 - sh) + l[base + 1] * sh + 16) >> 5);
+        else dst[r * n + c] = (uint8_t)l[maxby];
+      }
+    }
+  }
+}
+
 // Predicts an n x n block into dst (stride n).
-typedef struct { int above[130], left[130], ha, hl; } edges_t;
 static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst);
 static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) {
   edges_t ed;
-  get_edges(p, x, y, n, ed.above, ed.left, &ed.ha, &ed.hl);
+  get_edges(p, x, y, n, &ed);
   predict_e(&ed, n, mode, ad, dst);
 }
 // Same prediction from edge samples gathered once for the block (they lie outside it, so they do not change while its modes are tried).
@@ -541,7 +656,7 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
       }
       dst[r * n + c] = (uint8_t)v;
     }
-  } else {  // directional (no edge filter / upsampling: disabled in the sequence header)
+  } else {  // directional
     int angle = mode_angle[mode] + 3 * ad;
     int dx = 0, dy = 0;
     if (angle < 90) dx = dr_deriv[angle];
@@ -549,39 +664,20 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
     else if (angle > 180) dy = dr_deriv[270 - angle];
     if (angle == 90) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c]; return; }
     if (angle == 180) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r]; return; }
-    int maxbx = n + n - 1;
-    if (angle < 90) {                     // z1: above row, going right
-      for (int r = 0; r < n; r++) {
-        int pos = (r + 1) * dx, base = pos >> 6, sh = (pos & 63) >> 1;
-        for (int c = 0; c < n; c++, base++) {
-          if (base < maxbx) dst[r * n + c] = (uint8_t)((A[base] * (32 - sh) + A[base + 1] * sh + 16) >> 5);
-          else dst[r * n + c] = A[maxbx];
-        }
-      }
-    } else if (angle < 180) {             // z2: both edges
-      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-        int posx = (c << 6) - (r + 1) * dx;
-        int base_x = posx >> 6;
-        int v;
-        if (base_x >= -1) {
-          int sh = (posx & 63) >> 1;
-          v = (above[base_x + 1] * (32 - sh) + above[base_x + 2] * sh + 16) >> 5;
-        } else {
-          int posy = (r << 6) - (c + 1) * dy;
-          int base_y = posy >> 6, sh = (posy & 63) >> 1;
-          v = (left[base_y + 1] * (32 - sh) + left[base_y + 2] * sh + 16) >> 5;
-        }
-        dst[r * n + c] = (uint8_t)v;
-      }
-    } else {                              // z3: left column, going down
-      for (int c = 0; c < n; c++) {
-        int pos = (c + 1) * dy, base = pos >> 6, sh = (pos & 63) >> 1;
-        for (int r = 0; r < n; r++, base++) {
-          if (base < maxbx) dst[r * n + c] = (uint8_t)((L[base] * (32 - sh) + L[base + 1] * sh + 16) >> 5);
-          else dst[r * n + c] = L[maxbx];
-        }
-      }
+    int need_a = angle < 180, need_l = angle > 90;
+    if ((!need_a && !hl) || (!need_l && !ha)) {          // libaom: the only needed edge is missing -> flat block
+      memset(dst, need_l ? (ha ? A[0] : 129) : (hl ? L[0] : 127), n * n);
+      return;
     }
+    const int *a = above + 1, *l = left + 1;
+    int ua = 0, ul = 0;
+    if (g_ief_on) {
+      int z2 = need_a && need_l;
+      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n); }
+      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n); }
+    }
+    if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
+    else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);
   }
 }
 
@@ -1346,6 +1442,26 @@ static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t
 
 typedef struct { float J; int bits; } cost_t;
 
+// tx_depth of an intra block > 4x4 (TX_MODE_SELECT only). txw: luma transform width per 4x4 cell of the coded neighbours
+// (libaom get_tx_size_context: neighbour transform at least as wide / high as this block's largest transform).
+static void tx_depth_sym(sink_t *k, uint8_t (*txw)[MI], int x, int y, int n, int depth) {
+  if (!g_txsel || n == 4) return;
+  int cat = ilog2(n) - 3;
+  int ctx = (y > 0 && txw[(y >> 2) - 1][x >> 2] >= n) + (x > 0 && txw[y >> 2][(x >> 2) - 1] >= n);
+  S(k, E.mc.tx_size[cat][ctx], depth, cat ? 3 : 2);
+}
+// SAD of the four 4x4 predictions of an 8x8 block from edge samples gathered once (open loop).
+static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
+  int s = 0;
+  for (int i = 0; i < 4; i++) {
+    uint8_t p4[16]; int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+    predict_e(&e4[i], 4, m, a, p4);
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) s += abs(E.src[0][sy + r][sx + c] - p4[r * 4 + c]);
+  }
+  return s;
+}
+static const uint8_t txb_skip_ctx4[5][5] = {{1, 2, 2, 2, 3}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {3, 5, 5, 5, 6}};
+
 // Mode-info bits for a leaf (decision pass, uses the CDF state at superblock start and neighbour modes).
 static int mode_bits(int x, int y, int n, const blk_t *t) {
   sink_t k = {0, 0};
@@ -1365,11 +1481,12 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
   }
   pal_info(&k, mi_lvl, x, y, n, t);
   pal_maps(&k, x, y, n, t);
+  tx_depth_sym(&k, E.mi_tx, x, y, n, t->txsp);
   return k.cost;
 }
 
-static void set_mi(int x, int y, int n, int skip, int ymode) {
-  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; }
+static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
+  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = txw; }
 }
 
 static int sad_pred(int x, int y, int n, const uint8_t *pred) {
@@ -1410,7 +1527,7 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
     (void)ndir;
   }
-  edges_t edy; get_edges(0, x, y, n, edy.above, edy.left, &edy.ha, &edy.hl);
+  edges_t edy; get_edges(0, x, y, n, &edy);
   for (int m = 0; m < 13; m++) {
     if (!dir_ok[m]) continue;
     predict_e(&edy, n, m, 0, pred);
@@ -1464,6 +1581,53 @@ static float eval_leaf(int x, int y, int lvl) {
       memcpy(q_y, lev, n * n * 2);
     }
   }
+  // ---- 8x8 luma as four 4x4 transform blocks (tx_depth 1): each predicted from the reconstruction of the previous ones
+  int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
+  if (g_txsel && n == 8 && bestY < 1e29f) {
+    g_eox = x; g_eoy = y;
+    int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
+    // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the
+    // source as the not yet reconstructed neighbours), directional ones with their best angle delta
+    int sm[16], sa[16], ns = 1;
+    sm[0] = bestb.ymode; sa[0] = bestb.ad;
+    if (g_txk > 1) {
+      for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
+      edges_t e4[4];
+      for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
+      int os[13], om[13];
+      for (int m = 0; m < 13; m++) { os[m] = sad4x4s(e4, x, y, m, 0); om[m] = m; }
+      for (int k2 = 0; k2 < 13 && ns < g_txk; k2++) {
+        int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
+        int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
+        int m = om[k2], ad = 0;
+        if (g_txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (m == sm[0] && ad == sa[0]) continue;
+        sm[ns] = m; sa[ns++] = ad;
+      }
+    }
+    for (int ci = 0; ci < ns; ci++) {
+      int m = sm[ci], ad = sa[ci];
+      float J = 0; int16_t lv4[64]; int e4[4], t4[4], cul[4];
+      for (int i = 0; i < 4; i++) {
+        int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+        uint8_t p4[16]; predict(0, sx, sy, 4, m, ad, p4);
+        int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
+        J += code_plane(0, sx, sy, 4, p4, lv4 + 16 * i, &e4[i], &t4[i], m, 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+        int s = 0; for (int j = 0; j < 16; j++) s += abs(lv4[16 * i + j]);
+        cul[i] = s > 4 ? 4 : s;
+      }
+      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
+      J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+      if (J < bestY) {
+        bestY = J; bestb.ymode = m; bestb.ad = ad; best_txsp = 1;
+        eob_y = e4[0] | e4[1] | e4[2] | e4[3]; ytx = TX_DCT;
+        for (int i = 0; i < 4; i++) { eob4_b[i] = e4[i]; tt4_b[i] = t4[i]; }
+        memcpy(q_y, lv4, sizeof lv4);
+        for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+      }
+    }
+    g_eox = -1;
+  }
   // ---- luma palette candidates (DC_PRED only)
   static uint8_t best_pm[2][64 * 64];
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
@@ -1484,7 +1648,7 @@ static float eval_leaf(int x, int y, int lvl) {
       t.skip = n == 64 && !eob;
       J += E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
       if (J < bestY) {
-        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8);
+        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8); best_txsp = 0;
         if (n < 64) recon_to(rec_y, lg, pred, lev, eob, tx); else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
         for (int r = 0; r < n; r++) memcpy(&best_pm[0][r * n], &E.pm[0][y + r][x], n);
         if (n < 64) memcpy(q_y, lev, n * n * 2); else if (g_t64) memcpy(q_y, lev64p, 32 * 32 * 2);
@@ -1497,6 +1661,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n < 64) memcpy(qy, q_y, n * n * 2); else if (g_t64) memcpy(qy, q_y, 32 * 32 * 2);
   b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8);
   b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
+  b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
@@ -1515,7 +1680,7 @@ static float eval_leaf(int x, int y, int lvl) {
     }
   } else {
     for (int p = 1; p < 3; p++) {
-      get_edges(p, x, y, n, edc[p - 1].above, edc[p - 1].left, &edc[p - 1].ha, &edc[p - 1].hl);
+      get_edges(p, x, y, n, &edc[p - 1]);
       predict_e(&edc[p - 1], n, DC_PRED, 0, pred);
       g_nowr = 1; J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       recon_to(rec_dc[p - 1], lg, pred, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
@@ -1628,7 +1793,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n == 64 && !g_t64) b->skip = 1;
   bestJ = bestY + Jc;
   { int mx = 0; for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = abs(E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]); if (d > mx) mx = d; } E.last_sse = (float)mx; }
-  set_mi(x, y, n, b->skip, b->ymode);
+  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? 4 : n);
   (void)save_q; (void)lg;
   return bestJ;
 }
@@ -1666,7 +1831,7 @@ static float eval_ll(int x, int y, int lvl) {
     b->pn[0] = (uint8_t)m; memcpy(b->pc, cols, 8); b->ymode = DC_PRED; b->skip = 1;
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n);
     float J = E.lambda * mode_bits(x, y, n, b) * (1.0f / 256);
-    set_mi(x, y, n, 1, DC_PRED);
+    set_mi(x, y, n, 1, DC_PRED, n);
     return J;
   }
   float bestJ = 1e30f; uint8_t pred[16];
@@ -1683,7 +1848,7 @@ static float eval_ll(int x, int y, int lvl) {
     if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)m; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
-  set_mi(x, y, 4, b->skip, b->ymode);
+  set_mi(x, y, 4, b->skip, b->ymode, 4);
   return bestJ;
 }
 
@@ -1744,8 +1909,8 @@ static float decide(int x, int y, int lvl) {
   blk_t save_b = E.bl[lvl][idx];
   static uint8_t spm[5][2][64 * 64];
   for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&spm[lvl][q][r * n], &E.pm[q][y + r][x], n);
-  uint8_t svs[16][16], svy[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
-  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; }
+  uint8_t svs[16][16], svy[16][16], svt[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
+  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; svt[r][c] = E.mi_tx[(y >> 2) + r][(x >> 2) + c]; }
   sink_t k2 = {0, 0};
   S(&k2, E.mc.partition[pc], 3, nsym);
   float js = E.lambda * k2.cost / 256.0f;
@@ -1760,7 +1925,7 @@ static float decide(int x, int y, int lvl) {
     }
     E.bl[lvl][idx] = save_b;
     for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&E.pm[q][y + r][x], &spm[lvl][q][r * n], n);
-    for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; }
+    for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = svt[r][c]; }
     set_lvl(x, y, n, lvl);
     return jn;
   }
@@ -1769,7 +1934,7 @@ static float decide(int x, int y, int lvl) {
 }
 
 // ================================================================ write pass
-static uint8_t w_skip[MI][MI], w_ymode[MI][MI];
+static uint8_t w_skip[MI][MI], w_ymode[MI][MI], w_tx[MI][MI];
 static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
 
 static void write_block(rc_t *rc, int x, int y, int lvl) {
@@ -1791,8 +1956,20 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   }
   pal_info(&k, w_lvl, x, y, n, b);
   pal_maps(&k, x, y, n, b);
+  tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
+      if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
+        for (int i = 0; i < 4; i++) {
+          int cx = x4 + (i & 1), cy = y4 + (i >> 1);
+          uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
+          int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
+          int top = *a & 7, left = *l & 7;
+          int cul = code_txb(&k, 0, 2, qcoef(0, cx * 4, cy * 4), b->eob4[i], b->tt4[i], b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          *a = cul; *l = cul;
+        }
+        continue;
+      }
       if (lg == 6 && p > 0) {                         // chroma of a 64x64 block: four 32x32 transform blocks (all empty)
         for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
           const int16_t *sl = qcoef(p, x, y) + (sy * 2 + sx) * 1024; int seob = b->eob64[p - 1][sy * 2 + sx];
@@ -1818,7 +1995,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   } else {
     for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
   }
-  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; }
+  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
 }
 
 static void write_tree(rc_t *rc, int x, int y, int lvl) {
@@ -1845,25 +2022,29 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   E.qidx = alpha ? 0 : quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.lambda = alpha ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
-  memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode);
+  memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, def_mode, sizeof E.mc);
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
-  seq_header(&o, FW, FH, alpha);
   g_photo = 0; g_lowcol = 0;
-  if (!alpha && P.photo) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
+  int nu = 0;
+  if (!alpha && (P.photo || g_ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
-    int nu = 0;
     for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
       unsigned h = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
       if (!seen[h]) { seen[h] = 1; nu++; }
     }
-    g_photo = nu > P.photo;
-    g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
+    if (P.photo) {
+      g_photo = nu > P.photo;
+      g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
+    }
   }
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec};
+  g_txsel = !alpha && (g_txs >= 2 || (g_txs == 1 && g_photo));
+  g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
+  seq_header(&o, FW, FH, alpha);
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};
   bitw_t b = {0};
   frame_header(&b, &f, alpha);
   bits_align(&b);
@@ -1891,9 +2072,10 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  0 = best: full partition search (defaults; a32 = 0 skips the forced 32x32 try, dr = 3 keeps more directional modes).
 //  1 = balanced: stop splitting blocks that are already good enough (sp 20), one SAD-ranked mode, no identity/exact-rate refinement.
 //  2 = fast: same with a looser stop (sp 40). Photo tiles are barely affected (the early stop is for palette-style maps only).
+//  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
 void tiny_effort(int e) {
-  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1;
-  if (e >= 1) { P.dr = 2; P.k = 1; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; }
+  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1;
+  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; }
 }
 
 // ================================================================ public API
