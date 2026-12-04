@@ -89,6 +89,10 @@ const RANK_GAIN = 1e-3
 const SLIVER_SAMPLES = 8
 // - a pivot this small relative to the matrix's scale is singular.
 const PIVOT = 1e-12
+// - an upper estimate of a sum of |terms| (Σ_k |c_k|·Σ_r |w_rk|) exceeds
+//   the sum as rounded by far less than this factor (some 30 terms, each
+//   rounded by 2^-53 relative).
+const ESTIMATE_SLACK = 1 + 1e-9
 // Local roughness (see FieldSampler.NOISE_SPREAD and LEBESGUE_BASE). A
 // patch is linear in its samples, so noise |n| ≤ a in them moves it by up to
 // Λ·a, and the leaf's error by B = (1 + Λ)·a beyond its smooth part's. Each
@@ -625,7 +629,7 @@ export class SurfaceBuilder {
    * represented on the unit rows U = r/|r| (|c·q| ≤ Σ|μ_i|/|r_i|, another
    * exact representation). Nothing is tuned: geometry and measurements.
    */
-  clippedBound(own, parent, x, y, size, near, surplus, checks) {
+  clippedBound(own, parent, x, y, size, near, surplus, checks, stop = Infinity, passes = () => false) {
     const floor = this.tolerance * BOUND_FLOOR, cx = x + size / 2, cy = y + size / 2
     const mono = (px, py) => { const u = (px - cx) / size, v = (py - cy) / size; return [u ** 4, u ** 3 * v, u * u * v * v, u * v ** 3, v ** 4] }
     const grad = (px, py) => {
@@ -718,7 +722,46 @@ export class SurfaceBuilder {
     }
     // A (AᵀA)⁻¹, each row times its bound's weight (1 for the weighted rows).
     const W = rows.map(r => { const n = unitRows ? Math.hypot(...r) : 1; return [0, 1, 2, 3, 4].map(j => r.reduce((s, ri, i) => s + ri / n * inv[i][j], 0) / n) })
-    const B4 = bernstein4()
+    // The largest Σ_r |coef·W_r| over the Bernstein coefficients of each
+    // piece split in 16 (plain loops, in the same order of summation). The
+    // error on a piece is one quartic: its coefficients on a part are convex
+    // combinations of those on the piece, so Σ_k max|coef_k|·Σ_r |W_rk| over
+    // the pieces' own coefficients bounds it from above (ESTIMATE_SLACK
+    // covering the rounding): where that passes (`passes`), it is returned.
+    // Else a coefficient whose own such estimate cannot raise the largest
+    // so far is skipped; past `stop` the bound fails its test whatever it
+    // ends at (returned as is).
+    const nw = W.length, w5 = new Float64Array(5 * nw), spread = new Float64Array(5)
+    for (let r = 0; r < nw; r++) for (let k = 0; k < 5; k++) { w5[5 * r + k] = W[r][k]; spread[k] += Math.abs(W[r][k]) }
+    const {points, matrix} = bernstein4(), vals = new Float64Array(75), coef = new Float64Array(75), l = [0, 0, 0]
+    // The coefficients (15 × 5, by row) of the error of piece P (its basis
+    // patches cs) on its part T.
+    const coefficients = (P, cs, T) => {
+      for (let t = 0; t < 15; t++) {
+        const i = points[3 * t], j = points[3 * t + 1], k = points[3 * t + 2]
+        const px = (i * T[0][0] + j * T[1][0] + k * T[2][0]) / 4, py = (i * T[0][1] + j * T[1][1] + k * T[2][1]) / 4
+        BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py, l)
+        const m = mono(px, py)
+        for (let k5 = 0; k5 < 5; k5++) vals[5 * t + k5] = m[k5] - BezierTriangle.evaluate(cs[k5], l[0], l[1], l[2])
+      }
+      for (let row = 0; row < 15; row++) for (let k5 = 0; k5 < 5; k5++) {
+        let sum = 0
+        for (let t = 0; t < 15; t++) sum += matrix[15 * row + t] * vals[5 * t + k5]
+        coef[5 * row + k5] = sum
+      }
+    }
+    let upper = 0
+    for (const {P, cs} of mine) {
+      coefficients(P, cs, P)
+      let estimate = 0
+      for (let k5 = 0; k5 < 5; k5++) {
+        let most = 0
+        for (let row = 0; row < 15; row++) most = Math.max(most, Math.abs(coef[5 * row + k5]))
+        estimate += most * spread[k5]
+      }
+      upper = Math.max(upper, estimate * ESTIMATE_SLACK)
+    }
+    if (passes(upper)) return upper
     let bound = 0
     for (const {P, cs} of mine) {
       let tris = [P.map(p => p.slice())]
@@ -729,18 +772,20 @@ export class SurfaceBuilder {
         })
       }
       for (const T of tris) {
-        const vals = B4.points.map(([i, j, k]) => {
-          const px = (i * T[0][0] + j * T[1][0] + k * T[2][0]) / 4, py = (i * T[0][1] + j * T[1][1] + k * T[2][1]) / 4, l = [0, 0, 0]
-          BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py, l)
-          const m = mono(px, py)
-          return cs.map((c, k5) => m[k5] - BezierTriangle.evaluate(c, l[0], l[1], l[2]))
-        })
-        for (const row of B4.inverse) {
-          const coef = [0, 1, 2, 3, 4].map(k5 => row.reduce((s, w, t) => s + w * vals[t][k5], 0))
+        coefficients(P, cs, T)
+        for (let row = 0; row < 15; row++) {
+          let estimate = 0
+          for (let k5 = 0; k5 < 5; k5++) estimate += Math.abs(coef[5 * row + k5]) * spread[k5]
+          if (estimate * ESTIMATE_SLACK <= bound) continue
           let total = 0
-          for (const w of W) total += Math.abs(coef.reduce((s, ck, k5) => s + ck * w[k5], 0))
+          for (let r = 0; r < nw; r++) {
+            let dot = 0
+            for (let k5 = 0; k5 < 5; k5++) dot += coef[5 * row + k5] * w5[5 * r + k5]
+            total += Math.abs(dot)
+          }
           if (total > bound) bound = total
         }
+        if (bound > stop) return bound
       }
     }
     return bound
@@ -875,6 +920,9 @@ export class SurfaceBuilder {
       if (sigma === null && ok(free)) return true
       return ok(noise())
     }
+    // Whether within() holds on what is known so far (σ measured, else the
+    // free σ), probing nothing: where it does, within() does as well.
+    const surely = (v, c, limit) => !(v > limit) && NOISE_LIMIT * B(sigma ?? free) < tol && !(v + Math.max(c * B(sigma ?? free), tol - limit) > tol)
     let failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, size, near) > tol ||
       untrusted && (ruler.size(size) < 1 || !this.untrustedWithin(own, x, y, size, within, gauge))
     // Accepted on its prediction: the smooth part's error from noisy points,
@@ -885,7 +933,7 @@ export class SurfaceBuilder {
     // (its noise charged as a measurement's: c = 2).
     if (!failing && own.chords.length && !own.chords.some(c => c.jump) && !blind) {
       const R = [], SP = [], r = this.residual(own, parent, x, y, size, near, R), sp = this.spokes(own, x, y, size, near, SP)
-      const bound = this.clippedBound(own, parent, x, y, size, near, surplus, {R, r, SP, sp})
+      const bound = this.clippedBound(own, parent, x, y, size, near, surplus, {R, r, SP, sp}, tol, v => surely(v, 2, tol))
       this.stats.clipChecked++
       if (!within(bound, 2, tol)) {
         failing = true
@@ -1440,15 +1488,17 @@ const invert = M => {
   return A.map(r => r.slice(n))
 }
 
-// Degree-4 Bernstein on a triangle: its domain points (i, j, k), i + j + k
-// = 4, and the matrix taking values there to coefficients (made once).
+// Degree-4 Bernstein on a triangle: its 15 domain points (i, j, k), i + j +
+// k = 4 (flat), and the matrix taking values there to coefficients (15 × 15,
+// by rows; made once).
 let B4 = null
 const bernstein4 = () => {
   if (B4) return B4
   const points = [], fact = n => n < 2 ? 1 : n * fact(n - 1)
   for (let i = 0; i <= 4; i++) for (let j = 0; i + j <= 4; j++) points.push([i, j, 4 - i - j])
   const M = points.map(([i, j, k]) => points.map(([a, b, c]) => fact(4) / (fact(a) * fact(b) * fact(c)) * (i / 4) ** a * (j / 4) ** b * (k / 4) ** c))
-  return B4 = {points, inverse: invert(M)}
+  const inverse = invert(M)
+  return B4 = {points: points.flat(), matrix: Float64Array.from(inverse.flat())}
 }
 
 // A leaf's metric, in resolution units per grid unit: symmetric tensors
