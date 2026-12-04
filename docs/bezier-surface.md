@@ -81,7 +81,7 @@ in the builder follows from these two, the field's measured noise and the grid's
   = 2^26. Each leaf is fanned from its centre through its corners and the corners of finer
   neighbours (`gridEdgePoints`), across the periodic seam too, so there are no hanging nodes and no
   2:1 balancing. The encoding is `children[node] = first << 2 | split` (X = 1, Y = 2, XY = 3).
-  Only XY splits are made, so cells are power-of-two squares (section 5.7).
+  Only XY splits are made, so cells are power-of-two squares (section 5.7 says what that costs, and against which class it is optimal).
 - **Patches.** Each fan triangle is a cubic Bézier triangle (10 controls).
   - Vertices carry Hermite data [f, ∂x, ∂y]. The six edge controls follow from it, so an edge
     depends only on its two endpoints, and the surface is C⁰ wherever both sides use the same
@@ -580,24 +580,242 @@ was recommended and is not implemented.
   the inner-split fans take 5.3. Lemma 2 is untouched (no M works for every g): for r^α the
   assumption is on the margin used, 2 or 5.3.
 
-### 5.7 Anisotropy **[T] for the rates, [M] for the prototypes**
+### 5.7 Anisotropy and the class of the guarantee **[T]**, **[C]**, **[M]** (`docs/proofs/iso/`)
 
-For f = g(x) with |g⁽⁴⁾| ≤ M₄ over a band of length L: square cells need side h ∝ (ε/M₄)^(1/4) in
-both directions, so n ∝ ε^(−1/2); cells of (ε/M₄)^(1/4) × O(1) need n ∝ ε^(−1/4). The square-cell
-tree is suboptimal by a factor ε^(−1/4), and 5.1 to 5.3 hold only within square-cell trees. The
-certified constants (section 4) are for square cells too. The prototypes are in section 8.
+5.1 to 5.3 compare the builder with square-cell trees. Stretched or rotated cells need ~ε^(−1/4)
+cells on 1-D structure where squares need ε^(−1/2) (section 8). This section says against which
+class "optimal" holds and why the anisotropic gain is of another kind.
+
+**Setting.**
+- |D^k f(x)| is the largest k-th partial at x. M₄(x) = max_θ |∂_θ⁴ f(x)| and m₄(x) = min_θ |∂_θ⁴ f(x)|
+  are the largest and least directional 4th derivatives.
+- C(K5) = {f : |D⁵f(x)| ≤ K5(x)} is the class 4.2's K5 assumption covers. The quartic part is
+  measured, not assumed, so C(K5) puts no bound on it.
+- F(μ, K5) = C(K5) ∩ {|D⁴f(x)| ≤ μ(x)}.
+- h_μ = (ε/μ)^(1/4) is the side at which a quartic leaf meets ε, and η = K5·h_μ⁵/ε is 5.4's η at
+  that side.
+- The bump is φ(t) = (1 − t²)⁵ on |t| ≤ 1 and ψ(x, y) = φ(x)·φ(y), with sup ψ = 1,
+  sup|D⁴ψ| = 240 and sup|D⁵ψ| = 3840 (`docs/proofs/iso/bump2.py`). A bump a·ψ((· − c)/r) lies in a class
+  when 240·a/r⁴ ≤ μ and 3840·a/r⁵ ≤ K5.
+- The weights μ and K5 are **slowly varying**: within a factor 2 on the square of side 4r(x)
+  around x, where r(x) is the bump radius used at x.
+
+**Theorem 5.7.** In each part, c and C are absolute constants.
+
+**(a) Long side [T, C].** Take a w × L leaf (w ≤ L) whose patches and checks read only points
+whose coordinates along the long axis lie in a set Y, and let G be the largest gap in Y.
+1. **Lower bound.** Any certificate for the leaf that reads only these points and holds on
+   C(K5) must allow an error of at least K5·(G/2)⁵/3840. That depends on L through G, and not
+   on w.
+   - In the aniso3 prototype, G ≥ L/8 in all 162 enumerated configurations (one-axis and
+     square families; side splits at halves and quarters), and every level lies on the L/16
+     lattice (`docs/proofs/iso/ylevels.py`). So the bound is ≥ 2.5e−10·K5·L⁵.
+   - An L × L square read on the same levels has the same bound.
+2. **Upper bound.** The patch and every check are affine-covariant under (x, y) → (x/w, y/L).
+   The patches are exact on cubics, the gradients are edge-directional, and the prototype's
+   stencils have spacing per axis (`sampler.vertex(x, y, w, h)`). So in leaf units the weights
+   are those of the normalized configuration, and |x − c|₁ ≤ L·|u − c|₁. Each δ_j of 5.4 is then
+   at most that of the same configuration at size L, and the guarantee is
+   (κ + c_Γ·η_L)·τ with η_L = K5·L⁵/τ.
+   - c_Γ = 0.07 for the plain square configuration (5.4).
+   - c_Γ was not computed for the one-axis family.
+3. **It is not an artefact of the bound [C].** With exact data, a quintic along the long side,
+   f = K5·y⁵/120, has fan error 7.45e−5·K5·L⁵ for every w: identical at w/L = 1, 1/4 and 1/16.
+   Each monomial x^a·y^b errs w^a·L^b times its unit-square sup, exactly to rounding
+   (`docs/proofs/iso/rect_fan.py`).
+
+*Proof of 1.*
+- Take the open gap of length G, with midpoint y*, and x_Q inside the leaf.
+- Let b = a·ψ((x − x_Q)/(G/2), (y − y*)/(G/2)) with a = K5·(G/2)⁵/3840, and let f₀ be any
+  quartic.
+- Then f± = f₀ ± b are in C(K5), and b vanishes at every point read, since their long
+  coordinates lie in Y, outside the open gap.
+- So f₊ and f₋ give the same samples, the same patch and the same verdict. They differ by 2a at
+  (x_Q, y*), so one of them has error ≥ a there. ∎
+
+b reaches past the leaf in x. That does not matter for a certificate that reads only its own
+leaf; for a whole tree, see (c).
+
+*What this says about the prototype.*
+- The rectangle LP (`aniso3/lp/model_rect.py`) certifies the quartic part only, through the
+  diagonal-scaling invariance of quartics modulo cubics. Neither the prototype nor the
+  repository adds the K5 term. On a stretched leaf the unchecked part is therefore
+  c_Γ·K5·L⁵, set by the long side.
+- The ~1.8× cost of a one-axis child is something else: COST_ONE 20.4 against COST_NODE 11.1
+  evaluations. That is the measured acceptance (24 lattice points, margins 2.8 and 5.27), which
+  such a child needs because its prediction is not certified (pred_B up to 32.7 over the
+  family, `aniso3/lp/sweep_x.log`).
+- The prototypes still gained 3.6 to 27× on the 1-D fields (section 8).
+
+**(b) Class optimality [T].**
+1. **Adaption [T, standard].** C(K5) and F(μ, K5) are convex and symmetric, and approximation in
+   the max norm is linear. For every adaptive method with n evaluations there is a nonadaptive
+   one with n evaluations and at most twice the worst-case error: the information the adaptive
+   method collects at f = 0, which is step 1 of 5.1 (Bakhvalov; Gal and Micchelli; Traub,
+   Wasilkowski and Woźniakowski).
+   - With μ and K5 known, adaption gains at most 2 in ε, so at most √2 in n.
+   - So the builder's adaptivity is not what makes it minimax. What it buys is being near
+     minimax for every μ at once, without knowing μ (adaptive minimaxity).
+2. **Evaluations, lower bound [T].** Any method within ε on all of F(μ, K5) needs
+
+       n ≥ c·∫ min( √(μ/(240·ε)), (K5/(3840·ε))^(2/5) ) dx
+
+   with c = 1/4 for constant weights.
+   - *Proof.* This is 5.1 with the bump of radius r(x) = max((240ε/μ)^(1/4), (3840ε/K5)^(1/5)),
+     the smallest radius at which a bump of height ε is in F.
+   - **Consequence for 5.1.** 5.1's bump is in F(M₄, K5) only when r(x) is set by μ, which
+     means η ≳ 1. Below that, the floor is the quintic one.
+3. **Evaluations, upper bound [A, standard].** Two nonadaptive square-cell methods match it:
+   - cubic Hermite on squares of side ∝ h_μ, with cubic-exact gradient stencils (no K5
+     needed);
+   - degree-4 local interpolation on squares of side ∝ (ε/K5)^(1/5) (no μ needed).
+
+   Choosing the cheaper one region by region gives
+
+       n* ≍ ∫ min( √(μ/ε), (K5/ε)^(2/5) ) dx = ∫ √(μ/ε)·min(1, η^(2/5)) dx   (up to constants).
+
+   Both optima are isotropic. ∫(K5/ε)^(2/5) is the minimax over C(K5) alone, and over F where
+   η ≲ 1.
+4. **Output size [T, C].** Take any piecewise-cubic output on convex cells, of any shape and
+   orientation, conforming or not. On a cell Q of diameter d its error is ≥ m₄(Q)·d⁴/3072,
+   where m₄(Q) = inf over Q of m₄. So it needs
+
+       N ≥ (4/π)·∫ √(m₄/(3072·ε)) dx
+
+   cells, to leading order (m₄ moves by about K5·d across a cell).
+   - *Proof.* Q contains a segment of length d. Take the five Chebyshev extrema t_i on it. A
+     cubic has zero 4th divided difference, and f's is f⁽⁴⁾(ξ)/24, of modulus ≥ m₄(Q)/24. Since
+     Σ 1/|ω′(t_i)| = 128/d⁴, max|f − p| ≥ m₄·d⁴/3072. Isodiametric: area(Q) ≤ π·d²/4. ∎
+   - The bound is tight. For the isotropic quartic (x² + y²)², the best cubic error on a
+     unit-area rectangle of aspect 1, 2, 4, 8, 16 is 0.0313, 0.0488, 0.141, 0.516, 2.02, which
+     is (a + 1/a)²/128 exactly (`docs/proofs/iso/bestcubic.py`). No cell shape beats the square on an
+     isotropic quartic.
+5. **The builder against it [C].**
+   - On the witness f₀ = (μ/24)·|x|⁴ (|D⁵f₀| = 0, m₄ = M₄ = μ), the plain fan errs
+     0.0625·(μ/24)·h⁴, twice the best cubic on the square.
+   - Leaves of ideal side are then 2.22× the bound in (4). With dyadic sides (≤ 4×) and the
+     sandwich (1.34×, trusted leaves) the factor is ≤ 11.9.
+   - So for output size, square refinement is minimax over F(μ, K5) against every
+     piecewise-cubic method with any cells, and no anisotropic method improves the worst case.
+
+**What (b) does and does not give.**
+- **Output size.** Minimax holds over F(μ, K5) when μ has an isotropic witness: f₀ for
+  constant μ. A variable μ also needs one, which exists when |∇μ| ≲ K5.
+- **Evaluations.** The builder makes O(1) evaluations per leaf (about 11).
+  - It matches (2) where η ≳ 1.
+  - Where η ≪ 1 it loses a factor ≍ η^(−2/5) to a quartic-precision method.
+  - For a fixed f, η ∝ ε^(1/4), so the gap grows as ε^(−1/10).
+  - It is evaluation-minimax only where its own K5 term (0.07·η·τ) is not small.
+  - The ∫(K5/ε)^(2/5) rate is reached by isotropic refinement, but not by a cubic builder.
+- **C(K5) alone (μ = ∞).** Quartics with any coefficients have D⁵ = 0, so the minimax output
+  size of cubic methods is infinite, and so is the builder's worst case. "Minimax over the
+  class the certificate covers" holds only over F(μ, K5), for every μ at once.
+- **Rough weights.** The integrals need slowly varying weights. Otherwise the lower bound holds
+  with the local inf over r(x)-squares and the upper with the local sup. Over all weights the
+  ratio of the two is unbounded: a K5 spike much narrower than r(x) is enough. The K5 of 4.2,
+  taken over the stencil support |x − c|₁ ≤ 5h, is already the local-sup form.
+- **Certification floor [T].** Take any method that is correct on every field of C(K5), and any
+  f with |D⁵f| ≤ K5/2 (base f, b with 3840·a/r⁵ ≤ K5/2). On that f it needs
+
+      n(f) ≥ (1/4)·∫ (K5/(7680·ε))^(2/5) dx
+
+  evaluations, even for f = 0.
+  - The builder evaluates far less on smooth regions. That is consistent only because its
+    guarantee there is (κ + 0.07·η)·τ with η unchecked (5.4).
+  - A K5-capped builder (side ≤ ℓ5(x) = (τ(1 − κ)/(0.07·K5))^(1/5), which 5.4 recommends) costs
+    ≤ 1.34·|T*(τ)| + C·∫(K5/ε)^(2/5).
+  - That is within a constant of max(floor, (4)) wherever m₄ ≥ ι·M₄ for a fixed ι > 0.
+
+**(c) Anisotropic gains are instance optimality [T, C, M].**
+1. **Instance bounds.**
+   - For one f, cubic outputs need ≥ (4/π)·∫√(m₄/(3072ε)) cells, and square trees use
+     ≤ C·∫√(M₄/ε). Square trees are instance-optimal up to C·sup√(M₄/m₄), so up to constants
+     exactly when f's quartic part is uniformly isotropic.
+   - On 1-D structure m₄ = 0 and (b4) gives nothing: cells of (ε/M₄)^(1/4) × O(1) need ε^(−1/4).
+   - m₄ = 0 is not enough. x²y² gains nothing from any aspect (0.0156 at aspects 1 to 16),
+     whereas x⁴ falls as aspect⁻² (`docs/proofs/iso/bestcubic.py`). The sharp instance quantity is the
+     shape function of the quartic form (optimal anisotropic meshes, Mirebeau); it is not
+     derived here.
+2. **Not certifiable under any isotropic class.**
+   - The floor in (b) holds for every instance, 1-D or not, so a method certified on C(K5)
+     needs ≳ ε^(−2/5) evaluations and cannot reach ε^(−1/4).
+   - With the leaf-local cap of (a), certified stretched leaves need L ≤ ℓ5. On f = g(x) there
+     are then ≥ A/(h_μ·ℓ5) of them, about ε^(−9/20): the geometric mean of the square count
+     (ε^(−1/2)) and the quintic floor (ε^(−2/5)).
+   - The gain over squares is ≤ η^(−1/5).
+3. **What does certify ε^(−1/4).** An anisotropic class A_θ(K5, λ): in the frame (n, t) of a
+   direction field θ(x),
+
+       |∂_n^(5−k) ∂_t^k f| ≤ λ^k·K5   (and the same at order 4 for μ).
+
+   - On an aligned w × L leaf the remainder is ≤ K5·(w + λL)⁵/120, so aspect 1/λ is free.
+   - Fooling bumps in A_θ must be elongated (r × r/λ along t), and the floor falls by λ. As
+     λ → 0 the class admits ε^(−1/4).
+   - The union over θ is not convex, so (b1) does not apply: inferring θ from samples does
+     pay, but only under the assumption.
+4. **The assumption cannot be checked: the fooling pair [T, M].**
+   - Let g = g(x) be 1-D, and let P be every point a method evaluates on g. If a square S of
+     half-side r centred at c_S contains no point of P, put b = a·ψ((· − c_S)/r) and
+     f± = g ± b.
+   - (i) f± agree with g on P, so the method makes the same choices and outputs the same s.
+   - (ii) One of f± has error ≥ a at c_S.
+   - (iii) f± ∈ C(K5_g + 3840·a/r⁵), an isotropic class.
+   - (iv) ∂_y⁵ f± = ±a·φ(x′)·φ⁽⁵⁾(y′)/r⁵, so f± ∉ A_y(K5, λ) once λ⁵·K5 < 3840·a/r⁵.
+   - So f± look 1-D at every sample. A row of aligned w × L leaves reading levels on the L/16
+     lattice leaves sample-free squares of half-side L/32 across the row: r ∝ L, the long
+     side.
+   - No finite P rules f± out. The anisotropic assumption is what excludes them, and it cannot
+     be checked, as with K5 (5.4) and Lemma 2 (5.6).
+
+   **Measured on steep [M]** (`docs/proofs/iso/fool.mjs`). Setup: 50·tanh(200(x − .5)), τ = .001, aniso3
+   core_v3 with UNTRUSTED_RULE=deep4, 242,701 evaluations. The largest sample-free square on the
+   front has half-side 1.92e−3, centred at (.4995, .0527). The fooling bump uses a = 2τ and
+   r = 1.9e−3.
+   - No evaluation of the builds on g + b and g − b falls in b's support, and their sample
+     sequences are identical to g's.
+   - s(c) = −4.9834000 in all three builds. The error is 2.8e−7 on g and 2.000e−3 = 2τ on
+     g ± b.
+   - b's 5th partials are ≤ 3840·a/r⁵ = 3.1e14, against steep's own K5 = 50·200⁵·16 = 2.56e14.
+     Its 4th partials are 3.7e10, against M₄ = 3.27e11.
+   - So f± are in the isotropic class with K5 = 2.2× steep's, and look 1-D at every sample.
+
+   Within |x − .5| ≤ .01, with a local K5 = 3× steep's (so |D⁵b| ≤ 2·K5(steep)):
+
+   | Build | Evaluations | Largest sample-free half-side r | Largest undetectable bump, 2·K5(steep)·r⁵/3840 |
+   |---|---|---|---|
+   | Square tree (repository head) | 766,044 | 2.44e−4 | 1.2e−4·τ |
+   | aniso3, deep4 | 242,701 | 1.9e−3 | 3.3·τ |
+   | aniso3, default (deep16) | 595,227 | 2.44e−4 (barely stretched on the front) | 1.2e−4·τ |
+
+**Caveats.**
+- The constants are far apart. The lower constant of (a1), 1/(3840·16⁵), is about 2.5e−10. The
+  δ-bound's 0.07 is about 1000× the exact-data quintic error (7.45e−5). So ℓ5 is known only
+  within a factor of about 50; the orders are exact.
+- On steep at τ = .001, 5.4's η is about 250 even for square leaves on the front: the K5 term is
+  not small there for any build.
+- 1.34 covers trusted leaves only (5.3), and (b5)'s 11.9 inherits that.
+- (b2) and (b3) are statements about classes with known weights. The builder does not know μ,
+  and its optimality is the simultaneous (adaptive) one.
 
 ### 5.8 Summary
 
 | Claim | Status | Class |
 |---|---|---|
-| Lower bound n ≥ c₀·A·√(M₄/ε) | **[T]** | any evaluation-only method; \|D⁴f\| ≤ M₄; ε ≥ M₄·res⁴/M_ψ |
+| Lower bound n ≥ c₀·A·√(M₄/ε) | **[T]** | any evaluation-only method; \|D⁴f\| ≤ M₄; ε ≥ M₄·res⁴/M_ψ; in F(M₄, K5) only where η ≳ 1 (5.7 b2) |
 | Ideal tree achieves Θ(A·√(M₄/ε)) | **[A]** standard | square-cell fan trees, K5 |
 | Every trusted path ≤ τ, clipped ≤ K ≤ τ | **[C]** quartic, **[T]** with K5: (κ + 0.07η)τ | configurations to quarter splits |
 | T*(τ) ⊆ T ⊆ T*(τ/1.8), \|T\| ≤ 1.34·\|T*(τ)\| | **[C]** constants, **[A]** leading order | trusted, no chords or noise |
 | Noise: optimal down to σ ≈ τ/34 | **[T]** given A1, A3 | additive bounded roughness |
 | Measured acceptance not certifiable | **[T]** Lemma 2 | r^α g(θ) corners |
+| A stretched leaf's remainder and fooling bound scale with its long side | **[T]**, **[C]** (5.7 a) | leaf-local certificates on C(K5) |
+| Adaption gains ≤ 2× in ε when the weights are known | **[T]** standard (5.7 b1) | C(K5), F(μ, K5) |
+| Minimax evaluations ≍ ∫ min(√(μ/ε), (K5/ε)^(2/5)), by isotropic refinement | **[T]** (5.7 b2, b3) | F(μ, K5), slowly varying weights |
+| Minimax output size ≍ ∫√(μ/ε); builder within 2.22 (ideal) / 11.9 (dyadic, 1.34) | **[T]**, **[C]** (5.7 b4, b5) | piecewise cubic, any convex cells; isotropic witness |
+| Builder's evaluations minimax only where η ≳ 1; gap ≍ η^(−2/5) | **[T]** | F(μ, K5) |
+| Certification floor n(f) ≥ ¼·∫(K5/(7680ε))^(2/5), every f | **[T]** | correct on all of C(K5) |
 | Square cells suboptimal for 1-D structure | **[T]** rates, **[M]** prototypes | 1-D smooth structure |
+| Anisotropic gains are instance optimality: certified ε^(−1/4) needs A_θ; under C(K5), ≳ ε^(−9/20) stretched leaves and ≳ ε^(−2/5) evaluations | **[T]** (5.7 c) | 1-D structure |
+| A_θ cannot be checked: f± = g ± b agree at every sample, error 2τ | **[T]**, **[M]** steep (5.7 c4) | any evaluation-only method |
 
 ## 6. Constants
 
