@@ -20,7 +20,7 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
   CoefCtx *cc = &E.cc;
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
-  if (plane == 0 && lg <= 4) {   // luma tx type (intra sets), lg 5 = DCT only
+  if (plane == 0 && lg <= 4 && !E.lossless) {   // luma tx type (intra sets), lg 5 = DCT only
     int set = lg == 4 ? 2 : 1;
     // symbol index: DTT4_IDTX_1DDCT (<=8x8): DCT 1, IDTX 0; DTT4_IDTX (16x16): DCT 1, IDTX 0
     int sym = txtype == TX_IDTX ? 0 : 1;

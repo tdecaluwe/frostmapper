@@ -10,10 +10,31 @@ static void set_lvl(int x, int y, int n, int lvl) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) mi_lvl[(y >> 2) + r][(x >> 2) + c] = lvl;
 }
 
+static int coarse_ok(int x, int y, int n) {
+  int mn = 255, mx = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
+  if (mx - mn <= P.rng) return 1;
+  int nu = pal_prep(0, x, y, n);
+  return nu >= 2 && nu <= P.pnu;
+}
+
+static float activity(int x, int y, int n) {
+  int s = 0;
+  for (int r = 0; r < n - 1; r++) for (int c = 0; c < n - 1; c++) {
+    int v = E.src[0][y + r][x + c];
+    s += abs(E.src[0][y + r][x + c + 1] - v) + abs(E.src[0][y + r + 1][x + c] - v);
+  }
+  return s * 16 / (n * n);          // x16 fixed point mean gradient
+}
+
 static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
-  float jn = eval_leaf(x, y, lvl);
-  if (lvl == 0) { E.split[0][idx] = 0; set_lvl(x, y, n, 0); return jn; }
+  int try_none = lvl <= P.ml || lvl < P.cl || coarse_ok(x, y, n);
+  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && pnu <= 8);
+  if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
+  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
   S(&k, E.mc.partition[pc], 0, nsym);
@@ -65,8 +86,8 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
   int cfl_ok = n <= 32;
-  S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
-  if (b->uvmode == UV_CFL) {
+  if (!E.mono) S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
+  if (!E.mono && b->uvmode == UV_CFL) {
     int js = b->cfl_js, su = (js + 1) / 3, sv = (js + 1) % 3;
     S(&k, E.mc.cfl_sign, js, 8);
     if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], b->cfl_idx >> 4, 16);
@@ -75,7 +96,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   pal_info(&k, w_lvl, x, y, n, b);
   pal_maps(&k, x, y, n, b);
   if (!b->skip) {
-    for (int p = 0; p < 3; p++) {
+    for (int p = 0; p < (E.mono ? 1 : 3); p++) {
       const int16_t *lev = qcoef(p, x, y);
       uint8_t *a = &w_aec[p][x4], *l = &w_lec[p][y4];
       int dcs = 0;
@@ -107,23 +128,25 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 }
 
 // ================================================================ frame driver
-static const uint8_t *fc_planes;
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-long tiny_encode_planes(int quality, uint8_t **out) {
+long tiny_encode(int alpha, int quality, uint8_t **out) {
   init_costs(); init_transforms();
+  E.mono = E.lossless = alpha;
   int q = ((100 - quality) * 63 + 50) / 100;
-  E.qidx = quantizer_to_qindex(q);
+  E.qidx = alpha ? 0 : quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
-  E.lambda = 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
+  E.lambda = alpha ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
+  memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode);
+  memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   memcpy(&E.mc, def_mode, sizeof E.mc);
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
-  seq_header(&o, FW, FH, 0);
-  fhdr_t f = {.sct = 1, .qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
+  seq_header(&o, FW, FH, alpha);
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
   bitw_t b = {0};
-  frame_header(&b, &f, 0);
+  frame_header(&b, &f, alpha);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
 #ifdef TINY_TRACE
@@ -142,3 +165,5 @@ long tiny_encode_planes(int quality, uint8_t **out) {
   *out = o.buf;
   return (long)o.n;
 }
+
+long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }

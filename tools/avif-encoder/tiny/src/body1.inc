@@ -21,7 +21,8 @@ typedef struct {
   uint8_t split[5][MI * MI];            // partition decision at level
   ModeCtx mc; CoefCtx cc;
   int qidx, dcq, acq;
-  float lambda;
+  float lambda, last_sse;
+  int mono, lossless;                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
   uint8_t mi_skip[MI][MI], mi_ymode[MI][MI];
 } enc_t;
@@ -29,11 +30,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k; } P = {0.20f, 0.42f, 0, 0, 0, 0, 0, 4};
+static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 2, 40};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "cs")) P.cs = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -124,7 +125,20 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
   }
 }
 
+static float lee_c[6][32];                  // 1 / (2 cos((2i+1) pi / 2N)) for N = 2^lg
+static float lee_scale[4][32];              // orthonormal DCT-II scale per output index
+// Lee's fast unnormalised DCT-II: X[k] = sum x[n] cos((2n+1) k pi / 2N)
+static void lee_dct(const float *x, float *X, int N, int lg) {
+  if (N == 1) { X[0] = x[0]; return; }
+  float a[16], b[16], A[16], B[17];
+  int h = N >> 1;
+  for (int i = 0; i < h; i++) { a[i] = x[i] + x[N - 1 - i]; b[i] = (x[i] - x[N - 1 - i]) * lee_c[lg][i]; }
+  lee_dct(a, A, h, lg - 1); lee_dct(b, B, h, lg - 1); B[h] = 0;
+  for (int k = 0; k < h; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; }
+}
 static void init_transforms(void) {
+  for (int lg = 1; lg <= 5; lg++) for (int i = 0; i < (1 << (lg - 1)); i++) lee_c[lg][i] = 1.0f / (2.0f * cos_idx((2 * i + 1) * 64 / (1 << lg)) * (1.0f / 4096));
+  for (int t = 0; t < 4; t++) for (int k = 0; k < (4 << t); k++) lee_scale[t][k] = fsqrt(k ? 2.0f / (4 << t) : 1.0f / (4 << t));
   for (int t = 0; t < 4; t++) {
     int n = 4 << t;
     for (int k = 0; k < n; k++)

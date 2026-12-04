@@ -114,7 +114,7 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
       pal_colors(k, cache, nc, b->pc, b->pn[0], 1);
     }
   }
-  if (b->uvmode == DC_PRED) {
+  if (!E.mono && b->uvmode == DC_PRED) {
     S(k, E.mc.pal_uv_mode[b->pn[0] > 0], b->pn[1] > 0, 2);
     if (b->pn[1]) {
       S(k, E.mc.pal_uv_size[bctx], b->pn[1] - 2, 7);
@@ -124,50 +124,74 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
     }
   }
 }
+static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2(m) in 1/256 bit
+// decision-time estimate of a colour map's bits (no context modelling)
+static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
+  int ch = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int v = E.pm[uv][y + r][x + c];
+    ch += (c && v != E.pm[uv][y + r][x + c - 1]) && (r && v != E.pm[uv][y + r - 1][x + c]);
+  }
+  k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * n - ch) * 58 + 17 * 256;
+}
 static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
   if (n < 8) return;
+  if (P.pf && !k->rc) {
+    if (b->pn[0]) pal_map_est(k, 0, x, y, n, b->pn[0]);
+    if (b->pn[1]) pal_map_est(k, 1, x, y, n, b->pn[1]);
+    return;
+  }
   if (b->pn[0]) pal_map_code(k, 0, x, y, n, b->pn[0]);
   if (b->pn[1]) pal_map_code(k, 1, x, y, n, b->pn[1]);
 }
 
 // ---------------------------------------------------------------- encoder side
-// Builds a palette for luma (uv=0) or chroma pairs (uv=1) of the block. k = 0: exact colour set
-// (<= 8 distinct), else k-means with k clusters. Returns the number of colours (0 = unusable).
-static int pal_build(int uv, int x, int y, int n, int k, uint8_t *cols) {
-  static int pt[4096][2];
-  int np = n * n, nu = 0, uq[9][2];
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-    int i = r * n + c;
-    pt[i][0] = E.src[uv ? 1 : 0][y + r][x + c]; pt[i][1] = uv ? E.src[2][y + r][x + c] : 0;
+// Distinct (Y) or (U,V) values of the block with pixel counts; nu = 0 when too many to be worth a palette.
+static int pu[128][2], pcnt[128], pnu, pnu_cur;
+static int16_t ptab[65536];
+static int pal_prep(int uv, int x, int y, int n) {
+  static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
+  int nu = 0, ok = 1;
+  for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
+    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, key = a << 8 | b, t = ptab[key];
+    if (t < 0) {
+      if (nu == 128) { ok = 0; break; }
+      t = ptab[key] = (int16_t)nu; pu[nu][0] = a; pu[nu][1] = b; pcnt[nu] = 0; nu++;
+    }
+    pcnt[t]++;
   }
-  for (int i = 0; i < np && nu < 9; i++) {
-    int j = 0;
-    while (j < nu && (uq[j][0] != pt[i][0] || uq[j][1] != pt[i][1])) j++;
-    if (j == nu) { uq[nu][0] = pt[i][0]; uq[nu][1] = pt[i][1]; nu++; }
-  }
-  int cen[8][2], m;
+  for (int i = 0; i < nu; i++) ptab[pu[i][0] << 8 | pu[i][1]] = -1;
+  pnu = ok ? nu : 0; pnu_cur = pnu;
+  return pnu;
+}
+// Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
+// else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
+static int pal_build(int uv, int k, uint8_t *cols) {
+  int nu = pnu, cen[8][2], m;
+  if (nu < 2) return 0;
   if (k == 0) {
-    if (nu < 2 || nu > 8) return 0;
-    m = nu; memcpy(cen, uq, sizeof(int) * 2 * m);
+    if (nu > 8) return 0;
+    m = nu; for (int i = 0; i < m; i++) { cen[i][0] = pu[i][0]; cen[i][1] = pu[i][1]; }
   } else {
     if (nu <= k) return 0;
     m = k;
-    cen[0][0] = pt[0][0]; cen[0][1] = pt[0][1];
+    int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
+    cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
     for (int i = 1; i < m; i++) {                    // farthest-point initialisation
-      int best = -1, bd = -1;
-      for (int p = 0; p < np; p += 1) {
+      int best = 0, bd = -1;
+      for (int p = 0; p < nu; p++) {
         int dm = 1 << 30;
-        for (int q = 0; q < i; q++) { int d0 = pt[p][0] - cen[q][0], d1 = pt[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < dm) dm = d; }
+        for (int q = 0; q < i; q++) { int d0 = pu[p][0] - cen[q][0], d1 = pu[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < dm) dm = d; }
         if (dm > bd) { bd = dm; best = p; }
       }
-      cen[i][0] = pt[best][0]; cen[i][1] = pt[best][1];
+      cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
-    for (int it = 0; it < 6; it++) {
+    for (int it = 0; it < 5; it++) {
       int sum[8][2] = {{0}}, cnt[8] = {0};
-      for (int p = 0; p < np; p++) {
+      for (int p = 0; p < nu; p++) {
         int bi = 0, bd = 1 << 30;
-        for (int q = 0; q < m; q++) { int d0 = pt[p][0] - cen[q][0], d1 = pt[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < bd) { bd = d; bi = q; } }
-        sum[bi][0] += pt[p][0]; sum[bi][1] += pt[p][1]; cnt[bi]++;
+        for (int q = 0; q < m; q++) { int d0 = pu[p][0] - cen[q][0], d1 = pu[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < bd) { bd = d; bi = q; } }
+        sum[bi][0] += pu[p][0] * pcnt[p]; sum[bi][1] += pu[p][1] * pcnt[p]; cnt[bi] += pcnt[p];
       }
       for (int q = 0; q < m; q++) if (cnt[q]) { cen[q][0] = (sum[q][0] + cnt[q] / 2) / cnt[q]; cen[q][1] = (sum[q][1] + cnt[q] / 2) / cnt[q]; }
     }
@@ -187,8 +211,9 @@ static int pal_build(int uv, int x, int y, int n, int k, uint8_t *cols) {
   return m2 >= 2 ? m2 : 0;
 }
 // nearest-colour map into E.pm; returns the squared error
+static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
-  int sse = 0;
+  int sse = 0, ch = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, bi = 0, bd = 1 << 30;
     for (int q = 0; q < m; q++) {
@@ -196,7 +221,9 @@ static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m)
       if (d < bd) { bd = d; bi = q; }
     }
     E.pm[uv][y + r][x + c] = (uint8_t)bi; sse += bd;
+    if ((c && bi != E.pm[uv][y + r][x + c - 1]) && (r && bi != E.pm[uv][y + r - 1][x + c])) ch++;
   }
+  pal_est = ch * 1.0f + n * n * 0.03f;
   return sse;
 }
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, uint8_t *pred) {
