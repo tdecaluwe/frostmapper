@@ -173,11 +173,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, spl, photo; float et, pmin; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 40, 2, 11000, 2, 40};
+static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 40, 0};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -1297,11 +1297,11 @@ static float decide(int x, int y, int lvl) {
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
-  if (!E.lossless && !g_photo && try_none && P.sp && lvl >= 1 && lvl <= P.spl) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !g_photo && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
-    if ((float)se * 100.0f <= P.sp * q * q * (n * n) * 3 / 12.0f) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if ((float)se * 100.0f <= (lvl == 1 ? P.sp8 : P.sp) * q * q * (n * n) * 3 / 12.0f && (P.spm <= 0 || E.last_sse <= P.spm * q)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
@@ -1445,6 +1445,10 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 }
 
 long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }
+
+// Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
+// (about 1.5x faster, 3-6% larger on map tiles).
+void tiny_effort(int e) { if (e >= 1) { P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; } }
 
 // ================================================================ public API
 uint8_t *tiny_plane(int p) { return &E.src[p][0][0]; }

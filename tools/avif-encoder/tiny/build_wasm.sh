@@ -9,6 +9,6 @@ clang --target=wasm32 -O2 -ffreestanding -fno-builtin-malloc -fno-builtin-free -
   -fvisibility=hidden -fno-math-errno -ffp-contract=off \
   -Wl,--no-entry -Wl,--export=fm_alloc -Wl,--export=fm_dealloc -Wl,--export=fm_encode -Wl,--export=fm_result -Wl,--export=fm_release \
   -Wl,--initial-memory=8388608 -Wl,--max-memory=67108864 -Wl,-z,stack-size=262144 -Wl,--gc-sections -Wl,--strip-all \
-  -I src/fs -I src src/av1.c src/tavif.c src/wasm_api.c -o "$OUT"
+  $EXTRA -I src/fs -I src src/av1.c src/tavif.c src/wasm_api.c -o "$OUT"
 ls -l "$OUT"
 gzip -9c "$OUT" | wc -c | xargs echo "gzip bytes:"

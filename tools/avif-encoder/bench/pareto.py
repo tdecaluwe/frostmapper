@@ -11,7 +11,7 @@ import numpy as np
 import common as C, metrics as M
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WASM = {'libaom': os.environ.get('LIBAOM_WASM', os.path.join(HERE, '..', 'dist', 'fmavif.wasm')), 'tiny': os.environ.get('TINY_WASM', os.path.join(HERE, '..', 'dist', 'tiny.wasm'))}
+WASM = {'libaom': os.environ.get('LIBAOM_WASM', os.path.join(HERE, '..', 'dist', 'fmavif.wasm')), 'tiny': os.environ.get('TINY_WASM', os.path.join(HERE, '..', 'dist', 'tiny.wasm')), 'tiny-fast': os.path.join(HERE, '..', 'dist', 'tiny-fast.wasm')}
 KEYS = ['psnr', 'ssim', 'de_mean', 'de_p99', 'line_de', 'edge_ret', 'ringing', 'stray', 'text_ssim', 'glyph_flip']
 
 
@@ -28,6 +28,7 @@ def encode_all(wasm, q, tiles, d):
 def score(tile, avif_path):
   orig = C.load_rgba(tile)
   m = M.evaluate(orig, C.avifdec(open(avif_path, 'rb').read()))
+  m['psnr'] = min(m['psnr'], 60.0)
   return m
 
 
@@ -36,7 +37,7 @@ def main():
   ap.add_argument('--providers', default='kartverket,swisstopo,ign,otm')
   ap.add_argument('--per-terrain', type=int, default=2)
   ap.add_argument('--qs', default='55,65,75,85')
-  ap.add_argument('--encoders', default='libaom,tiny')
+  ap.add_argument('--encoders', default='libaom,tiny,tiny-fast')
   a = ap.parse_args()
   qs = [int(x) for x in a.qs.split(',')]
   results = {}

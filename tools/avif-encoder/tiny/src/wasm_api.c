@@ -7,6 +7,7 @@
 
 long tavif_encode(const uint8_t *rgba, int w, int h, int quality, uint8_t **out);
 void tavif_free(void);
+void tiny_effort(int e);
 
 // ---- arena allocator: reset at the start of every encode (nothing outlives a call except the result)
 #define ARENA (3u << 20)
@@ -57,6 +58,9 @@ EXPORT void fm_dealloc(void *p) { (void)p; }
 EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality) {
   (void)alpha_quality;                         // alpha is always lossless
   top = 0; last_out = 0;
+#ifdef TINY_FAST
+  tiny_effort(1);
+#endif
   return tavif_encode(rgba, w, h, quality, &last_out);
 }
 EXPORT uint8_t *fm_result(void) { return last_out; }

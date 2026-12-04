@@ -35,11 +35,11 @@ static float decide(int x, int y, int lvl) {
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
-  if (!E.lossless && !g_photo && try_none && P.sp && lvl >= 1 && lvl <= P.spl) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !g_photo && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
-    if ((float)se * 100.0f <= P.sp * q * q * (n * n) * 3 / 12.0f) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if ((float)se * 100.0f <= (lvl == 1 ? P.sp8 : P.sp) * q * q * (n * n) * 3 / 12.0f && (P.spm <= 0 || E.last_sse <= P.spm * q)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
@@ -183,3 +183,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 }
 
 long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }
+
+// Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
+// (about 1.5x faster, 3-6% larger on map tiles).
+void tiny_effort(int e) { if (e >= 1) { P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; } }
