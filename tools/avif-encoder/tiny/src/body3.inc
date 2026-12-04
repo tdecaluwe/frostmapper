@@ -1,6 +1,8 @@
 
 // ================================================================ coefficient coding
 static const uint16_t *scan_tab[4] = {scan4, scan8, scan16, scan32};
+static uint16_t iscan_tab[4][1024];
+static void init_iscan(void) { for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i; }
 static const int8_t *nzoff_tab[4] = {nzoff4, nzoff8, nzoff16, nzoff32};
 static const int eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
 static const int eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};

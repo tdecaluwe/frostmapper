@@ -229,7 +229,7 @@ static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
-static int g_photo;                           // photographic tile: no palette, no CDEF
+static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
@@ -479,6 +479,8 @@ static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) 
 
 // ================================================================ coefficient coding
 static const uint16_t *scan_tab[4] = {scan4, scan8, scan16, scan32};
+static uint16_t iscan_tab[4][1024];
+static void init_iscan(void) { for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i; }
 static const int8_t *nzoff_tab[4] = {nzoff4, nzoff8, nzoff16, nzoff32};
 static const int eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
 static const int eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -849,18 +851,25 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   }
   int shift = lg == 5;
   const uint16_t *scan = scan_tab[t];
-  float rdc = 1.0f / (dc_q * (shift ? 2.0f : 1.0f)), rac = 1.0f / (ac_q * (shift ? 2.0f : 1.0f)), qdc = dc_q * (shift ? 2.0f : 1.0f), qac = ac_q * (shift ? 2.0f : 1.0f), qe = 0;
-  for (int pos = 0; pos < n * n; pos++) {
-    float a = coef[pos] < 0 ? -coef[pos] : coef[pos];
-    float ar = a * (pos == 0 ? rdc : rac);
-    int l = (int)(ar + P.qr);
-    if (l == 1 && pos && ar < P.q1) l = 0;
-    lev[pos] = (int16_t)(coef[pos] < 0 ? -l : l);
-    float d = a - l * (pos == 0 ? qdc : qac);
+  float rdc = 1.0f / (dc_q * (shift ? 2.0f : 1.0f)), rac = 1.0f / (ac_q * (shift ? 2.0f : 1.0f)), qdc = dc_q * (shift ? 2.0f : 1.0f), qac = ac_q * (shift ? 2.0f : 1.0f);
+  (void)scan;
+  float qe = 0, qr = P.qr;
+  {   // DC
+    float c0 = coef[0], a = c0 < 0 ? -c0 : c0;
+    int l = (int)(a * rdc + qr);
+    lev[0] = (int16_t)(c0 < 0 ? -l : l);
+    float d = a - l * qdc; qe = d * d;
+  }
+  for (int pos = 1; pos < n * n; pos++) {          // branch-free so that the compiler can vectorise it
+    float c = coef[pos], a = c < 0 ? -c : c;
+    int l = (int)(a * rac + qr);
+    lev[pos] = (int16_t)(c < 0 ? -l : l);
+    float d = a - (float)l * qac;
     qe += d * d;
   }
   q_err = qe;
-  for (int c = 0; c < n * n; c++) if (lev[scan[c]]) eob = c + 1;
+  const uint16_t *isc = iscan_tab[t];
+  for (int pos = 0; pos < n * n; pos++) { int m = lev[pos] ? isc[pos] + 1 : 0; eob = m > eob ? m : eob; }
   return eob;
 }
 
@@ -1112,8 +1121,8 @@ static float eval_leaf(int x, int y, int lvl) {
   static uint8_t best_pm[2][64 * 64];
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
   if (n >= 8 && bestY > E.lambda * P.pmin && pal_prep(0, x, y, n)) {
-    static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}; const int *ks = P.kv ? ksA : ksB; int seen = 0;
-    for (int ki = 0; ki < (P.kv ? 6 : 4); ki++) {
+    static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = P.kv ? P.kv : g_lowcol ? 2 : 0; const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
+    for (int ki = 0; ki < (kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4); ki++) {
       if (ks[ki] && pnu_cur > P.pa) break;
       uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
       if (!m || (seen >> m & 1)) continue;
@@ -1455,7 +1464,7 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 long tiny_encode(int alpha, int quality, uint8_t **out) {
-  init_costs(); init_transforms();
+  init_costs(); init_transforms(); init_iscan();
   E.mono = E.lossless = alpha;
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = alpha ? 0 : quantizer_to_qindex(q);
@@ -1468,7 +1477,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
   seq_header(&o, FW, FH, alpha);
-  g_photo = 0;
+  g_photo = 0; g_lowcol = 0;
   if (!alpha && P.photo) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
     int nu = 0;
@@ -1477,6 +1486,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       if (!seen[h]) { seen[h] = 1; nu++; }
     }
     g_photo = nu > P.photo;
+    g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
   }
   fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? 0 : P.cdef_uvsec};
   bitw_t b = {0};
@@ -1504,7 +1514,7 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 
 // Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
 // (about 1.5x faster, 3-6% larger on map tiles).
-void tiny_effort(int e) { if (e >= 1) { P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; } }
+void tiny_effort(int e) { if (e >= 1) { P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
 
 // ================================================================ public API
 uint8_t *tiny_plane(int p) { return &E.src[p][0][0]; }

@@ -31,20 +31,27 @@ void *realloc(void *p, size_t n) {
   if (q) { uint8_t *d = q; const uint8_t *s = p; for (size_t i = 0; i < h->size; i++) d[i] = s[i]; }
   return q;
 }
+// Small copies with 8-byte moves (unaligned access is fine in wasm); bulk-memory instructions only for large ones.
+typedef uint64_t __attribute__((aligned(1))) u64u;
+typedef uint32_t __attribute__((aligned(1))) u32u;
 __attribute__((no_builtin("memcpy"))) void *memcpy(void *d, const void *s, size_t n) {
+  if (n >= 256) { __asm__ volatile("local.get %0\n\tlocal.get %1\n\tlocal.get %2\n\tmemory.copy 0, 0" :: "r"(d), "r"(s), "r"(n) : "memory"); return d; }
   uint8_t *a = d; const uint8_t *b = s;
-  while (n >= 4 && !(((uintptr_t)a | (uintptr_t)b) & 3)) { *(uint32_t *)a = *(const uint32_t *)b; a += 4; b += 4; n -= 4; }
+  while (n >= 8) { *(u64u *)a = *(const u64u *)b; a += 8; b += 8; n -= 8; }
+  if (n >= 4) { *(u32u *)a = *(const u32u *)b; a += 4; b += 4; n -= 4; }
   while (n--) *a++ = *b++;
   return d;
 }
 __attribute__((no_builtin("memmove"))) void *memmove(void *d, const void *s, size_t n) {
+  if (n >= 256) { __asm__ volatile("local.get %0\n\tlocal.get %1\n\tlocal.get %2\n\tmemory.copy 0, 0" :: "r"(d), "r"(s), "r"(n) : "memory"); return d; }
   uint8_t *a = d; const uint8_t *b = s;
   if (a < b) { while (n--) *a++ = *b++; } else { a += n; b += n; while (n--) *--a = *--b; }
   return d;
 }
 __attribute__((no_builtin("memset"))) void *memset(void *d, int c, size_t n) {
-  uint8_t *a = d; uint32_t w = (uint8_t)c * 0x01010101u;
-  while (n >= 4 && !((uintptr_t)a & 3)) { *(uint32_t *)a = w; a += 4; n -= 4; }
+  if (n >= 256) { __asm__ volatile("local.get %0\n\tlocal.get %1\n\tlocal.get %2\n\tmemory.fill 0" :: "r"(d), "r"(c), "r"(n) : "memory"); return d; }
+  uint8_t *a = d; uint64_t w = (uint8_t)c * 0x0101010101010101ull;
+  while (n >= 8) { *(u64u *)a = w; a += 8; n -= 8; }
   while (n--) *a++ = (uint8_t)c;
   return d;
 }
