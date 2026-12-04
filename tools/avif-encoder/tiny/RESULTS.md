@@ -71,6 +71,41 @@ Node/V8 wasm, decoded with libavif, 520 tiles, PSNR capped at 60 dB; times: medi
 | otm | 75 | 97.1 / 43.47 / 2.58 / 49 | 92.6 / 43.90 / 2.60 / 69 | 93.5 / 43.87 / 2.63 / 46 | 94.3 / 43.84 / 2.71 / 35 |
 | otm | 85 | 112.6 / 45.89 / 1.78 / – | 106.9 / 46.03 / 1.85 / – | 108.1 / 45.98 / 1.91 / – | 108.7 / 45.91 / 1.98 / – |
 
+## Extended map sample
+
+All 19 layers, 496 extra tiles (other styles of the same agencies, IGN SCAN 25 Touristique, NGI Belgium, the BAS Antarctic basemap, slope / hillshade layers and the app's own steepness rendering; aerial imagery as a tie-breaker only). Size at equal PSNR vs libaom speed 7 q75; median ms at q75; text and ringing metrics are deltas vs libaom at libaom's q75 file size (text_ssim higher = better, glyph_flip / ringing lower = better).
+
+| layer | class | tiles | libaom ms | tiny | tiny-bal | tiny-fast | Δtext_ssim (best/fast) | Δglyph_flip pp (best/fast) | Δringing (best/fast) |
+|---|---|---|---|---|---|---|---|---|---|
+| kartverket | carto | 156 | 48 | -6.8% / 61 | -5.7% / 47 | -3.8% / 32 | +0.0010 / +0.0006 | -0.56 / -0.30 | -0.051 / -0.072 |
+| otm | carto | 88 | 49 | -6.7% / 69 | -5.7% / 46 | -4.7% / 35 | +0.0007 / +0.0006 | -0.22 / -0.02 | -0.143 / -0.155 |
+| swisstopo | carto | 144 | 66 | -1.0% / 64 | +0.6% / 38 | +2.9% / 22 | -0.0002 / -0.0005 | +0.11 / +0.20 | -0.144 / -0.081 |
+| ign | carto | 132 | 43 | -7.7% / 63 | -5.3% / 47 | -0.9% / 33 | +0.0009 / +0.0003 | -0.50 / -0.23 | -0.048 / -0.095 |
+| ign-scan25 | carto | 48 | 74 | +0.6% / 69 | +1.0% / 40 | +1.4% / 22 | -0.0001 / -0.0001 | +0.02 / +0.07 | -0.143 / -0.060 |
+| kv-grey | carto | 32 | 43 | -4.0% / 45 | -1.7% / 32 | +0.1% / 26 | +0.0006 / +0.0002 | -0.11 / +0.10 | -0.013 / -0.048 |
+| kv-raster | carto | 32 | 55 | -7.7% / 84 | -3.6% / 63 | -1.1% / 52 | +0.0005 / -0.0001 | -0.16 / +0.01 | -0.085 / -0.115 |
+| ch-grey | carto | 32 | 56 | +2.6% / 70 | +7.3% / 38 | +11.2% / 23 | -0.0006 / -0.0010 | +0.13 / +0.35 | -0.255 / -0.351 |
+| ch-winter | carto | 32 | 70 | -1.6% / 67 | -0.8% / 40 | +1.0% / 22 | -0.0001 / -0.0002 | +0.04 / +0.12 | -0.134 / -0.045 |
+| ngi | carto | 32 | 50 | -4.5% / 80 | -3.8% / 48 | -3.2% / 38 | +0.0006 / +0.0005 | -0.24 / -0.17 | -0.027 / -0.046 |
+| bas | carto | 32 | 28 | -0.7% / 31 | +4.6% / 24 | +12.1% / 20 | +0.0000 / -0.0006 | -0.16 / +0.30 | -0.131 / -0.079 |
+| ign-slopes | carto | 32 | 130 | +4.7% / 129 | +8.2% / 100 | +8.5% / 102 | -0.0006 / -0.0015 | +0.48 / +0.87 | +0.006 / -0.021 |
+| nve-steep | carto | 32 | 37 | -19.0% / 40 | -18.9% / 28 | -18.9% / 29 | +0.0000 / +0.0000 | -0.02 / -0.02 | -0.015 / -0.015 |
+| ch-slope30 | carto | 32 | 58 | -48.7% / 70 | -48.8% / 45 | -48.7% / 45 | +0.0001 / +0.0001 | -0.04 / -0.04 | -0.029 / -0.029 |
+| steep-app | carto | 32 | 66 | -42.3% / 85 | -42.4% / 57 | -42.3% / 55 | +0.0022 / +0.0022 | -1.26 / -1.26 | -0.014 / -0.014 |
+| ign-shade | carto | 32 | 28 | -4.6% / 19 | -4.6% / 18 | -4.6% / 18 | +0.0000 / +0.0000 | +0.00 / +0.00 | +0.000 / +0.000 |
+| ch-relief | carto | 32 | 48 | +2.9% / 63 | +6.5% / 45 | +8.3% / 34 | -0.0003 / -0.0011 | +0.05 / +0.34 | -0.345 / -0.200 |
+| ign-ortho | aerial | 32 | 46 | +15.9% / 77 | +30.4% / 59 | +48.9% / 27 | -0.0013 / -0.0042 | +0.50 / +1.73 | -0.090 / +0.186 |
+| ch-aerial | aerial | 32 | 54 | +3.7% / 67 | +5.6% / 51 | +10.5% / 24 | -0.0004 / -0.0014 | +0.14 / +0.60 | -0.150 / -0.093 |
+
+| class | tier | mean size at equal PSNR | mean time vs libaom |
+|---|---|---|---|
+| carto | tiny | -8.5% | 1.18x |
+| carto | tiny-bal | -6.7% | 0.81x |
+| carto | tiny-fast | -4.9% | 0.65x |
+| aerial | tiny | +9.8% | 1.45x |
+| aerial | tiny-bal | +18.0% | 1.11x |
+| aerial | tiny-fast | +29.7% | 0.51x |
+
 ## Operating points
 
 * `dist/tiny.wasm` (best, effort 0): full partition search, 8x8 transform split, palette (exact colour-map rate), CfL, directional chroma, RDOQ, intra edge filter on photo tiles. Smallest at equal PSNR on every layer; slower than libaom speed 7 except on swisstopo.

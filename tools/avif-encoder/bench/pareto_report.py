@@ -48,7 +48,7 @@ if os.path.exists(mp):
             qs = sorted(T, key=int); return float(np.interp(L['75']['psnr'], [T[q]['psnr'] for q in qs], [T[q]['pct'] for q in qs])) / tgt * 100 - 100
         def at(T, k):
             qs = sorted(T, key=int); return float(np.interp(tgt, [T[q]['pct'] for q in qs], [T[q].get(k, 0) for q in qs]))
-        n = P.get('_n') or (m.get('_n', {}).get(prov) if prov in m else None) or ''
+        n = len(C.manifest(prov))
         cells = [f"{iso(P[t]):+.1f}% / {P[t]['75']['ms_med']:.0f}" for t in tiers]
         dt = lambda k, f: ' / '.join(f.format(at(P[t], k) - L['75'][k]) for t in ('tiny', 'tiny-fast'))
         ext.append(f"| {prov} | {C.kind(prov)} | {n} | {L['75']['ms_med']:.0f} | " + ' | '.join(cells) + f" | {dt('text_ssim', '{:+.4f}')} | {dt('glyph_flip', '{:+.2f}')} | {dt('ringing', '{:+.3f}')} |")
