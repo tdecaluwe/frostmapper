@@ -183,7 +183,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 static int g_pxm = 0;
 static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
 static int g_slog;   // dev: log split decisions
-static int g_sm = 0; static float g_smt = -1.85f;   // learned 16x16 early stop (on/off, threshold)
+static int g_sm = 0; static float g_smt = -1.85f, g_smp = -99;   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
 static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
 static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
@@ -192,7 +192,7 @@ static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0};
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v;
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
 #endif
@@ -1911,7 +1911,7 @@ static float decide(int x, int y, int lvl) {
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
-  if (g_sm && !E.lossless && !g_photo && try_none && lvl == 2) {   // learned 16x16 stop: predicted split gain per unit of search time
+  if ((g_photo ? g_smp > -50 : g_sm) && !E.lossless && try_none && lvl == (g_photo ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
       int ox = x + (i & 1) * h, oy = y + (i >> 1) * h; long qs = 0; float m = 0;
@@ -1925,9 +1925,11 @@ static float decide(int x, int y, int lvl) {
     float bv = 0; for (int i = 0; i < 4; i++) bv += (qmu[i] - mu) * (qmu[i] - mu);
     float q = (float)E.acq * (1.0f / 8);
     float f[6] = {se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), activity(x, y, n), se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0, jn};
-    static const float w[7] = {5.9280f, -0.3580f, -0.4645f, 7.2614f, 3.6878f, 0.5922f, -8.4552f};
+    static const float wm[7] = {5.9280f, -0.3580f, -0.4645f, 7.2614f, 3.6878f, 0.5922f, -8.4552f},   // fitted on map tiles
+                       wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
+    const float *w = g_photo ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < g_smt) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if (sc < (g_photo ? g_smp : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   if (!E.lossless && !g_photo && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
@@ -1960,7 +1962,7 @@ static float decide(int x, int y, int lvl) {
 #endif
   for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
 #ifdef TINY_DEV
-  if (g_slog && try_none && !g_photo) {   // split-decision features vs outcome (dev only)
+  if (g_slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
     long se = 0; for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - sr[lvl][p][r * n + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);

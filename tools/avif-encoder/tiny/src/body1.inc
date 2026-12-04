@@ -36,7 +36,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 static int g_pxm = 0;
 static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
 static int g_slog;   // dev: log split decisions
-static int g_sm = 0; static float g_smt = -1.85f;   // learned 16x16 early stop (on/off, threshold)
+static int g_sm = 0; static float g_smt = -1.85f, g_smp = -99;   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
 static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
 static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
@@ -45,7 +45,7 @@ static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0};
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v;
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
 #endif
