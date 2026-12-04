@@ -1,0 +1,685 @@
+import {BezierTriangle} from './bezier_triangle.js'
+import {EdgeCutter} from './edge_cutter.js'
+import {FieldSampler} from './field_sampler.js'
+import {KdMesh} from './kd_mesh.js'
+import {ResolutionMetric} from './resolution_metric.js'
+
+const finite = Number.isFinite
+// Refinement starts from a 2^START_DEPTH grid of cells: a feature smaller
+// than its data points' spacing (1/64 of the extent) can be missed.
+const START_DEPTH = 4
+// Grid coordinates are integers 0…N, N = 2^(FLOOR_DEPTH + 3), so that every
+// data point of a cell (eighths of it) is a grid point; keys y·(N+1) + x are
+// exact while N² < 2^53. Cells stop at 2^-FLOOR_DEPTH of the extent.
+const FLOOR_DEPTH = 23
+// The interior point each triangle's centre goes through (barycentric, from
+// the leaf's centre): halfway from the centre to the side's midpoint, a
+// grid point two levels down.
+const INTERIOR = [.5, .25, .25]
+// Patches are exact for cubics: halving a cell divides its error by up to
+// 2^4 once the field is smooth on the cell's scale.
+const CONVERGENCE = 16
+// A Hermite edge with one end's slope off by δ deviates by L·δ/8 at its
+// midpoint, by up to L·δ·4/27 along it: a midpoint residual bounds the edge's
+// error times this.
+const EDGE_PEAK = 32 / 27
+// Look-ahead: a leaf predicted to fail is split only if its own patches'
+// error at its children's data points, times LOOK_MARGIN, exceeds the
+// tolerance. The margin covers the error between those points: at most 1.15
+// times theirs for the quartic (h⁴) term (stencil gradients leave no h²
+// term to cover).
+const LOOK_MARGIN = 1.25
+// The child vertices are read first; the child interior points too where the
+// error there fell faster than cubic patches converge, LOOK_DROP times more
+// than the surplus (a feature or a gradient error the vertices straddle).
+const LOOK_DROP = 1 / 32
+// That bound is the quartic term's: it holds once the leaf's own error has
+// converged from its parent's as cubic patches do (by 1/16, sampled by
+// at most 1.23 either way), not where it fell by less than this (a singular
+// point, a feature, higher-order terms still in play): there it splits.
+const LOOK_RATE = 1 / 8
+// A leaf's predicted error (its surplus times the rate) is trusted where the
+// rate shows convergence over two generations as cubic patches converge
+// (LOOK_RATE, the look-ahead's test of it). Slower (a singular point, noise,
+// a feature not yet resolved; or a rate read off a few points, most of them
+// the parent's own data), the error is not extrapolated, and the spread
+// between the sampled maximum and the true one is unbounded. Such a leaf,
+// within a generation's convergence of failing, is measured at its
+// children's data points instead (see measured()): the error between them
+// taken as up to UNTRUSTED_MARGIN times theirs (no quartic term to bound
+// it). Below the resolution it is unresolved: unresolved costs nothing, a
+// wrong value is the worst outcome.
+const TRUST_RATE = LOOK_RATE
+const UNTRUSTED_MARGIN = 2
+
+/**
+ * Builds the data of a BezierSurface from a field: the refinement of a
+ * conforming kd tree (KdMesh) over the field's grid (FieldSampler: its
+ * samples, vertex data, noise), its boundaries and jumps (EdgeCutter), each
+ * leaf's patches (BezierTriangle), and their packing. Discarded once built.
+ * See BezierSurface for what the surface is; this is how it is decided.
+ *
+ * Two accuracy parameters set everything:
+ * - tolerance: the largest value error;
+ * - resolution: the smallest detail refined, in the units of the metric
+ *   (see ResolutionMetric; default: the plain one, the extent PLAIN_PIXELS
+ *   long along each axis), and how closely the domain's boundary is
+ *   followed.
+ * Measured with the metric, in resolution units, per leaf (a Ruler: M at its
+ * centre and corners, the largest length of a step among them, M taken for
+ * the leaf's top value):
+ * - its size: √ of its image's area, √det(M)·side (refined while ≥ 1; a
+ *   sliver is small however long it is);
+ * - boundary and jump bisection: to a bracket under 1/4 along the edge;
+ * - straying and bulges: 1/2;
+ * each floored at one grid unit (the grid's precision). Every other limit
+ * follows from these, the field's measured noise and the grid's precision.
+ *
+ * The evaluations are the surface's data and its gradients' stencils, most
+ * of whose nodes are other data points. Nothing is spent on checking. A leaf
+ * is split by what its parent's patches got wrong at the leaf's own data
+ * points (sampled for the leaf anyway), times the convergence rate seen down
+ * the tree (the slower of the last two generations', at most 1/16, cubic
+ * patches' rate; each generation's from its parent's error on the cell
+ * itself): the leaf's predicted error. It is also split by what its own
+ * patches get wrong at its parent's data points (and on the start grid's
+ * lines, which no parent's are on, at its edges' midpoints): the Hermite
+ * edges carry only the vertex data, and a gradient gone wrong (a stencil
+ * across a jump, a kink, a fold) shows there. Where the prediction cannot
+ * see (data it rests on, a rate too slow to extrapolate) the leaf is checked
+ * further (checked(), measured()); a leaf predicted to fail is kept if its
+ * own patches meet the tolerance at its children's data points (the
+ * look-ahead veto, measuredFailing()).
+ * A leaf failing below the resolution or at the grid floor is unresolved
+ * (at() is null there: a singular point, a jump, noise beyond tolerance); so
+ * is one failing where the field is rough (its stencils inconsistent by about
+ * as much as it varies over the leaf: noise at the leaf's scale).
+ *
+ * Domain boundaries and jumps are cut on the triangles' edges (EdgeCutter).
+ * A leaf is split while its cut points stray from its parent's chords by
+ * more than twice the resolution (chords converge quadratically: the
+ * leaf's then by a quarter), or, once that predicts it done, while the
+ * domain reaches beyond one of its own chords' midpoints, or falls short of
+ * it, by half the resolution (a corner or a lobe between two cuts). Its
+ * checks ignore points near jump chords (they may be on the other side).
+ * Refinement runs in passes, top down: a leaf whose fan gains vertices from
+ * a neighbour split after it (new edges, new cuts), or whose corner data
+ * a neighbour's split has re-estimated, is decided again.
+ */
+export class SurfaceBuilder {
+  static START_DEPTH = START_DEPTH
+  static FLOOR_DEPTH = FLOOR_DEPTH
+  static INTERIOR = INTERIOR
+
+  N = 2 ** (FLOOR_DEPTH + 3)
+  rulers = new Map()     // node → its Ruler (a metric field: only those not constant)
+  parents = new Map()    // split node → its patches, errors and chords
+  unresolved = new Map() // unresolved leaf → its size in units, squared
+
+  /**
+   * @param field at(point) → number | null (may throw), extent, periodicX, visibility (kept)
+   * @param options.tolerance, options.resolution, options.metric see above
+   */
+  constructor(field, {tolerance, resolution, metric = null}) {
+    metric ??= ResolutionMetric.plain(field.extent)
+    Object.assign(this, {field, tolerance, resolution, metric})
+    this.extent = field.extent.slice()
+    this.periodicX = !!field.periodicX
+    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0}
+    // A plain metric in resolution units per grid unit: isotropic on the
+    // grid, exact (powers of two for a power-of-two resolution).
+    if (metric.plainPixels) {
+      const k = metric.plainPixels / this.N / resolution
+      this.plain = new Ruler([[k * k, 0, k * k]])
+    }
+    this.zero = new Ruler([])
+    this.mesh = new KdMesh({N: this.N, periodicX: this.periodicX, maxNodes: 1 << 26, initialNodes: 1 << 12})
+    this.sampler = new FieldSampler(field, {N: this.N, tolerance, stats: this.stats})
+    this.cutter = new EdgeCutter(this.sampler)
+  }
+
+  // --- The surface over a leaf -------------------------------------------
+
+  // A leaf's conforming triangles [centre, p, q] (grid points).
+  fan(x, y, size) {
+    const c = [x + size / 2, y + size / 2], out = []
+    for (let side = 0; side < 4; side++) {
+      const edge = this.mesh.gridEdgePoints(x, y, size, side)
+      for (let j = 0; j < edge.length - 1; j++) out.push([c, edge[j], edge[j + 1]])
+    }
+    return out
+  }
+
+  // A piece's control points, its centre through the field at INTERIOR,
+  // unless (next to a jump of size J) that point is across the jump: off
+  // the edges' surface by half the jump (then not one of its data points).
+  patch({P, D, J}) {
+    const c = BezierTriangle.controls(P, D), [l0, l1, l2] = INTERIOR
+    const f = this.sampler.value(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1], 'interior')
+    const across = J > 0 && Math.abs(f - BezierTriangle.evaluate(c, l0, l1, l2)) > J / 2
+    if (finite(f) && !across) BezierTriangle.through(c, l0, l1, l2, f)
+    return {c, f: across ? NaN : f}
+  }
+
+  // A leaf's surface: patches [{P, c}], its data points [x, y, f] (per
+  // piece: its interior point, then its vertices) and its boundary as chords
+  // (ruler: the leaf's; guide: chords the boundary is near, the parent's).
+  surface(x, y, size, ruler, guide = null) {
+    const patches = [], points = [], chords = [], sampler = this.sampler
+    for (const T of this.fan(x, y, size)) {
+      const D = T.map(p => sampler.vertex(p[0], p[1], size))
+      const clipped = this.cutter.clip(T, D, size, ruler, guide)
+      chords.push(...clipped.chords)
+      for (const piece of clipped.pieces) {
+        const {c, f} = this.patch(piece), [l0, l1, l2] = INTERIOR, P = piece.P
+        const q = [l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]]
+        patches.push({P, c})
+        points.push([...q, f])
+        for (let i = 0; i < 3; i++) points.push([P[i][0], P[i][1], piece.D[i][0]])
+      }
+    }
+    return {patches, points, chords}
+  }
+
+  // The value of patches [{P, c}] at (x, y) (grid units), or NaN outside them.
+  static valueOf(patches, x, y) {
+    const l = [0, 0, 0]
+    for (const {P, c} of patches) {
+      BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], x, y, l)
+      if (l[0] >= -1e-9 && l[1] >= -1e-9 && l[2] >= -1e-9) return BezierTriangle.evaluate(c, l[0], l[1], l[2])
+    }
+    return NaN
+  }
+
+  // The distance from point p to the nearest of chords: [grid units, ruler
+  // units] (of the same, nearest on the grid, offset).
+  static distance(p, chords, ruler) {
+    let best = Infinity, vx = 0, vy = 0
+    for (const {p: a, q: b} of chords) {
+      const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy
+      const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0
+      const ox = p[0] - a[0] - t * dx, oy = p[1] - a[1] - t * dy, d = Math.hypot(ox, oy)
+      if (d < best) best = d, vx = ox, vy = oy
+    }
+    return [best, best === Infinity ? Infinity : ruler.units(vx, vy)]
+  }
+
+  // A leaf's ruler: the metric where its contours are shown (a plain
+  // metric: the constant one). Its contours are at values within its fan's
+  // (± the tolerance: its corners, centre and finer neighbours' corners,
+  // all sampled for its surface anyway), measured at the top one (the
+  // metric's levels clamp it; values all beyond them: nothing of it is ever
+  // shown, zero). No defined value: zero too, until a finer neighbour brings
+  // one to its sides (not cached). M is taken at the leaf's centre and
+  // corners: a step's length is the largest among them (M varying across
+  // the leaf: the finest it is seen anywhere on it, as far as those show).
+  ruler(node, x, y, size) {
+    if (this.plain) return this.plain
+    let r = this.rulers.get(node)
+    if (r !== undefined) return r
+    const metric = this.metric, sampler = this.sampler
+    let top = -Infinity, bottom = Infinity
+    const visit = v => { if (v > top) top = v; if (v < bottom) bottom = v }
+    visit(sampler.value(x + size / 2, y + size / 2, 'vertex'))
+    for (let side = 0; side < 4; side++) for (const [qx, qy] of this.mesh.gridEdgePoints(x, y, size, side)) visit(sampler.value(qx, qy, 'vertex'))
+    if (top === -Infinity) return this.zero
+    const tol = this.tolerance, levels = metric.levels
+    let value = top + tol
+    if (levels && (bottom - tol > levels[1] || top + tol < levels[0])) r = this.zero
+    else {
+      if (levels) value = Math.min(value, levels[1])
+      const N = this.N, e = this.extent, sx = (e[2] - e[0]) / N, sy = (e[3] - e[1]) / N, k = 1 / (this.resolution * this.resolution), tensors = []
+      for (const [qx, qy] of [[x + size / 2, y + size / 2], [x, y], [x + size, y], [x, y + size], [x + size, y + size]]) {
+        let M
+        try { M = metric([e[0] + qx * sx, e[1] + qy * sy], value) } catch { M = null }
+        if (!M || !M.every(finite)) { tensors.length = 0; tensors.push([Infinity, 0, Infinity]); break }
+        if (!(M[0] || M[1] || M[2])) continue
+        tensors.push([M[0] * sx * sx * k, M[1] * sx * sy * k, M[2] * sy * sy * k])
+      }
+      r = new Ruler(tensors)
+    }
+    this.rulers.set(node, r)
+    return r
+  }
+
+  // --- Refinement --------------------------------------------------------
+
+  // What a parent's patches get wrong at each of a cell's own data points,
+  // [x, y, error], but those `near` a jump (its sides there are the chords'
+  // business: a point may be on the other side of the parent's).
+  static errors(own, parent, near) {
+    const out = []
+    for (const [qx, qy, f] of own.points) if (!near(qx, qy)) out.push([qx, qy, Math.abs(f - SurfaceBuilder.valueOf(parent.patches, qx, qy))])
+    return out
+  }
+
+  // Their largest.
+  static surplus(errors) {
+    let surplus = 0
+    for (const e of errors) if (e[2] > surplus) surplus = e[2]
+    return surplus
+  }
+
+  // The convergence a cell (x, y, size) shows: from its parent's surplus on
+  // the cell (at the parent's data points in it: the parent's surplus
+  // elsewhere says nothing of the cell, and dividing by it reads a steep
+  // sibling's error as convergence) to its own, extrapolated one level; no
+  // faster than cubic patches converge, no slower than not at all, not at
+  // all where there is no history yet.
+  static seen(surplus, parent, x, y, size) {
+    if (parent.surplus === Infinity) return 1
+    let local = 0
+    for (const [qx, qy, e] of parent.errors) if (qx >= x && qx <= x + size && qy >= y && qy <= y + size && e > local) local = e
+    return Math.min(1, Math.max(1 / CONVERGENCE, surplus / local))
+  }
+
+  // What a cell's own patches get wrong where the field is known on their
+  // edges, which carry the vertex data alone (a bad gradient shows here and
+  // nowhere else), times EDGE_PEAK (the edge's error from its midpoint's):
+  // - the parent's interior points in the cell (cached: no evaluation), on
+  //   its sides inside the parent, halfway from the parent's centre to its
+  //   sides' midpoints;
+  // - the midpoints of its sides inside the parent (along the parent's
+  //   spokes to its sides' midpoints) where no parent interior point is:
+  //   the parent's side there split by a finer neighbour, its fan's
+  //   interior points off those spokes (children's vertices: sampled for
+  //   them if it is split);
+  // - the midpoints of its fan's edges on the start grid's lines (the
+  //   extent's sides among them), inside no parent: mostly a stencil node of
+  //   an edge's vertex, else one evaluation;
+  // but those `near` a jump.
+  residual(own, parent, x, y, size, near) {
+    const sampler = this.sampler
+    let residual = 0
+    const check = (qx, qy, f) => {
+      if (near(qx, qy)) return
+      const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
+      if (finite(value) && finite(f)) residual = Math.max(residual, EDGE_PEAK * Math.abs(f - value))
+    }
+    const [l0, l1, l2] = INTERIOR
+    for (const {P} of parent.patches) {
+      const qx = l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], qy = l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]
+      if (qx >= x && qx <= x + size && qy >= y && qy <= y + size) check(qx, qy, sampler.value(qx, qy, 'interior'))
+    }
+    const p = 2 * size, inner = new Set()
+    for (const {P} of parent.patches) inner.add(`${l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0]},${l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]}`)
+    for (const side of [y % p ? 0 : 2, x % p ? 3 : 1]) {
+      const edge = this.mesh.gridEdgePoints(x, y, size, side)
+      for (let j = 0; j + 1 < edge.length; j++) {
+        const mx = (edge[j][0] + edge[j + 1][0]) / 2, my = (edge[j][1] + edge[j + 1][1]) / 2
+        if (!inner.has(`${mx},${my}`) && finite(SurfaceBuilder.valueOf(own.patches, mx, my))) check(mx, my, sampler.value(mx, my, 'vertex'))
+      }
+    }
+    const grid = this.N / 2 ** (START_DEPTH - 1)
+    for (let side = 0; side < 4; side++) {
+      const edge = this.mesh.gridEdgePoints(x, y, size, side), [ax, ay] = edge[0], [bx, by] = edge[edge.length - 1]
+      if (!(ax === bx && ax % grid === 0 || ay === by && ay % grid === 0)) continue
+      for (let j = 0; j + 1 < edge.length; j++) {
+        const mx = (edge[j][0] + edge[j + 1][0]) / 2, my = (edge[j][1] + edge[j + 1][1]) / 2
+        if (finite(SurfaceBuilder.valueOf(own.patches, mx, my))) check(mx, my, sampler.value(mx, my, 'vertex'))
+      }
+    }
+    return residual
+  }
+
+  // What a cell's own patches get wrong at its spokes' midpoints (the
+  // centres of its quarters: sampled for them if it is split). A spoke is a
+  // Hermite edge inside the cell, on none of its data points nor its
+  // parent's: where its error peaks while the field is not yet smooth on
+  // the cell's scale (the data points converging faster).
+  spokes(own, x, y, size, near) {
+    let residual = 0
+    for (const [qx, qy] of [[x + size / 4, y + size / 4], [x + 3 * size / 4, y + size / 4], [x + size / 4, y + 3 * size / 4], [x + 3 * size / 4, y + 3 * size / 4]]) {
+      if (near(qx, qy)) continue
+      const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
+      if (!finite(value)) continue
+      const f = this.sampler.value(qx, qy, 'vertex')
+      if (finite(f)) residual = Math.max(residual, Math.abs(f - value))
+    }
+    return residual
+  }
+
+  // Whether a cell's field is rough: noise at its scale, which no
+  // refinement resolves.
+  // - Its stencils first (free): their inner and outer differences agree on
+  //   a smooth field (gap ~ s²f''', a small part of the field's change over
+  //   the cell), not on noise nor on detail finer than their spacing (gap ~
+  //   as large as the field varies). Rough there when at least 3/4 of the
+  //   vertices' gaps (both axes, as a change over the cell) exceed the
+  //   tolerance and an eighth of the spread of their values (a jump or a
+  //   singular point spoils only the few vertices whose stencils cross it).
+  // - That cannot tell noise from an oscillation a few levels finer (both
+  //   alike at spacing size/2, and the oscillation resolvable), so it is
+  //   confirmed far below the cell's scale: third differences at the centre,
+  //   step STEP_RATIO·size, both axes (6 evaluations): noise when larger
+  //   than half the tolerance (σ·√20, as the sampler's noise), where a field
+  //   smooth there has them ~ f'''·step³.
+  rough(own, x, y, size) {
+    const sampler = this.sampler, seen = new Set(), gaps = []
+    let lo = Infinity, hi = -Infinity
+    for (const {P} of own.patches) for (const p of P) {
+      if (!Number.isInteger(p[0]) || !Number.isInteger(p[1])) continue
+      const k = sampler.key(p[0], p[1]), v = sampler.vertices.get(k)
+      if (seen.has(k) || !v || !finite(v.d[0])) continue
+      seen.add(k)
+      gaps.push(v.gaps[0] * size, v.gaps[1] * size)
+      lo = Math.min(lo, v.d[0])
+      hi = Math.max(hi, v.d[0])
+    }
+    if (gaps.length < 6) return false
+    gaps.sort((a, b) => a - b)
+    const q = gaps[Math.floor(gaps.length / 4)]
+    if (!(q > this.tolerance && 8 * q > hi - lo)) return false
+    const cx = x + size / 2, cy = y + size / 2, f = sampler.value(cx, cy, 'vertex'), d = FieldSampler.STEP_RATIO * size
+    if (!finite(f)) return false
+    for (const [dx, dy] of [[d, 0], [0, d]]) {
+      const g = [1, 2, 3].map(k => sampler.inside(cx + k * dx, cy + k * dy) ? sampler.value(cx + k * dx, cy + k * dy, 'noise') : NaN)
+      if (g.every(finite) && Math.abs(g[2] - 3 * g[1] + 3 * g[0] - f) / Math.sqrt(20) > this.tolerance / 2) return true
+    }
+    return false
+  }
+
+  // Whether to split a leaf: its error predicted from its parent's at the
+  // leaf's own data points, or seen at the parent's; its boundary from the
+  // parent's chords and its own.
+  decide(node, x, y, size, depth, parentNode) {
+    if (depth < START_DEPTH - 1) return true
+    const ruler = this.ruler(node, x, y, size)
+    const own = this.surface(x, y, size, ruler, this.parents.get(parentNode)?.chords.filter(c => !c.jump))
+    let surplus = Infinity, seen = 1, errors = []
+    const keep = () => {
+      this.parents.set(node, {patches: own.patches, chords: own.chords, surplus, errors, seen})
+      // The parent's record serves only its leaf children: once the last of
+      // them splits, it is dropped (a fine field holds a million of them).
+      if (parentNode >= 0) {
+        const first = this.mesh.first(parentNode)
+        let leaves = 0
+        for (let i = first; i < first + 4; i++) if (i !== node && this.mesh.isLeaf(i)) leaves++
+        if (!leaves) this.parents.delete(parentNode)
+      }
+      return true
+    }
+    if (depth < START_DEPTH) return keep()
+    const parent = this.parents.get(parentNode)
+    // How far its cuts stray from the parent's chords: grid units, ruler units.
+    let stray = 0, strayUnits = 0
+    for (const chord of own.chords) for (const c of [chord.p, chord.q]) {
+      const [d, u] = parent.chords.length ? SurfaceBuilder.distance(c, parent.chords, ruler) : [size, ruler.size(size)]
+      stray = Math.max(stray, d)
+      strayUnits = Math.max(strayUnits, u)
+    }
+    // Points near a jump (the parent's chords or the leaf's, as far as they
+    // may still move: twice the stray, at least twice the allowance of half
+    // a unit or one grid unit) are left to the chords.
+    const jumps = [...parent.chords, ...own.chords].filter(c => c.jump)
+    const near = jumps.length ? (qx, qy) => {
+      const [d, u] = SurfaceBuilder.distance([qx, qy], jumps, ruler)
+      return u < Math.max(2, 2 * strayUnits) || d < Math.max(4, 2 * stray)
+    } : () => false
+    errors = SurfaceBuilder.errors(own, parent, near)
+    surplus = SurfaceBuilder.surplus(errors)
+    // The rate is trusted once two generations agree on it.
+    seen = SurfaceBuilder.seen(surplus, parent, x, y, size)
+    const rate = Math.max(seen, parent.seen)
+    // Failing: predicted to, or seen to (a kink: refined to the resolution).
+    // Checked at the spokes too when predicted within the model's own
+    // uncertainty (a generation's rate) of failing.
+    const predicted = surplus * rate, tol = this.tolerance
+    // A leaf none of whose data points shows an error, but where some cannot
+    // be compared (undefined in the field or outside the parent's clipped
+    // patches; the others the parent's own data, error 0 by construction),
+    // has no prediction: failing.
+    const blind = own.patches.length > 0 && !(surplus > 0) && errors.some(e => !finite(e[2]))
+    // Checked where the prediction cannot see: data it rests on (see
+    // checked()); a rate too slow to extrapolate (TRUST_RATE).
+    const checked = this.checked(own, parent, x, y, size, near)
+    const untrusted = rate > TRUST_RATE && CONVERGENCE * predicted > tol
+    const failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && this.spokes(own, x, y, size, near) > tol ||
+      untrusted && (ruler.size(size) < 1 || UNTRUSTED_MARGIN * this.measured(own, x, y, size) > this.limit())
+    // The leaf's chords are predicted off by a quarter of their stray from
+    // the parent's; a leaf kept on that prediction is checked once.
+    const straying = strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler)
+    if (!failing && !straying) return false
+    // Noise or an erratic field: unresolved, followed no further.
+    const rough = failing && ruler.size(size) >= 1 && depth < FLOOR_DEPTH && this.rough(own, x, y, size)
+    if (rough) this.stats.rough++
+    const splits = ruler.size(size) >= 1 && depth < FLOOR_DEPTH && !rough
+    // The look-ahead veto, where the leaf's samples can be trusted: not
+    // missed by more than the field varies over the leaf (a jump, a feature
+    // between the points), no boundary or jump, not a noise-limited field,
+    // its data checked.
+    let lo = Infinity, hi = -Infinity
+    for (const q of own.points) if (finite(q[2])) { if (q[2] < lo) lo = q[2]; if (q[2] > hi) hi = q[2] }
+    if (splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2 &&
+      !this.measuredFailing(own, x, y, size, surplus)) return false
+    if (splits) return keep()
+    if (failing) this.unresolved.set(node, ruler.size(size) ** 2)
+    return false
+  }
+
+  // Whether the data a leaf's patches rest on can be relied on beyond what
+  // its prediction sees:
+  // - no vertex of theirs is blind (its gradient unknown);
+  // - it has a data point the parent's patches can be compared at (defined,
+  //   inside them, not one of their own data points): else nothing of it is
+  //   predicted; and each patch a defined interior point (but across a
+  //   jump): else nothing of the patch is checked;
+  // - they miss no sample already taken on their edges' lines (the
+  //   bisection for their cuts: a cut point's gradient, a forward difference
+  //   at a small step, acts there; free), times EDGE_PEAK, by more than the
+  //   tolerance;
+  // - a vertex estimated for a finer neighbour with a gradient over its
+  //   budget at this leaf's size (its gap, as a change over the leaf, above
+  //   tolerance / 8; or a forward difference, but next to a jump): the
+  //   leaf's spoke to it misses its midpoint, times EDGE_PEAK, by no more
+  //   than the tolerance (one evaluation; a quarter centre's when it is a
+  //   corner, sampled for the children anyway).
+  checked(own, parent, x, y, size, near) {
+    const sampler = this.sampler, vertices = []
+    for (const {P} of own.patches) for (const p of P) {
+      if (!Number.isInteger(p[0]) || !Number.isInteger(p[1])) continue
+      const v = sampler.record(p[0], p[1])
+      if (v?.blind) return false
+      if (v) vertices.push([p, v])
+    }
+    const pts = own.points, [l0, l1, l2] = INTERIOR, data = new Set()
+    for (const {P} of parent.patches) {
+      for (const p of P) data.add(`${p[0]},${p[1]}`)
+      data.add(`${l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0]},${l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]}`)
+    }
+    let compared = false
+    for (let i = 0; i < pts.length; i++) {
+      const [qx, qy, f] = pts[i]
+      if (near(qx, qy)) compared = true
+      else if (i % 4 === 0 && !finite(f) && !finite(sampler.value(qx, qy, 'interior'))) return false
+      else if (!compared && finite(f) && !data.has(`${qx},${qy}`) && finite(SurfaceBuilder.valueOf(parent.patches, qx, qy))) compared = true
+    }
+    if (pts.length && !compared) return false
+    const tol = this.tolerance, miss = (qx, qy, f) => {
+      if (near(qx, qy) || !finite(f)) return false
+      const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
+      return finite(value) && EDGE_PEAK * Math.abs(f - value) > tol
+    }
+    for (const {P} of own.patches) for (let i = 0; i < 3; i++) {
+      const a = P[i], b = P[(i + 1) % 3]
+      if (!a.every(Number.isInteger) || !b.every(Number.isInteger)) continue
+      let missed = false
+      this.cutter.samplesBetween(a, b, (u, f) => { if (!missed && miss(a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), f)) missed = true })
+      if (missed) return false
+    }
+    const cx = x + size / 2, cy = y + size / 2, jump = own.chords.some(c => c.jump), budget = tol / 8, done = new Set()
+    for (const [p, v] of vertices) {
+      const k = `${p}`
+      if (done.has(k) || !(v.s < size) || !(!jump && (v.steps[0] || v.steps[1]) || Math.max(v.gaps[0], v.gaps[1]) * size > budget)) continue
+      done.add(k)
+      const mx = (cx + p[0]) / 2, my = (cy + p[1]) / 2
+      if (Number.isInteger(mx) && Number.isInteger(my) && finite(SurfaceBuilder.valueOf(own.patches, mx, my)) && miss(mx, my, sampler.value(mx, my, 'vertex'))) return false
+    }
+    return true
+  }
+
+  // The tolerance less the noise (for a leaf's error measured at points).
+  limit() {
+    return this.tolerance - this.stats.noise * (1 + 1 / (3 * this.sampler.ratio))
+  }
+
+  // A leaf's error measured at its children's data points (Infinity where
+  // one is undefined): their vertices, then their interior points unless the
+  // vertices' error is within the limit with the margin doubled (8 points,
+  // none inside the children's patches).
+  measured(own, x, y, size) {
+    const a = this.lookahead(own, x, y, size, false)
+    if (a === null) return Infinity
+    if (2 * UNTRUSTED_MARGIN * a <= this.limit()) return a
+    const b = this.lookahead(own, x, y, size, true)
+    return b === null ? Infinity : Math.max(a, b)
+  }
+
+  // The largest error of a leaf's patches at its children's points: the 4
+  // child edge midpoints and 4 child centres (vertices), then (interior) the
+  // 16 child interior points. Values only, sampled for the children anyway.
+  // null where undefined.
+  lookahead(own, x, y, size, interior) {
+    const h = size / 2, q = h / 4, points = []
+    for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const cx = x + h / 2 + i * h, cy = y + h / 2 + j * h
+      if (interior) points.push([cx + q, cy], [cx - q, cy], [cx, cy + q], [cx, cy - q])
+      else points.push([cx, cy], [[x + h, y], [x, y + h], [x + size, y + h], [x + h, y + size]][i + 2 * j])
+    }
+    let error = 0
+    for (const [px, py] of points) {
+      const f = this.sampler.value(px, py, interior ? 'interior' : 'vertex'), a = SurfaceBuilder.valueOf(own.patches, px, py)
+      if (!finite(f) || !finite(a)) return null
+      if (Math.abs(f - a) > error) error = Math.abs(f - a)
+    }
+    return error
+  }
+
+  // Whether a leaf predicted to fail does, measured at its children's points
+  // (with the margin for the error between them, and for the noise).
+  measuredFailing(own, x, y, size, surplus) {
+    const s = this.stats, before = s.evaluations, limit = this.limit()
+    let error = this.lookahead(own, x, y, size, false)
+    if (error !== null && LOOK_MARGIN * error <= limit && error < LOOK_DROP * surplus) {
+      const inner = this.lookahead(own, x, y, size, true)
+      error = inner === null ? null : Math.max(error, inner)
+    }
+    // The margin holds where the leaf's residual is its leading (quartic)
+    // term's: then it shrank from the parent's by about 1/16 (LOOK_RATE).
+    const failing = error === null || LOOK_MARGIN * error > limit || error > LOOK_RATE * surplus
+    if (!failing) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
+    return failing
+  }
+
+  /**
+   * Refinement passes, top down. A leaf is decided on its fan as it is
+   * then; a neighbour split later adds vertices to its sides (and so new
+   * edges, cuts and data points: sampled for the surface anyway), which may
+   * show it more of the domain than it saw (all of it, when it saw none). A
+   * leaf whose fan has changed since it was decided is decided again, until
+   * a pass splits nothing. So is one whose corner data a neighbour's split
+   * has re-estimated (finer gradients, at a smaller cell's spacing): its
+   * patches are built on that data, not on what it was decided with.
+   * Returns the surface's data (BezierSurface's constructor takes it).
+   */
+  build() {
+    const mesh = this.mesh, stats = this.stats, decided = new Map(), sampler = this.sampler
+    for (let splits = 1; splits; stats.passes++) {
+      splits = 0
+      mesh.refine((node, x, y, size, depth, parent) => {
+        if (!mesh.isLeaf(node)) return false
+        if (depth > stats.maxDepth) stats.maxDepth = depth
+        const fan = this.fan(x, y, size)
+        let edges = `${fan.length}`
+        for (const T of fan) edges += `,${sampler.record(T[1][0], T[1][1])?.s}`
+        if (decided.get(node) === edges) return false
+        this.unresolved.delete(node)
+        if (this.decide(node, x, y, size, depth, parent)) return ++splits
+        decided.set(node, edges)
+        return false
+      })
+    }
+    this.parents.clear()
+    stats.unresolved = this.unresolved.size
+    // Their area, in units² (each leaf's size squared).
+    let area = 0
+    for (const a of this.unresolved.values()) if (finite(a)) area += a
+    stats.unresolvedArea = area
+    stats.nodes = mesh.nodes
+    return this.#pack()
+  }
+
+  // The surface's data: the tree, per leaf [first, count] of its patches
+  // (STRIDE floats each: corners relative to the leaf, then controls; NaN
+  // controls on unresolved leaves), and how many evaluations are its data
+  // (3 per vertex, 1 per interior point).
+  #pack() {
+    const mesh = this.mesh, nodes = mesh.nodes, leaves = new Uint32Array(2 * nodes), out = [], sampler = this.sampler
+    const vertexKeys = new Set(), interiorKeys = new Set()
+    mesh.walk((node, x, y, size) => {
+      if (!mesh.isLeaf(node)) return true
+      leaves[2 * node] = out.length
+      let count = 0
+      const unresolved = this.unresolved.has(node)
+      // A leaf's fan gains edges when its neighbours split after it was
+      // decided: their cuts are found here, to the leaf's own precision.
+      for (const {P, c} of this.surface(x, y, size, this.ruler(node, x, y, size)).patches) {
+        for (const p of P) {
+          out.push((p[0] - x) / size, (p[1] - y) / size)
+          if (Number.isInteger(p[0]) && Number.isInteger(p[1])) vertexKeys.add(sampler.key(p[0], p[1]))
+        }
+        const [l0, l1, l2] = INTERIOR
+        interiorKeys.add(`${l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0]},${l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]}`)
+        for (let i = 0; i < 10; i++) out.push(unresolved ? NaN : c[i])
+        count++
+      }
+      leaves[2 * node + 1] = count
+      return true
+    })
+    const stats = this.stats
+    stats.patches = out.length / 16
+    stats.data = 3 * vertexKeys.size + interiorKeys.size
+    return {
+      extent: this.extent, periodicX: this.periodicX, visibility: this.field.visibility ?? null, tolerance: this.tolerance, resolution: this.resolution,
+      depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, nodes).map(c => c >>> 2), leaves, patches: Float32Array.from(out), stats,
+    }
+  }
+}
+
+// A leaf's metric, in resolution units per grid unit: symmetric tensors
+// [a, b, c] (none: zero, no detail needed; one not finite: unknown, as
+// infinitely fine). A grid step's length is the largest among them.
+class Ruler {
+  constructor(tensors) {
+    this.tensors = tensors
+    this.infinite = tensors.some(t => !t.every(finite))
+  }
+
+  // The length of grid step (dx, dy), in units.
+  units(dx, dy) {
+    if (!dx && !dy) return 0
+    if (this.infinite) return Infinity
+    let m = 0
+    for (const [a, b, c] of this.tensors) {
+      const q = a * dx * dx + 2 * b * dx * dy + c * dy * dy
+      if (q > m) m = q
+    }
+    return Math.sqrt(m)
+  }
+
+  // The grid length along (dx, dy) that is u units long, at least one grid
+  // unit (Infinity where that direction needs no detail).
+  span(dx, dy, u) {
+    return Math.max(u * Math.sqrt(dx * dx + dy * dy) / this.units(dx, dy), 1)
+  }
+
+  // A cell's size (side `size`, grid units) in units: the square root of
+  // its image's area (a sliver is small however long it is), the largest
+  // among the tensors.
+  size(size) {
+    if (this.infinite) return Infinity
+    let m = 0
+    for (const [a, b, c] of this.tensors) m = Math.max(m, Math.sqrt(Math.max(0, a * c - b * b)))
+    return size * Math.sqrt(m)
+  }
+}

@@ -1,0 +1,355 @@
+const finite = Number.isFinite
+
+/**
+ * Where a sampled field ends or jumps along triangle edges, and the
+ * triangles' parts it leaves: bisection on edges (shared by domain
+ * boundaries, the field defined at one end only, and two-sided jumps, both
+ * ends defined), the cut points' data, and the clipping of a triangle into
+ * pieces with their chords. Works on a FieldSampler's grid; how finely is
+ * a `ruler`'s business ({units(dx, dy), span(dx, dy, u)}: lengths in
+ * resolution units, and the grid length along a direction that is u units).
+ *
+ * Every result is kept per edge (both triangles sharing it get the same
+ * point and data, so a surface built on them stays continuous across the
+ * cut) and its samples per grid line (an edge on the same line, a child's
+ * half side, starts from the tightest bracket they give).
+ */
+export class EdgeCutter {
+  lines = new Map()      // line key → its boundary samples (position → value) and jump brackets
+  cuts = new Map()       // edge key → {t, d}
+  cutData = new Map()    // "x,y" → a cut point's data [f, ∂x, ∂y]
+  jumps = new Map()      // edge key (lower grid key first) → {t, da, db, J} | null
+
+  /** @param sampler a FieldSampler (its stats count cuts and jumps) */
+  constructor(sampler) {
+    this.sampler = sampler
+    this.stats = sampler.stats
+  }
+
+  // The line through grid points a, b: its boundary samples (position along
+  // it → value), its jump brackets [{p0, f0, d0, p1, f1, d1, J}] and the
+  // position of a point on it.
+  #line(a, b) {
+    const key = EdgeCutter.#lineKey(a, b)
+    let l = this.lines.get(key)
+    if (!l) { const dx = b[0] !== a[0]; this.lines.set(key, l = {samples: new Map(), jumps: [], at: p => dx ? p[0] : p[1]}) }
+    return l
+  }
+
+  // Its key: the direction (reduced, x first positive) and offset.
+  static #lineKey(a, b) {
+    let dx = b[0] - a[0], dy = b[1] - a[1]
+    const gcd = (m, n) => n ? gcd(n, m % n) : Math.abs(m), g = gcd(dx, dy)
+    dx /= g; dy /= g
+    if (dx < 0 || (dx === 0 && dy < 0)) { dx = -dx; dy = -dy }
+    return `${dx},${dy},${dx * a[1] - dy * a[0]}`
+  }
+
+  /**
+   * The boundary samples taken strictly between grid points a and b, on
+   * their line: calls visit(u, value), u the position along a→b (0…1).
+   */
+  samplesBetween(a, b, visit) {
+    const line = this.lines.get(EdgeCutter.#lineKey(a, b))
+    if (!line) return
+    const ta = line.at(a), tb = line.at(b)
+    for (const [t, f] of line.samples) if ((t - ta) * (t - tb) < 0) visit((t - ta) / (tb - ta), f)
+  }
+
+  /**
+   * The domain's boundary on the edge from defined a (data da) to undefined
+   * b: {p, d}, its point (x unwrapped to a's side) and data. Bisection to a
+   * quarter unit of `ruler` (along the edge, grid units at least one); an
+   * edge on the same line as an earlier one starts from the tightest bracket
+   * they give, else from where the edge crosses a guide chord (the
+   * parent's), searching outwards in doubling steps: the boundary is near
+   * it. The cut point's gradient by forward differences at the small step
+   * of a cell of `size` (a stencil would reach across the boundary).
+   */
+  cut(a, da, b, size, ruler, guide) {
+    const sampler = this.sampler, N = sampler.N
+    const k = `${sampler.key(a[0], a[1])}:${sampler.key(b[0], b[1])}`
+    let c = this.cuts.get(k)
+    const at = t => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+    if (!c) {
+      const precision = ruler.span(b[0] - a[0], b[1] - a[1], 1 / 4)
+      const line = this.#line(a, b), ta = line.at(a), tb = line.at(b), length = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const probe = t => {
+        const p = at(t), v = sampler.sample(p[0] / N, p[1] / N, 'boundary')
+        line.samples.set(line.at(p), v)
+        return v
+      }
+      let lo = 0, hi = 1, f = da[0]
+      const between = []
+      for (const [t, v] of line.samples) if ((t - ta) * (t - tb) < 0) between.push([(t - ta) / (tb - ta), v])
+      between.sort((p, q) => p[0] - q[0])
+      for (const [u, v] of between) {
+        if (!finite(v)) { hi = u; break }
+        lo = u; f = v
+      }
+      const guess = !between.length && guide ? EdgeCutter.#crossing(a, b, guide) : null
+      if (guess !== null && length > 2 * precision) {
+        let step = precision / length
+        const v = probe(guess)
+        if (finite(v)) {
+          lo = guess, f = v
+          for (let t = lo + step; t < hi; t = lo + (step *= 2)) {
+            const w = probe(t)
+            if (!finite(w)) { hi = t; break }
+            lo = t, f = w
+          }
+        } else {
+          hi = guess
+          for (let t = hi - step; t > lo; t = hi - (step *= 2)) {
+            const w = probe(t)
+            if (finite(w)) { lo = t, f = w; break }
+            hi = t
+          }
+        }
+      }
+      while ((hi - lo) * length > precision) {
+        const mid = (lo + hi) / 2, v = probe(mid)
+        if (finite(v)) { lo = mid; f = v } else hi = mid
+      }
+      // Shared by the edges on the line that find it.
+      const p = at(lo), pk = `${sampler.wrap(p[0])},${p[1]}`
+      let d = lo === 0 ? da : this.cutData.get(pk)
+      if (!d) this.cutData.set(pk, d = [f, ...sampler.gradient(p[0], p[1], f, sampler.ratio * size, da)])
+      c = {t: lo, d}
+      this.cuts.set(k, c)
+      this.stats.cuts++
+    }
+    return {p: at(c.t), d: c.d}
+  }
+
+  /**
+   * A jump on the edge a→b (both defined, data da, db): {t, da, db, J}, its
+   * point a + t·(b − a) with the data on a's side and on b's side there,
+   * and its size; or null. Shared by the edge's two triangles (and found
+   * once).
+   */
+  jump(a, da, b, db, size, ruler) {
+    const sampler = this.sampler, ka = sampler.key(a[0], a[1]), kb = sampler.key(b[0], b[1]), flip = ka > kb, k = flip ? `${kb}:${ka}` : `${ka}:${kb}`
+    let c = this.jumps.get(k)
+    if (c === undefined) {
+      const before = this.stats.evaluations
+      const precision = ruler.span(b[0] - a[0], b[1] - a[1], 1 / 4)
+      c = flip ? this.#findJump(b, db, a, da, size, precision) : this.#findJump(a, da, b, db, size, precision)
+      // A verdict that took no samples is not kept: it is as cheap to find
+      // again, and there are millions of them (every edge of a fine field).
+      if (c || this.stats.evaluations > before) this.jumps.set(k, c)
+      if (c) this.stats.jumps++
+    }
+    if (!c) return null
+    return flip ? {t: 1 - c.t, da: c.db, db: c.da, J: c.J} : c
+  }
+
+  // The gradient at p (value f) on one side of a jump of size J, whose own
+  // side is towards `away` (a direction): each difference is taken away
+  // from the jump (a stencil would reach across it), and checked against
+  // the side's vertex gradient `ref` (a step across the jump changes by
+  // about J); the other way if not, else ref's.
+  #sideGradient(p, f, h, away, ref, J) {
+    const sampler = this.sampler, N = sampler.N, out = [f, ref[1], ref[2]]
+    for (const axis of [1, 2]) {
+      let s = Math.sign(away[axis - 1]) || 1
+      for (let attempt = 0; attempt < 2; attempt++, s = -s) {
+        const qx = p[0] + (axis === 1 ? s * h : 0), qy = p[1] + (axis === 2 ? s * h : 0)
+        if (!sampler.inside(qx, qy)) continue
+        const w = sampler.sample(qx / N, qy / N, 'jump')
+        if (finite(w) && Math.abs(w - f - s * h * ref[axis]) <= J / 2) { out[axis] = s * (w - f) / h; break }
+      }
+    }
+    return out
+  }
+
+  // Finds a jump on edge a→b: the endpoints' values differ by more than the
+  // Hermite edge's gradients explain (no evaluation), and bisecting the
+  // edge (keeping the half whose change its endpoints' gradients explain
+  // least) keeps that unexplained change above the tolerance, in one half
+  // only (the other's explained), and not shrinking (by at most 30 % over
+  // the last two halvings), down to a bracket within `precision`: a steep
+  // but smooth front shrinks it by half per halving once the bracket is
+  // within the front, a logarithmic point by n−2 / n (n halvings from the
+  // point's distance) once the bracket nears it. It starts from the
+  // narrowest jump bracket already found along the edge's line.
+  #findJump(a, da, b, db, size, precision) {
+    const sampler = this.sampler, tolerance = sampler.tolerance
+    const ex = b[0] - a[0], ey = b[1] - a[1], length = Math.hypot(ex, ey)
+    const at = t => [a[0] + t * ex, a[1] + t * ey]
+    const line = this.#line(a, b), pa = line.at(a), span = line.at(b) - pa
+    let lo = 0, hi = 1, fl = da[0], fh = db[0], known = null
+    for (const r of line.jumps) {
+      let t0 = (r.p0 - pa) / span, t1 = (r.p1 - pa) / span, f0 = r.f0, f1 = r.f1, d0 = r.d0, d1 = r.d1
+      if (t0 > t1) [t0, t1, f0, f1, d0, d1] = [t1, t0, f1, f0, d1, d0]
+      if (t0 >= 0 && t1 <= 1 && t1 - t0 < hi - lo) lo = t0, hi = t1, fl = f0, fh = f1, known = {d0, d1, J: r.J}
+    }
+    const along = d => d[1] * ex + d[2] * ey
+    let slope
+    if (!known) {
+      // The endpoints' values differ by more than the tolerance and than
+      // the gradients account for along the edge, and than they differ: a
+      // jump does not show in either side's gradient (and its sides' agree);
+      // a smooth front does (an erratic field's differ at random).
+      const explains = (ga, gb) => {
+        const r = Math.abs(db[0] - da[0] - (ga + gb) / 2)
+        return !(r > tolerance && r > (Math.abs(ga) + Math.abs(gb)) / 2 && r > 4 * Math.abs(ga - gb))
+      }
+      if (explains(along(da), along(db))) {
+        // Unless an end's gradient came from a stencil across a jump: its
+        // change half the edge's or more, and 8 times the other's (an
+        // erratic field: both alike), and with the other's gradient the
+        // edge is a jump, or (a jump next to the end, not on the edge) the
+        // other's explains the edge closely while its own is far off.
+        // Checked (once).
+        const df = db[0] - da[0], scale = Math.abs(df), ca = sampler.stepChange(a), cb = sampler.stepChange(b)
+        const loud = (c, other, g, h) => c > Math.max(scale / 2, tolerance) && c > 8 * other
+          && (!explains(h, h) || Math.abs(df - h) <= Math.max(tolerance, scale / 4) && Math.abs(g - h) > 4 * Math.max(tolerance, scale))
+        if (loud(ca, cb, along(da), along(db))) sampler.steady(a, scale)
+        else if (loud(cb, ca, along(db), along(da))) sampler.steady(b, scale)
+        else return null
+        if (explains(along(da), along(db))) return null
+      }
+      slope = (along(da) + along(db)) / 2
+    } else slope = (along(known.d0) + along(known.d1)) / 2
+    const residual = (l, f0, h, f1) => Math.abs(f1 - f0 - (h - l) * slope)
+    const probe = t => { const p = at(t); return sampler.sample(p[0] / sampler.N, p[1] / sampler.N, 'jump') }
+    const history = [residual(lo, fl, hi, fh)]
+    let steps = 0
+    while ((hi - lo) * length > precision || !known && steps < 2) {
+      if ((hi - lo) * length < precision / 8) return null
+      const mid = (lo + hi) / 2, fm = probe(mid)
+      if (!finite(fm)) return null
+      const r0 = residual(lo, fl, mid, fm), r1 = residual(mid, fm, hi, fh)
+      if (r0 >= r1) hi = mid, fh = fm
+      else lo = mid, fl = fm
+      const r = Math.max(r0, r1), n = history.push(r)
+      steps++
+      if (!(r > tolerance)) return null
+      // A jump is in one half: the other's change is explained (an erratic
+      // field leaves both unexplained).
+      if (Math.min(r0, r1) > r / 2) return null
+      if (n >= 3 && r < .5 * history[n - 3]) return null
+    }
+    const n = history.length
+    if (!known && !(n >= 3 && history[n - 1] >= .7 * history[n - 3])) return null
+    const J = history[n - 1], h = sampler.ratio * size
+    const pl = at(lo), ph = at(hi), mid = (lo + hi) / 2, pm = at(mid)
+    const dl = lo === 0 ? da : known && known.d0 ? known.d0 : this.#sideGradient(pl, fl, h, [-ex, -ey], da, J)
+    const dh = hi === 1 ? db : known && known.d1 ? known.d1 : this.#sideGradient(ph, fh, h, [ex, ey], db, J)
+    if (!known || steps) line.jumps.push({p0: pa + lo * span, f0: fl, d0: dl, p1: pa + hi * span, f1: fh, d1: dh, J})
+    const extend = (d, p) => [d[0] + d[1] * (pm[0] - p[0]) + d[2] * (pm[1] - p[1]), d[1], d[2]]
+    return {t: mid, da: extend(dl, pl), db: extend(dh, ph), J}
+  }
+
+  /**
+   * A triangle T's defined part, with vertex data D, as pieces [{P, D, J}]
+   * (clipped at the boundary, and split along a jump: each side from its
+   * own data; J: the jump's size, on pieces next to one) and its chords
+   * {p, q, inside, jump} (the boundary as clipped; a jump's with `jump`, the
+   * data of both sides at its ends [{p, d: [near side's, far side's]}];
+   * inside: a vertex on side 0 for a boundary, side 1's vertex for a jump).
+   * `size`: the cell's, for the cut points' gradient step.
+   */
+  clip(T, D, size, ruler, guide) {
+    const ok = D.map(d => finite(d[0]))
+    if (!ok[0] && !ok[1] && !ok[2]) return {pieces: [], chords: []}
+    // Jumps on the edges between defined vertices: a vertex on its own
+    // (both its edges cut, or the cut edge's end when the third vertex is
+    // undefined) is side 1, the others side 0. Any other pattern: none.
+    const jumps = [null, null, null], side = ok.map(o => o ? 0 : -1)
+    let count = 0
+    for (let i = 0; i < 3; i++) {
+      const j = (i + 1) % 3
+      if (ok[i] && ok[j] && (jumps[i] = this.jump(T[i], D[i], T[j], D[j], size, ruler))) count++
+    }
+    let lone = -1
+    if (count === 2) lone = jumps[0] && jumps[1] ? 1 : jumps[1] && jumps[2] ? 2 : 0
+    else if (count === 1 && !(ok[0] && ok[1] && ok[2])) lone = (jumps.findIndex(Boolean) + 1) % 3
+    if (lone < 0) jumps.fill(null), count = 0
+    else side[lone] = 1
+    if (!count && ok[0] && ok[1] && ok[2]) return {pieces: [{P: T, D}], chords: []}
+    const pieces = [], cuts = [], marks = []
+    for (const s of count ? [0, 1] : [0]) {
+      const polygon = []
+      for (let i = 0; i < 3; i++) {
+        const j = (i + 1) % 3
+        if (side[i] === s) polygon.push({p: T[i], d: D[i]})
+        if (side[i] === side[j] || side[i] !== s && side[j] !== s) continue
+        if (side[i] < 0 || side[j] < 0) {
+          const c = ok[i] ? this.cut(T[i], D[i], T[j], size, ruler, guide) : this.cut(T[j], D[j], T[i], size, ruler, guide)
+          polygon.push(c)
+          cuts.push(c.p)
+        } else {
+          const c = jumps[i], p = [T[i][0] + c.t * (T[j][0] - T[i][0]), T[i][1] + c.t * (T[j][1] - T[i][1])]
+          polygon.push({p, d: side[i] === s ? c.da : c.db, J: c.J})
+          if (s === 0) marks.push({p, d: side[i] === 0 ? [c.da, c.db] : [c.db, c.da]})
+        }
+      }
+      for (let i = 1; i + 1 < polygon.length; i++) {
+        const q = [polygon[0], polygon[i], polygon[i + 1]]
+        const area = (q[1].p[0] - q[0].p[0]) * (q[2].p[1] - q[0].p[1]) - (q[2].p[0] - q[0].p[0]) * (q[1].p[1] - q[0].p[1])
+        const J = Math.max(0, ...q.map(x => x.J ?? 0))
+        if (area !== 0) pieces.push({P: q.map(x => x.p), D: q.map(x => x.d), J})
+      }
+    }
+    const chords = []
+    if (cuts.length) chords.push({p: cuts[0], q: cuts[1], inside: T[ok.indexOf(true)], jump: null})
+    if (marks.length === 2) chords.push({p: marks[0].p, q: marks[1].p, inside: T[lone], jump: marks})
+    return {pieces, chords}
+  }
+
+  /**
+   * Whether the domain's boundary strays from any of `chords` by more than
+   * the allowance (half a unit of `ruler` across the chord, grid units at
+   * least one) at its midpoint: defined beyond it (by the allowance plus
+   * the cuts' own precision, a quarter unit: a cut is on the defined side),
+   * or undefined within it. Two evaluations per chord at most: what the
+   * chords do not show, between their cuts (a corner, a lobe). A jump's
+   * chord: whether either side reaches beyond it so (the field there nearer
+   * that side's value, extrapolated from the chord's ends, than the
+   * other's); two.
+   */
+  bulges(chords, ruler) {
+    const sampler = this.sampler, N = sampler.N
+    for (const chord of chords) {
+      const {p, q, inside} = chord, dx = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(dx, dy)
+      if (ruler.units(dx, dy) <= 1 || length <= 2) continue
+      const m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]
+      // The unit normal away from the defined vertex (a jump's: side 1's).
+      let nx = -dy / length, ny = dx / length
+      if (nx * (inside[0] - m[0]) + ny * (inside[1] - m[1]) > 0) nx = -nx, ny = -ny
+      const allowance = ruler.span(nx, ny, 1 / 2), out = allowance + ruler.span(nx, ny, 1 / 4)
+      if (!chord.jump) {
+        const ox = m[0] + out * nx, oy = m[1] + out * ny
+        if (sampler.inside(ox, oy) && finite(sampler.sample(ox / N, oy / N, 'boundary'))) return true
+        const ix = m[0] - allowance * nx, iy = m[1] - allowance * ny
+        if (sampler.inside(ix, iy) && !finite(sampler.sample(ix / N, iy / N, 'boundary'))) return true
+        continue
+      }
+      // Side s's value at (x, y): the mean of its extrapolations from the ends.
+      const predict = (s, x, y) => chord.jump.reduce((sum, {p, d}) => sum + d[s][0] + d[s][1] * (x - p[0]) + d[s][2] * (y - p[1]), 0) / 2
+      // Beyond the chord away from side 1's vertex is side 0, and vice versa.
+      for (const [sign, s] of [[1, 0], [-1, 1]]) {
+        const ox = m[0] + sign * out * nx, oy = m[1] + sign * out * ny
+        if (!sampler.inside(ox, oy)) continue
+        const v = sampler.sample(ox / N, oy / N, 'jump')
+        if (finite(v) && Math.abs(v - predict(1 - s, ox, oy)) < Math.abs(v - predict(s, ox, oy))) return true
+      }
+    }
+    return false
+  }
+
+  // Where edge a→b first crosses one of the chords (t in (0, 1)), or null.
+  static #crossing(a, b, chords) {
+    let best = null
+    const ex = b[0] - a[0], ey = b[1] - a[1]
+    for (const {p: c, q: d} of chords) {
+      const sx = d[0] - c[0], sy = d[1] - c[1], den = ex * sy - ey * sx
+      if (!den) continue
+      const qx = c[0] - a[0], qy = c[1] - a[1], t = (qx * sy - qy * sx) / den, u = (qx * ey - qy * ex) / den
+      if (t > 0 && t < 1 && u >= 0 && u <= 1 && (best === null || t < best)) best = t
+    }
+    return best
+  }
+}

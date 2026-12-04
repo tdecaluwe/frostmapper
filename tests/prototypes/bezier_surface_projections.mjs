@@ -13,7 +13,8 @@ import {get, PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js
 import {getTransform} from 'ol/proj.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
 import {DistortionField} from '../../geo/distortion_field.js'
-import {BezierSurface} from '../../geo/bezier_surface.js'
+import {BezierSurface} from '../../core/bezier_surface.js'
+import {ContourVisibility} from '../../geo/contour_visibility.js'
 import {BezierPath} from '../../core/bezier_path.js'
 
 const DEFAULT_PAIRS = [
@@ -67,7 +68,7 @@ for (const pair of pairs) {
   }
 
   const t0 = performance.now()
-  const surface = BezierSurface.fromField(field, options)
+  const surface = BezierSurface.fromField(field, {...options, metric: ContourVisibility.metric(field)})
   const ms = performance.now() - t0, st = surface.stats
   console.log(`surface: ${ms.toFixed(0)} ms, ${st.evaluations} evaluations ${JSON.stringify(st.byKind)}, noise ${exp(st.noise)}, stepRatio ${exp(st.stepRatio)}${st.noiseLimited ? ' NOISE LIMITED' : ''}, unresolved ${st.unresolved}, cuts ${st.cuts}, patches ${st.patches}, passes ${st.passes}, maxDepth ${st.maxDepth}, vertices ${st.vertices}, nodes ${st.nodes}, ${st.byteLength} bytes`)
 

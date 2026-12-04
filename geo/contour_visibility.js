@@ -1,3 +1,5 @@
+import {ResolutionMetric} from '../core/resolution_metric.js'
+
 /**
  * Whether a contour patch is large enough to see at its zoom. Visibility is
  * measured in the displayed projection, through `project` (atlas extent
@@ -87,6 +89,36 @@ export class ContourVisibility {
   /** Whether a patch still being discovered may be visible: visible() with discoverySafety. */
   discoverable(points, level, charge) {
     return this.visible(points, level, charge, this.discoverySafety)
+  }
+
+  /**
+   * The resolution metric (see ResolutionMetric) of `field` seen as a map
+   * with these settings (default: the field's visibility): the contour of
+   * value v is shown at zoom(v), so a plane step d is |J·d| / resolution(v)
+   * pixels long, M = JᵀJ / resolution(v)², J the Jacobian of `project` (by
+   * finite differences at relativeStep of the extent, seams unwrapped by
+   * worldWidth, folds one-sided). Its levels are [−highestZoom,
+   * highestZoom]: values above are shown at highestZoom's zoom, a value
+   * below (or not a number) needs no detail (M = 0). The step is below the
+   * leaves a map refines to and far above the projections' own error.
+   */
+  static metric(field, {visibility = field.visibility, relativeStep = 2 ** -20} = {}) {
+    const extent = field.extent, view = new ContourVisibility({extent, ...visibility})
+    const step = relativeStep * Math.max(extent[2] - extent[0], extent[3] - extent[1])
+    const local = ResolutionMetric.pointMap(p => view.project(p), {step, worldWidth: view.worldWidth})
+    const ladder = view.highestZoom, zero = [0, 0, 0]
+    const metric = (point, value) => {
+      const level = Math.min(value, ladder)
+      if (!(level >= -ladder)) return zero
+      const r = view.resolution(level)
+      if (!Number.isFinite(r)) return null
+      const T = local(point)
+      if (!T) return null
+      const s = 1 / (r * r)
+      return [T[0] * s, T[1] * s, T[2] * s]
+    }
+    metric.levels = [-ladder, ladder]
+    return metric
   }
 
   /** Drops the projection functions (and what they hold). */

@@ -1,18 +1,20 @@
 // PROTOTYPE stress test: BezierSurface over synthetic fields (smooth, bumps,
 // tiny feature, singularities, holes, throws, periodic, noisy, jumps, steep,
-// cracks, all-null, Infinity). For each field and tolerance: build time,
+// cracks, all-null, Infinity, an erratic disc, oscillations, a kink, a
+// spike, a singular point at a fine tolerance). For each field and tolerance: build time,
 // evaluations, passes, unresolved leaves, and error against the true field at
 // 20,000 seeded random points (max, 99.9 %, over tolerance, lost, spurious,
 // and the distance of lost/spurious points to the domain boundary as a
 // fraction of the extent).
 // Each case runs in a child process (killed after TIMEOUT ms, default 60 s).
 // env: FIELD (name, or comma-separated names), TOL (comma-separated
-// tolerances), BEZIER_MODULE, POINTS (default 20000), TIMEOUT (ms).
+// tolerances), BEZIER_MODULE, POINTS (default 20000), TIMEOUT (ms), HEAP (MB).
+// osc (minutes) runs only when FIELD names it.
 // Run: node tests/prototypes/bezier_surface_stress.mjs
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 // BEZIER_MODULE: an alternative module path (absolute) exporting BezierSurface.
-const {BezierSurface} = await import(process.env.BEZIER_MODULE ?? '../../geo/bezier_surface.js')
+const {BezierSurface} = await import(process.env.BEZIER_MODULE ?? '../../core/bezier_surface.js')
 
 const smooth = ([x, y]) => Math.sin(3 * x) * Math.cos(2 * y) + x * y
 const gauss = (x, y, cx, cy, r, h) => h * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (r * r))
@@ -49,6 +51,12 @@ const FIELDS = {
     boundary: ([x, y]) => Math.abs(Math.hypot(x - .4, y - .6) - .05),
     note: 'erratic disc r .05 (amplitude 10)',
   },
+  // Resolvable oscillations (2-D), refined to depth 9–10, not stalled.
+  osc: {at: ([x, y]) => 3 * Math.sin(600 * x + 400 * y * y), note: 'resolvable oscillation', tolerances: [.01], heap: 3000, timeout: 900000, slow: true},
+  osc2: {at: ([x, y]) => Math.sin(200 * x) * Math.sin(150 * y)},
+  kink: {at: ([x, y]) => smooth([x, y]) + .5 * Math.abs(x - .5), note: 'C0 kink .5 along x=.5'},
+  spike: {at: ([x, y]) => smooth([x, y]) + (Math.abs(x - .5) < 5e-6 ? .0013 : 0), note: '+.0013 strip 1e-5 wide at x=.5'},
+  lowsing: {extent: [-1, -1, 1, 1], at: ([x, y]) => 2 * Math.log2(Math.hypot(x - .1, y + .2) + 1e-9), boundary: pointDistance(.1, -.2), tolerances: [1e-4], note: 'logsing at 1e-4'},
   infinity: {at: ([x, y]) => x < .2 && y < .2 ? Infinity : smooth([x, y]), boundary: ([x, y]) => x < .2 && y < .2 ? Math.min(.2 - x, .2 - y) : Math.hypot(Math.max(0, x - .2), Math.max(0, y - .2)), note: 'Infinity for x,y<.2'},
 }
 const TOLERANCES = (process.env.TOL ?? '.01,.003,.001').split(',').map(Number)
@@ -100,7 +108,7 @@ function runCase(name, tolerance) {
   const maxOf = a => a.length ? Math.max(...a) : null
   return {
     name, tolerance, ms: Math.round(ms), atMs: Math.round(atMs), evaluations: s.evaluations, byKind: s.byKind,
-    passes: s.passes, unresolved: s.unresolved, maxDepth: s.maxDepth, nodes: s.nodes, patches: s.patches, cuts: s.cuts,
+    passes: s.passes, rough: s.rough, unresolved: s.unresolved, maxDepth: s.maxDepth, nodes: s.nodes, patches: s.patches, cuts: s.cuts,
     noise: s.noise, stepRatio: s.stepRatio, noiseLimited: s.noiseLimited,
     compared: errors.length, max: maxError, p999: q, over, worstAt, lost, spurious,
     lostDistMax: maxOf(lostDistance), spuriousDistMax: maxOf(spuriousDistance),
@@ -115,14 +123,14 @@ if (process.env.STRESS_CHILD) {
     console.log(JSON.stringify({name, tolerance: +tol, crash: `${e.name}: ${e.message}`}))
   }
 } else {
-  const names = process.env.FIELD ? process.env.FIELD.split(',') : Object.keys(FIELDS)
+  const names = process.env.FIELD ? process.env.FIELD.split(',') : Object.keys(FIELDS).filter(name => !FIELDS[name].slow)
   const self = fileURLToPath(import.meta.url), g = x => x === null || x === undefined ? '-' : x.toPrecision(2)
-  console.log('field     tol    build_ms  evals  (value/grad/centroid/boundary)  passes depth unres  max      p99.9    over  lost spur  lostDist spurDist')
+  console.log('field     tol    build_ms  evals  (vertex/grad/interior/boundary)  passes depth unres/rough max      p99.9    over  lost spur  lostDist spurDist')
   for (const name of names) {
     if (!FIELDS[name]) { console.log(`unknown field ${name}`); continue }
-    for (const tolerance of TOLERANCES) {
+    for (const tolerance of FIELDS[name].tolerances ?? TOLERANCES) {
       const t0 = performance.now()
-      const out = spawnSync(process.execPath, ['--max-old-space-size=4096', self], {env: {...process.env, STRESS_CHILD: `${name}|${tolerance}`}, timeout: TIMEOUT, encoding: 'utf8'})
+      const out = spawnSync(process.execPath, [`--max-old-space-size=${process.env.HEAP ?? FIELDS[name].heap ?? 4096}`, self], {env: {...process.env, STRESS_CHILD: `${name}|${tolerance}`}, timeout: FIELDS[name].timeout ?? TIMEOUT, encoding: 'utf8'})
       const wall = Math.round(performance.now() - t0)
       const line = out.stdout?.trim().split('\n').pop()
       let r = null
@@ -132,7 +140,7 @@ if (process.env.STRESS_CHILD) {
       if (!r) { console.log(`${head} FAILED (exit ${out.status}): ${(out.stderr || '').trim().split('\n').slice(0, 4).join(' | ')}`); continue }
       if (r.crash) { console.log(`${head} CRASH: ${r.crash} (${wall} ms)`); continue }
       const k = r.byKind
-      console.log(`${head} ${String(r.ms).padStart(8)} ${String(r.evaluations).padStart(7)} (${k.value}/${k.gradient}/${k.centroid}/${k.boundary}) ${String(r.passes).padStart(4)} ${String(r.maxDepth).padStart(5)} ${String(r.unresolved).padStart(5)}  ${g(r.max).padEnd(8)} ${g(r.p999).padEnd(8)} ${String(r.over).padStart(4)} ${String(r.lost).padStart(5)} ${String(r.spurious).padStart(4)}  ${g(r.lostDistMax).padEnd(8)} ${g(r.spuriousDistMax)}${r.noiseLimited ? ' NOISE-LIMITED' : ''}${r.over ? ` worst@${r.worstAt}` : ''}${FIELDS[name].note ? `  [${FIELDS[name].note}]` : ''}`)
+      console.log(`${head} ${String(r.ms).padStart(8)} ${String(r.evaluations).padStart(7)} (${k.vertex}/${k.gradient}/${k.interior}/${k.boundary}) ${String(r.passes).padStart(4)} ${String(r.maxDepth).padStart(5)} ${String(r.unresolved).padStart(5)}/${String(r.rough ?? '-').padEnd(5)} ${g(r.max).padEnd(8)} ${g(r.p999).padEnd(8)} ${String(r.over).padStart(4)} ${String(r.lost).padStart(5)} ${String(r.spurious).padStart(4)}  ${g(r.lostDistMax).padEnd(8)} ${g(r.spuriousDistMax)}${r.noiseLimited ? ' NOISE-LIMITED' : ''}${r.over ? ` worst@${r.worstAt}` : ''}${FIELDS[name].note ? `  [${FIELDS[name].note}]` : ''}`)
     }
   }
 }

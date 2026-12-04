@@ -1,0 +1,106 @@
+{
+ "smooth@0.01": {
+  "evaluations": 2313,
+  "at": "78b7a31d32b49e46"
+ },
+ "smooth@0.003": {
+  "evaluations": 2313,
+  "at": "78b7a31d32b49e46"
+ },
+ "bumps@0.01": {
+  "evaluations": 5359,
+  "at": "46455c5013cb3d65"
+ },
+ "bumps@0.003": {
+  "evaluations": 7199,
+  "at": "3ad27eb969298a66"
+ },
+ "logsing@0.01": {
+  "evaluations": 7420,
+  "at": "3368abb8205c8077"
+ },
+ "logsing@0.003": {
+  "evaluations": 10408,
+  "at": "aae5dd63223a85eb"
+ },
+ "gridsing@0.01": {
+  "evaluations": 6745,
+  "at": "df06e9374cc8b989"
+ },
+ "gridsing@0.003": {
+  "evaluations": 9161,
+  "at": "5991050443315e7c"
+ },
+ "holes@0.01": {
+  "evaluations": 7396,
+  "at": "0c3611f737712910"
+ },
+ "holes@0.003": {
+  "evaluations": 7680,
+  "at": "97d091aa396e10a1"
+ },
+ "throws@0.01": {
+  "evaluations": 2614,
+  "at": "13739267692b6127"
+ },
+ "throws@0.003": {
+  "evaluations": 2614,
+  "at": "13739267692b6127"
+ },
+ "periodic@0.01": {
+  "evaluations": 3296,
+  "at": "dee79bd63845ca53"
+ },
+ "periodic@0.003": {
+  "evaluations": 4416,
+  "at": "dee79bd63845ca53"
+ },
+ "noisy4@0.01": {
+  "evaluations": 2321,
+  "at": "5a0bc6700988945b"
+ },
+ "noisy4@0.003": {
+  "evaluations": 2847,
+  "at": "c55789a84a1048b2"
+ },
+ "jump@0.01": {
+  "evaluations": 5993,
+  "at": "70d30d22ac648da4"
+ },
+ "jump@0.003": {
+  "evaluations": 5993,
+  "at": "70d30d22ac648da4"
+ },
+ "crack@0.01": {
+  "evaluations": 3654,
+  "at": "090211755c91f5ed"
+ },
+ "crack@0.003": {
+  "evaluations": 3654,
+  "at": "090211755c91f5ed"
+ },
+ "allnull@0.01": {
+  "evaluations": 609,
+  "at": "04ed9a5712a3448c"
+ },
+ "allnull@0.003": {
+  "evaluations": 609,
+  "at": "04ed9a5712a3448c"
+ },
+ "kink@0.01": {
+  "evaluations": 2876,
+  "at": "4566fc0ca6876a18"
+ },
+ "kink@0.003": {
+  "evaluations": 9140,
+  "at": "2c5a8d40f0137df1"
+ },
+ "infinity@0.01": {
+  "evaluations": 2562,
+  "at": "0be0cee30f1e9513"
+ },
+ "infinity@0.003": {
+  "evaluations": 2562,
+  "at": "0be0cee30f1e9513"
+ }
+}

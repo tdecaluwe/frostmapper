@@ -8,7 +8,8 @@ import {get, getTransform} from 'ol/proj.js'
 import {PROJECTION_STRINGS} from '../../src/map/projections/worker-index.js'
 import {ContourAtlas} from '../../geo/contour_atlas.js'
 import {DistortionField} from '../../geo/distortion_field.js'
-import {BezierSurface} from '../../geo/bezier_surface.js'
+import {BezierSurface} from '../../core/bezier_surface.js'
+import {ContourVisibility} from '../../geo/contour_visibility.js'
 import {BezierPath} from '../../core/bezier_path.js'
 import {bandCheck, surfaceBandCheck} from './band_check.mjs'
 const coordinate = process.env.C ?? 'source'
@@ -35,7 +36,7 @@ if (!process.env.SKIP_ATLAS) {
   console.log(`contour atlas: ${(performance.now() - t0).toFixed(0)} ms, ${direct.stats.samples} evaluations, ${direct.data.paths.length} paths, ${JSON.stringify(direct.data).length} bytes as JSON;`, pathErrors(direct), coordinate === 'source' ? '; bands ' + summary(bandCheck(direct)) : '')
 }
 const t0 = performance.now()
-const surface = BezierSurface.fromField(field, {...(process.env.TOL ? {tolerance: +process.env.TOL} : {}), ...(process.env.RES ? {resolution: +process.env.RES} : {})})
+const surface = BezierSurface.fromField(field, {metric: ContourVisibility.metric(field), ...(process.env.TOL ? {tolerance: +process.env.TOL} : {}), ...(process.env.RES ? {resolution: +process.env.RES} : {})})
 const ms = performance.now() - t0, s = surface.stats
 console.log(`surface: ${ms.toFixed(0)} ms, ${s.evaluations} evaluations ${JSON.stringify(s.byKind)}, noise ${s.noise.toExponential(1)} (step ratio ${s.stepRatio.toExponential(1)}${s.noiseLimited ? ', NOISE LIMITED' : ''}), ${s.vertices} vertices, ${s.cuts} cuts, ${s.patches} patches, ${s.nodes} nodes, ${s.byteLength} bytes, max depth ${s.maxDepth}, ${s.passes} passes, ${s.unresolved} unresolved leaves, surface data ${s.data} evaluations (${(100 * s.data / s.evaluations).toFixed(0)}% of all)`)
 // Error against the field at random points (fixed seed).

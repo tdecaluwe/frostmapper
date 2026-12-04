@@ -86,6 +86,13 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `BezierPath` | A continuous chain of cubic Bézier curves, its points flat and shared at the joins (3n + 1 points); one cubic is a path of length 1. Closed when its last point is its first. |
 | `Serializable` | Mixin: tagged plain data (`toData`, `fromData`, `TYPE`, `VERSION`, `READS`). |
 | `AbstractField` | The base of scalar fields over a plane (`at`, `extent`, `periodicX`, `visibility`); its `toData()` names the derived class's module, so `AbstractField.revive(data, context)` rebuilds any field on another worker. |
+| `KdMesh` | A conforming kd tree over an integer grid (children encoded `first << 2 \| split`; only splits in both axes so far, 4 children in quadtree order): refinement, leaf lookup, neighbour-aware sides. No field. `QuadtreeMesh` stays the atlas's mesh. |
+| `BezierTriangle` | A cubic Bézier triangle from Hermite vertex data: controls, centre through an interior value, evaluation, barycentric coordinates. |
+| `ResolutionMetric` | Resolution metrics (how long a plane step is, per point and value): the plain constant one, and `pointMap` (JᵀJ of a point map by finite differences). |
+| `FieldSampler` | A black-box field on an integer grid: counted evaluations, their cache, 4th-order stencil gradients, vertex data, the field's noise. |
+| `EdgeCutter` | Bisection on triangle edges, shared by domain boundaries and two-sided jumps; the cut points' data; clipping a triangle into pieces and chords. |
+| `SurfaceBuilder` | The refinement that builds a `BezierSurface`: the split decision (surplus, local rate, residual, rough, corner rules, look-ahead veto), the metric's ruler per leaf, packing. |
+| `BezierSurface` | An `AbstractField`: a continuous surface of cubic Bézier triangles fitted to any field to a tolerance and a resolution (in a metric's units), `at()` without the field; `fromField`. `Serializable`. |
 | `TokenBucket` | A rate limiter. |
 | `InlineExecutor` | Runs tasks in-process; documents the executor interface. |
 
@@ -95,7 +102,7 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 |---|---|
 | `ContourAtlas` | An atlas and its queries (format 4: each path's `points` a `BezierPath`; whether a loop wraps the seam is the atlas's `closed`/`periodic`); factory `fromField` (an async generator, one atlas per stage) of any field; an `AbstractField` is also built on a remote executor and spread over its workers. Knows nothing of projections. `Serializable`. |
 | `FieldContourBuilder` (private) | The whole contouring algorithm: stages and budgets, field sampling and its cache, mesh refinement and extremum search, marching triangles into a `PolylineGraph`, curve fitting, validation, orientation, and spreading levels over an executor. |
-| `ContourVisibility` | Whether a patch is large enough to see at its zoom. |
+| `ContourVisibility` | Whether a patch is large enough to see at its zoom; `ContourVisibility.metric(field)`: the resolution metric of a field seen as a map (what a `BezierSurface` of a `DistortionField` is built with). |
 | `DistortionField` | An `AbstractField`: how many zoom levels a tile source is from a view at each point of the source, target or ground plane, from transforms only (`areaScale`: the finite-difference area scale of any map); its data is the projection codes and their definitions (geographic coordinates and `GROUND`, the ellipsoid as a source, are built in). |
 | `Wgs84` | The ellipsoid. |
 
@@ -108,3 +115,10 @@ worker threads, identical to in-process), `contour_atlas_query_node.mjs` (querie
 a scan), `contour_bands_node.mjs` (band masks against an independent field),
 `contour_fold_loops_node.mjs`, `contour_visibility_node.mjs` and `distortion_field_node.mjs`
 (against plain differences of the transforms; its data round trip).
+
+The surface's tests are in `tests/core/`: `kd_mesh_node.mjs`, `field_sampler_node.mjs`
+(stencils exact on quartics), `edge_cutter_node.mjs`, `bezier_triangle_node.mjs` and
+`bezier_surface_golden_node.mjs` (digests of `at()` and the evaluations on synthetic
+fields, recorded from the prototype the port was checked bit-identical to); one
+projection pair is `tests/geo/bezier_surface_projection_node.mjs`. The slow comparisons
+are prototypes (`tests/prototypes/bezier_surface_*.mjs`).
