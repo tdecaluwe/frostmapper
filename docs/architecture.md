@@ -90,8 +90,9 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `BezierTriangle` | A cubic Bézier triangle from Hermite vertex data: controls, centre through an interior value, evaluation, barycentric coordinates. |
 | `ResolutionMetric` | Resolution metrics (how long a plane step is, per point and value): the plain constant one, and `pointMap` (JᵀJ of a point map by finite differences). |
 | `FieldSampler` | A black-box field on an integer grid: counted evaluations, their cache, 4th-order stencil gradients, vertex data, the field's noise. |
+| `FloatTable` | A hash table from keys of one or two doubles to a double, in typed arrays (no objects per entry): the sampler's and the cutter's caches. |
 | `EdgeCutter` | Bisection on triangle edges, shared by domain boundaries and two-sided jumps; the cut points' data; clipping a triangle into pieces and chords. |
-| `SurfaceBuilder` | The refinement that builds a `BezierSurface`: the split decision (surplus, local rate, residual, rough, corner rules, look-ahead veto), the metric's ruler per leaf, packing. |
+| `SurfaceBuilder` | The refinement that builds a `BezierSurface`: the split decision (surplus, local rate, residual, rough, corner rules, look-ahead veto), the metric's ruler per leaf, the output written as leaves are kept. Its state is typed per node (flags, a fan signature hash, rulers, output ranges); a split cell keeps a packed record for its leaf children only while they are leaves. |
 | `BezierSurface` | An `AbstractField`: a continuous surface of cubic Bézier triangles fitted to any field to a tolerance and a resolution (in a metric's units), `at()` without the field; `fromField`. `Serializable`. |
 | `TokenBucket` | A rate limiter. |
 | `InlineExecutor` | Runs tasks in-process; documents the executor interface. |

@@ -20,16 +20,21 @@ const grad = ([x, y]) => [2 + 6 * x * y - 4 * x ** 3 - y ** 3, -1 + 3 * x * x + 
     assert.ok(Math.abs(d[1] * N - g[0]) < 1e-9 && Math.abs(d[2] * N - g[1]) < 1e-9, `gradient at ${x},${y}: ${d[1] * N},${d[2] * N} vs ${g}`)
     // the data is per grid unit, estimated again only for a finer cell
     const before = s.stats.evaluations
-    assert.equal(s.vertex(x, y, size), d)
-    assert.equal(s.vertex(x, y, 2 * size), d)
+    assert.deepEqual(s.vertex(x, y, size), d)
+    assert.deepEqual(s.vertex(x, y, 2 * size), d)
     assert.equal(s.stats.evaluations, before)
   }
   // a quadratic: the stencils' 2nd-order differences agree (gap ≈ 0)
   const q = sampler(([x, y]) => 3 * x * x - x * y + y)
   q.vertex(N / 2, N / 2, N / 8)
-  const r = q.record(N / 2, N / 2)
-  assert.ok(r.gaps[0] < 1e-12 && r.gaps[1] < 1e-12)
-  assert.equal(r.blind, undefined)
+  const r = q.slot(N / 2, N / 2)
+  assert.ok(q.vgap[2 * r] < 1e-12 && q.vgap[2 * r + 1] < 1e-12)
+  assert.equal(q.blind(r), false)
+  // estimated again for a finer cell: a new slot; data handed out before keeps its values
+  const before = q.vertex(N / 2, N / 2, N / 8), copy = [...before]
+  q.vertex(N / 2, N / 2, N / 32)
+  assert.notEqual(q.slot(N / 2, N / 2), r)
+  assert.deepEqual([...before], copy)
 }
 
 // Cache: value() samples once; peek() never.
@@ -54,7 +59,7 @@ const grad = ([x, y]) => [2 + 6 * x * y - 4 * x ** 3 - y ** 3, -1 + 3 * x * x + 
   assert.ok(Math.abs(d[1] * N - 2) < 1e-9 && Math.abs(d[2] * N) < 1e-9)
   const iso = sampler(([x, y]) => Math.hypot(x - .5, y - .5) < 1e-6 ? 1 : null)
   iso.vertex(N / 2, N / 2, N / 16)
-  assert.equal(iso.record(N / 2, N / 2).blind, true)
+  assert.equal(iso.blind(iso.slot(N / 2, N / 2)), true)
 }
 
 // Noise: measured (third differences), it enlarges the difference step.
@@ -75,6 +80,6 @@ const grad = ([x, y]) => [2 + 6 * x * y - 4 * x ** 3 - y ** 3, -1 + 3 * x * x + 
   const s = sampler(([x]) => x + (x > .5 + 1e-4 ? 1 : 0))
   const d = s.vertex(N / 2, N / 2, N / 16)
   assert.ok(Math.abs(d[1] * N - 1) < 1e-6, `slope ${d[1] * N}`)
-  assert.notEqual(s.record(N / 2, N / 2).steps[0], 0)
+  assert.notEqual(s.vstep[2 * s.slot(N / 2, N / 2)], 0)
 }
 console.log('field sampler ok')

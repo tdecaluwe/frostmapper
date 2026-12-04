@@ -1,3 +1,5 @@
+import {FloatTable} from './float_table.js'
+
 const finite = Number.isFinite
 
 // Vertex gradients: 4th-order stencils at this fraction of the finest cell
@@ -19,9 +21,17 @@ const STENCILS = [
   {t: [0, .5, 1, 1.5, 2], w: [-25 / 6, 8, -6, 8 / 3, -1 / 2], a: [-3, 4, -1, 0, 0], b: [-3 / 2, 0, 2, 0, -1 / 2]},
   {t: [0, -.5, -1, -1.5, -2], w: [25 / 6, -8, 6, -8 / 3, 1 / 2], a: [3, -4, 1, 0, 0], b: [3 / 2, 0, -2, 0, 1 / 2]},
 ]
-// A Map holds at most 2^24 entries: a cache never grows beyond this (its
-// values then sampled again rather than kept).
-const CACHE_CAPACITY = 2 ** 24 - 2 ** 16
+// Vertex flags.
+const BLIND = 1, STEADY = 2
+
+// A typed array on a resizable buffer (pages committed as written; views of
+// it stay valid as it grows), of `length` elements at most.
+const growable = (Type, length) => new Type(new ArrayBuffer(0, {maxByteLength: length * Type.BYTES_PER_ELEMENT}))
+// Grows it to hold `length` elements (by a quarter at least).
+const ensure = (array, length) => {
+  const b = array.buffer, bytes = length * array.BYTES_PER_ELEMENT
+  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.25 / 4096) * 4096)))
+}
 
 /**
  * A field sampled on an integer grid (0…N per axis over its extent; x wraps
@@ -40,11 +50,20 @@ export class FieldSampler {
   // for a noisy field.
   static STEP_RATIO = 2 ** -10
 
-  // grid key → field value (NaN: undefined), in shards by the key modulo a
-  // prime (keys are mostly multiples of powers of 2).
-  values = Array.from({length: 31}, () => new Map())
-  offGrid = new Map()    // "x,y" → field value (points off the grid)
-  vertices = new Map()   // grid key → {d: [f, ∂x, ∂y], s: spacing, gaps: per axis, steps: per axis, blind, steady}
+  values = new FloatTable()     // grid key → field value (NaN: undefined)
+  offGrid = new FloatTable(2)   // (x wrapped, y) off the grid → field value
+  vertices = new FloatTable()   // grid key → its current vertex slot
+  // Vertex slots (one per estimate: a vertex estimated again for a finer
+  // cell gets a new one, and data handed out before keeps its values):
+  // data [f, ∂x, ∂y] per grid unit, the cell size it was estimated for, its
+  // stencils' gaps and forward-difference steps per axis, flags.
+  slots = 0
+  steadied = []                 // x, y of each vertex steady() changed
+  vd = growable(Float64Array, 3 * 2 ** 28)
+  vs = growable(Float64Array, 2 ** 28)
+  vgap = growable(Float64Array, 2 ** 29)
+  vstep = growable(Float64Array, 2 ** 29)
+  vflag = growable(Uint8Array, 2 ** 28)
 
   /**
    * @param field at(point) → number | null (may throw), extent, periodicX
@@ -84,28 +103,21 @@ export class FieldSampler {
     return y * (this.N + 1) + this.wrap(x)
   }
 
-  // The cache holding a point's value and its key there.
-  #cache(x, y) {
-    if (!Number.isInteger(x) || !Number.isInteger(y)) return [this.offGrid, `${this.wrap(x)},${y}`]
-    const k = this.key(x, y)
-    return [this.values[k % 31], k]
-  }
-
   /** The field at a point in grid coordinates (cached). */
   value(x, y, kind) {
-    const [cache, k] = this.#cache(x, y)
-    let v = cache.get(k)
+    const grid = Number.isInteger(x) && Number.isInteger(y), a = grid ? this.key(x, y) : this.wrap(x), b = grid ? 0 : y
+    const cache = grid ? this.values : this.offGrid
+    let v = cache.get(a, b)
     if (v === undefined) {
       v = this.sample(x / this.N, y / this.N, kind)
-      if (cache.size < CACHE_CAPACITY) cache.set(k, v)
+      cache.set(a, b, v)
     }
     return v
   }
 
   /** The cached field at a point (undefined if never sampled). */
   peek(x, y) {
-    const [cache, k] = this.#cache(x, y)
-    return cache.get(k)
+    return Number.isInteger(x) && Number.isInteger(y) ? this.values.get(this.key(x, y)) : this.offGrid.get(this.wrap(x), y)
   }
 
   /** Whether a grid point is within the extent (x wraps when periodic). */
@@ -234,35 +246,43 @@ export class FieldSampler {
    * around the vertex): 0, and the vertex is blind.
    */
   vertex(x, y, size) {
-    const k = this.key(x, y)
-    let v = this.vertices.get(k)
-    if (v && !(v.s > size)) return v.d
+    const k = this.key(x, y), old = this.vertices.get(k)
+    if (old !== undefined && !(this.vs[old] > size)) return this.vd.subarray(3 * old, 3 * old + 3)
     const f = this.value(x, y, 'vertex')
-    if (!v) this.stats.vertices++
-    v = {d: [NaN, 0, 0], s: size, gaps: [0, 0], steps: [0, 0]}
+    if (old === undefined) this.stats.vertices++
+    const v = this.slots++
+    ensure(this.vd, 3 * this.slots); ensure(this.vs, this.slots); ensure(this.vgap, 2 * this.slots); ensure(this.vstep, 2 * this.slots); ensure(this.vflag, this.slots)
+    const d = this.vd.subarray(3 * v, 3 * v + 3)
+    d[0] = NaN
+    this.vs[v] = size
     if (finite(f)) {
-      v.d[0] = f
+      d[0] = f
       const s = SPACING * size
       for (const axis of [1, 2]) {
         let p = null
         for (let k = 0; p === null && k < 4; k++) p = this.partial(x, y, f, axis, s / 2 ** k)
-        if (p) v.gaps[axis - 1] = p.gap
-        if (p && p.gap * size <= this.tolerance / 8) { v.d[axis] = p.g; continue }
-        if (p && !FieldSampler.#jumped(p.nodes, FieldSampler.#typical(p.nodes))) { v.d[axis] = p.g; continue }
+        if (p) this.vgap[2 * v + axis - 1] = p.gap
+        if (p && p.gap * size <= this.tolerance / 8) { d[axis] = p.g; continue }
+        if (p && !FieldSampler.#jumped(p.nodes, FieldSampler.#typical(p.nodes))) { d[axis] = p.g; continue }
         const h = this.ratio * size, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
         let q = this.oneSided(x, y, f, axis, h)
         if (!serves(q)) q = this.oneSided(x, y, f, axis, -h) ?? q
-        if (serves(q)) { v.d[axis] = q.g; v.steps[axis - 1] = q.h } else if (p) v.d[axis] = p.g
-        else { v.d[axis] = 0; v.blind = true }
+        if (serves(q)) { d[axis] = q.g; this.vstep[2 * v + axis - 1] = q.h } else if (p) d[axis] = p.g
+        else { d[axis] = 0; this.vflag[v] |= BLIND }
       }
     }
-    if (this.vertices.size < CACHE_CAPACITY || this.vertices.has(k)) this.vertices.set(k, v)
-    return v.d
+    this.vertices.set(k, 0, v)
+    return d
   }
 
-  /** The vertex record at a grid point (see vertex()), or undefined. */
-  record(x, y) {
-    return this.vertices.get(this.key(x, y))
+  /** The current vertex slot at a grid point (see vertex()), or -1. */
+  slot(x, y) {
+    return this.vertices.get(this.key(x, y)) ?? -1
+  }
+
+  /** Whether a slot's gradient is unknown (the field undefined around it). */
+  blind(slot) {
+    return (this.vflag[slot] & BLIND) !== 0
   }
 
   /**
@@ -270,27 +290,28 @@ export class FieldSampler {
    * larger (its stencils, consistent, cross no jump: 0).
    */
   stepChange(p) {
-    const v = this.vertices.get(this.key(p[0], p[1]))
-    return v && finite(v.d[0]) ? Math.max(Math.abs(v.d[1] * v.steps[0]), Math.abs(v.d[2] * v.steps[1])) : 0
+    const v = this.slot(p[0], p[1]), d = this.vd
+    return v >= 0 && finite(d[3 * v]) ? Math.max(Math.abs(d[3 * v + 1] * this.vstep[2 * v]), Math.abs(d[3 * v + 2] * this.vstep[2 * v + 1])) : 0
   }
 
   /**
    * A vertex's gradient next to a jump (checked once): a difference taken
    * across the jump (its step changing by half `scale`, the edge's change,
-   * or more) is taken the other way instead when that is less steep.
+   * or more) is taken the other way instead when that is less steep. The
+   * points whose data this changed are listed in `steadied`.
    */
   steady(p, scale) {
-    const v = this.vertices.get(this.key(p[0], p[1]))
-    if (!v || v.steady || !finite(v.d[0])) return
-    v.steady = true
+    const v = this.slot(p[0], p[1]), d = this.vd
+    if (v < 0 || this.vflag[v] & STEADY || !finite(d[3 * v])) return
+    this.vflag[v] |= STEADY
     const N = this.N
     for (const axis of [1, 2]) {
-      const h = v.steps[axis - 1], g = v.d[axis], change = Math.abs(g * h)
+      const h = this.vstep[2 * v + axis - 1], g = d[3 * v + axis], change = Math.abs(g * h)
       if (!(change > scale / 2 && change > this.tolerance)) continue
       const qx = p[0] - (axis === 1 ? h : 0), qy = p[1] - (axis === 2 ? h : 0)
       if (!this.inside(qx, qy)) continue
       const w = this.sample(qx / N, qy / N, 'jump')
-      if (finite(w) && Math.abs(v.d[0] - w) < change / 2) v.d[axis] = (v.d[0] - w) / h
+      if (finite(w) && Math.abs(d[3 * v] - w) < change / 2) { d[3 * v + axis] = (d[3 * v] - w) / h; this.steadied.push(p[0], p[1]) }
     }
   }
 }

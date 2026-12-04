@@ -1,4 +1,17 @@
+import {FloatTable} from './float_table.js'
+
 const finite = Number.isFinite
+
+// A typed array on a resizable buffer (pages committed as written; views of
+// it stay valid as it grows), of `length` elements at most.
+const growable = (Type, length) => new Type(new ArrayBuffer(0, {maxByteLength: length * Type.BYTES_PER_ELEMENT}))
+// Grows it to hold `length` elements (by a quarter at least).
+const ensure = (array, length) => {
+  const b = array.buffer, bytes = length * array.BYTES_PER_ELEMENT
+  if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.25 / 4096) * 4096)))
+}
+// A point's position along a grid line through a, b: x (y if vertical).
+const position = (a, b, p) => a[0] === b[0] ? p[1] : p[0]
 
 /**
  * Where a sampled field ends or jumps along triangle edges, and the
@@ -15,10 +28,33 @@ const finite = Number.isFinite
  * half side, starts from the tightest bracket they give).
  */
 export class EdgeCutter {
-  lines = new Map()      // line key → its boundary samples (position → value) and jump brackets
-  cuts = new Map()       // edge key → {t, d}
-  cutData = new Map()    // "x,y" → a cut point's data [f, ∂x, ∂y]
-  jumps = new Map()      // edge key (lower grid key first) → {t, da, db, J} | null
+  // Grid lines (by key → id): per line its boundary samples (position
+  // along it, value), a list in the order taken (first, last; per sample
+  // the next, -1 ending it); its jump brackets [{p0, f0, d0, p1, f1, d1, J}]
+  // (few: by id, where there are).
+  lines = new Map()
+  lineFirst = growable(Int32Array, 2 ** 28)
+  lineLast = growable(Int32Array, 2 ** 28)
+  sampleAt = growable(Float64Array, 2 ** 28)
+  sampleValue = growable(Float64Array, 2 ** 28)
+  sampleNext = growable(Int32Array, 2 ** 28)
+  samples = 0
+  lineJumps = new Map()
+  // Cuts: grid keys (a, b) (defined → undefined) → its index: per cut its
+  // position t on a→b and its data's: ≥ 0 a cut point's (3 doubles from
+  // there in cutData), else -1 − the vertex slot of a's data (the vertex's
+  // own: the boundary at a itself).
+  cuts = new FloatTable(2)
+  cutT = growable(Float64Array, 2 ** 28)
+  cutRef = growable(Float64Array, 2 ** 28)
+  cutCount = 0
+  // A cut point (x wrapped, y) → its data's offset in cutData: [f, ∂x, ∂y].
+  cutPoints = new FloatTable(2)
+  cutData = growable(Float64Array, 3 * 2 ** 28)
+  cutDataLength = 0
+  // Jumps: grid keys (lower first) → the index of {t, da, db, J} | null in jumpRecords.
+  jumps = new FloatTable(2)
+  jumpRecords = []
 
   /** @param sampler a FieldSampler (its stats count cuts and jumps) */
   constructor(sampler) {
@@ -26,14 +62,37 @@ export class EdgeCutter {
     this.stats = sampler.stats
   }
 
-  // The line through grid points a, b: its boundary samples (position along
-  // it → value), its jump brackets [{p0, f0, d0, p1, f1, d1, J}] and the
-  // position of a point on it.
+  // The line through grid points a, b: its id.
   #line(a, b) {
     const key = EdgeCutter.#lineKey(a, b)
     let l = this.lines.get(key)
-    if (!l) { const dx = b[0] !== a[0]; this.lines.set(key, l = {samples: new Map(), jumps: [], at: p => dx ? p[0] : p[1]}) }
+    if (l === undefined) {
+      this.lines.set(key, l = this.lines.size)
+      ensure(this.lineFirst, l + 1)
+      ensure(this.lineLast, l + 1)
+      this.lineFirst[l] = this.lineLast[l] = -1
+    }
     return l
+  }
+
+  // Calls visit(position, value) for each of line l's samples, in the order taken.
+  #samples(l, visit) {
+    const at = this.sampleAt, value = this.sampleValue, next = this.sampleNext
+    for (let i = this.lineFirst[l]; i >= 0; i = next[i]) visit(at[i], value[i])
+  }
+
+  // A sample of line l at a position: a new one appended (as a Map would).
+  #addSample(l, t, v) {
+    const at = this.sampleAt, next = this.sampleNext
+    for (let i = this.lineFirst[l]; i >= 0; i = next[i]) if (at[i] === t) { this.sampleValue[i] = v; return }
+    const i = this.samples++
+    ensure(this.sampleAt, i + 1); ensure(this.sampleValue, i + 1); ensure(this.sampleNext, i + 1)
+    this.sampleAt[i] = t
+    this.sampleValue[i] = v
+    this.sampleNext[i] = -1
+    if (this.lineLast[l] >= 0) this.sampleNext[this.lineLast[l]] = i
+    else this.lineFirst[l] = i
+    this.lineLast[l] = i
   }
 
   // Its key: the direction (reduced, x first positive) and offset.
@@ -51,9 +110,9 @@ export class EdgeCutter {
    */
   samplesBetween(a, b, visit) {
     const line = this.lines.get(EdgeCutter.#lineKey(a, b))
-    if (!line) return
-    const ta = line.at(a), tb = line.at(b)
-    for (const [t, f] of line.samples) if ((t - ta) * (t - tb) < 0) visit((t - ta) / (tb - ta), f)
+    if (line === undefined) return
+    const ta = position(a, b, a), tb = position(a, b, b)
+    this.#samples(line, (t, f) => { if ((t - ta) * (t - tb) < 0) visit((t - ta) / (tb - ta), f) })
   }
 
   /**
@@ -68,20 +127,20 @@ export class EdgeCutter {
    */
   cut(a, da, b, size, ruler, guide) {
     const sampler = this.sampler, N = sampler.N
-    const k = `${sampler.key(a[0], a[1])}:${sampler.key(b[0], b[1])}`
-    let c = this.cuts.get(k)
+    const ka = sampler.key(a[0], a[1]), kb = sampler.key(b[0], b[1])
+    let c = this.cuts.get(ka, kb)
     const at = t => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
-    if (!c) {
+    if (c === undefined) {
       const precision = ruler.span(b[0] - a[0], b[1] - a[1], 1 / 4)
-      const line = this.#line(a, b), ta = line.at(a), tb = line.at(b), length = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const line = this.#line(a, b), ta = position(a, b, a), tb = position(a, b, b), length = Math.hypot(b[0] - a[0], b[1] - a[1])
       const probe = t => {
         const p = at(t), v = sampler.sample(p[0] / N, p[1] / N, 'boundary')
-        line.samples.set(line.at(p), v)
+        this.#addSample(line, position(a, b, p), v)
         return v
       }
       let lo = 0, hi = 1, f = da[0]
       const between = []
-      for (const [t, v] of line.samples) if ((t - ta) * (t - tb) < 0) between.push([(t - ta) / (tb - ta), v])
+      this.#samples(line, (t, v) => { if ((t - ta) * (t - tb) < 0) between.push([(t - ta) / (tb - ta), v]) })
       between.sort((p, q) => p[0] - q[0])
       for (const [u, v] of between) {
         if (!finite(v)) { hi = u; break }
@@ -112,14 +171,46 @@ export class EdgeCutter {
         if (finite(v)) { lo = mid; f = v } else hi = mid
       }
       // Shared by the edges on the line that find it.
-      const p = at(lo), pk = `${sampler.wrap(p[0])},${p[1]}`
-      let d = lo === 0 ? da : this.cutData.get(pk)
-      if (!d) this.cutData.set(pk, d = [f, ...sampler.gradient(p[0], p[1], f, sampler.ratio * size, da)])
-      c = {t: lo, d}
-      this.cuts.set(k, c)
+      let ref
+      if (lo === 0) ref = this.#dataRef(da)
+      else {
+        const p = at(lo), px = sampler.wrap(p[0])
+        ref = this.cutPoints.get(px, p[1])
+        if (ref === undefined) {
+          ref = this.#store([f, ...sampler.gradient(p[0], p[1], f, sampler.ratio * size, da)])
+          this.cutPoints.set(px, p[1], ref)
+        }
+      }
+      c = this.cutCount++
+      ensure(this.cutT, c + 1); ensure(this.cutRef, c + 1)
+      this.cutT[c] = lo
+      this.cutRef[c] = ref
+      this.cuts.set(ka, kb, c)
       this.stats.cuts++
     }
-    return {p: at(c.t), d: c.d}
+    return {p: at(this.cutT[c]), d: this.#data(this.cutRef[c])}
+  }
+
+  // Vertex data d as a reference (see cuts): its slot when it is a slot's
+  // own (the vertex as it ends up, as steady() may change it), else a copy.
+  #dataRef(d) {
+    const vd = this.sampler.vd
+    return d.buffer === vd.buffer ? -1 - (d.byteOffset - vd.byteOffset) / 24 : this.#store(d)
+  }
+
+  #store(d) {
+    const o = this.cutDataLength
+    ensure(this.cutData, o + 3)
+    this.cutData[o] = d[0]; this.cutData[o + 1] = d[1]; this.cutData[o + 2] = d[2]
+    this.cutDataLength = o + 3
+    return o
+  }
+
+  // The data a reference points at.
+  #data(ref) {
+    if (ref >= 0) return this.cutData.subarray(ref, ref + 3)
+    const v = -1 - ref
+    return this.sampler.vd.subarray(3 * v, 3 * v + 3)
   }
 
   /**
@@ -129,15 +220,19 @@ export class EdgeCutter {
    * once).
    */
   jump(a, da, b, db, size, ruler) {
-    const sampler = this.sampler, ka = sampler.key(a[0], a[1]), kb = sampler.key(b[0], b[1]), flip = ka > kb, k = flip ? `${kb}:${ka}` : `${ka}:${kb}`
-    let c = this.jumps.get(k)
+    const sampler = this.sampler, ka = sampler.key(a[0], a[1]), kb = sampler.key(b[0], b[1]), flip = ka > kb, lo = flip ? kb : ka, hi = flip ? ka : kb
+    const j = this.jumps.get(lo, hi)
+    let c = j === undefined ? undefined : this.jumpRecords[j]
     if (c === undefined) {
       const before = this.stats.evaluations
       const precision = ruler.span(b[0] - a[0], b[1] - a[1], 1 / 4)
       c = flip ? this.#findJump(b, db, a, da, size, precision) : this.#findJump(a, da, b, db, size, precision)
       // A verdict that took no samples is not kept: it is as cheap to find
       // again, and there are millions of them (every edge of a fine field).
-      if (c || this.stats.evaluations > before) this.jumps.set(k, c)
+      if (c || this.stats.evaluations > before) {
+        this.jumps.set(lo, hi, this.jumpRecords.length)
+        this.jumpRecords.push(c)
+      }
       if (c) this.stats.jumps++
     }
     if (!c) return null
@@ -177,9 +272,9 @@ export class EdgeCutter {
     const sampler = this.sampler, tolerance = sampler.tolerance
     const ex = b[0] - a[0], ey = b[1] - a[1], length = Math.hypot(ex, ey)
     const at = t => [a[0] + t * ex, a[1] + t * ey]
-    const line = this.#line(a, b), pa = line.at(a), span = line.at(b) - pa
+    const line = this.#line(a, b), pa = position(a, b, a), span = position(a, b, b) - pa
     let lo = 0, hi = 1, fl = da[0], fh = db[0], known = null
-    for (const r of line.jumps) {
+    for (const r of this.lineJumps.get(line) ?? []) {
       let t0 = (r.p0 - pa) / span, t1 = (r.p1 - pa) / span, f0 = r.f0, f1 = r.f1, d0 = r.d0, d1 = r.d1
       if (t0 > t1) [t0, t1, f0, f1, d0, d1] = [t1, t0, f1, f0, d1, d0]
       if (t0 >= 0 && t1 <= 1 && t1 - t0 < hi - lo) lo = t0, hi = t1, fl = f0, fh = f1, known = {d0, d1, J: r.J}
@@ -237,7 +332,10 @@ export class EdgeCutter {
     const pl = at(lo), ph = at(hi), mid = (lo + hi) / 2, pm = at(mid)
     const dl = lo === 0 ? da : known && known.d0 ? known.d0 : this.#sideGradient(pl, fl, h, [-ex, -ey], da, J)
     const dh = hi === 1 ? db : known && known.d1 ? known.d1 : this.#sideGradient(ph, fh, h, [ex, ey], db, J)
-    if (!known || steps) line.jumps.push({p0: pa + lo * span, f0: fl, d0: dl, p1: pa + hi * span, f1: fh, d1: dh, J})
+    if (!known || steps) {
+      if (!this.lineJumps.has(line)) this.lineJumps.set(line, [])
+      this.lineJumps.get(line).push({p0: pa + lo * span, f0: fl, d0: dl, p1: pa + hi * span, f1: fh, d1: dh, J})
+    }
     const extend = (d, p) => [d[0] + d[1] * (pm[0] - p[0]) + d[2] * (pm[1] - p[1]), d[1], d[2]]
     return {t: mid, da: extend(dl, pl), db: extend(dh, ph), J}
   }
