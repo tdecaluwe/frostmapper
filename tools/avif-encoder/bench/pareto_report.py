@@ -23,9 +23,9 @@ for prov in ['kartverket', 'swisstopo', 'ign', 'otm']:
         f = lambda r: f"{r['pct']:.1f} / {r['psnr']:.2f} / {r.get('glyph_flip', 0):.2f} / {r['ms_med']:.0f}"
         fr.append(f"| {prov} | {q} | {f(L[q])} | " + ' | '.join(f(d[prov][t][q]) for t in tiers) + ' |')
 notes = ['\n## Operating points\n',
- '* `dist/tiny.wasm` (best): full partition search. Smaller than libaom on Kartverket and OpenTopoMap, a few % larger on IGN and swisstopo, about 1.5-1.6x libaom time on the map layers.',
- '* `dist/tiny-fast.wasm` (`-DTINY_FAST`): stops splitting blocks that are already good enough; same time as libaom wasm on the map layers, 1-7% larger than the best tier.',
- '* swisstopo (photo tiles, detected by colour count; deblocking on, CDEF off): 1.4-1.5x faster than libaom wasm, about 5% larger at equal PSNR. ADST (mode default, ~0.5%) and an all-types search (-0.3%) do not explain the gap; libaom\'s shipped preset gives byte-identical files with rect/AB/1-to-4 partitions and rect transforms disabled, so those are not the cause either.',
- '* Sub-20 ms per tile is not reached by either tier.']
+ '* `dist/tiny.wasm` (best, effort 0): full partition search, 8x8 transform split, palette, CfL, intra edge filter on photo tiles. Smaller than libaom speed 7 at equal PSNR on the map layers and faster than it everywhere; swisstopo is the one layer where libaom s7 is still slightly smaller.',
+ '* `dist/tiny-bal.wasm` (effort 1): one SAD-ranked mode per block; stops splitting blocks that are both accurate and cheap (`spr`).',
+ '* `dist/tiny-fast.wasm` (effort 2): looser early stop on distortion alone and no 4x4 transform split on photo tiles; the fastest tier, largest on IGN (dense text) where the skipped 16x16 -> 8x8 search matters most.',
+ '* Photo tiles (swisstopo) are detected by distinct-colour count (> 11000): deblocking on, CDEF tuned, edge filter on. Text metrics (`text_ssim`, `glyph_flip`) and ringing are reported at libaom\'s q75 file size in the first table.']
 open(os.path.join(HERE, '..', 'tiny', 'RESULTS.md'), 'w').write('\n'.join(out + fr + notes) + '\n')
 print('\n'.join(out + fr))
