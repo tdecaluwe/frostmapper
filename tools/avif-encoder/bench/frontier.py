@@ -69,7 +69,29 @@ def main():
     for k, v in res.items():
       print(f'  {k:12s} size {v["size"]:+6.1f}%  ms {v["ms"]:6.1f}  {"dominated by " + ",".join(v["dominated_by"]) if v["dominated_by"] else "PARETO"}', file=sys.stderr)
   json.dump(out, open(os.path.join(C.RESULTS, 'frontier.json'), 'w'), indent=1)
+  write_md(out)
+
+
+def write_md(out):
+  md = os.path.join(C.HERE, '..', 'tiny', 'RESULTS.md')
+  s = open(md).read()
+  h = '## libaom speed presets vs tiny tiers'
+  if h in s: s = s[:s.index(h)].rstrip() + '\n'
+  L = ['', h, '',
+       'Size at equal PSNR relative to libaom speed 7 q75 (the shipped preset), and wasm median ms. libaom speeds other than 7 are',
+       'measured natively and scaled by the per-provider wasm/native ratio at speed 7. **bold** = on the Pareto frontier (no other point',
+       'is both smaller and faster).', '',
+       '| provider | ' + ' | '.join(next(iter(out.values()))['points'].keys()) + ' |',
+       '|---|' + '---|' * len(next(iter(out.values()))['points'])]
+  for prov, d in out.items():
+    cells = []
+    for k, v in d['points'].items():
+      c = f"{v['size']:+.1f}% / {v['ms']:.0f}"
+      cells.append(f'**{c}**' if not v['dominated_by'] else c)
+    L.append(f'| {prov} | ' + ' | '.join(cells) + ' |')
+  open(md, 'w').write(s + '\n'.join(L) + '\n')
 
 
 if __name__ == '__main__':
-  main()
+  if sys.argv[1:] == ['--md']: write_md(json.load(open(os.path.join(C.RESULTS, 'frontier.json'))))
+  else: main()
