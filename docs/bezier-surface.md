@@ -1,0 +1,819 @@
+# Bézier surface
+
+`BezierSurface.fromField(field, {tolerance, resolution, metric})` (`core/bezier_surface.js`, built
+by `core/surface_builder.js` with `field_sampler.js`, `edge_cutter.js` and `kd_mesh.js`) replaces a
+scalar field by a surface of cubic Bézier triangles. This note states what the builder guarantees,
+how close it gets to the fewest evaluations, and where each argument stops.
+
+The worst-case constants that the margins rest on, and how they were certified, are in
+[bezier-surface-constants.md](bezier-surface-constants.md) (cited below as *constants §n*; code
+comments cite the same file as "constants.md").
+
+Tags used throughout:
+
+| Tag | Meaning |
+|---|---|
+| **[T]** | Proved here or in a cited proof, under the stated assumptions. |
+| **[C]** | Certified numerically: an exact LP or branch-and-bound sup over a stated finite class. |
+| **[A]** | Argued: a leading-order or heuristic argument, not a proof. |
+| **[M]** | Measured, on the named fields and parameters only. |
+| **[D]** | A design choice. |
+
+**State of the code.** Everything described here is in the repository as of e9105a0:
+
+| Commit | What it added |
+|---|---|
+| 13479d4 | The local roughness charge on every acceptance, the noise-limited verdict, the σ step rule (3.9 to 3.11). |
+| d3d6679 | The noise verdict confirmed at a derived probe step (3.10). |
+| 8056154 | The LP-certified margins and the plain-parent gauge (3.2, 3.3, 3.5). |
+| e9105a0 | Clipped leaves accepted on their own certified bound, with sliver samples (3.6). |
+
+**Sources.** These are the development notes, not files in the repository:
+`exp/rough/proof.md` (Lemma R, Λ, k, the step rule), `exp/ruleE/proof.md` (Lemmas 1 to 3),
+`lp/constants.md` (now [bezier-surface-constants.md](bezier-surface-constants.md)),
+`exp/corners/scans.txt` (corner-rule ablations), `exp/aniso2/` (anisotropic prototypes),
+`mem2/progress.md` (memory), and `port2/final_*.txt` and `port2/mem_final.jsonl` (the final tables,
+section 7).
+
+---
+
+## 1. Interface
+
+    BezierSurface.fromField(field, {tolerance = .003, resolution = 1, metric = null})
+
+Two accuracy parameters, plus the metric that gives the second one its units. Every other limit
+in the builder follows from these two, the field's measured noise and the grid's precision.
+
+- **`field`.** A black box: an `AbstractField`, or an object with `at(p) → number | null`, `extent`
+  and `periodicX`. The builder may only evaluate it at points. A null, a throw or a non-finite
+  value means the field is undefined there. Nothing else is known: no derivative, no smoothness
+  bound, no noise level.
+- **`tolerance` τ.** The largest value error, in the max norm.
+- **`resolution`.** The smallest detail refined, in units of the metric. It also sets how closely
+  the domain's boundary and jumps are followed. Both must be > 0 (else `Invalid surface accuracy`).
+- **`metric`** (`core/resolution_metric.js`): `metric(point, value) → [a, b, c]`, the symmetric
+  tensor M = [[a, b], [b, c]]. A step v is √(vᵀMv) units long. M = 0 means no detail is needed
+  there at that value; null or non-finite means unknown (refined as if infinitely fine).
+  - Optional `levels [lo, hi]`: a contour ladder. A leaf whose values (± τ) miss the ladder needs
+    no detail; values above hi are measured at hi.
+  - Default `ResolutionMetric.plain(extent)`: constant, the extent `PLAIN_PIXELS` = 4096 units long
+    on each axis.
+  - A map passes its view's metric (`ContourVisibility.metric(field)`). `ResolutionMetric.pointMap`
+    gives JᵀJ of a point map by finite differences; the builder divides by `resolution²`, so it
+    works in resolution units.
+- **Leaf measures** (`Ruler`). M is taken at the leaf's centre and four corners, for the leaf's
+  top value.
+  - **Size**: √det(M)·side, the largest over those points: the square root of the area of the
+    leaf's image, so a sliver is small however long it is. A leaf is refinable while its size
+    is ≥ 1.
+  - Boundary and jump bisection to a bracket under 1/4 unit along the edge; straying and bulge
+    allowance 1/2 unit. Each is floored at one grid unit.
+- **Output.** A surface that is continuous except across jump chords. `at()` is null outside the
+  domain (to boundary precision), on unresolved leaves and on noise-limited leaves (section 4.3).
+- **Cost.** The number of field evaluations (`stats.evaluations`, by kind in `stats.byKind`).
+  Memory and time come second.
+
+## 2. Representation
+
+- **Mesh** (`core/kd_mesh.js`). A conforming kd tree on an integer grid 0…N, N = 2^(FLOOR_DEPTH+3)
+  = 2^26. Each leaf is fanned from its centre through its corners and the corners of finer
+  neighbours (`gridEdgePoints`), across the periodic seam too, so there are no hanging nodes and no
+  2:1 balancing. The encoding is `children[node] = first << 2 | split` (X = 1, Y = 2, XY = 3).
+  Only XY splits are made, so cells are power-of-two squares (section 5.7).
+- **Patches.** Each fan triangle is a cubic Bézier triangle (10 controls).
+  - Vertices carry Hermite data [f, ∂x, ∂y]. The six edge controls follow from it, so an edge
+    depends only on its two endpoints, and the surface is C⁰ wherever both sides use the same
+    vertex data.
+  - The centre control b111 is set so the patch passes through f at `INTERIOR` = barycentric
+    (½, ¼, ¼) from the leaf's centre (`BezierTriangle.through`), a grid point two levels down.
+  - **[T]** Cubic precision: if f is a cubic and the vertex data is exact, the edges are exact, and
+    the only cubic patch with those edges that matches f at a point with l₀l₁l₂ ≠ 0 is f itself.
+    The local error is therefore O(h⁴·|D⁴f|), and the quartic part of f is the leading term every
+    certificate below works with.
+- **Gradients** (`core/field_sampler.js`).
+  - 4th-order central stencils (`STENCILS` c0 to c2) at spacing size/2, re-estimated for each finer
+    cell. Their nodes are mostly data points of neighbouring cells. They are exact on quartics.
+  - Near the domain's or extent's end: 4th-order one-sided stencils. A stencil may shrink up to 3
+    halvings.
+  - Forward differences only at cut points, and at a vertex whose stencil crosses a jump. Their
+    step is chosen from the local noise (3.11).
+  - A vertex with no usable sample is *blind* and is never accepted.
+- **Boundaries and jumps** (`core/edge_cutter.js`). Triangles are clipped at cut points. Each cut
+  point is found by bisection, with its data from forward differences, and cached per edge, so
+  both triangles agree and the surface stays continuous across the cut. A jump splits a triangle
+  into two sides, each built from its own side's data.
+- **Format v2** (`BezierSurface`, `VERSION = 2`): extent, periodicX, tolerance, resolution, depth,
+  `children` (the kd encoding) and, in walk order:
+  - `kinds` (u8): per fan triangle, 255 for whole, otherwise its piece count;
+  - `refs` (u16): per clipped piece, its corners (0 to 2 the triangle's own, 3+i off-grid point i);
+  - `points` (f32): off-grid points, each as a position relative to the leaf and f, ∂x, ∂y;
+  - `vertices` (f32): grid vertex data, stored once per vertex;
+  - `centres` (f32): b111 per piece, NaN on an unresolved leaf.
+
+  The fans are implied by the tree, not stored. `stats` is diagnostic only. Float32 is used
+  throughout; there is no Float64 fallback.
+
+## 3. The algorithm
+
+Refinement starts from a 2^START_DEPTH = 16 × 16 grid and runs top-down passes. `decide()` returns
+split, keep or unresolved. A leaf whose fan changed after it was decided, or whose vertex data a
+neighbour's split re-estimated, is decided again. Passes repeat until one splits nothing.
+
+### 3.1 The split decision, with no check evaluations
+
+- **Surplus.** The largest error of the parent's patches at the leaf's own data points (vertices
+  and interior points, sampled for the leaf anyway). Points near a jump chord are excluded.
+- **Gauge.** The larger of the surplus on the parent's real fan and on the parent's *plain* fan
+  (centre and four corners, whatever its neighbours; its interior points are the children's
+  inner-side midpoints, which the residual samples anyway). A finer neighbour's vertex on the
+  parent's side leaves the real surplus blind to some quartics; the plain fan's is not (3.2). The
+  rate and the stored errors keep the real surplus.
+- **Local rate.** `seen = clamp(surplus / parent.local[quadrant], 1/16, 1)`, using the parent's
+  error on this quadrant only. `rate = max(seen, parent.seen)`: the slower of two generations.
+  The first generation below the start grid uses rate 1.
+- **Predicted error.** `PRED_MARGIN · gauge · rate`, PRED_MARGIN = 1.8. The leaf fails when this
+  exceeds τ.
+- It also fails when any of the following holds:
+  - **residual** > τ: the leaf's own patches against f at the parent's interior points in the
+    leaf, at its side midpoints inside the parent, and at edge midpoints on start-grid lines,
+    times EDGE_PEAK = 32/27. This is where a bad vertex gradient shows.
+  - **spokes**: SPOKE_MARGIN · (f at the quarter centres − patch) > τ, SPOKE_MARGIN = 1.25, checked
+    only when 16·predicted > τ.
+  - **blind** or not **`checked()`**: no vertex is blind, some data point is comparable, the leaf
+    misses no bisection sample already on its edges' lines, and a spoke to an over-budget
+    finer-neighbour vertex meets τ at its midpoint.
+  - **untrusted rate**: rate > TRUST_RATE = 1/8 and 16·predicted > τ. Below the resolution the
+    leaf is unresolved; above it, it fails unless rule E accepts it (3.5).
+  - **roughness**: the acceptance's charge c·B does not fit (3.9).
+  - **clipped**: a leaf cut by the boundary fails unless its own bound K passes (3.6).
+- **Boundary.** A leaf is split while its cut points stray from the parent's chords by more than
+  2 units (chords converge by 1/4 per halving). Once that predicts it done, it is split while the
+  domain reaches past one of its chord midpoints by 1/2 unit (`bulges`).
+- **`rough()`.** A failing leaf where at least 3/4 of its vertices' stencil gaps exceed both τ
+  and 1/8 of the value spread, confirmed by third differences at the centre (step STEP_RATIO·size,
+  threshold τ/2), is unresolved, not split (`stats.rough`).
+- **Terminal.** A leaf that fails while below the resolution or at FLOOR_DEPTH = 23 is unresolved:
+  `at()` returns null there, and it is counted in `stats.unresolved` and `unresolvedArea`.
+
+### 3.2 Certified prediction margins (constants §2, §3.1, §3.2)
+
+The quantities a leaf's checks sample are all linear functionals of the field, and to leading
+order of its quartic part q (5 coefficients; cubics are exact). Over every quartic that passes a
+leaf's checks, the true error has an exact sup, computed by LP and Bernstein branch and bound over
+171 neighbour configurations (constants §0). **[C]**
+
+- Before the fix, an accepted leaf could be off by **1.563 τ** in the plain fan and up to
+  **35.19 τ** with finer neighbours on the parent's sides (constants §2). The worst quartic is
+  dominated by xy(x² − y²), which the 8 child vertices do not see.
+- PRED_MARGIN = 1.8 with SPOKE_MARGIN = 1.25, on the plain-parent gauge: the sup is **0.9999 τ**
+  over the 45 configurations with unsplit parent sides (0.982 plain), and 0.233 τ when
+  16·predicted ≤ τ (spokes unread). The gauge maps every parent configuration onto one of
+  those 45 (constants §3.1).
+- The trade-off in the plain fan: spokes ×1, ×1.25, ×1.5 or ×2 need PRED_MARGIN 6.70, 1.75, 1.63 or
+  1.52 (constants §3.2).
+
+### 3.3 The look-ahead veto (constants §3.3, §3.4)
+
+A leaf predicted to fail and otherwise clean (checked, not straying, no chords, no global noise
+limit, surplus ≤ half its value spread) is measured at its children's data points: the 8 child
+vertices, and the 16 child interior points when needed. The points are free, because the children
+would sample them anyway. With m the largest error there, the leaf is **kept** if
+m ≤ LOOK_RATE·surplus (LOOK_RATE = 1/8: the leaf has converged from its parent as cubic patches
+do) and the margin test passes:
+
+| Case | Points read | Test | Certified sup |
+|---|---|---|---|
+| vertices only (m_v ≥ LOOK_DROP·surplus, VERTEX_MARGIN·m_v ≤ limit) | 8 | 1.25·m ≤ limit and 2.75·m ≤ limit | **0.9996 τ** (45 configurations) |
+| otherwise | 24 | LOOK_MARGIN·m ≤ limit, LOOK_MARGIN = 1.25 | ρ = 1.178, so 0.942 τ (plain fans and outer-side splits) |
+| a side shared with the sibling carries a finer vertex | 24 | SPLIT_LOOK_MARGIN·m ≤ limit (5.3) and residual ≤ τ | LP needs 5.27, so ≤ τ |
+
+LOOK_DROP = 1/32. Before the fix the vertex-only keep was off by up to 2.106 τ in the plain fan
+(constants §2). The 8 vertices alone are blind to xy(x² − y²), so ρ over 8 points is ∞; that is
+why the interior is read unless the vertex error is far inside the limit. The veto needs a
+trusted rate: two generations within TRUST_RATE, or this leaf's own generation converging so;
+otherwise it falls to rule E (3.5).
+
+### 3.4 Stencils and the gradient budget
+
+c0 has nodes ±s, ±2s; c1 ±s/2, ±s; c2 ±s/4, ±s. Each is the Richardson combination of two 2nd-order
+differences; their **gap** |inner − outer| is about s²f''' on a smooth field, and of the size of
+the field's variation on noise or a jump. A gradient error δ moves an edge control by δ·size/3;
+the budget is δ·size ≤ τ/8 (`GRADIENT_SHARE`). Over budget, with the nodes stepping (3/4 of the
+unexplained change in one interval), a forward difference that confirms the step replaces the
+stencil.
+
+### 3.5 Corner rules and rule E
+
+Five mechanisms guard leaves near singular corners. The dense Triptychial corner scan
+(`exp/corners/scans.txt`; base: 553 over, max 8.4e-2) ablates each **[M]**:
+
+| Mechanism (ablation tag) | What it does | Without it |
+|---|---|---|
+| untrusted rate (`rate`) | rate > 1/8: not extrapolated | 406 over |
+| patch / blind data (`patch`) | `checked()`: blind vertices, uncomparable data, interior points | 5 over, max 8.4e-2 |
+| gradient over budget (`grad`) | spoke check to a finer neighbour's over-budget vertex | 1 over, max 7.8e-3 |
+| side/edge midpoints (`sm`) | residual at side midpoints and start-grid lines | 20 over |
+| look-ahead veto (`veto`) | 3.3 | 46 over |
+
+With all of them and rule E (`bs_sm1_pxm_mm2`): 0 over, 564,806 evaluations.
+
+**Rule E** (measured acceptance of an untrusted leaf). `untrustedWithin()`: the leaf's error at its
+children's points, m, with UNTRUSTED_MARGIN·m + (UNTRUSTED_MARGIN + 1)·B ≤ limit, UNTRUSTED_MARGIN
+= 2. `measured()` reads the 16 interior points unless 4·m_v ≤ limit and m_v ≥ LOOK_DROP·gauge
+(constants §3.5): the 8 vertices alone are blind to xy(x² − y²), which made the quartic part
+unbounded before. It is the one acceptance path whose margin is an assumption, not a certificate
+(section 5.6).
+
+### 3.6 Clipped leaves: their own certified bound (constants §8.1, §8.3)
+
+A leaf cut by the boundary has no uniform constant: for a cut x + y = d the joint LP is 1.75 τ at
+d = .05, 8.16 τ at d = 1.3 and ∞ from d ≥ 1.6, because a small piece is seen by no check
+(constants §2) **[C]**. So a clipped leaf with no jump chord is accepted on its own bound
+(`clippedBound()`), computed from what it has measured:
+
+- Every check it made is a linear functional of the quartic remainder q: the surplus points, the
+  residual and spoke samples, and the boundary bisection samples on its pieces' cut edges (free).
+  Scaled by each group's measured maximum, the rows A satisfy |Aq| ≤ 1.
+- The targets are the degree-4 Bernstein coefficients c of the error on each piece split into 16
+  subtriangles, which bound its sup. For any λ with c = λA, |c·q| ≤ ‖λ‖₁; the code takes the
+  least-squares λ. K is the largest over the coefficients **[T]** (in the quartic model).
+- **Acceptance.** `within(K, 2, tol)`: K ≤ τ and K + 2·B ≤ τ, where 2 is the roughness coefficient
+  (a measurement with margin 1). The certified error of an accepted clipped piece is therefore τ,
+  like every other path.
+- **Slivers** (fix3). If A has rank < 5 (some quartic direction unseen), the leaf first evaluates
+  the fewest interior points that complete the rank: a greedy unisolvent set from the children's
+  lattice (step size/4), then the grandchildren's (size/8), then each piece's interior degree-4
+  domain points, at most SLIVER_SAMPLES = 8, a direction counting only above RANK_GAIN = 1e-3. The
+  lattice points are cached for a split. If the weighted normal matrix fails the pivot test, K is
+  computed on unit rows, another exact representation. Still blind: K = ∞, so it splits, or is
+  unresolved below the resolution.
+- **Checks [C, M].** The exact LP sup never exceeds K (plain 0.98 against 1.27; d = .2: 1.88
+  against 2.86; d = 1.3: 4.93 against 6.30). On Triptychial target, 506,910 random quartics scaled
+  to touch |Aq| ≤ 1 gave max |error|/K = 0.9996.
+- Jump leaves are excluded (no polynomial model across the jump). Cut-edge gradients are modelled
+  in the h → 0 limit.
+
+### 3.7 Edge cutting
+
+- **Boundary.** Bisection from the defined end to 1/4 unit along the edge, starting from the
+  tightest bracket that earlier edges on the same grid line give, or near the parent's chord,
+  searching outward by doubling.
+- **Jump.** An edge whose endpoint values differ by more than τ, by more than the mean of the
+  gradients' predicted changes, and by more than 4 times their difference. It is bisected while
+  the unexplained change stays above τ, in one half only, and does not shrink: at most 30 % over
+  two halvings. A front shrinks by 1/2 per halving and a log point by (n − 2)/n, so neither
+  passes.
+- **Side gradients** at a jump: differences taken away from the jump and checked against the
+  side's vertex gradient (`sideGradient`, `steady`).
+
+### 3.8 Global noise term
+
+`#measureNoise` takes third differences at 16 points with step NOISE_STEP = 2⁻³⁰ of the extent:
+σ̂ = max |Δ³| / √20, `ratio = clamp(8σ̂/(3τ), 2⁻¹⁰, 1/4)`, and `limit = τ − σ̂·(1 + 1/(3·ratio))`.
+`stats.noiseLimited` is set when 2σ̂ > τ or the ratio is capped. Points where f is undefined count
+as zero noise.
+
+### 3.9 The roughness rule (`exp/rough/proof.md` §1 to §4)
+
+Write f = f̄ + n with |n| ≤ a = NOISE_SPREAD·σ, NOISE_SPREAD = 2 (A1). The patch is linear in its
+samples, so
+
+**Lemma R [T].** |e − ē| ≤ (1 + Λ)·a =: B everywhere on the leaf, where Λ is the patch's Lebesgue
+constant over all its samples (values, stencil nodes, interior point).
+
+A margin M that holds for f̄ then bounds the whole error by M·(m + B) + B. Each acceptance charges
+c·B on top of its own test:
+
+| Path | Test | c |
+|---|---|---|
+| prediction | predicted + (1 + rate)·B ≤ τ | 1 + rate ≤ 2 |
+| look-ahead veto | margin·m + (margin + 1)·B ≤ limit | 2.25 (6.3 on an inner-split fan) |
+| rule E | 2·m + 3·B ≤ limit | 3 |
+| clipped leaf | K + 2·B ≤ τ | 2 |
+
+The code charges max(c·B, τ − limit), never the sum.
+
+**Λ (A3).** Λ ≤ LEBESGUE_BASE + LEBESGUE_SLOPE·g = 1.75 + 0.42·g, g the largest gradient gain of
+the leaf's vertices in half leaf sizes. The bound was computed for the fan triangle on a 61-point
+barycentric grid in six configurations:
+
+| stencil | own size | corners at s/4 | half side |
+|---|---|---|---|
+| c0 | 2.27 | 2.68 | 2.38 |
+| c1 | 2.80 | 4.00 | 3.31 |
+| c2 | 3.33 | 5.33 | 4.33 |
+
+It is extrapolated for one-sided stencils (Σ|w| = 21.3) and for forward differences (g = 1/ratio
+= 1024 at the smallest step).
+
+**σ.** Free first: the RMS of stencil gaps that did not fall by half over two re-estimates, and σ
+recorded by neighbouring noise-limited leaves. A test that passes with the free σ passes; one that
+fails with σ = 0 fails; only those in between are probed: third differences at the parent's
+centre, step STEP_RATIO·2·size, 3 evaluations (both axes only when the first leaves σ within a
+factor 4 of mattering), shared by the four siblings.
+
+### 3.10 Noise-limited verdict and the derived probe step
+
+On pure noise (f̄ = 0, m = B), rule E passes iff (2M + 1)·B ≤ τ, so NOISE_LIMIT = k = 5. Splitting
+does not shrink σ, and every leaf has Λ ≥ LEBESGUE_MIN = 1.75 + 1.5·0.42 = 2.38 (central stencils
+at the leaf's own spacing). So when
+
+    (1 + Λ_min)·2σ·k ≥ τ,   that is  σ ≥ σ* = τ/33.8   (8.9e-5 at τ = .003),
+
+no leaf at any depth can be accepted. Such a leaf is unresolved (null), not split, and counted in
+`stats.noisy` and `noisyArea`; its σ is recorded at its vertices. A neighbour resting on a recorded
+vertex, no larger than the recording leaf, is unresolved too (the ring, `stats.noisyRing`); a
+larger one is split. A leaf that fails k·B < τ only because of its own larger Λ (a cut point, a
+finer neighbour's vertex) is split, since its children may not share that Λ. A leaf failing with
+a slow rate or unchecked data is also probed at its worst misfit, at steps d and d/2, and taken as
+noise only if the third differences did not fall by half.
+
+**The confirming probe (d3d6679).** A probe's third difference at step d is f'''·d³ (smooth,
+falling 8× per halving) plus noise (σ·√20 at any step). On an oscillation a few levels finer than
+the leaf, the smooth part alone can reach σ*: before this commit, osc at τ = .01 had 534
+noise-limited leaves and 1,546 lost points. So a verdict is confirmed by a second probe
+(`noiseConfirmed()`):
+
+- If all of the first probe's σ were smooth, f'''·d³ ≤ σ·√20. At step h the smooth part is (h/d)³
+  of that. Setting it to SMOOTH_SHARE·σ*, SMOOTH_SHARE = 1/8, gives
+
+      h = d·(σ*/(8σ))^(1/3),   d = STEP_RATIO·2·size,
+
+  never below the input-precision floor NOISE_STEP·N (2⁻³⁰ of the extent). Since σ ≥ σ*,
+  h ≤ d/2. An f''' up to 8 times the first probe's (one level's fall) still stays below σ*.
+- The second draw takes four third differences (both axes, both ways): a projection's round-off
+  leaves many of them exactly 0 at fine steps.
+- It is noise if that draw is ≥ σ*/4: twice the smooth part's bound, since f''' may differ by 2
+  between the two steps' spans. The threshold is far below σ, so genuine noise is rarely turned
+  down (0 to 0.3 % on the projections, commit d3d6679). A ratio test of single draws turned noise
+  down 20 to 30 % of the time, and each turned-down leaf splits into four facing the same test.
+- **[M]** osc at τ = .01: 0 noise-limited, 0 lost (7.1). noisy4 at τ = .001: still noise-limited
+  (uniform noise of half-width 1e-4 has σ = 1e-4/√3 = 5.8e-5, above σ* = 3.0e-5 at τ = .001 and
+  below σ* = 8.9e-5 at .003).
+
+### 3.11 The step rule for forward differences (`exp/rough/proof.md` §9)
+
+- A forward difference at step h adds about LEBESGUE_SLOPE·(size/h)·a to B. Its share stays within
+  half the acceptable budget (k·B ≤ τ/2): h ≥ h_σ = 2·k·LEBESGUE_SLOPE·a·size/τ, with
+  a = NOISE_SPREAD·max(σ_local, σ_global) (`noiseStep()`).
+- Truncation |f''|·h/2 plus amplification 2a/h is smallest at h* = 2√(a/|f''|), f'' read for free
+  from how far the cut's value lies off the edge start's tangent plane.
+- Cut points use clamp(min(h_σ, h*), ratio·size, size/4) (`cutStep()`); vertex forward differences
+  use clamp(h_σ, …). On clean fields h_σ ≤ ratio·size, so nothing changes.
+
+## 4. The guarantee
+
+### 4.1 Statement
+
+For every point where the surface is defined, |s(x) − f(x)| ≤ τ, where f is the field *as
+evaluated* (its round-off included), to leading order (the quartic certificate, plus the
+remainder term of 4.2), under assumptions A1 to A3 and K5, on the trusted and clipped paths. Rule
+E's path holds under its stated margin assumption. The regions the surface reports (4.3) are
+excluded.
+
+**Per path [C, T]** (constants §3, §4, §8; quartic, noise 0; with noise, Lemma R adds the c·B
+charges of 3.9, which each test already includes):
+
+| Acceptance path | Certified error | Class covered |
+|---|---|---|
+| prediction, 16·predicted > τ | ≤ 0.9999 τ | 45 configurations (all, through the gauge) |
+| prediction, 16·predicted ≤ τ | ≤ 0.233 τ | same |
+| veto, vertices only | ≤ 0.9996 τ | same |
+| veto, 24 points | ≤ 0.942 τ plain (ρ 1.178 / 1.25); ≤ τ with outer-side splits | plain fans and outer-side splits |
+| veto, inner-split fan | ≤ τ (margin 5.3 ≥ 5.27) | inner-side splits |
+| clipped leaf | ≤ K ≤ τ, per piece, a posteriori | any cut without a jump, rank 5 |
+| rule E, predicted to pass | quartic part ≤ 0.687 τ (0.658 plain) | **assumption** M = 2 for r^α (Lemma 2) |
+| rule E, predicted to fail | quartic part 0.589 τ plain, up to 1.987 τ | **assumption** M = 2 |
+
+So every acceptance path except rule E is bounded by 1·τ at leading order. The configurations
+enumerated have side splits at 1/2 and at quarters; eighths were not enumerated, and the
+`checked()` spoke test to a finer vertex was not modelled (it only adds constraints).
+
+### 4.2 Assumptions
+
+1. **The start grid sees every feature.** A feature that changes no surplus at the 16 × 16 start
+   grid's data points (spacing 1/64 of the extent) is missed with no flag. No evaluation-only
+   method avoids this (5.1) **[T]**; **[M]** `tiny` (r = .004): error .075 at every τ.
+2. **K5: a bound on the 5th derivatives** (5.4). On the stencil support |x − c|₁ ≤ 5h of every
+   accepted leaf, |∂⁵f| ≤ K5. With η = K5·h⁵/τ, the accepted error is ≤ (κ + 0.07·η)·τ, κ the path's
+   certified quartic constant. The builder does not check it.
+3. **A1: the σ estimate.** |n| ≤ 2σ on the leaf's samples; a lower estimate of a supremum (2σ
+   covers about 95 % of Gaussian samples; uniform noise is 1.73σ). The global noise term makes the
+   same assumption.
+4. **A3: the linear Λ bound** beyond the six computed configurations.
+5. **Rule E's margin** M = 2 on untrusted leaves (5.6). It holds on 26 of 28 traced leaves at
+   distance ≥ 10 leaf sizes from the singular point.
+6. **Gradient budget.** The vertex data error is within τ/8 (stencil gaps, `jumped`'s 3/4).
+
+### 4.3 What is reported instead of guaranteed
+
+- **Unresolved** (`stats.unresolved`, `unresolvedArea`): a leaf failing below the resolution or at
+  the grid floor, a rough leaf, a blind sliver below the resolution. Null in `at()`.
+- **Noise-limited** (`stats.noisy`, `noisyArea`, `noisyRing`): σ ≥ τ/33.8 confirmed (3.10), and its
+  ring. Null in `at()`. `stats.noiseLimited` flags a field whose global noise exceeds τ/2.
+- **Boundary and jump bands** within the bisection precision (1/4 unit) of the true boundary.
+- **Clipped-leaf counters**: `clipChecked`, `clipFailed`, `clipBlind`, `sliverLeaves`,
+  `sliverSamples`.
+
+### 4.4 What is proved and what is not
+
+- Given A1, A3 and K5, every leaf accepted on a trusted or clipped path is within τ to leading
+  order **[T, C]**. Rule E's leaves are within τ given its margin **[T]** (Lemma 3), and the margin
+  cannot be proved (Lemma 2).
+- The noise charge on clipped leaves (2·B) is the measurement form with margin 1. With noise each
+  row's bound grows by up to B, which moves K by up to B·Σ|λ_i|/b_i; that 2·B covers it is not
+  shown **[A]**.
+- The statement is about the algorithm under these assumptions, not about f.
+
+## 5. Optimality
+
+Throughout, M₄ bounds the field's 4th derivatives (in the metric's coordinates), ε = τ, and A = |Ω|
+is the domain's area. "Tree" means a conforming square-cell kd tree with cubic Hermite fans as in
+section 2.
+
+### 5.1 Lower bound: the fooling argument **[T]**
+
+Let ψ be a fixed C⁴ bump supported in the open unit square, sup|ψ| = 1, M_ψ = sup|D⁴ψ|. Take any
+method that only evaluates f, adaptively or not, and claims max error ≤ ε for every f with
+|D⁴f| ≤ M₄.
+
+1. Run it on f = 0, and let n be the number of points it evaluates.
+2. Cut Ω into ⌊A/r²⌋ disjoint squares of side r. If n is smaller than that count, some square Q
+   holds no sample.
+3. f± = ±(c/2)·ψ((x − x_Q)/r) give the same value (0) at every point the method chose on f = 0, so
+   it makes the same choices and returns the same output s. At the bump's peak,
+   |s − c/2| + |s + c/2| ≥ c, so one of the two errors is ≥ c/2.
+4. Both stay in the class when (c/2)·M_ψ/r⁴ ≤ M₄. Take c/2 = ε⁺ and r⁴ = ε·M_ψ/M₄.
+5. So any such method needs
+
+       n ≥ A/r² = c₀·A·√(M₄/ε),   c₀ = M_ψ^(−1/2).
+
+- The constant depends on the choice of ψ; the order A·√(M₄/ε) does not.
+- The bound needs r ≥ the resolution (below it nothing is required): it holds while
+  ε ≥ M₄·res⁴/M_ψ.
+- Localised, the same argument gives n ≳ ∫ √(M₄(x)/ε) dx for any M₄(x) roughly constant on squares
+  of side r(x).
+- It is also assumption 1: a bump narrower than the start grid's spacing is invisible to any
+  method that has not sampled inside it.
+
+### 5.2 Upper bound **[A]**
+
+With exact vertex data, the patch error on a leaf of side h is ≤ C·M₄·h⁴ (cubic precision).
+Stencil errors O(s⁴f⁽⁵⁾) keep this order under K5. Leaves of side h = (ε/(C·M₄))^(1/4) meet ε;
+there are A/h² of them, and each costs O(1) evaluations. So the ideal tree (split exactly where a
+leaf's own error exceeds ε) uses
+
+    n = Θ(A·√(M₄/ε)),
+
+which matches 5.1 up to a constant independent of f and ε. That the builder's tree is within a
+constant of the ideal one is 5.3.
+
+**Measured slope [M]** (final build, 7.1; evaluations at τ = .01 → .001; ε^(−1/2) predicts ×3.16
+per decade):
+
+| Field | Ratio per decade | Exponent |
+|---|---|---|
+| bumps | ×2.10 | −0.32 |
+| logsing | ×1.95 | −0.29 |
+| gridsing | ×1.87 | −0.27 |
+| steep | ×3.00 | −0.48 |
+| osc2 | ×2.91 | −0.46 |
+
+The smaller exponents are pre-asymptotic: data shared with the start grid is a fixed cost.
+
+### 5.3 The sandwich **[C, A]** (constants §4)
+
+Let T*(t) be the minimal tree whose leaves have their own error e ≤ t (e in the fan the leaf has).
+Errors in the max norm do not add across leaves, so T*(t) is contained in every tree whose leaves
+all meet t. Setting: leading order (quartic fields, exact stencil data), trusted rates, no chords
+or noise, the veto's gates passing.
+
+- **Accept side.** Every leaf of T has e ≤ κ_acc·τ with
+  κ_acc = max(0.9999, 0.9996, 0.942, ≤ 1) ≤ 1 (4.1). So T ⊇ T*(τ): T is admissible.
+- **Split side.** A leaf with e ≤ τ/1.8 has residual ≤ (32/27)·e < τ and spokes ≤ 1.25·e < τ, so it
+  can fail only on its prediction. Then S > τ/(1.8·rate) ≥ 4.44τ; since m ≤ e ≤ S/8 the drop test
+  passes, 1.25·m ≤ τ, and 2.75·m_v ≤ τ or the interior is read. So it is kept. On an inner-split
+  fan the same holds with e ≤ τ/5.3.
+
+Hence
+
+    T*(τ) ⊆ T ⊆ T*(τ/1.8)      (inner-split fans: T*(τ/5.3)),
+
+and with |T*(t)| ∝ t^(−1/2), |T*(τ)| ≤ |T| ≤ √1.8·|T*(τ)| = **1.34·|T*(τ)|** leaves.
+
+Before the fix: T*(2.11τ) ⊆ T ⊆ T*(τ/1.25) in the plain fan, so T was smaller (down to
+|T*(τ)|/1.45) but not admissible.
+
+**What is not proved.** Errors are not intrinsic: a leaf's fan depends on its neighbours, which
+the re-decide passes handle only partly. The rate is clamped to [1/16, 1], so a leaf with no
+history over-predicts by up to 16×; the veto bounds that. Untrusted leaves (rate > 1/8) and
+inner-split fans are outside the 1.34 bound.
+
+### 5.4 The K5 remainder, and why some such assumption is unavoidable (constants §5, §8.2)
+
+The certificates are for the quartic part. The remainder needs a hypothesis on f:
+
+- **No relative bound [C].** Over degrees 4 and 5 with the code's stencils, the sup of the true
+  error over what the checks admit is 132.6 τ (c0), 95.0 (c1), 95.4 (c2) for the prediction, ∞
+  when spokes are unread, and 2.13 to 5.33 for the 24-point veto.
+- **The rate history does not help [C].** Adding the two-generation history to the LP brings the
+  sup down to 1.55 to 1.95 (for assumed decay ρ of 16 to 64), but the margin needed to bring it
+  to 1 is 6.07 for one grandparent placement and > 16 for another. Quintic convergence (1/32) is
+  clamped to 1/16 and looks quartic; quintic modes vanish on all coarse-level samples.
+- **No finite sample can [T].** Without any bound on f, a bump placed between the samples (5.1)
+  changes the error by any amount and no sample sees it. So every certificate from finitely many
+  evaluations rests on a hypothesis about f between them. The quartic certificate assumes
+  ∂⁵f = 0; K5 is the weakest form of that the LP can carry. Lemma 2 (5.6) is the same fact for
+  r^α corners.
+
+**Stated assumption.** On the stencil support |x − c|₁ ≤ 5h of every accepted leaf, every 5th
+partial satisfies |∂⁵f| ≤ K5; η := K5·h⁵/τ. Each sampled functional moves by at most δ_j·K5
+(surplus 0.74; residual, spokes and look-ahead ≤ 0.05) and the true error by 0.04·K5. The LP with
+the bounds so inflated gives **sup ≈ κ + 0.07·η** (plain fan, c0 stencils): at η = 0.1 the fixed
+prediction goes 0.982 → 0.989 and the 24-point veto 0.942 → 0.949. The guarantee is therefore
+
+    (κ + 0.07·η)·τ = κ·τ + 0.07·K5·h⁵.
+
+The rate checks do not enforce η ≪ 1. η → 0 as h → 0 wherever the quartic part does not vanish;
+where it does, the worst configurations (0.9999) have no slack. Certifying against 1 − 0.07·η_max
+was recommended and is not implemented.
+
+### 5.5 Noise
+
+- **Lower limit [T].** If f's samples carry independent noise of size a, two fields within ±a of
+  each other cannot be told apart, so no method certifies an error below about a; a Hermite fit
+  certifies no better than (1 + Λ)·a.
+- **Builder [T, given A1 and A3].** It accepts exactly the leaves where the path's c·B fits, and
+  reports the rest. Down to σ = τ/33.8 it is optimal within the constant
+  (1 + Λ_min)·NOISE_SPREAD·k ≈ 34 in σ/τ.
+
+### 5.6 Rule E: Lemmas 1 to 3 (`exp/ruleE/proof.md`)
+
+- **Lemma 1 [T]** (self-similarity). Near a singular corner (f ≈ r^α g(θ), α ∈ (0, 2), a
+  configuration that repeats in the corner child), every error the builder samples and the true
+  maximum scale by 2^(−α) per level. The rate is 2^(−α) > 1/4 > TRUST_RATE forever: the leaves are
+  never trusted, and refining does not improve a sampled estimate.
+- **Lemma 2 [T].** For any finite measurement set Q, sup over g of max_L|e| / max_Q|e| = ∞ on the
+  r^α g(θ) class. No margin applied to measured errors certifies acceptance there without an
+  assumption on g. Never accepting on a measurement costs 3 to 10× on clean fields and runs out of
+  memory on Triptychial (ruleE v1, v3) **[M]**.
+- **Lemma 3 [T].** With local roughness A and margin M for f̄, acceptance is provable iff
+  M·m + (M + 1)·A ≤ limit: 2m + 3A ≤ limit for M = 2. Lemma R makes A = B.
+
+### 5.7 Anisotropy **[T] for the rates, [M] for the prototypes**
+
+For f = g(x) with |g⁽⁴⁾| ≤ M₄ over a band of length L: square cells need side h ∝ (ε/M₄)^(1/4) in
+both directions, so n ∝ ε^(−1/2); cells of (ε/M₄)^(1/4) × O(1) need n ∝ ε^(−1/4). The square-cell
+tree is suboptimal by a factor ε^(−1/4), and 5.1 to 5.3 hold only within square-cell trees. The
+certified constants (section 4) are for square cells too. The prototypes are in section 8.
+
+### 5.8 Summary
+
+| Claim | Status | Class |
+|---|---|---|
+| Lower bound n ≥ c₀·A·√(M₄/ε) | **[T]** | any evaluation-only method; \|D⁴f\| ≤ M₄; ε ≥ M₄·res⁴/M_ψ |
+| Ideal tree achieves Θ(A·√(M₄/ε)) | **[A]** standard | square-cell fan trees, K5 |
+| Every trusted path ≤ τ, clipped ≤ K ≤ τ | **[C]** quartic, **[T]** with K5: (κ + 0.07η)τ | configurations to quarter splits |
+| T*(τ) ⊆ T ⊆ T*(τ/1.8), \|T\| ≤ 1.34·\|T*(τ)\| | **[C]** constants, **[A]** leading order | trusted, no chords or noise |
+| Noise: optimal down to σ ≈ τ/34 | **[T]** given A1, A3 | additive bounded roughness |
+| Measured acceptance not certifiable | **[T]** Lemma 2 | r^α g(θ) corners |
+| Square cells suboptimal for 1-D structure | **[T]** rates, **[M]** prototypes | 1-D smooth structure |
+
+## 6. Constants
+
+Classes: **D** derived from τ or the resolution; **M** mathematical; **C** certified by LP;
+**S** structural; **P** a prior; **R** a resource limit; **A** arbitrary.
+
+| Constant | Value | Class | Derivation |
+|---|---|---|---|
+| START_DEPTH | 4 | P | The sampling prior: data points 1/64 of the extent apart. Not derivable (5.1). |
+| FLOOR_DEPTH | 23 | S | N = 2^26, +3 levels for eighths of a cell; keys exact while N² < 2^53. |
+| INTERIOR | (½, ¼, ¼) | S | Any interior point gives cubic precision; this one is a grid point two levels down. |
+| CONVERGENCE | 16 | M | 2⁴: h⁴ for cubic-exact patches. |
+| rate clamp | [1/16, 1], max of 2 generations | M | Fastest possible rate; two generations must agree. |
+| SPACING | 1/2 | S | Stencil nodes coincide with the next cells' data points. |
+| STENCILS | c0–c2, one-sided | M | 4th order; exact on degree ≤ 4. |
+| GRADIENT_SHARE | τ/8 | D | Edge control moves δ·size/3; 1/8 of τ is left to data error. |
+| stencil-cross test (`jumped`) | 3/4 | A | |
+| STEP_RATIO | 2⁻¹⁰ | A | The smallest forward-difference step; enlarged by 3.11. |
+| NOISE_STEP | 2⁻³⁰ | S | Input-precision floor of a third-difference probe. |
+| ratio cap / noiseLimited | 1/4; 2σ̂ > τ | D | A step beyond a quarter cell is no difference; noise above τ/2 cannot be met. |
+| √20 | | M | Std of Δ³ of iid noise: √(1 + 9 + 9 + 1). |
+| EDGE_PEAK | 32/27 | M | Hermite edge, one slope off by δ: peak L·δ·4/27, midpoint L·δ/8. |
+| PRED_MARGIN | 1.8 | C | With SPOKE_MARGIN 1.25: sup 0.9999 τ (constants §3.2). |
+| SPOKE_MARGIN | 1.25 | C | As above. |
+| LOOK_MARGIN | 1.25 | C | ρ over 24 points 1.178 (constants §2, §3.4). The code comment's 1.15 was a random-search estimate. |
+| VERTEX_MARGIN | 2.75 | C | Vertex-only keep: sup 0.9996 τ (constants §3.3). |
+| SPLIT_LOOK_MARGIN | 5.3 | C | Inner-split fans: the LP needs 5.27 (constants §3.4). |
+| LOOK_DROP | 1/32 | D | 1/(2·CONVERGENCE); also rule E's interior gate (constants §3.5). |
+| LOOK_RATE = TRUST_RATE | 1/8 | M + A | 2 × 1/16. |
+| UNTRUSTED_MARGIN | 2 | P | Unprovable for r^α (Lemma 2); holds on 26 of 28 traced leaves. |
+| veto value-spread gate | surplus ≤ (hi − lo)/2 | A | |
+| BOUND_FLOOR | 1e-3 of τ | S | A group measured 0 is bounded by this (else infinite weight). |
+| RANK_GAIN | 1e-3 | S | A row adds rank only with this orthogonal component. |
+| SLIVER_SAMPLES | 8 | S | Rank 5 needs at most 5 where candidates span; the rest where some fail. |
+| PIVOT | 1e-12 | S | Relative pivot below which the normal matrix is singular. |
+| NOISE_SPREAD | 2 | P (A1) | 95 % Gaussian; uniform 1.73. |
+| LEBESGUE_BASE, SLOPE | 1.75, 0.42 | M (fit) | Upper line through the 6 computed Λ (3.9). |
+| LEBESGUE_MIN | 2.38 | M | The line at g = 1.5; computed c0 own size 2.27 (appendix). |
+| c per path | 1 + rate, margin + 1, 3, 2 | M | Lemma R. |
+| NOISE_LIMIT k | 5 | M | 2M + 1, pure noise through rule E. |
+| noise-limited σ* | τ/33.8 | M | 1/(2·k·(1 + Λ_min)). |
+| SMOOTH_SHARE | 1/8 | D | The smooth part of the confirming probe at σ*/8; threshold σ*/4. |
+| step rule | h_σ = 2k·0.42·a·size/τ; h* = 2√(a/\|f''\|) | D | Half the acceptable B; truncation = amplification. |
+| precision / allowance | 1/4, 1/2 unit; ≥ 1 grid unit | D | Quarter / half resolution. |
+| straying | stray/4 > 1/2 unit | M | Chords converge by 1/4 per halving. |
+| findJump | 1/2, 4, 8, .7, precision/8 | A (1/2 is M) | |
+| `rough()` | quantile 1/4, ≥ 6 gaps, 8, τ/2 | A | |
+| PLAIN_PIXELS | 4096 | P | Default metric for fields without one. |
+| maxNodes | 2^26 | R | CapacityError discards the build. |
+| STRIDE, RECORD, PLAIN, WHOLE | 16, 13, 29, 255 | S | Record and format layout. |
+
+## 7. Measured tables
+
+Final build: the working tree at e9105a0, run with the prototype scripts in `tests/prototypes/`
+(`bezier_surface_stress.mjs`, `bezier_surface_compare.mjs`, `bezier_surface_projections.mjs`)
+and the memory harness of `mem2/`. Sources: `port2/final_stress.txt`, `final_trip_source.txt`,
+`final_trip_target.txt`, `final_pairs.txt`, `mem_final.jsonl`. Build times are left out (section 8).
+
+### 7.1 Stress fields (resolution 1; 20,000 seeded random points; over = points > τ, lost = field defined, surface null)
+
+| Field | τ | Evaluations | Depth | Unresolved (noise-limited) | Max error | Over | Lost | Note |
+|---|---|---|---|---|---|---|---|---|
+| smooth | .01 / .003 / .001 | 2,313 / 2,313 / 2,505 | 4 | 0 | 2.9e-6 | 0 | 0 | |
+| bumps | .01 / .003 / .001 | 5,744 / 8,080 / 12,046 | 7 | 0 | .0043 / .0012 / .00048 | 0 | 0 | |
+| tiny | .01 / .003 / .001 | 2,313 | 4 | 0 | .075 | 4 / 6 / 7 | 0 | feature r .004, missed |
+| logsing | .01 / .003 / .001 | 8,272 / 11,588 / 16,114 | 13 | 34 / 51 / 95 | .0031 / .00093 / .00038 | 0 | 0 | |
+| gridsing | .01 / .003 / .001 | 6,980 / 9,450 / 13,082 | 13 | 24 / 48 / 75 | .0017 / .00050 / .00043 | 0 | 0 | |
+| holes | .01 / .003 / .001 | 8,544 / 8,957 / 10,138 | 13 | 2 | .00026 | 0 | 0 | |
+| throws | .01 / .003 / .001 | 2,602 | 4 | 0 | 7.4e-7 | 0 | 1 | |
+| periodic | .01 / .003 / .001 | 3,520 / 5,568 / 13,776 | 4 / 4 / 5 | 0 | .0014 / .0014 / .00010 | 0 | 0 | |
+| noisy7 | .01 / .003 / .001 | 2,313 / 2,313 / 2,505 | 4 | 0 | 3.0e-6 / 2.9e-6 / 2.9e-6 | 0 | 0 | uniform noise 1e-7 |
+| noisy4 | .01 / .003 / .001 | 2,471 / 3,296 / 6,911 | 4 / 4 / 6 | 0 / 0 / 312 (312) | .00036 / .00039 / .00017 | 0 | 0 / 0 / 19,701 | uniform noise 1e-4; noise-limited at .001 |
+| jump | .01 / .003 / .001 | 5,840 | 6 | 0 | 8.8e-9 | 0 | 0 | discontinuous |
+| steep | .01 / .003 / .001 | 239,706 / 371,274 / 720,036 | 10 / 10 / 11 | 0 | .0027 / .0012 / .00055 | 0 | 0 | |
+| crack | .01 / .003 / .001 | 3,718 / 3,718 / 4,436 | 4 / 4 / 5 | 0 | 7.5e-6 / 7.5e-6 / 4.6e-6 | 0 | 0 | null stripe 2e-4 wide |
+| allnull | .01 / .003 / .001 | 609 | 4 | 0 | 0 | 0 | 0 | |
+| erratic | .01 / .003 / .001 | 4,934 / 4,934 / 5,126 | 13 | 77 (67) | 2.9e-6 | 0 | 846 | erratic disc r .05, amplitude 10 |
+| osc | .01 | 13,453,397 | 10 | 0 | .0044 | 0 | 0 | resolvable oscillation |
+| osc2 | .01 / .003 / .001 | 755,091 / 1,019,939 / 2,198,303 | 8 / 8 / 9 | 0 | .0050 / .00096 / .00067 | 0 | 0 | |
+| kink | .01 / .003 / .001 | 3,412 / 12,294 / 24,310 | 4 / 7 / 8 | 0 | .0046 / .0011 / .00057 | 0 | 0 | C⁰ kink |
+| spike | .01 / .003 / .001 | 2,605 / 3,005 / 637,402 | 4 / 4 / 13 | 0 / 0 / 5,935 | .0013 / .0013 / .0012 | 0 / 0 / 2 | 0 / 0 / 2 | +.0013 strip 1e-5 wide |
+| lowsing | .0001 | 37,625 | 13 | 249 | 3.8e-5 | 0 | 0 | |
+| infinity | .01 / .003 / .001 | 2,550 / 2,550 / 2,742 | 4 | 0 | 2.9e-6 | 0 | 0 | Infinity for x, y < .2 |
+
+The only overs are `tiny` (assumption 1) and spike at .001 (a strip 1e-5 wide: 2 points over).
+noisy4 at .001 and erratic lose their points to noise-limited and unresolved leaves.
+
+### 7.2 Triptychial (τ = .003, default resolution, ContourVisibility metric)
+
+| Build | Evaluations | Unresolved | Points: max error / over τ | Paths (over .005) | Data bytes |
+|---|---|---|---|---|---|
+| source, final | 49,646 | 97 | 9.5e-4 / 0 of 20,000 | 189 (0) | 126,446 (12.3 per patch) |
+| source, contour atlas | 417,712 | | | 212 (0) | 135,387 as JSON |
+| target, final | 465,914 | 299 | 2.1e-3 / 0 of 19,948 | 197 (0) | 1,335,296 (22.5 per patch) |
+| target, contour atlas | 510,904 | | | 187 (5) | 96,129 as JSON |
+
+On target, 38,635 cuts. Target evaluations across the commits (`lp/constants.md` §8.3, prototype;
+`port2/progress.md`): 375,174 with the margins alone, 606,599 with the clipped-leaf bound, 465,770
+with sliver samples in the prototype and 465,914 in the repository.
+
+### 7.3 Projection pairs (τ = .003; random points where the field is defined)
+
+| Pair | Evaluations | Atlas evaluations | Unresolved (noise-limited) | Points | Max error | Over | Lost | Spurious | Paths atlas → recovered | Over .005: atlas / recovered (over .01) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 3035>3857 | 2,337 | 22,522 | 0 | 20,000 | 9.2e-6 | 0 | 0 | 0 | 6 → 6 | 0 / 0 (0) |
+| 3031>ground | 2,313 | 19,531 | 0 | 20,000 | 2.5e-7 | 0 | 0 | 0 | 5 → 5 | 0 / 0 (0) |
+| 3857>3035@source | 2,337 | 22,522 | 0 | 20,000 | 9.2e-6 | 0 | 0 | 0 | 6 → 6 | 0 / 0 (0) |
+| 3031>3857@source | 739,019 | 151,942 | 142 (0) | 7,458 | 5.5e-7 | 0 | 0 | 0 | 21 → 21 | 0 / 0 (0) |
+| 3857>ground | 3,488 | 42,888 | 0 | 20,000 | 1.5e-4 | 0 | 0 | 0 | 28 → 28 | 0 / 0 (0) |
+| 3035>3857@source | 506,861 | 103,043 | 97 (0) | 938 | 4.4e-5 | 0 | 0 | 0 | 7 → 7 | 0 / 0 (0) |
+| PEIRCE>ground | 30,112 | 444,230 | 256 (227) | 19,999 | 1.3e-3 | 0 | 0 | 1 | 245 → 248 | 7 / 0 (0) |
+| PEIRCE>3857 | 424,757 | 565,567 | 323 (227) | 19,962 | 1.3e-3 | 0 | 0 | 1 | 268 → 275 | 6 / 1 (0) |
+| 3857>PEIRCE@source | 3,011,879 | 5,217,718 | 82,748 (79,313) | 16,535 | 2.4e-3 | 0 | 3,430 | 0 | 153 → 186 | 5 / 8 (3) |
+| 3031>4326@source | 1,529,570 | 581,915 | 73,693 (0) | 5,417 | 7.2e-4 | 0 | 13 | 0 | 41 → 26 | 0 / 0 (0) |
+
+The two spurious points (surface defined, field null) are both at uv(1.0000, 0.9991), on PEIRCE's
+extent edge.
+
+### 7.4 PEIRCE@source (3857>PEIRCE@source)
+
+It finishes. At 6d26532 it did not: stopped at 3,061 MB RSS after 51M evaluations
+(`mem2/progress.md`).
+
+| | Final |
+|---|---|
+| Evaluations | 3,011,879 (vertex 463,020, gradient 818,741, interior 1,081,209, boundary 153,112, jump 24,357, noise 470,257, sliver 1,183) |
+| Contour atlas evaluations | 5,217,718 |
+| Unresolved leaves (noise-limited) | 82,748 (79,313); ring re-decisions 17,025 |
+| Passes, max depth | 104, 23 |
+| Points | 16,535 compared: max 2.4e-3, 0 over τ, 3,430 lost (21 %), 0 spurious |
+| Recovered contours | 186 paths (atlas 153); 8 over .005, 3 over .01 (atlas: 5 over .005, 0 over .01) |
+| Patches, data | 647,399; 8,559,615 bytes (13.2 per patch) |
+| Memory | 242.8 MB true total, 391.5 MB peak RSS, 36.1 MB output |
+
+The lost points fall in unresolved leaves, 96 % of which are noise-limited (79,313 of 82,748):
+the field near the extent's edges is heavy-tailed round-off (`exp/rough/proof.md` §7).
+
+### 7.5 Memory (true total = heap + array buffers + resizable buffers / peak RSS, MB)
+
+| Case | 6d26532 | 13479d4 | Final | Reference |
+|---|---|---|---|---|
+| Triptychial source | 57.1 / 152.2 (48,605 evals) | 56.7 / 146.6 (46,239) | 56.4 / 153.7 (49,646) | atlas 69.0 |
+| Triptychial target | 93.6 / 188.0 (514,800) | 90.2 / 179.6 (369,535) | 120.6 / 223.8 (465,914) | atlas 75.2 |
+| osc2 .001 | 147.6 / 234.4 (1,838,104) | 159.5 / 252.3 (1,989,927) | 184.8 / 275.1 (2,198,303) | output 31.2 |
+| PEIRCE@source | did not finish | 217.5 / 320.3 (2,662,239) | 242.8 / 391.5 (3,011,879) | output 36.1 |
+| osc .01 | 705 / 780 | | not measured | output 212.9 |
+
+Sources: `port2/mem.jsonl` (6d26532 as "head", 13479d4 as "new"), `port2/mem_final.jsonl`,
+`mem2/progress.md` (osc .01 and the atlas figures).
+
+### 7.6 Corner scans (prototypes; not rerun on the final build)
+
+Triptychial target, dense 4 × 601² around the singular corners; PEIRCE cones (pscan). τ = .003.
+
+| Build | Dense evaluations | Over / max | Lost | pscan over / max |
+|---|---|---|---|---|
+| strict (no veto) | 556,343 | 5 / 3.4e-3 | 361k | 0 / 2.3e-3 |
+| cost reference | 505,198 | 6 / 3.4e-3 | 354k | 0 / 2.5e-3 |
+| ruleE v4 | 536,953 | 3 / 3.2e-3 | | 0 / 2.7e-3 |
+| rough r7 | 582k | **0** / 1.4e-3 | 681k (666k noise-limited) | 0 / 1.7e-3 |
+| rough v3f (the base of the final build) | 369.6k | **0** / 3.3e-4 | 927k (all noise-limited) | 0 / 1.7e-3 |
+| aniso_v2 | 504,411 | 15 / 3.4e-3 | 351k | 2 / 2.7e-2 |
+
+Sources: `exp/aniso2/res_base`, `r2_cost`, `r2_v2`; `exp/ruleE/proof.md` §6; `exp/rough/proof.md`
+§6, §9.
+
+## 8. Known limits
+
+- **Memory against the atlas.** The value cache is kept until refinement ends (`dropCaches()` runs
+  before packing): the peak is at the end of pass 1, and any later re-decision may read its whole
+  closed cell, so frontier eviction would need re-evaluation. On Triptychial target the final
+  build takes **120.6 MB** true total against the atlas's **75.2 MB** (1.60×; the goal was 1.2×,
+  and 6d26532 had 93.6). The final build also evaluates 26 % more points there than 13479d4
+  (465,914 against 369,535). Triptychial source is below the atlas (56.4 against 69.0). osc at .01 was 705 MB
+  against a 212.9 MB output at 6d26532 and was not remeasured.
+- **Anisotropy: square cells only.** ε^(−1/2) instead of ε^(−1/4) on 1-D structure (5.7): steep
+  takes 720,036 evaluations at τ = .001. Two prototypes split in one axis (`exp/aniso2`):
+
+  | | aniso v1 (on the strict base) | aniso v2 (on the cost reference) |
+  |---|---|---|
+  | stress total, excluding osc | 7.74M → 2.47M | 5.68M → 2.27M |
+  | steep .01 / .003 / .001 | 291,014 / 566,953 / 869,856 → 18,307 / 25,330 / 31,866 | 205,839 / 317,358 / 612,745 → 18,944 / 22,745 / 28,153 |
+  | ridge .001 | 168,286 → 18,427 | 112,622 → 15,643 |
+  | wave1d .001 | 529,935 → 102,162 | 300,229 → 83,213 |
+  | steepdiag .001 | 828,758 → 281,388 | 623,276 → 347,567 |
+  | osc2 .001 (isotropic) | 2,220,711 → 2,566,107 | 1,969,181 → 2,004,491 |
+  | stress overs | 19 → 17 (spike .001: 2 over → 6 lost) | 19 → 17 (spike .001: 2 over → 5 lost) |
+  | dense corner scan: evaluations, over / max | 556,343 → 1,986,867; 5 / 3.4e-3 → 18 / 1.2e-1 | 505,198 → 504,411; 6 / 3.4e-3 → 15 / 3.4e-3 |
+  | pscan over / max | 0 / 2.3e-3 → 2 / 2.7e-2 | 0 / 2.5e-3 → 2 / 2.7e-2 |
+  | PEIRCE>ground, 3031>4326 evaluations | | 96,891 → 131,317; 1,174,362 → 1,471,511 |
+
+  Axis-aligned splits cannot follow a diagonal front (steepdiag). Both gain 3.6 to 27× at .001 on
+  the 1-D fields (steep, ridge, wave1d) and both break near singular corners: thin cells take Λ, the untrusted-rate
+  checks and the LP certificate outside the square configurations they were derived for, and
+  neither was combined with the roughness rule. A variant (`r2_v2t`) reached 46 over, max 3.3e-2.
+  Not adopted.
+- **Tiny features.** A feature that no start-grid data point sees is missed with no flag, however
+  far above the resolution it is (`tiny`, r = .004: error .075 = 75 τ at τ = .001). No
+  evaluation-only method can do better without a denser prior (5.1). Below the resolution nothing
+  is promised: a failing leaf there is unresolved. The spike strip (+.0013, 1e-5 wide) is under τ
+  at .01 and .003; at .001 it costs 637,402 evaluations and 5,935 unresolved leaves, and 2 points
+  are still over.
+- **Clipped-bound runtime.** `clippedBound()` builds and inverts a 5 × 5 normal system and evaluates
+  Bernstein bounds on 16 subtriangles per piece for every clipped leaf it decides (22,126 checks on
+  Triptychial target in the fix2 prototype), and the profile attributes most of the Triptychial target
+  build to it. TODO(timing): build times for the clipped-bound runtime and for the tables of
+  section 7, once the fix in progress lands.
+- **Noise-limited area near singular corners.** Triptychial's corners carry sub-grid roughness
+  σ ≈ 3e-4 to 1e-3 (`exp/ruleE/proof.md` §4). In the v3f prototype the dense scan reported
+  153.9k px² noise-limited, and 927k of 1.45M dense-scan points were lost (null, not wrong; r7:
+  47.9k px², 681k). The bound is about 2× pessimistic: observed max 1.4 to 2.1e-3 at τ = 3e-3.
+- **Rule E** rests on an assumption (Lemma 2); its quartic part reaches 1.987 τ in some
+  configurations when the leaf was predicted to fail.
+- Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
+  probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
+
+## Appendix: inconsistencies among the sources
+
+1. **Clipped-leaf bound "K ≤ 2τ".** `lp/constants.md` §8.1 read `within(K, 2, tol)` as K ≤ 2τ. In
+   `within(v, c, limit)` the 2 is the roughness coefficient c: the test is K ≤ τ and K + 2B ≤ τ.
+   The clipped path is bounded by τ like the others. Corrected in
+   [bezier-surface-constants.md](bezier-surface-constants.md) §8.1.
+2. **LOOK_MARGIN's comment.** The code comment cites 1.15 for the quartic sup over the look-ahead's
+   points (a random-search estimate); the LP gives 1.178 over 24 points and ∞ over the 8 vertices
+   alone (constants §2).
+3. **κ_pred.** An earlier draft gave 2.55 to 3.76 by random search; the exact sup without the fix
+   is 6.714 (bare) and 1.563 with all checks (constants §2).
+4. **Λ_min.** The code takes 2.38 (the linear bound at g = 1.5); the computed c0 own-size value is
+   2.27. `exp/rough/proof.md` §3 says the line is "fit from below at c0 own"; it touches c0 half
+   side (2.38). The verdict can call a leaf noise-limited whose own Λ = 2.27 would just pass.
+5. **Step-rule share.** `exp/rough/proof.md` §7 gives ratio ≥ 4.2σ/τ (a full τ/5 share); §9 adopts
+   half of it (8.4σ/τ). The code follows §9.
+6. **noise/report.md vs rough/proof.md.** The noise report derives σ ≥ τ/12 and does not scale the
+   noise reach by the margin; rough §2 shows that is optimistic (noise can mask smooth error) and
+   derives k = 5, σ ≥ τ/33.8. The rough proof supersedes it.
+7. **Lower-bound constant.** An earlier draft gave A/√2·√(M₄/(M_ψ·ε)), from the pair f = 0, f = cψ;
+   the symmetric pair ±(c/2)ψ of 5.1 gives A·√(M₄/(M_ψ·ε)). Same order.
+8. **Corner rules "A–F".** Only rule E is named in the sources; the others are named here by their
+   ablation tag.
