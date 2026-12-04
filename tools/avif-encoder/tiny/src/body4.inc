@@ -10,6 +10,8 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   if (type == TX_IDTX) {
     float g = gain_id[t];
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) coef[c * n + r] = res[r * n + c] * g;
+  } else if (type == TX_DCT && lg >= 3) {
+    fdct2d_lee(res, lg, coef, gain_dct[t]);
   } else {
     float tmp[32 * 32];
     float g = gain_dct[t];
@@ -142,7 +144,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       sse = (float)s2;
     }
     float bits;
-    if (eob == 0 || !P.px || ntypes == 1) {
+    if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc))) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);

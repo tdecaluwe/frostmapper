@@ -47,10 +47,10 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
   const int8_t *nzo = nzoff_tab[t];
   int S_ = n + 4;
   uint8_t lv[36 * 36];
-  memset(lv, 0, sizeof lv);
-  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); lv[(pos / n) * S_ + (pos % n)] = a > 63 ? 63 : a; }
+  memset(lv, 0, (size_t)S_ * (n + 4));
+  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); lv[(pos >> lg) * S_ + (pos & (n - 1))] = a > 63 ? 63 : a; }
   for (int c = eob - 1; c >= 0; c--) {
-    int pos = scan[c], row = pos % n, col = pos / n, level = abs(lev[pos]);
+    int pos = scan[c], row = pos & (n - 1), col = pos >> lg, level = abs(lev[pos]);
     int *dummy = 0; (void)dummy;
     const uint8_t *q = lv + col * S_ + row;
     if (c == eob - 1) {
