@@ -346,9 +346,14 @@ static float eval_leaf(int x, int y, int lvl) {
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) memcpy(&save_rec[p][r * n], &E.rec[p][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
-  for (int pick = 0; pick < K && pick < nc; pick++) {
+  for (int pick = 0; pick < K + 3 && pick < nc; pick++) {
     int bi = pick;
-    for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i;
+    if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
+    else {                                                     // extra candidates: forced modes the SAD ranking left out
+      bi = -1;
+      for (int i = pick; i < nc; i++) if (n >= P.xn && ((g_photo ? P.pxs : P.xm) >> cand[i].mode & 1)) { bi = i; break; }
+      if (bi < 0) break;
+    }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
     int m = cand[pick].mode, ad = 0;
     if (n >= 8 && is_directional(m)) {

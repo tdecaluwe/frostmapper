@@ -175,7 +175,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     g_photo = nu > P.photo;
     g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
   }
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? 0 : P.cdef_uvsec};
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec};
   bitw_t b = {0};
   frame_header(&b, &f, alpha);
   bits_align(&b);
@@ -201,4 +201,4 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 
 // Effort presets. 0 = best compression (default). 1 = fast: stops splitting blocks that are already good enough
 // (about 1.5x faster, 3-6% larger on map tiles).
-void tiny_effort(int e) { if (e >= 1) { g_pxm = 1; g_a32 = 0; P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
+void tiny_effort(int e) { if (e >= 1) { P.pxs = 0; g_pxm = 1; g_a32 = 0; P.rng = 24; P.sp = 40; P.sp8 = 100; P.et = 2; P.adst = 0; } }
