@@ -148,6 +148,10 @@ Needs `avifenc`/`avifdec` (libavif 1.0.4 here) for the reference and validity ch
 NumPy, Pillow and Playwright. Tile sample: 156 Kartverket, 88 OpenTopoMap (2×2 blocks only, per its
 terms), 132 IGN, 144 swisstopo, fetched one at a time with pauses and a generic User-Agent.
 
+Encode log for experiments and heuristic training (tiny encoder): see [`bench/LOGGING.md`](bench/LOGGING.md).
+It covers the SQLite schema, the dev-only decision stats and per-tool switches, the runner, the reports and the
+~30k-tile sampling design (`bench/log_design.md`).
+
 ## Correctness
 
 `bench/test_correctness.py`: all 520 outputs pass the structure validator (`avif_boxes.py`: brands,

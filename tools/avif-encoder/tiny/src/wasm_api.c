@@ -78,6 +78,51 @@ __attribute__((no_builtin("memset"))) void *memset(void *d, int c, size_t n) {
 }
 int strcmp(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return (unsigned char)*a - (unsigned char)*b; }
 
+#ifdef TINY_STATS
+// Stats / settings build only (bench/LOGGING.md): never in the shipped modules.
+//   fm_config_buf(): 1 KB buffer for "key=value,key=value" tiny_param overrides; fm_config() parses it. The overrides are
+//                    re-applied before every encode, after the tier's tiny_effort (an "effort" key is applied first).
+//                    Settings persist in an instance, so the log runner uses one instance per (build, settings).
+//   fm_stats(): int[2][fm_stats_count()] decision counters of the last encode (colour frame, alpha frame);
+//   fm_stats_names(): their comma-separated names.
+void tiny_param(const char *name, double v);
+int *tiny_stats(void); int tiny_stats_count(void); const char *tiny_stats_names(void); void tiny_stats_reset(void);
+static char cfg_buf[1024];
+static struct { const char *k; double v; } cfg[48];
+static int ncfg;
+static double parse_num(const char *s) {
+  double sign = 1, v = 0, f = 0.1; int e = 0, es = 1;
+  if (*s == '-') sign = -1, s++; else if (*s == '+') s++;
+  while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+  if (*s == '.') for (s++; *s >= '0' && *s <= '9'; s++, f *= 0.1) v += (*s - '0') * f;
+  if (*s == 'e' || *s == 'E') { s++; if (*s == '-') es = -1, s++; else if (*s == '+') s++; while (*s >= '0' && *s <= '9') e = e * 10 + (*s++ - '0'); }
+  while (e-- > 0) v = es > 0 ? v * 10 : v / 10;
+  return sign * v;
+}
+EXPORT char *fm_config_buf(void) { return cfg_buf; }
+EXPORT int fm_config(void) {          // parses cfg_buf (NUL-terminated); returns the number of settings, -1 on error
+  ncfg = 0;
+  for (char *t = cfg_buf; *t;) {
+    char *end = t; while (*end && *end != ',') end++;
+    int last = !*end; *end = 0;
+    char *eq = t; while (*eq && *eq != '=') eq++;
+    if (eq == t || !*eq || ncfg == 48) { ncfg = 0; return -1; }
+    *eq = 0; cfg[ncfg].k = t; cfg[ncfg].v = parse_num(eq + 1); ncfg++;
+    if (last) break;
+    t = end + 1;
+  }
+  return ncfg;
+}
+static void stats_apply(void) {
+  for (int i = 0; i < ncfg; i++) if (!strcmp(cfg[i].k, "effort")) tiny_param(cfg[i].k, cfg[i].v);
+  for (int i = 0; i < ncfg; i++) if (strcmp(cfg[i].k, "effort")) tiny_param(cfg[i].k, cfg[i].v);
+  tiny_stats_reset();
+}
+EXPORT int *fm_stats(void) { return tiny_stats(); }
+EXPORT int fm_stats_count(void) { return tiny_stats_count(); }
+EXPORT const char *fm_stats_names(void) { return tiny_stats_names(); }
+#endif
+
 static uint8_t input_buf[256 * 256 * 4];
 static uint8_t *last_out;
 
@@ -94,6 +139,9 @@ EXPORT void fm_dealloc(void *p) { (void)p; }
 EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, int effort) {
   top = 0; last_out = 0;
   tiny_effort(effort < 0 || effort > 2 ? TINY_EFFORT : effort);
+#ifdef TINY_STATS
+  stats_apply();
+#endif
   return tavif_encode(rgba, w, h, quality, alpha_quality, &last_out);   // alpha_quality 100 = lossless alpha
 }
 EXPORT uint8_t *fm_result(void) { return last_out; }

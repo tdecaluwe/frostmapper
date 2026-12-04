@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(TINY_DEV) && !defined(TINY_STATS)
+#define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
+#endif
 #include "ctx.h"
 #include "defaults.h"
 #include "av1.h"
