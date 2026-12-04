@@ -632,6 +632,9 @@ static float eval_leaf(int x, int y, int lvl) {
   if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
     long bs = 0;
     for (int p = 1; p < 3; p++) { predict_e(&edc[p - 1], n, DC_PRED, 0, pred); for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - pred[r * n + c]; bs += d * d; } }
+#ifdef TINY_DEV
+    long bs_dc = bs; if (g_uvlog) bs = bs * 15 / 16; else
+#endif
     bs >>= 1;                                       // worth an RD evaluation only when it halves the DC prediction error
     int bm = -1, ba = 0;
     for (int ci = 0; ci < 3; ci++) {
@@ -654,6 +657,10 @@ static float eval_leaf(int x, int y, int lvl) {
       g_ftx = -1;
       blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
       c_dir = J + E.lambda * mode_bits(x, y, n, &t) / 256.0f; dir_m = bm; dir_a = ba;
+#ifdef TINY_DEV
+      if (g_uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
+      if (g_uvlog && bs * 2 > bs_dc) c_dir = 1e30f;   // logged only: keep the shipped decision (halving threshold)
+#endif
     }
   }
   // ---- chroma palette candidates

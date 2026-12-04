@@ -36,6 +36,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 static int g_pxm = 0;
 static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
 static int g_slog;   // dev: log split decisions
+static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
 static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
 static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
@@ -49,6 +50,7 @@ void tiny_param(const char *name, double v) {
   if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
+  else if (!strcmp(name, "uvlog")) g_uvlog = (int)v;
 #endif
  else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
@@ -87,8 +89,10 @@ static inline int sym_cost(const cdf_t *icdf, int s) {   // 1/256 bit
 
 // A sink either writes symbols (adapting the CDFs) or accumulates their cost.
 typedef struct { rc_t *rc; int cost; } sink_t;
-#ifdef TINY_TRACE
+#if defined(TINY_TRACE) || defined(TINY_DEV)
 #include <stdio.h>
+#endif
+#ifdef TINY_TRACE
 static FILE *trace_f;
 #endif
 static inline void S(sink_t *k, cdf_t *cdf, int v, int n) {
