@@ -37,6 +37,8 @@ static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes 
 static int g_slog;   // dev: log split decisions
 static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
+static int g_llr = 1;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
+static int g_llk = 2, g_llm = 2;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16)
 static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
 static float g_uvr = 0.5f, g_uve = 0;   // directional chroma screen: best candidate's prediction SSE <= uvr x DC's, DC SSE >= uve per pixel
 static float g_gcd = 0.5f, g_gsoft = 0.22f;   // greyscale photo test (see tiny_encode)
@@ -57,7 +59,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;

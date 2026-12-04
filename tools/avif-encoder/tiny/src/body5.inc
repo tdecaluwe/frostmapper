@@ -45,7 +45,7 @@ static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
-  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && pnu <= 8);
+  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (g_llr && lvl <= g_llm)));
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
@@ -213,6 +213,19 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
+      if (p == 0 && E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
+        for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
+          int cx = x4 + c4, cy = y4 + r4;
+          const int16_t *lev = qcoef(0, cx * 4, cy * 4);
+          int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
+          uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
+          int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
+          int top = *a & 7, left = *l & 7;
+          int cul = code_txb(&k, 0, 2, lev, eob, TX_DCT, b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          *a = cul; *l = cul;
+        }
+        continue;
+      }
       if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
         for (int i = 0; i < 4; i++) {
           int cx = x4 + (i & 1), cy = y4 + (i >> 1);

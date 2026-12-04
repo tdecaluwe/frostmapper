@@ -214,6 +214,8 @@ static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes 
 static int g_slog;   // dev: log split decisions
 static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
+static int g_llr = 1;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
+static int g_llk = 2, g_llm = 2;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16)
 static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
 static float g_uvr = 0.5f, g_uve = 0;   // directional chroma screen: best candidate's prediction SSE <= uvr x DC's, DC SSE >= uve per pixel
 static float g_gcd = 0.5f, g_gsoft = 0.22f;   // greyscale photo test (see tiny_encode)
@@ -234,7 +236,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
@@ -2353,18 +2355,52 @@ static float eval_ll(int x, int y, int lvl) {
   memset(b, 0, sizeof *b);
   b->lvl = (uint8_t)lvl;
   if (lvl > 0) {
+    // Palette blocks: the palette is the prediction and exact 4x4 WHT residuals (raster order) fix the pixels it misses,
+    // so antialiased alpha (a few dominant levels plus edge ramps) costs a 2..8 entry palette and small residuals.
+    // Candidates: the exact palette (<= 8 distinct values, no residual) and k-means palettes of k = 2..min(8, nu - 1) on
+    // blocks up to 16x16 (g_llm; larger ones gain 0.2%), stopping after g_llk sizes that do not improve the best.
     int nu = pal_prep(0, x, y, n);
-    if (nu < 1 || nu > 8) return 1e30f;
-    uint8_t cols[24] = {0}; int m;
-    if (nu == 1) { int v = pu[0][0]; if (v < 255) { cols[0] = (uint8_t)v; cols[1] = (uint8_t)(v + 1); } else { cols[0] = 254; cols[1] = 255; } m = 2; }
-    else m = pal_build(0, 0, cols);
-    if (!m) return 1e30f;
-    pal_map_fill(0, x, y, n, cols, m);
-    b->pn[0] = (uint8_t)m; memcpy(b->pc, cols, 8); b->ymode = DC_PRED; b->skip = 1;
-    for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n);
-    float J = E.lambda * mode_bits(x, y, n, b) * (1.0f / 256);
-    set_mi(x, y, n, 1, DC_PRED, n);
-    return J;
+    if (nu < 1 || (nu > 8 && (!g_llr || lvl > g_llm))) return 1e30f;
+    static uint8_t best_map[64 * 64], pred[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
+    float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
+    int kmax = g_llr && lvl <= g_llm ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
+    for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
+      uint8_t cols[24] = {0}; int m;
+      if (k == 0 && nu == 1) { int v = pu[0][0]; if (v < 255) { cols[0] = (uint8_t)v; cols[1] = (uint8_t)(v + 1); } else { cols[0] = 254; cols[1] = 255; } m = 2; }
+      else m = pal_build(0, k, cols);
+      if (!m) continue;
+      int sse = pal_map_fill(0, x, y, n, cols, m);
+      blk_t t = {0}; t.lvl = (uint8_t)lvl; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); t.ymode = DC_PRED; t.skip = sse == 0;
+      int mb = mode_bits(x, y, n, &t), bits = 0, lim = bestJ < 1e29f ? (int)(bestJ * 256 / E.lambda) + 1 : 1 << 30;   // stop once worse than the best
+      if (sse && mb < lim) {
+        pal_pred(0, x, y, n, &t, pred);
+        uint8_t ca[16] = {0}, cl[16] = {0};          // in-block neighbour levels (block edges approximated as 0)
+        for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
+          int res[16]; int16_t *l = lv + (r4 * u + c4) * 16;
+          for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r4 * 4 + r][x + c4 * 4 + c] - pred[(r4 * 4 + r) * n + c4 * 4 + c];
+          fwht4(res, l);
+          int eob = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) eob = c + 1;
+          sink_t ks = {0, 0};
+          int cul = code_txb(&ks, 0, 2, l, eob, TX_DCT, DC_PRED, txb_skip_ctx4[ca[c4] > 4 ? 4 : ca[c4]][cl[r4] > 4 ? 4 : cl[r4]], 0);
+          ca[c4] = cl[r4] = (uint8_t)(cul & 7); bits += ks.cost;
+          if (mb + bits >= lim) { r4 = u; break; }
+        }
+      }
+      float J = mb + bits >= lim ? 1e30f : E.lambda * (bits + mb) * (1.0f / 256);
+      if (J >= bestJ) { if (k >= 2 && g_llk && ++worse >= g_llk) break; continue; }
+      worse = 0;
+      {
+        bestJ = J; best = t;
+        for (int r = 0; r < n; r++) memcpy(best_map + r * n, &E.pm[0][y + r][x], n);
+        if (!t.skip) memcpy(best_lv, lv, (size_t)n * n * 2);
+      }
+    }
+    if (bestJ >= 1e30f) return 1e30f;
+    *b = best;
+    for (int r = 0; r < n; r++) { memcpy(&E.pm[0][y + r][x], best_map + r * n, n); memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n); }
+    if (!b->skip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memcpy(qcoef(0, x + c4 * 4, y + r4 * 4), best_lv + (r4 * u + c4) * 16, 32);
+    set_mi(x, y, n, b->skip, DC_PRED, n);
+    return bestJ;
   }
   float bestJ = 1e30f; uint8_t pred[16];
   for (int m = 0; m < 13; m++) {
@@ -2430,7 +2466,7 @@ static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
-  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && pnu <= 8);
+  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (g_llr && lvl <= g_llm)));
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
@@ -2598,6 +2634,19 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
+      if (p == 0 && E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
+        for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
+          int cx = x4 + c4, cy = y4 + r4;
+          const int16_t *lev = qcoef(0, cx * 4, cy * 4);
+          int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
+          uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
+          int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
+          int top = *a & 7, left = *l & 7;
+          int cul = code_txb(&k, 0, 2, lev, eob, TX_DCT, b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          *a = cul; *l = cul;
+        }
+        continue;
+      }
       if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
         for (int i = 0; i < 4; i++) {
           int cx = x4 + (i & 1), cy = y4 + (i >> 1);
