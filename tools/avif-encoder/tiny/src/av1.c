@@ -173,11 +173,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, spl, photo; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 40, 2, 11000, 2, 40};
+static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, spl, photo; float et, pmin; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 40, 2, 11000, 2, 40};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -805,7 +805,9 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   float rdc = 1.0f / (dc_q * (shift ? 2.0f : 1.0f)), rac = 1.0f / (ac_q * (shift ? 2.0f : 1.0f)), qdc = dc_q * (shift ? 2.0f : 1.0f), qac = ac_q * (shift ? 2.0f : 1.0f), qe = 0;
   for (int pos = 0; pos < n * n; pos++) {
     float a = coef[pos] < 0 ? -coef[pos] : coef[pos];
-    int l = (int)(a * (pos == 0 ? rdc : rac) + P.qr);
+    float ar = a * (pos == 0 ? rdc : rac);
+    int l = (int)(ar + P.qr);
+    if (l == 1 && pos && ar < P.q1) l = 0;
     lev[pos] = (int16_t)(coef[pos] < 0 ? -l : l);
     float d = a - l * (pos == 0 ? qdc : qac);
     qe += d * d;

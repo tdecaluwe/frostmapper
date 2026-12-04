@@ -42,7 +42,9 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   float rdc = 1.0f / (dc_q * (shift ? 2.0f : 1.0f)), rac = 1.0f / (ac_q * (shift ? 2.0f : 1.0f)), qdc = dc_q * (shift ? 2.0f : 1.0f), qac = ac_q * (shift ? 2.0f : 1.0f), qe = 0;
   for (int pos = 0; pos < n * n; pos++) {
     float a = coef[pos] < 0 ? -coef[pos] : coef[pos];
-    int l = (int)(a * (pos == 0 ? rdc : rac) + P.qr);
+    float ar = a * (pos == 0 ? rdc : rac);
+    int l = (int)(ar + P.qr);
+    if (l == 1 && pos && ar < P.q1) l = 0;
     lev[pos] = (int16_t)(coef[pos] < 0 ? -l : l);
     float d = a - l * (pos == 0 ? qdc : qac);
     qe += d * d;
