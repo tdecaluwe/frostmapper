@@ -173,11 +173,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, spl; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 40, 2, 2, 40};
+static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, spl, photo; float et, pmin; } P = {0.06f, 0.42f, 0, 12, 3, 6, 2, 2, 0, 3, 24, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 40, 2, 11000, 2, 40};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -229,6 +229,7 @@ static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
+static int g_photo;                           // photographic tile: no palette, no CDEF
 static float dctm[4][32][32], dctmT[4][32][32];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
@@ -679,6 +680,7 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
 static int16_t ptab[65536];
 static int pal_prep(int uv, int x, int y, int n) {
+  if (g_photo) return 0;
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
@@ -1287,13 +1289,13 @@ static float activity(int x, int y, int n) {
 
 static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
-  int try_none = lvl <= P.ml || lvl < P.cl || coarse_ok(x, y, n);
+  int try_none = lvl <= P.ml || lvl < (g_photo ? 2 : P.cl) || coarse_ok(x, y, n);
   if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && pnu <= 8);
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
-  if (!E.lossless && try_none && P.sp && lvl >= 1 && lvl <= P.spl) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !g_photo && try_none && P.sp && lvl >= 1 && lvl <= P.spl) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
@@ -1408,7 +1410,17 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
   seq_header(&o, FW, FH, alpha);
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
+  g_photo = 0;
+  if (!alpha && P.photo) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
+    static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
+    int nu = 0;
+    for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
+      unsigned h = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
+      if (!seen[h]) { seen[h] = 1; nu++; }
+    }
+    g_photo = nu > P.photo;
+  }
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = g_photo ? 0 : P.cdef_ypri, .cdef_y_sec = g_photo ? 0 : P.cdef_ysec, .cdef_uv_pri = g_photo ? 0 : P.cdef_uvpri, .cdef_uv_sec = g_photo ? 0 : P.cdef_uvsec};
   bitw_t b = {0};
   frame_header(&b, &f, alpha);
   bits_align(&b);

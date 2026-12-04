@@ -47,6 +47,7 @@ def job(a):
       p = os.path.join(d, 'a.avif'); open(p, 'wb').write(data)
       size = len(data); yuv = decode_yuv(p, 'avif')
   m = M.evaluate(rgba, yuv_to_rgba(yuv))
+  m['psnr'] = min(m['psnr'], 60.0)
   m.update(bytes=size, ms=0.0, orig=tile['bytes'])
   return which, q, m
 

@@ -150,6 +150,7 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
 static int16_t ptab[65536];
 static int pal_prep(int uv, int x, int y, int n) {
+  if (g_photo) return 0;
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
