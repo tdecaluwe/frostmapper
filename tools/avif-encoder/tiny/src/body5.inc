@@ -45,7 +45,7 @@ static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
-  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (g_llr && lvl <= g_llm)));
+  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (g_llr && lvl <= g_llm && pnu <= g_llu)));
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }

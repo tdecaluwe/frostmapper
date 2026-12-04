@@ -28,10 +28,10 @@ static float eval_ll(int x, int y, int lvl) {
     // Candidates: the exact palette (<= 8 distinct values, no residual) and k-means palettes of k = 2..min(8, nu - 1) on
     // blocks up to 16x16 (g_llm; larger ones gain 0.2%), stopping after g_llk sizes that do not improve the best.
     int nu = pal_prep(0, x, y, n);
-    if (nu < 1 || (nu > 8 && (!g_llr || lvl > g_llm))) return 1e30f;
+    if (nu < 1 || (nu > 8 && (!g_llr || lvl > g_llm || nu > g_llu))) return 1e30f;
     static uint8_t best_map[64 * 64], pred[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
-    int kmax = g_llr && lvl <= g_llm ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
+    int kmax = g_llr && lvl <= g_llm && nu <= g_llu ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
     for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
       uint8_t cols[24] = {0}; int m;
       if (k == 0 && nu == 1) { int v = pu[0][0]; if (v < 255) { cols[0] = (uint8_t)v; cols[1] = (uint8_t)(v + 1); } else { cols[0] = 254; cols[1] = 255; } m = 2; }
