@@ -1004,6 +1004,53 @@ leaf; for a whole tree, see (c).
 | N*_kd(τ) ≤ \|T\| ≤ √2·N*_kd(τ/5.3) | **[C]** margins, **[A]** axes and leading order (5.3) | axis-aligned dyadic kd meshes, trusted |
 | On a one-axis leaf the K5 term and the undetectable bump follow its long side; 57 τ on steep .001 | **[T]**, **[M]** (4.2, 5.7) | C(K5) |
 
+### 5.9 The optimality theorem
+
+This collects 5.1–5.8 into one statement. "Optimal" is meant in the only sense a method that
+reads field values can be held to: the worst case over a class of fields, which must be fixed
+before any value is read (the fooling argument of 5.1 rules out guarantees without one).
+
+**Setting.** A *method* is any algorithm, deterministic and adaptive, that chooses its next
+evaluation point from the values read so far. It returns a piecewise-cubic surface and must
+guarantee sup error ≤ τ on every field of its class. The classes are local and isotropic:
+F(μ, K5) bounds |D⁴f| ≤ μ(x) and |D⁵f| ≤ K5(x), with slowly varying weights. Write h_μ for the
+leaf size at which the quartic error reaches τ, and η = K5·h_μ⁵/τ.
+
+**Theorem.**
+
+1. **Output size [T], [C].** Every surface of convex cells of any shape, with error ≤ τ on
+   F(μ, ·), has at least (4/π)∫√(m₄/(3072τ)) pieces (5.7 b4). On the isotropic witness the
+   builder is within 2.22× of this at ideal leaf sizes, and within 11.9× with dyadic sizes and the
+   1.34 sandwich (5.3, 5.7 b5). The 11.9× holds on trusted leaves, at leading order ([A]).
+2. **Evaluations, η-uniform classes [T].** Let a method leave a square of side 7.9·h_μ with no
+   evaluation in a region R. A bump of radius 3.94·h_μ and height τ placed there keeps f ± b in
+   F(2μ, K5 + 4.05·τ/h_μ⁵). So the method errs by τ on a field whose η exceeds f's by at most
+   4.05. Hence over any class F(μ, η₀τ/h_μ⁵) with η₀ ≥ 4, every method needs at least
+   |R|/(62·h_μ²) evaluations in R. The builder uses ≍ |R|/h_μ² (5.3), so it is minimax up to a
+   constant, uniformly in η. The constant from the bump bound is about 35–50. Measured on 70
+   cases, the builder spends 11–16 evaluations per leaf (`docs/proofs/gap/table1.txt`).
+3. **The η^(−2/5) gap is the price of η-uniformity [T].** The η-dependent minimax count
+   ∫√(μ/ε)·min(1, η^(2/5)) (5.7 b2) is reachable only by a method that takes K5 as input, or
+   assumes it relative to a measured value. With K5 known, a tensor quartic lattice reaches it
+   with error ≤ κτ + 0.072·K5·H⁵ (`docs/proofs/gap/cs.py`). On real builds the gap is small:
+   leaves with η < 0.1 hold 6.6 % of evaluations over the 70 cases, and the formula's headroom is
+   1.00–1.02× on every refined case (`table1.txt`).
+4. **Orientation and stretching [T].** On C(K5) a leaf's certified remainder and its undetectable
+   bump follow its long side (5.7 a). No method certifies fewer than ≳ ε^(−2/5) evaluations on any
+   instance (5.7 b3). Gains from stretched or rotated cells require a directional class A_θ.
+   Membership in A_θ cannot be checked from values, because f± = g ± b agree at every sample with
+   error 2τ (5.7 c4, measured on steep). So a cell that follows an angled front buys
+   instance-optimality only on fields promised to be 1-D. Under every class a value-only
+   certificate can rest on, square refinement is minimax-optimal, and the builder meets that
+   bound. Axis-aligned stretching is available as an opt-in for fields that declare the promise
+   (3.12).
+
+**What the theorem rests on.** The assumptions of 4.2: the start grid sees every feature (no
+method avoids this), K5, A1 and A3 for noise, rule E's margin on the r^α class (Lemma 2: not
+certifiable), and continuity up to the build rectangle's edge. The certified constants hold over
+the enumerated configurations (quarter splits; eighths were not enumerated). Statements tagged
+[A] hold at leading order.
+
 ## 6. Constants
 
 Classes: **D** derived from τ or the resolution; **M** mathematical; **C** certified by LP;
