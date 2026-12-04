@@ -92,8 +92,8 @@ Nothing in the new tree imports `src/`. While the port is in progress:
 | `FieldSampler` | A black-box field on an integer grid: counted evaluations, their cache, 4th-order stencil gradients, vertex data, the field's noise. |
 | `FloatTable` | A hash table from keys of one or two doubles to a double, in typed arrays (no objects per entry): the sampler's and the cutter's caches. |
 | `EdgeCutter` | Bisection on triangle edges, shared by domain boundaries and two-sided jumps; the cut points' data; clipping a triangle into pieces and chords. |
-| `SurfaceBuilder` | The refinement that builds a `BezierSurface`: the split decision (surplus, local rate, residual, rough, corner rules, look-ahead veto), the metric's ruler per leaf, the output written as leaves are kept. Its state is typed per node (flags, a fan signature hash, rulers, output ranges); a split cell keeps a packed record for its leaf children only while they are leaves. |
-| `BezierSurface` | An `AbstractField`: a continuous surface of cubic Bézier triangles fitted to any field to a tolerance and a resolution (in a metric's units), `at()` without the field; `fromField`. `Serializable`. |
+| `SurfaceBuilder` | The refinement that builds a `BezierSurface`: the split decision (surplus, local rate, residual, rough, corner rules, look-ahead veto), the metric's ruler per leaf, the output written as leaves are kept (a record per leaf, packed into the v2 data at the end). Its state is typed per node (flags, a fan signature hash, rulers, output ranges); a split cell keeps a packed record for its leaf children only while they are leaves. |
+| `BezierSurface` | An `AbstractField`: a continuous surface of cubic Bézier triangles fitted to any field to a tolerance and a resolution (in a metric's units), `at()` without the field; `fromField`. `Serializable` (format v2: vertex data once per grid vertex in Float32 and a centre control per piece; fans implied by the tree, off-grid cut and jump points stored; about 12–18 bytes per patch). |
 | `TokenBucket` | A rate limiter. |
 | `InlineExecutor` | Runs tasks in-process; documents the executor interface. |
 
@@ -118,8 +118,10 @@ a scan), `contour_bands_node.mjs` (band masks against an independent field),
 (against plain differences of the transforms; its data round trip).
 
 The surface's tests are in `tests/core/`: `kd_mesh_node.mjs`, `field_sampler_node.mjs`
-(stencils exact on quartics), `edge_cutter_node.mjs`, `bezier_triangle_node.mjs` and
-`bezier_surface_golden_node.mjs` (digests of `at()` and the evaluations on synthetic
-fields, recorded from the prototype the port was checked bit-identical to); one
+(stencils exact on quartics), `edge_cutter_node.mjs`, `float_table_node.mjs`,
+`bezier_triangle_node.mjs` and `bezier_surface_golden_node.mjs` (digests of `at()` and
+the evaluations on synthetic fields: the evaluations are the prototype's the port was
+checked identical to, the values format v2's, checked against v1 within Float32
+rounding); one
 projection pair is `tests/geo/bezier_surface_projection_node.mjs`. The slow comparisons
 are prototypes (`tests/prototypes/bezier_surface_*.mjs`).

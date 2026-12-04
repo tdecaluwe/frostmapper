@@ -1,8 +1,10 @@
 // BezierSurface builds against recorded digests: per synthetic field and
 // tolerance, the evaluations and a digest of at() on a 129² grid of the
 // extent and 2,000 seeded random points (null kept apart from values). The
-// digests were recorded from the reference builder the port was checked
-// bit-identical to; any change to what the builder produces shows here.
+// evaluations are the reference builder's the port was checked identical
+// to; the values were recorded with format v2, checked against format v1
+// (the reference's) within Float32 rounding. Any change to what the builder
+// produces shows here.
 // UPDATE=1 records them anew (say why in the commit); BEZIER_MODULE runs
 // another implementation against them.
 import assert from 'node:assert/strict'

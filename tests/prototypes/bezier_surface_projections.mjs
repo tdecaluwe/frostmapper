@@ -70,7 +70,7 @@ for (const pair of pairs) {
   const t0 = performance.now()
   const surface = BezierSurface.fromField(field, {...options, metric: ContourVisibility.metric(field)})
   const ms = performance.now() - t0, st = surface.stats
-  console.log(`surface: ${ms.toFixed(0)} ms, ${st.evaluations} evaluations ${JSON.stringify(st.byKind)}, noise ${exp(st.noise)}, stepRatio ${exp(st.stepRatio)}${st.noiseLimited ? ' NOISE LIMITED' : ''}, unresolved ${st.unresolved}, cuts ${st.cuts}, patches ${st.patches}, passes ${st.passes}, maxDepth ${st.maxDepth}, vertices ${st.vertices}, nodes ${st.nodes}, ${st.byteLength} bytes`)
+  console.log(`surface: ${ms.toFixed(0)} ms, ${st.evaluations} evaluations ${JSON.stringify(st.byKind)}, noise ${exp(st.noise)}, stepRatio ${exp(st.stepRatio)}${st.noiseLimited ? ' NOISE LIMITED' : ''}, unresolved ${st.unresolved}, cuts ${st.cuts}, patches ${st.patches}, passes ${st.passes}, maxDepth ${st.maxDepth}, vertices ${st.vertices}, nodes ${st.nodes}, ${surface.dataByteLength} data bytes (${(surface.dataByteLength / st.patches).toFixed(1)} per patch; ${surface.byteLength} held)`)
 
   // Error at random points (fixed seed).
   let seed = 1

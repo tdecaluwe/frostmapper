@@ -1,5 +1,6 @@
 import {BezierTriangle} from './bezier_triangle.js'
 import {EdgeCutter} from './edge_cutter.js'
+import {FloatTable} from './float_table.js'
 import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
@@ -51,9 +52,10 @@ const LOOK_RATE = 1 / 8
 // wrong value is the worst outcome.
 const TRUST_RATE = LOOK_RATE
 const UNTRUSTED_MARGIN = 2
-// Output layout (Float32): per patch its three corners relative to its leaf
-// (in leaf sizes, so float32 keeps every depth exact), then 10 controls.
+// Parent records: per patch its three corners, then 10 controls.
 const STRIDE = 16
+// A fan triangle's kind in the output, unclipped (else its piece count: 0 none).
+const WHOLE = 255
 // Per-node flags.
 const UNRESOLVED = 1, STALE = 2
 
@@ -139,9 +141,9 @@ export class SurfaceBuilder {
   outFirst = growable(Uint32Array, 2 ** 28)
   outCount = growable(Uint32Array, 2 ** 28)
   nodeCapacity = 0
-  // The output pool: STRIDE floats per patch, written as leaves are kept.
+  // The output pool: a record per kept leaf (see #output()).
   pool = growable(Float32Array, 2 ** 31)
-  poolPatches = 0
+  poolLength = 0
 
   /**
    * @param field at(point) → number | null (may throw), extent, periodicX, visibility (kept)
@@ -189,13 +191,16 @@ export class SurfaceBuilder {
   }
 
   // A leaf's surface: patches [{P, c}], its data points [x, y, f] (per
-  // piece: its interior point, then its vertices) and its boundary as chords
-  // (ruler: the leaf's; guide: chords the boundary is near, the parent's).
+  // piece: its interior point, then its vertices), its boundary as chords
+  // (ruler: the leaf's; guide: chords the boundary is near, the parent's)
+  // and its fan's triangles [{T, D, pieces}] (the patches are their pieces'
+  // in order).
   surface(x, y, size, ruler, guide = null) {
-    const patches = [], points = [], chords = [], sampler = this.sampler
+    const patches = [], points = [], chords = [], triangles = [], sampler = this.sampler
     for (const T of this.fan(x, y, size)) {
       const D = T.map(p => sampler.vertex(p[0], p[1], size))
       const clipped = this.cutter.clip(T, D, size, ruler, guide)
+      triangles.push({T, D, pieces: clipped.pieces})
       chords.push(...clipped.chords)
       for (const piece of clipped.pieces) {
         const {c, f} = this.patch(piece), [l0, l1, l2] = INTERIOR, P = piece.P
@@ -205,7 +210,7 @@ export class SurfaceBuilder {
         for (let i = 0; i < 3; i++) points.push([P[i][0], P[i][1], piece.D[i][0]])
       }
     }
-    return {patches, points, chords}
+    return {patches, points, chords, triangles}
   }
 
   // The value of patches [{P, c}] at (x, y) (grid units), or NaN outside them.
@@ -664,20 +669,25 @@ export class SurfaceBuilder {
           return ++splits
         }
         this.signature[node] = signature
-        this.#output(node, x, y, size, this.own.patches)
+        this.#output(node, x, y, size, this.own)
         return false
       })
     }
     this.parents.clear()
     this.own = null
     // A jump check that changed vertex data after the leaves around it were
-    // kept: they are written again from the data as it ends up.
+    // kept: they are written again from the data as it ends up; so is a
+    // leaf whose fan changed after it was decided in the last pass.
     const steadied = sampler.steadied
     for (let i = 0; i < steadied.length; i += 2) this.#leavesAt(steadied[i], steadied[i + 1], node => { flags[node] |= STALE })
     let unresolved = 0, area = 0
     mesh.walk((node, x, y, size) => {
       if (!mesh.isLeaf(node)) return true
-      if (flags[node] & STALE) this.#output(node, x, y, size, this.surface(x, y, size, this.ruler(node, x, y, size)).patches)
+      const signature = this.#signature(this.fan(x, y, size))
+      if (flags[node] & STALE || signature !== this.signature[node]) {
+        this.signature[node] = signature
+        this.#output(node, x, y, size, this.surface(x, y, size, this.ruler(node, x, y, size)))
+      }
       if (flags[node] & UNRESOLVED) {
         unresolved++
         // Their area, in units² (each leaf's size squared).
@@ -726,58 +736,98 @@ export class SurfaceBuilder {
     if (this.periodicX && x === 0) walk(0, -N, 0, N)
   }
 
-  // A kept leaf's patches into the output pool (in its old place when they fit).
-  #output(node, x, y, size, patches) {
-    const n = patches.length
-    let first = this.outFirst[node]
-    if (this.outCount[node] < n || !this.outCount[node] && n) {
-      first = this.poolPatches
-      this.poolPatches += n
-      ensure(this.pool, STRIDE * this.poolPatches)
-    }
-    const out = this.pool
-    for (let i = 0; i < n; i++) {
-      const {P, c} = patches[i], o = STRIDE * (first + i)
-      for (let k = 0; k < 3; k++) {
-        out[o + 2 * k] = (P[k][0] - x) / size
-        out[o + 2 * k + 1] = (P[k][1] - y) / size
+  // A kept leaf's surface as a record in the output pool (in its old place
+  // when it fits), Float32 throughout: its fan's length, its piece count,
+  // its off-grid point count; per fan triangle its kind (WHOLE, else its
+  // piece count); per piece of a clipped triangle its corners (0…2:
+  // the triangle's, its vertex data; 3 + i: off-grid point i); per piece
+  // its centre control; per off-grid point its position relative to the
+  // leaf (in leaf sizes, as BezierSurface reads it) and data [f, ∂x, ∂y].
+  #output(node, x, y, size, {triangles, patches}) {
+    const record = [triangles.length, patches.length, 0], refs = [], off = [], offIndex = new Map()
+    for (const {T, D, pieces} of triangles) {
+      if (pieces.length === 1 && pieces[0].P === T && pieces[0].D === D) { record.push(WHOLE); continue }
+      if (pieces.length >= WHOLE) throw Error('SurfaceBuilder: too many pieces')
+      record.push(pieces.length)
+      for (const {P, D: PD} of pieces) for (let i = 0; i < 3; i++) {
+        const k = T.indexOf(P[i])
+        if (k >= 0 && PD[i] === D[k]) { refs.push(k); continue }
+        const point = [(P[i][0] - x) / size, (P[i][1] - y) / size, PD[i][0], PD[i][1], PD[i][2]], key = point.join()
+        let j = offIndex.get(key)
+        if (j === undefined) { offIndex.set(key, j = offIndex.size); off.push(...point) }
+        refs.push(3 + j)
       }
-      for (let k = 0; k < 10; k++) out[o + 6 + k] = c[k]
     }
+    if (offIndex.size > 65532) throw Error('SurfaceBuilder: too many off-grid points in a leaf')
+    record[2] = offIndex.size
+    record.push(...refs)
+    for (const {c} of patches) record.push(c[9])
+    record.push(...off)
+    const n = record.length
+    let first = this.outFirst[node]
+    if (this.outCount[node] < n) {
+      first = this.poolLength
+      this.poolLength += n
+      ensure(this.pool, this.poolLength)
+    }
+    this.pool.set(record, first)
     this.outFirst[node] = first
     this.outCount[node] = n
   }
 
-  // The surface's data: the tree, per leaf [first float, count] of its
-  // patches (the pool compacted in place, in leaf order; NaN controls on
-  // unresolved leaves).
+  // The surface's data (BezierSurface's, which see): the tree; the leaves'
+  // records in leaf order, their vertices' data once per grid point.
   #pack() {
-    const mesh = this.mesh, nodes = mesh.nodes, flags = this.flags, out = this.pool
-    let count = 0
-    for (let n = 0; n < nodes; n++) if (mesh.isLeaf(n) && this.outCount[n]) count++
-    const order = new Uint32Array(count)
-    count = 0
-    for (let n = 0; n < nodes; n++) if (mesh.isLeaf(n) && this.outCount[n]) order[count++] = n
-    order.sort((a, b) => this.outFirst[a] - this.outFirst[b])
-    const leaves = new Uint32Array(2 * nodes)
-    let at = 0
-    for (const n of order) {
-      const f = this.outFirst[n], c = this.outCount[n]
-      if (f !== at) out.copyWithin(STRIDE * at, STRIDE * f, STRIDE * (f + c))
-      if (flags[n] & UNRESOLVED) for (let i = at; i < at + c; i++) out.fill(NaN, STRIDE * i + 6, STRIDE * (i + 1))
-      leaves[2 * n] = STRIDE * at
-      leaves[2 * n + 1] = c
-      at += c
+    const mesh = this.mesh, flags = this.flags, pool = this.pool, sampler = this.sampler, vd = sampler.vd
+    const kinds = growable(Uint8Array, 2 ** 32), refs = growable(Uint16Array, 2 ** 31), points = growable(Float32Array, 2 ** 31)
+    const centres = growable(Float32Array, 2 ** 31), vertices = growable(Float32Array, 2 ** 31), index = new FloatTable()
+    let nk = 0, nr = 0, np = 0, nc = 0, nv = 0
+    const vertex = p => {
+      const k = sampler.key(p[0], p[1])
+      if (index.get(k) !== undefined) return
+      index.set(k, 0, nv)
+      const v = sampler.slot(p[0], p[1])
+      ensure(vertices, 3 * nv + 3)
+      vertices[3 * nv] = vd[3 * v]; vertices[3 * nv + 1] = vd[3 * v + 1]; vertices[3 * nv + 2] = vd[3 * v + 2]
+      nv++
     }
-    // The pool is the output, moved to a buffer of its length (no copy where
-    // the engine can avoid one), so it can be cloned and transferred.
-    const patches = new Float32Array(out.buffer.transferToFixedLength(4 * STRIDE * at))
+    mesh.walk((node, x, y, size) => {
+      if (!mesh.isLeaf(node)) return true
+      const fan = this.fan(x, y, size)
+      if (!this.outCount[node]) throw Error('SurfaceBuilder: a leaf was never kept')
+      let o = this.outFirst[node]
+      const length = pool[o], pieces = pool[o + 1], offCount = pool[o + 2]
+      if (length !== fan.length) throw Error('SurfaceBuilder: a leaf record does not match its fan')
+      o += 3
+      ensure(kinds, nk + length)
+      let r = o + length
+      for (const T of fan) {
+        const kind = pool[o++]
+        kinds[nk++] = kind
+        if (kind === WHOLE) { for (const p of T) vertex(p); continue }
+        ensure(refs, nr + 3 * kind)
+        for (let i = 0; i < 3 * kind; i++) {
+          const ref = pool[r++]
+          refs[nr++] = ref
+          if (ref < 3) vertex(T[ref])
+        }
+      }
+      ensure(centres, nc + pieces)
+      if (flags[node] & UNRESOLVED) centres.fill(NaN, nc, nc += pieces)
+      else for (let i = 0; i < pieces; i++) centres[nc++] = pool[r++]
+      if (flags[node] & UNRESOLVED) r += pieces
+      ensure(points, np + 5 * offCount)
+      for (let i = 0; i < 5 * offCount; i++) points[np++] = pool[r++]
+      return true
+    })
     this.pool = null
+    const fixed = (array, length) => new array.constructor(array.buffer.transferToFixedLength(length * array.BYTES_PER_ELEMENT))
     const stats = this.stats
-    stats.patches = at
+    stats.patches = nc
     return {
       extent: this.extent, periodicX: this.periodicX, visibility: this.field.visibility ?? null, tolerance: this.tolerance, resolution: this.resolution,
-      depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, nodes).map(c => c >>> 2), leaves, patches, stats,
+      depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, mesh.nodes),
+      vertices: fixed(vertices, 3 * nv), kinds: fixed(kinds, nk), refs: fixed(refs, nr), points: fixed(points, np), centres: fixed(centres, nc), stats,
     }
   }
 }

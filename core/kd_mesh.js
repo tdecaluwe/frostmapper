@@ -26,11 +26,13 @@ export class KdMesh {
    * @param N, periodicX the grid
    * @param maxNodes node capacity (CapacityError beyond it; below 2^30)
    * @param initialNodes the capacity allocated at first; doubled as needed up to maxNodes
+   * @param children an existing tree's (its nodes all used; maxNodes defaults to their count)
    */
-  constructor({N, periodicX = false, maxNodes, initialNodes = maxNodes}) {
+  constructor({N, periodicX = false, children = null, maxNodes = children?.length, initialNodes = maxNodes}) {
     if (!(maxNodes <= 2 ** 30)) throw Error('KdMesh: maxNodes must be below 2^30')
     Object.assign(this, {N, periodicX, maxNodes})
-    this.children = new Uint32Array(Math.min(initialNodes, maxNodes))
+    this.children = children ?? new Uint32Array(Math.min(initialNodes, maxNodes))
+    if (children) this.nodes = children.length
   }
 
   get byteLength() {

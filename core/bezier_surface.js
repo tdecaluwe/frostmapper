@@ -1,11 +1,13 @@
 import {AbstractField} from './abstract_field.js'
-import {BezierTriangle} from './bezier_triangle.js'
+import {FloatTable} from './float_table.js'
+import {KdMesh} from './kd_mesh.js'
 import {SurfaceBuilder} from './surface_builder.js'
 
 const finite = Number.isFinite
-// Patch layout (Float32): the three corners relative to their leaf (in leaf
-// sizes, so float32 keeps every depth exact), then the 10 control points.
-const STRIDE = 16
+// A fan triangle's kind: unclipped (else its piece count, 0: none).
+const WHOLE = 255
+// Words per piece at run time (see #decode()).
+const PIECE = 10
 
 /**
  * A scalar field as a continuous surface of cubic Bézier triangles
@@ -23,27 +25,41 @@ const STRIDE = 16
  *   (ContourVisibility.metric(field)); a plain field's default sees the
  *   extent PLAIN_PIXELS long along each axis.
  *
- * The surface: each leaf of a conforming tree is fanned from its centre
- * through its corners and those of finer neighbours (across a periodic seam
- * too). A vertex carries the field's value and gradient; a triangle's edges
- * are the Hermite cubics between its vertices (so the surface is continuous
- * everywhere, but across a jump's chords), its centre goes through the
- * field at one interior point (so it is exact for cubics). Where the field is
- * undefined the surface is too (triangles are clipped at the domain's
- * boundary); unresolved leaves (a singular point, a jump not followed,
- * noise beyond tolerance) are undefined.
+ * The surface: each leaf of a conforming tree (KdMesh) is fanned from its
+ * centre through its corners and those of finer neighbours (across a
+ * periodic seam too). A vertex carries the field's value and gradient; a
+ * triangle's edges are the Hermite cubics between its vertices (so the
+ * surface is continuous everywhere, but across a jump's chords), its centre
+ * goes through the field at one interior point (so it is exact for cubics).
+ * Where the field is undefined the surface is too (triangles are clipped at
+ * the domain's boundary); unresolved leaves (a singular point, a jump not
+ * followed, noise beyond tolerance) are undefined.
  *
- * Data (v1): extent, periodicX, tolerance, resolution, depth (the grid is
- * 2^depth per axis), children (per node its first child, 0 for a leaf;
- * children SW, SE, NW, NE), leaves (per node [offset in floats, count] of its
- * patches), patches (Float32Array, STRIDE floats each: the corners relative
- * to the leaf in leaf sizes, then the 10 controls; NaN controls: unresolved)
- * and stats (diagnostics, not part of the format).
+ * Data (v2): extent, periodicX, tolerance, resolution, depth (the grid is
+ * 2^depth per axis), children (KdMesh's encoding), and, the leaves taken in
+ * KdMesh.walk() order and each leaf's fan in its order (from the centre,
+ * sides bottom, right, top, left, counter-clockwise; the fan is the tree's,
+ * not stored):
+ * - kinds (Uint8Array): per fan triangle, 255 for the whole triangle, else
+ *   the number of pieces it is clipped into (0: none, undefined);
+ * - refs (Uint16Array): per piece of a clipped triangle its corners: 0…2 the
+ *   triangle's own, 3 + i the leaf's off-grid point i (numbered in order of
+ *   first use, consecutively over the leaves);
+ * - points (Float32Array): per off-grid point (a cut at the domain's
+ *   boundary or a jump: one per side) its position relative to the leaf in
+ *   leaf sizes, and its data f, ∂x, ∂y;
+ * - vertices (Float32Array): per grid vertex, numbered in order of first
+ *   use (a whole triangle's corners, a piece's grid corners; x wraps when
+ *   periodic), its data f, ∂x, ∂y (per grid unit);
+ * - centres (Float32Array): per piece (a whole triangle is one) its centre
+ *   control point b111; NaN on an unresolved leaf's;
+ * and stats (diagnostics, not part of the format). A piece's other control
+ * points are its corners' Hermite data (BezierTriangle.controls()).
  */
 export class BezierSurface extends AbstractField {
   static MODULE = import.meta.url
   static TYPE = 'bezier-surface'
-  static VERSION = 1
+  static VERSION = 2
 
   /**
    * @param field an AbstractField, or an object with at(p) → number | null,
@@ -59,20 +75,83 @@ export class BezierSurface extends AbstractField {
   }
 
   /** From the packed data (see serialize()). */
-  constructor({extent, periodicX = false, visibility = null, tolerance, resolution, depth, children, leaves, patches, stats = {}}) {
+  constructor({extent, periodicX = false, visibility = null, tolerance, resolution, depth, children, vertices, kinds, refs, points, centres, stats = {}}) {
     super()
     Object.assign(this, {extent: [...extent], periodicX, visibility, tolerance, resolution, stats})
     this.N = 2 ** depth
-    this.children = children
-    this.leaves = leaves
-    this.patches = patches
-    this.#l = [0, 0, 0]
+    Object.assign(this, {children, vertices, kinds, refs, points, centres})
+    this.#decode()
   }
 
-  #l
+  // What at() reads, from the data: per node its pieces [first, count]; per
+  // piece (PIECE words, one cache line or so) its corners relative to the
+  // leaf (in leaf sizes: Float32 holds them exactly), its centre control,
+  // and its corners' data offsets (Int32: ≥ 0 in vertices, else −1 − the
+  // offset in points).
+  #decode() {
+    const N = this.N, periodic = this.periodicX, mesh = new KdMesh({N, periodicX: periodic, children: this.children})
+    const {kinds, refs, points} = this, pieces = this.centres.length
+    const leafPieces = new Uint32Array(2 * mesh.nodes), corners = new Float32Array(PIECE * pieces), data = new Int32Array(corners.buffer)
+    const vertexIndex = new FloatTable()
+    let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0
+    // A grid corner's vertex (numbered at first use): its data's offset.
+    const vertex = p => {
+      const key = p[1] * (N + 1) + (periodic ? ((p[0] % N) + N) % N : p[0])
+      let v = vertexIndex.get(key)
+      if (v === undefined) vertexIndex.set(key, 0, v = vertexCount++)
+      return 3 * v
+    }
+    mesh.walk((node, x, y, size) => {
+      if (!mesh.isLeaf(node)) return true
+      const c = [x + size / 2, y + size / 2]
+      let used = 0
+      const grid = (i, p) => {
+        corners[PIECE * piece + 2 * i] = (p[0] - x) / size
+        corners[PIECE * piece + 2 * i + 1] = (p[1] - y) / size
+        data[PIECE * piece + 7 + i] = vertex(p)
+      }
+      leafPieces[2 * node] = piece
+      for (let side = 0; side < 4; side++) {
+        const edge = mesh.gridEdgePoints(x, y, size, side)
+        for (let j = 0; j + 1 < edge.length; j++) {
+          const T = [c, edge[j], edge[j + 1]], kind = kinds[nk++]
+          if (kind === WHOLE) {
+            for (let i = 0; i < 3; i++) grid(i, T[i])
+            piece++
+            continue
+          }
+          for (let k = 0; k < kind; k++, piece++) for (let i = 0; i < 3; i++) {
+            const ref = refs[nr++]
+            if (ref < 3) { grid(i, T[ref]); continue }
+            const o = 5 * (off + ref - 3)
+            corners[PIECE * piece + 2 * i] = points[o]
+            corners[PIECE * piece + 2 * i + 1] = points[o + 1]
+            data[PIECE * piece + 7 + i] = -1 - (o + 2)
+            used = Math.max(used, ref - 2)
+          }
+        }
+      }
+      leafPieces[2 * node + 1] = piece - leafPieces[2 * node]
+      off += used
+      return true
+    })
+    if (nk !== kinds.length || nr !== refs.length || piece !== pieces || 5 * off !== points.length || 3 * vertexCount !== this.vertices.length) {
+      throw Error('BezierSurface: data inconsistent with its tree')
+    }
+    for (let i = 0; i < pieces; i++) corners[PIECE * i + 6] = this.centres[i]
+    this.leafPieces = leafPieces
+    this.pieces = corners
+    this.pieceData = data
+  }
 
+  /** The bytes of the data (what serialize() gives). */
+  get dataByteLength() {
+    return this.children.byteLength + this.vertices.byteLength + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength
+  }
+
+  /** The bytes held: the data and what at() reads. */
   get byteLength() {
-    return this.children.byteLength + this.leaves.byteLength + this.patches.byteLength
+    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength
   }
 
   /** The value at a plane point, or null where the surface is undefined. */
@@ -87,26 +166,42 @@ export class BezierSurface extends AbstractField {
     if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null
     const children = this.children, N = this.N
     const gx = Math.min(u * N, N * (1 - 2 ** -52)), gy = Math.min(v * N, N * (1 - 2 ** -52))
-    let node = 0, x = 0, y = 0, size = N
-    while (children[node]) {
+    let node = 0, x = 0, y = 0, size = N, c
+    while ((c = children[node])) {
       size /= 2
       const ix = gx >= x + size ? 1 : 0, iy = gy >= y + size ? 1 : 0
-      node = children[node] + ix + 2 * iy
+      node = (c >>> 2) + ix + 2 * iy
       x += ix * size
       y += iy * size
     }
-    const p = this.patches, lx = (gx - x) / size, ly = (gy - y) / size, l = this.#l
-    for (let i = this.leaves[2 * node], end = i + this.leaves[2 * node + 1] * STRIDE; i < end; i += STRIDE) {
-      BezierTriangle.barycentric(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5], lx, ly, l)
-      if (!(l[0] >= -1e-6 && l[1] >= -1e-6 && l[2] >= -1e-6)) continue
-      return finite(p[i + 6]) ? BezierTriangle.evaluate(p, l[0], l[1], l[2], i + 6) : null
+    const p = this.pieces, data = this.pieceData, lx = (gx - x) / size, ly = (gy - y) / size
+    for (let i = this.leafPieces[2 * node], end = i + this.leafPieces[2 * node + 1]; i < end; i++) {
+      // Barycentric coordinates (as BezierTriangle.barycentric()).
+      const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
+      const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+      const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
+      if (!(l0 >= -1e-6 && l1 >= -1e-6 && l2 >= -1e-6)) continue
+      const centre = p[o + 6]
+      if (!finite(centre)) return null
+      // The controls of BezierTriangle.controls() from the corners' data,
+      // the centre's given.
+      const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertices, q = this.points
+      const A = da >= 0 ? v : q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? v : q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? v : q, c = dc >= 0 ? dc : -1 - dc
+      const ex = (x1 - x0) * size, ey = (y1 - y0) * size, fx = (x2 - x0) * size, fy = (y2 - y0) * size, gx2 = (x2 - x1) * size, gy2 = (y2 - y1) * size
+      const f0 = A[a], f1 = B[b], f2 = C[c]
+      const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
+      const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx2 + B[b + 2] * gy2) / 3
+      const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx2 + C[c + 2] * gy2) / 3
+      return f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
+        + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
+        + 6 * centre * l0 * l1 * l2
     }
     return null
   }
 
   serialize() {
-    const {extent, periodicX, tolerance, resolution, children, leaves, patches, stats} = this
-    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, leaves, patches, stats}
+    const {extent, periodicX, tolerance, resolution, children, vertices, kinds, refs, points, centres, stats} = this
+    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, kinds, refs, points, centres, stats}
   }
 
   /** The visibility (functions) is not data: pass it again, if wanted. */
