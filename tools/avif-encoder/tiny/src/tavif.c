@@ -1,0 +1,223 @@
+// Single-purpose AVIF still-image encoder for 256x256 map tiles: the hand-written AV1 intra encoder
+// (av1.c) produces the payloads, the HEIF/AVIF container is written here (ISO/IEC 23008-12, AVIF v1.1).
+// SPDX-License-Identifier: BSD-2-Clause
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "av1.h"
+
+typedef struct { uint8_t *d; size_t n, cap; int err; } buf;
+
+static void put(buf *b, const void *src, size_t n) {
+  if (b->err) return;
+  if (b->n + n > b->cap) {
+    size_t cap = b->cap ? b->cap * 2 : 4096;
+    while (cap < b->n + n) cap *= 2;
+    uint8_t *d = realloc(b->d, cap);
+    if (!d) { b->err = 1; return; }
+    b->d = d; b->cap = cap;
+  }
+  memcpy(b->d + b->n, src, n);
+  b->n += n;
+}
+static void u8(buf *b, unsigned v) { uint8_t c = (uint8_t)v; put(b, &c, 1); }
+static void u16(buf *b, unsigned v) { u8(b, v >> 8); u8(b, v); }
+static void u32(buf *b, uint32_t v) { u16(b, v >> 16); u16(b, v & 0xffff); }
+static void cc(buf *b, const char *t) { put(b, t, 4); }
+static size_t box(buf *b, const char *type) { size_t at = b->n; u32(b, 0); cc(b, type); return at; }
+static size_t fullbox(buf *b, const char *type, int version, uint32_t flags) {
+  size_t at = box(b, type); u32(b, ((uint32_t)version << 24) | flags); return at;
+}
+static void end(buf *b, size_t at) {
+  if (b->err) return;
+  uint32_t n = (uint32_t)(b->n - at);
+  b->d[at] = n >> 24; b->d[at + 1] = n >> 16; b->d[at + 2] = n >> 8; b->d[at + 3] = n;
+}
+static void patch32(buf *b, size_t at, uint32_t v) {
+  if (b->err) return;
+  b->d[at] = v >> 24; b->d[at + 1] = v >> 16; b->d[at + 2] = v >> 8; b->d[at + 3] = v;
+}
+
+
+typedef struct { buf data; int profile, level, tier; } av1_payload;
+
+// Gives fully transparent pixels the colour of the nearest visible pixel in
+// their row (else the nearest filled row), so the hidden area codes almost
+// for free and does not ring into visible edge pixels.
+static void fill_transparent(uint8_t *rgb, const uint8_t *rgba, int w, int h) {
+  int *row_ok = calloc(h, sizeof *row_ok);
+  for (int y = 0; y < h; y++) {
+    const uint8_t *s = rgba + 4 * w * y;
+    uint8_t *d = rgb + 3 * w * y;
+    int first = -1;
+    for (int x = 0; x < w; x++) if (s[4 * x + 3]) { first = x; break; }
+    if (first < 0) continue;
+    row_ok[y] = 1;
+    const uint8_t *last = s + 4 * first;
+    for (int x = 0; x < w; x++) {
+      if (s[4 * x + 3]) last = s + 4 * x;
+      d[3 * x] = last[0]; d[3 * x + 1] = last[1]; d[3 * x + 2] = last[2];
+    }
+  }
+  int any = 0;
+  for (int y = 0; y < h; y++) any |= row_ok[y];
+  for (int y = 0; y < h; y++) {
+    if (row_ok[y]) continue;
+    int src = -1;
+    for (int k = 1; k < h && src < 0; k++) {
+      if (y - k >= 0 && row_ok[y - k]) src = y - k;
+      else if (y + k < h && row_ok[y + k]) src = y + k;
+    }
+    if (src >= 0 && any) memcpy(rgb + 3 * w * y, rgb + 3 * w * src, 3 * w);
+    else memset(rgb + 3 * w * y, 255, 3 * w);
+  }
+  free(row_ok);
+}
+
+static void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
+  size_t at = box(b, "av1C");
+  u8(b, 0x81); // marker + version 1
+  u8(b, (a->profile << 5) | a->level);
+  // tier, high_bitdepth, twelve_bit, monochrome, subsampling_x, subsampling_y, chroma_sample_position(2)
+  int ss = mono ? 1 : subsample;
+  u8(b, (a->tier << 7) | (mono << 4) | (ss << 3) | (ss << 2));
+  u8(b, 0); // no initial_presentation_delay
+  // configOBUs left empty, as libavif does: the sequence header is in the item data.
+  end(b, at);
+}
+
+static void write_ispe(buf *b, int w, int h) {
+  size_t at = fullbox(b, "ispe", 0, 0); u32(b, w); u32(b, h); end(b, at);
+}
+static void write_pixi(buf *b, int channels) {
+  size_t at = fullbox(b, "pixi", 0, 0); u8(b, channels);
+  for (int i = 0; i < channels; i++) u8(b, 8);
+  end(b, at);
+}
+
+static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1_payload *alpha,
+                       int matrix, int subsample) {
+  size_t at;
+  // ftyp
+  at = box(f, "ftyp");
+  cc(f, "avif"); u32(f, 0);
+  cc(f, "avif"); cc(f, "mif1"); cc(f, "miaf");
+  if (color->profile == 0 && (!alpha || alpha->profile == 0)) cc(f, "MA1B");
+  else if (color->profile <= 1 && (!alpha || alpha->profile <= 1)) cc(f, "MA1A");
+  end(f, at);
+
+  size_t meta = fullbox(f, "meta", 0, 0);
+  at = fullbox(f, "hdlr", 0, 0);
+  u32(f, 0); cc(f, "pict"); u32(f, 0); u32(f, 0); u32(f, 0); u8(f, 0);
+  end(f, at);
+  at = fullbox(f, "pitm", 0, 0); u16(f, 1); end(f, at);
+
+  int items = alpha ? 2 : 1;
+  size_t offsets[2];
+  at = fullbox(f, "iloc", 0, 0);
+  u8(f, (4 << 4) | 4); // offset_size 4, length_size 4
+  u8(f, 0);            // base_offset_size 0, reserved
+  u16(f, items);
+  for (int i = 0; i < items; i++) {
+    const av1_payload *a = i ? alpha : color;
+    u16(f, i + 1); u16(f, 0); u16(f, 1);
+    offsets[i] = f->n; u32(f, 0); u32(f, (uint32_t)a->data.n);
+  }
+  end(f, at);
+
+  at = fullbox(f, "iinf", 0, 0);
+  u16(f, items);
+  for (int i = 0; i < items; i++) {
+    size_t e = fullbox(f, "infe", 2, 0);
+    u16(f, i + 1); u16(f, 0); cc(f, "av01"); u8(f, 0);
+    end(f, e);
+  }
+  end(f, at);
+
+  if (alpha) {
+    at = fullbox(f, "iref", 0, 0);
+    size_t r = box(f, "auxl"); u16(f, 2); u16(f, 1); u16(f, 1); end(f, r);
+    end(f, at);
+  }
+
+  size_t iprp = box(f, "iprp");
+  size_t ipco = box(f, "ipco");
+  // 1 ispe, 2 pixi(3), 3 av1C(color), 4 colr, [5 pixi(1), 6 av1C(alpha), 7 auxC]
+  write_ispe(f, w, h);
+  write_pixi(f, 3);
+  write_av1c(f, color, 0, subsample);
+  at = box(f, "colr"); cc(f, "nclx");
+  u16(f, 1); u16(f, 13); u16(f, matrix); u8(f, 0x80);
+  end(f, at);
+  if (alpha) {
+    write_pixi(f, 1);
+    write_av1c(f, alpha, 1, 1);
+    at = fullbox(f, "auxC", 0, 0);
+    static const char urn[] = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
+    put(f, urn, sizeof urn); // including NUL
+    end(f, at);
+  }
+  end(f, ipco);
+  at = fullbox(f, "ipma", 0, 0);
+  u32(f, items);
+  u16(f, 1); u8(f, 4); u8(f, 1); u8(f, 2); u8(f, 0x80 | 3); u8(f, 4);
+  if (alpha) { u16(f, 2); u8(f, 4); u8(f, 1); u8(f, 5); u8(f, 0x80 | 6); u8(f, 7); }
+  end(f, at);
+  end(f, iprp);
+  end(f, meta);
+
+  at = box(f, "mdat");
+  for (int i = 0; i < items; i++) {
+    const av1_payload *a = i ? alpha : color;
+    patch32(f, offsets[i], (uint32_t)f->n);
+    put(f, a->data.d, a->data.n);
+  }
+  end(f, at);
+  return f->err ? -1 : (long)f->n;
+}
+
+
+static uint8_t *g_out;
+void tavif_free(void) { free(g_out); g_out = NULL; }
+
+// RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha is lossless. Returns size, < 0 on error.
+long tavif_encode(const uint8_t *rgba, int w, int h, int quality, uint8_t **out) {
+  tavif_free();
+  if (w != 256 || h != 256 || !rgba) return -1;
+  size_t np = (size_t)w * h;
+  int opaque = 1;
+  for (size_t i = 0; i < np; i++) if (rgba[4 * i + 3] != 255) { opaque = 0; break; }
+  uint8_t *rgb = malloc(np * 3);
+  if (!rgb) return -1;
+  uint8_t *rgba2 = malloc(np * 4);
+  if (!rgba2) { free(rgb); return -1; }
+  if (opaque) memcpy(rgba2, rgba, np * 4);
+  else {
+    fill_transparent(rgb, rgba, w, h);
+    for (size_t i = 0; i < np; i++) { const uint8_t *s = rgba[4 * i + 3] ? rgba + 4 * i : rgb + 3 * i; memcpy(rgba2 + 4 * i, s, 3); rgba2[4 * i + 3] = 255; }
+  }
+  free(rgb);
+  long result = -1;
+  av1_payload color = {0}, alpha = {0};
+  uint8_t *obus = 0; long n = tiny_encode_rgba(rgba2, quality, &obus);
+  free(rgba2);
+  if (n <= 0) goto done;
+  put(&color.data, obus, n); free(obus);
+  color.profile = 1; color.level = 0; color.tier = 0;
+  if (!opaque) {
+    uint8_t *pl = tiny_plane(0);
+    for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
+    n = tiny_encode(1, 100, &obus);
+    if (n <= 0) goto done;
+    put(&alpha.data, obus, n); free(obus);
+    alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
+  }
+  buf f = {0};
+  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, 6, 0);
+  if (result < 0) { free(f.d); goto done; }
+  g_out = f.d; *out = g_out;
+done:
+  free(color.data.d); free(alpha.data.d);
+  return result;
+}

@@ -1407,6 +1407,7 @@ long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out) {
   }
   return tiny_encode_planes(quality, out);
 }
+#ifdef TINY_DEV
 #include <stdio.h>
 void tiny_dump_recon(const char *path) {
   FILE *f = fopen(path, "wb");
@@ -1414,3 +1415,4 @@ void tiny_dump_recon(const char *path) {
   fclose(f);
 }
 void tiny_print_gains(void) { for (int t = 0; t < 4; t++) printf("n=%d gain_dct=%f gain_id=%f\n", 4 << t, gain_dct[t], gain_id[t]); printf("dcq=%d acq=%d lambda=%f qidx=%d\n", E.dcq, E.acq, E.lambda, E.qidx); }
+#endif
