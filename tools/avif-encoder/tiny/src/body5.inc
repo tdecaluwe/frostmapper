@@ -69,7 +69,7 @@ static float decide(int x, int y, int lvl) {
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
     const float *w = g_photo ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < (g_photo ? g_smp : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if (sc < (g_photo ? g_smp : g_lowcol ? g_sml : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   if (!E.lossless && !g_photo && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
@@ -281,6 +281,6 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  2 = fast: same with a looser stop (sp 40). Photo tiles are barely affected (the early stop is for palette-style maps only).
 //  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
 void tiny_effort(int e) {
-  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0;
-  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
+  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
+  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }

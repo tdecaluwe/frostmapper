@@ -183,7 +183,7 @@ static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (dec
 static int g_pxm = 0;
 static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
 static int g_slog;   // dev: log split decisions
-static int g_sm = 0; static float g_smt = -1.85f, g_smp = -99;   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
+static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
 static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
 static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are not yet decodable)
@@ -192,7 +192,7 @@ static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0};
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
 #endif
@@ -1929,7 +1929,7 @@ static float decide(int x, int y, int lvl) {
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
     const float *w = g_photo ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < (g_photo ? g_smp : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if (sc < (g_photo ? g_smp : g_lowcol ? g_sml : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   if (!E.lossless && !g_photo && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
@@ -2141,8 +2141,8 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  2 = fast: same with a looser stop (sp 40). Photo tiles are barely affected (the early stop is for palette-style maps only).
 //  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
 void tiny_effort(int e) {
-  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0;
-  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
+  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
+  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }
 
 // ================================================================ public API
