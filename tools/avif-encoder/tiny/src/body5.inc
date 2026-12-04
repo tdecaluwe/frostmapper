@@ -283,6 +283,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     init_costs();
     init_transforms();
     init_iscan();
+    init_eob_index();
     tables_ready = 1;
 #ifdef TINY_STATS
     memcpy(tiny_wk, wk0, sizeof wk0);

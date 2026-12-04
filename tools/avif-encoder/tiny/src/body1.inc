@@ -171,9 +171,44 @@ static inline v4i vclamp(v4i v, int lo, int hi) {
   m = v > h; return (h & m) | (v & ~m);
 }
 
+// The common 4x4 DCT uses a single four-lane group in each pass and
+// has no intermediate shift. Keep it out of the generic transform loops.
+static void inv_dct4_add(const int32_t *coef, uint8_t *dst, int stride) {
+  v4i input[4], horizontal[4], vertical[4];
+  for (int i = 0; i < 4; i++) input[i] = vclamp(*(const v4iu *)(coef + 4 * i), -32768, 32767);
+  v_idct4(input, horizontal);
+  v4i a = horizontal[0], b = horizontal[1], c = horizontal[2], d = horizontal[3];
+  v4i ab0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), ab1 = __builtin_shufflevector(a, b, 2, 6, 3, 7);
+  v4i cd0 = __builtin_shufflevector(c, d, 0, 4, 1, 5), cd1 = __builtin_shufflevector(c, d, 2, 6, 3, 7);
+  input[0] = vclamp(__builtin_shufflevector(ab0, cd0, 0, 1, 4, 5), -32768, 32767);
+  input[1] = vclamp(__builtin_shufflevector(ab0, cd0, 2, 3, 6, 7), -32768, 32767);
+  input[2] = vclamp(__builtin_shufflevector(ab1, cd1, 0, 1, 4, 5), -32768, 32767);
+  input[3] = vclamp(__builtin_shufflevector(ab1, cd1, 2, 3, 6, 7), -32768, 32767);
+  v_idct4(input, vertical);
+  for (int r = 0; r < 4; r++) {
+    uint8_t *row = dst + r * stride;
+#ifdef __wasm_simd128__
+    v128_t px = wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(row)));
+    v128_t values = wasm_i32x4_add(px, (vertical[r] + 8) >> 4);
+    v128_t narrow = wasm_i16x8_narrow_i32x4(values, values);
+    wasm_v128_store32_lane(row, wasm_u8x16_narrow_i16x8(narrow, narrow), 0);
+#else
+    v4b px;
+    memcpy(&px, row, 4);
+    v4i values = vclamp(__builtin_convertvector(px, v4i) + ((vertical[r] + 8) >> 4), 0, 255);
+    px = __builtin_convertvector(values, v4b);
+    memcpy(row, &px, 4);
+#endif
+  }
+}
+
 // Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
 static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
   WK(itx_px, n * n);
+  if (lg == 2 && type == TX_DCT) {
+    inv_dct4_add(coef, dst, ds);
+    return;
+  }
   v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
   int tl = lg - 2, ng = n >> 2;
   vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;

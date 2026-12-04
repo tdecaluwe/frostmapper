@@ -61,8 +61,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     lev[0] = (int16_t)(c0 < 0 ? -l : l);
     float d = a - l * qdc; qe = d * d;
   }
-  // Pass 1 (explicitly vectorised, no sequential dependence): levels, squared errors, last non-zero scan position.
-  static float d2[32 * 32];
+  // Compute levels and squared errors in vector lanes. Accumulate errors in coefficient order to keep the exact rounding.
   const uint16_t *isc = iscan_tab[t];
   int nn = n * n, em = lev[0] ? 1 : 0;
   {
@@ -80,7 +79,8 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
       v4s ls = __builtin_convertvector(lv, v4s);
       int16_t keep = lev[0]; *(v4s *)lev = ls; lev[0] = keep;
       v4 d = a - __builtin_convertvector(l, v4) * vqac;
-      *(v4f_u *)d2 = d * d;
+      v4 error = d * d;
+      qe += error[1]; qe += error[2]; qe += error[3];
       v4i m = (__builtin_convertvector(*(const v4us *)isc, v4i) + one) & (l != 0);
       m[0] = 0;                                         // DC was handled above
       vem = m;
@@ -91,15 +91,14 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
       v4i lv = (l ^ sg) - sg;
       *(v4s *)(lev + pos) = __builtin_convertvector(lv, v4s);
       v4 d = a - __builtin_convertvector(l, v4) * vqac;
-      *(v4f_u *)(d2 + pos) = d * d;
+      v4 error = d * d;
+      qe += error[0]; qe += error[1]; qe += error[2]; qe += error[3];
       v4i m = (__builtin_convertvector(*(const v4us *)(isc + pos), v4i) + one) & (l != 0);
       v4i gt = m > vem;
       vem = (m & gt) | (vem & ~gt);
     }
     for (int i = 0; i < 4; i++) em = vem[i] > em ? vem[i] : em;
   }
-  // Pass 2: the error sum keeps the original sequential order (bit-exact)
-  for (int pos = 1; pos < nn; pos++) qe += d2[pos];
   q_err = qe;
   eob = em;
   return eob;
@@ -110,7 +109,17 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
 // are final), then moves the end of block back over up to P.rqe non-zero levels where that pays. lam: coefficient-domain squared error
 // per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
 static int q_rate;
-static int eob_tab[4][2][12][2];              // eob_cost by (lg - 2, plane type, eob token, first extra bit); CDFs of the superblock
+static int eob_tab[4][2][24];
+static uint8_t eob_index[1025];
+
+static void init_eob_index(void) {
+  for (int e = 1; e <= 1024; e++) {
+    int token = e < 3 ? e : 33 - __builtin_clz(e - 1);
+    int bits = eob_bits[token];
+    int extra = bits ? ((e - eob_start[token]) >> (bits - 1)) & 1 : 0;
+    eob_index[e] = (uint8_t)(2 * token + extra);
+  }
+}
 // The write pass adapts CDFs after the superblock decision. Cache the
 // decision costs lazily for each transform size and plane type.
 typedef struct {
@@ -136,11 +145,10 @@ static const rdoq_costs *rdoq_cost_table(int t, int pt) {
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
   for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
-    eob_tab[t][pt][k][b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
+    eob_tab[t][pt][2 * k + b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
 }
 static inline int eob_c(int t, int pt, int e) {
-  int k = e < 3 ? e : 33 - __builtin_clz(e - 1), nb = eob_bits[k];
-  return eob_tab[t][pt][k][nb ? (e - eob_start[k]) >> (nb - 1) & 1 : 0];
+  return eob_tab[t][pt][eob_index[e]];
 }
 static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
@@ -151,8 +159,9 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   CoefCtx *cc = &E.cc;
   const rdoq_costs *costs = rdoq_cost_table(t, pt);
   cdf_t (*br)[5] = cc->br[t][pt];
-  int rate[1024], rb[1024], tot = 0;          // per scan position: rate as a non-last coefficient, of which the base symbol
-  float dz[1024], qe = q_err;                 // (non-zero levels) distortion added by zeroing it
+  int tot = 0, best_eob = eob, ec0 = eob_c(t, pt, eob), br_ = 0;
+  int tail_rate = 0, tail_nz = 0, test_tail = 0;
+  float qe = q_err, tail_dist = 0, best = 0, bd = 0;
   for (int c = eob - 1; c >= 0; c--) {
     int pos = scan[c], l = abs(lev[pos]), last = c == eob - 1;
     const uint16_t *q = lvq + ixt[c];
@@ -162,31 +171,41 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
       int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
       bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0];
     }
-    if (!l) { tot += rate[c] = bc[0]; continue; }
+    int extend_tail = c > 0 && tail_nz < P.rqe;
+    if (!l) {
+      tot += bc[0];
+      if (extend_tail) tail_rate += bc[0];
+      test_tail = extend_tail;
+      continue;
+    }
     const cdf_t *brc = l > 2 ? br[br_mag(q, S_) + brt[c]] : 0;
-    float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);   // dd: distortion added by l - 1
+    float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);
     int b1 = bc[(l > 3 ? 3 : l) - last], r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
-    if (l > last && (l < 3 || dd < lam * 2048)) {   // candidate l - 1 (not 0 for the last one: see the eob pass); >= 8 bits saved is implausible
+    if (l > last && (l < 3 || dd < lam * 2048)) {
       int k = l - 1, b = k < 3 ? bc[k - last] : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
       if (dd + lam * (r - r1) < 0) { qe += dd; e1 += st; r1 = r; b1 = b; l = k; lev[pos] = (int16_t)(lev[pos] < 0 ? -k : k); }
     }
-    tot += rate[c] = r1; rb[c] = b1; dz[c] = a * a - e1 * e1;
-    if (l) lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+    tot += r1;
+    if (l) {
+      lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+      // The coefficients after c have already been optimized. Test c as
+      // the new last coefficient before adding it to the removable tail.
+      if (test_tail) {
+        int end = c + 1;
+        int ctx = c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3;
+        int dr = eob_c(t, pt, end) - ec0 - tail_rate + costs->last[ctx][(l > 3 ? 3 : l) - 1] - b1;
+        float J = tail_dist + lam * dr;
+        if (J < best) { best = J; best_eob = end; bd = tail_dist; br_ = dr; }
+      }
+      if (extend_tail) { tail_dist += a * a - e1 * e1; tail_nz++; }
+    }
+    if (extend_tail) tail_rate += r1;
+    test_tail = extend_tail;
   }
-  for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
-  // end of block: new eob e (last coefficient e - 1, coded with its eob context instead of the base one), dropping positions >= e
-  int e0 = eob, ec0 = eob_c(t, pt, eob), acc_r = 0, br_ = 0, nz = 0;
-  float acc_d = 0, best = 0, bd = 0;
-  for (int e = e0 - 1; e >= 1 && nz < P.rqe; e--) {
-    acc_r += rate[e];
-    if (lev[scan[e]]) { acc_d += dz[e]; nz++; }
-    int c = e - 1, l = abs(lev[scan[c]]);
-    if (!l) continue;
-    int dr = eob_c(t, pt, e) - ec0 - acc_r + costs->last[c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3][(l > 3 ? 3 : l) - 1] - rb[c];
-    float J = acc_d + lam * dr;
-    if (J < best) { best = J; eob = e; bd = acc_d; br_ = dr; }
-  }
-  for (int c = eob; c < e0; c++) lev[scan[c]] = 0;
+  if (eob > nn / 4) memset(lvq, 0, (size_t)S_ * S_ * sizeof(*lvq));
+  else for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  for (int c = best_eob; c < eob; c++) lev[scan[c]] = 0;
+  eob = best_eob;
   q_err = qe + bd; q_rate = tot + ec0 + br_;
   return eob;
 }
@@ -330,11 +349,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * P.rq * gg * gg * (1.0f / 256));
     float sse = q_err / (gg * gg);
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
-      uint8_t cur[FH * FW];
-      for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
-      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, E.acq, cur, FW);
+      uint8_t cur[32 * 32];
+      for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
+      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, E.acq, cur, n);
       int s2 = 0;
-      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * FW + c]; s2 += d * d; }
+      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
       sse = (float)s2;
     }
     float bits;

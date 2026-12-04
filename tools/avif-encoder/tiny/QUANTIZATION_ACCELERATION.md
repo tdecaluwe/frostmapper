@@ -1,0 +1,57 @@
+# Quantization and prediction acceleration
+
+This pass uses the follow-up acceleration build as its baseline. Both builds
+use Clang/LLD 19.1.7 with `-O2 -flto`.
+
+- Rate-distortion quantization evaluates candidate end-of-block positions as it
+  walks coefficients backwards. The removable tail has already been evaluated
+  at each step, so the encoder can discard the coefficient-sized rate and
+  distortion scratch arrays. End-of-block symbol indices are precomputed.
+- The quantizer sums squared errors in the original floating-point order
+  directly from SIMD lanes. The 4×4 inverse DCT has a fixed-size path, and
+  the 32×32 reconstruction check uses contiguous scratch space.
+- Smooth prediction computes each row's constants once and Paeth computes
+  exact integer predictions in SIMD lanes.
+- Luma palette clustering uses SIMD to look up nearest-center intervals,
+  preserving the original index tie break.
+
+## Results
+
+| Effort | Prior median / p90 | Updated median / p90 | Median reduction per tile |
+|---|---:|---:|---:|
+| Best | 59.3 / 81.6 ms | 54.2 / 74.5 ms | 7.6% |
+| Balanced | 37.9 / 59.6 ms | 34.8 / 54.8 ms | 7.5% |
+| Fast | 23.2 / 42.7 ms | 22.3 / 40.4 ms | 7.3% |
+
+All 777 AVIF outputs matched byte for byte. The tests covered all three efforts
+on 41 map tiles at q65, q75, and q85, plus 68 inputs at q55 and q95, including
+grayscale maps, masked tiles, synthetic palette patterns, and noise. An additional 16 encodes with configured
+RDO tail limits and lossy alpha also matched. At balanced q75, the sample
+retained 614,754 total AVIF bytes, 44.13 dB mean PSNR, 3.14% glyph-stroke flips,
+1.426 thin-line ΔE00, and −0.04039 ringing. Default lossless alpha stayed bit-exact.
+
+## Reproduce
+
+Run the timing and parity commands in [the acceleration report](ACCELERATION.md)
+with the follow-up acceleration build as the baseline and the same raw RGBA
+files as inputs. Use Clang/LLD 19.1.7 with `-O2 -flto` for both builds.
+
+Timing uses five interleaved q75 rounds in Node 24.22.3 on 41 map tiles from
+IGN, Kartverket, OpenTopoMap, and swisstopo. Per-tile timings use the best of
+the rounds. The paired reduction is computed per tile before taking the median.
+
+[Raw timings and sample identifiers](../results/quantization-acceleration.json)
+
+## Independent check on the branch
+
+`dist/*.wasm` rebuilt from the patched source here (Clang 18.1.3, `-O2 -flto`); `src/av1.c` regenerates identically.
+Against the previous builds (byte-exact acceleration), 102 tiles over all 19 benchmark layers at q55/65/75/85,
+interleaved, best of 2 rounds at q75, Node on a loaded 4-core container:
+
+| Effort | Encodes | Differ | q75 median | Total (102 tiles) |
+|---|---:|---:|---:|---:|
+| Best | 408 | 0 | 57.8 → 55.5 ms (−4%) | 5.90 → 5.65 s (−4%) |
+| Balanced | 408 | 0 | 36.5 → 32.8 ms (−10%) | 3.84 → 3.50 s (−9%) |
+| Fast | 408 | 0 | 22.3 → 21.0 ms (−6%) | 2.73 → 2.52 s (−8%) |
+
+gzip size: 82,587 B (was 81,960; +627 B for the SIMD paths).

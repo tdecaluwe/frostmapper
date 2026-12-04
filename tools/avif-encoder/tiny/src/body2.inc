@@ -176,25 +176,48 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r];
   } else if (mode == PAETH_PRED) {
     int tl = above[0];
+#ifdef __wasm_simd128__
+    v128_t corner = wasm_i32x4_splat(tl);
+    for (int r = 0; r < n; r++) {
+      v128_t side = wasm_i32x4_splat(L[r]);
+      v128_t pa = wasm_i32x4_abs(wasm_i32x4_sub(side, corner));
+      for (int c = 0; c < n; c += 4) {
+        v128_t top = wasm_v128_load(A + c);
+        v128_t pl = wasm_i32x4_abs(wasm_i32x4_sub(top, corner));
+        v128_t pt = wasm_i32x4_abs(wasm_i32x4_sub(wasm_i32x4_add(top, side), wasm_i32x4_add(corner, corner)));
+        v128_t choose_left = wasm_v128_and(wasm_i32x4_le(pl, pa), wasm_i32x4_le(pl, pt));
+        v128_t value = wasm_v128_bitselect(side, wasm_v128_bitselect(top, corner, wasm_i32x4_le(pa, pt)), choose_left);
+        v128_t narrow = wasm_i16x8_narrow_i32x4(value, value);
+        wasm_v128_store32_lane(dst + r * n + c, wasm_u8x16_narrow_i16x8(narrow, narrow), 0);
+      }
+    }
+#else
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
       int base = A[c] + L[r] - tl;
       int pl = abs(base - L[r]), pa = abs(base - A[c]), pt = abs(base - tl);
       dst[r * n + c] = (pl <= pa && pl <= pt) ? L[r] : (pa <= pt) ? A[c] : tl;
     }
-  } else if (mode >= SMOOTH_PRED && mode <= SMOOTH_H_PRED) {
-    const uint8_t *w = sm_w + (n - 4), *h = w;
+#endif
+  } else if (mode == SMOOTH_PRED) {
+    const uint8_t *w = sm_w + n - 4;
     int bl = L[n - 1], tr = A[n - 1];
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-      int v;
-      if (mode == SMOOTH_PRED) {
-        int s = h[r] * A[c] + (256 - h[r]) * bl + w[c] * L[r] + (256 - w[c]) * tr;
-        v = (s + 256) >> 9;
-      } else if (mode == SMOOTH_V_PRED) {
-        v = (h[r] * A[c] + (256 - h[r]) * bl + 128) >> 8;
-      } else {
-        v = (w[c] * L[r] + (256 - w[c]) * tr + 128) >> 8;
-      }
-      dst[r * n + c] = (uint8_t)v;
+    for (int r = 0; r < n; r++) {
+      int hv = w[r], lh = L[r] - tr, bias = (256 - hv) * bl + 256 * tr + 256;
+      for (int c = 0; c < n; c++) dst[r * n + c] = (uint8_t)((hv * A[c] + w[c] * lh + bias) >> 9);
+    }
+  } else if (mode == SMOOTH_V_PRED) {
+    const uint8_t *w = sm_w + n - 4;
+    int bl = L[n - 1];
+    for (int r = 0; r < n; r++) {
+      int hv = w[r], bias = (256 - hv) * bl + 128;
+      for (int c = 0; c < n; c++) dst[r * n + c] = (uint8_t)((hv * A[c] + bias) >> 8);
+    }
+  } else if (mode == SMOOTH_H_PRED) {
+    const uint8_t *w = sm_w + n - 4;
+    int tr = A[n - 1], bias = 256 * tr + 128;
+    for (int r = 0; r < n; r++) {
+      int lh = L[r] - tr;
+      for (int c = 0; c < n; c++) dst[r * n + c] = (uint8_t)((w[c] * lh + bias) >> 8);
     }
   } else {  // directional
     WK(pred_dir_px, n * n);

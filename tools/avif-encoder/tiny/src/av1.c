@@ -348,9 +348,44 @@ static inline v4i vclamp(v4i v, int lo, int hi) {
   m = v > h; return (h & m) | (v & ~m);
 }
 
+// The common 4x4 DCT uses a single four-lane group in each pass and
+// has no intermediate shift. Keep it out of the generic transform loops.
+static void inv_dct4_add(const int32_t *coef, uint8_t *dst, int stride) {
+  v4i input[4], horizontal[4], vertical[4];
+  for (int i = 0; i < 4; i++) input[i] = vclamp(*(const v4iu *)(coef + 4 * i), -32768, 32767);
+  v_idct4(input, horizontal);
+  v4i a = horizontal[0], b = horizontal[1], c = horizontal[2], d = horizontal[3];
+  v4i ab0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), ab1 = __builtin_shufflevector(a, b, 2, 6, 3, 7);
+  v4i cd0 = __builtin_shufflevector(c, d, 0, 4, 1, 5), cd1 = __builtin_shufflevector(c, d, 2, 6, 3, 7);
+  input[0] = vclamp(__builtin_shufflevector(ab0, cd0, 0, 1, 4, 5), -32768, 32767);
+  input[1] = vclamp(__builtin_shufflevector(ab0, cd0, 2, 3, 6, 7), -32768, 32767);
+  input[2] = vclamp(__builtin_shufflevector(ab1, cd1, 0, 1, 4, 5), -32768, 32767);
+  input[3] = vclamp(__builtin_shufflevector(ab1, cd1, 2, 3, 6, 7), -32768, 32767);
+  v_idct4(input, vertical);
+  for (int r = 0; r < 4; r++) {
+    uint8_t *row = dst + r * stride;
+#ifdef __wasm_simd128__
+    v128_t px = wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(row)));
+    v128_t values = wasm_i32x4_add(px, (vertical[r] + 8) >> 4);
+    v128_t narrow = wasm_i16x8_narrow_i32x4(values, values);
+    wasm_v128_store32_lane(row, wasm_u8x16_narrow_i16x8(narrow, narrow), 0);
+#else
+    v4b px;
+    memcpy(&px, row, 4);
+    v4i values = vclamp(__builtin_convertvector(px, v4i) + ((vertical[r] + 8) >> 4), 0, 255);
+    px = __builtin_convertvector(values, v4b);
+    memcpy(row, &px, 4);
+#endif
+  }
+}
+
 // Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
 static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
   WK(itx_px, n * n);
+  if (lg == 2 && type == TX_DCT) {
+    inv_dct4_add(coef, dst, ds);
+    return;
+  }
   v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
   int tl = lg - 2, ng = n >> 2;
   vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
@@ -705,25 +740,48 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r];
   } else if (mode == PAETH_PRED) {
     int tl = above[0];
+#ifdef __wasm_simd128__
+    v128_t corner = wasm_i32x4_splat(tl);
+    for (int r = 0; r < n; r++) {
+      v128_t side = wasm_i32x4_splat(L[r]);
+      v128_t pa = wasm_i32x4_abs(wasm_i32x4_sub(side, corner));
+      for (int c = 0; c < n; c += 4) {
+        v128_t top = wasm_v128_load(A + c);
+        v128_t pl = wasm_i32x4_abs(wasm_i32x4_sub(top, corner));
+        v128_t pt = wasm_i32x4_abs(wasm_i32x4_sub(wasm_i32x4_add(top, side), wasm_i32x4_add(corner, corner)));
+        v128_t choose_left = wasm_v128_and(wasm_i32x4_le(pl, pa), wasm_i32x4_le(pl, pt));
+        v128_t value = wasm_v128_bitselect(side, wasm_v128_bitselect(top, corner, wasm_i32x4_le(pa, pt)), choose_left);
+        v128_t narrow = wasm_i16x8_narrow_i32x4(value, value);
+        wasm_v128_store32_lane(dst + r * n + c, wasm_u8x16_narrow_i16x8(narrow, narrow), 0);
+      }
+    }
+#else
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
       int base = A[c] + L[r] - tl;
       int pl = abs(base - L[r]), pa = abs(base - A[c]), pt = abs(base - tl);
       dst[r * n + c] = (pl <= pa && pl <= pt) ? L[r] : (pa <= pt) ? A[c] : tl;
     }
-  } else if (mode >= SMOOTH_PRED && mode <= SMOOTH_H_PRED) {
-    const uint8_t *w = sm_w + (n - 4), *h = w;
+#endif
+  } else if (mode == SMOOTH_PRED) {
+    const uint8_t *w = sm_w + n - 4;
     int bl = L[n - 1], tr = A[n - 1];
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-      int v;
-      if (mode == SMOOTH_PRED) {
-        int s = h[r] * A[c] + (256 - h[r]) * bl + w[c] * L[r] + (256 - w[c]) * tr;
-        v = (s + 256) >> 9;
-      } else if (mode == SMOOTH_V_PRED) {
-        v = (h[r] * A[c] + (256 - h[r]) * bl + 128) >> 8;
-      } else {
-        v = (w[c] * L[r] + (256 - w[c]) * tr + 128) >> 8;
-      }
-      dst[r * n + c] = (uint8_t)v;
+    for (int r = 0; r < n; r++) {
+      int hv = w[r], lh = L[r] - tr, bias = (256 - hv) * bl + 256 * tr + 256;
+      for (int c = 0; c < n; c++) dst[r * n + c] = (uint8_t)((hv * A[c] + w[c] * lh + bias) >> 9);
+    }
+  } else if (mode == SMOOTH_V_PRED) {
+    const uint8_t *w = sm_w + n - 4;
+    int bl = L[n - 1];
+    for (int r = 0; r < n; r++) {
+      int hv = w[r], bias = (256 - hv) * bl + 128;
+      for (int c = 0; c < n; c++) dst[r * n + c] = (uint8_t)((hv * A[c] + bias) >> 8);
+    }
+  } else if (mode == SMOOTH_H_PRED) {
+    const uint8_t *w = sm_w + n - 4;
+    int tr = A[n - 1], bias = 256 * tr + 128;
+    for (int r = 0; r < n; r++) {
+      int lh = L[r] - tr;
+      for (int c = 0; c < n; c++) dst[r * n + c] = (uint8_t)((w[c] * lh + bias) >> 8);
     }
   } else {  // directional
     WK(pred_dir_px, n * n);
@@ -1177,6 +1235,34 @@ static int pal_prep(int uv, int x, int y, int n) {
   ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
   return pnu;
 }
+#ifdef __wasm_simd128__
+// Integer midpoints define the nearest luma center. Keep original centroid
+// order as the tie break, including when two centers have the same value.
+static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t order[8]) {
+  unsigned sorted[8];
+  for (int q = 0; q < count; q++) {
+    unsigned key = ((unsigned)centers[q][0] << 3) | (unsigned)q;
+    int i = q;
+    while (i && sorted[i - 1] > key) { sorted[i] = sorted[i - 1]; i--; }
+    sorted[i] = key;
+  }
+  int16_t limits[8] = {255, 255, 255, 255, 255, 255, 255, 255};
+  int n = 0, previous = -1;
+  for (int q = 0; q < count; q++) {
+    int value = sorted[q] >> 3;
+    int original = sorted[q] & 7;
+    if (value == previous) continue;
+    if (n) {
+      int sum = previous + value;
+      limits[n - 1] = (int16_t)((sum >> 1) - ((sum & 1) == 0 && order[n - 1] > original));
+    }
+    order[n++] = (uint8_t)original;
+    previous = value;
+  }
+  return wasm_v128_load(limits);
+}
+#endif
+
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
 static int pal_build(int uv, int k, uint8_t *cols) {
@@ -1209,12 +1295,23 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};
       if (!uv) {
+#ifdef __wasm_simd128__
+        uint8_t order[8];
+        v128_t limits = luma_cluster_limits(cen, m, order);
+        for (int p = 0; p < nu; p++) {
+          int a = pu[p][0];
+          int match = wasm_i16x8_bitmask(wasm_i16x8_le(wasm_i16x8_splat(a), limits));
+          int bi = order[__builtin_ctz((unsigned)match)];
+          sum[bi][0] += a * pcnt[p]; cnt[bi] += pcnt[p];
+        }
+#else
         int c0[8]; for (int q = 0; q < m; q++) c0[q] = cen[q][0];
         for (int p = 0; p < nu; p++) {
           int bi = 0, bd = 1 << 30, a = pu[p][0];
           for (int q = 0; q < m; q++) { int d0 = a - c0[q], d = d0 * d0; if (d < bd) { bd = d; bi = q; } }
           sum[bi][0] += a * pcnt[p]; cnt[bi] += pcnt[p];
         }
+#endif
         int same = 1;
         for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
         if (same) break;                             // centres fixed: every further iteration repeats this one
@@ -1355,8 +1452,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
     lev[0] = (int16_t)(c0 < 0 ? -l : l);
     float d = a - l * qdc; qe = d * d;
   }
-  // Pass 1 (explicitly vectorised, no sequential dependence): levels, squared errors, last non-zero scan position.
-  static float d2[32 * 32];
+  // Compute levels and squared errors in vector lanes. Accumulate errors in coefficient order to keep the exact rounding.
   const uint16_t *isc = iscan_tab[t];
   int nn = n * n, em = lev[0] ? 1 : 0;
   {
@@ -1374,7 +1470,8 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
       v4s ls = __builtin_convertvector(lv, v4s);
       int16_t keep = lev[0]; *(v4s *)lev = ls; lev[0] = keep;
       v4 d = a - __builtin_convertvector(l, v4) * vqac;
-      *(v4f_u *)d2 = d * d;
+      v4 error = d * d;
+      qe += error[1]; qe += error[2]; qe += error[3];
       v4i m = (__builtin_convertvector(*(const v4us *)isc, v4i) + one) & (l != 0);
       m[0] = 0;                                         // DC was handled above
       vem = m;
@@ -1385,15 +1482,14 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
       v4i lv = (l ^ sg) - sg;
       *(v4s *)(lev + pos) = __builtin_convertvector(lv, v4s);
       v4 d = a - __builtin_convertvector(l, v4) * vqac;
-      *(v4f_u *)(d2 + pos) = d * d;
+      v4 error = d * d;
+      qe += error[0]; qe += error[1]; qe += error[2]; qe += error[3];
       v4i m = (__builtin_convertvector(*(const v4us *)(isc + pos), v4i) + one) & (l != 0);
       v4i gt = m > vem;
       vem = (m & gt) | (vem & ~gt);
     }
     for (int i = 0; i < 4; i++) em = vem[i] > em ? vem[i] : em;
   }
-  // Pass 2: the error sum keeps the original sequential order (bit-exact)
-  for (int pos = 1; pos < nn; pos++) qe += d2[pos];
   q_err = qe;
   eob = em;
   return eob;
@@ -1404,7 +1500,17 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
 // are final), then moves the end of block back over up to P.rqe non-zero levels where that pays. lam: coefficient-domain squared error
 // per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
 static int q_rate;
-static int eob_tab[4][2][12][2];              // eob_cost by (lg - 2, plane type, eob token, first extra bit); CDFs of the superblock
+static int eob_tab[4][2][24];
+static uint8_t eob_index[1025];
+
+static void init_eob_index(void) {
+  for (int e = 1; e <= 1024; e++) {
+    int token = e < 3 ? e : 33 - __builtin_clz(e - 1);
+    int bits = eob_bits[token];
+    int extra = bits ? ((e - eob_start[token]) >> (bits - 1)) & 1 : 0;
+    eob_index[e] = (uint8_t)(2 * token + extra);
+  }
+}
 // The write pass adapts CDFs after the superblock decision. Cache the
 // decision costs lazily for each transform size and plane type.
 typedef struct {
@@ -1430,11 +1536,10 @@ static const rdoq_costs *rdoq_cost_table(int t, int pt) {
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
   for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
-    eob_tab[t][pt][k][b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
+    eob_tab[t][pt][2 * k + b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
 }
 static inline int eob_c(int t, int pt, int e) {
-  int k = e < 3 ? e : 33 - __builtin_clz(e - 1), nb = eob_bits[k];
-  return eob_tab[t][pt][k][nb ? (e - eob_start[k]) >> (nb - 1) & 1 : 0];
+  return eob_tab[t][pt][eob_index[e]];
 }
 static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
@@ -1445,8 +1550,9 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   CoefCtx *cc = &E.cc;
   const rdoq_costs *costs = rdoq_cost_table(t, pt);
   cdf_t (*br)[5] = cc->br[t][pt];
-  int rate[1024], rb[1024], tot = 0;          // per scan position: rate as a non-last coefficient, of which the base symbol
-  float dz[1024], qe = q_err;                 // (non-zero levels) distortion added by zeroing it
+  int tot = 0, best_eob = eob, ec0 = eob_c(t, pt, eob), br_ = 0;
+  int tail_rate = 0, tail_nz = 0, test_tail = 0;
+  float qe = q_err, tail_dist = 0, best = 0, bd = 0;
   for (int c = eob - 1; c >= 0; c--) {
     int pos = scan[c], l = abs(lev[pos]), last = c == eob - 1;
     const uint16_t *q = lvq + ixt[c];
@@ -1456,31 +1562,41 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
       int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
       bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0];
     }
-    if (!l) { tot += rate[c] = bc[0]; continue; }
+    int extend_tail = c > 0 && tail_nz < P.rqe;
+    if (!l) {
+      tot += bc[0];
+      if (extend_tail) tail_rate += bc[0];
+      test_tail = extend_tail;
+      continue;
+    }
     const cdf_t *brc = l > 2 ? br[br_mag(q, S_) + brt[c]] : 0;
-    float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);   // dd: distortion added by l - 1
+    float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);
     int b1 = bc[(l > 3 ? 3 : l) - last], r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
-    if (l > last && (l < 3 || dd < lam * 2048)) {   // candidate l - 1 (not 0 for the last one: see the eob pass); >= 8 bits saved is implausible
+    if (l > last && (l < 3 || dd < lam * 2048)) {
       int k = l - 1, b = k < 3 ? bc[k - last] : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
       if (dd + lam * (r - r1) < 0) { qe += dd; e1 += st; r1 = r; b1 = b; l = k; lev[pos] = (int16_t)(lev[pos] < 0 ? -k : k); }
     }
-    tot += rate[c] = r1; rb[c] = b1; dz[c] = a * a - e1 * e1;
-    if (l) lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+    tot += r1;
+    if (l) {
+      lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+      // The coefficients after c have already been optimized. Test c as
+      // the new last coefficient before adding it to the removable tail.
+      if (test_tail) {
+        int end = c + 1;
+        int ctx = c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3;
+        int dr = eob_c(t, pt, end) - ec0 - tail_rate + costs->last[ctx][(l > 3 ? 3 : l) - 1] - b1;
+        float J = tail_dist + lam * dr;
+        if (J < best) { best = J; best_eob = end; bd = tail_dist; br_ = dr; }
+      }
+      if (extend_tail) { tail_dist += a * a - e1 * e1; tail_nz++; }
+    }
+    if (extend_tail) tail_rate += r1;
+    test_tail = extend_tail;
   }
-  for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
-  // end of block: new eob e (last coefficient e - 1, coded with its eob context instead of the base one), dropping positions >= e
-  int e0 = eob, ec0 = eob_c(t, pt, eob), acc_r = 0, br_ = 0, nz = 0;
-  float acc_d = 0, best = 0, bd = 0;
-  for (int e = e0 - 1; e >= 1 && nz < P.rqe; e--) {
-    acc_r += rate[e];
-    if (lev[scan[e]]) { acc_d += dz[e]; nz++; }
-    int c = e - 1, l = abs(lev[scan[c]]);
-    if (!l) continue;
-    int dr = eob_c(t, pt, e) - ec0 - acc_r + costs->last[c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3][(l > 3 ? 3 : l) - 1] - rb[c];
-    float J = acc_d + lam * dr;
-    if (J < best) { best = J; eob = e; bd = acc_d; br_ = dr; }
-  }
-  for (int c = eob; c < e0; c++) lev[scan[c]] = 0;
+  if (eob > nn / 4) memset(lvq, 0, (size_t)S_ * S_ * sizeof(*lvq));
+  else for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  for (int c = best_eob; c < eob; c++) lev[scan[c]] = 0;
+  eob = best_eob;
   q_err = qe + bd; q_rate = tot + ec0 + br_;
   return eob;
 }
@@ -1624,11 +1740,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * P.rq * gg * gg * (1.0f / 256));
     float sse = q_err / (gg * gg);
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
-      uint8_t cur[FH * FW];
-      for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
-      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, E.acq, cur, FW);
+      uint8_t cur[32 * 32];
+      for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
+      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, E.acq, cur, n);
       int s2 = 0;
-      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * FW + c]; s2 += d * d; }
+      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
       sse = (float)s2;
     }
     float bits;
@@ -2531,6 +2647,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     init_costs();
     init_transforms();
     init_iscan();
+    init_eob_index();
     tables_ready = 1;
 #ifdef TINY_STATS
     memcpy(tiny_wk, wk0, sizeof wk0);

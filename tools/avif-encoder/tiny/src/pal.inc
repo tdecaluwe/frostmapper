@@ -230,6 +230,34 @@ static int pal_prep(int uv, int x, int y, int n) {
   ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
   return pnu;
 }
+#ifdef __wasm_simd128__
+// Integer midpoints define the nearest luma center. Keep original centroid
+// order as the tie break, including when two centers have the same value.
+static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t order[8]) {
+  unsigned sorted[8];
+  for (int q = 0; q < count; q++) {
+    unsigned key = ((unsigned)centers[q][0] << 3) | (unsigned)q;
+    int i = q;
+    while (i && sorted[i - 1] > key) { sorted[i] = sorted[i - 1]; i--; }
+    sorted[i] = key;
+  }
+  int16_t limits[8] = {255, 255, 255, 255, 255, 255, 255, 255};
+  int n = 0, previous = -1;
+  for (int q = 0; q < count; q++) {
+    int value = sorted[q] >> 3;
+    int original = sorted[q] & 7;
+    if (value == previous) continue;
+    if (n) {
+      int sum = previous + value;
+      limits[n - 1] = (int16_t)((sum >> 1) - ((sum & 1) == 0 && order[n - 1] > original));
+    }
+    order[n++] = (uint8_t)original;
+    previous = value;
+  }
+  return wasm_v128_load(limits);
+}
+#endif
+
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
 static int pal_build(int uv, int k, uint8_t *cols) {
@@ -262,12 +290,23 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};
       if (!uv) {
+#ifdef __wasm_simd128__
+        uint8_t order[8];
+        v128_t limits = luma_cluster_limits(cen, m, order);
+        for (int p = 0; p < nu; p++) {
+          int a = pu[p][0];
+          int match = wasm_i16x8_bitmask(wasm_i16x8_le(wasm_i16x8_splat(a), limits));
+          int bi = order[__builtin_ctz((unsigned)match)];
+          sum[bi][0] += a * pcnt[p]; cnt[bi] += pcnt[p];
+        }
+#else
         int c0[8]; for (int q = 0; q < m; q++) c0[q] = cen[q][0];
         for (int p = 0; p < nu; p++) {
           int bi = 0, bd = 1 << 30, a = pu[p][0];
           for (int q = 0; q < m; q++) { int d0 = a - c0[q], d = d0 * d0; if (d < bd) { bd = d; bi = q; } }
           sum[bi][0] += a * pcnt[p]; cnt[bi] += pcnt[p];
         }
+#endif
         int same = 1;
         for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
         if (same) break;                             // centres fixed: every further iteration repeats this one
