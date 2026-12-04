@@ -22,7 +22,17 @@ static const int8_t fi_taps[5][8][7] = {
   {{-8, 8, 0, 0, 0, 16, 0}, {-8, 0, 8, 0, 0, 16, 0}, {-8, 0, 0, 8, 0, 16, 0}, {-8, 0, 0, 0, 8, 16, 0}, {-4, 4, 0, 0, 0, 0, 16}, {-4, 0, 4, 0, 0, 0, 16}, {-4, 0, 0, 4, 0, 0, 16}, {-4, 0, 0, 0, 4, 0, 16}},
   {{-2, 8, 0, 0, 0, 10, 0}, {-1, 3, 8, 0, 0, 6, 0}, {-1, 2, 3, 8, 0, 4, 0}, {0, 1, 2, 3, 8, 2, 0}, {-1, 4, 0, 0, 0, 3, 10}, {-1, 3, 4, 0, 0, 4, 6}, {-1, 2, 3, 4, 0, 4, 4}, {-1, 2, 2, 3, 4, 3, 3}},
   {{-12, 14, 0, 0, 0, 14, 0}, {-10, 0, 14, 0, 0, 12, 0}, {-9, 0, 0, 14, 0, 11, 0}, {-8, 0, 0, 0, 14, 10, 0}, {-10, 12, 0, 0, 0, 0, 14}, {-9, 1, 12, 0, 0, 0, 12}, {-8, 0, 0, 12, 0, 1, 11}, {-7, 0, 0, 1, 12, 1, 9}}};
-static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
+// Largest step between neighbouring pixels of the 4x4 block at (x, y) with its above row and left column.
+__attribute__((noinline, minsize)) static int fi_step(const edges_t *e, int x, int y) {
+  int g[5][5], mx = 0;
+  for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) g[r][c] = r == 0 ? e->above[c] : c == 0 ? e->left[r] : E.src[0][y + r - 1][x + c - 1];
+  for (int r = 0; r < 5; r++) for (int c = 0; c < 5; c++) {
+    if (c < 4) { int d = abs(g[r][c + 1] - g[r][c]); if (d > mx) mx = d; }
+    if (r < 4) { int d = abs(g[r + 1][c] - g[r][c]); if (d > mx) mx = d; }
+  }
+  return mx;
+}
+__attribute__((noinline, minsize)) static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0] = top-left, above[1 + i], left[1 + i]
   for (int i2 = 0; i2 < 2; i2++) {
     int p[7];
     for (int i = 0; i < 5; i++) p[i] = i2 == 0 ? ed->above[i] : i == 0 ? ed->left[i2 * 2] : dst[(i2 * 2 - 1) * 4 + i - 1];
@@ -102,13 +112,20 @@ static float eval_ll(int x, int y, int lvl) {
   // 4x4 intra: all 13 modes. With g_llt > 0 only the g_llt modes with the smallest estimate (mode bits + ~2 bits per
   // significant level bit) are costed exactly.
   float bestJ = 1e30f; uint8_t pred[16]; edges_t ed; get_edges(0, x, y, 4, &ed);
-  int16_t levs[18][16]; int est[18], mb[18], ord[18], nc = g_fion ? 18 : 13, nm = nc;   // 13..17: DC_PRED with filter intra mode 0..4
+  int nc = 13;
+  if (g_fion) {   // filter intra (13..17: DC_PRED with filter mode 0..4) only on smooth blocks: no step >= g_fis among the pixels and edges
+    int mx = fi_step(&ed, x, y);
+    if (mx > 0 && mx < g_fis) nc = 18;   // flat blocks: every mode already predicts exactly
+  }
+  int16_t levs[18][16]; int est[18], mb[18], ord[18], nm = nc;
   for (int m = 0; m < nc; m++) {
+    if (m == 13) { int z = 0; for (int q = 0; q < 13 && !z; q++) z = est[q] == mb[q]; if (z) { nc = nm = 13; break; } }
     if (m < 13) predict_e(&ed, 4, m, 0, pred); else fi_pred(&ed, m - 13, pred);
     int res[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
     fwht4(res, levs[m]);
-    blk_t t = {0}; t.ymode = (uint8_t)(m < 13 ? m : DC_PRED); t.fi = (uint8_t)(m < 13 ? 0 : m - 12); t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
+    if (m < 13) { blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = 0; mb[m] = mode_bits(x, y, 4, &t); }
+    else mb[m] = mb[DC_PRED] - sym_cost(E.fi_cdf[0], 0) + sym_cost(E.fi_cdf[0], 1) + sym_cost(E.fim_cdf, m - 13);
     int e = 0; for (int c = 0; c < 16; c++) { int v = levs[m][c] < 0 ? -levs[m][c] : levs[m][c]; if (v) e += 256 * 2 * (33 - __builtin_clz((unsigned)v)); }
     est[m] = mb[m] + e; ord[m] = m;
   }
