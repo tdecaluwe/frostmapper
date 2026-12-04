@@ -131,6 +131,35 @@ python3 logquery.py labels --tool cdef --tier bal --out cdef.csv       # feature
   * SETTINGS: raw `k=v`, empty, or a grid label (`map`, `photo`, `map^cdef`, `f01010110`).
   * BD = B's log-interpolated size at A's PSNR, averaged over A's ladder points (`frontier.size_at`, PSNR capped at 60).
 
+## Modelled cost
+
+Wall times on the shared machine move with its load (3 to 9 on 4 cores), so speed comparisons use a deterministic measure:
+the work counters of each encode (stats builds) times fitted weights, `bench/cost_model.json`, written by `logcost.py`.
+
+* **native** (`cost_mi`): weights fitted so that Σ wᵢ·counterᵢ ≈ callgrind instructions (Ir) of the `-O2` native dev CLI,
+  encode only. Non-negative least squares on relative error. Calibration sample: 570 encodes = 19 image layers × 5 tiles
+  (terrain-stratified) × 3 tiers × 2 qualities in 55..85, split by tile (2 of 5 tiles per layer held out).
+  Held-out tiles: R² 0.9994, |error| median 0.74 %, p95 2.9 % (max 7.9 %: a near-empty `bas` tile).
+  Per tier, median / p95: best 0.78 / 2.4 %, bal 0.60 / 2.9 %, fast 0.82 / 2.7 %. Per layer, medians are 0.25–2.5 %.
+  The weights stored are a refit on all 570 encodes.
+* **wasm** (`cost_wasm_ms`): native Ir is not wasm time. On a quiet machine (load < 1.5 per core, no other benchmark),
+  the dist modules were timed on 74 tiles × 3 tiers × 3 qualities, 5 interleaved rounds, best-of-rounds CPU time.
+  * `cost_mi` against wasm CPU ms: Pearson 0.987. One ms-per-Mi scale has a median error of 8 % (p95 40 %), and the
+    ratio differs by layer (−17 … +16 %) and tier (best +7 %, fast −4 %): the SIMD kernels and the JIT change the relative
+    costs.
+  * So wasm has its own weights, fitted on the same counters. Held-out tiles: R² 0.994, median 3.1 %, p95 9.9 %.
+    The timing noise floor (the same work in two modules) is 0.6 % median, 4.5 % p95.
+  * Use `cost_wasm_ms` for "how fast is the shipped module", and `cost_mi` for exact, noise-free A/B ratios of encoder changes.
+* The counters cost about +0.3 % CPU in the stats build (old vs new stats build, interleaved; within noise). The stats
+  build is +0.6–1.1 % CPU against dist.
+* Refit after kernels change their relative cost (e.g. a new SIMD path), and also when counters are added:
+
+```sh
+python3 logcost.py calib -j 3      # ~6 min; resumable, <log dir>/cost/calib.jsonl
+python3 logcost.py fit             # report + cost_model.json (native)
+python3 logcost.py wasm            # waits for a quiet machine; ~5 min of timing; adds the wasm weights
+```
+
 **Phase grids** (`logrun.phase_configs`). Tools: `deblock`, `cdef`, `ief`, `palette`, `part` (photo partition rules: min
 level, 8x8 learned stop, no good-enough stop), `xmodes` (photo extra mode candidates), `txtypes` (ADST + identity
 search, `adst`/`ts`), `txsel` (`txs` 2 vs 0).
