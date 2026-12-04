@@ -336,6 +336,6 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
 void tiny_effort(int e) {
   P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2; P.pf = 0; P.pnu = 16; g_uvd = 1; g_uvr = e >= 2 ? 0.2f : 0.5f; g_uve = e >= 2 ? 4 : 0; g_pnl = 0;
-  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -1.5f;
+  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
 }
