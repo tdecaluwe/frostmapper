@@ -55,3 +55,22 @@ interleaved, best of 2 rounds at q75, Node on a loaded 4-core container:
 | Fast | 408 | 0 | 22.3 → 21.0 ms (−6%) | 2.73 → 2.52 s (−8%) |
 
 gzip size: 82,587 B (was 81,960; +627 B for the SIMD paths).
+
+## Follow-up: cached extra-level (BR) costs in RDOQ
+
+From the supplied latency-effort patch, only the byte-exact cache of the coefficient extra-level ("BR") symbol costs in
+`rdoq` was taken. The opt-in latency effort itself was not merged: at equal PSNR (72 tiles, 4 services, interleaved) it was
++1.05% size for −7.1% time vs balanced, while encoding ~21% of tiles at fast and the rest at balanced gives the same time
+cut for +0.74%, and it doubled stray texture on IGN. Its "smaller than balanced" files came from a higher RD lambda (lower
+PSNR), not a better trade-off. The patch's 4×4 `predict_e` specialisation was measured separately and left out: within
+timing noise (≤ ~1%, sign inconsistent) for +1,390 B gzip.
+
+Ablation, 102 tiles × 19 layers, q75, interleaved, best of 3 (median paired / total vs the previous build):
+
+| Change | Best | Balanced | Fast | gzip |
+|---|---|---|---|---|
+| 4×4 prediction copy only | −0.9% / −4.0% | −0.5% / +0.2% | 0.0% / −0.6% | +1,390 B |
+| BR cost cache only (merged) | −4.1% / −9.9% | −2.7% / −1.8% | −3.2% / −2.1% | +190 B |
+| Both | −4.9% / −9.2% | −2.4% / −2.9% | −3.1% / −2.9% | +1,565 B |
+
+All 1,224 encodes (102 tiles × q55/65/75/85 × 3 efforts) byte-identical with the cache.

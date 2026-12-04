@@ -125,11 +125,13 @@ static void init_eob_index(void) {
 typedef struct {
   uint16_t base[42][4];
   uint16_t last[4][3];
+  uint16_t br[21][13];
+  unsigned br_ready;
 } rdoq_costs;
 static rdoq_costs rdoq_tables[4][2];
 static unsigned rdoq_tables_ready;
 
-static const rdoq_costs *rdoq_cost_table(int t, int pt) {
+static rdoq_costs *rdoq_cost_table(int t, int pt) {
   rdoq_costs *costs = &rdoq_tables[t][pt];
   unsigned bit = 1u << (2 * t + pt);
   if (!(rdoq_tables_ready & bit)) {
@@ -137,9 +139,34 @@ static const rdoq_costs *rdoq_cost_table(int t, int pt) {
       for (int i = 0; i < 4; i++) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
     for (int ctx = 0; ctx < 4; ctx++)
       for (int i = 0; i < 3; i++) costs->last[ctx][i] = (uint16_t)sym_cost(E.cc.base_eob[t][pt][ctx], i);
+    costs->br_ready = 0;
     rdoq_tables_ready |= bit;
   }
   return costs;
+}
+
+static const uint16_t *rdoq_br_table(rdoq_costs *costs, const cdf_t *cdf, int ctx) {
+  uint16_t *table = costs->br[ctx];
+  unsigned bit = 1u << ctx;
+  if (!(costs->br_ready & bit)) {
+    int first = sym_cost(cdf, 0), second = sym_cost(cdf, 1);
+    int third = sym_cost(cdf, 2), continuation = sym_cost(cdf, 3);
+    for (int i = 0; i < 4; i++) {
+      int cost = i * continuation;
+      table[3 * i] = (uint16_t)(cost + first);
+      table[3 * i + 1] = (uint16_t)(cost + second);
+      table[3 * i + 2] = (uint16_t)(cost + third);
+    }
+    table[12] = (uint16_t)(4 * continuation);
+    costs->br_ready |= bit;
+  }
+  return table;
+}
+
+static inline int rdoq_br_cost(const uint16_t *table, int level) {
+  WK(br, 1);
+  if (level <= 14) return table[level - 3];
+  return table[12] + 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
 }
 
 static void eob_tab_init(void) {
@@ -157,7 +184,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   const int8_t *nzt = cp_nz[t];
   const uint8_t *brt = cp_br[t];
   CoefCtx *cc = &E.cc;
-  const rdoq_costs *costs = rdoq_cost_table(t, pt);
+  rdoq_costs *costs = rdoq_cost_table(t, pt);
   cdf_t (*br)[5] = cc->br[t][pt];
   int tot = 0, best_eob = eob, ec0 = eob_c(t, pt, eob), br_ = 0;
   int tail_rate = 0, tail_nz = 0, test_tail = 0;
@@ -178,11 +205,15 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
       test_tail = extend_tail;
       continue;
     }
-    const cdf_t *brc = l > 2 ? br[br_mag(q, S_) + brt[c]] : 0;
+    const uint16_t *brc = NULL;
+    if (l > 2) {
+      int ctx = br_mag(q, S_) + brt[c];
+      brc = rdoq_br_table(costs, br[ctx], ctx);
+    }
     float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);
-    int b1 = bc[(l > 3 ? 3 : l) - last], r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
+    int b1 = bc[(l > 3 ? 3 : l) - last], r1 = b1 + 256 + (l > 2 ? rdoq_br_cost(brc, l) : 0);
     if (l > last && (l < 3 || dd < lam * 2048)) {
-      int k = l - 1, b = k < 3 ? bc[k - last] : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
+      int k = l - 1, b = k < 3 ? bc[k - last] : b1, r = b + (k ? 256 : 0) + (k > 2 ? rdoq_br_cost(brc, k) : 0);
       if (dd + lam * (r - r1) < 0) { qe += dd; e1 += st; r1 = r; b1 = b; l = k; lev[pos] = (int16_t)(lev[pos] < 0 ? -k : k); }
     }
     tot += r1;
