@@ -2,7 +2,8 @@
 // tiny feature, singularities, holes, throws, periodic, noisy, jumps, steep,
 // cracks, all-null, Infinity, an erratic disc, oscillations, a kink, a
 // spike, a singular point at a fine tolerance). For each field and tolerance: build time,
-// evaluations, passes, unresolved leaves, and error against the true field at
+// evaluations, passes, unresolved leaves (of them noise-limited: their count
+// and area, in resolution units², apart), and error against the true field at
 // 20,000 seeded random points (max, 99.9 %, over tolerance, lost, spurious,
 // and the distance of lost/spurious points to the domain boundary as a
 // fraction of the extent).
@@ -108,7 +109,7 @@ function runCase(name, tolerance) {
   const maxOf = a => a.length ? Math.max(...a) : null
   return {
     name, tolerance, ms: Math.round(ms), atMs: Math.round(atMs), evaluations: s.evaluations, byKind: s.byKind,
-    passes: s.passes, rough: s.rough, unresolved: s.unresolved, maxDepth: s.maxDepth, nodes: s.nodes, patches: s.patches, cuts: s.cuts,
+    passes: s.passes, rough: s.rough, unresolved: s.unresolved, unresolvedArea: s.unresolvedArea, noisy: s.noisy, noisyArea: s.noisyArea, maxDepth: s.maxDepth, nodes: s.nodes, patches: s.patches, cuts: s.cuts,
     noise: s.noise, stepRatio: s.stepRatio, noiseLimited: s.noiseLimited,
     compared: errors.length, max: maxError, p999: q, over, worstAt, lost, spurious,
     lostDistMax: maxOf(lostDistance), spuriousDistMax: maxOf(spuriousDistance),
@@ -125,7 +126,7 @@ if (process.env.STRESS_CHILD) {
 } else {
   const names = process.env.FIELD ? process.env.FIELD.split(',') : Object.keys(FIELDS).filter(name => !FIELDS[name].slow)
   const self = fileURLToPath(import.meta.url), g = x => x === null || x === undefined ? '-' : x.toPrecision(2)
-  console.log('field     tol    build_ms  evals  (vertex/grad/interior/boundary)  passes depth unres/rough max      p99.9    over  lost spur  lostDist spurDist')
+  console.log('field     tol    build_ms  evals  (vertex/grad/interior/boundary)  passes depth unres/rough noisy(area)    max      p99.9    over  lost spur  lostDist spurDist')
   for (const name of names) {
     if (!FIELDS[name]) { console.log(`unknown field ${name}`); continue }
     for (const tolerance of FIELDS[name].tolerances ?? TOLERANCES) {
@@ -140,7 +141,7 @@ if (process.env.STRESS_CHILD) {
       if (!r) { console.log(`${head} FAILED (exit ${out.status}): ${(out.stderr || '').trim().split('\n').slice(0, 4).join(' | ')}`); continue }
       if (r.crash) { console.log(`${head} CRASH: ${r.crash} (${wall} ms)`); continue }
       const k = r.byKind
-      console.log(`${head} ${String(r.ms).padStart(8)} ${String(r.evaluations).padStart(7)} (${k.vertex}/${k.gradient}/${k.interior}/${k.boundary}) ${String(r.passes).padStart(4)} ${String(r.maxDepth).padStart(5)} ${String(r.unresolved).padStart(5)}/${String(r.rough ?? '-').padEnd(5)} ${g(r.max).padEnd(8)} ${g(r.p999).padEnd(8)} ${String(r.over).padStart(4)} ${String(r.lost).padStart(5)} ${String(r.spurious).padStart(4)}  ${g(r.lostDistMax).padEnd(8)} ${g(r.spuriousDistMax)}${r.noiseLimited ? ' NOISE-LIMITED' : ''}${r.over ? ` worst@${r.worstAt}` : ''}${FIELDS[name].note ? `  [${FIELDS[name].note}]` : ''}`)
+      console.log(`${head} ${String(r.ms).padStart(8)} ${String(r.evaluations).padStart(7)} (${k.vertex}/${k.gradient}/${k.interior}/${k.boundary}) ${String(r.passes).padStart(4)} ${String(r.maxDepth).padStart(5)} ${String(r.unresolved).padStart(5)}/${String(r.rough ?? '-').padEnd(5)} ${`${r.noisy ?? '-'}(${g(r.noisyArea)})`.padEnd(14)} ${g(r.max).padEnd(8)} ${g(r.p999).padEnd(8)} ${String(r.over).padStart(4)} ${String(r.lost).padStart(5)} ${String(r.spurious).padStart(4)}  ${g(r.lostDistMax).padEnd(8)} ${g(r.spuriousDistMax)}${r.noiseLimited ? ' NOISE-LIMITED' : ''}${r.over ? ` worst@${r.worstAt}` : ''}${FIELDS[name].note ? `  [${FIELDS[name].note}]` : ''}`)
     }
   }
 }
