@@ -5,7 +5,7 @@
 
 #define EXPORT __attribute__((used, visibility("default")))
 
-long tavif_encode(const uint8_t *rgba, int w, int h, int quality, uint8_t **out);
+long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out);
 void tavif_free(void);
 void tiny_effort(int e);
 
@@ -84,7 +84,6 @@ static uint8_t *last_out;
 EXPORT void *fm_alloc(size_t n) { return n <= sizeof input_buf ? input_buf : 0; }
 EXPORT void fm_dealloc(void *p) { (void)p; }
 EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality) {
-  (void)alpha_quality;                         // alpha is always lossless
   top = 0; last_out = 0;
 #ifdef TINY_FAST
 #define TINY_EFFORT 2
@@ -92,7 +91,7 @@ EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_
 #ifdef TINY_EFFORT
   tiny_effort(TINY_EFFORT);
 #endif
-  return tavif_encode(rgba, w, h, quality, &last_out);
+  return tavif_encode(rgba, w, h, quality, alpha_quality, &last_out);   // alpha_quality 100 = lossless alpha
 }
 EXPORT uint8_t *fm_result(void) { return last_out; }
 EXPORT void fm_release(void) { last_out = 0; top = 0; }

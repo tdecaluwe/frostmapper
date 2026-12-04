@@ -226,11 +226,14 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 long tiny_encode(int alpha, int quality, uint8_t **out) {
   init_costs(); init_transforms(); init_iscan();
-  E.mono = E.lossless = alpha;
+  // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
+  // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
+  E.mono = alpha; E.lossless = alpha && quality >= 100;
+  if (alpha && !E.lossless) { memset(E.src[1], 128, sizeof E.src[1]); memset(E.src[2], 128, sizeof E.src[2]); }
   int q = ((100 - quality) * 63 + 50) / 100;
-  E.qidx = alpha ? 0 : quantizer_to_qindex(q);
+  E.qidx = E.lossless ? 0 : quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
-  E.lambda = alpha ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
+  E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
   memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
@@ -250,7 +253,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
     }
   }
-  g_txsel = !alpha && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
+  g_txsel = !E.lossless && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
   g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
   seq_header(&o, FW, FH, alpha);
   fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};

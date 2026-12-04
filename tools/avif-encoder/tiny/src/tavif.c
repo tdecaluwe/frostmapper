@@ -181,8 +181,9 @@ static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1
 static uint8_t *g_out;
 void tavif_free(void) { free(g_out); g_out = NULL; }
 
-// RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha is lossless. Returns size, < 0 on error.
-long tavif_encode(const uint8_t *rgba, int w, int h, int quality, uint8_t **out) {
+// RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
+// on the same scale. Returns size, < 0 on error.
+long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out) {
   tavif_free();
   if (w != 256 || h != 256 || !rgba) return -1;
   size_t np = (size_t)w * h;
@@ -208,7 +209,7 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, uint8_t **out)
   if (!opaque) {
     uint8_t *pl = tiny_plane(0);
     for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
-    n = tiny_encode(1, 100, &obus);
+    n = tiny_encode(1, alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality, &obus);
     if (n <= 0) goto done;
     put(&alpha.data, obus, n); free(obus);
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
