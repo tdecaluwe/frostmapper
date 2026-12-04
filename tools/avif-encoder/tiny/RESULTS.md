@@ -1,5 +1,7 @@
 # Tiny AV1 tile encoder vs libaom (wasm)
 
+For the latest before/after timing against the supplied branch export, see [Byte-exact encoder acceleration](ACCELERATION.md).
+
 Node/V8 wasm, decoded with libavif, 520 tiles, PSNR capped at 60 dB; times: median per-tile ms at q75, encoders interleaved, best of rounds (the ms row is the q75 time, not interpolated). `tiny` = best-compression tier (effort 0), `tiny-bal` = balanced (effort 1), `tiny-fast` = fast (effort 2); all interpolated to the libaom q75 file size.
 `text_ssim` / `glyph_flip`: local SSIM and % of stroke pixels that flip dark/light/background, on stroke-dense regions (labels, numbers).
 

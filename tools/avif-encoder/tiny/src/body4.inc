@@ -111,7 +111,30 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
 // per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
 static int q_rate;
 static int eob_tab[4][2][12][2];              // eob_cost by (lg - 2, plane type, eob token, first extra bit); CDFs of the superblock
+// The write pass adapts CDFs after the superblock decision. Cache the
+// decision costs lazily for each transform size and plane type.
+typedef struct {
+  uint16_t base[42][4];
+  uint16_t last[4][3];
+} rdoq_costs;
+static rdoq_costs rdoq_tables[4][2];
+static unsigned rdoq_tables_ready;
+
+static const rdoq_costs *rdoq_cost_table(int t, int pt) {
+  rdoq_costs *costs = &rdoq_tables[t][pt];
+  unsigned bit = 1u << (2 * t + pt);
+  if (!(rdoq_tables_ready & bit)) {
+    for (int ctx = 0; ctx < 42; ctx++)
+      for (int i = 0; i < 4; i++) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
+    for (int ctx = 0; ctx < 4; ctx++)
+      for (int i = 0; i < 3; i++) costs->last[ctx][i] = (uint16_t)sym_cost(E.cc.base_eob[t][pt][ctx], i);
+    rdoq_tables_ready |= bit;
+  }
+  return costs;
+}
+
 static void eob_tab_init(void) {
+  rdoq_tables_ready = 0;
   for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
     eob_tab[t][pt][k][b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
 }
@@ -126,21 +149,25 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   const int8_t *nzt = cp_nz[t];
   const uint8_t *brt = cp_br[t];
   CoefCtx *cc = &E.cc;
-  cdf_t (*base)[5] = cc->base[t][pt], (*br)[5] = cc->br[t][pt];
+  const rdoq_costs *costs = rdoq_cost_table(t, pt);
+  cdf_t (*br)[5] = cc->br[t][pt];
   int rate[1024], rb[1024], tot = 0;          // per scan position: rate as a non-last coefficient, of which the base symbol
   float dz[1024], qe = q_err;                 // (non-zero levels) distortion added by zeroing it
   for (int c = eob - 1; c >= 0; c--) {
     int pos = scan[c], l = abs(lev[pos]), last = c == eob - 1;
     const uint16_t *q = lvq + ixt[c];
-    const cdf_t *bc;
-    if (last) bc = cc->base_eob[t][pt][c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3];
-    else { int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12; bc = base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0]; }
-    if (!l) { tot += rate[c] = sym_cost(bc, 0); continue; }
+    const uint16_t *bc;
+    if (last) bc = costs->last[c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3];
+    else {
+      int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
+      bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0];
+    }
+    if (!l) { tot += rate[c] = bc[0]; continue; }
     const cdf_t *brc = l > 2 ? br[br_mag(q, S_) + brt[c]] : 0;
     float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);   // dd: distortion added by l - 1
-    int b1 = sym_cost(bc, (l > 3 ? 3 : l) - last), r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
+    int b1 = bc[(l > 3 ? 3 : l) - last], r1 = b1 + 256 + (l > 2 ? br_cost(brc, l) : 0);
     if (l > last && (l < 3 || dd < lam * 2048)) {   // candidate l - 1 (not 0 for the last one: see the eob pass); >= 8 bits saved is implausible
-      int k = l - 1, b = k < 3 ? sym_cost(bc, k - last) : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
+      int k = l - 1, b = k < 3 ? bc[k - last] : b1, r = b + (k ? 256 : 0) + (k > 2 ? br_cost(brc, k) : 0);
       if (dd + lam * (r - r1) < 0) { qe += dd; e1 += st; r1 = r; b1 = b; l = k; lev[pos] = (int16_t)(lev[pos] < 0 ? -k : k); }
     }
     tot += rate[c] = r1; rb[c] = b1; dz[c] = a * a - e1 * e1;
@@ -155,7 +182,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
     if (lev[scan[e]]) { acc_d += dz[e]; nz++; }
     int c = e - 1, l = abs(lev[scan[c]]);
     if (!l) continue;
-    int dr = eob_c(t, pt, e) - ec0 - acc_r + sym_cost(cc->base_eob[t][pt][c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3], (l > 3 ? 3 : l) - 1) - rb[c];
+    int dr = eob_c(t, pt, e) - ec0 - acc_r + costs->last[c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3][(l > 3 ? 3 : l) - 1] - rb[c];
     float J = acc_d + lam * dr;
     if (J < best) { best = J; eob = e; bd = acc_d; br_ = dr; }
   }
@@ -164,8 +191,23 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
   return eob;
 }
 
-static void dequant_recon(const int16_t *lev, int lg, int type, int dc_q, int ac_q, uint8_t *dst, int ds) {
+static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_q, int ac_q, uint8_t *dst, int ds) {
   int n = 1 << lg, shift = lg == 5;
+  if (eob == 1 && type == TX_DCT) {
+    // With only DC, both inverse DCT passes reduce to one rounded
+    // cosine product and the reconstructed residual is spatially uniform.
+    int dc = ((abs(lev[0]) * dc_q) & 0xffffff) >> shift;
+    int input = clampi(lev[0] < 0 ? -dc : dc, -32768, 32767);
+    int horizontal = (cospi_tab[32] * input + 2048) >> 12;
+    int sh = -inv_shift0[lg - 2];
+    if (sh) horizontal = (horizontal + (1 << (sh - 1))) >> sh;
+    int vertical = (cospi_tab[32] * horizontal + 2048) >> 12;
+    int delta = (vertical + 8) >> 4;
+    WK(itx_px, n * n);
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++)
+      dst[r * ds + c] = (uint8_t)clampi(dst[r * ds + c] + delta, 0, 255);
+    return;
+  }
   int32_t dq[32 * 32];
   for (int pos = 0; pos < n * n; pos++) {
     int a = abs(lev[pos]);
@@ -209,7 +251,7 @@ static int g_nowr;         // 1: like g_norec for the E.rec writes only (caller 
 static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *lev, int eob, int tx) {
   int n = 1 << lg;
   memcpy(dst, pred, n * n);
-  if (eob) dequant_recon(lev, lg, tx, E.dcq, E.acq, dst, n);
+  if (eob) dequant_recon(lev, eob, lg, tx, E.dcq, E.acq, dst, n);
 }
 
 // Codes one plane block with the given prediction. Tries DCT (and IDTX when allowed), keeps the best.
@@ -290,7 +332,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
       uint8_t cur[FH * FW];
       for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
-      if (eob) dequant_recon(tmp, lg, type, E.dcq, E.acq, cur, FW);
+      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, E.acq, cur, FW);
       int s2 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * FW + c]; s2 += d * d; }
       sse = (float)s2;
@@ -323,7 +365,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   *txtype = best_type;
   if (g_norec || g_nowr) return bestJ;
   put_pred(p, x, y, n, pred);
-  if (*eob_out) dequant_recon(lev, lg, best_type, E.dcq, E.acq, &E.rec[p][y][x], FW);
+  if (*eob_out) dequant_recon(lev, *eob_out, lg, best_type, E.dcq, E.acq, &E.rec[p][y][x], FW);
   return bestJ;
 }
 
@@ -461,7 +503,7 @@ static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
 static const uint8_t txb_skip_ctx4[5][5] = {{1, 2, 2, 2, 3}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {3, 5, 5, 5, 6}};
 
 // Mode-info bits for a leaf (decision pass, uses the CDF state at superblock start and neighbour modes).
-static int mode_bits(int x, int y, int n, const blk_t *t) {
+static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
   sink_t k = {0, 0};
   int x4 = x >> 2, y4 = y >> 2, ymode = t->ymode;
   int am = y > 0 ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
@@ -479,9 +521,15 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
   }
   if (!E.mono && n >= 8 && is_directional(t->uvmode)) S(&k, E.mc.angle_delta[t->uvmode - 1], t->uad + 3, 7);
   pal_info(&k, mi_lvl, x, y, n, t);
-  pal_maps(&k, x, y, n, t);
+  if (luma_map_cost < 0) pal_map(&k, 0, x, y, n, t->pn[0]);
+  else k.cost += luma_map_cost;
+  pal_map(&k, 1, x, y, n, t->pn[1]);
   tx_depth_sym(&k, E.mi_tx, x, y, n, t->txsp);
   return k.cost;
+}
+
+static int mode_bits(int x, int y, int n, const blk_t *t) {
+  return mode_bits_cached(x, y, n, t, -1);
 }
 
 static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
@@ -720,9 +768,12 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   blk_t tb = {0}; tb.ymode = b->ymode; tb.ad = b->ad; tb.pn[0] = b->pn[0]; memcpy(tb.pc, b->pc, 8);
   tb.uvmode = DC_PRED;
-  float c_dc = J_dc + E.lambda * mode_bits(x, y, n, &tb) / 256.0f;
+  // Chroma candidates leave the selected luma palette map and CDFs unchanged.
+  sink_t luma_map = {0, 0};
+  pal_map(&luma_map, 0, x, y, n, b->pn[0]);
+  float c_dc = J_dc + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f;
   float c_cfl = 1e30f;
-  if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits(x, y, n, &tb) / 256.0f; }
+  if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f; }
   // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
   // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
   float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
@@ -760,7 +811,7 @@ static float eval_leaf(int x, int y, int lvl) {
       }
       g_ftx = -1;
       blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
-      c_dir = J + E.lambda * mode_bits(x, y, n, &t) / 256.0f; dir_m = bm; dir_a = ba;
+      c_dir = J + E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
       if (g_uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
       if (g_uvlog && (bs > bs_dc * g_uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
@@ -785,7 +836,7 @@ static float eval_leaf(int x, int y, int lvl) {
         if (n == 64) { put_pred(p, x, y, n, pred); J += (float)sse_block(p, x, y, n); }
         else { memcpy(pp2[p - 1], pred, n * n); g_nowr = 1; J += code_plane(p, x, y, n, pred, lev[p - 1], &eob[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
       }
-      J += E.lambda * mode_bits(x, y, n, &t) / 256.0f;
+      J += E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
       if (J < c_pal) {
         c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16);
         for (int p = 1; p < 3; p++) {

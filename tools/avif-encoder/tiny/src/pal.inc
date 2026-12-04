@@ -102,15 +102,60 @@ static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, in
   int s0 = d > 0 ? sc[0] : 0, s1 = d > 1 ? sc[1] : 0, s2 = d > 2 ? sc[2] : 0;
   return pal_ctx_lut[s0 + s1 * 2 + s2 * 2];
 }
+// Context and promoted index depend only on four three-bit palette indices.
+static uint8_t pal_contexts[8][8][8][8];
+
+static void init_pal_contexts(void) {
+  static int ready;
+  if (ready) return;
+  for (int left = 0; left < 8; left++) for (int top = 0; top < 8; top++)
+    for (int diagonal = 0; diagonal < 8; diagonal++) for (int current = 0; current < 8; current++) {
+      uint8_t map[4] = {diagonal, top, left, current};
+      int index;
+      int context = pal_color_ctx(map, 2, 1, 1, 8, &index);
+      pal_contexts[left][top][diagonal][current] = (uint8_t)((context << 3) | index);
+    }
+  ready = 1;
+}
+
+static inline int pal_promote(int current, int neighbor) {
+  return current == neighbor ? 0 : current + (current < neighbor);
+}
+
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   WK(pal_map_px, n * n);
-  const uint8_t *map = &E.pm[uv][y][x];
-  write_uniform(k, m, map[0]);
-  cdf_t (*cdf)[5][9] = uv ? E.mc.pal_uv_color : E.mc.pal_y_color;
+  init_pal_contexts();
+  const uint8_t (*rows)[FW] = E.pm[uv] + y;
+  write_uniform(k, m, rows[0][x]);
+  cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
+  if (!k->rc) {
+    // Decision-time CDFs are fixed. Row order keeps reads contiguous and
+    // produces the same integer sum as the range coder's diagonal scan.
+    uint16_t costs[5][8];
+    for (int ctx = 0; ctx < 5; ctx++)
+      for (int i = 0; i < m; i++) costs[ctx][i] = (uint16_t)sym_cost(cdf[ctx], i);
+    int sum = 0;
+    for (int c = x + 1; c < x + n; c++)
+      sum += costs[0][pal_promote(rows[0][c], rows[0][c - 1])];
+    for (int r = 1; r < n; r++) {
+      const uint8_t *row = rows[r], *above = rows[r - 1];
+      sum += costs[0][pal_promote(row[x], above[x])];
+      for (int c = x + 1; c < x + n; c++) {
+        int code = pal_contexts[row[c - 1]][above[c]][above[c - 1]][row[c]];
+        sum += costs[code >> 3][code & 7];
+      }
+    }
+    k->cost += sum;
+    return;
+  }
   for (int kk = 1; kk < 2 * n - 1; kk++)
     for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - n + 1 > 0 ? kk - n + 1 : 0); j--) {
-      int idx = 0, ctx = pal_color_ctx(map, FW, kk - j, j, m, &idx);
-      S(k, cdf[m - 2][ctx], idx, m);
+      int r = kk - j, c = x + j;
+      int code;
+      if (!r) code = pal_promote(rows[0][c], rows[0][c - 1]);
+      else if (!j) code = pal_promote(rows[r][c], rows[r - 1][c]);
+      else code = pal_contexts[rows[r][c - 1]][rows[r - 1][c]][rows[r - 1][c - 1]][rows[r][c]];
+      S(k, cdf[code >> 3], code & 7, m);
     }
 }
 // palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
@@ -150,15 +195,15 @@ static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
   }
   k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * n - ch) * 58 + 17 * 256;
 }
+static void pal_map(sink_t *k, int uv, int x, int y, int n, int m) {
+  if (n < 8 || !m) return;
+  if (P.pf && !k->rc) pal_map_est(k, uv, x, y, n, m);
+  else pal_map_code(k, uv, x, y, n, m);
+}
+
 static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
-  if (n < 8) return;
-  if (P.pf && !k->rc) {
-    if (b->pn[0]) pal_map_est(k, 0, x, y, n, b->pn[0]);
-    if (b->pn[1]) pal_map_est(k, 1, x, y, n, b->pn[1]);
-    return;
-  }
-  if (b->pn[0]) pal_map_code(k, 0, x, y, n, b->pn[0]);
-  if (b->pn[1]) pal_map_code(k, 1, x, y, n, b->pn[1]);
+  pal_map(k, 0, x, y, n, b->pn[0]);
+  pal_map(k, 1, x, y, n, b->pn[1]);
 }
 
 // ---------------------------------------------------------------- encoder side
@@ -199,23 +244,17 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     m = k;
     int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
     cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
-    WK(pal_build_ops, nu * m * (uv ? m : 1));        // farthest-point initialisation (chroma: all centres per value)
-    if (!uv) {                                       // luma: one dimension (pu[][1] = cen[][1] = 0)
-      int dmin[128];
-      for (int p = 0, a = cen[0][0]; p < nu; p++) { int d0 = pu[p][0] - a; dmin[p] = d0 * d0; }
-      for (int i = 1; i < m; i++) {                  // farthest-point initialisation with incrementally updated distances
-        int best = 0, bd = -1;
-        for (int p = 0; p < nu; p++) if (dmin[p] > bd) { bd = dmin[p]; best = p; }
-        cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
-        for (int p = 0, a = cen[i][0]; p < nu; p++) { int d0 = pu[p][0] - a; d0 *= d0; if (d0 < dmin[p]) dmin[p] = d0; }
-      }
-    } else
-    for (int i = 1; i < m; i++) {                    // farthest-point initialisation
-      int best = 0, bd = -1;
+    // Cache each colour's nearest-centre distance as centres are added.
+    WK(pal_build_ops, nu * m * (uv ? 2 : 1));
+    int dmin[128];
+    for (int p = 0; p < nu; p++) dmin[p] = 1 << 30;
+    for (int i = 1; i < m; i++) {
+      int best = 0, bd = -1, a = cen[i - 1][0], b = cen[i - 1][1];
       for (int p = 0; p < nu; p++) {
-        int dm = 1 << 30;
-        for (int q = 0; q < i; q++) { int d0 = pu[p][0] - cen[q][0], d1 = pu[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < dm) dm = d; }
-        if (dm > bd) { bd = dm; best = p; }
+        int da = pu[p][0] - a, db = pu[p][1] - b;
+        int dist = da * da + db * db;
+        if (dist < dmin[p]) dmin[p] = dist;
+        if (dmin[p] > bd) { bd = dmin[p]; best = p; }
       }
       cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
