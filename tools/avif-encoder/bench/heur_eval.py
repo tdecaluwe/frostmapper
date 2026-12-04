@@ -15,6 +15,7 @@ Acceptance (cartography layers; aerial is reported, as a tie-breaker): per layer
   cost       mean cost_mi change <= +0.5 %
 
     python3 heur_eval.py predict --rules rules_bal.json [--tier bal]
+    python3 heur_eval.py oracle --tier bal,best,fast                   # headroom per layer: whole mode and per tool
     python3 heur_eval.py real --a 'bal|' --b 'cand-bal|hr=1'          # build|settings as in logquery.py
 """
 import argparse, json, math, os, sys
@@ -144,18 +145,45 @@ def report_real(db, a):
   print(f'carto layers flagged: {", ".join(fails_any) or "none"} (flag: paired mean over tiles above 2 SE and the floor; cost above +0.5 %)')
 
 
+def report_oracle(Lb, cfg=None):
+  """Headroom per layer: whole-mode oracle (per tile the better of map / photo, size only) and, per tool, the size-only
+  oracle (flip from today wherever ds < 0) and the utility oracle (flip wherever the loss says so: noise band,
+  readability, cost, carto x15). Mean ds % vs today over the layer's tiles."""
+  import heur_train as T
+  cfg = cfg or T.CFG; D = Lb.D
+  print(f'oracle headroom, tier {D.tier}: mean size change % vs today per layer (negative = smaller); [tiles flipped by the utility oracle]')
+  print(f'{"layer":11s} {"n":>3s} {"photo":>5s} {"mode":>6s} | ' + ' '.join(f'{t[:7]:>15s}' for t in HL.TOOLS))
+  print(f'{"":11s} {"":>3s} {"today":>5s} {"orcl":>6s} | ' + ' '.join(f'{"size / util":>15s}' for t in HL.TOOLS))
+  O = {t: T.flip_outcome(Lb, t) for t in HL.TOOLS}
+  U = {t: T.utility(Lb, O[t], O[t]['se'], cfg) for t in HL.TOOLS}
+  for p in D.layers():
+    m = np.flatnonzero(D.provider == p)
+    mp = np.array([np.nan if Lb.mp[i] is None else Lb.mp[i]['ds'] for i in m])
+    cur = np.where(D.today[m] == 1, mp, 0.0); mo = np.nanmean(np.minimum(mp, 0.0) - cur)
+    cells = []
+    for t in HL.TOOLS:
+      ds = np.nan_to_num(O[t]['ds'][m]); u = U[t][m]
+      cells.append(f'{pct(np.mean(np.minimum(ds, 0))):+6.2f}/{pct(np.mean(np.where(u > 0, ds, 0))):+5.2f}[{int((u > 0).sum()):2d}]')
+    print(f'{p:11s} {len(m):3d} {int(D.today[m].sum()):5d} {pct(mo):+6.2f} | ' + ' '.join(f'{c:>15s}' for c in cells))
+
+
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  ap.add_argument('mode', choices=['predict', 'real'])
+  ap.add_argument('mode', choices=['predict', 'real', 'oracle'])
   ap.add_argument('--db', default=L.DB_PATH); ap.add_argument('--tier'); ap.add_argument('--origin', default='bench'); ap.add_argument('--build')
   ap.add_argument('--rules', action='append', default=[], help='heur_train.py output (one per tier)')
   ap.add_argument('--a'); ap.add_argument('--b'); ap.add_argument('--providers')
+  ap.add_argument('--also', action='append', default=[], metavar='DB:ORIGIN')
   a = ap.parse_args()
   db = HL.connect_ro(a.db)
   if a.mode == 'real': return report_real(db, a)
+  if a.mode == 'oracle':
+    for tier in (a.tier or 'bal').split(','):
+      D = HL.load(a.db, tier, a.origin, a.build, a.also); report_oracle(HL.Labels(D))
+    return
   for path in a.rules:
     rules = json.load(open(path)); tier = a.tier or rules['tier']
-    D = HL.Data(db, tier, a.origin, a.build); Lb = HL.Labels(D)
+    D = HL.load(a.db, tier, a.origin, a.build, a.also); Lb = HL.Labels(D)
     V = rule_vectors(rules, D)
     print(f'\n=== {path}: tier {tier}, {D.n} tiles; predicted outcome vs today (in-sample on the logged toggles)')
     print_layers(Lb, V)

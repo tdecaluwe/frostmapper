@@ -100,6 +100,31 @@ class Data:
     # today's mode: the encoder's own decision in the default encodes, else the rule from the features
     self.today = np.array([self._today(raw[t], i) for i, t in enumerate(ids)], dtype=np.int64)
     self.base = R.baselines(tier)
+    self.origin = np.array([origin] * self.n)
+
+  @classmethod
+  def concat(cls, parts):
+    """One Data from several (e.g. bench dev labels in a side log + streamed tiles in the main log). Tiles present in
+    more than one part keep the first."""
+    D = parts[0]
+    if len(parts) == 1: return D
+    out = cls.__new__(cls); out.tier, out.bid, out.grid, out.base = D.tier, D.bid, D.grid, D.base
+    seen = set(); keep = []
+    for P in parts:
+      idx = [i for i, t in enumerate(P.ids) if t not in seen]; seen.update(P.ids[i] for i in idx); keep.append((P, idx))
+    def cat(f): return np.concatenate([np.asarray(f(P))[idx] for P, idx in keep if idx])
+    out.ids = [P.ids[i] for P, idx in keep for i in idx]; out.n = len(out.ids)
+    for k in ('provider', 'kind', 'holdout', 'terrain', 'today', 'origin'): setattr(out, k, cat(lambda P: getattr(P, k)))
+    out.feat = {k: cat(lambda P: P.feat[k]) for k in D.feat}
+    out.lad = {lab: [P.lad[lab][i] if lab in P.lad else None for P, idx in keep for i in idx] for lab in D.lad}
+    out.factorial = sorted(set(l for P in parts for l in P.factorial))
+    out.no_features = [t for P in parts for t in P.no_features]
+    order = sorted(range(out.n), key=lambda i: (out.provider[i], out.ids[i]))
+    out.ids = [out.ids[i] for i in order]
+    for k in ('provider', 'kind', 'holdout', 'terrain', 'today', 'origin'): setattr(out, k, getattr(out, k)[order])
+    out.feat = {k: v[order] for k, v in out.feat.items()}; out.lad = {lab: [v[i] for i in order] for lab, v in out.lad.items()}
+    return out
+
 
   @staticmethod
   def _ladder(d):
@@ -122,6 +147,15 @@ class Data:
   def config_vector(self, lab):
     if lab in ('map', 'photo'): return self.base[lab]
     m, t = lab.split('^'); v = list(self.base[m]); i = TOOLS.index(t); v[i] = 1 - v[i]; return tuple(v)
+
+
+def load(db_path, tier, origin='bench', build=None, also=()):
+  """Data from --db / --origin plus any --also DB:ORIGIN sources (read-only connections)."""
+  parts = [Data(connect_ro(db_path), tier, origin, build)]
+  for x in also:
+    pth, _, org = x.rpartition(':')
+    parts.append(Data(connect_ro(pth or L.DB_PATH), tier, org or 'stream', build))
+  return Data.concat([P for P in parts if P.n] or parts[:1])
 
 
 # ---------------------------------------------------------------- deltas of one ladder pair
@@ -325,11 +359,11 @@ def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument('--db', default=L.DB_PATH); ap.add_argument('--tier', default='bal'); ap.add_argument('--origin', default='bench')
   ap.add_argument('--build'); ap.add_argument('--csv')
+  ap.add_argument('--also', action='append', default=[], metavar='DB:ORIGIN', help='more label sources, e.g. the main log\'s streamed tiles')
   ap.add_argument('--merge', metavar='SIDE_DB', help='copy a side log (e.g. dev labels) into --db and exit')
   a = ap.parse_args()
   if a.merge: return merge(a.merge, a.db)
-  db = connect_ro(a.db)
-  D = Data(db, a.tier, a.origin, a.build); Lb = Labels(D)
+  D = load(a.db, a.tier, a.origin, a.build, a.also); Lb = Labels(D)
   report(Lb)
   if a.csv: write_csv(Lb, a.csv)
 
