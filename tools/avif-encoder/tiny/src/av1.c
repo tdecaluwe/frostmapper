@@ -298,12 +298,12 @@ static void init_transforms(void) {
     uint8_t d[FH * FW];
     for (int type = 0; type < 2; type++) {
       memset(d, 128, sizeof d);
-      coef[0] = 2048;
+      coef[0] = type ? 128 : 2048;
       inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d);   // t + 2 = log2(n)
       // DC impulse: dct -> flat n*n block of value v = V / (G * n);  identity -> single pixel V / G'
       float v = (float)(d[0] - 128);
       if (type == 0) gain_dct[t] = 2048.0f / (v * n);
-      else gain_id[t] = 2048.0f / v;
+      else gain_id[t] = 128.0f / v;
       coef[0] = 0;
     }
   }
@@ -867,6 +867,14 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     float sse = q_err / (gg * gg);
+    if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
+      uint8_t cur[FH * FW];
+      for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
+      if (eob) dequant_recon(tmp, lg, type, E.dcq, E.acq, cur);
+      int s2 = 0;
+      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * FW + c]; s2 += d * d; }
+      sse = (float)s2;
+    }
     float bits;
     if (eob == 0 || !P.px || ntypes == 1) {
       sink_t k = {0, 0};

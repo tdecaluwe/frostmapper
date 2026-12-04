@@ -107,6 +107,14 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     float sse = q_err / (gg * gg);
+    if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
+      uint8_t cur[FH * FW];
+      for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
+      if (eob) dequant_recon(tmp, lg, type, E.dcq, E.acq, cur);
+      int s2 = 0;
+      for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * FW + c]; s2 += d * d; }
+      sse = (float)s2;
+    }
     float bits;
     if (eob == 0 || !P.px || ntypes == 1) {
       sink_t k = {0, 0};

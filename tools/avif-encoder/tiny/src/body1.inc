@@ -155,12 +155,12 @@ static void init_transforms(void) {
     uint8_t d[FH * FW];
     for (int type = 0; type < 2; type++) {
       memset(d, 128, sizeof d);
-      coef[0] = 2048;
+      coef[0] = type ? 128 : 2048;
       inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d);   // t + 2 = log2(n)
       // DC impulse: dct -> flat n*n block of value v = V / (G * n);  identity -> single pixel V / G'
       float v = (float)(d[0] - 128);
       if (type == 0) gain_dct[t] = 2048.0f / (v * n);
-      else gain_id[t] = 2048.0f / v;
+      else gain_id[t] = 128.0f / v;
       coef[0] = 0;
     }
   }
