@@ -128,8 +128,18 @@ static float eval_ll(int x, int y, int lvl) {
   if (flat) {
     nc = 13; memset(levs, 0, sizeof levs[0] * 13);
     for (int m = 0; m < 13; m++) { blk_t t = {0}; t.ymode = (uint8_t)m; mb[m] = mode_bits(x, y, 4, &t); est[m] = mb[m]; ord[m] = m; }
-  } else
+  }
+  int gskip = 0;   // gradient-direction gate (g_gdr: ratio x10, 0 off): skip the H family on vertical-ish blocks and vice versa
+  if (!flat && g_gdr) {
+    int gx = 0, gy = 0;
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { int v = E.src[0][y + r][x + c];
+      gx += abs(v - (c ? E.src[0][y + r][x + c - 1] : ed.left[r + 1])); gy += abs(v - (r ? E.src[0][y + r - 1][x + c] : ed.above[c + 1])); }
+    if ((gx + 1) * 10 > g_gdr * (gy + 1)) gskip = 1 << H_PRED | 1 << D157_PRED | 1 << D203_PRED | 1 << SMOOTH_V_PRED;
+    else if ((gy + 1) * 10 > g_gdr * (gx + 1)) gskip = 1 << V_PRED | 1 << D113_PRED | 1 << D67_PRED | 1 << SMOOTH_H_PRED;
+  }
+  if (!flat)
   for (int m = 0; m < nc; m++) {
+    if (m < 13 && (gskip >> m & 1)) { est[m] = 1 << 30; mb[m] = 0; ord[m] = m; continue; }
     if (m == 13) {
       int z = 0, br = 0; for (int q = 0; q < 13 && !z; q++) { z = est[q] == mb[q]; if (est[q] < est[br]) br = q; }
       if (z) { nc = nm = 13; break; }
