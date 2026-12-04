@@ -27,7 +27,8 @@ const STENCILS = [
 const STENCIL_GAIN = STENCILS.map(({w}) => w.reduce((m, c) => m + Math.abs(c), 0))
 const STENCIL_SPREAD = STENCILS.map(({a, b}) => Math.hypot(...a.map((c, j) => c - b[j])))
 // Vertex flags.
-const BLIND = 1, STEADY = 2
+// (BLIND: either axis; BLIND_AXIS << axis: that one.)
+const BLIND = 1, STEADY = 2, BLIND_AXIS = 2
 
 // A typed array on a resizable buffer (pages committed as written; views of
 // it stay valid as it grows), of `length` elements at most.
@@ -92,7 +93,7 @@ export class FieldSampler {
   slots = 0
   steadied = []                 // x, y of each vertex steady() changed
   vd = growable(Float64Array, 3 * 2 ** 28)
-  vsize = growable(Uint8Array, 2 ** 28)
+  vsize = growable(Uint8Array, 2 ** 29)
   vgap = growable(Float64Array, 2 ** 29)
   vflag = growable(Uint8Array, 2 ** 28)
   vstep = new FloatTable()
@@ -302,37 +303,54 @@ export class FieldSampler {
    * difference's step is `step` (the caller's: the small step of a cell of
    * `size`, larger where the field is rough).
    */
-  vertex(x, y, size, step = this.ratio * size) {
+  vertex(x, y, w, h = w, step = this.ratio * Math.min(w, h)) {
+    // Per axis, for the narrowest cell in that axis
+    // using the vertex so far (a cell w × h: its x stencil at SPACING·w, its
+    // y stencil at SPACING·h; a gradient error δ along x moves its edge
+    // controls by δ·w/3). Only an axis whose cell got narrower is estimated
+    // again; the other's data is carried over to the new slot.
     const k = this.key(x, y), old = this.vertices.get(k)
-    if (old !== undefined && !(this.cellSize(old) > size)) return this.vd.subarray(3 * old, 3 * old + 3)
+    if (old !== undefined && !(this.cellSize(old, 1) > w) && !(this.cellSize(old, 2) > h)) return this.vd.subarray(3 * old, 3 * old + 3)
     const f = this.value(x, y, 'vertex')
     if (old === undefined) this.stats.vertices++
     const v = this.slots++
-    ensure(this.vd, 3 * this.slots); ensure(this.vsize, this.slots); ensure(this.vgap, 2 * this.slots); ensure(this.vflag, this.slots)
+    ensure(this.vd, 3 * this.slots); ensure(this.vsize, 2 * this.slots); ensure(this.vgap, 2 * this.slots); ensure(this.vflag, this.slots)
     ensure(this.vdev, 2 * this.slots); ensure(this.vstencil, 2 * this.slots); ensure(this.vprev, this.slots)
     this.vprev[v] = old ?? -1
     const d = this.vd.subarray(3 * v, 3 * v + 3)
     d[0] = NaN
-    this.vsize[v] = Math.log2(size)
+    this.vsize[2 * v] = Math.log2(w)
+    this.vsize[2 * v + 1] = Math.log2(h)
     if (finite(f)) {
       d[0] = f
-      const s = SPACING * size
       for (const axis of [1, 2]) {
+        const size = axis === 1 ? w : h, i = 2 * v + axis - 1
+        if (old !== undefined && !(this.cellSize(old, axis) > size)) {
+          const j = 2 * old + axis - 1
+          d[axis] = this.vd[3 * old + axis]
+          this.vsize[i] = this.vsize[j]
+          this.vgap[i] = this.vgap[j]; this.vdev[i] = this.vdev[j]; this.vstencil[i] = this.vstencil[j]
+          const st = this.vstep.get(j)
+          if (st !== undefined) this.vstep.set(i, 0, st)
+          if (this.vflag[old] & BLIND_AXIS << axis) this.vflag[v] |= BLIND | BLIND_AXIS << axis
+          continue
+        }
+        const s = SPACING * size
         let p = null
         let halvings = 0
         for (; p === null && halvings < 4; halvings++) p = this.partial(x, y, f, axis, s / 2 ** halvings)
         if (p) {
-          this.vgap[2 * v + axis - 1] = p.gap
-          this.vdev[2 * v + axis - 1] = p.dev
-          this.vstencil[2 * v + axis - 1] = 4 * p.stencil + halvings
+          this.vgap[i] = p.gap
+          this.vdev[i] = p.dev
+          this.vstencil[i] = 4 * p.stencil + halvings
         }
         if (p && p.gap * size <= this.tolerance / 8) { d[axis] = p.g; continue }
         if (p && !FieldSampler.#jumped(p.nodes, FieldSampler.#typical(p.nodes))) { d[axis] = p.g; continue }
-        const h = step, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
-        let q = this.oneSided(x, y, f, axis, h)
-        if (!serves(q)) q = this.oneSided(x, y, f, axis, -h) ?? q
-        if (serves(q)) { d[axis] = q.g; if (q.h) this.vstep.set(2 * v + axis - 1, 0, q.h) } else if (p) d[axis] = p.g
-        else { d[axis] = 0; this.vflag[v] |= BLIND }
+        const hh = step, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
+        let q = this.oneSided(x, y, f, axis, hh)
+        if (!serves(q)) q = this.oneSided(x, y, f, axis, -hh) ?? q
+        if (serves(q)) { d[axis] = q.g; if (q.h) this.vstep.set(i, 0, q.h) } else if (p) d[axis] = p.g
+        else { d[axis] = 0; this.vflag[v] |= BLIND | BLIND_AXIS << axis }
       }
     }
     this.vertices.set(k, 0, v)
@@ -363,9 +381,9 @@ export class FieldSampler {
     this.vertices = this.vd = null
   }
 
-  /** The cell size a slot was estimated for (a power of two). */
-  cellSize(slot) {
-    return 2 ** this.vsize[slot]
+  /** The cell size a slot was estimated for along an axis (1: x, 2: y; a power of two). */
+  cellSize(slot, axis = 1) {
+    return 2 ** this.vsize[2 * slot + axis - 1]
   }
 
   /** A slot's forward-difference step along an axis (1: x, 2: y), signed; 0 if a stencil served. */
@@ -389,7 +407,7 @@ export class FieldSampler {
     const code = this.vstencil[2 * slot + axis - 1]
     if (!code) return 0
     const i = (code - 1) >> 2, k = (code - 1) & 3
-    return STENCIL_GAIN[i] / (SPACING * this.cellSize(slot) / 2 ** k)
+    return STENCIL_GAIN[i] / (SPACING * this.cellSize(slot, axis) / 2 ** k)
   }
 
   /**
@@ -438,11 +456,14 @@ export class FieldSampler {
       const noise = this.noiseAt.get(k) ?? 0, noiseSize = this.noiseSizeAt.get(k) ?? Infinity
       if (noise > recorded) recorded = noise
       if (noise > 0 && noiseSize < recordedSize) recordedSize = noiseSize
-      const v1 = prev[v]
-      if (v1 < 0) continue
-      const v2 = prev[v1]
-      for (let i = 0; i < 2; i++) if (dev[2 * v + i] > dev[2 * v1 + i] / 2) {
-        if (v2 >= 0 && dev[2 * v1 + i] > dev[2 * v2 + i] / 2) sum += dev[2 * v + i] ** 2, n++
+      // (Per axis, the estimates along it: a slot that carried the axis
+      // over is skipped.)
+      const size = this.vsize, back = (s, i) => { let p = prev[s]; while (p >= 0 && size[2 * p + i] === size[2 * s + i]) p = prev[p]; return p }
+      for (let i = 0; i < 2; i++) {
+        const v1 = back(v, i)
+        if (v1 < 0) continue
+        const v2 = back(v1, i)
+        if (dev[2 * v + i] > dev[2 * v1 + i] / 2 && v2 >= 0 && dev[2 * v1 + i] > dev[2 * v2 + i] / 2) sum += dev[2 * v + i] ** 2, n++
       }
     }
     return {free: Math.max(recorded, n ? Math.sqrt(sum / n) : 0), recorded, recordedSize}

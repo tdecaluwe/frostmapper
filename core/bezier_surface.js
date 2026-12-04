@@ -35,8 +35,9 @@ const PIECE = 10
  * the domain's boundary); unresolved leaves (a singular point, a jump not
  * followed, noise beyond tolerance) are undefined.
  *
- * Data (v2): extent, periodicX, tolerance, resolution, depth (the grid is
- * 2^depth per axis), children (KdMesh's encoding), and, the leaves taken in
+ * Data (v3): extent, periodicX, tolerance, resolution, depth (the grid is
+ * 2^depth per axis), children (KdMesh's encoding: since v3 a split may
+ * halve one axis only, so leaves are rectangles), and, the leaves taken in
  * KdMesh.walk() order and each leaf's fan in its order (from the centre,
  * sides bottom, right, top, left, counter-clockwise; the fan is the tree's,
  * not stored):
@@ -47,7 +48,7 @@ const PIECE = 10
  *   first use, consecutively over the leaves);
  * - points (Float32Array): per off-grid point (a cut at the domain's
  *   boundary or a jump: one per side) its position relative to the leaf in
- *   leaf sizes, and its data f, ∂x, ∂y;
+ *   the leaf's width and height, and its data f, ∂x, ∂y;
  * - vertices (Float32Array): per grid vertex, numbered in order of first
  *   use (a whole triangle's corners, a piece's grid corners; x wraps when
  *   periodic), its data f, ∂x, ∂y (per grid unit);
@@ -68,7 +69,10 @@ const PIECE = 10
 export class BezierSurface extends AbstractField {
   static MODULE = import.meta.url
   static TYPE = 'bezier-surface'
-  static VERSION = 2
+  static VERSION = 3
+  // v2 (a quadtree: every split in both axes) reads as v3 does; a v2 reader
+  // would misread v3's one-axis splits, hence the bump.
+  static READS = [2, 3]
 
   /**
    * @param field an AbstractField, or an object with at(p) → number | null,
@@ -115,19 +119,19 @@ export class BezierSurface extends AbstractField {
       if (v === undefined) vertexIndex.set(key, 0, v = vertexCount++)
       return 3 * v
     }
-    mesh.walk((node, x, y, size) => {
+    mesh.walk((node, x, y, w, h) => {
       if (!mesh.isLeaf(node)) return true
       if (clipped) clipped[node] = this.crossed[leaf >> 3] >> (leaf & 7) & 1, leaf++
-      const c = [x + size / 2, y + size / 2]
+      const c = [x + w / 2, y + h / 2]
       let used = 0
       const grid = (i, p) => {
-        corners[PIECE * piece + 2 * i] = (p[0] - x) / size
-        corners[PIECE * piece + 2 * i + 1] = (p[1] - y) / size
+        corners[PIECE * piece + 2 * i] = (p[0] - x) / w
+        corners[PIECE * piece + 2 * i + 1] = (p[1] - y) / h
         data[PIECE * piece + 7 + i] = vertex(p)
       }
       leafPieces[2 * node] = piece
       for (let side = 0; side < 4; side++) {
-        const edge = mesh.gridEdgePoints(x, y, size, side)
+        const edge = mesh.gridEdgePoints(x, y, w, h, side)
         for (let j = 0; j + 1 < edge.length; j++) {
           const T = [c, edge[j], edge[j + 1]], kind = kinds[nk++]
           if (kind === WHOLE) {
@@ -182,15 +186,15 @@ export class BezierSurface extends AbstractField {
     if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null
     const children = this.children, N = this.N
     const gx = Math.min(u * N, N * (1 - 2 ** -52)), gy = Math.min(v * N, N * (1 - 2 ** -52))
-    let node = 0, x = 0, y = 0, size = N, c
+    let node = 0, x = 0, y = 0, w = N, h = N, c
     while ((c = children[node])) {
-      size /= 2
-      const ix = gx >= x + size ? 1 : 0, iy = gy >= y + size ? 1 : 0
-      node = (c >>> 2) + ix + 2 * iy
-      x += ix * size
-      y += iy * size
+      const split = c & 3
+      let ix = 0, iy = 0
+      if (split & 1) { w /= 2; ix = gx >= x + w ? 1 : 0; x += ix * w }
+      if (split & 2) { h /= 2; iy = gy >= y + h ? 1 : 0; y += iy * h }
+      node = (c >>> 2) + (split === 3 ? ix + 2 * iy : ix + iy)
     }
-    const p = this.pieces, data = this.pieceData, lx = (gx - x) / size, ly = (gy - y) / size
+    const p = this.pieces, data = this.pieceData, lx = (gx - x) / w, ly = (gy - y) / h
     if (this.clipped?.[node] && this.domain && this.leafPieces[2 * node + 1] && !this.#inDomain(u, v)) return null
     for (let i = this.leafPieces[2 * node], end = i + this.leafPieces[2 * node + 1]; i < end; i++) {
       // Barycentric coordinates (as BezierTriangle.barycentric()).
@@ -204,7 +208,7 @@ export class BezierSurface extends AbstractField {
       // the centre's given.
       const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertices, q = this.points
       const A = da >= 0 ? v : q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? v : q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? v : q, c = dc >= 0 ? dc : -1 - dc
-      const ex = (x1 - x0) * size, ey = (y1 - y0) * size, fx = (x2 - x0) * size, fy = (y2 - y0) * size, gx2 = (x2 - x1) * size, gy2 = (y2 - y1) * size
+      const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx2 = (x2 - x1) * w, gy2 = (y2 - y1) * h
       const f0 = A[a], f1 = B[b], f2 = C[c]
       const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
       const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx2 + B[b + 2] * gy2) / 3

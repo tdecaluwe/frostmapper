@@ -126,6 +126,70 @@ const LEBESGUE_MIN = FieldSampler.LEBESGUE_BASE + 1.5 * FieldSampler.LEBESGUE_SL
 // (see noiseConfirmed()): an f''' up to 8 times the first probe's (a level's
 // fall of third differences) stays below σ*.
 const SMOOTH_SHARE = 1 / 8
+// Splits in one axis (see decide(), axes()). A child of a one-axis split
+// is a w × h rectangle whose parent is 2w × h (or w × 2h): by the diagonal
+// affine map (x, y) → (x/w, y/h), under which the quartics are invariant
+// and the Hermite patches covariant, its constants are those of its
+// normalized configuration, whatever its aspect (docs/proofs/aniso/). Its
+// prediction certifies nothing (case B up to 33 τ, case A unbounded:
+// docs/proofs/aniso/out_x.jsonl), so it is accepted on measurement only.
+// With its own 24 lattice points (measured()), its residual and spokes:
+// the least margins with the quartic part's sup ≤ τ over the 54 one-axis
+// configurations are 2.784 without a finer vertex on its inner side, 5.27
+// with one once every side's segment midpoints are read too
+// (docs/proofs/aniso/m_x_R_SP_RA.jsonl).
+const ONE_AXIS_MARGIN = 2.8
+const ONE_AXIS_SPLIT_MARGIN = SPLIT_LOOK_MARGIN
+// The cheap set (cheapMeasured()): the points of a one-axis child, in its
+// frame (u across the split: 0 at the parent's side, 1 at the sibling's;
+// v along it), mostly sampled already: its parent's 24-point lattice in it
+// (11, read by the parent's axes(); its spokes and its outer side's
+// midpoint among them), its other side midpoints (3), and 4 points by its
+// sides across the split, which see the mode the others miss (u³v − uv³
+// in kind; docs/proofs/aniso/pl_lib.py).
+const CHEAP_POINTS = [[.5, .25], [.75, .25], [.25, .25], [.5, .375], [.5, .125], [0, .5], [.5, .75], [.75, .75], [.25, .75], [.5, .875], [.5, .625],
+  [.5, 0], [.5, 1], [1, .5],
+  [.125, .25], [.125, .75], [.875, .25], [.875, .75]]
+// Its margin per configuration: the least M with the quartic part's sup ≤
+// τ given the cheap set's errors ≤ τ/M, the residual and every side
+// segment midpoint (EDGE_PEAK) ≤ τ (docs/proofs/aniso/cheap_margin.json,
+// rounded up). A configuration: per side in the child's frame (v = 0, u =
+// 1, v = 1, u = 0) its finer vertices (0: none, 1: the midpoint, 2: the
+// quarters), up to the mirror v → 1 − v. Tabled: the 46 of the 54 at most
+// 3.4; the other 8 (quartered sides across the split: 4.25 to 11.22), and
+// any configuration not tabled, are measured on the 24 points instead.
+const CHEAP_MARGINS = new Map(Object.entries({
+  '0000': 2.53, '0001': 2.53, '0002': 2.53, '0010': 2.53, '0011': 2.53, '0012': 2.53, '0020': 2.53, '0021': 2.53, '0022': 2.53,
+  '0100': 2.53, '0101': 3.35, '0102': 3.35, '0110': 2.53, '0111': 3.35, '0112': 3.35, '0120': 2.53, '0121': 3.35, '0122': 3.35,
+  '0200': 2.53, '0201': 3.35, '0210': 2.53, '0211': 3.35, '0220': 2.53, '0221': 3.35,
+  '1010': 1.68, '1011': 1.65, '1012': 2.59, '1020': 1.68, '1021': 1.65, '1022': 2.59,
+  '1110': 1.65, '1111': 1.52, '1112': 2.48, '1120': 1.65, '1121': 2.38, '1122': 2.48,
+  '1210': 2.59, '1211': 2.48, '1220': 2.59, '1221': 2.48,
+  '2020': 2.79, '2021': 2.35, '2120': 2.35, '2121': 3.29, '2122': 3.29, '2221': 3.29,
+}))
+// The axis choice (axes()): a least-squares quartic q = Σ c_k u^(4−k) v^k
+// fit to a failing leaf's errors at its 24 lattice points; with s_k the sup
+// of monomial k's error on a plain fan (u⁴, u³v, u²v², uv³, v⁴, the leaf's
+// own units; docs/proofs/aniso/mono_sup.py), its error is E = Σ s_k|c_k|,
+// and a split in x takes c_k to c_k/2^(4−k), in y to c_k/2^k.
+const MONO_SUP = [.0625, .00447, .00391, .00447, .0625]
+// The pure terms must explain at least this share of the leaf's error (the
+// fit's misfit at most half the largest error), or both axes are split (a
+// feature, a singular point).
+const AXIS_EXPLAINED = 1 / 2
+// Halving an axis divides its pure term by CONVERGENCE; cells of least
+// count at a given error have the two pure terms equal (w⁴·a = h⁴·b,
+// Lagrange): a pure term is halved alone while it exceeds the others by
+// √CONVERGENCE (the balance factor).
+const AXIS_RATIO = Math.sqrt(CONVERGENCE)
+// The cost model (cheapest()): field evaluations per child of a split in
+// both axes and of a split in one, fit over whole builds of the stress set
+// (docs/proofs/aniso/costs.md): a one-axis child's own checks are mostly
+// cache hits, its cheap set about 6.5 new evaluations.
+const COST_QUAD = 11.56, COST_ONE = 13.45
+// The cost model's depth bound per axis (splits beyond: not considered).
+const AXIS_DEPTH = 12
+
 // Parent records: per patch its three corners, then 10 controls.
 const STRIDE = 16
 // A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count, σ, plain fan (1) or none (0).
@@ -229,11 +293,20 @@ const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.deta
  * constraint is below minus twice its curvature at all 9 is inside, and so
  * are its children; only the others, the leaves the boundary crosses, are
  * clipped at the query. Where the field truly fails, it is cut as before.
+ *
+ * A field may also declare itself anisotropic (field.anisotropic === true):
+ * its fifth derivatives along its fronts are small against those across
+ * them (the class A_θ of docs/bezier-surface.md §5.7), which no sample can
+ * check. Its failing leaves may then be split in one axis (see axes()),
+ * into long cells the assumption covers; without it, in both axes always,
+ * so a leaf's sides stay within the isotropic K5 assumption's reach.
  */
 export class SurfaceBuilder {
   static START_DEPTH = START_DEPTH
   static FLOOR_DEPTH = FLOOR_DEPTH
   static INTERIOR = INTERIOR
+  // Tests only: true or false overrides the field's anisotropic hint.
+  static ANISOTROPIC = null
 
   N = 2 ** (FLOOR_DEPTH + 3)
   // Per node its ruler (a metric field: only those not constant): 0 none
@@ -267,12 +340,14 @@ export class SurfaceBuilder {
 
   /**
    * @param field at(point) → number | null (may throw), extent, periodicX,
-   *   visibility (kept); optionally domainParts(point) and unclipped(point) (see above)
+   *   visibility (kept); optionally domainParts(point) and unclipped(point),
+   *   and anisotropic (see above)
    * @param options.tolerance, options.resolution, options.metric see above
    */
   constructor(field, {tolerance, resolution, metric = null}) {
     metric ??= ResolutionMetric.plain(field.extent)
     Object.assign(this, {field, tolerance, resolution, metric})
+    this.anisotropic = SurfaceBuilder.ANISOTROPIC ?? field.anisotropic === true
     if (typeof field.domainParts === 'function') {
       if (typeof field.unclipped !== 'function') throw Error('SurfaceBuilder: a field with domainParts() needs unclipped()')
       this.domainParts = p => field.domainParts(p)
@@ -280,7 +355,7 @@ export class SurfaceBuilder {
     }
     this.extent = field.extent.slice()
     this.periodicX = !!field.periodicX
-    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0, sliver: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0, clipChecked: 0, clipFailed: 0, clipBlind: 0, sliverLeaves: 0, sliverSamples: 0, clipNoisy: 0}
+    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0, sliver: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0, clipChecked: 0, clipFailed: 0, clipBlind: 0, sliverLeaves: 0, sliverSamples: 0, clipNoisy: 0, splits: [0, 0, 0, 0], axisFits: 0, aspect: 1, leaves: 0}
     // A plain metric in resolution units per grid unit: isotropic on the
     // grid, exact (powers of two for a power-of-two resolution).
     if (metric.plainPixels) {
@@ -298,10 +373,10 @@ export class SurfaceBuilder {
   // --- The surface over a leaf -------------------------------------------
 
   // A leaf's conforming triangles [centre, p, q] (grid points).
-  fan(x, y, size) {
-    const c = [x + size / 2, y + size / 2], out = []
+  fan(x, y, w, h) {
+    const c = [x + w / 2, y + h / 2], out = []
     for (let side = 0; side < 4; side++) {
-      const edge = this.mesh.gridEdgePoints(x, y, size, side)
+      const edge = this.mesh.gridEdgePoints(x, y, w, h, side)
       for (let j = 0; j < edge.length - 1; j++) out.push([c, edge[j], edge[j + 1]])
     }
     return out
@@ -325,10 +400,10 @@ export class SurfaceBuilder {
   // (ruler: the leaf's; guide: chords the boundary is near, the parent's)
   // and its fan's triangles [{T, D, pieces}] (the patches are their pieces'
   // in order).
-  surface(x, y, size, ruler, guide = null) {
-    const patches = [], points = [], chords = [], triangles = [], sampler = this.sampler
-    for (const T of this.fan(x, y, size)) {
-      const D = T.map(p => sampler.vertex(p[0], p[1], size, this.cutter.noiseStep(size, sampler.local)))
+  surface(x, y, w, h, ruler, guide = null) {
+    const patches = [], points = [], chords = [], triangles = [], sampler = this.sampler, size = Math.min(w, h)
+    for (const T of this.fan(x, y, w, h)) {
+      const D = T.map(p => sampler.vertex(p[0], p[1], w, h, this.cutter.noiseStep(size, sampler.local)))
       const clipped = this.cutter.clip(T, D, size, ruler, guide)
       triangles.push({T, D, pieces: clipped.pieces})
       chords.push(...clipped.chords)
@@ -377,15 +452,15 @@ export class SurfaceBuilder {
   // one to its sides (not cached). M is taken at the leaf's centre and
   // corners: a step's length is the largest among them (M varying across
   // the leaf: the finest it is seen anywhere on it, as far as those show).
-  ruler(node, x, y, size) {
+  ruler(node, x, y, w, h) {
     if (this.plain) return this.plain
     const at = this.rulerAt[node]
     if (at) return at === 1 ? this.zero : new Ruler(this.tensors, at - 2)
     const metric = this.metric, sampler = this.sampler
     let top = -Infinity, bottom = Infinity
     const visit = v => { if (v > top) top = v; if (v < bottom) bottom = v }
-    visit(sampler.value(x + size / 2, y + size / 2, 'vertex'))
-    for (let side = 0; side < 4; side++) for (const [qx, qy] of this.mesh.gridEdgePoints(x, y, size, side)) visit(sampler.value(qx, qy, 'vertex'))
+    visit(sampler.value(x + w / 2, y + h / 2, 'vertex'))
+    for (let side = 0; side < 4; side++) for (const [qx, qy] of this.mesh.gridEdgePoints(x, y, w, h, side)) visit(sampler.value(qx, qy, 'vertex'))
     if (top === -Infinity) return this.zero
     const tol = this.tolerance, levels = metric.levels
     let value = top + tol
@@ -397,7 +472,7 @@ export class SurfaceBuilder {
     const N = this.N, e = this.extent, sx = (e[2] - e[0]) / N, sy = (e[3] - e[1]) / N, k = 1 / (this.resolution * this.resolution)
     const q = []
     let n = 0
-    for (const [qx, qy] of [[x + size / 2, y + size / 2], [x, y], [x + size, y], [x, y + size], [x + size, y + size]]) {
+    for (const [qx, qy] of [[x + w / 2, y + h / 2], [x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
       let M
       try { M = metric([e[0] + qx * sx, e[1] + qy * sy], value) } catch { M = null }
       if (!M || !M.every(finite)) { n = 1; q[0] = Infinity; q[1] = 0; q[2] = Infinity; break }
@@ -450,7 +525,7 @@ export class SurfaceBuilder {
   // and per patch its corners' indices (packed) and centre control: the
   // other controls are made again from the corners as they were made
   // (BezierTriangle.controls(), the same doubles), in about half the space.
-  #record(node, own, errors, surplus, seen, noise, x, y, size, plain) {
+  #record(node, own, errors, surplus, seen, noise, x, y, w, h, plain, axes = 3) {
     if (this.recordsDropped > this.recordsLength / 4 && this.recordsLength > 1 << 16) this.#compactRecords()
     const n = own.patches.length, corners = [], index = []
     for (const {P, data} of own.patches) for (let k = 0; k < 3; k++) {
@@ -476,12 +551,11 @@ export class SurfaceBuilder {
       for (let k = 0; k < 5; k++) r.set(plain.corners[k], a + 5 * k)
       for (let i = 0; i < 4; i++) r[a + 25 + i] = plain.c[i]
     }
-    const h = size / 2
-    for (let q = 0; q < 4; q++) {
-      const qx = x + (q & 1) * h, qy = y + (q >> 1) * h
+    let q = 0
+    for (const [, qx, qy, qw, qh] of KdMesh.kids(axes, x, y, w, h)) {
       let e = 0
-      for (const [ex, ey, error] of errors) if (ex >= qx && ex <= qx + h && ey >= qy && ey <= qy + h && error > e) e = error
-      r[o + 6 + q] = e
+      for (const [ex, ey, error] of errors) if (ex >= qx && ex <= qx + qw && ey >= qy && ey <= qy + qh && error > e) e = error
+      r[o + 6 + q++] = e
     }
     if (own.chords.length) this.recordChords.set(node, own.chords)
     this.recordAt[node] = o + 1
@@ -570,9 +644,10 @@ export class SurfaceBuilder {
   // sibling's error as convergence) to its own, extrapolated one level; no
   // faster than cubic patches converge, no slower than not at all, not at
   // all where there is no history yet.
-  static seen(surplus, parent, x, y) {
+  static seen(surplus, parent, x, y, axes = 3) {
     if (parent.surplus === Infinity) return 1
-    const local = parent.local[(x === parent.x ? 0 : 1) + (y === parent.y ? 0 : 2)]
+    const ix = x === parent.x ? 0 : 1, iy = y === parent.y ? 0 : 1
+    const local = parent.local[axes === 3 ? ix + 2 * iy : axes === 1 ? ix : iy]
     return Math.min(1, Math.max(1 / CONVERGENCE, surplus / local))
   }
 
@@ -591,7 +666,7 @@ export class SurfaceBuilder {
   //   extent's sides among them), inside no parent: mostly a stencil node of
   //   an edge's vertex, else one evaluation;
   // but those `near` a jump.
-  residual(own, parent, x, y, size, near, points = null) {
+  residual(own, parent, x, y, w, h, pr, near, points = null) {
     const sampler = this.sampler
     let residual = 0
     const check = (qx, qy, f) => {
@@ -602,12 +677,24 @@ export class SurfaceBuilder {
     const [l0, l1, l2] = INTERIOR, pp = parent.patches
     for (let i = 0; i < pp.length; i += STRIDE) {
       const qx = l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4], qy = l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5]
-      if (qx >= x && qx <= x + size && qy >= y && qy <= y + size) check(qx, qy, sampler.value(qx, qy, 'interior'))
+      if (qx >= x && qx <= x + w && qy >= y && qy <= y + h) check(qx, qy, sampler.value(qx, qy, 'interior'))
     }
-    const p = 2 * size, inner = new Set()
+    const inner = new Set()
     for (let i = 0; i < pp.length; i += STRIDE) inner.add(`${l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4]},${l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5]}`)
-    for (const side of [y % p ? 0 : 2, x % p ? 3 : 1]) {
-      const edge = this.mesh.gridEdgePoints(x, y, size, side)
+    // A one-axis split's child (pr[4] 1 or 2) also at its parent's plain
+    // fan's interior points in it (on its inner side, at its quarters, and
+    // its centre): what the plain-parent gauge's certificate for that
+    // family reads (docs/proofs/aniso).
+    const plain = parent.plain?.patches
+    if (pr[4] !== 3 && plain) for (let i = 0; i < 4 * STRIDE; i += STRIDE) {
+      const qx = l0 * plain[i] + l1 * plain[i + 2] + l2 * plain[i + 4], qy = l0 * plain[i + 1] + l1 * plain[i + 3] + l2 * plain[i + 5]
+      if (qx >= x && qx <= x + w && qy >= y && qy <= y + h && !inner.has(`${qx},${qy}`)) check(qx, qy, sampler.value(qx, qy, 'interior'))
+    }
+    const sides = []
+    if (pr[4] & 2) sides.push(y > pr[1] ? 0 : 2)
+    if (pr[4] & 1) sides.push(x > pr[0] ? 3 : 1)
+    for (const side of sides) {
+      const edge = this.mesh.gridEdgePoints(x, y, w, h, side)
       for (let j = 0; j + 1 < edge.length; j++) {
         const mx = (edge[j][0] + edge[j + 1][0]) / 2, my = (edge[j][1] + edge[j + 1][1]) / 2
         if (!inner.has(`${mx},${my}`) && finite(SurfaceBuilder.valueOf(own.patches, mx, my))) check(mx, my, sampler.value(mx, my, 'vertex'))
@@ -615,7 +702,7 @@ export class SurfaceBuilder {
     }
     const grid = this.N / 2 ** (START_DEPTH - 1)
     for (let side = 0; side < 4; side++) {
-      const edge = this.mesh.gridEdgePoints(x, y, size, side), [ax, ay] = edge[0], [bx, by] = edge[edge.length - 1]
+      const edge = this.mesh.gridEdgePoints(x, y, w, h, side), [ax, ay] = edge[0], [bx, by] = edge[edge.length - 1]
       if (!(ax === bx && ax % grid === 0 || ay === by && ay % grid === 0)) continue
       for (let j = 0; j + 1 < edge.length; j++) {
         const mx = (edge[j][0] + edge[j + 1][0]) / 2, my = (edge[j][1] + edge[j + 1][1]) / 2
@@ -630,9 +717,9 @@ export class SurfaceBuilder {
   // Hermite edge inside the cell, on none of its data points nor its
   // parent's: where its error peaks while the field is not yet smooth on
   // the cell's scale (the data points converging faster).
-  spokes(own, x, y, size, near, points = null) {
+  spokes(own, x, y, w, h, near, points = null) {
     let residual = 0
-    for (const [qx, qy] of [[x + size / 4, y + size / 4], [x + 3 * size / 4, y + size / 4], [x + size / 4, y + 3 * size / 4], [x + 3 * size / 4, y + 3 * size / 4]]) {
+    for (const [qx, qy] of [[x + w / 4, y + h / 4], [x + 3 * w / 4, y + h / 4], [x + w / 4, y + 3 * h / 4], [x + 3 * w / 4, y + 3 * h / 4]]) {
       if (near(qx, qy)) continue
       const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
       if (!finite(value)) continue
@@ -668,12 +755,15 @@ export class SurfaceBuilder {
    * sums (§8.4). `passes(K, N)` (an upper estimate of both, see below)
    * returns early.
    */
-  clippedBound(own, parent, x, y, size, near, surplus, checks, passes = () => false) {
-    const floor = this.tolerance * BOUND_FLOOR, cx = x + size / 2, cy = y + size / 2
-    const mono = (px, py) => { const u = (px - cx) / size, v = (py - cy) / size; return [u ** 4, u ** 3 * v, u * u * v * v, u * v ** 3, v ** 4] }
+  clippedBound(own, parent, x, y, w, h, near, surplus, checks, passes = () => false) {
+    // (Quartics in the leaf's own units per axis: the bound is the same
+    // linear-algebra certificate whatever the scaling, and this one keeps a
+    // rectangle as well conditioned as a square.)
+    const floor = this.tolerance * BOUND_FLOOR, cx = x + w / 2, cy = y + h / 2
+    const mono = (px, py) => { const u = (px - cx) / w, v = (py - cy) / h; return [u ** 4, u ** 3 * v, u * u * v * v, u * v ** 3, v ** 4] }
     const grad = (px, py) => {
-      const u = (px - cx) / size, v = (py - cy) / size, s = size
-      return [[4 * u ** 3 / s, 3 * u * u * v / s, 2 * u * v * v / s, v ** 3 / s, 0], [0, u ** 3 / s, 2 * u * u * v / s, 3 * u * v * v / s, 4 * v ** 3 / s]]
+      const u = (px - cx) / w, v = (py - cy) / h, s = w, t = h
+      return [[4 * u ** 3 / s, 3 * u * u * v / s, 2 * u * v * v / s, v ** 3 / s, 0], [0, u ** 3 / t, 2 * u * u * v / t, 3 * u * v * v / t, 4 * v ** 3 / t]]
     }
     // Per piece, the patches each basis quartic gets ({P, cs: 5 controls}).
     const fit = triangles => triangles.map(P => {
@@ -726,7 +816,7 @@ export class SurfaceBuilder {
       const grow = r => { const w = project(r), n = Math.hypot(...w); if (n > RANK_GAIN) basis.push(w.map(t => t / n)) }
       for (const r of rows) { const u = unit(r); if (u) grow(u) }
       const candidates = []
-      for (const step of [4, 8]) for (let i = 1; i < step; i++) for (let j = 1; j < step; j++) candidates.push([x + i * size / step, y + j * size / step])
+      for (const step of [4, 8]) for (let i = 1; i < step; i++) for (let j = 1; j < step; j++) candidates.push([x + i * w / step, y + j * h / step])
       for (const {P} of own.patches) for (const [a, b, c] of [[2, 1, 1], [1, 2, 1], [1, 1, 2]]) candidates.push([(a * P[0][0] + b * P[1][0] + c * P[2][0]) / 4, (a * P[0][1] + b * P[1][1] + c * P[2][1]) / 4])
       const usable = []
       for (const [px, py] of candidates) {
@@ -858,7 +948,7 @@ export class SurfaceBuilder {
   //   step STEP_RATIO·size, both axes (6 evaluations): noise when larger
   //   than half the tolerance (σ·√20, as the sampler's noise), where a field
   //   smooth there has them ~ f'''·step³.
-  rough(own, x, y, size) {
+  rough(own, x, y, w, h) {
     const sampler = this.sampler, seen = new Set(), gaps = []
     let lo = Infinity, hi = -Infinity
     for (const {P} of own.patches) for (const p of P) {
@@ -866,7 +956,7 @@ export class SurfaceBuilder {
       const k = sampler.key(p[0], p[1]), v = sampler.slot(p[0], p[1])
       if (seen.has(k) || v < 0 || !finite(sampler.vd[3 * v])) continue
       seen.add(k)
-      gaps.push(sampler.vgap[2 * v] * size, sampler.vgap[2 * v + 1] * size)
+      gaps.push(sampler.vgap[2 * v] * w, sampler.vgap[2 * v + 1] * h)
       lo = Math.min(lo, sampler.vd[3 * v])
       hi = Math.max(hi, sampler.vd[3 * v])
     }
@@ -874,9 +964,9 @@ export class SurfaceBuilder {
     gaps.sort((a, b) => a - b)
     const q = gaps[Math.floor(gaps.length / 4)]
     if (!(q > this.tolerance && 8 * q > hi - lo)) return false
-    const cx = x + size / 2, cy = y + size / 2, f = sampler.value(cx, cy, 'vertex'), d = FieldSampler.STEP_RATIO * size
+    const cx = x + w / 2, cy = y + h / 2, f = sampler.value(cx, cy, 'vertex')
     if (!finite(f)) return false
-    for (const [dx, dy] of [[d, 0], [0, d]]) {
+    for (const [dx, dy] of [[FieldSampler.STEP_RATIO * w, 0], [0, FieldSampler.STEP_RATIO * h]]) {
       const g = [1, 2, 3].map(k => sampler.inside(cx + k * dx, cy + k * dy) ? sampler.value(cx + k * dx, cy + k * dy, 'noise') : NaN)
       if (g.every(finite) && Math.abs(g[2] - 3 * g[1] + 3 * g[0] - f) / Math.sqrt(20) > this.tolerance / 2) return true
     }
@@ -886,26 +976,28 @@ export class SurfaceBuilder {
   // Whether to split a leaf: its error predicted from its parent's at the
   // leaf's own data points, or seen at the parent's; its boundary from the
   // parent's chords and its own.
-  decide(node, x, y, size, depth, parentNode) {
-    if (depth < START_DEPTH - 1) return true
+  decide(node, x, y, w, h, depth, parentNode) {
+    if (depth < START_DEPTH - 1) return 3
     // Outside the field's domain: no surface (inside: no test below it).
     if (this.domainParts) {
       if (parentNode >= 0 && this.flags[parentNode] & INSIDE) this.flags[node] |= INSIDE
-      if (depth >= START_DEPTH && !(this.flags[node] & INSIDE) && this.#outsideDomain(node, x, y, size)) {
+      if (depth >= START_DEPTH && !(this.flags[node] & INSIDE) && this.#outsideDomain(node, x, y, w, h)) {
         this.flags[node] |= OUTSIDE
-        this.own = SurfaceBuilder.#empty(this.fan(x, y, size))
-        return false
+        this.own = SurfaceBuilder.#empty(this.fan(x, y, w, h))
+        return 0
       }
     }
-    const ruler = this.ruler(node, x, y, size)
+    const ruler = this.ruler(node, x, y, w, h), size = Math.min(w, h), pr = this.parentRect(node, x, y, w, h, parentNode)
+    // A child of a split in one axis (pr[4] 1 or 2).
+    const one = pr[4] !== 3
     const parent = this.#recordOf(parentNode), sampler = this.sampler
     // Its forward differences are taken for its parent's local noise.
     sampler.local = depth < START_DEPTH ? 0 : parent?.noise ?? 0
-    const own = this.surface(x, y, size, ruler, parent?.chords.filter(c => !c.jump))
+    const own = this.surface(x, y, w, h, ruler, parent?.chords.filter(c => !c.jump))
     this.own = own
     let surplus = Infinity, seen = 1, errors = [], measured = 0
-    const keep = () => {
-      this.#record(node, own, errors, surplus, seen, measured, x, y, size, own.chords.length ? null : this.plainPatches(x, y, size))
+    const keep = (axes = 3) => {
+      this.#record(node, own, errors, surplus, seen, measured, x, y, w, h, own.chords.length ? null : this.plainPatches(x, y, w, h), axes)
       // Its ruler is a leaf's only.
       if (this.rulerAt[node] >= 2) {
         const o = this.rulerAt[node] - 2
@@ -915,18 +1007,19 @@ export class SurfaceBuilder {
       // The parent's record serves only its leaf children: once the last of
       // them splits, it is dropped (a fine field holds a million of them).
       if (parentNode >= 0) {
-        const first = this.mesh.first(parentNode)
+        const first = this.mesh.first(parentNode), count = this.mesh.count(parentNode)
         let leaves = 0
-        for (let i = first; i < first + 4; i++) if (i !== node && this.mesh.isLeaf(i)) leaves++
+        for (let i = first; i < first + count; i++) if (i !== node && this.mesh.isLeaf(i)) leaves++
         if (!leaves) this.#dropRecord(parentNode)
       }
-      return true
+      this.stats.splits[axes]++
+      return axes
     }
     if (depth < START_DEPTH) return keep()
     // How far its cuts stray from the parent's chords: grid units, ruler units.
     let stray = 0, strayUnits = 0
     for (const chord of own.chords) for (const c of [chord.p, chord.q]) {
-      const [d, u] = parent.chords.length ? SurfaceBuilder.distance(c, parent.chords, ruler) : [size, ruler.size(size)]
+      const [d, u] = parent.chords.length ? SurfaceBuilder.distance(c, parent.chords, ruler) : [Math.max(w, h), ruler.size(Math.max(w, h))]
       stray = Math.max(stray, d)
       strayUnits = Math.max(strayUnits, u)
     }
@@ -941,7 +1034,7 @@ export class SurfaceBuilder {
     errors = SurfaceBuilder.errors(own, parent, near)
     surplus = SurfaceBuilder.surplus(errors)
     // The rate is trusted once two generations agree on it.
-    seen = SurfaceBuilder.seen(surplus, parent, x, y)
+    seen = SurfaceBuilder.seen(surplus, parent, x, y, pr[4])
     const rate = Math.max(seen, parent.seen)
     // Failing: predicted to, or seen to (a kink: refined to the resolution).
     // Checked at the spokes too when predicted within the model's own
@@ -958,17 +1051,17 @@ export class SurfaceBuilder {
     const blind = own.patches.length > 0 && !(surplus > 0) && errors.some(e => !finite(e[2]))
     // Checked where the prediction cannot see: data it rests on (see
     // checked()); a rate too slow to extrapolate (TRUST_RATE).
-    const checked = this.checked(own, parent, x, y, size, near)
+    const checked = this.checked(own, parent, x, y, w, h, near)
     const untrusted = rate > TRUST_RATE && CONVERGENCE * predicted > tol
     // Its roughness B(σ) (see NOISE_LIMIT): σ free from its stencils (an
     // upper estimate: their devs not falling as a smooth field's do, and σ
     // recorded at its vertices), probed far below its scale only where that
     // could change a decision (3 to 6 evaluations, shared by the siblings).
-    const {free, recorded, recordedSize} = sampler.suspect(SurfaceBuilder.#corners(own)), lambda = this.lebesgue(own, size)
-    const spread = FieldSampler.NOISE_SPREAD, limitK = this.noiseLimit(own, x, y, size)
+    const {free, recorded, recordedSize} = sampler.suspect(SurfaceBuilder.#corners(own)), lambda = this.lebesgue(own, w, h)
+    const spread = FieldSampler.NOISE_SPREAD, limitK = this.noiseLimit(own, x, y, w, h, pr)
     const B = sigma => (1 + lambda) * spread * sigma, Bmin = sigma => (1 + LEBESGUE_MIN) * spread * sigma
     let sigma = null, probed = null
-    const probe = () => probed ??= this.localNoise(x, y, size)
+    const probe = () => probed ??= this.localNoise(pr)
     const noise = () => sigma ??= measured = Math.max(recorded, probe())
     // Whether an error v (its margin applied) and c·B are within the limit
     // (the global noise's charge, tolerance − limit, where larger: not
@@ -976,7 +1069,7 @@ export class SurfaceBuilder {
     // the free σ passes; one that fails with it is decided on the probe's.
     const within = (v, c, limit) => {
       // (an error not compared, NaN, as the tests without roughness: passing)
-      if (v > limit) return false
+      if (v > limit) return 0
       const ok = s => NOISE_LIMIT * B(s) < tol && !(v + Math.max(c * B(s), tol - limit) > tol)
       if (sigma === null && ok(free)) return true
       return ok(noise())
@@ -984,11 +1077,41 @@ export class SurfaceBuilder {
     // Whether within() holds on what is known so far (σ measured, else the
     // free σ), probing nothing: where it does, within() does as well.
     const surely = (v, c, limit) => !(v > limit) && NOISE_LIMIT * B(sigma ?? free) < tol && !(v + Math.max(c * B(sigma ?? free), tol - limit) > tol)
-    let failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, size, near) > tol ||
-      untrusted && (ruler.size(size) < 1 || !this.untrustedWithin(own, x, y, size, within, gauge))
-    // Accepted on its prediction: the smooth part's error from noisy points,
-    // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
-    if (!failing && !within(predicted, 1 + rate, tol)) failing = true
+    let failing, oneMeasured = null
+    if (!one || own.chords.length) {
+      failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, w, h, pr, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol ||
+        untrusted && (ruler.area(w, h) < 1 || !this.untrustedWithin(own, x, y, w, h, within, gauge))
+      // Accepted on its prediction: the smooth part's error from noisy points,
+      // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
+      if (!failing && !within(predicted, 1 + rate, tol)) failing = true
+      // A one-axis child with a jump: no certificate (neither family's
+      // margins, nor the clipped bound): failing.
+      if (one && own.chords.some(c => c.jump)) failing = true
+    } else {
+      // A one-axis child, unclipped. Its prediction certifies nothing over
+      // the one-axis family (docs/proofs/aniso: case B up to 33 τ, case A
+      // unbounded), so it is accepted on measurement only, its residual and
+      // its spokes (always read) within the tolerance, and:
+      // - the cheap set (cheapMeasured()) with its configuration's margin
+      //   (CHEAP_MARGINS) and all its side segment midpoints (EDGE_PEAK)
+      //   within the tolerance;
+      // - else (a configuration not tabled) its error at
+      //   its children's 24 lattice points with ONE_AXIS_MARGIN
+      //   (ONE_AXIS_SPLIT_MARGIN, and its side midpoints, on a fan whose
+      //   inner side carries a finer vertex).
+      failing = blind || !checked || this.residual(own, parent, x, y, w, h, pr, near) > tol || SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol
+      const split = !failing && this.innerSplit(own, x, y, w, h, pr)
+      const cheap = failing ? 0 : this.cheapMargin(x, y, w, h, pr)
+      if ((split || cheap) && this.sideMidpoints(own, x, y, w, h, near) > tol) failing = true
+      if (!failing && cheap) {
+        oneMeasured = this.cheapMeasured(own, x, y, w, h, pr, near)
+        failing = !within(cheap * oneMeasured, cheap + 1, this.limit())
+      } else if (!failing) {
+        const margin = split ? ONE_AXIS_SPLIT_MARGIN : ONE_AXIS_MARGIN
+        oneMeasured = this.measured(own, x, y, w, h, Infinity, margin)
+        failing = !within(margin * oneMeasured, margin + 1, this.limit())
+      }
+    }
     // Clipped by the boundary: its prediction certifies nothing uniformly (a
     // small piece is seen by no check); accepted on its certified bound K.
     // Noise moves each measurement by B at most, so K by N·B, and the error
@@ -997,8 +1120,8 @@ export class SurfaceBuilder {
     // a rule) in its children, whose pieces are measured as noisily:
     // noise-limited, not split.
     if (!failing && own.chords.length && !own.chords.some(c => c.jump) && !blind) {
-      const R = [], SP = [], r = this.residual(own, parent, x, y, size, near, R), sp = this.spokes(own, x, y, size, near, SP)
-      const [bound, gain] = this.clippedBound(own, parent, x, y, size, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol))
+      const R = [], SP = [], r = this.residual(own, parent, x, y, w, h, pr, near, R), sp = this.spokes(own, x, y, w, h, near, SP)
+      const [bound, gain] = this.clippedBound(own, parent, x, y, w, h, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol))
       this.stats.clipChecked++
       if (!within(bound, 1 + gain, tol)) {
         failing = true
@@ -1007,18 +1130,20 @@ export class SurfaceBuilder {
         else if ((1 + gain) * B(noise()) >= tol) {
           this.stats.clipNoisy++
           this.flags[node] |= UNRESOLVED | NOISY
-          return false
+          return 0
         }
       }
     }
     // The leaf's chords are predicted off by a quarter of their stray from
     // the parent's; a leaf kept on that prediction is checked once.
     const straying = strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler)
-    if (!failing && !straying) return false
+    if (!failing && !straying) return 0
     // Noise or an erratic field: unresolved, followed no further.
-    const rough = failing && ruler.size(size) >= 1 && depth < FLOOR_DEPTH && this.rough(own, x, y, size)
+    // The axes the grid floor lets it split (both, for a square, or none).
+    const floor = this.N / 2 ** FLOOR_DEPTH, allowed = (w > floor ? 1 : 0) | (h > floor ? 2 : 0)
+    const rough = failing && ruler.area(w, h) >= 1 && allowed && this.rough(own, x, y, w, h)
     if (rough) this.stats.rough++
-    const splits = ruler.size(size) >= 1 && depth < FLOOR_DEPTH && !rough
+    const splits = ruler.area(w, h) >= 1 && allowed && !rough
     // Noise-limited: no leaf of the smallest Λ with its σ could be accepted.
     // Unresolved (reported), not split; its σ recorded at its vertices (its
     // neighbours' patches rest on the same data: see build()). Probed where
@@ -1034,14 +1159,14 @@ export class SurfaceBuilder {
       let worst = null
       for (const e of errors) if (finite(e[2]) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && (!worst || e[2] > worst[2])) worst = e
       if (worst) {
-        const a = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * (2 * size)), b = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * size)
+        const a = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * Math.min(pr[2], pr[3])), b = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * size)
         if (b >= a / 2 && Math.min(a, b) > probed) probed = Math.min(a, b), sigma = null, worstNoise = true
       }
     }
-    if (failing && limitK * Bmin(probed ?? free) >= tol && limitK * Bmin(probe()) >= tol && (worstNoise || this.noiseConfirmed(x, y, size, probed, limitK))) {
+    if (failing && limitK * Bmin(probed ?? free) >= tol && limitK * Bmin(probe()) >= tol && (worstNoise || this.noiseConfirmed(pr, probed, limitK))) {
       for (const p of SurfaceBuilder.#corners(own)) if (Number.isInteger(p[0]) && Number.isInteger(p[1])) sampler.recordNoise(p[0], p[1], probed, size)
       this.flags[node] |= UNRESOLVED | NOISY
-      return false
+      return 0
     }
     // Resting on a vertex a noise-limited leaf of its size or smaller
     // recorded (σ there failing it): the ring, unresolved, not split (its
@@ -1050,7 +1175,7 @@ export class SurfaceBuilder {
     // from the vertex do not rest on it), down to the resolution.
     if (failing && recorded > 0 && size <= recordedSize && limitK * B(recorded) >= tol) {
       this.flags[node] |= UNRESOLVED | NOISY
-      return false
+      return 0
     }
     // The look-ahead veto, where the leaf's samples can be trusted: not
     // missed by more than the field varies over the leaf (a jump, a feature
@@ -1067,17 +1192,25 @@ export class SurfaceBuilder {
     //   predicted to pass is (see untrustedAccepted()).
     let lo = Infinity, hi = -Infinity
     for (const q of own.points) if (finite(q[2])) { if (q[2] < lo) lo = q[2]; if (q[2] > hi) hi = q[2] }
-    if (splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
-      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, size, gauge, within)) return false }
-      else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, size, gauge, within)) return false
-      else if (!blind && this.untrustedAccepted(own, parent, x, y, size, near, predicted, within, gauge)) return false
+    if (!one && splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
+      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0 }
+      else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
+      else if (!blind && this.untrustedAccepted(own, parent, x, y, w, h, pr, near, predicted, within, gauge)) return 0
     }
-    if (splits) return keep()
+    if (splits) {
+      // The axes, of those allowed, its error needs (axes()); any choice is
+      // safe: every child's acceptance is certified for its family. Both
+      // where a chord or roughness make the quartic model moot.
+      let axes = 3
+      if (this.anisotropic && failing && !straying && !own.chords.length && !parent.chords.length && !rough && !blind) axes = this.axes(x, y, w, h, own, untrusted, pr[4])
+      axes &= allowed
+      return keep(axes || allowed)
+    }
     if (failing) this.flags[node] |= UNRESOLVED
     // Failing where its own roughness leaves no acceptance (below the
     // resolution): reported as noise-limited too.
     if (failing && sigma !== null && limitK * B(sigma) >= tol) this.flags[node] |= NOISY
-    return false
+    return 0
   }
 
   // A leaf's record with no surface (outside the domain).
@@ -1098,16 +1231,16 @@ export class SurfaceBuilder {
     return g
   }
 
-  // Whether a leaf is outside the domain: one constraint above twice its
-  // curvature (the largest miss of a midpoint from its ends' mean, along the
-  // 8 lines of the 9 points) at all 9 points, so (to second order) on the
-  // whole leaf. If not, marks it inside where every constraint is below
-  // minus twice its curvature at all its known points (a point where the
-  // domain is unknown, a failure of the field, is the cutter's: such a leaf
-  // is never outside).
-  #outsideDomain(node, x, y, size) {
-    const h = size / 2, G = []
-    for (let j = 0; j <= 2; j++) for (let i = 0; i <= 2; i++) G.push(this.#domainAt(x + i * h, y + j * h))
+  // Whether a leaf w × h is outside the domain: one constraint above twice
+  // its curvature (the largest miss of a midpoint from its ends' mean, along
+  // the 8 lines of the 9 points: corners, side midpoints, centre) at all 9
+  // points, so (to second order) on the whole leaf. If not, marks it inside
+  // where every constraint is below minus twice its curvature at all its
+  // known points (a point where the domain is unknown, a failure of the
+  // field, is the cutter's: such a leaf is never outside).
+  #outsideDomain(node, x, y, w, h) {
+    const G = []
+    for (let j = 0; j <= 2; j++) for (let i = 0; i <= 2; i++) G.push(this.#domainAt(x + i * w / 2, y + j * h / 2))
     const known = G.filter(Boolean)
     if (!known.length) return false
     const K = known[0].length
@@ -1123,6 +1256,170 @@ export class SurfaceBuilder {
     return false
   }
 
+  // What a leaf's own patches get wrong at the midpoints of its sides'
+  // segments, times EDGE_PEAK (Hermite edges).
+  sideMidpoints(own, x, y, w, h, near) {
+    let residual = 0
+    for (let side = 0; side < 4; side++) {
+      const edge = this.mesh.gridEdgePoints(x, y, w, h, side)
+      for (let j = 0; j + 1 < edge.length; j++) {
+        const mx = (edge[j][0] + edge[j + 1][0]) / 2, my = (edge[j][1] + edge[j + 1][1]) / 2
+        if (near(mx, my)) continue
+        const value = SurfaceBuilder.valueOf(own.patches, mx, my), f = this.sampler.value(mx, my, 'vertex')
+        if (finite(value) && finite(f)) residual = Math.max(residual, EDGE_PEAK * Math.abs(f - value))
+      }
+    }
+    return residual
+  }
+
+  // A leaf's parent's rectangle and split axes [x, y, w, h, axes] (the
+  // start grid's root: the leaf itself, both).
+  parentRect(node, x, y, w, h, parentNode) {
+    if (parentNode < 0) return [x, y, w, h, 3]
+    const axes = this.mesh.axes(parentNode), i = node - this.mesh.first(parentNode)
+    if (axes === 3) return [i & 1 ? x - w : x, i & 2 ? y - h : y, 2 * w, 2 * h, 3]
+    if (axes === 1) return [i ? x - w : x, y, 2 * w, h, 1]
+    return [x, i ? y - h : y, w, 2 * h, 2]
+  }
+
+  // Which axes to split a failing leaf in (1: x, 2: y, 3: both); from: the
+  // axes of the split that made it. Its error at its 24 lattice points (as
+  // lookahead()'s: its children's centres, side points and the centres'
+  // neighbours at a quarter of a child), signed, and the same for each
+  // quartic monomial in its own units u = (x − cx)/w, v = (y − cy)/h: the
+  // least-squares quartic q = Σ c_k u^(4−k) v^k, its error E = Σ s_k|c_k|
+  // (MONO_SUP), E_x and E_y after a split in x (c_k/2^(4−k)) or in y
+  // (c_k/2^k). Both where q explains less than AXIS_EXPLAINED of the errors
+  // (a feature, a singular point). Then (axesFrom()):
+  // - a trusted rate (the quartic regime): the split of least predicted
+  //   cost (cheapest()), one axis only where its pure term also exceeds the
+  //   others by AXIS_RATIO (near a singular point the cross terms mislead
+  //   the model);
+  // - else (the fit's scaling not to be extrapolated): one axis where the
+  //   field itself is 1-D at this scale up to a term linear in the other
+  //   axis (its mixed difference across the quarters and its curvature
+  //   along the other axis, ×16 from the quarter's h/8 step to h/2, both ≤
+  //   τ/PRED_MARGIN: a split in the other axis would save no child) and the
+  //   children would still fail; or on a chain: one axis where its pure term
+  //   exceeds the others by CONVERGENCE (by AXIS_RATIO where the parent was
+  //   split in that axis alone) and, starting, its children would still
+  //   fail.
+  axes(x, y, w, h, own, untrusted, from) {
+    const sampler = this.sampler, cx = x + w / 2, cy = y + h / 2, hw = w / 2, hh = h / 2, qx = hw / 4, qy = hh / 4, points = []
+    for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const px = x + hw / 2 + i * hw, py = y + hh / 2 + j * hh
+      points.push([px, py], [[x + hw, y], [x, y + hh], [x + w, y + hh], [x + hw, y + h]][i + 2 * j], [px + qx, py], [px - qx, py], [px, py + qy], [px, py - qy])
+    }
+    const e = [], fv = []
+    for (const [px, py] of points) {
+      const f = sampler.value(px, py, 'interior'), a = SurfaceBuilder.valueOf(own.patches, px, py)
+      fv.push(f)
+      if (!finite(f) || !finite(a)) return 3
+      e.push(f - a)
+    }
+    // The monomials' rows and their normal matrix's inverse depend on the
+    // fan's shape in its own units only: kept per shape (most are plain).
+    const shape = own.patches.map(({P}) => P.map(([px, py]) => (px - x) / w + ',' + (py - y) / h).join(';')).join('|')
+    let fit = SurfaceBuilder.#fits.get(shape)
+    if (!fit) {
+      fit = SurfaceBuilder.#monomialFit(own, points, x, y, w, h)
+      if (!fit) return 3
+      if (SurfaceBuilder.#fits.size < 4096) SurfaceBuilder.#fits.set(shape, fit)
+    }
+    return this.axesFrom(fit.rows, fit.inv, e, fv, untrusted, from)
+  }
+
+  static #fits = new Map()
+
+  // Each quartic monomial's error on a fan (its own patches through the
+  // monomial's Hermite data) at the points: rows, and the inverse of their
+  // normal matrix (null where singular); null if a point is on no patch.
+  static #monomialFit(own, points, x, y, w, h) {
+    const cx = x + w / 2, cy = y + h / 2
+    const mono = (px, py) => { const u = (px - cx) / w, v = (py - cy) / h; return [u ** 4, u ** 3 * v, u * u * v * v, u * v ** 3, v ** 4] }
+    const grad = (px, py) => {
+      const u = (px - cx) / w, v = (py - cy) / h
+      return [[4 * u ** 3 / w, 3 * u * u * v / w, 2 * u * v * v / w, v ** 3 / w, 0], [0, u ** 3 / h, 2 * u * u * v / h, 3 * u * v * v / h, 4 * v ** 3 / h]]
+    }
+    const fan = own.patches.map(({P}) => ({P, cs: [0, 1, 2, 3, 4].map(k => {
+      const D = P.map(p => { const m = mono(...p), g = grad(...p); return [m[k], g[0][k], g[1][k]] })
+      const c = BezierTriangle.controls(P, D), [l0, l1, l2] = INTERIOR
+      BezierTriangle.through(c, l0, l1, l2, mono(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1])[k])
+      return c
+    })}))
+    const rows = [], l = [0, 0, 0]
+    for (const [px, py] of points) {
+      let row = null
+      for (const {P, cs} of fan) {
+        BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py, l)
+        if (l[0] >= -1e-9 && l[1] >= -1e-9 && l[2] >= -1e-9) { const m = mono(px, py); row = cs.map((c, k) => m[k] - BezierTriangle.evaluate(c, l[0], l[1], l[2])); break }
+      }
+      if (!row) return null
+      rows.push(row)
+    }
+    return {rows, inv: invert([0, 1, 2, 3, 4].map(i => [0, 1, 2, 3, 4].map(j => rows.reduce((t, r) => t + r[i] * r[j], 0))))}
+  }
+
+  // The axis choice (see axes()) from the fit's rows, their normal matrix's
+  // inverse, the lattice errors e and the field's values fv there.
+  axesFrom(rows, inv, e, fv, untrusted, from) {
+    if (!inv) return 3
+    const b = [0, 1, 2, 3, 4].map(i => rows.reduce((t, r, n) => t + r[i] * e[n], 0)), c = [0, 1, 2, 3, 4].map(i => inv[i].reduce((t, m, j) => t + m * b[j], 0))
+    let misfit = 0, size = 0
+    rows.forEach((r, n) => { misfit = Math.max(misfit, Math.abs(r.reduce((t, rk, k) => t + rk * c[k], 0) - e[n])); size = Math.max(size, Math.abs(e[n])) })
+    this.stats.axisFits++
+    let E = 0, Ex = 0, Ey = 0
+    for (let k = 0; k < 5; k++) { const a = MONO_SUP[k] * Math.abs(c[k]); E += a; Ex += a / 2 ** (4 - k); Ey += a / 2 ** k }
+    if (!(misfit <= AXIS_EXPLAINED * size)) return 3
+    const a0 = MONO_SUP[0] * Math.abs(c[0]), a4 = MONO_SUP[4] * Math.abs(c[4]), tol = this.tolerance
+    if (!untrusted) {
+      const k = SurfaceBuilder.cheapest(c, tol)
+      return k === 1 && AXIS_RATIO * (E - a0) <= a0 || k === 2 && AXIS_RATIO * (E - a4) <= a4 ? k : 3
+    }
+    // The quarters' centres are fv[6q] (q = i + 2j), their neighbours along
+    // x fv[6q + 2, 3], along y fv[6q + 4, 5].
+    const t = tol / PRED_MARGIN, mixed = Math.abs(fv[18] - fv[12] - fv[6] + fv[0])
+    let curveX = 0, curveY = 0
+    for (let n = 0; n < 24; n += 6) {
+      curveY = Math.max(curveY, Math.abs(fv[n + 4] - 2 * fv[n] + fv[n + 5]))
+      curveX = Math.max(curveX, Math.abs(fv[n + 2] - 2 * fv[n] + fv[n + 3]))
+    }
+    if (mixed <= t && 16 * curveY <= t && a0 >= a4 && tol < ONE_AXIS_MARGIN * Ex) return 1
+    if (mixed <= t && 16 * curveX <= t && a4 > a0 && tol < ONE_AXIS_MARGIN * Ey) return 2
+    if ((from === 1 ? AXIS_RATIO : CONVERGENCE) * (E - a0) <= a0 && (from === 1 || tol < ONE_AXIS_MARGIN * Ex)) return 1
+    if ((from === 2 ? AXIS_RATIO : CONVERGENCE) * (E - a4) <= a4 && (from === 2 || tol < ONE_AXIS_MARGIN * Ey)) return 2
+    return 3
+  }
+
+  // The split of least predicted cost (in field evaluations) of the subtree
+  // under a failing leaf whose quartic part is q = Σ c_k u^(4−k) v^k (its
+  // own units). After i splits in x and j in y a node's error is E(i, j) =
+  // Σ s_k|c_k| 2^(−(4−k)i − kj); it is accepted when margin·E ≤ τ, its
+  // acceptance's certified margin: PRED_MARGIN for a child of a split in
+  // both axes (the trusted prediction), ONE_AXIS_MARGIN for one of a
+  // one-axis split (measured); it costs COST_QUAD or COST_ONE; a failing
+  // node is split the cheapest way. Ties (an isotropic q: always) go to both
+  // axes.
+  static cheapest(c, tol) {
+    const a = c.map((ck, k) => MONO_SUP[k] * Math.abs(ck)), memo = new Map()
+    const err = (i, j) => a.reduce((t, ak, k) => t + ak * 2 ** (-((4 - k) * i + k * j)), 0)
+    const cost = (i, j, one) => {
+      const key = (i * 64 + j) * 2 + one
+      let v = memo.get(key)
+      if (v !== undefined) return v
+      const own = one ? COST_ONE : COST_QUAD
+      if ((one ? ONE_AXIS_MARGIN : PRED_MARGIN) * err(i, j) <= tol || i + j > 2 * AXIS_DEPTH) v = own
+      else v = own + Math.min(...split(i, j))
+      memo.set(key, v)
+      return v
+    }
+    const split = (i, j) => [4 * cost(i + 1, j + 1, 0), 2 * cost(i + 1, j, 1), 2 * cost(i, j + 1, 1)]
+    const [q, x, y] = split(0, 0)
+    if (x < q && x <= y) return 1
+    if (y < q && y < x) return 2
+    return 3
+  }
+
   // A leaf's patches' corners [x, y] (cut and jump points among them).
   static *#corners(own) {
     for (const {P} of own.patches) yield* P
@@ -1132,19 +1429,20 @@ export class SurfaceBuilder {
   // FieldSampler.LEBESGUE_BASE): from the largest gradient gain of its
   // corners, in half leaf sizes. A cut point's: its forward differences'
   // step; a jump point's: the small step's.
-  lebesgue(own, size) {
+  lebesgue(own, w, h) {
+    const size = Math.max(w, h)
     const sampler = this.sampler
     let g = 0
     for (const p of SurfaceBuilder.#corners(own)) {
       if (!Number.isInteger(p[0]) || !Number.isInteger(p[1])) {
-        const h = this.cutter.cutStepAt(p[0], p[1]), cg = h ? size / h : 1 / sampler.ratio
+        const hc = this.cutter.cutStepAt(p[0], p[1]), cg = hc ? size / hc : 1 / sampler.ratio
         if (cg > g) g = cg
         continue
       }
       const v = sampler.slot(p[0], p[1])
       if (v < 0) continue
       for (const axis of [1, 2]) {
-        const gi = sampler.gain(v, axis) * size / 2
+        const gi = sampler.gain(v, axis) * (axis === 1 ? w : h) / 2
         if (gi > g) g = gi
       }
     }
@@ -1154,9 +1452,8 @@ export class SurfaceBuilder {
   // The field's roughness at a leaf (FieldSampler.localNoise()): at its
   // parent's centre (a corner of the leaf, a data point), step STEP_RATIO
   // times the parent's size: the same points for the four siblings.
-  localNoise(x, y, size) {
-    const p = 2 * size
-    return this.sampler.localNoise(x - (x % p) + size, y - (y % p) + size, FieldSampler.STEP_RATIO * p)
+  localNoise(pr) {
+    return this.sampler.localNoise(pr[0] + pr[2] / 2, pr[1] + pr[3] / 2, FieldSampler.STEP_RATIO * Math.min(pr[2], pr[3]))
   }
 
   // Whether σ probed at a leaf (localNoise(), step d) is noise, not the
@@ -1173,10 +1470,10 @@ export class SurfaceBuilder {
   // so it rarely turns noise down: a noise leaf turned down splits, its four
   // children facing the same test (more than a quarter of them turned down
   // would cascade to the floor depth, as a ratio test of single draws does).
-  noiseConfirmed(x, y, size, sigma, limit = NOISE_LIMIT) {
-    const p = 2 * size, threshold = this.tolerance / (limit * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
+  noiseConfirmed(pr, sigma, limit = NOISE_LIMIT) {
+    const p = Math.min(pr[2], pr[3]), threshold = this.tolerance / (limit * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
     const h = Math.max(FieldSampler.NOISE_STEP * this.N, FieldSampler.STEP_RATIO * p * Math.cbrt(SMOOTH_SHARE * threshold / sigma))
-    return this.sampler.localNoise(x - (x % p) + size, y - (y % p) + size, h, true) >= 2 * SMOOTH_SHARE * threshold
+    return this.sampler.localNoise(pr[0] + pr[2] / 2, pr[1] + pr[3] / 2, h, true) >= 2 * SMOOTH_SHARE * threshold
   }
 
   // Whether the data a leaf's patches rest on can be relied on beyond what
@@ -1196,7 +1493,7 @@ export class SurfaceBuilder {
   //   leaf's spoke to it misses its midpoint, times EDGE_PEAK, by no more
   //   than the tolerance (one evaluation; a quarter centre's when it is a
   //   corner, sampled for the children anyway).
-  checked(own, parent, x, y, size, near) {
+  checked(own, parent, x, y, w, h, near) {
     const sampler = this.sampler, vertices = []
     for (const {P} of own.patches) for (const p of P) {
       if (!Number.isInteger(p[0]) || !Number.isInteger(p[1])) continue
@@ -1229,10 +1526,10 @@ export class SurfaceBuilder {
       this.cutter.samplesBetween(a, b, (u, f) => { if (!missed && miss(a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), f)) missed = true })
       if (missed) return false
     }
-    const cx = x + size / 2, cy = y + size / 2, jump = own.chords.some(c => c.jump), budget = tol / 8, done = new Set()
+    const cx = x + w / 2, cy = y + h / 2, jump = own.chords.some(c => c.jump), budget = tol / 8, done = new Set()
     for (const [p, v] of vertices) {
       const k = `${p}`
-      if (done.has(k) || !(sampler.cellSize(v) < size) || !(!jump && (sampler.step(v, 1) || sampler.step(v, 2)) || Math.max(sampler.vgap[2 * v], sampler.vgap[2 * v + 1]) * size > budget)) continue
+      if (done.has(k) || !(sampler.cellSize(v, 1) < w || sampler.cellSize(v, 2) < h) || !(!jump && (sampler.step(v, 1) || sampler.step(v, 2)) || Math.max(sampler.vgap[2 * v] * w, sampler.vgap[2 * v + 1] * h) > budget)) continue
       done.add(k)
       const mx = (cx + p[0]) / 2, my = (cy + p[1]) / 2
       if (Number.isInteger(mx) && Number.isInteger(my) && finite(SurfaceBuilder.valueOf(own.patches, mx, my)) && miss(mx, my, sampler.value(mx, my, 'vertex'))) return false
@@ -1247,11 +1544,11 @@ export class SurfaceBuilder {
   // their points sampled for the children anyway), and its error measured at
   // its children's points within the limit (untrustedWithin()). Counted as
   // vetoed.
-  untrustedAccepted(own, parent, x, y, size, near, predicted, within, surplus) {
+  untrustedAccepted(own, parent, x, y, w, h, pr, near, predicted, within, surplus) {
     const s = this.stats, before = s.evaluations, tol = this.tolerance
-    if (this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, size, near) > tol) return false
+    if (this.residual(own, parent, x, y, w, h, pr, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol) return false
     // (A fan split by its sibling: SPLIT_LOOK_MARGIN.)
-    const ok = this.untrustedWithin(own, x, y, size, within, surplus, this.innerSplit(own, x, y, size) ? SPLIT_LOOK_MARGIN : UNTRUSTED_MARGIN)
+    const ok = this.untrustedWithin(own, x, y, w, h, within, surplus, this.innerSplit(own, x, y, w, h, pr) ? SPLIT_LOOK_MARGIN : UNTRUSTED_MARGIN)
     if (ok) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
     return ok
   }
@@ -1260,23 +1557,71 @@ export class SurfaceBuilder {
   // within the limit: the smooth part's error up to UNTRUSTED_MARGIN times
   // what is measured, plus its roughness, UNTRUSTED_MARGIN + 1 times B
   // (`within`: decide()'s test).
-  untrustedWithin(own, x, y, size, within, surplus, margin = UNTRUSTED_MARGIN) {
-    return within(margin * this.measured(own, x, y, size, surplus, margin), margin + 1, this.limit())
+  untrustedWithin(own, x, y, w, h, within, surplus, margin = UNTRUSTED_MARGIN) {
+    return within(margin * this.measured(own, x, y, w, h, surplus, margin), margin + 1, this.limit())
   }
 
   // How many times a leaf's roughness B must fit in the tolerance for the
   // measured acceptance it falls back on to pass on noise alone (see
-  // NOISE_LIMIT): 5, or 11.6 on a fan with an inner side split.
-  noiseLimit(own, x, y, size) {
-    return pureNoise(this.innerSplit(own, x, y, size) ? SPLIT_LOOK_MARGIN : UNTRUSTED_MARGIN)
+  // NOISE_LIMIT): 5, or 11.6 on a fan with an inner side split; on a
+  // one-axis child, its cheap set's margin's (4.0 to 7.7), else 6.6 (11.6
+  // with an inner split).
+  noiseLimit(own, x, y, w, h, pr) {
+    // (A one-axis child: the margin of the path that would accept it.)
+    if (pr[4] !== 3) return pureNoise(this.cheapMargin(x, y, w, h, pr) || (this.innerSplit(own, x, y, w, h, pr) ? ONE_AXIS_SPLIT_MARGIN : ONE_AXIS_MARGIN))
+    return pureNoise(this.innerSplit(own, x, y, w, h, pr) ? SPLIT_LOOK_MARGIN : UNTRUSTED_MARGIN)
+  }
+
+  // A one-axis child's frame in the LP's (docs/proofs/aniso): u across the
+  // split (0 at the parent's side, 1 at the sibling's), v along it; its
+  // sides in the order v = 0, u = 1, v = 1, u = 0, and the point at (u, v).
+  cheapFrame(x, y, w, h, pr) {
+    const ax = pr[4], lo = ax === 1 ? x === pr[0] : y === pr[1]
+    const sides = ax === 1 ? (lo ? [0, 1, 2, 3] : [0, 3, 2, 1]) : (lo ? [3, 2, 1, 0] : [3, 0, 1, 2])
+    const at = ax === 1 ? (lo ? (u, v) => [x + u * w, y + v * h] : (u, v) => [x + (1 - u) * w, y + v * h]) : (lo ? (u, v) => [x + v * w, y + u * h] : (u, v) => [x + v * w, y + (1 - u) * h])
+    return {sides, at}
+  }
+  // Its configuration (per side its finer vertices: 0 none, 1 the midpoint,
+  // 2 the quarters; canonical up to the mirror in v) and the cheap set's
+  // margin for it (CHEAP_MARGINS); 0 where not tabled.
+  cheapMargin(x, y, w, h, pr) {
+    if (pr[4] === 3) return 0
+    const {sides} = this.cheapFrame(x, y, w, h, pr), ls = []
+    for (const side of sides) {
+      const e = this.mesh.gridEdgePoints(x, y, w, h, side), n = e.length - 2, vertical = side === 1 || side === 3
+      const f = e.slice(1, -1).map(p => vertical ? (p[1] - y) / h : (p[0] - x) / w).sort((a, b) => a - b)
+      if (n === 0) ls.push(0)
+      else if (n === 1 && f[0] === .5) ls.push(1)
+      else if (n === 3 && f[0] === .25 && f[1] === .5 && f[2] === .75) ls.push(2)
+      else return 0
+    }
+    const a = ls.join(''), b = [ls[2], ls[1], ls[0], ls[3]].join(''), m = CHEAP_MARGINS.get(a < b ? a : b)
+    return m ?? 0
+  }
+  // The one-axis child's error at CHEAP_POINTS (those not near a cut);
+  // Infinity where undefined.
+  cheapMeasured(own, x, y, w, h, pr, near) {
+    const {at} = this.cheapFrame(x, y, w, h, pr), sampler = this.sampler
+    let e = 0
+    for (const [u, v] of CHEAP_POINTS) {
+      const [qx, qy] = at(u, v)
+      if (near(qx, qy)) continue
+      const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
+      if (!finite(value)) return Infinity
+      const f = sampler.value(qx, qy, 'interior')
+      if (!finite(f)) return Infinity
+      e = Math.max(e, Math.abs(f - value))
+    }
+    return e
   }
 
   // Whether a side the leaf shares with a sibling carries a finer vertex
   // (the sibling split): see SPLIT_LOOK_MARGIN.
-  innerSplit(own, x, y, size) {
-    const p = 2 * size, sx = x % p ? x : x + size, sy = y % p ? y : y + size
+  innerSplit(own, x, y, w, h, pr) {
+    // (The sides shared with a sibling: per axis the parent split.)
+    const sx = pr[4] & 1 ? (x > pr[0] ? x : x + w) : NaN, sy = pr[4] & 2 ? (y > pr[1] ? y : y + h) : NaN
     for (const {P} of own.patches) for (const [qx, qy] of P) {
-      if (qx === sx && qy > y && qy < y + size || qy === sy && qx > x && qx < x + size) return true
+      if (qx === sx && qy > y && qy < y + h || qy === sy && qx > x && qx < x + w) return true
     }
     return false
   }
@@ -1286,10 +1631,10 @@ export class SurfaceBuilder {
   // controls}); null where its data is undefined. Its children's surplus is
   // measured on it too (see PRED_MARGIN): its interior points are the
   // children's inner side midpoints, which residual() samples anyway.
-  plainPatches(x, y, size) {
-    const sampler = this.sampler, step = this.cutter.noiseStep(size, sampler.local)
-    const k = [[x + size / 2, y + size / 2], [x, y], [x + size, y], [x + size, y + size], [x, y + size]], c = []
-    const D = k.map(p => sampler.vertex(p[0], p[1], size, step))
+  plainPatches(x, y, w, h) {
+    const sampler = this.sampler, step = this.cutter.noiseStep(Math.min(w, h), sampler.local)
+    const k = [[x + w / 2, y + h / 2], [x, y], [x + w, y], [x + w, y + h], [x, y + h]], c = []
+    const D = k.map(p => sampler.vertex(p[0], p[1], w, h, step))
     for (let i = 0; i < 4; i++) {
       const j = [0, 1 + i, 1 + (i + 1) % 4], PD = j.map(m => D[m])
       if (!PD.every(d => finite(d[0]))) return null
@@ -1307,14 +1652,14 @@ export class SurfaceBuilder {
   // one is undefined): their vertices, then their interior points unless the
   // vertices' error is within the limit with the margin doubled (8 points,
   // none inside the children's patches).
-  measured(own, x, y, size, surplus = 0, margin = UNTRUSTED_MARGIN) {
-    const a = this.lookahead(own, x, y, size, false)
+  measured(own, x, y, w, h, surplus = 0, margin = UNTRUSTED_MARGIN) {
+    const a = this.lookahead(own, x, y, w, h, false)
     if (a === null) return Infinity
     // (The vertices alone are blind to xy(x² − y²): not where their error
     // fell LOOK_DROP below the surplus, docs/bezier-surface-constants.md
     // §3.5.)
     if (2 * margin * a <= this.limit() && !(a < LOOK_DROP * surplus)) return a
-    const b = this.lookahead(own, x, y, size, true)
+    const b = this.lookahead(own, x, y, w, h, true)
     return b === null ? Infinity : Math.max(a, b)
   }
 
@@ -1322,12 +1667,12 @@ export class SurfaceBuilder {
   // child edge midpoints and 4 child centres (vertices), then (interior) the
   // 16 child interior points. Values only, sampled for the children anyway.
   // null where undefined.
-  lookahead(own, x, y, size, interior) {
-    const h = size / 2, q = h / 4, points = []
+  lookahead(own, x, y, w, h, interior) {
+    const hw = w / 2, hh = h / 2, qx = hw / 4, qy = hh / 4, points = []
     for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-      const cx = x + h / 2 + i * h, cy = y + h / 2 + j * h
-      if (interior) points.push([cx + q, cy], [cx - q, cy], [cx, cy + q], [cx, cy - q])
-      else points.push([cx, cy], [[x + h, y], [x, y + h], [x + size, y + h], [x + h, y + size]][i + 2 * j])
+      const cx = x + hw / 2 + i * hw, cy = y + hh / 2 + j * hh
+      if (interior) points.push([cx + qx, cy], [cx - qx, cy], [cx, cy + qy], [cx, cy - qy])
+      else points.push([cx, cy], [[x + hw, y], [x, y + hh], [x + w, y + hh], [x + hw, y + h]][i + 2 * j])
     }
     let error = 0
     for (const [px, py] of points) {
@@ -1341,11 +1686,11 @@ export class SurfaceBuilder {
   // Whether a leaf predicted to fail does, measured at its children's points
   // (with the margin for the error between them, and for the noise and its
   // roughness: `within`, decide()'s test).
-  measuredFailing(own, parent, x, y, size, surplus, within) {
-    const s = this.stats, before = s.evaluations, limit = this.limit(), split = this.innerSplit(own, x, y, size)
-    let error = this.lookahead(own, x, y, size, false)
+  measuredFailing(own, parent, x, y, w, h, pr, surplus, within) {
+    const s = this.stats, before = s.evaluations, limit = this.limit(), split = this.innerSplit(own, x, y, w, h, pr)
+    let error = this.lookahead(own, x, y, w, h, false)
     if (error !== null && LOOK_MARGIN * error <= limit && (split || error < LOOK_DROP * surplus || VERTEX_MARGIN * error > limit)) {
-      const inner = this.lookahead(own, x, y, size, true)
+      const inner = this.lookahead(own, x, y, w, h, true)
       error = inner === null ? null : Math.max(error, inner)
     }
     // The margin holds where the leaf's residual is its leading (quartic)
@@ -1353,7 +1698,7 @@ export class SurfaceBuilder {
     // A fan split by its sibling: SPLIT_LOOK_MARGIN, and its residual.
     const margin = split ? SPLIT_LOOK_MARGIN : LOOK_MARGIN
     const failing = error === null || error > LOOK_RATE * surplus || !within(margin * error, margin + 1, limit) ||
-      split && this.residual(own, parent, x, y, size, () => false) > this.tolerance
+      split && this.residual(own, parent, x, y, w, h, pr, () => false) > this.tolerance
     if (!failing) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
     return failing
   }
@@ -1375,32 +1720,35 @@ export class SurfaceBuilder {
     const mesh = this.mesh, stats = this.stats, sampler = this.sampler, flags = this.flags
     for (let splits = 1; splits; stats.passes++) {
       splits = 0
-      mesh.refine((node, x, y, size, depth, parent) => {
+      mesh.refine((node, x, y, w, h, depth, parent) => {
         if (!mesh.isLeaf(node)) return false
         if (node >= this.nodeCapacity) this.#growNodes()
-        if (depth > stats.maxDepth) stats.maxDepth = depth
-        const signature = this.#signature(this.fan(x, y, size))
+        const level = Math.log2(this.N / Math.min(w, h))
+        if (level > stats.maxDepth) stats.maxDepth = level
+        const signature = this.#signature(this.fan(x, y, w, h))
         if (this.signature[node] === signature) return false
         flags[node] &= ~(UNRESOLVED | NOISY | OUTSIDE)
-        if (this.decide(node, x, y, size, depth, parent)) {
+        const axes = this.decide(node, x, y, w, h, depth, parent)
+        if (axes) {
           this.outCount[node] = 0
-          return ++splits
+          splits++
+          return axes
         }
         // The fan as decided on: its own surface has estimated its vertices
         // for its size (taken before, every new leaf would be decided again).
-        this.signature[node] = this.#signature(this.fan(x, y, size))
-        this.#output(node, x, y, size, this.own)
+        this.signature[node] = this.#signature(this.fan(x, y, w, h))
+        this.#output(node, x, y, w, h, this.own)
         return false
       })
       // A leaf accepted before a neighbour sharing a vertex was found
       // noise-limited rests on its data (σ recorded there): decided again
       // (its acceptance fails; split, or unresolved below the resolution).
       // Once: its clipped patches may not rest on the vertex after all.
-      if (!splits) mesh.walk((node, x, y, size) => {
+      if (!splits) mesh.walk((node, x, y, w, h, depth, parent) => {
         if (!mesh.isLeaf(node)) return true
         if (flags[node] & (UNRESOLVED | AGAIN | OUTSIDE) || !this.signature[node]) return true
-        const own = {patches: this.fan(x, y, size).map(P => ({P}))}, {recorded} = sampler.suspect(SurfaceBuilder.#corners(own))
-        if (recorded > 0 && this.noiseLimit(own, x, y, size) * (1 + this.lebesgue(own, size)) * FieldSampler.NOISE_SPREAD * recorded >= this.tolerance) {
+        const own = {patches: this.fan(x, y, w, h).map(P => ({P}))}, {recorded} = sampler.suspect(SurfaceBuilder.#corners(own))
+        if (recorded > 0 && this.noiseLimit(own, x, y, w, h, this.parentRect(node, x, y, w, h, parent)) * (1 + this.lebesgue(own, w, h)) * FieldSampler.NOISE_SPREAD * recorded >= this.tolerance) {
           this.signature[node] = 0
           flags[node] |= AGAIN
           stats.noisyRing++
@@ -1420,18 +1768,20 @@ export class SurfaceBuilder {
     const steadied = sampler.steadied
     for (let i = 0; i < steadied.length; i += 2) this.#leavesAt(steadied[i], steadied[i + 1], node => { flags[node] |= STALE })
     let unresolved = 0, area = 0, noisy = 0, noisyArea = 0
-    mesh.walk((node, x, y, size) => {
+    mesh.walk((node, x, y, w, h) => {
       if (!mesh.isLeaf(node)) return true
-      const signature = this.#signature(this.fan(x, y, size))
+      stats.leaves++
+      stats.aspect = Math.max(stats.aspect, w / h, h / w)
+      const signature = this.#signature(this.fan(x, y, w, h))
       if (flags[node] & STALE || signature !== this.signature[node]) {
         this.signature[node] = signature
-        const fan = flags[node] & OUTSIDE ? null : this.surface(x, y, size, this.ruler(node, x, y, size))
-        this.#output(node, x, y, size, fan ?? SurfaceBuilder.#empty(this.fan(x, y, size)))
+        const fan = flags[node] & OUTSIDE ? null : this.surface(x, y, w, h, this.ruler(node, x, y, w, h))
+        this.#output(node, x, y, w, h, fan ?? SurfaceBuilder.#empty(this.fan(x, y, w, h)))
       }
       if (flags[node] & UNRESOLVED) {
         unresolved++
         // Their area, in units² (each leaf's size squared).
-        const a = this.ruler(node, x, y, size).size(size) ** 2
+        const a = this.ruler(node, x, y, w, h).area(w, h) ** 2
         if (finite(a)) area += a
         // Noise-limited leaves (unresolved too), and their area.
         if (flags[node] & NOISY) {
@@ -1472,7 +1822,7 @@ export class SurfaceBuilder {
     const sampler = this.sampler
     let h1 = 0x811c9dc5 ^ fan.length, h2 = Math.imul(fan.length + 1, 0x9e3779b1)
     for (const T of fan) {
-      const v = sampler.slot(T[1][0], T[1][1]), c = v < 0 ? 0 : sampler.vsize[v] + 1
+      const v = sampler.slot(T[1][0], T[1][1]), c = v < 0 ? 0 : sampler.vsize[2 * v] + 1 + 64 * sampler.vsize[2 * v + 1]
       h1 = Math.imul(h1 ^ c, 16777619)
       h2 = Math.imul(h2 ^ (c + 0x5bd1e995), 0x85ebca6b) ^ (h2 >>> 13)
     }
@@ -1483,15 +1833,14 @@ export class SurfaceBuilder {
   // y) (across the periodic seam too).
   #leavesAt(x, y, visit) {
     const mesh = this.mesh, N = this.N
-    const walk = (node, cx, cy, s) => {
-      if (x < cx || x > cx + s || y < cy || y > cy + s) return
+    const walk = (node, cx, cy, w, h) => {
+      if (x < cx || x > cx + w || y < cy || y > cy + h) return
       if (mesh.isLeaf(node)) { visit(node); return }
-      const c = mesh.first(node), h = s / 2
-      walk(c, cx, cy, h); walk(c + 1, cx + h, cy, h); walk(c + 2, cx, cy + h, h); walk(c + 3, cx + h, cy + h, h)
+      for (const [k, kx, ky, kw, kh] of KdMesh.kids(mesh.children[node], cx, cy, w, h)) walk(k, kx, ky, kw, kh)
     }
     if (this.periodicX) x = ((x % N) + N) % N
-    walk(0, 0, 0, N)
-    if (this.periodicX && x === 0) walk(0, -N, 0, N)
+    walk(0, 0, 0, N, N)
+    if (this.periodicX && x === 0) walk(0, -N, 0, N, N)
   }
 
   // A kept leaf's surface as a record in the output pool (in its old place
@@ -1501,7 +1850,7 @@ export class SurfaceBuilder {
   // the triangle's, its vertex data; 3 + i: off-grid point i); per piece
   // its centre control; per off-grid point its position relative to the
   // leaf (in leaf sizes, as BezierSurface reads it) and data [f, ∂x, ∂y].
-  #output(node, x, y, size, {triangles, patches}) {
+  #output(node, x, y, w, h, {triangles, patches}) {
     const record = [triangles.length, patches.length, 0], refs = [], off = [], offIndex = new Map()
     for (const {T, D, pieces} of triangles) {
       if (pieces.length === 1 && pieces[0].P === T && pieces[0].D === D) { record.push(WHOLE); continue }
@@ -1510,7 +1859,7 @@ export class SurfaceBuilder {
       for (const {P, D: PD} of pieces) for (let i = 0; i < 3; i++) {
         const k = T.indexOf(P[i])
         if (k >= 0 && PD[i] === D[k]) { refs.push(k); continue }
-        const point = [(P[i][0] - x) / size, (P[i][1] - y) / size, PD[i][0], PD[i][1], PD[i][2]], key = point.join()
+        const point = [(P[i][0] - x) / w, (P[i][1] - y) / h, PD[i][0], PD[i][1], PD[i][2]], key = point.join()
         let j = offIndex.get(key)
         if (j === undefined) { offIndex.set(key, j = offIndex.size); off.push(...point) }
         refs.push(3 + j)
@@ -1553,9 +1902,9 @@ export class SurfaceBuilder {
       vertices[3 * nv] = vd[3 * v]; vertices[3 * nv + 1] = vd[3 * v + 1]; vertices[3 * nv + 2] = vd[3 * v + 2]
       nv++
     }
-    mesh.walk((node, x, y, size) => {
+    mesh.walk((node, x, y, w, h) => {
       if (!mesh.isLeaf(node)) return true
-      const fan = this.fan(x, y, size)
+      const fan = this.fan(x, y, w, h)
       if (!this.outCount[node]) throw Error('SurfaceBuilder: a leaf was never kept')
       let o = this.outFirst[node]
       const length = pool[o], pieces = pool[o + 1], offCount = pool[o + 2]
@@ -1669,6 +2018,10 @@ class Ruler {
   // A cell's size (side `size`, grid units) in units: the square root of
   // its image's area (a sliver is small however long it is), the largest
   // among the tensors.
+  area(w, h) {
+    return this.size(Math.sqrt(w * h))
+  }
+
   size(size) {
     if (this.infinite) return Infinity
     let m = 0
