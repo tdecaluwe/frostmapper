@@ -38,6 +38,7 @@ def main():
   ap.add_argument('--per-terrain', type=int, default=2)
   ap.add_argument('--qs', default='55,65,75,85')
   ap.add_argument('--encoders', default='libaom,tiny,tiny-bal,tiny-fast')
+  ap.add_argument('--rounds', type=int, default=5)
   a = ap.parse_args()
   qs = [int(x) for x in a.qs.split(',')]
   results = {}
@@ -45,18 +46,27 @@ def main():
     tiles = C.subset(C.manifest(prov), per_terrain=a.per_terrain)
     print(prov, len(tiles), 'tiles', file=sys.stderr)
     results[prov] = {}
-    for enc in a.encoders.split(','):
-      for q in qs:
-        with tempfile.TemporaryDirectory() as d:
+    encs = a.encoders.split(',')
+    for q in qs:
+      with tempfile.TemporaryDirectory() as d:
+        for enc in encs:
           info, out = encode_all(WASM[enc], q, tiles, d)
           with ThreadPoolExecutor(8) as ex:
             ms_ = list(ex.map(lambda t: score(t, os.path.join(out, C.tile_name(t) + '.rgba.avif')), tiles))
-        row = {k: float(np.mean([m[k] for m in ms_])) for k in KEYS if k in ms_[0]}
-        times = np.array([info[C.tile_name(t) + '.rgba']['ms'] for t in tiles])
-        sizes = np.array([info[C.tile_name(t) + '.rgba']['bytes'] for t in tiles], float)
-        orig = np.array([t['bytes'] for t in tiles], float)
-        row.update(pct=float(np.mean(sizes / orig) * 100), bytes=float(sizes.mean()), ms_med=float(np.median(times)), ms_p90=float(np.percentile(times, 90)), ms_mean=float(times.mean()))
-        results[prov].setdefault(enc, {})[q] = row
+          row = {k: float(np.mean([m[k] for m in ms_])) for k in KEYS if k in ms_[0]}
+          sizes = np.array([info[C.tile_name(t) + '.rgba']['bytes'] for t in tiles], float)
+          orig = np.array([t['bytes'] for t in tiles], float)
+          row.update(pct=float(np.mean(sizes / orig) * 100), bytes=float(sizes.mean()))
+          results[prov].setdefault(enc, {})[q] = row
+        # timing: all encoders interleaved in one process (round-robin per tile and round), best of --rounds per tile,
+        # so machine-load changes affect every encoder equally
+        r = subprocess.run(['node', os.path.join(HERE, 'time_interleaved.mjs'), str(q), str(a.rounds), os.path.join(d, 'list.txt')] +
+                           [f'{e}={WASM[e]}' for e in encs], capture_output=True, text=True, check=True)
+        tm = json.loads(r.stdout)
+      for enc in encs:
+        row = results[prov][enc][q]
+        times = np.array([tm[enc][C.tile_name(t) + '.rgba'] for t in tiles])
+        row.update(ms_med=float(np.median(times)), ms_p90=float(np.percentile(times, 90)), ms_mean=float(times.mean()))
         print(f'{prov} {enc} q{q}: {row["pct"]:.1f}% psnr {row["psnr"]:.2f} ring {row["ringing"]:.3f} lineDE {row["line_de"]:.2f} ms med {row["ms_med"]:.0f} p90 {row["ms_p90"]:.0f}', file=sys.stderr)
   json.dump(results, open(os.path.join(C.RESULTS, 'pareto.json'), 'w'), indent=1)
 

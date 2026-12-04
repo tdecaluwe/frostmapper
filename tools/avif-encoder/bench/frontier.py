@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """libaom speed-preset frontier vs the tiny encoder tiers.
 
-libaom's wasm build only ships speed 7, so the other libaom speed presets are measured natively and their
-times scaled to wasm with the per-provider wasm/native ratio measured at speed 7. Sizes are compared at equal
+libaom's wasm build only ships speed 7, so the other libaom speed presets are measured natively (interleaved with
+each other) and their times scaled to wasm with the per-provider wasm/native ratio at speed 7; tiny and libaom s7 wasm
+times come from pareto.py, where they are measured interleaved in one process. Sizes are compared at equal
 PSNR (log-size interpolated along each encoder's quality ladder) to libaom speed 7 at q75.
 Tiny numbers come from results/pareto.json (wasm, run bench/pareto.py first).
 
@@ -21,18 +22,21 @@ def psnr(a, b):
   return min(60.0, 10 * np.log10(255 ** 2 / max(mse, 1e-9)))
 
 
-def ladder(tiles, speed):
-  rows = {}
+def ladders(tiles, speeds, rounds=5):
+  """quality ladders for all speeds; timing interleaved across speeds (round-robin per tile and round, best of rounds)."""
+  out = {s: {} for s in speeds}
   for q in QS:
-    by, ps, ms = [], [], []
+    by = {s: [] for s in speeds}; ps = {s: [] for s in speeds}; ms = {s: [] for s in speeds}
     for t in tiles:
-      rgba = C.load_rgba(t)
-      best = 1e9
-      for _ in range(3):                       # min of 3 runs: other work may share the machine
-        data, m = C.native_encode(rgba, dict(BASE, speed=speed, quality=q)); best = min(best, m)
-      by.append(len(data) / t['bytes'] * 100); ps.append(psnr(rgba, C.avifdec(data))); ms.append(best)
-    rows[q] = dict(pct=float(np.mean(by)), psnr=float(np.mean(ps)), ms=float(np.median(ms)))
-  return rows
+      rgba = C.load_rgba(t); best = {s: 1e9 for s in speeds}; data = {}
+      for r in range(rounds):
+        for k in range(len(speeds)):
+          s = speeds[(k + r) % len(speeds)]
+          data[s], m = C.native_encode(rgba, dict(BASE, speed=s, quality=q)); best[s] = min(best[s], m)
+      for s in speeds:
+        by[s].append(len(data[s]) / t['bytes'] * 100); ps[s].append(psnr(rgba, C.avifdec(data[s]))); ms[s].append(best[s])
+    for s in speeds: out[s][q] = dict(pct=float(np.mean(by[s])), psnr=float(np.mean(ps[s])), ms=float(np.median(ms[s])))
+  return out
 
 
 def size_at(rows, target):
@@ -53,7 +57,7 @@ def main():
     tiles = C.subset(C.manifest(prov), per_terrain=2)
     P = par[prov]
     ref = P['libaom']['75']                     # libaom wasm, speed 7, q75: the reference point
-    nat = {s: ladder(tiles, s) for s in map(int, a.speeds.split(','))}
+    nat = ladders(tiles, list(map(int, a.speeds.split(','))))
     scale = ref['ms_med'] / nat[7][75]['ms']    # wasm / native time ratio for libaom
     res = {}
     for s, rows in nat.items():
