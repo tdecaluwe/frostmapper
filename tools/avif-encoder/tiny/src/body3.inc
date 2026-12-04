@@ -48,9 +48,9 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
   const uint16_t *scan = scan_tab[t];
   const int8_t *nzo = nzoff_tab[t];
   int S_ = n + 4;
-  uint8_t lv[36 * 36];
-  memset(lv, 0, (size_t)S_ * (n + 4));
-  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); lv[(pos >> lg) * S_ + (pos & (n - 1))] = a > 63 ? 63 : a; }
+  uint8_t lv[36 * 36], l3[36 * 36];
+  memset(lv, 0, (size_t)S_ * (n + 4)); memset(l3, 0, (size_t)S_ * (n + 4));
+  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lg) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
   for (int c = eob - 1; c >= 0; c--) {
     int pos = scan[c], row = pos & (n - 1), col = pos >> lg, level = abs(lev[pos]);
     int *dummy = 0; (void)dummy;
@@ -62,9 +62,8 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
       int ctx;
       if (pos == 0) ctx = 0;
       else {
-        int mag = 0;
-        const int offs[5] = {1, S_, S_ + 1, 2, 2 * S_};
-        for (int j = 0; j < 5; j++) mag += q[offs[j]] > 3 ? 3 : q[offs[j]];
+        const uint8_t *q3 = l3 + col * S_ + row;
+        int mag = q3[1] + q3[S_] + q3[S_ + 1] + q3[2] + q3[2 * S_];
         ctx = ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzo[pos];
       }
       S(k, cc->base[txs][pt][ctx], level > 3 ? 3 : level, 4);

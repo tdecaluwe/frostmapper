@@ -173,11 +173,11 @@ static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 0, 0, 0, 6, 0, 1, 40, 0};
+static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm; } P = {0.06f, 0.42f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 10, 4, 0, 1, 1, 2, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 0, 0, 0, 6, 0, 5, 1, 40, 0};
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
+  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v;
 }
 
 static inline int morton(int x4, int y4) {
@@ -526,9 +526,9 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
   const uint16_t *scan = scan_tab[t];
   const int8_t *nzo = nzoff_tab[t];
   int S_ = n + 4;
-  uint8_t lv[36 * 36];
-  memset(lv, 0, (size_t)S_ * (n + 4));
-  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); lv[(pos >> lg) * S_ + (pos & (n - 1))] = a > 63 ? 63 : a; }
+  uint8_t lv[36 * 36], l3[36 * 36];
+  memset(lv, 0, (size_t)S_ * (n + 4)); memset(l3, 0, (size_t)S_ * (n + 4));
+  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lg) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
   for (int c = eob - 1; c >= 0; c--) {
     int pos = scan[c], row = pos & (n - 1), col = pos >> lg, level = abs(lev[pos]);
     int *dummy = 0; (void)dummy;
@@ -540,9 +540,8 @@ static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, i
       int ctx;
       if (pos == 0) ctx = 0;
       else {
-        int mag = 0;
-        const int offs[5] = {1, S_, S_ + 1, 2, 2 * S_};
-        for (int j = 0; j < 5; j++) mag += q[offs[j]] > 3 ? 3 : q[offs[j]];
+        const uint8_t *q3 = l3 + col * S_ + row;
+        int mag = q3[1] + q3[S_] + q3[S_ + 1] + q3[2] + q3[2 * S_];
         ctx = ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzo[pos];
       }
       S(k, cc->base[txs][pt][ctx], level > 3 ? 3 : level, 4);
@@ -725,6 +724,8 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
 // Distinct (Y) or (U,V) values of the block with pixel counts; nu = 0 when too many to be worth a palette.
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
 static int16_t ptab[65536];
+static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
+static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
   if (g_photo) return 0;
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
@@ -735,10 +736,11 @@ static int pal_prep(int uv, int x, int y, int n) {
       if (nu == 128) { ok = 0; break; }
       t = ptab[key] = (int16_t)nu; pu[nu][0] = a; pu[nu][1] = b; pcnt[nu] = 0; nu++;
     }
-    pcnt[t]++;
+    pcnt[t]++; pidx[r * n + c] = (uint8_t)t;
   }
   for (int i = 0; i < nu; i++) ptab[pu[i][0] << 8 | pu[i][1]] = -1;
   pnu = ok ? nu : 0; pnu_cur = pnu;
+  ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
   return pnu;
 }
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
@@ -763,7 +765,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       }
       cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
-    for (int it = 0; it < 5; it++) {
+    for (int it = 0; it < P.pit; it++) {
       int sum[8][2] = {{0}}, cnt[8] = {0};
       for (int p = 0; p < nu; p++) {
         int bi = 0, bd = 1 << 30;
@@ -791,11 +793,25 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
   int sse = 0, ch = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, bi = 0, bd = 1 << 30;
+  uint8_t nb[128]; int nd[128];
+  int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
+  if (fast) for (int u = 0; u < pnu; u++) {        // nearest colour once per distinct value
+    int bi = 0, bd = 1 << 30;
     for (int q = 0; q < m; q++) {
-      int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
+      int d0 = pu[u][0] - cols[q], d1 = uv ? pu[u][1] - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
       if (d < bd) { bd = d; bi = q; }
+    }
+    nb[u] = (uint8_t)bi; nd[u] = bd;
+  }
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int bi = 0, bd = 1 << 30;
+    if (fast) { int u = pidx[r * n + c]; bi = nb[u]; bd = nd[u]; }
+    else {
+      int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0;
+      for (int q = 0; q < m; q++) {
+        int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
+        if (d < bd) { bd = d; bi = q; }
+      }
     }
     E.pm[uv][y + r][x + c] = (uint8_t)bi; sse += bd;
     if ((c && bi != E.pm[uv][y + r][x + c - 1]) && (r && bi != E.pm[uv][y + r - 1][x + c])) ch++;
@@ -911,6 +927,15 @@ static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int e
   return r < 2.0f ? 2.0f : r;
 }
 
+static int g_norec;        // 1: code_plane evaluates only (no reconstruction written to E.rec)
+// Reconstruction of a coded block (prediction + dequantised residual) into dst (n x n, stride n).
+static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *lev, int eob, int tx) {
+  int n = 1 << lg; uint8_t cur[FH * FW];
+  for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
+  if (eob) dequant_recon(lev, lg, tx, E.dcq, E.acq, cur);
+  for (int r = 0; r < n; r++) memcpy(dst + r * n, cur + r * FW, n);
+}
+
 // Codes one plane block with the given prediction. Tries DCT (and IDTX when allowed), keeps the best.
 // Writes the reconstruction, fills lev/eob/txtype and returns J = SSE + lambda * bits.
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
@@ -941,7 +966,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       memset(lev, 0, n * n * 2);
       sink_t k = {0, 0};
       code_txb(&k, p, lg, lev, 0, TX_DCT, ymode, skip_ctx, 0);
-      put_pred(p, x, y, n, pred);
+      if (!g_norec) put_pred(p, x, y, n, pred);
       *eob_out = 0; *txtype = TX_DCT;
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
@@ -978,6 +1003,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
   *txtype = best_type;
+  if (g_norec) return bestJ;
   {
     uint8_t cur[FH * FW];
     for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
@@ -1092,27 +1118,27 @@ static float eval_leaf(int x, int y, int lvl) {
       put_pred(0, x, y, n, pred);
       J = (float)sse_block(0, x, y, n);
     } else {
-      J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, P.ts ? 0 : 1, 0);
+      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, P.ts ? 0 : 1, 0); g_norec = 0;
     }
     blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED;
     int mb = mode_bits(x, y, n, &tm);
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
       bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx;
-      for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
-      if (n < 64) memcpy(q_y, lev, n * n * 2);
+      if (n < 64) { recon_to(rec_y, lg, pred, lev, eob, tx); memcpy(q_y, lev, n * n * 2); }
+      else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
     }
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo
   }
   if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     predict(0, x, y, n, bestb.ymode, bestb.ad, pred);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
-    float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0);
+    g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
     J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
     if (J < bestY) {
       bestY = J; eob_y = eob; ytx = tx;
-      for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+      recon_to(rec_y, lg, pred, lev, eob, tx);
       memcpy(q_y, lev, n * n * 2);
     }
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);

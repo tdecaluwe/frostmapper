@@ -102,6 +102,15 @@ static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int e
   return r < 2.0f ? 2.0f : r;
 }
 
+static int g_norec;        // 1: code_plane evaluates only (no reconstruction written to E.rec)
+// Reconstruction of a coded block (prediction + dequantised residual) into dst (n x n, stride n).
+static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *lev, int eob, int tx) {
+  int n = 1 << lg; uint8_t cur[FH * FW];
+  for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
+  if (eob) dequant_recon(lev, lg, tx, E.dcq, E.acq, cur);
+  for (int r = 0; r < n; r++) memcpy(dst + r * n, cur + r * FW, n);
+}
+
 // Codes one plane block with the given prediction. Tries DCT (and IDTX when allowed), keeps the best.
 // Writes the reconstruction, fills lev/eob/txtype and returns J = SSE + lambda * bits.
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
@@ -132,7 +141,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       memset(lev, 0, n * n * 2);
       sink_t k = {0, 0};
       code_txb(&k, p, lg, lev, 0, TX_DCT, ymode, skip_ctx, 0);
-      put_pred(p, x, y, n, pred);
+      if (!g_norec) put_pred(p, x, y, n, pred);
       *eob_out = 0; *txtype = TX_DCT;
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
@@ -169,6 +178,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
   *txtype = best_type;
+  if (g_norec) return bestJ;
   {
     uint8_t cur[FH * FW];
     for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
@@ -283,27 +293,27 @@ static float eval_leaf(int x, int y, int lvl) {
       put_pred(0, x, y, n, pred);
       J = (float)sse_block(0, x, y, n);
     } else {
-      J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, P.ts ? 0 : 1, 0);
+      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, P.ts ? 0 : 1, 0); g_norec = 0;
     }
     blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED;
     int mb = mode_bits(x, y, n, &tm);
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
       bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx;
-      for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
-      if (n < 64) memcpy(q_y, lev, n * n * 2);
+      if (n < 64) { recon_to(rec_y, lg, pred, lev, eob, tx); memcpy(q_y, lev, n * n * 2); }
+      else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
     }
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo
   }
   if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     predict(0, x, y, n, bestb.ymode, bestb.ad, pred);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
-    float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0);
+    g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
     J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
     if (J < bestY) {
       bestY = J; eob_y = eob; ytx = tx;
-      for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+      recon_to(rec_y, lg, pred, lev, eob, tx);
       memcpy(q_y, lev, n * n * 2);
     }
     for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);

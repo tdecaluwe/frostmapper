@@ -149,6 +149,8 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
 // Distinct (Y) or (U,V) values of the block with pixel counts; nu = 0 when too many to be worth a palette.
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
 static int16_t ptab[65536];
+static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
+static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
   if (g_photo) return 0;
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
@@ -159,10 +161,11 @@ static int pal_prep(int uv, int x, int y, int n) {
       if (nu == 128) { ok = 0; break; }
       t = ptab[key] = (int16_t)nu; pu[nu][0] = a; pu[nu][1] = b; pcnt[nu] = 0; nu++;
     }
-    pcnt[t]++;
+    pcnt[t]++; pidx[r * n + c] = (uint8_t)t;
   }
   for (int i = 0; i < nu; i++) ptab[pu[i][0] << 8 | pu[i][1]] = -1;
   pnu = ok ? nu : 0; pnu_cur = pnu;
+  ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
   return pnu;
 }
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
@@ -187,7 +190,7 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       }
       cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
-    for (int it = 0; it < 5; it++) {
+    for (int it = 0; it < P.pit; it++) {
       int sum[8][2] = {{0}}, cnt[8] = {0};
       for (int p = 0; p < nu; p++) {
         int bi = 0, bd = 1 << 30;
@@ -215,11 +218,25 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
   int sse = 0, ch = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, bi = 0, bd = 1 << 30;
+  uint8_t nb[128]; int nd[128];
+  int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
+  if (fast) for (int u = 0; u < pnu; u++) {        // nearest colour once per distinct value
+    int bi = 0, bd = 1 << 30;
     for (int q = 0; q < m; q++) {
-      int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
+      int d0 = pu[u][0] - cols[q], d1 = uv ? pu[u][1] - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
       if (d < bd) { bd = d; bi = q; }
+    }
+    nb[u] = (uint8_t)bi; nd[u] = bd;
+  }
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int bi = 0, bd = 1 << 30;
+    if (fast) { int u = pidx[r * n + c]; bi = nb[u]; bd = nd[u]; }
+    else {
+      int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0;
+      for (int q = 0; q < m; q++) {
+        int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
+        if (d < bd) { bd = d; bi = q; }
+      }
     }
     E.pm[uv][y + r][x + c] = (uint8_t)bi; sse += bd;
     if ((c && bi != E.pm[uv][y + r][x + c - 1]) && (r && bi != E.pm[uv][y + r - 1][x + c])) ch++;
