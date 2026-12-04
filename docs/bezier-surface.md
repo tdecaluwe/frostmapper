@@ -324,7 +324,9 @@ factor 4 of mattering), shared by the four siblings.
 
 ### 3.10 Noise-limited verdict and the derived probe step
 
-On pure noise (f̄ = 0, m = B), rule E passes iff (2M + 1)·B ≤ τ, so NOISE_LIMIT = k = 5. Splitting
+On pure noise (f̄ = 0, m = B), a path with margin M passes iff (2M + 1)·B ≤ τ, so the limit is
+k = pureNoise(M) = 2M + 1 for the path that would accept the leaf: 5 (rule E, M = 2), or 11.6 on a
+fan with an inner side split (M = 5.3, 7.8). Below, k = 5 is the general case. Splitting
 does not shrink σ, and every leaf has Λ ≥ LEBESGUE_MIN = 1.75 + 1.5·0.42 = 2.38 (central stencils
 at the leaf's own spacing). So when
 
@@ -635,7 +637,7 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | LEBESGUE_BASE, SLOPE | 1.75, 0.42 | M (fit) | Upper line through the 6 computed Λ (3.9). |
 | LEBESGUE_MIN | 2.38 | M | The line at g = 1.5; computed c0 own size 2.27 (appendix). |
 | c per path | 1 + rate, margin + 1, 3 (6.3), 1 + N | M | Lemma R; N computed per clipped leaf (constants §8.4). |
-| NOISE_LIMIT k | 5 | M | 2M + 1, pure noise through rule E. |
+| NOISE_LIMIT k | 5 (11.6 on inner-split fans) | M | pureNoise(M) = 2M + 1, pure noise through the accepting path (7.8). |
 | noise-limited σ* | τ/33.8 | M | 1/(2·k·(1 + Λ_min)). |
 | SMOOTH_SHARE | 1/8 | D | The smooth part of the confirming probe at σ*/8; threshold σ*/4. |
 | step rule | h_σ = 2k·0.42·a·size/τ; h* = 2√(a/\|f''\|) | D | Half the acceptable B; truncation = amplification. |
@@ -805,6 +807,31 @@ leaves saves work wherever it fires (verdict on against off; clipped leaves stop
 
 noisy4 has no clipped leaves (2,466 / 3,282 / 5,843 evaluations, 273 noise-limited at .001).
 
+### 7.8 Path-specific noise limit
+
+The veto (since 8056154) and rule E (since c16871b) charge (M + 1)·B with M = SPLIT_LOOK_MARGIN 5.3
+on a fan with an inner side split, so a leaf of pure noise passes there only if 11.6·B ≤ τ. The
+verdict used k = 5, so a leaf with 5·B < τ ≤ 11.6·B could neither pass nor be noise-limited: it split
+down to the resolution. Now one helper, pureNoise(M) = M + (M + 1) (within(M·m, M + 1) at m = B),
+gives each leaf the limit of the path that would accept it: pureNoise(5.3) = 11.6 on inner-split fans,
+pureNoise(UNTRUSTED_MARGIN 2) = 5 elsewhere. It drives the verdict, the probe threshold, the
+confirmation, the ring and the NOISY flag, so the charge and the verdict cannot drift apart again.
+Step E against the fix (70 cases; 63 identical; no new overs; max errors equal or lower):
+
+| Case | Evaluations | Unresolved | Noise-limited |
+|---|---|---|---|
+| 3857>PEIRCE@source | 3,962,815 → 1,942,807 (−51 %; 3,011,879 at bf508ff) | 114,755 → 45,135 | 110,915 → 43,961 |
+| Triptychial target | 466,585 → 464,850 | 314 → 251 | 218 → 159 |
+| PEIRCE>ground | 32,111 → 30,374 | 259 → 198 | 230 → 173 |
+| PEIRCE>3857 | 424,914 → 423,285 | 340 → 279 | 246 → 189 |
+| noisy4 .001 | 5,843 → 5,399 | 273 → 256 | 273 → 256 |
+| osc2 .01 / .003 | +142 / +129 | 0 | 0 |
+
+The 70 cases total 14.37M → 12.35M evaluations. PEIRCE@source loses 3,499 points (3,490 before).
+The clipped-leaf noise harness (accepted leaves, measurements moved by up to B/b_i) held: error /
+(K + N·B) at most 0.73 and (error + B)/τ at most 0.40 over 1.24M draws on Triptychial target,
+PEIRCE>3857 and 3031>3857@source.
+
 ## 8. Known limits
 
 - **Memory against the atlas.** The value cache is kept until refinement ends (`dropCaches()` runs
@@ -870,13 +897,8 @@ noisy4 has no clipped leaves (2,466 / 3,282 / 5,843 evaluations, 273 noise-limit
   47.9k px², 681k). The bound is about 2× pessimistic: observed max 1.4 to 2.1e-3 at τ = 3e-3.
 - **Rule E** rests on an assumption for the r^α class (Lemma 2). Its quartic part is certified
   (≤ 0.9943 τ since c16871b; 1.987 τ before, on inner-split fans). The margin costs 10 % of the
-  evaluations over the 70 cases and 32 % on PEIRCE@source (7.7).
-- **Noise limit on inner-split fans.** The veto (since 8056154) and, since c16871b, rule E charge
-  (M + 1)·B with M = 5.3 on a fan with an inner side split, so a leaf of pure noise passes there only
-  if 11.6·B ≤ τ. The noise-limited verdict (3.10) still takes k = 5. A leaf on such a fan with
-  5·B < τ ≤ 11.6·B can never be accepted, yet is not noise-limited: it splits. This is the likely
-  source of PEIRCE@source's added noise-limited leaves (7.7); a path-specific limit is the
-  follow-up.
+  evaluations over the 70 cases (7.7); on PEIRCE@source most of its first cost was the noise-limit
+  mismatch, fixed since (7.8).
 - Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
   probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
 
