@@ -201,7 +201,7 @@ typedef struct {
   ModeCtx mc; CoefCtx cc;
   int qidx, dcq, acq;
   float lambda, last_sse;
-  int mono, lossless;                   // alpha frame: luma only, qidx 0
+  int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
   uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
@@ -214,7 +214,8 @@ static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes 
 static int g_slog;   // dev: log split decisions
 static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
-static int g_llr = 1;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
+static int g_gmono = 0;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
+static int g_llr = 1, g_llt = 4;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
 static int g_llk = 2, g_llm = 2, g_lld = 16;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16); k-means only on blocks with a step >= g_lld between neighbours
 static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
 static float g_uvr = 0.5f, g_uve = 0;   // directional chroma screen: best candidate's prediction SSE <= uvr x DC's, DC SSE >= uve per pixel
@@ -236,7 +237,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
@@ -2150,6 +2151,11 @@ static float eval_leaf(int x, int y, int lvl) {
   b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
+  float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
+  if (E.mono) {   // alpha: no chroma planes (held at 128 in E.src and E.rec): nothing to search, nothing coded
+    b->eob[1] = b->eob[2] = 0;
+    goto chroma_done;
+  }
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
   uint8_t rec_dc[2][64 * 64];
   float J_dc = 0; edges_t edc[2];
@@ -2174,7 +2180,7 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   float J_cfl = 1e30f;
   int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; uint8_t rec_cfl[2][64 * 64]; int alpha_sel[2] = {0, 0};
-  if (n <= 32 && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
+  if (n <= 32 && !E.grey && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
     int ac[32 * 32]; cfl_ac(x, y, n, ac);
     J_cfl = 0;
     uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
@@ -2217,7 +2223,6 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f; }
   // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
   // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
-  float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
   int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
   if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
     long bs = 0;
@@ -2262,7 +2267,7 @@ static float eval_leaf(int x, int y, int lvl) {
   // ---- chroma palette candidates
   float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
   int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t rec_pal[2][64 * 64];
-  if (n >= 8 && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * P.pmin && (!P.uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
+  if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * P.pmin && (!P.uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
     static const int ks[4] = {0, 3, 5, 8}; int seen = 0;
     for (int ki = 0; ki < 4; ki++) {
       uint8_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
@@ -2321,6 +2326,7 @@ static float eval_leaf(int x, int y, int lvl) {
       b->eob[p] = (int16_t)eob_dc[p - 1];
     }
   }
+chroma_done:
   b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
   b->skip = (b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0);
   if (n == 64) b->skip = 1;
@@ -2410,17 +2416,30 @@ static float eval_ll(int x, int y, int lvl) {
     set_mi(x, y, n, b->skip, DC_PRED, n);
     return bestJ;
   }
-  float bestJ = 1e30f; uint8_t pred[16];
+  // 4x4 intra: all 13 modes. With g_llt > 0 only the g_llt modes with the smallest estimate (mode bits + ~2 bits per
+  // significant level bit) are costed exactly.
+  float bestJ = 1e30f; uint8_t pred[16]; edges_t ed; get_edges(0, x, y, 4, &ed);
+  int16_t levs[13][16]; int est[13], mb[13], ord[13], nm = 13;
   for (int m = 0; m < 13; m++) {
-    predict(0, x, y, 4, m, 0, pred);
-    int res[16]; int16_t lev[16];
+    predict_e(&ed, 4, m, 0, pred);
+    int res[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
-    fwht4(res, lev);
+    fwht4(res, levs[m]);
+    blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
+    int e = 0; for (int c = 0; c < 16; c++) { int v = levs[m][c] < 0 ? -levs[m][c] : levs[m][c]; if (v) e += 256 * 2 * (33 - __builtin_clz((unsigned)v)); }
+    est[m] = mb[m] + e; ord[m] = m;
+  }
+  if (g_llt > 0 && g_llt < 13) {
+    for (int i = 0; i < g_llt; i++) for (int j = i + 1; j < 13; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+    nm = g_llt;
+  }
+  for (int i = 0; i < nm; i++) {
+    int m = ord[i]; const int16_t *lev = levs[m];
     int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
     sink_t k = {0, 0};
     code_txb(&k, 0, 2, lev, eob, TX_DCT, m, 0, 0);
     blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = eob == 0;
-    float J = E.lambda * (k.cost + mode_bits(x, y, 4, &t)) * (1.0f / 256);
+    float J = E.lambda * (k.cost + (eob ? mb[m] : mode_bits(x, y, 4, &t))) * (1.0f / 256);
     if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)m; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
@@ -2596,7 +2615,7 @@ int tiny_work_count(void) { return WK_N; }
 const char *tiny_work_names(void) { return wk_names; }
 static void ts_tx(int *s, int t) { s[t == TX_DCT ? TS_tx_dct : t == TX_ADST_DCT ? TS_tx_adst_dct : t == TX_DCT_ADST ? TS_tx_dct_adst : t == TX_ADST_ADST ? TS_tx_adst_adst : t == TX_IDTX ? TS_tx_idtx : TS_tx_other]++; }
 static void ts_block(const blk_t *b, int lvl) {
-  int *s = tiny_st[E.mono];
+  int *s = tiny_st[E.aux];
   s[TS_blk4 + lvl]++; s[TS_skip] += b->skip; s[TS_pal_y] += b->pn[0] > 0; s[TS_pal_uv] += b->pn[1] > 0;
   s[TS_y_dc] += b->ymode == DC_PRED; s[TS_y_dir] += is_directional(b->ymode); s[TS_y_paeth] += b->ymode == PAETH_PRED;
   s[TS_y_smooth] += b->ymode >= SMOOTH_PRED && b->ymode <= SMOOTH_H_PRED; s[TS_angle_delta] += is_directional(b->ymode) && b->ad;
@@ -2721,8 +2740,11 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   WK(frames, 1);
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
-  E.mono = alpha; E.lossless = alpha && quality >= 100;
-  if (alpha && !E.lossless) { memset(E.src[1], 128, sizeof E.src[1]); memset(E.src[2], 128, sizeof E.src[2]); }
+  E.aux = alpha; E.lossless = alpha && quality >= 100;
+  E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
+  if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
+  E.mono = alpha || (g_gmono && E.grey);
+  if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q);
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
@@ -2788,15 +2810,15 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   }
   g_txsel = !E.lossless && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
   g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
-  seq_header(&o, FW, FH, alpha);
+  seq_header(&o, FW, FH, E.mono);
   fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = PH(PH_LF) ? P.plf : P.lf, .lf1 = PH(PH_LF) ? P.plf : P.lf, .cdef_y_pri = PH(PH_CDEF) ? P.pyp : P.cdef_ypri, .cdef_y_sec = PH(PH_CDEF) ? P.pys : P.cdef_ysec, .cdef_uv_pri = PH(PH_CDEF) ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = PH(PH_CDEF) ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
-    int w = E.qidx > 0, wc = w && !alpha;   // the loop filter / CDEF levels the frame header actually carries
+    int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
     st[TS_lf0] = w * f.lf0; st[TS_lf1] = w * f.lf1; st[TS_cdef_y_pri] = w * f.cdef_y_pri; st[TS_cdef_y_sec] = w * f.cdef_y_sec; st[TS_cdef_uv_pri] = wc * f.cdef_uv_pri; st[TS_cdef_uv_sec] = wc * f.cdef_uv_sec; }
 #endif
   bitw_t b = {0};
-  frame_header(&b, &f, alpha);
+  frame_header(&b, &f, E.mono);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
 #ifdef TINY_TRACE
@@ -2821,6 +2843,8 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 }
 
 long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }
+int tiny_mono(void) { return E.mono; }
+void tiny_grey_mono(int on) { g_gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
 
 // Effort presets (native sweep, equal-PSNR size vs 0 = old best; see RESULTS.md).
 //  0 = best: full partition search (defaults; a32 = 0 skips the forced 32x32 try, dr = 3 keeps more directional modes).
@@ -2836,6 +2860,7 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 //  interleaved sweep it keeps the whole size gain, -0.95%, at +5.4% time instead of +8.6%; in tiers 0-1 the screen saved
 //  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
 void tiny_effort(int e) {
+  g_llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
   P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2; P.pf = 0; P.pnu = 16; g_uvd = 1; g_uvr = e >= 2 ? 0.2f : 0.5f; g_uve = e >= 2 ? 4 : 0; g_pnl = 0;
   P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }

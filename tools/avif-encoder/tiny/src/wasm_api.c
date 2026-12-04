@@ -149,5 +149,8 @@ EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_
 #endif
   return tavif_encode(rgba, w, h, quality, alpha_quality, &last_out);   // alpha_quality 100 = lossless alpha
 }
+// fm_grey_mono(1): code grey tiles (R = G = B everywhere) as monochrome AV1 (smaller; the decoder must support 4:0:0 AVIF)
+void tiny_grey_mono(int on);
+EXPORT void fm_grey_mono(int on) { tiny_grey_mono(on); }
 EXPORT uint8_t *fm_result(void) { return last_out; }
 EXPORT void fm_release(void) { last_out = 0; top = 0; }

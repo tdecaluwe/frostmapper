@@ -97,7 +97,7 @@ static void write_pixi(buf *b, int channels) {
 }
 
 static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1_payload *alpha,
-                       int matrix, int subsample) {
+                       int matrix, int subsample, int cmono) {
   size_t at;
   // ftyp
   at = box(f, "ftyp");
@@ -145,10 +145,10 @@ static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1
   size_t ipco = box(f, "ipco");
   // 1 ispe, 2 pixi(3), 3 av1C(color), 4 colr, [5 pixi(1), 6 av1C(alpha), 7 auxC]
   write_ispe(f, w, h);
-  write_pixi(f, 3);
-  write_av1c(f, color, 0, subsample);
+  write_pixi(f, cmono ? 1 : 3);
+  write_av1c(f, color, cmono, subsample);
   at = box(f, "colr"); cc(f, "nclx");
-  u16(f, 1); u16(f, 13); u16(f, matrix); u8(f, 0x80);
+  u16(f, 1); u16(f, 13); u16(f, cmono ? 2 : matrix); u8(f, 0x80);
   end(f, at);
   if (alpha) {
     write_pixi(f, 1);
@@ -210,7 +210,8 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
   free(rgba2);
   if (n <= 0) goto done;
   color.data.d = obus; color.data.n = n;
-  color.profile = 1; color.level = 0; color.tier = 0;
+  int cmono = tiny_mono();
+  color.profile = cmono ? 0 : 1; color.level = 0; color.tier = 0;
   if (!opaque) {
     uint8_t *pl = tiny_plane(0);
     for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
@@ -220,7 +221,7 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
   }
   buf f = {0};
-  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, 6, 0);
+  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, 6, 0, cmono);
   if (result < 0) { free(f.d); goto done; }
   g_out = f.d; *out = g_out;
 done:

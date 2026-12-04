@@ -746,6 +746,11 @@ static float eval_leaf(int x, int y, int lvl) {
   b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
+  float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
+  if (E.mono) {   // alpha: no chroma planes (held at 128 in E.src and E.rec): nothing to search, nothing coded
+    b->eob[1] = b->eob[2] = 0;
+    goto chroma_done;
+  }
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
   uint8_t rec_dc[2][64 * 64];
   float J_dc = 0; edges_t edc[2];
@@ -770,7 +775,7 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   float J_cfl = 1e30f;
   int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; uint8_t rec_cfl[2][64 * 64]; int alpha_sel[2] = {0, 0};
-  if (n <= 32 && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
+  if (n <= 32 && !E.grey && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
     int ac[32 * 32]; cfl_ac(x, y, n, ac);
     J_cfl = 0;
     uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
@@ -813,7 +818,6 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f; }
   // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
   // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
-  float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
   int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
   if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
     long bs = 0;
@@ -858,7 +862,7 @@ static float eval_leaf(int x, int y, int lvl) {
   // ---- chroma palette candidates
   float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
   int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t rec_pal[2][64 * 64];
-  if (n >= 8 && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * P.pmin && (!P.uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
+  if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * P.pmin && (!P.uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
     static const int ks[4] = {0, 3, 5, 8}; int seen = 0;
     for (int ki = 0; ki < 4; ki++) {
       uint8_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
@@ -917,6 +921,7 @@ static float eval_leaf(int x, int y, int lvl) {
       b->eob[p] = (int16_t)eob_dc[p - 1];
     }
   }
+chroma_done:
   b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
   b->skip = (b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0);
   if (n == 64) b->skip = 1;

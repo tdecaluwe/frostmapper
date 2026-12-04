@@ -7,7 +7,8 @@
 // Options: quality (0..100, default 75), alphaQuality (default 100 = lossless), effort (tiny only: 'best' | 'balanced' |
 // 'fast' or 0/1/2, a speed setting on the same quality scale; default = the module's own), keepRatio and
 // originalBytes (encodeTile returns null = "keep the original" unless the AVIF is at most keepRatio %
-// of originalBytes), width/height (default 256). Everything else (speed 7, screen tuning, 4:4:4,
+// of originalBytes), width/height (default 256), greyMono (tiny only, default false: code tiles with R = G = B everywhere
+// as monochrome AVIF, a little smaller; check your browser decodes 4:0:0 AVIF first). Everything else (speed 7, screen tuning, 4:4:4,
 // BT.601, PSNR tuning, CDEF) is fixed in the module, which is profile-split to the code that
 // configuration executes and has libaom's slower-speed decision tables zeroed (see ../README.md).
 // Returns Uint8Array | null.
@@ -73,7 +74,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
   return {
     get exports() { return x }, // for tooling (profiling)
     async encodeTile(rgba, options = {}) {
-      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256} = options
+      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = false} = options
       const e = options.effort ?? DEFAULT_EFFORT[variant] ?? -1   // -1: the module's built-in default
       const effort = typeof e === 'string' ? EFFORTS[e] : e
       if (!Number.isInteger(effort) || effort < -1 || effort > 2) throw new Error(`fmavif: bad effort "${e}"`)
@@ -87,7 +88,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         throw new Error('fmavif: tiny encoders require 256×256 tiles')
 
       const key = uniformPixel(rgba, pixelCount)
-      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}:${effort}`
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}:${effort}:${greyMono ? 1 : 0}`
       const cached = uniform.get(cacheKey)
       if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
       let out
@@ -96,6 +97,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         if (!input) throw new Error('fmavif: pixel buffer allocation failed')
         new Uint8Array(x.memory.buffer, input, rgba.byteLength)
           .set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength))
+        x.fm_grey_mono?.(greyMono ? 1 : 0)
         const n = x.fm_encode(input, width, height, quality, alphaQuality, effort)
         x.fm_dealloc(input)
         const result = x.fm_result()

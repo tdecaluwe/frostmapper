@@ -78,17 +78,30 @@ static float eval_ll(int x, int y, int lvl) {
     set_mi(x, y, n, b->skip, DC_PRED, n);
     return bestJ;
   }
-  float bestJ = 1e30f; uint8_t pred[16];
+  // 4x4 intra: all 13 modes. With g_llt > 0 only the g_llt modes with the smallest estimate (mode bits + ~2 bits per
+  // significant level bit) are costed exactly.
+  float bestJ = 1e30f; uint8_t pred[16]; edges_t ed; get_edges(0, x, y, 4, &ed);
+  int16_t levs[13][16]; int est[13], mb[13], ord[13], nm = 13;
   for (int m = 0; m < 13; m++) {
-    predict(0, x, y, 4, m, 0, pred);
-    int res[16]; int16_t lev[16];
+    predict_e(&ed, 4, m, 0, pred);
+    int res[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r][x + c] - pred[r * 4 + c];
-    fwht4(res, lev);
+    fwht4(res, levs[m]);
+    blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = 0; mb[m] = mode_bits(x, y, 4, &t);
+    int e = 0; for (int c = 0; c < 16; c++) { int v = levs[m][c] < 0 ? -levs[m][c] : levs[m][c]; if (v) e += 256 * 2 * (33 - __builtin_clz((unsigned)v)); }
+    est[m] = mb[m] + e; ord[m] = m;
+  }
+  if (g_llt > 0 && g_llt < 13) {
+    for (int i = 0; i < g_llt; i++) for (int j = i + 1; j < 13; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+    nm = g_llt;
+  }
+  for (int i = 0; i < nm; i++) {
+    int m = ord[i]; const int16_t *lev = levs[m];
     int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
     sink_t k = {0, 0};
     code_txb(&k, 0, 2, lev, eob, TX_DCT, m, 0, 0);
     blk_t t = {0}; t.ymode = (uint8_t)m; t.skip = eob == 0;
-    float J = E.lambda * (k.cost + mode_bits(x, y, 4, &t)) * (1.0f / 256);
+    float J = E.lambda * (k.cost + (eob ? mb[m] : mode_bits(x, y, 4, &t))) * (1.0f / 256);
     if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)m; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
