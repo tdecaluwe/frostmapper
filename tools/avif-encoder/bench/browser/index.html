@@ -62,6 +62,8 @@ const ENCODERS = [
   {name: 'tiny', wasm: WASM_DIR + 'tiny.wasm'},
   {name: 'tiny-bal', wasm: WASM_DIR + 'tiny-bal.wasm'},
   {name: 'tiny-fast', wasm: WASM_DIR + 'tiny-fast.wasm'},
+  // faster libaom presets for speed-matched comparisons: only in the bundled build (full libaom modules, ~2.6 MB each), off by default
+  ...(document.querySelector('meta[name=wasm-dir]') ? [{name: 'libaom-s8', wasm: WASM_DIR + 'fmavif-s8.wasm', optional: true}, {name: 'libaom-s9', wasm: WASM_DIR + 'fmavif-s9.wasm', optional: true}] : []),
 ]
 const URLS = {
   kartverket: (z, x, y) => `https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/${z}/${y}/${x}.png`,
@@ -93,7 +95,7 @@ const METRICS = [['psnr', 'PSNR', 2, 1], ['ssim', 'SSIM', 4, 1], ['de_p99', 'ΔE
   ['ringing', 'ringing', 3, -1], ['stray', 'stray %', 3, -1], ['text_ssim', 'text SSIM', 4, 1], ['glyph_flip', 'glyph flip %', 2, -1]]
 const NOREF = [['sharpness', 'sharpness (Laplacian var.)', 0], ['acutance', 'edge acutance', 1], ['blockiness', 'blockiness (4-px grid)', 3], ['colours', 'distinct colours', 0]]
 const $ = id => document.getElementById(id)
-$('encs').innerHTML = ENCODERS.map((e, i) => `<label class="cb"><input type="checkbox" data-i="${i}" checked ${i === 0 ? 'disabled' : ''}>${e.name}</label>`).join(' ')
+$('encs').innerHTML = ENCODERS.map((e, i) => `<label class="cb"><input type="checkbox" data-i="${i}" ${e.optional ? '' : 'checked'} ${i === 0 ? 'disabled' : ''}>${e.name}</label>`).join(' ')
 
 let state = null, stopFlag = false
 const tilesList = await (await fetch('tiles.json')).json()
@@ -152,7 +154,7 @@ function render() {
   // overview: one row per layer, then the mean per class (cartography decides; aerial imagery is a tie-breaker)
   const S = Object.fromEntries(PROVIDERS.map(p => [p, summarise(p)]).filter(([, s]) => s && s.n))
   if (Object.keys(S).length) {
-    html += `<h2>Overview <span class="note">size at equal PSNR vs ${names[0]} · median ms at q75</span></h2><div class="scroll"><table><tr><th>layer</th><th>class</th><th>tiles</th>${names.map(n => `<th>${n}</th>`).join('')}</tr>`
+    html += `<h2>Overview <span class="note">size at equal PSNR vs ${names[0]} · median ms at q75</span></h2><div class="scroll" data-k="overview"><table><tr><th>layer</th><th>class</th><th>tiles</th>${names.map(n => `<th>${n}</th>`).join('')}</tr>`
     const agg = {}
     for (const [p, s] of Object.entries(S)) {
       html += `<tr><td>${p}</td><td>${kind(p)}</td><td>${s.n}</td>${names.map((n, i) => `<td class="${i && s.rows[n].sizeVs < -.5 ? 'better' : i && s.rows[n].sizeVs > .5 ? 'worse' : ''}">${i ? (s.rows[n].sizeVs >= 0 ? '+' : '') + s.rows[n].sizeVs.toFixed(1) + '% · ' : ''}${s.rows[n].msMed.toFixed(0)} ms</td>`).join('')}</tr>`
@@ -167,7 +169,7 @@ function render() {
     html += `<h2>${prov} <span class="note">${s ? s.n : 0} tiles scored${fails ? `, ${fails} could not be fetched` : ''}</span></h2>`
     if (!s || !s.n) { html += `<div class="note">${s ? 'waiting for complete tiles…' : 'no tiles yet'}</div>`; continue }
     const R = s.rows[names[0]]
-    html += `<div class="scroll"><table><tr><th rowspan="2">encoder</th><th colspan="3" class="grp">time at q${s.qRef} (ms)</th><th colspan="2" class="grp">size</th><th colspan="${METRICS.length}" class="grp">metrics at libaom q${s.qRef} file size</th><th rowspan="2">errors</th></tr><tr>
+    html += `<div class="scroll" data-k="${prov}"><table><tr><th rowspan="2">encoder</th><th colspan="3" class="grp">time at q${s.qRef} (ms)</th><th colspan="2" class="grp">size</th><th colspan="${METRICS.length}" class="grp">metrics at libaom q${s.qRef} file size</th><th rowspan="2">errors</th></tr><tr>
       <th>mean</th><th>median</th><th>p90</th><th>% of original at q${s.qRef}</th><th>at equal PSNR vs libaom</th>${METRICS.map(m => `<th>${m[1]}</th>`).join('')}</tr>`
     for (const n of names) {
       const r = s.rows[n], ref = n === names[0]
@@ -178,12 +180,15 @@ function render() {
         <td>${s.errs[n] || ''}</td></tr>`
     }
     html += '</table></div>'
-    html += `<div class="scroll" style="margin-top:8px"><table><tr><th>no-reference (each image on its own, at libaom q${s.qRef} file size)</th>${NOREF.map(m => `<th>${m[1]}</th>`).join('')}</tr>`
+    html += `<div class="scroll" data-k="${prov}-nr" style="margin-top:8px"><table><tr><th>no-reference (each image on its own, at libaom q${s.qRef} file size)</th>${NOREF.map(m => `<th>${m[1]}</th>`).join('')}</tr>`
     html += `<tr class="ref"><td>original tile</td>${NOREF.map(([k, , d]) => `<td>${s.orig[k].toFixed(d)}</td>`).join('')}</tr>`
     for (const n of names) html += `<tr><td>${n}</td>${NOREF.map(([k, , d]) => `<td>${s.rows[n].atSize[k].toFixed(d)} <span class="note">(${(s.rows[n].atSize[k] / s.orig[k] * 100).toFixed(0)}%)</span></td>`).join('')}</tr>`
     html += '</table></div>'
   }
+  // keep each table's horizontal scroll position across re-renders (results refresh after every tile)
+  const keep = Object.fromEntries([...$('out').querySelectorAll('.scroll[data-k]')].map(e => [e.dataset.k, e.scrollLeft]))
   $('out').innerHTML = html
+  for (const e of $('out').querySelectorAll('.scroll[data-k]')) if (keep[e.dataset.k]) e.scrollLeft = keep[e.dataset.k]
 }
 
 // ---- run

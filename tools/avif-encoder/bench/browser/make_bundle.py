@@ -41,6 +41,10 @@ for f in ('tiny.wasm', 'tiny-bal.wasm', 'tiny-fast.wasm'): shutil.copy(os.path.j
 # libaom is the reference only: the unstripped build (LIBAOM_WASM, default the build.sh output) runs every quality
 full = os.environ.get('LIBAOM_WASM', '/opt/build/fmavif-full.wasm')
 shutil.copy(full if os.path.exists(full) else os.path.join(HERE, '..', '..', 'dist', 'fmavif.wasm'), os.path.join(out, 'wasm', 'fmavif.wasm'))
+# optional faster presets (speed-matched comparison): full libaom builds with the default speed set to 8 / 9, if present
+for sp in (8, 9):
+  f = os.environ.get(f'LIBAOM_WASM_S{sp}', f'/opt/build/fmavif-full-s{sp}.wasm')
+  if os.path.exists(f): shutil.copy(f, os.path.join(out, 'wasm', f'fmavif-s{sp}.wasm'))
 for prov in C.PROVIDERS + C.CARTO_MORE + C.AERIAL:
   b = {}
   for t in C.manifest(prov):
