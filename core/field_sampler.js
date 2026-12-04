@@ -21,6 +21,11 @@ const STENCILS = [
   {t: [0, .5, 1, 1.5, 2], w: [-25 / 6, 8, -6, 8 / 3, -1 / 2], a: [-3, 4, -1, 0, 0], b: [-3 / 2, 0, 2, 0, -1 / 2]},
   {t: [0, -.5, -1, -1.5, -2], w: [25 / 6, -8, 6, -8 / 3, 1 / 2], a: [3, -4, 1, 0, 0], b: [3 / 2, 0, -2, 0, 1 / 2]},
 ]
+// Per stencil: what noise of 1 at its nodes moves its derivative by, at
+// most, times its spacing (Σ|w|); and the spread of its inner and outer
+// differences' weights (‖a − b‖: their gap over this is ~σ on noise).
+const STENCIL_GAIN = STENCILS.map(({w}) => w.reduce((m, c) => m + Math.abs(c), 0))
+const STENCIL_SPREAD = STENCILS.map(({a, b}) => Math.hypot(...a.map((c, j) => c - b[j])))
 // Vertex flags.
 const BLIND = 1, STEADY = 2
 
@@ -50,6 +55,25 @@ export class FieldSampler {
   // (truncation error ~ ratio·size²·f'' / 2, far below the patch's), enlarged
   // for a noisy field.
   static STEP_RATIO = 2 ** -10
+  // Local roughness (see localNoise(), suspect() and the builder's use of
+  // them). Near a leaf the field is f = f̄ + n, f̄ smooth or singular, n
+  // rough far below the leaf's scale (round-off near a singular point, a
+  // projection's noise near its extent's edge), |n| ≤ a = NOISE_SPREAD·σ:
+  // 1.73σ bounds uniform noise, 2σ covers 95 % of Gaussian noise (a supremum
+  // estimated from a sample, as #measureNoise() takes the global noise).
+  static NOISE_SPREAD = 2
+  // A patch's Lebesgue constant Λ for value noise (Σ of its coefficients'
+  // magnitudes on the samples it rests on, a supremum over the fan triangle)
+  // is at most LEBESGUE_BASE + LEBESGUE_SLOPE·g, g the largest gradient gain
+  // of its vertices in half leaf sizes (gain(): a stencil's Σ|w| over its
+  // spacing, a forward difference's 2/h). Computed, not tuned: Λ of the fan
+  // triangle sampled on a 61-point barycentric grid, the central stencils at
+  // their own spacing (2.27, 2.80, 3.33) and with corners at a quarter of
+  // the leaf (2.68, 4.00, 5.33); the line through the lowest of them (c0 at
+  // its own spacing, c2 at a quarter) bounds all six. Larger gains (one-sided
+  // stencils, forward differences) extrapolate it.
+  static LEBESGUE_BASE = 1.75
+  static LEBESGUE_SLOPE = .42
 
   // Grid key → field value (NaN: undefined), but at a vertex: its slot's
   // value (see value()).
@@ -68,15 +92,29 @@ export class FieldSampler {
   vgap = growable(Float64Array, 2 ** 29)
   vflag = growable(Uint8Array, 2 ** 28)
   vstep = new FloatTable()
+  // Per slot: its stencils' disagreement as a σ per axis (see suspect());
+  // the stencil per axis (0 none, else 1 + 4·index + halvings: its gain, see
+  // gain()); the vertex's previous slot (−1: none).
+  vdev = growable(Float64Array, 2 ** 29)
+  vstencil = growable(Uint8Array, 2 ** 29)
+  vprev = growable(Int32Array, 2 ** 28)
+  // Grid key → σ recorded there by a noise-limited cell resting on it, and
+  // the smallest such cell's size (see recordNoise()).
+  noiseAt = new FloatTable()
+  noiseSizeAt = new FloatTable()
+  // σ the forward differences are taken for (see vertex()): the local
+  // noise at the parent of the cell being estimated, set by the caller.
+  local = 0
 
   /**
    * @param field at(point) → number | null (may throw), extent, periodicX
    * @param N the grid's size
    * @param tolerance the value error a vertex's data may contribute to (an eighth of it)
-   * @param stats counters: evaluations, byKind, vertices; noise, stepRatio, noiseLimited are set
+   * @param stats counters: evaluations, byKind, vertices, noiseProbes; noise, stepRatio, noiseLimited are set
+   * @param noiseLimit how many times a cell's roughness must fit in the tolerance (see localNoise())
    */
-  constructor(field, {N, tolerance, stats}) {
-    Object.assign(this, {field, N, tolerance, stats})
+  constructor(field, {N, tolerance, stats, noiseLimit}) {
+    Object.assign(this, {field, N, tolerance, stats, noiseLimit})
     this.extent = field.extent.slice()
     this.periodicX = !!field.periodicX
     this.#measureNoise()
@@ -178,9 +216,9 @@ export class FieldSampler {
 
   // One partial derivative (per grid unit) at (x, y), value f, from the
   // stencil at spacing s needing the fewest new samples (then the most
-  // accurate): {g, gap: |inner - outer| per grid unit, nodes: [offset,
-  // value] in order}; null if none applies (the domain or the extent ends
-  // within it).
+  // accurate): {g, gap: |inner - outer| per grid unit, dev: the same as a σ,
+  // stencil: its index, nodes: [offset, value] in order}; null if none
+  // applies (the domain or the extent ends within it).
   partial(x, y, f, axis, s) {
     const at = t => axis === 1 ? [x + t, y] : [x, y + t]
     const ranked = []
@@ -209,7 +247,7 @@ export class FieldSampler {
         db += b[j] * v
         nodes.push([t[j] * s, v])
       }
-      if (ok) return {g: d / s, gap: Math.abs(da - db) / s, nodes: nodes.sort((m, n) => m[0] - n[0])}
+      if (ok) return {g: d / s, gap: Math.abs(da - db) / s, dev: Math.abs(da - db) / STENCIL_SPREAD[i], stencil: i, nodes: nodes.sort((m, n) => m[0] - n[0])}
     }
     return null
   }
@@ -256,15 +294,19 @@ export class FieldSampler {
    * the stencil's slope, an average on that scale, fits the cell's edges
    * better than the point's own: kept (the cell fails on its own data). No
    * stencil fitting: the forward difference. Neither (the field undefined
-   * around the vertex): 0, and the vertex is blind.
+   * around the vertex): 0, and the vertex is blind. The forward
+   * difference's step is `step` (the caller's: the small step of a cell of
+   * `size`, larger where the field is rough).
    */
-  vertex(x, y, size) {
+  vertex(x, y, size, step = this.ratio * size) {
     const k = this.key(x, y), old = this.vertices.get(k)
     if (old !== undefined && !(this.cellSize(old) > size)) return this.vd.subarray(3 * old, 3 * old + 3)
     const f = this.value(x, y, 'vertex')
     if (old === undefined) this.stats.vertices++
     const v = this.slots++
     ensure(this.vd, 3 * this.slots); ensure(this.vsize, this.slots); ensure(this.vgap, 2 * this.slots); ensure(this.vflag, this.slots)
+    ensure(this.vdev, 2 * this.slots); ensure(this.vstencil, 2 * this.slots); ensure(this.vprev, this.slots)
+    this.vprev[v] = old ?? -1
     const d = this.vd.subarray(3 * v, 3 * v + 3)
     d[0] = NaN
     this.vsize[v] = Math.log2(size)
@@ -273,11 +315,16 @@ export class FieldSampler {
       const s = SPACING * size
       for (const axis of [1, 2]) {
         let p = null
-        for (let k = 0; p === null && k < 4; k++) p = this.partial(x, y, f, axis, s / 2 ** k)
-        if (p) this.vgap[2 * v + axis - 1] = p.gap
+        let halvings = 0
+        for (; p === null && halvings < 4; halvings++) p = this.partial(x, y, f, axis, s / 2 ** halvings)
+        if (p) {
+          this.vgap[2 * v + axis - 1] = p.gap
+          this.vdev[2 * v + axis - 1] = p.dev
+          this.vstencil[2 * v + axis - 1] = 4 * p.stencil + halvings
+        }
         if (p && p.gap * size <= this.tolerance / 8) { d[axis] = p.g; continue }
         if (p && !FieldSampler.#jumped(p.nodes, FieldSampler.#typical(p.nodes))) { d[axis] = p.g; continue }
-        const h = this.ratio * size, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
+        const h = step, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
         let q = this.oneSided(x, y, f, axis, h)
         if (!serves(q)) q = this.oneSided(x, y, f, axis, -h) ?? q
         if (serves(q)) { d[axis] = q.g; if (q.h) this.vstep.set(2 * v + axis - 1, 0, q.h) } else if (p) d[axis] = p.g
@@ -296,11 +343,12 @@ export class FieldSampler {
    */
   dropCaches() {
     if (!this.values) return
-    for (const t of [this.values, this.offGrid, this.vstep]) t.clear()
-    for (const a of [this.vsize, this.vgap, this.vflag]) a.buffer.transfer(0)
+    for (const t of [this.values, this.offGrid, this.vstep, this.noiseAt, this.noiseSizeAt]) t.clear()
+    for (const a of [this.vsize, this.vgap, this.vflag, this.vdev, this.vstencil, this.vprev]) a.buffer.transfer(0)
     // Nothing may read them after: a read throws (no evaluation is ever
     // taken again for want of a value given back).
     this.values = this.offGrid = this.vstep = this.vsize = this.vgap = this.vflag = this.steadied = null
+    this.vdev = this.vstencil = this.vprev = this.noiseAt = this.noiseSizeAt = null
   }
 
   /** Gives back all its memory (at once); it is not used after. */
@@ -324,6 +372,87 @@ export class FieldSampler {
   /** The current vertex slot at a grid point (see vertex()), or -1. */
   slot(x, y) {
     return this.vertices.get(this.key(x, y)) ?? -1
+  }
+
+  /**
+   * A slot's gradient gain along an axis (1: x, 2: y): what noise of 1 at
+   * its nodes moves it by, at most, per grid unit (a forward difference's
+   * 2/|h|, a stencil's Σ|w| over its spacing; 0: neither).
+   */
+  gain(slot, axis) {
+    const h = this.step(slot, axis)
+    if (h) return 2 / Math.abs(h)
+    const code = this.vstencil[2 * slot + axis - 1]
+    if (!code) return 0
+    const i = (code - 1) >> 2, k = (code - 1) & 3
+    return STENCIL_GAIN[i] / (SPACING * this.cellSize(slot) / 2 ** k)
+  }
+
+  /**
+   * The field's roughness at a point (cx, cy) (a data point), from third
+   * differences at step d (far below any cell's scale, where a smooth
+   * field's are ~ f'''·d³): σ, their root mean square over the axes over √20
+   * (third differences of noise have variance 20σ²). The second axis (a
+   * second draw of the same estimate) only where the first leaves σ within a
+   * factor 4 of mattering for a cell of the base Λ (noiseLimit times its
+   * roughness a sixteenth of the tolerance): on a clean field a probe costs
+   * 3 evaluations. Counted in stats.noiseProbes.
+   */
+  localNoise(cx, cy, d) {
+    const f = this.value(cx, cy, 'vertex')
+    this.stats.noiseProbes++
+    if (!finite(f)) return 0
+    let sum = 0, n = 0
+    for (const [dx, dy] of [[d, 0], [0, d]]) {
+      const g = [1, 2, 3].map(k => this.inside(cx + k * dx, cy + k * dy) ? this.value(cx + k * dx, cy + k * dy, 'noise') : NaN)
+      if (g.every(finite)) sum += (g[2] - 3 * g[1] + 3 * g[0] - f) ** 2 / 20, n++
+      if (n === 1 && 16 * this.noiseLimit * (1 + FieldSampler.LEBESGUE_BASE) * FieldSampler.NOISE_SPREAD * Math.sqrt(sum) < this.tolerance) break
+    }
+    return n ? Math.sqrt(sum / n) : 0
+  }
+
+  /**
+   * A cell's noise from its vertices' stencils (free), its grid points
+   * given as [x, y] (others skipped): a stencil's inner and outer
+   * differences disagree by ~ f'''·s³ on a smooth field, falling 8 times as
+   * the spacing halves, by ~ σ on noise, which does not fall. σ is the root
+   * mean square of the devs (both axes) of those vertices estimated again
+   * twice whose dev fell by less than half both times (one halving: coarse
+   * devs of a smooth field do not fall cleanly). With σ recorded at them
+   * (recordNoise()): {free: the larger, recorded: the largest recorded,
+   * recordedSize: the smallest recording cell's size}.
+   */
+  suspect(points) {
+    const seen = new Set(), dev = this.vdev, prev = this.vprev
+    let sum = 0, n = 0, recorded = 0, recordedSize = Infinity
+    for (const p of points) {
+      if (!Number.isInteger(p[0]) || !Number.isInteger(p[1])) continue
+      const k = this.key(p[0], p[1]), v = this.vertices.get(k)
+      if (v === undefined || seen.has(k)) continue
+      seen.add(k)
+      const noise = this.noiseAt.get(k) ?? 0, noiseSize = this.noiseSizeAt.get(k) ?? Infinity
+      if (noise > recorded) recorded = noise
+      if (noise > 0 && noiseSize < recordedSize) recordedSize = noiseSize
+      const v1 = prev[v]
+      if (v1 < 0) continue
+      const v2 = prev[v1]
+      for (let i = 0; i < 2; i++) if (dev[2 * v + i] > dev[2 * v1 + i] / 2) {
+        if (v2 >= 0 && dev[2 * v1 + i] > dev[2 * v2 + i] / 2) sum += dev[2 * v + i] ** 2, n++
+      }
+    }
+    return {free: Math.max(recorded, n ? Math.sqrt(sum / n) : 0), recorded, recordedSize}
+  }
+
+  /**
+   * Records σ, found by a noise-limited cell of `size`, at its vertex (x, y)
+   * (the largest σ, the smallest size): the cells resting on it read it in
+   * suspect().
+   */
+  recordNoise(x, y, sigma, size) {
+    const k = this.key(x, y)
+    if (this.vertices.get(k) === undefined) return
+    if (!((this.noiseAt.get(k) ?? 0) >= sigma)) this.noiseAt.set(k, 0, sigma)
+    if (size < (this.noiseSizeAt.get(k) ?? Infinity)) this.noiseSizeAt.set(k, 0, size)
   }
 
   /** Whether a slot's gradient is unknown (the field undefined around it). */

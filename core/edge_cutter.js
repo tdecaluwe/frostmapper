@@ -1,3 +1,4 @@
+import {FieldSampler} from './field_sampler.js'
 import {FloatTable} from './float_table.js'
 
 const finite = Number.isFinite
@@ -43,16 +44,17 @@ export class EdgeCutter {
   samples = 0
   lineJumps = new Map()
   // Cuts: grid keys (a, b) (defined → undefined) → its index: per cut its
-  // position t on a→b and its data's: ≥ 0 a cut point's (3 doubles from
+  // position t on a→b and its data's: ≥ 0 a cut point's (4 doubles from
   // there in cutData), else -1 − the vertex slot of a's data (the vertex's
   // own: the boundary at a itself).
   cuts = new FloatTable(2)
   cutT = growable(Float64Array, 2 ** 28)
   cutRef = growable(Float64Array, 2 ** 28)
   cutCount = 0
-  // A cut point (x wrapped, y) → its data's offset in cutData: [f, ∂x, ∂y].
+  // A cut point (x wrapped, y) → its data's offset in cutData: [f, ∂x, ∂y,
+  // the forward differences' step (0: a copy of other data)].
   cutPoints = new FloatTable(2)
-  cutData = growable(Float64Array, 3 * 2 ** 28)
+  cutData = growable(Float64Array, 4 * 2 ** 28)
   cutDataLength = 0
   // Jumps: grid keys (lower first) → the index of {t, da, db, J} | null in jumpRecords.
   jumps = new FloatTable(2)
@@ -134,8 +136,8 @@ export class EdgeCutter {
    * edge on the same line as an earlier one starts from the tightest bracket
    * they give, else from where the edge crosses a guide chord (the
    * parent's), searching outwards in doubling steps: the boundary is near
-   * it. The cut point's gradient by forward differences at the small step
-   * of a cell of `size` (a stencil would reach across the boundary).
+   * it. The cut point's gradient by forward differences (a stencil would
+   * reach across the boundary), at cutStep()'s step for a cell of `size`.
    */
   cut(a, da, b, size, ruler, guide) {
     const sampler = this.sampler, N = sampler.N
@@ -189,7 +191,8 @@ export class EdgeCutter {
         const p = at(lo), px = sampler.wrap(p[0])
         ref = this.cutPoints.get(px, p[1])
         if (ref === undefined) {
-          ref = this.#store([f, ...sampler.gradient(p[0], p[1], f, sampler.ratio * size, da)])
+          const h = this.cutStep(size, a, da, p, f)
+          ref = this.#store([f, ...sampler.gradient(p[0], p[1], f, h, da)], h)
           this.cutPoints.set(px, p[1], ref)
         }
       }
@@ -210,12 +213,51 @@ export class EdgeCutter {
     return d.buffer === vd.buffer ? -1 - (d.byteOffset - vd.byteOffset) / 24 : this.#store(d)
   }
 
-  #store(d) {
+  #store(d, h = 0) {
     const o = this.cutDataLength
-    ensure(this.cutData, o + 3)
-    this.cutData[o] = d[0]; this.cutData[o + 1] = d[1]; this.cutData[o + 2] = d[2]
-    this.cutDataLength = o + 3
+    ensure(this.cutData, o + 4)
+    this.cutData[o] = d[0]; this.cutData[o + 1] = d[1]; this.cutData[o + 2] = d[2]; this.cutData[o + 3] = h
+    this.cutDataLength = o + 4
     return o
+  }
+
+  /** The step of the cut point at (x, y)'s forward differences, or undefined (not a cut point). */
+  cutStepAt(x, y) {
+    const ref = this.cutPoints.get(this.sampler.wrap(x), y)
+    return ref === undefined ? undefined : this.cutData[ref + 3]
+  }
+
+  /**
+   * The noise bound of a forward difference's step (grid units) for a cell
+   * of `size` at noise σ (the global noise where larger), in [the small
+   * step, size/4]. A step h gives the cell's patches a gradient gain of
+   * about size/h (in half cell sizes: FieldSampler.LEBESGUE_SLOPE of Λ per
+   * unit), so noise a = NOISE_SPREAD·σ adds LEBESGUE_SLOPE·(size/h)·a to the
+   * cell's roughness B. Kept within half of what leaves the cell acceptable
+   * (noiseLimit·B ≤ tolerance / 2): h ≥ 2·noiseLimit·LEBESGUE_SLOPE·a·size /
+   * tolerance. Where σ is the global noise of a clean field, this is below
+   * the small step, which is kept.
+   */
+  noiseStep(size, sigma) {
+    const sampler = this.sampler, a = FieldSampler.NOISE_SPREAD * Math.max(sigma, this.stats.noise)
+    return Math.min(size / 4, Math.max(sampler.ratio * size, 2 * sampler.noiseLimit * FieldSampler.LEBESGUE_SLOPE * a * size / sampler.tolerance))
+  }
+
+  // The step (grid units) of the forward differences of a cut point p
+  // (value f) on the edge from a (data da), for a cell of `size`. Its
+  // gradient is off by |f''|·h/2 (truncation) plus 2a/h (noise a =
+  // NOISE_SPREAD·σ, σ the sampler's local one or the global noise): their sum
+  // is least at h = 2·(a/|f''|)^½ (f'' from how far f is off da's tangent
+  // plane: free). The noise bound (noiseStep()), but not beyond that optimum,
+  // nor below the small step or above size/4.
+  cutStep(size, a, da, p, f) {
+    const sampler = this.sampler, lo = sampler.ratio * size, noise = FieldSampler.NOISE_SPREAD * Math.max(sampler.local, this.stats.noise)
+    const need = this.noiseStep(size, sampler.local)
+    if (!(need > lo)) return lo
+    const dx = p[0] - a[0], dy = p[1] - a[1], r2 = dx * dx + dy * dy
+    const curvature = r2 > 0 ? 2 * Math.abs(f - da[0] - da[1] * dx - da[2] * dy) / r2 : 0
+    const best = curvature > 0 ? 2 * Math.sqrt(noise / curvature) : Infinity
+    return Math.min(size / 4, Math.max(lo, Math.min(need, best)))
   }
 
   // The data a reference points at.
@@ -419,10 +461,11 @@ export class EdgeCutter {
    * chords do not show, between their cuts (a corner, a lobe). A jump's
    * chord: whether either side reaches beyond it so (the field there nearer
    * that side's value, extrapolated from the chord's ends, than the
-   * other's); two.
+   * other's); two. Sampled through the cache: a cell decided again with
+   * the same chords asks for the same points.
    */
   bulges(chords, ruler) {
-    const sampler = this.sampler, N = sampler.N
+    const sampler = this.sampler
     for (const chord of chords) {
       const {p, q, inside} = chord, dx = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(dx, dy)
       if (ruler.units(dx, dy) <= 1 || length <= 2) continue
@@ -433,9 +476,9 @@ export class EdgeCutter {
       const allowance = ruler.span(nx, ny, 1 / 2), out = allowance + ruler.span(nx, ny, 1 / 4)
       if (!chord.jump) {
         const ox = m[0] + out * nx, oy = m[1] + out * ny
-        if (sampler.inside(ox, oy) && finite(sampler.sample(ox / N, oy / N, 'boundary'))) return true
+        if (sampler.inside(ox, oy) && finite(sampler.value(ox, oy, 'boundary'))) return true
         const ix = m[0] - allowance * nx, iy = m[1] - allowance * ny
-        if (sampler.inside(ix, iy) && !finite(sampler.sample(ix / N, iy / N, 'boundary'))) return true
+        if (sampler.inside(ix, iy) && !finite(sampler.value(ix, iy, 'boundary'))) return true
         continue
       }
       // Side s's value at (x, y): the mean of its extrapolations from the ends.
@@ -444,7 +487,7 @@ export class EdgeCutter {
       for (const [sign, s] of [[1, 0], [-1, 1]]) {
         const ox = m[0] + sign * out * nx, oy = m[1] + sign * out * ny
         if (!sampler.inside(ox, oy)) continue
-        const v = sampler.sample(ox / N, oy / N, 'jump')
+        const v = sampler.value(ox, oy, 'jump')
         if (finite(v) && Math.abs(v - predict(1 - s, ox, oy)) < Math.abs(v - predict(s, ox, oy))) return true
       }
     }

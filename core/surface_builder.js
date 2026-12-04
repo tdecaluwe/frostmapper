@@ -48,17 +48,37 @@ const LOOK_RATE = 1 / 8
 // children's data points instead (see measured()): the error between them
 // taken as up to UNTRUSTED_MARGIN times theirs (no quartic term to bound
 // it). Below the resolution it is unresolved: unresolved costs nothing, a
-// wrong value is the worst outcome.
+// wrong value is the worst outcome. The look-ahead veto needs a trusted rate
+// too, or else the same measured evidence (see decide()).
 const TRUST_RATE = LOOK_RATE
 const UNTRUSTED_MARGIN = 2
+// Local roughness (see FieldSampler.NOISE_SPREAD and LEBESGUE_BASE). A
+// patch is linear in its samples, so noise |n| ≤ a in them moves it by up to
+// Λ·a, and the leaf's error by B = (1 + Λ)·a beyond its smooth part's. Each
+// acceptance's margin holds for the smooth part, and its error measured at
+// points m bounds the smooth part's by m + B: a margin M then bounds the
+// whole by M·(m + B) + B. So every acceptance charges c·B on top of its
+// own test: prediction c = 1 + rate, look-ahead LOOK_MARGIN + 1, an
+// untrusted leaf measured UNTRUSTED_MARGIN + 1 (or the global noise's
+// charge, tolerance − limit(), where larger: never both). A leaf of noise
+// alone (m = B) passes the last only if (2·UNTRUSTED_MARGIN + 1)·B is within
+// the tolerance: beyond, no measurement can accept it, and splitting does
+// not shrink B (noise is scale-free): noise-limited.
+const NOISE_LIMIT = 2 * UNTRUSTED_MARGIN + 1
+// The smallest Λ any leaf has (its gradients central stencils at its own
+// spacing: gain 1.5 in half leaf sizes). The noise-limited verdict is on it
+// (σ alone): a larger Λ (a cut point's forward difference, a finer
+// neighbour's vertex) is the leaf's own, and its children may not share it.
+const LEBESGUE_MIN = FieldSampler.LEBESGUE_BASE + 1.5 * FieldSampler.LEBESGUE_SLOPE
 // Parent records: per patch its three corners, then 10 controls.
 const STRIDE = 16
-// A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count.
-const RECORD = 11
+// A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count, σ.
+const RECORD = 12
 // A fan triangle's kind in the output, unclipped (else its piece count: 0 none).
 const WHOLE = 255
-// Per-node flags.
-const UNRESOLVED = 1, STALE = 2
+// Per-node flags: unresolved; to be written again; noise-limited (unresolved
+// too); decided again once for a neighbour's noise (see build()).
+const UNRESOLVED = 1, STALE = 2, NOISY = 4, AGAIN = 8
 
 // A typed array on a resizable buffer (pages committed as written), of
 // `length` elements at most.
@@ -109,7 +129,13 @@ const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.deta
  * see (data it rests on, a rate too slow to extrapolate) the leaf is checked
  * further (checked(), measured()); a leaf predicted to fail is kept if its
  * own patches meet the tolerance at its children's data points (the
- * look-ahead veto, measuredFailing()).
+ * look-ahead veto, measuredFailing(); with an untrusted rate, the same
+ * evidence as an untrusted leaf predicted to pass, untrustedAccepted()).
+ * Every acceptance also charges the field's local roughness: noise far below
+ * the leaf's scale moves its patches by their Lebesgue constant times it (see
+ * NOISE_LIMIT; σ from the vertices' stencils, probed where it could change a
+ * decision). A leaf whose noise alone could never be accepted is
+ * noise-limited: unresolved, reported (stats.noisy, noisyArea), not split.
  * A leaf failing below the resolution or at the grid floor is unresolved
  * (at() is null there: a singular point, a jump, noise beyond tolerance); so
  * is one failing where the field is rough (its stencils inconsistent by about
@@ -124,7 +150,8 @@ const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.deta
  * checks ignore points near jump chords (they may be on the other side).
  * Refinement runs in passes, top down: a leaf whose fan gains vertices from
  * a neighbour split after it (new edges, new cuts), or whose corner data
- * a neighbour's split has re-estimated, is decided again.
+ * a neighbour's split has re-estimated, is decided again; so, once, is one
+ * accepted before a neighbour sharing a vertex was found noise-limited.
  */
 export class SurfaceBuilder {
   static START_DEPTH = START_DEPTH
@@ -169,7 +196,7 @@ export class SurfaceBuilder {
     Object.assign(this, {field, tolerance, resolution, metric})
     this.extent = field.extent.slice()
     this.periodicX = !!field.periodicX
-    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0}
+    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0}
     // A plain metric in resolution units per grid unit: isotropic on the
     // grid, exact (powers of two for a power-of-two resolution).
     if (metric.plainPixels) {
@@ -178,7 +205,7 @@ export class SurfaceBuilder {
     }
     this.zero = new Ruler(new Float64Array([0]), 0)
     this.mesh = new KdMesh({N: this.N, periodicX: this.periodicX, maxNodes: 1 << 26, initialNodes: 1 << 12})
-    this.sampler = new FieldSampler(field, {N: this.N, tolerance, stats: this.stats})
+    this.sampler = new FieldSampler(field, {N: this.N, tolerance, stats: this.stats, noiseLimit: NOISE_LIMIT})
     this.cutter = new EdgeCutter(this.sampler)
   }
 
@@ -215,7 +242,7 @@ export class SurfaceBuilder {
   surface(x, y, size, ruler, guide = null) {
     const patches = [], points = [], chords = [], triangles = [], sampler = this.sampler
     for (const T of this.fan(x, y, size)) {
-      const D = T.map(p => sampler.vertex(p[0], p[1], size))
+      const D = T.map(p => sampler.vertex(p[0], p[1], size, this.cutter.noiseStep(size, sampler.local)))
       const clipped = this.cutter.clip(T, D, size, ruler, guide)
       triangles.push({T, D, pieces: clipped.pieces})
       chords.push(...clipped.chords)
@@ -332,11 +359,12 @@ export class SurfaceBuilder {
   // patches packed (STRIDE doubles each: corners, controls), its chords,
   // whether it has a surplus (no: no history), its largest error in each
   // quadrant (what seen() reads), its rate. Stored as [n, node, x, y,
-  // surplus, seen, local × 4, m], its m distinct corners [x, y, f, ∂x, ∂y]
+  // surplus, seen, local × 4, m, σ (its local noise, if measured: its
+  // children's forward differences' σ)], its m distinct corners [x, y, f, ∂x, ∂y]
   // and per patch its corners' indices (packed) and centre control: the
   // other controls are made again from the corners as they were made
   // (BezierTriangle.controls(), the same doubles), in about half the space.
-  #record(node, own, errors, surplus, seen, x, y, size) {
+  #record(node, own, errors, surplus, seen, noise, x, y, size) {
     if (this.recordsDropped > this.recordsLength / 4 && this.recordsLength > 1 << 16) this.#compactRecords()
     const n = own.patches.length, corners = [], index = []
     for (const {P, data} of own.patches) for (let k = 0; k < 3; k++) {
@@ -351,7 +379,7 @@ export class SurfaceBuilder {
     this.recordsLength += RECORD + 5 * m + 2 * n
     ensure(this.records, this.recordsLength)
     const r = this.records
-    r[o] = n; r[o + 1] = node; r[o + 2] = x; r[o + 3] = y; r[o + 4] = surplus === Infinity ? Infinity : 0; r[o + 5] = seen; r[o + 10] = m
+    r[o] = n; r[o + 1] = node; r[o + 2] = x; r[o + 3] = y; r[o + 4] = surplus === Infinity ? Infinity : 0; r[o + 5] = seen; r[o + 10] = m; r[o + 11] = noise
     corners.forEach((point, j) => r.set(point, o + RECORD + 5 * j))
     own.patches.forEach(({c}, i) => {
       r[o + RECORD + 5 * m + 2 * i] = index[3 * i] + index[3 * i + 1] * 2 ** 16 + index[3 * i + 2] * 2 ** 32
@@ -373,7 +401,7 @@ export class SurfaceBuilder {
     return RECORD + 5 * r[o + 10] + 2 * r[o]
   }
 
-  // A node's record as {x, y, patches, chords, surplus, local, seen, l}, or
+  // A node's record as {x, y, patches, chords, surplus, local, seen, noise, l}, or
   // undefined; its patches unpacked into a buffer the next call reuses.
   #recordOf(node) {
     const o = node >= 0 ? this.recordAt[node] - 1 : -1
@@ -392,7 +420,7 @@ export class SurfaceBuilder {
       BezierTriangle.controls(P, D, c)
       c[9] = r[o + RECORD + 5 * m + 2 * i + 1]
     }
-    return {x: r[o + 2], y: r[o + 3], patches: p.subarray(0, STRIDE * n), chords: this.recordChords.get(node) ?? [], surplus: r[o + 4], local: r.subarray(o + 6, o + 10), seen: r[o + 5], l: [0, 0, 0]}
+    return {x: r[o + 2], y: r[o + 3], patches: p.subarray(0, STRIDE * n), chords: this.recordChords.get(node) ?? [], surplus: r[o + 4], local: r.subarray(o + 6, o + 10), seen: r[o + 5], noise: r[o + 11], l: [0, 0, 0]}
   }
 
   #dropRecord(node) {
@@ -552,12 +580,14 @@ export class SurfaceBuilder {
   decide(node, x, y, size, depth, parentNode) {
     if (depth < START_DEPTH - 1) return true
     const ruler = this.ruler(node, x, y, size)
-    const parent = this.#recordOf(parentNode)
+    const parent = this.#recordOf(parentNode), sampler = this.sampler
+    // Its forward differences are taken for its parent's local noise.
+    sampler.local = depth < START_DEPTH ? 0 : parent?.noise ?? 0
     const own = this.surface(x, y, size, ruler, parent?.chords.filter(c => !c.jump))
     this.own = own
-    let surplus = Infinity, seen = 1, errors = []
+    let surplus = Infinity, seen = 1, errors = [], measured = 0
     const keep = () => {
-      this.#record(node, own, errors, surplus, seen, x, y, size)
+      this.#record(node, own, errors, surplus, seen, measured, x, y, size)
       // Its ruler is a leaf's only.
       if (this.rulerAt[node] >= 2) {
         const o = this.rulerAt[node] - 2
@@ -608,8 +638,32 @@ export class SurfaceBuilder {
     // checked()); a rate too slow to extrapolate (TRUST_RATE).
     const checked = this.checked(own, parent, x, y, size, near)
     const untrusted = rate > TRUST_RATE && CONVERGENCE * predicted > tol
-    const failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && this.spokes(own, x, y, size, near) > tol ||
-      untrusted && (ruler.size(size) < 1 || UNTRUSTED_MARGIN * this.measured(own, x, y, size) > this.limit())
+    // Its roughness B(σ) (see NOISE_LIMIT): σ free from its stencils (an
+    // upper estimate: their devs not falling as a smooth field's do, and σ
+    // recorded at its vertices), probed far below its scale only where that
+    // could change a decision (3 to 6 evaluations, shared by the siblings).
+    const {free, recorded, recordedSize} = sampler.suspect(SurfaceBuilder.#corners(own)), lambda = this.lebesgue(own, size)
+    const spread = FieldSampler.NOISE_SPREAD
+    const B = sigma => (1 + lambda) * spread * sigma, Bmin = sigma => (1 + LEBESGUE_MIN) * spread * sigma
+    let sigma = null, probed = null
+    const probe = () => probed ??= this.localNoise(x, y, size)
+    const noise = () => sigma ??= measured = Math.max(recorded, probe())
+    // Whether an error v (its margin applied) and c·B are within the limit
+    // (the global noise's charge, tolerance − limit, where larger: not
+    // charged twice), the leaf not noise-limited. A test that passes with
+    // the free σ passes; one that fails with it is decided on the probe's.
+    const within = (v, c, limit) => {
+      // (an error not compared, NaN, as the tests without roughness: passing)
+      if (v > limit) return false
+      const ok = s => NOISE_LIMIT * B(s) < tol && !(v + Math.max(c * B(s), tol - limit) > tol)
+      if (sigma === null && ok(free)) return true
+      return ok(noise())
+    }
+    let failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && this.spokes(own, x, y, size, near) > tol ||
+      untrusted && (ruler.size(size) < 1 || !this.untrustedWithin(own, x, y, size, within))
+    // Accepted on its prediction: the smooth part's error from noisy points,
+    // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
+    if (!failing && !within(predicted, 1 + rate, tol)) failing = true
     // The leaf's chords are predicted off by a quarter of their stray from
     // the parent's; a leaf kept on that prediction is checked once.
     const straying = strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler)
@@ -618,17 +672,100 @@ export class SurfaceBuilder {
     const rough = failing && ruler.size(size) >= 1 && depth < FLOOR_DEPTH && this.rough(own, x, y, size)
     if (rough) this.stats.rough++
     const splits = ruler.size(size) >= 1 && depth < FLOOR_DEPTH && !rough
+    // Noise-limited: no leaf of the smallest Λ with its σ could be accepted.
+    // Unresolved (reported), not split; its σ recorded at its vertices (its
+    // neighbours' patches rest on the same data: see build()). Probed where
+    // the free estimate says so. A leaf failing where its error does not
+    // converge (or its data is not checked: noise shows as both) is probed
+    // at its worst misfit too (its largest error from the parent's: noise
+    // may be confined to a side, as a projection's near its extent's edge):
+    // at steps d and d/2, where a smooth field's third differences fall 8
+    // times and noise's do not (taken as noise if they fell by less than half).
+    const slow = rate > TRUST_RATE || !checked
+    if (failing && slow && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) < tol) {
+      let worst = null
+      for (const e of errors) if (finite(e[2]) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && (!worst || e[2] > worst[2])) worst = e
+      if (worst) {
+        const a = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * (2 * size)), b = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * size)
+        if (b >= a / 2) probed = Math.max(probed, Math.min(a, b)), sigma = null
+      }
+    }
+    if (failing && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) >= tol) {
+      for (const p of SurfaceBuilder.#corners(own)) if (Number.isInteger(p[0]) && Number.isInteger(p[1])) sampler.recordNoise(p[0], p[1], probed, size)
+      this.flags[node] |= UNRESOLVED | NOISY
+      return false
+    }
+    // Resting on a vertex a noise-limited leaf of its size or smaller
+    // recorded (σ there failing it): the ring, unresolved, not split (its
+    // children next to the vertex would rest on it as well). A larger
+    // recording leaf's σ only fails its acceptance: split (its children away
+    // from the vertex do not rest on it), down to the resolution.
+    if (failing && recorded > 0 && size <= recordedSize && NOISE_LIMIT * B(recorded) >= tol) {
+      this.flags[node] |= UNRESOLVED | NOISY
+      return false
+    }
     // The look-ahead veto, where the leaf's samples can be trusted: not
     // missed by more than the field varies over the leaf (a jump, a feature
     // between the points), no boundary or jump, not a noise-limited field,
-    // its data checked.
+    // its data checked. Then, by the rate's evidence:
+    // - trusted (two generations within TRUST_RATE): the look-ahead (its
+    //   margin assumes the quartic term);
+    // - this leaf's own generation converging so, the parent's not: the
+    //   look-ahead too, whose drop test (its children's error against its
+    //   own, LOOK_RATE) is the next generation's rate: two generations
+    //   agree, the trust TRUST_RATE asks for, one generation later;
+    // - else (no trusted rate, the prediction itself not to be
+    //   extrapolated): accepted only on the evidence an untrusted leaf
+    //   predicted to pass is (see untrustedAccepted()).
     let lo = Infinity, hi = -Infinity
     for (const q of own.points) if (finite(q[2])) { if (q[2] < lo) lo = q[2]; if (q[2] > hi) hi = q[2] }
-    if (splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2 &&
-      !this.measuredFailing(own, x, y, size, surplus)) return false
+    if (splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
+      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, x, y, size, surplus, within)) return false }
+      else if (seen <= TRUST_RATE && !this.measuredFailing(own, x, y, size, surplus, within)) return false
+      else if (!blind && this.untrustedAccepted(own, parent, x, y, size, near, predicted, within)) return false
+    }
     if (splits) return keep()
     if (failing) this.flags[node] |= UNRESOLVED
+    // Failing where its own roughness leaves no acceptance (below the
+    // resolution): reported as noise-limited too.
+    if (failing && sigma !== null && NOISE_LIMIT * B(sigma) >= tol) this.flags[node] |= NOISY
     return false
+  }
+
+  // A leaf's patches' corners [x, y] (cut and jump points among them).
+  static *#corners(own) {
+    for (const {P} of own.patches) yield* P
+  }
+
+  // A bound on a leaf's patches' Lebesgue constant for value noise (see
+  // FieldSampler.LEBESGUE_BASE): from the largest gradient gain of its
+  // corners, in half leaf sizes. A cut point's: its forward differences'
+  // step; a jump point's: the small step's.
+  lebesgue(own, size) {
+    const sampler = this.sampler
+    let g = 0
+    for (const p of SurfaceBuilder.#corners(own)) {
+      if (!Number.isInteger(p[0]) || !Number.isInteger(p[1])) {
+        const h = this.cutter.cutStepAt(p[0], p[1]), cg = h ? size / h : 1 / sampler.ratio
+        if (cg > g) g = cg
+        continue
+      }
+      const v = sampler.slot(p[0], p[1])
+      if (v < 0) continue
+      for (const axis of [1, 2]) {
+        const gi = sampler.gain(v, axis) * size / 2
+        if (gi > g) g = gi
+      }
+    }
+    return FieldSampler.LEBESGUE_BASE + FieldSampler.LEBESGUE_SLOPE * g
+  }
+
+  // The field's roughness at a leaf (FieldSampler.localNoise()): at its
+  // parent's centre (a corner of the leaf, a data point), step STEP_RATIO
+  // times the parent's size: the same points for the four siblings.
+  localNoise(x, y, size) {
+    const p = 2 * size
+    return this.sampler.localNoise(x - (x % p) + size, y - (y % p) + size, FieldSampler.STEP_RATIO * p)
   }
 
   // Whether the data a leaf's patches rest on can be relied on beyond what
@@ -692,6 +829,29 @@ export class SurfaceBuilder {
     return true
   }
 
+  // Whether a leaf with an untrusted rate, predicted to fail, is accepted on
+  // the evidence an untrusted leaf predicted to pass is (decide(): a rate too
+  // slow to extrapolate makes the prediction no evidence either way, and the
+  // measurement decides): nothing seen failing (its residual, its spokes;
+  // their points sampled for the children anyway), and its error measured at
+  // its children's points within the limit (untrustedWithin()). Counted as
+  // vetoed.
+  untrustedAccepted(own, parent, x, y, size, near, predicted, within) {
+    const s = this.stats, before = s.evaluations, tol = this.tolerance
+    if (this.residual(own, parent, x, y, size, near) > tol || CONVERGENCE * predicted > tol && this.spokes(own, x, y, size, near) > tol) return false
+    const ok = this.untrustedWithin(own, x, y, size, within)
+    if (ok) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
+    return ok
+  }
+
+  // Whether an untrusted leaf's error, measured at its children's points, is
+  // within the limit: the smooth part's error up to UNTRUSTED_MARGIN times
+  // what is measured, plus its roughness, UNTRUSTED_MARGIN + 1 times B
+  // (`within`: decide()'s test).
+  untrustedWithin(own, x, y, size, within) {
+    return within(UNTRUSTED_MARGIN * this.measured(own, x, y, size), UNTRUSTED_MARGIN + 1, this.limit())
+  }
+
   // The tolerance less the noise (for a leaf's error measured at points).
   limit() {
     return this.tolerance - this.stats.noise * (1 + 1 / (3 * this.sampler.ratio))
@@ -730,8 +890,9 @@ export class SurfaceBuilder {
   }
 
   // Whether a leaf predicted to fail does, measured at its children's points
-  // (with the margin for the error between them, and for the noise).
-  measuredFailing(own, x, y, size, surplus) {
+  // (with the margin for the error between them, and for the noise and its
+  // roughness: `within`, decide()'s test).
+  measuredFailing(own, x, y, size, surplus, within) {
     const s = this.stats, before = s.evaluations, limit = this.limit()
     let error = this.lookahead(own, x, y, size, false)
     if (error !== null && LOOK_MARGIN * error <= limit && error < LOOK_DROP * surplus) {
@@ -740,7 +901,7 @@ export class SurfaceBuilder {
     }
     // The margin holds where the leaf's residual is its leading (quartic)
     // term's: then it shrank from the parent's by about 1/16 (LOOK_RATE).
-    const failing = error === null || LOOK_MARGIN * error > limit || error > LOOK_RATE * surplus
+    const failing = error === null || error > LOOK_RATE * surplus || !within(LOOK_MARGIN * error, LOOK_MARGIN + 1, limit)
     if (!failing) { s.vetoed++; s.vetoEvaluations += s.evaluations - before }
     return failing
   }
@@ -753,7 +914,9 @@ export class SurfaceBuilder {
    * leaf whose fan has changed since it was decided is decided again, until
    * a pass splits nothing. So is one whose corner data a neighbour's split
    * has re-estimated (finer gradients, at a smaller cell's spacing): its
-   * patches are built on that data, not on what it was decided with.
+   * patches are built on that data, not on what it was decided with. Once a
+   * pass splits nothing, a leaf resting on σ a noise-limited neighbour
+   * recorded is decided again, once.
    * Returns the surface's data (BezierSurface's constructor takes it).
    */
   build() {
@@ -766,7 +929,7 @@ export class SurfaceBuilder {
         if (depth > stats.maxDepth) stats.maxDepth = depth
         const signature = this.#signature(this.fan(x, y, size))
         if (this.signature[node] === signature) return false
-        flags[node] &= ~UNRESOLVED
+        flags[node] &= ~(UNRESOLVED | NOISY)
         if (this.decide(node, x, y, size, depth, parent)) {
           this.outCount[node] = 0
           return ++splits
@@ -777,15 +940,34 @@ export class SurfaceBuilder {
         this.#output(node, x, y, size, this.own)
         return false
       })
+      // A leaf accepted before a neighbour sharing a vertex was found
+      // noise-limited rests on its data (σ recorded there): decided again
+      // (its acceptance fails; split, or unresolved below the resolution).
+      // Once: its clipped patches may not rest on the vertex after all.
+      if (!splits) mesh.walk((node, x, y, size) => {
+        if (!mesh.isLeaf(node)) return true
+        if (flags[node] & (UNRESOLVED | AGAIN) || !this.signature[node]) return true
+        const own = {patches: this.fan(x, y, size).map(P => ({P}))}, {recorded} = sampler.suspect(SurfaceBuilder.#corners(own))
+        if (recorded > 0 && NOISE_LIMIT * (1 + this.lebesgue(own, size)) * FieldSampler.NOISE_SPREAD * recorded >= this.tolerance) {
+          this.signature[node] = 0
+          flags[node] |= AGAIN
+          stats.noisyRing++
+          splits++
+        }
+        return true
+      })
     }
     this.recordChords = null
+    // Leaves written again below take their forward differences for the
+    // global noise alone.
+    sampler.local = 0
     this.own = null
     // A jump check that changed vertex data after the leaves around it were
     // kept: they are written again from the data as it ends up; so is a
     // leaf whose fan changed after it was decided in the last pass.
     const steadied = sampler.steadied
     for (let i = 0; i < steadied.length; i += 2) this.#leavesAt(steadied[i], steadied[i + 1], node => { flags[node] |= STALE })
-    let unresolved = 0, area = 0
+    let unresolved = 0, area = 0, noisy = 0, noisyArea = 0
     mesh.walk((node, x, y, size) => {
       if (!mesh.isLeaf(node)) return true
       const signature = this.#signature(this.fan(x, y, size))
@@ -798,11 +980,18 @@ export class SurfaceBuilder {
         // Their area, in units² (each leaf's size squared).
         const a = this.ruler(node, x, y, size).size(size) ** 2
         if (finite(a)) area += a
+        // Noise-limited leaves (unresolved too), and their area.
+        if (flags[node] & NOISY) {
+          noisy++
+          if (finite(a)) noisyArea += a
+        }
       }
       return true
     })
     stats.unresolved = unresolved
     stats.unresolvedArea = area
+    stats.noisy = noisy
+    stats.noisyArea = noisyArea
     stats.nodes = mesh.nodes
     // What the packing does not read is given back first, the rest after
     // it: the surface is decoded next.

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import {FieldSampler} from '../../core/field_sampler.js'
 
 const N = 2 ** 20
+const finite = Number.isFinite
 const stats = () => ({evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0}, vertices: 0})
 const sampler = (at, extent = [0, 0, 1, 1], tolerance = 1e-3) => new FieldSampler({extent, at}, {N, tolerance, stats: stats()})
 
@@ -81,5 +82,25 @@ const grad = ([x, y]) => [2 + 6 * x * y - 4 * x ** 3 - y ** 3, -1 + 3 * x * x + 
   const d = s.vertex(N / 2, N / 2, N / 16)
   assert.ok(Math.abs(d[1] * N - 1) < 1e-6, `slope ${d[1] * N}`)
   assert.notEqual(s.step(s.slot(N / 2, N / 2), 1), 0)
+}
+// Local noise: third differences far below the cell's scale read σ of
+// uniform noise (σ = amplitude/√3) within a factor 2 (RMS over 64 probes),
+// and nothing on a smooth field. A central stencil's gain is Σ|w| over its
+// spacing; a forward difference's 2/|h|.
+{
+  const hash = (x, y) => { const v = Math.sin(x * 12.9898e3 + y * 78.233e3) * 43758.5453; return 2 * (v - Math.floor(v)) - 1 }
+  const s = new FieldSampler({extent: [0, 0, 1, 1], at: ([x, y]) => x * y + 1e-3 * hash(x, y)}, {N, tolerance: 1e-3, stats: {...stats(), noiseProbes: 0}, noiseLimit: 5})
+  let sum = 0
+  for (let i = 0; i < 64; i++) sum += s.localNoise((i % 8 + 1) * N / 10, (Math.floor(i / 8) + 1) * N / 10, FieldSampler.STEP_RATIO * N / 16) ** 2
+  const sigma = Math.sqrt(sum / 64), expected = 1e-3 / Math.sqrt(3)
+  assert.ok(sigma > expected / 2 && sigma < 2 * expected, `σ ${sigma} vs ${expected}`)
+  assert.equal(s.stats.noiseProbes, 64)
+  const clean = new FieldSampler({extent: [0, 0, 1, 1], at: quartic}, {N, tolerance: 1e-3, stats: {...stats(), noiseProbes: 0}, noiseLimit: 5})
+  assert.ok(clean.localNoise(N / 2, N / 2, FieldSampler.STEP_RATIO * N / 16) < 1e-9)
+  clean.vertex(N / 2, N / 2, N / 16)
+  const v = clean.slot(N / 2, N / 2), w = [1 / 12, 8 / 12, 8 / 12, 1 / 12].reduce((m, c) => m + c, 0)
+  assert.equal(clean.gain(v, 1), w / (N / 32))
+  const j = sampler(([x]) => x + (x > .5 + 1e-4 ? 1 : 0)), d = j.vertex(N / 2, N / 2, N / 16), r = j.slot(N / 2, N / 2)
+  assert.ok(finite(d[1]) && j.gain(r, 1) === 2 / Math.abs(j.step(r, 1)))
 }
 console.log('field sampler ok')
