@@ -70,6 +70,13 @@ const NOISE_LIMIT = 2 * UNTRUSTED_MARGIN + 1
 // (σ alone): a larger Λ (a cut point's forward difference, a finer
 // neighbour's vertex) is the leaf's own, and its children may not share it.
 const LEBESGUE_MIN = FieldSampler.LEBESGUE_BASE + 1.5 * FieldSampler.LEBESGUE_SLOPE
+// A probe's third differences are f'''·d³ (smooth, falling 8 times as the
+// step halves) plus noise (σ·√20, whatever the step): Richardson's split. A
+// verdict's probe is taken again at the step where the smooth part, all of
+// the first probe's at most, is this share of the verdict's threshold σ*
+// (see noiseConfirmed()): an f''' up to 8 times the first probe's (a level's
+// fall of third differences) stays below σ*.
+const SMOOTH_SHARE = 1 / 8
 // Parent records: per patch its three corners, then 10 controls.
 const STRIDE = 16
 // A stored record's header: patch count, node, x, y, surplus, seen, local × 4, corner count, σ.
@@ -682,15 +689,16 @@ export class SurfaceBuilder {
     // at steps d and d/2, where a smooth field's third differences fall 8
     // times and noise's do not (taken as noise if they fell by less than half).
     const slow = rate > TRUST_RATE || !checked
+    let worstNoise = false
     if (failing && slow && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) < tol) {
       let worst = null
       for (const e of errors) if (finite(e[2]) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && (!worst || e[2] > worst[2])) worst = e
       if (worst) {
         const a = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * (2 * size)), b = sampler.localNoise(worst[0], worst[1], FieldSampler.STEP_RATIO * size)
-        if (b >= a / 2) probed = Math.max(probed, Math.min(a, b)), sigma = null
+        if (b >= a / 2 && Math.min(a, b) > probed) probed = Math.min(a, b), sigma = null, worstNoise = true
       }
     }
-    if (failing && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) >= tol) {
+    if (failing && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) >= tol && (worstNoise || this.noiseConfirmed(x, y, size, probed))) {
       for (const p of SurfaceBuilder.#corners(own)) if (Number.isInteger(p[0]) && Number.isInteger(p[1])) sampler.recordNoise(p[0], p[1], probed, size)
       this.flags[node] |= UNRESOLVED | NOISY
       return false
@@ -766,6 +774,26 @@ export class SurfaceBuilder {
   localNoise(x, y, size) {
     const p = 2 * size
     return this.sampler.localNoise(x - (x % p) + size, y - (y % p) + size, FieldSampler.STEP_RATIO * p)
+  }
+
+  // Whether σ probed at a leaf (localNoise(), step d) is noise, not the
+  // smooth part of its third differences (an oscillation a few levels finer
+  // has them ~ f'''·d³ as large as noise): probed again at the step h where
+  // that smooth part, σ at most (f''' ≤ σ·√20 / d³), falls to SMOOTH_SHARE
+  // of the verdict's threshold σ* (noise-limited at the smallest Λ):
+  // h = d·(SMOOTH_SHARE·σ* / σ)^(1/3), not below the input-precision floor
+  // (FieldSampler.NOISE_STEP). Noise if that draw is above twice the smooth
+  // part's bound (σ*/4: f''' may differ by 2 between the two steps' spans).
+  // The step is half d at most (σ ≥ σ*); the threshold a quarter of σ*,
+  // far below σ, and the draw four third differences (both axes, both ways:
+  // a projection's round-off leaves some of them exactly 0 at fine steps),
+  // so it rarely turns noise down: a noise leaf turned down splits, its four
+  // children facing the same test (more than a quarter of them turned down
+  // would cascade to the floor depth, as a ratio test of single draws does).
+  noiseConfirmed(x, y, size, sigma) {
+    const p = 2 * size, threshold = this.tolerance / (NOISE_LIMIT * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
+    const h = Math.max(FieldSampler.NOISE_STEP * this.N, FieldSampler.STEP_RATIO * p * Math.cbrt(SMOOTH_SHARE * threshold / sigma))
+    return this.sampler.localNoise(x - (x % p) + size, y - (y % p) + size, h, true) >= 2 * SMOOTH_SHARE * threshold
   }
 
   // Whether the data a leaf's patches rest on can be relied on beyond what

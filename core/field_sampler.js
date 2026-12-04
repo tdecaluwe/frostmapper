@@ -55,6 +55,10 @@ export class FieldSampler {
   // (truncation error ~ ratio·size²·f'' / 2, far below the patch's), enlarged
   // for a noisy field.
   static STEP_RATIO = 2 ** -10
+  // The input-precision floor of a third-difference probe (normalised
+  // coordinates): the step #measureNoise() takes the global noise at, far
+  // below any feature; a probe's step is never below it.
+  static NOISE_STEP = 2 ** -30
   // Local roughness (see localNoise(), suspect() and the builder's use of
   // them). Near a leaf the field is f = f̄ + n, f̄ smooth or singular, n
   // rough far below the leaf's scale (round-off near a singular point, a
@@ -183,7 +187,7 @@ export class FieldSampler {
   #measureNoise() {
     let noise = 0
     for (let i = 0; i < 16; i++) {
-      const u = (i % 4 + .5) / 4, v = (Math.floor(i / 4) + .5) / 4, d = 2 ** -30
+      const u = (i % 4 + .5) / 4, v = (Math.floor(i / 4) + .5) / 4, d = FieldSampler.NOISE_STEP
       const f = [0, 1, 2, 3].map(k => this.sample(u + k * d, v, 'noise'))
       if (f.every(finite)) noise = Math.max(noise, Math.abs(f[3] - 3 * f[2] + 3 * f[1] - f[0]) / Math.sqrt(20))
     }
@@ -396,17 +400,18 @@ export class FieldSampler {
    * second draw of the same estimate) only where the first leaves σ within a
    * factor 4 of mattering for a cell of the base Λ (noiseLimit times its
    * roughness a sixteenth of the tolerance): on a clean field a probe costs
-   * 3 evaluations. Counted in stats.noiseProbes.
+   * 3 evaluations. `every`: both axes, both ways (4 draws, 12
+   * evaluations), whatever the first shows. Counted in stats.noiseProbes.
    */
-  localNoise(cx, cy, d) {
+  localNoise(cx, cy, d, every = false) {
     const f = this.value(cx, cy, 'vertex')
     this.stats.noiseProbes++
     if (!finite(f)) return 0
     let sum = 0, n = 0
-    for (const [dx, dy] of [[d, 0], [0, d]]) {
+    for (const [dx, dy] of every ? [[d, 0], [0, d], [-d, 0], [0, -d]] : [[d, 0], [0, d]]) {
       const g = [1, 2, 3].map(k => this.inside(cx + k * dx, cy + k * dy) ? this.value(cx + k * dx, cy + k * dy, 'noise') : NaN)
       if (g.every(finite)) sum += (g[2] - 3 * g[1] + 3 * g[0] - f) ** 2 / 20, n++
-      if (n === 1 && 16 * this.noiseLimit * (1 + FieldSampler.LEBESGUE_BASE) * FieldSampler.NOISE_SPREAD * Math.sqrt(sum) < this.tolerance) break
+      if (!every && n === 1 && 16 * this.noiseLimit * (1 + FieldSampler.LEBESGUE_BASE) * FieldSampler.NOISE_SPREAD * Math.sqrt(sum) < this.tolerance) break
     }
     return n ? Math.sqrt(sum / n) : 0
   }
