@@ -771,7 +771,9 @@ export class SurfaceBuilder {
           this.outCount[node] = 0
           return ++splits
         }
-        this.signature[node] = signature
+        // The fan as decided on: its own surface has estimated its vertices
+        // for its size (taken before, every new leaf would be decided again).
+        this.signature[node] = this.#signature(this.fan(x, y, size))
         this.#output(node, x, y, size, this.own)
         return false
       })
