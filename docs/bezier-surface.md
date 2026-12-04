@@ -443,6 +443,12 @@ The configurations enumerated have side splits at 1/2 and at quarters; eighths w
    (5.6). M = 2 holds on 26 of 28 traced leaves at distance ≥ 10 leaf sizes from the singular point.
    Their quartic part is certified (4.1).
 6. **Gradient budget.** The vertex data error is within τ/8 (stencil gaps, `jumped`'s 3/4).
+7. **Continuity up to the build rectangle's edge.** The field on the rectangle's boundary equals
+   its limit from inside, unless the field reports a null or a jump there. A zero-width offset on the
+   edge line is consistent with every edge sample and invisible to interior ones (the fooling
+   argument of 5.1 along a line). It is the field's duty: DistortionField meets it (7.4, 1353cfd).
+   A generic builder check was measured and rejected: with the field fix reverted it caught the
+   PEIRCE@source over, but added about 136–272 evaluations to every build and 3–4× on PEIRCE@source.
 
 ### 4.3 What is reported instead of guaranteed
 
