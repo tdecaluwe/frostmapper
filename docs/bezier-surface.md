@@ -19,7 +19,7 @@ Tags used throughout:
 | **[M]** | Measured, on the named fields and parameters only. |
 | **[D]** | A design choice. |
 
-**State of the code.** Everything described here is in the repository as of c16871b:
+**State of the code.** Everything described here is in the repository as of b55be19:
 
 | Commit | What it added |
 |---|---|
@@ -29,13 +29,14 @@ Tags used throughout:
 | e9105a0 | Clipped leaves accepted on their own certified bound, with sliver samples (3.6). |
 | bf508ff | The clipped-leaf bound made fast (8): plain loops, a whole-leaf estimate, pruning; same results. |
 | c16871b | Rule E at SPLIT_LOOK_MARGIN on inner-split fans; the clipped leaf's noise term (1 + N)·B and its noise-limited verdict (3.5, 3.6). |
+| b55be19 | Splits in one axis, opt-in per field (`anisotropic`): kd leaves w × h, the axis choice, the one-axis child's measured acceptance, format v3 (2, 3.12, 5.3, 5.7, 7.9). |
 
 **Sources.** These are the development notes, not files in the repository:
 `exp/rough/proof.md` (Lemma R, Λ, k, the step rule), `exp/ruleE/proof.md` (Lemmas 1 to 3),
 `lp/constants.md` (now [bezier-surface-constants.md](bezier-surface-constants.md)),
 `exp/corners/scans.txt` (corner-rule ablations), `exp/aniso2/` (anisotropic prototypes),
 `mem2/progress.md` (memory), and `port2/final_*.txt` and `port2/mem_final.jsonl` (the final tables,
-section 7).
+section 7). The anisotropic LP is in the repository: `docs/proofs/aniso/`.
 
 ---
 
@@ -58,6 +59,11 @@ in the builder follows from these two, the field's measured noise and the grid's
   failures are still cut. `DistortionField` provides the hook in source coordinates: the
   constraints are the image's overshoot past each side of the padded target extent (y only for a
   wrapped view), in fractions of its larger side. Without the hook the build is unchanged.
+- **Anisotropic hint (optional).** `field.anisotropic === true` declares that the field's fifth
+  derivatives along its fronts are small against those across them (the class A_θ of 5.7 c),
+  which no sample can check. Its failing leaves may then be split in one axis (3.12); without it
+  they are split in both, and the K5 guarantee of 4.2 holds on square cells. DistortionField does
+  not set it.
 - **`tolerance` τ.** The largest value error, in the max norm.
 - **`resolution`.** The smallest detail refined, in units of the metric. It also sets how closely
   the domain's boundary and jumps are followed. Both must be > 0 (else `Invalid surface accuracy`).
@@ -92,8 +98,11 @@ in the builder follows from these two, the field's measured noise and the grid's
 - **Mesh** (`core/kd_mesh.js`). A conforming kd tree on an integer grid 0…N, N = 2^(FLOOR_DEPTH+3)
   = 2^26. Each leaf is fanned from its centre through its corners and the corners of finer
   neighbours (`gridEdgePoints`), across the periodic seam too, so there are no hanging nodes and no
-  2:1 balancing. The encoding is `children[node] = first << 2 | split` (X = 1, Y = 2, XY = 3).
-  Only XY splits are made, so cells are power-of-two squares (section 5.7 says what that costs, and against which class it is optimal).
+  2:1 balancing. The encoding is `children[node] = first << 2 | split` (X = 1, Y = 2, XY = 3): a
+  split in one axis makes 2 children (W, E or S, N), in both 4 (SW, SE, NW, NE). A failing leaf
+  is split in both axes; on a field with the anisotropic hint, in x, in y or in both (3.12), so
+  its cells are power-of-two rectangles w × h of any aspect
+  (section 5.7 says what that buys, and what it costs the guarantee).
 - **Patches.** Each fan triangle is a cubic Bézier triangle (10 controls).
   - Vertices carry Hermite data [f, ∂x, ∂y]. The six edge controls follow from it, so an edge
     depends only on its two endpoints, and the surface is C⁰ wherever both sides use the same
@@ -105,8 +114,8 @@ in the builder follows from these two, the field's measured noise and the grid's
     The local error is therefore O(h⁴·|D⁴f|), and the quartic part of f is the leading term every
     certificate below works with.
 - **Gradients** (`core/field_sampler.js`).
-  - 4th-order central stencils (`STENCILS` c0 to c2) at spacing size/2, re-estimated for each finer
-    cell. Their nodes are mostly data points of neighbouring cells. They are exact on quartics.
+  - 4th-order central stencils (`STENCILS` c0 to c2), per axis: at spacing w/2 along x and h/2
+    along y for a w × h cell, each axis re-estimated when a cell narrower in it uses the vertex. Their nodes are mostly data points of neighbouring cells. They are exact on quartics.
   - Near the domain's or extent's end: 4th-order one-sided stencils. A stencil may shrink up to 3
     halvings.
   - Forward differences only at cut points, and at a vertex whose stencil crosses a jump. Their
@@ -116,21 +125,27 @@ in the builder follows from these two, the field's measured noise and the grid's
   point is found by bisection, with its data from forward differences, and cached per edge, so
   both triangles agree and the surface stays continuous across the cut. A jump splits a triangle
   into two sides, each built from its own side's data.
-- **Format v2** (`BezierSurface`, `VERSION = 2`): extent, periodicX, tolerance, resolution, depth,
-  `children` (the kd encoding) and, in walk order:
+- **Format v3** (`BezierSurface`, `VERSION = 3`, reads v2 and v3): extent, periodicX, tolerance,
+  resolution, depth, `children` (the kd encoding; since v3 a split may halve one axis only) and, in
+  walk order:
   - `kinds` (u8): per fan triangle, 255 for whole, otherwise its piece count;
   - `refs` (u16): per clipped piece, its corners (0 to 2 the triangle's own, 3+i off-grid point i);
-  - `points` (f32): off-grid points, each as a position relative to the leaf and f, ∂x, ∂y;
+  - `points` (f32): off-grid points, each as a position relative to the leaf (in its width and
+    height) and f, ∂x, ∂y;
   - `vertices` (f32): grid vertex data, stored once per vertex;
   - `centres` (f32): b111 per piece, NaN on an unresolved leaf.
 
   The fans are implied by the tree, not stored. `stats` is diagnostic only. Float32 is used
-  throughout; there is no Float64 fallback.
+  throughout; there is no Float64 fallback. v2 (a quadtree, XY splits only) is v3 with no one-axis
+  code, so v2 data decodes unchanged (checked on data written by e408526); the bump keeps a v2
+  reader from misreading v3's one-axis splits.
 
 ## 3. The algorithm
 
 Refinement starts from a 2^START_DEPTH = 16 × 16 grid and runs top-down passes. `decide()` returns
-split, keep or unresolved. A leaf whose fan changed after it was decided, or whose vertex data a
+split (in x, in y or in both: 3.12), keep or unresolved. A leaf w × h is described below as a
+square of side size; every quantity is taken per axis, and on a child of a one-axis split the
+acceptance is the measured one of 3.12. A leaf whose fan changed after it was decided, or whose vertex data a
 neighbour's split re-estimated, is decided again. Passes repeat until one splits nothing.
 
 ### 3.1 The split decision, with no check evaluations
@@ -399,6 +414,77 @@ noise-limited leaves and 1,546 lost points. So a verdict is confirmed by a secon
 - Cut points use clamp(min(h_σ, h*), ratio·size, size/4) (`cutStep()`); vertex forward differences
   use clamp(h_σ, …). On clean fields h_σ ≤ ratio·size, so nothing changes.
 
+### 3.12 Splits in one axis (`docs/proofs/aniso/`)
+
+On a field with the anisotropic hint (section 1), a failing leaf may be split in x or in y alone.
+Its children are rectangles; nothing bounds their aspect. Without the hint, every split is in
+both axes and the tree is the quadtree of e408526, bit for bit.
+
+- **Affine invariance [T].** Under (x, y) → (x/w, y/h) the homogeneous quartics (modulo cubics) are
+  invariant and the Hermite patches covariant: gradients are edge-directional, interior points
+  barycentric, stencils per axis and exact on quartics. So every constant of a w × h leaf is that
+  of its *normalized configuration*, whatever its aspect: the parent's rectangle in leaf units
+  ([0,2]² after an XY split, [0,2] × [0,1] after an X split; a Y split is the mirror) and, per
+  side, its finer vertices (none, the midpoint, the quarters). The one-axis family has 54
+  configurations up to the mirror v → 1 − v (`model_rect.py`). The XY family reproduces the
+  constants of 3.2 to 3.5 (pred 0.9999, V1 0.9996, rule E 1.987 / 0.9943).
+- **Which axes [D, A].** `axes()` runs on a failing leaf that has no chords, no straying cuts, is
+  neither rough nor blind, and whose parent has no chords. It reads the leaf's errors at its 24
+  lattice points (those of the veto: its children's centres, side points and the centres'
+  neighbours) and fits by least squares a quartic q = Σ c_k u^(4−k) v^k in the leaf's own units.
+  With s_k the sup of monomial k's error on a plain fan (MONO_SUP, `mono_sup.py`), its error is
+  E = Σ s_k|c_k|; a split in x takes c_k to c_k/2^(4−k), in y to c_k/2^k.
+  - If the fit's misfit is above half the largest error (a feature, a singular point), or any
+    point is undefined: both axes.
+  - **Trusted rate** (the quartic regime): `cheapest()`, the least predicted cost of the subtree
+    over the separable model. After i splits in x and j in y the error is
+    E(i, j) = Σ s_k|c_k|·2^(−(4−k)i − kj); a node is accepted when its certified margin times E is
+    ≤ τ (PRED_MARGIN for a quad child, ONE_AXIS_MARGIN for a one-axis one) and costs COST_QUAD or
+    COST_ONE evaluations (fit over whole builds: `costs.md`); depth ≤ AXIS_DEPTH per axis; ties go
+    to both axes. A one-axis pick is kept only if the pure term also exceeds the others by
+    AXIS_RATIO = 4 (= √CONVERGENCE, the balance of the two pure terms): near a singular point the
+    cross terms mislead the model.
+  - **Untrusted rate** (the fit's scaling not to be extrapolated): one axis where the field itself
+    is 1-D at this scale up to a linear term in the other axis (its mixed difference across the
+    quarters, and 16 × its curvature along the other axis at the quarters' step, both
+    ≤ τ/PRED_MARGIN: a split in the other axis would save no child) and the one-axis children
+    would still fail; else along a chain: one axis where its pure term exceeds the others by
+    CONVERGENCE, or by AXIS_RATIO where the parent was split in that axis alone. Otherwise both.
+  - The choice only steers cost: every path below accepts within τ whatever the axes.
+  - The fit's rows and normal matrix depend on the fan's shape in leaf units only and are cached
+    per shape (4,096 at most).
+- **Acceptance of a one-axis child [C].** Its prediction certifies nothing over the family: case B
+  reaches 2.016 τ on a plain fan, 13.5 τ with a split inner side and 32.7 τ with quartered sides;
+  case A is unbounded (`out_x.jsonl`). So it is accepted on measurement only, and the veto and
+  rule E do not apply. Always: residual ≤ τ (with the plain parent's interior points in it, and
+  every side segment midpoint on a side shared with a sibling) and 1.25 × spokes ≤ τ. Then:
+  - **The cheap set** (18 points; most already sampled): the parent's 24-point lattice inside the
+    child (11, read by the parent's `axes()`; its spokes and its outer side's midpoint among
+    them), its other side midpoints (3), and 4 points at u = 1/8 and 7/8, v = 1/4 and 3/4 (u
+    across the split). The lattice and spokes alone have rank 4 of 5: they miss the odd mode
+    u³v − uv³; the 4 points restore it. With every side segment midpoint × EDGE_PEAK ≤ τ, the
+    LP's least margin per configuration is 1.52 to 3.35 on 46 of the 54 (CHEAP_MARGINS,
+    `cheap_margin.json`, rounded up).
+  - **Else** (the 8 with quartered sides across the split, 4.25 to 11.22, or a configuration not
+    tabled): its children's 24 lattice points, at ONE_AXIS_MARGIN 2.8 (the LP needs 2.784, worst
+    configuration [2, 0, 2, 0]) or, on a fan whose inner side carries a finer vertex, at
+    SPLIT_LOOK_MARGIN 5.3 with every side segment midpoint read (5.27; 14.6 without them)
+    (`m_x_R_SP_RA.jsonl`).
+  - Noise: the charge is within(M·m, M + 1), as on the other measured paths; the noise-limited
+    verdict uses pureNoise(M) of the path that would accept the leaf (4.0 to 7.7 on the cheap
+    set, 6.6 or 11.6 on the 24 points).
+  - A one-axis child with a jump chord has no certificate and fails; a clipped one is accepted
+    on its own bound (3.6), which does not depend on the fan's shape.
+- **Cost.** An accepted one-axis leaf takes about 7.5 new evaluations, a quad leaf 7.5 to 12; per
+  child of a split, COST_ONE 13.45 against COST_QUAD 11.56 (1.16×; the 24 points alone made it
+  1.84×).
+- **Domain hook.** The outside/inside test reads the 9 points of the w × h leaf; INSIDE is
+  inherited by one-axis children like quad ones; the `crossed` bits are per leaf in walk order,
+  so they cover kd leaves. A crossed leaf with no chords may be split in one axis: its surface is
+  built on the unclipped field, so its certificate is unchanged.
+- **Tests.** `SurfaceBuilder.ANISOTROPIC` (null: follow the field) forces it on or off; off
+  reproduces e408526 bit for bit (85 cases: digests and evaluations).
+
 ## 4. The guarantee
 
 ### 4.1 Statement
@@ -434,7 +520,11 @@ The configurations enumerated have side splits at 1/2 and at quarters; eighths w
    method avoids this (5.1) **[T]**; **[M]** `tiny` (r = .004): error .075 at every τ.
 2. **K5: a bound on the 5th derivatives** (5.4). On the stencil support |x − c|₁ ≤ 5h of every
    accepted leaf, |∂⁵f| ≤ K5. With η = K5·h⁵/τ, the accepted error is ≤ (κ + 0.07·η)·τ, κ the path's
-   certified quartic constant. The builder does not check it.
+   certified quartic constant. The builder does not check it. On a field with the anisotropic
+   hint, on a one-axis leaf w × L (3.12)
+   h is its long side L: the unchecked part is c_Γ·K5·L⁵, and a bump of half-side about L/32
+   between its sample levels goes unseen, so where η is large the guarantee is materially weaker
+   than on squares of side w (on steep at τ = .001, a 57 τ bump within the field's own K5: 5.7).
 3. **A1: the σ estimate.** |n| ≤ 2σ on the leaf's samples; a lower estimate of a supremum (2σ
    covers about 95 % of Gaussian samples; uniform noise is 1.73σ). The global noise term makes the
    same assumption.
@@ -555,6 +645,40 @@ the re-decide passes handle only partly. The rate is clamped to [1/16, 1], so a 
 history over-predicts by up to 16×; the veto bounds that. Untrusted leaves (rate > 1/8) and
 inner-split fans are outside the 1.34 bound.
 
+**Against axis-aligned kd meshes [C, A].** For a field with the anisotropic hint (one-axis splits, 3.12) the comparison class is
+the dyadic kd meshes (cells split in x, y or both). Let N*_kd(t) be the fewest leaves of such a
+mesh whose leaves all have e ≤ t. There is no least admissible kd tree (the axes are a choice),
+so the sandwich takes this form:
+
+- **Accept side [C].** Every leaf of T has e ≤ τ on every path, at any aspect: the XY family's
+  constants above, and the one-axis family's measured acceptance (3.12; sup ≤ τ over the 54
+  configurations, cheap set and 24-point fallback alike).
+- **Split side [C].** A one-axis child that fails has e > τ/5.3: its measurement m ≤ e exceeds
+  τ/M with M ≤ 5.3 (≤ 3.35 on the cheap set, 2.8 on a plain fan), or its residual or spokes
+  exceed τ, which needs e > τ/1.25. A quad child fails as above (e > τ/1.8 on a trusted rate,
+  τ/5.3 on an inner-split fan).
+- **The axes [A].** On a trusted rate, in the separable quartic model, `cheapest()` is the least
+  cost over all kd subtrees whose leaves meet their margins; the split in both axes, HEAD's tree,
+  is one of its policies, so within the model it never costs more than the square tree. The
+  dominance gate only turns one-axis picks into XY.
+
+Hence, leading order, trusted rates, no chords or noise:
+
+    N*_kd(τ) ≤ |T| ≤ C·N*_kd(τ/5.3),   C ≤ √2 (dyadic rounding of the aspect),
+
+and, with N*_kd(t) ∝ t^(−1/2) on a fixed quartic form, |T| ≤ √2·√5.3·N*_kd(τ) ≈ 3.3·N*_kd(τ)
+leaves; in evaluations a further COST_ONE/COST_QUAD = 1.16. On a plain fan (no inner split)
+the factor is √2·√3.35 ≈ 2.6. Untrusted leaves are outside it, as above: a wrong one-axis choice
+there costs at most a level of one-axis nodes (the children must still fail), not a bounded
+factor ≤ 1.05.
+
+**Measured [M]** (7.9): no case of the 85 costs more than 1.018× the square tree except noisy4
+.001 (1.151×, no one-axis split at all: its noise is drawn in call order, so extra samples change
+the field), and the 1-D fields fall to 0.28 to 1.0×.
+
+The class is axis-aligned. Against general anisotropic triangulations the orientation blocks it
+(5.7 c): a rotated front (steepdiag) gains only 0.93×.
+
 ### 5.4 The K5 remainder, and why some such assumption is unavoidable (constants §5, §8.2)
 
 The certificates are for the quartic part. The remainder needs a hypothesis on f:
@@ -614,9 +738,10 @@ was recommended and is not implemented.
 
 ### 5.7 Anisotropy and the class of the guarantee **[T]**, **[C]**, **[M]** (`docs/proofs/iso/`)
 
-5.1 to 5.3 compare the builder with square-cell trees. Stretched or rotated cells need ~ε^(−1/4)
-cells on 1-D structure where squares need ε^(−1/2) (section 8). This section says against which
-class "optimal" holds and why the anisotropic gain is of another kind.
+5.1 to 5.3 compare the builder with square-cell trees, and, for fields with the anisotropic hint (b55be19), with axis-aligned kd
+meshes (5.3). Stretched or rotated cells need ~ε^(−1/4) cells on 1-D structure where squares need
+ε^(−1/2) (section 8). This section says against which class "optimal" holds, why the anisotropic
+gain is of another kind, and what one-axis splits cost the guarantee.
 
 **Setting.**
 - |D^k f(x)| is the largest k-th partial at x. M₄(x) = max_θ |∂_θ⁴ f(x)| and m₄(x) = min_θ |∂_θ⁴ f(x)|
@@ -639,14 +764,14 @@ whose coordinates along the long axis lie in a set Y, and let G be the largest g
 1. **Lower bound.** Any certificate for the leaf that reads only these points and holds on
    C(K5) must allow an error of at least K5·(G/2)⁵/3840. That depends on L through G, and not
    on w.
-   - In the aniso3 prototype, G ≥ L/8 in all 162 enumerated configurations (one-axis and
-     square families; side splits at halves and quarters), and every level lies on the L/16
+   - In the builder's configurations (as enumerated for the aniso3 prototype), G ≥ L/8 in all
+     162 (one-axis and square families; side splits at halves and quarters), and every level lies on the L/16
      lattice (`docs/proofs/iso/ylevels.py`). So the bound is ≥ 2.5e−10·K5·L⁵.
    - An L × L square read on the same levels has the same bound.
 2. **Upper bound.** The patch and every check are affine-covariant under (x, y) → (x/w, y/L).
    The patches are exact on cubics, the gradients are edge-directional, and the prototype's
    stencils have spacing per axis (`sampler.vertex(x, y, w, h)`). So in leaf units the weights
-   are those of the normalized configuration, and |x − c|₁ ≤ L·|u − c|₁. Each δ_j of 5.4 is then
+   are those of the normalized configuration (3.12), and |x − c|₁ ≤ L·|u − c|₁. Each δ_j of 5.4 is then
    at most that of the same configuration at size L, and the guarantee is
    (κ + c_Γ·η_L)·τ with η_L = K5·L⁵/τ.
    - c_Γ = 0.07 for the plain square configuration (5.4).
@@ -668,16 +793,17 @@ whose coordinates along the long axis lie in a set Y, and let G be the largest g
 b reaches past the leaf in x. That does not matter for a certificate that reads only its own
 leaf; for a whole tree, see (c).
 
-*What this says about the prototype.*
-- The rectangle LP (`aniso3/lp/model_rect.py`) certifies the quartic part only, through the
-  diagonal-scaling invariance of quartics modulo cubics. Neither the prototype nor the
-  repository adds the K5 term. On a stretched leaf the unchecked part is therefore
-  c_Γ·K5·L⁵, set by the long side.
-- The ~1.8× cost of a one-axis child is something else: COST_ONE 20.4 against COST_NODE 11.1
-  evaluations. That is the measured acceptance (24 lattice points, margins 2.8 and 5.27), which
-  such a child needs because its prediction is not certified (pred_B up to 32.7 over the
-  family, `aniso3/lp/sweep_x.log`).
-- The prototypes still gained 3.6 to 27× on the 1-D fields (section 8).
+*What this says about the builder.*
+- The rectangle LP (`docs/proofs/aniso/model_rect.py`) certifies the quartic part only, through
+  the diagonal-scaling invariance of quartics modulo cubics. The builder does not add the K5
+  term. On a stretched leaf the unchecked part is therefore c_Γ·K5·L⁵, set by the long side, and
+  a bump of half-side about L/32 between its sample levels goes unseen (the fooling pair, c4).
+- The cost of a one-axis child is something else: COST_ONE 13.45 against COST_QUAD 11.56
+  evaluations (1.16×; 1.84× with the 24 points alone). That is the measured acceptance (3.12),
+  which such a child needs because its prediction is not certified (pred_B up to 32.7 τ over
+  the family, `docs/proofs/aniso/out_x.jsonl`).
+- The builder gains 1.0 to 12× on the 1-D fields (7.9): steep .001 0.082×, ridge .001 0.295×,
+  wave1d .001 0.283×.
 
 **(b) Class optimality [T].**
 1. **Adaption [T, standard].** C(K5) and F(μ, K5) are convex and symmetric, and approximation in
@@ -799,8 +925,8 @@ leaf; for a whole tree, see (c).
    - No finite P rules f± out. The anisotropic assumption is what excludes them, and it cannot
      be checked, as with K5 (5.4) and Lemma 2 (5.6).
 
-   **Measured on steep [M]** (`docs/proofs/iso/fool.mjs`). Setup: 50·tanh(200(x − .5)), τ = .001, aniso3
-   core_v3 with UNTRUSTED_RULE=deep4, 242,701 evaluations. The largest sample-free square on the
+   **Measured on steep [M]** (`docs/proofs/iso/fool.mjs`). Setup: 50·tanh(200(x − .5)), τ = .001, the
+   aniso3 prototype core_v3 with UNTRUSTED_RULE=deep4, 242,701 evaluations. The largest sample-free square on the
    front has half-side 1.92e−3, centred at (.4995, .0527). The fooling bump uses a = 2τ and
    r = 1.9e−3.
    - No evaluation of the builds on g + b and g − b falls in b's support, and their sample
@@ -818,6 +944,32 @@ leaf; for a whole tree, see (c).
    | Square tree (repository head) | 766,044 | 2.44e−4 | 1.2e−4·τ |
    | aniso3, deep4 | 242,701 | 1.9e−3 | 3.3·τ |
    | aniso3, default (deep16) | 595,227 | 2.44e−4 (barely stretched on the front) | 1.2e−4·τ |
+   | Repository, b55be19, anisotropic hint | 62,911 | 3.9e−3 | 117·τ |
+
+   On the repository build (`fool.mjs MODULE .001 .4922 .582 .0038 .002`): no evaluation falls in
+   b's support; s(c) = −45.771020 in all three builds; the error is 2.9e−6 on g and 2.0e−3 = 2τ on
+   g ± b, with |D⁵b| ≤ 9.7e12, below steep's own K5 = 2.56e14.
+
+   **What one-axis splits cost the K5 guarantee [M].** The largest bump no sample sees, with
+   |D⁵b| ≤ the sup of the field's own |D⁵f| on the bump's support (so f ± b ∈ C(2·K5) locally),
+   searched over the whole square, in units of τ:
+
+   | Field, τ | Splits in both axes (e408526) | One-axis splits (b55be19) | Evaluations, both / one-axis |
+   |---|---|---|---|
+   | steep .001 | 8.6e−4 | 57 | 766,044 / 62,911 |
+   | steep .003 | 2.9e−4 | 0.59 | 391,096 / 48,910 |
+   | steep .01 | 8.6e−5 | 0.18 | 239,706 / 37,075 |
+   | ridge .001 | 6.9e−6 | 4.5e−3 | 159,215 / 47,015 |
+   | wave1d .001 | 2.3e−5 | 2.2e−2 | 352,139 / 99,588 |
+
+   Under assumption 2 (K5) the effective guarantee on a one-axis leaf is set by its long side.
+   Where 5.4's η is large (steep's front: η ≈ 250 even for squares), a long leaf hides a bump
+   above τ within the field's own K5; on ridge and wave1d it stays at 2 % of τ or less. A cap on
+   the long side from a K5 estimate (the fifth divided difference across the split, from the
+   lattice values) was tried: at a 1/64 share of τ it costs only steep .001 (62,911 → 102,572)
+   and leaves 0.055 τ there, but 0.59 τ on steep .003, where the estimate (f⁽⁵⁾ at some point of
+   a leaf wider than the front, not its sup) falls short. No cap can do better than its K5
+   estimate, and K5 below the sample gap is what cannot be measured (c4). Not adopted.
 
 **Caveats.**
 - The constants are far apart. The lower constant of (a1), 1/(3840·16⁵), is about 2.5e−10. The
@@ -848,6 +1000,9 @@ leaf; for a whole tree, see (c).
 | Square cells suboptimal for 1-D structure | **[T]** rates, **[M]** prototypes | 1-D smooth structure |
 | Anisotropic gains are instance optimality: certified ε^(−1/4) needs A_θ; under C(K5), ≳ ε^(−9/20) stretched leaves and ≳ ε^(−2/5) evaluations | **[T]** (5.7 c) | 1-D structure |
 | A_θ cannot be checked: f± = g ± b agree at every sample, error 2τ | **[T]**, **[M]** steep (5.7 c4) | any evaluation-only method |
+| One-axis children: every path ≤ τ at any aspect | **[C]** (3.12) | the 54 one-axis configurations, quartic part |
+| N*_kd(τ) ≤ \|T\| ≤ √2·N*_kd(τ/5.3) | **[C]** margins, **[A]** axes and leading order (5.3) | axis-aligned dyadic kd meshes, trusted |
+| On a one-axis leaf the K5 term and the undetectable bump follow its long side; 57 τ on steep .001 | **[T]**, **[M]** (4.2, 5.7) | C(K5) |
 
 ## 6. Constants
 
@@ -896,12 +1051,23 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | findJump | 1/2, 4, 8, .7, precision/8 | A (1/2 is M) | |
 | `rough()` | quantile 1/4, ≥ 6 gaps, 8, τ/2 | A | |
 | PLAIN_PIXELS | 4096 | P | Default metric for fields without one. |
+| ONE_AXIS_MARGIN | 2.8 | C | One-axis child on its 24 lattice points: the LP needs 2.784 over the 54 configurations (`docs/proofs/aniso/m_x_R_SP_RA.jsonl`). |
+| ONE_AXIS_SPLIT_MARGIN | 5.3 (= SPLIT_LOOK_MARGIN) | C | The same with a finer vertex on its inner side and every side segment midpoint read: 5.27 (14.6 without them). |
+| CHEAP_POINTS | 18 points | C + S | The parent's lattice in the child (11, cached), 3 side midpoints, 4 at u = 1/8, 7/8, v = 1/4, 3/4 (restore rank 5: `pl_lib.py`). |
+| CHEAP_MARGINS | 1.52 to 3.35, 46 configurations | C | The LP's least margin per configuration, rounded up to 0.01 (`cheap_margin.py`, `cheap_margin.json`); the 8 above 3.4 (4.25 to 11.22) use the 24 points. |
+| MONO_SUP | .0625, .00447, .00391, .00447, .0625 | M | Sup of each quartic monomial's error on a plain fan, leaf units (`mono_sup.py`). |
+| AXIS_EXPLAINED | 1/2 | A | Fit misfit ≤ half the largest error, else both axes. |
+| AXIS_RATIO | 4 | M + A | √CONVERGENCE: the two pure terms balance (w⁴a = h⁴b, Lagrange); also the dominance gate. |
+| COST_QUAD, COST_ONE | 11.56, 13.45 | M (fit) | Evaluations per child, weighted least squares over 8 builds (`docs/proofs/aniso/costs.md`). |
+| AXIS_DEPTH | 12 | R | The cost model's depth per axis. |
+| field test | mixed, 16 × curvature ≤ τ/1.8; chain 16, then 4 | A | Untrusted rate: 1-D up to a linear term; ×16 from the quarters' step h/8 to h/2. |
 | maxNodes | 2^26 | R | CapacityError discards the build. |
 | STRIDE, RECORD, PLAIN, WHOLE | 16, 13, 29, 255 | S | Record and format layout. |
 
 ## 7. Measured tables
 
-Final build: the working tree at e9105a0, run with the prototype scripts in `tests/prototypes/`
+7.1 to 7.8 are square-tree builds (splits in both axes only); 7.9 compares the one-axis splits of
+b55be19 with them. Final build: the working tree at e9105a0, run with the prototype scripts in `tests/prototypes/`
 (`bezier_surface_stress.mjs`, `bezier_surface_compare.mjs`, `bezier_surface_projections.mjs`)
 and the memory harness of `mem2/`. Sources: `port2/final_stress.txt`, `final_trip_source.txt`,
 `final_trip_target.txt`, `final_pairs.txt`, `mem_final.jsonl`. Build times are left out (section 8).
@@ -1135,6 +1301,51 @@ The clipped-leaf noise harness (accepted leaves, measurements moved by up to B/b
 (K + N·B) at most 0.73 and (error + B)/τ at most 0.40 over 1.24M draws on Triptychial target,
 PEIRCE>3857 and 3031>3857@source.
 
+### 7.9 Splits in one axis (b55be19 with the anisotropic hint against e408526)
+
+The 70 digest cases plus five 1-D fields (ridge, wave1d, steepdiag, ring, kinky) at .01, .003 and
+.001: 85 builds, the digest harness (20,000 seeded points; 256² grid digest). With
+the default (no hint) all 85 are identical to e408526 (digests and evaluations), and the golden
+fixture is unchanged; the one-axis columns force the hint on (`SurfaceBuilder.ANISOTROPIC = true`).
+
+| Set | Evaluations, geomean (range) | Patches, geomean | Over | Lost |
+|---|---|---|---|---|
+| Stress (58) | 0.890 (0.082 steep .001 to 1.151 noisy4 .001) | 0.870 | 19 → 19 | 22,088 → 22,526 (noisy4 .001: +440; spike .001: 2 → 0) |
+| 1-D fields (15) | 0.649 (0.283 wave1d .001 to 1.001) | 0.597 | 0 → 0 | 0 → 0 |
+| Triptychial (2) | 1.003 (1.000 to 1.005) | 1.002 | 0 → 0 | 0 → 0 |
+| Projection pairs (10) | 0.989 (0.921 PEIRCE@source to 1.000) | 0.992 | 0 → 0 | 460 → 464 (PEIRCE@source 455 → 459) |
+
+Every case is at most 1.018× (logsing .01) except noisy4 .001 (1.151×). That one makes no one-axis
+split: its noise is drawn in call order, so the axis fit's extra samples change the field itself;
+with position-hashed noise (noisy4h, the aniso3 prototype) both builds are identical.
+
+| Case | Evaluations | × | Patches | Data bytes | Largest aspect |
+|---|---|---|---|---|---|
+| steep .01 / .003 / .001 | 239,706 / 391,096 / 766,044 → 37,075 / 48,910 / 62,911 | 0.155 / 0.125 / 0.082 | 209,038 → 12,486 (.001) | 2,563,978 → 157,826 (.001) | 32 / 32 / 128 |
+| ridge .001 | 159,215 → 47,015 | 0.295 | 41,808 → 9,766 | 513,828 → 122,402 | 16 |
+| wave1d .001 | 352,139 → 99,588 | 0.283 | 65,536 → 17,439 | 811,360 → 222,111 | 16 |
+| steepdiag .001 | 755,622 → 702,921 | 0.930 | 209,835 → 187,465 | | 2 |
+| ring .001 | 411,234 → 385,244 | 0.937 | 107,032 → 99,424 | | 8 |
+| kink .001 | 24,763 → 19,512 | 0.788 | 4,250 → 3,510 | | 4 |
+| spike .001 | 637,402 → 554,321 | 0.870 | 179,735 → 148,533 | | 1 (unresolved 5,935 → 948) |
+| osc2 .003 | 1,020,068 → 1,028,845 | 1.009 | 262,144 → 262,432 | | 2 |
+| Triptychial source / target | 54,374 / 464,626 → 54,655 / 464,623 | 1.005 / 1.000 | | | 1 |
+| PEIRCE@source | 347,757 → 320,168 | 0.921 | 69,229 → 64,612 | 1,040,014 → 951,538 | 4 (unresolved 9,460 → 8,866) |
+
+**Scans** (0 over in all): dense corner scan (G = 600) 464,626 → 464,623 evaluations, max 4.3e−4,
+lost 1,076,283 unchanged; PEIRCE cones 30,374 → 29,647, max 1.5e−3, lost 48,272 → 45,338.
+
+**Time and memory** (one build at a time; two runs each; digest harness peak heap / heap + array
+buffers, MB):
+
+| Case | Build time, s | Peak heap | Heap + buffers |
+|---|---|---|---|
+| Triptychial target | 12.8, 13.1 → 13.0, 13.8 (+4 %) | 78.0, 76.2 → 77.9, 76.7 | 83.6, 86.0 → 87.9, 85.9 |
+| PEIRCE@source | 13.7, 13.0 → 12.0, 11.4 (−12 %) | 55.0, 63.2 → 67.9, 57.3 | 59.9, 68.0 → 72.4, 61.8 |
+
+The axis fit runs on every failing leaf that qualifies (its rows cached per fan shape); osc2 .003
+takes about 1.1× the time for 1.009× the evaluations.
+
 ## 8. Known limits
 
 - **Memory against the atlas.** The value cache is kept until refinement ends (`dropCaches()` runs
@@ -1144,27 +1355,23 @@ PEIRCE>3857 and 3031>3857@source.
   and 6d26532 had 93.6). The final build also evaluates 26 % more points there than 13479d4
   (465,914 against 369,535). Triptychial source is below the atlas (56.4 against 69.0). osc at .01 was 705 MB
   against a 212.9 MB output at 6d26532 and was not remeasured.
-- **Anisotropy: square cells only.** ε^(−1/2) instead of ε^(−1/4) on 1-D structure (5.7): steep
-  takes 720,036 evaluations at τ = .001. Two prototypes split in one axis (`exp/aniso2`):
-
-  | | aniso v1 (on the strict base) | aniso v2 (on the cost reference) |
-  |---|---|---|
-  | stress total, excluding osc | 7.74M → 2.47M | 5.68M → 2.27M |
-  | steep .01 / .003 / .001 | 291,014 / 566,953 / 869,856 → 18,307 / 25,330 / 31,866 | 205,839 / 317,358 / 612,745 → 18,944 / 22,745 / 28,153 |
-  | ridge .001 | 168,286 → 18,427 | 112,622 → 15,643 |
-  | wave1d .001 | 529,935 → 102,162 | 300,229 → 83,213 |
-  | steepdiag .001 | 828,758 → 281,388 | 623,276 → 347,567 |
-  | osc2 .001 (isotropic) | 2,220,711 → 2,566,107 | 1,969,181 → 2,004,491 |
-  | stress overs | 19 → 17 (spike .001: 2 over → 6 lost) | 19 → 17 (spike .001: 2 over → 5 lost) |
-  | dense corner scan: evaluations, over / max | 556,343 → 1,986,867; 5 / 3.4e-3 → 18 / 1.2e-1 | 505,198 → 504,411; 6 / 3.4e-3 → 15 / 3.4e-3 |
-  | pscan over / max | 0 / 2.3e-3 → 2 / 2.7e-2 | 0 / 2.5e-3 → 2 / 2.7e-2 |
-  | PEIRCE>ground, 3031>4326 evaluations | | 96,891 → 131,317; 1,174,362 → 1,471,511 |
-
-  Axis-aligned splits cannot follow a diagonal front (steepdiag). Both gain 3.6 to 27× at .001 on
-  the 1-D fields (steep, ridge, wave1d) and both break near singular corners: thin cells take Λ, the untrusted-rate
-  checks and the LP certificate outside the square configurations they were derived for, and
-  neither was combined with the roughness rule. A variant (`r2_v2t`) reached 46 over, max 3.3e-2.
-  Not adopted.
+- **Anisotropy: opt-in, axis-aligned only, and the K5 term on long leaves.** Since b55be19 a
+  field with the anisotropic hint may have its leaves split in one axis (3.12): steep .001 takes 62,911 evaluations (766,044 with squares), ridge and
+  wave1d 0.28 to 0.30×. Limits:
+  - **Orientation.** Kd cells stretch along the axes only. A rotated front gains little
+    (steepdiag .001 0.93×, ring 0.94×): kd stays at ~ε^(−1/2) where an aligned triangulation gets
+    ~ε^(−1/4) (5.7 c). Rotated or sheared configurations are outside the certified set.
+  - **The K5 term follows the long side** (4.2, 5.7): on steep .001 a 57 τ bump within the
+    field's own K5 goes unseen (8.6e−4 τ with squares); on ridge and wave1d at most 2 % of τ. A
+    K5-estimated cap on the long side was measured and not adopted (5.7).
+  - **Untrusted leaves.** The axis choice on an untrusted rate (the field test, the chain) is
+    argued, not proved, to save evaluations; acceptance is certified whatever it chooses.
+  - **Cost.** The axis fit's work runs on every qualifying failing leaf: up to about 1.1× the
+    build time on osc2 for 1.009× the evaluations.
+  - The two earlier prototypes (`exp/aniso2`, v1 and v2) reached similar gains on the 1-D fields
+    but broke near singular corners (v2: 15 over in the dense corner scan, max 3.4e−3; a variant
+    46 over): their one-axis children were accepted on paths certified for squares only. The
+    measured acceptance of 3.12 is what closes that: 0 over on every set.
 - **Tiny features.** A feature that no start-grid data point sees is missed with no flag, however
   far above the resolution it is (`tiny`, r = .004: error .075 = 75 τ at τ = .001). No
   evaluation-only method can do better without a denser prior (5.1). Below the resolution nothing
