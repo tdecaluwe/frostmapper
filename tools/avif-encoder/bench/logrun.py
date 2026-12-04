@@ -149,6 +149,7 @@ def main():
   src = ap.add_mutually_exclusive_group(required=True)
   src.add_argument('--bench', action='store_true', help='the benchmark set in .cache/avif-tiles (files kept)')
   src.add_argument('--stream', action='store_true', help='fetched plan tiles in the buffer (deleted after logging)')
+  src.add_argument('--kept', action='store_true', help='refinement pass over logged phase b/c tiles whose bytes were kept (.cache/avif-log/kept); only missing encodes run')
   ap.add_argument('--providers', help='comma list (default: all except data layers)')
   ap.add_argument('--terrains')
   ap.add_argument('--per-layer', type=int, help='bench: tiles per layer (terrain-stratified, deterministic)')
@@ -329,11 +330,34 @@ def main():
         rgba = np.asarray(C.load_rgba(next(m for m in C.manifest(row['provider']) if m['file'] == row['file'])))
         process(tid, rgba, phases)
         if i % 10 == 9: log(f'{i + 1}/{len(tiles)} tiles, {n_rows} rows, load {L.loadavg()}')
+    elif a.kept:
+      kd = os.path.join(L.LOG_DIR, 'kept')
+      sets = a.subsets.split(';') if a.subsets else ['a,b', 'a,b,c']
+      rows = db.execute("SELECT p.tile_id, p.subsets, t.file FROM plan p JOIN tiles t USING (tile_id) WHERE p.status='done' AND p.subsets IN (%s) ORDER BY p.seq" % ','.join('?' * len(sets)), sets).fetchall()
+      if a.holdout != 'include':
+        ho = {r[0] for r in db.execute('SELECT tile_id FROM tiles WHERE holdout=1')}
+        rows = [r for r in rows if (r[0] in ho) == (a.holdout == 'only')]
+      if a.max_tiles: rows = rows[:a.max_tiles]
+      log(f'kept pass: {len(rows)} tiles')
+      for i, (tid, subsets, f) in enumerate(rows):
+        if i % a.chunk == 0:
+          if not a.no_wait: wait_idle(a.poll, log)
+          status()
+        fp = os.path.join(kd, os.path.basename(f)) if f else None
+        if not fp or not os.path.exists(fp): fp = f
+        try: rgba = L.decode_rgba(open(fp, 'rb').read())
+        except Exception as e:  # noqa: BLE001
+          log(f'skip {tid}: {e}'); continue
+        process(tid, rgba, [p for p in (phases or ['a', 'b', 'c']) if p in subsets.split(',')])
+        if i % 10 == 9: log(f'{i + 1}/{len(rows)} tiles, {n_rows} rows, load {L.loadavg()}')
     else:
       i = 0
       while True:
-        # only tiles whose every phase is in --phases (the bytes are deleted afterwards, so a tile is never half-done)
-        ok_sets = [s for s in ('a', 'a,b', 'a,b,c') if set(s.split(',')) <= set(phases or 'abc') and (not a.subsets or s in a.subsets.split(';'))]
+        # default: only tiles whose every phase is in --phases (phase-a-only bytes are deleted afterwards, so a tile is never
+        # half-done). An explicit --subsets is trusted: b/c tiles keep their bytes, so a first fast pass may run a subset of
+        # their phases / tiers and a later --kept pass fills in the rest (progressive logging).
+        if a.subsets: ok_sets = [s for s in a.subsets.split(';') if set(s.split(',')) & set(phases or 'abc')]
+        else: ok_sets = [s for s in ('a', 'a,b', 'a,b,c') if set(s.split(',')) <= set(phases or 'abc')]
         rows = db.execute("SELECT key, tile_id, subsets, block FROM plan WHERE status='fetched' AND subsets IN (%s) ORDER BY seq LIMIT 50" % ','.join('?' * len(ok_sets)), ok_sets).fetchall()
         if not rows:
           left = db.execute("SELECT COUNT(*) FROM plan WHERE status IN ('planned', 'fetching') AND subsets IN (%s)" % ','.join('?' * len(ok_sets)), ok_sets).fetchone()[0]
