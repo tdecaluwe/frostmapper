@@ -2,13 +2,17 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:viewport-fit-sides" content="cover">
 <title>AVIF tile encoder benchmark</title>
 <style>
-  :root { --bg: #fbfbfa; --fg: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; --card: #ffffff; --accent: #2f5fb3; --good: #1f7a3a; --bad: #b3261e; color-scheme: light dark; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecebe6; --muted: #9b9a93; --line: #31302d; --card: #1e1e1c; --accent: #8fb0ef; --good: #6fcf8a; --bad: #f08a80; } }
+  :root { color-scheme: light dark; --bg: light-dark(#fbfbfa, #161615); --fg: light-dark(#1d1d1b, #ecebe6); --muted: light-dark(#6b6b66, #9b9a93); --line: light-dark(#e2e1dc, #31302d);
+    --card: light-dark(#ffffff, #1e1e1c); --accent: light-dark(#2f5fb3, #8fb0ef); --good: light-dark(#1f7a3a, #6fcf8a); --bad: light-dark(#b3261e, #f08a80) }
+  :root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
   * { box-sizing: border-box }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, sans-serif }
-  main { max-width: 1280px; margin: 0 auto; padding: 20px 16px 60px }
+  main { max-width: 1280px; margin: 0 auto; padding-block: 20px 60px; padding-left: max(3vw, 16px, env(safe-area-inset-left, 0px)); padding-right: max(3vw, 16px, env(safe-area-inset-right, 0px)) }
+  * { min-width: 0 }
+  #json { width: 100%; height: 160px; margin-top: 10px; font: 12px ui-monospace, monospace }
   h1 { font-size: 20px; margin: 0 0 4px } h2 { font-size: 16px; margin: 28px 0 6px }
   p.lead { color: var(--muted); margin: 0 0 16px; max-width: 900px }
   .controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px }
@@ -32,7 +36,7 @@
   <h1>AVIF tile encoder benchmark</h1>
   <p class="lead">Encodes real map tiles in a Web Worker with libaom (speed 7, as shipped) and the three tiny tiers, timed interleaved per tile
     (best of N rounds, rotating order). Every AVIF is decoded with <em>this browser's</em> decoder and scored with the same metrics as
-    <code>bench/metrics.py</code>. Tiles are fetched live from the providers. Results update after every tile.</p>
+    <code>bench/metrics.py</code>. <span id="src">Tiles are fetched live from the providers.</span> Results update after every tile.</p>
   <div class="controls">
     <label>Tiles<select id="n"><option value="48">48 (quick)</option><option value="160">160</option><option value="520" selected>520 (all)</option></select></label>
     <label>Rounds<input id="rounds" type="number" min="1" max="9" value="3" style="width:64px"></label>
@@ -41,6 +45,7 @@
     <button id="start">Start</button><button id="stop" class="secondary" disabled>Stop</button><button id="export" class="secondary" disabled>Export JSON</button>
   </div>
   <div id="status">Idle.</div><div class="bar"><div id="prog"></div></div>
+  <textarea id="json" hidden readonly></textarea>
   <div id="out"></div>
   <p class="note">Sizes and metrics: per provider, over tiles where every encoder succeeded at every quality. "Size at equal PSNR" interpolates
     each encoder's mean log-size along its quality ladder to libaom's PSNR at q75; the metric columns interpolate each metric to libaom's q75
@@ -50,11 +55,12 @@
     best of the rounds. Map data: © Kartverket (CC BY 4.0), © OpenTopoMap (CC-BY-SA) / OpenStreetMap contributors, © swisstopo, © IGN.</p>
 </main>
 <script type="module">
+const WASM_DIR = document.querySelector('meta[name=wasm-dir]')?.content ?? '../../dist/'   // the artifact build bundles wasm and tiles beside the page
 const ENCODERS = [
-  {name: 'libaom-s7', wasm: '../../dist/fmavif.wasm'},
-  {name: 'tiny', wasm: '../../dist/tiny.wasm'},
-  {name: 'tiny-bal', wasm: '../../dist/tiny-bal.wasm'},
-  {name: 'tiny-fast', wasm: '../../dist/tiny-fast.wasm'},
+  {name: 'libaom-s7', wasm: WASM_DIR + 'fmavif.wasm'},
+  {name: 'tiny', wasm: WASM_DIR + 'tiny.wasm'},
+  {name: 'tiny-bal', wasm: WASM_DIR + 'tiny-bal.wasm'},
+  {name: 'tiny-fast', wasm: WASM_DIR + 'tiny-fast.wasm'},
 ]
 const URLS = {
   kartverket: (z, x, y) => `https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/${z}/${y}/${x}.png`,
@@ -71,6 +77,18 @@ $('encs').innerHTML = ENCODERS.map((e, i) => `<label class="cb"><input type="che
 
 let state = null, stopFlag = false
 const tilesList = await (await fetch('tiles.json')).json()
+// bundled tiles (tiles-<provider>.json: {"z/x/y": [mime, base64]}) are used when present, else tiles are fetched live
+const BUNDLED = !!document.querySelector('meta[name=wasm-dir]'), bundles = {}
+if (BUNDLED) $('src').textContent = 'Tiles are bundled with this page (fetched from the providers when it was built).'
+async function bundle(prov) {
+  return bundles[prov] ??= (async () => {
+    const r = await fetch(`tiles-${prov}.json`), total = +r.headers.get('content-length') || 0, rd = r.body.getReader(), parts = []; let got = 0
+    for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length
+      $('status').textContent = `Loading ${prov} tiles… ${(got / 1e6).toFixed(1)} MB${total ? ' of ' + (total / 1e6).toFixed(1) : ''}` }
+    return JSON.parse(new TextDecoder().decode(await new Blob(parts).arrayBuffer()))
+  })()
+}
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer
 
 // ---- worker plumbing
 function rpc(worker) {
@@ -150,9 +168,13 @@ async function run() {
   // fetch + decode the next tile while the current one encodes (one request at a time)
   const prep = async ([provider, terrain, z, x, y]) => {
     try {
-      const r = await fetch(URLS[provider](z, x, y), {mode: 'cors', credentials: 'omit'})
-      if (!r.ok) throw new Error('HTTP ' + r.status)
-      const bytes = await r.arrayBuffer(), mime = r.headers.get('content-type') || (provider === 'swisstopo' ? 'image/jpeg' : 'image/png')
+      let bytes, mime
+      if (BUNDLED) { const e = (await bundle(provider))[`${z}/${x}/${y}`]; if (!e) throw new Error('not bundled'); [mime] = e; bytes = b64(e[1]) }
+      else {
+        const r = await fetch(URLS[provider](z, x, y), {mode: 'cors', credentials: 'omit'})
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        bytes = await r.arrayBuffer(); mime = r.headers.get('content-type') || (provider === 'swisstopo' ? 'image/jpeg' : 'image/png')
+      }
       const d = await score({type: 'decode', bytes, mime})
       if (d.error) throw new Error(d.error)
       return {provider, terrain, z, x, y, origBytes: bytes.byteLength, rgba: d.rgba, nr: d.nr}
@@ -185,6 +207,7 @@ $('stop').onclick = () => { stopFlag = true }
 $('export').onclick = () => {
   const blob = new Blob([JSON.stringify({...state, summary: Object.fromEntries(PROVIDERS.map(p => [p, summarise(p)]))}, null, 1)], {type: 'application/json'})
   const a = Object.assign(document.createElement('a'), {href: URL.createObjectURL(blob), download: 'avif-bench-results.json'}); a.click()
+  blob.text().then(t => { const ta = $('json'); ta.value = t; ta.hidden = false; ta.select(); navigator.clipboard?.writeText(t).catch(() => {}) })   // where downloads are blocked: select / copy
 }
 </script>
 </html>
