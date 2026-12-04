@@ -4,7 +4,8 @@
 //   const enc = await createEncoder()
 //   const avif = await enc.encodeTile(imageData.data, {quality: 75, keepRatio: 90, originalBytes})
 //
-// Options: quality (0..100, default 75), alphaQuality (default 100 = lossless), keepRatio and
+// Options: quality (0..100, default 75), alphaQuality (default 100 = lossless), effort (tiny only: 'best' | 'balanced' |
+// 'fast' or 0/1/2, a speed setting on the same quality scale; default = the module's own), keepRatio and
 // originalBytes (encodeTile returns null = "keep the original" unless the AVIF is at most keepRatio %
 // of originalBytes), width/height (default 256). Everything else (speed 7, screen tuning, 4:4:4,
 // BT.601, PSNR tuning, CDEF) is fixed in the module, which is profile-split to the code that
@@ -14,9 +15,12 @@
 const BUILDS = new Map([
   ['libaom', new URL('../dist/fmavif.wasm', import.meta.url)],
   ['tiny', new URL('../dist/tiny.wasm', import.meta.url)],
-  ['tiny-balanced', new URL('../dist/tiny-bal.wasm', import.meta.url)],
-  ['tiny-fast', new URL('../dist/tiny-fast.wasm', import.meta.url)],
+  // one module; effort is a runtime option. The per-tier names are kept as aliases with that default effort.
+  ['tiny-balanced', new URL('../dist/tiny.wasm', import.meta.url)],
+  ['tiny-fast', new URL('../dist/tiny.wasm', import.meta.url)],
 ])
+const DEFAULT_EFFORT = {'tiny-balanced': 1, 'tiny-fast': 2}
+const EFFORTS = {best: 0, balanced: 1, fast: 2}
 
 async function compile(source) {
   if (source instanceof WebAssembly.Module) return source
@@ -70,6 +74,9 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
     get exports() { return x }, // for tooling (profiling)
     async encodeTile(rgba, options = {}) {
       const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256} = options
+      const e = options.effort ?? DEFAULT_EFFORT[variant] ?? -1   // -1: the module's built-in default
+      const effort = typeof e === 'string' ? EFFORTS[e] : e
+      if (!Number.isInteger(effort) || effort < -1 || effort > 2) throw new Error(`fmavif: bad effort "${e}"`)
       if (!ArrayBuffer.isView(rgba) || rgba.BYTES_PER_ELEMENT !== 1)
         throw new Error('fmavif: expected a byte array of RGBA pixels')
       const pixelCount = width * height
@@ -80,7 +87,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         throw new Error('fmavif: tiny encoders require 256×256 tiles')
 
       const key = uniformPixel(rgba, pixelCount)
-      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}`
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}:${effort}`
       const cached = uniform.get(cacheKey)
       if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
       let out
@@ -89,7 +96,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         if (!input) throw new Error('fmavif: pixel buffer allocation failed')
         new Uint8Array(x.memory.buffer, input, rgba.byteLength)
           .set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength))
-        const n = x.fm_encode(input, width, height, quality, alphaQuality)
+        const n = x.fm_encode(input, width, height, quality, alphaQuality, effort)
         x.fm_dealloc(input)
         const result = x.fm_result()
         if (n <= 0 || !result) throw new Error('fmavif: encode failed')
