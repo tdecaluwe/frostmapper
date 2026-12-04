@@ -62,7 +62,7 @@ def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespe
 def connect(path=None):
   path = path or DB_PATH
   os.makedirs(os.path.dirname(path), exist_ok=True)
-  db = sqlite3.connect(path, timeout=60, check_same_thread=False)
+  db = sqlite3.connect(path, timeout=900, check_same_thread=False)   # several runners + the fetcher share the log; a writer can hold the lock while a tile batch commits
   db.execute('PRAGMA journal_mode=WAL'); db.execute('PRAGMA synchronous=NORMAL')
   db.executescript(SCHEMA)
   have = {r[1] for r in db.execute('PRAGMA table_info(encodes)')}

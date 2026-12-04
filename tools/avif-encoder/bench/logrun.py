@@ -261,7 +261,7 @@ def main():
         db.execute(f'INSERT OR REPLACE INTO encodes ({cols}) VALUES ({",".join("?" * len(row))})', list(row.values()))
         n_rows += 1
       db.commit()
-      if ctx.get('on_done'): ctx['on_done']()
+      if ctx.get("on_done"): ctx["on_done"](); db.commit()   # on_done writes plan status: commit it now, or an idle runner keeps the write lock
       shutil.rmtree(ctx['dir'], ignore_errors=True)
     pending[:] = keep
 
@@ -272,7 +272,7 @@ def main():
     have = set() if a.force else {(r[0], r[1], r[2]) for r in db.execute('SELECT build_id, settings, q FROM encodes WHERE tile_id=? AND aq=?', (tile_id, a.aq))}
     todo = [(j, q) for j in jobs.values() for q in qs if (j.build_id, j.settings, q) not in have]
     if not todo:
-      if on_done: on_done()
+      if on_done: on_done(); db.commit()
       return
     d = tempfile.mkdtemp(dir=tmp); rp = os.path.join(d, 't.rgba'); rgba.tofile(rp)
     for j, _ in todo: ensure_instance(j)
@@ -338,7 +338,7 @@ def main():
         if not rows:
           left = db.execute("SELECT COUNT(*) FROM plan WHERE status IN ('planned', 'fetching') AND subsets IN (%s)" % ','.join('?' * len(ok_sets)), ok_sets).fetchone()[0]
           if not a.follow or not left: break
-          status('waiting for fetcher'); drain(block=False); time.sleep(20); continue
+          status('waiting for fetcher'); drain(block=False); db.commit(); time.sleep(20); continue
         for key, tid, subsets, _ in rows:
           if i % a.chunk == 0:
             if not a.no_wait: wait_idle(a.poll, log)
@@ -349,9 +349,12 @@ def main():
           except Exception as e:  # noqa: BLE001
             db.execute("UPDATE plan SET status='failed', error=? WHERE key=?", (f'decode: {e}', key)); db.commit(); continue
           db.execute("UPDATE plan SET status='encoding' WHERE key=?", (key,)); db.commit()
-          def done(key=key, f=f):
+          def done(key=key, f=f, subsets=subsets):
             db.execute("UPDATE plan SET status='done', updated=? WHERE key=?", (L.now(), key))
-            try: os.remove(f)
+            try:
+              if subsets == 'a': os.remove(f)   # phase-a-only tiles: bytes not kept (hash + z/x/y in the log)
+              else:                               # phase b/c tiles (~2.8k, tens of MB): kept for training features (bench/heur_features.py)
+                kd = os.path.join(L.LOG_DIR, 'kept'); os.makedirs(kd, exist_ok=True); shutil.move(f, os.path.join(kd, os.path.basename(f)))
             except OSError: pass
           process(tid, rgba, ph, on_done=done)
           i += 1
@@ -365,7 +368,9 @@ def main():
     except Exception: pass  # noqa: BLE001
     node.close()
     db.execute('UPDATE runs SET finished=?, load_end=?, encodes=? WHERE run_id=?', (L.now(), L.loadavg(), n_rows, run_id)); db.commit()
-    if a.stream: db.execute("UPDATE plan SET status='fetched' WHERE status='encoding'"); db.commit()
+    if a.stream:   # only this runner's subsets: a second runner on other subsets keeps its in-flight tiles
+      sets = a.subsets.split(';') if a.subsets else ['a', 'a,b', 'a,b,c']
+      db.execute("UPDATE plan SET status='fetched' WHERE status='encoding' AND subsets IN (%s)" % ','.join('?' * len(sets)), sets); db.commit()
     shutil.rmtree(tmp, ignore_errors=True)
     _write_status(dict(state='finished', run_id=run_id, tiles=n_tiles, rows=n_rows, elapsed=time.time() - t_start))
   log(f'run {run_id}: {n_tiles} tiles, {n_rows} rows in {time.time() - t_start:.0f} s')
