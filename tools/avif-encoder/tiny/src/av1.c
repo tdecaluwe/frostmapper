@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(TINY_DEV) && !defined(TINY_STATS)
+#define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
+#endif
 #include "ctx.h"
 #include "defaults.h"
 #include "av1.h"
@@ -198,9 +201,22 @@ static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are
 static float g_a64 = 0, g_a32 = 0, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa, rq; int rqe, rqz; } P = {0.06f, 0.55f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 16, 4, 0, 0, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0, 0, 0.8f, 8, 2};
+// Per-tool photo-mode switches. Shipped builds: every tool follows g_photo. Stats builds (TINY_STATS, bench/logrun.py):
+// ph_lf / ph_cdef / ph_pal / ph_part / ph_xm = 0 or 1 force that tool's map / photo behaviour, -1 (default) follows g_photo.
+enum { PH_LF, PH_CDEF, PH_PAL, PH_PART, PH_XM, PH_N };
+#ifdef TINY_STATS
+static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
+#define PH(i) (g_ph[i] < 0 ? g_photo : g_ph[i])
+#else
+#define PH(i) g_photo
+#endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+#ifdef TINY_STATS
+  else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
+  else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
+#endif
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
   else if (!strcmp(name, "uvlog")) g_uvlog = (int)v;
@@ -1063,7 +1079,7 @@ static int16_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
-  if (g_photo) return 0;
+  if (PH(PH_PAL)) return 0;
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
@@ -1726,7 +1742,7 @@ static float eval_leaf(int x, int y, int lvl) {
     if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
     else {                                                     // extra candidates: forced modes the SAD ranking left out
       bi = -1;
-      for (int i = pick; i < nc; i++) if (n >= P.xn && ((g_photo ? P.pxs : P.xm) >> cand[i].mode & 1)) { bi = i; break; }
+      for (int i = pick; i < nc; i++) if (n >= P.xn && ((PH(PH_XM) ? P.pxs : P.xm) >> cand[i].mode & 1)) { bi = i; break; }
       if (bi < 0) break;
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
@@ -2134,7 +2150,7 @@ static int ncol(int x, int y, int n) {   // distinct RGB colours in a block (n <
 #endif
 static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
-  int try_none = lvl <= P.ml || lvl < (g_photo ? 2 : P.cl) || coarse_ok(x, y, n);
+  int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
   if (lvl == 4 && g_t64 && g_a64 > 0 && !try_none && activity(x, y, n) <= g_a64 * 16) try_none = 1;
   if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && pnu <= 8);
@@ -2144,7 +2160,7 @@ static float decide(int x, int y, int lvl) {
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
-  if ((g_photo ? g_smp > -50 : g_sm) && !E.lossless && try_none && lvl == (g_photo ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
+  if ((PH(PH_PART) ? g_smp > -50 : g_sm) && !E.lossless && try_none && lvl == (PH(PH_PART) ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
       int ox = x + (i & 1) * h, oy = y + (i >> 1) * h; long qs = 0; float m = 0;
@@ -2160,11 +2176,11 @@ static float decide(int x, int y, int lvl) {
     float f[6] = {se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), activity(x, y, n), se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0, jn};
     static const float wm[7] = {5.9280f, -0.3580f, -0.4645f, 7.2614f, 3.6878f, 0.5922f, -8.4552f},   // fitted on map tiles
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
-    const float *w = g_photo ? wp : wm;
+    const float *w = PH(PH_PART) ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < (g_photo ? g_smp : g_lowcol ? g_sml : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if (sc < (PH(PH_PART) ? g_smp : g_lowcol ? g_sml : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
-  if (!E.lossless && !g_photo && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !PH(PH_PART) && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
@@ -2232,6 +2248,47 @@ static float decide(int x, int y, int lvl) {
   return js;
 }
 
+// ================================================================ decision stats (TINY_STATS / TINY_DEV builds only)
+// Counts what the write pass actually coded, per frame kind (0 = colour, 1 = alpha). Pure bookkeeping: compiled out of the
+// shipped modules, and the bitstream does not depend on it. Field names in order: tiny_stats_names() (comma-separated).
+#ifdef TINY_STATS
+#define TS_FIELDS X(bytes) X(qidx) X(photo) X(gphoto) X(lowcol) X(ncolours) X(ief) X(txsel) X(lf0) X(lf1) \
+  X(cdef_y_pri) X(cdef_y_sec) X(cdef_uv_pri) X(cdef_uv_sec) X(blk4) X(blk8) X(blk16) X(blk32) X(blk64) X(skip) \
+  X(pal_y) X(pal_uv) X(cfl) X(uv_dir) X(uv_dc) X(uv_smooth) X(uv_paeth) X(y_dc) X(y_dir) X(y_smooth) X(y_paeth) X(angle_delta) \
+  X(uv_angle_delta) X(tx4split) X(tx_dct) X(tx_adst_dct) X(tx_dct_adst) X(tx_adst_adst) X(tx_idtx) X(tx_other) X(nz_y) X(nz_uv)
+#define X(n) TS_##n,
+enum { TS_FIELDS TS_N };
+#undef X
+#define X(n) #n ","
+static const char ts_names[] = TS_FIELDS;
+#undef X
+static int tiny_st[2][TS_N];
+int *tiny_stats(void) { return &tiny_st[0][0]; }
+int tiny_stats_count(void) { return TS_N; }
+const char *tiny_stats_names(void) { return ts_names; }
+void tiny_stats_reset(void) { memset(tiny_st, 0, sizeof tiny_st); }
+static void ts_tx(int *s, int t) { s[t == TX_DCT ? TS_tx_dct : t == TX_ADST_DCT ? TS_tx_adst_dct : t == TX_DCT_ADST ? TS_tx_dct_adst : t == TX_ADST_ADST ? TS_tx_adst_adst : t == TX_IDTX ? TS_tx_idtx : TS_tx_other]++; }
+static void ts_block(const blk_t *b, int lvl) {
+  int *s = tiny_st[E.mono];
+  s[TS_blk4 + lvl]++; s[TS_skip] += b->skip; s[TS_pal_y] += b->pn[0] > 0; s[TS_pal_uv] += b->pn[1] > 0;
+  s[TS_y_dc] += b->ymode == DC_PRED; s[TS_y_dir] += is_directional(b->ymode); s[TS_y_paeth] += b->ymode == PAETH_PRED;
+  s[TS_y_smooth] += b->ymode >= SMOOTH_PRED && b->ymode <= SMOOTH_H_PRED; s[TS_angle_delta] += is_directional(b->ymode) && b->ad;
+  if (!E.mono) {
+    s[TS_cfl] += b->uvmode == UV_CFL; s[TS_uv_dc] += b->uvmode == DC_PRED; s[TS_uv_dir] += is_directional(b->uvmode);
+    s[TS_uv_smooth] += b->uvmode >= SMOOTH_PRED && b->uvmode <= SMOOTH_H_PRED; s[TS_uv_paeth] += b->uvmode == PAETH_PRED;
+    s[TS_uv_angle_delta] += is_directional(b->uvmode) && b->uad;
+  }
+  s[TS_tx4split] += b->txsp;
+  if (b->skip) return;
+  if (b->txsp) { for (int i = 0; i < 4; i++) if (b->eob4[i] > 0) { ts_tx(s, b->tt4[i]); s[TS_nz_y]++; } }
+  else if (b->eob[0] > 0) { ts_tx(s, b->txtype); s[TS_nz_y]++; }
+  if (!E.mono) for (int p = 1; p < 3; p++) {
+    if (lvl == 4) { for (int i = 0; i < 4; i++) s[TS_nz_uv] += b->eob64[p - 1][i] > 0; }
+    else s[TS_nz_uv] += b->eob[p] > 0;
+  }
+}
+#endif
+
 // ================================================================ write pass
 static uint8_t w_skip[MI][MI], w_ymode[MI][MI], w_tx[MI][MI];
 static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
@@ -2295,6 +2352,9 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   } else {
     for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
   }
+#ifdef TINY_STATS
+  ts_block(b, lvl);
+#endif
   for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
 }
 
@@ -2338,6 +2398,9 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;
+#ifdef TINY_STATS
+  memset(tiny_st[alpha], 0, sizeof tiny_st[alpha]);
+#endif
   int nu = 0;
   if (!alpha && (P.photo || g_ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
@@ -2360,6 +2423,9 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
         gphoto = soft > (long)(g_gsoft * 2 * FW * (FH - 1));
       }
     }
+#ifdef TINY_STATS
+    tiny_st[0][TS_gphoto] = gphoto; tiny_st[0][TS_ncolours] = nu;
+#endif
     if (P.photo) {
       g_photo = nu > P.photo || gphoto;
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
@@ -2369,7 +2435,12 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   g_txsel = !E.lossless && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
   g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
   seq_header(&o, FW, FH, alpha);
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = g_photo ? P.plf : P.lf, .lf1 = g_photo ? P.plf : P.lf, .cdef_y_pri = g_photo ? P.pyp : P.cdef_ypri, .cdef_y_sec = g_photo ? P.pys : P.cdef_ysec, .cdef_uv_pri = g_photo ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = g_photo ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = PH(PH_LF) ? P.plf : P.lf, .lf1 = PH(PH_LF) ? P.plf : P.lf, .cdef_y_pri = PH(PH_CDEF) ? P.pyp : P.cdef_ypri, .cdef_y_sec = PH(PH_CDEF) ? P.pys : P.cdef_ysec, .cdef_uv_pri = PH(PH_CDEF) ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = PH(PH_CDEF) ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};
+#ifdef TINY_STATS
+  { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
+    int w = E.qidx > 0, wc = w && !alpha;   // the loop filter / CDEF levels the frame header actually carries
+    st[TS_lf0] = w * f.lf0; st[TS_lf1] = w * f.lf1; st[TS_cdef_y_pri] = w * f.cdef_y_pri; st[TS_cdef_y_sec] = w * f.cdef_y_sec; st[TS_cdef_uv_pri] = wc * f.cdef_uv_pri; st[TS_cdef_uv_sec] = wc * f.cdef_uv_sec; }
+#endif
   bitw_t b = {0};
   frame_header(&b, &f, alpha);
   bits_align(&b);
@@ -2388,6 +2459,9 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   for (size_t i = 0; i < tn; i++) bput(&b.b, tile[i]);
   obu(&o, 6, b.b.buf, b.b.n);
   free(b.b.buf); free(tile); free(rc.pre);
+#ifdef TINY_STATS
+  tiny_st[alpha][TS_bytes] = (int)o.n;
+#endif
   *out = o.buf;
   return (long)o.n;
 }

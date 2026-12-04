@@ -48,9 +48,22 @@ static int g_t64 = 0;     // experimental 64x64 luma transform (off: streams are
 static float g_a64 = 0, g_a32 = 0, g_f5 = 0.5f;
 static float g_f64 = 0.25f;
 static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa, rq; int rqe, rqz; } P = {0.06f, 0.55f, 0.0f, 0, 12, 3, 6, 2, 2, 0, 3, 8, 16, 4, 0, 0, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0, 0, 0.8f, 8, 2};
+// Per-tool photo-mode switches. Shipped builds: every tool follows g_photo. Stats builds (TINY_STATS, bench/logrun.py):
+// ph_lf / ph_cdef / ph_pal / ph_part / ph_xm = 0 or 1 force that tool's map / photo behaviour, -1 (default) follows g_photo.
+enum { PH_LF, PH_CDEF, PH_PAL, PH_PART, PH_XM, PH_N };
+#ifdef TINY_STATS
+static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
+#define PH(i) (g_ph[i] < 0 ? g_photo : g_ph[i])
+#else
+#define PH(i) g_photo
+#endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+#ifdef TINY_STATS
+  else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
+  else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
+#endif
 #ifdef TINY_DEV
   else if (!strcmp(name, "slog")) g_slog = (int)v;
   else if (!strcmp(name, "uvlog")) g_uvlog = (int)v;

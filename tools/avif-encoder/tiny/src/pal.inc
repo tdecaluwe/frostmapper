@@ -167,7 +167,7 @@ static int16_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
-  if (g_photo) return 0;
+  if (PH(PH_PAL)) return 0;
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {

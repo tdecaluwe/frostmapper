@@ -528,7 +528,7 @@ static float eval_leaf(int x, int y, int lvl) {
     if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
     else {                                                     // extra candidates: forced modes the SAD ranking left out
       bi = -1;
-      for (int i = pick; i < nc; i++) if (n >= P.xn && ((g_photo ? P.pxs : P.xm) >> cand[i].mode & 1)) { bi = i; break; }
+      for (int i = pick; i < nc; i++) if (n >= P.xn && ((PH(PH_XM) ? P.pxs : P.xm) >> cand[i].mode & 1)) { bi = i; break; }
       if (bi < 0) break;
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }

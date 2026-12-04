@@ -5,8 +5,19 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
-CACHE = os.path.join(ROOT, '.cache', 'avif-tiles')
-RGBA_CACHE = os.path.join(ROOT, '.cache', 'avif-tiles-rgba')
+def _cache_root():
+  """The .cache directory holding avif-tiles: $AVIF_CACHE_DIR, else the repo's own, else (in a worktree under
+  .claude/worktrees) the nearest parent checkout that has one."""
+  if os.environ.get('AVIF_CACHE_DIR'): return os.environ['AVIF_CACHE_DIR']
+  d = ROOT
+  while True:
+    if os.path.exists(os.path.join(d, '.cache', 'avif-tiles', 'manifest.json')): return os.path.join(d, '.cache')
+    up = os.path.dirname(d)
+    if up == d: return os.path.join(ROOT, '.cache')
+    d = up
+CACHE_ROOT = _cache_root()
+CACHE = os.path.join(CACHE_ROOT, 'avif-tiles')
+RGBA_CACHE = os.path.join(CACHE_ROOT, 'avif-tiles-rgba')
 RESULTS = os.path.join(HERE, '..', 'results')
 # Native build of the same libaom + fmavif.c that goes into the wasm module.
 NATIVE_CLI = os.environ.get('FMAVIF_CLI', '/opt/build/sys/fmavif-cli-native')
