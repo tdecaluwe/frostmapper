@@ -34,11 +34,12 @@
 </style>
 <main>
   <h1>AVIF tile encoder benchmark</h1>
-  <p class="lead">Encodes real map tiles in a Web Worker with libaom (speed 7, as shipped) and the three tiny tiers, timed interleaved per tile
+  <p class="lead">Encodes real map tiles (base maps, other map styles, slope and relief layers, aerial imagery as a tie-breaker) in a Web Worker with libaom (speed 7; the reference, unstripped build) and the three tiny tiers, timed interleaved per tile
     (best of N rounds, rotating order). Every AVIF is decoded with <em>this browser's</em> decoder and scored with the same metrics as
     <code>bench/metrics.py</code>. <span id="src">Tiles are fetched live from the providers.</span> Results update after every tile.</p>
   <div class="controls">
-    <label>Tiles<select id="n"><option value="48">48 (quick)</option><option value="160">160</option><option value="520" selected>520 (all)</option></select></label>
+    <label>Layers<select id="set"><option value="base">4 base maps</option><option value="carto" selected>all cartography (17 layers)</option><option value="all">cartography + aerial (19)</option></select></label>
+    <label>Tiles<select id="n"><option value="0.1">10% (quick)</option><option value="0.3">30%</option><option value="1" selected>all</option></select></label>
     <label>Rounds<input id="rounds" type="number" min="1" max="9" value="3" style="width:64px"></label>
     <label>Qualities<input id="qs" value="65,75,85" style="width:110px"></label>
     <span id="encs"></span>
@@ -68,7 +69,26 @@ const URLS = {
   swisstopo: (z, x, y) => `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/${z}/${x}/${y}.jpeg`,
   ign: (z, x, y) => `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}&FORMAT=image/png`,
 }
-const PROVIDERS = ['kartverket', 'swisstopo', 'ign', 'otm']
+const geopf = (layer, style, fmt) => (z, x, y) => `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=${style}&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}&FORMAT=${fmt}`
+const ch = (layer, ext) => (z, x, y) => `https://wmts.geo.admin.ch/1.0.0/${layer}/default/current/3857/${z}/${x}/${y}.${ext}`
+const kv = layer => (z, x, y) => `https://cache.kartverket.no/v1/wmts/1.0.0/${layer}/default/webmercator/${z}/${y}/${x}.png`
+Object.assign(URLS, {
+  'ign-scan25': (z, x, y) => geopf('GEOGRAPHICALGRIDSYSTEMS.MAPS.SCAN25TOUR', 'normal', 'image/jpeg')(z, x, y).replace('data.geopf.fr/wmts?', 'data.geopf.fr/private/wmts?apikey=ign_scan_ws&'),
+  'ign-slopes': geopf('GEOGRAPHICALGRIDSYSTEMS.SLOPES.MOUNTAIN', 'normal', 'image/png'), 'ign-shade': geopf('ELEVATION.ELEVATIONGRIDCOVERAGE.SHADOW', 'estompage_grayscale', 'image/png'),
+  'ign-ortho': geopf('ORTHOIMAGERY.ORTHOPHOTOS', 'normal', 'image/jpeg'), 'kv-grey': kv('topograatone'), 'kv-raster': kv('toporaster'),
+  'nve-steep': (z, x, y) => `https://gis3.nve.no/arcgis/rest/services/wmts/Bratthet_2024/MapServer/tile/${z}/${y}/${x}`,
+  'ch-grey': ch('ch.swisstopo.pixelkarte-grau', 'jpeg'), 'ch-winter': ch('ch.swisstopo.pixelkarte-farbe-winter', 'jpeg'), 'ch-aerial': ch('ch.swisstopo.swissimage', 'jpeg'),
+  'ch-slope30': ch('ch.swisstopo.hangneigung-ueber_30', 'png'), 'ch-relief': ch('ch.swisstopo.swissalti3d-reliefschattierung', 'png'),
+  ngi: (z, x, y) => `https://cartoweb.wmts.ngi.be/1.0.0/topo/default/3857/${z}/${y}/${x}.png`,
+  bas: (z, x, y) => `https://tiles.arcgis.com/tiles/tPxy1hrFDhJfZ0Mf/arcgis/rest/services/Antarctica_and_the_Southern_Ocean/MapServer/tile/${z}/${y}/${x}`,
+  // 'steep-app' (the app's steepness layer rendered from Mapterhorn elevation) exists only in the bundled build
+})
+const BASE = ['kartverket', 'swisstopo', 'ign', 'otm']
+const CARTO_MORE = ['ign-scan25', 'kv-grey', 'kv-raster', 'ch-grey', 'ch-winter', 'ngi', 'bas', 'ign-slopes', 'nve-steep', 'ch-slope30', 'steep-app', 'ign-shade', 'ch-relief']
+const AERIAL = ['ign-ortho', 'ch-aerial']
+const SETS = {base: BASE, carto: [...BASE, ...CARTO_MORE], all: [...BASE, ...CARTO_MORE, ...AERIAL]}
+const kind = p => AERIAL.includes(p) ? 'aerial' : 'carto'
+let PROVIDERS = SETS.base
 const METRICS = [['psnr', 'PSNR', 2, 1], ['ssim', 'SSIM', 4, 1], ['de_p99', 'ΔE p99', 2, -1], ['line_de', 'line ΔE', 2, -1], ['edge_ret', 'edge ret.', 3, 1],
   ['ringing', 'ringing', 3, -1], ['stray', 'stray %', 3, -1], ['text_ssim', 'text SSIM', 4, 1], ['glyph_flip', 'glyph flip %', 2, -1]]
 const NOREF = [['sharpness', 'sharpness (Laplacian var.)', 0], ['acutance', 'edge acutance', 1], ['blockiness', 'blockiness (4-px grid)', 3], ['colours', 'distinct colours', 0]]
@@ -129,6 +149,19 @@ function summarise(prov) {
 function render() {
   const {names} = state
   let html = ''
+  // overview: one row per layer, then the mean per class (cartography decides; aerial imagery is a tie-breaker)
+  const S = Object.fromEntries(PROVIDERS.map(p => [p, summarise(p)]).filter(([, s]) => s && s.n))
+  if (Object.keys(S).length) {
+    html += `<h2>Overview <span class="note">size at equal PSNR vs ${names[0]} · median ms at q75</span></h2><div class="scroll"><table><tr><th>layer</th><th>class</th><th>tiles</th>${names.map(n => `<th>${n}</th>`).join('')}</tr>`
+    const agg = {}
+    for (const [p, s] of Object.entries(S)) {
+      html += `<tr><td>${p}</td><td>${kind(p)}</td><td>${s.n}</td>${names.map((n, i) => `<td class="${i && s.rows[n].sizeVs < -.5 ? 'better' : i && s.rows[n].sizeVs > .5 ? 'worse' : ''}">${i ? (s.rows[n].sizeVs >= 0 ? '+' : '') + s.rows[n].sizeVs.toFixed(1) + '% · ' : ''}${s.rows[n].msMed.toFixed(0)} ms</td>`).join('')}</tr>`
+      for (const n of names) { const a = (agg[kind(p)] ??= {})[n] ??= []; a.push([s.rows[n].sizeVs, s.rows[n].msMed / s.rows[names[0]].msMed]) }
+    }
+    for (const [k, A] of Object.entries(agg))
+      html += `<tr class="ref"><td>mean</td><td>${k}</td><td>${A[names[0]].length} layers</td>${names.map((n, i) => `<td>${i ? (mean(A[n].map(v => v[0])) >= 0 ? '+' : '') + mean(A[n].map(v => v[0])).toFixed(1) + '% · ' : ''}${mean(A[n].map(v => v[1])).toFixed(2)}x</td>`).join('')}</tr>`
+    html += '</table></div>'
+  }
   for (const prov of PROVIDERS) {
     const s = summarise(prov), fails = state.fetchFail[prov] || 0
     html += `<h2>${prov} <span class="note">${s ? s.n : 0} tiles scored${fails ? `, ${fails} could not be fetched` : ''}</span></h2>`
@@ -158,7 +191,8 @@ async function run() {
   stopFlag = false; $('start').disabled = true; $('stop').disabled = false; $('export').disabled = false
   const sel = [...document.querySelectorAll('#encs input')].filter(c => c.checked).map(c => ENCODERS[+c.dataset.i])
   const qs = $('qs').value.split(',').map(Number).filter(q => q > 0 && q <= 100).sort((a, b) => a - b), rounds = Math.max(1, +$('rounds').value || 1)
-  const list = tilesList.slice(0, +$('n').value)
+  PROVIDERS = SETS[$('set').value].filter(p => BUNDLED || URLS[p])
+  const inSet = tilesList.filter(t => PROVIDERS.includes(t[0])), list = inSet.slice(0, Math.max(PROVIDERS.length, Math.round(inSet.length * +$('n').value)))
   state = {names: sel.map(e => e.name), qs, rounds, tiles: [], fetchFail: {}, started: new Date().toISOString(), ua: navigator.userAgent, cores: navigator.hardwareConcurrency}
   $('status').textContent = 'Loading encoders…'
   const enc = rpc(new Worker('encode-worker.js', {type: 'module'})), score = rpc(new Worker('score-worker.js', {type: 'module'}))
@@ -173,7 +207,7 @@ async function run() {
       else {
         const r = await fetch(URLS[provider](z, x, y), {mode: 'cors', credentials: 'omit'})
         if (!r.ok) throw new Error('HTTP ' + r.status)
-        bytes = await r.arrayBuffer(); mime = r.headers.get('content-type') || (provider === 'swisstopo' ? 'image/jpeg' : 'image/png')
+        bytes = await r.arrayBuffer(); const h = new Uint8Array(bytes, 0, 4); mime = h[0] === 0x89 && h[1] === 0x50 ? 'image/png' : h[0] === 0xff && h[1] === 0xd8 ? 'image/jpeg' : r.headers.get('content-type')   // some servers say octet-stream
       }
       const d = await score({type: 'decode', bytes, mime})
       if (d.error) throw new Error(d.error)

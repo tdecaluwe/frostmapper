@@ -11,7 +11,10 @@ import numpy as np
 import common as C, metrics as M
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WASM = {'libaom': os.environ.get('LIBAOM_WASM', os.path.join(HERE, '..', 'dist', 'fmavif.wasm')), 'tiny': os.environ.get('TINY_WASM', os.path.join(HERE, '..', 'dist', 'tiny.wasm')), 'tiny-bal': os.path.join(HERE, '..', 'dist', 'tiny-bal.wasm'), 'tiny-fast': os.path.join(HERE, '..', 'dist', 'tiny-fast.wasm')}
+# libaom is the reference only (it will not ship): the unstripped build, which has every code path (the lean dist module traps
+# outside the shipped presets, e.g. at q55)
+LIBAOM_FULL = '/opt/build/fmavif-full.wasm'
+WASM = {'libaom': os.environ.get('LIBAOM_WASM', LIBAOM_FULL if os.path.exists(LIBAOM_FULL) else os.path.join(HERE, '..', 'dist', 'fmavif.wasm')), 'tiny': os.environ.get('TINY_WASM', os.path.join(HERE, '..', 'dist', 'tiny.wasm')), 'tiny-bal': os.path.join(HERE, '..', 'dist', 'tiny-bal.wasm'), 'tiny-fast': os.path.join(HERE, '..', 'dist', 'tiny-fast.wasm')}
 KEYS = ['psnr', 'ssim', 'de_mean', 'de_p99', 'line_de', 'edge_ret', 'ringing', 'stray', 'text_ssim', 'glyph_flip']
 
 

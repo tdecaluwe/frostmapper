@@ -4,10 +4,10 @@ fetch from the tile servers, e.g. a sandboxed artifact page.
 
     python3 make_bundle.py OUTDIR
 
-Tiles come from the local tile cache (.cache/avif-tiles, see ../fetch_tiles.py), one tiles-<provider>.json per
+Tiles come from the local tile cache (.cache/avif-tiles, see ../fetch_tiles.py and ../fetch_more.py), one tiles-<provider>.json per
 provider ({"z/x/y": [mime, base64]}). The page switches to bundled tiles when it sees <meta name="wasm-dir">.
 """
-import base64, json, os, re, shutil, sys
+import base64, itertools, json, os, re, shutil, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 import common as C
@@ -20,10 +20,28 @@ page = page.replace('</html>', '').replace('<title>', '<meta name="wasm-dir" con
 open(os.path.join(out, 'index.html'), 'w').write(page)
 w = open(os.path.join(HERE, 'encode-worker.js')).read().replace("'../../src/fmavif.js'", "'./fmavif.js'")
 open(os.path.join(out, 'encode-worker.js'), 'w').write(w)
+def tile_list():
+  per = []
+  for prov in C.PROVIDERS + C.CARTO_MORE + C.AERIAL:
+    m = sorted(C.manifest(prov), key=lambda t: (t['terrain'], t['z'], t['x'], t['y']))
+    by = {}
+    for t in m: by.setdefault(t['terrain'], []).append(t)
+    seq = [t for grp in itertools.zip_longest(*by.values()) for t in grp if t]      # terrains interleaved
+    per.append([[t['provider'], t['terrain'], t['z'], t['x'], t['y'], t['bytes']] for t in seq])
+  n = max(map(len, per)); out = []
+  for i in range(n):                                                                    # layers interleaved, by fraction done
+    for L in per:
+      k = int(i * len(L) / n)
+      if int((i - 1) * len(L) / n) != k or i == 0: out.append(L[k]) if k < len(L) else None
+  return out
+json.dump(tile_list(), open(os.path.join(HERE, 'tiles.json'), 'w'), separators=(',', ':'))
 for f in ('score-worker.js', 'metrics.js', 'tiles.json'): shutil.copy(os.path.join(HERE, f), out)
 shutil.copy(os.path.join(HERE, '..', '..', 'src', 'fmavif.js'), out)
-for f in ('fmavif.wasm', 'tiny.wasm', 'tiny-bal.wasm', 'tiny-fast.wasm'): shutil.copy(os.path.join(HERE, '..', '..', 'dist', f), os.path.join(out, 'wasm'))
-for prov in C.PROVIDERS:
+for f in ('tiny.wasm', 'tiny-bal.wasm', 'tiny-fast.wasm'): shutil.copy(os.path.join(HERE, '..', '..', 'dist', f), os.path.join(out, 'wasm'))
+# libaom is the reference only: the unstripped build (LIBAOM_WASM, default the build.sh output) runs every quality
+full = os.environ.get('LIBAOM_WASM', '/opt/build/fmavif-full.wasm')
+shutil.copy(full if os.path.exists(full) else os.path.join(HERE, '..', '..', 'dist', 'fmavif.wasm'), os.path.join(out, 'wasm', 'fmavif.wasm'))
+for prov in C.PROVIDERS + C.CARTO_MORE + C.AERIAL:
   b = {}
   for t in C.manifest(prov):
     data = open(os.path.join(C.CACHE, t['file']), 'rb').read()
