@@ -7,7 +7,6 @@
 #define av1_idct8 t_idct8
 #define av1_idct16 t_idct16
 #define av1_idct32 t_idct32
-#define av1_idct64 t_idct64
 #define av1_iadst4 t_iadst4
 #define av1_iadst8 t_iadst8
 #define av1_iadst16 t_iadst16

@@ -57,7 +57,7 @@ static void write_golomb(sink_t *k, int level) {
 static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                        int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
-  int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;      // 64-point transforms code only their 32x32 low-frequency corner
+  int n = 1 << lg;
   CoefCtx *cc = &E.cc;
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
@@ -85,14 +85,14 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
     S(k, cc->eob_extra[txs][pt][pt_tok - 3], (extra >> sh) & 1, 2);
     for (int i = 1; i < nb; i++) BIT(k, (extra >> (nb - 1 - i)) & 1);
   }
-  const uint16_t *scan = scan_tab[te];
-  const int8_t *nzo = nzoff_tab[te];
+  const uint16_t *scan = scan_tab[t];
+  const int8_t *nzo = nzoff_tab[t];
   int S_ = n + 4;
   uint8_t lv[36 * 36], l3[36 * 36];
   memset(lv, 0, (size_t)S_ * (n + 4)); memset(l3, 0, (size_t)S_ * (n + 4));
-  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lge) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
+  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lg) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
   for (int c = eob - 1; c >= 0; c--) {
-    int pos = scan[c], row = pos & (n - 1), col = pos >> lge, level = abs(lev[pos]);
+    int pos = scan[c], row = pos & (n - 1), col = pos >> lg, level = abs(lev[pos]);
     int *dummy = 0; (void)dummy;
     const uint8_t *q = lv + col * S_ + row;
     if (c == eob - 1) {
@@ -112,7 +112,7 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
       int mag = q[1] + q[S_] + q[S_ + 1];
       mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
       int ctx = pos == 0 ? mag : (row < 2 && col < 2) ? mag + 7 : mag + 14;
-      cdf_t *cdf = cc->br[txs > 3 ? 3 : txs][pt][ctx];   // libaom: AOMMIN(txs_ctx, TX_32X32)
+      cdf_t *cdf = cc->br[txs][pt][ctx];
       int base_range = level - 3;
       for (int idx = 0; idx < 12; idx += 3) {
         int kk = base_range - idx; if (kk > 3) kk = 3;
@@ -169,14 +169,14 @@ static int txb_head(int plane, int lg, int txtype, int ymode, int skip_ctx) {
 static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                          int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
-  int lge = lg > 5 ? 5 : lg, te = lge - 2, n = 1 << lge;
+  int n = 1 << lg;
   CoefCtx *cc = &E.cc;
   WK(txb_cost, 1); WK(txb_coef, eob);
   if (eob == 0) { k->cost += sym_cost(cc->txb_skip[txs][skip_ctx], 1); return 0; }
   int cost = txb_head(plane, lg, txtype, ymode, skip_ctx) + eob_cost(lg, pt, eob);
-  const uint16_t *scan = scan_tab[te], *ixt = cp_ix[te];
-  const int8_t *nzt = cp_nz[te];
-  const uint8_t *brt = cp_br[te];
+  const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
+  const int8_t *nzt = cp_nz[t];
+  const uint8_t *brt = cp_br[t];
   int S_ = n + 4;
   // Every context neighbour of a coefficient (right / below) comes later in the scan (checked for all four scans), so the level array
   // is filled on the fly while walking the scan backwards: only the non-zero levels are written.
