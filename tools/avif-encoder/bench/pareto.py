@@ -12,7 +12,7 @@ import common as C, metrics as M
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WASM = {'libaom': os.environ.get('LIBAOM_WASM', os.path.join(HERE, '..', 'dist', 'fmavif.wasm')), 'tiny': os.environ.get('TINY_WASM', os.path.join(HERE, '..', 'dist', 'tiny.wasm'))}
-KEYS = ['psnr', 'ssim', 'de_mean', 'de_p99', 'line_de', 'edge_ret', 'ringing', 'stray']
+KEYS = ['psnr', 'ssim', 'de_mean', 'de_p99', 'line_de', 'edge_ret', 'ringing', 'stray', 'text_ssim', 'glyph_flip']
 
 
 def encode_all(wasm, q, tiles, d):

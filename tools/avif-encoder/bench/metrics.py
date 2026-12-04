@@ -111,6 +111,18 @@ def evaluate(orig_rgba, out_rgba):
   near = dilate(edge, 3) & flat
   res['ringing'] = float((sd - so)[near].mean()) if near.any() else 0.0
   res['stray'] = float(100 * np.mean(sd[flat] > 4)) if flat.any() else 0.0
+  # text readability: regions with dense small high-contrast strokes (labels, contour numbers, road names)
+  edge_d = box(edge.astype(float), 9)
+  txt = dilate(edge, 2) & (edge_d > 0.12)
+  if txt.sum() > 50:
+    ssim_map = lambda a, b, k=5: (lambda ma, mb, va, vb, cov: ((2 * ma * mb + 6.5) * (2 * cov + 58.5)) / ((ma ** 2 + mb ** 2 + 6.5) * (va + vb + 58.5)))(box(a, k), box(b, k), box(a * a, k) - box(a, k) ** 2, box(b * b, k) - box(b, k) ** 2, box(a * b, k) - box(a, k) * box(b, k))
+    res['text_ssim'] = float(ssim_map(lo, ld)[txt].mean())
+    bo, bd = lo < box(lo, 9) - 12, ld < box(lo, 9) - 12     # dark strokes, same threshold surface for both
+    bo2, bd2 = lo > box(lo, 9) + 12, ld > box(lo, 9) + 12
+    res['glyph_flip'] = float(100 * np.mean(((bo != bd) | (bo2 != bd2))[txt]))
+    res['text_frac'] = float(100 * txt.mean())
+  else:
+    res['text_ssim'], res['glyph_flip'], res['text_frac'] = 1.0, 0.0, 0.0
   return res
 
 
