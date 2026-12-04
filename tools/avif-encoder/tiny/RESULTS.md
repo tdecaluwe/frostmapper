@@ -77,3 +77,16 @@ Node/V8 wasm, decoded with libavif, 12 stratified tiles per provider, PSNR cappe
 * `dist/tiny-fast.wasm` (`-DTINY_FAST`): stops splitting blocks that are already good enough; same time as libaom wasm on the map layers, 1-7% larger than the best tier.
 * swisstopo (photo tiles, detected by colour count; deblocking on, CDEF off): 1.4-1.5x faster than libaom wasm, about 5% larger at equal PSNR. ADST (mode default, ~0.5%) and an all-types search (-0.3%) do not explain the gap; libaom's shipped preset gives byte-identical files with rect/AB/1-to-4 partitions and rect transforms disabled, so those are not the cause either.
 * Sub-20 ms per tile is not reached by either tier.
+
+## libaom speed presets vs tiny tiers
+
+Size at equal PSNR relative to libaom speed 7 q75 (the shipped preset), and wasm median ms. libaom speeds other than 7 are
+measured natively and scaled by the per-provider wasm/native ratio at speed 7. **bold** = on the Pareto frontier (no other point
+is both smaller and faster).
+
+| provider | libaom s5 | libaom s6 | libaom s7 | libaom s8 | libaom s9 | tiny | tiny-bal | tiny-fast |
+|---|---|---|---|---|---|---|---|---|
+| kartverket | **-9.5% / 335** | -4.3% / 124 | +0.0% / 50 | +46.3% / 34 | +125.2% / 21 | **-6.5% / 61** | **-4.4% / 34** | **-2.8% / 17** |
+| swisstopo | **-7.7% / 427** | **-5.5% / 189** | **-0.0% / 84** | **+0.4% / 68** | +17.8% / 83 | **+1.6% / 50** | +1.9% / 34 | **+1.9% / 34** |
+| ign | **-11.7% / 326** | **-6.0% / 139** | -0.0% / 48 | +23.5% / 28 | +92.3% / 20 | **-0.9% / 34** | **+5.5% / 21** | **+9.1% / 14** |
+| otm | **-5.6% / 285** | -0.9% / 141 | +0.0% / 62 | +25.7% / 42 | +53.2% / 43 | **-2.5% / 46** | **-1.8% / 32** | **-1.1% / 25** |
