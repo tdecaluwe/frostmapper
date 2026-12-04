@@ -174,6 +174,7 @@ def main():
   ap.add_argument('--no-wait', action='store_true', help='do not wait for other benchmarks')
   ap.add_argument('--poll', type=int, default=180)
   ap.add_argument('--follow', action='store_true', help='stream: keep waiting for fetched tiles until the plan is done')
+  ap.add_argument('--subsets', help="stream: only tiles of these subset sets, ';'-separated (e.g. 'a,b;a,b,c'); lets two runners split the stream without taking the same tiles")
   a = ap.parse_args()
   qs = [int(x) for x in a.qs.split(',')]
   log = lambda *m: print(time.strftime('%H:%M:%S'), *m, file=sys.stderr, flush=True)
@@ -332,7 +333,7 @@ def main():
       i = 0
       while True:
         # only tiles whose every phase is in --phases (the bytes are deleted afterwards, so a tile is never half-done)
-        ok_sets = [s for s in ('a', 'a,b', 'a,b,c') if set(s.split(',')) <= set(phases or 'abc')]
+        ok_sets = [s for s in ('a', 'a,b', 'a,b,c') if set(s.split(',')) <= set(phases or 'abc') and (not a.subsets or s in a.subsets.split(';'))]
         rows = db.execute("SELECT key, tile_id, subsets, block FROM plan WHERE status='fetched' AND subsets IN (%s) ORDER BY seq LIMIT 50" % ','.join('?' * len(ok_sets)), ok_sets).fetchall()
         if not rows:
           left = db.execute("SELECT COUNT(*) FROM plan WHERE status IN ('planned', 'fetching') AND subsets IN (%s)" % ','.join('?' * len(ok_sets)), ok_sets).fetchone()[0]
