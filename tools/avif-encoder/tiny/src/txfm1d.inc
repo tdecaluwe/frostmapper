@@ -1,12 +1,13 @@
 // Inverse 1-D transforms, verbatim from libaom 3.15.3 av1/common/av1_inv_txfm1d.c (BSD-2-Clause).
-// Extracted by gen/; kept bit-exact because the decoder defines the reconstruction.
+// Extracted by gen/; kept bit-exact because the decoder defines the reconstruction. Local changes: cospi/sinpi come from
+// txfm_shim.h, the size and stage counters are int, and TINY_TXFM_V4 guards keep the 64-bit-intermediate transforms out of the 4-lane pass (txfm4.inc).
 void av1_idct4(const int32_t *input, int32_t *output, int8_t cos_bit,
                const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 4;
+  const int size = 4;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[4];
 
@@ -44,10 +45,10 @@ void av1_idct4(const int32_t *input, int32_t *output, int8_t cos_bit,
 void av1_idct8(const int32_t *input, int32_t *output, int8_t cos_bit,
                const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 8;
+  const int size = 8;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[8];
 
@@ -125,10 +126,10 @@ void av1_idct8(const int32_t *input, int32_t *output, int8_t cos_bit,
 void av1_idct16(const int32_t *input, int32_t *output, int8_t cos_bit,
                 const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 16;
+  const int size = 16;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[16];
 
@@ -290,10 +291,10 @@ void av1_idct16(const int32_t *input, int32_t *output, int8_t cos_bit,
 void av1_idct32(const int32_t *input, int32_t *output, int8_t cos_bit,
                 const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 32;
+  const int size = 32;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[32];
 
@@ -640,6 +641,7 @@ void av1_idct32(const int32_t *input, int32_t *output, int8_t cos_bit,
   bf1[31] = clamp_value(bf0[0] - bf0[31], stage_range[stage]);
 }
 
+#ifndef TINY_TXFM_V4   // 64-bit intermediates: the 4-lane pass runs it per lane (v_iadst4)
 void av1_iadst4(const int32_t *input, int32_t *output, int8_t cos_bit,
                 const int8_t *stage_range) {
   int bit = cos_bit;
@@ -697,13 +699,14 @@ void av1_iadst4(const int32_t *input, int32_t *output, int8_t cos_bit,
   output[3] = round_shift(x3, bit);
 }
 
+#endif
 void av1_iadst8(const int32_t *input, int32_t *output, int8_t cos_bit,
                 const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 8;
+  const int size = 8;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[8];
 
@@ -808,10 +811,10 @@ void av1_iadst8(const int32_t *input, int32_t *output, int8_t cos_bit,
 void av1_iadst16(const int32_t *input, int32_t *output, int8_t cos_bit,
                  const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 16;
+  const int size = 16;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[16];
 
@@ -1013,6 +1016,7 @@ void av1_iadst16(const int32_t *input, int32_t *output, int8_t cos_bit,
   bf1[15] = -bf0[1];
 }
 
+#ifndef TINY_TXFM_V4   // the 4-lane pass (txfm4.inc) stops here: identity transforms and the 64-point DCT stay scalar
 void av1_iidentity4_c(const int32_t *input, int32_t *output, int8_t cos_bit,
                       const int8_t *stage_range) {
   (void)cos_bit;
@@ -1049,10 +1053,10 @@ void av1_iidentity32_c(const int32_t *input, int32_t *output, int8_t cos_bit,
 void av1_idct64(const int32_t *input, int32_t *output, int8_t cos_bit,
                 const int8_t *stage_range) {
   assert(output != input);
-  const int32_t size = 64;
+  const int size = 64;
   const int32_t *cospi = cospi_tab;
 
-  int32_t stage = 0;
+  int stage = 0;
   int32_t *bf0, *bf1;
   int32_t step[64];
 
@@ -1826,3 +1830,5 @@ void av1_idct64(const int32_t *input, int32_t *output, int8_t cos_bit,
   bf1[62] = clamp_value(bf0[1] - bf0[62], stage_range[stage]);
   bf1[63] = clamp_value(bf0[0] - bf0[63], stage_range[stage]);
 }
+
+#endif
