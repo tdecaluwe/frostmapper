@@ -77,3 +77,16 @@ Node/V8 wasm, decoded with libavif, 12 stratified tiles per provider, PSNR cappe
 * `dist/tiny-bal.wasm` (effort 1): one SAD-ranked mode per block; stops splitting blocks that are both accurate and cheap (`spr`).
 * `dist/tiny-fast.wasm` (effort 2): looser early stop on distortion alone and no 4x4 transform split on photo tiles; the fastest tier, largest on IGN (dense text) where the skipped 16x16 -> 8x8 search matters most.
 * Photo tiles (swisstopo) are detected by distinct-colour count (> 11000): deblocking on, CDEF tuned, edge filter on. Text metrics (`text_ssim`, `glyph_flip`) and ringing are reported at libaom's q75 file size in the first table.
+
+## libaom speed presets vs tiny tiers
+
+Size at equal PSNR relative to libaom speed 7 q75 (the shipped preset), and wasm median ms. libaom speeds other than 7 are
+measured natively and scaled by the per-provider wasm/native ratio at speed 7. **bold** = on the Pareto frontier (no other point
+is both smaller and faster).
+
+| provider | libaom s5 | libaom s6 | libaom s7 | libaom s8 | libaom s9 | tiny | tiny-bal | tiny-fast |
+|---|---|---|---|---|---|---|---|---|
+| kartverket | **-9.5% / 270** | -4.3% / 100 | +0.0% / 42 | +46.3% / 23 | **+125.2% / 16** | **-7.8% / 48** | **-6.6% / 34** | **-4.7% / 21** |
+| swisstopo | **-7.7% / 391** | **-5.5% / 170** | -0.0% / 71 | +0.4% / 62 | +17.8% / 75 | **-0.6% / 65** | **+0.2% / 36** | **+1.8% / 20** |
+| ign | **-11.7% / 258** | **-6.0% / 114** | **-0.0% / 38** | +23.5% / 23 | **+92.3% / 16** | **-2.5% / 47** | **+1.5% / 32** | **+5.0% / 22** |
+| otm | **-5.6% / 288** | -0.9% / 143 | +0.0% / 58 | +25.7% / 43 | +53.2% / 41 | **-3.3% / 69** | **-2.5% / 40** | **-1.9% / 30** |
