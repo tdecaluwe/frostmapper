@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""libaom speed-preset frontier vs the tiny encoder tiers.
+
+libaom's wasm build only ships speed 7, so the other libaom speed presets are measured natively and their
+times scaled to wasm with the per-provider wasm/native ratio measured at speed 7. Sizes are compared at equal
+PSNR (log-size interpolated along each encoder's quality ladder) to libaom speed 7 at q75.
+Tiny numbers come from results/pareto.json (wasm, run bench/pareto.py first).
+
+    python3 frontier.py [--speeds 5,6,7,8,9] -> results/frontier.json, appended to tiny/RESULTS.md by pareto_report.py
+"""
+import argparse, json, os, sys
+import numpy as np
+import common as C
+
+BASE = dict(speed=7, matrix=6, subsample=0, tune_screen=1, intrabc=0, tune=0, cdef=1)  # shipped preset
+QS = [55, 65, 75, 85]
+
+
+def psnr(a, b):
+  mse = np.mean((a[..., :3].astype(float) - b[..., :3].astype(float)) ** 2)
+  return min(60.0, 10 * np.log10(255 ** 2 / max(mse, 1e-9)))
+
+
+def ladder(tiles, speed):
+  rows = {}
+  for q in QS:
+    by, ps, ms = [], [], []
+    for t in tiles:
+      rgba = C.load_rgba(t)
+      best = 1e9
+      for _ in range(3):                       # min of 3 runs: other work may share the machine
+        data, m = C.native_encode(rgba, dict(BASE, speed=speed, quality=q)); best = min(best, m)
+      by.append(len(data) / t['bytes'] * 100); ps.append(psnr(rgba, C.avifdec(data))); ms.append(best)
+    rows[q] = dict(pct=float(np.mean(by)), psnr=float(np.mean(ps)), ms=float(np.median(ms)))
+  return rows
+
+
+def size_at(rows, target):
+  """log-interpolated size % at the target PSNR along a quality ladder {q: {pct, psnr}}."""
+  pts = sorted((r['psnr'], np.log(r['pct'])) for r in rows.values())
+  x = [p for p, _ in pts]; y = [s for _, s in pts]
+  return float(np.exp(np.interp(target, x, y, left=None, right=None)))
+
+
+def main():
+  ap = argparse.ArgumentParser()
+  ap.add_argument('--speeds', default='5,6,7,8,9')
+  ap.add_argument('--providers', default='kartverket,swisstopo,ign,otm')
+  a = ap.parse_args()
+  par = json.load(open(os.path.join(C.RESULTS, 'pareto.json')))
+  out = {}
+  for prov in a.providers.split(','):
+    tiles = C.subset(C.manifest(prov), per_terrain=2)
+    P = par[prov]
+    ref = P['libaom']['75']                     # libaom wasm, speed 7, q75: the reference point
+    nat = {s: ladder(tiles, s) for s in map(int, a.speeds.split(','))}
+    scale = ref['ms_med'] / nat[7][75]['ms']    # wasm / native time ratio for libaom
+    res = {}
+    for s, rows in nat.items():
+      res[f'libaom s{s}'] = dict(size=size_at(rows, ref['psnr']) / ref['pct'] * 100 - 100, ms=rows[75]['ms'] * scale, native_ms=rows[75]['ms'])
+    for enc in ('tiny', 'tiny-fast'):
+      rows = {int(q): r for q, r in P[enc].items()}
+      res[enc] = dict(size=size_at(rows, ref['psnr']) / ref['pct'] * 100 - 100, ms=rows[75]['ms_med'])
+    # non-dominated set in (size, ms)
+    for k, v in res.items():
+      v['dominated_by'] = [o for o, w in res.items() if o != k and w['size'] <= v['size'] and w['ms'] <= v['ms'] and (w['size'] < v['size'] or w['ms'] < v['ms'])]
+    out[prov] = dict(scale=scale, points=res)
+    print(prov, f'wasm/native {scale:.2f}', file=sys.stderr)
+    for k, v in res.items():
+      print(f'  {k:12s} size {v["size"]:+6.1f}%  ms {v["ms"]:6.1f}  {"dominated by " + ",".join(v["dominated_by"]) if v["dominated_by"] else "PARETO"}', file=sys.stderr)
+  json.dump(out, open(os.path.join(C.RESULTS, 'frontier.json'), 'w'), indent=1)
+
+
+if __name__ == '__main__':
+  main()
