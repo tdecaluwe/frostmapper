@@ -141,9 +141,11 @@ static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2
 // decision-time estimate of a colour map's bits (no context modelling)
 static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
   int ch = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-    int v = E.pm[uv][y + r][x + c];
-    ch += (c && v != E.pm[uv][y + r][x + c - 1]) && (r && v != E.pm[uv][y + r - 1][x + c]);
+  for (int r = 1; r < n; r++) {                    // row 0 and column 0 never count
+    const uint8_t *row = &E.pm[uv][y + r][x], *up = row - FW;
+    int s = 0;
+    for (int c = 1; c < n; c++) s += (row[c] != row[c - 1]) & (row[c] != up[c]);
+    ch += s;
   }
   k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * n - ch) * 58 + 17 * 256;
 }

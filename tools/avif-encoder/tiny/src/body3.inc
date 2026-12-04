@@ -139,7 +139,8 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
   const int8_t *nzt = cp_nz[te];
   const uint8_t *brt = cp_br[te];
   int S_ = n + 4;
-  for (int c = 0; c < eob; c++) { int a = abs(lev[scan[c]]); lvq[ixt[c]] = (uint16_t)((a > 63 ? 63 : a) | ((a > 3 ? 3 : a) << 12)); }
+  // Every context neighbour of a coefficient (right / below) comes later in the scan (checked for all four scans), so the level array
+  // is filled on the fly while walking the scan backwards: only the non-zero levels are written.
   cdf_t (*base)[5] = cc->base[txs][pt];
   cdf_t (*br)[5] = cc->br[txs][pt];
   int cul = 0, nnz = 0;
@@ -160,6 +161,7 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
     }
     if (level) {
       cul += level; nnz++;
+      lvq[ixt[c]] = (uint16_t)((level > 63 ? 63 : level) | (lc << 12));
       if (level > 2) {
         int mag = ((q[1] + q[S_] + q[S_ + 1]) & 0xfff);
         mag = (mag + 1) >> 1; if (mag > 6) mag = 6;

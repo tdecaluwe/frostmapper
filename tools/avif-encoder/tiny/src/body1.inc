@@ -110,29 +110,63 @@ static const tf1d iid_f[4] = {av1_iidentity4_c, av1_iidentity8_c, av1_iidentity1
 static const int8_t inv_shift0[4] = {0, -1, -2, -2};
 static const int8_t stage_range24[20] = {24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24};
 
-// Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride FW).
-static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst) {
-  int32_t buf[32 * 32], tin[32], tout[32];
-  int tl = lg - 2;
-  tf1d f = type == TX_IDTX ? iid_f[tl] : idct_f[tl], fc = f;
-  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = iadst_f[tl];       // vertical
-  if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = iadst_f[tl];         // horizontal
-  for (int r = 0; r < n; r++) {
-    int nz = 0;
-    for (int c = 0; c < n; c++) { tin[c] = clampi(coef[c * n + r], -32768, 32767); nz |= tin[c]; }
-    if (!nz) { for (int c = 0; c < n; c++) buf[r * n + c] = 0; continue; }     // an all-zero row stays zero
-    f(tin, tout, 12, stage_range24);
-    for (int c = 0; c < n; c++) {
-      int sh = -inv_shift0[tl];
-      buf[r * n + c] = sh ? (tout[c] + (1 << (sh - 1))) >> sh : tout[c];
-    }
+// 4-lane inverse transforms: lane i of every v4i is an independent signal (four rows or four columns at once).
+#include "txfm4.inc"
+typedef void (*vf1d)(const v4i *, v4i *);
+static void v_iadst4(const v4i *in, v4i *out) {          // libaom's 4-point ADST works in 64 bits: run it per lane
+  for (int l = 0; l < 4; l++) {
+    int32_t a[4] = {in[0][l], in[1][l], in[2][l], in[3][l]}, b[4];
+    av1_iadst4(a, b, 12, stage_range24);
+    for (int i = 0; i < 4; i++) out[i][l] = b[i];
   }
-  for (int c = 0; c < n; c++) {
-    for (int r = 0; r < n; r++) tin[r] = clampi(buf[r * n + c], -32768, 32767);
-    fc(tin, tout, 12, stage_range24);
+}
+// identity transforms; inputs are clamped to 16 bits, so the 32-bit products below equal the 64-bit ones
+static void v_iid4(const v4i *in, v4i *out) { for (int i = 0; i < 4; i++) out[i] = (in[i] * NewSqrt2 + 2048) >> 12; }
+static void v_iid8(const v4i *in, v4i *out) { for (int i = 0; i < 8; i++) out[i] = in[i] * 2; }
+static void v_iid16(const v4i *in, v4i *out) { for (int i = 0; i < 16; i++) out[i] = (in[i] * (2 * NewSqrt2) + 2048) >> 12; }
+static void v_iid32(const v4i *in, v4i *out) { for (int i = 0; i < 32; i++) out[i] = in[i] * 4; }
+static const vf1d v_idct_f[4] = {v_idct4, v_idct8, v_idct16, v_idct32};
+static const vf1d v_iadst_f[3] = {v_iadst4, v_iadst8, v_iadst16};
+static const vf1d v_iid_f[4] = {v_iid4, v_iid8, v_iid16, v_iid32};
+static inline v4i vclamp(v4i v, int lo, int hi) {
+  v4i l = {lo, lo, lo, lo}, h = {hi, hi, hi, hi};
+  v4i m = v < l; v = (l & m) | (v & ~m);
+  m = v > h; return (h & m) | (v & ~m);
+}
+
+// Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
+static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
+  v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
+  int tl = lg - 2, ng = n >> 2;
+  vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
+  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = v_iadst_f[tl];       // vertical
+  if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = v_iadst_f[tl];         // horizontal
+  int sh = -inv_shift0[tl];
+  v4i rnd = {0, 0, 0, 0}; if (sh) rnd += 1 << (sh - 1);
+  for (int g = 0; g < ng; g++) {
+    v4i nz = {0, 0, 0, 0};
+    for (int c = 0; c < n; c++) { v4i v = vclamp(*(const v4iu *)(coef + c * n + 4 * g), -32768, 32767); tin[c] = v; nz |= v; }
+    if (!(nz[0] | nz[1] | nz[2] | nz[3])) { for (int c = 0; c < n; c++) buf[c * ng + g] = (v4i){0, 0, 0, 0}; continue; }   // all-zero rows stay zero
+    f(tin, tout);
+    for (int c = 0; c < n; c++) buf[c * ng + g] = (tout[c] + rnd) >> sh;
+  }
+  for (int c0 = 0; c0 < n; c0 += 4) {
+    for (int g = 0; g < ng; g++) {          // 4x4 transpose: lane = column, vector index = row
+      v4i a = buf[(c0 + 0) * ng + g], b = buf[(c0 + 1) * ng + g], c = buf[(c0 + 2) * ng + g], d = buf[(c0 + 3) * ng + g];
+      v4i t0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), t1 = __builtin_shufflevector(a, b, 2, 6, 3, 7);
+      v4i t2 = __builtin_shufflevector(c, d, 0, 4, 1, 5), t3 = __builtin_shufflevector(c, d, 2, 6, 3, 7);
+      tin[4 * g + 0] = vclamp(__builtin_shufflevector(t0, t2, 0, 1, 4, 5), -32768, 32767);
+      tin[4 * g + 1] = vclamp(__builtin_shufflevector(t0, t2, 2, 3, 6, 7), -32768, 32767);
+      tin[4 * g + 2] = vclamp(__builtin_shufflevector(t1, t3, 0, 1, 4, 5), -32768, 32767);
+      tin[4 * g + 3] = vclamp(__builtin_shufflevector(t1, t3, 2, 3, 6, 7), -32768, 32767);
+    }
+    fc(tin, tout);
     for (int r = 0; r < n; r++) {
-      int v = (tout[r] + 8) >> 4;
-      dst[r * FW + c] = (uint8_t)clampi(dst[r * FW + c] + v, 0, 255);
+      uint8_t *d = dst + r * ds + c0;
+      v4b px; memcpy(&px, d, 4);
+      v4i v = vclamp(__builtin_convertvector(px, v4i) + ((tout[r] + 8) >> 4), 0, 255);
+      px = __builtin_convertvector(v, v4b);
+      memcpy(d, &px, 4);
     }
   }
 }
@@ -170,7 +204,8 @@ static void lee_dct(const float *x, float *X, int N, int lg) {
   for (int k = 0; k < h; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; }
 }
 typedef float v4 __attribute__((vector_size(16)));
-// Lee's DCT-II on four independent signals at once (one per vector lane).
+// Lee's DCT-II on four independent signals at once (one per vector lane). Size-specialised, fully unrolled copies (N = 2..32) for the
+// forward transforms of 8x8..32x32 blocks; the generic recursive version serves the experimental 64-point transform.
 static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
   if (N == 1) { X[0] = x[0]; return; }
   v4 a[32], b[32], A[32], B[33];
@@ -179,20 +214,52 @@ static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
   lee_dct4(a, A, h, lg - 1); lee_dct4(b, B, h, lg - 1); B[h] = (v4){0, 0, 0, 0};
   for (int k = 0; k < h; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; }
 }
+#define LEE_FN(N, LG, H, ATTR) \
+  static ATTR void lee4_##N(const v4 *x, v4 *X) { \
+    v4 a[N / 2], b[N / 2], A[N / 2], B[N / 2 + 1]; \
+    for (int i = 0; i < N / 2; i++) { a[i] = x[i] + x[N - 1 - i]; b[i] = (x[i] - x[N - 1 - i]) * lee_c[LG][i]; } \
+    lee4_##H(a, A); lee4_##H(b, B); B[N / 2] = (v4){0, 0, 0, 0}; \
+    for (int k = 0; k < N / 2; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; } \
+  }
+#define INL inline __attribute__((always_inline))
+static INL void lee4_1(const v4 *x, v4 *X) { X[0] = x[0]; }
+LEE_FN(2, 1, 1, INL) LEE_FN(4, 2, 2, INL) LEE_FN(8, 3, 4, __attribute__((noinline))) LEE_FN(16, 4, 8, __attribute__((noinline))) LEE_FN(32, 5, 16, __attribute__((noinline)))
+static void lee4_64(const v4 *x, v4 *X) { lee_dct4(x, X, 64, 6); }
+typedef float v4fu __attribute__((vector_size(16), aligned(4)));
+#define TR4(a, b, c, d, r0, r1, r2, r3) { \
+  v4 t0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), t1 = __builtin_shufflevector(a, b, 2, 6, 3, 7); \
+  v4 t2 = __builtin_shufflevector(c, d, 0, 4, 1, 5), t3 = __builtin_shufflevector(c, d, 2, 6, 3, 7); \
+  r0 = __builtin_shufflevector(t0, t2, 0, 1, 4, 5); r1 = __builtin_shufflevector(t0, t2, 2, 3, 6, 7); \
+  r2 = __builtin_shufflevector(t1, t3, 0, 1, 4, 5); r3 = __builtin_shufflevector(t1, t3, 2, 3, 6, 7); }
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   int n = 1 << lg, t = lg - 2;
-  float tmp[64 * 64];
+  void (*lf)(const v4 *, v4 *) = lg == 3 ? lee4_8 : lg == 4 ? lee4_16 : lg == 5 ? lee4_32 : lee4_64;
+  static float tmp[64 * 64];
   v4 in[64], out[64];
   for (int r0 = 0; r0 < n; r0 += 4) {
-    for (int i = 0; i < n; i++) in[i] = (v4){res[r0 * n + i], res[(r0 + 1) * n + i], res[(r0 + 2) * n + i], res[(r0 + 3) * n + i]};
-    lee_dct4(in, out, n, lg);
-    for (int k = 0; k < n; k++) { float sc = lee_scale[t][k]; v4 o = out[k] * sc; tmp[r0 * n + k] = o[0]; tmp[(r0 + 1) * n + k] = o[1]; tmp[(r0 + 2) * n + k] = o[2]; tmp[(r0 + 3) * n + k] = o[3]; }
+    for (int i = 0; i < n; i += 4) {
+      v4 a = *(const v4fu *)(res + r0 * n + i), b = *(const v4fu *)(res + (r0 + 1) * n + i);
+      v4 c = *(const v4fu *)(res + (r0 + 2) * n + i), d = *(const v4fu *)(res + (r0 + 3) * n + i);
+      TR4(a, b, c, d, in[i], in[i + 1], in[i + 2], in[i + 3])
+    }
+    lf(in, out);
+    for (int k = 0; k < n; k += 4) {
+      v4 a = out[k] * lee_scale[t][k], b = out[k + 1] * lee_scale[t][k + 1], c = out[k + 2] * lee_scale[t][k + 2], d = out[k + 3] * lee_scale[t][k + 3];
+      v4 q0, q1, q2, q3;
+      TR4(a, b, c, d, q0, q1, q2, q3)
+      *(v4fu *)(tmp + r0 * n + k) = q0; *(v4fu *)(tmp + (r0 + 1) * n + k) = q1; *(v4fu *)(tmp + (r0 + 2) * n + k) = q2; *(v4fu *)(tmp + (r0 + 3) * n + k) = q3;
+    }
   }
   for (int k0 = 0; k0 < n; k0 += 4) {
-    for (int r = 0; r < n; r++) in[r] = (v4){tmp[r * n + k0], tmp[r * n + k0 + 1], tmp[r * n + k0 + 2], tmp[r * n + k0 + 3]};
-    lee_dct4(in, out, n, lg);
-    for (int l = 0; l < n; l++) { v4 o = out[l] * (lee_scale[t][l] * g); coef[k0 * n + l] = o[0]; coef[(k0 + 1) * n + l] = o[1]; coef[(k0 + 2) * n + l] = o[2]; coef[(k0 + 3) * n + l] = o[3]; }
+    for (int r = 0; r < n; r++) in[r] = *(const v4fu *)(tmp + r * n + k0);
+    lf(in, out);
+    for (int l = 0; l < n; l += 4) {
+      v4 a = out[l] * (lee_scale[t][l] * g), b = out[l + 1] * (lee_scale[t][l + 1] * g), c = out[l + 2] * (lee_scale[t][l + 2] * g), d = out[l + 3] * (lee_scale[t][l + 3] * g);
+      v4 q0, q1, q2, q3;
+      TR4(a, b, c, d, q0, q1, q2, q3)
+      *(v4fu *)(coef + k0 * n + l) = q0; *(v4fu *)(coef + (k0 + 1) * n + l) = q1; *(v4fu *)(coef + (k0 + 2) * n + l) = q2; *(v4fu *)(coef + (k0 + 3) * n + l) = q3;
+    }
   }
 }
 static void init_transforms(void) {
@@ -228,7 +295,7 @@ static void init_transforms(void) {
     for (int type = 0; type < 2; type++) {
       memset(d, 128, sizeof d);
       coef[0] = type ? 128 : 2048;
-      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d);   // t + 2 = log2(n)
+      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d, FW);   // t + 2 = log2(n)
       // DC impulse: dct -> flat n*n block of value v = V / (G * n);  identity -> single pixel V / G'
       float v = (float)(d[0] - 128);
       if (type == 0) gain_dct[t] = 2048.0f / (v * n);

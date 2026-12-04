@@ -253,29 +253,63 @@ static const tf1d iid_f[4] = {av1_iidentity4_c, av1_iidentity8_c, av1_iidentity1
 static const int8_t inv_shift0[4] = {0, -1, -2, -2};
 static const int8_t stage_range24[20] = {24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24};
 
-// Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride FW).
-static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst) {
-  int32_t buf[32 * 32], tin[32], tout[32];
-  int tl = lg - 2;
-  tf1d f = type == TX_IDTX ? iid_f[tl] : idct_f[tl], fc = f;
-  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = iadst_f[tl];       // vertical
-  if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = iadst_f[tl];         // horizontal
-  for (int r = 0; r < n; r++) {
-    int nz = 0;
-    for (int c = 0; c < n; c++) { tin[c] = clampi(coef[c * n + r], -32768, 32767); nz |= tin[c]; }
-    if (!nz) { for (int c = 0; c < n; c++) buf[r * n + c] = 0; continue; }     // an all-zero row stays zero
-    f(tin, tout, 12, stage_range24);
-    for (int c = 0; c < n; c++) {
-      int sh = -inv_shift0[tl];
-      buf[r * n + c] = sh ? (tout[c] + (1 << (sh - 1))) >> sh : tout[c];
-    }
+// 4-lane inverse transforms: lane i of every v4i is an independent signal (four rows or four columns at once).
+#include "txfm4.inc"
+typedef void (*vf1d)(const v4i *, v4i *);
+static void v_iadst4(const v4i *in, v4i *out) {          // libaom's 4-point ADST works in 64 bits: run it per lane
+  for (int l = 0; l < 4; l++) {
+    int32_t a[4] = {in[0][l], in[1][l], in[2][l], in[3][l]}, b[4];
+    av1_iadst4(a, b, 12, stage_range24);
+    for (int i = 0; i < 4; i++) out[i][l] = b[i];
   }
-  for (int c = 0; c < n; c++) {
-    for (int r = 0; r < n; r++) tin[r] = clampi(buf[r * n + c], -32768, 32767);
-    fc(tin, tout, 12, stage_range24);
+}
+// identity transforms; inputs are clamped to 16 bits, so the 32-bit products below equal the 64-bit ones
+static void v_iid4(const v4i *in, v4i *out) { for (int i = 0; i < 4; i++) out[i] = (in[i] * NewSqrt2 + 2048) >> 12; }
+static void v_iid8(const v4i *in, v4i *out) { for (int i = 0; i < 8; i++) out[i] = in[i] * 2; }
+static void v_iid16(const v4i *in, v4i *out) { for (int i = 0; i < 16; i++) out[i] = (in[i] * (2 * NewSqrt2) + 2048) >> 12; }
+static void v_iid32(const v4i *in, v4i *out) { for (int i = 0; i < 32; i++) out[i] = in[i] * 4; }
+static const vf1d v_idct_f[4] = {v_idct4, v_idct8, v_idct16, v_idct32};
+static const vf1d v_iadst_f[3] = {v_iadst4, v_iadst8, v_iadst16};
+static const vf1d v_iid_f[4] = {v_iid4, v_iid8, v_iid16, v_iid32};
+static inline v4i vclamp(v4i v, int lo, int hi) {
+  v4i l = {lo, lo, lo, lo}, h = {hi, hi, hi, hi};
+  v4i m = v < l; v = (l & m) | (v & ~m);
+  m = v > h; return (h & m) | (v & ~m);
+}
+
+// Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
+static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
+  v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
+  int tl = lg - 2, ng = n >> 2;
+  vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
+  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = v_iadst_f[tl];       // vertical
+  if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = v_iadst_f[tl];         // horizontal
+  int sh = -inv_shift0[tl];
+  v4i rnd = {0, 0, 0, 0}; if (sh) rnd += 1 << (sh - 1);
+  for (int g = 0; g < ng; g++) {
+    v4i nz = {0, 0, 0, 0};
+    for (int c = 0; c < n; c++) { v4i v = vclamp(*(const v4iu *)(coef + c * n + 4 * g), -32768, 32767); tin[c] = v; nz |= v; }
+    if (!(nz[0] | nz[1] | nz[2] | nz[3])) { for (int c = 0; c < n; c++) buf[c * ng + g] = (v4i){0, 0, 0, 0}; continue; }   // all-zero rows stay zero
+    f(tin, tout);
+    for (int c = 0; c < n; c++) buf[c * ng + g] = (tout[c] + rnd) >> sh;
+  }
+  for (int c0 = 0; c0 < n; c0 += 4) {
+    for (int g = 0; g < ng; g++) {          // 4x4 transpose: lane = column, vector index = row
+      v4i a = buf[(c0 + 0) * ng + g], b = buf[(c0 + 1) * ng + g], c = buf[(c0 + 2) * ng + g], d = buf[(c0 + 3) * ng + g];
+      v4i t0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), t1 = __builtin_shufflevector(a, b, 2, 6, 3, 7);
+      v4i t2 = __builtin_shufflevector(c, d, 0, 4, 1, 5), t3 = __builtin_shufflevector(c, d, 2, 6, 3, 7);
+      tin[4 * g + 0] = vclamp(__builtin_shufflevector(t0, t2, 0, 1, 4, 5), -32768, 32767);
+      tin[4 * g + 1] = vclamp(__builtin_shufflevector(t0, t2, 2, 3, 6, 7), -32768, 32767);
+      tin[4 * g + 2] = vclamp(__builtin_shufflevector(t1, t3, 0, 1, 4, 5), -32768, 32767);
+      tin[4 * g + 3] = vclamp(__builtin_shufflevector(t1, t3, 2, 3, 6, 7), -32768, 32767);
+    }
+    fc(tin, tout);
     for (int r = 0; r < n; r++) {
-      int v = (tout[r] + 8) >> 4;
-      dst[r * FW + c] = (uint8_t)clampi(dst[r * FW + c] + v, 0, 255);
+      uint8_t *d = dst + r * ds + c0;
+      v4b px; memcpy(&px, d, 4);
+      v4i v = vclamp(__builtin_convertvector(px, v4i) + ((tout[r] + 8) >> 4), 0, 255);
+      px = __builtin_convertvector(v, v4b);
+      memcpy(d, &px, 4);
     }
   }
 }
@@ -313,7 +347,8 @@ static void lee_dct(const float *x, float *X, int N, int lg) {
   for (int k = 0; k < h; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; }
 }
 typedef float v4 __attribute__((vector_size(16)));
-// Lee's DCT-II on four independent signals at once (one per vector lane).
+// Lee's DCT-II on four independent signals at once (one per vector lane). Size-specialised, fully unrolled copies (N = 2..32) for the
+// forward transforms of 8x8..32x32 blocks; the generic recursive version serves the experimental 64-point transform.
 static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
   if (N == 1) { X[0] = x[0]; return; }
   v4 a[32], b[32], A[32], B[33];
@@ -322,20 +357,52 @@ static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
   lee_dct4(a, A, h, lg - 1); lee_dct4(b, B, h, lg - 1); B[h] = (v4){0, 0, 0, 0};
   for (int k = 0; k < h; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; }
 }
+#define LEE_FN(N, LG, H, ATTR) \
+  static ATTR void lee4_##N(const v4 *x, v4 *X) { \
+    v4 a[N / 2], b[N / 2], A[N / 2], B[N / 2 + 1]; \
+    for (int i = 0; i < N / 2; i++) { a[i] = x[i] + x[N - 1 - i]; b[i] = (x[i] - x[N - 1 - i]) * lee_c[LG][i]; } \
+    lee4_##H(a, A); lee4_##H(b, B); B[N / 2] = (v4){0, 0, 0, 0}; \
+    for (int k = 0; k < N / 2; k++) { X[2 * k] = A[k]; X[2 * k + 1] = B[k] + B[k + 1]; } \
+  }
+#define INL inline __attribute__((always_inline))
+static INL void lee4_1(const v4 *x, v4 *X) { X[0] = x[0]; }
+LEE_FN(2, 1, 1, INL) LEE_FN(4, 2, 2, INL) LEE_FN(8, 3, 4, __attribute__((noinline))) LEE_FN(16, 4, 8, __attribute__((noinline))) LEE_FN(32, 5, 16, __attribute__((noinline)))
+static void lee4_64(const v4 *x, v4 *X) { lee_dct4(x, X, 64, 6); }
+typedef float v4fu __attribute__((vector_size(16), aligned(4)));
+#define TR4(a, b, c, d, r0, r1, r2, r3) { \
+  v4 t0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), t1 = __builtin_shufflevector(a, b, 2, 6, 3, 7); \
+  v4 t2 = __builtin_shufflevector(c, d, 0, 4, 1, 5), t3 = __builtin_shufflevector(c, d, 2, 6, 3, 7); \
+  r0 = __builtin_shufflevector(t0, t2, 0, 1, 4, 5); r1 = __builtin_shufflevector(t0, t2, 2, 3, 6, 7); \
+  r2 = __builtin_shufflevector(t1, t3, 0, 1, 4, 5); r3 = __builtin_shufflevector(t1, t3, 2, 3, 6, 7); }
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   int n = 1 << lg, t = lg - 2;
-  float tmp[64 * 64];
+  void (*lf)(const v4 *, v4 *) = lg == 3 ? lee4_8 : lg == 4 ? lee4_16 : lg == 5 ? lee4_32 : lee4_64;
+  static float tmp[64 * 64];
   v4 in[64], out[64];
   for (int r0 = 0; r0 < n; r0 += 4) {
-    for (int i = 0; i < n; i++) in[i] = (v4){res[r0 * n + i], res[(r0 + 1) * n + i], res[(r0 + 2) * n + i], res[(r0 + 3) * n + i]};
-    lee_dct4(in, out, n, lg);
-    for (int k = 0; k < n; k++) { float sc = lee_scale[t][k]; v4 o = out[k] * sc; tmp[r0 * n + k] = o[0]; tmp[(r0 + 1) * n + k] = o[1]; tmp[(r0 + 2) * n + k] = o[2]; tmp[(r0 + 3) * n + k] = o[3]; }
+    for (int i = 0; i < n; i += 4) {
+      v4 a = *(const v4fu *)(res + r0 * n + i), b = *(const v4fu *)(res + (r0 + 1) * n + i);
+      v4 c = *(const v4fu *)(res + (r0 + 2) * n + i), d = *(const v4fu *)(res + (r0 + 3) * n + i);
+      TR4(a, b, c, d, in[i], in[i + 1], in[i + 2], in[i + 3])
+    }
+    lf(in, out);
+    for (int k = 0; k < n; k += 4) {
+      v4 a = out[k] * lee_scale[t][k], b = out[k + 1] * lee_scale[t][k + 1], c = out[k + 2] * lee_scale[t][k + 2], d = out[k + 3] * lee_scale[t][k + 3];
+      v4 q0, q1, q2, q3;
+      TR4(a, b, c, d, q0, q1, q2, q3)
+      *(v4fu *)(tmp + r0 * n + k) = q0; *(v4fu *)(tmp + (r0 + 1) * n + k) = q1; *(v4fu *)(tmp + (r0 + 2) * n + k) = q2; *(v4fu *)(tmp + (r0 + 3) * n + k) = q3;
+    }
   }
   for (int k0 = 0; k0 < n; k0 += 4) {
-    for (int r = 0; r < n; r++) in[r] = (v4){tmp[r * n + k0], tmp[r * n + k0 + 1], tmp[r * n + k0 + 2], tmp[r * n + k0 + 3]};
-    lee_dct4(in, out, n, lg);
-    for (int l = 0; l < n; l++) { v4 o = out[l] * (lee_scale[t][l] * g); coef[k0 * n + l] = o[0]; coef[(k0 + 1) * n + l] = o[1]; coef[(k0 + 2) * n + l] = o[2]; coef[(k0 + 3) * n + l] = o[3]; }
+    for (int r = 0; r < n; r++) in[r] = *(const v4fu *)(tmp + r * n + k0);
+    lf(in, out);
+    for (int l = 0; l < n; l += 4) {
+      v4 a = out[l] * (lee_scale[t][l] * g), b = out[l + 1] * (lee_scale[t][l + 1] * g), c = out[l + 2] * (lee_scale[t][l + 2] * g), d = out[l + 3] * (lee_scale[t][l + 3] * g);
+      v4 q0, q1, q2, q3;
+      TR4(a, b, c, d, q0, q1, q2, q3)
+      *(v4fu *)(coef + k0 * n + l) = q0; *(v4fu *)(coef + (k0 + 1) * n + l) = q1; *(v4fu *)(coef + (k0 + 2) * n + l) = q2; *(v4fu *)(coef + (k0 + 3) * n + l) = q3;
+    }
   }
 }
 static void init_transforms(void) {
@@ -371,7 +438,7 @@ static void init_transforms(void) {
     for (int type = 0; type < 2; type++) {
       memset(d, 128, sizeof d);
       coef[0] = type ? 128 : 2048;
-      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d);   // t + 2 = log2(n)
+      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d, FW);   // t + 2 = log2(n)
       // DC impulse: dct -> flat n*n block of value v = V / (G * n);  identity -> single pixel V / G'
       float v = (float)(d[0] - 128);
       if (type == 0) gain_dct[t] = 2048.0f / (v * n);
@@ -658,7 +725,8 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
   const int8_t *nzt = cp_nz[te];
   const uint8_t *brt = cp_br[te];
   int S_ = n + 4;
-  for (int c = 0; c < eob; c++) { int a = abs(lev[scan[c]]); lvq[ixt[c]] = (uint16_t)((a > 63 ? 63 : a) | ((a > 3 ? 3 : a) << 12)); }
+  // Every context neighbour of a coefficient (right / below) comes later in the scan (checked for all four scans), so the level array
+  // is filled on the fly while walking the scan backwards: only the non-zero levels are written.
   cdf_t (*base)[5] = cc->base[txs][pt];
   cdf_t (*br)[5] = cc->br[txs][pt];
   int cul = 0, nnz = 0;
@@ -679,6 +747,7 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
     }
     if (level) {
       cul += level; nnz++;
+      lvq[ixt[c]] = (uint16_t)((level > 63 ? 63 : level) | (lc << 12));
       if (level > 2) {
         int mag = ((q[1] + q[S_] + q[S_ + 1]) & 0xfff);
         mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
@@ -849,9 +918,11 @@ static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2
 // decision-time estimate of a colour map's bits (no context modelling)
 static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
   int ch = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-    int v = E.pm[uv][y + r][x + c];
-    ch += (c && v != E.pm[uv][y + r][x + c - 1]) && (r && v != E.pm[uv][y + r - 1][x + c]);
+  for (int r = 1; r < n; r++) {                    // row 0 and column 0 never count
+    const uint8_t *row = &E.pm[uv][y + r][x], *up = row - FW;
+    int s = 0;
+    for (int c = 1; c < n; c++) s += (row[c] != row[c - 1]) & (row[c] != up[c]);
+    ch += s;
   }
   k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * n - ch) * 58 + 17 * 256;
 }
@@ -1105,7 +1176,7 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   return eob;
 }
 
-static void dequant_recon(const int16_t *lev, int lg, int type, int dc_q, int ac_q, uint8_t *dst /*stride FW*/) {
+static void dequant_recon(const int16_t *lev, int lg, int type, int dc_q, int ac_q, uint8_t *dst, int ds) {
   int n = 1 << lg, shift = lg == 5;
   int32_t dq[32 * 32];
   for (int pos = 0; pos < n * n; pos++) {
@@ -1113,7 +1184,7 @@ static void dequant_recon(const int16_t *lev, int lg, int type, int dc_q, int ac
     int v = ((a * (pos == 0 ? dc_q : ac_q)) & 0xffffff) >> shift;
     dq[pos] = lev[pos] < 0 ? -v : v;
   }
-  inv_txfm_add(dq, type, lg, n, dst);
+  inv_txfm_add(dq, type, lg, n, dst, ds);
 }
 
 static int sse_block(int p, int x, int y, int n) {
@@ -1143,13 +1214,13 @@ static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int e
   return r < 2.0f ? 2.0f : r;
 }
 
-static int g_norec;        // 1: code_plane evaluates only (no reconstruction written to E.rec)
+static int g_norec;        // 1: code_plane evaluates only (no reconstruction written to E.rec; also selects the rate model, see below)
+static int g_nowr;         // 1: like g_norec for the E.rec writes only (caller reconstructs with recon_to)
 // Reconstruction of a coded block (prediction + dequantised residual) into dst (n x n, stride n).
 static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *lev, int eob, int tx) {
-  int n = 1 << lg; uint8_t cur[FH * FW];
-  for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
-  if (eob) dequant_recon(lev, lg, tx, E.dcq, E.acq, cur);
-  for (int r = 0; r < n; r++) memcpy(dst + r * n, cur + r * FW, n);
+  int n = 1 << lg;
+  memcpy(dst, pred, n * n);
+  if (eob) dequant_recon(lev, lg, tx, E.dcq, E.acq, dst, n);
 }
 
 // Codes one plane block with the given prediction. Tries DCT (and IDTX when allowed), keeps the best.
@@ -1164,7 +1235,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
-  int16_t tmp[32 * 32]; uint8_t rec_best[32 * 32];
+  int16_t tmp[32 * 32];
   static const uint8_t mode_tx[13] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_DCT, TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_DCT_ADST, TX_ADST_DCT,
                                       TX_ADST_ADST, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST};
   int types[5], ntypes = 0;
@@ -1188,7 +1259,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       memset(lev, 0, n * n * 2);
       sink_t k = {0, 0};
       code_txb(&k, p, lg, lev, 0, TX_DCT, ymode, skip_ctx, 0);
-      if (!g_norec) put_pred(p, x, y, n, pred);
+      if (!g_norec && !g_nowr) put_pred(p, x, y, n, pred);
       *eob_out = 0; *txtype = TX_DCT;
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
@@ -1201,7 +1272,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
       uint8_t cur[FH * FW];
       for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
-      if (eob) dequant_recon(tmp, lg, type, E.dcq, E.acq, cur);
+      if (eob) dequant_recon(tmp, lg, type, E.dcq, E.acq, cur, FW);
       int s2 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * FW + c]; s2 += d * d; }
       sse = (float)s2;
@@ -1225,14 +1296,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
   *txtype = best_type;
-  if (g_norec) return bestJ;
-  {
-    uint8_t cur[FH * FW];
-    for (int r = 0; r < n; r++) memcpy(cur + r * FW, pred + r * n, n);
-    if (*eob_out) dequant_recon(lev, lg, best_type, E.dcq, E.acq, cur);
-    for (int r = 0; r < n; r++) memcpy(rec_best + r * n, cur + r * FW, n);
-  }
-  put_pred(p, x, y, n, rec_best);
+  if (g_norec || g_nowr) return bestJ;
+  put_pred(p, x, y, n, pred);
+  if (*eob_out) dequant_recon(lev, lg, best_type, E.dcq, E.acq, &E.rec[p][y][x], FW);
   return bestJ;
 }
 
@@ -1352,7 +1418,7 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   int K = P.k;
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
-  for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) memcpy(&save_rec[p][r * n], &E.rec[p][y + r][x], n);
+  for (int r = 0; r < n; r++) memcpy(&save_rec[0][r * n], &E.rec[0][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
   for (int pick = 0; pick < K + 3 && pick < nc; pick++) {
     int bi = pick;
@@ -1384,7 +1450,7 @@ static float eval_leaf(int x, int y, int lvl) {
       if (n < 64) { recon_to(rec_y, lg, pred, lev, eob, tx); memcpy(q_y, lev, n * n * 2); }
       else { for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n); if (g_t64) memcpy(q_y, lev64, 32 * 32 * 2); }
     }
-    for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo
+    if (n == 64) for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo (only the 64x64 path writes E.rec here)
   }
   if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     predict_e(&edy, n, bestb.ymode, bestb.ad, pred);
@@ -1397,7 +1463,6 @@ static float eval_leaf(int x, int y, int lvl) {
       recon_to(rec_y, lg, pred, lev, eob, tx);
       memcpy(q_y, lev, n * n * 2);
     }
-    for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);
   }
   // ---- luma palette candidates (DC_PRED only)
   static uint8_t best_pm[2][64 * 64];
@@ -1415,15 +1480,16 @@ static float eval_leaf(int x, int y, int lvl) {
       pal_pred(0, x, y, n, &t, pred);
       float J; int16_t lev[32 * 32]; int eob = 0, tx = 0; static int16_t lev64p[32 * 32];
       if (n == 64) { if (g_t64) J = code_plane64(x, y, pred, lev64p, &eob, DC_PRED, 0); else { put_pred(0, x, y, n, pred); J = (float)sse_block(0, x, y, n); } }
-      else J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0);
+      else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0); g_nowr = 0; }
       t.skip = n == 64 && !eob;
       J += E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
       if (J < bestY) {
         bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8);
-        for (int r = 0; r < n; r++) { memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n); memcpy(&best_pm[0][r * n], &E.pm[0][y + r][x], n); }
+        if (n < 64) recon_to(rec_y, lg, pred, lev, eob, tx); else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+        for (int r = 0; r < n; r++) memcpy(&best_pm[0][r * n], &E.pm[0][y + r][x], n);
         if (n < 64) memcpy(q_y, lev, n * n * 2); else if (g_t64) memcpy(q_y, lev64p, 32 * 32 * 2);
       }
-      for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);
+      if (n == 64) for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);
     }
     if (best_pn0) for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &best_pm[0][r * n], n);
   }
@@ -1451,9 +1517,8 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int p = 1; p < 3; p++) {
       get_edges(p, x, y, n, edc[p - 1].above, edc[p - 1].left, &edc[p - 1].ha, &edc[p - 1].hl);
       predict_e(&edc[p - 1], n, DC_PRED, 0, pred);
-      J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7);
-      for (int r = 0; r < n; r++) memcpy(&rec_dc[p - 1][r * n], &E.rec[p][y + r][x], n);
-      for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
+      g_nowr = 1; J_dc += code_plane(p, x, y, n, pred, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+      recon_to(rec_dc[p - 1], lg, pred, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
     }
   }
   float J_cfl = 1e30f;
@@ -1480,9 +1545,8 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     if (s_cfl * 100 > s_dc * P.cg) { J_cfl = 1e30f; alpha_sel[0] = alpha_sel[1] = 0; }
     else for (int p = 1; p < 3; p++) {
-      J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
-      for (int r = 0; r < n; r++) memcpy(&rec_cfl[p - 1][r * n], &E.rec[p][y + r][x], n);
-      for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
+      g_nowr = 1; J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+      recon_to(rec_cfl[p - 1], lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
     }
     if (alpha_sel[0] == 0 && alpha_sel[1] == 0) J_cfl = 1e30f;   // joint sign (0,0) is invalid
     else {
@@ -1508,23 +1572,22 @@ static float eval_leaf(int x, int y, int lvl) {
       pal_map_fill(1, x, y, n, cols, m);
       if (P.pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - (c_dc - J_dc)) continue;
       blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16);
-      float J = 0; int16_t lev[2][32 * 32]; int eob[2] = {0, 0}, tx[2];
+      float J = 0; int16_t lev[2][32 * 32]; int eob[2] = {0, 0}, tx[2]; uint8_t pp2[2][32 * 32];
       for (int p = 1; p < 3; p++) {
         pal_pred(p, x, y, n, &t, pred);
         if (n == 64) { put_pred(p, x, y, n, pred); J += (float)sse_block(p, x, y, n); }
-        else J += code_plane(p, x, y, n, pred, lev[p - 1], &eob[p - 1], &tx[p - 1], DC_PRED, 0, 7);
+        else { memcpy(pp2[p - 1], pred, n * n); g_nowr = 1; J += code_plane(p, x, y, n, pred, lev[p - 1], &eob[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
       }
       J += E.lambda * mode_bits(x, y, n, &t) / 256.0f;
       if (J < c_pal) {
         c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16);
         for (int p = 1; p < 3; p++) {
           eob_pal[p - 1] = eob[p - 1];
-          if (n < 64) memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2);
-          for (int r = 0; r < n; r++) memcpy(&rec_pal[p - 1][r * n], &E.rec[p][y + r][x], n);
+          if (n < 64) { memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); recon_to(rec_pal[p - 1], lg, pp2[p - 1], lev[p - 1], eob[p - 1], tx[p - 1]); }
+          else for (int r = 0; r < n; r++) memcpy(&rec_pal[p - 1][r * n], &E.rec[p][y + r][x], n);
         }
         for (int r = 0; r < n; r++) memcpy(&best_pm[1][r * n], &E.pm[1][y + r][x], n);
       }
-      if (n < 64) for (int p = 1; p < 3; p++) for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &save_rec[p][r * n], n);
     }
   }
   if (best_pn1 && c_pal < c_dc && c_pal < c_cfl) {

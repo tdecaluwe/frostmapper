@@ -4,11 +4,11 @@
 set -e
 cd "$(dirname "$0")"
 OUT="${1:-../dist/tiny.wasm}"
-clang --target=wasm32 -O2 -ffreestanding -fno-builtin-malloc -fno-builtin-free -fno-builtin-calloc -fno-builtin-realloc \
+clang --target=wasm32 ${OPT:--O2} -ffreestanding -fno-builtin-malloc -fno-builtin-free -fno-builtin-calloc -fno-builtin-realloc \
   -nostdlib -mbulk-memory -msimd128 -Wno-unused-command-line-argument \
   -fvisibility=hidden -fno-math-errno -ffp-contract=off \
   -Wl,--no-entry -Wl,--export=fm_alloc -Wl,--export=fm_dealloc -Wl,--export=fm_encode -Wl,--export=fm_result -Wl,--export=fm_release \
-  -Wl,--initial-memory=8388608 -Wl,--max-memory=67108864 -Wl,-z,stack-size=262144 -Wl,--gc-sections -Wl,--strip-all \
+  -Wl,--initial-memory=8388608 -Wl,--max-memory=67108864 -Wl,-z,stack-size=1048576 -Wl,--stack-first -Wl,--gc-sections -Wl,--strip-all \
   $EXTRA -I src/fs -I src src/av1.c src/tavif.c src/wasm_api.c -o "$OUT"
 ls -l "$OUT"
 gzip -9c "$OUT" | wc -c | xargs echo "gzip bytes:"

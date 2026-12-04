@@ -32,4 +32,15 @@ static inline int32_t half_btf(int32_t w0, int32_t in0, int32_t w1, int32_t in1,
   return (int32_t)((r + (1LL << (bit - 1))) >> bit);
 }
 static inline int32_t round_shift(int64_t v, int bit) { return (int32_t)((v + (1LL << (bit - 1))) >> bit); }
+// 4-lane vectors for txfm4.inc
+typedef int32_t v4i __attribute__((vector_size(16)));
+typedef int32_t v4iu __attribute__((vector_size(16), aligned(4)));
+typedef uint8_t v4b __attribute__((vector_size(4)));
+// libaom half_btf (cos_bit 12) per lane, bit-exact: the products wrap in 32 bits like the scalar `w0 * in0`, the 64-bit sum is
+// split into (p >> 12) and the low 12 bits so that everything stays in 32-bit lanes.
+static inline v4i hb4(int32_t w0, v4i a, int32_t w1, v4i b, int bit) {
+  (void)bit;
+  v4i p0 = a * w0, p1 = b * w1;
+  return (p0 >> 12) + (p1 >> 12) + ((((p0 & 0xfff) + (p1 & 0xfff)) + 2048) >> 12);
+}
 #endif
