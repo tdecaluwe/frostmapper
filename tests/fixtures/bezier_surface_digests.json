@@ -32,19 +32,19 @@
   "at": "202f635190c833e2"
  },
  "holes@0.01": {
-  "evaluations": 7787,
-  "at": "4ac9680d79d600f0"
+  "evaluations": 8544,
+  "at": "9dbc91da287d5853"
  },
  "holes@0.003": {
-  "evaluations": 8189,
-  "at": "ae162d47ecf469cd"
+  "evaluations": 8957,
+  "at": "0fc32ec85a3da926"
  },
  "throws@0.01": {
-  "evaluations": 2574,
+  "evaluations": 2602,
   "at": "f502185da1795c71"
  },
  "throws@0.003": {
-  "evaluations": 2574,
+  "evaluations": 2602,
   "at": "f502185da1795c71"
  },
  "periodic@0.01": {
@@ -72,11 +72,11 @@
   "at": "eea5eafae479045d"
  },
  "crack@0.01": {
-  "evaluations": 3590,
+  "evaluations": 3718,
   "at": "ff4240f6a295054b"
  },
  "crack@0.003": {
-  "evaluations": 3590,
+  "evaluations": 3718,
   "at": "ff4240f6a295054b"
  },
  "allnull@0.01": {
@@ -96,11 +96,11 @@
   "at": "3552200af317ac5f"
  },
  "infinity@0.01": {
-  "evaluations": 2522,
+  "evaluations": 2550,
   "at": "34071e273842f408"
  },
  "infinity@0.003": {
-  "evaluations": 2522,
+  "evaluations": 2550,
   "at": "34071e273842f408"
  }
 }

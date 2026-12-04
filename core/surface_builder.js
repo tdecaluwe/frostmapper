@@ -73,6 +73,22 @@ const VERTEX_MARGIN = 2.75
 //   fan's would not (ρ up to 5.27 against 1.178): this margin, the interior
 //   always read, and the residual within the tolerance (§3.4).
 const SPLIT_LOOK_MARGIN = 5.3
+// A clipped leaf has no uniform constant (a small piece is seen by no
+// check: constants.md §2, §7): it is accepted on its own certified bound
+// (clippedBound(), §8.1). Numerical floors of that computation, far below
+// anything it decides on:
+// - a group of rows measured 0 is bounded by this fraction of the
+//   tolerance (else its rows would weigh infinitely);
+const BOUND_FLOOR = 1e-3
+// - a row (unit quartic direction) adds rank only with a component this
+//   large orthogonal to the span reached (§8.3: near-dependent rows do not
+//   count);
+const RANK_GAIN = 1e-3
+// - a blind leaf samples at most this many interior points (§8.3: rank 5
+//   needs 5 at most where the candidates span; the rest where some fail);
+const SLIVER_SAMPLES = 8
+// - a pivot this small relative to the matrix's scale is singular.
+const PIVOT = 1e-12
 // Local roughness (see FieldSampler.NOISE_SPREAD and LEBESGUE_BASE). A
 // patch is linear in its samples, so noise |n| ≤ a in them moves it by up to
 // Λ·a, and the leaf's error by B = (1 + Λ)·a beyond its smooth part's. Each
@@ -228,7 +244,7 @@ export class SurfaceBuilder {
     Object.assign(this, {field, tolerance, resolution, metric})
     this.extent = field.extent.slice()
     this.periodicX = !!field.periodicX
-    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0}
+    this.stats = {evaluations: 0, byKind: {vertex: 0, gradient: 0, interior: 0, boundary: 0, jump: 0, noise: 0, sliver: 0}, noise: 0, stepRatio: 0, noiseLimited: false, vertices: 0, cuts: 0, jumps: 0, unresolved: 0, rough: 0, maxDepth: 0, passes: 0, vetoed: 0, vetoEvaluations: 0, noiseProbes: 0, noisy: 0, noisyRing: 0, noisyArea: 0, clipChecked: 0, clipFailed: 0, clipBlind: 0, sliverLeaves: 0, sliverSamples: 0}
     // A plain metric in resolution units per grid unit: isotropic on the
     // grid, exact (powers of two for a power-of-two resolution).
     if (metric.plainPixels) {
@@ -537,13 +553,13 @@ export class SurfaceBuilder {
   //   extent's sides among them), inside no parent: mostly a stencil node of
   //   an edge's vertex, else one evaluation;
   // but those `near` a jump.
-  residual(own, parent, x, y, size, near) {
+  residual(own, parent, x, y, size, near, points = null) {
     const sampler = this.sampler
     let residual = 0
     const check = (qx, qy, f) => {
       if (near(qx, qy)) return
       const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
-      if (finite(value) && finite(f)) residual = Math.max(residual, EDGE_PEAK * Math.abs(f - value))
+      if (finite(value) && finite(f)) residual = Math.max(residual, EDGE_PEAK * Math.abs(f - value)), points?.push([qx, qy])
     }
     const [l0, l1, l2] = INTERIOR, pp = parent.patches
     for (let i = 0; i < pp.length; i += STRIDE) {
@@ -576,16 +592,158 @@ export class SurfaceBuilder {
   // Hermite edge inside the cell, on none of its data points nor its
   // parent's: where its error peaks while the field is not yet smooth on
   // the cell's scale (the data points converging faster).
-  spokes(own, x, y, size, near) {
+  spokes(own, x, y, size, near, points = null) {
     let residual = 0
     for (const [qx, qy] of [[x + size / 4, y + size / 4], [x + 3 * size / 4, y + size / 4], [x + size / 4, y + 3 * size / 4], [x + 3 * size / 4, y + 3 * size / 4]]) {
       if (near(qx, qy)) continue
       const value = SurfaceBuilder.valueOf(own.patches, qx, qy)
       if (!finite(value)) continue
       const f = this.sampler.value(qx, qy, 'vertex')
-      if (finite(f)) residual = Math.max(residual, Math.abs(f - value))
+      if (finite(f)) residual = Math.max(residual, Math.abs(f - value)), points?.push([qx, qy])
     }
     return residual
+  }
+
+  /**
+   * A clipped leaf's certified error (leading order: the field's quartic
+   * part q, 5 coefficients, cubics being exact; constants.md §8). Every
+   * error the leaf has measured is a linear function of q, row·q, bounded
+   * by what its group measured: the surplus (the parent's pieces at the
+   * leaf's data points), the residual and the spokes (its own pieces, at
+   * `checks`' points: {R, r, SP, sp}), the boundary bisection's samples on
+   * its pieces' edges (free) by their largest miss. The error on a piece is
+   * a quartic whose Bernstein coefficients are c·q; any c = λ·A (A the rows
+   * over their bounds) gives |c·q| ≤ Σ|λ|, the least-squares λ one: the
+   * bound is the largest over the coefficients of each piece split in 16.
+   * Rows that leave quartics unseen (a sliver: rank < 5) are completed by
+   * sampling the fewest interior points that see them (a greedy unisolvent
+   * set: each the candidate whose error functional adds the most rank), on
+   * the children's and grandchildren's lattice first (cached for a split),
+   * then the pieces' interior domain points, each bounded by its own miss
+   * |f − own| (exact for the quartic). Still blind: Infinity. Rows of very
+   * unequal bounds may fail the pivot test though they span: then c is
+   * represented on the unit rows U = r/|r| (|c·q| ≤ Σ|μ_i|/|r_i|, another
+   * exact representation). Nothing is tuned: geometry and measurements.
+   */
+  clippedBound(own, parent, x, y, size, near, surplus, checks) {
+    const floor = this.tolerance * BOUND_FLOOR, cx = x + size / 2, cy = y + size / 2
+    const mono = (px, py) => { const u = (px - cx) / size, v = (py - cy) / size; return [u ** 4, u ** 3 * v, u * u * v * v, u * v ** 3, v ** 4] }
+    const grad = (px, py) => {
+      const u = (px - cx) / size, v = (py - cy) / size, s = size
+      return [[4 * u ** 3 / s, 3 * u * u * v / s, 2 * u * v * v / s, v ** 3 / s, 0], [0, u ** 3 / s, 2 * u * u * v / s, 3 * u * v * v / s, 4 * v ** 3 / s]]
+    }
+    // Per piece, the patches each basis quartic gets ({P, cs: 5 controls}).
+    const fit = triangles => triangles.map(P => {
+      const cs = [0, 1, 2, 3, 4].map(k => {
+        const D = P.map(p => { const m = mono(...p), g = grad(...p); return [m[k], g[0][k], g[1][k]] })
+        const c = BezierTriangle.controls(P, D), [l0, l1, l2] = INTERIOR
+        BezierTriangle.through(c, l0, l1, l2, mono(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1])[k])
+        return c
+      })
+      return {P, cs}
+    })
+    const at = (fan, px, py) => {
+      const l = [0, 0, 0]
+      for (const {P, cs} of fan) {
+        BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py, l)
+        if (l[0] >= -1e-9 && l[1] >= -1e-9 && l[2] >= -1e-9) return cs.map(c => BezierTriangle.evaluate(c, l[0], l[1], l[2]))
+      }
+      return null
+    }
+    const pp = parent.patches, parentTriangles = []
+    for (let i = 0; i < pp.length; i += STRIDE) parentTriangles.push([[pp[i], pp[i + 1]], [pp[i + 2], pp[i + 3]], [pp[i + 4], pp[i + 5]]])
+    const mine = fit(own.patches.map(({P}) => P)), theirs = fit(parentTriangles), rows = []
+    const add = (px, py, fan, bound) => {
+      const v = at(fan, px, py)
+      if (!v) return
+      const m = mono(px, py), r = m.map((mk, k) => (mk - v[k]) / Math.max(bound, floor))
+      if (Math.hypot(...r) * Math.max(bound, floor) > PIVOT) rows.push(r)
+    }
+    for (const [qx, qy, f] of own.points) if (finite(f) && !near(qx, qy)) add(qx, qy, theirs, surplus)
+    for (const [qx, qy] of checks.R) add(qx, qy, mine, checks.r / EDGE_PEAK)
+    for (const [qx, qy] of checks.SP) add(qx, qy, mine, checks.sp)
+    const samples = []
+    for (const {P} of own.patches) for (let i = 0; i < 3; i++) {
+      const a = P[i], b = P[(i + 1) % 3]
+      if (!a.every(Number.isInteger) || !b.every(Number.isInteger)) continue
+      this.cutter.samplesBetween(a, b, (u, f) => {
+        if (!finite(f)) return
+        const qx = a[0] + u * (b[0] - a[0]), qy = a[1] + u * (b[1] - a[1]), v = SurfaceBuilder.valueOf(own.patches, qx, qy)
+        if (finite(v) && !near(qx, qy)) samples.push([qx, qy, Math.abs(f - v)])
+      })
+    }
+    const miss = Math.max(0, ...samples.map(s => s[2]))
+    for (const [qx, qy] of samples) add(qx, qy, mine, miss)
+    const normal = () => [0, 1, 2, 3, 4].map(i => [0, 1, 2, 3, 4].map(j => rows.reduce((s, r) => s + r[i] * r[j], 0)))
+    let inv = invert(normal())
+    if (!inv) {
+      const unit = r => { const n = Math.hypot(...r); return n > 0 ? r.map(t => t / n) : null }
+      const basis = []
+      const project = r => { let w = r; for (const b of basis) { const d = w.reduce((s, t, i) => s + t * b[i], 0); w = w.map((t, i) => t - d * b[i]) } return w }
+      const grow = r => { const w = project(r), n = Math.hypot(...w); if (n > RANK_GAIN) basis.push(w.map(t => t / n)) }
+      for (const r of rows) { const u = unit(r); if (u) grow(u) }
+      const candidates = []
+      for (const step of [4, 8]) for (let i = 1; i < step; i++) for (let j = 1; j < step; j++) candidates.push([x + i * size / step, y + j * size / step])
+      for (const {P} of own.patches) for (const [a, b, c] of [[2, 1, 1], [1, 2, 1], [1, 1, 2]]) candidates.push([(a * P[0][0] + b * P[1][0] + c * P[2][0]) / 4, (a * P[0][1] + b * P[1][1] + c * P[2][1]) / 4])
+      const usable = []
+      for (const [px, py] of candidates) {
+        if (near(px, py)) continue
+        const v = at(mine, px, py)
+        if (!v) continue
+        const d = unit(mono(px, py).map((mk, k) => mk - v[k]))
+        if (d) usable.push({px, py, d, used: false})
+      }
+      let added = 0
+      while (basis.length < 5 && added < SLIVER_SAMPLES) {
+        let best = null, most = RANK_GAIN
+        for (const c of usable) if (!c.used) { const n = Math.hypot(...project(c.d)); if (n > most) most = n, best = c }
+        if (!best) break
+        best.used = true
+        added++
+        const f = this.sampler.value(best.px, best.py, 'sliver'), v = SurfaceBuilder.valueOf(own.patches, best.px, best.py)
+        if (!finite(f) || !finite(v)) continue
+        grow(best.d)
+        add(best.px, best.py, mine, Math.abs(f - v))
+      }
+      this.stats.sliverLeaves++
+      this.stats.sliverSamples += added
+      inv = invert(normal())
+    }
+    let unitRows = false
+    if (!inv) {
+      const U = rows.map(r => { const n = Math.hypot(...r); return r.map(t => t / n) })
+      inv = invert([0, 1, 2, 3, 4].map(i => [0, 1, 2, 3, 4].map(j => U.reduce((s, r) => s + r[i] * r[j], 0))))
+      if (!inv) return Infinity
+      unitRows = true
+    }
+    // A (AᵀA)⁻¹, each row times its bound's weight (1 for the weighted rows).
+    const W = rows.map(r => { const n = unitRows ? Math.hypot(...r) : 1; return [0, 1, 2, 3, 4].map(j => r.reduce((s, ri, i) => s + ri / n * inv[i][j], 0) / n) })
+    const B4 = bernstein4()
+    let bound = 0
+    for (const {P, cs} of mine) {
+      let tris = [P.map(p => p.slice())]
+      for (let level = 0; level < 2; level++) {
+        tris = tris.flatMap(([a, b, c]) => {
+          const ab = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], bc = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2], ca = [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2]
+          return [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+        })
+      }
+      for (const T of tris) {
+        const vals = B4.points.map(([i, j, k]) => {
+          const px = (i * T[0][0] + j * T[1][0] + k * T[2][0]) / 4, py = (i * T[0][1] + j * T[1][1] + k * T[2][1]) / 4, l = [0, 0, 0]
+          BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py, l)
+          const m = mono(px, py)
+          return cs.map((c, k5) => m[k5] - BezierTriangle.evaluate(c, l[0], l[1], l[2]))
+        })
+        for (const row of B4.inverse) {
+          const coef = [0, 1, 2, 3, 4].map(k5 => row.reduce((s, w, t) => s + w * vals[t][k5], 0))
+          let total = 0
+          for (const w of W) total += Math.abs(coef.reduce((s, ck, k5) => s + ck * w[k5], 0))
+          if (total > bound) bound = total
+        }
+      }
+    }
+    return bound
   }
 
   // Whether a cell's field is rough: noise at its scale, which no
@@ -722,6 +880,19 @@ export class SurfaceBuilder {
     // Accepted on its prediction: the smooth part's error from noisy points,
     // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
     if (!failing && !within(predicted, 1 + rate, tol)) failing = true
+    // Clipped by the boundary: its prediction certifies nothing uniformly (a
+    // small piece is seen by no check); accepted on its certified bound
+    // (its noise charged as a measurement's: c = 2).
+    if (!failing && own.chords.length && !own.chords.some(c => c.jump) && !blind) {
+      const R = [], SP = [], r = this.residual(own, parent, x, y, size, near, R), sp = this.spokes(own, x, y, size, near, SP)
+      const bound = this.clippedBound(own, parent, x, y, size, near, surplus, {R, r, SP, sp})
+      this.stats.clipChecked++
+      if (!within(bound, 2, tol)) {
+        failing = true
+        this.stats.clipFailed++
+        if (bound === Infinity) this.stats.clipBlind++
+      }
+    }
     // The leaf's chords are predicted off by a quarter of their stray from
     // the parent's; a leaf kept on that prediction is checked once.
     const straying = strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler)
@@ -1249,6 +1420,35 @@ export class SurfaceBuilder {
       vertices: fixed(vertices, 3 * nv), kinds: fixed(kinds, nk), refs: fixed(refs, nr), points: fixed(points, np), centres: fixed(centres, nc), stats,
     }
   }
+}
+
+// The inverse of a small square matrix (Gauss-Jordan, partial pivoting), or
+// null where it is singular relative to its scale (PIVOT).
+const invert = M => {
+  const n = M.length, A = M.map((r, i) => [...r, ...M.map((_, j) => +(i === j))])
+  const scale = Math.max(...M.map(r => Math.max(...r.map(Math.abs))))
+  if (!(scale > 0)) return null
+  for (let c = 0; c < n; c++) {
+    let p = c
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r
+    if (!(Math.abs(A[p][c]) > PIVOT * scale)) return null
+    ;[A[c], A[p]] = [A[p], A[c]]
+    const d = A[c][c]
+    for (let j = 0; j < 2 * n; j++) A[c][j] /= d
+    for (let r = 0; r < n; r++) if (r !== c && A[r][c]) { const f = A[r][c]; for (let j = 0; j < 2 * n; j++) A[r][j] -= f * A[c][j] }
+  }
+  return A.map(r => r.slice(n))
+}
+
+// Degree-4 Bernstein on a triangle: its domain points (i, j, k), i + j + k
+// = 4, and the matrix taking values there to coefficients (made once).
+let B4 = null
+const bernstein4 = () => {
+  if (B4) return B4
+  const points = [], fact = n => n < 2 ? 1 : n * fact(n - 1)
+  for (let i = 0; i <= 4; i++) for (let j = 0; i + j <= 4; j++) points.push([i, j, 4 - i - j])
+  const M = points.map(([i, j, k]) => points.map(([a, b, c]) => fact(4) / (fact(a) * fact(b) * fact(c)) * (i / 4) ** a * (j / 4) ** b * (k / 4) ** c))
+  return B4 = {points, inverse: invert(M)}
 }
 
 // A leaf's metric, in resolution units per grid unit: symmetric tensors
