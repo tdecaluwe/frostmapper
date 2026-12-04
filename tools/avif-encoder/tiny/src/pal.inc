@@ -1,0 +1,205 @@
+// ================================================================ palette mode
+static int ceil_log2i(int x) { return x < 2 ? 0 : 32 - __builtin_clz(x - 1); }
+static void lit(sink_t *k, int v, int nbits) { for (int i = nbits - 1; i >= 0; i--) BIT(k, v >> i & 1); }
+static void write_uniform(sink_t *k, int n, int v) {
+  int l = 32 - __builtin_clz(n), m = (1 << l) - n;
+  if (l == 0) return;
+  if (v < m) lit(k, v, l - 1); else { lit(k, m + ((v - m) >> 1), l - 1); lit(k, (v - m) & 1, 1); }
+}
+static blk_t *blk_at(const uint8_t (*L)[MI], int x4, int y4) {
+  int lv = L[y4][x4], n4 = 1 << lv;
+  return &E.bl[lv][(y4 / n4) * (MI / n4) + (x4 / n4)];
+}
+static void cache_add(uint8_t *c, int *n, int v) { if (*n > 0 && c[*n - 1] == v) return; c[(*n)++] = (uint8_t)v; }
+// merged, sorted colour cache of the above (not across a superblock row) and left neighbours
+static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, uint8_t *cache) {
+  int x4 = x >> 2, y4 = y >> 2;
+  const blk_t *a = (y4 & 15) ? blk_at(L, x4, y4 - 1) : 0, *l = x4 ? blk_at(L, x4 - 1, y4) : 0;
+  int pl = plane != 0, an = a ? a->pn[pl] : 0, ln = l ? l->pn[pl] : 0, n = 0;
+  if (!an && !ln) return 0;
+  const uint8_t *ac = a ? a->pc + plane * 8 : 0, *lc = l ? l->pc + plane * 8 : 0;
+  int ai = 0, li = 0;
+  while (an > 0 && ln > 0) {
+    int va = ac[ai], vl = lc[li];
+    if (vl < va) { cache_add(cache, &n, vl); li++; ln--; }
+    else { cache_add(cache, &n, va); ai++; an--; if (vl == va) { li++; ln--; } }
+  }
+  while (an-- > 0) cache_add(cache, &n, ac[ai++]);
+  while (ln-- > 0) cache_add(cache, &n, lc[li++]);
+  return n;
+}
+static void delta_colors(sink_t *k, const int *col, int num, int min_val) {
+  if (num <= 0) return;
+  lit(k, col[0], 8);
+  if (num == 1) return;
+  int d[8], maxd = 0;
+  for (int i = 1; i < num; i++) { d[i - 1] = col[i] - col[i - 1]; if (d[i - 1] > maxd) maxd = d[i - 1]; }
+  int bits = ceil_log2i(maxd + 1 - min_val); if (bits < 5) bits = 5;
+  int range = 256 - col[0] - min_val;
+  lit(k, bits - 5, 2);
+  for (int i = 0; i < num - 1; i++) {
+    lit(k, d[i] - min_val, bits);
+    range -= d[i];
+    int b2 = ceil_log2i(range); if (b2 < bits) bits = b2;
+  }
+}
+// cache flags + delta-coded remainder for a sorted colour list
+static void pal_colors(sink_t *k, const uint8_t *cache, int nc, const uint8_t *col, int n, int min_val) {
+  uint8_t found[16] = {0}; int in[8] = {0}, nin = 0, out[8], no = 0;
+  for (int i = 0; i < nc && nin < n; i++)
+    for (int j = 0; j < n; j++) if (col[j] == cache[i]) { in[j] = 1; found[i] = 1; nin++; break; }
+  for (int i = 0; i < n; i++) if (!in[i]) out[no++] = col[i];
+  nin = 0;
+  for (int i = 0; i < nc && nin < n; i++) { BIT(k, found[i]); nin += found[i]; }
+  delta_colors(k, out, no, min_val);
+}
+static void pal_colors_v(sink_t *k, const uint8_t *v, int n) {
+  int maxd = 0, zero = 0;
+  for (int i = 1; i < n; i++) {
+    int a = abs(v[i] - v[i - 1]), d = a < 256 - a ? a : 256 - a;
+    if (d > maxd) maxd = d;
+    if (!d) zero++;
+  }
+  int bits = ceil_log2i(maxd + 1); if (bits < 4) bits = 4;
+  if (2 + 8 + (bits + 1) * (n - 1) - zero < 8 * n) {
+    BIT(k, 1); lit(k, bits - 4, 2); lit(k, v[0], 8);
+    for (int i = 1; i < n; i++) {
+      if (v[i] == v[i - 1]) { lit(k, 0, bits); continue; }
+      int d = abs(v[i] - v[i - 1]), sg = v[i] < v[i - 1];
+      if (d <= 256 - d) { lit(k, d, bits); BIT(k, sg); } else { lit(k, 256 - d, bits); BIT(k, !sg); }
+    }
+  } else { BIT(k, 0); for (int i = 0; i < n; i++) lit(k, v[i], 8); }
+}
+static const int8_t pal_ctx_lut[9] = {-1, -1, 0, -1, -1, 4, 3, 2, 1};
+// context and (re-ordered) index of the colour at (r,c) of an n x n map
+static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, int *idx) {
+  int nb[3] = {c ? map[r * stride + c - 1] : -1, (c && r) ? map[(r - 1) * stride + c - 1] : -1, r ? map[(r - 1) * stride + c] : -1};
+  int scores[8] = {0}, order[8], w[3] = {2, 1, 2};
+  for (int i = 0; i < 3; i++) if (nb[i] >= 0) scores[nb[i]] += w[i];
+  for (int i = 0; i < 8; i++) order[i] = i;
+  for (int i = 0; i < 3; i++) {
+    int mx = scores[i], mi = i;
+    for (int j = i + 1; j < m; j++) if (scores[j] > mx) { mx = scores[j]; mi = j; }
+    if (mi != i) {
+      int ms = scores[mi], mo = order[mi];
+      for (int q = mi; q > i; q--) { scores[q] = scores[q - 1]; order[q] = order[q - 1]; }
+      scores[i] = ms; order[i] = mo;
+    }
+  }
+  for (int i = 0; i < m; i++) if (order[i] == map[r * stride + c]) { *idx = i; break; }
+  return pal_ctx_lut[scores[0] + scores[1] * 2 + scores[2] * 2];
+}
+static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
+  const uint8_t *map = &E.pm[uv][y][x];
+  write_uniform(k, m, map[0]);
+  cdf_t (*cdf)[5][9] = uv ? E.mc.pal_uv_color : E.mc.pal_y_color;
+  for (int kk = 1; kk < 2 * n - 1; kk++)
+    for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - n + 1 > 0 ? kk - n + 1 : 0); j--) {
+      int idx = 0, ctx = pal_color_ctx(map, FW, kk - j, j, m, &idx);
+      S(k, cdf[m - 2][ctx], idx, m);
+    }
+}
+// palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
+static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
+  if (n < 8) return;
+  int x4 = x >> 2, y4 = y >> 2, bctx = 2 * (ilog2(n) - 3);
+  if (b->ymode == DC_PRED) {
+    int ctx = 0;
+    if (y4) ctx += blk_at(L, x4, y4 - 1)->pn[0] > 0;
+    if (x4) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
+    S(k, E.mc.pal_y_mode[bctx][ctx], b->pn[0] > 0, 2);
+    if (b->pn[0]) {
+      S(k, E.mc.pal_y_size[bctx], b->pn[0] - 2, 7);
+      uint8_t cache[16]; int nc = pal_cache(L, x, y, 0, cache);
+      pal_colors(k, cache, nc, b->pc, b->pn[0], 1);
+    }
+  }
+  if (b->uvmode == DC_PRED) {
+    S(k, E.mc.pal_uv_mode[b->pn[0] > 0], b->pn[1] > 0, 2);
+    if (b->pn[1]) {
+      S(k, E.mc.pal_uv_size[bctx], b->pn[1] - 2, 7);
+      uint8_t cache[16]; int nc = pal_cache(L, x, y, 1, cache);
+      pal_colors(k, cache, nc, b->pc + 8, b->pn[1], 0);
+      pal_colors_v(k, b->pc + 16, b->pn[1]);
+    }
+  }
+}
+static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
+  if (n < 8) return;
+  if (b->pn[0]) pal_map_code(k, 0, x, y, n, b->pn[0]);
+  if (b->pn[1]) pal_map_code(k, 1, x, y, n, b->pn[1]);
+}
+
+// ---------------------------------------------------------------- encoder side
+// Builds a palette for luma (uv=0) or chroma pairs (uv=1) of the block. k = 0: exact colour set
+// (<= 8 distinct), else k-means with k clusters. Returns the number of colours (0 = unusable).
+static int pal_build(int uv, int x, int y, int n, int k, uint8_t *cols) {
+  static int pt[4096][2];
+  int np = n * n, nu = 0, uq[9][2];
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int i = r * n + c;
+    pt[i][0] = E.src[uv ? 1 : 0][y + r][x + c]; pt[i][1] = uv ? E.src[2][y + r][x + c] : 0;
+  }
+  for (int i = 0; i < np && nu < 9; i++) {
+    int j = 0;
+    while (j < nu && (uq[j][0] != pt[i][0] || uq[j][1] != pt[i][1])) j++;
+    if (j == nu) { uq[nu][0] = pt[i][0]; uq[nu][1] = pt[i][1]; nu++; }
+  }
+  int cen[8][2], m;
+  if (k == 0) {
+    if (nu < 2 || nu > 8) return 0;
+    m = nu; memcpy(cen, uq, sizeof(int) * 2 * m);
+  } else {
+    if (nu <= k) return 0;
+    m = k;
+    cen[0][0] = pt[0][0]; cen[0][1] = pt[0][1];
+    for (int i = 1; i < m; i++) {                    // farthest-point initialisation
+      int best = -1, bd = -1;
+      for (int p = 0; p < np; p += 1) {
+        int dm = 1 << 30;
+        for (int q = 0; q < i; q++) { int d0 = pt[p][0] - cen[q][0], d1 = pt[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < dm) dm = d; }
+        if (dm > bd) { bd = dm; best = p; }
+      }
+      cen[i][0] = pt[best][0]; cen[i][1] = pt[best][1];
+    }
+    for (int it = 0; it < 6; it++) {
+      int sum[8][2] = {{0}}, cnt[8] = {0};
+      for (int p = 0; p < np; p++) {
+        int bi = 0, bd = 1 << 30;
+        for (int q = 0; q < m; q++) { int d0 = pt[p][0] - cen[q][0], d1 = pt[p][1] - cen[q][1], d = d0 * d0 + d1 * d1; if (d < bd) { bd = d; bi = q; } }
+        sum[bi][0] += pt[p][0]; sum[bi][1] += pt[p][1]; cnt[bi]++;
+      }
+      for (int q = 0; q < m; q++) if (cnt[q]) { cen[q][0] = (sum[q][0] + cnt[q] / 2) / cnt[q]; cen[q][1] = (sum[q][1] + cnt[q] / 2) / cnt[q]; }
+    }
+  }
+  for (int i = 1; i < m; i++) {                      // sort by first component
+    int a0 = cen[i][0], a1 = cen[i][1], j = i - 1;
+    while (j >= 0 && (cen[j][0] > a0 || (cen[j][0] == a0 && cen[j][1] > a1))) { cen[j + 1][0] = cen[j][0]; cen[j + 1][1] = cen[j][1]; j--; }
+    cen[j + 1][0] = a0; cen[j + 1][1] = a1;
+  }
+  int m2 = 0;
+  for (int i = 0; i < m; i++) {
+    int v0 = cen[i][0];
+    if (m2 && v0 <= cols[m2 - 1]) { v0 = cols[m2 - 1] + 1; if (v0 > 255) continue; }
+    cols[m2] = (uint8_t)v0; if (uv) cols[8 + m2] = (uint8_t)cen[i][1];
+    m2++;
+  }
+  return m2 >= 2 ? m2 : 0;
+}
+// nearest-colour map into E.pm; returns the squared error
+static int pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
+  int sse = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, bi = 0, bd = 1 << 30;
+    for (int q = 0; q < m; q++) {
+      int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
+      if (d < bd) { bd = d; bi = q; }
+    }
+    E.pm[uv][y + r][x + c] = (uint8_t)bi; sse += bd;
+  }
+  return sse;
+}
+static void pal_pred(int plane, int x, int y, int n, const blk_t *b, uint8_t *pred) {
+  const uint8_t *col = b->pc + plane * 8;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
+}

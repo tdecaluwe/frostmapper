@@ -9,11 +9,13 @@ enum { TX_DCT = 0, TX_IDTX = 9 };
 
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad;
+  uint8_t pn[2], pc[24];                // palette sizes (Y, UV) and colours (Y[8], U[8], V[8])
   int16_t eob[3];
 } blk_t;
 
 typedef struct {
   uint8_t src[3][FH][FW], rec[3][FH][FW];
+  uint8_t pm[2][FH][FW];                // palette colour-index maps (Y, UV)
   int16_t qc[3][MI * MI * 16];          // quantised levels, libaom layout (pos = col * n + row), morton-addressed
   blk_t bl[5][MI * MI];                 // block record per level (4<<lvl pixels), index (y/s)*(FW/s)+(x/s)
   uint8_t split[5][MI * MI];            // partition decision at level
@@ -24,6 +26,7 @@ typedef struct {
   uint8_t mi_skip[MI][MI], mi_ymode[MI][MI];
 } enc_t;
 static enc_t E;
+static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
 static struct { float lam, qr; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k; } P = {0.20f, 0.42f, 0, 0, 0, 0, 0, 4};

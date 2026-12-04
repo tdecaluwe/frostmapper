@@ -1,6 +1,5 @@
 
 // ================================================================ partition decision
-static uint8_t mi_lvl[MI][MI];
 
 static int part_ctx_dec(int x, int y, int lvl) {
   int x4 = x >> 2, y4 = y >> 2;
@@ -26,6 +25,8 @@ static float decide(int x, int y, int lvl) {
     memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
   }
   blk_t save_b = E.bl[lvl][idx];
+  static uint8_t spm[5][2][64 * 64];
+  for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&spm[lvl][q][r * n], &E.pm[q][y + r][x], n);
   uint8_t svs[16][16], svy[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; }
   sink_t k2 = {0, 0};
@@ -41,6 +42,7 @@ static float decide(int x, int y, int lvl) {
       memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2);
     }
     E.bl[lvl][idx] = save_b;
+    for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&E.pm[q][y + r][x], &spm[lvl][q][r * n], n);
     for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; }
     set_lvl(x, y, n, lvl);
     return jn;
@@ -50,7 +52,7 @@ static float decide(int x, int y, int lvl) {
 }
 
 // ================================================================ write pass
-static uint8_t w_lvl[MI][MI], w_skip[MI][MI], w_ymode[MI][MI];
+static uint8_t w_skip[MI][MI], w_ymode[MI][MI];
 static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
 
 static void write_block(rc_t *rc, int x, int y, int lvl) {
@@ -70,6 +72,8 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
     if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], b->cfl_idx >> 4, 16);
     if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], b->cfl_idx & 15, 16);
   }
+  pal_info(&k, w_lvl, x, y, n, b);
+  pal_maps(&k, x, y, n, b);
   if (!b->skip) {
     for (int p = 0; p < 3; p++) {
       const int16_t *lev = qcoef(p, x, y);
@@ -117,7 +121,7 @@ long tiny_encode_planes(int quality, uint8_t **out) {
   memcpy(&E.cc, def_coef[bucket], sizeof E.cc);
   bytes_t o = {0};
   seq_header(&o, FW, FH, 0);
-  fhdr_t f = {.qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
+  fhdr_t f = {.sct = 1, .qidx = E.qidx, .lf0 = P.lf, .lf1 = P.lf, .cdef_y_pri = P.cdef_ypri, .cdef_y_sec = P.cdef_ysec, .cdef_uv_pri = P.cdef_uvpri, .cdef_uv_sec = P.cdef_uvsec};
   bitw_t b = {0};
   frame_header(&b, &f, 0);
   bits_align(&b);
