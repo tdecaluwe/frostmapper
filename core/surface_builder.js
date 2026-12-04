@@ -105,10 +105,15 @@ const ESTIMATE_SLACK = 1 + 1e-9
 // own test: prediction c = 1 + rate, look-ahead LOOK_MARGIN + 1, an
 // untrusted leaf measured UNTRUSTED_MARGIN + 1 (or the global noise's
 // charge, tolerance − limit(), where larger: never both). A leaf of noise
-// alone (m = B) passes the last only if (2·UNTRUSTED_MARGIN + 1)·B is within
-// the tolerance: beyond, no measurement can accept it, and splitting does
-// not shrink B (noise is scale-free): noise-limited.
-const NOISE_LIMIT = 2 * UNTRUSTED_MARGIN + 1
+// alone (m = B) passes a measured acceptance with margin M, within(M·m,
+// M + 1, ·), only if pureNoise(M)·B is within the tolerance: beyond, no
+// measurement can accept it, and splitting does not shrink B (noise is
+// scale-free): noise-limited. The measured acceptance a leaf falls back on
+// is rule E's (UNTRUSTED_MARGIN: NOISE_LIMIT), on a fan with an inner side
+// split SPLIT_LOOK_MARGIN's (the veto's and rule E's there): each leaf's
+// own limit is noiseLimit()'s (§3.10 of docs/bezier-surface.md).
+const pureNoise = margin => margin + (margin + 1)
+const NOISE_LIMIT = pureNoise(UNTRUSTED_MARGIN)
 // The smallest Λ any leaf has (its gradients central stencils at its own
 // spacing: gain 1.5 in half leaf sizes). The noise-limited verdict is on it
 // (σ alone): a larger Λ (a cut point's forward difference, a finer
@@ -925,7 +930,7 @@ export class SurfaceBuilder {
     // recorded at its vertices), probed far below its scale only where that
     // could change a decision (3 to 6 evaluations, shared by the siblings).
     const {free, recorded, recordedSize} = sampler.suspect(SurfaceBuilder.#corners(own)), lambda = this.lebesgue(own, size)
-    const spread = FieldSampler.NOISE_SPREAD
+    const spread = FieldSampler.NOISE_SPREAD, limitK = this.noiseLimit(own, x, y, size)
     const B = sigma => (1 + lambda) * spread * sigma, Bmin = sigma => (1 + LEBESGUE_MIN) * spread * sigma
     let sigma = null, probed = null
     const probe = () => probed ??= this.localNoise(x, y, size)
@@ -990,7 +995,7 @@ export class SurfaceBuilder {
     // times and noise's do not (taken as noise if they fell by less than half).
     const slow = rate > TRUST_RATE || !checked
     let worstNoise = false
-    if (failing && slow && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) < tol) {
+    if (failing && slow && limitK * Bmin(probed ?? free) >= tol && limitK * Bmin(probe()) < tol) {
       let worst = null
       for (const e of errors) if (finite(e[2]) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && (!worst || e[2] > worst[2])) worst = e
       if (worst) {
@@ -998,7 +1003,7 @@ export class SurfaceBuilder {
         if (b >= a / 2 && Math.min(a, b) > probed) probed = Math.min(a, b), sigma = null, worstNoise = true
       }
     }
-    if (failing && NOISE_LIMIT * Bmin(probed ?? free) >= tol && NOISE_LIMIT * Bmin(probe()) >= tol && (worstNoise || this.noiseConfirmed(x, y, size, probed))) {
+    if (failing && limitK * Bmin(probed ?? free) >= tol && limitK * Bmin(probe()) >= tol && (worstNoise || this.noiseConfirmed(x, y, size, probed, limitK))) {
       for (const p of SurfaceBuilder.#corners(own)) if (Number.isInteger(p[0]) && Number.isInteger(p[1])) sampler.recordNoise(p[0], p[1], probed, size)
       this.flags[node] |= UNRESOLVED | NOISY
       return false
@@ -1008,7 +1013,7 @@ export class SurfaceBuilder {
     // children next to the vertex would rest on it as well). A larger
     // recording leaf's σ only fails its acceptance: split (its children away
     // from the vertex do not rest on it), down to the resolution.
-    if (failing && recorded > 0 && size <= recordedSize && NOISE_LIMIT * B(recorded) >= tol) {
+    if (failing && recorded > 0 && size <= recordedSize && limitK * B(recorded) >= tol) {
       this.flags[node] |= UNRESOLVED | NOISY
       return false
     }
@@ -1036,7 +1041,7 @@ export class SurfaceBuilder {
     if (failing) this.flags[node] |= UNRESOLVED
     // Failing where its own roughness leaves no acceptance (below the
     // resolution): reported as noise-limited too.
-    if (failing && sigma !== null && NOISE_LIMIT * B(sigma) >= tol) this.flags[node] |= NOISY
+    if (failing && sigma !== null && limitK * B(sigma) >= tol) this.flags[node] |= NOISY
     return false
   }
 
@@ -1090,8 +1095,8 @@ export class SurfaceBuilder {
   // so it rarely turns noise down: a noise leaf turned down splits, its four
   // children facing the same test (more than a quarter of them turned down
   // would cascade to the floor depth, as a ratio test of single draws does).
-  noiseConfirmed(x, y, size, sigma) {
-    const p = 2 * size, threshold = this.tolerance / (NOISE_LIMIT * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
+  noiseConfirmed(x, y, size, sigma, limit = NOISE_LIMIT) {
+    const p = 2 * size, threshold = this.tolerance / (limit * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
     const h = Math.max(FieldSampler.NOISE_STEP * this.N, FieldSampler.STEP_RATIO * p * Math.cbrt(SMOOTH_SHARE * threshold / sigma))
     return this.sampler.localNoise(x - (x % p) + size, y - (y % p) + size, h, true) >= 2 * SMOOTH_SHARE * threshold
   }
@@ -1179,6 +1184,13 @@ export class SurfaceBuilder {
   // (`within`: decide()'s test).
   untrustedWithin(own, x, y, size, within, surplus, margin = UNTRUSTED_MARGIN) {
     return within(margin * this.measured(own, x, y, size, surplus, margin), margin + 1, this.limit())
+  }
+
+  // How many times a leaf's roughness B must fit in the tolerance for the
+  // measured acceptance it falls back on to pass on noise alone (see
+  // NOISE_LIMIT): 5, or 11.6 on a fan with an inner side split.
+  noiseLimit(own, x, y, size) {
+    return pureNoise(this.innerSplit(own, x, y, size) ? SPLIT_LOOK_MARGIN : UNTRUSTED_MARGIN)
   }
 
   // Whether a side the leaf shares with a sibling carries a finer vertex
@@ -1310,7 +1322,7 @@ export class SurfaceBuilder {
         if (!mesh.isLeaf(node)) return true
         if (flags[node] & (UNRESOLVED | AGAIN) || !this.signature[node]) return true
         const own = {patches: this.fan(x, y, size).map(P => ({P}))}, {recorded} = sampler.suspect(SurfaceBuilder.#corners(own))
-        if (recorded > 0 && NOISE_LIMIT * (1 + this.lebesgue(own, size)) * FieldSampler.NOISE_SPREAD * recorded >= this.tolerance) {
+        if (recorded > 0 && this.noiseLimit(own, x, y, size) * (1 + this.lebesgue(own, size)) * FieldSampler.NOISE_SPREAD * recorded >= this.tolerance) {
           this.signature[node] = 0
           flags[node] |= AGAIN
           stats.noisyRing++
