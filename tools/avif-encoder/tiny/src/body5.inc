@@ -301,7 +301,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   E.mono = alpha || (g_gmono && E.grey);
   if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
-  E.qidx = E.lossless ? 0 : quantizer_to_qindex(q);
+  E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
   memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
