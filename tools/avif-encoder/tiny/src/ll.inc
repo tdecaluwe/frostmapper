@@ -22,9 +22,10 @@ static const int8_t fi_taps[5][8][7] = {
   {{-8, 8, 0, 0, 0, 16, 0}, {-8, 0, 8, 0, 0, 16, 0}, {-8, 0, 0, 8, 0, 16, 0}, {-8, 0, 0, 0, 8, 16, 0}, {-4, 4, 0, 0, 0, 0, 16}, {-4, 0, 4, 0, 0, 0, 16}, {-4, 0, 0, 4, 0, 0, 16}, {-4, 0, 0, 0, 4, 0, 16}},
   {{-2, 8, 0, 0, 0, 10, 0}, {-1, 3, 8, 0, 0, 6, 0}, {-1, 2, 3, 8, 0, 4, 0}, {0, 1, 2, 3, 8, 2, 0}, {-1, 4, 0, 0, 0, 3, 10}, {-1, 3, 4, 0, 0, 4, 6}, {-1, 2, 3, 4, 0, 4, 4}, {-1, 2, 2, 3, 4, 3, 3}},
   {{-12, 14, 0, 0, 0, 14, 0}, {-10, 0, 14, 0, 0, 12, 0}, {-9, 0, 0, 14, 0, 11, 0}, {-8, 0, 0, 0, 14, 10, 0}, {-10, 12, 0, 0, 0, 0, 14}, {-9, 1, 12, 0, 0, 0, 12}, {-8, 0, 0, 12, 0, 1, 11}, {-7, 0, 0, 1, 12, 1, 9}}};
-// Filter modes tried per best regular mode (bit k: filter mode k = DC, V, H, D157, PAETH) at g_fik 2: Paeth plus the two
-// filters that win most often after that regular mode on hillshade alpha (keeps ~90 % of the estimated gain of all five).
-static const uint8_t fi_sel[13] = {25, 26, 21, 22, 25, 25, 25, 21, 22, 25, 21, 19, 22};
+// Filter intra tries the first g_fik entries of a ranked list: Paeth, DC, then V/H/D157 (filter modes 1/2/3) in the order
+// they win after the best regular mode on hillshade alpha.
+static const uint8_t fi_ord[13][3] = {{3, 2, 1}, {1, 3, 2}, {2, 3, 1}, {2, 1, 3}, {3, 1, 2}, {1, 3, 2}, {3, 2, 1},
+                                      {2, 3, 1}, {1, 2, 3}, {3, 1, 2}, {2, 3, 1}, {1, 3, 2}, {2, 1, 3}};
 // Largest step between neighbouring pixels of the 4x4 block at (x, y) with its above row and left column.
 static int fi_step(const edges_t *e, int x, int y) {
   int g[5][5], mx = 0;
@@ -145,7 +146,7 @@ static float eval_ll(int x, int y, int lvl) {
     if (m == 13) {
       int z = 0, br = 0; for (int q = 0; q < 13 && !z; q++) { z = est[q] == mb[q]; if (est[q] < est[br]) br = q; }
       if (z) { nc = nm = 13; break; }
-      fmask = g_fik == 1 ? 17 : g_fik ? fi_sel[br] : 31;   // 1: DC + Paeth
+      fmask = g_fik >= 2 ? 17 : 16; for (int i = 0; i < g_fik - 2; i++) fmask |= 1 << fi_ord[br][i];
     }
     if (m >= 13 && !(fmask >> (m - 13) & 1)) { est[m] = 1 << 30; ord[m] = m; continue; }
     if (m < 13) predict_e(&ed, 4, m, 0, pred); else fi_pred(&ed, m - 13, pred);
