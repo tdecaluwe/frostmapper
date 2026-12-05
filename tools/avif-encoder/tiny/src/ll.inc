@@ -103,6 +103,7 @@ static int ll_uv_pal(int x, int y, int n, blk_t *t, int *exact) {
 
 // Lossless colour: chroma mode of a 4x4 block (13 intra modes, one 4x4 WHT per plane). Writes levels, eob, uvmode and
 // the reconstruction; returns the chroma bits beyond those of DC chroma in mode_bits(t) (1/256 units).
+
 static int ll_uv4(int x, int y, blk_t *b) {
   edges_t ed[2]; get_edges(1, x, y, 4, &ed[0]); get_edges(2, x, y, 4, &ed[1]);
   blk_t t = *b; t.uvmode = DC_PRED; int base = mode_bits(x, y, 4, &t), best = 1 << 30, bm = DC_PRED;
@@ -117,6 +118,30 @@ static int ll_uv4(int x, int y, blk_t *b) {
       sink_t k = {0, 0}; code_txb(&k, p, 2, lv[p - 1], e, TX_DCT, m, 7, 0); bits += k.cost; eob[p - 1] = e;
     }
     if (bits < best) { best = bits; bm = m; memcpy(blv, lv, sizeof lv); beob[0] = eob[0]; beob[1] = eob[1]; }
+  }
+  if (g_llcfl) {   // CfL: chroma = DC + alpha * (luma - mean), exact luma here, so alpha = 1 is a per-pixel subtract-green
+    int ac[16]; cfl_ac(x, y, 4, ac); int al[2], ab[2], ae[2]; int16_t cl[2][16];
+    for (int p = 1; p < 3; p++) {
+      uint8_t dc[16], pp[16]; int res[16]; predict_e(&ed[p - 1], 4, DC_PRED, 0, dc); ab[p - 1] = 1 << 30; al[p - 1] = 0;
+      long sxy = 0, sxx = 0;   // least-squares alpha (1/8 units), then its neighbours and 8 (= luma difference copied)
+      for (int i = 0; i < 16; i++) { int d = E.src[p][y + i / 4][x + i % 4] - dc[i]; sxy += (long)d * ac[i]; sxx += (long)ac[i] * ac[i]; }
+      int est = clampi(sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0, -16, 16), cand[4] = {est - 1, est, est + 1, 8};
+      for (int j = 0; j < 4; j++) {
+        int a = cand[j]; if (a < -16 || a > 16 || (j == 3 && a >= est - 1 && a <= est + 1)) continue;
+        cfl_pred(dc, ac, 4, a, pp); int16_t l[16];
+        for (int i = 0; i < 16; i++) res[i] = E.src[p][y + i / 4][x + i % 4] - pp[i];
+        fwht4(res, l); int e = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) e = c + 1;
+        sink_t k = {0, 0}; code_txb(&k, p, 2, l, e, TX_DCT, UV_CFL, 7, 0);
+        if (k.cost < ab[p - 1]) { ab[p - 1] = k.cost; al[p - 1] = a; ae[p - 1] = e; memcpy(cl[p - 1], l, 32); }
+      }
+    }
+    if (al[0] || al[1]) {
+      int su = al[0] == 0 ? 0 : al[0] < 0 ? 1 : 2, sv = al[1] == 0 ? 0 : al[1] < 0 ? 1 : 2;
+      t.uvmode = UV_CFL; t.cfl_js = (uint8_t)(su * 3 + sv - 1);
+      t.cfl_idx = (uint8_t)(((al[0] ? abs(al[0]) - 1 : 0) << 4) | (al[1] ? abs(al[1]) - 1 : 0));
+      int bits = mode_bits(x, y, 4, &t) - base + ab[0] + ab[1];
+      if (bits < best) { best = bits; bm = UV_CFL; memcpy(blv, cl, sizeof cl); beob[0] = ae[0]; beob[1] = ae[1]; b->cfl_js = t.cfl_js; b->cfl_idx = t.cfl_idx; }
+    }
   }
   b->uvmode = (uint8_t)bm;
   for (int p = 1; p < 3; p++) {
