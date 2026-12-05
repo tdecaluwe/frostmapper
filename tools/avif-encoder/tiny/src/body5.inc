@@ -278,6 +278,7 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 long tiny_encode(int alpha, int quality, uint8_t **out) {
+  ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
   if (!tables_ready) {
 #ifdef TINY_STATS

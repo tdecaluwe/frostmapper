@@ -212,13 +212,14 @@ static float eval_ll(int x, int y, int lvl) {
     }
     if (bestJ >= 1e30f) return 1e30f;
     int lskip = best.skip;
+    for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], best_map + r * n, n);   // the winner's map: later candidates overwrote it, and the chroma mode bits read it
     if (!E.mono) {   // lossless colour: chroma palette + residual (the luma palette map in E.pm[0] is not touched)
       int ex = 0, cb = ll_uv_pal(x, y, n, &best, &ex);
       if (cb < 0) return 1e30f;
       bestJ += E.lambda * cb * (1.0f / 256); best.skip = lskip && ex;
     }
     *b = best;
-    for (int r = 0; r < n; r++) { memcpy(&E.pm[0][y + r][x], best_map + r * n, n); memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n); }
+    for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n);
     if (!lskip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memcpy(qcoef(0, x + c4 * 4, y + r4 * 4), best_lv + (r4 * u + c4) * 16, 32);
     else if (!b->skip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memset(qcoef(0, x + c4 * 4, y + r4 * 4), 0, 32);
     set_mi(x, y, n, b->skip, DC_PRED, n);

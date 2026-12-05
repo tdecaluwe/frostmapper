@@ -1230,6 +1230,7 @@ static uint8_t pidx[64 * 64];             // unique-colour index of every pixel 
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
   if (PH(PH_PAL)) return 0;
+  if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) { pnu_cur = pnu; return pnu; }   // same block again (partition check, then leaf): its state is still here
   WK(pal_prep_px, n * n);
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
@@ -2595,13 +2596,14 @@ static float eval_ll(int x, int y, int lvl) {
     }
     if (bestJ >= 1e30f) return 1e30f;
     int lskip = best.skip;
+    for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], best_map + r * n, n);   // the winner's map: later candidates overwrote it, and the chroma mode bits read it
     if (!E.mono) {   // lossless colour: chroma palette + residual (the luma palette map in E.pm[0] is not touched)
       int ex = 0, cb = ll_uv_pal(x, y, n, &best, &ex);
       if (cb < 0) return 1e30f;
       bestJ += E.lambda * cb * (1.0f / 256); best.skip = lskip && ex;
     }
     *b = best;
-    for (int r = 0; r < n; r++) { memcpy(&E.pm[0][y + r][x], best_map + r * n, n); memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n); }
+    for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n);
     if (!lskip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memcpy(qcoef(0, x + c4 * 4, y + r4 * 4), best_lv + (r4 * u + c4) * 16, 32);
     else if (!b->skip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memset(qcoef(0, x + c4 * 4, y + r4 * 4), 0, 32);
     set_mi(x, y, n, b->skip, DC_PRED, n);
@@ -2950,6 +2952,7 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 long tiny_encode(int alpha, int quality, uint8_t **out) {
+  ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
   if (!tables_ready) {
 #ifdef TINY_STATS
