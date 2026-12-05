@@ -722,8 +722,23 @@ static float eval_leaf(int x, int y, int lvl) {
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
   if (n >= 8 && bestY > E.lambda * P.pmin && pal_prep(0, x, y, n)) {
     static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = P.kv ? P.kv : g_lowcol ? 2 : 0; const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
-    for (int ki = 0; ki < (kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4); ki++) {
+    int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
+    if (g_pscr > 0 && n < 64) {   // screen: prediction SSE + estimated map / colour bits, only the winner is coded
+      float bs = 1e30f; int sn = 0;
+      for (int ki = 0; ki < nks; ki++) {
+        if (ks[ki] && pnu_cur > P.pa) break;
+        uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
+        if (!m || (sn >> m & 1)) continue;
+        sn |= 1 << m;
+        pal_map_fill(0, x, y, n, cols, m);
+        blk_t t = {0}; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); pal_pred(0, x, y, n, &t, pred);
+        float sc = (float)prediction_sse(0, x, y, n, pred) + E.lambda * (g_pscr * pal_est + 8 * m);
+        if (sc < bs) { bs = sc; only = ki; }
+      }
+    }
+    for (int ki = 0; ki < nks; ki++) {
       if (ks[ki] && pnu_cur > P.pa) break;
+      if (only >= 0 && ki != only) continue;
       uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
       if (!m || (seen >> m & 1)) continue;
       seen |= 1 << m;
@@ -761,6 +776,7 @@ static float eval_leaf(int x, int y, int lvl) {
   int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
   uint8_t rec_dc[2][64 * 64];
   float J_dc = 0; edges_t edc[2];
+  int dc_defer = g_ucs > 0 && n <= 32 && !E.grey; long ucs_dc = 0, ucs_cfl = -1;   // ultra: DC chroma coded only when CfL's prediction does not win clearly
   uint8_t pred_dc[2][32 * 32];
   if (n == 64) {
     for (int p = 1; p < 3; p++) {
@@ -776,6 +792,7 @@ static float eval_leaf(int x, int y, int lvl) {
       get_edges(p, x, y, n, &edc[p - 1]);
       uint8_t *dc = pred_dc[p - 1];
       predict_e(&edc[p - 1], n, DC_PRED, 0, dc);
+      if (dc_defer) { eob_dc[p - 1] = 1; continue; }
       g_nowr = 1; J_dc += code_plane(p, x, y, n, dc, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       recon_to(rec_dc[p - 1], lg, dc, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
     }
@@ -801,6 +818,7 @@ static float eval_leaf(int x, int y, int lvl) {
       alpha_sel[p - 1] = bestA; s_dc += s0; s_cfl += bestS;
       cfl_pred(dc, ac, n, bestA, ppx[p - 1]);
     }
+    ucs_dc = s_dc; ucs_cfl = s_cfl;
     if (s_cfl * 100 > s_dc * P.cg || (!alpha_sel[0] && !alpha_sel[1])) {
       J_cfl = 1e30f;  // Joint sign (0,0) is invalid and needs no transform evaluation.
     } else {
@@ -815,12 +833,19 @@ static float eval_leaf(int x, int y, int lvl) {
       cfl_idx = ((abs(alpha_sel[0]) ? abs(alpha_sel[0]) - 1 : 0) << 4) | (abs(alpha_sel[1]) ? abs(alpha_sel[1]) - 1 : 0);
     }
   }
+  if (dc_defer) {
+    if (J_cfl < 1e29f && ucs_cfl * 100 <= ucs_dc * g_ucs) J_dc = 1e30f;
+    else for (int p = 1; p < 3; p++) {
+      g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+      recon_to(rec_dc[p - 1], lg, pred_dc[p - 1], lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
+    }
+  }
   blk_t tb = {0}; tb.ymode = b->ymode; tb.ad = b->ad; tb.pn[0] = b->pn[0]; memcpy(tb.pc, b->pc, 8);
   tb.uvmode = DC_PRED;
   // Chroma candidates leave the selected luma palette map and CDFs unchanged.
   sink_t luma_map = {0, 0};
   pal_map(&luma_map, 0, x, y, n, b->pn[0]);
-  float c_dc = J_dc + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f;
+  float mb_dc = E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f, c_dc = J_dc + mb_dc;
   float c_cfl = 1e30f;
   if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f; }
   // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
@@ -876,7 +901,7 @@ static float eval_leaf(int x, int y, int lvl) {
       if (!m || (seen >> m & 1)) continue;
       seen |= 1 << m;
       pal_map_fill(1, x, y, n, cols, m);
-      if (P.pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - (c_dc - J_dc)) continue;
+      if (P.pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
       blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16);
       float J = 0; int16_t lev[2][32 * 32]; int eob[2] = {0, 0}, tx[2]; uint8_t pp2[2][32 * 32];
       for (int p = 1; p < 3; p++) {
@@ -897,7 +922,7 @@ static float eval_leaf(int x, int y, int lvl) {
     }
   }
   if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
-    uvmode = DC_PRED; Jc = c_pal - (c_dc - J_dc);   // only the incremental mode bits count
+    uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
     for (int p = 1; p < 3; p++) {
       put_pred(p, x, y, n, rec_pal[p - 1]);
       if (n < 64) memcpy(qcoef(p, x, y), lev_pal[p - 1], n * n * 2);
@@ -906,14 +931,14 @@ static float eval_leaf(int x, int y, int lvl) {
     b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16);
     for (int r = 0; r < n; r++) memcpy(&E.pm[1][y + r][x], &best_pm[1][r * n], n);
   } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
-    uvmode = dir_m; Jc = c_dir - (c_dc - J_dc);
+    uvmode = dir_m; Jc = c_dir - mb_dc;
     for (int p = 1; p < 3; p++) {
       put_pred(p, x, y, n, rec_dir[p - 1]);
       memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
       b->eob[p] = (int16_t)eob_dir[p - 1];
     }
   } else if (n < 64 && c_cfl < c_dc) {
-    uvmode = UV_CFL; Jc = c_cfl - (c_dc - J_dc);
+    uvmode = UV_CFL; Jc = c_cfl - mb_dc;
     for (int p = 1; p < 3; p++) {
       put_pred(p, x, y, n, rec_cfl[p - 1]);
       memcpy(qcoef(p, x, y), lev_cfl[p - 1], n * n * 2);
