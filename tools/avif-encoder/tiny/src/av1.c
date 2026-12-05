@@ -222,7 +222,7 @@ static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;  
 static float g_pld = 0;   // palette size ladder step 0..2 (continuous, dithered): 0 = {exact, 3, 5, 8} (low-colour tiles {exact, 4, 8}), 1 = {exact, 4, 8}, 2 = {exact, 5}
 static float g_cfr = 1;   // CfL alpha search radius around the least-squares estimate (0..1, dithered)
 static float g_pnmax = 128;   // ultra: no luma palette search on blocks with more than g_pnmax distinct luma values
-static float g_sge = 0, g_sgr = 6; static int g_sgb = 4, g_sgd = 0; static float g_sgf = 0; static int g_sgx = 0, g_sgs = 2, g_sgk = 0, g_sgn = 1, g_sgm = 0, g_sgc = 0, g_sgv = 0, g_force = -1, g_bdt = 0, g_bdn = 1, g_bdq = 14, g_bdm = 12;   // bdt: band-detector veto, map threshold (eighth levels; 0 off), bdn: marked pixels needed, bdq: quiet source range, bdm: step margin (Q4)   // sgc: a vetoed stop searches one split level only (children stop at once); sgv: veto fired; g_force: level that must stop   // sgx: refuse an early stop when the reconstruction has a neighbour step >= sgx grey levels (luma) larger than the source step there while the source step is <= sgs (an added band edge on a smooth gradient; 0: off)   // sgf: threshold grows with the cell's source variance (texture masks); sgd: count only the cell's mean error (plateaus)   // stop gate: early stops are refused when a smooth 4x4 of the source (g_sgb x g_sgb cell, luma range <= g_sgr) carries visible error (MSE per sample > g_sge; 0: gate off)
+static float g_sge = 0, g_sgr = 6; static int g_sgb = 4, g_sgd = 0; static float g_sgf = 0;   // sgf: threshold grows with the cell's source variance (texture masks); sgd: count only the cell's mean error (plateaus)   // stop gate: early stops are refused when a smooth 4x4 of the source (g_sgb x g_sgb cell, luma range <= g_sgr) carries visible error (MSE per sample > g_sge; 0: gate off)
 static float g_pscr = 0, g_ucs = 0;   // ultra screens: on a g_pscr fraction (0..1, dithered) of blocks, luma palette candidates ranked by prediction SSE + 3 x map-bit estimate, only the winner coded; DC chroma not coded when CfL prediction SSE <= g_ucs % of DC's (0: off)
 static float g_aq = 0, g_aqv = 24;   // smooth-area quantiser (AV1 delta-q): superblock qindex - aq x share of its 8x8 luma blocks that are smooth but
 // not flat (0.5 < variance < aqv). Off: on 40 map tiles (ultra, lf 8) aq 12..40 is -0.3..-1.1 % bytes at equal SSIMULACRA2 and mixed on
@@ -239,7 +239,7 @@ static float g_gcd = 0.5f, g_gsoft = 0.22f;   // greyscale photo test (see tiny_
 static float g_afl = 0.15f, g_abg = 0.07f; static int g_anu = 2000;   // aerial photo test for colour tiles below the colour-count threshold (see tiny_encode)
 static int g_pnl = 0;     // 1: whole blocks with up to pnu (else 10) luma values only on low-colour tiles
 static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
-static int g_txs = 2, g_txk = 3, g_txa = 1; static int g_nodir = 0;   // nodir: no directional luma modes in blocks >= nodir px (dev; 0 off)   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
+static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
 static float g_a32 = 0, g_f5 = 0.5f;
 // lf 8: deblocking on map tiles (free for the encoder). 40 tiles, every effort: -0.3..-0.8 % bytes at equal SSIMULACRA2, -0.1..-2.3 % at equal
 // Butteraugli max, PSNR neutral, ringing and glyph flips slightly lower. Photo tiles keep plf.
@@ -255,7 +255,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v; else if (!strcmp(name, "sge")) g_sge = v; else if (!strcmp(name, "sgr")) g_sgr = v; else if (!strcmp(name, "sgb")) g_sgb = (int)v; else if (!strcmp(name, "sgd")) g_sgd = (int)v; else if (!strcmp(name, "sgf")) g_sgf = v; else if (!strcmp(name, "sgx")) g_sgx = (int)v; else if (!strcmp(name, "sgs")) g_sgs = (int)v; else if (!strcmp(name, "sgk")) g_sgk = (int)v; else if (!strcmp(name, "sgn")) g_sgn = (int)v; else if (!strcmp(name, "sgm")) g_sgm = (int)v; else if (!strcmp(name, "sgc")) g_sgc = (int)v; else if (!strcmp(name, "bdt")) g_bdt = (int)v; else if (!strcmp(name, "bdn")) g_bdn = (int)v; else if (!strcmp(name, "bdq")) g_bdq = (int)v; else if (!strcmp(name, "bdm")) g_bdm = (int)v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v; else if (!strcmp(name, "sge")) g_sge = v; else if (!strcmp(name, "sgr")) g_sgr = v; else if (!strcmp(name, "sgb")) g_sgb = (int)v; else if (!strcmp(name, "sgd")) g_sgd = (int)v; else if (!strcmp(name, "sgf")) g_sgf = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "aq")) g_aq = v; else if (!strcmp(name, "aqv")) g_aqv = v;
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
@@ -265,7 +265,7 @@ void tiny_param(const char *name, double v) {
   else if (!strcmp(name, "slog")) g_slog = (int)v;
   else if (!strcmp(name, "uvlog")) g_uvlog = (int)v;
 #endif
- else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "nodir")) g_nodir = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
+ else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
   else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
   else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v; else if (!strcmp(name, "ief")) g_ief = (int)v; else if (!strcmp(name, "iefc")) g_iefc = (int)v; else if (!strcmp(name, "rq")) P.rq = v; else if (!strcmp(name, "rqe")) P.rqe = (int)v; else if (!strcmp(name, "rqz")) P.rqz = (int)v;
 }
@@ -2046,7 +2046,6 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
     (void)ndir;
   }
-  if (g_nodir && n >= g_nodir) for (int m = 1; m < 9; m++) dir_ok[m] = 0;
   edges_t edy; get_edges(0, x, y, n, &edy);
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   for (int m = 0; m < 13; m++) {
@@ -2713,71 +2712,7 @@ static int coarse_ok(int x, int y, int n) {
 
 // Stop gate (g_sge): a block whose smooth source areas would keep visible error in the unsplit result must be searched further:
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
-// band detector on a candidate block (+3 px of the coded neighbourhood above / left): an output step on a quiet source that is
-// larger than the source step and than the output's own steps 2 px further out, coherent in sign along the edge (4 of 5)
-static uint8_t g_quiet[FH][FW];
-static int band_veto(int x, int y, int n) {
-  int x0 = x >= 3 ? x - 3 : 0, y0 = y >= 3 ? y - 3 : 0, W = x + n - x0, H = y + n - y0, cnt = 0;
-  static int16_t st[67][67];
-  #define QT(r, c) g_quiet[y0 + (r)][x0 + (c)]
-  static const int D[4][5] = {{0, 1, 1, 0, 0}, {1, 0, 0, 1, 0}, {1, 1, 1, -1, 1}, {1, -1, 1, 1, 1}};   // normal (dy,dx), tangent (dy,dx), diagonal
-  for (int k = 0; k < 4; k++) {
-    int ny = D[k][0], nx = D[k][1], ty = D[k][2], tx = D[k][3], dg = D[k][4];
-    for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
-      st[r][c] = 0;
-      int ra = r - 3 * ny, ca = c - 3 * nx, rb = r + 3 * ny, cb = c + 3 * nx;
-      if (ra < 0 || rb < 0 || ra >= H || rb >= H || ca < 0 || cb < 0 || ca >= W || cb >= W || !QT(r, c)) continue;
-      #define RC(rr, cc) (16 * E.rec[0][y0 + (rr)][x0 + (cc)])
-      #define SC(rr, cc) (16 * E.src[0][y0 + (rr)][x0 + (cc)])
-      int d = RC(r + ny, c + nx) - RC(r - ny, c - nx), s = SC(r + ny, c + nx) - SC(r - ny, c - nx);
-      int fl = abs(RC(r + 3 * ny, c + 3 * nx) - RC(r + ny, c + nx)) + abs(RC(r - ny, c - nx) - RC(r - 3 * ny, c - 3 * nx));
-      int a1 = abs(d) - abs(s), a2 = abs(d) - (fl + 1) / 2, e = (a1 < a2 ? a1 : a2) - g_bdm; if (e < 0) e = 0;
-      st[r][c] = (int16_t)(d >= 0 ? e : -e);
-      #undef RC
-      #undef SC
-    }
-    for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
-      if (!st[r][c] || (y0 + r < y && x0 + c < x)) continue;   // a marked centre, touching the block (its rows or columns)
-      int sum = 0, mass = 0, sup = 0, ok = 1;
-      for (int j = -2; j <= 2 && ok; j++) {
-        int rr = r + j * ty, cc = c + j * tx; if (rr < 0 || cc < 0 || rr >= H || cc >= W) { ok = 0; break; }
-        int v = st[rr][cc]; sum += v; mass += abs(v); sup += v != 0;
-      }
-      if (!ok || sup < 4 || 4 * abs(sum) < 3 * mass) continue;
-      int sc = abs(sum); if (dg) sc = (3 * sc) >> 2; sc = (sc + 5) / 10;
-      if (sc >= g_bdt && ++cnt >= g_bdn) return 1;
-    }
-  }
-  #undef QT
-  return 0;
-}
-static void quiet_prep(void) {   // per frame: source 3x3 luma range <= bdq
-  for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
-    int lo = 255, hi = 0;
-    for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
-      int rr = r + dr, cc = c + dc; if (rr < 0 || cc < 0 || rr >= FH || cc >= FW) continue;
-      int v = E.src[0][rr][cc]; lo = v < lo ? v : lo; hi = v > hi ? v : hi;
-    }
-    g_quiet[r][c] = hi - lo <= g_bdq;
-  }
-}
 static int stop_gate(int x, int y, int n) {
-  if (g_bdt > 0 && n >= g_sgm && band_veto(x, y, n)) { g_sgv = 1; return 1; }
-  if (g_sgx > 0 && n >= g_sgm) {   // sgm: only blocks of at least sgm px are checked; added step on a smooth source; sgk: the reconstruction must also be flat (|step| <= 1) one pixel before and after (an isolated band edge); sgn: steps needed to refuse
-    int cnt = 0;
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) for (int h = 0; h < 2; h++) {
-      int dy = h ? 1 : 0, dx = h ? 0 : 1, r1 = r + dy, c1 = c + dx;
-      if (r1 >= n || c1 >= n) continue;
-      int ds = E.src[0][y + r1][x + c1] - E.src[0][y + r][x + c], dr = E.rec[0][y + r1][x + c1] - E.rec[0][y + r][x + c];
-      if (abs(ds) > g_sgs || abs(dr) - abs(ds) < g_sgx) continue;
-      if (g_sgk) {
-        int r0 = r - dy, c0 = c - dx, r2 = r1 + dy, c2 = c1 + dx;
-        if (r0 >= 0 && c0 >= 0 && abs(E.rec[0][y + r][x + c] - E.rec[0][y + r0][x + c0]) > g_sgk) continue;
-        if (r2 < n && c2 < n && abs(E.rec[0][y + r2][x + c2] - E.rec[0][y + r1][x + c1]) > g_sgk) continue;
-      }
-      if (++cnt >= g_sgn) { g_sgv = 1; return 1; }
-    }
-  }
   if (g_sge <= 0) return 0;
   int b = g_sgb, bb = b * b;
   for (int by = 0; by < n; by += b) for (int bx = 0; bx < n; bx += b) {
@@ -2827,8 +2762,6 @@ static float decide(int x, int y, int lvl) {
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
   if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
-  if (g_force == lvl && try_none && !E.lossless) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }   // parent's stop was vetoed with sgc: one level only
-  g_sgv = 0;
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
@@ -2881,9 +2814,7 @@ static float decide(int x, int y, int lvl) {
 #ifdef TINY_DEV
   struct timespec t0d, t1d; if (g_slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
 #endif
-  int fsave = g_force; if (g_sgc && g_sgv) g_force = lvl - 1;
   for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
-  g_force = fsave;
 #ifdef TINY_DEV
   if (g_slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
@@ -3194,7 +3125,6 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 #endif
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
-  if (g_bdt > 0) quiet_prep();
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
@@ -3283,7 +3213,6 @@ long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out) {
 void tiny_dump_recon(const char *path) {
   FILE *f = fopen(path, "wb");
   for (int p = 0; p < 3; p++) fwrite(E.rec[p], 1, FW * FH, f);
-  fwrite(E.mi_ymode, 1, sizeof E.mi_ymode, f); fwrite(w_lvl, 1, sizeof w_lvl, f); fwrite(E.mi_skip, 1, sizeof E.mi_skip, f);   // dev: per-4x4 luma mode, block level, skip
   fclose(f);
 }
 void tiny_print_gains(void) { for (int t = 0; t < 4; t++) printf("n=%d gain_dct=%f gain_id=%f\n", 4 << t, gain_dct[t], gain_id[t]); printf("dcq=%d acq=%d lambda=%f qidx=%d\n", E.dcq, E.acq, E.lambda, E.qidx); }

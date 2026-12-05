@@ -615,7 +615,6 @@ static float eval_leaf(int x, int y, int lvl) {
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
     (void)ndir;
   }
-  if (g_nodir && n >= g_nodir) for (int m = 1; m < 9; m++) dir_ok[m] = 0;
   edges_t edy; get_edges(0, x, y, n, &edy);
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   for (int m = 0; m < 13; m++) {
