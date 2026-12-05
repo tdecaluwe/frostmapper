@@ -157,9 +157,9 @@ def _bmean(x, b):
   return x[:h // b * b, :w // b * b].reshape(h // b, b, w // b, b).mean((1, 3))
 
 
-def _crosses(o, d, b=4):
-  """Blocking (see the module doc): block-corner error contrast above the output's local fine-detail floor."""
-  tot = 0.0
+def _crosses_map(o, d, b=4):
+  """Blocking per block corner (see the module doc), summed over R/G/B: shape (H/b - 1, W/b - 1), in levels above the floor."""
+  tot = 0
   for c in range(3):
     oc, dc = o[..., c], d[..., c]
     e = _bmean(dc - oc, b)
@@ -167,12 +167,17 @@ def _crosses(o, d, b=4):
     x = np.minimum((np.abs(A - B) + np.abs(C - D)) / 2, (np.abs(A - C) + np.abs(B - D)) / 2)
     f = np.sqrt(np.maximum(box(_bmean((dc - box(dc, 3)) ** 2, b), 3), 0))
     F = np.maximum(np.maximum(f[:-1, :-1], f[1:, 1:]), np.maximum(f[:-1, 1:], f[1:, :-1]))
-    tot += np.maximum(x - F - 0.5, 0).mean()
-  return float(100 * tot)
+    tot = tot + np.maximum(x - F - 0.5, 0)
+  return tot
 
 
-def _false_contours(o, d, fw=11, tl=2.0):
-  """Banding (see the module doc): added 3x3 contrast above the output's local floor, in textureless output only."""
+def _crosses(o, d, b=4):
+  """Blocking (see the module doc): block-corner error contrast above the output's local fine-detail floor."""
+  return float(100 * _crosses_map(o, d, b).mean())
+
+
+def _false_contours_map(o, d, fw=11, tl=2.0):
+  """Banding per pixel (see the module doc): added 3x3 contrast above the output's local floor, textureless output only, max over R/G/B."""
   m = 0
   for c in range(3):
     rd = _win(d[..., c], lambda t: t.max(0) - t.min(0))
@@ -181,7 +186,26 @@ def _false_contours(o, d, fw=11, tl=2.0):
     rp = np.pad(rd, p, mode='edge')
     fl = np.median(np.stack([rp[i:i + h, j:j + w] for i in range(0, fw, 2) for j in range(0, fw, 2)]), 0)
     m = np.maximum(m, np.maximum(g - fl - 1, 0) * (fl <= tl))
-  return float(100 * np.mean(m))
+  return m
+
+
+def _false_contours(o, d, fw=11, tl=2.0):
+  """Banding (see the module doc): mean of the per-pixel map x 100."""
+  return float(100 * np.mean(_false_contours_map(o, d, fw, tl)))
+
+
+def artifact_maps(orig_rgba, out_rgba):
+  """Per-pixel artifact maps (H x W, 0 = none) behind the tile scores, for overlays:
+  banding  added contrast above the local floor in textureless output (levels; tile score = mean x 100)
+  blocking block-corner cross contrast above the floor (levels), painted on the 4x4 area centred on each corner
+  stray    output 3x3 std on flat source pixels where it exceeds 4 (tile score = % of flat pixels that are non-zero here)"""
+  o, d = over_white(orig_rgba), over_white(out_rgba); h, w = o.shape[:2]
+  bl = np.zeros((h, w)); xm = _crosses_map(o, d)
+  for i in range(xm.shape[0]):
+    for j in range(xm.shape[1]):
+      if xm[i, j] > 0: y, x = (i + 1) * 4, (j + 1) * 4; bl[y - 2:y + 2, x - 2:x + 2] = np.maximum(bl[y - 2:y + 2, x - 2:x + 2], xm[i, j])
+  lo, ld = luma(o), luma(d); std = lambda v: _win(v, lambda t: t.std(0)); so, sd = std(lo), std(ld)
+  return dict(banding=_false_contours_map(o, d), blocking=bl, stray=np.where((so < 1.5) & (sd > 4), sd, 0.0))
 
 
 def evaluate(orig_rgba, out_rgba):
