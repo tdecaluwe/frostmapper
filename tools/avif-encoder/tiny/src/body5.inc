@@ -433,7 +433,7 @@ void tiny_grey_mono(int on) { g_gmono = on; }   // last encode was monochrome (a
 //  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
 void tiny_effort(int e) {
   g_llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
-  g_fi = e < 2; g_fik = e >= 1 ? 1 : 2;
+  g_fi = 1; g_fik = e >= 1 ? 1 : 2;   // filter intra on lossless 4x4 (smooth frames only); hillshade alpha: best (table) -2.2 % bytes +12 % time, balanced and fast (DC + Paeth) -1.9 % +9..13 %
   g_gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)   // filter intra on lossless 4x4, hillshade alpha: best -2.2 % bytes +12 % time, balanced (DC + Paeth) -1.9 % +9 %
   P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2; P.pf = 0; P.pnu = 16; g_uvd = 1; g_uvr = e >= 2 ? 0.2f : 0.5f; g_uve = e >= 2 ? 4 : 0; g_pnl = 0;
   P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
