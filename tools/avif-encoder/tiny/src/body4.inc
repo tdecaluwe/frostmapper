@@ -720,7 +720,7 @@ static float eval_leaf(int x, int y, int lvl) {
   // ---- luma palette candidates (DC_PRED only)
   static uint8_t best_pm[2][64 * 64];
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
-  if (n >= 8 && bestY > E.lambda * P.pmin && pal_prep(0, x, y, n)) {
+  if (n >= 8 && bestY > E.lambda * P.pmin && pal_prep(0, x, y, n) && pnu <= g_pnmax) {
     static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = P.kv; if (!kvm) { int st = dith(g_pld, x, y, lvl); if (g_lowcol && st < 1) st = 1; kvm = st >= 2 ? 3 : st == 1 ? 2 : 0; } const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
     if (n < 64 && dith(g_pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
