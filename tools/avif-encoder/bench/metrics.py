@@ -6,7 +6,8 @@ arrays (H,W,4); tiles are composited over white before comparison.
   ssim_rgb            mean of the SSIMs of R, G and B (sees colour shifts)
   de_mean, de_p99     CIEDE2000 over all pixels
   line_de             mean dE00 on edge pixels (luminance gradient > 40)
-  edge_ret            mean 3x3-range of output / original on edge pixels
+  edge_ret            mean 3x3-range of output / original on edge pixels (blur and overshoot cancel: weak)
+  edge_loss           % contrast lost on edges (luma or colour: largest R/G/B 3x3 range >= 48), losses only (blur)
   ringing             mean increase of 3x3 std in flat original pixels within
                       3 px of an edge (output minus original)
   stray               % of flat original pixels (3x3 std < 1.5) whose output
@@ -109,6 +110,11 @@ def evaluate(orig_rgba, out_rgba):
   std = lambda x: _win(x, lambda s: s.std(0))
   ro, rd = rng(lo), rng(ld)
   res['edge_ret'] = float(rd[edge].mean() / max(ro[edge].mean(), 1e-9)) if edge.any() else 1.0
+  # edge loss: contrast an edge loses (blur only; overshoot is ringing's job), on colour edges too: per pixel, the largest
+  # 3x3 range over R, G, B in the original vs the output's range in that channel; pixels whose original range is >= 48
+  co = np.stack([rng(o[..., c]) for c in range(3)]); cd = np.stack([rng(d[..., c]) for c in range(3)])
+  ch = co.argmax(0)[None]; r0 = np.take_along_axis(co, ch, 0)[0]; r1 = np.take_along_axis(cd, ch, 0)[0]; ce = r0 >= 48
+  res['edge_loss'] = float((np.maximum(0, r0 - r1)[ce] / r0[ce]).mean() * 100) if ce.any() else 0.0
   so, sd = std(lo), std(ld)
   flat = so < 1.5
   near = dilate(edge, 3) & flat
