@@ -22,14 +22,17 @@ static int coarse_ok(int x, int y, int n) {
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
 static int stop_gate(int x, int y, int n) {
   if (g_sge <= 0) return 0;
-  int b = g_sgb;
+  int b = g_sgb, bb = b * b;
   for (int by = 0; by < n; by += b) for (int bx = 0; bx < n; bx += b) {
-    int mn = 255, mx = 0; long se = 0;
+    int mn = 255, mx = 0; long se = 0, s1 = 0, s2 = 0, es[3] = {0, 0, 0};
     for (int r = 0; r < b; r++) for (int c = 0; c < b; c++) {
-      int v = E.src[0][y + by + r][x + bx + c]; mn = v < mn ? v : mn; mx = v > mx ? v : mx;
-      for (int p = 0; p < 3; p++) { int d = E.src[p][y + by + r][x + bx + c] - E.rec[p][y + by + r][x + bx + c]; se += d * d; }
+      int v = E.src[0][y + by + r][x + bx + c]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; s1 += v; s2 += v * v;
+      for (int p = 0; p < 3; p++) { int d = E.src[p][y + by + r][x + bx + c] - E.rec[p][y + by + r][x + bx + c]; se += d * d; es[p] += d; }
     }
-    if (mx - mn <= g_sgr && se > g_sge * 3 * b * b) return 1;
+    if (mx - mn > g_sgr) continue;
+    float e = g_sgd ? (float)(es[0] * es[0] + es[1] * es[1] + es[2] * es[2]) / bb : (float)se;
+    float var = ((float)s2 - (float)s1 * s1 / bb) / bb;
+    if (e > g_sge * 3 * bb + g_sgf * var * 3 * bb) return 1;
   }
   return 0;
 }
