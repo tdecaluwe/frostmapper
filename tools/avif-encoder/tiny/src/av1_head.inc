@@ -131,7 +131,7 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief = 2, g_iefc = 11000, g_ief_on;
-static int g_fi = 1, g_fion, g_llsm, g_fis = 16, g_fif = 250, g_fik = 5, g_gdr = 20;   // g_fik: filter intra modes tried, first 1..5 entries of fi_ord (Paeth, DC, then ranked)
+static int g_fi = 1, g_fion, g_llsm, g_fis = 16, g_fif = 250, g_fik = 4, g_gdr = 20;   // g_fik: filter intra modes tried, first 1..5 entries of fi_ord (Paeth, DC, then ranked)
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
 static void seq_header(bytes_t *out, int w, int h, int mono) {
   bitw_t b = {0};
