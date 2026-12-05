@@ -8,12 +8,34 @@ arrays (H,W,4); tiles are composited over white before comparison.
   line_de             mean dE00 on edge pixels (luminance gradient > 40)
   edge_ret            mean 3x3-range of output / original on edge pixels (blur and overshoot cancel: weak)
   edge_loss           % contrast lost on edges (luma or colour: largest R/G/B 3x3 range >= 48), losses only (blur)
+  edge_loss_luma      the same on luma 3x3 range >= 48
+  edge_loss_faint     the same on faint luma edges (3x3 range 12..47)
   ringing             mean increase of 3x3 std in flat original pixels within
                       3 px of an edge (output minus original)
   stray               % of flat original pixels (3x3 std < 1.5) whose output
                       3x3 std exceeds 4
 """
-import numpy as np
+import numpy as np, os, subprocess, tempfile
+
+JXL_TOOLS = os.environ.get('FM_JXL_TOOLS', '')   # dir holding libjxl's ssimulacra2 and butteraugli_main (optional)
+
+
+def perceptual(orig_rgba, out_rgba):
+  """SSIMULACRA2 score and Butteraugli max / 3-norm from the libjxl reference tools, on tiles composited over white.
+  Empty dict when FM_JXL_TOOLS is unset."""
+  if not JXL_TOOLS: return {}
+  from PIL import Image
+  td = tempfile.mkdtemp(dir='/dev/shm' if os.path.isdir('/dev/shm') else None); a, b = td + '/a.png', td + '/b.png'
+  try:
+    Image.fromarray(np.rint(over_white(orig_rgba)).astype(np.uint8)).save(a)
+    Image.fromarray(np.rint(over_white(out_rgba)).astype(np.uint8)).save(b)
+    s2 = float(subprocess.run([JXL_TOOLS + '/ssimulacra2', a, b], capture_output=True, text=True, check=True).stdout.split()[0])
+    bo = subprocess.run([JXL_TOOLS + '/butteraugli_main', a, b, '--pnorm', '3'], capture_output=True, text=True, check=True).stdout.split()
+    return dict(ssimulacra2=s2, ba_max=float(bo[0]), ba_p3=float(bo[2]))
+  finally:
+    for f in (a, b):
+      if os.path.exists(f): os.remove(f)
+    os.rmdir(td)
 
 
 def over_white(rgba):
@@ -115,6 +137,11 @@ def evaluate(orig_rgba, out_rgba):
   co = np.stack([rng(o[..., c]) for c in range(3)]); cd = np.stack([rng(d[..., c]) for c in range(3)])
   ch = co.argmax(0)[None]; r0 = np.take_along_axis(co, ch, 0)[0]; r1 = np.take_along_axis(cd, ch, 0)[0]; ce = r0 >= 48
   res['edge_loss'] = float((np.maximum(0, r0 - r1)[ce] / r0[ce]).mean() * 100) if ce.any() else 0.0
+  # the same on luma alone (WebP's 4:2:0 loses colour edges, not luma ones: keep the two apart), and on faint luma edges
+  # (contrast 12..47: pale contours, light fills, hillshade steps, the first detail a codec smooths away)
+  rl = ro - rd; ly, lf = ro >= 48, (ro >= 12) & (ro < 48)
+  res['edge_loss_luma'] = float((np.maximum(0, rl)[ly] / ro[ly]).mean() * 100) if ly.any() else 0.0
+  res['edge_loss_faint'] = float((np.maximum(0, rl)[lf] / ro[lf]).mean() * 100) if lf.any() else 0.0
   so, sd = std(lo), std(ld)
   flat = so < 1.5
   near = dilate(edge, 3) & flat
