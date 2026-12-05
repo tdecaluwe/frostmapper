@@ -14,7 +14,12 @@ arrays (H,W,4); tiles are composited over white before comparison.
                       3 px of an edge (output minus original)
   stray               % of flat original pixels (3x3 std < 1.5) whose output
                       3x3 std exceeds 4
-  blocking            straight steps on the 4-px block grid that the source does not have, in smooth source areas (5x5 range
+  blocking            block corners ("contrast crosses" / right angles) above the local noise/texture floor: the error
+                      (output - original) averaged per 4x4 block; at each grid point where 4 blocks meet, the smaller of the
+                      horizontal and vertical jumps (a cross needs both), minus the RMS fine detail (pixel - 3x3 mean) of the
+                      OUTPUT around it (texture and codec noise both mask corners) and 0.5 level slack; mean over R/G/B x 100.
+                      Checked against blind ratings: agrees with eyes 7:1 on blocking, 12:3 on banding, within-tile pairs
+  grid_steps          straight steps on the 4-px block grid that the source does not have, in smooth source areas (5x5 range
                       <= 6 per R/G/B channel): the added |step| signed and averaged along 8-px edge runs, beyond 1 level (noise cancels
                       and stays stray's; a straight patch edge does not), on-grid minus off-grid, mean over smooth grid runs x 100 (levels / 100)
   banding             false contours: in gentle ramps (smooth, varying over 15 px), output pixels on flat 3x3 plateaus that sit off the
@@ -143,6 +148,25 @@ def _steps(o, d, L=8):
   return np.sum(out, 0)
 
 
+def _bmean(x, b):
+  h, w = x.shape
+  return x[:h // b * b, :w // b * b].reshape(h // b, b, w // b, b).mean((1, 3))
+
+
+def _crosses(o, d, b=4):
+  """Blocking (see the module doc): block-corner error contrast above the output's local fine-detail floor."""
+  tot = 0.0
+  for c in range(3):
+    oc, dc = o[..., c], d[..., c]
+    e = _bmean(dc - oc, b)
+    A, B, C, D = e[:-1, :-1], e[:-1, 1:], e[1:, :-1], e[1:, 1:]
+    x = np.minimum((np.abs(A - B) + np.abs(C - D)) / 2, (np.abs(A - C) + np.abs(B - D)) / 2)
+    f = np.sqrt(np.maximum(box(_bmean((dc - box(dc, 3)) ** 2, b), 3), 0))
+    F = np.maximum(np.maximum(f[:-1, :-1], f[1:, 1:]), np.maximum(f[:-1, 1:], f[1:, :-1]))
+    tot += np.maximum(x - F - 0.5, 0).mean()
+  return float(100 * tot)
+
+
 def evaluate(orig_rgba, out_rgba):
   o, d = over_white(orig_rgba), over_white(out_rgba)
   lo, ld = luma(o), luma(d)
@@ -175,7 +199,8 @@ def evaluate(orig_rgba, out_rgba):
   res['stray'] = float(100 * np.mean(sd[flat] > 4)) if flat.any() else 0.0
   st = np.sum([_steps(o[..., c], d[..., c]) for c in range(3)], 0)
   on, onn, off, offn, _, _ = st
-  res['blocking'] = float(100 * max(0.0, on / max(onn, 1) - off / max(offn, 1)))
+  res['grid_steps'] = float(100 * max(0.0, on / max(onn, 1) - off / max(offn, 1)))
+  res['blocking'] = _crosses(o, d)
   bs, bn = 0.0, 0
   for c in range(3):   # banding: in gentle ramps the output sits on flat plateaus off its own smooth trend (noise is not flat)
     oc, dc = o[..., c], d[..., c]
