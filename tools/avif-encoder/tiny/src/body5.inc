@@ -21,7 +21,7 @@ static int coarse_ok(int x, int y, int n) {
 // Stop gate (g_sge): a block whose smooth source areas would keep visible error in the unsplit result must be searched further:
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
 static int stop_gate(int x, int y, int n) {
-  if (g_sgx > 0) {   // added step on a smooth source; sgk: the reconstruction must also be flat (|step| <= 1) one pixel before and after (an isolated band edge); sgn: steps needed to refuse
+  if (g_sgx > 0 && n >= g_sgm) {   // sgm: only blocks of at least sgm px are checked; added step on a smooth source; sgk: the reconstruction must also be flat (|step| <= 1) one pixel before and after (an isolated band edge); sgn: steps needed to refuse
     int cnt = 0;
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) for (int h = 0; h < 2; h++) {
       int dy = h ? 1 : 0, dx = h ? 0 : 1, r1 = r + dy, c1 = c + dx;
@@ -33,7 +33,7 @@ static int stop_gate(int x, int y, int n) {
         if (r0 >= 0 && c0 >= 0 && abs(E.rec[0][y + r][x + c] - E.rec[0][y + r0][x + c0]) > g_sgk) continue;
         if (r2 < n && c2 < n && abs(E.rec[0][y + r2][x + c2] - E.rec[0][y + r1][x + c1]) > g_sgk) continue;
       }
-      if (++cnt >= g_sgn) return 1;
+      if (++cnt >= g_sgn) { g_sgv = 1; return 1; }
     }
   }
   if (g_sge <= 0) return 0;
@@ -85,6 +85,8 @@ static float decide(int x, int y, int lvl) {
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
   if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (g_force == lvl && try_none && !E.lossless) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }   // parent's stop was vetoed with sgc: one level only
+  g_sgv = 0;
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
@@ -137,7 +139,9 @@ static float decide(int x, int y, int lvl) {
 #ifdef TINY_DEV
   struct timespec t0d, t1d; if (g_slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
 #endif
+  int fsave = g_force; if (g_sgc && g_sgv) g_force = lvl - 1;
   for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+  g_force = fsave;
 #ifdef TINY_DEV
   if (g_slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
