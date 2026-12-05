@@ -20,7 +20,56 @@ static int coarse_ok(int x, int y, int n) {
 
 // Stop gate (g_sge): a block whose smooth source areas would keep visible error in the unsplit result must be searched further:
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
+// band detector on a candidate block (+3 px of the coded neighbourhood above / left): an output step on a quiet source that is
+// larger than the source step and than the output's own steps 2 px further out, coherent in sign along the edge (4 of 5)
+static uint8_t g_quiet[FH][FW];
+static int band_veto(int x, int y, int n) {
+  int x0 = x >= 3 ? x - 3 : 0, y0 = y >= 3 ? y - 3 : 0, W = x + n - x0, H = y + n - y0, cnt = 0;
+  static int16_t st[67][67];
+  #define QT(r, c) g_quiet[y0 + (r)][x0 + (c)]
+  static const int D[4][5] = {{0, 1, 1, 0, 0}, {1, 0, 0, 1, 0}, {1, 1, 1, -1, 1}, {1, -1, 1, 1, 1}};   // normal (dy,dx), tangent (dy,dx), diagonal
+  for (int k = 0; k < 4; k++) {
+    int ny = D[k][0], nx = D[k][1], ty = D[k][2], tx = D[k][3], dg = D[k][4];
+    for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+      st[r][c] = 0;
+      int ra = r - 3 * ny, ca = c - 3 * nx, rb = r + 3 * ny, cb = c + 3 * nx;
+      if (ra < 0 || rb < 0 || ra >= H || rb >= H || ca < 0 || cb < 0 || ca >= W || cb >= W || !QT(r, c)) continue;
+      #define RC(rr, cc) (16 * E.rec[0][y0 + (rr)][x0 + (cc)])
+      #define SC(rr, cc) (16 * E.src[0][y0 + (rr)][x0 + (cc)])
+      int d = RC(r + ny, c + nx) - RC(r - ny, c - nx), s = SC(r + ny, c + nx) - SC(r - ny, c - nx);
+      int fl = abs(RC(r + 3 * ny, c + 3 * nx) - RC(r + ny, c + nx)) + abs(RC(r - ny, c - nx) - RC(r - 3 * ny, c - 3 * nx));
+      int a1 = abs(d) - abs(s), a2 = abs(d) - (fl + 1) / 2, e = (a1 < a2 ? a1 : a2) - g_bdm; if (e < 0) e = 0;
+      st[r][c] = (int16_t)(d >= 0 ? e : -e);
+      #undef RC
+      #undef SC
+    }
+    for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+      if (!st[r][c] || (y0 + r < y && x0 + c < x)) continue;   // a marked centre, touching the block (its rows or columns)
+      int sum = 0, mass = 0, sup = 0, ok = 1;
+      for (int j = -2; j <= 2 && ok; j++) {
+        int rr = r + j * ty, cc = c + j * tx; if (rr < 0 || cc < 0 || rr >= H || cc >= W) { ok = 0; break; }
+        int v = st[rr][cc]; sum += v; mass += abs(v); sup += v != 0;
+      }
+      if (!ok || sup < 4 || 4 * abs(sum) < 3 * mass) continue;
+      int sc = abs(sum); if (dg) sc = (3 * sc) >> 2; sc = (sc + 5) / 10;
+      if (sc >= g_bdt && ++cnt >= g_bdn) return 1;
+    }
+  }
+  #undef QT
+  return 0;
+}
+static void quiet_prep(void) {   // per frame: source 3x3 luma range <= bdq
+  for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
+    int lo = 255, hi = 0;
+    for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+      int rr = r + dr, cc = c + dc; if (rr < 0 || cc < 0 || rr >= FH || cc >= FW) continue;
+      int v = E.src[0][rr][cc]; lo = v < lo ? v : lo; hi = v > hi ? v : hi;
+    }
+    g_quiet[r][c] = hi - lo <= g_bdq;
+  }
+}
 static int stop_gate(int x, int y, int n) {
+  if (g_bdt > 0 && n >= g_sgm && band_veto(x, y, n)) { g_sgv = 1; return 1; }
   if (g_sgx > 0 && n >= g_sgm) {   // sgm: only blocks of at least sgm px are checked; added step on a smooth source; sgk: the reconstruction must also be flat (|step| <= 1) one pixel before and after (an isolated band edge); sgn: steps needed to refuse
     int cnt = 0;
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) for (int h = 0; h < 2; h++) {
@@ -452,6 +501,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 #endif
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
+  if (g_bdt > 0) quiet_prep();
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
