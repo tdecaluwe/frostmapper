@@ -1,7 +1,8 @@
 """Image-quality metrics for map tiles (NumPy only). All inputs are RGBA uint8
 arrays (H,W,4); tiles are composited over white before comparison.
 
-  psnr, ssim          global, on luma (BT.601)
+  psnr                global, on RGB (mean squared error over the three channels)
+  ssim                global, on luma (BT.601) only: blind to colour errors
   de_mean, de_p99     CIEDE2000 over all pixels
   line_de             mean dE00 on edge pixels (luminance gradient > 40)
   edge_ret            mean 3x3-range of output / original on edge pixels
