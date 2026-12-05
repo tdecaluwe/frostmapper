@@ -21,10 +21,20 @@ static int coarse_ok(int x, int y, int n) {
 // Stop gate (g_sge): a block whose smooth source areas would keep visible error in the unsplit result must be searched further:
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
 static int stop_gate(int x, int y, int n) {
-  if (g_sgx > 0) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {   // added step on a smooth source: compare each pixel with its right and lower neighbour (inside the block)
-    int s0 = E.src[0][y + r][x + c], e0 = E.rec[0][y + r][x + c];
-    if (c + 1 < n) { int ds = E.src[0][y + r][x + c + 1] - s0, dr = E.rec[0][y + r][x + c + 1] - e0; if (abs(ds) <= g_sgs && abs(dr) - abs(ds) >= g_sgx) return 1; }
-    if (r + 1 < n) { int ds = E.src[0][y + r + 1][x + c] - s0, dr = E.rec[0][y + r + 1][x + c] - e0; if (abs(ds) <= g_sgs && abs(dr) - abs(ds) >= g_sgx) return 1; }
+  if (g_sgx > 0) {   // added step on a smooth source; sgk: the reconstruction must also be flat (|step| <= 1) one pixel before and after (an isolated band edge); sgn: steps needed to refuse
+    int cnt = 0;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) for (int h = 0; h < 2; h++) {
+      int dy = h ? 1 : 0, dx = h ? 0 : 1, r1 = r + dy, c1 = c + dx;
+      if (r1 >= n || c1 >= n) continue;
+      int ds = E.src[0][y + r1][x + c1] - E.src[0][y + r][x + c], dr = E.rec[0][y + r1][x + c1] - E.rec[0][y + r][x + c];
+      if (abs(ds) > g_sgs || abs(dr) - abs(ds) < g_sgx) continue;
+      if (g_sgk) {
+        int r0 = r - dy, c0 = c - dx, r2 = r1 + dy, c2 = c1 + dx;
+        if (r0 >= 0 && c0 >= 0 && abs(E.rec[0][y + r][x + c] - E.rec[0][y + r0][x + c0]) > g_sgk) continue;
+        if (r2 < n && c2 < n && abs(E.rec[0][y + r2][x + c2] - E.rec[0][y + r1][x + c1]) > g_sgk) continue;
+      }
+      if (++cnt >= g_sgn) return 1;
+    }
   }
   if (g_sge <= 0) return 0;
   int b = g_sgb, bb = b * b;
