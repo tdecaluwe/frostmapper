@@ -198,6 +198,15 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   sink_t k = {rc, 0};
   int sc = (y > 0 ? w_skip[y4 - 1][x4] : 0) + (x > 0 ? w_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], b->skip, 2);
+  if (g_dq_pending) {   // delta_qindex: the first block of a superblock (none when that block is a skipped 64x64)
+    g_dq_pending = 0;
+    if (!(lvl == 4 && b->skip)) {
+      int d = g_dq_sb - g_dq_cur, a = d < 0 ? -d : d; g_dq_cur = g_dq_sb;
+      S(&k, g_dq_cdf, a < 3 ? a : 3, 4);
+      if (a >= 3) { int v = a - 1, rb = 31 - __builtin_clz(v); for (int i = 2; i >= 0; i--) BIT(&k, (rb - 1) >> i & 1); for (int i = rb - 1; i >= 0; i--) BIT(&k, v >> i & 1); }
+      if (a) BIT(&k, d < 0);
+    }
+  }
   int am = y > 0 ? w_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? w_ymode[y4][x4 - 1] : DC_PRED;
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
@@ -390,7 +399,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   int fq = g_fq ? E.quality : 0;
   int pri_s = fq <= 75 ? 6 : fq <= 80 ? 3 : 0;   // sixths of the base strength (kept up to q75: less ringing there)
   int sec_m = fq <= 80 ? 3 : fq <= 85 ? 2 : fq <= 90 ? 1 : 0, lf_s = fq <= 80 ? 6 : fq <= 90 ? 3 : 0;
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel};
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel, .dq = g_aq > 0 && !E.lossless && E.qidx > 0};
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -404,8 +413,20 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   trace_f = fopen("/tmp/enc_trace.txt", "w");
 #endif
   memset(mi_lvl, 0xff, sizeof mi_lvl);
+  g_dq_cur = E.qidx; g_dq_pending = 0;
+  { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    if (g_aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
+      int ns = 0, nb = 0;
+      for (int by = sy; by < sy + 64 && by < FH; by += 8) for (int bx = sx; bx < sx + 64 && bx < FW; bx += 8, nb++) {
+        int s = 0, s2 = 0;
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) { int v = E.src[0][by + r][bx + c]; s += v; s2 += v * v; }
+        float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < g_aqv;
+      }
+      int qs = E.qidx - (int)(g_aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
+      E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * P.lam; g_dq_sb = qs; g_dq_pending = 1;
+    }
     if (P.rq > 0) eob_tab_init();
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);

@@ -150,7 +150,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -164,7 +164,8 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   if (!mono) { bits(b, 0, 1); bits(b, 0, 1); }   // DeltaQUDc, DeltaQUAc
   bits(b, 0, 1);                       // using_qmatrix
   bits(b, 0, 1);                       // segmentation
-  if (f->qidx > 0) bits(b, 0, 1);      // delta_q_present
+  if (f->qidx > 0) bits(b, f->dq, 1);  // delta_q_present
+  if (f->qidx > 0 && f->dq) { bits(b, 0, 2); bits(b, 0, 1); }   // delta_q_res 0 (steps of 1), delta_lf_present 0
   if (f->qidx > 0) {                   // not coded-lossless
     bits(b, f->lf0, 6); bits(b, f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf0, 6); bits(b, f->lf0, 6); }

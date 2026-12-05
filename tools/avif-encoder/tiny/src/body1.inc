@@ -43,6 +43,11 @@ static float g_pld = 0;   // palette size ladder step 0..2 (continuous, dithered
 static float g_cfr = 1;   // CfL alpha search radius around the least-squares estimate (0..1, dithered)
 static float g_pnmax = 128;   // ultra: no luma palette search on blocks with more than g_pnmax distinct luma values
 static float g_pscr = 0, g_ucs = 0;   // ultra screens: on a g_pscr fraction (0..1, dithered) of blocks, luma palette candidates ranked by prediction SSE + 3 x map-bit estimate, only the winner coded; DC chroma not coded when CfL prediction SSE <= g_ucs % of DC's (0: off)
+static float g_aq = 0, g_aqv = 24;   // smooth-area quantiser (AV1 delta-q): superblock qindex - aq x share of its 8x8 luma blocks that are smooth but
+// not flat (0.5 < variance < aqv). Off: on 40 map tiles (ultra, lf 8) aq 12..40 is -0.3..-1.1 % bytes at equal SSIMULACRA2 and mixed on
+// Butteraugli max; at equal size the smoother fills cost detail elsewhere (no visible net gain on the blocking crops).
+static int g_dq_cur, g_dq_sb, g_dq_pending;   // delta-q state: decoder's current qindex, this superblock's, delta not yet coded
+static cdf_t g_dq_cdf[5];
 static int g_fq = 1, g_llcfl = 1;   // g_llcfl: CfL candidate on lossless 4x4 chroma; g_fq: post-filter (CDEF, deblocking) strengths fade out with quality (0: fixed strengths)
 static int g_gmono = 1;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
 static int g_llr = 1, g_llt = 4;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
@@ -69,6 +74,7 @@ void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
+  else if (!strcmp(name, "aq")) g_aq = v; else if (!strcmp(name, "aqv")) g_aqv = v;
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
 #endif

@@ -150,7 +150,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -164,7 +164,8 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   if (!mono) { bits(b, 0, 1); bits(b, 0, 1); }   // DeltaQUDc, DeltaQUAc
   bits(b, 0, 1);                       // using_qmatrix
   bits(b, 0, 1);                       // segmentation
-  if (f->qidx > 0) bits(b, 0, 1);      // delta_q_present
+  if (f->qidx > 0) bits(b, f->dq, 1);  // delta_q_present
+  if (f->qidx > 0 && f->dq) { bits(b, 0, 2); bits(b, 0, 1); }   // delta_q_res 0 (steps of 1), delta_lf_present 0
   if (f->qidx > 0) {                   // not coded-lossless
     bits(b, f->lf0, 6); bits(b, f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf0, 6); bits(b, f->lf0, 6); }
@@ -222,6 +223,11 @@ static float g_pld = 0;   // palette size ladder step 0..2 (continuous, dithered
 static float g_cfr = 1;   // CfL alpha search radius around the least-squares estimate (0..1, dithered)
 static float g_pnmax = 128;   // ultra: no luma palette search on blocks with more than g_pnmax distinct luma values
 static float g_pscr = 0, g_ucs = 0;   // ultra screens: on a g_pscr fraction (0..1, dithered) of blocks, luma palette candidates ranked by prediction SSE + 3 x map-bit estimate, only the winner coded; DC chroma not coded when CfL prediction SSE <= g_ucs % of DC's (0: off)
+static float g_aq = 0, g_aqv = 24;   // smooth-area quantiser (AV1 delta-q): superblock qindex - aq x share of its 8x8 luma blocks that are smooth but
+// not flat (0.5 < variance < aqv). Off: on 40 map tiles (ultra, lf 8) aq 12..40 is -0.3..-1.1 % bytes at equal SSIMULACRA2 and mixed on
+// Butteraugli max; at equal size the smoother fills cost detail elsewhere (no visible net gain on the blocking crops).
+static int g_dq_cur, g_dq_sb, g_dq_pending;   // delta-q state: decoder's current qindex, this superblock's, delta not yet coded
+static cdf_t g_dq_cdf[5];
 static int g_fq = 1, g_llcfl = 1;   // g_llcfl: CfL candidate on lossless 4x4 chroma; g_fq: post-filter (CDEF, deblocking) strengths fade out with quality (0: fixed strengths)
 static int g_gmono = 1;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
 static int g_llr = 1, g_llt = 4;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
@@ -248,6 +254,7 @@ void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
+  else if (!strcmp(name, "aq")) g_aq = v; else if (!strcmp(name, "aqv")) g_aqv = v;
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
 #endif
@@ -2880,6 +2887,15 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   sink_t k = {rc, 0};
   int sc = (y > 0 ? w_skip[y4 - 1][x4] : 0) + (x > 0 ? w_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], b->skip, 2);
+  if (g_dq_pending) {   // delta_qindex: the first block of a superblock (none when that block is a skipped 64x64)
+    g_dq_pending = 0;
+    if (!(lvl == 4 && b->skip)) {
+      int d = g_dq_sb - g_dq_cur, a = d < 0 ? -d : d; g_dq_cur = g_dq_sb;
+      S(&k, g_dq_cdf, a < 3 ? a : 3, 4);
+      if (a >= 3) { int v = a - 1, rb = 31 - __builtin_clz(v); for (int i = 2; i >= 0; i--) BIT(&k, (rb - 1) >> i & 1); for (int i = rb - 1; i >= 0; i--) BIT(&k, v >> i & 1); }
+      if (a) BIT(&k, d < 0);
+    }
+  }
   int am = y > 0 ? w_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? w_ymode[y4][x4 - 1] : DC_PRED;
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
@@ -3072,7 +3088,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   int fq = g_fq ? E.quality : 0;
   int pri_s = fq <= 75 ? 6 : fq <= 80 ? 3 : 0;   // sixths of the base strength (kept up to q75: less ringing there)
   int sec_m = fq <= 80 ? 3 : fq <= 85 ? 2 : fq <= 90 ? 1 : 0, lf_s = fq <= 80 ? 6 : fq <= 90 ? 3 : 0;
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel};
+  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel, .dq = g_aq > 0 && !E.lossless && E.qidx > 0};
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -3086,8 +3102,20 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   trace_f = fopen("/tmp/enc_trace.txt", "w");
 #endif
   memset(mi_lvl, 0xff, sizeof mi_lvl);
+  g_dq_cur = E.qidx; g_dq_pending = 0;
+  { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    if (g_aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
+      int ns = 0, nb = 0;
+      for (int by = sy; by < sy + 64 && by < FH; by += 8) for (int bx = sx; bx < sx + 64 && bx < FW; bx += 8, nb++) {
+        int s = 0, s2 = 0;
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) { int v = E.src[0][by + r][bx + c]; s += v; s2 += v * v; }
+        float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < g_aqv;
+      }
+      int qs = E.qidx - (int)(g_aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
+      E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * P.lam; g_dq_sb = qs; g_dq_pending = 1;
+    }
     if (P.rq > 0) eob_tab_init();
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
