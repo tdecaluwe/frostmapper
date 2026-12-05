@@ -3,6 +3,7 @@ arrays (H,W,4); tiles are composited over white before comparison.
 
   psnr                global, on RGB (mean squared error over the three channels)
   ssim                global, on luma (BT.601) only: blind to colour errors
+  ssim_rgb            mean of the SSIMs of R, G and B (sees colour shifts)
   de_mean, de_p99     CIEDE2000 over all pixels
   line_de             mean dE00 on edge pixels (luminance gradient > 40)
   edge_ret            mean 3x3-range of output / original on edge pixels
@@ -97,7 +98,8 @@ def evaluate(orig_rgba, out_rgba):
   o, d = over_white(orig_rgba), over_white(out_rgba)
   lo, ld = luma(o), luma(d)
   mse = np.mean((o - d) ** 2)
-  res = dict(psnr=99.0 if mse == 0 else 10 * np.log10(255 ** 2 / mse), ssim=ssim(lo, ld))
+  res = dict(psnr=99.0 if mse == 0 else 10 * np.log10(255 ** 2 / mse), ssim=ssim(lo, ld),
+             ssim_rgb=float(np.mean([ssim(o[..., c], d[..., c]) for c in range(3)])))
   de = ciede2000(srgb_to_lab(o), srgb_to_lab(d))
   res['de_mean'], res['de_p99'] = float(de.mean()), float(np.percentile(de, 99))
   gy, gx = np.gradient(lo)
