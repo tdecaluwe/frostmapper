@@ -22,13 +22,14 @@ static int coarse_ok(int x, int y, int n) {
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
 static int stop_gate(int x, int y, int n) {
   if (g_sge <= 0) return 0;
-  for (int by = 0; by < n; by += 4) for (int bx = 0; bx < n; bx += 4) {
+  int b = g_sgb;
+  for (int by = 0; by < n; by += b) for (int bx = 0; bx < n; bx += b) {
     int mn = 255, mx = 0; long se = 0;
-    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) {
+    for (int r = 0; r < b; r++) for (int c = 0; c < b; c++) {
       int v = E.src[0][y + by + r][x + bx + c]; mn = v < mn ? v : mn; mx = v > mx ? v : mx;
       for (int p = 0; p < 3; p++) { int d = E.src[p][y + by + r][x + bx + c] - E.rec[p][y + by + r][x + bx + c]; se += d * d; }
     }
-    if (mx - mn <= g_sgr && se > g_sge * 48) return 1;
+    if (mx - mn <= g_sgr && se > g_sge * 3 * b * b) return 1;
   }
   return 0;
 }
