@@ -14,6 +14,11 @@ arrays (H,W,4); tiles are composited over white before comparison.
                       3 px of an edge (output minus original)
   stray               % of flat original pixels (3x3 std < 1.5) whose output
                       3x3 std exceeds 4
+  blocking            straight steps on the 4-px block grid that the source does not have, in smooth source areas (5x5 range
+                      <= 6 per R/G/B channel): the added |step| signed and averaged along 8-px edge runs, beyond 1 level (noise cancels
+                      and stays stray's; a straight patch edge does not), on-grid minus off-grid, mean over smooth grid runs x 100 (levels / 100)
+  banding             false contours: in gentle ramps (smooth, varying over 15 px), output pixels on flat 3x3 plateaus that sit off the
+                      output's own 9x9 trend by more than the source does (+0.5 level slack), mean x 100 per ramp pixel
 """
 import numpy as np, os, subprocess, tempfile
 
@@ -117,6 +122,27 @@ def dilate(mask, r):
   return m
 
 
+def _steps(o, d, L=8):
+  """Blocking and banding (see the module doc) on one channel pair: (on-grid, off-grid, gradient off-grid) sums and counts."""
+  rng5 = _win(o, lambda s: s.max(0) - s.min(0), 5)
+  sm = rng5 <= 6; grad = sm & (box(o * o, 15) - box(o, 15) ** 2 > 0.1)   # gentle ramp: 8-bit steps of 1 every few px still vary over 15 px
+  out = []
+  for ax in (1, 0):   # steps between columns (vertical edges), then between rows
+    do, dd = np.diff(o, axis=ax), np.diff(d, axis=ax)
+    m = (sm[:, 1:] & sm[:, :-1]) if ax == 1 else (sm[1:] & sm[:-1])
+    g = (grad[:, 1:] | grad[:, :-1]) if ax == 1 else (grad[1:] | grad[:-1])
+    if ax == 0: do, dd, m, g = do.T, dd.T, m.T, g.T
+    h, w = do.shape; hh = h // L * L
+    R = lambda x: x[:hh].reshape(hh // L, L, w)
+    # signed step averaged along the edge run: noise cancels, a straight patch edge does not; beyond 1 level
+    e = np.maximum(np.abs(R(dd).mean(1)) - np.abs(R(do).mean(1)) - 1, 0)
+    rm = R(m).all(1); rg = R(g).any(1)
+    on = (np.arange(w) % 4) == 3                     # the step between pixel 4k+3 and 4k+4 straddles the grid
+    out.append((e[:, on][rm[:, on]].sum(), rm[:, on].sum(), e[:, ~on][rm[:, ~on]].sum(), rm[:, ~on].sum(),
+                e[:, ~on][(rm & rg)[:, ~on]].sum(), (rm & rg)[:, ~on].sum()))
+  return np.sum(out, 0)
+
+
 def evaluate(orig_rgba, out_rgba):
   o, d = over_white(orig_rgba), over_white(out_rgba)
   lo, ld = luma(o), luma(d)
@@ -147,6 +173,18 @@ def evaluate(orig_rgba, out_rgba):
   near = dilate(edge, 3) & flat
   res['ringing'] = float((sd - so)[near].mean()) if near.any() else 0.0
   res['stray'] = float(100 * np.mean(sd[flat] > 4)) if flat.any() else 0.0
+  st = np.sum([_steps(o[..., c], d[..., c]) for c in range(3)], 0)
+  on, onn, off, offn, _, _ = st
+  res['blocking'] = float(100 * max(0.0, on / max(onn, 1) - off / max(offn, 1)))
+  bs, bn = 0.0, 0
+  for c in range(3):   # banding: in gentle ramps the output sits on flat plateaus off its own smooth trend (noise is not flat)
+    oc, dc = o[..., c], d[..., c]
+    rng5 = _win(oc, lambda t: t.max(0) - t.min(0), 5)
+    g = (rng5 <= 6) & (box(oc * oc, 15) - box(oc, 15) ** 2 > 0.1)
+    flat = _win(dc, lambda t: t.max(0) - t.min(0)) <= 1
+    dev = np.maximum(np.abs(dc - box(dc, 9)) - np.abs(oc - box(oc, 9)) - 0.5, 0)
+    bs += (dev * flat)[g].sum(); bn += g.sum()
+  res['banding'] = float(100 * bs / max(bn, 1))
   # text readability: regions with dense small high-contrast strokes (labels, contour numbers, road names)
   edge_d = box(edge.astype(float), 9)
   txt = dilate(edge, 2) & (edge_d > 0.12)
