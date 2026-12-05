@@ -22,7 +22,11 @@ arrays (H,W,4); tiles are composited over white before comparison.
   grid_steps          straight steps on the 4-px block grid that the source does not have, in smooth source areas (5x5 range
                       <= 6 per R/G/B channel): the added |step| signed and averaged along 8-px edge runs, beyond 1 level (noise cancels
                       and stays stray's; a straight patch edge does not), on-grid minus off-grid, mean over smooth grid runs x 100 (levels / 100)
-  banding             false contours: in gentle ramps (smooth, varying over 15 px), output pixels on flat 3x3 plateaus that sit off the
+  banding             false contours, the inverse of edge loss: 3x3 contrast the output adds over the source, minus the
+                      output's local texture/noise floor (median 3x3 range over 11x11, every 2nd px) and 1 level, counted only where that
+                      floor is <= 2 (bands show between textureless regions; texture and codec noise mask them); max over R/G/B,
+                      mean x 100. Blind ratings: agrees with eyes 16:2 within-tile (old measure 10:8), runs opposite to stray
+  plateaus            the previous banding measure: in gentle ramps (smooth, varying over 15 px), output pixels on flat 3x3 plateaus that sit off the
                       output's own 9x9 trend by more than the source does (+0.5 level slack), mean x 100 per ramp pixel
 """
 import numpy as np, os, subprocess, tempfile
@@ -167,6 +171,19 @@ def _crosses(o, d, b=4):
   return float(100 * tot)
 
 
+def _false_contours(o, d, fw=11, tl=2.0):
+  """Banding (see the module doc): added 3x3 contrast above the output's local floor, in textureless output only."""
+  m = 0
+  for c in range(3):
+    rd = _win(d[..., c], lambda t: t.max(0) - t.min(0))
+    g = np.maximum(rd - _win(o[..., c], lambda t: t.max(0) - t.min(0)), 0)
+    p, (h, w) = fw // 2, rd.shape   # median over the 11x11 window sampled every 2nd pixel (6x6 taps): same agreement, 3x faster
+    rp = np.pad(rd, p, mode='edge')
+    fl = np.median(np.stack([rp[i:i + h, j:j + w] for i in range(0, fw, 2) for j in range(0, fw, 2)]), 0)
+    m = np.maximum(m, np.maximum(g - fl - 1, 0) * (fl <= tl))
+  return float(100 * np.mean(m))
+
+
 def evaluate(orig_rgba, out_rgba):
   o, d = over_white(orig_rgba), over_white(out_rgba)
   lo, ld = luma(o), luma(d)
@@ -209,7 +226,8 @@ def evaluate(orig_rgba, out_rgba):
     flat = _win(dc, lambda t: t.max(0) - t.min(0)) <= 1
     dev = np.maximum(np.abs(dc - box(dc, 9)) - np.abs(oc - box(oc, 9)) - 0.5, 0)
     bs += (dev * flat)[g].sum(); bn += g.sum()
-  res['banding'] = float(100 * bs / max(bn, 1))
+  res['plateaus'] = float(100 * bs / max(bn, 1))
+  res['banding'] = _false_contours(o, d)
   # text readability: regions with dense small high-contrast strokes (labels, contour numbers, road names)
   edge_d = box(edge.astype(float), 9)
   txt = dilate(edge, 2) & (edge_d > 0.12)
