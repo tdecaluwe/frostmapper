@@ -219,6 +219,7 @@ static int g_slog;   // dev: log split decisions
 static int g_uvlog;  // dev: log directional chroma candidates (stderr)
 static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
 static float g_pld = 0;   // palette size ladder step 0..2 (continuous, dithered): 0 = {exact, 3, 5, 8} (low-colour tiles {exact, 4, 8}), 1 = {exact, 4, 8}, 2 = {exact, 5}
+static float g_cfr = 1;   // CfL alpha search radius around the least-squares estimate (0..1, dithered)
 static float g_pnmax = 128;   // ultra: no luma palette search on blocks with more than g_pnmax distinct luma values
 static float g_pscr = 0, g_ucs = 0;   // ultra screens: on a g_pscr fraction (0..1, dithered) of blocks, luma palette candidates ranked by prediction SSE + 3 x map-bit estimate, only the winner coded; DC chroma not coded when CfL prediction SSE <= g_ucs % of DC's (0: off)
 static int g_fq = 1, g_llcfl = 1;   // g_llcfl: CfL candidate on lossless 4x4 chroma; g_fq: post-filter (CDEF, deblocking) strengths fade out with quality (0: fixed strengths)
@@ -245,7 +246,7 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 void tiny_effort(int e);
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
+  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v;
 #ifdef TINY_STATS
   else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
   else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
@@ -2230,7 +2231,8 @@ static float eval_leaf(int x, int y, int lvl) {
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
       int est = sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0;
       est = clampi(est, -16, 16);
-      for (int a = clampi(est - 1, -16, 16); a <= clampi(est + 1, -16, 16); a++) {
+      int rad = dith(g_cfr, x, y, lvl);
+      for (int a = clampi(est - rad, -16, 16); a <= clampi(est + rad, -16, 16); a++) {
         uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, a, pp);
         int s = prediction_sse(p, x, y, n, pp);
         if (s < bestS) { bestS = s; bestA = a; }
@@ -3115,7 +3117,7 @@ void tiny_grey_mono(int on) { g_gmono = on; }   // last encode was monochrome (a
 //  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
 void tiny_effort(int e) {
   g_llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
-  P.uvp = 0; g_pscr = 0; g_ucs = 0;
+  P.uvp = 0; g_pscr = 0; g_ucs = 0; g_cfr = 1;
   g_pld = e >= 1 ? 1 : 0;   // palette ladder {exact, 4, 8} (26 profile tiles: fast -4.4 % time +0.08 % bytes, balanced -4.3 % / +0.12 %, best -2.9 % / +0.10 %: below best's own time/size slope)
   g_fi = 1; g_fik = e >= 2 ? 1 : 3 - e;   // filter intra modes tried on smooth lossless 4x4 (fi_ord); hillshade alpha k 1/2/3: -1.5/-2.0/-2.3 % bytes, +6..9/+11..12/+13..17 % time
   g_gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)

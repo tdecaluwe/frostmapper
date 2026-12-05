@@ -810,7 +810,8 @@ static float eval_leaf(int x, int y, int lvl) {
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
       int est = sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0;
       est = clampi(est, -16, 16);
-      for (int a = clampi(est - 1, -16, 16); a <= clampi(est + 1, -16, 16); a++) {
+      int rad = dith(g_cfr, x, y, lvl);
+      for (int a = clampi(est - rad, -16, 16); a <= clampi(est + rad, -16, 16); a++) {
         uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, a, pp);
         int s = prediction_sse(p, x, y, n, pp);
         if (s < bestS) { bestS = s; bestA = a; }
