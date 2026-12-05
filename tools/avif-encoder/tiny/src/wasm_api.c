@@ -133,7 +133,7 @@ static uint8_t *last_out;
 
 EXPORT void *fm_alloc(size_t n) { return n <= sizeof input_buf ? input_buf : 0; }
 EXPORT void fm_dealloc(void *p) { (void)p; }
-// effort: 0 = best, 1 = balanced, 2 = fast (speed settings; same quality scale). < 0 or omitted by the caller = the
+// effort: 0 = best, 1 = balanced, 2 = fast, 3 = ultra (speed settings; same quality scale). < 0 or omitted by the caller = the
 // build's default (TINY_EFFORT / TINY_FAST, else 0), so modules built per tier keep working with old callers.
 #ifdef TINY_FAST
 #define TINY_EFFORT 2
@@ -143,7 +143,7 @@ EXPORT void fm_dealloc(void *p) { (void)p; }
 #endif
 EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, int effort) {
   top = 0; last_out = 0;
-  tiny_effort(effort < 0 || effort > 2 ? TINY_EFFORT : effort);
+  tiny_effort(effort < 0 || effort > 3 ? TINY_EFFORT : effort);
 #ifdef TINY_STATS
   stats_apply();
 #endif
