@@ -48,6 +48,84 @@ static void fi_pred(const edges_t *ed, int fm, uint8_t *dst) {   // ed: above[0]
   }
 }
 
+// Lossless colour (identity matrix, 4:4:4): chroma of a palette block larger than 4x4. A joint U/V palette is the
+// prediction (independent of the neighbours, so the 4x4 WHT residuals in raster order need no per-transform intra
+// prediction). Fills t->pn[1] / pc, E.pm[1] and the chroma levels; returns the chroma bits (1/256 units, mode bits
+// included) and sets *exact when no chroma residual is left; < 0: no usable palette (more than 128 U/V pairs).
+static int ll_uv_pal(int x, int y, int n, blk_t *t, int *exact) {
+  int nu = pal_prep(1, x, y, n), u = n >> 2;
+  if (nu < 1) return -1;
+  static uint8_t bmap[64 * 64]; static int16_t blv[2][64 * 64], lv[2][64 * 64];
+  int best = 1 << 30, bex = 0, bm = 0; uint8_t bcols[16] = {0};
+  int base = mode_bits(x, y, n, t);
+  static const int ks[5] = {0, 2, 4, 6, 8};
+  for (int ki = 0; ki < 5; ki++) {
+    uint8_t cols[16] = {0}; int m;
+    if (nu == 1) {   // one U/V pair: palettes have at least two entries
+      if (ki) break;
+      int a = pu[0][0], v = pu[0][1];
+      cols[0] = (uint8_t)(a < 255 ? a : 254); cols[1] = (uint8_t)(cols[0] + 1); cols[8] = cols[9] = (uint8_t)v; m = 2;
+    } else {
+      if (ks[ki] == 0 ? nu > 8 : nu <= ks[ki]) continue;
+      m = pal_build(1, ks[ki], cols);
+    }
+    if (!m) continue;
+    pal_map_fill(1, x, y, n, cols, m);
+    blk_t tc = *t; tc.uvmode = DC_PRED; tc.pn[1] = (uint8_t)m; memcpy(tc.pc + 8, cols, 16);
+    int bits = mode_bits(x, y, n, &tc) - base, ex = 1;
+    for (int p = 1; p < 3 && bits < best; p++) {
+      uint8_t pred[64 * 64]; pal_pred(p, x, y, n, &tc, pred);
+      for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
+        int res[16], nz = 0; int16_t *l = lv[p - 1] + (r4 * u + c4) * 16;
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { int d = E.src[p][y + r4 * 4 + r][x + c4 * 4 + c] - pred[(r4 * 4 + r) * n + c4 * 4 + c]; res[r * 4 + c] = d; nz |= d; }
+        if (!nz) { memset(l, 0, 32); bits += 64; continue; }   // ~ a quarter bit for the all-zero flag
+        ex = 0; fwht4(res, l);
+        int eob = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) eob = c + 1;
+        sink_t ks2 = {0, 0}; code_txb(&ks2, p, 2, l, eob, TX_DCT, DC_PRED, 10, 0); bits += ks2.cost;
+      }
+    }
+    if (bits < best) {
+      best = bits; bex = ex; bm = m; memcpy(bcols, cols, 16);
+      for (int r = 0; r < n; r++) memcpy(bmap + r * n, &E.pm[1][y + r][x], n);
+      memcpy(blv[0], lv[0], (size_t)n * n * 2); memcpy(blv[1], lv[1], (size_t)n * n * 2);
+    }
+  }
+  if (!bm) return -1;
+  t->uvmode = DC_PRED; t->pn[1] = (uint8_t)bm; memcpy(t->pc + 8, bcols, 16);
+  for (int r = 0; r < n; r++) memcpy(&E.pm[1][y + r][x], bmap + r * n, n);
+  for (int p = 1; p < 3; p++) {
+    for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memcpy(qcoef(p, x + c4 * 4, y + r4 * 4), blv[p - 1] + (r4 * u + c4) * 16, 32);
+    for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &E.src[p][y + r][x], n);
+  }
+  *exact = bex;
+  return best;
+}
+
+// Lossless colour: chroma mode of a 4x4 block (13 intra modes, one 4x4 WHT per plane). Writes levels, eob, uvmode and
+// the reconstruction; returns the chroma bits beyond those of DC chroma in mode_bits(t) (1/256 units).
+static int ll_uv4(int x, int y, blk_t *b) {
+  edges_t ed[2]; get_edges(1, x, y, 4, &ed[0]); get_edges(2, x, y, 4, &ed[1]);
+  blk_t t = *b; t.uvmode = DC_PRED; int base = mode_bits(x, y, 4, &t), best = 1 << 30, bm = DC_PRED;
+  int16_t lv[2][16], blv[2][16]; int beob[2] = {0, 0};
+  for (int m = 0; m < 13; m++) {
+    t.uvmode = (uint8_t)m; int bits = mode_bits(x, y, 4, &t) - base, eob[2];
+    for (int p = 1; p < 3 && bits < best; p++) {
+      uint8_t pred[16]; int res[16]; predict_e(&ed[p - 1], 4, m, 0, pred);
+      for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[p][y + r][x + c] - pred[r * 4 + c];
+      fwht4(res, lv[p - 1]);
+      int e = 0; for (int c = 0; c < 16; c++) if (lv[p - 1][scan_tab[0][c]]) e = c + 1;
+      sink_t k = {0, 0}; code_txb(&k, p, 2, lv[p - 1], e, TX_DCT, m, 7, 0); bits += k.cost; eob[p - 1] = e;
+    }
+    if (bits < best) { best = bits; bm = m; memcpy(blv, lv, sizeof lv); beob[0] = eob[0]; beob[1] = eob[1]; }
+  }
+  b->uvmode = (uint8_t)bm;
+  for (int p = 1; p < 3; p++) {
+    memcpy(qcoef(p, x, y), blv[p - 1], 32); b->eob[p] = (int16_t)beob[p - 1];
+    for (int r = 0; r < 4; r++) memcpy(&E.rec[p][y + r][x], &E.src[p][y + r][x], 4);
+  }
+  return best;
+}
+
 // Leaf evaluation for the lossless frame: 4x4 blocks code the exact residual, larger blocks only exist as
 // exact palettes (<= 8 distinct values, zero residual). Returns J = lambda * bits (distortion is zero).
 static float eval_ll(int x, int y, int lvl) {
@@ -108,9 +186,16 @@ static float eval_ll(int x, int y, int lvl) {
       }
     }
     if (bestJ >= 1e30f) return 1e30f;
+    int lskip = best.skip;
+    if (!E.mono) {   // lossless colour: chroma palette + residual (the luma palette map in E.pm[0] is not touched)
+      int ex = 0, cb = ll_uv_pal(x, y, n, &best, &ex);
+      if (cb < 0) return 1e30f;
+      bestJ += E.lambda * cb * (1.0f / 256); best.skip = lskip && ex;
+    }
     *b = best;
     for (int r = 0; r < n; r++) { memcpy(&E.pm[0][y + r][x], best_map + r * n, n); memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], n); }
-    if (!b->skip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memcpy(qcoef(0, x + c4 * 4, y + r4 * 4), best_lv + (r4 * u + c4) * 16, 32);
+    if (!lskip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memcpy(qcoef(0, x + c4 * 4, y + r4 * 4), best_lv + (r4 * u + c4) * 16, 32);
+    else if (!b->skip) for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) memset(qcoef(0, x + c4 * 4, y + r4 * 4), 0, 32);
     set_mi(x, y, n, b->skip, DC_PRED, n);
     return bestJ;
   }
@@ -172,6 +257,7 @@ static float eval_ll(int x, int y, int lvl) {
     float J = E.lambda * (k.cost + (eob ? mb[m] : mode_bits(x, y, 4, &t))) * (1.0f / 256);
     if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)ym; b->fi = (uint8_t)fi; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
+  if (!E.mono) { bestJ += E.lambda * ll_uv4(x, y, b) * (1.0f / 256); b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0; }
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
   set_mi(x, y, 4, b->skip, b->ymode, 4);
   return bestJ;

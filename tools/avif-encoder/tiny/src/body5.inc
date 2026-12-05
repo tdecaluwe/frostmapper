@@ -201,7 +201,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   int am = y > 0 ? w_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? w_ymode[y4][x4 - 1] : DC_PRED;
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
-  int cfl_ok = n <= 32;
+  int cfl_ok = E.lossless ? n == 4 : n <= 32;   // lossless 4:4:4: CfL only where the chroma residual is 4x4
   if (!E.mono) S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
   if (!E.mono && b->uvmode == UV_CFL) {
     int js = b->cfl_js, su = (js + 1) / 3, sv = (js + 1) % 3;
@@ -216,15 +216,16 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
-      if (p == 0 && E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
+      if (E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
         for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
           int cx = x4 + c4, cy = y4 + r4;
-          const int16_t *lev = qcoef(0, cx * 4, cy * 4);
+          const int16_t *lev = qcoef(p, cx * 4, cy * 4);
           int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
-          uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
+          uint8_t *a = &w_aec[p][cx], *l = &w_lec[p][cy];
           int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
           int top = *a & 7, left = *l & 7;
-          int cul = code_txb(&k, 0, 2, lev, eob, TX_DCT, b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          int sctx = p ? 10 + (*a != 0) + (*l != 0) : txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left];   // chroma: block larger than its transform
+          int cul = code_txb(&k, p, 2, lev, eob, TX_DCT, b->ymode, sctx, dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
           *a = cul; *l = cul;
         }
         continue;
@@ -247,7 +248,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
       int dctx = dcs < 0 ? 1 : dcs == 0 ? 0 : 2;
       int sctx = 0;
       if (p > 0) { int aa = 0, ll = 0; for (int i = 0; i < u; i++) { aa |= a[i] != 0; ll |= l[i] != 0; } sctx = 7 + aa + ll; }
-      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : uv_txtype(b->uvmode, lg), b->ymode, sctx, dctx);
+      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : E.lossless ? TX_DCT : uv_txtype(b->uvmode, lg), b->ymode, sctx, dctx);
       for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
     }
   } else {
@@ -295,7 +296,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   WK(frames, 1);
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
-  E.aux = alpha; E.lossless = alpha && quality >= 100;
+  E.aux = alpha; E.lossless = quality >= 100;   // colour: lossless needs the identity matrix (tiny_encode_rgba)
   E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
   if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
   E.mono = alpha || (g_gmono && E.grey);
@@ -381,7 +382,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
   g_txsel = !E.lossless && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
-  g_ief_on = g_ief == 2 ? !alpha && nu > g_iefc : g_ief;
+  g_ief_on = E.lossless ? 0 : g_ief == 2 ? !alpha && nu > g_iefc : g_ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono);
   fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = PH(PH_LF) ? P.plf : P.lf, .lf1 = PH(PH_LF) ? P.plf : P.lf, .cdef_y_pri = PH(PH_CDEF) ? P.pyp : P.cdef_ypri, .cdef_y_sec = PH(PH_CDEF) ? P.pys : P.cdef_ysec, .cdef_uv_pri = PH(PH_CDEF) ? P.puvp : P.cdef_uvpri, .cdef_uv_sec = PH(PH_CDEF) ? P.puvs : P.cdef_uvsec, .txsel = g_txsel};
 #ifdef TINY_STATS

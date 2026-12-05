@@ -221,7 +221,7 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
   }
   buf f = {0};
-  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, 6, 0, cmono);
+  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, tiny_ident() ? 0 : 6, 0, cmono);   // 0: identity (lossless)
   if (result < 0) { free(f.d); goto done; }
   g_out = f.d; *out = g_out;
 done:

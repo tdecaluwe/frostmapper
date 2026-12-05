@@ -555,7 +555,7 @@ static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_co
   S(&k, E.mc.skip[sc], t->skip, 2);
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], ymode, 13);
   if (n >= 8 && is_directional(ymode)) S(&k, E.mc.angle_delta[ymode - 1], t->ad + 3, 7);
-  int cfl_ok = n <= 32;
+  int cfl_ok = E.lossless ? n == 4 : n <= 32;
   if (!E.mono) S(&k, E.mc.uv[cfl_ok][ymode], t->uvmode, cfl_ok ? 14 : 13);
   if (!E.mono && t->uvmode == UV_CFL) {
     int js = t->cfl_js, su = (js + 1) / 3, sv = (js + 1) % 3;
