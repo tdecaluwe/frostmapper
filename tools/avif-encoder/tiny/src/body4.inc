@@ -723,6 +723,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (n >= 8 && bestY > E.lambda * P.pmin && pal_prep(0, x, y, n) && pnu <= g_pnmax) {
     static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = P.kv; if (!kvm) { int st = dith(g_pld, x, y, lvl); if (g_lowcol && st < 1) st = 1; kvm = st >= 2 ? 3 : st == 1 ? 2 : 0; } const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
+    int sw_m = 0; float sw_est = 0; uint8_t sw_cols[8]; static uint8_t sw_map[32 * 32];   // the screen winner, reused below
     if (n < 64 && dith(g_pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
       float bs = 1e30f; int sn = 0;
       for (int ki = 0; ki < nks; ki++) {
@@ -733,16 +734,20 @@ static float eval_leaf(int x, int y, int lvl) {
         pal_map_fill(0, x, y, n, cols, m);
         blk_t t = {0}; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); pal_pred(0, x, y, n, &t, pred);
         float sc = (float)prediction_sse(0, x, y, n, pred) + E.lambda * (3 * pal_est + 8 * m);
-        if (sc < bs) { bs = sc; only = ki; }
+        if (sc < bs) { bs = sc; only = ki; sw_m = m; sw_est = pal_est; memcpy(sw_cols, cols, 8); for (int r = 0; r < n; r++) memcpy(&sw_map[r * n], &E.pm[0][y + r][x], n); }
       }
     }
     for (int ki = 0; ki < nks; ki++) {
       if (ks[ki] && pnu_cur > P.pa) break;
       if (only >= 0 && ki != only) continue;
-      uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
-      if (!m || (seen >> m & 1)) continue;
-      seen |= 1 << m;
-      pal_map_fill(0, x, y, n, cols, m);
+      uint8_t cols[24] = {0}; int m;
+      if (only >= 0) { m = sw_m; memcpy(cols, sw_cols, 8); pal_est = sw_est; for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &sw_map[r * n], n); }
+      else {
+        m = pal_build(0, ks[ki], cols);
+        if (!m || (seen >> m & 1)) continue;
+        seen |= 1 << m;
+        pal_map_fill(0, x, y, n, cols, m);
+      }
       if (P.pg && E.lambda * pal_est > bestY) continue;
       blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8);
       pal_pred(0, x, y, n, &t, pred);
