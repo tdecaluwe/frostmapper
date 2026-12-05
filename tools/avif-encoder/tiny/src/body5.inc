@@ -18,6 +18,21 @@ static int coarse_ok(int x, int y, int n) {
   return nu >= 2 && nu <= (g_lowcol || !g_pnl ? P.pnu : 10);   // pnl: the 16-value whole-block try only pays on palette-quantised tiles
 }
 
+// Stop gate (g_sge): a block whose smooth source areas would keep visible error in the unsplit result must be searched further:
+// that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
+static int stop_gate(int x, int y, int n) {
+  if (g_sge <= 0) return 0;
+  for (int by = 0; by < n; by += 4) for (int bx = 0; bx < n; bx += 4) {
+    int mn = 255, mx = 0; long se = 0;
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) {
+      int v = E.src[0][y + by + r][x + bx + c]; mn = v < mn ? v : mn; mx = v > mx ? v : mx;
+      for (int p = 0; p < 3; p++) { int d = E.src[p][y + by + r][x + bx + c] - E.rec[p][y + by + r][x + bx + c]; se += d * d; }
+    }
+    if (mx - mn <= g_sgr && se > g_sge * 48) return 1;
+  }
+  return 0;
+}
+
 static float activity(int x, int y, int n) {
   int s = 0;
   for (int r = 0; r < n - 1; r++) for (int c = 0; c < n - 1; c++) {
@@ -72,13 +87,13 @@ static float decide(int x, int y, int lvl) {
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
     const float *w = PH(PH_PART) ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < (PH(PH_PART) ? g_smp : g_lowcol ? g_sml : g_smt)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if (sc < (PH(PH_PART) ? g_smp : g_lowcol ? g_sml : g_smt) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   if (!E.lossless && !PH(PH_PART) && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
-    if ((float)se * 100.0f <= (lvl == 1 ? P.sp8 : P.sp) * q * q * (n * n) * 3 / 12.0f && (P.spm <= 0 || E.last_sse <= P.spm * q) && (P.spa <= 0 || activity(x, y, n) <= P.spa * 16) && (g_spr <= 0 || lvl == 1 || jn - (float)se <= g_spr * E.lambda * (n * n))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if ((float)se * 100.0f <= (lvl == 1 ? P.sp8 : P.sp) * q * q * (n * n) * 3 / 12.0f && (P.spm <= 0 || E.last_sse <= P.spm * q) && (P.spa <= 0 || activity(x, y, n) <= P.spa * 16) && (g_spr <= 0 || lvl == 1 || jn - (float)se <= g_spr * E.lambda * (n * n)) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
