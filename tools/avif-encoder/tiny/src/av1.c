@@ -2493,7 +2493,7 @@ static float eval_ll(int x, int y, int lvl) {
     if (m == 13) {
       int z = 0, br = 0; for (int q = 0; q < 13 && !z; q++) { z = est[q] == mb[q]; if (est[q] < est[br]) br = q; }
       if (z) { nc = nm = 13; break; }
-      fmask = g_fik == 1 ? 17 : g_fik == 3 ? 16 : g_fik ? fi_sel[br] : 31;   // 1: DC + Paeth, 3: Paeth
+      fmask = g_fik == 1 ? 17 : g_fik ? fi_sel[br] : 31;   // 1: DC + Paeth
     }
     if (m >= 13 && !(fmask >> (m - 13) & 1)) { est[m] = 1 << 30; ord[m] = m; continue; }
     if (m < 13) predict_e(&ed, 4, m, 0, pred); else fi_pred(&ed, m - 13, pred);
