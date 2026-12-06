@@ -29,7 +29,7 @@ const grad = ([x, y]) => [2 + 6 * x * y - 4 * x ** 3 - y ** 3, -1 + 3 * x * x + 
   const q = sampler(([x, y]) => 3 * x * x - x * y + y)
   q.vertex(N / 2, N / 2, N / 8)
   const r = q.slot(N / 2, N / 2)
-  assert.ok(q.vgap[2 * r] < 1e-12 && q.vgap[2 * r + 1] < 1e-12)
+  assert.ok(q.gap(r, 0) < 1e-12 && q.gap(r, 1) < 1e-12)
   assert.equal(q.blind(r), false)
   // estimated again for a finer cell: a new slot; data handed out before keeps its values
   const before = q.vertex(N / 2, N / 2, N / 8), copy = [...before]

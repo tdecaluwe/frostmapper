@@ -217,6 +217,33 @@ const ensure = (array, length) => {
   const b = array.buffer, bytes = length * array.BYTES_PER_ELEMENT
   if (bytes > b.byteLength) b.resize(Math.min(b.maxByteLength, Math.max(bytes, Math.ceil(b.byteLength * 1.0625 / 4096) * 4096)))
 }
+// A set of points (x, y) compared as their strings `${x},${y}` were (each
+// coordinate by SameValueZero: −0 is 0, NaN is NaN), with no strings: a
+// short list scanned (strings of numbers are kept by the engine's number
+// string cache long enough to reach the old generation, as garbage).
+class PointSet {
+  xs = new Float64Array(64)
+  ys = new Float64Array(64)
+  size = 0
+  clear() { this.size = 0; return this }
+  has(x, y) {
+    const xs = this.xs, ys = this.ys
+    for (let i = 0; i < this.size; i++) {
+      const a = xs[i], b = ys[i]
+      if ((a === x || a !== a && x !== x) && (b === y || b !== b && y !== y)) return true
+    }
+    return false
+  }
+  add(x, y) {
+    if (this.has(x, y)) return
+    if (this.size === this.xs.length) {
+      const xs = new Float64Array(2 * this.size), ys = new Float64Array(2 * this.size)
+      xs.set(this.xs); ys.set(this.ys)
+      this.xs = xs; this.ys = ys
+    }
+    this.xs[this.size] = x; this.ys[this.size++] = y
+  }
+}
 // Gives typed arrays' memory back at once (not when collected).
 const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.detached) a.buffer.transfer(0) }
 
@@ -313,16 +340,21 @@ export class SurfaceBuilder {
   // yet, 1 zero, else 2 + its offset in `tensors` (a count, then the
   // tensors); a split node's is dropped, its block reused by a ruler of as
   // many tensors (tensorsFree[n]).
-  rulerAt = growable(Uint32Array, 2 ** 28)
-  tensors = growable(Float64Array, 2 ** 31)
-  tensorsLength = 0
-  tensorsFree = [[], [], [], [], [], []]
+  rulerAt = growable(Uint8Array, 2 ** 28)
+  // (2: the value its metric is taken at, in rulerValue: the tensors are
+  // taken again from it, the same doubles, where it is asked for again.)
+  rulerValue = growable(Float64Array, 2 ** 28)
   // Split nodes with leaf children: their records (see #record()), in
   // `records` (per node its offset + 1, 0 none; compacted once a quarter of it
   // is dropped records), their chords where they have any.
   recordAt = growable(Uint32Array, 2 ** 28)
+  // (One buffer, words of 8 bytes; viewed as doubles, int32s and uint16s.)
   records = growable(Float64Array, 2 ** 31)
+  recordInts = new Int32Array(this.records.buffer)
+  recordShorts = new Uint16Array(this.records.buffer)
   recordsLength = 0
+  // Records made so far (a record's time: see FieldSampler.steady()).
+  recordClock = 0
   recordsDropped = 0
   recordPatches = growable(Float64Array, 2 ** 28)
   recordPlain = new Float64Array(4 * STRIDE)
@@ -334,6 +366,8 @@ export class SurfaceBuilder {
   outFirst = growable(Uint32Array, 2 ** 28)
   outCount = growable(Uint32Array, 2 ** 28)
   nodeCapacity = 0
+  // Scratch point sets (see PointSet): checked()'s two, residual()'s.
+  pointSets = [new PointSet(), new PointSet(), new PointSet()]
   // The output pool: a record per kept leaf (see #output()).
   pool = growable(Float32Array, 2 ** 31)
   poolLength = 0
@@ -402,6 +436,9 @@ export class SurfaceBuilder {
   // in order).
   surface(x, y, w, h, ruler, guide = null) {
     const patches = [], points = [], chords = [], triangles = [], sampler = this.sampler, size = Math.min(w, h)
+    // (A corner's data as a reference: its vertex slot's own (≥ 0), a cut
+    // point's in the cutter's cutData (−2 − its offset), else -1.)
+    const vd = sampler.vd, cd = this.cutter.cutData, slotOf = d => d.buffer === vd.buffer ? d.byteOffset / 24 : d.buffer === cd.buffer ? -2 - d.byteOffset / 8 : -1
     for (const T of this.fan(x, y, w, h)) {
       const D = T.map(p => sampler.vertex(p[0], p[1], w, h, this.cutter.noiseStep(size, sampler.local)))
       const clipped = this.cutter.clip(T, D, size, ruler, guide)
@@ -412,7 +449,7 @@ export class SurfaceBuilder {
         const q = [l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]]
         // (Its corners' data as the controls were made from: a record keeps
         // these, not the controls.)
-        patches.push({P, c, data: [D[0][0], D[0][1], D[0][2], D[1][0], D[1][1], D[1][2], D[2][0], D[2][1], D[2][2]]})
+        patches.push({P, c, data: [D[0][0], D[0][1], D[0][2], D[1][0], D[1][1], D[1][2], D[2][0], D[2][1], D[2][2]], slots: [slotOf(D[0]), slotOf(D[1]), slotOf(D[2])]})
         points.push([...q, f])
         for (let i = 0; i < 3; i++) points.push([P[i][0], P[i][1], piece.D[i][0]])
       }
@@ -455,8 +492,9 @@ export class SurfaceBuilder {
   ruler(node, x, y, w, h) {
     if (this.plain) return this.plain
     const at = this.rulerAt[node]
-    if (at) return at === 1 ? this.zero : new Ruler(this.tensors, at - 2)
+    if (at === 1) return this.zero
     const metric = this.metric, sampler = this.sampler
+    if (at === 2) return this.#tensors(this.rulerValue[node], x, y, w, h)
     let top = -Infinity, bottom = Infinity
     const visit = v => { if (v > top) top = v; if (v < bottom) bottom = v }
     visit(sampler.value(x + w / 2, y + h / 2, 'vertex'))
@@ -469,7 +507,14 @@ export class SurfaceBuilder {
       return this.zero
     }
     if (levels) value = Math.min(value, levels[1])
-    const N = this.N, e = this.extent, sx = (e[2] - e[0]) / N, sy = (e[3] - e[1]) / N, k = 1 / (this.resolution * this.resolution)
+    this.rulerAt[node] = 2
+    this.rulerValue[node] = value
+    return this.#tensors(value, x, y, w, h)
+  }
+
+  // A ruler from the metric at the leaf's centre and corners, taken at `value`.
+  #tensors(value, x, y, w, h) {
+    const metric = this.metric, N = this.N, e = this.extent, sx = (e[2] - e[0]) / N, sy = (e[3] - e[1]) / N, k = 1 / (this.resolution * this.resolution)
     const q = []
     let n = 0
     for (const [qx, qy] of [[x + w / 2, y + h / 2], [x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
@@ -482,17 +527,9 @@ export class SurfaceBuilder {
       q[2 + 3 * n] = M[2] * sy * sy * k
       n++
     }
-    let o = this.tensorsFree[n].pop()
-    if (o === undefined) {
-      o = this.tensorsLength
-      this.tensorsLength += 1 + 3 * n
-      ensure(this.tensors, this.tensorsLength)
-    }
-    const t = this.tensors
-    t[o] = n
-    for (let i = 0; i < 3 * n; i++) t[o + 1 + i] = q[i]
-    this.rulerAt[node] = o + 2
-    return new Ruler(t, o)
+    const t = [n]
+    for (let i = 0; i < 3 * n; i++) t.push(q[i])
+    return new Ruler(t, 0)
   }
 
   // --- Refinement --------------------------------------------------------
@@ -517,53 +554,122 @@ export class SurfaceBuilder {
   }
 
   // A split cell's record, what its children are decided against: its
-  // patches packed (STRIDE doubles each: corners, controls), its chords,
-  // whether it has a surplus (no: no history), its largest error in each
-  // quadrant (what seen() reads), its rate. Stored as [n, node, x, y,
-  // surplus, seen, local × 4, m, σ (its local noise, if measured: its
-  // children's forward differences' σ)], its m distinct corners [x, y, f, ∂x, ∂y]
-  // and per patch its corners' indices (packed) and centre control: the
-  // other controls are made again from the corners as they were made
-  // (BezierTriangle.controls(), the same doubles), in about half the space.
+  // patches, its chords, whether it has a surplus (no: no history), its
+  // largest error in each quadrant (what seen() reads), its rate, its local
+  // noise σ (if measured: its children's forward differences' σ), its plain
+  // fan. Its m distinct corners are kept as references where they can be:
+  // a grid point whose data is its vertex slot's (as it was when the record
+  // was made: FieldSampler.steady() logs what it changes later), a cut point
+  // whose data is the cutter's (cutData: never changed), else explicitly
+  // [x, y, f, ∂x, ∂y]; per patch its corners' indices and centre control:
+  // the other controls are made again from the corners as they were made
+  // (BezierTriangle.controls(), the same doubles). Its chords: their ends
+  // (and a jump's sides' data) as corners where they are, else explicit.
+  //
+  // Layout (in 8-byte words from o): ints [n, node, m, flags (1: surplus,
+  // 2: plain), extra (doubles), length (words), time, k (chords)]; doubles
+  // [seen, local × 4, σ]; ints [x, y, w, h]; doubles: centre controls (n,
+  // then 4 of the plain fan's), extra doubles (cut points' [x, y], explicit
+  // corners, explicit chords); ints: per corner [ref, a, b] (a slot: ref ≥
+  // 0, a, b its x, y; else ref −1 − its extra offset, a the cutData offset
+  // and b 1 for a cut point's [x, y], b 0 for an explicit corner), the plain
+  // fan's 5 corners' ref (a slot, else −1 − an explicit corner's extra
+  // offset), per chord its kind (0: boundary, 1: jump, as corners: p, q,
+  // inside and, for a jump, each mark's near and far corner; 2, 3: the same
+  // explicit, at an extra offset: 7 or 23 doubles); uint16: per patch its 3
+  // corner indices.
   #record(node, own, errors, surplus, seen, noise, x, y, w, h, plain, axes = 3) {
     if (this.recordsDropped > this.recordsLength / 4 && this.recordsLength > 1 << 16) this.#compactRecords()
-    const n = own.patches.length, corners = [], index = []
-    for (const {P, data} of own.patches) for (let k = 0; k < 3; k++) {
+    const n = own.patches.length, corners = [], index = [], vd = this.sampler.vd, cd = this.cutter.cutData
+    const same = (P, f, dx, dy, ref) => ref >= 0 ? Number.isInteger(P[0]) && Number.isInteger(P[1]) && Math.abs(P[0]) < 2 ** 30 && Math.abs(P[1]) < 2 ** 30 &&
+      Object.is(vd[3 * ref], f) && Object.is(vd[3 * ref + 1], dx) && Object.is(vd[3 * ref + 2], dy)
+      : ref <= -2 && Object.is(cd[-2 - ref], f) && Object.is(cd[-1 - ref], dx) && Object.is(cd[-ref], dy)
+    // Corners [x, y, f, ∂x, ∂y, ref (slot ≥ 0, cut ≤ −2, −1 explicit), extra offset].
+    let extra = 0
+    for (const {P, data, slots} of own.patches) for (let k = 0; k < 3; k++) {
       const point = [P[k][0], P[k][1], data[3 * k], data[3 * k + 1], data[3 * k + 2]]
       let j = 0
       while (j < corners.length && !point.every((v, i) => Object.is(v, corners[j][i]))) j++
-      if (j === corners.length) corners.push(point)
+      if (j === corners.length) {
+        const ref = same(P[k], point[2], point[3], point[4], slots[k]) ? slots[k] : -1
+        point.push(ref, ref >= 0 ? -1 : extra)
+        if (ref < 0) extra += ref === -1 ? 5 : 2
+        corners.push(point)
+      }
       index.push(j)
     }
     if (corners.length > 65535) throw Error('SurfaceBuilder: too many corners in a record')
-    const m = corners.length, o = this.recordsLength
-    this.recordsLength += RECORD + 5 * m + 2 * n + (plain ? PLAIN : 0)
-    ensure(this.records, this.recordsLength)
-    const r = this.records
-    r[o] = n; r[o + 1] = node; r[o + 2] = x; r[o + 3] = y; r[o + 4] = surplus === Infinity ? Infinity : 0; r[o + 5] = seen; r[o + 10] = m; r[o + 11] = noise; r[o + 12] = plain ? 1 : 0
-    corners.forEach((point, j) => r.set(point, o + RECORD + 5 * j))
-    own.patches.forEach(({c}, i) => {
-      r[o + RECORD + 5 * m + 2 * i] = index[3 * i] + index[3 * i + 1] * 2 ** 16 + index[3 * i + 2] * 2 ** 32
-      r[o + RECORD + 5 * m + 2 * i + 1] = c[9]
+    const m = corners.length
+    let plainRefs = null
+    if (plain) plainRefs = plain.corners.map(([px, py, f, dx, dy], k) => {
+      if (plain.slots[k] >= 0 && same([px, py], f, dx, dy, plain.slots[k])) return plain.slots[k]
+      const r = -1 - extra
+      extra += 5
+      return r
     })
-    if (plain) {
-      const a = o + RECORD + 5 * m + 2 * n
-      for (let k = 0; k < 5; k++) r.set(plain.corners[k], a + 5 * k)
-      for (let i = 0; i < 4; i++) r[a + 25 + i] = plain.c[i]
+    // Chords: each as corners (by position; a jump's marks by position and data), else explicit.
+    const at = (p, d) => corners.findIndex(c => Object.is(c[0], p[0]) && Object.is(c[1], p[1]) && (!d || Object.is(c[2], d[0]) && Object.is(c[3], d[1]) && Object.is(c[4], d[2])))
+    const chordInts = []
+    for (const c of own.chords) {
+      const ends = [at(c.p), at(c.q), at(c.inside)]
+      if (c.jump) for (const {p, d: [near, far]} of c.jump) ends.push(at(p, near), at(p, far))
+      if (ends.every(i => i >= 0)) chordInts.push(c.jump ? 1 : 0, ...ends)
+      else { chordInts.push(c.jump ? 3 : 2, extra); extra += c.jump ? 23 : 7 }
     }
+    const k = own.chords.length
+    const doubles = 6 + n + (plain ? 4 : 0) + extra, ints = 4 + 3 * m + (plain ? 5 : 0) + chordInts.length
+    const length = 4 + doubles + Math.ceil(ints / 2) + Math.ceil(3 * n / 4)
+    const o = this.recordsLength
+    this.recordsLength += length
+    ensure(this.records, this.recordsLength)
+    const r = this.records, I = this.recordInts, U = this.recordShorts
+    I[2 * o] = n; I[2 * o + 1] = node; I[2 * o + 2] = m; I[2 * o + 3] = (surplus === Infinity ? 1 : 0) | (plain ? 2 : 0); I[2 * o + 4] = extra; I[2 * o + 5] = length
+    I[2 * o + 6] = this.recordClock; I[2 * o + 7] = k
+    const d = o + 4
+    r[d] = seen; r[d + 5] = noise
+    own.patches.forEach(({c}, i) => { r[d + 6 + i] = c[9] })
+    if (plain) for (let i = 0; i < 4; i++) r[d + 6 + n + i] = plain.c[i]
+    const ex = d + 6 + n + (plain ? 4 : 0)
+    let ip = 2 * (d + doubles)
+    I[ip] = x; I[ip + 1] = y; I[ip + 2] = w; I[ip + 3] = h
+    ip += 4
+    for (const point of corners) {
+      const ref = point[5], e = point[6]
+      if (ref >= 0) { I[ip] = ref; I[ip + 1] = point[0]; I[ip + 2] = point[1] }
+      else if (ref <= -2) { I[ip] = -1 - e; I[ip + 1] = -2 - ref; I[ip + 2] = 1; r[ex + e] = point[0]; r[ex + e + 1] = point[1] }
+      else { I[ip] = -1 - e; I[ip + 1] = 0; I[ip + 2] = 0; for (let i = 0; i < 5; i++) r[ex + e + i] = point[i] }
+      ip += 3
+    }
+    if (plain) plainRefs.forEach((ref, j) => {
+      I[ip++] = ref
+      if (ref < 0) for (let i = 0; i < 5; i++) r[ex - 1 - ref + i] = plain.corners[j][i]
+    })
+    let ci = 0
+    for (const c of own.chords) {
+      const kind = chordInts[ci]
+      if (kind >= 2) {
+        let a = ex + chordInts[ci + 1]
+        r[a] = c.p[0]; r[a + 1] = c.p[1]; r[a + 2] = c.q[0]; r[a + 3] = c.q[1]; r[a + 4] = c.inside[0]; r[a + 5] = c.inside[1]; r[a + 6] = 0
+        a += 7
+        if (c.jump) for (const {p: mp, d: [near, far]} of c.jump) {
+          r[a] = mp[0]; r[a + 1] = mp[1]; r[a + 2] = near[0]; r[a + 3] = near[1]; r[a + 4] = near[2]; r[a + 5] = far[0]; r[a + 6] = far[1]; r[a + 7] = far[2]
+          a += 8
+        }
+      }
+      const count = kind >= 2 ? 2 : kind === 1 ? 8 : 4
+      for (let i = 0; i < count; i++) I[ip++] = chordInts[ci + i]
+      ci += count
+    }
+    const us = 4 * (o + 4 + doubles + Math.ceil(ints / 2))
+    for (let i = 0; i < 3 * n; i++) U[us + i] = index[i]
     let q = 0
     for (const [, qx, qy, qw, qh] of KdMesh.kids(axes, x, y, w, h)) {
-      let e = 0
-      for (const [ex, ey, error] of errors) if (ex >= qx && ex <= qx + qw && ey >= qy && ey <= qy + qh && error > e) e = error
-      r[o + 6 + q++] = e
+      let er = 0
+      for (const [ex2, ey, error] of errors) if (ex2 >= qx && ex2 <= qx + qw && ey >= qy && ey <= qy + qh && error > er) er = error
+      r[d + 1 + q++] = er
     }
-    if (own.chords.length) this.recordChords.set(node, own.chords)
     this.recordAt[node] = o + 1
-  }
-
-  // A record's length in doubles.
-  static #recordLength(r, o) {
-    return RECORD + 5 * r[o + 10] + 2 * r[o] + (r[o + 12] ? PLAIN : 0)
+    this.sampler.clock = ++this.recordClock
   }
 
   // A node's record as {x, y, patches, chords, surplus, local, seen, noise,
@@ -572,53 +678,106 @@ export class SurfaceBuilder {
   #recordOf(node) {
     const o = node >= 0 ? this.recordAt[node] - 1 : -1
     if (o < 0) return undefined
-    const r = this.records, n = r[o], m = r[o + 10], p = this.recordPatches, P = [[0, 0], [0, 0], [0, 0]], D = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    const r = this.records, I = this.recordInts, U = this.recordShorts, sampler = this.sampler, cd = this.cutter.cutData
+    const n = I[2 * o], m = I[2 * o + 2], flags = I[2 * o + 3], extra = I[2 * o + 4], length = I[2 * o + 5], time = I[2 * o + 6], k = I[2 * o + 7], plainOn = flags & 2
+    const d = o + 4, ex = d + 6 + n + (plainOn ? 4 : 0), doubles = 6 + n + (plainOn ? 4 : 0) + extra
+    let ip = 2 * (d + doubles)
+    const x = I[ip], y = I[ip + 1], w = I[ip + 2], h = I[ip + 3]
+    ip += 4
+    const cornerAt = ip
+    // Corner j's position into P[k] and data into D[k].
+    const corner = (j, Pk, Dk) => {
+      const a = cornerAt + 3 * j, ref = I[a]
+      if (ref >= 0) { Pk[0] = I[a + 1]; Pk[1] = I[a + 2]; sampler.dataAt(ref, time, Dk); return }
+      const e = ex - 1 - ref
+      Pk[0] = r[e]; Pk[1] = r[e + 1]
+      if (I[a + 2]) { const c = I[a + 1]; Dk[0] = cd[c]; Dk[1] = cd[c + 1]; Dk[2] = cd[c + 2] }
+      else { Dk[0] = r[e + 2]; Dk[1] = r[e + 3]; Dk[2] = r[e + 4] }
+    }
+    const p = this.recordPatches, P = [[0, 0], [0, 0], [0, 0]], D = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    const us = 4 * (o + 4 + doubles + Math.ceil((4 + 3 * m + (plainOn ? 5 : 0) + this.#chordInts(I, cornerAt + 3 * m + (plainOn ? 5 : 0), k)) / 2))
     ensure(p, STRIDE * n)
     for (let i = 0; i < n; i++) {
-      const packed = r[o + RECORD + 5 * m + 2 * i], c = p.subarray(STRIDE * i + 6, STRIDE * i + 16)
-      const index = [packed % 2 ** 16, Math.floor(packed / 2 ** 16) % 2 ** 16, Math.floor(packed / 2 ** 32)]
-      for (let k = 0; k < 3; k++) {
-        const a = o + RECORD + 5 * index[k]
-        P[k][0] = p[STRIDE * i + 2 * k] = r[a]
-        P[k][1] = p[STRIDE * i + 2 * k + 1] = r[a + 1]
-        D[k][0] = r[a + 2]; D[k][1] = r[a + 3]; D[k][2] = r[a + 4]
+      const c = p.subarray(STRIDE * i + 6, STRIDE * i + 16)
+      for (let kk = 0; kk < 3; kk++) {
+        corner(U[us + 3 * i + kk], P[kk], D[kk])
+        p[STRIDE * i + 2 * kk] = P[kk][0]
+        p[STRIDE * i + 2 * kk + 1] = P[kk][1]
       }
       BezierTriangle.controls(P, D, c)
-      c[9] = r[o + RECORD + 5 * m + 2 * i + 1]
+      c[9] = r[d + 6 + i]
     }
+    ip = cornerAt + 3 * m
     let plain = null
-    if (r[o + 12]) {
-      const a = o + RECORD + 5 * m + 2 * n, q = this.recordPlain
+    if (plainOn) {
+      const q = this.recordPlain, pts = [[x + w / 2, y + h / 2], [x, y], [x + w, y], [x + w, y + h], [x, y + h]], pp = ip
       for (let i = 0; i < 4; i++) {
         const c = q.subarray(STRIDE * i + 6, STRIDE * i + 16)
-        for (const [k, j] of [[0, 0], [1, 1 + i], [2, 1 + (i + 1) % 4]]) {
-          const b = a + 5 * j
-          P[k][0] = q[STRIDE * i + 2 * k] = r[b]
-          P[k][1] = q[STRIDE * i + 2 * k + 1] = r[b + 1]
-          D[k][0] = r[b + 2]; D[k][1] = r[b + 3]; D[k][2] = r[b + 4]
+        for (const [kk, j] of [[0, 0], [1, 1 + i], [2, 1 + (i + 1) % 4]]) {
+          const ref = I[pp + j]
+          if (ref >= 0) { P[kk][0] = pts[j][0]; P[kk][1] = pts[j][1]; sampler.dataAt(ref, time, D[kk]) }
+          else { const e = ex - 1 - ref; P[kk][0] = r[e]; P[kk][1] = r[e + 1]; D[kk][0] = r[e + 2]; D[kk][1] = r[e + 3]; D[kk][2] = r[e + 4] }
+          q[STRIDE * i + 2 * kk] = P[kk][0]
+          q[STRIDE * i + 2 * kk + 1] = P[kk][1]
         }
         BezierTriangle.controls(P, D, c)
-        c[9] = r[a + 25 + i]
+        c[9] = r[d + 6 + n + i]
       }
       plain = {patches: q, l: [0, 0, 0]}
+      ip += 5
     }
-    return {x: r[o + 2], y: r[o + 3], patches: p.subarray(0, STRIDE * n), chords: this.recordChords.get(node) ?? [], surplus: r[o + 4], local: r.subarray(o + 6, o + 10), seen: r[o + 5], noise: r[o + 11], plain, l: [0, 0, 0]}
+    const chords = []
+    for (let i = 0; i < k; i++) {
+      const kind = I[ip]
+      if (kind >= 2) {
+        let a = ex + I[ip + 1]
+        const c = {p: [r[a], r[a + 1]], q: [r[a + 2], r[a + 3]], inside: [r[a + 4], r[a + 5]], jump: null}
+        a += 7
+        if (kind === 3) {
+          c.jump = []
+          for (let j = 0; j < 2; j++, a += 8) c.jump.push({p: [r[a], r[a + 1]], d: [[r[a + 2], r[a + 3], r[a + 4]], [r[a + 5], r[a + 6], r[a + 7]]]})
+        }
+        chords.push(c)
+        ip += 2
+        continue
+      }
+      const pos = j => { const Pk = [0, 0]; corner(j, Pk, [0, 0, 0]); return Pk }
+      const c = {p: pos(I[ip + 1]), q: pos(I[ip + 2]), inside: pos(I[ip + 3]), jump: null}
+      if (kind === 1) {
+        c.jump = []
+        for (let j = 0; j < 2; j++) {
+          const pk = [0, 0], near = [0, 0, 0], far = [0, 0, 0]
+          corner(I[ip + 4 + 2 * j], pk, near)
+          corner(I[ip + 5 + 2 * j], [0, 0], far)
+          c.jump.push({p: pk, d: [near, far]})
+        }
+      }
+      chords.push(c)
+      ip += kind === 1 ? 8 : 4
+    }
+    return {x, y, patches: p.subarray(0, STRIDE * n), chords, surplus: flags & 1 ? Infinity : 0, local: r.subarray(d + 1, d + 5), seen: r[d], noise: r[d + 5], plain, l: [0, 0, 0]}
+  }
+
+  // The int32s a record's k chords take from ints offset a.
+  #chordInts(I, a, k) {
+    let n = 0
+    for (let i = 0; i < k; i++) { const kind = I[a + n]; n += kind >= 2 ? 2 : kind === 1 ? 8 : 4 }
+    return n
   }
 
   #dropRecord(node) {
     const o = this.recordAt[node] - 1
-    this.recordsDropped += SurfaceBuilder.#recordLength(this.records, o)
+    this.recordsDropped += this.recordInts[2 * o + 5]
     this.recordAt[node] = 0
-    this.recordChords.delete(node)
   }
 
   // The records kept, moved down over the dropped ones (none is in use:
   // records are made last in a decision); the buffer shrunk to them.
   #compactRecords() {
-    const r = this.records, at = this.recordAt
+    const r = this.records, I = this.recordInts, at = this.recordAt
     let w = 0
     for (let o = 0; o < this.recordsLength;) {
-      const length = SurfaceBuilder.#recordLength(r, o), node = r[o + 1]
+      const length = I[2 * o + 5], node = I[2 * o + 1]
       if (at[node] === o + 1) {
         if (w !== o) r.copyWithin(w, o, o + length)
         at[node] = w + 1
@@ -679,8 +838,8 @@ export class SurfaceBuilder {
       const qx = l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4], qy = l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5]
       if (qx >= x && qx <= x + w && qy >= y && qy <= y + h) check(qx, qy, sampler.value(qx, qy, 'interior'))
     }
-    const inner = new Set()
-    for (let i = 0; i < pp.length; i += STRIDE) inner.add(`${l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4]},${l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5]}`)
+    const inner = this.pointSets[2].clear()
+    for (let i = 0; i < pp.length; i += STRIDE) inner.add(l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4], l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5])
     // A one-axis split's child (pr[4] 1 or 2) also at its parent's plain
     // fan's interior points in it (on its inner side, at its quarters, and
     // its centre): what the plain-parent gauge's certificate for that
@@ -688,7 +847,7 @@ export class SurfaceBuilder {
     const plain = parent.plain?.patches
     if (pr[4] !== 3 && plain) for (let i = 0; i < 4 * STRIDE; i += STRIDE) {
       const qx = l0 * plain[i] + l1 * plain[i + 2] + l2 * plain[i + 4], qy = l0 * plain[i + 1] + l1 * plain[i + 3] + l2 * plain[i + 5]
-      if (qx >= x && qx <= x + w && qy >= y && qy <= y + h && !inner.has(`${qx},${qy}`)) check(qx, qy, sampler.value(qx, qy, 'interior'))
+      if (qx >= x && qx <= x + w && qy >= y && qy <= y + h && !inner.has(qx, qy)) check(qx, qy, sampler.value(qx, qy, 'interior'))
     }
     const sides = []
     if (pr[4] & 2) sides.push(y > pr[1] ? 0 : 2)
@@ -697,7 +856,7 @@ export class SurfaceBuilder {
       const edge = this.mesh.gridEdgePoints(x, y, w, h, side)
       for (let j = 0; j + 1 < edge.length; j++) {
         const mx = (edge[j][0] + edge[j + 1][0]) / 2, my = (edge[j][1] + edge[j + 1][1]) / 2
-        if (!inner.has(`${mx},${my}`) && finite(SurfaceBuilder.valueOf(own.patches, mx, my))) check(mx, my, sampler.value(mx, my, 'vertex'))
+        if (!inner.has(mx, my) && finite(SurfaceBuilder.valueOf(own.patches, mx, my))) check(mx, my, sampler.value(mx, my, 'vertex'))
       }
     }
     const grid = this.N / 2 ** (START_DEPTH - 1)
@@ -956,7 +1115,7 @@ export class SurfaceBuilder {
       const k = sampler.key(p[0], p[1]), v = sampler.slot(p[0], p[1])
       if (seen.has(k) || v < 0 || !finite(sampler.vd[3 * v])) continue
       seen.add(k)
-      gaps.push(sampler.vgap[2 * v] * w, sampler.vgap[2 * v + 1] * h)
+      gaps.push(sampler.gap(v, 0) * w, sampler.gap(v, 1) * h)
       lo = Math.min(lo, sampler.vd[3 * v])
       hi = Math.max(hi, sampler.vd[3 * v])
     }
@@ -999,11 +1158,7 @@ export class SurfaceBuilder {
     const keep = (axes = 3) => {
       this.#record(node, own, errors, surplus, seen, measured, x, y, w, h, own.chords.length ? null : this.plainPatches(x, y, w, h), axes)
       // Its ruler is a leaf's only.
-      if (this.rulerAt[node] >= 2) {
-        const o = this.rulerAt[node] - 2
-        this.tensorsFree[this.tensors[o]].push(o)
-        this.rulerAt[node] = 0
-      }
+      if (this.rulerAt[node] === 2) this.rulerAt[node] = 0
       // The parent's record serves only its leaf children: once the last of
       // them splits, it is dropped (a fine field holds a million of them).
       if (parentNode >= 0) {
@@ -1501,17 +1656,17 @@ export class SurfaceBuilder {
       if (v >= 0 && sampler.blind(v)) return false
       if (v >= 0) vertices.push([p, v])
     }
-    const pts = own.points, [l0, l1, l2] = INTERIOR, data = new Set(), pp = parent.patches
+    const pts = own.points, [l0, l1, l2] = INTERIOR, data = this.pointSets[0].clear(), pp = parent.patches
     for (let i = 0; i < pp.length; i += STRIDE) {
-      for (let k = 0; k < 3; k++) data.add(`${pp[i + 2 * k]},${pp[i + 2 * k + 1]}`)
-      data.add(`${l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4]},${l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5]}`)
+      for (let k = 0; k < 3; k++) data.add(pp[i + 2 * k], pp[i + 2 * k + 1])
+      data.add(l0 * pp[i] + l1 * pp[i + 2] + l2 * pp[i + 4], l0 * pp[i + 1] + l1 * pp[i + 3] + l2 * pp[i + 5])
     }
     let compared = false
     for (let i = 0; i < pts.length; i++) {
       const [qx, qy, f] = pts[i]
       if (near(qx, qy)) compared = true
       else if (i % 4 === 0 && !finite(f) && !finite(sampler.value(qx, qy, 'interior'))) return false
-      else if (!compared && finite(f) && !data.has(`${qx},${qy}`) && finite(SurfaceBuilder.recordValue(parent, qx, qy))) compared = true
+      else if (!compared && finite(f) && !data.has(qx, qy) && finite(SurfaceBuilder.recordValue(parent, qx, qy))) compared = true
     }
     if (pts.length && !compared) return false
     const tol = this.tolerance, miss = (qx, qy, f) => {
@@ -1526,11 +1681,10 @@ export class SurfaceBuilder {
       this.cutter.samplesBetween(a, b, (u, f) => { if (!missed && miss(a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), f)) missed = true })
       if (missed) return false
     }
-    const cx = x + w / 2, cy = y + h / 2, jump = own.chords.some(c => c.jump), budget = tol / 8, done = new Set()
+    const cx = x + w / 2, cy = y + h / 2, jump = own.chords.some(c => c.jump), budget = tol / 8, done = this.pointSets[1].clear()
     for (const [p, v] of vertices) {
-      const k = `${p}`
-      if (done.has(k) || !(sampler.cellSize(v, 1) < w || sampler.cellSize(v, 2) < h) || !(!jump && (sampler.step(v, 1) || sampler.step(v, 2)) || Math.max(sampler.vgap[2 * v] * w, sampler.vgap[2 * v + 1] * h) > budget)) continue
-      done.add(k)
+      if (done.has(p[0], p[1]) || !(sampler.cellSize(v, 1) < w || sampler.cellSize(v, 2) < h) || !(!jump && (sampler.step(v, 1) || sampler.step(v, 2)) || Math.max(sampler.gap(v, 0) * w, sampler.gap(v, 1) * h) > budget)) continue
+      done.add(p[0], p[1])
       const mx = (cx + p[0]) / 2, my = (cy + p[1]) / 2
       if (Number.isInteger(mx) && Number.isInteger(my) && finite(SurfaceBuilder.valueOf(own.patches, mx, my)) && miss(mx, my, sampler.value(mx, my, 'vertex'))) return false
     }
@@ -1640,7 +1794,8 @@ export class SurfaceBuilder {
       if (!PD.every(d => finite(d[0]))) return null
       c.push(this.patch({P: j.map(m => k[m]), D: PD, J: 0}).c[9])
     }
-    return {corners: k.map((p, m) => [p[0], p[1], D[m][0], D[m][1], D[m][2]]), c}
+    const vd = sampler.vd
+    return {corners: k.map((p, m) => [p[0], p[1], D[m][0], D[m][1], D[m][2]]), slots: D.map(d => d.buffer === vd.buffer ? d.byteOffset / 24 : -1), c}
   }
 
   // The tolerance less the noise (for a leaf's error measured at points).
@@ -1800,8 +1955,8 @@ export class SurfaceBuilder {
     // it: the surface is decoded next.
     this.sampler.dropCaches()
     this.cutter.release()
-    release(this.tensors, this.rulerAt, this.signature, this.recordAt, this.records, this.recordPatches)
-    this.cutter = this.tensors = this.rulerAt = this.signature = this.recordAt = this.records = this.recordPatches = null
+    release(this.rulerValue, this.rulerAt, this.signature, this.recordAt, this.records, this.recordPatches)
+    this.cutter = this.rulerValue = this.rulerAt = this.signature = this.recordAt = this.records = this.recordInts = this.recordShorts = this.recordPatches = null
     const data = this.#pack()
     this.sampler.release()
     release(this.flags, this.outFirst, this.outCount, this.mesh.children)
@@ -1812,7 +1967,7 @@ export class SurfaceBuilder {
   #growNodes() {
     const n = Math.max(1 << 12, Math.ceil(this.mesh.nodes * 1.25))
     for (const a of [this.flags, this.signature, this.outFirst, this.outCount, this.recordAt]) ensure(a, n)
-    if (!this.plain) ensure(this.rulerAt, n)
+    if (!this.plain) ensure(this.rulerAt, n), ensure(this.rulerValue, n)
     this.nodeCapacity = n
   }
 
@@ -1851,7 +2006,10 @@ export class SurfaceBuilder {
   // its centre control; per off-grid point its position relative to the
   // leaf (in leaf sizes, as BezierSurface reads it) and data [f, ∂x, ∂y].
   #output(node, x, y, w, h, {triangles, patches}) {
-    const record = [triangles.length, patches.length, 0], refs = [], off = [], offIndex = new Map()
+    const record = [triangles.length, patches.length, 0], refs = [], off = []
+    // (Off-grid points, matched as their strings were: by SameValueZero.)
+    const same = (a, b) => a === b || a !== a && b !== b
+    let offCount = 0
     for (const {T, D, pieces} of triangles) {
       if (pieces.length === 1 && pieces[0].P === T && pieces[0].D === D) { record.push(WHOLE); continue }
       if (pieces.length >= WHOLE) throw Error('SurfaceBuilder: too many pieces')
@@ -1859,14 +2017,15 @@ export class SurfaceBuilder {
       for (const {P, D: PD} of pieces) for (let i = 0; i < 3; i++) {
         const k = T.indexOf(P[i])
         if (k >= 0 && PD[i] === D[k]) { refs.push(k); continue }
-        const point = [(P[i][0] - x) / w, (P[i][1] - y) / h, PD[i][0], PD[i][1], PD[i][2]], key = point.join()
-        let j = offIndex.get(key)
-        if (j === undefined) { offIndex.set(key, j = offIndex.size); off.push(...point) }
+        const p0 = (P[i][0] - x) / w, p1 = (P[i][1] - y) / h, p2 = PD[i][0], p3 = PD[i][1], p4 = PD[i][2]
+        let j = 0
+        while (j < offCount && !(same(off[5 * j], p0) && same(off[5 * j + 1], p1) && same(off[5 * j + 2], p2) && same(off[5 * j + 3], p3) && same(off[5 * j + 4], p4))) j++
+        if (j === offCount) { offCount++; off.push(p0, p1, p2, p3, p4) }
         refs.push(3 + j)
       }
     }
-    if (offIndex.size > 65532) throw Error('SurfaceBuilder: too many off-grid points in a leaf')
-    record[2] = offIndex.size
+    if (offCount > 65532) throw Error('SurfaceBuilder: too many off-grid points in a leaf')
+    record[2] = offCount
     record.push(...refs)
     for (const {c} of patches) record.push(c[9])
     record.push(...off)

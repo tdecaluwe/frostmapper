@@ -108,7 +108,7 @@ export class BezierSurface extends AbstractField {
     const N = this.N, periodic = this.periodicX, mesh = new KdMesh({N, periodicX: periodic, children: this.children})
     const {kinds, refs, points} = this, pieces = this.centres.length
     const leafPieces = new Uint32Array(2 * mesh.nodes), corners = new Float32Array(PIECE * pieces), data = new Int32Array(corners.buffer)
-    const vertexIndex = new FloatTable()
+    const vertexIndex = new FloatTable(1, Int32Array)
     let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0, leaf = 0
     // With a domain: per node whether at() clips it.
     const clipped = this.crossed ? new Uint8Array(mesh.nodes) : null
@@ -154,6 +154,7 @@ export class BezierSurface extends AbstractField {
       off += used
       return true
     })
+    vertexIndex.release()
     if (clipped && leaf > 8 * this.crossed.length || nk !== kinds.length || nr !== refs.length || piece !== pieces || 5 * off !== points.length || 3 * vertexCount !== this.vertices.length) {
       throw Error('BezierSurface: data inconsistent with its tree')
     }

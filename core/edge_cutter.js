@@ -34,7 +34,7 @@ export class EdgeCutter {
   // line its boundary samples (position along it, value), a list in the
   // order taken (first, last; per sample the next, -1 ending it); its jump
   // brackets [{p0, f0, d0, p1, f1, d1, J}] (few: by id, where there are).
-  lines = new FloatTable(2)
+  lines = new FloatTable(2, Int32Array)
   lineCount = 0
   lineFirst = growable(Int32Array, 2 ** 28)
   lineLast = growable(Int32Array, 2 ** 28)
@@ -47,17 +47,17 @@ export class EdgeCutter {
   // position t on a→b and its data's: ≥ 0 a cut point's (4 doubles from
   // there in cutData), else -1 − the vertex slot of a's data (the vertex's
   // own: the boundary at a itself).
-  cuts = new FloatTable(2)
+  cuts = new FloatTable(2, Int32Array)
   cutT = growable(Float64Array, 2 ** 28)
   cutRef = growable(Float64Array, 2 ** 28)
   cutCount = 0
   // A cut point (x wrapped, y) → its data's offset in cutData: [f, ∂x, ∂y,
   // the forward differences' step (0: a copy of other data)].
-  cutPoints = new FloatTable(2)
+  cutPoints = new FloatTable(2, Int32Array)
   cutData = growable(Float64Array, 4 * 2 ** 28)
   cutDataLength = 0
   // Jumps: grid keys (lower first) → the index of {t, da, db, J} | null in jumpRecords.
-  jumps = new FloatTable(2)
+  jumps = new FloatTable(2, Int32Array)
   jumpRecords = []
 
   /** @param sampler a FieldSampler (its stats count cuts and jumps) */
@@ -68,7 +68,7 @@ export class EdgeCutter {
 
   /** Gives back its memory (at once); it is not used after. */
   release() {
-    for (const t of [this.lines, this.cuts, this.cutPoints, this.jumps]) t.clear()
+    for (const t of [this.lines, this.cuts, this.cutPoints, this.jumps]) t.release()
     for (const a of [this.lineFirst, this.lineLast, this.sampleAt, this.sampleValue, this.sampleNext, this.cutT, this.cutRef, this.cutData]) a.buffer.transfer(0)
     this.lines = this.cuts = this.cutPoints = this.jumps = this.lineJumps = this.jumpRecords = null
   }
