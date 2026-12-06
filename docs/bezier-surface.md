@@ -94,7 +94,9 @@ in the builder follows from these two, the field's measured noise and the grid's
     is absent, the builder finds the side by probing.
   - `bend(ta, tb, pa, pb)` is an upper bound on how sharply the curve turns between ta and tb:
     on |p''|, in coordinate units per t². `pa` and `pb` are the points at ta and tb.
-  - `breaks` lists parameters where the curve has a corner. They are used only without `bend`.
+  - `breaks` lists parameters where the curve has a corner. Without `bend` they are starting
+    parameters; with `bend`, every chord ends at the next break, so `bend` need only hold
+    between breaks.
   - **What it buys.** The builder no longer hunts for the boundary by bisecting mesh edges and
     splitting the leaves it crosses. It samples the curve once into a polyline and clips the
     leaves the polyline crosses at query time (3.14). On Triptychial target this takes 47,623
@@ -110,8 +112,10 @@ in the builder follows from these two, the field's measured noise and the grid's
     checks the side at three points per curve and drops a curve the field contradicts
     (`stats.curves.rejected`), but it cannot check the whole curve.
   - `DistortionField` supplies the curves in target coordinates: the images of the source
-    extent's edges. They carry a `bend` where the pair is known to be conformal (the 3857 world
-    to PEIRCE and to Triptychial; `docs/proofs/curves/`). Elsewhere they are uncertified.
+    extent's edges. They carry a `bend` where one is proved (`docs/proofs/curves/` §3, §10).
+    In target > source notation: PEIRCE>3857 and Triptychial>3857 (Koebe), 3031>3857 and
+    3857>3031 (from the polar stereographic formulas), and 3857>3035 (from the LAEA
+    formulas). Elsewhere they are uncertified.
   - Without the method, the build is unchanged, bit for bit.
 - **`tolerance` τ.** The largest value error, in the max norm.
 - **`resolution`.** The smallest detail refined, in units of the metric. It also sets how closely
@@ -602,6 +606,9 @@ evaluations (7.11). With `field.boundary()` (section 1):
      s = M·(tb − ta)²/8, in grid units, is within the allowance at both ends. M is the bend
      bound, and the bound is Peano's: |p − chord| ≤ M(t − ta)(tb − t)/2. A chord is also
      accepted when it lies outside the build rectangle, even widened by s.
+     - No chord crosses a break: a step that would is cut short at it. A polygon such as the
+       image of a rectangle's four edges is thus certified with a bound per side, and its
+       corners are vertices.
      - The first step is 1/64 of the range. After each chord, the step is scaled by
        0.9·√(a/s), at most ×2, so vertices end up near the largest spacing that passes.
      - Every vertex is a curve evaluation.
@@ -735,9 +742,19 @@ The proofs are in `docs/proofs/curves/`, and its section 8 lists every item.
 9. **The bend bound (input).** |p''| ≤ bend(ta, tb, pa, pb) on [ta, tb]. With it, the polyline
    is within `band` ≤ a quarter unit of the curve **[T]** (Peano). The allowance is taken at
    the chord's end points, which is exact for a constant metric and an assumption where the
-   metric varies along a chord. DistortionField's bound is a theorem given that the pair is
-   conformal and univalent off the stated tears (Koebe; `docs/proofs/curves/` §3). The tear
-   latitudes are analytic for PEIRCE and measured, at 0.05°, for Triptychial.
+   metric varies along a chord. DistortionField's bounds:
+   - PEIRCE>3857 and Triptychial>3857 (target > source): a theorem given that the pair is conformal
+     and univalent off the stated tears (Koebe; `docs/proofs/curves/` §3). The tears are
+     derived for both (§3.1): the equator, and for Triptychial also its image under the
+     projection's rotation, between ±45°. The earlier −60° for Triptychial was a scan artefact.
+   - 3031>3857, 3857>3031 and 3857>3035: bounds on |D²F[e, e]| from the formulas, each
+     checked against finite differences by `docs/proofs/curves/bends.mjs` (§10).
+   - What remains assumed: that the code follows the analytic map to well within an
+     allowance. PROJ's Peirce code has K 1 + 2.1e−8 too large (0.25 m; §3.1). The bounds carry
+     a relative margin of 1e−9 for rounding only.
+   - No bound is supplied for PEIRCE>3031, PEIRCE>3035, Triptychial>3031 and
+     Triptychial>3035; §10.5 says why. The other pairs have no curve inside the target extent
+     (§10.1).
 10. **Without a bound,** the polyline's distance from the curve is not proved (5.10). Such
     curves and their leaves are reported as uncertified (4.3).
 
@@ -1871,9 +1888,93 @@ The surface's data falls from 1,332,299 to 273,718 bytes on trip:target.
 **Bend bound check** (`docs/proofs/curves/koebe.mjs`): over 4,096 chords per curve, the largest
 deviation is 0.785 (PEIRCE) and 0.592 (Triptychial) of the bound. The Cauchy–Riemann residual
 is 8e−7 and 1.9e−6, with det J > 0. The tears are found at 0.00 to 0.05° and −60.00 to 45.00°.
+(The −60° was a scan artefact at the seam; the tears are now derived, 7.12.)
 
 \* 195 before the ContourAtlas snap fix (8). The level-3.25 path along the N hole is real, but
 the atlas dropped it because of an ulp rounding in `#snapInside()`.
+
+### 7.12 Derived tears, PEIRCE's inverse, and more bounded pairs, against 49ee9a7
+
+Three changes (`docs/proofs/curves/` §3.1, §9, §10):
+
+- **The tears are derived.** Triptychial's are the equator and its image under the rotation,
+  between −45° and 45° (not −60°). The bound's disk grows (R from 1.82a to 2.26a on the
+  Triptychial south edge), so the old bound was sound but loose.
+- **PEIRCE's inverse is exact at its singular points.** The corner slivers of 8 were
+  `locate()` failures because `horizontalInverse()` took acos of a value near 1 and lost half
+  its digits there. It now uses sin²φ = cos²m·cos²n and half-angle forms. The worst round trip
+  falls from 5.5e−7 K to 6.9e−14 K. Triptychial and 3857>PEIRCE@source use the same inverse.
+- **More pairs carry a bound,** and the certified march ends chords at breaks (3.14), so the
+  image of a rectangle certifies with one bound per side.
+
+**The 70 digest cases** (20,000 seeded points):
+
+- 66 are identical to 49ee9a7 in digest, evaluations and value dump.
+- Total evaluations: 8,715,669 → 8,436,557 (−3.2 %).
+- No case gains an over, a lost or a spurious point, or a larger max error.
+
+| Case | Evaluations | Unresolved (area) | Noisy | Max error | Over / lost / spurious | Recovered paths | Path error max (over .005) |
+|---|---|---|---|---|---|---|---|
+| trip:target | 47,623 → 55,123 | 165 → 218 (760,405 → 108) | 144 → 0 | .0021 → .0021 | 0 / 0 / 0 | 196 → 209 | .00417 → .00504 (0 → 2) |
+| PEIRCE>3857 | 53,208 → 57,626 | 198 → 135 (216,497 → 63) | 173 → 0 | .0014 → .0014 | 0 / 0 / 0 | 276 → 294 | .00532 → .00532 (1 → 1) |
+| PEIRCE>ground | 30,374 → 34,792 | 198 → 135 (215,047 → 63) | 173 → 0 | .0013 → .0013 | 0 / 0 / 0 | 250 → 267 | .005 → .005 (0 → 0) |
+| 3857>PEIRCE@source | 347,757 → 52,309 | 9,460 → 144 | 6,535 → 0 | .0016 → .0016 | 0 / 455 → 0 / 0 | 266 → 297 | .00993 → .00529 (11 → 1) |
+
+How to read the table:
+
+- **The three target cases cost more because they now cover more.** At 49ee9a7 the field
+  itself read null near the singular points (on Triptychial target, 52,326 of 160,000 points
+  of a 24 m grid around them): the lost digits made `locate()` reject them. Those regions were
+  unresolved or noise-limited leaves; now they are defined and fitted. With the inverse fix
+  alone, the evaluations change the same way.
+- **3857>PEIRCE@source** evaluates the same inverse in its stencils. Its noise came from the
+  lost digits, and goes away with them.
+- **The recovered-path errors** are the extracted contours against the field. On trip:target
+  the two paths over .005 (.00504 and .00501, at level −11.25) end at the polar singular
+  points, in the region the field newly defines. On PEIRCE>3857 the one path over .005 is
+  unchanged.
+
+**The 200,000-point checks** (target mode, against 49ee9a7):
+
+| Pair | Evaluations | Curve | Curve points | Band certified (grid units) | Band measured, max (of the width) | Over / lost / spurious |
+|---|---|---|---|---|---|---|
+| trip:target | 47,623 → 55,123 | certified | 9,494 → 8,984 | .81 → .93 | 3.0e−8 → 3.2e−8 | 0 / 0 / 0 |
+| PEIRCE>3857 | 53,208 → 57,626 | certified | 6,986 → 6,986 | .81 → .81 | 4.2e−8 → 4.2e−8 | 0 / 0 / 0 |
+| 3031>3857 | 9,261 → 8,946 | uncertified → certified | 278,530 → 111,963 | – → .81 | 1.8e−8 → 3.5e−7 | 0 / 0 / 0 |
+| 3857>3031 | 3,102 → 3,140 | uncertified → certified | 23,297 → 10,844 | – → .81 | 1.1e−8 → 7.9e−8 | 0 / 0 / 0 |
+| 3857>3035 | 1,526 → 1,613 | uncertified → certified | 14,083 → 29,838 | – → .81 | 3.1e−8 → 2.1e−8 | 0 / 0 / 3 → 3 |
+
+- **The measured band on 3031>3857 grows** from 1.8e−8 to 3.5e−7 of the width (3.4 m): the
+  uncertified sampling had placed 16,385 vertices, the certified march places 4,740, each
+  chord within its certified sagitta (0.81 grid units). The band stays within the allowance.
+- The 3 spurious points on 3857>3035 are the same points before and after.
+
+**Dense corner scan** (points in boxes of 2e−3, 2e−4 and 2e−5 of the width around each
+singular point; lost = field defined, surface null):
+
+| Case | Box 2e−3: defined, lost | Box 2e−4: defined, lost, over | Box 2e−5: defined, lost |
+|---|---|---|---|
+| trip:target | 45,892 → 45,904, 1,959 → 52 | 42,448 → 45,904, 42,398 → 3,589, 0 → 0 | 8,440 → 45,904, all lost |
+| PEIRCE>3857, PEIRCE>ground | 46,044 → 46,056, 1,605 → 50 | 42,596 → 46,056, 42,596 → 3,050, **0 → 1** | 7,320 → 46,056, all lost |
+
+- The field is now defined at every scanned point (at 49ee9a7 it was null on most of the inner
+  boxes). The innermost box is all unresolved, as below the resolution.
+- **One new over on the PEIRCE pairs**: 0.00317 (1.06 τ), 126 m and 1,765 m from the (0, −K)
+  singular point. At 49ee9a7 the field read null there. The field's own stencil has a crease
+  there, at |x| ≈ 42 m, where its point lies 6 mm from the equator. The surface follows the
+  field it is given; the crease is the field's.
+
+**The contour atlas** (`tests/fixtures/contour_atlas_digests.json`): only the
+`FROST:TRIPTYCHIAL>EPSG:3857` digests change. Per stage against 49ee9a7:
+
+- Every one of the 178, 187 and 188 old paths (coarse, medium, fine) has a counterpart at the
+  same level, within 2.0e−4 of the width (control polygons) and with end points within 1e−8.
+  The ones that moved by more than 1e−5 lie near the singular points, except two level −3
+  paths that reach 0.117 from one and moved by 3.9e−5.
+- 33, 25 and 24 new paths, at levels −47 to −38, all within 3.2e−4 of a singular point: the
+  region now defined.
+- Unresolved components 44, 76 and 106 → 1, 1 and 1; omitted components 31 → 0 in the final
+  stage; max sampled error .0090 → .0040.
 
 ## 8. Known limits
 
@@ -1956,21 +2057,34 @@ the atlas dropped it because of an ulp rounding in `#snapInside()`.
   - **The certificate needs a known K.** Leaves where K is null, or crossed by a chord, are
     decided as without K.
 - **Supplied boundary curves (3.14).**
-  - **Corner slivers on PEIRCE>3857 are a geo bug, left to the mesh.** Within 0.0002 to 0.004 of
-    the target extent's corners (Peirce's singular points) the field reads null on 4 slivers of
-    zero width along the folded edge. These are failures of `DistortionField`'s `locate()`:
-    either the inverse lands on the wrong sheet (a round trip 4.7e7 m off that the onEdge
-    exception does not catch), or it is about 5 m off. They are not the image of any extent
-    edge, so they are not supplied as curves; the mesh bisects them as before. The fix belongs
-    in `locate()`.
+  - **Fixed: corner slivers on PEIRCE>3857.** Near Peirce's singular points the field read
+    null on slivers along the folded edge: `locate()` rejected points whose inverse was 5 m off
+    or on the wrong sheet. The cause was PEIRCE's inverse, which lost half its digits there
+    (`docs/proofs/curves/` §9). It is exact now, and the field is defined at every point of the
+    dense corner scan (7.12).
+  - **A crease in the field near PEIRCE's singular points.** Now that the field is defined
+    there, the dense scan finds one point over τ (1.06 τ, 126 m and 1,765 m from (0, −K)) on
+    PEIRCE>3857 and PEIRCE>ground. The field's stencil has a crease at |x| ≈ 42 m there,
+    where its point lies 6 mm from the equator, the fold. At 49ee9a7 the field was null there.
+    A stencil that does not straddle the fold would remove it; that is a `DistortionField`
+    change left open. On trip:target two recovered contours at the polar singular points
+    exceed .005 against the field (.00504, .00501), in the same newly defined region.
   - **Black-box fields get nothing.** A field without `boundary()` is cut by the mesh as before.
     A tracer that follows an unknown boundary from the mesh's cuts is future work. It was
     prototyped, but its band is not certified and it needs ragged zones at the singular
     corners.
-  - **Bounds for two pairs only.** The Koebe bound needs the source to be the spherical Mercator
-    and the target conformal with known tears: the 3857 world to PEIRCE and to Triptychial.
-    Other pairs' curves are uncertified, and non-wrapped sources supply none with a bound. Of
-    the 70 cases only these two have curves.
+  - **Bounds for five pairs.** PEIRCE>3857 and Triptychial>3857 (Koebe), 3031>3857, 3857>3031
+    and 3857>3035 (from the formulas; `docs/proofs/curves/` §10). PEIRCE>3031, PEIRCE>3035,
+    Triptychial>3031 and Triptychial>3035 have curves inside the target extent but no bound
+    (§10.5): the Triptychial>3031 curve jumps across a tear, the Triptychial>3035 one is not
+    conformal and too near the tear band for the simple disk, and the PEIRCE ones would need
+    the chain rule. Their curves are uncertified. Of the 70 cases, trip:target and PEIRCE>3857
+    have curves; the bounds on the polar and LAEA pairs are measured on the 200,000-point
+    checks (7.12).
+  - **The code is assumed to follow the analytic map.** The bounds are theorems about the
+    analytic maps. PROJ's Peirce code differs from the analytic one (its K is 1 + 2.1e−8 too
+    large, 0.25 m); that the code stays well within an allowance of the analytic curve is
+    measured (`koebe.mjs`, `bends.mjs`), not proved.
   - **Curve leaves cost at query time.** at() on a curve leaf finds the nearest polyline part
     (a cell grid per leaf, 3.14). On the contour atlas's own queries for Triptychial target,
     at() takes 44 ms against HEAD's 36 ms over 421,787 queries. The whole contour extraction is
