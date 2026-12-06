@@ -1,4 +1,5 @@
 import {AbstractField} from '../core/abstract_field.js'
+import {DistortionSmoothness} from './distortion_smoothness.js'
 import {Wgs84} from './wgs84.js'
 
 // Definitions the caller need not supply: geographic coordinates, and the
@@ -73,8 +74,12 @@ export class DistortionField extends AbstractField {
    * @param options.transforms (from, to) → transform function
    * @param options.definitions PROJ strings by code: the field's identity (toData)
    * @param options.relativeStep, step the stencil: relative to the plane's extent, or absolute
+   * @param options.smoothness true: expose smoothness(box), a proved bound K
+   *   on the exact field's 5th partials over a box (or null), which a
+   *   BezierSurface build then uses (docs/bezier-surface.md §3.13); default
+   *   false: no smoothness, the build unchanged
    */
-  constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null} = {}) {
+  constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null, smoothness = false} = {}) {
     super()
     if (typeof transforms !== 'function') throw Error('DistortionField requires a transforms(from, to) function')
     const ground = source === DistortionField.GROUND || source?.getCode?.() === DistortionField.GROUND
@@ -87,6 +92,14 @@ export class DistortionField extends AbstractField {
     this.extent = extent
     this.periodicX = periodic
     this.#definitions = definitions
+    if (smoothness) {
+      // (Opt-in: a field with smoothness is built in certified mode.)
+      const bound = DistortionSmoothness.of({target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic})
+      /** K over box = [x0, y0, x1, y1] (plane coordinates), or null where none is proved (docs/proofs/projk/). */
+      this.smoothness = bound ? box => bound.bound(box) : () => null
+      /** Its cost: queries, cells bounded, ms. */
+      this.smoothnessStats = bound ? bound.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0}
+    }
     const te = target.getExtent(), tp = target.canWrapX(), tw = width(target)
     // Patches are seen in the target projection.
     const toTarget = plane === target ? null : transforms(plane, target)
@@ -365,7 +378,9 @@ export class DistortionField extends AbstractField {
   serialize() {
     const targetDefinition = definition(this.#definitions, this.target), sourceDefinition = definition(this.#definitions, this.source)
     if (!targetDefinition || !sourceDefinition) throw Error('Unsupported contour projection')
-    return {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
+    const data = {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
+    if (this.smoothness) data.smoothness = true
+    return data
   }
 
   /**
@@ -378,6 +393,6 @@ export class DistortionField extends AbstractField {
       throw Error('Projection definition changed while preparing the atlas')
     }
     const source = data.source === DistortionField.GROUND ? DistortionField.GROUND : projection(data.source)
-    return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions})
+    return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions, smoothness: data.smoothness === true})
   }
 }
