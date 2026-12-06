@@ -80,14 +80,15 @@ export function horizontalInverse(x,y) {
  const south=x>0
  const rawX=south?K-x:x+K
  const m=inverseElliptic(rawX),n=inverseElliptic(y)
- let sum=Math.acos(clamp(-(Math.cos(m)**2)))
- if(m<0)sum=2*Math.PI-sum
- let diff=Math.acos(clamp(Math.cos(n)**2))
- if(n<0)diff=-diff
- const a=(sum+diff)/2,b=(sum-diff)/2
- const sinLon=(Math.cos(a)+Math.cos(b))*Math.SQRT1_2
- const cosLon=(Math.cos(a)-Math.cos(b))*Math.SQRT1_2
- const cosLat=Math.min(1,Math.hypot(sinLon,cosLon))
- return [Math.atan2(sinLon,cosLon),(south?-1:1)*Math.acos(cosLat)]
+ // With A ± B = sum, diff (cos sum = −cos²m, cos diff = cos²n) as in the
+ // forward map: cos φ·sin λ = (cos A + cos B)/√2, cos φ·cos λ =
+ // (cos A − cos B)/√2. In half angles (cos(sum/2) = sin m/√2, sin(diff/2) =
+ // sin n/√2) these are free of cancellation, and sin²φ = −cos sum·cos diff =
+ // cos²m·cos²n. The former acos(cos φ) resolved φ only to 1.5e-8 near the
+ // equator, which the square root at the singular points magnified to
+ // hundreds of metres, and rounded latitudes there to 0 (the other sheet).
+ const sm=Math.sin(m),sn=Math.sin(n)
+ const lat=Math.asin(Math.min(1,Math.abs(Math.cos(m)*Math.cos(n))))
+ return [Math.atan2(sm*Math.sqrt(1-sn*sn/2),-sn*Math.sqrt(1-sm*sm/2)),south?-lat:lat]
 }
 export const HORIZONTAL_HALF_HEIGHT=K

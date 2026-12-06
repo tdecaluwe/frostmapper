@@ -1,4 +1,5 @@
 import {AbstractField} from '../core/abstract_field.js'
+import {DistortionSmoothness} from './distortion_smoothness.js'
 import {Wgs84} from './wgs84.js'
 
 // Definitions the caller need not supply: geographic coordinates, and the
@@ -73,8 +74,12 @@ export class DistortionField extends AbstractField {
    * @param options.transforms (from, to) → transform function
    * @param options.definitions PROJ strings by code: the field's identity (toData)
    * @param options.relativeStep, step the stencil: relative to the plane's extent, or absolute
+   * @param options.smoothness true: expose smoothness(box), a proved bound K
+   *   on the exact field's 5th partials over a box (or null), which a
+   *   BezierSurface build then uses (docs/bezier-surface.md §3.13); default
+   *   false: no smoothness, the build unchanged
    */
-  constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null} = {}) {
+  constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null, smoothness = false} = {}) {
     super()
     if (typeof transforms !== 'function') throw Error('DistortionField requires a transforms(from, to) function')
     const ground = source === DistortionField.GROUND || source?.getCode?.() === DistortionField.GROUND
@@ -87,6 +92,14 @@ export class DistortionField extends AbstractField {
     this.extent = extent
     this.periodicX = periodic
     this.#definitions = definitions
+    if (smoothness) {
+      // (Opt-in: a field with smoothness is built in certified mode.)
+      const bound = DistortionSmoothness.of({target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic})
+      /** K over box = [x0, y0, x1, y1] (plane coordinates), or null where none is proved (docs/proofs/projk/). */
+      this.smoothness = bound ? box => bound.bound(box) : () => null
+      /** Its cost: queries, cells bounded, ms. */
+      this.smoothnessStats = bound ? bound.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0}
+    }
     const te = target.getExtent(), tp = target.canWrapX(), tw = width(target)
     // Patches are seen in the target projection.
     const toTarget = plane === target ? null : transforms(plane, target)
@@ -98,13 +111,23 @@ export class DistortionField extends AbstractField {
     // A stencil point outside its plane's extent is rejected, not clamped (as
     // OpenLayers clamps Mercator latitude): edges get one-sided differences.
     const bounded = (map, e, wrap) => p => inside(p, e, wrap) ? map(p) : null
+    // The target's fold (#fold), as a side of each stencil plane's points.
+    const fold = DistortionField.#fold(definition(definitions, target.getCode()))
     const forwardStencil = (from, to) => {
       const forward = transforms(from, to), e = from.getExtent(), wrap = from.canWrapX()
       const step = absoluteStep && from === plane ? absoluteStep : relativeStep * box(e)
-      return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to), extent: e, wrap}
+      const geographic = fold && to === target ? transforms(from, 'EPSG:4326') : null
+      const side = geographic ? p => fold(geographic(p, undefined, 2)) : null
+      return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to), extent: e, wrap, side}
     }
-    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false}) => {
-      const at = r => DistortionField.areaScale(r, {map, step, worldWidth})
+    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false, side = null}) => {
+      // A stencil keeps to its centre's side of the target's fold: points
+      // across it read as outside, and areaScale() takes one-sided
+      // quadrants.
+      const at = r => {
+        const s = side && side(r)
+        return s ? DistortionField.areaScale(r, {map: p => side(p) === s ? map(p) : null, step, worldWidth, cut: true}) : DistortionField.areaScale(r, {map, step, worldWidth})
+      }
       if (!e) return at(q)
       // Near its plane's extent edge a stencil reaches the edge, where a
       // transform may lose precision (PEIRCE's folded edge snaps points within
@@ -197,8 +220,13 @@ export class DistortionField extends AbstractField {
       if (!finite(r)) return null
       let dx = r[0] - p[0]
       if (tw) dx -= tw * Math.round(dx / tw)
-      // Near singular points the inverse is only good to some metres; a
-      // wrong sheet is far away. One stencil step separates the two.
+      // Near singular points an inverse loses precision (PEIRCE's: below
+      // 0.1 m since its latitude is taken from sin φ, which acos(cos φ) left
+      // at 1.5e-8 rad: hundreds of metres, or the other sheet, at the
+      // corners); a wrong sheet is far away. One stencil step separates the
+      // two. A point within rounding of the equator may still land on its
+      // other image (Mercator's y rounds to −7e-10 m there): on the
+      // extent's edge, which the exception below covers.
       return Math.hypot(dx, r[1] - p[1]) <= relativeStep * box(extent) || onEdge(p) && onEdge(r) ? q : null
     }
     if (ground) {
@@ -206,7 +234,7 @@ export class DistortionField extends AbstractField {
       const where = locate(lonLat, geographic, g => Math.abs(g[1]) <= 90)
       const step = relativeStep * 360, inLonLat = bounded(g => g, [-Infinity, -90, Infinity, 90], true)
       const surface = {step, worldWidth: 0, map: g => inLonLat(g) ? Wgs84.ecef(g) : null}
-      const projected = {step, worldWidth: tw, map: g => inLonLat(g) ? geographic(g, undefined, 2) : null}
+      const projected = {step, worldWidth: tw, map: g => inLonLat(g) ? geographic(g, undefined, 2) : null, side: fold}
       // Near the poles: the target-plane stencil through the inverse.
       const polar = {
         step: relativeStep * box(extent), worldWidth: 0,
@@ -235,57 +263,151 @@ export class DistortionField extends AbstractField {
     // The domain is the source extent's forward image. Its boundary within
     // the plane, as curves (SurfaceBuilder, docs/bezier-surface.md §1): the
     // forward images of the source extent's edges (a wrapped source: its two
-    // y edges), counter-clockwise in the source; each with a bend bound
-    // where the pair is known conformal off known tears (#tears()), else none.
-    const edges = DistortionField.#edgeCurves(s.forward, sourceExtent, sourcePeriodic, DistortionField.#tears(definition(definitions, this.source), definition(definitions, this.target)))
+    // y edges), counter-clockwise in the source; each with a bend bound where
+    // one is proved for the pair (#bends(), docs/proofs/curves/), else none.
+    const bends = DistortionField.#bends(definition(definitions, this.source), definition(definitions, this.target), tw)
+    const edges = DistortionField.#edgeCurves(s.forward, sourceExtent, sourcePeriodic, bends)
     this.boundary = () => edges
   }
 
-  // Where target ∘ source⁻¹ is conformal and univalent off a known set
-  // (docs/proofs/curves/): [the largest latitude the set reaches north of
-  // the source's edges, its smallest south of them], or null. Source: the
-  // spherical Mercator (conformal). Targets: PEIRCE (Peirce's quincuncial
-  // on the sphere, two squares: conformal and univalent off the equator,
-  // where its sheets are cut), and FROST:TRIPTYCHIAL (the same rotated: its
-  // pole at (45° E, 45° S); its equator, a great circle within 45° of the
-  // geographic equator; scrolled by half a square: cut along a half
-  // meridian through its pole, reaching 60° S at its lowest and 30° N at
-  // its highest).
-  static #tears(source, target) {
-    if (source !== '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs') return null
-    if (target === '+proj=peirce_q +lon_0=25 +shape=horizontal +units=m +no_defs') return [0, 0]
-    if (target === '+proj=pipeline +step +proj=ob_tran +o_proj=peirce_q +o_lat_p=-45 +o_lon_p=45 +o_type=horizontal +o_scrollx=-0.25 +step +proj=affine +s11=-1 +s12=0 +s21=0 +s22=-1') return [45, -60]
+  static MERCATOR = '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs'
+  static PEIRCE = '+proj=peirce_q +lon_0=25 +shape=horizontal +units=m +no_defs'
+  static TRIPTYCHIAL = '+proj=pipeline +step +proj=ob_tran +o_proj=peirce_q +o_lat_p=-45 +o_lon_p=45 +o_type=horizontal +o_scrollx=-0.25 +step +proj=affine +s11=-1 +s12=0 +s21=0 +s22=-1'
+  static SOUTH_POLAR = '+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs'
+
+  // The side of a target's fold, of a geographic point [lon, lat] (degrees):
+  // ±1, or null for a target without one. PEIRCE draws the southern
+  // hemisphere as the northern one mirrored about x = 0, and Triptychial does
+  // so in its rotated frame (ob_tran: sin φ' = sin φp·sin φ − cos φp·cos φ·
+  // cos λ, φp = −45°). The mirror is the map's analytic continuation only
+  // where the equator is drawn on x = 0, and there only up to the
+  // polynomial's K(1 + 2.1e-8): the two sides' images of the equator lie
+  // 0.5 m apart (docs/proofs/curves/ §3.1). A stencil across the equator
+  // takes that jump into its differences (up to 4e-3 in the field near the
+  // singular points), or folds; one side of it is smooth. The sign is the
+  // forward map's own test (lat < 0, φ' < 0).
+  static #fold(target) {
+    if (target === DistortionField.PEIRCE) return g => g[1] < 0 ? -1 : 1
+    if (target === DistortionField.TRIPTYCHIAL) {
+      const r = Math.PI / 180, s = Math.sin(-45 * r), c = Math.cos(-45 * r)
+      return g => s * Math.sin(g[1] * r) - c * Math.cos(g[1] * r) * Math.cos(g[0] * r) < 0 ? -1 : 1
+    }
     return null
   }
 
-  // The edge curves; with tears (spherical Mercator, radius a), a bend bound
-  // from Koebe's theorems: f = forward is univalent on the disk of radius R
-  // about any edge point z0 (R: the distance in y to the tears' latitude, at
-  // most πa: half the period), so with ρ = |z − z0|/R < 1 on the chord,
-  // |f'(z0)| ≤ |f(z1) − f(z0)|(1 + ρ)²/|z1 − z0| (growth), |f'(z)| ≤
-  // |f'(z0)|(1 + ρ)/(1 − ρ)³ (distortion) and |f''(z)/f'(z)| ≤
-  // (4 + 2ρ)/(R(1 − ρ²)); the curve p(t) = f(e(t)), e linear (|e'| = L),
-  // has p'' = f''(e)·e'², so |p''| ≤ L²·|f''|.
-  static #edgeCurves(forward, se, periodic, tears) {
-    const map = q => { let r; try { r = forward(q, undefined, 2) } catch { return null } return finite(r) ? r : null }
-    const w = se[2] - se[0], h = se[3] - se[1], a = 6378137
-    const bend = (y, L) => {
-      if (!tears) return undefined
-      const Y = lat => a * Math.asinh(Math.tan(lat * Math.PI / 180))
-      const R = Math.min(Math.PI * a, y > 0 ? y - Y(tears[0]) : Y(tears[1]) - y)
-      if (!(R > 0)) return undefined
-      return (ta, tb, pa, pb) => {
-        const dz = L * (tb - ta), r = dz / R
-        if (!(r < 1) || !pa || !pb) return Infinity
-        const f0 = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) * (1 + r) ** 2 / dz
-        return L * L * f0 * (1 + r) / (1 - r) ** 3 * (4 + 2 * r) / (R * (1 - r * r))
+  // The bend bounds proved for a pair (docs/proofs/curves/ §3, §9, §10):
+  // edge → bend(ta, tb, pa, pb), for an edge e(t) = z0 + (t − t0)·L·u of the
+  // source extent ({y: z0[1] of a horizontal edge, z0, u, L}), or null.
+  // - Spherical Mercator to PEIRCE or Triptychial: Koebe (#koebe), given the
+  //   latitudes the target tears (its sheet cuts) reach: PEIRCE, the
+  //   equator; Triptychial, two quarters of its oblique equator, between
+  //   45° S and 45° N (its scroll is a translation of the wrapped plane).
+  // - Spherical Mercator to the south polar stereographic: a parallel maps
+  //   to a circle about the pole, |p''| = ρ·(L/a)².
+  // - South polar stereographic to spherical Mercator: |p''| ≤
+  //   L²·a·√(1 + (1 + ε)²)/ρ², ρ the least distance from the pole on the chord.
+  // - LAEA Europe to spherical Mercator: #laea().
+  static #bends(source, target, targetWidth) {
+    const a = 6378137
+    if (source === DistortionField.MERCATOR) {
+      if (target === DistortionField.PEIRCE) return edge => DistortionField.#koebe(edge, [0, 0], targetWidth)
+      if (target === DistortionField.TRIPTYCHIAL) return edge => DistortionField.#koebe(edge, [45, -45], targetWidth)
+      if (target === DistortionField.SOUTH_POLAR) return ({L}) => (ta, tb, pa, pb) => pa && pb ? Math.max(Math.hypot(pa[0], pa[1]), Math.hypot(pb[0], pb[1])) * (1 + 1e-9) * (L / a) ** 2 : Infinity
+    }
+    if (source === DistortionField.SOUTH_POLAR && target === DistortionField.MERCATOR) {
+      // WGS84: e² = f(2 − f), f = 1/298.257223563.
+      const f = 1 / 298.257223563, e2 = f * (2 - f), eps = e2 / (1 - e2) * (2 / (1 - e2) + 2), k = a * Math.sqrt(1 + (1 + eps) ** 2) * (1 + 1e-9)
+      return ({z0, u, L}) => (ta, tb) => {
+        // The least distance from the pole (the origin) to the chord's segment.
+        const c = Math.abs(z0[0] * u[1] - z0[1] * u[0]), s0 = z0[0] * u[0] + z0[1] * u[1], sa = s0 + ta * L, sb = s0 + tb * L
+        const s = sa <= 0 && sb >= 0 ? 0 : Math.min(Math.abs(sa), Math.abs(sb)), r2 = c * c + s * s
+        return r2 > 0 ? k * L * L / r2 : Infinity
       }
     }
+    if (source === DistortionField.LAEA_EUROPE && target === DistortionField.MERCATOR) return DistortionField.#laea()
+    return null
+  }
+
+  static LAEA_EUROPE = '+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m +no_defs'
+
+  // LAEA Europe (proj4's ellipsoidal oblique inverse) to spherical Mercator
+  // (docs/proofs/curves/ §10.3). In units of a, the edge point is q =
+  // ((x − x0)/dd, (y − y0)·dd), |q'| = V; it is the point P(q) =
+  // (1 − w/2R²)·c + √(1 − w/4R²)/R·Tq (w = |q|², R = rq) of the unit
+  // authalic sphere, so with r ≥ |q| and g = √(1 − r²/4R²) on the chord,
+  // |P'| ≤ V(r/R² + r²/(4R³g) + 1/R) = P1, |P''| ≤ V²(1/R² + r³/(16R⁵g³) +
+  // 3r/(4R³g)) = P2. Mercator: X = a·atan2(P₂, P₁), |X''| ≤ a(P2/ch +
+  // 2P1²/ch²), ch = cos β ≥ √(1 − Z²) for |P₃| ≤ Z on the chord; Y =
+  // a·atanh(sin φ(asin P₃)), φ proj4's authalic series, |Y''| ≤ a(T1·P2 +
+  // T2·P1²) with T1, T2 bounds on its first two derivatives (sec, tan of β
+  // and φ ≤ β + Σ|A|).
+  static #laea() {
+    const a = 6378137, f = 1 / 298.257222101, es = f * (2 - f), e = Math.sqrt(es), lat0 = 52 * Math.PI / 180
+    const qs = s => (1 - es) * (s / (1 - es * s * s) - .5 / e * Math.log((1 - e * s) / (1 + e * s)))
+    const qp = qs(1), R = Math.sqrt(qp / 2), sinb1 = qs(Math.sin(lat0)) / qp, cosb1 = Math.sqrt(1 - sinb1 * sinb1)
+    const dd = Math.cos(lat0) / (Math.sqrt(1 - es * Math.sin(lat0) ** 2) * R * cosb1)
+    // |A_i| of the series (authset), one part in 1e6 over.
+    const A = [es / 3 + es * es * .17222222222222222 + es ** 3 * .10257936507936508, es * es * .06388888888888889 + es ** 3 * .0664021164021164, es ** 3 * .016415012942191544].map(v => v * (1 + 1e-6))
+    const D = A[0] + A[1] + A[2], F1 = 1 + 2 * A[0] + 4 * A[1] + 6 * A[2], F2 = 4 * A[0] + 16 * A[1] + 36 * A[2]
+    const q = z => [(z[0] - 4321000) / a / dd, (z[1] - 3210000) / a * dd]
+    const u3 = Q => { const w = Q[0] * Q[0] + Q[1] * Q[1]; return (1 - w / (2 * R * R)) * sinb1 + Q[1] * Math.sqrt(Math.max(0, 1 - w / (4 * R * R))) / R * cosb1 }
+    return ({z0, u, L}) => {
+      const V = L * Math.hypot(u[0] / dd, u[1] * dd) / a
+      return (ta, tb) => {
+        const qa = q([z0[0] + ta * L * u[0], z0[1] + ta * L * u[1]]), qb = q([z0[0] + tb * L * u[0], z0[1] + tb * L * u[1]])
+        const r = Math.max(Math.hypot(...qa), Math.hypot(...qb)), g2 = 1 - r * r / (4 * R * R)
+        if (!(g2 > 0)) return Infinity
+        const g = Math.sqrt(g2)
+        const P1 = V * (r / R ** 2 + r * r / (4 * R ** 3 * g) + 1 / R), P2 = V * V * (1 / R ** 2 + r ** 3 / (16 * R ** 5 * g ** 3) + 3 * r / (4 * R ** 3 * g))
+        const Z = (Math.abs(u3(qa)) + Math.abs(u3(qb)) + P1 * (tb - ta)) / 2, B = Math.asin(Math.min(1, Z))
+        if (!(Z < 1 && B + D < Math.PI / 2)) return Infinity
+        const ch = Math.cos(B), sB = 1 / ch, tB = Math.tan(B), sP = 1 / Math.cos(B + D), tP = Math.tan(B + D)
+        const T1 = sP * F1 * sB, T2 = sB * sB * sP * (tP * F1 * F1 + F2 + F1 * tB)
+        const X2 = a * (P2 / ch + 2 * P1 * P1 / (ch * ch)), Y2 = a * (T1 * P2 + T2 * P1 * P1)
+        return Math.hypot(X2, Y2) * (1 + 1e-9)
+      }
+    }
+  }
+
+  // Koebe's theorems (docs/proofs/curves/ §3): f = forward is univalent on
+  // the disk of radius R about any point z0 of a horizontal edge at y (R:
+  // the distance in y to the tears' latitudes, at most πa: half the period),
+  // so with ρ = |z − z0|/R < 1 on the chord, |f'(z0)| ≤ |f(z1) −
+  // f(z0)|(1 + ρ)²/|z1 − z0| (growth), |f'(z)| ≤ |f'(z0)|(1 + ρ)/(1 − ρ)³
+  // (distortion) and |f''(z)/f'(z)| ≤ (4 + 2ρ)/(R(1 − ρ²)); the curve p(t)
+  // = f(e(t)), e linear (|e'| = L), has p'' = f''(e)·e'², so |p''| ≤
+  // L²·|f''|. A wrapped target's images are compared across its seam.
+  static #koebe({y, L}, tears, width) {
+    const a = 6378137, Y = lat => a * Math.asinh(Math.tan(lat * Math.PI / 180))
+    const R = Math.min(Math.PI * a, y > 0 ? y - Y(tears[0]) : Y(tears[1]) - y)
+    if (!(R > 0)) return null
+    return (ta, tb, pa, pb) => {
+      const dz = L * (tb - ta), r = dz / R
+      if (!(r < 1) || !pa || !pb) return Infinity
+      let dx = pb[0] - pa[0]
+      if (width) dx -= width * Math.round(dx / width)
+      const f0 = Math.hypot(dx, pb[1] - pa[1]) * (1 + r) ** 2 / dz
+      return L * L * f0 * (1 + r) / (1 - r) ** 3 * (4 + 2 * r) / (R * (1 - r * r))
+    }
+  }
+
+  // The edge curves, each with its bend bound (bends(edge)), if any.
+  static #edgeCurves(forward, se, periodic, bends) {
+    const map = q => { let r; try { r = forward(q, undefined, 2) } catch { return null } return finite(r) ? r : null }
+    const w = se[2] - se[0], h = se[3] - se[1]
+    const bend = edge => bends?.(edge) ?? undefined
     if (periodic) return [
-      {at: t => map([se[0] + t * w, se[1]]), t0: 0, t1: 1, closed: true, bend: bend(se[1], w)},
-      {at: t => map([se[2] - t * w, se[3]]), t0: 0, t1: 1, closed: true, bend: bend(se[3], w)},
+      {at: t => map([se[0] + t * w, se[1]]), t0: 0, t1: 1, closed: true, bend: bend({y: se[1], z0: [se[0], se[1]], u: [1, 0], L: w})},
+      {at: t => map([se[2] - t * w, se[3]]), t0: 0, t1: 1, closed: true, bend: bend({y: se[3], z0: [se[2], se[3]], u: [-1, 0], L: w})},
     ]
-    return [{at: t => map(t <= 1 ? [se[0] + t * w, se[1]] : t <= 2 ? [se[2], se[1] + (t - 1) * h] : t <= 3 ? [se[2] - (t - 2) * w, se[3]] : [se[0], se[3] - (t - 3) * h]), t0: 0, t1: 4, closed: true, breaks: [1, 2, 3]}]
+    // The perimeter, counter-clockwise: edge k on t ∈ [k, k + 1]; a chord
+    // never spans a break (BoundaryCurves), so a bend is asked of one edge.
+    const sides = [[[se[0], se[1]], [1, 0], w], [[se[2], se[1]], [0, 1], h], [[se[2], se[3]], [-1, 0], w], [[se[0], se[3]], [0, -1], h]]
+    const own = sides.map(([z0, u, L], k) => bend({y: z0[1], z0, u, L, k}))
+    const perimeter = own.every(Boolean)
+      ? (ta, tb, pa, pb) => { const k = Math.min(3, Math.floor(ta)); return tb <= k + 1 ? own[k](ta - k, tb - k, pa, pb) : Infinity }
+      : undefined
+    return [{at: t => map(t <= 1 ? [se[0] + t * w, se[1]] : t <= 2 ? [se[2], se[1] + (t - 1) * h] : t <= 3 ? [se[2] - (t - 2) * w, se[3]] : [se[0], se[3] - (t - 3) * h]), t0: 0, t1: 4, closed: true, breaks: [1, 2, 3], bend: perimeter}]
   }
 
   /** The code of the coordinate plane's projection. */
@@ -305,8 +427,12 @@ export class DistortionField extends AbstractField {
    * shrinks where the map bends within it (curvature relative to the step),
    * and at a fold or cut it tries one-sided quadrants and keeps the
    * straightest. Output x is unwrapped by `worldWidth` for periodic planes.
+   * With `cut`, the map is null across a cut through the domain (a fold
+   * the caller keeps the stencil from straddling): an incomplete stencil then
+   * shrinks by its quadrants' bend, as a complete one by its own, until it
+   * fits on its side.
    */
-  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE}) {
+  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE, cut = false}) {
     const center = map(point)
     if (!finite(center)) return null
     const n = center.length
@@ -350,12 +476,13 @@ export class DistortionField extends AbstractField {
         }
       }
       if (best !== null && bestBend <= curvatureTolerance) return best
-      const next = h * (Number.isFinite(curvature) ? Math.max(.05, Math.min(.5, curvatureTolerance / curvature)) : .125)
+      const shrink = Number.isFinite(curvature) ? curvature : cut ? bestBend : Infinity
+      const next = h * (Number.isFinite(shrink) ? Math.max(.05, Math.min(.5, curvatureTolerance / shrink)) : .125)
       // A stencil that keeps leaving the domain (a corner of two domain
       // boundaries) stops at a thousandth of the base step: below it,
       // differences of large coordinates are rounding noise. A bending
       // stencil (a true singularity such as a cone point) may shrink further.
-      if (!Number.isFinite(curvature) && next < step * 1e-3) return last
+      if (!Number.isFinite(shrink) && next < step * 1e-3) return last
       if (next <= 16 * Number.EPSILON * Math.max(1, Math.abs(point[0]), Math.abs(point[1]))) return last
       h = next
     }
@@ -365,7 +492,9 @@ export class DistortionField extends AbstractField {
   serialize() {
     const targetDefinition = definition(this.#definitions, this.target), sourceDefinition = definition(this.#definitions, this.source)
     if (!targetDefinition || !sourceDefinition) throw Error('Unsupported contour projection')
-    return {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
+    const data = {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
+    if (this.smoothness) data.smoothness = true
+    return data
   }
 
   /**
@@ -378,6 +507,6 @@ export class DistortionField extends AbstractField {
       throw Error('Projection definition changed while preparing the atlas')
     }
     const source = data.source === DistortionField.GROUND ? DistortionField.GROUND : projection(data.source)
-    return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions})
+    return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions, smoothness: data.smoothness === true})
   }
 }
