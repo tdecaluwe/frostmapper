@@ -60,12 +60,45 @@ static int ncol(int x, int y, int n) {   // distinct RGB colours in a block (n <
   return k;
 }
 #endif
+// ramp skip (ultra): a 16 px block whose source is mostly a gentle ramp (quiet 3x3 range <= 14 and 1 <= |dx| + |dy| <= 8) with enough range would band as one
+// block, so its whole-block try is skipped and only its children are searched. g_rpk = ramp share per 256 px (0 = off), g_rpq = minimum range x 8 / quantiser step.
+static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell: ramp pixels, source luma min / max
+static void ramp_prep(void) {
+  static uint8_t mn[FH][FW], mx[FH][FW], rp[FH][FW];
+  for (int r = 0; r < FH; r++) {                   // separable 3x3 min / max: rows (edges clamped)
+    const uint8_t *s = E.src[0][r];
+    mn[r][0] = s[0] < s[1] ? s[0] : s[1]; mx[r][0] = s[0] > s[1] ? s[0] : s[1];
+    for (int c = 1; c < FW - 1; c++) { int a = s[c - 1], b = s[c], d = s[c + 1], lo = a < b ? a : b, hi = a > b ? a : b; mn[r][c] = (uint8_t)(lo < d ? lo : d); mx[r][c] = (uint8_t)(hi > d ? hi : d); }
+    mn[r][FW - 1] = s[FW - 2] < s[FW - 1] ? s[FW - 2] : s[FW - 1]; mx[r][FW - 1] = s[FW - 2] > s[FW - 1] ? s[FW - 2] : s[FW - 1];
+  }
+  for (int r = 0; r < FH; r++) {
+    const uint8_t *n0 = mn[r > 0 ? r - 1 : 0], *n1 = mn[r], *n2 = mn[r < FH - 1 ? r + 1 : FH - 1], *x0 = mx[r > 0 ? r - 1 : 0], *x1 = mx[r], *x2 = mx[r < FH - 1 ? r + 1 : FH - 1];
+    const uint8_t *s = E.src[0][r], *u = E.src[0][r > 0 ? r - 1 : 0], *d = E.src[0][r < FH - 1 ? r + 1 : FH - 1];
+    for (int c = 0; c < FW; c++) {
+      int lo = n0[c] < n1[c] ? n0[c] : n1[c], hi = x0[c] > x1[c] ? x0[c] : x1[c]; lo = lo < n2[c] ? lo : n2[c]; hi = hi > x2[c] ? hi : x2[c];
+      int c0 = c > 0 ? c - 1 : 0, c1 = c < FW - 1 ? c + 1 : FW - 1, g = abs(s[c1] - s[c0]) + abs(d[c] - u[c]);
+      rp[r][c] = (uint8_t)((hi - lo <= 14) & (g >= 1) & (g <= 8));
+    }
+    if (!(r & 7)) for (int j = 0; j < FW / 8; j++) { g_rc8[r >> 3][j] = 0; g_mn8[r >> 3][j] = 255; g_mx8[r >> 3][j] = 0; }
+    for (int j = 0; j < FW / 8; j++) {
+      int a = 0, lo = g_mn8[r >> 3][j], hi = g_mx8[r >> 3][j];
+      for (int c = 8 * j; c < 8 * j + 8; c++) { a += rp[r][c]; lo = s[c] < lo ? s[c] : lo; hi = s[c] > hi ? s[c] : hi; }
+      g_rc8[r >> 3][j] += (uint8_t)a; g_mn8[r >> 3][j] = (uint8_t)lo; g_mx8[r >> 3][j] = (uint8_t)hi;
+    }
+  }
+}
 static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
   if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (g_llr && lvl <= g_llm)));
   if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
+  if (g_rpk > 0 && lvl == 2 && !E.lossless && try_none && lvl > P.ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
+    int rc = 0, lo = 255, hi = 0;
+    for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { int cy = (y >> 3) + i, cx = (x >> 3) + j; rc += g_rc8[cy][cx]; lo = g_mn8[cy][cx] < lo ? g_mn8[cy][cx] : lo; hi = g_mx8[cy][cx] > hi ? g_mx8[cy][cx] : hi; }
+    rc = rc * 256 / (n * n);
+    if (rc >= g_rpk && (hi - lo) * 8 >= g_rpq * E.acq) try_none = 0;
+  }
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
@@ -434,6 +467,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
+  if (g_rpk > 0) ramp_prep();
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
     if (g_aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
@@ -489,5 +523,6 @@ void tiny_effort(int e) {
   if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
   // 3 = ultra (fast plus: chroma palette only on luma-palette blocks, no 4x4 transform split, no directional chroma, loosest
   // learned stop, palette and DC-chroma screens). 26 profile tiles vs fast: -32 % time (cost model), +4.0 % bytes at equal PSNR.
+  g_rpk = e >= 3 ? 102 : 0; g_rpq = 2.0f;
   if (e >= 3) { P.uvp = 1; g_txs = 0; g_uvd = 0; g_smt = g_sml = g_smp = 0; g_pscr = 1; g_ucs = 90; g_cfr = 0; P.pit = 2; }   // cfr 0 + pit 2: -3.1 % time, +0.0 % bytes
 }
