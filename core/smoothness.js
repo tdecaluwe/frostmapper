@@ -16,20 +16,23 @@
 // f's within δ_T·K·L⁵ more. With τ_L = τ − (D + δ_T)·K·L⁵ every accepted
 // leaf is within τ.
 
-// δ_j, per unit leaf side (Sard's kernel theorem, docs/proofs/smooth/sard.py,
-// sard_all.py → sard_all.out): expanding f in x, then y, about a centre c,
-// l(f) = Σ_rows ∫ H_row f₅₀ + Σ_i ∫ G_i f_{i,5−i}(c_x, ·), so |l(R)| ≤
-// K·(Σ‖H_row‖₁ + Σ‖G_i‖₁), the least over both orders and 3 centres; the
-// worst over the 171 fan configurations of a square leaf split in both axes
-// with each of the central stencils c0, c1, c2, the one-sided ones (o1) and
-// the plain fan (o2), rounded up. Within 1.3 to 1.7 times a pure quintic's
-// sup (delta_q.py: S .0417, R .00154, the others .0013), so near sharp; 13 to
-// 18 times below the Taylor-L1 bound Σ|w_k|·|x_k − c|₁⁵/120 (delta_all.py).
+// δ_j, per unit leaf side (Sard's kernel theorem, docs/proofs/smooth/sard.py;
+// docs/proofs/k_clip/sard_fixed.py → sard_fixed.out): expanding f in x, then
+// y, about the leaf's centre c, l(f) = Σ_rows ∫ H_row f₅₀ + Σ_i ∫ G_i
+// f_{i,5−i}(c_x, ·), so |l(R)| ≤ K·(Σ‖H_row‖₁ + Σ‖G_i‖₁), the less of both
+// orders; the worst over the 171 fan configurations of a square leaf split in
+// both axes with each of the central stencils c0, c1, c2 and the one-sided
+// o1, o2, rounded up. The centre is the leaf's own, as T4 is: one remainder
+// R for all the leaf's functionals (the least over other centres, as these
+// were first taken, bounds another remainder for each: R .0021, SP, M, T
+// .0031 then). Within 1.3 to 2.9 times a pure quintic's sup (delta_q.py: S
+// .0417, R .00154, the others .0013); far below the Taylor-L1 bound
+// Σ|w_k|·|x_k − c|₁⁵/120 (delta_all.py).
 //   S: a surplus row (the prediction's data: the parent's patches against
 //      the leaf's data points); R: the residual points; SP: the spokes;
 //      M: the measured rows (the look-ahead); T: the true error, sup over
 //      the leaf.
-export const SARD_DELTA = Object.freeze({S: .0548, R: .0021, SP: .0031, M: .0031, T: .0031})
+export const SARD_DELTA = Object.freeze({S: .0548, R: .0024, SP: .0038, M: .0038, T: .0038})
 // The margins the tests apply (surface_builder.js: PRED_MARGIN times the
 // rate on the surplus rows, SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on
 // measured rows; the residual's is 1).
@@ -38,6 +41,90 @@ const PRED = 1.8, SPOKE = 1.25, MEASURED = 5.3
 // error is at most UNREAD times the tolerance its tests pass at, the
 // surplus rows at CONVERGENCE·PRED_MARGIN·rate (docs/proofs/gap/spokes.py).
 const UNREAD = .233, CONVERGENCE = 16
+
+// Sard's bound at run time, for a functional l(f) = Σ_k w_k·f(x_k, y_k) of
+// any nodes (leaf units: the expansion centre at 0, the leaf's side 1):
+// |l(R)| ≤ K·L⁵·sard(...), R = f − T4 the remainder of the Taylor quartic
+// at the centre, L the leaf's side in coordinates (docs/proofs/smooth/
+// sard.py; the same representation, x then y or y then x, the smaller). Each
+// kernel is a piecewise polynomial; on each piece its L¹ norm is bounded by
+// its Bernstein coefficients' (∫|p| ≤ (b − a)/(m + 1)·Σ|B_i|, exact where
+// they share a sign; halved up to 3 times where they do not), so the result
+// is an upper bound, not a quadrature. The centre is fixed: a bound at
+// another centre is of another remainder (docs/proofs/k_clip/).
+export function sardBound(xs, ys, ws, n) {
+  return Math.min(sardOrder(xs, ys, ws, n), sardOrder(ys, xs, ws, n))
+}
+
+const FACT = [1, 1, 2, 6, 24, 120]
+let scratchZ = new Float64Array(64), scratchA = new Float64Array(64), scratchI = new Int32Array(64)
+
+// Expanding in a (rows of equal b), then in b at a = 0.
+function sardOrder(as, bs, ws, n) {
+  if (scratchZ.length < n) scratchZ = new Float64Array(2 * n), scratchA = new Float64Array(2 * n), scratchI = new Int32Array(2 * n)
+  const order = scratchI
+  for (let k = 0; k < n; k++) order[k] = k
+  const idx = Array.from(order.subarray(0, n)).sort((i, j) => bs[i] - bs[j])
+  let total = 0
+  // Σ_rows ∫|H_row|: the nodes on each line b = const, along a, degree 4.
+  for (let s = 0; s < n;) {
+    let e = s
+    while (e < n && bs[idx[e]] === bs[idx[s]]) e++
+    let m = 0
+    for (let j = s; j < e; j++) { const k = idx[j]; if (ws[k] !== 0 && as[k] !== 0) scratchZ[m] = as[k], scratchA[m++] = ws[k] }
+    if (m) total += kernelL1(scratchZ, scratchA, m, 4)
+    s = e
+  }
+  // Σ_i ∫|G_i|: along b at a = 0, weights w·a^i/i!, degree 4 − i.
+  for (let i = 0; i <= 4; i++) {
+    let m = 0
+    for (let k = 0; k < n; k++) {
+      const c = ws[k] * as[k] ** i / FACT[i]
+      if (c !== 0 && bs[k] !== 0) scratchZ[m] = bs[k], scratchA[m++] = c
+    }
+    if (m) total += kernelL1(scratchZ, scratchA, m, 4 - i)
+  }
+  return total
+}
+
+// An upper bound of ∫|Σ_k a_k·sgn(z_k)·(z_k − s)^d/d!·1[s between 0 and z_k]| ds.
+// (z, a: their first n entries.)
+function kernelL1(z, a, n, d) {
+  const zs = [], as = []
+  for (let k = 0; k < n; k++) zs.push(z[k]), as.push(a[k])
+  let total = 0
+  // The side s > 0, then s < 0 mirrored (s → −s: the weight times (−1)^(d+1)).
+  for (const sign of [1, -1]) {
+    const pts = []
+    for (let k = 0; k < n; k++) if (sign * zs[k] > 0) pts.push([sign * zs[k], sign > 0 ? as[k] : as[k] * (d % 2 ? 1 : -1)])
+    if (!pts.length) continue
+    pts.sort((p, q) => p[0] - q[0])
+    let lo = 0
+    for (let j = 0; j < pts.length; j++) {
+      const hi = pts[j][0]
+      if (hi > lo) total += pieceL1(pts, j, lo, hi, d, 0)
+      lo = hi
+    }
+  }
+  return total / FACT[d]
+}
+
+// ∫ over [lo, hi] of |Σ_{k ≥ j} a_k (z_k − s)^d| (pts: [z, a], z ≥ hi from j on).
+function pieceL1(pts, j, lo, hi, d, depth) {
+  let sum = 0, pos = false, neg = false
+  for (let i = 0; i <= d; i++) {
+    let B = 0
+    for (let k = j; k < pts.length; k++) B += pts[k][1] * (pts[k][0] - lo) ** (d - i) * (pts[k][0] - hi) ** i
+    if (B > 0) pos = true
+    else if (B < 0) neg = true
+    sum += Math.abs(B)
+  }
+  if (pos && neg && depth < 3) {
+    const mid = (lo + hi) / 2
+    return pieceL1(pts, j, lo, mid, d, depth + 1) + pieceL1(pts, j, mid, hi, d, depth + 1)
+  }
+  return (hi - lo) / (d + 1) * sum
+}
 
 export class Smoothness {
   // input: a function (box → K | null) or a number; extent: the field's;

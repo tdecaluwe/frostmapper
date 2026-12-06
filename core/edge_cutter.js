@@ -59,6 +59,11 @@ export class EdgeCutter {
   // Jumps: grid keys (lower first) → the index of {t, da, db, J} | null in jumpRecords.
   jumps = new FloatTable(2, Int32Array)
   jumpRecords = []
+  // Where the builder sets it (the smoothness given), exact(p, size): whether
+  // a cut point p of a cell of `size` takes stencils exact on quartics; and
+  // the stencils its cut points took (see stencilsAt()).
+  exact = null
+  stencils = new Map()
 
   /** @param sampler a FieldSampler (its stats count cuts and jumps) */
   constructor(sampler) {
@@ -70,7 +75,7 @@ export class EdgeCutter {
   release() {
     for (const t of [this.lines, this.cuts, this.cutPoints, this.jumps]) t.release()
     for (const a of [this.lineFirst, this.lineLast, this.sampleAt, this.sampleValue, this.sampleNext, this.cutT, this.cutRef, this.cutData]) a.buffer.transfer(0)
-    this.lines = this.cuts = this.cutPoints = this.jumps = this.lineJumps = this.jumpRecords = null
+    this.lines = this.cuts = this.cutPoints = this.jumps = this.lineJumps = this.jumpRecords = this.stencils = null
   }
 
   // The line through grid points a, b: its id.
@@ -202,7 +207,10 @@ export class EdgeCutter {
         ref = this.cutPoints.get(px, p[1])
         if (ref === undefined) {
           const h = this.cutStep(size, a, da, p, f)
-          ref = curve.length ? this.#curveCut(p, f, h, size, da) : this.#store([f, ...sampler.gradient(p[0], p[1], f, h, da)], h)
+          // (Where the smoothness is given around it (`exact`, the
+          // builder's), as on a curve: stencils exact on quartics, which the
+          // clipped leaf's certificate needs.)
+          ref = curve.length || this.exact?.(p, size) ? this.#curveCut(p, f, h, size, da, !curve.length) : this.#store([f, ...sampler.gradient(p[0], p[1], f, h, da)], h)
           this.cutPoints.set(px, p[1], ref)
         }
       }
@@ -223,23 +231,26 @@ export class EdgeCutter {
     return d.buffer === vd.buffer ? -1 - (d.byteOffset - vd.byteOffset) / 24 : this.#store(d)
   }
 
-  // A cut point on a supplied curve: its partials from stencils exact on
+  // A cut point on a supplied curve (or, `bisected`, one found by bisection
+  // where the smoothness is given): its partials from stencils exact on
   // quartics (FieldSampler.partial(): the vertices' own), the spacing the
   // largest of size/8, size/16, ... (down to the forward step h) at which one
   // fits in the domain; stored with the step of a forward difference of the
   // same noise gain (2/h = Σ|w|/s). An axis no stencil fits takes the forward
-  // difference (stats.curveCutsForward: its h → 0 model is then an
-  // assumption, docs/bezier-surface.md §4.2).
-  #curveCut(p, f, h, size, da) {
-    const sampler = this.sampler, g = [0, 0]
+  // difference (stats.curveCutsForward, stats.exactCutsForward: its h → 0
+  // model is then an assumption, docs/bezier-surface.md §4.2). Where both
+  // axes have stencils, `stencils` keeps them (data offset → [index, spacing]
+  // per axis): the clipped leaf's certificate reads them.
+  #curveCut(p, f, h, size, da, bisected = false) {
+    const sampler = this.sampler, g = [0, 0], used = []
     let step = Infinity, forward = false
     for (const axis of [1, 2]) {
-      let q = null
+      let q = null, at = 0
       for (let s = size / 8; !q && s >= h; s /= 2) {
         q = sampler.partial(p[0], p[1], f, axis, s)
-        if (q) step = Math.min(step, 2 * s / FieldSampler.stencilGain(q.stencil))
+        if (q) step = Math.min(step, 2 * s / FieldSampler.stencilGain(q.stencil)), at = s
       }
-      if (q) g[axis - 1] = q.g
+      if (q) g[axis - 1] = q.g, used.push(q.stencil, at)
       else {
         forward = true
         const d = sampler.difference(p[0], p[1], f, axis, h)
@@ -247,8 +258,20 @@ export class EdgeCutter {
         step = Math.min(step, h)
       }
     }
-    if (forward) this.stats.curveCutsForward++
-    return this.#store([f, g[0], g[1]], step)
+    if (forward) this.stats[bisected ? 'exactCutsForward' : 'curveCutsForward']++
+    else if (bisected) this.stats.exactCuts++
+    const ref = this.#store([f, g[0], g[1]], step)
+    if (!forward && this.exact) this.stencils.set(ref, used)
+    return ref
+  }
+
+  /**
+   * The stencils a cut point's data (its offset in cutData) came from: per
+   * axis (x, y) [index (FieldSampler's STENCILS), spacing], or undefined
+   * (a forward difference, a copy; recorded where `exact` is set only).
+   */
+  stencilsAt(offset) {
+    return this.stencils.get(offset)
   }
 
   #store(d, h = 0) {

@@ -430,6 +430,24 @@ export class FieldSampler {
     return this.vstep.get(2 * slot + axis - 1) ?? 0
   }
 
+  /**
+   * The stencil a slot's gradient along an axis (1: x, 2: y) came from:
+   * {t, w, s}, its node offsets t·s (grid units) and weights w/s; null where
+   * it is a forward difference or there is none (not exact on quartics).
+   */
+  stencil(slot, axis) {
+    if (this.step(slot, axis)) return null
+    const code = this.vstencil[2 * slot + axis - 1]
+    if (!code) return null
+    const {t, w} = STENCILS[(code - 1) >> 2]
+    return {t, w, s: SPACING * this.cellSize(slot, axis) / 2 ** ((code - 1) & 3)}
+  }
+
+  /** Stencil i's offsets and weights (see STENCILS). */
+  static stencilShape(i) {
+    return STENCILS[i]
+  }
+
   /** The current vertex slot at a grid point (see vertex()), or -1. */
   slot(x, y) {
     return this.vertices.get(this.key(x, y)) ?? -1

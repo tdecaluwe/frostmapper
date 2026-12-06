@@ -3,7 +3,7 @@ import {EdgeCutter} from './edge_cutter.js'
 import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
-import {Smoothness} from './smoothness.js'
+import {Smoothness, sardBound} from './smoothness.js'
 import {BoundaryCurves} from './boundary_curves.js'
 
 const finite = Number.isFinite
@@ -28,6 +28,9 @@ const FLOOR_DEPTH = 23
 // the leaf's centre): halfway from the centre to the side's midpoint, a
 // grid point two levels down.
 const INTERIOR = [.5, .25, .25]
+// Under the smoothness given, the interior points a piece tries next where
+// INTERIOR's value is undefined (see patch()).
+const INTERIOR_MORE = [[1 / 3, 1 / 3, 1 / 3], [.25, .5, .25], [.25, .25, .5]]
 // Patches are exact for cubics: halving a cell divides its error by up to
 // 2^4 once the field is smooth on the cell's scale.
 const CONVERGENCE = 16
@@ -219,6 +222,8 @@ const UNRESOLVED = 1, STALE = 2, NOISY = 4, AGAIN = 8
 const OUTSIDE = 16, INSIDE = 32
 // A leaf a supplied boundary curve crosses (clipped by the curves at the query).
 const CURVE_LEAF = 64
+// A leaf accepted on a certificate under the smoothness given (stats.certified).
+const CERTIFIED = 128
 // The supplied curves' allowance: this many resolution units, in every direction.
 const CURVE_ALLOWANCE = 1 / 4
 // The 9 points' lines (row-major indices): rows, columns, diagonals.
@@ -350,6 +355,9 @@ export class SurfaceBuilder {
   static INTERIOR = INTERIOR
   // Tests only: true or false overrides the field's anisotropic hint.
   static ANISOTROPIC = null
+  // Tests only: false decides clipped leaves under the smoothness given as
+  // without it (uncertified, as before).
+  static CLIP_SMOOTH = true
 
   N = 2 ** (FLOOR_DEPTH + 3)
   // Per node its ruler (a metric field: only those not constant): 0 none
@@ -435,6 +443,14 @@ export class SurfaceBuilder {
       this.startDepth = this.stats.startDepth = this.smooth.startDepth(tolerance, START_DEPTH)
       this.sampler.smoothNear = (x, y, reach) => this.smooth.near(x, y, reach)
       this.stats.fitted = 0
+      // Clipped leaves certified too (clippedBound() with kc): their cut points
+      // take stencils exact on quartics where K is known around them.
+      this.clipSmooth = SurfaceBuilder.CLIP_SMOOTH
+      Object.assign(this.stats, {certified: 0, accepted: 0, clipCertified: 0, clipUncertified: 0, clipInexact: 0, clipUnknown: 0})
+      if (this.clipSmooth) {
+        this.cutter.exact = (p, size) => this.smooth.near(p[0], p[1], size / 4)
+        Object.assign(this.stats, {exactCuts: 0, exactCutsForward: 0})
+      }
     }
     // The domain's boundary curves the field supplies (field.boundary()):
     // sampled once, before any leaf is decided (boundary_curves.js).
@@ -529,14 +545,29 @@ export class SurfaceBuilder {
   // A piece's control points, its centre through the field at INTERIOR,
   // unless (next to a jump of size J) that point is across the jump: off
   // the edges' surface by half the jump (then not one of its data points).
+  // Under the smoothness given (clipSmooth), a clipped piece whose interior
+  // point is undefined (beyond a concave boundary), K known on it, takes the first defined of
+  // INTERIOR_MORE instead (any interior point keeps it exact on cubics, as
+  // its certificate needs: clippedBound()); l: the point's barycentrics.
   patch({P, D, J}) {
     // (A plain array: a typed one would allocate a buffer per patch, freed
     // only when collected.)
-    const c = BezierTriangle.controls(P, D, Array(10).fill(0)), [l0, l1, l2] = INTERIOR
-    const f = this.sampler.value(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1], 'interior')
+    const c = BezierTriangle.controls(P, D, Array(10).fill(0))
+    let l = INTERIOR, [l0, l1, l2] = l
+    let f = this.sampler.value(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1], 'interior')
+    if (!finite(f) && this.clipSmooth && !(J > 0) && P.some(p => !Number.isInteger(p[0]) || !Number.isInteger(p[1])) && this.#knownOn(P)) for (const m of INTERIOR_MORE) {
+      const g = this.sampler.value(m[0] * P[0][0] + m[1] * P[1][0] + m[2] * P[2][0], m[0] * P[0][1] + m[1] * P[1][1] + m[2] * P[2][1], 'interior')
+      if (finite(g)) { f = g, l = m, [l0, l1, l2] = m; break }
+    }
     const across = J > 0 && Math.abs(f - BezierTriangle.evaluate(c, l0, l1, l2)) > J / 2
     if (finite(f) && !across) BezierTriangle.through(c, l0, l1, l2, f)
-    return {c, f: across ? NaN : f}
+    return {c, f: across ? NaN : f, l}
+  }
+
+  // Whether K is known on triangle P's bounding box.
+  #knownOn(P) {
+    const xs = P.map(p => p[0]), ys = P.map(p => p[1])
+    return this.smooth.bound(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)) !== null
   }
 
   // A leaf's surface: patches [{P, c}], its data points [x, y, f] (per
@@ -555,11 +586,11 @@ export class SurfaceBuilder {
       triangles.push({T, D, pieces: clipped.pieces})
       chords.push(...clipped.chords)
       for (const piece of clipped.pieces) {
-        const {c, f} = this.patch(piece), [l0, l1, l2] = INTERIOR, P = piece.P, D = piece.D
+        const {c, f, l} = this.patch(piece), [l0, l1, l2] = l, P = piece.P, D = piece.D
         const q = [l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]]
         // (Its corners' data as the controls were made from: a record keeps
         // these, not the controls.)
-        patches.push({P, c, data: [D[0][0], D[0][1], D[0][2], D[1][0], D[1][1], D[1][2], D[2][0], D[2][1], D[2][2]], slots: [slotOf(D[0]), slotOf(D[1]), slotOf(D[2])]})
+        patches.push({P, c, data: [D[0][0], D[0][1], D[0][2], D[1][0], D[1][1], D[1][2], D[2][0], D[2][1], D[2][2]], slots: [slotOf(D[0]), slotOf(D[1]), slotOf(D[2])], l})
         points.push([...q, f])
         for (let i = 0; i < 3; i++) points.push([P[i][0], P[i][1], piece.D[i][0]])
       }
@@ -868,6 +899,155 @@ export class SurfaceBuilder {
     return {x, y, patches: p.subarray(0, STRIDE * n), chords, surplus: flags & 1 ? Infinity : 0, local: r.subarray(d + 1, d + 5), seen: r[d], noise: r[d + 5], plain, l: [0, 0, 0]}
   }
 
+  // A node's record's patch corners as references (per patch 3, as
+  // surface()'s slots: a vertex slot ≥ 0, a cut point's data −2 − its offset
+  // in cutData, −1 explicit data), in #recordOf()'s order.
+  #recordRefs(node) {
+    const o = this.recordAt[node] - 1, I = this.recordInts, U = this.recordShorts
+    const n = I[2 * o], m = I[2 * o + 2], flags = I[2 * o + 3], extra = I[2 * o + 4], k = I[2 * o + 7], plainOn = flags & 2
+    const doubles = 6 + n + (plainOn ? 4 : 0) + extra, cornerAt = 2 * (o + 4 + doubles) + 4
+    const us = 4 * (o + 4 + doubles + Math.ceil((4 + 3 * m + (plainOn ? 5 : 0) + this.#chordInts(I, cornerAt + 3 * m + (plainOn ? 5 : 0), k)) / 2))
+    const out = new Int32Array(3 * n)
+    for (let i = 0; i < 3 * n; i++) {
+      const a = cornerAt + 3 * U[us + i], ref = I[a]
+      out[i] = ref >= 0 ? ref : I[a + 2] ? -2 - I[a + 1] : -1
+    }
+    return out
+  }
+
+  // --- Clipped leaves under the smoothness given (clippedBound(), kc) ---------
+
+  // A corner's data [f, ∂x, ∂y] at p (its reference ref, as #recordRefs())
+  // as functionals of f: per item its nodes {x, y, w} (grid units; the value
+  // Σ w·f(x, y)), or null where an item is not exact on quartics (a forward
+  // difference, a copy, data steady() changed, explicit data).
+  #cornerFunctionals(p, ref) {
+    const sampler = this.sampler, axes = []
+    if (ref >= 0) {
+      if (sampler.steadyLog.has(ref)) return null
+      for (const axis of [1, 2]) {
+        const s = sampler.stencil(ref, axis)
+        if (!s) return null
+        axes.push(s)
+      }
+    } else if (ref <= -2) {
+      const used = this.cutter.stencilsAt(-2 - ref)
+      if (!used) return null
+      for (let i = 0; i < 2; i++) axes.push({...FieldSampler.stencilShape(used[2 * i]), s: used[2 * i + 1]})
+    } else return null
+    const out = [{x: [p[0]], y: [p[1]], w: [1]}]
+    axes.forEach(({t, w, s}, i) => out.push({x: t.map(k => p[0] + (i ? 0 : k * s)), y: t.map(k => p[1] + (i ? k * s : 0)), w: w.map(c => c / s)}))
+    return out
+  }
+
+  // A piece over triangle P (its corners' references refs, its interior
+  // value exact or not): its 10 data functionals (the corners' [f, ∂x, ∂y],
+  // then the interior value), each piece's cardinal patches (controls of the
+  // patch of data e_j: the patch is Σ_j d_j·card_j) and each functional's
+  // Sard bound (leaf units, see #sard()); null where not all are exact.
+  #pieceFunctionals(P, refs, interior, cx, cy, L, l = INTERIOR) {
+    if (!interior) return null
+    const fs = []
+    for (let i = 0; i < 3; i++) {
+      const c = this.#cornerFunctionals(P[i], refs[i])
+      if (!c) return null
+      fs.push(...c)
+    }
+    const [l0, l1, l2] = l
+    fs.push({x: [l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0]], y: [l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]], w: [1]})
+    const card = [], D = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    for (let j = 0; j < 10; j++) {
+      for (let i = 0; i < 9; i++) D[i / 3 | 0][i % 3] = i === j ? 1 : 0
+      card.push(BezierTriangle.through(BezierTriangle.controls(P, D), l0, l1, l2, j === 9 ? 1 : 0))
+    }
+    const eps = fs.map(f => this.#sard(f.x, f.y, f.w, cx, cy, L))
+    return {P, fs, card, eps}
+  }
+
+  // Sard's bound for nodes (grid units) about (cx, cy), lengths in units of
+  // L (the leaf's longer side, in coordinates): |Σ w·R| ≤ K·L⁵·this.
+  #sard(xs, ys, ws, cx, cy, L) {
+    const sx = this.smooth.sx / L, sy = this.smooth.sy / L
+    return sardBound(xs.map(X => (X - cx) * sx), ys.map(Y => (Y - cy) * sy), ws, ws.length)
+  }
+
+  // The clipped leaf's data functionals and remainder (r = K·L⁵), or null
+  // (no certificate): its own pieces' (all exact on quartics, else null)
+  // and its parent's (per piece, null where not exact: rows through it are
+  // dropped). K is over the box of every node the functionals take and the
+  // leaf (Sard's kernels, x then y or y then x from the centre, stay in
+  // it); unknown there, over the leaf's own alone (no parent rows); unknown
+  // there too, null.
+  #clipData(own, parent, parentNode, x, y, w, h) {
+    const cx = x + w / 2, cy = y + h / 2, L = Math.max(w * this.smooth.sx, h * this.smooth.sy)
+    const mine = own.patches.map(({P, slots, l}, i) => this.#pieceFunctionals(P, slots, finite(own.points[4 * i][2]), cx, cy, L, l))
+    // (Why not, for stats: clipMiss 1, a piece's data not exact; 2, K
+    // unknown, around the leaf or over its functionals' box.)
+    if (!mine.length || mine.some(m => !m)) {
+      this.clipMiss = this.smooth.bound(x - w, y - h, x + 2 * w, y + 2 * h) === null ? 2 : 1
+      return null
+    }
+    const refs = this.#recordRefs(parentNode), pp = parent.patches, [l0, l1, l2] = INTERIOR
+    let theirs = []
+    for (let i = 0, n = pp.length / STRIDE; i < n; i++) {
+      const o = STRIDE * i, P = [[pp[o], pp[o + 1]], [pp[o + 2], pp[o + 3]], [pp[o + 4], pp[o + 5]]]
+      // (Its interior value as sampled: the patch through it.)
+      const f = this.sampler.peek(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1])
+      const through = finite(f) && Math.abs(BezierTriangle.evaluate(pp, l0, l1, l2, o + 6) - f) <= 1e-9 * (1 + Math.abs(f))
+      theirs.push(this.#pieceFunctionals(P, refs.subarray(3 * i, 3 * i + 3), through, cx, cy, L))
+    }
+    const box = pieces => {
+      const b = [x, y, x + w, y + h]
+      for (const piece of pieces) if (piece) for (const f of piece.fs) for (let k = 0; k < f.x.length; k++) {
+        b[0] = Math.min(b[0], f.x[k]); b[1] = Math.min(b[1], f.y[k]); b[2] = Math.max(b[2], f.x[k]); b[3] = Math.max(b[3], f.y[k])
+      }
+      return this.smooth.bound(...b)
+    }
+    let K = box([...mine, ...theirs])
+    if (K === null) K = box(mine), theirs = theirs.map(() => null)
+    this.clipMiss = 2
+    return K === null ? null : {mine, theirs, cx, cy, L, r: K * L ** 5}
+  }
+
+  // Sard's bound for a row: f(px, py) less the patch of piece `piece` there.
+  #rowSard(kc, piece, px, py) {
+    if (!piece) return null
+    const {P, fs, card} = piece, l = BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py)
+    const xs = [px], ys = [py], ws = [1]
+    for (let j = 0; j < 10; j++) {
+      const b = BezierTriangle.evaluate(card[j], l[0], l[1], l[2])
+      if (b === 0) continue
+      const f = fs[j]
+      for (let k = 0; k < f.w.length; k++) xs.push(f.x[k]), ys.push(f.y[k]), ws.push(-b * f.w[k])
+    }
+    return this.#sard(xs, ys, ws, kc.cx, kc.cy, kc.L)
+  }
+
+  // The remainder's share of the error of piece `piece` on its part T, per
+  // K·L⁵: sup_T |R| (|R(p)| ≤ K·|p − c|₁⁵/120, convex: at T's corners) plus
+  // sup_T Σ_j |card_j|·ε_j (each card_j's Bernstein coefficients on T bound
+  // it: the largest of Σ_j ε_j·|b_jm| over m).
+  #partSard(kc, piece, T) {
+    const {P, card, eps} = piece, sx = this.smooth.sx / kc.L, sy = this.smooth.sy / kc.L
+    let top = 0
+    for (const p of T) top = Math.max(top, (Math.abs((p[0] - kc.cx) * sx) + Math.abs((p[1] - kc.cy) * sy)) ** 5 / 120)
+    const {points, matrix} = bernstein4(), vals = new Float64Array(15), sums = new Float64Array(15), l = [0, 0, 0]
+    for (let j = 0; j < 10; j++) {
+      if (!(eps[j] > 0)) continue
+      for (let t = 0; t < 15; t++) {
+        const i = points[3 * t], jj = points[3 * t + 1], k = points[3 * t + 2]
+        BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], (i * T[0][0] + jj * T[1][0] + k * T[2][0]) / 4, (i * T[0][1] + jj * T[1][1] + k * T[2][1]) / 4, l)
+        vals[t] = BezierTriangle.evaluate(card[j], l[0], l[1], l[2])
+      }
+      for (let row = 0; row < 15; row++) {
+        let s = 0
+        for (let t = 0; t < 15; t++) s += matrix[15 * row + t] * vals[t]
+        sums[row] += eps[j] * Math.abs(s)
+      }
+    }
+    return top + Math.max(...sums)
+  }
+
   // The int32s a record's k chords take from ints offset a.
   #chordInts(I, a, k) {
     let n = 0
@@ -1025,8 +1205,18 @@ export class SurfaceBuilder {
    * |c·q| by B·Σ|λ_i|/b_i (b_i the row's bound), N the largest of those
    * sums (§8.4). `passes(K, N)` (an upper estimate of both, see below)
    * returns early.
+   *
+   * Under the smoothness given (kc, #clipData(): the pieces' data
+   * functionals, all exact on quartics, and r = K·L⁵), the same bound with
+   * no leading-order assumption (docs/proofs/k_clip/clipped.py): f = T4 + R
+   * about the leaf's centre, each row l_i(f) = A_i·q + l_i(R), |l_i(R)| ≤
+   * ε_i·r (Sard, sardBound() of the row's nodes: its point and its piece's
+   * data's, weighted by the piece's cardinal patches there), so the row's
+   * bound is b_i + ε_i·r; a row through a parent piece whose data is not
+   * exact is dropped. On each part T (a piece, a slab) the error is c·q +
+   * R − Σ_j card_j·d_j(R): within the bound on c·q plus ε_T·r (#partSard()).
    */
-  clippedBound(own, parent, x, y, w, h, near, surplus, checks, passes = () => false, ext = []) {
+  clippedBound(own, parent, x, y, w, h, near, surplus, checks, passes = () => false, ext = [], kc = null) {
     // (Quartics in the leaf's own units per axis: the bound is the same
     // linear-algebra certificate whatever the scaling, and this one keeps a
     // rectangle as well conditioned as a square.)
@@ -1037,31 +1227,46 @@ export class SurfaceBuilder {
       return [[4 * u ** 3 / s, 3 * u * u * v / s, 2 * u * v * v / s, v ** 3 / s, 0], [0, u ** 3 / t, 2 * u * u * v / t, 3 * u * v * v / t, 4 * v ** 3 / t]]
     }
     // Per piece, the patches each basis quartic gets ({P, cs: 5 controls}).
-    const fit = triangles => triangles.map(P => {
+    // (ls: each piece's interior point, INTERIOR where not given.)
+    const fit = (triangles, ls = []) => triangles.map((P, i) => {
       const cs = [0, 1, 2, 3, 4].map(k => {
         const D = P.map(p => { const m = mono(...p), g = grad(...p); return [m[k], g[0][k], g[1][k]] })
-        const c = BezierTriangle.controls(P, D), [l0, l1, l2] = INTERIOR
+        const c = BezierTriangle.controls(P, D), [l0, l1, l2] = ls[i] ?? INTERIOR
         BezierTriangle.through(c, l0, l1, l2, mono(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1])[k])
         return c
       })
       return {P, cs}
     })
-    const at = (fan, px, py) => {
+    // (where: the piece's index into where[0].)
+    const at = (fan, px, py, where = null) => {
       const l = [0, 0, 0]
-      for (const {P, cs} of fan) {
+      for (let i = 0; i < fan.length; i++) {
+        const {P, cs} = fan[i]
         BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py, l)
-        if (l[0] >= -1e-9 && l[1] >= -1e-9 && l[2] >= -1e-9) return cs.map(c => BezierTriangle.evaluate(c, l[0], l[1], l[2]))
+        if (l[0] >= -1e-9 && l[1] >= -1e-9 && l[2] >= -1e-9) {
+          if (where) where[0] = i
+          return cs.map(c => BezierTriangle.evaluate(c, l[0], l[1], l[2]))
+        }
       }
       return null
     }
     const pp = parent.patches, parentTriangles = []
     for (let i = 0; i < pp.length; i += STRIDE) parentTriangles.push([[pp[i], pp[i + 1]], [pp[i + 2], pp[i + 3]], [pp[i + 4], pp[i + 5]]])
-    const mine = fit(own.patches.map(({P}) => P)), theirs = fit(parentTriangles), rows = [], weights = []
+    const mine = fit(own.patches.map(({P}) => P), own.patches.map(({l}) => l)), theirs = fit(parentTriangles), rows = [], weights = []
+    // (Under the smoothness given (kc): the row's own remainder ε·K·L⁵ added
+    // to its bound; a row through a piece whose data is not exact dropped.)
+    const where = [0]
     const add = (px, py, fan, bound) => {
-      const v = at(fan, px, py)
+      const v = at(fan, px, py, where)
       if (!v) return
-      const m = mono(px, py), r = m.map((mk, k) => (mk - v[k]) / Math.max(bound, floor))
-      if (Math.hypot(...r) * Math.max(bound, floor) > PIVOT) rows.push(r), weights.push(Math.max(bound, floor))
+      let b = Math.max(bound, floor)
+      if (kc) {
+        const e = this.#rowSard(kc, (fan === mine ? kc.mine : kc.theirs)[where[0]], px, py)
+        if (e === null) return
+        b = Math.max(bound + e * kc.r, floor)
+      }
+      const m = mono(px, py), r = m.map((mk, k) => (mk - v[k]) / b)
+      if (Math.hypot(...r) * b > PIVOT) rows.push(r), weights.push(b)
     }
     for (const [qx, qy, f] of own.points) if (finite(f) && !near(qx, qy)) add(qx, qy, theirs, surplus)
     for (const [qx, qy] of checks.R) add(qx, qy, mine, checks.r / EDGE_PEAK)
@@ -1155,8 +1360,11 @@ export class SurfaceBuilder {
         coef[5 * row + k5] = sum
       }
     }
+    // (Under the smoothness given, each part's remainder ε_T·K·L⁵ added.)
+    const extra = (k, T) => kc ? this.#partSard(kc, kc.mine[k], T) * kc.r : 0
     let upper = 0, upperN = 0
-    for (const {P, cs} of mine) {
+    for (let k = 0; k < mine.length; k++) {
+      const {P, cs} = mine[k], e = extra(k, P)
       coefficients(P, cs, P)
       let estimate = 0, estimateN = 0
       for (let k5 = 0; k5 < 5; k5++) {
@@ -1165,13 +1373,13 @@ export class SurfaceBuilder {
         estimate += most * spread[k5]
         estimateN += most * spreadN[k5]
       }
-      upper = Math.max(upper, estimate * ESTIMATE_SLACK)
+      upper = Math.max(upper, estimate * ESTIMATE_SLACK + e)
       upperN = Math.max(upperN, estimateN * ESTIMATE_SLACK)
     }
     // The slabs beyond boundary chords where a supplied curve clips the leaf
     // (#extensions()): the chord piece's polynomial over each slab triangle.
     for (const {k, tris} of ext) for (const T of tris) {
-      const {P, cs} = mine[k]
+      const {P, cs} = mine[k], e = extra(k, T)
       coefficients(P, cs, T)
       let estimate = 0, estimateN = 0
       for (let k5 = 0; k5 < 5; k5++) {
@@ -1180,14 +1388,14 @@ export class SurfaceBuilder {
         estimate += most * spread[k5]
         estimateN += most * spreadN[k5]
       }
-      upper = Math.max(upper, estimate * ESTIMATE_SLACK)
+      upper = Math.max(upper, estimate * ESTIMATE_SLACK + e)
       upperN = Math.max(upperN, estimateN * ESTIMATE_SLACK)
     }
     if (passes(upper, upperN)) return [upper, upperN]
     let bound = 0, noise = 0
-    const parts = ext.length ? mine.map(({P, cs}) => ({P, cs, part: P})) : mine
-    for (const {k, tris} of ext) for (const T of tris) parts.push({P: mine[k].P, cs: mine[k].cs, part: T})
-    for (const {P, cs, part = P} of parts) {
+    const parts = ext.length || kc ? mine.map(({P, cs}, k) => ({P, cs, part: P, e: extra(k, P)})) : mine
+    for (const {k, tris} of ext) for (const T of tris) parts.push({P: mine[k].P, cs: mine[k].cs, part: T, e: extra(k, T)})
+    for (const {P, cs, part = P, e = 0} of parts) {
       let tris = [part.map(p => p.slice())]
       for (let level = 0; level < 2; level++) {
         tris = tris.flatMap(([a, b, c]) => {
@@ -1204,7 +1412,7 @@ export class SurfaceBuilder {
             estimate += c * spread[k5]
             estimateN += c * spreadN[k5]
           }
-          if (estimate * ESTIMATE_SLACK <= bound && estimateN * ESTIMATE_SLACK <= noise) continue
+          if (estimate * ESTIMATE_SLACK + e <= bound && estimateN * ESTIMATE_SLACK <= noise) continue
           let total = 0, totalN = 0
           for (let r = 0; r < nw; r++) {
             let dot = 0
@@ -1213,7 +1421,7 @@ export class SurfaceBuilder {
             total += d
             totalN += d / weights[r]
           }
-          if (total > bound) bound = total
+          if (total + e > bound) bound = total + e
           if (totalN > noise) noise = totalN
         }
       }
@@ -1345,6 +1553,12 @@ export class SurfaceBuilder {
     // look-ahead are certified at any rate), the spokes read where the
     // unread path's slack is used up.
     const r = this.smooth && !own.chords.length && !parent.chords.length && !curveLeaf ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
+    // Clipped (its own chords, its parent's, a curve's; no jump), the
+    // smoothness known on its support: accepted on its clipped bound with
+    // the remainder (clippedBound() with kc), certified where its pieces' data
+    // is exact on quartics (kc); no rule E nor look-ahead veto then.
+    const clipped = this.clipSmooth && !smooth && (own.chords.length || curveLeaf || parent.chords.length && !one) && !own.chords.some(c => c.jump) && !parent.chords.some(c => c.jump)
+    const kc = clipped ? this.#clipData(own, parent, parentNode, x, y, w, h) : null
     let readSpokes = false
     if (smooth) {
       const t = this.smooth.tolerance(this.tau, rate, r)
@@ -1392,7 +1606,7 @@ export class SurfaceBuilder {
     if (smooth && checked && !blind && !this.stats.noiseLimited && this.fitBound(x, y, w, h, r, B(free))) failing = false, this.stats.fitted++
     else if (!one || own.chords.length) {
       failing = blind || !checked || !(tol > 0) || predicted > tol || this.residual(own, parent, x, y, w, h, pr, near) > tol || (readSpokes || CONVERGENCE * predicted > tol) && SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol ||
-        !smooth && untrusted && (ruler.area(w, h) < 1 || !this.untrustedWithin(own, x, y, w, h, within, gauge))
+        !smooth && !kc && untrusted && (ruler.area(w, h) < 1 || !this.untrustedWithin(own, x, y, w, h, within, gauge))
       // Accepted on its prediction: the smooth part's error from noisy points,
       // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
       if (!failing && !within(predicted, 1 + rate, tol)) failing = true
@@ -1437,9 +1651,9 @@ export class SurfaceBuilder {
       if (extension.fail) failing = true, this.stats.curveCoverageFails++
       else if (own.patches.some((pc, i) => !finite(sampler.peek(own.points[4 * i][0], own.points[4 * i][1])) && pc.P.some(p => !Number.isInteger(p[0]) || !Number.isInteger(p[1])))) failing = true, this.stats.curveInteriorFails++
     }
-    if (!failing && (own.chords.length || curveLeaf) && !own.chords.some(c => c.jump) && !blind) {
+    if (!failing && (own.chords.length || curveLeaf || kc) && !own.chords.some(c => c.jump) && !blind) {
       const R = [], SP = [], r = this.residual(own, parent, x, y, w, h, pr, near, R), sp = this.spokes(own, x, y, w, h, near, SP)
-      const [bound, gain] = this.clippedBound(own, parent, x, y, w, h, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol), curveLeaf ? extension.ext : undefined)
+      const [bound, gain] = this.clippedBound(own, parent, x, y, w, h, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol), curveLeaf ? extension.ext : undefined, kc)
       this.stats.clipChecked++
       if (!within(bound, 1 + gain, tol)) {
         failing = true
@@ -1456,6 +1670,11 @@ export class SurfaceBuilder {
     // the parent's; a leaf kept on that prediction is checked once.
     const straying = !curveLeaf && (strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler))
     if (!failing && !straying) {
+      // (A clipped leaf with no piece, all of it beyond the boundary, claims
+      // no value: certified as it stands.)
+      if (smooth || kc || clipped && !own.patches.length) this.flags[node] |= CERTIFIED
+      else if (clipped) this.stats.clipUncertified++, this.stats[this.clipMiss === 1 ? 'clipInexact' : 'clipUnknown']++
+      if (kc) this.stats.clipCertified++
       if (curveLeaf) {
         this.flags[node] |= CURVE_LEAF
         this.stats.curveLeaves++
@@ -1518,11 +1737,13 @@ export class SurfaceBuilder {
     //   predicted to pass is (see untrustedAccepted()).
     let lo = Infinity, hi = -Infinity
     for (const q of own.points) if (finite(q[2])) { if (q[2] < lo) lo = q[2]; if (q[2] > hi) hi = q[2] }
-    if (!one && splits && failing && checked && !straying && !own.chords.length && !curveLeaf && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
-      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0 }
-      else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
-      else if (smooth && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
-      else if (!blind && this.untrustedAccepted(own, parent, x, y, w, h, pr, near, predicted, within, gauge)) return 0
+    if (!one && splits && failing && checked && !straying && !own.chords.length && !curveLeaf && !kc && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
+      // (Under the smoothness given, each certified: smoothness.js.)
+      const accepted = () => { if (smooth) this.flags[node] |= CERTIFIED; return 0 }
+      if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return accepted() }
+      else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return accepted()
+      else if (smooth && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return accepted()
+      else if (!blind && this.untrustedAccepted(own, parent, x, y, w, h, pr, near, predicted, within, gauge)) return accepted()
     }
     if (splits) {
       // The axes, of those allowed, its error needs (axes()); any choice is
@@ -2112,7 +2333,7 @@ export class SurfaceBuilder {
         if (level > stats.maxDepth) stats.maxDepth = level
         const signature = this.#signature(this.fan(x, y, w, h))
         if (this.signature[node] === signature) return false
-        flags[node] &= ~(UNRESOLVED | NOISY | OUTSIDE | CURVE_LEAF)
+        flags[node] &= ~(UNRESOLVED | NOISY | OUTSIDE | CURVE_LEAF | CERTIFIED)
         const axes = this.decide(node, x, y, w, h, depth, parent)
         if (axes) {
           this.outCount[node] = 0
@@ -2162,6 +2383,13 @@ export class SurfaceBuilder {
         this.signature[node] = signature
         const fan = flags[node] & OUTSIDE ? null : this.surface(x, y, w, h, this.ruler(node, x, y, w, h))
         this.#output(node, x, y, w, h, fan ?? SurfaceBuilder.#empty(this.fan(x, y, w, h)))
+        // (Written from data other than it was decided on: not certified.)
+        flags[node] &= ~CERTIFIED
+      }
+      // Under the smoothness given: the leaves accepted, those certified.
+      if (this.smooth && !(flags[node] & (UNRESOLVED | OUTSIDE))) {
+        stats.accepted++
+        if (flags[node] & CERTIFIED) stats.certified++
       }
       if (flags[node] & UNRESOLVED) {
         unresolved++
