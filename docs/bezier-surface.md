@@ -85,6 +85,34 @@ in the builder follows from these two, the field's measured noise and the grid's
     (1.23× geomean, 1.33× in total over 70 cases; 7.10); smooth fields that a coarser start grid
     covers are cheaper (0.2 to 0.3×). Leaves are split in both axes always when K is given, even
     on a field with the anisotropic hint. Without the option the build is unchanged, bit for bit.
+- **Boundary curves (optional).** A field that knows where it stops being defined can say so:
+  `field.boundary() → [curve]`. Each curve is part of the edge of the region where `at()` is
+  not null, given as `{at(t) → [x, y] | null, t0, t1, closed, inside, bend, breaks}`:
+  - `at(t)` is a point on the edge in the field's coordinates, for t from t0 to t1. `closed`
+    says the curve ends where it starts.
+  - `inside` says which side the field is defined on: +1 left of increasing t, −1 right. If it
+    is absent, the builder finds the side by probing.
+  - `bend(ta, tb, pa, pb)` is an upper bound on how sharply the curve turns between ta and tb:
+    on |p''|, in coordinate units per t². `pa` and `pb` are the points at ta and tb.
+  - `breaks` lists parameters where the curve has a corner. They are used only without `bend`.
+  - **What it buys.** The builder no longer hunts for the boundary by bisecting mesh edges and
+    splitting the leaves it crosses. It samples the curve once into a polyline and clips the
+    leaves the polyline crosses at query time (3.14). On Triptychial target this takes 47,623
+    evaluations instead of 464,626, with the boundary followed to 1.4 m instead of about a
+    kilometre (7.11).
+  - **With `bend`, the polyline is certified.** Every chord is within its proved bound of the
+    curve, and that bound is within a quarter resolution unit (3.14). Without `bend`, the
+    polyline is a good guess, not a proof: no number of samples can certify how far a curve
+    strays between them (5.10). Such curves, and the leaves they cross, are counted as
+    uncertified (`stats.curves.uncertified`, `stats.curveLeavesUncertified`).
+  - **Only a true curve is safe.** The curve must really be the edge of the field's domain. A
+    wrong bend bound voids the certificate without any sign, as a wrong K does. The builder
+    checks the side at three points per curve and drops a curve the field contradicts
+    (`stats.curves.rejected`), but it cannot check the whole curve.
+  - `DistortionField` supplies the curves in target coordinates: the images of the source
+    extent's edges. They carry a `bend` where the pair is known to be conformal (the 3857 world
+    to PEIRCE and to Triptychial; `docs/proofs/curves/`). Elsewhere they are uncertified.
+  - Without the method, the build is unchanged, bit for bit.
 - **`tolerance` τ.** The largest value error, in the max norm.
 - **`resolution`.** The smallest detail refined, in units of the metric. It also sets how closely
   the domain's boundary and jumps are followed. Both must be > 0 (else `Invalid surface accuracy`).
@@ -160,6 +188,11 @@ in the builder follows from these two, the field's measured noise and the grid's
   throughout; there is no Float64 fallback. v2 (a quadtree, XY splits only) is v3 with no one-axis
   code, so v2 data decodes unchanged (checked on data written by e408526); the bump keeps a v2
   reader from misreading v3's one-axis splits.
+- **Format v4** (`VERSION = 4`, reads v2 to v4) adds two optional arrays, written only when
+  supplied curves clip some leaf (3.14):
+  - `curveLeaves` (u8): one bit per leaf in walk order, set where the curves clip it;
+  - `curves` (f64): the curves' polylines in grid coordinates, with NaN pairs between them.
+  Data without them reads as v3 does, and v2 and v3 data still read.
 
 ## 3. The algorithm
 
@@ -554,6 +587,74 @@ work, and mixing certified and uncertified leaves is avoided.
   charge on every leaf (35/512·τ) cost more than the samples it saved on most fields (1.73× HEAD
   in total against 1.33× without it).
 
+### 3.14 Supplied boundary curves (`core/boundary_curves.js`, `docs/proofs/curves/`)
+
+Without curves, the builder finds the domain's boundary by bisecting mesh edges (3.7). A leaf
+the boundary crosses is accepted only once its chords follow the boundary to within half a
+resolution unit (straying, bulges). On Triptychial target that is about 90 % of the
+evaluations (7.11). With `field.boundary()` (section 1):
+
+1. **Sampling, once, before any leaf is decided.** Each curve becomes a polyline in grid
+   coordinates. The allowance a(x, y) is a quarter resolution unit in every direction of the
+   metric at that point (the metric taken at an infinite value, the finest), and at least one
+   grid unit.
+   - **With `bend`: a certified march.** A chord [ta, tb] is accepted when its sagitta bound
+     s = M·(tb − ta)²/8, in grid units, is within the allowance at both ends. M is the bend
+     bound, and the bound is Peano's: |p − chord| ≤ M(t − ta)(tb − t)/2. A chord is also
+     accepted when it lies outside the build rectangle, even widened by s.
+     - The first step is 1/64 of the range. After each chord, the step is scaled by
+       0.9·√(a/s), at most ×2, so vertices end up near the largest spacing that passes.
+     - Every vertex is a curve evaluation.
+     - `stats.curves.band` is the largest accepted s: the polyline and the curve are within
+       that distance of each other.
+     - A null point inside the range contradicts the bound. The curve then falls back to the
+       uncertified sampling.
+   - **Without `bend`: a heuristic.** 256 + 1 starting parameters (plus `breaks`). A chord is
+     kept when its parameter midpoint is within the allowance of it; otherwise it is halved.
+     Runs of null parameters end a piece; their ends are found by bisection in t.
+2. **Side probes.** At 1/2, 1/4 and 3/4 of each piece, two points four allowances off a
+   chord's midpoint, one on each side, are evaluated (kind `boundary`). The first pair that
+   reads defined on one side and undefined on the other decides:
+   - it confirms the given `inside`, or drops a piece that contradicts it;
+   - without `inside`, it gives the side, and a piece no pair decides is dropped.
+   Each polyline is stored with the domain on its left.
+3. **Cuts.** The EdgeCutter takes a mesh edge's crossing with the polylines as its cut point,
+   with no bisection (`stats.curveCuts`).
+   - The cut's gradient comes from one-sided 4th-order stencils on the defined side, at
+     size/8, halving down to one grid unit. The equivalent step 2s/Σ|w| is stored for the
+     gradient budget.
+   - Where no stencil fits, a forward difference is used, as on a bisected cut
+     (`stats.curveCutsForward`; 0 on both measured pairs).
+4. **Curve leaves.** A leaf the polylines cross, with no jump chord, is a *curve leaf*. It is
+   decided on its clipped bound (3.6) and is never split to follow the boundary: straying,
+   bulges and the veto do not apply to it. Two parts of the leaf are not covered by its fan's
+   pieces:
+   - **Beyond a chord.** In a fan triangle T, the curve can bulge past the chord between T's
+     two cuts. The region at() keeps there lies within the *slab* T ∩ {0 ≤ s ≤ d}, s being
+     the distance past the chord. d is the largest s over the polyline's points in T and the
+     corners of T that at() keeps (a linear function peaks at a polygon's vertex). The chord
+     piece's polynomial, extrapolated, covers the slab. `clippedBound()` includes the slab's
+     triangles in that piece's error estimate (`stats.curveExtensions`).
+   - **Triangles with no piece.** The leaf fails when the polyline enters such a triangle
+     deeper than half a unit (`curveCoverageFails`). It also fails when a boundary piece's
+     data point is undefined (`curveInteriorFails`).
+   - Under the smoothness given (3.13), curve leaves are not certified by K: they take the
+     clipped-bound path above, as chord leaves do.
+5. **Query.** `at()` on a curve leaf first decides the side, then takes the piece holding the
+   point, or else the slab triangle beyond a chord.
+   - **The side.** It is read at the nearest point of the polyline's parts in the leaf: the
+     segment's own side, or at a vertex the wedge rule (inside iff left of both segments at a
+     convex vertex, of either at a reflex one).
+   - **Why that is exact.** The segment from the point to that nearest point lies in the
+     convex leaf and crosses no other part, so it stays in one region
+     (`docs/proofs/curves/` §5).
+   - **The data behind it.** The leaf-relative clip of each part is computed once when the
+     surface is decoded (Float32, six values per part).
+   - **Leaves with more than 8 parts** also get a G × G grid of cells, G a power of 2 from 4 to
+     32 (about two cells per part). A cell no part meets lies in one region, so its side is
+     stored. In a cell some part meets, the nearest point is sought among those parts, clipped
+     to the cell. That is the same argument with the cell as the convex region.
+
 ## 4. The guarantee
 
 ### 4.1 Statement
@@ -623,6 +724,30 @@ assumptions 1 and 2 are no longer assumptions about the field beyond the input:
 - **3, 4 and 7 remain:** noise is still A1's, and continuity at the extent's edge is still the
   field's duty, though a finite K on a box covering the edge implies it there.
 
+**With supplied boundary curves (3.14).** These replace the boundary bisection of 3.7 on the
+leaves the curves cross. The rest of the list applies unchanged to those leaves' values; their
+pieces and slabs are bounded like any clipped leaf (3.6, assumptions 2, 4 and 6), and never by K.
+The proofs are in `docs/proofs/curves/`, and its section 8 lists every item.
+
+8. **The curves are the domain's boundary (input).** `at()` is null exactly on the side the
+   curves exclude, and `inside` is right. The probes check three points per piece. They also
+   assume no other boundary lies within four allowances of a probed chord.
+9. **The bend bound (input).** |p''| ≤ bend(ta, tb, pa, pb) on [ta, tb]. With it, the polyline
+   is within `band` ≤ a quarter unit of the curve **[T]** (Peano). The allowance is taken at
+   the chord's end points, which is exact for a constant metric and an assumption where the
+   metric varies along a chord. DistortionField's bound is a theorem given that the pair is
+   conformal and univalent off the stated tears (Koebe; `docs/proofs/curves/` §3). The tear
+   latitudes are analytic for PEIRCE and measured, at 0.05°, for Triptychial.
+10. **Without a bound,** the polyline's distance from the curve is not proved (5.10). Such
+    curves and their leaves are reported as uncertified (4.3).
+
+What is **proved** for curve leaves:
+
+- `at()`'s side test is exact for the polyline (Float32 clip rounding aside, under 2⁻²⁴ of the
+  leaf's side).
+- Every point `at()` keeps lies in a piece or in a slab covered by the chord piece's
+  polynomial (`docs/proofs/curves/` §5, §6).
+
 ### 4.3 What is reported instead of guaranteed
 
 - **Unresolved** (`stats.unresolved`, `unresolvedArea`): a leaf failing below the resolution or at
@@ -633,6 +758,14 @@ assumptions 1 and 2 are no longer assumptions about the field beyond the input:
 - **Boundary and jump bands** within the bisection precision (1/4 unit) of the true boundary.
 - **Clipped-leaf counters**: `clipChecked`, `clipFailed`, `clipBlind`, `clipNoisy`, `sliverLeaves`,
   `sliverSamples`.
+- **Supplied curves** (`stats.curves`):
+  - `certified`, `uncertified` and `rejected` curve pieces, and `band`, the largest certified
+    chord sagitta in grid units;
+  - `components`, `vertices`, `curveEvaluations` and `probeEvaluations`.
+  - Per leaf: `curveLeaves`, `curveLeavesUncertified`, `curveExtensions`, `curveCoverageFails`,
+    `curveInteriorFails`, `curveJumpLeaves` (crossed by a curve and a jump, so decided without
+    the curve), `curveCuts` and `curveCutsForward`.
+  - The boundary band is `band` on certified curves. On uncertified ones it is not bounded.
 
 ### 4.4 What is proved and what is not
 
@@ -1152,12 +1285,39 @@ leaf size at which the quartic error reaches τ, and η = K5·h_μ⁵/τ.
    (7.10).
    Scope: square leaves split in both axes, side splits at 1/2 and quarters, as in 4.1. One-axis
    splits are off under K.
+6. **With supplied curves [T] for the geometry; values as 3.6.** Let the curves be the
+   domain's boundary, each with a valid bend bound (4.2 items 8 and 9). Then:
+   - the surface's domain is within `band` ≤ a quarter resolution unit of the true one;
+   - every point at() keeps is covered by a piece or a slab of its leaf;
+   - values there are as certified as any clipped leaf's (3.6): to leading order, under K5
+     and A3, and not by K, since curve leaves are outside 5's scope.
+   This changes what the theorem counts on such leaves: the boundary costs about one curve
+   evaluation per chord of the certified march, and no mesh refinement along it. Without a bound, the geometry is not certified (5.10), and only the value
+   statement holds, on the uncertified polyline.
 
 **What the theorem rests on.** The assumptions of 4.2: the start grid sees every feature (no
 method avoids this), K5, A1 and A3 for noise, rule E's margin on the r^α class (Lemma 2: not
 certifiable), and continuity up to the build rectangle's edge. The certified constants hold over
 the enumerated configurations (quarter splits; eighths were not enumerated). Statements tagged
 [A] hold at leading order.
+
+### 5.10 Boundary curves: why the bend bound is an input **[T]** (`docs/proofs/curves/` §1)
+
+No finite set of curve evaluations certifies a chord's sagitta. Take any parameters a method
+evaluates, adaptively or not, and a chord between two of them. Add to the curve a smooth bump
+supported between them, of any height, along the chord's normal. The new curve agrees with the
+old at every evaluated parameter, so the method accepts the same chord, but the bump puts the
+curve arbitrarily far from it. This is the fooling argument of 5.1 again, on a curve in place
+of a field.
+
+A certificate therefore needs an input, and the bend bound is the cheapest one that suffices.
+With |p''| ≤ M on [ta, tb], the chord is within M(tb − ta)²/8 of the curve (Peano). The march
+reads only the chord's end points, which it needs as vertices anyway, so the certificate costs
+no extra evaluations. For DistortionField the bound comes from Koebe's growth and distortion
+theorems for a univalent map on a disk. It is computed from the same two end points.
+
+Without a bound, the midpoint test of 3.14 is what the builder can do. It is reported as
+uncertified, like a K that is null.
 
 ## 6. Constants
 
@@ -1223,6 +1383,16 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | certified start depth | shallowest d ≥ 2 with τ_L ≥ τ/2 at rate 1 | D | A start cell keeps half the tolerance (3.13). |
 | FIT_POINTS, FIT_TERMS | 33 points, 15 monomials | S | Values cached around a leaf; total degree ≤ 4. |
 | FIT_SUP | .0638, .00455, .00399, .00455, .0638 | M | Sup of each quartic monomial's fan error over 81 side configurations, + 2 % (`docs/proofs/smooth/mono.py`). |
+| CURVE_ALLOWANCE | 1/4 unit in every direction, ≥ 1 grid unit | D | A supplied curve's chord sagitta: the boundary precision of 3.7, without bisection (3.14). The metric is taken at an infinite value, the finest. |
+| Peano factor | 1/8 | M | max (t − ta)(tb − t)/2 = (tb − ta)²/8 (`docs/proofs/curves/` §2). |
+| FIRST_STEP, GROWTH | 1/64 of the range; ×2, else 0.9·√(a/s) | A | The certified march's start and step; soundness does not depend on them. |
+| HEURISTIC_START | 256 | A | Starting parameters of an unbounded curve. |
+| probe distance, probe points | 4 allowances; at 1/2, 1/4, 3/4 | A | At least 3a from a certified curve on either side. |
+| Koebe factors | (1 + ρ)², (1 + ρ)/(1 − ρ)³, (4 + 2ρ)/(R(1 − ρ²)) | M | Growth, distortion and f''/f' of a univalent map on a disk of radius R (`docs/proofs/curves/` §3). |
+| R (DistortionField) | min(πa, distance in y to the tears' latitude) | M | Half the Mercator period; tears 0 (PEIRCE), 45° N and 60° S (Triptychial, measured at 0.05°). |
+| coverage lens | 1/2 unit | D | A triangle with no piece the polyline enters deeper than this fails the leaf. |
+| curve-cut stencils | size/8, halving to 1 grid unit | S | One-sided 4th-order stencils on the defined side; else a forward difference. |
+| CELLS_MIN, cell grid | 8 parts; G = 2^⌈log₂√(2n)⌉ in [4, 32] | S | at()'s side lookup: about two cells per part. |
 
 ## 7. Measured tables
 
@@ -1641,6 +1811,70 @@ them).
 | proj:EPSG:3857→EPSG:PEIRCE@source | 347757 | 0 | 347807 | 0 | 1.00 | 4 | 5.0 → 5.0 |
 | proj:EPSG:3031→EPSG:4326@source | 1519945 | 0 | 1520186 | 0 | 1.00 | 4 | 3.4 → 3.4 |
 
+### 7.11 Supplied boundary curves (3.14) against 2ad3acc
+
+**The 70 digest cases** (20,000 seeded points, 256² grid digest, value dumps):
+
+- 68 are identical to 2ad3acc in digest, evaluations and value dump: every case without curves.
+  Only trip:target and PEIRCE>3857 have curves.
+- Total evaluations: 9,503,039 → 8,715,669 (−8.3 %).
+- No case gains an over, a lost or a spurious point, or a larger max error.
+
+| Case | Evaluations | Curve points | Unresolved | Max error | Over / lost / spurious | Boundary band, max (p99) | Build ms | Recovered paths |
+|---|---|---|---|---|---|---|---|---|
+| trip:target, 2ad3acc | 464,626 | – | 251 | .0021 | 0 / 0 / 0 | 1,100 m (2.7 m) | 8,703 | 196 |
+| trip:target, curves | 47,623 | 9,494 | 165 | .0021 | 0 / 0 / 0 | 1.44 m (0.77 m) | 1,344 | 195 * |
+| PEIRCE>3857, 2ad3acc | 423,575 | – | 278 | .0014 | 0 / 0 / 0 | 427 m (2.1 m) | 6,777 | 276 |
+| PEIRCE>3857, curves | 53,208 | 6,986 | 198 | .0014 | 0 / 0 / 0 | 1.98 m (1.95 m) | 1,245 | 276 |
+
+How to read the table:
+
+- **Curve points** are forward-transform calls on the edges, not field evaluations. They are
+  counted in `stats.curves.curveEvaluations`; the side probes add 4 field evaluations per case.
+- **The band** is measured: the distance of the surface's domain edge from the true edge, at
+  200,000 points. The certified band is 0.81 grid units on both curve cases (0.57 m), within
+  the allowance. The measured band is larger. The rest lies outside the certificate: the
+  difference between the edge's forward image and where the field's at() turns null, plus
+  the measurement's own precision.
+- **Unresolved** falls by 86 and 80 leaves. These were boundary leaves at the grid floor that
+  the mesh could not follow; no curve leaf is unresolved.
+
+Curve stats on both cases:
+
+| Case | Curve leaves | With slabs | Coverage / interior fails | Curve cuts | Forward-difference cuts |
+|---|---|---|---|---|---|
+| trip:target | 143 | 143 | 0 / 0 | 577 | 0 |
+| PEIRCE>3857 | 228 | 228 | 0 / 0 | 1,060 | 0 |
+
+All curves are certified on both cases, and none is rejected.
+
+**at() and contour time** (medians, 8 alternating runs per build in separate processes):
+
+| Case | at(), ns per call | Contour extraction, ms |
+|---|---|---|
+| trip:target | 135 → 131 (ranges 128–148, 127–140) | 430 → 438 (395–458, 399–494) |
+| PEIRCE>3857 | 138 → 123 (133–225, 121–130) | 408 → 425 (370–446, 393–448) |
+
+On the atlas's own queries, which crowd at the boundary, at() takes 44 ms against 36 ms per
+421,787 queries on trip:target. This is the side lookup of 3.14, after the cell grid; a scan of
+every part took 52 ms.
+
+**Memory** (memory harness of 7.5; medians of 5):
+
+| Case | Peak true total, MB | Peak RSS, MB | Surface held, MB |
+|---|---|---|---|
+| trip:target | 84.0 → 79.7 | 195.4 → 193.7 | 3.95 → 1.33 |
+| PEIRCE>3857 | 79.2 → 61.5 | 188.3 → 183.1 | 3.52 → 1.16 |
+
+The surface's data falls from 1,332,299 to 273,718 bytes on trip:target.
+
+**Bend bound check** (`docs/proofs/curves/koebe.mjs`): over 4,096 chords per curve, the largest
+deviation is 0.785 (PEIRCE) and 0.592 (Triptychial) of the bound. The Cauchy–Riemann residual
+is 8e−7 and 1.9e−6, with det J > 0. The tears are found at 0.00 to 0.05° and −60.00 to 45.00°.
+
+\* The level-3.25 path along the N hole is real. ContourAtlas drops it because of an ulp
+rounding in `#snapInside()` (8).
+
 ## 8. Known limits
 
 - **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
@@ -1721,6 +1955,35 @@ them).
     the 24 points) are future work, so one-axis splits are off under K.
   - **The certificate needs a known K.** Leaves where K is null, or crossed by a chord, are
     decided as without K.
+- **Supplied boundary curves (3.14).**
+  - **Corner slivers on PEIRCE>3857 are a geo bug, left to the mesh.** Within 0.0002 to 0.004 of
+    the target extent's corners (Peirce's singular points) the field reads null on 4 slivers of
+    zero width along the folded edge. These are failures of `DistortionField`'s `locate()`:
+    either the inverse lands on the wrong sheet (a round trip 4.7e7 m off that the onEdge
+    exception does not catch), or it is about 5 m off. They are not the image of any extent
+    edge, so they are not supplied as curves; the mesh bisects them as before. The fix belongs
+    in `locate()`.
+  - **Black-box fields get nothing.** A field without `boundary()` is cut by the mesh as before.
+    A tracer that follows an unknown boundary from the mesh's cuts is future work. It was
+    prototyped, but its band is not certified and it needs ragged zones at the singular
+    corners.
+  - **Bounds for two pairs only.** The Koebe bound needs the source to be the spherical Mercator
+    and the target conformal with known tears: the 3857 world to PEIRCE and to Triptychial.
+    Other pairs' curves are uncertified, and non-wrapped sources supply none with a bound. Of
+    the 70 cases only these two have curves.
+  - **Curve leaves cost at query time.** at() on a curve leaf finds the nearest polyline part
+    (a cell grid per leaf, 3.14). On the contour atlas's own queries for Triptychial target,
+    at() takes 44 ms against HEAD's 36 ms over 421,787 queries. The whole contour extraction is
+    within noise (7.11). The cell grids add 240 KB to the surface held in memory (1.33 MB
+    against HEAD's 3.95 MB).
+  - **ContourAtlas loses a path that ends within an ulp of the domain boundary on a periodic
+    field.** `#snapInside()` stores the snapped end through `#wrap()`, and (x % 1 + 1) % 1
+    rounds x by one ulp, which can put the end just outside the boundary. Validation then reads
+    NaN and drops the path. On Triptychial target with curves, this drops the level-3.25 path
+    along the N hole (195 paths against HEAD's 196). That path is real: on the true field the
+    level runs 10 to 30 km inside the domain and meets the hole's edge at the path's two end
+    points. HEAD keeps it only because its edge rounds the other way. HEAD hits the same bug on
+    3031>3857@source (one 'validation' omit in the medium stage).
 - Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
   probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
 
