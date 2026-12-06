@@ -98,13 +98,23 @@ export class DistortionField extends AbstractField {
     // A stencil point outside its plane's extent is rejected, not clamped (as
     // OpenLayers clamps Mercator latitude): edges get one-sided differences.
     const bounded = (map, e, wrap) => p => inside(p, e, wrap) ? map(p) : null
+    // The target's fold (#fold), as a side of each stencil plane's points.
+    const fold = DistortionField.#fold(definition(definitions, target.getCode()))
     const forwardStencil = (from, to) => {
       const forward = transforms(from, to), e = from.getExtent(), wrap = from.canWrapX()
       const step = absoluteStep && from === plane ? absoluteStep : relativeStep * box(e)
-      return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to), extent: e, wrap}
+      const geographic = fold && to === target ? transforms(from, 'EPSG:4326') : null
+      const side = geographic ? p => fold(geographic(p, undefined, 2)) : null
+      return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to), extent: e, wrap, side}
     }
-    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false}) => {
-      const at = r => DistortionField.areaScale(r, {map, step, worldWidth})
+    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false, side = null}) => {
+      // A stencil keeps to its centre's side of the target's fold: points
+      // across it read as outside, and areaScale() takes one-sided
+      // quadrants.
+      const at = r => {
+        const s = side && side(r)
+        return s ? DistortionField.areaScale(r, {map: p => side(p) === s ? map(p) : null, step, worldWidth, cut: true}) : DistortionField.areaScale(r, {map, step, worldWidth})
+      }
       if (!e) return at(q)
       // Near its plane's extent edge a stencil reaches the edge, where a
       // transform may lose precision (PEIRCE's folded edge snaps points within
@@ -211,7 +221,7 @@ export class DistortionField extends AbstractField {
       const where = locate(lonLat, geographic, g => Math.abs(g[1]) <= 90)
       const step = relativeStep * 360, inLonLat = bounded(g => g, [-Infinity, -90, Infinity, 90], true)
       const surface = {step, worldWidth: 0, map: g => inLonLat(g) ? Wgs84.ecef(g) : null}
-      const projected = {step, worldWidth: tw, map: g => inLonLat(g) ? geographic(g, undefined, 2) : null}
+      const projected = {step, worldWidth: tw, map: g => inLonLat(g) ? geographic(g, undefined, 2) : null, side: fold}
       // Near the poles: the target-plane stencil through the inverse.
       const polar = {
         step: relativeStep * box(extent), worldWidth: 0,
@@ -251,6 +261,26 @@ export class DistortionField extends AbstractField {
   static PEIRCE = '+proj=peirce_q +lon_0=25 +shape=horizontal +units=m +no_defs'
   static TRIPTYCHIAL = '+proj=pipeline +step +proj=ob_tran +o_proj=peirce_q +o_lat_p=-45 +o_lon_p=45 +o_type=horizontal +o_scrollx=-0.25 +step +proj=affine +s11=-1 +s12=0 +s21=0 +s22=-1'
   static SOUTH_POLAR = '+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs'
+
+  // The side of a target's fold, of a geographic point [lon, lat] (degrees):
+  // ±1, or null for a target without one. PEIRCE draws the southern
+  // hemisphere as the northern one mirrored about x = 0, and Triptychial does
+  // so in its rotated frame (ob_tran: sin φ' = sin φp·sin φ − cos φp·cos φ·
+  // cos λ, φp = −45°). The mirror is the map's analytic continuation only
+  // where the equator is drawn on x = 0, and there only up to the
+  // polynomial's K(1 + 2.1e-8): the two sides' images of the equator lie
+  // 0.5 m apart (docs/proofs/curves/ §3.1). A stencil across the equator
+  // takes that jump into its differences (up to 4e-3 in the field near the
+  // singular points), or folds; one side of it is smooth. The sign is the
+  // forward map's own test (lat < 0, φ' < 0).
+  static #fold(target) {
+    if (target === DistortionField.PEIRCE) return g => g[1] < 0 ? -1 : 1
+    if (target === DistortionField.TRIPTYCHIAL) {
+      const r = Math.PI / 180, s = Math.sin(-45 * r), c = Math.cos(-45 * r)
+      return g => s * Math.sin(g[1] * r) - c * Math.cos(g[1] * r) * Math.cos(g[0] * r) < 0 ? -1 : 1
+    }
+    return null
+  }
 
   // The bend bounds proved for a pair (docs/proofs/curves/ §3, §9, §10):
   // edge → bend(ta, tb, pa, pb), for an edge e(t) = z0 + (t − t0)·L·u of the
@@ -384,8 +414,12 @@ export class DistortionField extends AbstractField {
    * shrinks where the map bends within it (curvature relative to the step),
    * and at a fold or cut it tries one-sided quadrants and keeps the
    * straightest. Output x is unwrapped by `worldWidth` for periodic planes.
+   * With `cut`, the map is null across a cut through the domain (a fold
+   * the caller keeps the stencil from straddling): an incomplete stencil then
+   * shrinks by its quadrants' bend, as a complete one by its own, until it
+   * fits on its side.
    */
-  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE}) {
+  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE, cut = false}) {
     const center = map(point)
     if (!finite(center)) return null
     const n = center.length
@@ -429,12 +463,13 @@ export class DistortionField extends AbstractField {
         }
       }
       if (best !== null && bestBend <= curvatureTolerance) return best
-      const next = h * (Number.isFinite(curvature) ? Math.max(.05, Math.min(.5, curvatureTolerance / curvature)) : .125)
+      const shrink = Number.isFinite(curvature) ? curvature : cut ? bestBend : Infinity
+      const next = h * (Number.isFinite(shrink) ? Math.max(.05, Math.min(.5, curvatureTolerance / shrink)) : .125)
       // A stencil that keeps leaving the domain (a corner of two domain
       // boundaries) stops at a thousandth of the base step: below it,
       // differences of large coordinates are rounding noise. A bending
       // stencil (a true singularity such as a cone point) may shrink further.
-      if (!Number.isFinite(curvature) && next < step * 1e-3) return last
+      if (!Number.isFinite(shrink) && next < step * 1e-3) return last
       if (next <= 16 * Number.EPSILON * Math.max(1, Math.abs(point[0]), Math.abs(point[1]))) return last
       h = next
     }

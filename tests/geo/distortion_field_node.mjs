@@ -141,14 +141,28 @@ for (const [t, s] of [['EPSG:3035', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3857'], ['
     const T = projection(t), field = new DistortionField(T, s === DistortionField.GROUND ? s : projection(s), {transforms: getTransform, definitions: PROJECTION_STRINGS})
     const e = T.getExtent(), W = e[2] - e[0], H = (e[3] - e[1]) / 2
     const corners = t === 'FROST:TRIPTYCHIAL' ? [[-H, -H], [-H, H], [H, -H], [H, H]] : [[e[0], e[1]], [e[0], e[3]], [e[2], e[1]], [e[2], e[3]], [0, e[1]], [0, e[3]]]
+    // Within 10 m of a singular point (2e-7 of the width) the source point
+    // lies within about 1e-6 m of the fold, nearer than a one-sided stencil
+    // resolves (#fold): null there, as below any build's resolution.
     let n = 0, nulls = 0
     for (const [cx, cy] of corners) for (let k = 0; k < 1000; k++) {
       const d = 10 ** (-2 - 5 * random()) * W, p = [cx + (random() * 2 - 1) * d, cy + (random() * 2 - 1) * d]
-      if (p[0] < e[0] || p[0] > e[2] || p[1] < e[1] || p[1] > e[3]) continue
+      if (p[0] < e[0] || p[0] > e[2] || p[1] < e[1] || p[1] > e[3] || Math.hypot(p[0] - cx, p[1] - cy) < 10) continue
       n++
       if (field.at(p) === null) nulls++
     }
     assert.ok(n > 1500 && nulls === 0, `${t}>${s}: ${nulls} of ${n} points near the singular points read null`)
+    // No crease where the source point crosses the fold: across x = 0, 1,765 m
+    // above PEIRCE's (0, −K), the field's second differences at 5 m stay at
+    // the smooth field's (the stencils across the fold, before, made 4e-3).
+    if (t === 'EPSG:PEIRCE') {
+      let worstBend = 0
+      for (let x = -300; x <= 300; x += 5) {
+        const f = dx => field.at([x + dx, e[1] + 1765])
+        worstBend = Math.max(worstBend, Math.abs(f(-5) - 2 * f(0) + f(5)))
+      }
+      assert.ok(worstBend < 3e-5, `${t}>${s}: the field creases across the fold (${worstBend})`)
+    }
   }
 }
 // Bend bounds (docs/proofs/curves/; bends.mjs, koebe.mjs and tears.mjs
