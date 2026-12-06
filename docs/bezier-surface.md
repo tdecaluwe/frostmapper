@@ -1895,7 +1895,7 @@ the atlas dropped it because of an ulp rounding in `#snapInside()`.
 
 ### 7.12 Derived tears, PEIRCE's inverse, and more bounded pairs, against 49ee9a7
 
-Three changes (`docs/proofs/curves/` §3.1, §9, §10):
+Four changes (`docs/proofs/curves/` §3.1, §9, §10):
 
 - **The tears are derived.** Triptychial's are the equator and its image under the rotation,
   between −45° and 45° (not −60°). The bound's disk grows (R from 1.82a to 2.26a on the
@@ -1904,45 +1904,61 @@ Three changes (`docs/proofs/curves/` §3.1, §9, §10):
   `locate()` failures because `horizontalInverse()` took acos of a value near 1 and lost half
   its digits there. It now uses sin²φ = cos²m·cos²n and half-angle forms. The worst round trip
   falls from 5.5e−7 K to 6.9e−14 K. Triptychial and 3857>PEIRCE@source use the same inverse.
+- **Stencils keep to one side of the fold** (8). PEIRCE's and Triptychial's forward maps jump
+  by 0.5 m across the (rotated) equator. A stencil point on the other side of it from the
+  stencil's centre now reads as outside, and `areaScale()` takes one-sided quadrants, shrinking
+  them by their own bend until they fit (option `cut`).
 - **More pairs carry a bound,** and the certified march ends chords at breaks (3.14), so the
   image of a rectangle certifies with one bound per side.
 
 **The 70 digest cases** (20,000 seeded points):
 
-- 66 are identical to 49ee9a7 in digest, evaluations and value dump.
-- Total evaluations: 8,715,669 → 8,436,557 (−3.2 %).
+- 65 are identical to 49ee9a7 in digest, evaluations and value dump.
+- Total evaluations: 8,715,669 → 8,425,550 (−3.3 %).
 - No case gains an over, a lost or a spurious point, or a larger max error.
 
 | Case | Evaluations | Unresolved (area) | Noisy | Max error | Over / lost / spurious | Recovered paths | Path error max (over .005) |
 |---|---|---|---|---|---|---|---|
-| trip:target | 47,623 → 55,123 | 165 → 218 (760,405 → 108) | 144 → 0 | .0021 → .0021 | 0 / 0 / 0 | 196 → 209 | .00417 → .00504 (0 → 2) |
-| PEIRCE>3857 | 53,208 → 57,626 | 198 → 135 (216,497 → 63) | 173 → 0 | .0014 → .0014 | 0 / 0 / 0 | 276 → 294 | .00532 → .00532 (1 → 1) |
-| PEIRCE>ground | 30,374 → 34,792 | 198 → 135 (215,047 → 63) | 173 → 0 | .0013 → .0013 | 0 / 0 / 0 | 250 → 267 | .005 → .005 (0 → 0) |
+| trip:target | 47,623 → 48,015 | 165 → 101 (760,405 → 45) | 144 → 0 | .0021 → .0014 | 0 / 0 / 0 | 196 → 212 | .00417 → .00506 (0 → 3) |
+| trip:source | 54,374 → 54,963 | 97 → 104 (54,726 → 58,162) | 0 → 0 | .00077 → .00077 | 0 / 0 / 0 | 210 → 204 | .403 → .00498 (5 → 0) |
+| PEIRCE>3857 | 53,208 → 55,449 | 198 → 107 (216,497 → 49) | 173 → 0 | .0014 → .0014 | 0 / 0 / 0 | 276 → 296 | .00532 → .00503 (1 → 1) |
+| PEIRCE>ground | 30,374 → 32,481 | 198 → 107 (215,047 → 48) | 173 → 0 | .0013 → .0012 | 0 / 0 / 0 | 250 → 268 | .005 → .005 (0 → 0) |
 | 3857>PEIRCE@source | 347,757 → 52,309 | 9,460 → 144 | 6,535 → 0 | .0016 → .0016 | 0 / 455 → 0 / 0 | 266 → 297 | .00993 → .00529 (11 → 1) |
 
 How to read the table:
 
-- **The three target cases cost more because they now cover more.** At 49ee9a7 the field
-  itself read null near the singular points (on Triptychial target, 52,326 of 160,000 points
-  of a 24 m grid around them): the lost digits made `locate()` reject them. Those regions were
-  unresolved or noise-limited leaves; now they are defined and fitted. With the inverse fix
-  alone, the evaluations change the same way.
+- **The target cases cover more.** At 49ee9a7 the field itself read null near the singular
+  points (on Triptychial target, 52,326 of 160,000 points of a 24 m grid around them): the
+  lost digits made `locate()` reject them. Those regions were unresolved or noise-limited
+  leaves; now they are defined and fitted. With the inverse fix alone the target cases took
+  55,123, 57,626 and 34,792 evaluations; the one-sided stencils, smooth across the fold, bring
+  them down to the figures above.
 - **3857>PEIRCE@source** evaluates the same inverse in its stencils. Its noise came from the
-  lost digits, and goes away with them.
+  lost digits, and goes away with them. (Its stencils map into 3857, which has no fold.)
+- **trip:source** changes with the fold only: its stencils crossed it too. Five recovered
+  paths there missed their level by .022 to .40, each at its end, within 1e−7 of the width of
+  a singular point, where the field's stencils crossed the fold; now none misses by .005. Six fewer paths are
+  recovered and 7 more leaves are unresolved (3,400 more units of area).
 - **The recovered-path errors** are the extracted contours against the field. On trip:target
-  the two paths over .005 (.00504 and .00501, at level −11.25) end at the polar singular
-  points, in the region the field newly defines. On PEIRCE>3857 the one path over .005 is
-  unchanged.
+  three paths miss by just over .005 (.00503, .00504 and .00506, levels −11.75 and −11.25),
+  each next to its end on the extent's edge, 3.7 km from a polar singular point. The surface
+  is within 2e−4 of the field at those points: the miss is ContourAtlas's fit of the surface's
+  contour (its acceptance is .01), 13 m of position where the field changes by 3.9e−4 per
+  metre. With the inverse fix alone there were two (.00504 and .00501, at the same places).
+  At 49ee9a7 the field was null there.
 
 **The 200,000-point checks** (target mode, against 49ee9a7):
 
-| Pair | Evaluations | Curve | Curve points | Band certified (grid units) | Band measured, max (of the width) | Over / lost / spurious |
-|---|---|---|---|---|---|---|
-| trip:target | 47,623 → 55,123 | certified | 9,494 → 8,984 | .81 → .93 | 3.0e−8 → 3.2e−8 | 0 / 0 / 0 |
-| PEIRCE>3857 | 53,208 → 57,626 | certified | 6,986 → 6,986 | .81 → .81 | 4.2e−8 → 4.2e−8 | 0 / 0 / 0 |
-| 3031>3857 | 9,261 → 8,946 | uncertified → certified | 278,530 → 111,963 | – → .81 | 1.8e−8 → 3.5e−7 | 0 / 0 / 0 |
-| 3857>3031 | 3,102 → 3,140 | uncertified → certified | 23,297 → 10,844 | – → .81 | 1.1e−8 → 7.9e−8 | 0 / 0 / 0 |
-| 3857>3035 | 1,526 → 1,613 | uncertified → certified | 14,083 → 29,838 | – → .81 | 3.1e−8 → 2.1e−8 | 0 / 0 / 3 → 3 |
+| Pair | Evaluations | Curve | Curve points | Band certified (grid units) | Band measured, max (of the width) | Max error | Over / lost / spurious |
+|---|---|---|---|---|---|---|---|
+| trip:target | 47,623 → 48,015 | certified | 9,494 → 8,984 | .81 → .93 | 3.0e−8 → 3.2e−8 | .0021 → .0014 | 0 / 0 / 0 |
+| PEIRCE>3857 | 53,208 → 55,449 | certified | 6,986 → 6,986 | .81 → .81 | 4.2e−8 → 4.2e−8 | .0014 → .0014 | 0 / 0 / 0 |
+| PEIRCE>ground | 30,374 → 32,481 | – | – | – | – | .0014 → .0014 | 0 / 0 / 0 |
+| 3031>3857 | 9,261 → 8,946 | uncertified → certified | 278,530 → 111,963 | – → .81 | 1.8e−8 → 3.5e−7 | 6.2e−4 → 6.2e−4 | 0 / 0 / 0 |
+| 3857>3031 | 3,102 → 3,140 | uncertified → certified | 23,297 → 10,844 | – → .81 | 1.1e−8 → 7.9e−8 | 2.4e−6 → 2.4e−6 | 0 / 0 / 0 |
+| 3857>3035 | 1,526 → 1,613 | uncertified → certified | 14,083 → 29,838 | – → .81 | 3.1e−8 → 2.1e−8 | 5.2e−5 → 5.2e−5 | 0 / 0 / 3 → 3 |
+
+3035>3857, 3031>ground and 3857>ground are unchanged.
 
 - **The measured band on 3031>3857 grows** from 1.8e−8 to 3.5e−7 of the width (3.4 m): the
   uncertified sampling had placed 16,385 vertices, the certified march places 4,740, each
@@ -1952,29 +1968,36 @@ How to read the table:
 **Dense corner scan** (points in boxes of 2e−3, 2e−4 and 2e−5 of the width around each
 singular point; lost = field defined, surface null):
 
-| Case | Box 2e−3: defined, lost | Box 2e−4: defined, lost, over | Box 2e−5: defined, lost |
+| Case | Box 2e−3: defined, lost | Box 2e−4: defined, lost, over (max error) | Box 2e−5: defined, lost |
 |---|---|---|---|
-| trip:target | 45,892 → 45,904, 1,959 → 52 | 42,448 → 45,904, 42,398 → 3,589, 0 → 0 | 8,440 → 45,904, all lost |
-| PEIRCE>3857, PEIRCE>ground | 46,044 → 46,056, 1,605 → 50 | 42,596 → 46,056, 42,596 → 3,050, **0 → 1** | 7,320 → 46,056, all lost |
+| trip:target | 45,892 → 45,900, 1,959 → 28 | 42,448 → 45,900, 42,398 → 2,109, 0 → 0 (.00014 → .0012) | 8,440 → 45,900, all lost |
+| PEIRCE>3857, PEIRCE>ground | 46,044 → 46,050, 1,605 → 36 | 42,596 → 46,050, 42,596 → 2,593, 0 → 0 (– → .0012) | 7,320 → 46,050, all lost |
 
-- The field is now defined at every scanned point (at 49ee9a7 it was null on most of the inner
-  boxes). The innermost box is all unresolved, as below the resolution.
-- **One new over on the PEIRCE pairs**: 0.00317 (1.06 τ), 126 m and 1,765 m from the (0, −K)
-  singular point. At 49ee9a7 the field read null there. The field's own stencil has a crease
-  there, at |x| ≈ 42 m, where its point lies 6 mm from the equator. The surface follows the
-  field it is given; the crease is the field's.
+- The field is now defined at every scanned point but the 4 to 6 within 10 m of a singular
+  point (at 49ee9a7 it was null on most of the inner boxes). The innermost box is all
+  unresolved, as below the resolution.
+- With the inverse fix alone, PEIRCE had one point over (0.00317 = 1.06 τ, 126 m and 1,765 m
+  from (0, −K)): the field's stencils crossed the fold there, at |x| < 42 m, and creased it by
+  4e−3. With the one-sided stencils the crease is gone (`tests/geo/distortion_field_node.mjs`
+  checks the second differences across it) and so is the over.
 
 **The contour atlas** (`tests/fixtures/contour_atlas_digests.json`): only the
-`FROST:TRIPTYCHIAL>EPSG:3857` digests change. Per stage against 49ee9a7:
+`FROST:TRIPTYCHIAL>EPSG:3857` digests change. Per stage against 49ee9a7 (the atlas has 4 steps
+per unit; levels are step/4):
 
-- Every one of the 178, 187 and 188 old paths (coarse, medium, fine) has a counterpart at the
-  same level, within 2.0e−4 of the width (control polygons) and with end points within 1e−8.
-  The ones that moved by more than 1e−5 lie near the singular points, except two level −3
-  paths that reach 0.117 from one and moved by 3.9e−5.
-- 33, 25 and 24 new paths, at levels −47 to −38, all within 3.2e−4 of a singular point: the
-  region now defined.
+- Each of the 178, 187 and 188 old paths (coarse, medium, fine) has a counterpart at the same
+  step (distances between control polygons, in fractions of the width). Those that moved by
+  more than 1e−4 lie within 3.3e−4 of a singular point, except:
+  - two step −1 (level −0.25) paths, near (0.016, 0.006) and (0.5, 0.248) of the extent,
+    which moved by up to 0.062, 0.021 and 0.0059 in the three stages. The field is nearly flat
+    there; in the final stage both old and new paths lie within 2.2e−4 of their level on the
+    field (new: within 1.6e−4).
+  - two step −2 paths (0.0014, coarse), two step −4 (2.2e−4, medium) and two step −8
+    (1.2e−4, fine).
+- 33, 25 and 24 new paths, at steps −47 to −38 (levels −11.75 to −9.5), all within 3.2e−4 of a
+  singular point: the region now defined.
 - Unresolved components 44, 76 and 106 → 1, 1 and 1; omitted components 31 → 0 in the final
-  stage; max sampled error .0090 → .0040.
+  stage; max sampled error in the final stage .0090 → .0038.
 
 ## 8. Known limits
 
@@ -2061,14 +2084,28 @@ singular point; lost = field defined, surface null):
     null on slivers along the folded edge: `locate()` rejected points whose inverse was 5 m off
     or on the wrong sheet. The cause was PEIRCE's inverse, which lost half its digits there
     (`docs/proofs/curves/` §9). It is exact now, and the field is defined at every point of the
-    dense corner scan (7.12).
-  - **A crease in the field near PEIRCE's singular points.** Now that the field is defined
-    there, the dense scan finds one point over τ (1.06 τ, 126 m and 1,765 m from (0, −K)) on
-    PEIRCE>3857 and PEIRCE>ground. The field's stencil has a crease at |x| ≈ 42 m there,
-    where its point lies 6 mm from the equator, the fold. At 49ee9a7 the field was null there.
-    A stencil that does not straddle the fold would remove it; that is a `DistortionField`
-    change left open. On trip:target two recovered contours at the polar singular points
-    exceed .005 against the field (.00504, .00501), in the same newly defined region.
+    dense corner scan beyond 10 m of a singular point (7.12).
+  - **Fixed: a crease in the field along PEIRCE's and Triptychial's fold.** PEIRCE draws the
+    southern hemisphere as the northern one mirrored about x = 0, and PROJ's polynomial puts
+    the equator at K(1 + 2.1e−8), so the two sides' images of the equator lie 0.5 m apart. A
+    stencil across the equator took that jump into its differences: up to 4e−3 in the field
+    near the singular points, where it made one dense-scan point over τ once the field was
+    defined there, and recovered paths up to .40 off at Triptychial source's singular points.
+    The stencils now keep to their centre's side of the fold (`#fold()`, 7.12). The
+    projection is left as PROJ has it: `tests/projections.html` holds it to PROJ within 2 cm,
+    and scaling the polynomial to K (continuous, but 0.25 m from PROJ) fails that.
+    - Within about 10 m of a singular point the source point lies within 1e−6 m of the fold,
+      nearer than a one-sided stencil resolves, and the field reads null there (below any
+      build's resolution: the innermost box of the corner scan is unresolved either way).
+    - The field costs more per evaluation: one transform to lon/lat per stencil point, for
+      these two targets only (5.2 → 7.8 µs on PEIRCE>3857, 7.9 → 12.0 µs on Triptychial
+      target, single runs). Build times stay within the noise of two runs each, as fewer
+      evaluations are needed.
+  - **Recovered contours at Triptychial's singular points.** On trip:target three recovered
+    paths miss their level by just over .005 (.00503 to .00506), all at path ends on the
+    extent's edge 3.7 km from a polar singular point. The surface is within 2e−4 of the field
+    there; the miss is ContourAtlas's own fit (its acceptance is .01), a 13 m position error
+    where the field's gradient is 3.9e−4 per metre. At 49ee9a7 the field was null there.
   - **Black-box fields get nothing.** A field without `boundary()` is cut by the mesh as before.
     A tracer that follows an unknown boundary from the mesh's cuts is future work. It was
     prototyped, but its band is not certified and it needs ragged zones at the singular
