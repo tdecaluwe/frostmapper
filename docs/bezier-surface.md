@@ -85,6 +85,12 @@ in the builder follows from these two, the field's measured noise and the grid's
     (1.23× geomean, 1.33× in total over 70 cases; 7.10); smooth fields that a coarser start grid
     covers are cheaper (0.2 to 0.3×). Leaves are split in both axes always when K is given, even
     on a field with the anisotropic hint. Without the option the build is unchanged, bit for bit.
+  - **DistortionField proves its own K, on request.** `new DistortionField(target, source,
+    {smoothness: true})` exposes `field.smoothness(box)`: a bound derived from the projections'
+    formulas by interval Taylor arithmetic, not estimated from samples, null at singular points
+    and for pairs it cannot bound (3.13, `docs/proofs/projk/`). The flag is kept in its data
+    (`serialize()`), so a revived field has it too. Without the flag the field has no
+    `smoothness` and its data and every build are unchanged, bit for bit.
 - **Boundary curves (optional).** A field that knows where it stops being defined can say so:
   `field.boundary() → [curve]`. Each curve is part of the edge of the region where `at()` is
   not null, given as `{at(t) → [x, y] | null, t0, t1, closed, inside, bend, breaks}`:
@@ -586,6 +592,41 @@ work, and mixing certified and uncertified leaves is avoided.
   from a coarser lattice, error 0.0283·K·H⁵ from `lag.py`) was prototyped and dropped. Its
   charge on every leaf (35/512·τ) cost more than the samples it saved on most fields (1.73× HEAD
   in total against 1.33× without it).
+- **DistortionField's provable K (`geo/distortion_smoothness.js`, `docs/proofs/projk/`).** With
+  `{smoothness: true}`, a DistortionField bounds its own exact field's 5th partials over a box.
+  - **The method.** Every supported projection's area element has a closed form: latitude-only
+    for 3857, 4326, ground, 3035 and 3031; conformal on the sphere for PEIRCE and Triptychial.
+    Each plane's inverse is analytic: tanh, sin, an ODE in a polynomial of (x, y) for 3035 and
+    3031, and η = e^{−iπ/4}·cn(v, 1/√2) = theta quotients for the Peirce planes.
+    - A Mercator plane against a Peirce projection is harmonic, Re of
+      ½·Σ log(e^{iz/a} − r_k), so K = ½a⁻⁵·Σ|q·A₄(q)|/|1 − q|⁵/ln2 (A₄ Eulerian), bounded over
+      the box's polar sector exactly.
+    - Elsewhere, degree-5 Taylor jets with interval coefficients enclose every Taylor
+      coefficient at every point of a cell: outward rounding, the standard recurrences, the
+      theta series with their tails bounded, and a lattice shift so that |Im z| ≤ π/2.
+    - A box is covered by cached dyadic cells (box/4 to box/8 while the box is coarser than
+      1/64 of the extent, box/1 to box/2 below). Coarse cells are also bounded through their
+      children.
+    - Singular points (Peirce's four, the poles of 3857 and 4326, the LAEA antipode), and the
+      3857 source's |ψ| > π in target coordinates, give null.
+  - **Coverage.** All 12 projection cases of the 70. Unsupported definitions and pairs give
+    null, so the build is as without K (`docs/proofs/projk/` 6).
+  - **Sound and tight.** No sampled 5th difference quotient of an independent formula exceeds K:
+    the unit test, max ratio 0.93. Against the offline survey, K is 0.02 to 0.5× on the
+    latitude planes and about 2.4× on the Peirce planes (4.2× Triptychial target, geomeans per
+    case).
+  - **Builds** (`docs/proofs/projk/` 8, against 49ee9a7). 0 over in every case and no new over
+    in the 70. The 12 projection cases go from 2.07M to 1.85M evaluations (0.92× geomean).
+    - 3857>PEIRCE@source 0.38×.
+    - 3031>ground 0.29×, 3857>ground 0.63×, 3035>3857@source 0.78×.
+    - The two 3035 planes 2.66×: certified everywhere, they must make K·L⁵ small on every
+      leaf.
+    - The Peirce planes and Triptychial certify almost nothing: the remainder's support reaches
+      a singular point at the depths their leaves are accepted. They move by at most 2.2 %,
+      through the stencil choice.
+  - **Cost.** 0.1 to 3.5 s of K per build, 500 to 11,500 cells: 1 to 56 % of the build's time,
+    the larger shares on the small builds (3031>ground, the 3035 planes), where the cold JIT
+    and the coarse cells' refinement dominate. The 12 builds together: 11.6 s of K in 104 s.
 
 ### 3.14 Supplied boundary curves (`core/boundary_curves.js`, `docs/proofs/curves/`)
 
@@ -723,6 +764,13 @@ assumptions 1 and 2 are no longer assumptions about the field beyond the input:
   stencils are among the functionals the remainder tables cover.
 - **3, 4 and 7 remain:** noise is still A1's, and continuity at the extent's edge is still the
   field's duty, though a finite K on a box covering the edge implies it there.
+- **DistortionField's own K** (`{smoothness: true}`, 3.13) is a theorem about the exact field,
+  given one more assumption: L, that `Math`'s elementary functions are within 4 ulps (V8's are
+  within 1). What `at()` adds to the exact field is the stencil's truncation, PROJ's polynomial
+  approximation of Peirce's elliptic integral and the edge extrapolation (measured p99 2e-6,
+  `docs/proofs/projk/` 7). K does not bound it. It is evaluation error, covered by A1 like any
+  other noise. A K that bounds the exact field but not that error is the right input: the
+  certificate's remainder is the smooth part's, and the noise terms are charged separately.
 
 **With supplied boundary curves (3.14).** These replace the boundary bisection of 3.7 on the
 leaves the curves cross. The rest of the list applies unchanged to those leaves' values; their
@@ -1945,10 +1993,24 @@ the atlas dropped it because of an ulp rounding in `#snapInside()`.
   evaluations over the 70 cases (7.7); on PEIRCE@source most of its first cost was the noise-limit
   mismatch, fixed since (7.8).
 - **The smoothness given (3.13).**
-  - **Projection K is not yet derived from the formulas.** A projection's area-scale field is
-    analytic away from its singular points (K ~ 24·c/d⁵ at distance d from one). 7.10 used an
-    offline survey of 5th differences instead, at about 0.95M evaluations per case, which is an
-    estimate, not a certificate. Until K is derived, a projection build with K is not proved.
+  - **Projection K is now derived, for the supported projections only.** DistortionField
+    proves K from the formulas on request (3.13, `docs/proofs/projk/`) for 3857, 4326, 3031,
+    3035, ground, PEIRCE and Triptychial, in the pairs of `docs/proofs/projk/` 6. That covers
+    all 12 projection cases of the suite. Every other definition, two Peirce-type projections
+    against each other, and target coordinates whose source is a planar projection other than
+    3857 get null: their builds are unchanged by the flag. The 7.10 table still used the
+    survey (an estimate).
+  - **Projection K's limits.**
+    - Its tightness is 0.02 to 0.5 of the survey's on the latitude planes, and about 2.4×
+      (4.2× on Triptychial target) on the Peirce planes, where the theta jets' interval
+      wrapping costs a factor of 2 to 4.
+    - Its cost is not free: interval jets at 10 to 120 µs per cell after warm-up, and several
+      times that within a build (cold JIT, GC); 3.13 has the per-build numbers.
+    - The remainder support (5 leaf sides around a leaf) reaches a singular point on most
+      leaves of the Peirce planes and Triptychial at the depths they are accepted. So those
+      builds certify almost no leaf, as the survey's did. Their evaluations move by the
+      stencil choice alone (3.13).
+    - It bounds the exact field: `at()`'s own error is A1's (4.2).
   - **Certification costs more on most refined fields** (1.33× in total, 7.10). It buys a proof,
     not speed.
   - **One-axis fans are not tabled.** Their Sard remainder tables (2:1 parents, the cheap set,
