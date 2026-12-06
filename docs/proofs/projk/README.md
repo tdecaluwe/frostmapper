@@ -255,31 +255,37 @@ The 12 projection cases of the suite are all covered.
   closed form 12 µs; the 1-D planes 26 to 50 µs; 3031 30 to 40 µs; 3035 65 to 95 µs; the theta
   planes 40 to 120 µs. Within a build the cost is several times that (a cold JIT, GC with the
   builder's heap).
-- **Builds** (the 70-case digest suite, τ = .003, 20,000 seeded points; HEAD = 49ee9a7 without
-  the flag; K mode = with `{smoothness: true}`; the survey K run at this commit for
-  comparison; the stress cases take their formula K in K mode). K's cost is its own timer
+- **Builds** (the 70-case digest suite, τ = .003, 20,000 seeded points; HEAD = 426cb5d (the
+  fold fix) without the flag; K mode = with `{smoothness: true}`; the survey K run at this commit
+  for comparison; the stress cases take their formula K in K mode). K's cost is its own timer
   (`field.smoothnessStats`), inside the build's time. Times are from 2 builds at a time on a
   shared 4-core machine.
 
   | Case | HEAD | survey K | provable K | ratio | certified area | K cells | K ms / build ms |
   |---|---|---|---|---|---|---|---|
-  | trip:source | 54,374 | 54,356 | 54,256 | 1.00 | 0 | 5,044 | 131 / 3,348 |
-  | trip:target | 47,623 | 47,565 | 47,763 | 1.00 | 0 | 6,441 | 1,258 / 5,689 |
-  | 3035>3857 | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 778 / 1,860 |
-  | 3031>ground | 2,313 | 2,313 | 681 | 0.29 | 1.00 | 1,360 | 544 / 969 |
-  | 3857>3035@source | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 1,186 / 2,951 |
-  | 3031>3857@source | 1,480 | 1,480 | 1,480 | 1.00 | 0.44 | 508 | 226 / 864 |
-  | 3857>ground | 3,488 | 5,216 | 2,208 | 0.63 | 1.00 | 508 | 104 / 720 |
-  | 3035>3857@source | 1,363 | 1,366 | 1,063 | 0.78 | 0.11 | 508 | 133 / 462 |
-  | PEIRCE>ground | 30,374 | 30,405 | 30,178 | 0.99 | 0 | 3,810 | 1,787 / 4,781 |
-  | PEIRCE>3857 | 53,208 | 52,342 | 52,032 | 0.98 | 0 | 5,785 | 1,200 / 6,231 |
-  | 3857>PEIRCE@source | 347,757 | 347,807 | 130,535 | 0.38 | 0.003 | 11,456 | 3,479 / 22,110 |
-  | 3031>4326@source | 1,519,945 | 1,520,186 | 1,519,965 | 1.00 | 0 | 513 | 738 / 54,410 |
+  | trip:source | 54,963 | 54,945 | 54,844 | 1.00 | 0 | 5,054 | 104 / 2,700 |
+  | trip:target | 48,015 | 47,990 | 47,922 | 1.00 | 0 | 5,739 | 792 / 3,825 |
+  | 3035>3857 | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 501 / 1,244 |
+  | 3031>ground | 2,313 | 2,313 | 681 | 0.29 | 1.00 | 1,360 | 335 / 525 |
+  | 3857>3035@source | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 540 / 1,416 |
+  | 3031>3857@source | 1,480 | 1,480 | 1,480 | 1.00 | 0.44 | 508 | 70 / 357 |
+  | 3857>ground | 3,488 | 5,216 | 2,208 | 0.63 | 1.00 | 508 | 63 / 468 |
+  | 3035>3857@source | 1,363 | 1,366 | 1,063 | 0.78 | 0.11 | 508 | 52 / 255 |
+  | PEIRCE>ground | 32,481 | 32,491 | 32,496 | 1.00 | 0 | 3,693 | 878 / 2,593 |
+  | PEIRCE>3857 | 55,449 | 54,570 | 54,494 | 0.98 | 0 | 5,668 | 710 / 3,653 |
+  | 3857>PEIRCE@source | 52,309 | 52,355 | 57,975 | 1.11 | 0.003 | 6,271 | 696 / 3,498 |
+  | 3031>4326@source | 1,519,945 | 1,520,186 | 1,519,965 | 1.00 | 0 | 513 | 462 / 33,974 |
 
   Over (points > τ): 0 in every projection case, in every mode. Over the 70 cases there are no
-  new overs. HEAD's 4 cases with overs (tiny ×3, spike .001) become 1 (spike .001, 2 → 2), as
-  in 7.10. The 12 projection cases: geomean 0.922×, 2.07M → 1.85M evaluations in total. The
-  survey K run gives 1.033× and 2.07M. Lost points (the field defined, the surface null) are
-  unchanged except on 3857>PEIRCE@source, 455 → 473, at the singular corners. Its contour paths
-  more than .005 off the true field drop from 11 to 3. The certified area is the fraction of accepted leaf area
-  whose last decision ran in certified mode (K known on its support, no chord).
+  new overs. The 58 stress cases are identical at 49ee9a7 and 426cb5d, so their K-mode run is
+  the 49ee9a7 one: HEAD's 4 cases with overs (tiny ×3, spike .001) become 1 (spike .001,
+  2 → 2), as in 7.10. The 12 projection cases go from 1.776M to 1.786M evaluations (geomean
+  1.009×). The survey K run gives 1.033× and 1.778M. Lost points (the field defined, the
+  surface null) and the recovered contours' errors are unchanged in every case. The only
+  exception is 3857>PEIRCE@source, whose worst path is .00530 against .00529.
+  - Before the fold fix (against 49ee9a7), 3857>PEIRCE@source went from 347,757 to 130,535
+    (0.38×). Most of that gain was the stencils reading across PEIRCE's fold, which 426cb5d
+    fixes for every build. On the fixed field, K costs it 1.11×: its leaves near the folded
+    corners take the provable stencil choice.
+  - The certified area is the fraction of accepted leaf area whose last decision ran in
+    certified mode (K known on its support, no chord).

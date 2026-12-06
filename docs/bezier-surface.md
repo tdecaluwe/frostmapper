@@ -619,18 +619,19 @@ work, and mixing certified and uncertified leaves is avoided.
     the unit test, max ratio 0.93. Against the offline survey, K is 0.02 to 0.5× on the
     latitude planes and about 2.4× on the Peirce planes (4.2× Triptychial target, geomeans per
     case).
-  - **Builds** (`docs/proofs/projk/` 8, against 49ee9a7). 0 over in every case and no new over
-    in the 70. The 12 projection cases go from 2.07M to 1.85M evaluations (0.92× geomean).
-    - 3857>PEIRCE@source 0.38×.
+  - **Builds** (`docs/proofs/projk/` 8, against 426cb5d). 0 over in every case and no new over
+    in the 70. The 12 projection cases go from 1.776M to 1.786M evaluations (1.009× geomean).
     - 3031>ground 0.29×, 3857>ground 0.63×, 3035>3857@source 0.78×.
     - The two 3035 planes 2.66×: certified everywhere, they must make K·L⁵ small on every
       leaf.
     - The Peirce planes and Triptychial certify almost nothing: the remainder's support reaches
-      a singular point at the depths their leaves are accepted. They move by at most 2.2 %,
-      through the stencil choice.
-  - **Cost.** 0.1 to 3.5 s of K per build, 500 to 11,500 cells: 1 to 56 % of the build's time,
+      a singular point at the depths their leaves are accepted. They move by the stencil choice
+      alone: within 2 %, except 3857>PEIRCE@source at 1.11×. Against 49ee9a7, before the fold
+      fix, that case was 0.38×. Most of that gain was the stencils reading across the fold,
+      which 426cb5d fixes for every build.
+  - **Cost.** 0.05 to 0.9 s of K per build, 500 to 6,300 cells: 1 to 64 % of the build's time,
     the larger shares on the small builds (3031>ground, the 3035 planes), where the cold JIT
-    and the coarse cells' refinement dominate. The 12 builds together: 11.6 s of K in 104 s.
+    and the coarse cells' refinement dominate. The 12 builds together: 5.2 s of K in 54.5 s.
 
 ### 3.14 Supplied boundary curves (`core/boundary_curves.js`, `docs/proofs/curves/`)
 
