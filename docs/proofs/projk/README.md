@@ -285,20 +285,29 @@ The 12 projection cases of the suite are all covered.
   (`field.smoothnessStats`), inside the build's time. Times are from 2 builds at a time on a
   shared 4-core machine.
 
-  | Case | HEAD | survey K | provable K | ratio | certified area | K cells | K ms / build ms |
-  |---|---|---|---|---|---|---|---|
-  | trip:source | 54,963 | 54,945 | 54,844 | 1.00 | 0 | 5,054 | 104 / 2,700 |
-  | trip:target | 48,015 | 47,990 | 47,922 | 1.00 | 0 | 5,739 | 792 / 3,825 |
-  | 3035>3857 | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 501 / 1,244 |
-  | 3031>ground | 2,313 | 2,313 | 681 | 0.29 | 1.00 | 1,360 | 335 / 525 |
-  | 3857>3035@source | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 540 / 1,416 |
-  | 3031>3857@source | 1,480 | 1,480 | 1,480 | 1.00 | 0.44 | 508 | 70 / 357 |
-  | 3857>ground | 3,488 | 5,216 | 2,208 | 0.63 | 1.00 | 508 | 63 / 468 |
-  | 3035>3857@source | 1,363 | 1,366 | 1,190 | 0.87 | 0.09 | 508 | 53 / 400 |
-  | PEIRCE>ground | 32,481 | 32,491 | 32,496 | 1.00 | 0 | 3,693 | 878 / 2,593 |
-  | PEIRCE>3857 | 55,449 | 54,570 | 54,494 | 0.98 | 0 | 5,668 | 710 / 3,653 |
-  | 3857>PEIRCE@source | 52,309 | 52,355 | 57,975 | 1.11 | 0.003 | 6,271 | 696 / 3,498 |
-  | 3031>4326@source | 1,519,945 | 1,520,186 | 1,519,965 | 1.00 | 0 | 482 | 563 / 34,871 |
+  | Case | HEAD | survey K | provable K | ratio | certified area | K cells | K ms / build ms | provable K, k-clip | certified leaves, k-clip |
+  |---|---|---|---|---|---|---|---|---|---|
+  | trip:source | 54,963 | 54,945 | 54,844 | 1.00 | 0 | 5,054 | 104 / 2,700 | 55,215 | 14 / 2,905 |
+  | trip:target | 48,015 | 47,990 | 47,922 | 1.00 | 0 | 5,739 | 792 / 3,825 | 47,922 | 77 / 2,191 |
+  | 3035>3857 | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 501 / 1,244 | 6,222 | 688 / 688 |
+  | 3031>ground | 2,313 | 2,313 | 681 | 0.29 | 1.00 | 1,360 | 335 / 525 | 681 | 64 / 64 |
+  | 3857>3035@source | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 540 / 1,416 | 6,222 | 688 / 688 |
+  | 3031>3857@source | 1,480 | 1,480 | 1,480 | 1.00 | 0.44 | 508 | 70 / 357 | 1,480 | 112 / 256 |
+  | 3857>ground | 3,488 | 5,216 | 2,208 | 0.63 | 1.00 | 508 | 63 / 468 | 2,208 | 256 / 256 |
+  | 3035>3857@source | 1,363 | 1,366 | 1,190 | 0.87 | 0.09 | 508 | 53 / 400 | 1,190 | 23 / 259 |
+  | PEIRCE>ground | 32,481 | 32,491 | 32,496 | 1.00 | 0 | 3,693 | 878 / 2,593 | 32,496 | 0 / 1,672 |
+  | PEIRCE>3857 | 55,449 | 54,570 | 54,494 | 0.98 | 0 | 5,668 | 710 / 3,653 | 54,494 | 141 / 2,407 |
+  | 3857>PEIRCE@source | 52,309 | 52,355 | 57,975 | 1.11 | 0.003 | 6,271 | 696 / 3,498 | 58,012 | 594 / 3,394 |
+  | 3031>4326@source | 1,519,945 | 1,520,186 | 1,519,965 | 1.00 | 0 | 482 | 563 / 34,871 | 1,520,130 | 0 / 98,443 |
+
+  The last two columns are after the clipped-leaf certificate and the retaken SARD_DELTA (branch
+  k-clip; bezier-surface 3.13 and 7.13). Certified leaves = `stats.certified` over all accepted
+  leaves. The certified area is unchanged in every case. Evaluations change in 3 cases:
+  trip:source (1.007×), and 3857>PEIRCE@source and 3031>4326@source (within 0.1 %). The total is
+  1,786,272, geomean 1.0195× against HEAD (1.0189× before). Over stays 0 and lost is unchanged.
+  Few clipped leaves are certified: trip:source certifies 15 clipped decisions (55 exact cuts).
+  In trip:target and PEIRCE>3857 the curve leaves stay unknown (199 and 340), because the
+  provable K is null past the 3857 edge (|ψ| > π). The other cases have no clipped leaves.
 
   Over (points > τ): 0 in every projection case, in every mode. Over the 70 cases there are no
   new overs. The 58 stress cases are identical at 49ee9a7 and 426cb5d, so their K-mode run is
