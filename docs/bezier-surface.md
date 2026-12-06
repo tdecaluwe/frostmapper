@@ -542,8 +542,9 @@ both axes and the tree is the quadtree of e408526, bit for bit.
 ### 3.13 Certified mode: the smoothness given (`core/smoothness.js`, `docs/proofs/smooth/`)
 
 With `smoothness` (section 1), a leaf whose support has a known K and which no chord crosses
-(neither its own nor its parent's) is decided in *certified mode*. Every other leaf is decided as
-above. One-axis splits are off in a build with K (whatever the field's hint): their fans (2:1
+(neither its own nor its parent's) is decided in *certified mode*. A leaf a chord crosses (its
+own, its parent's, or a supplied curve's, with no jump) is certified on its clipped bound with
+the remainder added (*clipped under K*, below). Every other leaf is decided as above. One-axis splits are off in a build with K (whatever the field's hint): their fans (2:1
 parents, the cheap set, the 24 points) are not in the remainder tables below, which are future
 work, and mixing certified and uncertified leaves is avoided.
 
@@ -552,8 +553,12 @@ work, and mixing certified and uncertified leaves is avoided.
   longer one, were it not square). Every check the builder reads is a linear functional l_j of
   the field that is exact on quartics. Writing f = T4 + R about the leaf's centre,
   |l_j(R)| ≤ δ_j·r (Sard's kernel theorem, 5.9), with
-  `SARD_DELTA` = δ_S .0548 (a surplus row), δ_R .0021 (residual), δ_SP .0031 (spokes), δ_M .0031
-  (measured rows) and δ_T .0031 (the true error's remainder).
+  `SARD_DELTA` = δ_S .0548 (a surplus row), δ_R .0024 (residual), δ_SP .0038 (spokes), δ_M .0038
+  (measured rows) and δ_T .0038 (the true error's remainder). They are taken at the leaf's centre,
+  the less of the two expansion orders (`docs/proofs/k_clip/sard_fixed.py`). T4 is one quartic
+  for all the leaf's functionals, so a bound about another centre is of another remainder.
+  The first tables took the least over three centres per functional (R .0021, the others
+  .0031), which mixed remainders.
 - **The leaf's tolerance.** τ_L = τ − (D + δ_T)·r, D = max(1.8·rate·δ_S, δ_R, 1.25·δ_SP, 5.3·δ_M),
   each margin being the one its test applies (PRED_MARGIN at the leaf's rate, residual 1,
   SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on measured rows; a rate not compared counts as 1).
@@ -582,6 +587,40 @@ work, and mixing certified and uncertified leaves is avoided.
   contradict K.
 - **Noise** is handled as before (A1, A3), against τ: the noise verdicts, `rough()` and the
   noise-limited tests do not use τ_L.
+- **Clipped under K** (`clippedBound()` with `kc`, `docs/proofs/k_clip/clipped.py`). The
+  clipped bound (3.6) writes the error on each piece as c·q, q the quartic part, from rows
+  |A_i·q| ≤ b_i. Under K that is exact, with no leading order:
+  - **The data.** Every piece's data must be exact on quartics: its corners' values, their
+    gradients from stencils (a vertex's own, or a cut point's recorded one-sided ones), and the
+    interior value. A forward difference, a copied corner, data `steady()` changed, or an
+    undefined interior value leaves the leaf uncertified (decided as without K). A clipped
+    piece whose interior point is undefined (beyond a concave boundary) tries (1/3, 1/3, 1/3),
+    (1/4, 1/2, 1/4) and (1/4, 1/4, 1/2) next; any interior point keeps it exact on cubics.
+  - **Cut points.** Where K is known within a quarter of the cell's size around a bisected
+    cut point, its gradient comes from the 4th-order stencils of a curve cut (3.14, item 3)
+    instead of a forward difference (`stats.exactCuts`; `exactCutsForward` where none fits).
+  - **The rows.** With f = T4 + R about the leaf's centre, each row is
+    l_i(f) = f(x_i) − P(f)(x_i) = A_i·q + l_i(R). Its piece's patch is Σ_j card_j·d_j(f), so
+    l_i(R) is a weighted sum of R at x_i and at every node of the piece's data, and
+    |l_i(R)| ≤ ε_i·K·L⁵, ε_i from Sard's kernels at run time (`sardBound()`: each kernel's L¹
+    norm bounded through its Bernstein coefficients, an upper bound, within 0.3 % of the
+    quadrature, `bernstein_sard.py`). The row's bound becomes b_i + ε_i·K·L⁵. A row through a
+    parent piece whose data is not exact is dropped.
+  - **The parts.** On a piece or a slab T the error is c·q + R − Σ_j card_j·d_j(R), so it is
+    within the certificate's bound on c·q plus ε_T·K·L⁵, where
+    ε_T = max over T's corners |x − c|₁⁵/120 + max_m Σ_j ε_j·|b_jm(T)|. Here b_jm(T) are
+    card_j's degree-4 Bernstein coefficients on T and ε_j the data functional's Sard bound.
+  - **K** is taken over the box of every node the leaf's functionals read and the leaf itself.
+    Where that is unknown, over the leaf's own pieces' nodes only, without the parent's rows.
+  - **Acceptance.** The leaf is accepted when the bound, with (1 + N)·B for noise, is within τ
+    (not τ_L: the remainder is in the bound). Rule E and the look-ahead veto do not apply. Every
+    acceptance is counted: `stats.accepted`, `certified`, `clipCertified`, and `clipUncertified`
+    (`clipInexact`, `clipUnknown`: why). A clipped leaf with no piece claims no value and
+    counts as certified.
+  - **Across the domain's boundary**, K bounds the 5th derivatives of a smooth extension of
+    the field (the formula continued past the curve). A clipped leaf's box crosses the
+    boundary, and Sard's lines from the leaf's centre (x, then y) may leave the domain. A K
+    that reads null on boxes crossing the boundary leaves those leaves uncertified.
 - **Not included.** A lattice reconstruction (values derived by tensor quartic interpolation
   from a coarser lattice, error 0.0283·K·H⁵ from `lag.py`) was prototyped and dropped. Its
   charge on every leaf (35/512·τ) cost more than the samples it saved on most fields (1.73× HEAD
@@ -638,8 +677,9 @@ evaluations (7.11). With `field.boundary()` (section 1):
    - **Triangles with no piece.** The leaf fails when the polyline enters such a triangle
      deeper than half a unit (`curveCoverageFails`). It also fails when a boundary piece's
      data point is undefined (`curveInteriorFails`).
-   - Under the smoothness given (3.13), curve leaves are not certified by K: they take the
-     clipped-bound path above, as chord leaves do.
+   - Under the smoothness given (3.13), a curve leaf is certified by K on the same bound, its
+     slabs included, where its pieces' data are exact on quartics and K is known on its box
+     (*clipped under K*). Curve cuts already take quartic-exact stencils.
 5. **Query.** `at()` on a curve leaf first decides the side, then takes the piece holding the
    point, or else the slab triangle beyond a chord.
    - **The side.** It is read at the nearest point of the polyline's parts in the leaf: the
@@ -710,23 +750,27 @@ The configurations enumerated have side splits at 1/2 and at quarters; eighths w
    A generic builder check was measured and rejected: with the field fix reverted it caught the
    PEIRCE@source over, but added about 136–272 evaluations to every build and 3–4× on PEIRCE@source.
 
-**With the smoothness given (3.13).** On every leaf where K is known and no chord crosses,
-assumptions 1 and 2 are no longer assumptions about the field beyond the input:
+**With the smoothness given (3.13).** On every leaf where K is known and no chord crosses, and on
+every clipped leaf certified under K (its pieces' data exact on quartics), assumptions 1 and 2
+are no longer assumptions about the field beyond the input:
 
 - **1 becomes a consequence.** A feature between the start grid's samples is part of the
   remainder R, which K bounds on every leaf, start cells included. A field that hides a bump
   there has a K at least as large as the bump requires, and that K forces the leaves small
   enough to see it (`tiny`: 0 over at every τ, 7.10).
 - **2 is the input**, applied with the certified constants rather than to leading order: the
-  0.07·η term becomes (D + δ_T)·K·L⁵, taken off each leaf's tolerance.
+  0.07·η term becomes (D + δ_T)·K·L⁵, taken off each leaf's tolerance (on a clipped leaf,
+  ε_i·K·L⁵ added to each row's bound and ε_T·K·L⁵ to each part's, 3.13).
 - **5 (rule E) is not used**, and **6 (gradient budget)** is inside the certificate: the
-  stencils are among the functionals the remainder tables cover.
+  stencils are among the functionals the remainder tables (and a clipped leaf's run-time
+  bounds) cover.
 - **3, 4 and 7 remain:** noise is still A1's, and continuity at the extent's edge is still the
   field's duty, though a finite K on a box covering the edge implies it there.
 
 **With supplied boundary curves (3.14).** These replace the boundary bisection of 3.7 on the
 leaves the curves cross. The rest of the list applies unchanged to those leaves' values; their
-pieces and slabs are bounded like any clipped leaf (3.6, assumptions 2, 4 and 6), and never by K.
+pieces and slabs are bounded like any clipped leaf (3.6, assumptions 2, 4 and 6), or, under K
+with their data exact on quartics, by K (3.13, clipped under K).
 The proofs are in `docs/proofs/curves/`, and its section 8 lists every item.
 
 8. **The curves are the domain's boundary (input).** `at()` is null exactly on the side the
@@ -1261,21 +1305,29 @@ leaf size at which the quartic error reaches τ, and η = K5·h_μ⁵/τ.
    bound. Axis-aligned stretching is available as an opt-in for fields that declare the promise
    (3.12).
 5. **With K given [T], [C].** Let K(box) bound every 5th partial of the field's smooth part on
-   each box the builder asks about (3.13), with noise within A1. Then every leaf of a K build that
-   is accepted where K is known and no chord crosses has error ≤ τ. This holds exactly, not to
-   leading order, and does not need the start-grid prior or rule E's margin.
+   each box the builder asks about (3.13; across the domain's boundary, of a smooth extension),
+   with noise within A1. Then every leaf of a K build that is accepted where K is known and no
+   chord crosses has error ≤ τ, and so does every clipped leaf accepted on its bound under K
+   (`stats.clipCertified`). This holds exactly, not to leading order, and does not need the
+   start-grid prior or rule E's margin.
    *Proof.* Each check is a linear functional l_j exact on quartics, applied at margin m_j against
    τ_L. With f = T4 + R about the leaf's centre, Sard's kernel theorem (expand in x, then in y)
    writes l_j(R) as Σ ∫ H·f₅₀ + Σ_i ∫ G_i·f_{i,5−i}(c_x, ·), so |l_j(R)| ≤ δ_j·K·L⁵, with δ_j
    the kernels' L¹ norms (`sard.py`; the worst over the 171 fan configurations with the stencils
-   c0, c1 and c2, the one-sided ones and the plain fan, `sard_all.out`). So T4 passes every test
+   c0, c1 and c2 and the one-sided o1, o2, at the leaf's centre, `docs/proofs/k_clip/
+   sard_fixed.out`). So T4 passes every test
    at τ_L + D·K·L⁵, D = max_j m_j·δ_j. The tests are homogeneous, so the certified LPs of 4.1
    (κ ≤ 1, quartics) bound T4's error by τ_L + D·K·L⁵. R adds at most δ_T·K·L⁵, which totals τ.
-   The fit acceptance is bounded directly (3.13). ∎
-   The δ_j are within 1.3 to 1.7× of a pure quintic's sup (`delta_q.py`), a lower bound for any
-   constant this argument can use. They are 13 to 18× below the Taylor-L1 bound
-   (`delta_all.py`). Checked on random sine fields, |l(R)| reached at most 0.56 of the bound
-   (`sard_check.py`).
+   The fit acceptance is bounded directly (3.13).
+   On a clipped leaf the rows are l_i(f) = A_i·q + l_i(R) with |l_i(R)| ≤ ε_i·K·L⁵ (Sard's
+   bound of the row's own nodes, computed at run time), so any λ with c = λ·A bounds c·q by
+   Σ|λ_i|·(b_i + ε_i·K·L⁵); the error on a part T is c·q + R − Σ_j card_j·d_j(R), within that
+   plus ε_T·K·L⁵ (3.13). Checked end to end on 12 chords of a leaf with quintic and sextic
+   fields: the true error reaches at most 0.963 of the bound (`docs/proofs/k_clip/clipped.py`). ∎
+   The δ_j are within 1.3 to 2.9× of a pure quintic's sup (`delta_q.py`), a lower bound for any
+   constant this argument can use, and far below the Taylor-L1 bound (`delta_all.py`). Checked
+   on random sine fields, |l(R)| reached at most 0.56 of the bound (`sard_check.py`; the
+   three-centre bounds it was run against are smaller than these).
    *Cost.* A certified leaf needs (D + δ_T)·K·L⁵ < τ, so a K build has at least about
    ∫(K/τ)^(2/5) leaves, whatever its tests show. This floor, not the constants, sets its cost:
    with the quintic lower bound in place of SARD_DELTA, the prototype's evaluations fell by 0.5 %
@@ -1290,7 +1342,7 @@ leaf size at which the quartic error reaches τ, and η = K5·h_μ⁵/τ.
    - the surface's domain is within `band` ≤ a quarter resolution unit of the true one;
    - every point at() keeps is covered by a piece or a slab of its leaf;
    - values there are as certified as any clipped leaf's (3.6): to leading order, under K5
-     and A3, and not by K, since curve leaves are outside 5's scope.
+     and A3; or, with K given and the leaf's data exact on quartics, exactly, by 5.
    This changes what the theorem counts on such leaves: the boundary costs about one curve
    evaluation per chord of the certified march, and no mesh refinement along it. Without a bound, the geometry is not certified (5.10), and only the value
    statement holds, on the uncertified polyline.
@@ -1378,7 +1430,7 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | field test | mixed, 16 × curvature ≤ τ/1.8; chain 16, then 4 | A | Untrusted rate: 1-D up to a linear term; ×16 from the quarters' step h/8 to h/2. |
 | maxNodes | 2^26 | R | CapacityError discards the build. |
 | STRIDE, RECORD, PLAIN, WHOLE | 16, 13, 29, 255 | S | Record and format layout. |
-| SARD_DELTA (`smoothness.js`) | S .0548, R .0021, SP .0031, M .0031, T .0031 | C | Sard kernel L¹ norms per unit side, worst over 171 configurations × c0–c2, one-sided o1, plain fan o2, rounded up (`docs/proofs/smooth/sard.py`, `sard_all.py`, `sard_all.out`). |
+| SARD_DELTA (`smoothness.js`) | S .0548, R .0024, SP .0038, M .0038, T .0038 | C | Sard kernel L¹ norms per unit side at the leaf's centre, the less of both orders, worst over 171 configurations × c0–c2 and the one-sided o1, o2, rounded up (`docs/proofs/smooth/sard.py`, `docs/proofs/k_clip/sard_fixed.py`, `sard_fixed.out`). |
 | UNREAD | 0.233 | C | The unread-spokes path's LP bound (4.1); spokes are read once it is used up. |
 | certified start depth | shallowest d ≥ 2 with τ_L ≥ τ/2 at rate 1 | D | A start cell keeps half the tolerance (3.13). |
 | FIT_POINTS, FIT_TERMS | 33 points, 15 monomials | S | Values cached around a leaf; total degree ≤ 4. |
@@ -1875,6 +1927,86 @@ is 8e−7 and 1.9e−6, with det J > 0. The tears are found at 0.00 to 0.05° an
 \* 195 before the ContourAtlas snap fix (8). The level-3.25 path along the N hole is real, but
 the atlas dropped it because of an ulp rounding in `#snapInside()`.
 
+### 7.12 Clipped leaves under K (3.13) against 49ee9a7
+
+The 70 digest cases, built with K in three ways: 49ee9a7; the new constants with clipped leaves
+decided as before (`SurfaceBuilder.CLIP_SMOOTH = false`, the SARD_DELTA change alone); and the
+new build. *K* is 7.10's K. *KX* is the same, except that a box crossing the domain's boundary
+reads the K of the field's smooth extension (3.13): holes 9⁵, throws 0, crack and infinity
+243, and the projection survey taken on the source widened to ±89° (the formula continued past
+the 3857 world's edge).
+
+- **Without K** every case is identical to 49ee9a7: digests, evaluations per kind, recovered
+  contours and value dumps.
+- **Overs.** None gained: 2 on spike .001 in every run, as before. lost and spurious are
+  unchanged (22,911 lost points, the same cases). The largest error grew only on holes .003
+  (KX: 1.97e-4 → 2.05e-4) and crack .01, .003 (KX: 4.06e-5 → 4.41e-5), all far within τ.
+
+| Run | Evaluations, total | Geomean | Largest ratio | Accepted leaves certified | Clipped leaves certified / not |
+|---|---|---|---|---|---|
+| K, 49ee9a7 | 11,874,420 | | | – | – |
+| K, new constants only | 12,004,577 | 1.0027 | 1.108 (steep .003) | 991,122 of 1,067,017 (92.9 %) | 0 / – |
+| K, new | 12,007,848 | 1.0075 | 1.159 (gridsing .01) | 991,825 of 1,067,313 (92.9 %) | 162 / 2,928 |
+| KX, 49ee9a7 | 11,865,414 | | | – | – |
+| KX, new constants only | 11,995,571 | 1.0027 | 1.108 (steep .003) | 991,609 of 1,066,420 (93.0 %) | 0 / – |
+| KX, new | 12,009,183 | 1.0207 | 1.433 (holes .01) | 992,961 of 1,066,746 (93.1 %) | 789 / 2,186 |
+
+Every clipped leaf left uncertified is `clipUnknown`: K null on its box. None is `clipInexact`.
+The SARD_DELTA change at the leaf's centre (3.13) costs 1.1 % in total: steep .003 1.108×,
+the rest within 1 %.
+
+Where the extension's K is known, every accepted leaf is certified:
+
+| Case (KX) | Evaluations, 49ee9a7 → new | Certified, constants only → new | Exact cuts |
+|---|---|---|---|
+| holes .01 | 7,485 → 10,729 | 188 / 434 → 434 / 434 | 272 |
+| holes .003 | 12,970 → 15,836 | 752 / 1,010 → 1,010 / 1,010 | 272 |
+| holes .001 | 13,432 → 18,047 | 764 / 1,034 → 1,142 / 1,142 | 330 |
+| throws (each τ) | 328 → 382 | 12 / 16 → 16 / 16 | 5 |
+| crack .01 | 1,919 → 1,785 | 32 / 82 → 64 / 64 | 50 |
+| crack .003 | 2,220 → 1,785 | 32 / 94 → 64 / 64 | 50 |
+| crack .001 | 4,406 → 4,415 | 192 / 280 → 256 / 256 | 98 |
+| infinity .01 | 802 → 888 | 60 / 64 → 64 / 64 | 11 |
+| infinity .003 | 1,022 → 888 | 60 / 73 → 64 / 64 | 11 |
+| infinity .001 | 2,548 → 2,714 | 244 / 256 → 256 / 256 | 21 |
+
+- **The extra probes are the exact cuts.** A bisected cut point where K is known takes
+  4th-order stencils (3.13) in place of a forward difference: 1,130 cuts, 10,717 more
+  gradient evaluations (9.5 per cut, against the forward difference's 2). They are most of the
+  holes cost. Crack and infinity get cheaper: certified pieces need no split to follow the
+  boundary.
+- **Run time.** The run-time Sard bounds cost CPU: holes .01 builds in 4.2 s against 1.1 s.
+- **gridsing .01 costs 1.16× under K and KX for nothing certified.** Leaves whose parent has
+  chords near the singular points were accepted on prediction. They now fail their clipped
+  bound (K grows as 1/d⁵) and split until K is null (8).
+
+**K plus curves.** trip:target and PEIRCE>3857 (KX: the extension past the 3857 world's edge):
+
+| Case | Evaluations | Accepted | Certified | Clipped certified / K null | Curve leaves | Over |
+|---|---|---|---|---|---|---|
+| trip:target, 49ee9a7 | 47,586 | 1,948 | – | – | 143 | 0 |
+| trip:target, new | 48,523 | 1,990 | 137 | 40 / 176 | 160 | 0 |
+| PEIRCE>3857, 49ee9a7 | 52,342 | 2,023 | – | – | 214 | 0 |
+| PEIRCE>3857, new | 52,342 | 2,023 | 141 | 0 / 340 | 214 | 0 |
+
+K is null on most of both cases, not only on the curves. The survey's 64 × 64 tiles are null
+along the interruption seams, at the poles, where the field blows up and the spacings disagree,
+and on the extent's frame. A leaf's box of 10 sides meets one of them almost everywhere
+(7.10's K left 84 and 141 leaves certified there). Every accepted clipped leaf whose box avoids
+them is certified (40 on trip:target). A derived K (8) is what these cases need.
+
+**The unit test** (`tests/core/surface_builder_clip_smooth_node.mjs`) is a disc with its circle
+supplied and a bump 2.7 τ high, 1/400 of the extent wide, 0.028 inside the circle, with its
+true K. Without K the bump is missed (error 0.0078 against τ = .003, 6,305 evaluations). It is
+also missed under K with clipped leaves decided as before (13,369 evaluations, 887 of 1,127
+leaves certified). With them certified it is found (error 2e−5, 24,058 evaluations). All 1,906
+accepted leaves are certified, 178 of them clipped.
+
+**One-axis splits under K** (a prototype, not built). With the anisotropic hint forced on,
+every one-axis leaf is accepted only where its clipped bound under K passes. On bumps .003:
+52 + 13 one-axis splits, 223 such leaves all certified, 0 over, 57,372 → 57,684 evaluations.
+osc2 .003 takes none. steep .003 did not finish in 15 minutes.
+
 ## 8. Known limits
 
 - **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
@@ -1952,9 +2084,25 @@ the atlas dropped it because of an ulp rounding in `#snapInside()`.
   - **Certification costs more on most refined fields** (1.33× in total, 7.10). It buys a proof,
     not speed.
   - **One-axis fans are not tabled.** Their Sard remainder tables (2:1 parents, the cheap set,
-    the 24 points) are future work, so one-axis splits are off under K.
-  - **The certificate needs a known K.** Leaves where K is null, or crossed by a chord, are
-    decided as without K.
+    the 24 points) are future work, so one-axis splits are off under K. The clipped leaf's
+    run-time bound (3.13) needs no table and would certify them too. Prototyped (7.12, not
+    built): on bumps .003 every one-axis leaf it accepted was certified, with 0 over, but the
+    build took 0.5 % more evaluations, osc2 took no one-axis split and steep did not finish in
+    15 minutes. It stays open.
+  - **The certificate needs a known K, and exact data.** Leaves where K is null are decided as
+    without K. A clipped leaf is certified only where every piece's data is exact on quartics
+    and K is known on the box of its functionals' nodes (3.13). Otherwise it is accepted as
+    without K and counted in `clipUncertified`: `clipInexact` (a forward difference, copied or
+    steadied data, an undefined interior value) or `clipUnknown`. On the 70 cases every such
+    leaf is `clipUnknown` (7.12).
+  - **K across the boundary is the extension's.** A clipped leaf's K covers boxes past the
+    domain's boundary (3.13), so the input must bound a smooth extension there. The projection
+    survey's extension (7.12) widens the 3857 source to ±89°. Near the poles its 5th differences
+    disagree, so K stays null on the curve leaves of trip:target and PEIRCE>3857.
+  - **Certification near K's edge costs.** A leaf whose parent has chords, K known, was accepted
+    on its prediction before. It must now pass its clipped bound, and near a singular point it
+    may fail and split down to where K is unknown, certifying nothing: gridsing .01 costs
+    1.16× (7.12).
 - **Supplied boundary curves (3.14).**
   - **Corner slivers on PEIRCE>3857 are a geo bug, left to the mesh.** Within 0.0002 to 0.004 of
     the target extent's corners (Peirce's singular points) the field reads null on 4 slivers of

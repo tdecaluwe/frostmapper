@@ -1,0 +1,13 @@
+chord slope 0.2 offset -0.42 true/bound at most 0.127
+chord slope 0.2 offset -0.3 true/bound at most 0.525
+chord slope 0.2 offset -0.15 true/bound at most 0.619
+chord slope 0.2 offset 0.05 true/bound at most 0.716
+chord slope 1.0 offset -0.42 true/bound at most 0.489
+chord slope 1.0 offset -0.3 true/bound at most 0.294
+chord slope 1.0 offset -0.15 true/bound at most 0.135
+chord slope 1.0 offset 0.05 true/bound at most 0.23
+chord slope 3.0 offset -0.42 true/bound at most 0.647
+chord slope 3.0 offset -0.3 true/bound at most 0.308
+chord slope 3.0 offset -0.15 true/bound at most 0.51
+chord slope 3.0 offset 0.05 true/bound at most 0.963
+12 clipped leaves; the true error within the bound everywhere, at most 0.963 of it
