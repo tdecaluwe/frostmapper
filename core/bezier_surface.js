@@ -83,10 +83,16 @@ export class BezierSurface extends AbstractField {
    * @param options.resolution the smallest detail refined, in metric units
    * @param options.metric (point, value) → [a, b, c] (see ResolutionMetric);
    *   default: ResolutionMetric.plain(field.extent)
+   * @param options.smoothness a bound K on the field's 5th partial
+   *   derivatives (value units per coordinate unit⁵): a number, or box
+   *   [x0, y0, x1, y1] → K | null (null: unknown there); default
+   *   field.smoothness. Where given, every leaf is certified within the
+   *   tolerance with no assumption beyond K itself (docs/bezier-surface.md
+   *   §1, §5.9); a K the field does not satisfy voids the proof.
    */
-  static fromField(field, {tolerance = .003, resolution = 1, metric = null} = {}) {
+  static fromField(field, {tolerance = .003, resolution = 1, metric = null, smoothness = null} = {}) {
     if (!(tolerance > 0 && resolution > 0)) throw Error('Invalid surface accuracy')
-    return new BezierSurface(new SurfaceBuilder(field, {tolerance, resolution, metric}).build())
+    return new BezierSurface(new SurfaceBuilder(field, {tolerance, resolution, metric, smoothness}).build())
   }
 
   /** From the packed data (see serialize()). */

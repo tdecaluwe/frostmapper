@@ -1,0 +1,105 @@
+// A field's smoothness, given (it cannot be measured: docs/bezier-surface.md
+// §5.4, §5.7): a bound K on every 5th partial derivative over a box, in the
+// field's own coordinates (value units per coordinate unit⁵).
+//
+//   smoothness(box) → K | null   box = [x0, y0, x1, y1]; null where unknown
+//   smoothness = K               a constant
+//
+// K finite on a box also says the field is defined (finite) there. Where K
+// is known, every acceptance is certified with no remainder assumption
+// (docs/bezier-surface.md §5.9): a leaf's checks are linear functionals l_j
+// of f exact on quartics, so with f = T4 + R (T4 the Taylor quartic at the
+// leaf's centre), |l_j(R)| ≤ δ_j·K·L⁵ (L the leaf's longer side, in
+// coordinates). A test |l_j(f)| ≤ τ_L/m_j (m_j its margin) then gives
+// |l_j(T4)| ≤ (τ_L + D·K·L⁵)/m_j, D = max_j m_j·δ_j, so T4 passes every test
+// at τ_L + D·K·L⁵ and its error is within that (the certified LPs, κ ≤ 1);
+// f's within δ_T·K·L⁵ more. With τ_L = τ − (D + δ_T)·K·L⁵ every accepted
+// leaf is within τ.
+
+// δ_j, per unit leaf side (Sard's kernel theorem, docs/proofs/smooth/sard.py,
+// sard_all.py → sard_all.out): expanding f in x, then y, about a centre c,
+// l(f) = Σ_rows ∫ H_row f₅₀ + Σ_i ∫ G_i f_{i,5−i}(c_x, ·), so |l(R)| ≤
+// K·(Σ‖H_row‖₁ + Σ‖G_i‖₁), the least over both orders and 3 centres; the
+// worst over the 171 fan configurations of a square leaf split in both axes
+// with each of the central stencils c0, c1, c2, the one-sided ones (o1) and
+// the plain fan (o2), rounded up. Within 1.3 to 1.7 times a pure quintic's
+// sup (delta_q.py: S .0417, R .00154, the others .0013), so near sharp; 13 to
+// 18 times below the Taylor-L1 bound Σ|w_k|·|x_k − c|₁⁵/120 (delta_all.py).
+//   S: a surplus row (the prediction's data: the parent's patches against
+//      the leaf's data points); R: the residual points; SP: the spokes;
+//      M: the measured rows (the look-ahead); T: the true error, sup over
+//      the leaf.
+export const SARD_DELTA = Object.freeze({S: .0548, R: .0021, SP: .0031, M: .0031, T: .0031})
+// The margins the tests apply (surface_builder.js: PRED_MARGIN times the
+// rate on the surplus rows, SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on
+// measured rows; the residual's is 1).
+const PRED = 1.8, SPOKE = 1.25, MEASURED = 5.3
+// Spokes left unread (CONVERGENCE·predicted ≤ τ_L): the certified LP's
+// error is at most UNREAD times the tolerance its tests pass at, the
+// surplus rows at CONVERGENCE·PRED_MARGIN·rate (docs/proofs/gap/spokes.py).
+const UNREAD = .233, CONVERGENCE = 16
+
+export class Smoothness {
+  // input: a function (box → K | null) or a number; extent: the field's;
+  // N: the grid (grid units per extent side).
+  constructor(input, extent, N, periodicX) {
+    this.fn = typeof input === 'function' ? box => {
+      try { const k = input(box); return k === null || k === undefined ? null : +k } catch { return null }
+    } : () => +input
+    this.extent = extent
+    this.N = N
+    this.periodicX = periodicX
+    this.sx = (extent[2] - extent[0]) / N
+    this.sy = (extent[3] - extent[1]) / N
+    this.delta = SARD_DELTA
+  }
+
+  // K over a box in grid units ([x0, y0, x1, y1]), clamped to the extent
+  // (y always, x unless periodic), or null (unknown, negative, infinite).
+  bound(x0, y0, x1, y1) {
+    const N = this.N, e = this.extent
+    y0 = Math.max(0, y0), y1 = Math.min(N, y1)
+    if (!this.periodicX) x0 = Math.max(0, x0), x1 = Math.min(N, x1)
+    const k = this.fn([e[0] + x0 * this.sx, e[1] + y0 * this.sy, e[0] + x1 * this.sx, e[1] + y1 * this.sy])
+    return k !== null && k >= 0 && Number.isFinite(k) ? k : null
+  }
+
+  // A leaf w × h at (x, y) (grid units): K·L⁵, K over its functionals'
+  // support (within 5 sides of its centre per axis: the parent's data and
+  // the stencils at its vertices), L its longer side in coordinates; null
+  // where K is unknown.
+  remainder(x, y, w, h) {
+    const cx = x + w / 2, cy = y + h / 2, k = this.bound(cx - 5 * w, cy - 5 * h, cx + 5 * w, cy + 5 * h)
+    return k === null ? null : k * Math.max(w * this.sx, h * this.sy) ** 5
+  }
+
+  // A leaf's tolerance τ_L (≥ 0) at its rate, given its remainder r = K·L⁵,
+  // and whether its spokes must be read whatever its prediction (the
+  // unread path's slack used up).
+  tolerance(tau, rate, r) {
+    // (A rate not compared, NaN: taken as 1.)
+    if (!(rate <= 1)) rate = 1
+    const d = this.delta, D = Math.max(PRED * rate * d.S, d.R, SPOKE * d.SP, MEASURED * d.M)
+    const t = Math.max(0, tau - (D + d.T) * r)
+    const spokes = UNREAD * (t + CONVERGENCE * PRED * rate * d.S * r) + d.T * r > tau
+    return {tolerance: t, spokes}
+  }
+
+  // Whether K is known on the box of half-side `reach` around a grid point.
+  near(x, y, reach) {
+    return this.bound(x - reach, y - reach, x + reach, y + reach) !== null
+  }
+
+  // The start depth: the shallowest (≥ 2, ≤ max) at which a start cell's
+  // remainder at rate 1 takes at most half the tolerance, K known on the
+  // whole extent; else max (the default grid).
+  startDepth(tau, max) {
+    const k = this.bound(0, 0, this.N, this.N)
+    if (k === null) return max
+    for (let d = 2; d < max; d++) {
+      const L = Math.max(this.sx, this.sy) * this.N / 2 ** d
+      if (this.tolerance(tau, 1, k * L ** 5).tolerance >= tau / 2) return d
+    }
+    return max
+  }
+}

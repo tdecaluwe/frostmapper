@@ -245,7 +245,10 @@ export class FieldSampler {
       }
       if (!bad) ranked.push([missing, i])
     }
-    ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    // (Where the field's smoothness is given: central stencils first, whose
+    // remainder the certificate's constants are for.)
+    const central = this.smoothNear?.(x, y, 2 * s) ?? false
+    ranked.sort((a, b) => central && (a[1] >= 3) - (b[1] >= 3) || a[0] - b[0] || a[1] - b[1])
     for (const [, i] of ranked) {
       const {t, w, a, b} = STENCILS[i]
       let d = 0, da = 0, db = 0, ok = true
@@ -350,6 +353,8 @@ export class FieldSampler {
           this.vstencil[i] = 4 * p.stencil + halvings
         }
         if (p && p.gap * size <= this.tolerance / 8) { d[axis] = p.g; continue }
+        // (Smooth there, as given: no jump to take a forward difference for.)
+        if (p && this.smoothNear?.(x, y, 2 * s)) { d[axis] = p.g; continue }
         if (p && !FieldSampler.#jumped(p.nodes, FieldSampler.#typical(p.nodes))) { d[axis] = p.g; continue }
         const hh = step, serves = q => q && (!p || FieldSampler.#jumped(p.nodes, q.g))
         let q = this.oneSided(x, y, f, axis, hh)

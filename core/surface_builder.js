@@ -3,11 +3,22 @@ import {EdgeCutter} from './edge_cutter.js'
 import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
+import {Smoothness} from './smoothness.js'
 
 const finite = Number.isFinite
 // Refinement starts from a 2^START_DEPTH grid of cells: a feature smaller
 // than its data points' spacing (1/64 of the extent) can be missed.
 const START_DEPTH = 4
+// Fit acceptance where the smoothness is given (fitBound()): the points
+// (leaf units from its centre), the monomials u^a v^b (the quartics last,
+// u^(4−k) v^k), and each quartic's sup error on a unit leaf's fan, any
+// side split to quarters (docs/proofs/smooth/mono.py, the worst over 81
+// side configurations, + 2 %).
+const FIT_POINTS = [[0, 0], [-.5, -.5], [.5, -.5], [.5, .5], [-.5, .5], [-.5, 0], [.5, 0], [0, -.5], [0, .5], [-1, 0], [1, 0], [0, -1], [0, 1],
+  [0, -.25], [0, .25], [-.25, 0], [.25, 0], [-1, -.5], [1, -.5], [-1, .5], [1, .5], [-.5, -1], [.5, -1], [-.5, 1], [.5, 1],
+  [-1.5, -.5], [1.5, -.5], [-1.5, .5], [1.5, .5], [-.5, -1.5], [.5, -1.5], [-.5, 1.5], [.5, 1.5]]
+const FIT_TERMS = [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2], [3, 0], [2, 1], [1, 2], [0, 3], [4, 0], [3, 1], [2, 2], [1, 3], [0, 4]]
+const FIT_SUP = [.0638, .00455, .00399, .00455, .0638]
 // Grid coordinates are integers 0…N, N = 2^(FLOOR_DEPTH + 3), so that every
 // data point of a cell (eighths of it) is a grid point; keys y·(N+1) + x are
 // exact while N² < 2^53. Cells stop at 2^-FLOOR_DEPTH of the extent.
@@ -377,11 +388,24 @@ export class SurfaceBuilder {
    *   visibility (kept); optionally domainParts(point) and unclipped(point),
    *   and anisotropic (see above)
    * @param options.tolerance, options.resolution, options.metric see above
+   * @param options.smoothness K, or box → K | null (smoothness.js); default
+   *   field.smoothness
    */
-  constructor(field, {tolerance, resolution, metric = null}) {
+  constructor(field, {tolerance, resolution, metric = null, smoothness = null}) {
     metric ??= ResolutionMetric.plain(field.extent)
     Object.assign(this, {field, tolerance, resolution, metric})
-    this.anisotropic = SurfaceBuilder.ANISOTROPIC ?? field.anisotropic === true
+    // The tolerance; this.tolerance is a leaf's own while it is decided
+    // (less its remainder, where the smoothness is given).
+    this.tau = tolerance
+    this.startDepth = START_DEPTH
+    // The field's smoothness, given (smoothness.js): the option, else the
+    // field's own. With it, every leaf where it is known (and no cut
+    // crosses) is accepted on a certificate with no remainder assumption,
+    // and splits are in both axes always (the one-axis families are not
+    // tabled: docs/bezier-surface.md §5.9).
+    smoothness ??= field.smoothness ?? null
+    if (smoothness !== null) this.smooth = new Smoothness(smoothness, field.extent, this.N, !!field.periodicX)
+    this.anisotropic = !this.smooth && (SurfaceBuilder.ANISOTROPIC ?? field.anisotropic === true)
     if (typeof field.domainParts === 'function') {
       if (typeof field.unclipped !== 'function') throw Error('SurfaceBuilder: a field with domainParts() needs unclipped()')
       this.domainParts = p => field.domainParts(p)
@@ -402,6 +426,11 @@ export class SurfaceBuilder {
     const sampled = this.domainParts ? {extent: field.extent, periodicX: field.periodicX, at: p => field.unclipped(p)} : field
     this.sampler = new FieldSampler(sampled, {N: this.N, tolerance, stats: this.stats, noiseLimit: NOISE_LIMIT})
     this.cutter = new EdgeCutter(this.sampler)
+    if (this.smooth) {
+      this.startDepth = this.stats.startDepth = this.smooth.startDepth(tolerance, START_DEPTH)
+      this.sampler.smoothNear = (x, y, reach) => this.smooth.near(x, y, reach)
+      this.stats.fitted = 0
+    }
   }
 
   // --- The surface over a leaf -------------------------------------------
@@ -859,8 +888,10 @@ export class SurfaceBuilder {
         if (!inner.has(mx, my) && finite(SurfaceBuilder.valueOf(own.patches, mx, my))) check(mx, my, sampler.value(mx, my, 'vertex'))
       }
     }
-    const grid = this.N / 2 ** (START_DEPTH - 1)
-    for (let side = 0; side < 4; side++) {
+    // (Not where the smoothness is known: they guard the start grid's blind
+    // spots, which K bounds, and the certificate does not read them.)
+    const grid = this.N / 2 ** (this.startDepth - 1)
+    if (!this.leafSmooth) for (let side = 0; side < 4; side++) {
       const edge = this.mesh.gridEdgePoints(x, y, w, h, side), [ax, ay] = edge[0], [bx, by] = edge[edge.length - 1]
       if (!(ax === bx && ax % grid === 0 || ay === by && ay % grid === 0)) continue
       for (let j = 0; j + 1 < edge.length; j++) {
@@ -1122,12 +1153,12 @@ export class SurfaceBuilder {
     if (gaps.length < 6) return false
     gaps.sort((a, b) => a - b)
     const q = gaps[Math.floor(gaps.length / 4)]
-    if (!(q > this.tolerance && 8 * q > hi - lo)) return false
+    if (!(q > this.tau && 8 * q > hi - lo)) return false
     const cx = x + w / 2, cy = y + h / 2, f = sampler.value(cx, cy, 'vertex')
     if (!finite(f)) return false
     for (const [dx, dy] of [[FieldSampler.STEP_RATIO * w, 0], [0, FieldSampler.STEP_RATIO * h]]) {
       const g = [1, 2, 3].map(k => sampler.inside(cx + k * dx, cy + k * dy) ? sampler.value(cx + k * dx, cy + k * dy, 'noise') : NaN)
-      if (g.every(finite) && Math.abs(g[2] - 3 * g[1] + 3 * g[0] - f) / Math.sqrt(20) > this.tolerance / 2) return true
+      if (g.every(finite) && Math.abs(g[2] - 3 * g[1] + 3 * g[0] - f) / Math.sqrt(20) > this.tau / 2) return true
     }
     return false
   }
@@ -1136,6 +1167,12 @@ export class SurfaceBuilder {
   // leaf's own data points, or seen at the parent's; its boundary from the
   // parent's chords and its own.
   decide(node, x, y, w, h, depth, parentNode) {
+    if (!this.smooth) return this.#decide(node, x, y, w, h, depth, parentNode)
+    try { return this.#decide(node, x, y, w, h, depth, parentNode) } finally { this.tolerance = this.tau; this.leafSmooth = false }
+  }
+
+  #decide(node, x, y, w, h, depth, parentNode) {
+    const START_DEPTH = this.startDepth
     if (depth < START_DEPTH - 1) return 3
     // Outside the field's domain: no surface (inside: no test below it).
     if (this.domainParts) {
@@ -1198,6 +1235,18 @@ export class SurfaceBuilder {
     // parent's plain fan (PRED_MARGIN; the rate and the record keep the
     // former).
     const gauge = parent.plain ? Math.max(surplus, SurfaceBuilder.surplus(SurfaceBuilder.errors(own, parent.plain, near))) : surplus
+    // The smoothness known on its support (and no cut): its tolerance less
+    // its remainder (smoothness.js), no rule E (its prediction and the
+    // look-ahead are certified at any rate), the spokes read where the
+    // unread path's slack is used up.
+    const r = this.smooth && !own.chords.length && !parent.chords.length ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
+    let readSpokes = false
+    if (smooth) {
+      const t = this.smooth.tolerance(this.tau, rate, r)
+      this.tolerance = t.tolerance
+      readSpokes = t.spokes
+      this.leafSmooth = true
+    }
     const predicted = PRED_MARGIN * gauge * rate, tol = this.tolerance
     // A leaf none of whose data points shows an error, but where some cannot
     // be compared (undefined in the field or outside the parent's clipped
@@ -1233,9 +1282,12 @@ export class SurfaceBuilder {
     // free σ), probing nothing: where it does, within() does as well.
     const surely = (v, c, limit) => !(v > limit) && NOISE_LIMIT * B(sigma ?? free) < tol && !(v + Math.max(c * B(sigma ?? free), tol - limit) > tol)
     let failing, oneMeasured = null
-    if (!one || own.chords.length) {
-      failing = blind || !checked || predicted > tol || this.residual(own, parent, x, y, w, h, pr, near) > tol || CONVERGENCE * predicted > tol && SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol ||
-        untrusted && (ruler.area(w, h) < 1 || !this.untrustedWithin(own, x, y, w, h, within, gauge))
+    // Where the smoothness is known: accepted with no further sample on the
+    // bound its known values give (fitBound()), if that passes.
+    if (smooth && checked && !blind && !this.stats.noiseLimited && this.fitBound(x, y, w, h, r, B(free))) failing = false, this.stats.fitted++
+    else if (!one || own.chords.length) {
+      failing = blind || !checked || !(tol > 0) || predicted > tol || this.residual(own, parent, x, y, w, h, pr, near) > tol || (readSpokes || CONVERGENCE * predicted > tol) && SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol ||
+        !smooth && untrusted && (ruler.area(w, h) < 1 || !this.untrustedWithin(own, x, y, w, h, within, gauge))
       // Accepted on its prediction: the smooth part's error from noisy points,
       // rate·(surplus + B), and the roughness B: predicted + (1 + rate)·B.
       if (!failing && !within(predicted, 1 + rate, tol)) failing = true
@@ -1308,9 +1360,9 @@ export class SurfaceBuilder {
     // may be confined to a side, as a projection's near its extent's edge):
     // at steps d and d/2, where a smooth field's third differences fall 8
     // times and noise's do not (taken as noise if they fell by less than half).
-    const slow = rate > TRUST_RATE || !checked
+    const slow = rate > TRUST_RATE || !checked, tau = this.tau
     let worstNoise = false
-    if (failing && slow && limitK * Bmin(probed ?? free) >= tol && limitK * Bmin(probe()) < tol) {
+    if (failing && slow && limitK * Bmin(probed ?? free) >= tau && limitK * Bmin(probe()) < tau) {
       let worst = null
       for (const e of errors) if (finite(e[2]) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && (!worst || e[2] > worst[2])) worst = e
       if (worst) {
@@ -1318,7 +1370,7 @@ export class SurfaceBuilder {
         if (b >= a / 2 && Math.min(a, b) > probed) probed = Math.min(a, b), sigma = null, worstNoise = true
       }
     }
-    if (failing && limitK * Bmin(probed ?? free) >= tol && limitK * Bmin(probe()) >= tol && (worstNoise || this.noiseConfirmed(pr, probed, limitK))) {
+    if (failing && limitK * Bmin(probed ?? free) >= tau && limitK * Bmin(probe()) >= tau && (worstNoise || this.noiseConfirmed(pr, probed, limitK))) {
       for (const p of SurfaceBuilder.#corners(own)) if (Number.isInteger(p[0]) && Number.isInteger(p[1])) sampler.recordNoise(p[0], p[1], probed, size)
       this.flags[node] |= UNRESOLVED | NOISY
       return 0
@@ -1328,7 +1380,7 @@ export class SurfaceBuilder {
     // children next to the vertex would rest on it as well). A larger
     // recording leaf's σ only fails its acceptance: split (its children away
     // from the vertex do not rest on it), down to the resolution.
-    if (failing && recorded > 0 && size <= recordedSize && limitK * B(recorded) >= tol) {
+    if (failing && recorded > 0 && size <= recordedSize && limitK * B(recorded) >= tau) {
       this.flags[node] |= UNRESOLVED | NOISY
       return 0
     }
@@ -1350,6 +1402,7 @@ export class SurfaceBuilder {
     if (!one && splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
       if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0 }
       else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
+      else if (smooth && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
       else if (!blind && this.untrustedAccepted(own, parent, x, y, w, h, pr, near, predicted, within, gauge)) return 0
     }
     if (splits) {
@@ -1364,8 +1417,66 @@ export class SurfaceBuilder {
     if (failing) this.flags[node] |= UNRESOLVED
     // Failing where its own roughness leaves no acceptance (below the
     // resolution): reported as noise-limited too.
-    if (failing && sigma !== null && limitK * B(sigma) >= tol) this.flags[node] |= NOISY
+    if (failing && sigma !== null && limitK * B(sigma) >= tau) this.flags[node] |= NOISY
     return 0
+  }
+
+  // A leaf's error bound from the values already known around it (no
+  // evaluation), where the smoothness is given (r = K·L⁵): the least-squares
+  // quartic over up to 33 points (FIT_POINTS: its centre, corners, side
+  // midpoints and interior points, and its vertices' stencil nodes; leaf
+  // units u, v ∈ [−½, ½]). Its quartic coefficients ĉ_k = W_k·f are exact on
+  // quartics, so within β_k·K·L⁵ of the Taylor quartic's (β_k = Σ_i |W_ki|·
+  // |x_i|₁⁵/120: f = T4 + R, |R| ≤ K·|x|₁⁵/120); the fan's error on
+  // u^(4−k)v^k is at most FIT_SUP[k], and on R within δ_T·K·L⁵, so
+  //   e ≤ Σ s_k·(|ĉ_k| + β_k·K·L⁵) + δ_T·K·L⁵ + (1 + G)·B, G = Σ s_k‖W_k‖₁,
+  // B the roughness (A1). (The fan's patches are exact on cubics: its
+  // error is its quartic part's, plus the remainder's.)
+  fitBound(x, y, w, h, r, B) {
+    const cx = x + w / 2, cy = y + h / 2, sampler = this.sampler, U = [], F = []
+    for (const [u, v] of FIT_POINTS) {
+      const f = sampler.peek(cx + u * w, cy + v * h)
+      if (f !== undefined && finite(f)) U.push([u, v]), F.push(f)
+    }
+    const n = U.length
+    if (n < FIT_TERMS.length) return false
+    // The normal equations (15 × 15).
+    const A = U.map(([u, v]) => FIT_TERMS.map(([a, b]) => u ** a * v ** b))
+    const M = FIT_TERMS.map((_, i) => FIT_TERMS.map((_, j) => { let t = 0; for (let k = 0; k < n; k++) t += A[k][i] * A[k][j]; return t }))
+    const inv = SurfaceBuilder.#invert(M)
+    if (!inv) return false
+    let e = 0, G = 0
+    for (let q = 0; q < 5; q++) {
+      const i = 10 + q
+      let c = 0, beta = 0, g = 0
+      for (let k = 0; k < n; k++) {
+        let wk = 0
+        for (let j = 0; j < 15; j++) wk += inv[i][j] * A[k][j]
+        c += wk * F[k]
+        beta += Math.abs(wk) * (Math.abs(U[k][0]) + Math.abs(U[k][1])) ** 5 / 120
+        g += Math.abs(wk)
+      }
+      e += FIT_SUP[q] * (Math.abs(c) + beta * r)
+      G += FIT_SUP[q] * g
+    }
+    e += this.smooth.delta.T * r + (1 + G) * B
+    return e <= this.tau
+  }
+
+  // The inverse of a symmetric positive matrix (Gauss–Jordan), or null if
+  // it is singular to rounding.
+  static #invert(M) {
+    const n = M.length, a = M.map((row, i) => [...row, ...row.map((_, j) => +(i === j))])
+    for (let c = 0; c < n; c++) {
+      let p = c
+      for (let q = c + 1; q < n; q++) if (Math.abs(a[q][c]) > Math.abs(a[p][c])) p = q
+      if (!(Math.abs(a[p][c]) > 1e-12 * Math.abs(a[0][0]))) return null
+      ;[a[c], a[p]] = [a[p], a[c]]
+      const d = a[c][c]
+      for (let j = 0; j < 2 * n; j++) a[c][j] /= d
+      for (let q = 0; q < n; q++) if (q !== c && a[q][c]) { const f = a[q][c]; for (let j = 0; j < 2 * n; j++) a[q][j] -= f * a[c][j] }
+    }
+    return a.map(row => row.slice(n))
   }
 
   // A leaf's record with no surface (outside the domain).
@@ -1626,7 +1737,7 @@ export class SurfaceBuilder {
   // children facing the same test (more than a quarter of them turned down
   // would cascade to the floor depth, as a ratio test of single draws does).
   noiseConfirmed(pr, sigma, limit = NOISE_LIMIT) {
-    const p = Math.min(pr[2], pr[3]), threshold = this.tolerance / (limit * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
+    const p = Math.min(pr[2], pr[3]), threshold = this.tau / (limit * (1 + LEBESGUE_MIN) * FieldSampler.NOISE_SPREAD)
     const h = Math.max(FieldSampler.NOISE_STEP * this.N, FieldSampler.STEP_RATIO * p * Math.cbrt(SMOOTH_SHARE * threshold / sigma))
     return this.sampler.localNoise(pr[0] + pr[2] / 2, pr[1] + pr[3] / 2, h, true) >= 2 * SMOOTH_SHARE * threshold
   }
