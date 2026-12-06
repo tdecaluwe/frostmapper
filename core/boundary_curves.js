@@ -17,7 +17,8 @@
 // are curve evaluations (no bisection), spaced near the largest certified
 // step. The curve must be defined on all of [t0, t1] (no null), as a finite
 // bound implies; a null there voids the certificate (the curve is sampled
-// as without one).
+// as without one). A chord ends at each of the curve's `breaks` (corners),
+// so `bend` is only asked about intervals between two of them.
 //
 // Without a bound, a chord's parameter midpoint is evaluated and the chord
 // kept when the midpoint is within the allowance of it (a heuristic: no finite
@@ -95,14 +96,17 @@ export class BoundaryCurves {
   }
 
   // The certified march: one piece, or null (a null point, or no step certified).
-  #certified({at, t0, t1, closed = false, bend}, toGrid, scale) {
+  #certified({at, t0, t1, closed = false, bend, breaks = []}, toGrid, scale) {
     const span = t1 - t0
     let ta = t0, A = this.#point(at, t0, toGrid)
     if (!A) return null
     const xs = [A[1][0]], ys = [A[1][1]]
-    let G = A[1], step = span * FIRST_STEP, band = 0
+    // A chord never spans a break (a corner: p'' is bounded on each side only).
+    const stops = [...breaks.filter(b => b > t0 && b < t1), t1].sort((a, b) => a - b)
+    let G = A[1], step = span * FIRST_STEP, band = 0, k = 0
     while (ta < t1) {
-      const tb = Math.min(t1, ta + step), B = this.#point(at, tb, toGrid)
+      while (stops[k] <= ta) k++
+      const tb = Math.min(stops[k], ta + step), B = this.#point(at, tb, toGrid)
       if (!B) return null
       let M
       try { M = bend(ta, tb, A[0], B[0]) } catch { M = Infinity }

@@ -123,5 +123,58 @@ for (const [t, s] of [['EPSG:3035', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3857'], ['
   assert.ok(outside > 0, `${t}>${s}@source: some points beyond the view`)
   assert.equal(new DistortionField(get(t), get(s), {transforms: getTransform}).domainParts, undefined)
 }
+// Peirce's singular points: the inverse keeps its precision there (its
+// latitude from sin φ = cos m·cos n), so locate() finds every point near
+// them on its own sheet. At the parent commit the round trip was off by up
+// to 4 K (the other sheet), and a quarter to a third of the points below
+// read null (round trips 120 to 550 m off, or on the other sheet).
+{
+  const {horizontalForward, horizontalInverse, HORIZONTAL_HALF_HEIGHT: K} = await import('../../src/map/projections/peirce-horizontal.js')
+  let worst = 0
+  for (const [cx, cy] of [[-2, -1], [-2, 1], [0, -1], [0, 1], [2, -1], [2, 1]]) for (let k = 0; k < 500; k++) {
+    const d = 10 ** (-1 - 7 * random()), x = (cx + (cx > 0 ? -1 : cx < 0 ? 1 : random() < .5 ? -1 : 1) * random() * d) * K, y = (cy - cy * random() * d) * K
+    const [X, Y] = horizontalForward(...horizontalInverse(x, y))
+    worst = Math.max(worst, Math.hypot(X - x, Y - y) / K)
+  }
+  assert.ok(worst < 5e-8, `Peirce inverse round trip near its singular points: ${worst} K`)
+  for (const [t, s] of [['EPSG:PEIRCE', 'EPSG:3857'], ['EPSG:PEIRCE', DistortionField.GROUND], ['FROST:TRIPTYCHIAL', 'EPSG:3857']]) {
+    const T = projection(t), field = new DistortionField(T, s === DistortionField.GROUND ? s : projection(s), {transforms: getTransform, definitions: PROJECTION_STRINGS})
+    const e = T.getExtent(), W = e[2] - e[0], H = (e[3] - e[1]) / 2
+    const corners = t === 'FROST:TRIPTYCHIAL' ? [[-H, -H], [-H, H], [H, -H], [H, H]] : [[e[0], e[1]], [e[0], e[3]], [e[2], e[1]], [e[2], e[3]], [0, e[1]], [0, e[3]]]
+    let n = 0, nulls = 0
+    for (const [cx, cy] of corners) for (let k = 0; k < 1000; k++) {
+      const d = 10 ** (-2 - 5 * random()) * W, p = [cx + (random() * 2 - 1) * d, cy + (random() * 2 - 1) * d]
+      if (p[0] < e[0] || p[0] > e[2] || p[1] < e[1] || p[1] > e[3]) continue
+      n++
+      if (field.at(p) === null) nulls++
+    }
+    assert.ok(n > 1500 && nulls === 0, `${t}>${s}: ${nulls} of ${n} points near the singular points read null`)
+  }
+}
+// Bend bounds (docs/proofs/curves/; bends.mjs, koebe.mjs and tears.mjs
+// check them in full): which pairs get one, and each against the curve's
+// chords. Triptychial's tears reach 45° S, not 60° S: its scroll is not a cut.
+{
+  const pairs = {'EPSG:PEIRCE>EPSG:3857': 2, 'FROST:TRIPTYCHIAL>EPSG:3857': 2, 'EPSG:3031>EPSG:3857': 2, 'EPSG:3857>EPSG:3031': 1, 'EPSG:3857>EPSG:3035': 1, 'EPSG:3035>EPSG:3857': 0, 'EPSG:PEIRCE>EPSG:3031': 0, 'FROST:TRIPTYCHIAL>EPSG:3031': 0}
+  for (const [pair, bounded] of Object.entries(pairs)) {
+    const [t, s] = pair.split('>'), T = projection(t), W = T.canWrapX() ? T.getExtent()[2] - T.getExtent()[0] : 0
+    const curves = new DistortionField(T, projection(s), {transforms: getTransform, definitions: PROJECTION_STRINGS}).boundary()
+    assert.equal(curves.filter(c => c.bend).length, bounded, `${pair}: curves with a bend bound`)
+    for (const c of curves) if (c.bend) for (let i = 0; i < 64; i++) {
+      const span = c.t1 - c.t0, ta = c.t0 + span * i / 64, tb = ta + span / 256, pa = c.at(ta), pb = c.at(tb), M = c.bend(ta, tb, pa, pb), m = c.at((ta + tb) / 2)
+      // (Across a wrapped target's seam: relative to pa.)
+      const near = x => W ? x - W * Math.round((x - pa[0]) / W) : x
+      const dx = (pa[0] + near(pb[0])) / 2 - near(m[0])
+      assert.ok(Math.hypot(dx, (pa[1] + pb[1]) / 2 - m[1]) <= M * (tb - ta) ** 2 / 8, `${pair}: chord at ${ta} within its bound`)
+    }
+  }
+  // Without the definitions, no bound.
+  assert.ok(new DistortionField(projection('EPSG:3031'), projection('EPSG:3857'), {transforms: getTransform}).boundary().every(c => !c.bend))
+  // The south edge's disk reaches 45° S: R = Y(−45°) − y_e.
+  const trip = new DistortionField(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {transforms: getTransform, definitions: PROJECTION_STRINGS}).boundary()[0]
+  const a = 6378137, R = a * (Math.PI - Math.asinh(1)), L = 2 * Math.PI * a, h = 1e-4, pa = trip.at(0), pb = trip.at(h)
+  const r = L * h / R, f0 = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) * (1 + r) ** 2 / (L * h)
+  assert.ok(Math.abs(trip.bend(0, h, pa, pb) / (L * L * f0 * (1 + r) / (1 - r) ** 3 * (4 + 2 * r) / (R * (1 - r * r))) - 1) < 1e-12, 'Triptychial south edge: R from 45° S')
+}
 console.log(report.join('\n'))
 console.log('DistortionField agrees with plain differences and ground stencils; its data rebuilds the same field')

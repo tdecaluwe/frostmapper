@@ -84,4 +84,24 @@ for (const version of [2, 3, 4]) {
   const old = BezierSurface.fromData({...structuredClone(plain), version})
   for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(old.at(p), cut.at(p)) }
 }
+// Corners: a certified march ends a chord at each break, so a bend bound
+// that holds on each side only (here 0 on each edge of a square, none across
+// a corner) certifies the curve, with the corners as vertices. (Before, the
+// march stepped across a corner and, refused there, gave up.)
+{
+  const q = [.2, .8], square = t => { const k = Math.min(3, Math.floor(t)), u = t - k; return k === 0 ? [q[0] + u * .6, q[0]] : k === 1 ? [q[1], q[0] + u * .6] : k === 2 ? [q[1] - u * .6, q[1]] : [q[0], q[1] - u * .6] }
+  const inSquare = ([x, y]) => x >= q[0] && x <= q[1] && y >= q[0] && y <= q[1]
+  const polygon = BezierSurface.fromField({extent: [0, 0, 1, 1], periodicX: false, at: p => inSquare(p) ? smooth(p) : null,
+    boundary: () => [{at: square, t0: 0, t1: 4, closed: true, inside: 1, breaks: [1, 2, 3], bend: (ta, tb) => Math.floor(ta) === Math.ceil(tb) - 1 ? 0 : Infinity}]}, {tolerance})
+  assert.equal(polygon.stats.curves.certified, 1)
+  assert.equal(polygon.stats.curves.uncertified, 0)
+  const V = []
+  for (let i = 0; i < polygon.curves.length; i += 2) if (Number.isFinite(polygon.curves[i])) V.push([polygon.curves[i] / polygon.N, polygon.curves[i + 1] / polygon.N])
+  for (const corner of [[.2, .2], [.8, .2], [.8, .8], [.2, .8]]) assert.ok(V.some(v => Math.hypot(v[0] - corner[0], v[1] - corner[1]) < 1e-12), `corner ${corner} is a vertex`)
+  for (let i = 0; i < 5000; i++) {
+    const p = [random(), random()], v = polygon.at(p), d = Math.max(Math.abs(p[0] - .5), Math.abs(p[1] - .5)) - .3
+    if (Math.abs(d) * polygon.N > 1) assert.equal(v === null, d > 0, `side at ${p}`)
+    if (v !== null && d <= 0) assert.ok(Math.abs(v - smooth(p)) <= tolerance)
+  }
+}
 console.log(`Supplied curves: ${s.evaluations} evaluations and ${s.curves.curveEvaluations} curve points (cut by the mesh: ${cut.stats.evaluations}); band ${s.curves.band.toFixed(3)} grid units; ${s.curveLeaves} curve leaves`)
