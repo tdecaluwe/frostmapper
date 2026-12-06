@@ -131,6 +131,11 @@ export class FieldSampler {
     this.#measureNoise()
   }
 
+  /** Stencil i's noise gain times its spacing (Σ|w|; see partial()). */
+  static stencilGain(i) {
+    return STENCIL_GAIN[i]
+  }
+
   /** The field at normalized (u, v): NaN where undefined. Counted. */
   sample(u, v, kind) {
     if (this.periodicX) u -= Math.floor(u)

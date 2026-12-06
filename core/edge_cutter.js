@@ -153,14 +153,24 @@ export class EdgeCutter {
         return v
       }
       let lo = 0, hi = 1, f = da[0]
+      // A supplied boundary curve crossing a→b gives the cut (its first
+      // crossing from a): the defined end there, stepped back towards a
+      // while undefined; no bisection.
+      const curve = this.curves ? this.curves.crossings(a, b) : []
+      if (curve.length) {
+        let t = curve[0][0], v = probe(t), back = precision / length
+        while (!finite(v) && t > 0) { t = Math.max(0, t - back); back *= 2; v = t > 0 ? probe(t) : da[0] }
+        lo = t; f = t > 0 ? v : da[0]; hi = lo
+        this.stats.curveCuts++
+      }
       const between = []
       this.#samples(line, (t, v) => { if ((t - ta) * (t - tb) < 0) between.push([(t - ta) / (tb - ta), v]) })
       between.sort((p, q) => p[0] - q[0])
-      for (const [u, v] of between) {
+      if (hi > lo) for (const [u, v] of between) {
         if (!finite(v)) { hi = u; break }
         lo = u; f = v
       }
-      const guess = !between.length && guide ? EdgeCutter.#crossing(a, b, guide) : null
+      const guess = hi > lo && !between.length && guide ? EdgeCutter.#crossing(a, b, guide) : null
       if (guess !== null && length > 2 * precision) {
         let step = precision / length
         const v = probe(guess)
@@ -192,7 +202,7 @@ export class EdgeCutter {
         ref = this.cutPoints.get(px, p[1])
         if (ref === undefined) {
           const h = this.cutStep(size, a, da, p, f)
-          ref = this.#store([f, ...sampler.gradient(p[0], p[1], f, h, da)], h)
+          ref = curve.length ? this.#curveCut(p, f, h, size, da) : this.#store([f, ...sampler.gradient(p[0], p[1], f, h, da)], h)
           this.cutPoints.set(px, p[1], ref)
         }
       }
@@ -211,6 +221,34 @@ export class EdgeCutter {
   #dataRef(d) {
     const vd = this.sampler.vd
     return d.buffer === vd.buffer ? -1 - (d.byteOffset - vd.byteOffset) / 24 : this.#store(d)
+  }
+
+  // A cut point on a supplied curve: its partials from stencils exact on
+  // quartics (FieldSampler.partial(): the vertices' own), the spacing the
+  // largest of size/8, size/16, ... (down to the forward step h) at which one
+  // fits in the domain; stored with the step of a forward difference of the
+  // same noise gain (2/h = Σ|w|/s). An axis no stencil fits takes the forward
+  // difference (stats.curveCutsForward: its h → 0 model is then an
+  // assumption, docs/bezier-surface.md §4.2).
+  #curveCut(p, f, h, size, da) {
+    const sampler = this.sampler, g = [0, 0]
+    let step = Infinity, forward = false
+    for (const axis of [1, 2]) {
+      let q = null
+      for (let s = size / 8; !q && s >= h; s /= 2) {
+        q = sampler.partial(p[0], p[1], f, axis, s)
+        if (q) step = Math.min(step, 2 * s / FieldSampler.stencilGain(q.stencil))
+      }
+      if (q) g[axis - 1] = q.g
+      else {
+        forward = true
+        const d = sampler.difference(p[0], p[1], f, axis, h)
+        g[axis - 1] = d ? d.g : da[axis]
+        step = Math.min(step, h)
+      }
+    }
+    if (forward) this.stats.curveCutsForward++
+    return this.#store([f, g[0], g[1]], step)
   }
 
   #store(d, h = 0) {

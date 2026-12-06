@@ -231,6 +231,61 @@ export class DistortionField extends AbstractField {
       const v = scale(q, s)
       return v === null ? null : -v
     }
+    if (!sourceExtent) return
+    // The domain is the source extent's forward image. Its boundary within
+    // the plane, as curves (SurfaceBuilder, docs/bezier-surface.md §1): the
+    // forward images of the source extent's edges (a wrapped source: its two
+    // y edges), counter-clockwise in the source; each with a bend bound
+    // where the pair is known conformal off known tears (#tears()), else none.
+    const edges = DistortionField.#edgeCurves(s.forward, sourceExtent, sourcePeriodic, DistortionField.#tears(definition(definitions, this.source), definition(definitions, this.target)))
+    this.boundary = () => edges
+  }
+
+  // Where target ∘ source⁻¹ is conformal and univalent off a known set
+  // (docs/proofs/curves/): [the largest latitude the set reaches north of
+  // the source's edges, its smallest south of them], or null. Source: the
+  // spherical Mercator (conformal). Targets: PEIRCE (Peirce's quincuncial
+  // on the sphere, two squares: conformal and univalent off the equator,
+  // where its sheets are cut), and FROST:TRIPTYCHIAL (the same rotated: its
+  // pole at (45° E, 45° S); its equator, a great circle within 45° of the
+  // geographic equator; scrolled by half a square: cut along a half
+  // meridian through its pole, reaching 60° S at its lowest and 30° N at
+  // its highest).
+  static #tears(source, target) {
+    if (source !== '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs') return null
+    if (target === '+proj=peirce_q +lon_0=25 +shape=horizontal +units=m +no_defs') return [0, 0]
+    if (target === '+proj=pipeline +step +proj=ob_tran +o_proj=peirce_q +o_lat_p=-45 +o_lon_p=45 +o_type=horizontal +o_scrollx=-0.25 +step +proj=affine +s11=-1 +s12=0 +s21=0 +s22=-1') return [45, -60]
+    return null
+  }
+
+  // The edge curves; with tears (spherical Mercator, radius a), a bend bound
+  // from Koebe's theorems: f = forward is univalent on the disk of radius R
+  // about any edge point z0 (R: the distance in y to the tears' latitude, at
+  // most πa: half the period), so with ρ = |z − z0|/R < 1 on the chord,
+  // |f'(z0)| ≤ |f(z1) − f(z0)|(1 + ρ)²/|z1 − z0| (growth), |f'(z)| ≤
+  // |f'(z0)|(1 + ρ)/(1 − ρ)³ (distortion) and |f''(z)/f'(z)| ≤
+  // (4 + 2ρ)/(R(1 − ρ²)); the curve p(t) = f(e(t)), e linear (|e'| = L),
+  // has p'' = f''(e)·e'², so |p''| ≤ L²·|f''|.
+  static #edgeCurves(forward, se, periodic, tears) {
+    const map = q => { let r; try { r = forward(q, undefined, 2) } catch { return null } return finite(r) ? r : null }
+    const w = se[2] - se[0], h = se[3] - se[1], a = 6378137
+    const bend = (y, L) => {
+      if (!tears) return undefined
+      const Y = lat => a * Math.asinh(Math.tan(lat * Math.PI / 180))
+      const R = Math.min(Math.PI * a, y > 0 ? y - Y(tears[0]) : Y(tears[1]) - y)
+      if (!(R > 0)) return undefined
+      return (ta, tb, pa, pb) => {
+        const dz = L * (tb - ta), r = dz / R
+        if (!(r < 1) || !pa || !pb) return Infinity
+        const f0 = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) * (1 + r) ** 2 / dz
+        return L * L * f0 * (1 + r) / (1 - r) ** 3 * (4 + 2 * r) / (R * (1 - r * r))
+      }
+    }
+    if (periodic) return [
+      {at: t => map([se[0] + t * w, se[1]]), t0: 0, t1: 1, closed: true, bend: bend(se[1], w)},
+      {at: t => map([se[2] - t * w, se[3]]), t0: 0, t1: 1, closed: true, bend: bend(se[3], w)},
+    ]
+    return [{at: t => map(t <= 1 ? [se[0] + t * w, se[1]] : t <= 2 ? [se[2], se[1] + (t - 1) * h] : t <= 3 ? [se[2] - (t - 2) * w, se[3]] : [se[0], se[3] - (t - 3) * h]), t0: 0, t1: 4, closed: true, breaks: [1, 2, 3]}]
   }
 
   /** The code of the coordinate plane's projection. */

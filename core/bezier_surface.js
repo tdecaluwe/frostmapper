@@ -8,6 +8,34 @@ const finite = Number.isFinite
 const WHOLE = 255
 // Words per piece at run time (see #decode()).
 const PIECE = 10
+// Curve leaves with more curve segments than this get a grid of cells (#decodeCurves()).
+const CELLS_MIN = 8
+// The nearest curve segment part found (#insideCurve(); no allocation): its
+// squared distance, segment, parameter on the segment's leaf part, and
+// whether that is a cut at a cell's side.
+const near = {best: Infinity, j: -1, t: 0, cut: false}
+// Whether (gx, gy) is strictly left of p→q.
+const leftOf = (px, py, qx, qy, gx, gy) => (qx - px) * (gy - py) - (qy - py) * (gx - px) > 0
+const nearer = (K, j, rx, ry) => {
+  const q = 6 * j, ax = K[q], ay = K[q + 1], bx = K[q + 2], by = K[q + 3]
+  if (ax !== ax) return
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy
+  let t = l2 ? ((rx - ax) * dx + (ry - ay) * dy) / l2 : 0
+  t = t < 0 ? 0 : t > 1 ? 1 : t
+  const ex = rx - ax - t * dx, ey = ry - ay - t * dy, d = ex * ex + ey * ey
+  if (d < near.best) { near.best = d; near.j = j; near.t = t; near.cut = false }
+}
+// The same for the segment's part within the cell [x0, x1] × [y0, y1].
+const nearerIn = (K, j, rx, ry, x0, y0, x1, y1) => {
+  const q = 6 * j, ax = K[q], ay = K[q + 1], bx = K[q + 2], by = K[q + 3]
+  if (!clipTest(ax, ay, bx, by, x0, y0, x1, y1)) return
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy
+  let t = l2 ? ((rx - ax) * dx + (ry - ay) * dy) / l2 : 0
+  const c0 = clipT0, c1 = clipT1
+  t = t < c0 ? c0 : t > c1 ? c1 : t
+  const ex = rx - ax - t * dx, ey = ry - ay - t * dy, d = ex * ex + ey * ey
+  if (d < near.best) { near.best = d; near.j = j; near.t = t; near.cut = (t === c0 && c0 > 0) || (t === c1 && c1 < 1) }
+}
 
 /**
  * A scalar field as a continuous surface of cubic Bézier triangles
@@ -69,10 +97,10 @@ const PIECE = 10
 export class BezierSurface extends AbstractField {
   static MODULE = import.meta.url
   static TYPE = 'bezier-surface'
-  static VERSION = 3
+  static VERSION = 4
   // v2 (a quadtree: every split in both axes) reads as v3 does; a v2 reader
   // would misread v3's one-axis splits, hence the bump.
-  static READS = [2, 3]
+  static READS = [2, 3, 4]
 
   /**
    * @param field an AbstractField, or an object with at(p) → number | null,
@@ -96,12 +124,15 @@ export class BezierSurface extends AbstractField {
   }
 
   /** From the packed data (see serialize()). */
-  constructor({extent, periodicX = false, visibility = null, domain = null, tolerance, resolution, depth, children, vertices, kinds, refs, points, centres, crossed = null, stats = {}}) {
+  constructor({extent, periodicX = false, visibility = null, domain = null, tolerance, resolution, depth, children, vertices, kinds, refs, points, centres, crossed = null, curveLeaves = null, curves = null, stats = {}}) {
     super()
     Object.assign(this, {extent: [...extent], periodicX, visibility, tolerance, resolution, stats})
     this.N = 2 ** depth
     Object.assign(this, {children, vertices, kinds, refs, points, centres})
     if (crossed) Object.assign(this, {crossed, domain})
+    // v4: the supplied boundary curves (grid coordinates, a NaN pair after
+    // each component) and per leaf a bit: clipped by them at the query.
+    if (curveLeaves && curves && curves.length) Object.assign(this, {curveLeaves, curves})
     this.#decode()
   }
 
@@ -118,6 +149,8 @@ export class BezierSurface extends AbstractField {
     let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0, leaf = 0
     // With a domain: per node whether at() clips it.
     const clipped = this.crossed ? new Uint8Array(mesh.nodes) : null
+    const curveNode = this.curveLeaves ? new Uint8Array(mesh.nodes) : null, ext = [], leafExt = this.curveLeaves ? new Uint32Array(2 * mesh.nodes) : null
+    let tleaf = 0
     // A grid corner's vertex (numbered at first use): its data's offset.
     const vertex = p => {
       const key = p[1] * (N + 1) + (periodic ? ((p[0] % N) + N) % N : p[0])
@@ -128,6 +161,8 @@ export class BezierSurface extends AbstractField {
     mesh.walk((node, x, y, w, h) => {
       if (!mesh.isLeaf(node)) return true
       if (clipped) clipped[node] = this.crossed[leaf >> 3] >> (leaf & 7) & 1, leaf++
+      const isCurve = curveNode && (curveNode[node] = this.curveLeaves[tleaf >> 3] >> (tleaf & 7) & 1, tleaf++, curveNode[node])
+      if (leafExt) leafExt[2 * node] = ext.length / 7
       const c = [x + w / 2, y + h / 2]
       let used = 0
       const grid = (i, p) => {
@@ -145,6 +180,11 @@ export class BezierSurface extends AbstractField {
             piece++
             continue
           }
+          if (isCurve) for (let k = 0; k < kind; k++) {
+            let off = 0
+            for (let i = 0; i < 3; i++) if (refs[nr + 3 * k + i] >= 3) off++
+            if (off === 2) ext.push((T[0][0] - x) / w, (T[0][1] - y) / h, (T[1][0] - x) / w, (T[1][1] - y) / h, (T[2][0] - x) / w, (T[2][1] - y) / h, piece + k)
+          }
           for (let k = 0; k < kind; k++, piece++) for (let i = 0; i < 3; i++) {
             const ref = refs[nr++]
             if (ref < 3) { grid(i, T[ref]); continue }
@@ -157,6 +197,7 @@ export class BezierSurface extends AbstractField {
         }
       }
       leafPieces[2 * node + 1] = piece - leafPieces[2 * node]
+      if (leafExt) leafExt[2 * node + 1] = ext.length / 7 - leafExt[2 * node]
       off += used
       return true
     })
@@ -167,18 +208,147 @@ export class BezierSurface extends AbstractField {
     for (let i = 0; i < pieces; i++) corners[PIECE * i + 6] = this.centres[i]
     this.leafPieces = leafPieces
     this.clipped = clipped
+    if (curveNode) this.#decodeCurves(mesh, curveNode, leafExt, ext)
     this.pieces = corners
     this.pieceData = data
   }
 
+  // Per curve leaf its curve segments (vertex index i: i → i + 1,
+  // with an x shift when periodic), and its extensions (fan triangle, piece).
+  #decodeCurves(mesh, curveNode, leafExt, ext) {
+    const C = this.curves, N = this.N, lists = new Map()
+    const n = C.length / 2
+    const visit = (i, o, ax, ay, bx, by) => {
+      const walk = (node, x, y, w, h) => {
+        if (!segRect(ax, ay, bx, by, x, y, x + w, y + h)) return
+        if (mesh.isLeaf(node)) {
+          if (curveNode[node]) { let l = lists.get(node); if (!l) lists.set(node, l = []); l.push(i, o) }
+          return
+        }
+        for (const [k, kx, ky, kw, kh] of KdMesh.kids(mesh.children[node], x, y, w, h)) walk(k, kx, ky, kw, kh)
+      }
+      walk(0, 0, 0, N, N)
+    }
+    for (let i = 0; i + 1 < n; i++) {
+      const ax = C[2 * i], ay = C[2 * i + 1], bx = C[2 * i + 2], by = C[2 * i + 3]
+      if (!finite(ax) || !finite(bx)) continue
+      const k = this.periodicX ? -Math.floor(Math.min(ax, bx) / N) * N : 0
+      visit(i, k, ax + k, ay, bx + k, by)
+      if (this.periodicX && Math.max(ax, bx) + k > N) visit(i, k - N, ax + k - N, ay, bx + k - N, by)
+    }
+    const start = new Uint32Array(mesh.nodes + 1), segs = []
+    for (let node = 0; node < mesh.nodes; node++) {
+      start[node] = segs.length / 2
+      const l = lists.get(node)
+      if (l) for (const v of l) segs.push(v)
+    }
+    start[mesh.nodes] = segs.length / 2
+    this.curveStart = start
+    this.curveSegs = Float64Array.from(segs)
+    // Per curve leaf, each segment's part in it (precomputed clip): ax, ay,
+    // bx, by (grid, relative to the leaf's corner; Float32), whether each end is a cut (not a curve vertex): 6 floats.
+    {
+      const clip = new Float32Array(6 * (segs.length / 2))
+      mesh.walk((node, x, y, w, h) => {
+        if (!mesh.isLeaf(node)) return true
+        for (let j = start[node]; j < start[node + 1]; j++) {
+          const i = segs[2 * j], o = segs[2 * j + 1], ax = C[2 * i] + o, ay = C[2 * i + 1], bx = C[2 * i + 2] + o, by = C[2 * i + 3], q = 6 * j
+          if (!clipTest(ax, ay, bx, by, x, y, x + w, y + h)) { clip[q] = NaN; continue }
+          clip[q] = ax + clipT0 * (bx - ax) - x; clip[q + 1] = ay + clipT0 * (by - ay) - y; clip[q + 2] = ax + clipT1 * (bx - ax) - x; clip[q + 3] = ay + clipT1 * (by - ay) - y
+          clip[q + 4] = clipT0 > 0 ? 1 : 0; clip[q + 5] = clipT1 < 1 ? 1 : 0
+        }
+        return true
+      })
+      this.curveClip = clip
+    }
+    // Leaves with many segments: a G × G grid of cells each (G a power of 2,
+    // about two cells per segment, 4 to 32 a side). A cell no segment part
+    // meets lies in one region of the leaf: its side, decided once (at its
+    // centre); else the parts meeting it (by node: cellsAt).
+    const cellsAt = new Map(), clip = this.curveClip
+    let cellBytes = 0
+    mesh.walk((node, x, y, w, h) => {
+      const n = start[node + 1] - start[node]
+      if (!mesh.isLeaf(node) || n <= CELLS_MIN) return true
+      const G = Math.min(32, Math.max(4, 2 ** Math.ceil(Math.log2(Math.sqrt(2 * n))))), cw = w / G, chh = h / G
+      const lists = Array.from({length: G * G}, () => []), state = new Int8Array(G * G)
+      for (let j = start[node]; j < start[node + 1]; j++) {
+        const q = 6 * j, ax = clip[q], ay = clip[q + 1], bx = clip[q + 2], by = clip[q + 3]
+        if (ax !== ax) continue
+        const i0 = Math.max(0, Math.floor(Math.min(ax, bx) / cw) - 1), i1 = Math.min(G - 1, Math.floor(Math.max(ax, bx) / cw) + 1)
+        const k0 = Math.max(0, Math.floor(Math.min(ay, by) / chh) - 1), k1 = Math.min(G - 1, Math.floor(Math.max(ay, by) / chh) + 1)
+        for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) if (clipTest(ax, ay, bx, by, i * cw, k * chh, (i + 1) * cw, (k + 1) * chh)) lists[k * G + i].push(j)
+      }
+      const first = new Uint32Array(G * G + 1)
+      for (let c = 0; c < G * G; c++) first[c + 1] = first[c] + lists[c].length
+      const parts = new Uint32Array(first[G * G])
+      for (let c = 0; c < G * G; c++) {
+        parts.set(lists[c], first[c])
+        if (lists[c].length) { state[c] = -1; continue }
+        const gx = x + (c % G + .5) * cw, gy = y + (Math.floor(c / G) + .5) * chh
+        near.best = Infinity; near.j = -1; near.cut = false
+        for (let j = start[node]; j < start[node + 1]; j++) nearer(clip, j, gx - x, gy - y)
+        state[c] = this.#side(node, gx, gy) ? 1 : 0
+      }
+      cellsAt.set(node, {G, cw, ch: chh, state, first, parts})
+      cellBytes += state.byteLength + first.byteLength + parts.byteLength
+      return true
+    })
+    this.cellsAt = cellsAt
+    this.cellBytes = cellBytes
+    this.leafExt = leafExt
+    this.ext = Float64Array.from(ext)
+  }
+
+  // Whether grid point (gx, gy) of curve leaf `node` (x, y, w, h)
+  // is in the domain: by the nearest point of the leaf's curve portions (none
+  // between: exact) and the side of it, the domain on the curve's left; at a
+  // vertex, by its wedge.
+  #insideCurve(node, x, y, w, h, gx, gy) {
+    const K = this.curveClip, rx = gx - x, ry = gy - y
+    const j0 = this.curveStart[node], j1 = this.curveStart[node + 1]
+    near.best = Infinity; near.j = -1; near.cut = false
+    if (j1 - j0 <= CELLS_MIN) for (let j = j0; j < j1; j++) nearer(K, j, rx, ry)
+    else {
+      // The point's cell: its side, or the nearest of the parts meeting it,
+      // clipped to it (a cut at its side counts as a cut end).
+      const {G, cw, ch, state, first, parts} = this.cellsAt.get(node)
+      const i = Math.min(G - 1, Math.floor(rx / cw)), k = Math.min(G - 1, Math.floor(ry / ch)), c = k * G + i
+      if (state[c] >= 0) return state[c] === 1
+      const cx0 = i * cw, cy0 = k * ch, cx1 = cx0 + cw, cy1 = cy0 + ch
+      for (let n = first[c], end = first[c + 1]; n < end; n++) nearerIn(K, parts[n], rx, ry, cx0, cy0, cx1, cy1)
+    }
+    return this.#side(node, gx, gy)
+  }
+
+  // The side of (gx, gy) by near (the nearest part found): the segment's own
+  // where the point is nearest to its interior or a cut end; at a vertex, its
+  // wedge. True (inside) when no part was found.
+  #side(node, gx, gy) {
+    const C = this.curves, K = this.curveClip, S = this.curveSegs, j = near.j
+    if (j < 0) return true
+    const bi = S[2 * j], bo = S[2 * j + 1], bt = near.t, q = 6 * j
+    // At a cut end (the leaf's side), the segment's own side; else, at a vertex, its wedge.
+    const bend = near.cut || (bt === 0 && K[q + 4] === 1) || (bt === 1 && K[q + 5] === 1)
+    const ax = C[2 * bi] + bo, ay = C[2 * bi + 1], bx = C[2 * bi + 2] + bo, by = C[2 * bi + 3]
+    const L = leftOf(ax, ay, bx, by, gx, gy)
+    if (bend || (bt > 0 && bt < 1)) return L
+    // At a vertex: its other segment (if any).
+    const v = bt <= 0 ? bi : bi + 1, prev = v - 1, next = v + 1
+    if (prev < 0 || next >= C.length / 2 || !finite(C[2 * prev]) || !finite(C[2 * next])) return L
+    const px = C[2 * prev] + bo, py = C[2 * prev + 1], vx = C[2 * v] + bo, vy = C[2 * v + 1], nx = C[2 * next] + bo, ny = C[2 * next + 1]
+    const L1 = leftOf(px, py, vx, vy, gx, gy), L2 = leftOf(vx, vy, nx, ny, gx, gy)
+    return (vx - px) * (ny - vy) - (vy - py) * (nx - vx) > 0 ? L1 && L2 : L1 || L2
+  }
+
   /** The bytes of the data (what serialize() gives). */
   get dataByteLength() {
-    return this.children.byteLength + this.vertices.byteLength + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength + (this.crossed?.byteLength ?? 0)
+    return this.children.byteLength + this.vertices.byteLength + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength + (this.crossed?.byteLength ?? 0) + (this.curveLeaves ? this.curveLeaves.byteLength + this.curves.byteLength : 0)
   }
 
   /** The bytes held: the data and what at() reads. */
   get byteLength() {
-    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength
+    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength + (this.curveSegs ? this.curveSegs.byteLength + this.curveStart.byteLength + this.leafExt.byteLength + this.ext.byteLength + (this.curveClip?.byteLength ?? 0) + this.cellBytes : 0)
   }
 
   /** The value at a plane point, or null where the surface is undefined. */
@@ -201,8 +371,11 @@ export class BezierSurface extends AbstractField {
       if (split & 2) { h /= 2; iy = gy >= y + h ? 1 : 0; y += iy * h }
       node = (c >>> 2) + (split === 3 ? ix + 2 * iy : ix + iy)
     }
-    const p = this.pieces, data = this.pieceData, lx = (gx - x) / w, ly = (gy - y) / h
+    const lx = (gx - x) / w, ly = (gy - y) / h
     if (this.clipped?.[node] && this.domain && this.leafPieces[2 * node + 1] && !this.#inDomain(u, v)) return null
+    const curve = this.curveSegs && this.curveStart[node + 1] > this.curveStart[node]
+    if (curve && !this.#insideCurve(node, x, y, w, h, gx, gy)) return null
+    const p = this.pieces, data = this.pieceData
     for (let i = this.leafPieces[2 * node], end = i + this.leafPieces[2 * node + 1]; i < end; i++) {
       // Barycentric coordinates (as BezierTriangle.barycentric()).
       const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
@@ -224,7 +397,37 @@ export class BezierSurface extends AbstractField {
         + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
         + 6 * centre * l0 * l1 * l2
     }
+    if (!curve) return null
+    // Beyond a boundary chord, within its fan triangle: the chord piece's
+    // polynomial, extrapolated.
+    const E = this.ext
+    for (let k = this.leafExt[2 * node], end = k + this.leafExt[2 * node + 1]; k < end; k++) {
+      const o = 7 * k, x0 = E[o], y0 = E[o + 1], x1 = E[o + 2], y1 = E[o + 3], x2 = E[o + 4], y2 = E[o + 5]
+      const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+      const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
+      if (l0 >= -1e-6 && l1 >= -1e-6 && l2 >= -1e-6) return this.#evaluate(E[o + 6], lx, ly, w, h)
+    }
     return null
+  }
+
+  // Piece i's polynomial at leaf-relative (lx, ly), outside it too.
+  #evaluate(i, lx, ly, w, h) {
+    const p = this.pieces, data = this.pieceData
+    const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
+    const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
+    const centre = p[o + 6]
+    if (!finite(centre)) return null
+    const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertices, q = this.points
+    const A = da >= 0 ? v : q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? v : q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? v : q, c = dc >= 0 ? dc : -1 - dc
+    const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx2 = (x2 - x1) * w, gy2 = (y2 - y1) * h
+    const f0 = A[a], f1 = B[b], f2 = C[c]
+    const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
+    const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx2 + B[b + 2] * gy2) / 3
+    const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx2 + C[c + 2] * gy2) / 3
+    return f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
+      + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
+      + 6 * centre * l0 * l1 * l2
   }
 
   // Whether normalized (u, v) is within the domain: every constraint ≤ 0.
@@ -239,7 +442,7 @@ export class BezierSurface extends AbstractField {
 
   serialize() {
     const {extent, periodicX, tolerance, resolution, children, vertices, kinds, refs, points, centres, stats} = this
-    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, kinds, refs, points, centres, ...this.crossed ? {crossed: this.crossed} : {}, stats}
+    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, kinds, refs, points, centres, ...this.crossed ? {crossed: this.crossed} : {}, ...this.curveLeaves ? {curveLeaves: this.curveLeaves, curves: this.curves} : {}, stats}
   }
 
   /**
@@ -250,3 +453,22 @@ export class BezierSurface extends AbstractField {
     return new BezierSurface({...data, visibility, domain})
   }
 }
+
+// Helpers: whether segment a→b meets the closed rectangle; its part in it [t0, t1] or null.
+let clipT0 = 0, clipT1 = 1
+// Liang–Barsky: whether a→b meets the rectangle; its part [clipT0, clipT1] (no allocation).
+const clipTest = (ax, ay, bx, by, x0, y0, x1, y1) => {
+  let t0 = 0, t1 = 1
+  const dx = bx - ax, dy = by - ay
+  for (let k = 0; k < 4; k++) {
+    const p = k === 0 ? -dx : k === 1 ? dx : k === 2 ? -dy : dy, q = k === 0 ? ax - x0 : k === 1 ? x1 - ax : k === 2 ? ay - y0 : y1 - ay
+    if (p === 0) { if (q < 0) return false; continue }
+    const r = q / p
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r }
+    else { if (r < t0) return false; if (r < t1) t1 = r }
+  }
+  clipT0 = t0; clipT1 = t1
+  return true
+}
+const clipRect = (ax, ay, bx, by, x0, y0, x1, y1) => clipTest(ax, ay, bx, by, x0, y0, x1, y1) ? [clipT0, clipT1] : null
+const segRect = clipTest

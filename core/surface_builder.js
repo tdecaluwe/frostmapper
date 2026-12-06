@@ -4,6 +4,7 @@ import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
 import {Smoothness} from './smoothness.js'
+import {BoundaryCurves} from './boundary_curves.js'
 
 const finite = Number.isFinite
 // Refinement starts from a 2^START_DEPTH grid of cells: a feature smaller
@@ -216,6 +217,10 @@ const UNRESOLVED = 1, STALE = 2, NOISY = 4, AGAIN = 8
 // A field's domain (see SurfaceBuilder): a leaf wholly outside it (no
 // surface), wholly inside it (no clip; so are its children).
 const OUTSIDE = 16, INSIDE = 32
+// A leaf a supplied boundary curve crosses (clipped by the curves at the query).
+const CURVE_LEAF = 64
+// The supplied curves' allowance: this many resolution units, in every direction.
+const CURVE_ALLOWANCE = 1 / 4
 // The 9 points' lines (row-major indices): rows, columns, diagonals.
 const DOMAIN_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]]
 
@@ -431,6 +436,82 @@ export class SurfaceBuilder {
       this.sampler.smoothNear = (x, y, reach) => this.smooth.near(x, y, reach)
       this.stats.fitted = 0
     }
+    // The domain's boundary curves the field supplies (field.boundary()):
+    // sampled once, before any leaf is decided (boundary_curves.js).
+    if (typeof field.boundary === 'function') this.#supplyCurves(field)
+  }
+
+  #supplyCurves(field) {
+    let list = null
+    try { list = field.boundary() } catch { list = null }
+    if (!Array.isArray(list) || !list.length) return
+    const e = this.extent, N = this.N, W = e[2] - e[0], H = e[3] - e[1]
+    const curves = new BoundaryCurves(this.sampler, (x, y) => this.#allowance(x, y))
+    curves.supply(list, p => [(p[0] - e[0]) / W * N, (p[1] - e[1]) / H * N], Math.max(N / W, N / H))
+    this.stats.curves = curves.stats
+    if (!curves.components.length) return
+    this.curves = this.cutter.curves = curves
+    Object.assign(this.stats, {curveLeaves: 0, curveLeavesUncertified: 0, curveExtensions: 0, curveCoverageFails: 0, curveInteriorFails: 0, curveJumpLeaves: 0, curveCuts: 0, curveCutsForward: 0})
+  }
+
+  // The allowance of a supplied curve's chords at grid point (x, y): a
+  // quarter unit in every direction of the metric there (no field value is
+  // known on the curve: the metric at an infinite one, the finest), at least
+  // one grid unit.
+  #allowance(x, y) {
+    if (this.plain) return this.plain.minSpan(CURVE_ALLOWANCE)
+    const N = this.N, e = this.extent, sx = (e[2] - e[0]) / N, sy = (e[3] - e[1]) / N, k = 1 / (this.resolution * this.resolution)
+    let M
+    try { M = this.metric([e[0] + x * sx, e[1] + y * sy], Infinity) } catch { M = null }
+    if (!M || !M.every(finite)) return 1
+    return new Ruler([1, M[0] * sx * sx * k, M[1] * sx * sy * k, M[2] * sy * sy * k], 0).minSpan(CURVE_ALLOWANCE)
+  }
+
+  // Per fan triangle a supplied curve crosses, the part of the domain its
+  // pieces do not cover. Beyond a boundary chord (the piece with two corners
+  // off the triangle T) that is within the slab T ∩ {0 ≤ s ≤ d}, s the
+  // distance beyond the chord's line and d the furthest of: the curves'
+  // points in T (their vertices and crossings of T's sides) and T's corners
+  // at() takes as inside (insideAt(): the region at() keeps is a polygon with
+  // those vertices, so d bounds it). The chord piece's polynomial covers the
+  // slab (its triangles, `ext`). A triangle with no pieces that the curves
+  // enter deeper than half a unit fails the leaf (`fail`).
+  #extensions(own, segs, ruler, x, y, w, h) {
+    const ext = []
+    let fail = false, k = 0
+    const lens = Math.min(ruler.span(1, 0, 1 / 2), ruler.span(0, 1, 1 / 2))
+    for (const {T, pieces} of own.triangles) {
+      const first = k
+      k += pieces.length
+      const pts = []
+      for (const sg of segs) clipTriangle(sg, T, pts)
+      if (!pts.length) continue
+      if (!pieces.length) {
+        let depth = 0
+        for (const p of pts) depth = Math.max(depth, Math.min(...[0, 1, 2].map(i => lineDist(p, T[i], T[(i + 1) % 3]))))
+        if (depth > lens) fail = true
+        continue
+      }
+      let chord = -1, cuts = null
+      pieces.forEach((pc, i) => { const off = pc.P.filter(p => !T.includes(p)); if (off.length === 2) chord = i, cuts = off })
+      if (chord < 0) continue
+      const inside = T.find(p => pieces.some(pc => pc.P.includes(p)))
+      const [c1, c2] = cuts, dx = c2[0] - c1[0], dy = c2[1] - c1[1], l = Math.hypot(dx, dy)
+      if (!(l > 0)) continue
+      let nx = -dy / l, ny = dx / l
+      if (nx * (inside[0] - c1[0]) + ny * (inside[1] - c1[1]) > 0) nx = -nx, ny = -ny
+      let d = 0
+      for (const p of pts) d = Math.max(d, (p[0] - c1[0]) * nx + (p[1] - c1[1]) * ny)
+      for (const v of T) if (!pieces.some(pc => pc.P.includes(v)) && this.curves.insideAt(segs, x, y, x + w, y + h, v[0], v[1])) d = Math.max(d, (v[0] - c1[0]) * nx + (v[1] - c1[1]) * ny)
+      if (!(d > 1e-9 * l)) continue
+      let poly = T.map(p => [p[0], p[1]])
+      poly = clipHalf(poly, p => (p[0] - c1[0]) * nx + (p[1] - c1[1]) * ny)
+      poly = clipHalf(poly, p => d - ((p[0] - c1[0]) * nx + (p[1] - c1[1]) * ny))
+      const tris = []
+      for (let i = 1; i + 1 < poly.length; i++) tris.push([poly[0], poly[i], poly[i + 1]])
+      if (tris.length) ext.push({k: first + chord, tris})
+    }
+    return {fail, ext}
   }
 
   // --- The surface over a leaf -------------------------------------------
@@ -945,7 +1026,7 @@ export class SurfaceBuilder {
    * sums (§8.4). `passes(K, N)` (an upper estimate of both, see below)
    * returns early.
    */
-  clippedBound(own, parent, x, y, w, h, near, surplus, checks, passes = () => false) {
+  clippedBound(own, parent, x, y, w, h, near, surplus, checks, passes = () => false, ext = []) {
     // (Quartics in the leaf's own units per axis: the bound is the same
     // linear-algebra certificate whatever the scaling, and this one keeps a
     // rectangle as well conditioned as a square.)
@@ -1087,10 +1168,27 @@ export class SurfaceBuilder {
       upper = Math.max(upper, estimate * ESTIMATE_SLACK)
       upperN = Math.max(upperN, estimateN * ESTIMATE_SLACK)
     }
+    // The slabs beyond boundary chords where a supplied curve clips the leaf
+    // (#extensions()): the chord piece's polynomial over each slab triangle.
+    for (const {k, tris} of ext) for (const T of tris) {
+      const {P, cs} = mine[k]
+      coefficients(P, cs, T)
+      let estimate = 0, estimateN = 0
+      for (let k5 = 0; k5 < 5; k5++) {
+        let most = 0
+        for (let row = 0; row < 15; row++) most = Math.max(most, Math.abs(coef[5 * row + k5]))
+        estimate += most * spread[k5]
+        estimateN += most * spreadN[k5]
+      }
+      upper = Math.max(upper, estimate * ESTIMATE_SLACK)
+      upperN = Math.max(upperN, estimateN * ESTIMATE_SLACK)
+    }
     if (passes(upper, upperN)) return [upper, upperN]
     let bound = 0, noise = 0
-    for (const {P, cs} of mine) {
-      let tris = [P.map(p => p.slice())]
+    const parts = ext.length ? mine.map(({P, cs}) => ({P, cs, part: P})) : mine
+    for (const {k, tris} of ext) for (const T of tris) parts.push({P: mine[k].P, cs: mine[k].cs, part: T})
+    for (const {P, cs, part = P} of parts) {
+      let tris = [part.map(p => p.slice())]
       for (let level = 0; level < 2; level++) {
         tris = tris.flatMap(([a, b, c]) => {
           const ab = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], bc = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2], ca = [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2]
@@ -1208,6 +1306,13 @@ export class SurfaceBuilder {
       return axes
     }
     if (depth < START_DEPTH) return keep()
+    // A supplied boundary curve over it (no jump): the curves clip it at the
+    // query; accepted on its clipped bound, the slabs beyond its chords
+    // included; not split to follow the boundary.
+    const segs = this.curves ? this.curves.segmentsInRect(x, y, x + w, y + h) : NO_SEGMENTS
+    const curveLeaf = segs.length > 0 && !own.chords.some(c => c.jump) && !parent.chords.some(c => c.jump)
+    if (segs.length && !curveLeaf) this.stats.curveJumpLeaves++
+    const extension = curveLeaf ? this.#extensions(own, segs, ruler, x, y, w, h) : null
     // How far its cuts stray from the parent's chords: grid units, ruler units.
     let stray = 0, strayUnits = 0
     for (const chord of own.chords) for (const c of [chord.p, chord.q]) {
@@ -1239,7 +1344,7 @@ export class SurfaceBuilder {
     // its remainder (smoothness.js), no rule E (its prediction and the
     // look-ahead are certified at any rate), the spokes read where the
     // unread path's slack is used up.
-    const r = this.smooth && !own.chords.length && !parent.chords.length ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
+    const r = this.smooth && !own.chords.length && !parent.chords.length && !curveLeaf ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
     let readSpokes = false
     if (smooth) {
       const t = this.smooth.tolerance(this.tau, rate, r)
@@ -1326,9 +1431,15 @@ export class SurfaceBuilder {
     // Where that charge alone fills the tolerance, no K passes, here or (as
     // a rule) in its children, whose pieces are measured as noisily:
     // noise-limited, not split.
-    if (!failing && own.chords.length && !own.chords.some(c => c.jump) && !blind) {
+    // A curve leaf fails where its pieces cannot cover the domain (a lens in
+    // a triangle with none), or a boundary piece's data point is undefined.
+    if (curveLeaf && !failing && ruler.area(w, h) >= 1) {
+      if (extension.fail) failing = true, this.stats.curveCoverageFails++
+      else if (own.patches.some((pc, i) => !finite(sampler.peek(own.points[4 * i][0], own.points[4 * i][1])) && pc.P.some(p => !Number.isInteger(p[0]) || !Number.isInteger(p[1])))) failing = true, this.stats.curveInteriorFails++
+    }
+    if (!failing && (own.chords.length || curveLeaf) && !own.chords.some(c => c.jump) && !blind) {
       const R = [], SP = [], r = this.residual(own, parent, x, y, w, h, pr, near, R), sp = this.spokes(own, x, y, w, h, near, SP)
-      const [bound, gain] = this.clippedBound(own, parent, x, y, w, h, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol))
+      const [bound, gain] = this.clippedBound(own, parent, x, y, w, h, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol), curveLeaf ? extension.ext : undefined)
       this.stats.clipChecked++
       if (!within(bound, 1 + gain, tol)) {
         failing = true
@@ -1343,8 +1454,16 @@ export class SurfaceBuilder {
     }
     // The leaf's chords are predicted off by a quarter of their stray from
     // the parent's; a leaf kept on that prediction is checked once.
-    const straying = strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler)
-    if (!failing && !straying) return 0
+    const straying = !curveLeaf && (strayUnits / 4 > 1 / 2 && stray / 4 > 1 || !failing && this.cutter.bulges(own.chords, ruler))
+    if (!failing && !straying) {
+      if (curveLeaf) {
+        this.flags[node] |= CURVE_LEAF
+        this.stats.curveLeaves++
+        if (extension.ext.length) this.stats.curveExtensions++
+        if (segs.some(sg => !this.curves.components[sg.c].certified)) this.stats.curveLeavesUncertified++
+      }
+      return 0
+    }
     // Noise or an erratic field: unresolved, followed no further.
     // The axes the grid floor lets it split (both, for a square, or none).
     const floor = this.N / 2 ** FLOOR_DEPTH, allowed = (w > floor ? 1 : 0) | (h > floor ? 2 : 0)
@@ -1399,7 +1518,7 @@ export class SurfaceBuilder {
     //   predicted to pass is (see untrustedAccepted()).
     let lo = Infinity, hi = -Infinity
     for (const q of own.points) if (finite(q[2])) { if (q[2] < lo) lo = q[2]; if (q[2] > hi) hi = q[2] }
-    if (!one && splits && failing && checked && !straying && !own.chords.length && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
+    if (!one && splits && failing && checked && !straying && !own.chords.length && !curveLeaf && !this.stats.noiseLimited && surplus <= (hi - lo) / 2) {
       if (rate <= TRUST_RATE) { if (!this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0 }
       else if (seen <= TRUST_RATE && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
       else if (smooth && !this.measuredFailing(own, parent, x, y, w, h, pr, gauge, within)) return 0
@@ -1410,7 +1529,7 @@ export class SurfaceBuilder {
       // safe: every child's acceptance is certified for its family. Both
       // where a chord or roughness make the quartic model moot.
       let axes = 3
-      if (this.anisotropic && failing && !straying && !own.chords.length && !parent.chords.length && !rough && !blind) axes = this.axes(x, y, w, h, own, untrusted, pr[4])
+      if (this.anisotropic && failing && !straying && !own.chords.length && !parent.chords.length && !curveLeaf && !rough && !blind) axes = this.axes(x, y, w, h, own, untrusted, pr[4])
       axes &= allowed
       return keep(axes || allowed)
     }
@@ -1993,7 +2112,7 @@ export class SurfaceBuilder {
         if (level > stats.maxDepth) stats.maxDepth = level
         const signature = this.#signature(this.fan(x, y, w, h))
         if (this.signature[node] === signature) return false
-        flags[node] &= ~(UNRESOLVED | NOISY | OUTSIDE)
+        flags[node] &= ~(UNRESOLVED | NOISY | OUTSIDE | CURVE_LEAF)
         const axes = this.decide(node, x, y, w, h, depth, parent)
         if (axes) {
           this.outCount[node] = 0
@@ -2161,6 +2280,9 @@ export class SurfaceBuilder {
     let nk = 0, nr = 0, np = 0, nc = 0, nv = 0, leaf = 0
     // With a domain: per leaf (a bit, in leaf order) whether it is clipped at the query.
     const crossed = this.domainParts ? growable(Uint8Array, 2 ** 28) : null
+    // With supplied curves: per leaf (a bit, in leaf order) whether they clip it.
+    const curveBits = this.curves ? growable(Uint8Array, 2 ** 28) : null
+    let curveIndex = 0
     const vertex = p => {
       const k = sampler.key(p[0], p[1])
       // The sampler's slot table marks a vertex packed (−1 − its index):
@@ -2179,6 +2301,11 @@ export class SurfaceBuilder {
       let o = this.outFirst[node]
       const length = pool[o], pieces = pool[o + 1], offCount = pool[o + 2]
       if (length !== fan.length) throw Error('SurfaceBuilder: a leaf record does not match its fan')
+      if (curveBits) {
+        ensure(curveBits, (curveIndex >> 3) + 1)
+        if (flags[node] & CURVE_LEAF) curveBits[curveIndex >> 3] |= 1 << (curveIndex & 7)
+        curveIndex++
+      }
       if (crossed) {
         ensure(crossed, (leaf >> 3) + 1)
         if (!(flags[node] & (INSIDE | OUTSIDE))) crossed[leaf >> 3] |= 1 << (leaf & 7), this.stats.crossedLeaves++
@@ -2217,6 +2344,7 @@ export class SurfaceBuilder {
       depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, mesh.nodes),
       vertices: fixed(vertices, 3 * nv), kinds: fixed(kinds, nk), refs: fixed(refs, nr), points: fixed(points, np), centres: fixed(centres, nc), stats,
       ...crossed ? {crossed: fixed(crossed, (leaf + 7) >> 3), domain: this.field} : {},
+      ...curveBits ? {curveLeaves: fixed(curveBits, (curveIndex + 7) >> 3), curves: this.curves.flat()} : {},
     }
   }
 }
@@ -2285,6 +2413,19 @@ class Ruler {
     return Math.max(u * Math.sqrt(dx * dx + dy * dy) / this.units(dx, dy), 1)
   }
 
+  // The shortest grid length that is u units long in some direction (the
+  // largest eigenvalue among the tensors), at least one grid unit.
+  minSpan(u) {
+    if (this.infinite) return 1
+    const t = this.t
+    let m = 0
+    for (let i = this.o + 1; i < this.end; i += 3) {
+      const a = t[i], b = t[i + 1], c = t[i + 2]
+      m = Math.max(m, (a + c) / 2 + Math.hypot((a - c) / 2, b))
+    }
+    return m > 0 ? Math.max(u / Math.sqrt(m), 1) : Infinity
+  }
+
   // A cell's size (side `size`, grid units) in units: the square root of
   // its image's area (a sliver is small however long it is), the largest
   // among the tensors.
@@ -2299,4 +2440,35 @@ class Ruler {
     for (let i = this.o + 1; i < this.end; i += 3) m = Math.max(m, Math.sqrt(Math.max(0, t[i] * t[i + 2] - t[i + 1] * t[i + 1])))
     return size * Math.sqrt(m)
   }
+}
+
+const NO_SEGMENTS = []
+// The part of segment sg ({ax, ay, bx, by}) in triangle T: its ends pushed to pts.
+const clipTriangle = (sg, T, pts) => {
+  const area = (T[1][0] - T[0][0]) * (T[2][1] - T[0][1]) - (T[2][0] - T[0][0]) * (T[1][1] - T[0][1])
+  if (!area) return
+  const o = area > 0 ? 1 : -1, dx = sg.bx - sg.ax, dy = sg.by - sg.ay
+  let t0 = 0, t1 = 1
+  for (let i = 0; i < 3; i++) {
+    const a = T[i], b = T[(i + 1) % 3], ex = b[0] - a[0], ey = b[1] - a[1]
+    const f0 = o * (ex * (sg.ay - a[1]) - ey * (sg.ax - a[0])), df = o * (ex * dy - ey * dx)
+    if (df === 0) { if (f0 < 0) return; continue }
+    const t = -f0 / df
+    if (df > 0) t0 = Math.max(t0, t)
+    else t1 = Math.min(t1, t)
+    if (t0 > t1) return
+  }
+  pts.push([sg.ax + t0 * dx, sg.ay + t0 * dy], [sg.ax + t1 * dx, sg.ay + t1 * dy])
+}
+// The distance from p to the line through a, b.
+const lineDist = (p, a, b) => { const ex = b[0] - a[0], ey = b[1] - a[1]; return Math.abs(ex * (p[1] - a[1]) - ey * (p[0] - a[0])) / Math.hypot(ex, ey) }
+// A convex polygon clipped to {g ≥ 0} (g affine).
+const clipHalf = (poly, g) => {
+  const out = []
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], ga = g(a), gb = g(b)
+    if (ga >= 0) out.push(a)
+    if (ga >= 0 !== gb >= 0) { const t = ga / (ga - gb); out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) }
+  }
+  return out
 }

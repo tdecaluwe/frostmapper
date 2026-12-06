@@ -34,9 +34,9 @@ for (const [name, at] of Object.entries(fields)) {
   assert.ok(max <= tolerance, `${name}: error ${max}`)
   console.log(`${name}: ${s.evaluations} evaluations (both axes: ${iso.stats.evaluations}), splits x/y/xy ${s.splits.slice(1)}, aspect ${s.aspect}, max error ${max.toExponential(2)}`)
 
-  // Data: v3 round-trips the rectangles; another version is not read.
+  // Data: the current version (v4) round-trips the rectangles; v1 is not read.
   const data = surface.toData(), copy = BezierSurface.fromData(structuredClone(data))
-  assert.equal(data.version, 3)
+  assert.equal(data.version, 4)
   for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(copy.at(p), surface.at(p)) }
   assert.equal(BezierSurface.fromData({...data, version: 1}), null)
   // A quadtree's data reads the same as v2 (its format unchanged).
