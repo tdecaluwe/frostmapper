@@ -87,8 +87,8 @@ in the builder follows from these two, the field's measured noise and the grid's
     on a field with the anisotropic hint. Without the option the build is unchanged, bit for bit.
   - **DistortionField proves its own K, on request.** `new DistortionField(target, source,
     {smoothness: true})` exposes `field.smoothness(box)`: a bound derived from the projections'
-    formulas by interval Taylor arithmetic, not estimated from samples, null at singular points
-    and for pairs it cannot bound (3.13, `docs/proofs/projk/`). The flag is kept in its data
+    formulas by interval Taylor arithmetic, not estimated from samples, null at singular points,
+    where `at()` is ill-conditioned, and for pairs it cannot bound (3.13, `docs/proofs/projk/`). The flag is kept in its data
     (`serialize()`), so a revived field has it too. Without the flag the field has no
     `smoothness` and its data and every build are unchanged, bit for bit.
 - **Boundary curves (optional).** A field that knows where it stops being defined can say so:
@@ -613,6 +613,10 @@ work, and mixing certified and uncertified leaves is avoided.
       children.
     - Singular points (Peirce's four, the poles of 3857 and 4326, the LAEA antipode), and the
       3857 source's |ψ| > π in target coordinates, give null.
+    - So do the caps where `at()` is ill-conditioned: in source coordinates, within 8° of
+      3035's antipode and 1° of 3031's north pole. There the stencil, mapped through the
+      target, is off by up to 0.5, smoothly, which neither K nor A1 covers. Outside, `at()` is
+      within 1e-6 of the field (`docs/proofs/projk/` 4).
   - **Coverage.** All 12 projection cases of the 70. Unsupported definitions and pairs give
     null, so the build is as without K (`docs/proofs/projk/` 6).
   - **Sound and tight.** No sampled 5th difference quotient of an independent formula exceeds K:
@@ -620,8 +624,8 @@ work, and mixing certified and uncertified leaves is avoided.
     latitude planes and about 2.4× on the Peirce planes (4.2× Triptychial target, geomeans per
     case).
   - **Builds** (`docs/proofs/projk/` 8, against 426cb5d). 0 over in every case and no new over
-    in the 70. The 12 projection cases go from 1.776M to 1.786M evaluations (1.009× geomean).
-    - 3031>ground 0.29×, 3857>ground 0.63×, 3035>3857@source 0.78×.
+    in the 70. The 12 projection cases go from 1.776M to 1.786M evaluations (1.019× geomean).
+    - 3031>ground 0.29×, 3857>ground 0.63×, 3035>3857@source 0.87× (the antipode's cap null).
     - The two 3035 planes 2.66×: certified everywhere, they must make K·L⁵ small on every
       leaf.
     - The Peirce planes and Triptychial certify almost nothing: the remainder's support reaches
@@ -777,7 +781,8 @@ assumptions 1 and 2 are no longer assumptions about the field beyond the input:
   within 1). What `at()` adds to the exact field is the stencil's truncation, PROJ's polynomial
   approximation of Peirce's elliptic integral and the edge extrapolation (measured p99 2e-6,
   `docs/proofs/projk/` 7). K does not bound it. It is evaluation error, covered by A1 like any
-  other noise. A K that bounds the exact field but not that error is the right input: the
+  other noise. The exception is near the target's singular point in source coordinates, where
+  that error is smooth and up to 0.5 (3035's antipode, 3031's north pole); K is null there. A K that bounds the exact field but not that error is the right input: the
   certificate's remainder is the smooth part's, and the noise terms are charged separately.
 
 **With supplied boundary curves (3.14).** These replace the boundary bisection of 3.7 on the
@@ -2135,7 +2140,8 @@ per unit; levels are step/4):
       leaves of the Peirce planes and Triptychial at the depths they are accepted. So those
       builds certify almost no leaf, as the survey's did. Their evaluations move by the
       stencil choice alone (3.13).
-    - It bounds the exact field: `at()`'s own error is A1's (4.2).
+    - It bounds the exact field: `at()`'s own error is A1's (4.2), and K is null where that
+      error is smooth and large (near the target's singular point, in source coordinates).
   - **Certification costs more on most refined fields** (1.33× in total, 7.10). It buys a proof,
     not speed.
   - **One-axis fans are not tabled.** Their Sard remainder tables (2:1 parents, the cheap set,
