@@ -1264,6 +1264,39 @@ PEIRCE@source moves by more than 0.1 %.
 Sources: `port2/mem.jsonl` (6d26532 as "head", 13479d4 as "new"), `port2/mem_final.jsonl`,
 `mem2/progress.md` (osc .01 and the atlas figures).
 
+**The compact build** (the commit after 46071a5) against 46071a5: the same digests and
+evaluations on all 70 cases and on the anisotropic path (22 builds). One build at a time, two to
+three runs each; true total / peak RSS, MB; build time, s:
+
+| Case | 46071a5 | Compact | Reference |
+|---|---|---|---|
+| Triptychial target (464,626 evals) | 101–104 / 211–228; 11.8–13.6 | 83–85 / 189–202; 11.4–13.1 | atlas 73.9–74.8 / 158–165; 8.2 |
+| Triptychial source (54,374) | 58–62 / 150–156; 1.5–1.6 | 58.6–60.3 / 152–158; 1.4–1.7 | atlas 69.7 |
+| osc2 .01 (848,911) | 105–111 / 193–202; 10.9–12.2 | 94–96 / 181–201; 10.8–11.3 | output 14.4 |
+| osc2 .001 (2,417,588) | 200–208 / 289–298; 31–35 | 159 / 256; 30.0 | output 39.0 |
+| PEIRCE@source (347,757) | 84–88 / 187–203; 11.0–13.6 | 77–78.5 / 179–186; 11.4–12.3 | atlas 132.7; output 4.0 |
+| osc .01 (13,890,065) | 931 / 1007 | 644 / 729; 190 | output 226.3 |
+
+What it changes: FloatTable keeps keys and values apart (values Float64 or Int32), at load
+0.79 to 0.88, growing ×1.3 while a segment is under 16K entries and ×1.12 after, each old buffer
+given back at once (`transfer(0)`); plain buffers, as views on resizable buffers made `get` some
+20 % slower on osc2. Point sets in `checked()`, `residual()` and the leaf output are typed
+(SameValueZero), not string Sets: number strings were old-generation garbage. Parent records sit in
+one buffer (Float64 / Int32 / Uint16 views, 566 → 355 bytes each on Triptychial target): corners
+are slot or cut-point references, and `steady()` logs what it overwrites (axis, old value, clock)
+so a record reads its slots as they were when it was made (`dataAt`). The stencil's gap and spread
+come from one stored difference with the same arithmetic; rulers are recomputed from the stored
+metric value (no evaluations). The cutter's tables and the decode vertex index are Int32 tables,
+released when done.
+
+At the peak on Triptychial target the fixed part is the same as the atlas's (base heap ~38, new
+space ~14 to 16, code ~6); the builder's typed state is ~20 MB (cutter arrays 3.9, of which line
+samples 2.5; records 2.7; value cache 2.6; off-grid values 2.3; vertex data 1.9; cut tables 1.7;
+output pool 1.65; differences 1.3), with 2 to 5 MB of old-generation garbage.
+
+Sources: scratch `mem3/time3.jsonl`, `time2.jsonl`, `mm2.jsonl`, `mm3.jsonl`, `cmp_vJ.txt`,
+`aniso_head.txt` / `aniso_vJ.txt`.
+
 ### 7.6 Corner scans (prototypes; not rerun on the final build)
 
 Triptychial target, dense 4 × 601² around the singular corners; PEIRCE cones (pscan). τ = .003.
@@ -1395,13 +1428,19 @@ takes about 1.1× the time for 1.009× the evaluations.
 
 ## 8. Known limits
 
-- **Memory against the atlas.** The value cache is kept until refinement ends (`dropCaches()` runs
-  before packing): the peak is at the end of pass 1, and any later re-decision may read its whole
-  closed cell, so frontier eviction would need re-evaluation. On Triptychial target the final
-  build takes **120.6 MB** true total against the atlas's **75.2 MB** (1.60×; the goal was 1.2×,
-  and 6d26532 had 93.6). The final build also evaluates 26 % more points there than 13479d4
-  (465,914 against 369,535). Triptychial source is below the atlas (56.4 against 69.0). osc at .01 was 705 MB
-  against a 212.9 MB output at 6d26532 and was not remeasured.
+- **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
+  true total against the atlas's **74 to 75 MB** (1.12×; 46071a5 took 101 to 104, and the final
+  build of 7.5 took 120.6). Triptychial source and PEIRCE@source are below the atlas (59 against
+  69.7; 78 against 132.7); osc at .01 takes 644 MB for a 226 MB output (931 at 46071a5). The rest
+  of the gap is state the atlas does not have: records, the cutter's tables and line samples, and
+  the output pool (7.5).
+  The value cache is kept until refinement ends (`dropCaches()` runs before packing): only 21 % of
+  its entries are read after pass 1 on Triptychial target (29 % on osc2), but evicting the others
+  costs evaluations. An LRU window of 1e3 entries re-evaluates 80,770 points; 1e4, 62k; 1e5,
+  47.9k (still holding 139k entries); 3e5, 18.4k (304k entries): +4 to +17 %. `partial()` also
+  reads whether a point is cached, so eviction without a presence mark would change the surface.
+  Dropping the output pool and re-surfacing at the end is not exact either: some jump verdicts
+  that took no samples depend on line brackets made later.
 - **Anisotropy: opt-in, axis-aligned only, and the K5 term on long leaves.** Since b55be19 a
   field with the anisotropic hint may have its leaves split in one axis (3.12): steep .001 takes 62,911 evaluations (766,044 with squares), ridge and
   wave1d 0.28 to 0.30×. Limits:
