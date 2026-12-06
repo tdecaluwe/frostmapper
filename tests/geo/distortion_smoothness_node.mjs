@@ -162,6 +162,36 @@ for (const [name, exact] of Object.entries(FIELDS)) {
   const c = [f[0] + .75 * (f[2] - f[0]), (f[1] + f[3]) / 2]
   assert.equal(t.smoothness([c[0] - u, c[1] - u, c[0] + u, c[1] + u]), null)
 }
+// at() (the builder's samples) is ill-conditioned near the other
+// projection's singular point, 3035's antipode and 3031's north pole: K is
+// null within the excluded cap, and wherever K is non-null at() is within
+// 1e-6 of the field (less its constant).
+for (const [name, lon, lat, radius] of [['EPSG:3035>EPSG:3857@source', -170, -52, 8], ['EPSG:3031>EPSG:4326@source', 0, 90, 1]]) {
+  const field = make(name, {smoothness: true}), e = field.extent, exact = FIELDS[name], D = Math.PI / 180
+  const plane = name.includes('3857') ? ([l, p]) => [A * l * D, A * Math.atanh(Math.sin(p * D))] : g => g
+  const d = []
+  for (let i = 0; i < 400; i++) {
+    const p = [e[0] + (i % 20 + .5) / 20 * (e[2] - e[0]), e[1] + (Math.floor(i / 20) + .5) / 20 * (e[3] - e[1])], a = field.unclipped(p), b = exact(p)
+    if (a !== null && Number.isFinite(b)) d.push(a - b)
+  }
+  d.sort((a, b) => a - b)
+  const offset = d[d.length >> 1], u = 1e-4 * (e[3] - e[1])
+  let bounded = 0, nulled = 0
+  for (let i = 0; i < 600; i++) {
+    const r = radius * D * 100 ** random() / 20, az = 2 * Math.PI * random(), p0 = lat * D
+    const sp = Math.sin(p0) * Math.cos(r) + Math.cos(p0) * Math.sin(r) * Math.cos(az), phi = Math.asin(Math.max(-1, Math.min(1, sp)))
+    const l = lon * D + Math.atan2(Math.sin(az) * Math.sin(r) * Math.cos(p0), Math.cos(r) - Math.sin(p0) * sp)
+    const q = plane([((l / D + 540) % 360) - 180, phi / D])
+    if (!(q[1] > e[1] && q[1] < e[3])) continue
+    const K = field.smoothness([q[0] - u, q[1] - u, q[0] + u, q[1] + u])
+    if (r < radius * D) { assert.equal(K, null, `${name}: K within ${radius}° of the singular point (${r / D}°)`); nulled++; continue }
+    const v = field.unclipped(q), b = exact(q)
+    if (K === null || v === null || !Number.isFinite(b)) continue
+    bounded++
+    assert.ok(Math.abs(v - b - offset) <= 1e-6, `${name}: at() off the field by ${v - b - offset} at ${r / D}° where K = ${K}`)
+  }
+  assert.ok(nulled > 100 && bounded > 100, `${name}: ${nulled} nulled, ${bounded} bounded`)
+}
 // A pair it cannot bound: smoothness null everywhere (the build unchanged).
 {
   const f = make('EPSG:3031>EPSG:3035', {smoothness: true}), e = f.extent

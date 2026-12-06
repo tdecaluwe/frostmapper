@@ -392,8 +392,8 @@ const DEFINITIONS = new Map([
   ['+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs', {...latitude(-1), plane: 'mercator'}],
   ['+proj=longlat +datum=WGS84 +no_defs', {...latitude(0), plane: 'lonlat'}],
   ['ground:wgs84-ecef-area', ground(WGS84)],
-  ['+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m +no_defs', {...ground(GRS80), plane: 'laea'}],
-  ['+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs', {...STERE, plane: 'stere'}],
+  ['+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m +no_defs', {...ground(GRS80), plane: 'laea', singular: {lon: -170, lat: -52, radius: 8}}],
+  ['+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs', {...STERE, plane: 'stere', singular: {lon: 0, lat: 90, radius: 1}}],
   ['+proj=peirce_q +lon_0=25 +shape=horizontal +units=m +no_defs', {...PEIRCE, plane: 'theta'}],
   ['+proj=pipeline +step +proj=ob_tran +o_proj=peirce_q +o_lat_p=-45 +o_lon_p=45 +o_type=horizontal +o_scrollx=-0.25 +step +proj=affine +s11=-1 +s12=0 +s21=0 +s22=-1', {...TRIPTYCHIAL, plane: 'theta'}],
 ])
@@ -733,7 +733,29 @@ export class DistortionSmoothness {
     const T = d(target), S = d(source), plane = coordinate === 'source' ? S : T, other = coordinate === 'source' ? T : S
     if (!T || !S || !plane?.plane) return null
     const model = DistortionSmoothness.#model(plane, other, coordinate, S, T)
-    return model ? new DistortionSmoothness(model, extent, periodicX) : null
+    if (!model) return null
+    // K bounds the field; the builder samples at(), whose stencil (mapped
+    // through the other projection) is ill-conditioned near that
+    // projection's singular point: 3035's antipode (−170°, −52°), where
+    // at() is off by 0.5 at 0.25°, 1.5e-3 at 1°, 1.2e-6 at 6°; 3031's north
+    // pole, 9e-6 at 0.25°, 5.8e-7 at 1°. Within `radius` degrees of it (at()
+    // within 1e-6 of the field outside), K is null.
+    const exclusion = other.singular ? DistortionSmoothness.#exclusion(plane.plane, other.singular) : null
+    if (other.singular && !exclusion) return null
+    return new DistortionSmoothness(model, extent, periodicX, exclusion)
+  }
+
+  // A box of the plane holding the cap of `radius` degrees about (lon, lat),
+  // or null for a plane it is not given for.
+  static #exclusion(plane, {lon, lat, radius}) {
+    const D = Math.PI / 180, R = 6378137
+    const p0 = Math.max(-90, lat - radius), p1 = Math.min(90, lat + radius)
+    const w = Math.abs(lat) + radius >= 90 ? Infinity : Math.asin(Math.min(1, Math.sin(radius * D) / Math.cos(lat * D))) / D
+    const box = [lon - w, p0, lon + w, p1]
+    if (plane === 'lonlat') return box
+    // (Mercator, spherical: x = Rλ, y = R·atanh(sin φ), each widened by 1 m.)
+    if (plane === 'mercator') return [box[0] * D * R - 1, R * Math.atanh(Math.sin(p0 * D)) - 1, box[2] * D * R + 1, R * Math.atanh(Math.sin(p1 * D)) + 1]
+    return null
   }
 
   static #model(plane, other, coordinate, S, T) {
@@ -751,8 +773,9 @@ export class DistortionSmoothness {
     return null
   }
 
-  constructor(model, extent, periodicX) {
+  constructor(model, extent, periodicX, exclusion = null) {
     this.model = model
+    this.exclusion = exclusion
     this.extent = extent
     this.periodicX = !!periodicX
     this.levels = []
@@ -788,6 +811,17 @@ export class DistortionSmoothness {
     return k
   }
 
+  #excluded([x0, y0, x1, y1]) {
+    const [a, b, c, d] = this.exclusion
+    if (y1 < b || y0 > d) return false
+    if (!Number.isFinite(a) || !Number.isFinite(c)) return true
+    if (!this.periodicX) return x1 >= a && x0 <= c
+    const W = this.extent[2] - this.extent[0]
+    if (x1 - x0 >= W) return true
+    const k = Math.ceil((x0 - c) / W) // the first copy of [a, c] not left of x0
+    return a + k * W <= x1
+  }
+
   /** K over box = [x0, y0, x1, y1] (plane coordinates) within the extent (x
    *  wrapped where periodic; core/smoothness.js clamps its boxes to it too),
    *  or null. */
@@ -797,6 +831,7 @@ export class DistortionSmoothness {
     try {
       const e = this.extent, ew = e[2] - e[0], eh = e[3] - e[1]
       if (!(x0 <= x1 && y0 <= y1)) return null
+      if (this.exclusion && this.#excluded([x0, y0, x1, y1])) return null
       const size = this.model.yOnly ? (y1 - y0) / eh : Math.max((x1 - x0) / ew, (y1 - y0) / eh)
       const coarse = Math.floor(-Math.log2(size)), level = size > 0 ? Math.max(0, Math.min(DistortionSmoothness.MAX_LEVEL, coarse + (coarse < DistortionSmoothness.COARSE ? DistortionSmoothness.LEVELS : 0))) : DistortionSmoothness.MAX_LEVEL
       const n = 2 ** level

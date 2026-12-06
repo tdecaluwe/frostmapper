@@ -173,6 +173,23 @@ point (Peirce's four, the poles of 3857 or 4326, the 3031 north pole, the LAEA a
 series tail that does not converge. In target coordinates whose source is 3857, the field exists
 only for |ψ| ≤ π (|s| ≤ tanh π, |ζ| within [e^{−π}, e^{π}]). A cell outside that is null too.
 
+**Where `at()` is ill-conditioned.** In source coordinates, `at()` maps its stencil through the
+target. Near the target's singular point the field itself is smooth (3035>3857@source is a
+function of latitude alone), but the stencil is not. Measured, by angular distance r from the
+point, after the constant offset:
+
+| r | 0.25° | 1° | 2° | 4° | 6° | 8° | 10° |
+|---|---|---|---|---|---|---|---|
+| 3035's antipode (−170°, −52°), in 3857 | 0.50 | 1.5e-3 | 9.2e-5 | 5.8e-6 | 1.2e-6 | 3.9e-7 | 1.7e-7 |
+| 3031's north pole, in 4326 | 9.4e-6 | 5.8e-7 | 1.5e-7 | 3.6e-8 | 1.6e-8 | 9.1e-9 | 5.8e-9 |
+
+That is not noise the builder can see: it is smooth on the scale of a leaf, so A1's σ does not
+catch it, and K (of the exact field) does not bound it. So `bound()` is null on any box that
+meets the cap of radius 8° about the antipode, or 1° about the north pole (a lat/lon box
+holding the cap, in the plane's coordinates, wrapped where periodic). Outside, `at()` is
+within 1e-6 of the field. Both deviations predate this work: they are the same at 49ee9a7 and
+426cb5d. The north pole cap lies outside 3857's extent, so 3031>3857@source is unchanged.
+
 ## 5. Cells: covering a box
 
 `bound(box)` covers box ∩ extent (x wrapped where periodic) with dyadic cells and returns their
@@ -211,7 +228,9 @@ The 12 projection cases of the suite are all covered.
   V8's are within 1 (its fdlibm port); ECMAScript itself does not promise it.
 - **A1 (evaluation error).** `at()` = f + n, with n the stencil's truncation (at most about 1e-7
   relative at 2.5e-6 steps), the PROJ port's polynomial approximation of the elliptic integral
-  in Peirce (about 1e-6), and the edge extrapolation. K does not bound n's derivatives. The
+  in Peirce (about 1e-6), and the edge extrapolation. K does not bound n's derivatives. Near
+  the target's singular point in source coordinates, n is smooth and large (up to 0.5), and K
+  is null there (4). The
   builder treats n as noise (A1, A3), as it does without K. Measured against the closed forms:
   p50 ≤ 3.5e-7, p99 ≤ 2e-6, after a constant offset (`tests/geo/distortion_smoothness_node.mjs`
   asserts p95 < 2e-5).
@@ -227,6 +246,11 @@ The 12 projection cases of the suite are all covered.
   0.72 on the implicit planes (3035, 3031); 0.58 for the Mercator–Peirce closed form; 0.16 to
   0.31 on the theta planes. A sampled ratio is a lower estimate of K's true tightness, since
   the samples miss the box's worst point.
+- **`at()` where K is known.** The unit test samples 600 boxes about each of the two
+  ill-conditioned points (4): K is null within the cap and `at()` within 1e-6 of the field
+  wherever K is non-null. In the K-mode build of 3035>3857@source, 39 of 1,190 samples are off
+  by more than 1e-6 (up to 1.7e-3); none lies in a box with a non-null K. Before the caps, one
+  (1.7e-3) lay in 69 such boxes. 3031>4326@source has none either way.
 - **Against the survey** (`smooth/proj_k.mjs`: 5th differences on 64 × 64 tiles × 4 safety), tile
   by tile, K/survey:
 
@@ -239,7 +263,7 @@ The 12 projection cases of the suite are all covered.
   | 3857>3035@source | 0.03 | 0.02 | 0.46 | 252 |
   | 3031>3857@source | 0.07 | 0.20 | 0.32 | 128 |
   | 3857>ground | 0.28 | 0.27 | 0.33 | 128 |
-  | 3035>3857@source | 0.24 | 0.27 | 0.33 | 1002 |
+  | 3035>3857@source | 0.24 | 0.27 | 0.33 | 966 |
   | PEIRCE>ground | 2.37 | 2.24 | 11.9 | 372 |
   | PEIRCE>3857 | 2.40 | 2.47 | 8.76 | 442 |
   | 3857>PEIRCE@source | 2.35 | 2.41 | 8.87 | 439 |
@@ -249,7 +273,7 @@ The 12 projection cases of the suite are all covered.
   theta planes), the theta jets' wrapping costs a factor of about 2 to 4. The largest ratios
   (up to 6e3, and 1.4e6 on trip:target) are on tiles next to a singular point. There the survey
   reads its floor (its spacings straddle the point) and K is the true, steep value. K is finite
-  on 128 to 1002 tiles per case where the survey is null. On 6 tiles of trip:target and none
+  on 128 to 966 tiles per case where the survey is null. On 6 tiles of trip:target and none
   elsewhere, the survey has a value and K is null (cells touching a singular point).
 - **Cost.** Per cell, after warm-up, on a machine shared with other runs: the Mercator–Peirce
   closed form 12 µs; the 1-D planes 26 to 50 µs; 3031 30 to 40 µs; 3035 65 to 95 µs; the theta
@@ -270,17 +294,17 @@ The 12 projection cases of the suite are all covered.
   | 3857>3035@source | 2,337 | 2,337 | 6,222 | 2.66 | 1.00 | 3,856 | 540 / 1,416 |
   | 3031>3857@source | 1,480 | 1,480 | 1,480 | 1.00 | 0.44 | 508 | 70 / 357 |
   | 3857>ground | 3,488 | 5,216 | 2,208 | 0.63 | 1.00 | 508 | 63 / 468 |
-  | 3035>3857@source | 1,363 | 1,366 | 1,063 | 0.78 | 0.11 | 508 | 52 / 255 |
+  | 3035>3857@source | 1,363 | 1,366 | 1,190 | 0.87 | 0.09 | 508 | 53 / 400 |
   | PEIRCE>ground | 32,481 | 32,491 | 32,496 | 1.00 | 0 | 3,693 | 878 / 2,593 |
   | PEIRCE>3857 | 55,449 | 54,570 | 54,494 | 0.98 | 0 | 5,668 | 710 / 3,653 |
   | 3857>PEIRCE@source | 52,309 | 52,355 | 57,975 | 1.11 | 0.003 | 6,271 | 696 / 3,498 |
-  | 3031>4326@source | 1,519,945 | 1,520,186 | 1,519,965 | 1.00 | 0 | 513 | 462 / 33,974 |
+  | 3031>4326@source | 1,519,945 | 1,520,186 | 1,519,965 | 1.00 | 0 | 482 | 563 / 34,871 |
 
   Over (points > τ): 0 in every projection case, in every mode. Over the 70 cases there are no
   new overs. The 58 stress cases are identical at 49ee9a7 and 426cb5d, so their K-mode run is
   the 49ee9a7 one: HEAD's 4 cases with overs (tiny ×3, spike .001) become 1 (spike .001,
   2 → 2), as in 7.10. The 12 projection cases go from 1.776M to 1.786M evaluations (geomean
-  1.009×). The survey K run gives 1.033× and 1.778M. Lost points (the field defined, the
+  1.019×). The survey K run gives 1.033× and 1.778M. Lost points (the field defined, the
   surface null) and the recovered contours' errors are unchanged in every case. The only
   exception is 3857>PEIRCE@source, whose worst path is .00530 against .00529.
   - Before the fold fix (against 49ee9a7), 3857>PEIRCE@source went from 347,757 to 130,535
