@@ -1823,7 +1823,7 @@ them).
 | Case | Evaluations | Curve points | Unresolved | Max error | Over / lost / spurious | Boundary band, max (p99) | Build ms | Recovered paths |
 |---|---|---|---|---|---|---|---|---|
 | trip:target, 2ad3acc | 464,626 | – | 251 | .0021 | 0 / 0 / 0 | 1,100 m (2.7 m) | 8,703 | 196 |
-| trip:target, curves | 47,623 | 9,494 | 165 | .0021 | 0 / 0 / 0 | 1.44 m (0.77 m) | 1,344 | 195 * |
+| trip:target, curves | 47,623 | 9,494 | 165 | .0021 | 0 / 0 / 0 | 1.44 m (0.77 m) | 1,344 | 196 * |
 | PEIRCE>3857, 2ad3acc | 423,575 | – | 278 | .0014 | 0 / 0 / 0 | 427 m (2.1 m) | 6,777 | 276 |
 | PEIRCE>3857, curves | 53,208 | 6,986 | 198 | .0014 | 0 / 0 / 0 | 1.98 m (1.95 m) | 1,245 | 276 |
 
@@ -1872,8 +1872,8 @@ The surface's data falls from 1,332,299 to 273,718 bytes on trip:target.
 deviation is 0.785 (PEIRCE) and 0.592 (Triptychial) of the bound. The Cauchy–Riemann residual
 is 8e−7 and 1.9e−6, with det J > 0. The tears are found at 0.00 to 0.05° and −60.00 to 45.00°.
 
-\* The level-3.25 path along the N hole is real. ContourAtlas drops it because of an ulp
-rounding in `#snapInside()` (8).
+\* 195 before the ContourAtlas snap fix (8). The level-3.25 path along the N hole is real, but
+the atlas dropped it because of an ulp rounding in `#snapInside()`.
 
 ## 8. Known limits
 
@@ -1976,14 +1976,17 @@ rounding in `#snapInside()` (8).
     at() takes 44 ms against HEAD's 36 ms over 421,787 queries. The whole contour extraction is
     within noise (7.11). The cell grids add 240 KB to the surface held in memory (1.33 MB
     against HEAD's 3.95 MB).
-  - **ContourAtlas loses a path that ends within an ulp of the domain boundary on a periodic
-    field.** `#snapInside()` stores the snapped end through `#wrap()`, and (x % 1 + 1) % 1
-    rounds x by one ulp, which can put the end just outside the boundary. Validation then reads
-    NaN and drops the path. On Triptychial target with curves, this drops the level-3.25 path
-    along the N hole (195 paths against HEAD's 196). That path is real: on the true field the
-    level runs 10 to 30 km inside the domain and meets the hole's edge at the path's two end
-    points. HEAD keeps it only because its edge rounds the other way. HEAD hits the same bug on
-    3031>3857@source (one 'validation' omit in the medium stage).
+  - **Fixed: ContourAtlas lost a path that ends within an ulp of the domain boundary on a
+    periodic field.** `#snapInside()` stored the snapped end through `#wrap()`, and
+    (x % 1 + 1) % 1 rounds x by one ulp, which could put the end just outside the boundary.
+    Unwrapping along a path (x ± 1) rounds too. Validation then read NaN and dropped the path.
+    - On Triptychial target with curves, this dropped the level-3.25 path along the N hole
+      (195 paths against 196). That path is real: on the true field the level runs 10 to 30 km
+      inside the domain and meets the hole's edge at the path's two end points.
+    - HEAD hit the same bug on 3031>3857@source.
+    - The fix: `#wrap()` is exact for x already in [0, 1), and `#snapInside()` keeps the vertex
+      inside in all three forms, x and x ± 1. On 400 random holes in a periodic field, the
+      dropped paths went from 41 to 0 (`tests/geo/contour_atlas_snap_node.mjs`).
 - Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
   probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
 

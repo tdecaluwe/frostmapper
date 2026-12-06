@@ -61,63 +61,63 @@
   "50e872c0cbe7471f"
  ],
  "field periodic / default": [
-  "cf63737b136754ce",
-  "e1996f0e0d40d584",
-  "6f9ed419c751dd6d"
+  "fef22d1cf6c9bd0c",
+  "5bab6591733cb84a",
+  "2c423e18a6592907"
  ],
  "field periodic / coarse": [
-  "f0495ee980c6bb28",
-  "d82d39065b22c69e",
-  "6c5db615ecd3837c"
+  "8974278dd3186939",
+  "4d6fce0f96626df4",
+  "918ed67050152389"
  ],
  "field periodic / responsive": [
-  "d7b949d92e5b9d77",
-  "6459b435c96fb172",
-  "fa4792c126dcf172",
-  "659be1d2cd273794"
+  "cd4ba36775cf3693",
+  "6cd0ac21cc11ce61",
+  "075d5dc55d790d1e",
+  "9f93e88673c39232"
  ],
  "field periodic / fast": [
-  "9b21bfa422c95ecd",
-  "8fb2e0ffe3caf7b5",
-  "a3f6165d0dff9d7c",
-  "775d69696da51e5e"
+  "c2fca8e972b817a4",
+  "254e17995644a7ff",
+  "58b9de471df423b3",
+  "3f3b36f2903d8472"
  ],
  "field periodic / progressive": [
-  "a8f948f6755ff57d",
-  "7ca629cd91193c91",
-  "9e83f19e87584650"
+  "39d370455ff50229",
+  "d4c8d7179a383201",
+  "b15cc778a24ab834"
  ],
  "field periodic / invisible": [
-  "6abbd0638f116776",
-  "5013309709d553e4",
-  "6ef90c20e5d1fe2a"
+  "4715a4b1e0172e23",
+  "374305891fec803b",
+  "0dcb5e36852ae557"
  ],
  "field periodic / noExtrema": [
-  "0c77864ea17e8e9e",
-  "74a0fd65d8e9277a",
-  "bf010e64bdc3a93a"
+  "9680fe8c30de9bbc",
+  "c683bea2e0c5fa51",
+  "8766ba7d9261caa3"
  ],
  "field periodic / nodes": [
   "ef3cd76a4eef46c6"
  ],
  "field periodic / vertices": [
-  "fa3dfb95be6629cb",
-  "ce284efbd4600b3c",
-  "8ff8b582a2e07bbd"
+  "156e259a4752d52c",
+  "c5066eed3856ff74",
+  "223b8cd54674a25e"
  ],
  "field periodic / samples": [
-  "6d0d44cdcee5c63e"
+  "d0565d7fb34351c7"
  ],
  "field periodic / curves": [
-  "af6210ba62d0b078",
-  "6e2d0022ba8008d7",
-  "60247b1a719cc261"
+  "89ff12810f52501a",
+  "3932bc1ca31d542d",
+  "d9afe296d6073878"
  ],
  "field periodic / continueOnBudget": [
   "1e1b5269a8902b3c",
-  "56b89ab6718b3180",
-  "4d17c8530cb2bcaf",
-  "79a7b30e899a3be0"
+  "0903b7d40286165f",
+  "c99b2f372ee81439",
+  "566d8c0bb92fa1ac"
  ],
  "field holes / default": [
   "df812f32c868ea86",
@@ -333,18 +333,18 @@
   "dd1fc916c4dcf0a2"
  ],
  "distortion EPSG:3031>EPSG:3857@source": [
-  "79504f52f15022de",
-  "456c51759692fdc4",
-  "4eb5f4be92969621"
+  "b7eeaae931000bf0",
+  "b3cb8dde18382234",
+  "1045e84c80a7bf2b"
  ],
  "distortion EPSG:3857>ground": [
-  "2b8601c1c17dcd3d",
-  "7c61cbba91a2b71d",
-  "2a17fe89c9932cd1"
+  "dbbf09d04be9c72b",
+  "6c6ce7144e91b630",
+  "178863feff8f98a7"
  ],
  "distortion FROST:TRIPTYCHIAL>EPSG:3857": [
-  "c725003f4d5e34f6",
-  "4514f5c935682a0f",
-  "2f1aacedb20115ea"
+  "000c16ef3c9e9bd0",
+  "730f2925956fa939",
+  "4798b75a2e02bb87"
  ]
 }

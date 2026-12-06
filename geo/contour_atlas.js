@@ -947,8 +947,11 @@ class FieldContourBuilder {
     } else if (crossings.length !== 0) throw new TopologyError(`Unresolved boundary topology: ${crossings.length}`)
   }
 
+  // x in [0, 1) on a periodic field. Exact when x is already there:
+  // (x % 1 + 1) % 1 rounds x by an ulp, which can move a point snapped
+  // within an ulp of the domain boundary to just outside it.
   #wrap(x) {
-    return this.periodicX ? ((x % 1) + 1) % 1 : x
+    return this.periodicX && !(x >= 0 && x < 1) ? x - Math.floor(x) : x
   }
 
   // Canonical edge root: identical brackets and evaluation order on both
@@ -997,17 +1000,22 @@ class FieldContourBuilder {
   }
 
   // Pulls a boundary vertex back inside the field's domain: bisects from an
-  // invalid endpoint toward its triangle's valid vertex.
+  // invalid endpoint toward its triangle's valid vertex. On a periodic field
+  // a path may carry the vertex unwrapped, as x ± 1, which rounds: the
+  // vertex must be inside in all three forms.
   #snapInside(id) {
     const anchor = this.#anchors.get(id), graph = this.#graph
     if (!anchor) return
+    const inside = this.periodicX
+      ? (x, y) => finite(this.#direct(x, y)) && finite(this.#direct(x - 1, y)) && finite(this.#direct(x + 1, y))
+      : (x, y) => finite(this.#direct(x, y))
     let x = graph.xs[id], y = graph.ys[id]
-    if (finite(this.#direct(x, y))) return
+    if (inside(x, y)) return
     let ax = anchor[0], ay = anchor[1]
     if (this.periodicX) ax += Math.round(x - ax)
     for (let i = 0; i < 40; i++) {
       const mx = (ax + x) / 2, my = (ay + y) / 2
-      if (finite(this.#direct(mx, my))) { ax = mx; ay = my } else { x = mx; y = my }
+      if (inside(mx, my)) { ax = mx; ay = my } else { x = mx; y = my }
     }
     graph.move(id, this.#wrap(ax), ay)
   }
