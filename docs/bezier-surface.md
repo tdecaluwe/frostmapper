@@ -1,6 +1,6 @@
 # Bézier surface
 
-`BezierSurface.fromField(field, {tolerance, resolution, metric})` (`core/bezier_surface.js`, built
+`BezierSurface.fromField(field, {tolerance, resolution, metric, smoothness})` (`core/bezier_surface.js`, built
 by `core/surface_builder.js` with `field_sampler.js`, `edge_cutter.js` and `kd_mesh.js`) replaces a
 scalar field by a surface of cubic Bézier triangles. This note states what the builder guarantees,
 how close it gets to the fewest evaluations, and where each argument stops.
@@ -19,7 +19,7 @@ Tags used throughout:
 | **[M]** | Measured, on the named fields and parameters only. |
 | **[D]** | A design choice. |
 
-**State of the code.** Everything described here is in the repository as of b55be19:
+**State of the code.** Everything described here is in the repository as of f27fd2d:
 
 | Commit | What it added |
 |---|---|
@@ -30,6 +30,7 @@ Tags used throughout:
 | bf508ff | The clipped-leaf bound made fast (8): plain loops, a whole-leaf estimate, pruning; same results. |
 | c16871b | Rule E at SPLIT_LOOK_MARGIN on inner-split fans; the clipped leaf's noise term (1 + N)·B and its noise-limited verdict (3.5, 3.6). |
 | b55be19 | Splits in one axis, opt-in per field (`anisotropic`): kd leaves w × h, the axis choice, the one-axis child's measured acceptance, format v3 (2, 3.12, 5.3, 5.7, 7.9). |
+| f27fd2d | The smoothness option: certified mode with a given K, its start depth, fit acceptance, no rule E (1, 3.13, 4.2, 5.9, 7.10). |
 
 **Sources.** These are the development notes, not files in the repository:
 `exp/rough/proof.md` (Lemma R, Λ, k, the step rule), `exp/ruleE/proof.md` (Lemmas 1 to 3),
@@ -42,7 +43,7 @@ section 7). The anisotropic LP is in the repository: `docs/proofs/aniso/`.
 
 ## 1. Interface
 
-    BezierSurface.fromField(field, {tolerance = .003, resolution = 1, metric = null})
+    BezierSurface.fromField(field, {tolerance = .003, resolution = 1, metric = null, smoothness = null})
 
 Two accuracy parameters, plus the metric that gives the second one its units. Every other limit
 in the builder follows from these two, the field's measured noise and the grid's precision.
@@ -64,6 +65,26 @@ in the builder follows from these two, the field's measured noise and the grid's
   which no sample can check. Its failing leaves may then be split in one axis (3.12); without it
   they are split in both, and the K5 guarantee of 4.2 holds on square cells. DistortionField does
   not set it.
+- **Smoothness (optional).** `smoothness`: a number K, or a function `box → K | null` with
+  box = [x0, y0, x1, y1] in the field's coordinates; default `field.smoothness`, and the option
+  overrides it. K says how sharply the field can bend: every 5th partial derivative
+  ∂⁵f/∂xᵃ∂yᵇ (a + b = 5) is at most K in size on the box, in value units per coordinate unit⁵.
+  A finite K on a box also says the field is defined and continuous there; null means unknown (a
+  hole, a jump, a singular point, or simply not worked out).
+  - **What it buys.** Where K is known, the builder assumes nothing else about the smooth part:
+    every leaf it accepts there is proved within τ, given K (3.13, 5.9). A narrow feature
+    between the start grid's samples is no longer missed (the `tiny` field: 0 over against 4 to
+    7). Where K is null, or a jump or boundary crosses a leaf, that leaf is decided as without
+    the option.
+  - **Smaller K is faster, but only a true K is safe.** A small K lets larger leaves and a
+    coarser start grid pass. A K the field does not actually satisfy voids the proof, silently:
+    no sample can check it (5.4). A K that is too large is safe and costs evaluations. K
+    describes the field; it is not a speed setting.
+  - **The tolerance stays the accuracy knob.** τ means the same with or without K.
+  - **Cost.** A proof costs more evaluations than the default's tests on most refined fields
+    (1.23× geomean, 1.33× in total over 70 cases; 7.10); smooth fields that a coarser start grid
+    covers are cheaper (0.2 to 0.3×). Leaves are split in both axes always when K is given, even
+    on a field with the anisotropic hint. Without the option the build is unchanged, bit for bit.
 - **`tolerance` τ.** The largest value error, in the max norm.
 - **`resolution`.** The smallest detail refined, in units of the metric. It also sets how closely
   the domain's boundary and jumps are followed. Both must be > 0 (else `Invalid surface accuracy`).
@@ -485,6 +506,54 @@ both axes and the tree is the quadtree of e408526, bit for bit.
 - **Tests.** `SurfaceBuilder.ANISOTROPIC` (null: follow the field) forces it on or off; off
   reproduces e408526 bit for bit (85 cases: digests and evaluations).
 
+### 3.13 Certified mode: the smoothness given (`core/smoothness.js`, `docs/proofs/smooth/`)
+
+With `smoothness` (section 1), a leaf whose support has a known K and which no chord crosses
+(neither its own nor its parent's) is decided in *certified mode*. Every other leaf is decided as
+above. One-axis splits are off in a build with K (whatever the field's hint): their fans (2:1
+parents, the cheap set, the 24 points) are not in the remainder tables below, which are future
+work, and mixing certified and uncertified leaves is avoided.
+
+- **The remainder.** r = K·L⁵, with K over the box within 5 sides of the leaf's centre per axis
+  (its parent's data points and its vertices' stencil nodes) and L its side in coordinates (the
+  longer one, were it not square). Every check the builder reads is a linear functional l_j of
+  the field that is exact on quartics. Writing f = T4 + R about the leaf's centre,
+  |l_j(R)| ≤ δ_j·r (Sard's kernel theorem, 5.9), with
+  `SARD_DELTA` = δ_S .0548 (a surplus row), δ_R .0021 (residual), δ_SP .0031 (spokes), δ_M .0031
+  (measured rows) and δ_T .0031 (the true error's remainder).
+- **The leaf's tolerance.** τ_L = τ − (D + δ_T)·r, D = max(1.8·rate·δ_S, δ_R, 1.25·δ_SP, 5.3·δ_M),
+  each margin being the one its test applies (PRED_MARGIN at the leaf's rate, residual 1,
+  SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on measured rows; a rate not compared counts as 1).
+  Every test of the leaf runs at τ_L, and τ_L = 0 fails. The spokes are read whatever the
+  prediction when 0.233·(τ_L + 16·1.8·rate·δ_S·r) + δ_T·r > τ: the unread path's certified LP
+  bound (0.233, 4.1) is then used up.
+- **Rule E dropped.** Its margin is an assumption (5.6) the certificate does not need. The LPs
+  of 4.1 hold at any rate once the remainder is charged. An untrusted leaf is accepted on its
+  prediction, or in the veto on the look-ahead's measured rows, as a trusted one is.
+- **The start grid from K.** The start depth is the shallowest d ≥ 2 at which a start cell's
+  τ_L at rate 1 is still ≥ τ/2, K taken over the whole extent; else START_DEPTH. The residual's
+  start-grid line midpoints (3.1) are not read on a certified leaf: they guard the grid's blind
+  spots, which K bounds.
+- **Fit acceptance (`fitBound()`).** Before any test, a certified leaf may be accepted on the
+  values already cached around it, with no new sample. The least-squares quartic over up to 33
+  points (`FIT_POINTS`: centre, corners, side midpoints, interior points and its vertices'
+  stencil nodes) gives quartic coefficients ĉ_k = W_k·f, exact on quartics, so within β_k·r of
+  T4's (β_k = Σ_i |W_ki|·|x_i|₁⁵/120). The fan is exact on cubics, and its error on
+  u^(4−k)v^k is at most `FIT_SUP`[k] (.0638, .00455, .00399, .00455, .0638: the sup over 81 side
+  configurations, + 2 %, `mono.py`). So the error is at most
+  Σ s_k·(|ĉ_k| + β_k·r) + δ_T·r + (1 + G)·B, with G = Σ s_k‖W_k‖₁ and B the roughness (A1). The
+  leaf is accepted if that is ≤ τ (`stats.fitted`). On osc2 every leaf of the final mesh passes
+  it.
+- **Stencils.** Where K is known within twice a stencil's spacing, central stencils are tried
+  first (the tables are for c0 to c2) and no forward difference replaces them: a jump there would
+  contradict K.
+- **Noise** is handled as before (A1, A3), against τ: the noise verdicts, `rough()` and the
+  noise-limited tests do not use τ_L.
+- **Not included.** A lattice reconstruction (values derived by tensor quartic interpolation
+  from a coarser lattice, error 0.0283·K·H⁵ from `lag.py`) was prototyped and dropped. Its
+  charge on every leaf (35/512·τ) cost more than the samples it saved on most fields (1.73× HEAD
+  in total against 1.33× without it).
+
 ## 4. The guarantee
 
 ### 4.1 Statement
@@ -539,6 +608,20 @@ The configurations enumerated have side splits at 1/2 and at quarters; eighths w
    argument of 5.1 along a line). It is the field's duty: DistortionField meets it (7.4, 1353cfd).
    A generic builder check was measured and rejected: with the field fix reverted it caught the
    PEIRCE@source over, but added about 136–272 evaluations to every build and 3–4× on PEIRCE@source.
+
+**With the smoothness given (3.13).** On every leaf where K is known and no chord crosses,
+assumptions 1 and 2 are no longer assumptions about the field beyond the input:
+
+- **1 becomes a consequence.** A feature between the start grid's samples is part of the
+  remainder R, which K bounds on every leaf, start cells included. A field that hides a bump
+  there has a K at least as large as the bump requires, and that K forces the leaves small
+  enough to see it (`tiny`: 0 over at every τ, 7.10).
+- **2 is the input**, applied with the certified constants rather than to leading order: the
+  0.07·η term becomes (D + δ_T)·K·L⁵, taken off each leaf's tolerance.
+- **5 (rule E) is not used**, and **6 (gradient budget)** is inside the certificate: the
+  stencils are among the functionals the remainder tables cover.
+- **3, 4 and 7 remain:** noise is still A1's, and continuity at the extent's edge is still the
+  field's duty, though a finite K on a box covering the edge implies it there.
 
 ### 4.3 What is reported instead of guaranteed
 
@@ -1044,6 +1127,31 @@ leaf size at which the quartic error reaches τ, and η = K5·h_μ⁵/τ.
    certificate can rest on, square refinement is minimax-optimal, and the builder meets that
    bound. Axis-aligned stretching is available as an opt-in for fields that declare the promise
    (3.12).
+5. **With K given [T], [C].** Let K(box) bound every 5th partial of the field's smooth part on
+   each box the builder asks about (3.13), with noise within A1. Then every leaf of a K build that
+   is accepted where K is known and no chord crosses has error ≤ τ. This holds exactly, not to
+   leading order, and does not need the start-grid prior or rule E's margin.
+   *Proof.* Each check is a linear functional l_j exact on quartics, applied at margin m_j against
+   τ_L. With f = T4 + R about the leaf's centre, Sard's kernel theorem (expand in x, then in y)
+   writes l_j(R) as Σ ∫ H·f₅₀ + Σ_i ∫ G_i·f_{i,5−i}(c_x, ·), so |l_j(R)| ≤ δ_j·K·L⁵, with δ_j
+   the kernels' L¹ norms (`sard.py`; the worst over the 171 fan configurations with the stencils
+   c0, c1 and c2, the one-sided ones and the plain fan, `sard_all.out`). So T4 passes every test
+   at τ_L + D·K·L⁵, D = max_j m_j·δ_j. The tests are homogeneous, so the certified LPs of 4.1
+   (κ ≤ 1, quartics) bound T4's error by τ_L + D·K·L⁵. R adds at most δ_T·K·L⁵, which totals τ.
+   The fit acceptance is bounded directly (3.13). ∎
+   The δ_j are within 1.3 to 1.7× of a pure quintic's sup (`delta_q.py`), a lower bound for any
+   constant this argument can use. They are 13 to 18× below the Taylor-L1 bound
+   (`delta_all.py`). Checked on random sine fields, |l(R)| reached at most 0.56 of the bound
+   (`sard_check.py`).
+   *Cost.* A certified leaf needs (D + δ_T)·K·L⁵ < τ, so a K build has at least about
+   ∫(K/τ)^(2/5) leaves, whatever its tests show. This floor, not the constants, sets its cost:
+   with the quintic lower bound in place of SARD_DELTA, the prototype's evaluations fell by 0.5 %
+   in geomean, and by at most 10 % (osc2 .01) (7.10).
+   The default builder's leaves sit far above this floor on most refined fields, because its
+   tests see the field's actual error, not K's worst case, so certification costs more there
+   (7.10).
+   Scope: square leaves split in both axes, side splits at 1/2 and quarters, as in 4.1. One-axis
+   splits are off under K.
 
 **What the theorem rests on.** The assumptions of 4.2: the start grid sees every feature (no
 method avoids this), K5, A1 and A3 for noise, rule E's margin on the r^α class (Lemma 2: not
@@ -1110,6 +1218,11 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | field test | mixed, 16 × curvature ≤ τ/1.8; chain 16, then 4 | A | Untrusted rate: 1-D up to a linear term; ×16 from the quarters' step h/8 to h/2. |
 | maxNodes | 2^26 | R | CapacityError discards the build. |
 | STRIDE, RECORD, PLAIN, WHOLE | 16, 13, 29, 255 | S | Record and format layout. |
+| SARD_DELTA (`smoothness.js`) | S .0548, R .0021, SP .0031, M .0031, T .0031 | C | Sard kernel L¹ norms per unit side, worst over 171 configurations × c0–c2, one-sided o1, plain fan o2, rounded up (`docs/proofs/smooth/sard.py`, `sard_all.py`, `sard_all.out`). |
+| UNREAD | 0.233 | C | The unread-spokes path's LP bound (4.1); spokes are read once it is used up. |
+| certified start depth | shallowest d ≥ 2 with τ_L ≥ τ/2 at rate 1 | D | A start cell keeps half the tolerance (3.13). |
+| FIT_POINTS, FIT_TERMS | 33 points, 15 monomials | S | Values cached around a leaf; total degree ≤ 4. |
+| FIT_SUP | .0638, .00455, .00399, .00455, .0638 | M | Sup of each quartic monomial's fan error over 81 side configurations, + 2 % (`docs/proofs/smooth/mono.py`). |
 
 ## 7. Measured tables
 
@@ -1426,6 +1539,108 @@ buffers, MB):
 The axis fit runs on every failing leaf that qualifies (its rows cached per fan shape); osc2 .003
 takes about 1.1× the time for 1.009× the evaluations.
 
+### 7.10 The smoothness given (certified mode, 3.13) against 50f936b
+
+The 70 digest cases (20,000 seeded points, 256² grid digest), each built without the option and
+with K. Without the option every case is identical to 50f936b (digests, evaluations and the
+value dumps). K for the stress fields comes from their formulas:
+- Gaussians: Cramér's bound on Hermite functions, h·1.0865²·2^(5/2)·√120·e^(−d²/2ρ²)/ρ⁵.
+- Logarithmic singularities: 1.01·24·scale/d⁵.
+- tanh⁽⁵⁾: its sup on the box, by a scan.
+- Noisy fields: their smooth part's (243).
+- null on holes, jumps, cracks, throws and the spike's strip.
+
+K for Triptychial and the projection pairs is an *estimate*, not derived from the formulas (8).
+An offline survey takes 5th differences in 4 directions at two spacings on 64 × 64 tiles, times 4.
+A tile is null where the field is undefined or where the spacings disagree by more than 4×. The
+survey's 0.95M evaluations per case are not counted.
+
+| Set | Evaluations, geomean against HEAD | Total | Over |
+|---|---|---|---|
+| All 70 | 1.227 | 9.50M → 12.66M (1.33×) | 4 cases → 1 (spike .001: 2 → 2) |
+| The 66 where HEAD has no over | 1.091 | | 0 → 0 |
+
+Evaluations per patch, pooled: 3.75 → 2.63. 13 cases are cheaper (< 0.98×), 23 dearer
+(> 1.02×), and 34 within 2 %. Certification costs more than HEAD's tests on most refined fields,
+because it must make K's worst case small on every leaf (5.9, item 5). It is cheaper where a
+coarser start grid suffices. It is sound where HEAD is not: `tiny` (HEAD's start grid misses
+the bump, 4 to 7 over) costs 15 to 22×. The prototype's lattice reconstruction (dropped, 3.13)
+gave 1.237 and 1.73× in total. One-axis splits under K gave 1.257 (steep 1.55× dearer than without
+them).
+
+| Case | HEAD | Over | With K | Over | Ratio | Start depth | Evaluations / patch |
+|---|---|---|---|---|---|---|---|
+| smooth:.01 | 2313 | 0 | 681 | 0 | 0.29 | 3 | 2.3 → 2.7 |
+| smooth:.003 | 2313 | 0 | 681 | 0 | 0.29 | 3 | 2.3 → 2.7 |
+| smooth:.001 | 2505 | 0 | 2313 | 0 | 0.92 | 4 | 2.4 → 2.3 |
+| bumps:.01 | 6100 | 0 | 40660 | 0 | 6.67 | 4 | 3.7 → 2.3 |
+| bumps:.003 | 8924 | 0 | 56752 | 0 | 6.36 | 4 | 3.9 → 2.3 |
+| bumps:.001 | 12867 | 0 | 66181 | 0 | 5.14 | 4 | 3.9 → 2.3 |
+| tiny:.01 | 2313 | 4 | 34267 | 0 | 14.81 | 4 | 2.3 → 2.3 |
+| tiny:.003 | 2313 | 6 | 37216 | 0 | 16.09 | 4 | 2.3 → 2.3 |
+| tiny:.001 | 2313 | 7 | 50254 | 0 | 21.73 | 4 | 2.3 → 2.3 |
+| logsing:.01 | 8555 | 0 | 12275 | 0 | 1.43 | 4 | 3.6 → 3.0 |
+| logsing:.003 | 12777 | 0 | 18584 | 0 | 1.45 | 4 | 3.6 → 3.0 |
+| logsing:.001 | 17177 | 0 | 31980 | 0 | 1.86 | 4 | 3.5 → 2.8 |
+| gridsing:.01 | 7308 | 0 | 11470 | 0 | 1.57 | 4 | 3.5 → 2.9 |
+| gridsing:.003 | 9668 | 0 | 13602 | 0 | 1.41 | 4 | 3.5 → 3.0 |
+| gridsing:.001 | 13296 | 0 | 21133 | 0 | 1.59 | 4 | 3.6 → 2.9 |
+| holes:.01 | 8544 | 0 | 8091 | 0 | 0.95 | 4 | 5.7 → 5.4 |
+| holes:.003 | 8957 | 0 | 9818 | 0 | 1.10 | 4 | 5.8 → 4.7 |
+| holes:.001 | 10293 | 0 | 11477 | 0 | 1.12 | 4 | 6.2 → 4.8 |
+| throws:.01 | 2602 | 0 | 2602 | 0 | 1.00 | 4 | 2.6 → 2.6 |
+| throws:.003 | 2602 | 0 | 2602 | 0 | 1.00 | 4 | 2.6 → 2.6 |
+| throws:.001 | 2602 | 0 | 2602 | 0 | 1.00 | 4 | 2.6 → 2.6 |
+| periodic:.01 | 3520 | 0 | 8928 | 0 | 2.54 | 4 | 3.4 → 2.2 |
+| periodic:.003 | 5568 | 0 | 8928 | 0 | 1.60 | 4 | 5.4 → 2.2 |
+| periodic:.001 | 13776 | 0 | 8928 | 0 | 0.65 | 4 | 3.5 → 2.2 |
+| noisy7:.01 | 2313 | 0 | 681 | 0 | 0.29 | 3 | 2.3 → 2.7 |
+| noisy7:.003 | 2313 | 0 | 681 | 0 | 0.29 | 3 | 2.3 → 2.7 |
+| noisy7:.001 | 2505 | 0 | 2313 | 0 | 0.92 | 4 | 2.4 → 2.3 |
+| noisy4:.01 | 2466 | 0 | 681 | 0 | 0.28 | 3 | 2.4 → 2.7 |
+| noisy4:.003 | 3282 | 0 | 681 | 0 | 0.21 | 3 | 3.2 → 2.7 |
+| noisy4:.001 | 5399 | 0 | 4909 | 0 | 0.91 | 4 | 5.1 → 4.3 |
+| jump:.01 | 5840 | 0 | 5844 | 0 | 1.00 | 4 | 3.8 → 3.8 |
+| jump:.003 | 5840 | 0 | 5844 | 0 | 1.00 | 4 | 3.8 → 3.8 |
+| jump:.001 | 5840 | 0 | 5844 | 0 | 1.00 | 4 | 3.8 → 3.8 |
+| steep:.01 | 239706 | 0 | 508942 | 0 | 2.12 | 4 | 3.5 → 2.3 |
+| steep:.003 | 391096 | 0 | 1028881 | 0 | 2.63 | 4 | 3.8 → 2.3 |
+| steep:.001 | 766044 | 0 | 1302357 | 0 | 1.70 | 4 | 3.7 → 2.3 |
+| crack:.01 | 3718 | 0 | 3718 | 0 | 1.00 | 4 | 3.4 → 3.4 |
+| crack:.003 | 3718 | 0 | 3718 | 0 | 1.00 | 4 | 3.4 → 3.4 |
+| crack:.001 | 4436 | 0 | 4441 | 0 | 1.00 | 4 | 3.6 → 3.6 |
+| allnull:.01 | 609 | 0 | 609 | 0 | 1.00 | 4 | – → – |
+| allnull:.003 | 609 | 0 | 609 | 0 | 1.00 | 4 | – → – |
+| allnull:.001 | 609 | 0 | 609 | 0 | 1.00 | 4 | – → – |
+| erratic:.01 | 4934 | 0 | 4972 | 0 | 1.01 | 4 | 2.8 → 2.8 |
+| erratic:.003 | 4934 | 0 | 4972 | 0 | 1.01 | 4 | 2.8 → 2.8 |
+| erratic:.001 | 5126 | 0 | 5036 | 0 | 0.98 | 4 | 2.9 → 2.8 |
+| osc2:.01 | 848911 | 0 | 891586 | 0 | 1.05 | 4 | 3.2 → 2.3 |
+| osc2:.003 | 1020068 | 0 | 2363545 | 0 | 2.32 | 4 | 3.9 → 2.3 |
+| osc2:.001 | 2417588 | 0 | 2363545 | 0 | 0.98 | 4 | 3.4 → 2.3 |
+| kink:.01 | 3412 | 0 | 3412 | 0 | 1.00 | 4 | 3.3 → 3.3 |
+| kink:.003 | 12414 | 0 | 12405 | 0 | 1.00 | 4 | 5.2 → 5.2 |
+| kink:.001 | 24763 | 0 | 24758 | 0 | 1.00 | 4 | 5.8 → 5.8 |
+| spike:.01 | 2605 | 0 | 2605 | 0 | 1.00 | 4 | 2.5 → 2.5 |
+| spike:.003 | 3005 | 0 | 3005 | 0 | 1.00 | 4 | 2.9 → 2.9 |
+| spike:.001 | 637402 | 2 | 644292 | 2 | 1.01 | 4 | 3.5 → 3.5 |
+| infinity:.01 | 2550 | 0 | 2550 | 0 | 1.00 | 4 | 2.5 → 2.5 |
+| infinity:.003 | 2550 | 0 | 2550 | 0 | 1.00 | 4 | 2.5 → 2.5 |
+| infinity:.001 | 2742 | 0 | 2646 | 0 | 0.96 | 4 | 2.7 → 2.6 |
+| lowsing:.0001 | 40517 | 0 | 131444 | 0 | 3.24 | 4 | 3.4 → 2.3 |
+| trip:source | 54374 | 0 | 54356 | 0 | 1.00 | 4 | 4.2 → 4.2 |
+| trip:target | 464626 | 0 | 464568 | 0 | 1.00 | 4 | 7.8 → 7.8 |
+| proj:EPSG:3035→EPSG:3857 | 2337 | 0 | 2337 | 0 | 1.00 | 4 | 2.3 → 2.3 |
+| proj:EPSG:3031→ground | 2313 | 0 | 2313 | 0 | 1.00 | 4 | 2.3 → 2.3 |
+| proj:EPSG:3857→EPSG:3035@source | 2337 | 0 | 2337 | 0 | 1.00 | 4 | 2.3 → 2.3 |
+| proj:EPSG:3031→EPSG:3857@source | 1480 | 0 | 1480 | 0 | 1.00 | 4 | 3.3 → 3.3 |
+| proj:EPSG:3857→ground | 3488 | 0 | 5216 | 0 | 1.50 | 4 | 3.4 → 2.4 |
+| proj:EPSG:3035→EPSG:3857@source | 1363 | 0 | 1366 | 0 | 1.00 | 4 | 10.5 → 10.8 |
+| proj:EPSG:PEIRCE→ground | 30374 | 0 | 30405 | 0 | 1.00 | 4 | 4.8 → 4.8 |
+| proj:EPSG:PEIRCE→EPSG:3857 | 423575 | 0 | 423542 | 0 | 1.00 | 4 | 8.0 → 7.9 |
+| proj:EPSG:3857→EPSG:PEIRCE@source | 347757 | 0 | 347807 | 0 | 1.00 | 4 | 5.0 → 5.0 |
+| proj:EPSG:3031→EPSG:4326@source | 1519945 | 0 | 1520186 | 0 | 1.00 | 4 | 3.4 → 3.4 |
+
 ## 8. Known limits
 
 - **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
@@ -1495,6 +1710,17 @@ takes about 1.1× the time for 1.009× the evaluations.
   (≤ 0.9943 τ since c16871b; 1.987 τ before, on inner-split fans). The margin costs 10 % of the
   evaluations over the 70 cases (7.7); on PEIRCE@source most of its first cost was the noise-limit
   mismatch, fixed since (7.8).
+- **The smoothness given (3.13).**
+  - **Projection K is not yet derived from the formulas.** A projection's area-scale field is
+    analytic away from its singular points (K ~ 24·c/d⁵ at distance d from one). 7.10 used an
+    offline survey of 5th differences instead, at about 0.95M evaluations per case, which is an
+    estimate, not a certificate. Until K is derived, a projection build with K is not proved.
+  - **Certification costs more on most refined fields** (1.33× in total, 7.10). It buys a proof,
+    not speed.
+  - **One-axis fans are not tabled.** Their Sard remainder tables (2:1 parents, the cheap set,
+    the 24 points) are future work, so one-axis splits are off under K.
+  - **The certificate needs a known K.** Leaves where K is null, or crossed by a chord, are
+    decided as without K.
 - Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
   probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
 
