@@ -172,3 +172,21 @@ full module, plus native: all identical).
 
 libaom: BSD-2-Clause (+ AOM patent grant). `fmavif.*`, worker and loader: BSD-2-Clause. Emscripten's
 runtime pieces linked in (libc) are MIT/BSD-style. No GPL anywhere. Provider tiles are never committed.
+
+## Experimental composed search tuning
+
+Build Tiny as C++ with `CPP=1 sh tiny/build_wasm.sh`. In the JavaScript loader, opt in
+with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
+`{quality: 75, effort: 'fast', speedTune: 0.25}` to `encodeTile`.
+`speedTune` ranges from 0 to 1. Higher values reduce the optional search targets.
+Omitting it uses the preset directly.
+
+The quantizer still uses `quality`. The experimental search policy also uses
+quality as an input from 0 to 1. The quality tune contributes to the extra
+luma mode trials and directional chroma admission threshold. The speed tune
+contributes up to one extra luma trial, using `1 - speedTune` as its input.
+The two resolved tunes add before the encode. The luma search rounds
+its extra trial budget once using the block coordinates, partition level, and
+knob ID. The chroma search uses its resolved threshold directly. The shipped
+preset supplies the base luma shortlist and tool eligibility. The optional
+policy applies to lossy colour search, and its curves are experimental.

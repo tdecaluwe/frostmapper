@@ -590,7 +590,7 @@ static void dc64(int x, int y) {
 }
 
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
-static float eval_leaf(int x, int y, int lvl) {
+static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
@@ -623,6 +623,16 @@ static float eval_leaf(int x, int y, int lvl) {
     cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = P.k;
+  float uvr = g_uvr;
+#ifdef TINY_CPP_TUNING
+  if (tune) {
+    const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
+    K += tuning::extra_mode_trials(*tune, block);
+    uvr = (float)tuning::chroma_threshold(*tune);
+  }
+#else
+  (void)tune;
+#endif
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int r = 0; r < n; r++) memcpy(&save_rec[0][r * n], &E.rec[0][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
@@ -860,9 +870,9 @@ static float eval_leaf(int x, int y, int lvl) {
       long bs = 0;
       for (int p = 1; p < 3; p++) bs += prediction_sse(p, x, y, n, pred_dc[p - 1]);
       long bs_dc = bs;
-      // worth an RD evaluation only when a candidate cuts the DC prediction error to g_uvr of it, and the DC error is at least
+      // worth an RD evaluation only when a candidate cuts the DC prediction error to uvr of it, and the DC error is at least
       // g_uve per pixel (thresholds from logged candidates: see RESULTS.md)
-      bs = bs_dc < (long)(g_uve * 2 * n * n) ? 0 : (long)(bs_dc * g_uvr);
+      bs = bs_dc < (long)(g_uve * 2 * n * n) ? 0 : (long)(bs_dc * uvr);
 #ifdef TINY_DEV
       if (g_uvlog) bs = bs_dc * 15 / 16;
 #endif
@@ -892,7 +902,7 @@ static float eval_leaf(int x, int y, int lvl) {
         c_dir = J + E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
         if (g_uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
-        if (g_uvlog && (bs > bs_dc * g_uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
+        if (g_uvlog && (bs > bs_dc * uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
 #endif
       }
     }

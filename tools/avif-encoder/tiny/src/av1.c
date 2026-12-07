@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
+#ifdef TINY_CPP_TUNING
+#include "search_tune.hpp"
+#endif
 #if defined(TINY_DEV) && !defined(TINY_STATS)
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
@@ -32,7 +35,6 @@ static uint64_t tiny_wk[WK_N];
 #endif
 #include "ctx.h"
 #include "defaults.h"
-#include "av1.h"
 #include "txfm_shim.h"
 #include "txfm1d.inc"
 #ifdef __wasm_simd128__
@@ -2023,7 +2025,7 @@ static void dc64(int x, int y) {
 }
 
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
-static float eval_leaf(int x, int y, int lvl) {
+static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
@@ -2056,6 +2058,16 @@ static float eval_leaf(int x, int y, int lvl) {
     cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = P.k;
+  float uvr = g_uvr;
+#ifdef TINY_CPP_TUNING
+  if (tune) {
+    const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
+    K += tuning::extra_mode_trials(*tune, block);
+    uvr = (float)tuning::chroma_threshold(*tune);
+  }
+#else
+  (void)tune;
+#endif
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int r = 0; r < n; r++) memcpy(&save_rec[0][r * n], &E.rec[0][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
@@ -2293,9 +2305,9 @@ static float eval_leaf(int x, int y, int lvl) {
       long bs = 0;
       for (int p = 1; p < 3; p++) bs += prediction_sse(p, x, y, n, pred_dc[p - 1]);
       long bs_dc = bs;
-      // worth an RD evaluation only when a candidate cuts the DC prediction error to g_uvr of it, and the DC error is at least
+      // worth an RD evaluation only when a candidate cuts the DC prediction error to uvr of it, and the DC error is at least
       // g_uve per pixel (thresholds from logged candidates: see RESULTS.md)
-      bs = bs_dc < (long)(g_uve * 2 * n * n) ? 0 : (long)(bs_dc * g_uvr);
+      bs = bs_dc < (long)(g_uve * 2 * n * n) ? 0 : (long)(bs_dc * uvr);
 #ifdef TINY_DEV
       if (g_uvlog) bs = bs_dc * 15 / 16;
 #endif
@@ -2325,7 +2337,7 @@ static float eval_leaf(int x, int y, int lvl) {
         c_dir = J + E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
         if (g_uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
-        if (g_uvlog && (bs > bs_dc * g_uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
+        if (g_uvlog && (bs > bs_dc * uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
 #endif
       }
     }
@@ -2780,7 +2792,7 @@ static void ramp_prep(void) {
     }
   }
 }
-static float decide(int x, int y, int lvl) {
+static float decide(int x, int y, int lvl, const tiny_tune *tune) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
@@ -2792,7 +2804,7 @@ static float decide(int x, int y, int lvl) {
     rc = rc * 256 / (n * n);
     if (rc >= g_rpk && (hi - lo) * 8 >= g_rpq * E.acq) try_none = 0;
   }
-  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl, tune)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
   if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
@@ -2848,7 +2860,7 @@ static float decide(int x, int y, int lvl) {
 #ifdef TINY_DEV
   struct timespec t0d, t1d; if (g_slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
 #endif
-  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1, tune);
 #ifdef TINY_DEV
   if (g_slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
@@ -3031,7 +3043,7 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-long tiny_encode(int alpha, int quality, uint8_t **out) {
+static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_tune *tune) {
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
   if (!tables_ready) {
@@ -3174,7 +3186,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * P.lam; g_dq_sb = qs; g_dq_pending = 1;
     }
     if (P.rq > 0) eob_tab_init();
-    decide(sx, sy, 4);
+    decide(sx, sy, 4, tune);
     write_tree(&rc, sx, sy, 4);
   }
   uint8_t *tile; size_t tn = rc_done(&rc, &tile);
@@ -3186,6 +3198,10 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 #endif
   *out = o.buf;
   return (long)o.n;
+}
+
+long tiny_encode(int alpha, int quality, uint8_t **out) {
+  return tiny_encode_frame(alpha, quality, out, NULL);
 }
 
 long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }
@@ -3227,13 +3243,13 @@ static int g_ident;
 int tiny_ident(void) { return g_ident; }   // 1: the last colour frame used the identity matrix (G, B, R planes)
 // RGBA (opaque assumed) -> BT.601 full-range YCbCr 4:4:4, then encode. Quality 100 is lossless: colour tiles use the
 // identity matrix (Y = G, Cb = B, Cr = R, exact), grey tiles (R = G = B) the BT.601 planes (Y = grey, chroma 128, exact).
-long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out) {
+long tiny_encode_rgba_tuned(const uint8_t *rgba, int quality, uint8_t **out, const tiny_tune *tune) {
   int grey = 1;
   for (int i = 0; i < FW * FH && grey; i++) grey = rgba[4 * i] == rgba[4 * i + 1] && rgba[4 * i] == rgba[4 * i + 2];
   g_ident = quality >= 100 && !grey;
   if (g_ident) {
     for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) { const uint8_t *p = rgba + 4 * (y * FW + x); E.src[0][y][x] = p[1]; E.src[1][y][x] = p[2]; E.src[2][y][x] = p[0]; }
-    return tiny_encode_planes(quality, out);
+    return tiny_encode_frame(0, quality, out, tune);
   }
   for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
     const uint8_t *p = rgba + 4 * (y * FW + x);
@@ -3242,7 +3258,10 @@ long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out) {
     E.src[1][y][x] = clamp8(((-11059 * r - 21709 * g + 32768 * bl + 32768) >> 16) + 128);
     E.src[2][y][x] = clamp8(((32768 * r - 27439 * g - 5329 * bl + 32768) >> 16) + 128);
   }
-  return tiny_encode_planes(quality, out);
+  return tiny_encode_frame(0, quality, out, tune);
+}
+long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out) {
+  return tiny_encode_rgba_tuned(rgba, quality, out, NULL);
 }
 #ifdef TINY_DEV
 #include <stdio.h>

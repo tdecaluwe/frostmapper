@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
+#ifdef TINY_CPP_TUNING
+#include "search_tune.hpp"
+#endif
 #if defined(TINY_DEV) && !defined(TINY_STATS)
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
@@ -32,7 +35,6 @@ static uint64_t tiny_wk[WK_N];
 #endif
 #include "ctx.h"
 #include "defaults.h"
-#include "av1.h"
 #include "txfm_shim.h"
 #include "txfm1d.inc"
 #ifdef __wasm_simd128__

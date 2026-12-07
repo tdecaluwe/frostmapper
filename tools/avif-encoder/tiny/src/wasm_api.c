@@ -5,9 +5,7 @@
 
 #define EXPORT __attribute__((used, visibility("default")))
 
-long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out);
-void tavif_free(void);
-void tiny_effort(int e);
+#include "av1.h"
 
 // ---- arena allocator: reset at the start of every encode (nothing outlives a call except the result)
 #define ARENA (3u << 20)
@@ -141,16 +139,28 @@ EXPORT void fm_dealloc(void *p) { (void)p; }
 #ifndef TINY_EFFORT
 #define TINY_EFFORT 0
 #endif
-EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, int effort) {
+static void encode_begin(int effort) {
   top = 0; last_out = 0;
   tiny_effort(effort < 0 || effort > 3 ? TINY_EFFORT : effort);
 #ifdef TINY_STATS
   stats_apply();
 #endif
+}
+
+EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, int effort) {
+  encode_begin(effort);
   return tavif_encode(rgba, w, h, quality, alpha_quality, &last_out);   // alpha_quality 100 = lossless alpha
 }
+#ifdef TINY_CPP_TUNING
+EXPORT long fm_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                            int effort, double speed) {
+  encode_begin(effort);
+  if (!(speed >= 0 && speed <= 1) || quality < 0 || quality > 100) return -1;
+  return tavif_encode_tuned(rgba, w, h, quality, alpha_quality, &last_out, speed);
+}
+#endif
+
 // fm_grey_mono(1): code grey tiles (R = G = B everywhere) as monochrome AV1 (smaller; the decoder must support 4:0:0 AVIF)
-void tiny_grey_mono(int on);
 EXPORT void fm_grey_mono(int on) { tiny_grey_mono(on); }
 EXPORT uint8_t *fm_result(void) { return last_out; }
 EXPORT void fm_release(void) { last_out = 0; top = 0; }

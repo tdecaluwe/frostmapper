@@ -87,7 +87,7 @@ static void ramp_prep(void) {
     }
   }
 }
-static float decide(int x, int y, int lvl) {
+static float decide(int x, int y, int lvl, const tiny_tune *tune) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
   if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
@@ -99,7 +99,7 @@ static float decide(int x, int y, int lvl) {
     rc = rc * 256 / (n * n);
     if (rc >= g_rpk && (hi - lo) * 8 >= g_rpq * E.acq) try_none = 0;
   }
-  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl, tune)) : 1e30f;
   if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
   if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
@@ -155,7 +155,7 @@ static float decide(int x, int y, int lvl) {
 #ifdef TINY_DEV
   struct timespec t0d, t1d; if (g_slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
 #endif
-  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1, tune);
 #ifdef TINY_DEV
   if (g_slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
@@ -338,7 +338,7 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-long tiny_encode(int alpha, int quality, uint8_t **out) {
+static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_tune *tune) {
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
   if (!tables_ready) {
@@ -481,7 +481,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * P.lam; g_dq_sb = qs; g_dq_pending = 1;
     }
     if (P.rq > 0) eob_tab_init();
-    decide(sx, sy, 4);
+    decide(sx, sy, 4, tune);
     write_tree(&rc, sx, sy, 4);
   }
   uint8_t *tile; size_t tn = rc_done(&rc, &tile);
@@ -493,6 +493,10 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
 #endif
   *out = o.buf;
   return (long)o.n;
+}
+
+long tiny_encode(int alpha, int quality, uint8_t **out) {
+  return tiny_encode_frame(alpha, quality, out, NULL);
 }
 
 long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }

@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
+#ifdef TINY_CPP_TUNING
+#include "search_tune.hpp"
+#endif
 
 typedef struct { uint8_t *d; size_t n, cap; int err; } buf;
 
@@ -183,7 +186,8 @@ void tavif_free(void) { free(g_out); g_out = NULL; }
 
 // RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
 // on the same scale. Returns size, < 0 on error.
-long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out) {
+static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                   uint8_t **out, const tiny_tune *tune) {
   tavif_free();
   if (w != 256 || h != 256 || !rgba) return -1;
   size_t np = (size_t)w * h;
@@ -208,7 +212,7 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
   buf f = {0};
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
-  long n = tiny_encode_rgba(opaque ? rgba : rgba2, quality, &obus);
+  long n = tiny_encode_rgba_tuned(opaque ? rgba : rgba2, quality, &obus, tune);
   free(rgba2);
   if (n <= 0) goto done;
   color.data.d = obus; color.data.n = n;
@@ -229,3 +233,15 @@ done:
   free(color.data.d); free(alpha.data.d);
   return result;
 }
+
+long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out) {
+  return encode(rgba, w, h, quality, alpha_quality, out, NULL);
+}
+
+#ifdef TINY_CPP_TUNING
+long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                       uint8_t **out, double speed) {
+  const auto tune = tuning::quality_tune(quality / 100.0) + tuning::speed_tune(1.0 - speed);
+  return encode(rgba, w, h, quality, alpha_quality, out, &tune);
+}
+#endif
