@@ -197,7 +197,7 @@ static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
 }
 static void pal_map(sink_t *k, int uv, int x, int y, int n, int m) {
   if (n < 8 || !m) return;
-  if (P.pf && !k->rc) pal_map_est(k, uv, x, y, n, m);
+  if (E.settings->pf && !k->rc) pal_map_est(k, uv, x, y, n, m);
   else pal_map_code(k, uv, x, y, n, m);
 }
 
@@ -213,7 +213,7 @@ static int16_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 static int pal_prep(int uv, int x, int y, int n) {
-  if (PH(PH_PAL)) return 0;
+  if (PH(ph_pal)) return 0;
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) { pnu_cur = pnu; return pnu; }   // same block again (partition check, then leaf): its state is still here
   WK(pal_prep_px, n * n);
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
@@ -287,7 +287,8 @@ static int pal_build(int uv, int k, uint8_t *cols) {
       }
       cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
     }
-    for (int it = 0; it < P.pit; it++) {
+    const int iterations = BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
+    for (int it = 0; it < iterations; it++) {
       WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};
       if (!uv) {

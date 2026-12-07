@@ -181,14 +181,42 @@ with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
 `speedTune` ranges from 0 to 1. Higher values reduce the optional search targets.
 Omitting it uses the preset directly.
 
-The quantizer still uses `quality`. The experimental search policy maps quality
-from 0–100 to 0–1 with an outer `Bind` before evaluating its inner curves.
-An outer bind can also use `Exponential{100}` to map 1, 10, and 100 to 0,
-0.5, and 1 across an entire group. The quality tune contributes to the extra
-luma mode trials and directional chroma admission threshold. The speed tune
-contributes up to one extra luma trial, using `1 - speedTune` as its input.
-The two resolved tunes add before the encode. The luma search rounds
-its extra trial budget once using the block coordinates, partition level, and
-knob ID. The chroma search uses its resolved threshold directly. The shipped
-preset supplies the base luma shortlist and tool eligibility. The optional
-policy applies to lossy colour search, and its curves are experimental.
+The quantizer still uses `quality`. The C++ profile resolves search controls
+before the encode. Its additive work curve maps quality through `Log{100}`.
+Its log-scale threshold adjustment uses the original quality input.
+
+```cpp
+constexpr auto additive_tune = Bind{linear_work_param, scale(10000000)};
+constexpr auto multiplicative_tune = Bind{uvr, Ramp{0, 0.5, Interval{0, 100}}};
+constexpr auto quality_tune = Bind{additive_tune, Log{100}} + multiplicative_tune;
+```
+
+[`tiny/src/tuning.def`](tiny/src/tuning.def) is the complete list of Tiny
+overrides. It records their defaults, units, bounds and composition rules.
+
+| Rule | What adding two tunes does |
+|---|---|
+| `Add` | Adds signed deltas in the listed units to the preset value. Zero leaves the preset value in place. |
+| `BlockAdd` | Adds candidate or iteration counts, keeping the fraction until deterministic rounding at the block or transform. The knob ID and block geometry determine the draw. |
+| `LogDelta` | Adds base-2 logarithmic deltas. Applying the total multiplies the preset by `2^delta`. Zero is neutral and +1 doubles it. A zero preset stays zero. |
+| `Select` | Uses the rightmost explicit selection. An omitted selection keeps the preset. An explicit zero can disable a tool. |
+
+The schema covers the existing `TINY` and stats keys. The old absolute overrides
+and the effort presets still work. Debug and stats-only keys retain their build
+scope. The three legacy no-op keys `q1`, `pxl`, and `mw` remain accepted by
+the legacy interface for existing experiment configs.
+
+`linear_work` is the initial instruction-scale adapter. It converts extra
+modeled native instructions per tile into optional full-RD luma trials. The
+reference is about 22 million instructions per extra trial across eligible blocks,
+using the existing native model in [`bench/cost_model.json`](bench/cost_model.json).
+One additional trial cost 1.8–71 million modeled instructions across four
+synthetic tiles, qualities 55/75/90, and Best/Fast. The adapter is an estimate,
+and its candidate count is capped. It can change downstream decisions, which
+also affect work. Other counts retain their native units until there is a
+useful cost calibration for them.
+
+The JS `speedTune` option supplies `1 - speedTune` to the work curve and
+contributes up to 10 million modeled instructions to colour search. Explicit C++ compositions
+can call `tavif_encode_with_tune` with their resolved tune. The encoder uses
+the resulting settings for the colour and alpha frames of that encode.

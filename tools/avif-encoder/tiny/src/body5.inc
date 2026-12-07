@@ -13,26 +13,26 @@ static void set_lvl(int x, int y, int n, int lvl) {
 static int coarse_ok(int x, int y, int n) {
   int mn = 255, mx = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
-  if (mx - mn <= P.rng) return 1;
+  if (mx - mn <= E.settings->rng) return 1;
   int nu = pal_prep(0, x, y, n);
-  return nu >= 2 && nu <= (g_lowcol || !g_pnl ? P.pnu : 10);   // pnl: the 16-value whole-block try only pays on palette-quantised tiles
+  return nu >= 2 && nu <= (g_lowcol || !E.settings->pnl ? E.settings->pnu : 10);   // pnl: the 16-value whole-block try only pays on palette-quantised tiles
 }
 
 // Stop gate (g_sge): a block whose smooth source areas would keep visible error in the unsplit result must be searched further:
 // that error shows as plateaus and stray texture where nothing masks it. Textured areas keep the early stop.
 static int stop_gate(int x, int y, int n) {
-  if (g_sge <= 0) return 0;
-  int b = g_sgb, bb = b * b;
+  if (E.settings->sge <= 0) return 0;
+  int b = E.settings->sgb, bb = b * b;
   for (int by = 0; by < n; by += b) for (int bx = 0; bx < n; bx += b) {
     int mn = 255, mx = 0; long se = 0, s1 = 0, s2 = 0, es[3] = {0, 0, 0};
     for (int r = 0; r < b; r++) for (int c = 0; c < b; c++) {
       int v = E.src[0][y + by + r][x + bx + c]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; s1 += v; s2 += v * v;
       for (int p = 0; p < 3; p++) { int d = E.src[p][y + by + r][x + bx + c] - E.rec[p][y + by + r][x + bx + c]; se += d * d; es[p] += d; }
     }
-    if (mx - mn > g_sgr) continue;
-    float e = g_sgd ? (float)(es[0] * es[0] + es[1] * es[1] + es[2] * es[2]) / bb : (float)se;
+    if (mx - mn > E.settings->sgr) continue;
+    float e = E.settings->sgd ? (float)(es[0] * es[0] + es[1] * es[1] + es[2] * es[2]) / bb : (float)se;
     float var = ((float)s2 - (float)s1 * s1 / bb) / bb;
-    if (e > g_sge * 3 * bb + g_sgf * var * 3 * bb) return 1;
+    if (e > E.settings->sge * 3 * bb + E.settings->sgf * var * 3 * bb) return 1;
   }
   return 0;
 }
@@ -87,26 +87,26 @@ static void ramp_prep(void) {
     }
   }
 }
-static float decide(int x, int y, int lvl, const tiny_tune *tune) {
+static float decide(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
-  int try_none = lvl <= P.ml || lvl < (PH(PH_PART) ? 2 : P.cl) || coarse_ok(x, y, n);
-  if (lvl == 3 && g_a32 > 0 && !try_none && activity(x, y, n) <= g_a32 * 16) try_none = 1;
-  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (g_llr && lvl <= g_llm)));
-  if (!E.lossless && try_none && lvl >= P.al && lvl > P.ml && activity(x, y, n) > P.a2 * 16) try_none = 0;
-  if (g_rpk > 0 && lvl == 2 && !E.lossless && try_none && lvl > P.ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
+  int try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
+  if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
+  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (E.settings->llr && lvl <= E.settings->llm)));
+  if (!E.lossless && try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
+  if (E.settings->rpk > 0 && lvl == 2 && !E.lossless && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
     int rc = 0, lo = 255, hi = 0;
     for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { int cy = (y >> 3) + i, cx = (x >> 3) + j; rc += g_rc8[cy][cx]; lo = g_mn8[cy][cx] < lo ? g_mn8[cy][cx] : lo; hi = g_mx8[cy][cx] > hi ? g_mx8[cy][cx] : hi; }
     rc = rc * 256 / (n * n);
-    if (rc >= g_rpk && (hi - lo) * 8 >= g_rpq * E.acq) try_none = 0;
+    if (rc >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq) try_none = 0;
   }
-  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl, tune)) : 1e30f;
-  if (lvl == (E.lossless ? 0 : P.ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  if (lvl == (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
-  if (E.lossless && lvl == 1 && jn < 1e29f && (jn < g_lls || (g_llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (E.lossless && lvl == 1 && jn < 1e29f && (jn < E.settings->lls || (E.settings->llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
-  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (P.et > 0 && bb->skip && E.last_sse <= P.et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
-  if ((PH(PH_PART) ? g_smp > -50 : g_sm) && !E.lossless && try_none && lvl == (PH(PH_PART) ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
+  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if ((PH(ph_part) ? E.settings->smp > -50 : E.settings->sm) && !E.lossless && try_none && lvl == (PH(ph_part) ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
       int ox = x + (i & 1) * h, oy = y + (i >> 1) * h; long qs = 0; float m = 0;
@@ -122,15 +122,15 @@ static float decide(int x, int y, int lvl, const tiny_tune *tune) {
     float f[6] = {se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), activity(x, y, n), se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0, jn};
     static const float wm[7] = {5.9280f, -0.3580f, -0.4645f, 7.2614f, 3.6878f, 0.5922f, -8.4552f},   // fitted on map tiles
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
-    const float *w = PH(PH_PART) ? wp : wm;
+    const float *w = PH(ph_part) ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < (PH(PH_PART) ? g_smp : g_lowcol ? g_sml : g_smt) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if (sc < (PH(ph_part) ? E.settings->smp : g_lowcol ? E.settings->sml : E.settings->smt) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
-  if (!E.lossless && !PH(PH_PART) && try_none && lvl >= 1 && lvl <= P.spl && (lvl == 1 ? P.sp8 : P.sp) && (lvl != 2 || !g_sm)) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !PH(ph_part) && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
-    if ((float)se * 100.0f <= (lvl == 1 ? P.sp8 : P.sp) * q * q * (n * n) * 3 / 12.0f && (P.spm <= 0 || E.last_sse <= P.spm * q) && (P.spa <= 0 || activity(x, y, n) <= P.spa * 16) && (g_spr <= 0 || lvl == 1 || jn - (float)se <= g_spr * E.lambda * (n * n)) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if ((float)se * 100.0f <= (lvl == 1 ? E.settings->sp8 : E.settings->sp) * q * q * (n * n) * 3 / 12.0f && (E.settings->spm <= 0 || E.last_sse <= E.settings->spm * q) && (E.settings->spa <= 0 || activity(x, y, n) <= E.settings->spa * 16) && (E.settings->spr <= 0 || lvl == 1 || jn - (float)se <= E.settings->spr * E.lambda * (n * n)) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
@@ -153,11 +153,11 @@ static float decide(int x, int y, int lvl, const tiny_tune *tune) {
   int h = n >> 1;
   set_lvl(x, y, n, lvl - 1);   // children see neighbours at their own level; set by each child
 #ifdef TINY_DEV
-  struct timespec t0d, t1d; if (g_slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
+  struct timespec t0d, t1d; if (E.settings->slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
 #endif
-  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1, tune);
+  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
 #ifdef TINY_DEV
-  if (g_slog && try_none) {   // split-decision features vs outcome (dev only)
+  if (E.settings->slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
     long se = 0; for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - sr[lvl][p][r * n + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
@@ -338,7 +338,13 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_tune *tune) {
+long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
+  E.settings = settings ? settings : &base_settings;
+#ifdef TINY_CPP_TUNING
+  // Median modeled cost of one extra luma trial per eligible leaf across
+  // the calibration tiles. This converts a tile-level request to an effort target.
+  E.mode_trials = E.settings->k + (double)E.settings->k_fraction + E.settings->linear_work / 22000000.0;
+#endif
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
   if (!tables_ready) {
@@ -361,12 +367,12 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
   E.aux = alpha; E.lossless = quality >= 100; E.quality = quality;   // colour: lossless needs the identity matrix (tiny_encode_rgba)
   E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
   if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
-  E.mono = alpha || (g_gmono && E.grey);
+  E.mono = alpha || (E.settings->gmono && E.grey);
   if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
-  E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * P.lam;      // SSE per bit
+  E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
   memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
@@ -382,9 +388,9 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
         if (c < 3) { int d = abs(E.src[0][y + r][x + c + 1] - v); if (d > mx) mx = d; }
         if (r < 3) { int d = abs(E.src[0][y + r + 1][x + c] - v); if (d > mx) mx = d; }
       }
-      ns += mx > 0 && mx < g_fis;
+      ns += mx > 0 && mx < E.settings->fis;
     }
-    g_llsm = ns * 1000 >= nb * g_fif; g_fion = g_fi && g_llsm;
+    g_llsm = ns * 1000 >= nb * E.settings->fif; g_fion = E.settings->fi && g_llsm;
   }
   { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
     for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }
@@ -395,7 +401,7 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
   memset(tiny_st[alpha], 0, sizeof tiny_st[alpha]);
 #endif
   int nu = 0;
-  if (!alpha && (P.photo || g_ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
+  if (!alpha && (E.settings->photo || E.settings->ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
     for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
       unsigned h = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
@@ -406,14 +412,14 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
     // encodes of 1016 tiles (cartography decides): chroma deviation < g_gcd, soft-step share > g_gsoft.
     int gphoto = 0; long cd = 0;
     for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) cd += abs(E.src[1][r][c] - 128) + abs(E.src[2][r][c] - 128);
-    if (g_gsoft > 0) {
+    if (E.settings->gsoft > 0) {
       long soft = 0;
-      if (cd < (long)(g_gcd * FW * FH)) {
+      if (cd < (long)(E.settings->gcd * FW * FH)) {
         for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
           if (c + 1 < FW) { int d = abs(E.src[0][r][c + 1] - E.src[0][r][c]); soft += d >= 1 && d <= 3; }
           if (r + 1 < FH) { int d = abs(E.src[0][r + 1][c] - E.src[0][r][c]); soft += d >= 1 && d <= 3; }
         }
-        gphoto = soft > (long)(g_gsoft * 2 * FW * (FH - 1));
+        gphoto = soft > (long)(E.settings->gsoft * 2 * FW * (FH - 1));
       }
     }
     // Aerial photographs of forest, fields, snow or water can have fewer colours than the photo threshold, yet code far
@@ -423,35 +429,35 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
     // scanned maps few flat runs but many hard steps. Fitted on 1016 tiles: no map tile has both shares below 1.38x the thresholds (nearest: shaded glacier on IGN Plan,
     // 0.21 flat), aerial tiles are at <= 0.11 flat (one at 0.16), <= 0.04 hard steps.
     int aphoto = 0;
-    if (P.photo && g_afl > 0 && !gphoto && nu > g_anu && nu <= P.photo && cd >= (long)(g_gcd * FW * FH)) {
-      long flat = 0, big = 0, np = 2L * FW * (FH - 1), fl = (long)(g_afl * np), bg = (long)(g_abg * np);
+    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && cd >= (long)(E.settings->gcd * FW * FH)) {
+      long flat = 0, big = 0, np = 2L * FW * (FH - 1), fl = (long)(E.settings->afl * np), bg = (long)(E.settings->abg * np);
       for (int r = 0; r < FH && flat < fl && big < bg; r++) for (int c = 0; c < FW; c++) {   // stops as soon as either share is too high (maps: within a few rows)
         if (c + 1 < FW) { int d = abs(E.src[0][r][c + 1] - E.src[0][r][c]); flat += d == 0; big += d >= 48; }
         if (r + 1 < FH) { int d = abs(E.src[0][r + 1][c] - E.src[0][r][c]); flat += d == 0; big += d >= 48; }
       }
       aphoto = flat < fl && big < bg;
 #ifdef TINY_DEV
-      if (g_slog == 2) fprintf(stderr, "AER %d %.4f %.4f %.3f %d\n", nu, (float)flat / np, (float)big / np, (float)cd / (FW * FH), aphoto);
+      if (E.settings->slog == 2) fprintf(stderr, "AER %d %.4f %.4f %.3f %d\n", nu, (float)flat / np, (float)big / np, (float)cd / (FW * FH), aphoto);
 #endif
     }
 #ifdef TINY_STATS
     tiny_st[0][TS_gphoto] = gphoto; tiny_st[0][TS_ncolours] = nu;
 #endif
-    if (P.photo) {
-      g_photo = nu > P.photo || gphoto || aphoto;
+    if (E.settings->photo) {
+      g_photo = nu > E.settings->photo || gphoto || aphoto;
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
     }
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
-  g_txsel = !E.lossless && (g_txs == 2 || (g_txs == 1 && g_photo) || (g_txs == 3 && !g_photo));
-  g_ief_on = E.lossless ? 0 : g_ief == 2 ? !alpha && nu > g_iefc : g_ief;   // lossless 4x4 prediction does not model the edge filter
+  g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
+  g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono);
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
   // 26 tiles, PSNR + glyph + ringing: primary strength helps up to ~q60 and hurts from ~q80, secondary up to ~q80).
-  int fq = g_fq ? E.quality : 0;
+  int fq = E.settings->fq ? E.quality : 0;
   int pri_s = fq <= 75 ? 6 : fq <= 80 ? 3 : 0;   // sixths of the base strength (kept up to q75: less ringing there)
   int sec_m = fq <= 80 ? 3 : fq <= 85 ? 2 : fq <= 90 ? 1 : 0, lf_s = fq <= 80 ? 6 : fq <= 90 ? 3 : 0;
-  fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel, .dq = g_aq > 0 && !E.lossless && E.qidx > 0};
+  fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .lf1 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(ph_cdef) ? E.settings->pyp : E.settings->ypri) * pri_s / 6, .cdef_y_sec = ((PH(ph_cdef) ? E.settings->pys : E.settings->ysec) < sec_m ? (PH(ph_cdef) ? E.settings->pys : E.settings->ysec) : sec_m), .cdef_uv_pri = (PH(ph_cdef) ? E.settings->puvp : E.settings->uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) < sec_m ? (PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) : sec_m), .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -467,21 +473,21 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
-  if (g_rpk > 0) ramp_prep();
+  if (E.settings->rpk > 0) ramp_prep();
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
-    if (g_aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
+    if (E.settings->aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
       int ns = 0, nb = 0;
       for (int by = sy; by < sy + 64 && by < FH; by += 8) for (int bx = sx; bx < sx + 64 && bx < FW; bx += 8, nb++) {
         int s = 0, s2 = 0;
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) { int v = E.src[0][by + r][bx + c]; s += v; s2 += v * v; }
-        float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < g_aqv;
+        float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < E.settings->aqv;
       }
-      int qs = E.qidx - (int)(g_aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
-      E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * P.lam; g_dq_sb = qs; g_dq_pending = 1;
+      int qs = E.qidx - (int)(E.settings->aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
+      E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
-    if (P.rq > 0) eob_tab_init();
-    decide(sx, sy, 4, tune);
+    if (E.settings->rq > 0) eob_tab_init();
+    decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
   }
   uint8_t *tile; size_t tn = rc_done(&rc, &tile);
@@ -492,16 +498,17 @@ static long tiny_encode_frame(int alpha, int quality, uint8_t **out, const tiny_
   tiny_st[alpha][TS_bytes] = (int)o.n;
 #endif
   *out = o.buf;
+  E.settings = NULL;
   return (long)o.n;
 }
 
 long tiny_encode(int alpha, int quality, uint8_t **out) {
-  return tiny_encode_frame(alpha, quality, out, NULL);
+  return tiny_encode_settings(alpha, quality, out, NULL);
 }
 
 long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }
 int tiny_mono(void) { return E.mono; }
-void tiny_grey_mono(int on) { g_gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
+void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
 
 // Effort presets (native sweep, equal-PSNR size vs 0 = old best; see RESULTS.md).
 //  0 = best: full partition search (defaults; a32 = 0 skips the forced 32x32 try, dr = 3 keeps more directional modes).
@@ -517,16 +524,16 @@ void tiny_grey_mono(int on) { g_gmono = on; }   // last encode was monochrome (a
 //  interleaved sweep it keeps the whole size gain, -0.95%, at +5.4% time instead of +8.6%; in tiers 0-1 the screen saved
 //  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
 void tiny_effort(int e) {
-  g_llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
-  P.uvp = 0; g_pscr = 0; g_ucs = 0; g_cfr = 1; P.pit = 5;
-  g_pld = e >= 1 ? 1 : 0;   // palette ladder {exact, 4, 8} (26 profile tiles: fast -4.4 % time +0.08 % bytes, balanced -4.3 % / +0.12 %, best -2.9 % / +0.10 %: below best's own time/size slope)
-  g_fi = 1; g_fik = e >= 2 ? 1 : 3 - e;   // filter intra modes tried on smooth lossless 4x4 (fi_ord); hillshade alpha k 1/2/3: -1.5/-2.0/-2.3 % bytes, +6..9/+11..12/+13..17 % time
-  g_gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)
-  P.rq = 0.8f; P.qr = 0.55f; P.rqe = 8; P.rqz = 2; P.pf = 0; P.pnu = 16; g_uvd = 1; g_uvr = e >= 2 ? 0.2f : 0.5f; g_uve = e >= 2 ? 4 : 0; g_pnl = 0;
-  P.dr = 3; g_a32 = 0; P.sp = 0; P.sp8 = 40; P.k = 2; P.ts = 1; g_txk = 3; P.px = 1; P.cs = 1; P.et = 1; P.rng = 8; P.adst = 1; g_txs = 2; g_spr = 0; g_sm = 0; g_smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
-  if (e >= 1) { P.dr = 2; P.k = 1; g_txk = 2; P.ts = 0; P.px = 0; P.cs = 0; P.et = 2; P.rng = 24; P.adst = 0; P.sp8 = 100; P.sp = e >= 2 ? 40 : 20; g_sm = 1; g_smt = e >= 2 ? -1.55f : -3.1f; g_sml = e >= 2 ? -2.3f : -3.1f; g_smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) g_txs = 3; else g_spr = 0.75f; }
+  base_settings.llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
+  base_settings.uvp = 0; base_settings.pscr = 0; base_settings.ucs = 0; base_settings.cfr = 1; base_settings.pit = 5;
+  base_settings.pld = e >= 1 ? 1 : 0;   // palette ladder {exact, 4, 8} (26 profile tiles: fast -4.4 % time +0.08 % bytes, balanced -4.3 % / +0.12 %, best -2.9 % / +0.10 %: below best's own time/size slope)
+  base_settings.fi = 1; base_settings.fik = e >= 2 ? 1 : 3 - e;   // filter intra modes tried on smooth lossless 4x4 (fi_ord); hillshade alpha k 1/2/3: -1.5/-2.0/-2.3 % bytes, +6..9/+11..12/+13..17 % time
+  base_settings.gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)
+  base_settings.rq = 0.8f; base_settings.qr = 0.55f; base_settings.rqe = 8; base_settings.rqz = 2; base_settings.pf = 0; base_settings.pnu = 16; base_settings.uvd = 1; base_settings.uvr = e >= 2 ? 0.2f : 0.5f; base_settings.uve = e >= 2 ? 4 : 0; base_settings.pnl = 0;
+  base_settings.dr = 3; base_settings.a32 = 0; base_settings.sp = 0; base_settings.sp8 = 40; base_settings.k = 2; base_settings.ts = 1; base_settings.txk = 3; base_settings.px = 1; base_settings.cs = 1; base_settings.et = 1; base_settings.rng = 8; base_settings.adst = 1; base_settings.txs = 2; base_settings.spr = 0; base_settings.sm = 0; base_settings.smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
+  if (e >= 1) { base_settings.dr = 2; base_settings.k = 1; base_settings.txk = 2; base_settings.ts = 0; base_settings.px = 0; base_settings.cs = 0; base_settings.et = 2; base_settings.rng = 24; base_settings.adst = 0; base_settings.sp8 = 100; base_settings.sp = e >= 2 ? 40 : 20; base_settings.sm = 1; base_settings.smt = e >= 2 ? -1.55f : -3.1f; base_settings.sml = e >= 2 ? -2.3f : -3.1f; base_settings.smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) base_settings.txs = 3; else base_settings.spr = 0.75f; }
   // 3 = ultra (fast plus: chroma palette only on luma-palette blocks, no 4x4 transform split, no directional chroma, loosest
   // learned stop, palette and DC-chroma screens). 26 profile tiles vs fast: -32 % time (cost model), +4.0 % bytes at equal PSNR.
-  g_rpk = e >= 3 ? 102 : 0; g_rpq = 2.0f;
-  if (e >= 3) { P.uvp = 1; g_txs = 0; g_uvd = 0; g_smt = g_sml = g_smp = 0; g_pscr = 1; g_ucs = 90; g_cfr = 0; P.pit = 2; }   // cfr 0 + pit 2: -3.1 % time, +0.0 % bytes
+  base_settings.rpk = e >= 3 ? 102 : 0; base_settings.rpq = 2.0f;
+  if (e >= 3) { base_settings.uvp = 1; base_settings.txs = 0; base_settings.uvd = 0; base_settings.smt = base_settings.sml = base_settings.smp = 0; base_settings.pscr = 1; base_settings.ucs = 90; base_settings.cfr = 0; base_settings.pit = 2; }   // cfr 0 + pit 2: -3.1 % time, +0.0 % bytes
 }

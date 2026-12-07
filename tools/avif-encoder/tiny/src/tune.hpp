@@ -4,10 +4,58 @@
 
 #include <float.h>
 #include <stdint.h>
+#include <stddef.h>
+#include "settings.h"
 
 namespace tuning {
 
-enum class Knob : uint32_t { ExtraLumaModeTrials, ChromaThreshold, Count };
+enum class Knob : uint32_t {
+#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) key,
+#include "tuning.def"
+#undef TINY_KNOB
+  Count
+};
+
+enum class Composition : uint8_t { Add, BlockAdd, LogDelta, Select };
+
+struct KnobSpec {
+  float min, max;
+  uint16_t offset, fraction_offset;
+  Composition composition;
+  bool integer, available;
+};
+
+#define TINY_AVAIL_Core true
+#define TINY_AVAIL_Legacy false
+#if defined(TINY_STATS) || defined(TINY_DEV)
+#define TINY_AVAIL_Stats true
+#else
+#define TINY_AVAIL_Stats false
+#endif
+#ifdef TINY_DEV
+#define TINY_AVAIL_Debug true
+#else
+#define TINY_AVAIL_Debug false
+#endif
+#define TINY_OFFSET_Add(key) 0
+#define TINY_OFFSET_LogDelta(key) 0
+#define TINY_OFFSET_Select(key) 0
+#define TINY_OFFSET_BlockAdd(key) offsetof(tiny_settings, key##_fraction)
+inline constexpr KnobSpec knobs[] = {
+#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) \
+  {float(min), float(max), offsetof(tiny_settings, key), TINY_OFFSET_##op(key), Composition::op, \
+   __is_same(type, int), TINY_AVAIL_##scope},
+#include "tuning.def"
+#undef TINY_KNOB
+};
+#undef TINY_OFFSET_BlockAdd
+#undef TINY_OFFSET_Select
+#undef TINY_OFFSET_LogDelta
+#undef TINY_OFFSET_Add
+#undef TINY_AVAIL_Debug
+#undef TINY_AVAIL_Stats
+#undef TINY_AVAIL_Legacy
+#undef TINY_AVAIL_Core
 
 struct Interval {
   double start, end;
@@ -60,6 +108,10 @@ class Exponential {
   }
 };
 
+using Log = Exponential;
+
+constexpr Ramp scale(double end) { return {0, end, {0, 1}}; }
+
 struct BlockKey {
   uint32_t x, y, level;
 };
@@ -76,43 +128,106 @@ constexpr uint32_t hash(BlockKey block, Knob knob) {
 
 } // namespace tuning
 
-// Resolved once per encode and passed by const pointer across the encoder's C ABI.
 struct tiny_tune {
   double values[uint32_t(tuning::Knob::Count)]{};
+  uint32_t present[(uint32_t(tuning::Knob::Count) + 31) / 32]{};
 
   constexpr double operator[](tuning::Knob knob) const { return values[uint32_t(knob)]; }
+
+  constexpr void set(uint32_t i, double value) {
+    values[i] = value;
+    present[i / 32] |= uint32_t(1) << (i % 32);
+  }
+
+  template<class Function>
+  constexpr void each(Function f) const {
+    for (uint32_t word = 0; word < sizeof(present) / sizeof(present[0]); ++word) {
+      for (uint32_t bits = present[word]; bits; bits &= bits - 1) {
+        const uint32_t i = word * 32 + __builtin_ctz(bits);
+        f(i, values[i]);
+      }
+    }
+  }
 };
 
 constexpr tiny_tune operator+(tiny_tune left, const tiny_tune &right) {
-  for (uint32_t i = 0; i < uint32_t(tuning::Knob::Count); ++i)
-    left.values[i] += right.values[i];
+  right.each([&](uint32_t i, double value) {
+    if (tuning::knobs[i].composition != tuning::Composition::Select) value += left.values[i];
+    left.set(i, value);
+  });
   return left;
 }
 
 namespace tuning {
 
-template<Knob Key, int Min, int Max>
-struct SteppedParam {
-  static_assert(Min <= Max);
-  static constexpr Knob knob = Key;
-
-  constexpr int operator()(const tiny_tune &tune, BlockKey block) const {
-    const double value = tune[Key];
-    if (value <= Min) return Min;
-    if (value >= Max) return Max;
-    int lower = int(value);
-    lower -= value < lower;
-    if (value == lower) return lower;
-    return lower + (double(hash(block, Key)) < (value - lower) * 4294967296.0);
-  }
-};
-
 template<Knob Key>
-struct ContinuousParam {
+struct Param {
   static constexpr Knob knob = Key;
-
-  constexpr double operator()(const tiny_tune &tune) const { return tune[Key]; }
 };
+
+#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) \
+  inline constexpr Param<Knob::key> key{};
+#include "tuning.def"
+#undef TINY_KNOB
+
+constexpr int sample_count(int base, double fraction, Knob knob, BlockKey block) {
+  if (fraction == 0) return base;
+  return base + (double(hash(block, knob)) < fraction * 4294967296.0);
+}
+
+constexpr int round_trials(double value, BlockKey block) {
+  if (value <= 1) return 1;
+  if (value >= 13) return 13;
+  const int lower = int(value);
+  return sample_count(lower, value - lower, Knob::k, block);
+}
+
+// Bound the exponent before evaluating exp2. The series sees x in [0, ln(2)).
+constexpr double exp2_delta(double value) {
+  if (!(value >= -24)) value = -24;
+  if (value > 24) value = 24;
+  int integral = int(value);
+  integral -= value < integral;
+  const double x = (value - integral) * 0.6931471805599453;
+  double sum = 1, term = 1;
+  for (int i = 1; i <= 12; ++i) {
+    term *= x / i;
+    sum += term;
+  }
+  for (; integral > 0; --integral) sum *= 2;
+  for (; integral < 0; ++integral) sum *= 0.5;
+  return sum;
+}
+
+inline void apply(tiny_settings &settings, const tiny_tune &tune) {
+  auto *storage = reinterpret_cast<unsigned char *>(&settings);
+  tune.each([&](uint32_t i, double value) {
+    const auto &spec = knobs[i];
+    if (!spec.available || (spec.composition != Composition::Select && value == 0)) return;
+    auto *field = storage + spec.offset;
+    if (spec.composition != Composition::Select) {
+      const double preset = spec.integer ? double(*reinterpret_cast<int *>(field))
+                                         : double(*reinterpret_cast<float *>(field));
+      value = spec.composition == Composition::LogDelta ? preset * exp2_delta(value) : preset + value;
+    }
+    if (!(value >= spec.min)) value = spec.min;
+    if (value > spec.max) value = spec.max;
+    if (spec.composition == Composition::BlockAdd) {
+      const int base = int(value);
+      *reinterpret_cast<int *>(field) = base;
+      *reinterpret_cast<float *>(storage + spec.fraction_offset) = float(value - base);
+    } else if (spec.integer) {
+      int rounded = int(value + (value < 0 ? -0.5 : 0.5));
+      if (i == uint32_t(Knob::sgb)) {
+        // Smoothness cells must tile the 8x8 and 16x16 tests.
+        rounded = rounded >= 8 ? 8 : rounded >= 4 ? 4 : rounded >= 2 ? 2 : 1;
+      }
+      *reinterpret_cast<int *>(field) = rounded;
+    } else {
+      *reinterpret_cast<float *>(field) = float(value);
+    }
+  });
+}
 
 template<class Target, class = void>
 inline constexpr bool is_knob = false;
@@ -130,7 +245,7 @@ struct Bind {
     const double value = transform(x);
     if constexpr (is_knob<Target>) {
       tiny_tune tune;
-      tune.values[uint32_t(Target::knob)] = value;
+      tune.set(uint32_t(Target::knob), value);
       return tune;
     } else {
       return target(value);
@@ -157,5 +272,9 @@ constexpr auto operator+(Left left, Right right) {
 }
 
 } // namespace tuning
+
+tiny_settings tiny_resolve_settings(const tiny_tune &tune);
+long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                            uint8_t **out, const tiny_tune &tune);
 
 #endif

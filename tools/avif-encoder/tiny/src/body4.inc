@@ -51,9 +51,9 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
   }
   int shift = lg == 5;
   const uint16_t *scan = scan_tab[t];
-  float f5 = shift ? g_f5 : 1.0f, rdc = 1.0f / (dc_q * f5), rac = 1.0f / (ac_q * f5), qdc = dc_q * f5, qac = ac_q * f5;
+  float f5 = shift ? E.settings->f5 : 1.0f, rdc = 1.0f / (dc_q * f5), rac = 1.0f / (ac_q * f5), qdc = dc_q * f5, qac = ac_q * f5;
   (void)scan;
-  float qe = 0, qr = P.qr;
+  float qe = 0, qr = E.settings->qr;
   q_st[0] = qdc; q_st[1] = qac;
   {   // DC
     float c0 = coef[0], a = c0 < 0 ? -c0 : c0;
@@ -177,7 +177,7 @@ static void eob_tab_init(void) {
 static inline int eob_c(int t, int pt, int e) {
   return eob_tab[t][pt][eob_index[e]];
 }
-static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
+static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit) {
   int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
   WK(rdoq_coef, eob);
   const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
@@ -198,7 +198,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam) {
       int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
       bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0];
     }
-    int extend_tail = c > 0 && tail_nz < P.rqe;
+    int extend_tail = c > 0 && tail_nz < tail_limit;
     if (!l) {
       tot += bc[0];
       if (extend_tail) tail_rate += bc[0];
@@ -349,9 +349,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
   else {
     types[ntypes++] = TX_DCT;
-    if (p == 0 && lg <= 4 && P.adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
-    else if (p == 0 && lg <= 4 && P.adst && !E.lossless && mode_tx[ymode] != TX_DCT) types[ntypes++] = mode_tx[ymode];
-    if (allow_idtx == 1 && lg <= P.ilg) types[ntypes++] = TX_IDTX;
+    if (p == 0 && lg <= 4 && E.settings->adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
+    else if (p == 0 && lg <= 4 && E.settings->adst && !E.lossless && mode_tx[ymode] != TX_DCT) types[ntypes++] = mode_tx[ymode];
+    if (allow_idtx == 1 && lg <= E.settings->ilg) types[ntypes++] = TX_IDTX;
   }
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
@@ -359,7 +359,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     float e = 0, mr = (float)mri;
     if (ei <= (1 << 24)) e = (float)ei;               // every partial float sum of these integers is exact: same value as the sequential float loop
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
-    float qm = (E.dcq < E.acq ? E.dcq : E.acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - P.qr);
+    float qm = (E.dcq < E.acq ? E.dcq : E.acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
       int sse = (int)(e + 0.5f);
@@ -371,13 +371,14 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       return sse + E.lambda * k.cost * (1.0f / 256);
     }
   }
-  int rqon = P.rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried
+  int rqon = E.settings->rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried
   for (int ti = 0; ti < ntypes; ti++) {
     int type = types[ti];
     int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     int rq = eob && rqon;
-    if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * P.rq * gg * gg * (1.0f / 256));
+    if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * E.settings->rq * gg * gg * (1.0f / 256),
+                       BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
       uint8_t cur[32 * 32];
@@ -389,7 +390,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     }
     float bits;
     if (rq) bits = (q_rate + txb_head(p, lg, type, ymode, skip_ctx)) * (1.0f / 256);   // rdoq's own rate estimate
-    else if (eob == 0 || !P.px || (ntypes == 1 && !(P.pxc && p > 0 && lg >= P.pxc) && !(g_pxm && g_norec))) {
+    else if (eob == 0 || !E.settings->px || (ntypes == 1 && !(E.settings->pxc && p > 0 && lg >= E.settings->pxc) && !(E.settings->pxm && g_norec))) {
       sink_t k = {0, 0};
       code_txb(&k, p, lg, tmp, eob, type, ymode, skip_ctx, 0);
       bits = k.cost * (1.0f / 256);
@@ -401,14 +402,15 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       best_sse = sse;
     }
   }
-  if (ntypes > 1 && P.px && *eob_out && !rqon) {            // exact rate for the chosen type
+  if (ntypes > 1 && E.settings->px && *eob_out && !rqon) {            // exact rate for the chosen type
     sink_t k = {0, 0};
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
   int nzb = 0;
-  if (rqon && *eob_out) for (int i = 0; i < n * n && nzb <= P.rqz; i++) nzb += lev[i] != 0;
-  if (rqon && *eob_out && nzb <= P.rqz) {         // block-level rd choice (at most P.rqz non-zero levels left): no coefficients at all
+  const int rqz = rqon && *eob_out ? BLOCK_COUNT(rqz, x, y, lg - 2) : 0;
+  if (rqon && *eob_out) for (int i = 0; i < n * n && nzb <= rqz; i++) nzb += lev[i] != 0;
+  if (rqon && *eob_out && nzb <= rqz) {         // block-level rd choice (at most P.rqz non-zero levels left): no coefficients at all
     float J0 = (float)ei + E.lambda * sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1) * (1.0f / 256);
     if (J0 < bestJ) { bestJ = J0; *eob_out = 0; best_type = TX_DCT; memset(lev, 0, n * n * 2); }
   }
@@ -590,7 +592,7 @@ static void dc64(int x, int y) {
 }
 
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
-static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
+static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
@@ -600,7 +602,8 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
   // ---- luma: shortlist modes by SAD, evaluate the best few with the full RD loop
   struct { int sad, mode, ad; } cand[13]; int nc = 0;
   int dir_ok[13]; for (int m = 0; m < 13; m++) dir_ok[m] = 1;
-  if (P.dr && n >= 8) {                               // keep only the directional modes closest to the dominant edge
+  const int dr = BLOCK_COUNT(dr, x, y, lvl);
+  if (dr && n >= 8) {                               // keep only the directional modes closest to the dominant edge
     float gxx = 0, gyy = 0, gxy = 0;
     for (int r = 0; r < n - 1; r++) for (int c = 0; c < n - 1; c++) {
       float dx = (float)(E.src[0][y + r][x + c + 1] - E.src[0][y + r][x + c]), dy = (float)(E.src[0][y + r + 1][x + c] - E.src[0][y + r][x + c]);
@@ -612,7 +615,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     static const float dv[13][2] = {{0,0},{0,1},{1,0},{-1,1},{1,1},{.42f,1},{1,.42f},{1,-.42f},{-.42f,1},{0,0},{0,0},{0,0},{0,0}};
     float sc[13]; int ndir = 0;
     for (int m = 1; m < 9; m++) { float l = fsqrt(dv[m][0] * dv[m][0] + dv[m][1] * dv[m][1]), dt = (ex * dv[m][0] + ey * dv[m][1]) / l; sc[m] = dt < 0 ? -dt : dt; }
-    for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < P.dr; }
+    for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < dr; }
     (void)ndir;
   }
   edges_t edy; get_edges(0, x, y, n, &edy);
@@ -622,16 +625,12 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     predict_e(&edy, n, m, 0, cpred[m]);
     cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
-  int K = P.k;
-  float uvr = g_uvr;
+  int K = E.settings->k;
 #ifdef TINY_CPP_TUNING
-  if (tune) {
+  if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
     const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
-    K += tuning::extra_mode_trials(*tune, block);
-    uvr = (float)tuning::chroma_threshold(*tune);
+    K = tuning::round_trials(E.mode_trials, block);
   }
-#else
-  (void)tune;
 #endif
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int r = 0; r < n; r++) memcpy(&save_rec[0][r * n], &E.rec[0][y + r][x], n);
@@ -641,7 +640,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
     else {                                                     // extra candidates: forced modes the SAD ranking left out
       bi = -1;
-      for (int i = pick; i < nc; i++) if (n >= P.xn && ((PH(PH_XM) ? P.pxs : P.xm) >> cand[i].mode & 1)) { bi = i; break; }
+      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
       if (bi < 0) break;
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
@@ -656,7 +655,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     if (n == 64) {                                  // 64x64 blocks are prediction only
       put_pred(0, x, y, n, pred); J = (float)sse_block(0, x, y, n);
     } else {
-      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, P.ts ? 0 : 1, 0); g_norec = 0;
+      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
     }
     blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.skip = n == 64;
     int mb = mode_bits(x, y, n, &tm);
@@ -668,7 +667,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     }
     if (n == 64) for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo (only the 64x64 path writes E.rec here)
   }
-  if (P.ts && n < 64 && ilog2(n) <= P.ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
+  if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     memcpy(pred, bpred, (size_t)n * n);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
@@ -689,17 +688,18 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     // source as the not yet reconstructed neighbours), directional ones with their best angle delta
     int sm[16], sa[16], ns = 1;
     sm[0] = bestb.ymode; sa[0] = bestb.ad;
-    if (g_txk > 1) {
+    const int txk = BLOCK_COUNT(txk, x, y, lvl);
+    if (txk > 1) {
       for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
       edges_t e4[4];
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
       int os[13], om[13];
       for (int m = 0; m < 13; m++) { os[m] = sad4x4s(e4, x, y, m, 0); om[m] = m; }
-      for (int k2 = 0; k2 < 13 && ns < g_txk; k2++) {
+      for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
         int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
         int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
         int m = om[k2], ad = 0;
-        if (g_txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
         if (m == sm[0] && ad == sa[0]) continue;
         sm[ns] = m; sa[ns++] = ad;
       }
@@ -730,14 +730,14 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
   // ---- luma palette candidates (DC_PRED only)
   static uint8_t best_pm[2][64 * 64];
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
-  if (n >= 8 && bestY > E.lambda * P.pmin && pal_prep(0, x, y, n) && pnu <= g_pnmax) {
-    static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = P.kv; if (!kvm) { int st = dith(g_pld, x, y, lvl); if (g_lowcol && st < 1) st = 1; kvm = st >= 2 ? 3 : st == 1 ? 2 : 0; } const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
+  if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
+    static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = E.settings->kv; if (!kvm) { int st = dith(E.settings->pld, x, y, lvl); if (g_lowcol && st < 1) st = 1; kvm = st >= 2 ? 3 : st == 1 ? 2 : 0; } const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
     int sw_m = 0; float sw_est = 0; uint8_t sw_cols[8]; static uint8_t sw_map[32 * 32];   // the screen winner, reused below
-    if (n < 64 && dith(g_pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
+    if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
       float bs = 1e30f; int sn = 0;
       for (int ki = 0; ki < nks; ki++) {
-        if (ks[ki] && pnu_cur > P.pa) break;
+        if (ks[ki] && pnu_cur > E.settings->pa) break;
         uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
         if (!m || (sn >> m & 1)) continue;
         sn |= 1 << m;
@@ -748,7 +748,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
       }
     }
     for (int ki = 0; ki < nks; ki++) {
-      if (ks[ki] && pnu_cur > P.pa) break;
+      if (ks[ki] && pnu_cur > E.settings->pa) break;
       if (only >= 0 && ki != only) continue;
       uint8_t cols[24] = {0}; int m;
       if (only >= 0) { m = sw_m; memcpy(cols, sw_cols, 8); pal_est = sw_est; for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &sw_map[r * n], n); }
@@ -758,7 +758,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
         seen |= 1 << m;
         pal_map_fill(0, x, y, n, cols, m);
       }
-      if (P.pg && E.lambda * pal_est > bestY) continue;
+      if (E.settings->pg && E.lambda * pal_est > bestY) continue;
       blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8);
       pal_pred(0, x, y, n, &t, pred);
       float J; int16_t lev[32 * 32]; int eob = 0, tx = 0;
@@ -790,7 +790,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
     uint8_t rec_dc[2][64 * 64];
     float J_dc = 0; edges_t edc[2];
-    int dc_defer = g_ucs > 0 && n <= 32 && !E.grey; long ucs_dc = 0, ucs_cfl = -1;   // ultra: DC chroma coded only when CfL's prediction does not win clearly
+    int dc_defer = E.settings->ucs > 0 && n <= 32 && !E.grey; long ucs_dc = 0, ucs_cfl = -1;   // ultra: DC chroma coded only when CfL's prediction does not win clearly
     uint8_t pred_dc[2][32 * 32];
     if (n == 64) {
       for (int p = 1; p < 3; p++) {
@@ -813,7 +813,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     }
     float J_cfl = 1e30f;
     int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; uint8_t rec_cfl[2][64 * 64]; int alpha_sel[2] = {0, 0};
-    if (n <= 32 && !E.grey && !(P.cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
+    if (n <= 32 && !E.grey && !(E.settings->cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
       int ac[32 * 32]; cfl_ac(x, y, n, ac);
       J_cfl = 0;
       uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
@@ -824,7 +824,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
         for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
         int est = sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0;
         est = clampi(est, -16, 16);
-        int rad = dith(g_cfr, x, y, lvl);
+        int rad = dith(E.settings->cfr, x, y, lvl);
         for (int a = clampi(est - rad, -16, 16); a <= clampi(est + rad, -16, 16); a++) {
           uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, a, pp);
           int s = prediction_sse(p, x, y, n, pp);
@@ -834,7 +834,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
         cfl_pred(dc, ac, n, bestA, ppx[p - 1]);
       }
       ucs_dc = s_dc; ucs_cfl = s_cfl;
-      if (s_cfl * 100 > s_dc * P.cg || (!alpha_sel[0] && !alpha_sel[1])) {
+      if (s_cfl * 100 > s_dc * E.settings->cg || (!alpha_sel[0] && !alpha_sel[1])) {
         J_cfl = 1e30f;  // Joint sign (0,0) is invalid and needs no transform evaluation.
       } else {
         for (int p = 1; p < 3; p++) {
@@ -849,7 +849,7 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
       }
     }
     if (dc_defer) {
-      if (J_cfl < 1e29f && ucs_cfl * 100 <= ucs_dc * g_ucs) J_dc = 1e30f;
+      if (J_cfl < 1e29f && ucs_cfl * 100 <= ucs_dc * E.settings->ucs) J_dc = 1e30f;
       else for (int p = 1; p < 3; p++) {
         g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
         recon_to(rec_dc[p - 1], lg, pred_dc[p - 1], lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
@@ -866,15 +866,15 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
     // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
     // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
     int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
-    if (g_uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
+    if (E.settings->uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
       long bs = 0;
       for (int p = 1; p < 3; p++) bs += prediction_sse(p, x, y, n, pred_dc[p - 1]);
       long bs_dc = bs;
       // worth an RD evaluation only when a candidate cuts the DC prediction error to uvr of it, and the DC error is at least
       // g_uve per pixel (thresholds from logged candidates: see RESULTS.md)
-      bs = bs_dc < (long)(g_uve * 2 * n * n) ? 0 : (long)(bs_dc * uvr);
+      bs = bs_dc < (long)(E.settings->uve * 2 * n * n) ? 0 : (long)(bs_dc * E.settings->uvr);
 #ifdef TINY_DEV
-      if (g_uvlog) bs = bs_dc * 15 / 16;
+      if (E.settings->uvlog) bs = bs_dc * 15 / 16;
 #endif
       int bm = -1, ba = 0;
       for (int ci = 0; ci < 3; ci++) {
@@ -901,22 +901,22 @@ static float eval_leaf(int x, int y, int lvl, const tiny_tune *tune) {
         blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
         c_dir = J + E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
-        if (g_uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
-        if (g_uvlog && (bs > bs_dc * uvr || bs_dc < (long)(g_uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
+        if (E.settings->uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
+        if (E.settings->uvlog && (bs > bs_dc * E.settings->uvr || bs_dc < (long)(E.settings->uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
 #endif
       }
     }
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
     int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t rec_pal[2][64 * 64];
-    if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * P.pmin && (!P.uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
+    if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
       static const int ks[4] = {0, 3, 5, 8}; int seen = 0;
       for (int ki = 0; ki < 4; ki++) {
         uint8_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
         if (!m || (seen >> m & 1)) continue;
         seen |= 1 << m;
         pal_map_fill(1, x, y, n, cols, m);
-        if (P.pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
+        if (E.settings->pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
         blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16);
         float J = 0; int16_t lev[2][32 * 32]; int eob[2] = {0, 0}, tx[2]; uint8_t pp2[2][32 * 32];
         for (int p = 1; p < 3; p++) {

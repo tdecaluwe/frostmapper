@@ -5,12 +5,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct tiny_tune tiny_tune;
+typedef struct tiny_settings tiny_settings;
 
 long tiny_encode(int alpha, int quality, uint8_t **out);
 uint8_t *tiny_plane(int p);
 long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out);
-long tiny_encode_rgba_tuned(const uint8_t *rgba, int quality, uint8_t **out, const tiny_tune *tune);
+long tiny_encode_rgba_settings(const uint8_t *rgba, int quality, uint8_t **out,
+                               const tiny_settings *settings);
+long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings);
 int tiny_ident(void);                      // last colour encode used the identity matrix (lossless colour, quality 100)
 int tiny_mono(void);                       // last encode was monochrome (alpha frame, or grey colour frame with gmono=1)
 void tiny_dump_recon(const char *path);

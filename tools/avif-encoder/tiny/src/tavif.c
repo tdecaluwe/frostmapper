@@ -187,7 +187,7 @@ void tavif_free(void) { free(g_out); g_out = NULL; }
 // RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
 // on the same scale. Returns size, < 0 on error.
 static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                   uint8_t **out, const tiny_tune *tune) {
+                   uint8_t **out, const tiny_settings *color_settings, const tiny_settings *alpha_settings) {
   tavif_free();
   if (w != 256 || h != 256 || !rgba) return -1;
   size_t np = (size_t)w * h;
@@ -212,7 +212,7 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   buf f = {0};
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
-  long n = tiny_encode_rgba_tuned(opaque ? rgba : rgba2, quality, &obus, tune);
+  long n = tiny_encode_rgba_settings(opaque ? rgba : rgba2, quality, &obus, color_settings);
   free(rgba2);
   if (n <= 0) goto done;
   color.data.d = obus; color.data.n = n;
@@ -221,7 +221,7 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   if (!opaque) {
     uint8_t *pl = tiny_plane(0);
     for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
-    n = tiny_encode(1, alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality, &obus);
+    n = tiny_encode_settings(1, alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality, &obus, alpha_settings);
     if (n <= 0) goto done;
     alpha.data.d = obus; alpha.data.n = n;
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
@@ -235,13 +235,20 @@ done:
 }
 
 long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out) {
-  return encode(rgba, w, h, quality, alpha_quality, out, NULL);
+  return encode(rgba, w, h, quality, alpha_quality, out, NULL, NULL);
 }
 
 #ifdef TINY_CPP_TUNING
+long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                            uint8_t **out, const tiny_tune &tune) {
+  const auto settings = tiny_resolve_settings(tune);
+  return encode(rgba, w, h, quality, alpha_quality, out, &settings, &settings);
+}
+
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed) {
   const auto tune = tuning::quality_tune(quality) + tuning::speed_tune(1.0 - speed);
-  return encode(rgba, w, h, quality, alpha_quality, out, &tune);
+  const auto settings = tiny_resolve_settings(tune);
+  return encode(rgba, w, h, quality, alpha_quality, out, &settings, NULL);
 }
 #endif

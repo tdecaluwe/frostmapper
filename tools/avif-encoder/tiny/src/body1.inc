@@ -24,6 +24,10 @@ typedef struct {
   uint8_t split[5][MI * MI];            // partition decision at level
   ModeCtx mc; CoefCtx cc;
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
+  const tiny_settings *settings;
+#ifdef TINY_CPP_TUNING
+  double mode_trials;
+#endif
   int qidx, dcq, acq, quality;
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
@@ -33,62 +37,62 @@ typedef struct {
 static enc_t E;
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
-// tunable encoder parameters (defaults = shipped values; the dev CLI can override them)
-static int g_pxm = 0;
-static int g_txsel;       // frame uses TX_MODE_SELECT (every block > 4x4 codes tx_depth)
-static int g_slog;   // dev: log split decisions
-static int g_uvlog;  // dev: log directional chroma candidates (stderr)
-static int g_sm = 0; static float g_smt = -1.85f, g_sml = -1.85f, g_smp = -99;   // g_sml: palette-quantised (low-colour) map tiles   // g_smp: photo-tile threshold (<= -50: off)   // learned 16x16 early stop (on/off, threshold)
-static float g_pld = 0;   // palette size ladder step 0..2 (continuous, dithered): 0 = {exact, 3, 5, 8} (low-colour tiles {exact, 4, 8}), 1 = {exact, 4, 8}, 2 = {exact, 5}
-static float g_cfr = 1;   // CfL alpha search radius around the least-squares estimate (0..1, dithered)
-static float g_pnmax = 128;   // ultra: no luma palette search on blocks with more than g_pnmax distinct luma values
-static float g_sge = 0, g_sgr = 6; static int g_sgb = 4, g_sgd = 0; static float g_sgf = 0;   // sgf: threshold grows with the cell's source variance (texture masks); sgd: count only the cell's mean error (plateaus)   // stop gate: early stops are refused when a smooth 4x4 of the source (g_sgb x g_sgb cell, luma range <= g_sgr) carries visible error (MSE per sample > g_sge; 0: gate off)
-static float g_pscr = 0, g_ucs = 0;   // ultra screens: on a g_pscr fraction (0..1, dithered) of blocks, luma palette candidates ranked by prediction SSE + 3 x map-bit estimate, only the winner coded; DC chroma not coded when CfL prediction SSE <= g_ucs % of DC's (0: off)
-static float g_aq = 0, g_aqv = 24;   // smooth-area quantiser (AV1 delta-q): superblock qindex - aq x share of its 8x8 luma blocks that are smooth but
-// not flat (0.5 < variance < aqv). Off: on 40 map tiles (ultra, lf 8) aq 12..40 is -0.3..-1.1 % bytes at equal SSIMULACRA2 and mixed on
-// Butteraugli max; at equal size the smoother fills cost detail elsewhere (no visible net gain on the blocking crops).
-static int g_dq_cur, g_dq_sb, g_dq_pending;   // delta-q state: decoder's current qindex, this superblock's, delta not yet coded
+// Frame state derived from the active settings.
+static int g_txsel;
+static int g_dq_cur, g_dq_sb, g_dq_pending;
 static cdf_t g_dq_cdf[5];
-static int g_fq = 1, g_llcfl = 1;   // g_llcfl: CfL candidate on lossless 4x4 chroma; g_fq: post-filter (CDEF, deblocking) strengths fade out with quality (0: fixed strengths)
-static int g_gmono = 1;  // grey colour frames (R = G = B) coded as monochrome AV1 (profile 0, no chroma planes)
-static int g_llr = 1, g_llt = 4;     // lossless: palette blocks with 4x4 WHT residuals (else exact palettes only)
-static int g_llk = 2, g_llm = 2, g_lld = 16, g_lls = 60, g_llsf = 1;   // lossless palette+residual: stop after g_llk palette sizes that do not improve (0: try all); largest level (2 = 16x16); k-means only on blocks with a step >= g_lld between neighbours
-static int g_uvd = 1;     // directional chroma modes (V / H with angle delta, or the luma mode) next to DC, CfL and palette
-static float g_uvr = 0.5f, g_uve = 0;   // directional chroma screen: best candidate's prediction SSE <= uvr x DC's, DC SSE >= uve per pixel
-static float g_gcd = 0.5f, g_gsoft = 0.22f;   // greyscale photo test (see tiny_encode)
-static float g_afl = 0.15f, g_abg = 0.07f; static int g_anu = 2000;   // aerial photo test for colour tiles below the colour-count threshold (see tiny_encode)
-static int g_pnl = 0;     // 1: whole blocks with up to pnu (else 10) luma values only on low-colour tiles
-static float g_spr = 0;   // early stop also needs the block's rate below g_spr bits/pixel (0 = off)
-static int g_txs = 2, g_txk = 3, g_txa = 1;   // TX_MODE_SELECT: 0 off, 1 photo tiles only, 2 all tiles, 3 map tiles only (fast tier); g_txk = luma modes tried with the 4x4 split, g_txa: angle delta search for them
-static float g_a32 = 0, g_f5 = 0.5f;
-// lf 8: deblocking on map tiles (free for the encoder). 40 tiles, every effort: -0.3..-0.8 % bytes at equal SSIMULACRA2, -0.1..-2.3 % at equal
-// Butteraugli max, PSNR neutral, ringing and glyph flips slightly lower. Photo tiles keep plf.
-static struct { float lam, qr, q1; int lf, cdef_ypri, cdef_ysec, cdef_uvpri, cdef_uvsec, k, ml, cl, rng, pnu, ilg, uvp, pf, px, dr, pa, al, a2, pg, kv, ts, cs, pxl, cg, sp, sp8, spl, photo, adst, pyp, pys, puvp, plf, pxc, pit; float et, pmin, spm, mw; int xm, pxs, xn, puvs; float spa, rq; int rqe, rqz; } P = {0.06f, 0.55f, 0.0f, 8, 12, 3, 6, 2, 2, 0, 3, 8, 16, 4, 0, 0, 1, 3, 128, 9, 99, 1, 0, 1, 1, 5, 1000, 0, 40, 2, 11000, 1, 1, 1, 0, 6, 0, 5, 1, 40, 0, 0, 0, 1, 8, 0, 0, 0.8f, 8, 2};
-// Per-tool photo-mode switches. Shipped builds: every tool follows g_photo. Stats builds (TINY_STATS, bench/logrun.py):
-// ph_lf / ph_cdef / ph_pal / ph_part / ph_xm = 0 or 1 force that tool's map / photo behaviour, -1 (default) follows g_photo.
-enum { PH_LF, PH_CDEF, PH_PAL, PH_PART, PH_XM, PH_N };
 #ifdef TINY_STATS
-static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
-#define PH(i) (g_ph[i] < 0 ? g_photo : g_ph[i])
+#define PH(key) (E.settings->key < 0 ? g_photo : E.settings->key)
 #else
-#define PH(i) g_photo
+#define PH(key) g_photo
 #endif
-static int g_rpk = 0; static float g_rpq = 2.0f;   // ramp skip (see ramp_prep): ramp share per 256 px (0 = off), minimum range x 8 / quantiser step
-void tiny_effort(int e);
+
+#ifdef TINY_CPP_TUNING
+#define BLOCK_COUNT(key, x, y, level) \
+  tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
+                       {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
+#else
+#define BLOCK_COUNT(key, x, y, level) E.settings->key
+#endif
+
+// The legacy API configures the next encode. Tuned encodes use their own
+// resolved settings object, which is read-only for the duration of the frame.
+static tiny_settings base_settings = {
+#include "settings_init.inc"
+};
+
+#ifdef TINY_CPP_TUNING
+tiny_settings tiny_resolve_settings(const tiny_tune &tune) {
+  auto settings = base_settings;
+  tuning::apply(settings, tune);
+  return settings;
+}
+#endif
+
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "rpk")) g_rpk = (int)v; else if (!strcmp(name, "rpq")) g_rpq = v; else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v; else if (!strcmp(name, "sge")) g_sge = v; else if (!strcmp(name, "sgr")) g_sgr = v; else if (!strcmp(name, "sgb")) g_sgb = (int)v; else if (!strcmp(name, "sgd")) g_sgd = (int)v; else if (!strcmp(name, "sgf")) g_sgf = v;
+  if (!strcmp(name, "effort")) {
+    tiny_effort((int)v);
+    return;
+  }
+#define TINY_SET_Core(type, key) if (!strcmp(name, #key)) { base_settings.key = (type)v; return; }
+#define TINY_SET_Legacy TINY_SET_Core
 #ifdef TINY_STATS
-  else if (!strcmp(name, "aq")) g_aq = v; else if (!strcmp(name, "aqv")) g_aqv = v;
-  else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
-  else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
+#define TINY_SET_Stats TINY_SET_Core
+#else
+#define TINY_SET_Stats(type, key)
 #endif
 #ifdef TINY_DEV
-  else if (!strcmp(name, "slog")) g_slog = (int)v;
-  else if (!strcmp(name, "uvlog")) g_uvlog = (int)v;
+#define TINY_SET_Debug TINY_SET_Core
+#else
+#define TINY_SET_Debug(type, key)
 #endif
- else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
-  else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v; else if (!strcmp(name, "ief")) g_ief = (int)v; else if (!strcmp(name, "iefc")) g_iefc = (int)v; else if (!strcmp(name, "rq")) P.rq = v; else if (!strcmp(name, "rqe")) P.rqe = (int)v; else if (!strcmp(name, "rqz")) P.rqz = (int)v;
+#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) TINY_SET_##scope(type, key)
+#include "tuning.def"
+#undef TINY_KNOB
+#undef TINY_SET_Debug
+#undef TINY_SET_Stats
+#undef TINY_SET_Legacy
+#undef TINY_SET_Core
 }
 
 // Spread the six bits of a 4x4 cell coordinate into alternating positions.
