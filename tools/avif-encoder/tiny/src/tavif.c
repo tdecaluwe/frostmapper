@@ -241,7 +241,7 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
 #ifdef TINY_CPP_TUNING
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed) {
-  const auto tune = tuning::quality_tune(quality / 100.0) + tuning::speed_tune(1.0 - speed);
+  const auto tune = tuning::quality_tune(quality) + tuning::speed_tune(1.0 - speed);
   return encode(rgba, w, h, quality, alpha_quality, out, &tune);
 }
 #endif

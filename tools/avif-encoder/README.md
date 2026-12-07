@@ -181,8 +181,10 @@ with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
 `speedTune` ranges from 0 to 1. Higher values reduce the optional search targets.
 Omitting it uses the preset directly.
 
-The quantizer still uses `quality`. The experimental search policy also uses
-quality as an input from 0 to 1. The quality tune contributes to the extra
+The quantizer still uses `quality`. The experimental search policy maps quality
+from 0–100 to 0–1 with an outer `Bind` before evaluating its inner curves.
+An outer bind can also use `Exponential{100}` to map 1, 10, and 100 to 0,
+0.5, and 1 across an entire group. The quality tune contributes to the extra
 luma mode trials and directional chroma admission threshold. The speed tune
 contributes up to one extra luma trial, using `1 - speedTune` as its input.
 The two resolved tunes add before the encode. The luma search rounds
