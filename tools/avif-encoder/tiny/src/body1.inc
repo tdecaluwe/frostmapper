@@ -75,21 +75,37 @@ static int g_ph[PH_N] = {-1, -1, -1, -1, -1};
 #endif
 static int g_rpk = 0; static float g_rpq = 2.0f;   // ramp skip (see ramp_prep): ramp share per 256 px (0 = off), minimum range x 8 / quantiser step
 void tiny_effort(int e);
-void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "effort")) tiny_effort((int)v); else if (!strcmp(name, "rpk")) g_rpk = (int)v; else if (!strcmp(name, "rpq")) g_rpq = v; else if (!strcmp(name, "llr")) g_llr = (int)v; else if (!strcmp(name, "llk")) g_llk = (int)v; else if (!strcmp(name, "llm")) g_llm = (int)v; else if (!strcmp(name, "lld")) g_lld = (int)v; else if (!strcmp(name, "lls")) g_lls = (int)v; else if (!strcmp(name, "llsf")) g_llsf = (int)v; else if (!strcmp(name, "llt")) g_llt = (int)v; else if (!strcmp(name, "gmono")) g_gmono = (int)v; else if (!strcmp(name, "fi")) g_fi = (int)v; else if (!strcmp(name, "fis")) g_fis = (int)v; else if (!strcmp(name, "fif")) g_fif = (int)v; else if (!strcmp(name, "fik")) g_fik = (int)v; else if (!strcmp(name, "gdr")) g_gdr = (int)v; else if (!strcmp(name, "uvd")) g_uvd = (int)v; else if (!strcmp(name, "uvr")) g_uvr = v; else if (!strcmp(name, "uve")) g_uve = v; else if (!strcmp(name, "pnl")) g_pnl = (int)v; else if (!strcmp(name, "gcd")) g_gcd = v; else if (!strcmp(name, "gsoft")) g_gsoft = v; else if (!strcmp(name, "afl")) g_afl = v; else if (!strcmp(name, "abg")) g_abg = v; else if (!strcmp(name, "anu")) g_anu = (int)v; else if (!strcmp(name, "txs")) g_txs = (int)v; else if (!strcmp(name, "spr")) g_spr = v; else if (!strcmp(name, "sm")) g_sm = (int)v; else if (!strcmp(name, "fq")) g_fq = (int)v; else if (!strcmp(name, "llcfl")) g_llcfl = (int)v; else if (!strcmp(name, "pscr")) g_pscr = v; else if (!strcmp(name, "pld")) g_pld = v; else if (!strcmp(name, "pnmax")) g_pnmax = v; else if (!strcmp(name, "cfr")) g_cfr = v; else if (!strcmp(name, "ucs")) g_ucs = v; else if (!strcmp(name, "smt")) g_smt = v; else if (!strcmp(name, "smp")) g_smp = v; else if (!strcmp(name, "sml")) g_sml = v; else if (!strcmp(name, "sge")) g_sge = v; else if (!strcmp(name, "sgr")) g_sgr = v; else if (!strcmp(name, "sgb")) g_sgb = (int)v; else if (!strcmp(name, "sgd")) g_sgd = (int)v; else if (!strcmp(name, "sgf")) g_sgf = v;
-#ifdef TINY_STATS
-  else if (!strcmp(name, "aq")) g_aq = v; else if (!strcmp(name, "aqv")) g_aqv = v;
-  else if (!strcmp(name, "ph_lf")) g_ph[PH_LF] = (int)v; else if (!strcmp(name, "ph_cdef")) g_ph[PH_CDEF] = (int)v; else if (!strcmp(name, "ph_pal")) g_ph[PH_PAL] = (int)v;
-  else if (!strcmp(name, "ph_part")) g_ph[PH_PART] = (int)v; else if (!strcmp(name, "ph_xm")) g_ph[PH_XM] = (int)v;
-#endif
-#ifdef TINY_DEV
-  else if (!strcmp(name, "slog")) g_slog = (int)v;
-  else if (!strcmp(name, "uvlog")) g_uvlog = (int)v;
-#endif
- else if (!strcmp(name, "txk")) g_txk = (int)v; else if (!strcmp(name, "txa")) g_txa = (int)v; else if (!strcmp(name, "lam")) P.lam = v; else if (!strcmp(name, "qr")) P.qr = v; else if (!strcmp(name, "lf")) P.lf = v;
-  else if (!strcmp(name, "ypri")) P.cdef_ypri = v; else if (!strcmp(name, "ysec")) P.cdef_ysec = v;
-  else if (!strcmp(name, "uvpri")) P.cdef_uvpri = v; else if (!strcmp(name, "uvsec")) P.cdef_uvsec = v; else if (!strcmp(name, "k")) P.k = v; else if (!strcmp(name, "et")) P.et = v; else if (!strcmp(name, "pmin")) P.pmin = v; else if (!strcmp(name, "ml")) P.ml = v; else if (!strcmp(name, "cl")) P.cl = v; else if (!strcmp(name, "rng")) P.rng = v; else if (!strcmp(name, "pnu")) P.pnu = v; else if (!strcmp(name, "ilg")) P.ilg = v; else if (!strcmp(name, "uvp")) P.uvp = v; else if (!strcmp(name, "pf")) P.pf = v; else if (!strcmp(name, "px")) P.px = v; else if (!strcmp(name, "dr")) P.dr = v; else if (!strcmp(name, "pa")) P.pa = v; else if (!strcmp(name, "al")) P.al = v; else if (!strcmp(name, "a2")) P.a2 = v; else if (!strcmp(name, "pg")) P.pg = v; else if (!strcmp(name, "kv")) P.kv = v; else if (!strcmp(name, "ts")) P.ts = v; else if (!strcmp(name, "pxl")) P.pxl = v; else if (!strcmp(name, "cs")) P.cs = v; else if (!strcmp(name, "cg")) P.cg = v; else if (!strcmp(name, "photo")) P.photo = v; else if (!strcmp(name, "q1")) P.q1 = v; else if (!strcmp(name, "pxm")) g_pxm = (int)v; else if (!strcmp(name, "a32")) g_a32 = v; else if (!strcmp(name, "f5")) g_f5 = v; else if (!strcmp(name, "spm")) P.spm = v; else if (!strcmp(name, "pit")) P.pit = v; else if (!strcmp(name, "pxc")) P.pxc = v; else if (!strcmp(name, "plf")) P.plf = v; else if (!strcmp(name, "pyp")) P.pyp = v; else if (!strcmp(name, "pys")) P.pys = v; else if (!strcmp(name, "puvp")) P.puvp = v; else if (!strcmp(name, "adst")) P.adst = v; else if (!strcmp(name, "sp8")) P.sp8 = v; else if (!strcmp(name, "sp")) P.sp = v; else if (!strcmp(name, "spl")) P.spl = v; else if (!strcmp(name, "xm")) P.xm = (int)v; else if (!strcmp(name, "mw")) P.mw = v; else if (!strcmp(name, "xn")) P.xn = (int)v; else if (!strcmp(name, "puvs")) P.puvs = (int)v; else if (!strcmp(name, "pxs")) P.pxs = (int)v; else if (!strcmp(name, "spa")) P.spa = v; else if (!strcmp(name, "ief")) g_ief = (int)v; else if (!strcmp(name, "iefc")) g_iefc = (int)v; else if (!strcmp(name, "rq")) P.rq = v; else if (!strcmp(name, "rqe")) P.rqe = (int)v; else if (!strcmp(name, "rqz")) P.rqz = (int)v;
+void tiny_param(const char *name, double value) {
+  if (!strcmp(name, "effort")) {
+    tiny_effort((int)value);
+    return;
+  }
+#define TINY_SETTING(type, field, storage) \
+  if (!strcmp(name, #field)) { storage = (type)value; return; }
+#include "tune_fields.inc"
+#undef TINY_SETTING
 }
+
+#ifdef TINY_CPP_TUNING
+#include "tune_settings.h"
+
+tiny_settings tiny_read_settings(void) {
+  return (tiny_settings){
+#define TINY_SETTING(type, field, storage) .field = storage,
+#include "tune_fields.inc"
+#undef TINY_SETTING
+  };
+}
+
+void tiny_write_settings(const tiny_settings *settings) {
+#define TINY_SETTING(type, field, storage) storage = settings->field;
+#include "tune_fields.inc"
+#undef TINY_SETTING
+}
+
+static float mode_trial_budget = -1.0f;
+void tiny_mode_trial_budget(float budget) { mode_trial_budget = budget; }
+#endif
 
 // Spread the six bits of a 4x4 cell coordinate into alternating positions.
 static inline unsigned spread_cell(unsigned cell) {

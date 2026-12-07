@@ -623,6 +623,19 @@ static float eval_leaf(int x, int y, int lvl) {
     cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = P.k;
+#ifdef TINY_CPP_TUNING
+  if (mode_trial_budget >= 0) {
+    uint32_t hash = ((uint32_t)x << 12) | ((uint32_t)y << 4) | (uint32_t)lvl;
+    hash ^= 0x9e3779b9u;  // salt this decision independently of palette and CfL
+    hash ^= hash >> 16;
+    hash *= 0x7feb352du;
+    hash ^= hash >> 15;
+    hash *= 0x846ca68bu;
+    hash ^= hash >> 16;
+    K = (int)mode_trial_budget;
+    K += (float)(hash >> 8) < (mode_trial_budget - K) * 16777216.0f;
+  }
+#endif
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
   for (int r = 0; r < n; r++) memcpy(&save_rec[0][r * n], &E.rec[0][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;

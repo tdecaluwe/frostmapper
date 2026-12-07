@@ -5,23 +5,25 @@
 //   const avif = await enc.encodeTile(imageData.data, {quality: 75, keepRatio: 90, originalBytes})
 //
 // Options: quality (0..100, default 75), alphaQuality (default 100 = lossless), effort (tiny only: 'best' | 'balanced' |
-// 'fast' or 0/1/2, a speed setting on the same quality scale; default = the module's own), keepRatio and
+// 'fast' or 0/1/2, plus 'ultra' or 3 for tiny-cpp, a speed setting on the same quality scale; default = the module's own), keepRatio and
 // originalBytes (encodeTile returns null = "keep the original" unless the AVIF is at most keepRatio %
 // of originalBytes), width/height (default 256), greyMono (tiny only, default true: code tiles with R = G = B everywhere
 // as monochrome AVIF: -0.3 % bytes, -3..4 % encode time on them; false if a browser cannot decode 4:0:0 AVIF). Everything else (speed 7, screen tuning, 4:4:4,
 // BT.601, PSNR tuning, CDEF) is fixed in the module, which is profile-split to the code that
 // configuration executes and has libaom's slower-speed decision tables zeroed (see ../README.md).
+// speedTune (tiny-cpp only): number in [1, 100]. Omit it to use the selected effort preset as-is.
 // Returns Uint8Array | null.
 
 const BUILDS = new Map([
   ['libaom', new URL('../dist/fmavif.wasm', import.meta.url)],
+  ['tiny-cpp', new URL('../dist/tiny-cpp.wasm', import.meta.url)],
   ['tiny', new URL('../dist/tiny.wasm', import.meta.url)],
   // one module; effort is a runtime option. The per-tier names are kept as aliases with that default effort.
   ['tiny-balanced', new URL('../dist/tiny.wasm', import.meta.url)],
   ['tiny-fast', new URL('../dist/tiny.wasm', import.meta.url)],
 ])
 const DEFAULT_EFFORT = {'tiny-balanced': 1, 'tiny-fast': 2}
-const EFFORTS = {best: 0, balanced: 1, fast: 2}
+const EFFORTS = {best: 0, balanced: 1, fast: 2, ultra: 3}
 
 async function compile(source) {
   if (source instanceof WebAssembly.Module) return source
@@ -74,10 +76,13 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
   return {
     get exports() { return x }, // for tooling (profiling)
     async encodeTile(rgba, options = {}) {
-      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true} = options
+      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune} = options
       const e = options.effort ?? DEFAULT_EFFORT[variant] ?? -1   // -1: the module's built-in default
       const effort = typeof e === 'string' ? EFFORTS[e] : e
-      if (!Number.isInteger(effort) || effort < -1 || effort > 2) throw new Error(`fmavif: bad effort "${e}"`)
+      if (!Number.isInteger(effort) || effort < -1 || effort > (variant === 'tiny-cpp' ? 3 : 2)) throw new Error(`fmavif: bad effort "${e}"`)
+      if (speedTune !== undefined && (variant !== 'tiny-cpp' || typeof x.fm_encode_speed !== 'function' ||
+          !Number.isFinite(speedTune) || speedTune < 1 || speedTune > 100))
+        throw new Error('fmavif: speedTune requires the tiny-cpp build and a value from 1 to 100')
       if (!ArrayBuffer.isView(rgba) || rgba.BYTES_PER_ELEMENT !== 1)
         throw new Error('fmavif: expected a byte array of RGBA pixels')
       const pixelCount = width * height
@@ -88,7 +93,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         throw new Error('fmavif: tiny encoders require 256×256 tiles')
 
       const key = uniformPixel(rgba, pixelCount)
-      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}:${effort}:${greyMono ? 1 : 0}`
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}:${effort}:${greyMono ? 1 : 0}:${speedTune ?? 'preset'}`
       const cached = uniform.get(cacheKey)
       if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
       let out
@@ -98,7 +103,9 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         new Uint8Array(x.memory.buffer, input, rgba.byteLength)
           .set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength))
         x.fm_grey_mono?.(greyMono ? 1 : 0)
-        const n = x.fm_encode(input, width, height, quality, alphaQuality, effort)
+        const n = speedTune === undefined
+          ? x.fm_encode(input, width, height, quality, alphaQuality, effort)
+          : x.fm_encode_speed(input, width, height, quality, alphaQuality, effort, speedTune)
         x.fm_dealloc(input)
         const result = x.fm_result()
         if (n <= 0 || !result) throw new Error('fmavif: encode failed')

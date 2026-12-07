@@ -172,3 +172,27 @@ full module, plus native: all identical).
 
 libaom: BSD-2-Clause (+ AOM patent grant). `fmavif.*`, worker and loader: BSD-2-Clause. Emscripten's
 runtime pieces linked in (libc) are MIT/BSD-style. No GPL anywhere. Provider tiles are never committed.
+
+## Experimental Tiny C++ tuning
+
+Build the optional module with `CPP_TUNING=1 sh tiny/build_wasm.sh`. Use
+`createEncoder(undefined, {variant: 'tiny-cpp'})` and pass `speedTune` from 1 to 100
+to `encodeTile`. With `speedTune` omitted, the module uses the selected Tiny
+effort preset. The continuous profile currently adjusts the luma mode shortlist
+and the directional chroma screen. Higher values allocate more search.
+
+A tune is a C++17 expression over fields in `tiny_settings`. Use `+` to combine
+trees. Contributions to the same stepped or continuous field add pointwise.
+Boolean contributions combine as independent activation probabilities. Leaf curves
+interpolate their ordered points and hold the endpoint values outside that range.
+`stretch(t, s)` evaluates at `x/s` for positive `s`, `shift(t, d)` at `x-d`,
+and `exp_stretch(t, max)` maps inputs 1 and max to 0 and 1 on a logarithmic scale.
+
+For example, with a stepped curve through (0, 0), (0.2, 1), and (1, 2),
+`t + stretch(t, 0.25)` yields 1.75 at 0.1. Positioning two segments with
+`shift(stretch(t, 0.8), 0.2) + stretch(t, 0.2)` yields 1.375 there.
+
+The C++ policy resolves once per encode. The summed mode budget is rounded once
+per block with a deterministic hash. The codec kernels and WASM allocator are
+shared with the C build. Compile the algebra checks with
+`c++ -std=c++17 tiny/gen/test_tune.cpp -o /tmp/test-tune`.

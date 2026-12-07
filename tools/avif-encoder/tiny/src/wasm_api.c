@@ -141,14 +141,26 @@ EXPORT void fm_dealloc(void *p) { (void)p; }
 #ifndef TINY_EFFORT
 #define TINY_EFFORT 0
 #endif
-EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, int effort) {
+static void encode_begin(int effort) {
   top = 0; last_out = 0;
   tiny_effort(effort < 0 || effort > 3 ? TINY_EFFORT : effort);
 #ifdef TINY_STATS
   stats_apply();
 #endif
+}
+EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, int effort) {
+  encode_begin(effort);
   return tavif_encode(rgba, w, h, quality, alpha_quality, &last_out);   // alpha_quality 100 = lossless alpha
 }
+#ifdef TINY_CPP_TUNING
+#include "tune_settings.h"
+EXPORT long fm_encode_speed(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                           int effort, double speed) {
+  if (!(speed >= 1 && speed <= 100)) return -1;
+  encode_begin(effort);
+  return tiny_encode_with_speed(rgba, w, h, quality, alpha_quality, speed, &last_out);
+}
+#endif
 // fm_grey_mono(1): code grey tiles (R = G = B everywhere) as monochrome AV1 (smaller; the decoder must support 4:0:0 AVIF)
 void tiny_grey_mono(int on);
 EXPORT void fm_grey_mono(int on) { tiny_grey_mono(on); }
