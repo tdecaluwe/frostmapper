@@ -110,7 +110,7 @@ static void init_pal_contexts(void) {
   if (ready) return;
   for (int left = 0; left < 8; left++) for (int top = 0; top < 8; top++)
     for (int diagonal = 0; diagonal < 8; diagonal++) for (int current = 0; current < 8; current++) {
-      uint8_t map[4] = {diagonal, top, left, current};
+      uint8_t map[4] = {(uint8_t)diagonal, (uint8_t)top, (uint8_t)left, (uint8_t)current};
       int index;
       int context = pal_color_ctx(map, 2, 1, 1, 8, &index);
       pal_contexts[left][top][diagonal][current] = (uint8_t)((context << 3) | index);

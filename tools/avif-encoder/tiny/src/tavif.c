@@ -14,7 +14,7 @@ static void put(buf *b, const void *src, size_t n) {
   if (b->n + n > b->cap) {
     size_t cap = b->cap ? b->cap * 2 : 4096;
     while (cap < b->n + n) cap *= 2;
-    uint8_t *d = realloc(b->d, cap);
+    uint8_t *d = (uint8_t *)realloc(b->d, cap);
     if (!d) { b->err = 1; return; }
     b->d = d; b->cap = cap;
   }
@@ -46,7 +46,7 @@ typedef struct { buf data; int profile, level, tier; } av1_payload;
 // their row (else the nearest filled row), so the hidden area codes almost
 // for free and does not ring into visible edge pixels.
 static void fill_transparent(uint8_t *rgb, const uint8_t *rgba, int w, int h) {
-  int *row_ok = calloc(h, sizeof *row_ok);
+  int *row_ok = (int *)calloc(h, sizeof *row_ok);
   for (int y = 0; y < h; y++) {
     const uint8_t *s = rgba + 4 * w * y;
     uint8_t *d = rgb + 3 * w * y;
@@ -191,9 +191,9 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
   for (size_t i = 0; i < np; i++) if (rgba[4 * i + 3] != 255) { opaque = 0; break; }
   uint8_t *rgba2 = NULL;
   if (!opaque) {
-    uint8_t *rgb = malloc(np * 3);
+    uint8_t *rgb = (uint8_t *)malloc(np * 3);
     if (!rgb) return -1;
-    rgba2 = malloc(np * 4);
+    rgba2 = (uint8_t *)malloc(np * 4);
     if (!rgba2) { free(rgb); return -1; }
     fill_transparent(rgb, rgba, w, h);
     for (size_t i = 0; i < np; i++) {
@@ -204,13 +204,15 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
     free(rgb);
   }
   long result = -1;
+  int cmono;
+  buf f = {0};
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
   long n = tiny_encode_rgba(opaque ? rgba : rgba2, quality, &obus);
   free(rgba2);
   if (n <= 0) goto done;
   color.data.d = obus; color.data.n = n;
-  int cmono = tiny_mono();
+  cmono = tiny_mono();
   color.profile = cmono ? 0 : 1; color.level = 0; color.tier = 0;
   if (!opaque) {
     uint8_t *pl = tiny_plane(0);
@@ -220,7 +222,6 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
     alpha.data.d = obus; alpha.data.n = n;
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
   }
-  buf f = {0};
   result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, tiny_ident() ? 0 : 6, 0, cmono);   // 0: identity (lossless)
   if (result < 0) { free(f.d); goto done; }
   g_out = f.d; *out = g_out;

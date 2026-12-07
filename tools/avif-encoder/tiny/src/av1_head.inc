@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "av1.h"
 #if defined(TINY_DEV) && !defined(TINY_STATS)
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
@@ -41,7 +42,7 @@ static uint64_t tiny_wk[WK_N];
 // ---------------------------------------------------------------- bit writer / range coder
 typedef struct { uint8_t *buf; size_t n, cap; } bytes_t;
 static void bput(bytes_t *b, int v) {
-  if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 4096; b->buf = realloc(b->buf, b->cap); }
+  if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 4096; b->buf = (uint8_t *)realloc(b->buf, b->cap); }
   b->buf[b->n++] = (uint8_t)v;
 }
 
@@ -58,7 +59,7 @@ static void bits_trailing(bitw_t *w) { bits(w, 1, 1); bits_align(w); }
 typedef struct { uint16_t *pre; size_t n, cap; uint32_t low; uint32_t rng; int cnt; } rc_t;
 static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->rng = 0x8000; r->cnt = -9; }
 static void rc_out(rc_t *r, unsigned v) {
-  if (r->n == r->cap) { r->cap = r->cap ? r->cap * 2 : 4096; r->pre = realloc(r->pre, r->cap * 2); }
+  if (r->n == r->cap) { r->cap = r->cap ? r->cap * 2 : 4096; r->pre = (uint16_t *)realloc(r->pre, r->cap * 2); }
   r->pre[r->n++] = (uint16_t)v;
 }
 static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
@@ -102,7 +103,7 @@ static size_t rc_done(rc_t *r, uint8_t **out) {
     uint32_t n = ((uint32_t)1 << (c + 16)) - 1;
     do { rc_out(r, e >> (c + 16)); e &= n; s -= 8; c -= 8; n >>= 8; } while (s > 0);
   }
-  uint8_t *o = malloc(r->n + 1);
+  uint8_t *o = (uint8_t *)malloc(r->n + 1);
   unsigned carry = 0;
   for (size_t i = r->n; i-- > 0;) { carry += r->pre[i]; o[i] = (uint8_t)carry; carry >>= 8; }
   *out = o;

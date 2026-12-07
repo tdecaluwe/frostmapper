@@ -451,7 +451,7 @@ long tiny_encode(int alpha, int quality, uint8_t **out) {
   int fq = g_fq ? E.quality : 0;
   int pri_s = fq <= 75 ? 6 : fq <= 80 ? 3 : 0;   // sixths of the base strength (kept up to q75: less ringing there)
   int sec_m = fq <= 80 ? 3 : fq <= 85 ? 2 : fq <= 90 ? 1 : 0, lf_s = fq <= 80 ? 6 : fq <= 90 ? 3 : 0;
-  fhdr_t f = {.sct = 1,  .qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel, .dq = g_aq > 0 && !E.lossless && E.qidx > 0};
+  fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .lf1 = (PH(PH_LF) ? P.plf : P.lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(PH_CDEF) ? P.pyp : P.cdef_ypri) * pri_s / 6, .cdef_y_sec = ((PH(PH_CDEF) ? P.pys : P.cdef_ysec) < sec_m ? (PH(PH_CDEF) ? P.pys : P.cdef_ysec) : sec_m), .cdef_uv_pri = (PH(PH_CDEF) ? P.puvp : P.cdef_uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) < sec_m ? (PH(PH_CDEF) ? P.puvs : P.cdef_uvsec) : sec_m), .txsel = g_txsel, .dq = g_aq > 0 && !E.lossless && E.qidx > 0};
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
