@@ -20,6 +20,19 @@ function names(pointer) {
 }
 const workNames = names(wasm.fm_work_names())
 const statNames = names(wasm.fm_stats_names())
+// Count visits or algorithmic operations, rather than applying a CPU timing fit.
+const workAxes = {
+  samples: ['pred_px', 'edge_px', 'tx_px', 'fdct_lee', 'fmm_ops', 'itx_px', 'cfl_px',
+    'sad_px', 'pal_prep_px', 'pal_build_ops', 'pal_fill_px'],
+  coding: ['rdoq_coef', 'pal_map_px', 'txb_coef', 'rc_sym', 'br'],
+}
+const axisIndices = Object.entries(workAxes).map(([axis, counters]) => [
+  axis, counters.map(counter => {
+    const i = workNames.indexOf(counter)
+    assert(i >= 0, `Missing work counter ${counter}`)
+    return i
+  }),
+])
 const input = wasm.fm_alloc(256 * 256 * 4)
 const contentClasses = ['Flat', 'Sparse', 'Palette', 'Map', 'Relief', 'Photo', 'Lossless']
 const speedClass = statNames.indexOf('speed_class')
@@ -43,7 +56,10 @@ function encode(rgba, trial) {
   const stats = new Int32Array(wasm.memory.buffer, wasm.fm_stats(), statNames.length)
   const sum = weights => work.reduce((acc, value, i) => acc + Number(value) * (weights[workNames[i]] ?? 0), 0)
   const content = contentClasses[stats[speedClass]]
-  const costs = {native: sum(model.native.weights), wasm: sum(model.wasm.weights), ms}
+  const axes = Object.fromEntries(axisIndices.map(([axis, indices]) => [
+    axis, indices.reduce((count, i) => count + Number(work[i]), 0),
+  ]))
+  const costs = {work: axes, native: sum(model.native.weights), wasm: sum(model.wasm.weights), ms}
   wasm.fm_release()
   return {content, bytes, ...costs}
 }

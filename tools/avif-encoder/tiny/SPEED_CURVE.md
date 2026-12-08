@@ -56,27 +56,45 @@ own curve. Colour and auxiliary alpha frames resolve separately. A tile with
 both frames can deviate from a single geometric curve for total time, especially
 if alpha dominates.
 
-## Which cost scale to use
+## Portable work scales
 
-Native instruction estimates are deterministic and useful for attribution.
-The existing WASM work-counter model gives different weights to the same
-operations and is the better fit for this browser-facing control. Direct
-timing is a useful cross-check, but it fluctuates with JIT state and scheduling.
-The estimates leave out some work, including overhead that has no counter.
+The shipped fit uses two deterministic counts from the benchmark build:
 
-Fit marginal stage curves in a common work unit. Using normalized WASM time
-preserves the shape while avoiding an arbitrary reference in milliseconds.
-Log multipliers are useful when a stage scales the work already accumulated.
-An extra independent search of known cost belongs in an additive curve.
-A multiplicative control such as an RD weight is not itself a measurement of
-work. The shipped curves measure the work of the whole setting change and use
-logarithmic spacing only for the final public control.
+| Axis | What it counts |
+|---|---|
+| Sample work | Sample visits in prediction, transforms, reconstruction, comparisons, and palette processing, plus transform and clustering operations. |
+| Coding work | Coefficient visits in quantization and rate costing, palette-map visits, and entropy-symbol operations. |
+
+Each axis is linear in its counters. Before fitting, divide each axis by
+that tile's Ultra count for the same axis. Fit the two relative curves
+separately, then combine them by a weighted arithmetic mean. For example,
+at the shipped 1:1 ratio, doubling sample work and leaving coding work fixed
+gives a combined cost of 1.5 times Ultra.
+
+Change `portable_work_mix` in `tiny/src/speed_policy.hpp` to adjust the ratio.
+A ratio of 2:2 has the same meaning as 1:1. Rebuild to invert the combined
+curve, with no need to recollect counters or refit the two axes. The runtime
+still contains only the resulting policy tables.
+
+This scale measures algorithmic work. SIMD width, CPU instruction cost,
+and Node or browser timing can change without changing the meaning of an axis.
+The two weights express what the speed policy values. Memory traffic and
+other uncaptured work can still affect timing. Native instruction estimates,
+the WASM time model, and wall time remain comparison metrics.
+
+Use a log multiplier for a stage that genuinely scales the work already
+accumulated. A codec knob that multiplies a distortion weight does not
+necessarily multiply total encoding cost. The shipped fit prices complete
+setting changes through the two axes, then logarithmically spaces the final
+99-step curve.
 
 ## Reproduce the fit
 
 Use 256×256 RGBA files. The stage runner takes quarter-activation measurements
 with the same block selector the encoder uses. The fitter pools normalized costs
-geometrically, then fits a monotone curve before compiling the inverse.
+geometrically within each axis, then fits monotone component curves before
+C++ mixes and inverts them. Pass `--metric native` or `--metric wasm` to generate
+a comparison curve using one of the CPU-weighted models.
 
 ```sh
 cd tools/avif-encoder
@@ -97,32 +115,22 @@ relief. The remaining six were synthetic flat, band, edge, and gradient cases.
 
 ## Validation
 
-On 13 independent tiles at qualities 65, 85 and 100, the 17 sampled settings
-per tile followed the geometric curve between that tile's measured endpoints
-with median absolute modeled WASM cost error **0.8%** and p90 **8.7%**.
-The worst sample missed by **39.9%** on a palette tile. No neighboring sampled
-settings reversed by more than 0.2% of the tile's slow-end cost. The
-smaller reversals and the palette and sparse outliers matter for any claim
-about a particular tile. A separate all-99-step sweep on one tile per content
-class found one reversal above that threshold, a 0.85% increase on the
-sparse tile.
+On 13 independent tiles at qualities 65, 85 and 100, 17 sampled settings per
+tile were compared with the geometric curve between that tile's measured
+endpoints. Both policies were evaluated on the same 1:1 portable work scale.
 
-The same tiles at quality 75, timed in Node with five interleaved runs per
-setting using the production build, had median absolute wall-time error
-**4.3%** and p90 **16.6%**. The cohort's geometric mean was within **4.4%**
-of its endpoint curve. On the ten raster tiles, Ultra used about 23% of
-Best's time in the geometric mean and had a median 4.4% larger output and
-0.22 dB lower RGB PSNR at the same quantizer.
+| Policy | Portable work error, median / p90 / maximum | Modeled WASM time error, median / p90 | Node wall-time error, median / p90 |
+|---|---:|---:|---:|
+| Previous WASM-time fit | 1.3% / 8.6% / 34.8% | 0.8% / 8.7% | 4.3% / 16.6% |
+| Portable work fit | 1.9% / 10.9% / 32.7% | 1.4% / 12.6% | 5.1% / 16.4% |
 
-An offline check on the measured quality-75 transitions compared three
-inversions against modeled WASM cost. Native instruction curves gave
-**6.4% median** error. The sampled WASM curves gave **3.6%**, and fitting a
-single log multiplier per transition gave **3.7%**. Samples retain nonlinear
-transition behavior for little runtime cost because the samples themselves
-are compiled out.
+No neighboring sampled settings on the portable curve reversed by more than
+0.2% of the tile's slow-end portable work. The largest absolute error still
+came from a palette tile. Wall times use the production build at quality 75,
+with five interleaved runs per setting. They are observations on one runtime,
+and they do not participate in the fit.
 
-The migration matched 112 lossy preset encodes byte-for-byte in each of
-the C and C++ builds. All 224 sampled AVIFs decoded, with alpha and visible
-lossless colour exact. This test exposed an existing lossless CfL ordering
-bug: the encoder now makes the current block's exact luma available before
-it predicts chroma.
+The original speed-curve migration matched 112 lossy preset encodes byte-for-byte
+in each build and decoded all 224 sampled AVIFs with exact alpha and visible
+lossless colour. The portable calibration keeps the same policy states and
+changes only the intermediate activation fractions.

@@ -3,6 +3,15 @@
 
 using namespace tuning;
 
+constexpr auto samples = Work<2>{{1.0, 3.0}};
+constexpr auto coding = Work<2>{{3.0, 7.0}};
+static_assert(WorkMix{1, 1}.valid() && !WorkMix{0, 0}.valid());
+static_assert(mix_work({1, 1}, samples, coding)(1, 256) == 6);
+static_assert(mix_work({2, 2}, samples, coding)(1, 256) == 6);
+static_assert(mix_work({1, 3}, samples, coding)(1, 128) == 3.5);
+static_assert(mix_work({0, 1}, samples, coding)(1, 256) == 8);
+static_assert(mix_work({0, 1e308}, samples, coding)(1, 256) == 8);
+
 enum class TestState { Base, Expanded, Full };
 constexpr auto extra = Work<2>{{1.0, 3.0}};
 constexpr auto coupled = WorkFactor{1.0};

@@ -15,6 +15,11 @@ constexpr Plan transition(unsigned index, unsigned share) {
   return {Policy(index), Policy(index + 1), uint16_t(share)};
 }
 
+// Relative importance of sample processing and coefficient/symbol work.
+// These are policy weights, independent of the machine used to measure counters.
+inline constexpr WorkMix portable_work_mix{1.0, 1.0};
+static_assert(portable_work_mix.valid());
+
 #include "speed_costs.inc"
 
 inline Plan speed_plan(Content content, unsigned step) {

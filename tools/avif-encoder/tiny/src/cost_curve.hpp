@@ -22,6 +22,27 @@ struct Work {
   }
 };
 
+// Axis deltas have already been expressed relative to their own baseline.
+// The mix is a ratio, so 1:1 and 2:2 describe the same total work.
+struct WorkMix {
+  double samples, coding;
+  constexpr bool valid() const {
+    return samples >= 0 && coding >= 0 && samples + coding > 0 &&
+           samples + coding <= DBL_MAX;
+  }
+};
+
+template<size_t N>
+constexpr Work<N> mix_work(WorkMix mix, Work<N> samples, Work<N> coding) {
+  Work<N> result{};
+  const double total = mix.samples + mix.coding;
+  const double sample_weight = mix.samples / total;
+  const double coding_weight = mix.coding / total;
+  for (size_t i = 0; i < N; ++i)
+    result.deltas[i] = sample_weight * samples.deltas[i] + coding_weight * coding.deltas[i];
+  return result;
+}
+
 // A coupled change can instead be priced as a log2 multiplier on preceding work.
 struct WorkFactor {
   double log2_factor;
