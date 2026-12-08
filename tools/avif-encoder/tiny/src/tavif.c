@@ -7,7 +7,7 @@
 #include <string.h>
 #include "av1.h"
 #ifdef TINY_CPP_TUNING
-#include "search_tune.hpp"
+#include "speed_policy.hpp"
 #endif
 
 typedef struct { uint8_t *d; size_t n, cap; int err; } buf;
@@ -187,7 +187,10 @@ void tavif_free(void) { free(g_out); g_out = NULL; }
 // RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
 // on the same scale. Returns size, < 0 on error.
 static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                   uint8_t **out, const tiny_settings *color_settings, const tiny_settings *alpha_settings) {
+                   uint8_t **out, const tiny_settings *settings, const tiny_search *search) {
+#ifndef TINY_CPP_TUNING
+  (void)search;
+#endif
   tavif_free();
   if (w != 256 || h != 256 || !rgba) return -1;
   size_t np = (size_t)w * h;
@@ -212,7 +215,12 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   buf f = {0};
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
-  long n = tiny_encode_rgba_settings(opaque ? rgba : rgba2, quality, &obus, color_settings);
+  const uint8_t *color_pixels = opaque ? rgba : rgba2;
+  long n =
+#ifdef TINY_CPP_TUNING
+      search ? tiny_encode_rgba_search(color_pixels, quality, &obus, search) :
+#endif
+      tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
   free(rgba2);
   if (n <= 0) goto done;
   color.data.d = obus; color.data.n = n;
@@ -221,7 +229,12 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   if (!opaque) {
     uint8_t *pl = tiny_plane(0);
     for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
-    n = tiny_encode_settings(1, alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality, &obus, alpha_settings);
+    const int aq = alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality;
+    n =
+#ifdef TINY_CPP_TUNING
+        search ? tiny_encode_search(1, aq, &obus, search) :
+#endif
+        tiny_encode_settings(1, aq, &obus, settings);
     if (n <= 0) goto done;
     alpha.data.d = obus; alpha.data.n = n;
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
@@ -242,13 +255,20 @@ long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qual
 long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                             uint8_t **out, const tiny_tune &tune) {
   const auto settings = tiny_resolve_settings(tune);
-  return encode(rgba, w, h, quality, alpha_quality, out, &settings, &settings);
+  return encode(rgba, w, h, quality, alpha_quality, out, &settings, NULL);
 }
 
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed) {
-  const auto tune = tuning::quality_tune(quality) + tuning::speed_tune(1.0 - speed);
-  const auto settings = tiny_resolve_settings(tune);
-  return encode(rgba, w, h, quality, alpha_quality, out, &settings, NULL);
+  const tiny_search search{int(speed * (tuning::speed_steps - 1) + 0.5), -1, 0};
+  return encode(rgba, w, h, quality, alpha_quality, out, NULL, &search);
+}
+#endif
+
+#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+long tavif_encode_transition(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                            uint8_t **out, int stage, int share) {
+  const tiny_search search{0, stage, share};
+  return encode(rgba, w, h, quality, alpha_quality, out, NULL, &search);
 }
 #endif

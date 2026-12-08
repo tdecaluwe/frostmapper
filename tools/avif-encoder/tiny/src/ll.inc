@@ -286,8 +286,9 @@ static float eval_ll(int x, int y, int lvl) {
     float J = E.lambda * (k.cost + (eob ? mb[m] : mode_bits(x, y, 4, &t))) * (1.0f / 256);
     if (J < bestJ) { bestJ = J; b->ymode = (uint8_t)ym; b->fi = (uint8_t)fi; b->eob[0] = (int16_t)eob; b->skip = eob == 0; memcpy(qcoef(0, x, y), lev, 32); }
   }
-  if (!E.mono) { bestJ += E.lambda * ll_uv4(x, y, b) * (1.0f / 256); b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0; }
+  // CfL predicts chroma from this block's reconstructed luma, which is exact.
   for (int r = 0; r < 4; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 4);
+  if (!E.mono) { bestJ += E.lambda * ll_uv4(x, y, b) * (1.0f / 256); b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0; }
   set_mi(x, y, 4, b->skip, b->ymode, 4);
   return bestJ;
 }

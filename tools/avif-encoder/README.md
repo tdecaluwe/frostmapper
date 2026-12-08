@@ -173,22 +173,25 @@ full module, plus native: all identical).
 libaom: BSD-2-Clause (+ AOM patent grant). `fmavif.*`, worker and loader: BSD-2-Clause. Emscripten's
 runtime pieces linked in (libc) are MIT/BSD-style. No GPL anywhere. Provider tiles are never committed.
 
-## Experimental composed search tuning
+## Experimental cost-based search tuning
 
 Build Tiny as C++ with `CPP=1 sh tiny/build_wasm.sh`. In the JavaScript loader, opt in
 with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
-`{quality: 75, effort: 'fast', speedTune: 0.25}` to `encodeTile`.
-`speedTune` ranges from 0 to 1. Higher values reduce the optional search targets.
-Omitting it uses the preset directly.
+`{quality: 75, speedTune: 0.25}` to `encodeTile`.
+`speedTune` selects one of 99 steps from 0 (Best) to 1 (Ultra).
+The quantizer still uses `quality`. Omit `speedTune` to use an existing effort preset.
+See [the cost model and validation](tiny/SPEED_CURVE.md) for the authoring API,
+the calibration, and observed accuracy.
 
-The quantizer still uses `quality`. The C++ profile resolves search controls
-before the encode. Its additive work curve maps quality through `Log{100}`.
-Its log-scale threshold adjustment uses the original quality input.
+### Composing explicit parameter settings
+
+Native C++ callers can still define a tune in physical units and call
+`tavif_encode_with_tune`. This interface can choose individual knobs independently
+of the built-in speed curve.
 
 ```cpp
-constexpr auto additive_tune = Bind{linear_work_param, scale(10000000)};
-constexpr auto multiplicative_tune = Bind{directional_chroma_error_ratio, Ramp{0, 0.5, Interval{0, 100}}};
-constexpr auto quality_tune = Bind{additive_tune, Log{100}} + multiplicative_tune;
+constexpr auto tune = Bind{linear_work_param, scale(10000000)}
+                    + Bind{directional_chroma_error_ratio, scale(0.5)};
 ```
 
 [`tiny/src/tuning.def`](tiny/src/tuning.def) is the complete list of Tiny
@@ -250,7 +253,6 @@ scales. An external calibration can use `InstructionBudget{knob, instructions_pe
 for any block-local count. The sweep can be rerun with
 `node bench/calibrate_tune_work.mjs /path/to/tiny-stats.wasm`.
 
-The JS `speedTune` option supplies `1 - speedTune` to the work curve and
-contributes up to 10 million modeled instructions to colour search. Explicit C++ compositions
-can call `tavif_encode_with_tune` with their resolved tune. The encoder uses
-the resulting settings for the colour and alpha frames of that encode.
+Explicit C++ compositions can call `tavif_encode_with_tune` with their resolved
+tune. The encoder uses the resulting settings for the colour and alpha frames
+of that encode.

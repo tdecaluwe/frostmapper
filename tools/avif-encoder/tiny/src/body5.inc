@@ -87,7 +87,8 @@ static void ramp_prep(void) {
     }
   }
 }
-static float decide(int x, int y, int lvl) {
+static float decide(int x, int y, int lvl);
+static float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   int try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
   if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
@@ -194,6 +195,21 @@ static float decide(int x, int y, int lvl) {
   return js;
 }
 
+static float decide(int x, int y, int lvl) {
+#ifdef TINY_CPP_TUNING
+  if (E.activation) {
+    const auto *previous = E.settings;
+    const tuning::BlockKey key{(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
+    E.settings = (tuning::hash(key, tuning::Knob::linear_work) >> 24) < E.activation
+                   ? E.expensive : E.inexpensive;
+    const float cost = decide_block(x, y, lvl);
+    E.settings = previous;
+    return cost;
+  }
+#endif
+  return decide_block(x, y, lvl);
+}
+
 // ================================================================ decision stats (TINY_STATS / TINY_DEV builds only)
 // Counts what the write pass actually coded, per frame kind (0 = colour, 1 = alpha). Pure bookkeeping: compiled out of the
 // shipped modules, and the bitstream does not depend on it. Field names in order: tiny_stats_names() (comma-separated).
@@ -201,7 +217,7 @@ static float decide(int x, int y, int lvl) {
 #define TS_FIELDS X(bytes) X(qidx) X(photo) X(gphoto) X(lowcol) X(ncolours) X(ief) X(txsel) X(lf0) X(lf1) \
   X(cdef_y_pri) X(cdef_y_sec) X(cdef_uv_pri) X(cdef_uv_sec) X(blk4) X(blk8) X(blk16) X(blk32) X(blk64) X(skip) \
   X(pal_y) X(pal_uv) X(cfl) X(uv_dir) X(uv_dc) X(uv_smooth) X(uv_paeth) X(y_dc) X(y_dir) X(y_smooth) X(y_paeth) X(angle_delta) \
-  X(uv_angle_delta) X(tx4split) X(tx_dct) X(tx_adst_dct) X(tx_dct_adst) X(tx_adst_adst) X(tx_idtx) X(tx_other) X(nz_y) X(nz_uv)
+  X(uv_angle_delta) X(tx4split) X(tx_dct) X(tx_adst_dct) X(tx_dct_adst) X(tx_adst_adst) X(tx_idtx) X(tx_other) X(nz_y) X(nz_uv) X(speed_class)
 #define X(n) TS_##n,
 enum { TS_FIELDS TS_N };
 #undef X
@@ -338,12 +354,15 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
+static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_settings *settings, const tiny_search *search) {
   E.settings = settings ? settings : &base_settings;
 #ifdef TINY_CPP_TUNING
   // Median modeled cost of one extra luma trial per eligible leaf across
   // the calibration tiles. This converts a tile-level request to an effort target.
+  E.activation = 0;
   E.mode_trials = E.settings->k + (double)E.settings->k_fraction + E.settings->linear_work / tuning::luma_trial_cost;
+#else
+  (void)search;
 #endif
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
@@ -449,7 +468,38 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
     }
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
+#ifdef TINY_CPP_TUNING
+  tiny_settings low, high;
+  if (search) {
+    using tuning::Content;
+    const auto content = E.lossless ? Content::Lossless : g_photo ? (E.grey ? Content::Relief : Content::Photo) :
+                         alpha ? Content::Map : nu <= 8 ? Content::Flat : nu <= 32 ? Content::Sparse :
+                         g_lowcol ? Content::Palette : Content::Map;
+#ifdef TINY_STATS
+    tiny_st[alpha][TS_speed_class] = int(content);
+#endif
+    auto plan =
+#ifdef TINY_STATS
+        search->stage >= 0 ? tuning::transition(search->stage, search->share) :
+#endif
+        tuning::speed_plan(content, search->step);
+    if (plan.share == 256) plan = {plan.high, plan.high, 0};
+    low = *E.settings;
+    tuning::set_policy(low, plan.low, set_effort);
+    E.inexpensive = &low;
+    E.settings = &low;
+    E.activation = plan.share;
+    if (E.activation) {
+      high = low;
+      tuning::set_policy(high, plan.high, set_effort);
+      E.expensive = &high;
+    }
+  }
+#endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
+#ifdef TINY_CPP_TUNING
+  if (E.activation && !E.lossless && transform_split_enabled(E.expensive->txs, g_photo)) g_txsel = 1;
+#endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono);
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
@@ -473,7 +523,11 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
-  if (E.settings->rpk > 0) ramp_prep();
+  int use_ramp = E.settings->rpk > 0;
+#ifdef TINY_CPP_TUNING
+  if (search) use_ramp = !E.lossless && (use_ramp || (E.activation && E.expensive->rpk > 0));
+#endif
+  if (use_ramp) ramp_prep();
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
     if (E.settings->aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
@@ -499,8 +553,23 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
 #endif
   *out = o.buf;
   E.settings = NULL;
+#ifdef TINY_CPP_TUNING
+  E.expensive = NULL;
+  E.inexpensive = NULL;
+  E.activation = 0;
+#endif
   return (long)o.n;
 }
+
+long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
+  return encode_frame(alpha, quality, out, settings, NULL);
+}
+
+#ifdef TINY_CPP_TUNING
+long tiny_encode_search(int alpha, int quality, uint8_t **out, const tiny_search *search) {
+  return encode_frame(alpha, quality, out, NULL, search);
+}
+#endif
 
 long tiny_encode(int alpha, int quality, uint8_t **out) {
   return tiny_encode_settings(alpha, quality, out, NULL);
@@ -523,17 +592,19 @@ void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was m
 //  (uvd) in all tiers; the fast tier screens it per block (uvr 0.2, uve 4: from 475k logged candidates and a 72-tile
 //  interleaved sweep it keeps the whole size gain, -0.95%, at +5.4% time instead of +8.6%; in tiers 0-1 the screen saved
 //  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
-void tiny_effort(int e) {
-  base_settings.llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
-  base_settings.uvp = 0; base_settings.pscr = 0; base_settings.ucs = 0; base_settings.cfr = 1; base_settings.pit = 5;
-  base_settings.pld = e >= 1 ? 1 : 0;   // palette ladder {exact, 4, 8} (26 profile tiles: fast -4.4 % time +0.08 % bytes, balanced -4.3 % / +0.12 %, best -2.9 % / +0.10 %: below best's own time/size slope)
-  base_settings.fi = 1; base_settings.fik = e >= 2 ? 1 : 3 - e;   // filter intra modes tried on smooth lossless 4x4 (fi_ord); hillshade alpha k 1/2/3: -1.5/-2.0/-2.3 % bytes, +6..9/+11..12/+13..17 % time
-  base_settings.gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)
-  base_settings.rq = 0.8f; base_settings.qr = 0.55f; base_settings.rqe = 8; base_settings.rqz = 2; base_settings.pf = 0; base_settings.pnu = 16; base_settings.uvd = 1; base_settings.uvr = e >= 2 ? 0.2f : 0.5f; base_settings.uve = e >= 2 ? 4 : 0; base_settings.pnl = 0;
-  base_settings.dr = 3; base_settings.a32 = 0; base_settings.sp = 0; base_settings.sp8 = 40; base_settings.k = 2; base_settings.ts = 1; base_settings.txk = 3; base_settings.px = 1; base_settings.cs = 1; base_settings.et = 1; base_settings.rng = 8; base_settings.adst = 1; base_settings.txs = 2; base_settings.spr = 0; base_settings.sm = 0; base_settings.smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
-  if (e >= 1) { base_settings.dr = 2; base_settings.k = 1; base_settings.txk = 2; base_settings.ts = 0; base_settings.px = 0; base_settings.cs = 0; base_settings.et = 2; base_settings.rng = 24; base_settings.adst = 0; base_settings.sp8 = 100; base_settings.sp = e >= 2 ? 40 : 20; base_settings.sm = 1; base_settings.smt = e >= 2 ? -1.55f : -3.1f; base_settings.sml = e >= 2 ? -2.3f : -3.1f; base_settings.smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) base_settings.txs = 3; else base_settings.spr = 0.75f; }
+static void set_effort(tiny_settings *settings, int e) {
+  settings->llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
+  settings->uvp = 0; settings->pscr = 0; settings->ucs = 0; settings->cfr = 1; settings->pit = 5;
+  settings->pld = e >= 1 ? 1 : 0;   // palette ladder {exact, 4, 8} (26 profile tiles: fast -4.4 % time +0.08 % bytes, balanced -4.3 % / +0.12 %, best -2.9 % / +0.10 %: below best's own time/size slope)
+  settings->fi = 1; settings->fik = e >= 2 ? 1 : 3 - e;   // filter intra modes tried on smooth lossless 4x4 (fi_ord); hillshade alpha k 1/2/3: -1.5/-2.0/-2.3 % bytes, +6..9/+11..12/+13..17 % time
+  settings->gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)
+  settings->rq = 0.8f; settings->qr = 0.55f; settings->rqe = 8; settings->rqz = 2; settings->pf = 0; settings->pnu = 16; settings->uvd = 1; settings->uvr = e >= 2 ? 0.2f : 0.5f; settings->uve = e >= 2 ? 4 : 0; settings->pnl = 0;
+  settings->dr = 3; settings->a32 = 0; settings->sp = 0; settings->sp8 = 40; settings->k = 2; settings->ts = 1; settings->txk = 3; settings->px = 1; settings->cs = 1; settings->et = 1; settings->rng = 8; settings->adst = 1; settings->txs = 2; settings->spr = 0; settings->sm = 0; settings->smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
+  if (e >= 1) { settings->dr = 2; settings->k = 1; settings->txk = 2; settings->ts = 0; settings->px = 0; settings->cs = 0; settings->et = 2; settings->rng = 24; settings->adst = 0; settings->sp8 = 100; settings->sp = e >= 2 ? 40 : 20; settings->sm = 1; settings->smt = e >= 2 ? -1.55f : -3.1f; settings->sml = e >= 2 ? -2.3f : -3.1f; settings->smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) settings->txs = 3; else settings->spr = 0.75f; }
   // 3 = ultra (fast plus: chroma palette only on luma-palette blocks, no 4x4 transform split, no directional chroma, loosest
   // learned stop, palette and DC-chroma screens). 26 profile tiles vs fast: -32 % time (cost model), +4.0 % bytes at equal PSNR.
-  base_settings.rpk = e >= 3 ? 102 : 0; base_settings.rpq = 2.0f;
-  if (e >= 3) { base_settings.uvp = 1; base_settings.txs = 0; base_settings.uvd = 0; base_settings.smt = base_settings.sml = base_settings.smp = 0; base_settings.pscr = 1; base_settings.ucs = 90; base_settings.cfr = 0; base_settings.pit = 2; }   // cfr 0 + pit 2: -3.1 % time, +0.0 % bytes
+  settings->rpk = e >= 3 ? 102 : 0; settings->rpq = 2.0f;
+  if (e >= 3) { settings->uvp = 1; settings->txs = 0; settings->uvd = 0; settings->smt = settings->sml = settings->smp = 0; settings->pscr = 1; settings->ucs = 90; settings->cfr = 0; settings->pit = 2; }   // cfr 0 + pit 2: -3.1 % time, +0.0 % bytes
 }
+
+void tiny_effort(int e) { set_effort(&base_settings, e); }

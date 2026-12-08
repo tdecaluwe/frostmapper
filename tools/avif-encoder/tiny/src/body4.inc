@@ -681,7 +681,11 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   // ---- 8x8 luma as four 4x4 transform blocks (tx_depth 1): each predicted from the reconstruction of the previous ones
   int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
-  if (g_txsel && n == 8 && bestY < 1e29f) {
+  if (g_txsel && n == 8 && bestY < 1e29f
+#ifdef TINY_CPP_TUNING
+      && (!E.activation || transform_split_enabled(E.settings->txs, g_photo))
+#endif
+  ) {
     g_eox = x; g_eoy = y;
     int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
     // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the

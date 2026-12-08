@@ -9,7 +9,7 @@
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
 #ifdef TINY_CPP_TUNING
-#include "tune.hpp"
+#include "speed_policy.hpp"
 #endif
 // Work counters (TINY_STATS builds only; WK() compiles to nothing in the shipped modules): calls / pixels / operations of the
 // hot kernels, summed over the frames of one encode (colour + alpha). A deterministic, load-independent measure of how much

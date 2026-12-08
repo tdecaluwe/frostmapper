@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause
-#include "../src/search_tune.hpp"
+#include "../src/tune.hpp"
 #include <assert.h>
 
 using namespace tuning;
+
+constexpr auto additive_tune = Bind{linear_work_param, scale(10000000)};
+constexpr auto multiplicative_tune = Bind{directional_chroma_error_ratio, Ramp{0, 0.5, Interval{0, 100}}};
+
+constexpr auto quality_tune = Bind{additive_tune, Log{100}} + multiplicative_tune;
+constexpr auto speed_tune = Bind{linear_work_param, scale(10000000)};
+
 
 constexpr tiny_settings defaults = {
 #include "../src/settings_init.inc"

@@ -27,6 +27,8 @@ typedef struct {
   const tiny_settings *settings;
 #ifdef TINY_CPP_TUNING
   double mode_trials;
+  const tiny_settings *inexpensive, *expensive;
+  unsigned activation;
 #endif
   int qidx, dcq, acq, quality;
   float lambda, last_sse;
@@ -62,6 +64,12 @@ static tiny_settings base_settings = {
 };
 
 #ifdef TINY_CPP_TUNING
+static void set_effort(tiny_settings *settings, int e);
+
+static int transform_split_enabled(int txs, int photo) {
+  return txs == 2 || (txs == 1 && photo) || (txs == 3 && !photo);
+}
+
 tiny_settings tiny_resolve_settings(const tiny_tune &tune) {
   auto settings = base_settings;
   tuning::apply(settings, tune);

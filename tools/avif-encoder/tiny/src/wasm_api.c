@@ -154,9 +154,19 @@ EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_
 #ifdef TINY_CPP_TUNING
 EXPORT long fm_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                             int effort, double speed) {
-  encode_begin(effort);
+  (void)effort;
+  encode_begin(3);
   if (!(speed >= 0 && speed <= 1) || quality < 0 || quality > 100) return -1;
   return tavif_encode_tuned(rgba, w, h, quality, alpha_quality, &last_out, speed);
+}
+#endif
+
+#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+EXPORT long fm_encode_transition(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                                 int stage, int share) {
+  encode_begin(3);
+  if (stage < 0 || stage > 3 || share < 0 || share > 256 || quality < 0 || quality > 100) return -1;
+  return tavif_encode_transition(rgba, w, h, quality, alpha_quality, &last_out, stage, share);
 }
 #endif
 
