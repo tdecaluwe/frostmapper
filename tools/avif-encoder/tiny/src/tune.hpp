@@ -10,18 +10,22 @@
 namespace tuning {
 
 enum class Knob : uint32_t {
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) key,
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) key,
 #include "tuning.def"
 #undef TINY_KNOB
   Count
 };
 
 enum class Composition : uint8_t { Add, BlockAdd, LogDelta, Select };
+enum class UnitMapping : uint8_t {
+  Native, Ratio256, Ratio100, Ratio1000, Ratio10, SecondaryStrength, PaletteBlend
+};
 
 struct KnobSpec {
   float min, max;
   uint16_t offset, fraction_offset;
   Composition composition;
+  UnitMapping mapping;
   bool integer, available;
 };
 
@@ -42,9 +46,9 @@ struct KnobSpec {
 #define TINY_OFFSET_Select(key) 0
 #define TINY_OFFSET_BlockAdd(key) offsetof(tiny_settings, key##_fraction)
 inline constexpr KnobSpec knobs[] = {
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) \
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) \
   {float(min), float(max), offsetof(tiny_settings, key), TINY_OFFSET_##op(key), Composition::op, \
-   __is_same(type, int), TINY_AVAIL_##scope},
+   UnitMapping::mapping, __is_same(type, int), TINY_AVAIL_##scope},
 #include "tuning.def"
 #undef TINY_KNOB
 };
@@ -56,6 +60,28 @@ inline constexpr KnobSpec knobs[] = {
 #undef TINY_AVAIL_Stats
 #undef TINY_AVAIL_Legacy
 #undef TINY_AVAIL_Core
+
+constexpr double storage_per_unit(UnitMapping mapping) {
+  switch (mapping) {
+    case UnitMapping::Ratio256: return 256;
+    case UnitMapping::Ratio100: return 100;
+    case UnitMapping::Ratio1000: return 1000;
+    case UnitMapping::Ratio10: return 10;
+    case UnitMapping::PaletteBlend: return 2;
+    default: return 1;
+  }
+}
+
+constexpr double from_storage(UnitMapping mapping, double stored) {
+  if (mapping == UnitMapping::SecondaryStrength && stored == 3) return 4;
+  return stored / storage_per_unit(mapping);
+}
+
+constexpr double to_storage(UnitMapping mapping, double physical) {
+  if (mapping == UnitMapping::SecondaryStrength && physical > 2)
+    return physical < 3 ? 2 : 3;
+  return physical * storage_per_unit(mapping);
+}
 
 struct Interval {
   double start, end;
@@ -163,12 +189,54 @@ namespace tuning {
 template<Knob Key>
 struct Param {
   static constexpr Knob knob = Key;
+  constexpr double contribution(double input) const { return input; }
 };
 
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) \
-  inline constexpr Param<Knob::key> key{};
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) \
+  inline constexpr Param<Knob::key> name{}; \
+  inline constexpr auto key = name;
 #include "tuning.def"
 #undef TINY_KNOB
+
+// Cost estimates for one additional candidate across a reference 256px tile.
+// Counts and instruction estimates may be composed together before rounding.
+template<class Target>
+struct InstructionBudget {
+  static constexpr Knob knob = Target::knob;
+  static_assert(knobs[uint32_t(knob)].composition == Composition::BlockAdd);
+  Target target;
+  double instructions_per_candidate;
+
+  constexpr double contribution(double input) const {
+    return instructions_per_candidate > 0 ? input / instructions_per_candidate : 0;
+  }
+};
+
+template<class Target>
+InstructionBudget(Target, double) -> InstructionBudget<Target>;
+
+// Existing pooled reference for full-RD luma trials. The other estimates were
+// measured in Best at qualities 65/75/85 with the native work-counter model.
+inline constexpr double luma_trial_cost = 22000000;
+inline constexpr auto luma_candidate_work = InstructionBudget{luma_mode_candidates, luma_trial_cost};
+inline constexpr auto luma_direction_work = InstructionBudget{luma_directional_candidates, 4200000};
+inline constexpr auto transform_split_work = InstructionBudget{transform_split_candidates, 43000000};
+
+enum class Switch { Off, On };
+enum class EdgeFilter { Off, On, Auto };
+enum class TransformSplit { Off, Photo, All, Map };
+enum class ContentOverride { Auto = -1, Map, Photo };
+enum class PaletteLadder { Profile, Dense, FourAndEight, FiveOnly };
+enum class AdstSearch { DctOnly, ModeMatched, All };
+
+template<class Value>
+struct Choice {
+  Value value;
+  constexpr double operator()(double) const { return double(value); }
+};
+
+template<class Value>
+Choice(Value) -> Choice<Value>;
 
 constexpr int sample_count(int base, double fraction, Knob knob, BlockKey block) {
   if (fraction == 0) return base;
@@ -199,6 +267,17 @@ constexpr double exp2_delta(double value) {
   return sum;
 }
 
+inline double physical_value(const tiny_settings &settings, Knob knob) {
+  const auto &spec = knobs[uint32_t(knob)];
+  const auto *storage = reinterpret_cast<const unsigned char *>(&settings);
+  const auto *field = storage + spec.offset;
+  double value = spec.integer ? double(*reinterpret_cast<const int *>(field))
+                              : double(*reinterpret_cast<const float *>(field));
+  if (spec.composition == Composition::BlockAdd)
+    value += *reinterpret_cast<const float *>(storage + spec.fraction_offset);
+  return from_storage(spec.mapping, value);
+}
+
 inline void apply(tiny_settings &settings, const tiny_tune &tune) {
   auto *storage = reinterpret_cast<unsigned char *>(&settings);
   tune.each([&](uint32_t i, double value) {
@@ -206,10 +285,10 @@ inline void apply(tiny_settings &settings, const tiny_tune &tune) {
     if (!spec.available || (spec.composition != Composition::Select && value == 0)) return;
     auto *field = storage + spec.offset;
     if (spec.composition != Composition::Select) {
-      const double preset = spec.integer ? double(*reinterpret_cast<int *>(field))
-                                         : double(*reinterpret_cast<float *>(field));
+      const double preset = physical_value(settings, Knob(i));
       value = spec.composition == Composition::LogDelta ? preset * exp2_delta(value) : preset + value;
     }
+    value = to_storage(spec.mapping, value);
     if (!(value >= spec.min)) value = spec.min;
     if (value > spec.max) value = spec.max;
     if (spec.composition == Composition::BlockAdd) {
@@ -220,7 +299,7 @@ inline void apply(tiny_settings &settings, const tiny_tune &tune) {
       int rounded = int(value + (value < 0 ? -0.5 : 0.5));
       if (i == uint32_t(Knob::sgb)) {
         // Smoothness cells must tile the 8x8 and 16x16 tests.
-        rounded = rounded >= 8 ? 8 : rounded >= 4 ? 4 : rounded >= 2 ? 2 : 1;
+        rounded = value > 6 ? 8 : value > 3 ? 4 : value > 1.5 ? 2 : 1;
       }
       *reinterpret_cast<int *>(field) = rounded;
     } else {
@@ -245,7 +324,7 @@ struct Bind {
     const double value = transform(x);
     if constexpr (is_knob<Target>) {
       tiny_tune tune;
-      tune.set(uint32_t(Target::knob), value);
+      tune.set(uint32_t(Target::knob), target.contribution(value));
       return tune;
     } else {
       return target(value);

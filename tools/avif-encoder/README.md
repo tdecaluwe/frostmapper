@@ -187,7 +187,7 @@ Its log-scale threshold adjustment uses the original quality input.
 
 ```cpp
 constexpr auto additive_tune = Bind{linear_work_param, scale(10000000)};
-constexpr auto multiplicative_tune = Bind{uvr, Ramp{0, 0.5, Interval{0, 100}}};
+constexpr auto multiplicative_tune = Bind{directional_chroma_error_ratio, Ramp{0, 0.5, Interval{0, 100}}};
 constexpr auto quality_tune = Bind{additive_tune, Log{100}} + multiplicative_tune;
 ```
 
@@ -200,6 +200,21 @@ overrides. It records their defaults, units, bounds and composition rules.
 | `BlockAdd` | Adds candidate or iteration counts, keeping the fraction until deterministic rounding at the block or transform. The knob ID and block geometry determine the draw. |
 | `LogDelta` | Adds base-2 logarithmic deltas. Applying the total multiplies the preset by `2^delta`. Zero is neutral and +1 doubles it. A zero preset stays zero. |
 | `Select` | Uses the rightmost explicit selection. An omitted selection keeps the preset. An explicit zero can disable a tool. |
+
+C++ names in the schema take physical units. Shares and percentages use 0–1,
+even when the underlying setting stores a count per 256 pixels, a percent, or a
+per-mille count. Error gates distinguish MSE in squared 8-bit sample units,
+ratios to another predictor's error, and ratios to quantization noise.
+Block-size deltas use octaves, so +1 doubles the edge length. CDEF secondary
+strength uses the legal strengths 0, 1, 2 and 4, with intermediate values
+resolved to the nearest legal strength.
+
+For example, `Bind{ramp_share, scale(0.4)}` adds 40 percentage points to
+the preset's ramp share. `Bind{lossless_smooth_block_share, scale(0.05)}`
+adds five percentage points. `Bind{transform_split_policy, Choice{TransformSplit::Map}}`
+makes an explicit choice and works alongside additive contributions. Log deltas
+scale the physical value, so +1 on `lossless_directional_gradient_ratio`
+doubles the gradient ratio regardless of its legacy fixed-point representation.
 
 The schema covers the existing `TINY` and stats keys. The old absolute overrides
 and the effort presets still work. Debug and stats-only keys retain their build
@@ -215,6 +230,25 @@ synthetic tiles, qualities 55/75/90, and Best/Fast. The adapter is an estimate,
 and its candidate count is capped. It can change downstream decisions, which
 also affect work. Other counts retain their native units until there is a
 useful cost calibration for them.
+
+Three optional adapters let a tune express candidate work in estimated native
+instructions rather than counts:
+
+| Adapter | Instructions for one extra candidate per eligible block |
+|---|---:|
+| `luma_candidate_work` | 22 million, pooled across Best and Fast |
+| `luma_direction_work` | 4.2 million, Best |
+| `transform_split_work` | 43 million, Best |
+
+For example, `Bind{luma_direction_work, scale(2100000)}` adds an expected
+half directional candidate per eligible block at input 1. A Best-only sweep
+over 14 synthetic tile/quality pairs found ranges of 8.9–107.3 million for full
+luma trials, 2.3–21.6 million for directional candidates, and 0.1–73.1 million
+for transform splits. Palette and lossless work often did not run, while RDOQ
+count changes sometimes reduced modeled total work. Those knobs keep their native
+scales. An external calibration can use `InstructionBudget{knob, instructions_per_candidate}`
+for any block-local count. The sweep can be rerun with
+`node bench/calibrate_tune_work.mjs /path/to/tiny-stats.wasm`.
 
 The JS `speedTune` option supplies `1 - speedTune` to the work curve and
 contributes up to 10 million modeled instructions to colour search. Explicit C++ compositions

@@ -7,7 +7,7 @@ typedef struct tiny_settings {
 #define TINY_FRACTION_LogDelta(key)
 #define TINY_FRACTION_Select(key)
 #define TINY_FRACTION_BlockAdd(key) float key##_fraction;
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) type key; TINY_FRACTION_##op(key)
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) type key; TINY_FRACTION_##op(key)
 #include "tuning.def"
 #undef TINY_KNOB
 #undef TINY_FRACTION_BlockAdd

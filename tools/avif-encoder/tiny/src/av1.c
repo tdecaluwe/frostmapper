@@ -269,7 +269,7 @@ void tiny_param(const char *name, double v) {
 #else
 #define TINY_SET_Debug(type, key)
 #endif
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) TINY_SET_##scope(type, key)
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) TINY_SET_##scope(type, key)
 #include "tuning.def"
 #undef TINY_KNOB
 #undef TINY_SET_Debug
@@ -3056,7 +3056,7 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
 #ifdef TINY_CPP_TUNING
   // Median modeled cost of one extra luma trial per eligible leaf across
   // the calibration tiles. This converts a tile-level request to an effort target.
-  E.mode_trials = E.settings->k + (double)E.settings->k_fraction + E.settings->linear_work / 22000000.0;
+  E.mode_trials = E.settings->k + (double)E.settings->k_fraction + E.settings->linear_work / tuning::luma_trial_cost;
 #endif
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;

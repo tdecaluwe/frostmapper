@@ -86,7 +86,7 @@ void tiny_param(const char *name, double v) {
 #else
 #define TINY_SET_Debug(type, key)
 #endif
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) TINY_SET_##scope(type, key)
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) TINY_SET_##scope(type, key)
 #include "tuning.def"
 #undef TINY_KNOB
 #undef TINY_SET_Debug

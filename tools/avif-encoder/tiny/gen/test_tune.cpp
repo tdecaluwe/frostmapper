@@ -27,7 +27,7 @@ static_assert(mid[Knob::uvr] > 0.999999 && mid[Knob::uvr] < 1.000001);
 int main() {
   auto neutral = defaults;
   apply(neutral, Bind{uvr, scale(0)}(1) + Bind{pit, scale(0)}(1));
-#define TINY_KNOB(type, key, initial, op, scope, min, max, unit) assert(neutral.key == defaults.key);
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) assert(neutral.key == defaults.key);
 #include "../src/tuning.def"
 #undef TINY_KNOB
 
@@ -42,6 +42,35 @@ int main() {
   apply(limits, (Bind{k, scale(-50)} + Bind{uvr, scale(5)} + Bind{sgb, scale(3)})(1));
   assert(limits.k == 1 && limits.k_fraction == 0);
   assert(limits.uvr == 1 && limits.sgb == 2);
+
+  auto physical = defaults;
+  auto values = Bind{ramp_share, scale(0.4)}(1)
+              + Bind{early_stop_8px_mse_ratio, scale(0.1)}(1)
+              + Bind{lossless_smooth_block_share, scale(0.05)}(1)
+              + Bind{cfl_skip_dc_error_ratio, scale(0.9)}(1)
+              + Bind{cfl_max_dc_error_ratio, scale(-1)}(1)
+              + Bind{lossless_directional_gradient_ratio, scale(1)}(1)
+              + Bind{map_chroma_cdef_secondary, scale(1)}(1)
+              + Bind{luma_palette_ladder_blend, scale(0.25)}(1)
+              + Bind{transform_split_policy, Choice{TransformSplit::Map}}(0)
+              + Bind{intra_edge_filter_policy, Choice{EdgeFilter::Off}}(0);
+  apply(physical, values);
+  assert(physical.rpk == 102 && physical.sp8 == 50 && physical.fif == 300);
+  assert(physical.ucs == 90 && physical.cg == 500 && physical.gdr == 40);
+  assert(physical.uvsec == 3 && physical.pld == 0.5f);
+  assert(physical.txs == 3 && physical.ief == 0);
+  assert(physical_value(physical, Knob::uvsec) == 4);
+  assert(physical_value(physical, Knob::gdr) == 4);
+  assert(physical_value(physical, Knob::fif) == 0.3);
+  assert(physical_value(physical, Knob::cg) == 5);
+
+  auto work = defaults;
+  const auto budget = Bind{luma_direction_work, scale(2100000)}(1)
+                    + Bind{luma_directional_candidates, scale(0.25)}(1)
+                    + Bind{transform_split_work, scale(43000000)}(1);
+  apply(work, budget);
+  assert(physical_value(work, Knob::dr) == 3.75);
+  assert(physical_value(work, Knob::txk) == 4);
 
   unsigned rounded_up = 0;
   for (uint32_t y = 0; y < 256; y += 4) {
