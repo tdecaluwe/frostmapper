@@ -81,6 +81,17 @@ inline constexpr auto lossless_search = compile_search_allocation<true>();
 static_assert(lossy_search.valid && lossless_search.valid,
               "Supply finite nondecreasing work and nonincreasing marginal returns");
 
+// The cheapest search fallback gives up relatively high-return trials. Use
+// it only when the marginal rate-distortion gain required to buy more work
+// is high. These bands are in the same units as the bids above.
+inline constexpr Ramp lossy_cutback_share{0, 1, {4.0, 4.6}};
+inline constexpr Ramp lossless_cutback_share{0, 1, {1.2, 4.0}};
+
+constexpr double search_cutback_share(bool lossless, double speed) {
+  return lossless ? lossless_cutback_share(lossless_search.at(speed).price)
+                  : lossy_cutback_share(lossy_search.at(speed).price);
+}
+
 inline SearchAllocation search_allocation(bool lossless, double speed) {
   return (lossless ? lossless_search : lossy_search)(speed);
 }

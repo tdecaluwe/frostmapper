@@ -734,7 +734,7 @@ static float eval_leaf(int x, int y, int lvl) {
     int m = cand[pick].mode, ad = 0;
     if (n >= 8 && is_directional(m)
 #ifdef TINY_CPP_FEEDBACK
-        && !E.block_work_limited
+        && E.settings != E.cheap_budget_floor
 #endif
     ) {
       int bs = cand[pick].sad;

@@ -61,7 +61,7 @@ inline constexpr double speed_log_span = cost_log2(speed_work_span);
 template<size_t N, size_t Capacity>
 struct MarginalCurve {
   struct Point {
-    double work;
+    double work, price;
     Allocation<N> allocation;
   };
 
@@ -70,21 +70,23 @@ struct MarginalCurve {
   double base;
   bool valid = false;
 
-  constexpr Allocation<N> operator()(double speed) const {
-    if (!(speed < 1) || !valid) return {};
+  constexpr Point at(double speed) const {
+    if (!valid) return {};
+    if (!(speed < 1)) return {base, points[0].price, {}};
     const auto &end = points[count - 1];
+    const Point saturated{end.work, 0, end.allocation};
     double work = base;
     double exponent = (1 - speed) * speed_log_span;
     // exp2_delta handles up to 24 octaves. Continue beyond the public
     // range in chunks, stopping before work can overflow.
     constexpr double chunk = 16777216.0;
     while (exponent > 24) {
-      if (work >= end.work / chunk) return end.allocation;
+      if (work >= end.work / chunk) return saturated;
       work *= chunk;
       exponent -= 24;
     }
     const double multiplier = speed == 0 ? speed_work_span : exp2_delta(exponent);
-    if (work >= end.work / multiplier) return end.allocation;
+    if (work >= end.work / multiplier) return saturated;
     work *= multiplier;
 
     unsigned left = 0, right = count - 1;
@@ -100,8 +102,10 @@ struct MarginalCurve {
       const double a = lo.allocation.shares[i], b = hi.allocation.shares[i];
       result.shares[i] = a + (b - a) * fraction;
     }
-    return result;
+    return {work, lo.price + (hi.price - lo.price) * fraction, result};
   }
+
+  constexpr Allocation<N> operator()(double speed) const { return at(speed).allocation; }
 };
 
 template<size_t... Knots>
@@ -142,7 +146,7 @@ constexpr auto allocate_work(double base, Bid<Knots>... bids) {
     if (i && event.price == ordered[i - 1].price &&
         event.tied_activation == ordered[i - 1].tied_activation) continue;
     typename decltype(result)::Point point{
-        base, {{(bids.enabled() ? bids.returns.activation(event.price, event.tied_activation) : 0)...}}};
+        base, event.price, {{(bids.enabled() ? bids.returns.activation(event.price, event.tied_activation) : 0)...}}};
     unsigned group = 0;
     ((point.work += bids.cost(point.allocation.shares[group++])), ...);
     result.points[result.count++] = point;

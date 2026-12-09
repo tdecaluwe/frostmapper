@@ -27,10 +27,9 @@ inline constexpr double lossless_ultra_work = operation_work(1'200'000, 1'520'00
 // A coding operation typically involves several context and rate operations.
 // Charge it more than a sample visit in the shared tile budget.
 inline constexpr WorkMix tile_work_mix{1.0, 8.0};
-inline constexpr double tile_budget_slow_limit = 0.69;
 // Preserve full lossless search on masks and hillshade. A dense alpha plane
 // can exhaust this amount of work on palette search alone.
-inline constexpr double alpha_budget_slow = 1'050'000;
+inline constexpr double alpha_budget_entry = 1'050'000;
 inline constexpr double alpha_budget_fast = 700'000;
 inline constexpr double lossy_tile_budget_reference =
     operation_work(3'635'200, 403'200, tile_work_mix);

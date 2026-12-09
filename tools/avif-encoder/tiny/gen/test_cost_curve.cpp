@@ -91,6 +91,9 @@ static_assert(close(overlap(speed_for(150, 100)).shares[0], 0.5));
 static_assert(close(overlap(speed_for(150, 100)).shares[1], 0.0));
 static_assert(close(overlap(speed_for(200, 100)).shares[0], 0.75));
 static_assert(close(overlap(speed_for(200, 100)).shares[1], 0.25));
+static_assert(close(overlap.at(speed_for(200, 100)).price, 2.5));
+static_assert(close(overlap.at(1).price, 4.0));
+static_assert(overlap.at(0).price == 0);
 static_assert(close(overlap(speed_for(250, 100)).shares[0], 1.0));
 static_assert(close(overlap(speed_for(250, 100)).shares[1], 0.5));
 
@@ -99,6 +102,7 @@ constexpr auto tied = allocate_work(100.0, Bid{Work<2>{{10, 100}}, MarginalRetur
 static_assert(tied.valid);
 static_assert(close(tied(speed_for(160, 100)).shares[0], 0.5));
 static_assert(close(tied(speed_for(160, 100)).shares[1], 0.5));
+static_assert(close(tied.at(speed_for(160, 100)).price, 3.0));
 static_assert(!allocate_work(100.0, Bid{Work<1>{{100}}, MarginalReturn{1, 2}}).valid);
 static_assert(!allocate_work(100.0, Bid{Work<2>{{100, 10}}, MarginalReturn{3, 1}}).valid);
 
@@ -107,6 +111,14 @@ static_assert(lossy_middle.shares[unsigned(SearchTune::Partition)] > 0);
 static_assert(lossy_middle.shares[unsigned(SearchTune::ChromaPalette)] > 0);
 static_assert(lossy_middle.shares[unsigned(SearchTune::LumaTransform)] > 0);
 static_assert(lossy_middle.shares[unsigned(SearchTune::Lossless)] == 0);
+
+static_assert(search_cutback_share(false, 0) == 0);
+static_assert(search_cutback_share(false, 0.82) == 0);
+static_assert(search_cutback_share(false, 0.94) > 0 && search_cutback_share(false, 0.94) < 1);
+static_assert(search_cutback_share(false, 1) == 1);
+static_assert(search_cutback_share(true, 0.94) == 0);
+static_assert(search_cutback_share(true, 0.995) > 0 && search_cutback_share(true, 0.995) < 1);
+static_assert(search_cutback_share(true, 1) == 1);
 
 constexpr auto lossless_middle = lossless_search(0.998);
 constexpr auto lossless_full = lossless_search(0);

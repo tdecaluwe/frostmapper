@@ -357,7 +357,8 @@ static double measured_work(tuning::WorkMix mix);
 static float decide(int x, int y, int lvl) {
 #ifdef TINY_CPP_TUNING
 #ifdef TINY_CPP_FEEDBACK
-  if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline) {
+  if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
+      dith(E.alpha_cutback, x, y, lvl)) {
     const auto *previous = E.settings;
     E.settings = E.alpha_budget_floor;
     const float cost = decide_block(x, y, lvl);
@@ -379,7 +380,8 @@ static float decide(int x, int y, int lvl) {
         (E.block_work_limited || (!E.reserve_candidates &&
          measured_work(tuning::tile_work_mix) >= E.block_work_deadline))) {
       E.block_work_limited = true;
-      E.settings = E.budget_floor;
+      E.settings = E.cheap_budget_floor && dith(E.lossy_cutback, x, y, lvl)
+          ? E.cheap_budget_floor : E.budget_floor;
       const float cost = decide_block(x, y, lvl);
       E.settings = previous;
       if (E.reserve_candidates) E.block_work_limited = previous_limit;
@@ -587,6 +589,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out, co
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
   E.budget_floor = nullptr;
+  E.cheap_budget_floor = nullptr;
   E.alpha_budget_floor = nullptr;
   E.spare_parent_trials = 0;
   E.transform_setup_cost = 0;
@@ -718,17 +721,16 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out, co
 #endif
 #ifdef TINY_CPP_FEEDBACK
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
-  const double feedback_strength = !speed ? 0 : tile_budget ? 1 :
-      tuning::Ramp{0, 1, {0.52, 0.56}}(*speed);
+  const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(*speed) : 0;
+  E.lossy_cutback = speed && tile_budget && !E.lossless && !E.aux
+      ? float(tuning::search_cutback_share(false, *speed)) : 0;
   const bool use_feedback = work_feedback_mode != tuning::WorkFeedbackMode::Off &&
                             !E.lossless && !E.aux && feedback_strength > 0 &&
-                            (tile_budget || *speed < 1);
+                            (*speed < 1 || E.lossy_cutback > 0);
   const auto feedback_work_mix = tile_budget ? tuning::tile_work_mix : tuning::portable_work_mix;
   constexpr unsigned superblocks = (FW / 64) * (FH / 64);
   static_assert(superblocks >= 4);
-  // Cap the shared budget where additional search mostly widens tile-to-tile latency.
-  const double requested_speed = !use_feedback ? 1 :
-      tile_budget && *speed < tuning::tile_budget_slow_limit ? tuning::tile_budget_slow_limit : *speed;
+  const double requested_speed = use_feedback ? *speed : 1;
   const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
   const double transform_setup_share = use_feedback && tile_budget
       ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality)
@@ -816,19 +818,21 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out, co
   const auto &local_base = *E.settings;
   tuning::SearchSettings local_choices;
   tuning::SearchSettings budget_floor;
+  tiny_settings cheap_budget_floor;
   if (use_feedback && tile_budget && block_rate_feedback) {
     budget_floor.prepare(local_base, tuning::search_allocation(false, 1.0));
-    // When we exhaust the work allowance, finish the remaining blocks with
-    // an 8x8 minimum and a shorter coefficient search. Keep palette coding
-    // available for hard-edged data layers.
-    budget_floor.values[0].ml = 1;
-    budget_floor.values[0].rqe = 2;
-    budget_floor.values[0].dr = 1;
-    budget_floor.values[0].pa = 16;
-    budget_floor.values[0].kv = 3;
-    budget_floor.values[0].ucs = 0;
-    budget_floor.values[0].cs = 1;
     E.budget_floor = &budget_floor.values[0];
+    if (E.lossy_cutback > 0) {
+      cheap_budget_floor = *E.budget_floor;
+      cheap_budget_floor.ml = 1;
+      cheap_budget_floor.rqe = 2;
+      cheap_budget_floor.dr = 1;
+      cheap_budget_floor.pa = 16;
+      cheap_budget_floor.kv = 3;
+      cheap_budget_floor.ucs = 0;
+      cheap_budget_floor.cs = 1;
+      E.cheap_budget_floor = &cheap_budget_floor;
+    }
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
@@ -943,7 +947,9 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out, co
 #endif
 #ifdef TINY_CPP_FEEDBACK
   tiny_settings alpha_budget_floor;
-  if (speed && tile_budget && E.aux && E.lossless) {
+  E.alpha_cutback = speed && tile_budget && E.aux && E.lossless
+      ? float(tuning::search_cutback_share(true, *speed)) : 0;
+  if (E.alpha_cutback > 0) {
     alpha_budget_floor = *E.settings;
     alpha_budget_floor.llm = 1;
     alpha_budget_floor.llk = 1;
@@ -951,9 +957,8 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out, co
     E.alpha_budget_floor = &alpha_budget_floor;
   }
   const double alpha_work_start = E.alpha_budget_floor ? measured_work(tuning::tile_work_mix) : 0;
-  const double alpha_work_budget = speed && E.alpha_budget_floor
-      ? tuning::Ramp{tuning::alpha_budget_slow, tuning::alpha_budget_fast,
-                     {tuning::tile_budget_slow_limit, 1}}(*speed) : 0;
+  const double alpha_work_budget =
+      tuning::Ramp{tuning::alpha_budget_entry, tuning::alpha_budget_fast, {0, 1}}(E.alpha_cutback);
   const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
   const double base_block_work = tuning::lossy_tile_budget_reference / superblocks;
   const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);

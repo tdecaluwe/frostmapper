@@ -99,17 +99,26 @@ selected `speedTune` for this experiment.
 
 ### Shared tile work budget
 
-The C++ encoder applies a shared tile budget on lossy color frames at
-all speed settings. Requests slower than normalized speed 0.69 share the
-same bounded budget. The encoder counts work in
-partition, chroma, palette, luma and transform search, including trials
-in branches it discards. It compares accumulated work with the scheduled
-budget and adjusts discretionary search for the next superblock. Within
-a superblock, the budget can curtail search before starting the next
-block. After spending its allowance, the encoder keeps an 8×8 minimum
-where possible and shortens coefficient and angle search. It can still
-code palette blocks. A separate budget reduces approximate palette and
-prediction search on costly alpha tiles. Alpha samples remain exact.
+The C++ encoder adjusts search using measured work per tile. It
+counts partition, chroma, palette, luma and transform trials,
+including trials in discarded branches. As work is spent, the
+controller adjusts the remaining superblock allocations.
+
+The extra cutbacks are reserved for the cheap end of the search.
+The marginal allocator provides the rate–distortion return at the
+requested work budget. Color cutbacks fade in as that return rises
+from 4.0 to 4.6 in the allocator's existing units. When the work
+deadline is exceeded, this share selects a cheaper block policy
+with an 8×8 minimum, fewer coefficient trials, and shorter
+angle search. All tested candidates still use normal rate–distortion
+scoring. More generous budgets use the normal floor and can spend
+work on higher-return candidates.
+
+Lossless alpha scores rate alone because decoded samples must be
+exact. Its cutbacks fade in from a marginal return of 1.2 to 4.0
+on the lossless curve and limit approximate palette and prediction
+search after the work deadline. The price bands are policy estimates
+on the model's scale.
 
 At q65 and above a translucent tile with at most five visible RGB colors
 uses the exact color palette path. This shortens search on categorical
@@ -217,14 +226,6 @@ owner. Each group can apply to a different fraction of blocks.
 Colour and auxiliary alpha frames resolve separately. Frame-syntax changes
 still need to be applied at frame scope. For example, if any selected
 settings enable transform split, the frame permits signaling it.
-
-With the original allocation restored and the new tile budget enabled,
-at q75 the median CPU time at 0.82 was 15.9 ms. The p90/p10 CPU-time
-ratio was 1.8× and the full max/min ratio was 4.1×. At 0.0 the median
-fell from 47.6 ms to 25.5 ms compared with the encoder before the tile
-budget changes. These are production WASM measurements in Node, with
-three runs per tile and speed. They characterize the tested tiles and
-do not bound every tile's encode time.
 
 ## Content controls
 
