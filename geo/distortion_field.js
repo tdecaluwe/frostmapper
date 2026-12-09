@@ -59,6 +59,13 @@ export class DistortionField extends AbstractField {
   static VERSION = 1
   /** The ellipsoid as the source side: a field of ground scale. */
   static GROUND = 'ground'
+  /** The planes a field may be in: the coordinate option's values. */
+  static COORDINATES = Object.freeze(['target', 'source'])
+  /** `coordinate` if it is one of COORDINATES, else a RangeError naming it (an unknown name would otherwise read as target). */
+  static coordinate(coordinate) {
+    if (!DistortionField.COORDINATES.includes(coordinate)) throw new RangeError(`Unknown coordinate ${JSON.stringify(coordinate)}: expected 'target' or 'source'`)
+    return coordinate
+  }
   /** Within this many degrees of a pole the lon/lat chart degenerates. */
   static POLAR = .1
   /** The largest bend a stencil is accepted with (areaScale()'s curvatureTolerance). */
@@ -96,6 +103,7 @@ export class DistortionField extends AbstractField {
   constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null, smoothness = false} = {}) {
     super()
     if (typeof transforms !== 'function') throw Error('DistortionField requires a transforms(from, to) function')
+    DistortionField.coordinate(coordinate)
     const ground = source === DistortionField.GROUND || source?.getCode?.() === DistortionField.GROUND
     if (ground) coordinate = 'target'
     const plane = coordinate === 'source' ? source : target, extent = plane.getExtent(), periodic = plane.canWrapX()

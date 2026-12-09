@@ -821,6 +821,7 @@ export class DistortionSmoothness {
    * for the latitude planes not 1-D).
    */
   static of({target, source, coordinate, definition, extent, periodicX, stencil, order = 5}) {
+    if (coordinate !== 'target' && coordinate !== 'source') throw new RangeError(`Unknown coordinate ${JSON.stringify(coordinate)}: expected 'target' or 'source'`)
     const d = code => DEFINITIONS.get(definition(code) ?? CODES[code])
     const T = d(target), S = d(source), plane = coordinate === 'source' ? S : T, other = coordinate === 'source' ? T : S
     if (!T || !S || !plane?.plane) return null

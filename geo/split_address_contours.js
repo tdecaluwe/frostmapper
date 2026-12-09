@@ -58,7 +58,7 @@ export class SplitAddressContourBuilder {
     maxSamplesPerPass = 4000000, maxSamplesPerComponent = 100000, maxOutputCurves = 65536, maxExtremumSeeds = 512, minPatchPixels = 10,
   } = {}) {
     if (!(Number.isInteger(planeMaxDepth) && planeMaxDepth >= 1 && planeMaxDepth <= 20)) throw Error('Invalid plane depth')
-    const other = coordinate === 'source' ? 'target' : 'source'
+    const other = DistortionField.coordinate(coordinate) === 'source' ? 'target' : 'source'
     const own = new DistortionField(target, source, {coordinate, transforms, definitions})
     const far = new DistortionField(target, source, {coordinate: other, transforms, definitions})
     const ownProjection = coordinate === 'source' ? source : target, otherProjection = coordinate === 'source' ? target : source

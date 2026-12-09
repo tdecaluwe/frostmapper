@@ -42,7 +42,7 @@ export class DualPlaneContours {
    * @returns {atlas, stats}
    */
   static async build(target, source, {coordinate = 'source', transforms, definitions = {}, seam = null, mapTolerance = 1e-6, steps = 4, ...options} = {}) {
-    const other = coordinate === 'source' ? 'target' : 'source'
+    const other = DistortionField.coordinate(coordinate) === 'source' ? 'target' : 'source'
     const own = new DistortionField(target, source, {coordinate, transforms, definitions})
     const far = new DistortionField(target, source, {coordinate: other, transforms, definitions})
     const ownPlane = coordinate === 'source' ? source : target, otherPlane = coordinate === 'source' ? target : source

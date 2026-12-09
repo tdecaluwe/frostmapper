@@ -2,12 +2,16 @@
 // DistortionField against plain central differences of the transforms
 // (wherever those are stable), ground against the target-plane stencil, the
 // equal-area LAEA at ground scale 0, and its data: AbstractField.revive
-// rebuilds the same field, and AbstractField itself cannot be constructed.
+// rebuilds the same field, and AbstractField itself cannot be constructed;
+// unknown coordinate names are refused.
 import assert from 'node:assert/strict'
 import {PROJECTION_STRINGS} from '../../src/map/projections/index.js'
 import {get, getTransform} from 'ol/proj.js'
 import {AbstractField} from '../../core/abstract_field.js'
 import {DistortionField} from '../../geo/distortion_field.js'
+import {DistortionSmoothness} from '../../geo/distortion_smoothness.js'
+import {DualPlaneContours} from '../../geo/dual_plane_contours.js'
+import {SplitAddressContourBuilder} from '../../geo/split_address_contours.js'
 import {Wgs84} from '../../geo/wgs84.js'
 import {get as projection} from '../../src/map/projections/worker-index.js'
 
@@ -84,6 +88,18 @@ const data = new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms
 assert.throws(() => DistortionField.fromData(data, {...context, definitions: {...PROJECTION_STRINGS, 'EPSG:3035': '+proj=other'}}), /definition changed/)
 assert.throws(() => new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms: getTransform}).toData(), /Unsupported/)
 assert.throws(() => new AbstractField(), /abstract/)
+// Unknown coordinate names are refused (a name not 'source' would read as
+// target), by the field, its smoothness, its data and the contour builders.
+for (const coordinate of ['tear', 'Target', '', null, 1]) {
+  const unknown = /Unknown coordinate/
+  assert.throws(() => new DistortionField(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS}), unknown)
+  assert.throws(() => new DistortionField(get('EPSG:3031'), DistortionField.GROUND, {coordinate, transforms: getTransform}), unknown)
+  assert.throws(() => DistortionField.fromData({...data, coordinate}, context), unknown)
+  assert.throws(() => DistortionSmoothness.of({target: 'FROST:TRIPTYCHIAL', source: 'EPSG:3857', coordinate, definition: c => PROJECTION_STRINGS[c], extent: [0, 0, 1, 1], periodicX: false, stencil: null}), unknown)
+  await assert.rejects(DualPlaneContours.build(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS}), unknown)
+  assert.throws(() => new SplitAddressContourBuilder(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS}), unknown)
+}
+assert.deepEqual(DistortionField.COORDINATES, ['target', 'source'])
 // Edge continuity: on its source plane's extent edge the field is the
 // interior's limit (PEIRCE's folded edge, where the one-sided stencil was off
 // by up to 0.17), away from its corners and cone points (edge midpoints) where
