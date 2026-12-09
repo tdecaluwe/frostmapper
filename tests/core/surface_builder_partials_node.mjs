@@ -1,10 +1,14 @@
 // The smoothness per partial (core/smoothness.js, docs/bezier-surface.md
 // §3.13): [K50, K41, K32, K23, K14, K05], a number, or box → either | null.
-// - Reading: six finite K_ab ≥ 0, else unknown; bound() their largest.
+// - Reading: six finite K_ab ≥ 0, else unknown; bound() their largest;
+//   six alike a single K. A leaf mapped to the unit square (unit()): its
+//   remainder max K_ab·W^a·H^b and those weights.
 // - A front varying in x only, K given per partial (as six, or per box):
 //   split in one axis into stretched leaves, every one certified, the error
 //   within the tolerance, far fewer evaluations than under its single K;
-//   the two forms build the same surface.
+//   the two forms build the same surface; stretched leaves accepted on
+//   their fit bound (no run-time certificate); six alike build as the
+//   number.
 // - A hidden bump: a narrow Gaussian on that front, which the stretched
 //   leaves' samples miss. With its K_ab in the bound, every leaf is still
 //   certified and the bump is resolved; a bound leaving it out (all its y
@@ -28,6 +32,17 @@ import {Smoothness} from '../../core/smoothness.js'
     assert.equal(new Smoothness(() => bad, e, N, false).partials(0, 0, N, N), null, `${bad}`)
   }
   assert.deepEqual(new Smoothness(7, e, N, false).partials(0, 0, N, N), {K: 7, kappa: null})
+  // Six alike: a single K.
+  assert.deepEqual(new Smoothness([7, 7, 7, 7, 7, 7], e, N, false).partials(0, 0, N, N), {K: 7, kappa: null})
+  // A 4 × 1 leaf (grid units N, extent 1): r_ab = K_ab·W^a·H^b.
+  {
+    const W = 4 / N, H = 1 / N, u = six.unit(N / 2, N / 2, 4, 1)
+    const r = [1, 2, 3, 4, 5, 6].map((k, n) => k * W ** (5 - n) * H ** n), top = Math.max(...r)
+    // (Above, by the weights' rounding up.)
+    assert.ok(u.r >= top && u.r <= top * (1 + 1e-6), `${u.r} ${top}`)
+    u.kappa.forEach((k, n) => assert.ok(k >= r[n] / top - 1e-15 && k <= r[n] / top + 1e-6, `${u.kappa}`))
+    assert.equal(six.remainderParts(N / 2, N / 2, 4, 1), u.r)
+  }
   // A function may give either form, box by box.
   const mixed = new Smoothness(box => box[0] < .5 ? [0, 0, 0, 0, 0, 3] : 3, e, N, false)
   assert.deepEqual(mixed.partials(0, 0, N / 4, N / 4), {K: 3, kappa: [0, 0, 0, 0, 0, 1]})
@@ -69,6 +84,11 @@ const tolerance = .003
   assert.equal(single.stats.splits[1] + single.stats.splits[2], 0)
   assert.equal(boxed.stats.evaluations, s.evaluations)
   for (let i = 0; i < 200; i++) { const p = [random(), random()]; assert.equal(boxed.at(p), six.at(p)) }
+  // (Stretched leaves are accepted on their fit bound first.)
+  assert.ok(s.fitted > 0 && s.clipCertified < s.certified, `fitted ${s.fitted}, run time ${s.clipCertified}`)
+  const alike = BezierSurface.fromField(plane(wave), {tolerance, smoothness: [30 ** 5, 30 ** 5, 30 ** 5, 30 ** 5, 30 ** 5, 30 ** 5]})
+  assert.equal(alike.stats.evaluations, single.stats.evaluations)
+  for (let i = 0; i < 200; i++) { const p = [random(), random()]; assert.equal(alike.at(p), single.at(p)) }
 }
 
 // The hidden bump: h·e^(−|p − c|²/ρ²) added. Its 5th partials, by Cramér's

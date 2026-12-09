@@ -69,18 +69,27 @@ const UNREAD = .233, CONVERGENCE = 16
 export function sardBound(xs, ys, ws, n, kappa = null) {
   // (Kept by its exact inputs: leaves of one shape and fan share their
   // functionals in leaf units to the bit, so most calls are repeats.)
-  const m = 3 * n + (kappa ? 6 : 0)
+  // (Kept by its nodes alone with weights: per order, the L¹ bound of each
+  // partial's kernels, s[0] the rows', s[1 + i] G_i's (x then y; then y
+  // then x from s[6]), each weighted afterwards: Σ_ab κ_ab·s_ab.)
+  const m = 3 * n
   if (keyBits.length < m) keyBits = new Float64Array(2 * m)
   for (let k = 0; k < n; k++) keyBits[3 * k] = xs[k], keyBits[3 * k + 1] = ys[k], keyBits[3 * k + 2] = ws[k]
-  if (kappa) for (let i = 0; i < 6; i++) keyBits[3 * n + i] = kappa[i]
-  const key = String.fromCharCode.apply(null, new Uint16Array(keyBits.buffer, 0, 4 * m))
+  const key = (kappa ? 'k' : '') + String.fromCharCode.apply(null, new Uint16Array(keyBits.buffer, 0, 4 * m))
   let v = SARD_KEPT.get(key)
-  if (v !== undefined) return v
-  v = kappa ? Math.min(sardOrder(xs, ys, ws, n, kappa[0], i => kappa[5 - i]), sardOrder(ys, xs, ws, n, kappa[5], i => kappa[i]))
-    : Math.min(sardOrder(xs, ys, ws, n), sardOrder(ys, xs, ws, n))
-  if (SARD_KEPT.size >= 4096) SARD_KEPT.clear()
-  SARD_KEPT.set(key, v)
-  return v
+  if (v === undefined) {
+    if (kappa) {
+      v = new Float64Array(12)
+      sardParts(xs, ys, ws, n, v, 0)
+      sardParts(ys, xs, ws, n, v, 6)
+    } else v = Math.min(sardOrder(xs, ys, ws, n), sardOrder(ys, xs, ws, n))
+    if (SARD_KEPT.size >= 16384) SARD_KEPT.clear()
+    SARD_KEPT.set(key, v)
+  }
+  if (!kappa) return v
+  let a = kappa[0] * v[0], b = kappa[5] * v[6]
+  for (let i = 0; i <= 4; i++) a += kappa[5 - i] * v[1 + i], b += kappa[i] * v[7 + i]
+  return Math.min(a, b)
 }
 const SARD_KEPT = new Map()
 let keyBits = new Float64Array(256)
@@ -100,35 +109,56 @@ const BINOMIAL5 = [1, 5, 10, 10, 5, 1]
 const FACT = [1, 1, 2, 6, 24, 120]
 let scratchZ = new Float64Array(64), scratchA = new Float64Array(64), scratchI = new Int32Array(64)
 
-// Expanding in a (rows of equal b), then in b at a = 0 (rowWeight: the
-// rows' partial's weight, gWeight(i): G_i's; both 1 without weights).
-function sardOrder(as, bs, ws, n, rowWeight = 1, gWeight = null) {
+// Expanding in a (rows of equal b), then in b at a = 0.
+function sardOrder(as, bs, ws, n) {
   if (scratchZ.length < n) scratchZ = new Float64Array(2 * n), scratchA = new Float64Array(2 * n), scratchI = new Int32Array(2 * n)
   const order = scratchI
   for (let k = 0; k < n; k++) order[k] = k
   const idx = Array.from(order.subarray(0, n)).sort((i, j) => bs[i] - bs[j])
   let total = 0
   // Σ_rows ∫|H_row|: the nodes on each line b = const, along a, degree 4.
-  if (rowWeight > 0) for (let s = 0; s < n;) {
+  for (let s = 0; s < n;) {
     let e = s
     while (e < n && bs[idx[e]] === bs[idx[s]]) e++
     let m = 0
     for (let j = s; j < e; j++) { const k = idx[j]; if (ws[k] !== 0 && as[k] !== 0) scratchZ[m] = as[k], scratchA[m++] = ws[k] }
-    if (m) total += gWeight ? rowWeight * kernelL1(scratchZ, scratchA, m, 4) : kernelL1(scratchZ, scratchA, m, 4)
+    if (m) total += kernelL1(scratchZ, scratchA, m, 4)
     s = e
   }
   // Σ_i ∫|G_i|: along b at a = 0, weights w·a^i/i!, degree 4 − i.
   for (let i = 0; i <= 4; i++) {
-    const g = gWeight ? gWeight(i) : 1
-    if (!(g > 0)) continue
     let m = 0
     for (let k = 0; k < n; k++) {
       const c = ws[k] * as[k] ** i / FACT[i]
       if (c !== 0 && bs[k] !== 0) scratchZ[m] = bs[k], scratchA[m++] = c
     }
-    if (m) total += gWeight ? g * kernelL1(scratchZ, scratchA, m, 4 - i) : kernelL1(scratchZ, scratchA, m, 4 - i)
+    if (m) total += kernelL1(scratchZ, scratchA, m, 4 - i)
   }
   return total
+}
+
+// sardOrder()'s terms per partial, unweighted: into s[o] the rows', s[o +
+// 1 + i] G_i's.
+function sardParts(as, bs, ws, n, s, o) {
+  if (scratchZ.length < n) scratchZ = new Float64Array(2 * n), scratchA = new Float64Array(2 * n), scratchI = new Int32Array(2 * n)
+  const order = scratchI
+  for (let k = 0; k < n; k++) order[k] = k
+  const idx = Array.from(order.subarray(0, n)).sort((i, j) => bs[i] - bs[j])
+  for (let q = 0, e; q < n; q = e) {
+    e = q
+    while (e < n && bs[idx[e]] === bs[idx[q]]) e++
+    let m = 0
+    for (let j = q; j < e; j++) { const k = idx[j]; if (ws[k] !== 0 && as[k] !== 0) scratchZ[m] = as[k], scratchA[m++] = ws[k] }
+    if (m) s[o] += kernelL1(scratchZ, scratchA, m, 4)
+  }
+  for (let i = 0; i <= 4; i++) {
+    let m = 0
+    for (let k = 0; k < n; k++) {
+      const c = ws[k] * as[k] ** i / FACT[i]
+      if (c !== 0 && bs[k] !== 0) scratchZ[m] = bs[k], scratchA[m++] = c
+    }
+    if (m) s[o + 1 + i] = kernelL1(scratchZ, scratchA, m, 4 - i)
+  }
 }
 
 // An upper bound of ∫|Σ_k a_k·sgn(z_k)·(z_k − s)^d/d!·1[s between 0 and z_k]| ds.
@@ -177,7 +207,7 @@ export class Smoothness {
   // and Taylor's, weighted) and the remainder's estimate for the axis choice
   // takes their largest, K. Six that are not all finite and ≥ 0: unknown.
   constructor(input, extent, N, periodicX) {
-    const read = k => Array.isArray(k) ? (k.length === 6 && k.every(v => v !== null && Number.isFinite(+v) && +v >= 0) ? k.map(Number) : null) : k === null || k === undefined ? null : +k
+    const read = k => Array.isArray(k) ? (k.length === 6 && k.every(v => v !== null && Number.isFinite(+v) && +v >= 0) ? (k.every(v => typeof v === 'number') ? k : k.map(Number)) : null) : k === null || k === undefined ? null : +k
     this.fn = typeof input === 'function' ? box => {
       try { return read(input(box)) } catch { return null }
     } : (c => () => c)(read(input))
@@ -203,6 +233,8 @@ export class Smoothness {
     const k = this.#read(x0, y0, x1, y1)
     if (Array.isArray(k)) {
       const K = Math.max(...k)
+      // (Six alike: a single K, as the number.)
+      if (k.every(v => v === K)) return {K, kappa: null}
       // (Each weight rounded up to a multiple of 2⁻³⁰: still a bound, and
       // the same weights for the same proportions, whatever K's rounding.)
       return {K, kappa: K > 0 ? k.map(v => Math.min(1, Math.ceil(v / K * 2 ** 30) / 2 ** 30)) : k.map(() => 1)}
@@ -239,6 +271,26 @@ export class Smoothness {
     let top = 0
     for (let a = 0; a <= 5; a++) top = Math.max(top, k.K * k.kappa[5 - a] * W ** a * H ** (5 - a))
     return top
+  }
+
+  // The leaf mapped to the unit square ((x, y) → ((x − c_x)/W, (y − c_y)/H),
+  // W × H its sides in coordinates): its partials there are K_ab·W^a·H^b,
+  // the largest r (remainderParts()), and their weights r_ab/r rounded up
+  // (as partials()'), or null (a single K: r = K·L⁵, weights all 1; the
+  // weights then null). A leaf's tabled bounds (SARD_DELTA, FIT_SUP, over
+  // a unit square's fans) hold on any rectangle with this r: the patches
+  // are affine-invariant, and its stencils, at SPACING times its sides,
+  // map to a square's (docs/bezier-surface.md §3.13, docs/proofs/aniso_k/
+  // unit_fit.py). K over the box within `reach` sides of its centre per
+  // axis (remainder()'s by default). null where K is unknown.
+  unit(x, y, w, h, reach = 5) {
+    const cx = x + w / 2, cy = y + h / 2, k = this.partials(cx - reach * w, cy - reach * h, cx + reach * w, cy + reach * h)
+    if (k === null) return null
+    if (!k.kappa) return {r: k.K * Math.max(w * this.sx, h * this.sy) ** 5, kappa: null}
+    const W = w * this.sx, H = h * this.sy, v = new Array(6)
+    let top = 0
+    for (let a = 0; a <= 5; a++) top = Math.max(top, v[5 - a] = k.K * k.kappa[5 - a] * W ** a * H ** (5 - a))
+    return {r: top, kappa: top > 0 ? v.map(t => Math.min(1, Math.ceil(t / top * 2 ** 30) / 2 ** 30)) : v.map(() => 1)}
   }
 
   // A leaf's tolerance τ_L (≥ 0) at its rate, given its remainder r = K·L⁵,
