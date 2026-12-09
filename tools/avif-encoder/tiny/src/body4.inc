@@ -451,12 +451,29 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
-  int nzb = 0;
-  const int rqz = rqon && *eob_out ? BLOCK_COUNT(rqz, x, y, lg - 2) : 0;
-  if (rqon && *eob_out) for (int i = 0; i < n * n && nzb <= rqz; i++) nzb += lev[i] != 0;
-  if (rqon && *eob_out && nzb <= rqz) {         // block-level rd choice (at most P.rqz non-zero levels left): no coefficients at all
-    float J0 = (float)ei + E.lambda * sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1) * (1.0f / 256);
-    if (J0 < bestJ) { bestJ = J0; *eob_out = 0; best_type = TX_DCT; memset(lev, 0, n * n * 2); }
+  if (rqon && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
+    // Prediction SSE bounds the cost of an all-zero residual when lambda
+    // is nonnegative. Check the full cost before any eligibility scan.
+    const float skip_cost = (float)ei +
+        E.lambda * sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1) * (1.0f / 256);
+    if (skip_cost < bestJ) {
+      int max_nonzero = BLOCK_COUNT(rqz, x, y, lg - 2);
+#ifdef TINY_CPP_FEEDBACK
+      // At low effort the shortlist leaves fewer alternatives. Keep the
+      // exact skip comparison even when the chosen residual has more levels.
+      if (E.lossy_cutback > 0 && dith(E.lossy_cutback, x, y, lg - 2))
+        max_nonzero = n * n;
+#endif
+      int nonzero = 0;
+      if (max_nonzero < n * n)
+        for (int i = 0; i < n * n && nonzero <= max_nonzero; ++i) nonzero += lev[i] != 0;
+      if (nonzero <= max_nonzero) {
+        bestJ = skip_cost;
+        *eob_out = 0;
+        best_type = TX_DCT;
+        memset(lev, 0, n * n * 2);
+      }
+    }
   }
   *txtype = best_type;
   if (g_norec || g_nowr) return bestJ;
@@ -523,6 +540,93 @@ static void cfl_pred(const uint8_t *dc, const int16_t *ac, int n, int alpha, uin
   }
 #else
   for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
+#endif
+}
+
+#ifdef __wasm_simd128__
+static inline int cfl_sum(v128_t v) {
+  return wasm_i32x4_extract_lane(v, 0) + wasm_i32x4_extract_lane(v, 1) +
+         wasm_i32x4_extract_lane(v, 2) + wasm_i32x4_extract_lane(v, 3);
+}
+#endif
+
+// CfL luma AC is centered, with a range of at most 2040. Its squared
+// sum is bounded by 32*32*(1020*1020 + 1), so signed 32-bit dots suffice.
+static void cfl_moments(int p, int x, int y, int n, const uint8_t *dc, const int16_t *ac,
+                        long *cross, long *variance, long *error) {
+#ifdef __wasm_simd128__
+  v128_t xy = wasm_i32x4_splat(0), xx = xy, ee = xy;
+  for (int r = 0; r < n; ++r) {
+    const uint8_t *src = &E.src[p][y + r][x];
+    for (int c = 0; c < n; c += 8) {
+      const int i = r * n + c;
+      const v128_t luma = n == 4 ? wasm_v128_load64_zero(ac + i) : wasm_v128_load(ac + i);
+      const v128_t base = n == 4 ? wasm_v128_load32_zero(dc + i) : wasm_v128_load64_zero(dc + i);
+      const v128_t original = n == 4 ? wasm_v128_load32_zero(src + c) : wasm_v128_load64_zero(src + c);
+      const v128_t diff = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(original),
+                                         wasm_u16x8_extend_low_u8x16(base));
+      xy = wasm_i32x4_add(xy, wasm_i32x4_dot_i16x8(diff, luma));
+      if (p == 1) xx = wasm_i32x4_add(xx, wasm_i32x4_dot_i16x8(luma, luma));
+      ee = wasm_i32x4_add(ee, wasm_i32x4_dot_i16x8(diff, diff));
+    }
+  }
+  *cross = cfl_sum(xy);
+  if (p == 1) *variance = cfl_sum(xx);
+  *error = cfl_sum(ee);
+#else
+  long xy = 0, xx = 0, ee = 0;
+  for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+    const int i = r * n + c;
+    const int diff = E.src[p][y + r][x + c] - dc[i];
+    xy += diff * ac[i];
+    if (p == 1) xx += ac[i] * ac[i];
+    ee += diff * diff;
+  }
+  *cross = xy;
+  if (p == 1) *variance = xx;
+  *error = ee;
+#endif
+}
+
+// Materialize and score a CfL candidate in one pass. Charge the same
+// predictor and score visits so the search controller keeps its budget.
+static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
+                           const int16_t *ac, int alpha, uint8_t *dst) {
+  WK(cfl_px, n * n); WK(sad_px, n * n);
+#ifdef __wasm_simd128__
+  const v128_t scale = wasm_i16x8_splat(alpha);
+  const v128_t bias = wasm_i16x8_splat(32);
+  v128_t sum = wasm_i32x4_splat(0);
+  for (int r = 0; r < n; ++r) {
+    const uint8_t *src = &E.src[p][y + r][x];
+    for (int c = 0; c < n; c += 8) {
+      const int i = r * n + c;
+      const v128_t luma = n == 4 ? wasm_v128_load64_zero(ac + i) : wasm_v128_load(ac + i);
+      const v128_t base = n == 4 ? wasm_v128_load32_zero(dc + i) : wasm_v128_load64_zero(dc + i);
+      const v128_t original = n == 4 ? wasm_v128_load32_zero(src + c) : wasm_v128_load64_zero(src + c);
+      const v128_t product = wasm_i16x8_mul(scale, luma);
+      const v128_t rounded = wasm_i16x8_shr(
+          wasm_i16x8_add(product, wasm_i16x8_add(bias, wasm_i16x8_shr(product, 15))), 6);
+      const v128_t pred = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(base), rounded);
+      const v128_t clipped = wasm_u8x16_narrow_i16x8(pred, pred);
+      if (n == 4) wasm_v128_store32_lane(dst + i, clipped, 0);
+      else wasm_v128_store64_lane(dst + i, clipped, 0);
+      const v128_t delta = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(original),
+                                          wasm_u16x8_extend_low_u8x16(clipped));
+      sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(delta, delta));
+    }
+  }
+  return cfl_sum(sum);
+#else
+  int sum = 0;
+  for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+    const int i = r * n + c;
+    const int pred = clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
+    dst[i] = (uint8_t)pred;
+    const int delta = E.src[p][y + r][x + c] - pred;
+    sum += delta * delta;
+  }
+  return sum;
 #endif
 }
 
@@ -957,7 +1061,7 @@ static float eval_leaf(int x, int y, int lvl) {
     if (n <= 32 && !E.grey && !skip_cfl) {
       int16_t ac[32 * 32]; cfl_ac(x, y, n, ac);
       J_cfl = 0;
-      long s_dc = 0, s_cfl = 0;
+      long s_dc = 0, s_cfl = 0, sxx = 0;
       int radius = dith(E.settings->cfr, x, y, lvl);
 #ifdef TINY_CPP_FEEDBACK
       if (radius && E.budget_floor) {
@@ -972,8 +1076,8 @@ static float eval_leaf(int x, int y, int lvl) {
       for (int p = 1; p < 3; p++) {
         const uint8_t *dc = pred_dc[p - 1];
         int bestA = 0, bestS = 1 << 30;
-        long sxy = 0, sxx = 0, s0 = 0;
-        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
+        long sxy, s0;
+        cfl_moments(p, x, y, n, dc, ac, &sxy, &sxx, &s0);
         int est = 0;
         if (sxx) {
           const long rounding = sxy >= 0 ? sxx / 2 : -sxx / 2;
@@ -989,8 +1093,7 @@ static float eval_leaf(int x, int y, int lvl) {
         const int last = clampi(est + radius, -16, 16);
         uint8_t *best = predictors[p - 1];
         for (int a = first; a <= last; ++a) {
-          cfl_pred(dc, ac, n, a, scratch);
-          const int s = prediction_sse(p, x, y, n, scratch);
+          const int s = cfl_predict_sse(p, x, y, n, dc, ac, a, scratch);
           if (s < bestS) {
             bestS = s;
             bestA = a;

@@ -74,3 +74,24 @@ Ablation, 102 tiles × 19 layers, q75, interleaved, best of 3 (median paired / t
 | Both | −4.9% / −9.2% | −2.4% / −2.9% | −3.1% / −2.9% | +1,565 B |
 
 All 1,224 encodes (102 tiles × q55/65/75/85 × 3 efforts) byte-identical with the cache.
+
+## CfL scoring and the all-zero residual
+
+The chroma-from-luma (CfL) slope fit shares the luma variance between
+chroma planes. On WASM, integer dot products compute the fit and score
+each rounded, clipped prediction as it is written. Trial accounting
+stays on the same work scale.
+
+The all-zero residual test checks its complete rate–distortion cost
+before counting coefficients. Near the low-effort end of the C++ curve,
+some blocks can keep this exact comparison even when the best tested
+transform exceeds the usual nonzero-coefficient limit. The existing
+marginal-return ramp controls the fraction of eligible blocks.
+
+On the 18 held-out tiles, 144 legacy C encodes and 144 C++ encodes at
+speed 0 and 0.82 matched byte for byte at q55, q75, q95 and q100. At the
+fastest setting, matching decoded PSNR and the previous build's CPU-time
+budget gave 0.58% smaller files on the nine comparable tiles. This is a
+geometric mean from interpolation across q65, q75 and q85. The other
+tiles either use the exact-color or alpha-only paths or could not be
+matched within the sampled operating points.
