@@ -73,6 +73,8 @@ FIT_SUP = ast.literal_eval(re.search(r'const FIT_SUP = (\[.*?\])\n', SRC).group(
 DELTA_T = float(re.search(r'SARD_DELTA = Object.freeze\(\{.*?T: ([.\d]+)\}', SM).group(1))
 SPACING = .5
 KINDS = ['c0', 'c1', 'c2', 'o1', 'o2']
+MODEL_T = ast.literal_eval(re.search(r'const MODEL_T = (\[.*?\])', SRC).group(1))
+MODELS = ast.literal_eval(re.search(r'const MODELS = (\[.*?\]\])\n', SRC).group(1))
 SPL = [[], [.5], [.25, .5, .75]]
 PROFILES = [[1, 0, 0, 0, 0, 0], [1, .3, .09, .027, .0081, .00243], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1e-3]]
 
@@ -124,18 +126,46 @@ def unit_r(K, W, H):
     return r, [r_ab[5 - n] / r for n in range(6)]                  # κ̃ in K's order
 
 
-def tail(own, K):
-    # #fitTail(): per piece, Taylor's term at its corners plus the cardinal
-    # patches' Bernstein coefficients on it times each datum's weighted Sard
-    # bound; the largest (coordinates about c: K itself, no L).
-    top = 0.
+def model_leaf(own, W, H, mx, my):
+    # The leaf's pieces with the model's data: at every vertex the stencils
+    # KINDS[mx] along x and KINDS[my] along y, at SPACING times the sides.
+    out = []
     for pc in own:
+        d = []
+        for p in pc['P']:
+            d.append([(p[0], p[1], 1.)])
+            for axis, kind, size in ((0, mx, W), (1, my, H)):
+                t, wt = ALL[KINDS[kind]]
+                sp = SPACING * size
+                d.append([(p[0] + k_ * sp, p[1], wk / sp) if axis == 0 else (p[0], p[1] + k_ * sp, wk / sp) for k_, wk in zip(t, wt)])
+        d.append(pc['data'][9])
+        out.append(dict(pc, data=d))
+    return out
+
+
+def tail(own, K, W, H):
+    # #fitTail(): the less of
+    # - per piece, Taylor's term at its corners plus the cardinal patches'
+    #   Bernstein coefficients on it times each datum's weighted Sard bound
+    #   (#partSard()); the largest;
+    # - per model (MODELS), MODEL_T·K·L⁵ (K the largest K_ab, L the longer
+    #   side) plus, per piece, the cardinal patches' Bernstein coefficients
+    #   times the weighted Sard bound of each datum less the model's; the
+    #   largest;
+    # (coordinates about c: K itself, no L).
+    top, Kmax, L = 0., max(K), max(W, H)
+    mods = [model_leaf(own, W, H, mx, my) for mx, my, _ in MODELS]
+    corr = [0.] * len(MODELS)
+    for i, pc in enumerate(own):
         peps = np.array([sard_w(*zip(*d), K) for d in pc['data']])
-        vals = np.array([[evaluate(pc['cards'][j], i / 4, jj / 4, k / 4) for j in range(10)] for i, jj, k in B4])
+        vals = np.array([[evaluate(pc['cards'][j], i_ / 4, jj / 4, k / 4) for j in range(10)] for i_, jj, k in B4])
+        B = np.abs(M4 @ vals)
         P = pc['P']
-        t = taylor_w(max(abs(p[0]) for p in P), max(abs(p[1]) for p in P), K) + max(np.abs(M4 @ vals) @ peps)
-        top = max(top, t)
-    return top
+        top = max(top, taylor_w(max(abs(p[0]) for p in P), max(abs(p[1]) for p in P), K) + max(B @ peps))
+        for m, mod in enumerate(mods):
+            deps = np.array([sard_w(*zip(*(d + [(x, y, -w) for x, y, w in e])), K) if len(d) > 1 else 0. for d, e in zip(pc['data'], mod[i]['data'])])
+            corr[m] = max(corr[m], max(B @ deps))
+    return min([top] + [MODEL_T[t] * Kmax * L ** 5 + c for (_, _, t), c in zip(MODELS, corr)])
 
 
 def fit_bound(f, W, H, r, kap, keep, tl):
@@ -174,6 +204,29 @@ def job_b(args):
     W, H = (a, 1.) if a >= 1 else (1., 1 / a)
     own = leaf(rng, W, H, ls)
     lo, table, flat, n = np.inf, 0., 0., 0
+    # (e) The models: each model's whole true-error functional by quadrature
+    # against MODEL_T·r (r = unit_r(): the sup holds on the unit square;
+    # the model's data at SPACING times the rectangle's sides is the
+    # square's, mapped); and each datum less the model's: its weighted Sard
+    # bound against the quadrature of its kernels (at least it). With those
+    # the model tail is the triangle inequality on values: |g(q)| ≤
+    # |model's(R)| + Σ_j |card_j(q)|·|(m_j − d_j)(R)|.
+    mods = [model_leaf(own, W, H, mx, my) for mx, my, _ in MODELS]
+    model, split = 0., np.inf
+    for i, pc in enumerate(own):
+        for mod in mods:
+            for d, e in zip(pc['data'], mod[i]['data']):
+                if len(d) < 2: continue
+                nodes = d + [(u, v, -w) for u, v, w in e]
+                parts = quad_parts(nodes)
+                for prof in PROFILES:
+                    q = weighted(parts, prof)
+                    if q > 1e-15: split = min(split, sard_w(*zip(*nodes), prof) / q)
+        for l, x in grid(pc['P'], 4):
+            for (_, _, t), mod in zip(MODELS, mods):
+                mine = quad_parts(S.row_nodes(mod[i], l, *x))
+                for prof in PROFILES:
+                    model = max(model, weighted(mine, prof) / (MODEL_T[t] * unit_r(prof, W, H)[0]))
     # The tail's parts: each datum's weighted Sard bound against the
     # quadrature of its own kernels.
     for pc in own:
@@ -194,7 +247,7 @@ def job_b(args):
                 r = unit_r(prof, W, H)[0]
                 table = max(table, weighted(parts, prof) / (DELTA_T * r))
                 flat = max(flat, max(prof[0] * l1_line([(u, w) for u, _, w in nodes], 0., 4), prof[5] * l1_line([(v, w) for _, v, w in nodes], 0., 4)) / (DELTA_T * r))
-    return a, lo, table, flat, n
+    return a, lo, table, flat, n, model, split
 
 
 def quintic(rng, prof):
@@ -223,15 +276,19 @@ if __name__ == '__main__':
           % (len(fans), len(aspects), [round(float(s), 5) for s in supa], FIT_SUP))
     # (b) δ_T per partial, quadrature, on the rectangle as it is.
     jobs = [(a, ls, 1000 * i + j) for i, a in enumerate(aspects) for j, ls in enumerate(fans if a in (.25, 1., 4.) else fans[::4])]
-    lo, tab, flat, nb = np.inf, {}, {}, 0
+    lo, tab, flat, nb, worst_m, worst_s = np.inf, {}, {}, 0, 0., np.inf
     with Pool(1) as pool:
-        for a, lv, tv, fv, n in pool.imap_unordered(job_b, jobs):
+        for a, lv, tv, fv, n, mv, sv in pool.imap_unordered(job_b, jobs):
             lo = min(lo, lv); tab[a] = max(tab.get(a, 0.), tv); flat[a] = max(flat.get(a, 0.), fv); nb += n
+            worst_m, worst_s = max(worst_m, mv), min(worst_s, sv)
     assert lo >= 1 - 1e-6, lo
+    assert worst_m <= 1 + 1e-9 and worst_s >= 1 - 1e-6, (worst_m, worst_s)
     print(f'(b) {nb} data functionals x {len(PROFILES)} profiles: weighted Sard bound at least {lo:.4f} of the quadrature (the tail is an upper bound);')
     print('    the whole true-error functional against the table delta_T*r, per aspect W/H, by the table\'s own method (Sard): '
           + ', '.join(f'{a:g} {tab[a]:.3f}' for a in aspects))
     print('    and on the extremal 1-D fields (attained): ' + ', '.join(f'{a:g} {flat[a]:.3f}' for a in aspects))
+    print(f'(e) the models ({len(MODELS)}), on 15 points of every piece, every profile: their whole functional by quadrature at most {worst_m:.3f} of MODEL_T*r;')
+    print(f'    each datum less the model\'s: weighted Sard bound at least {worst_s:.4f} of the quadrature')
     # (c) end to end.
     worst_c, nc = 0., 0
     for a in aspects:
@@ -243,7 +300,7 @@ if __name__ == '__main__':
                     f, K = quintic(rng, prof)
                     r, kap = unit_r(K, W, H)
                     if r == 0: continue
-                    true, tl = sup_error(own, f), tail(own, K)
+                    true, tl = sup_error(own, f), tail(own, K, W, H)
                     for keep in [list(range(len(FIT_POINTS)))] + [sorted(rng.choice(len(FIT_POINTS), rng.integers(15, len(FIT_POINTS)), replace=False)) for _ in range(2)]:
                         A = np.array([[FIT_POINTS[i][0] ** p * FIT_POINTS[i][1] ** s for p, s in FIT_TERMS] for i in keep])
                         if np.linalg.matrix_rank(A) < 15: continue

@@ -28,6 +28,16 @@ const FITS = new Map()
 // Cardinal patches per triangle shape (#cards()).
 const CARDS = new Map()
 const BINOMIAL5 = [1, 5, 10, 10, 5, 1]
+// The true error's remainder share in the tables' model, per stencil
+// (FieldSampler's: c0, c1, c2, one-sided), a proven sup per K·L⁵ over each
+// piece of the 81 fans (docs/proofs/k_clip/sard_t_sup.py; one-sided in any
+// orientation, by symmetry). SARD_DELTA.T is the largest.
+const MODEL_T = [.0023, .0018, .0018, .0043]
+// The models #tailOf() compares a leaf with: per axis the stencil (x, y)
+// and its MODEL_T, the same stencil at every vertex at SPACING times the
+// leaf's sides.
+const MODELS = [[0, 0, 0], [1, 1, 1], [2, 2, 2], [3, 3, 3], [3, 4, 3], [4, 3, 3], [4, 4, 3]]
+const MODEL_SPACING = 1 / 2
 // Grid coordinates are integers 0…N, N = 2^(FLOOR_DEPTH + 3), so that every
 // data point of a cell (eighths of it) is a grid point; keys y·(N+1) + x are
 // exact while N² < 2^53. Cells stop at 2^-FLOOR_DEPTH of the extent.
@@ -1096,6 +1106,26 @@ export class SurfaceBuilder {
     return top + Math.max(...sums)
   }
 
+  // Each cardinal patch's Bernstein coefficients on T, magnitudes (15 per
+  // patch, 10 patches).
+  static #partCoefs(P, card, T) {
+    const {points, matrix} = bernstein4(), vals = new Float64Array(15), l = [0, 0, 0]
+    const B = new Float64Array(150)
+    for (let j = 0; j < 10; j++) {
+      for (let t = 0; t < 15; t++) {
+        const i = points[3 * t], jj = points[3 * t + 1], k = points[3 * t + 2]
+        BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], (i * T[0][0] + jj * T[1][0] + k * T[2][0]) / 4, (i * T[0][1] + jj * T[1][1] + k * T[2][1]) / 4, l)
+        vals[t] = BezierTriangle.evaluate(card[j], l[0], l[1], l[2])
+      }
+      for (let row = 0; row < 15; row++) {
+        let s = 0
+        for (let t = 0; t < 15; t++) s += matrix[15 * row + t] * vals[t]
+        B[15 * j + row] = Math.abs(s)
+      }
+    }
+    return B
+  }
+
   // A run-time leaf's certificate (clippedBound() with kc) bounds each of
   // its pieces by its share of the remainder (#partSard() times r) and
   // more: the largest share, a lower bound on it.
@@ -1126,29 +1156,107 @@ export class SurfaceBuilder {
     return top * (k.K * L ** 5) > tol
   }
 
-  // A stretched leaf's fit bound's share of the remainder in its true error
-  // (fitBound()'s tail, for δ_T·r): its pieces' own (#partSard() times K·L⁵,
-  // its data functionals' Sard bounds weighted per partial), K over the
-  // fit's box (FIT_REACH), which holds them. At run time, not δ_T: the
-  // tabled δ_T is for stencils alike at every vertex, and one-sided
+  // A run-time leaf's fit bound's share of the remainder in its true error
+  // (fitBound()'s tail, for δ_T·r): #tailOf() times K·L⁵, K over the fit's
+  // box (FIT_REACH), which holds its nodes and the models'. At run time, not
+  // δ_T: the tabled δ_T is for stencils alike at every vertex, and one-sided
   // stencils at mixed spacings exceed it (docs/proofs/aniso_k/unit_fit.py).
   #fitTail(own, x, y, w, h) {
     const cx = x + w / 2, cy = y + h / 2, L = Math.max(w * this.smooth.sx, h * this.smooth.sy)
     const k = this.smooth.partials(cx - FIT_REACH * w, cy - FIT_REACH * h, cx + FIT_REACH * w, cy + FIT_REACH * h)
     if (k === null) return Infinity
-    const corners = new Map(), eps = new Map(), kc = {cx, cy, L, kappa: k.kappa}
+    // (Which models are inside the extent: their nodes reach a side
+    // beyond the leaf's vertices, one-sided ones on one side.)
+    const N = this.smooth.N, px = this.smooth.periodicX, inX = (a, b) => px || x - a * w >= 0 && x + w + b * w <= N, inY = (a, b) => y - a * h >= 0 && y + h + b * h <= N
+    let mask = 0
+    for (let m = 0; m < MODELS.length; m++) {
+      const reach = [[1, 1], [.5, .5], [.5, .5], [0, 1], [1, 0]], [ax, ay] = MODELS[m]
+      if (inX(...reach[ax]) && inY(...reach[ay])) mask |= 1 << m
+    }
+    const top = this.#tailOf(own, x, y, w, h, L, k.kappa, mask)
+    return top === Infinity ? top : top * (k.K * L ** 5)
+  }
+
+  // #fitTail() per K·L⁵ (Infinity where a piece's data is not exact): the
+  // less of two bounds.
+  // - Each piece's own share (#partSard()).
+  // - A model's (MODELS, those inside the extent: `mask`): the error's
+  //   remainder share at q is R(q) − Σ_j card_j(q)·d_j(R) = [R(q) −
+  //   Σ_j card_j(q)·m_j(R)] + Σ_j card_j(q)·(m_j − d_j)(R), m_j the model's
+  //   datum (d_j's but its stencil: the model's, at MODEL_SPACING times the
+  //   leaf's side). The first is the model's, within MODEL_T·K·L⁵; each
+  //   m_j − d_j is exact on quartics, within its Sard bound (small: both
+  //   estimate the same derivative), weighted by card_j's Bernstein
+  //   coefficients on the piece.
+  #tailOf(own, x, y, w, h, L, kappa, mask) {
+    const cx = x + w / 2, cy = y + h / 2, corners = new Map(), eps = new Map(), kc = {cx, cy, L, kappa}, pieces = []
     let top = 0
     for (let i = 0; i < own.patches.length; i++) {
       const {P, slots, l} = own.patches[i], piece = this.#pieceFunctionals(P, slots, finite(own.points[4 * i][2]), corners, l)
       if (!piece) return Infinity
       piece.eps = piece.fs.map(f => {
         let e = eps.get(f)
-        if (e === undefined) eps.set(f, e = this.#sard(f.x, f.y, f.w, cx, cy, L, k.kappa))
+        if (e === undefined) eps.set(f, e = this.#sard(f.x, f.y, f.w, cx, cy, L, kappa))
         return e
       })
       top = Math.max(top, this.#partSard(kc, piece, P))
+      pieces.push(piece)
     }
-    return top * (k.K * L ** 5)
+    for (let m = 0; m < MODELS.length; m++) {
+      if (!(mask & 1 << m)) continue
+      const [mx, my, t] = MODELS[m], diff = new Map()
+      let most = 0
+      for (const piece of pieces) {
+        const d = new Float64Array(10)
+        for (let i = 0; i < 3; i++) for (let a = 1; a <= 2; a++) {
+          const f = piece.fs[3 * i + a]
+          let e = diff.get(f)
+          if (e === undefined) {
+            const {t: ts, w: ws} = FieldSampler.stencilShape(a === 1 ? mx : my), s = MODEL_SPACING * (a === 1 ? w : h), p = piece.P[i]
+            const X = [...f.x], Y = [...f.y], W = f.w.map(c => -c)
+            for (let k = 0; k < ts.length; k++) X.push(p[0] + (a === 1 ? ts[k] * s : 0)), Y.push(p[1] + (a === 1 ? 0 : ts[k] * s)), W.push(ws[k] / s)
+            diff.set(f, e = this.#sard(X, Y, W, cx, cy, L, kappa))
+          }
+          d[3 * i + a] = e
+        }
+        const B = SurfaceBuilder.#partCoefs(piece.P, piece.card, piece.P)
+        for (let row = 0; row < 15; row++) {
+          let sum = 0
+          for (let j = 0; j < 10; j++) if (d[j] > 0) sum += d[j] * B[15 * j + row]
+          if (sum > most) most = sum
+        }
+      }
+      top = Math.min(top, MODEL_T[t] + most)
+    }
+    return top
+  }
+
+  // Whether a square leaf's data is the remainder tables' model
+  // (docs/proofs/k_clip/sard_fixed.py): every vertex of its fan and of its
+  // parent's (as recorded), along both axes, estimated by one stencil, the
+  // same at every one, at SPACING times its own cell's side, not halved, its
+  // data not changed since. Then no finer cell uses its vertices, so its
+  // fan and its parent's are not split on their sides. The tables do not
+  // hold for other data: stencils at mixed spacings (a finer neighbour, a
+  // halving), one-sided ones in particular, exceed SARD_DELTA (up to 2.15
+  // times δ_T on squares; docs/proofs/aniso_k/unit_fit.py (b)).
+  #tabled(own, parentNode, w) {
+    const sampler = this.sampler
+    let kind = -1
+    const model = (ref, size) => {
+      if (ref < 0 || sampler.steadyLog.has(ref)) return false
+      for (const axis of [1, 2]) {
+        const code = sampler.vstencil[2 * ref + axis - 1]
+        if (!code || sampler.step(ref, axis) || (code - 1) & 3 || sampler.cellSize(ref, axis) !== size) return false
+        if (kind < 0) kind = (code - 1) >> 2
+        else if ((code - 1) >> 2 !== kind) return false
+      }
+      return true
+    }
+    for (const {slots} of own.patches) for (let i = 0; i < 3; i++) if (!model(slots[i], w)) return false
+    if (!own.patches.length || parentNode < 0 || !this.recordAt[parentNode]) return false
+    for (const ref of this.#recordRefs(parentNode)) if (!model(ref, 2 * w)) return false
+    return true
   }
 
   // The box of the nodes a leaf's own data functionals read (and the
@@ -1676,15 +1784,19 @@ export class SurfaceBuilder {
     // unread path's slack is used up.
     // A leaf not a square, or a one-axis split's child (only where K is per
     // partial), is certified at run time (its functionals' own Sard bounds,
-    // each partial's K: the tables are for squares).
-    const runtime = this.smooth && (one || w !== h)
+    // each partial's K: the tables are for squares); so is a square whose
+    // data is not the tables' model (#tabled()) where the tables would
+    // certify it (K known around it, remainder()); one where K is not known
+    // there is decided as without it, as before.
+    const runtime = this.smooth && (one || w !== h || !this.#tabled(own, parentNode, w) && this.smooth.remainder(x, y, w, h) !== null)
     const r = this.smooth && !own.chords.length && !parent.chords.length && !curveLeaf && !runtime ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
     // Clipped (its own chords, its parent's, a curve's; no jump), the
     // smoothness known on its support: accepted on its clipped bound with
     // the remainder (clippedBound() with kc), certified where its pieces' data
     // is exact on quartics (kc); no rule E nor look-ahead veto then.
     const clipped = this.clipSmooth && !smooth && (own.chords.length || curveLeaf || parent.chords.length || runtime) && !own.chords.some(c => c.jump) && !parent.chords.some(c => c.jump)
-    // Unclipped, per partial, its fan's sides split to quarters at most:
+    // Unclipped, at run time (per partial, or a square not in the tables'
+    // model under either K), its fan's sides split to quarters at most:
     // first its fit bound (fitBound()) on the leaf mapped to a unit square
     // (Smoothness.unit(): FIT_SUP and δ_T hold there, docs/proofs/aniso_k/
     // unit_fit.py), the run-time certificate only where that fails. K over
@@ -1695,7 +1807,7 @@ export class SurfaceBuilder {
     const plainRuntime = runtime && !own.chords.length && !parent.chords.length && !curveLeaf && SurfaceBuilder.#quarterFan(own.patches, w, h)
     const ownBox = plainRuntime ? this.#ownBox(own, x, y, w, h) : null, cx = x + w / 2, cy = y + h / 2
     const unit = ownBox && ownBox[0] >= cx - FIT_REACH * w && ownBox[1] >= cy - FIT_REACH * h && ownBox[2] <= cx + FIT_REACH * w && ownBox[3] <= cy + FIT_REACH * h ? this.smooth.unit(x, y, w, h, FIT_REACH) : null
-    const fitR = unit?.kappa ? unit : null
+    const fitR = unit
     let readSpokes = false
     if (smooth) {
       const t = this.smooth.tolerance(this.tau, rate, r)

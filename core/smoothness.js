@@ -40,8 +40,11 @@
 //   S: a surplus row (the prediction's data: the parent's patches against
 //      the leaf's data points); R: the residual points; SP: the spokes;
 //      M: the measured rows (the look-ahead); T: the true error, sup over
-//      the leaf.
-export const SARD_DELTA = Object.freeze({S: .0548, R: .0024, SP: .0038, M: .0038, T: .0038})
+//      the leaf, proved over each piece (docs/proofs/k_clip/sard_t_sup.py;
+//      the table's 15 points per piece gave .0038, a sample). They hold for
+//      squares whose data is the table's layout (surface_builder.js
+//      #tabled()).
+export const SARD_DELTA = Object.freeze({S: .0548, R: .0024, SP: .0038, M: .0038, T: .0043})
 // The margins the tests apply (surface_builder.js: PRED_MARGIN times the
 // rate on the surplus rows, SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on
 // measured rows; the residual's is 1).

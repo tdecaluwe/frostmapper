@@ -586,11 +586,27 @@ parents, the cheap set, the 24 points).
   the field that is exact on quartics. Writing f = T4 + R about the leaf's centre,
   |l_j(R)| ≤ δ_j·r (Sard's kernel theorem, 5.9), with
   `SARD_DELTA` = δ_S .0548 (a surplus row), δ_R .0024 (residual), δ_SP .0038 (spokes), δ_M .0038
-  (measured rows) and δ_T .0038 (the true error's remainder). They are taken at the leaf's centre,
+  (measured rows) and δ_T .0043 (the true error's remainder). They are taken at the leaf's centre,
   the less of the two expansion orders (`docs/proofs/k_clip/sard_fixed.py`). T4 is one quartic
   for all the leaf's functionals, so a bound about another centre is of another remainder.
   The first tables took the least over three centres per functional (R .0021, the others
-  .0031), which mixed remainders.
+  .0031), which mixed remainders. δ_S, δ_R, δ_SP and δ_M are maxima over the finite sets of
+  rows the tests read. δ_T is a sup over each piece. It was the largest at 15 points per piece
+  (.0038), a sample: the bound is larger between them (.00415 at finer points on o1's plain
+  fan). It is now proved by branch and bound (`docs/proofs/k_clip/sard_t_sup.py`: Sard's bound
+  at a part's corners plus a Lipschitz bound of the error across it), per stencil: c0 .0023,
+  c1 and c2 .0018, one-sided .0043 (MODEL_T; δ_T the largest).
+- **The tables' model, checked per leaf** (`#tabled()`). The tables are for one data layout:
+  every vertex of the leaf's fan and of its parent's estimated by one stencil, the same at every
+  vertex, at SPACING times its own cell's side (`sard_fixed.py`). The builder makes others: a
+  vertex shared with a finer cell is estimated at the finer spacing, near the domain's end the
+  stencils are one-sided, a stencil may be halved or replaced by a forward difference. On those
+  the tables' derivation (the Sard bound of the whole functional) gives up to 2.15 times δ_T on
+  squares (`unit_fit.py` (b)), so they do not bound them. A square is decided by the tables only
+  where its data is the model (about 4 % of steepdiag's squares; a vertex estimated for a finer
+  cell is the usual exception). Every other square with K known on the tables' box is decided
+  at run time, as a stretched leaf: the fit bound with the run-time tail, then the clipped
+  certificate (below). A square where K is not known there is decided without it, as before.
 - **The leaf's tolerance.** τ_L = τ − (D + δ_T)·r, D = max(1.8·rate·δ_S, δ_R, 1.25·δ_SP, 5.3·δ_M),
   each margin being the one its test applies (PRED_MARGIN at the leaf's rate, residual 1,
   SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on measured rows; a rate not compared counts as 1).
@@ -679,11 +695,22 @@ parents, the cheap set, the 24 points).
     stencils are exact on quartics, so the fan's error on each quartic u^(4−q)v^q is within
     FIT_SUP[q] as on a square, and the fit's coefficients are within β_q·r of the Taylor
     quartic's, Taylor's term per partial Σ_a C(5, a)·|u|^a·|v|^(5−a)·κ̃_(a,5−a)/120. The
-    remainder's share of the true error is not tabled here: it is bounded at run time, per
-    piece, as the clipped certificate bounds a part (`#partSard()`: Taylor's term at the
-    piece's corners plus the cardinal patches' Bernstein coefficients times each datum's
-    weighted Sard bound), its own pieces only, no parent, no LP (`#fitTail()`, computed only
-    where the rest of the bound passes). An unclipped stretched leaf whose fan's sides are
+    remainder's share of the true error is bounded at run time (`#fitTail()`, computed only
+    where the rest of the bound passes), the less of two bounds, its own pieces only:
+    - per piece as the clipped certificate bounds a part (`#partSard()`: Taylor's term at the
+      piece's corners plus the cardinal patches' Bernstein coefficients times each datum's
+      weighted Sard bound);
+    - against a model (`#tailOf()`): the same fan with one stencil at every vertex at SPACING
+      times the sides (c0, c1, c2, or one-sided in any of the 4 orientations), its nodes inside
+      the extent. At q the error's remainder share is R(q) − Σ_j card_j(q)·d_j(R) =
+      [R(q) − Σ_j card_j(q)·m_j(R)] + Σ_j card_j(q)·(m_j − d_j)(R), m_j the model's datum. The
+      first is the model's, within MODEL_T·r (proved, `sard_t_sup.py`; on the unit square the
+      model is the tables'). Each m_j − d_j is exact on quartics and small (both estimate the
+      same derivative): within its weighted Sard bound, weighted by card_j's Bernstein
+      coefficients on the piece. This is about as tight as the table where the data is close
+      to the model, which `#partSard()` is not: its Taylor term alone reaches 1/120 per K·L⁵
+      at a corner.
+    A run-time leaf (stretched, or a square not in the tables' model) whose fan's sides are
     split to quarters at most, its own data exact on quartics, is accepted on that bound
     (`fitBound()` with r, the weights and the tail), K over the box within 3/2 sides of its
     centre per axis: everything the fit reads (FIT_POINTS, its vertices' stencil nodes) and
@@ -696,15 +723,18 @@ parents, the cheap set, the 24 points).
       times finer), five profiles: within the run-time tail;
     - (c) end to end on random quintics with exact K_ab, all FIT_POINTS known or a random 15
       or more;
-    - (d) the JS against the port.
-  - **δ_T assumes alike stencils.** (b) also measures the tabled δ_T·r: it holds where every
-    vertex's stencils are central (at most 0.64 of it, at any spacings) and where they are
-    all one kind at one spacing (`sard_fixed.py`'s model), not where one-sided stencils mix
-    spacings (up to 2.15 times it). A square leaf at the domain's end with a finer neighbour
-    can be such; its tabled acceptance is not changed here.
-  - **Run time, where the fit fails.** A leaf that is not a square, or a one-axis child, the fit
-    not passing, is decided as a clipped leaf under K (above): its rows and parts take the
-    weighted run-time bounds, with the box's own κ. The run-time bound assumes no square: each kernel runs on its own nodes, so
+    - (d) the JS against the port;
+    - (e) the models: their whole functionals by quadrature within MODEL_T·r on the rectangle,
+      each datum less the model's within its weighted Sard bound.
+  - **δ_T assumes alike stencils.** (b) also measures the tabled δ_T·r on the builder's
+    layouts: it holds where every vertex's stencils are central (at most 0.64 of it, at any
+    spacings) and where they are all one kind at one spacing (`sard_fixed.py`'s model), not
+    where one-sided stencils mix spacings (up to 2.15 times it on squares, 3.6 at aspect 1/4).
+    Hence `#tabled()` (above) and the model tail.
+  - **Run time, where the fit fails.** A leaf that is not a square, or a one-axis child, or a
+    square not in the tables' model, the fit not passing, is decided as a clipped leaf under K
+    (above): its rows and parts take the weighted run-time bounds, with the box's own κ. The
+    run-time bound assumes no square: each kernel runs on its own nodes, so
     a w × h leaf's terms carry w⁵, h⁵ and w^i·h^(5−i) from the geometry itself (`stretched.py`:
     aspects 1 to 1024, 1.000 to 1.007 times the quadrature, true error at most 0.85 of the
     bound). SARD_DELTA would hold only with the long side (`stretched.py` (c): the short side
@@ -1622,7 +1652,8 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | field test | mixed, 16 × curvature ≤ τ/1.8; chain 16, then 4 | A | Untrusted rate: 1-D up to a linear term; ×16 from the quarters' step h/8 to h/2. |
 | maxNodes | 2^26 | R | CapacityError discards the build. |
 | STRIDE, RECORD, PLAIN, WHOLE | 16, 13, 29, 255 | S | Record and format layout. |
-| SARD_DELTA (`smoothness.js`) | S .0548, R .0024, SP .0038, M .0038, T .0038 | C | Sard kernel L¹ norms per unit side at the leaf's centre, the less of both orders, worst over 171 configurations × c0–c2 and the one-sided o1, o2, rounded up (`docs/proofs/smooth/sard.py`, `docs/proofs/k_clip/sard_fixed.py`, `sard_fixed.out`). |
+| SARD_DELTA (`smoothness.js`) | S .0548, R .0024, SP .0038, M .0038, T .0043 | C | Sard kernel L¹ norms per unit side at the leaf's centre, the less of both orders, worst over 171 configurations × c0–c2 and the one-sided o1, o2, rounded up (`docs/proofs/smooth/sard.py`, `docs/proofs/k_clip/sard_fixed.py`, `sard_fixed.out`). T is a sup over each piece, proved by branch and bound (`sard_t_sup.py`, `sard_t_sup.out`): MODEL_T's largest. They hold for squares whose data is their layout (`#tabled()`, 3.13). |
+| MODEL_T (`surface_builder.js`) | c0 .0023, c1 .0018, c2 .0018, one-sided .0043 | C | δ_T per stencil, every vertex alike: proved sups over each piece of the 81 fans, rounded up (`sard_t_sup.py`). The run-time fit's tail against a model (3.13). |
 | UNREAD | 0.233 | C | The unread-spokes path's LP bound (4.1); spokes are read once it is used up. |
 | certified start depth | shallowest d ≥ 2 with τ_L ≥ τ/2 at rate 1 | D | A start cell keeps half the tolerance (3.13). |
 | FIT_POINTS, FIT_TERMS | 33 points, 15 monomials | S | Values cached around a leaf; total degree ≤ 4. |
@@ -2549,6 +2580,34 @@ now take fewer evaluations than in 7.13: steep .003 1,139,732 → 1,042,546.
     on its prediction before. It must now pass its clipped bound, and near a singular point it
     may fail and split down to where K is unknown, certifying nothing: gridsing .01 costs
     1.16× (7.13).
+  - **The remainder tables are for one layout, and δ_T was sampled** (fixed, 3.13). Until
+    then the tables certified every square under K. Two gaps:
+    - They are derived for every vertex estimated by one stencil at its own cell's spacing
+      (`sard_fixed.py`). Vertices shared with finer cells, one-sided stencils near the domain's
+      end and halved stencils give other functionals, whose Sard bounds exceed the tables (δ_T
+      up to 2.15 times on squares, `unit_fit.py` (b)). No field is known to reach the excess:
+      the 1-D extremal fields stay within 0.19 of δ_T.
+    - δ_T, a sup over each piece, was the largest of 15 points per piece. Between them the
+      bound reaches .00415 (o1's plain fan), above .0038.
+    Now a square is decided by the tables only where its data is their layout (`#tabled()`,
+    about 4 % of steepdiag's squares); the others take the run-time path. δ_T and the per-stencil
+    MODEL_T are proved over each piece (`sard_t_sup.py`). The run-time fit's tail uses MODEL_T
+    with a correction for the data's distance from the model (3.13).
+    Still open:
+    - The proof's Lipschitz step bounds the gradient of the error's remainder share from the
+      data's Sard bounds, so a bound needs parts much finer than the sample's: MODEL_T and δ_T
+      are 4 to 6 % above the largest sampled bound (.002215, .001711, .001696, .004144), a
+      little above the sup.
+    - A model has one stencil per axis at every vertex, central in both axes or one-sided in
+      both; a leaf near the domain's end in one axis only uses the one-sided model or none.
+    - A square whose K is unknown on the tables' box (5 sides around it) but known closer is
+      still decided without K, as before, though the run-time path could certify it.
+    - Most squares are not in the tables' layout (a parent's vertex shared with a finer cell
+      is estimated at the finer spacing: 96 % of steepdiag's), so the run-time path's cost
+      falls on nearly every square. Where it accepts little more than the tables did, that is
+      CPU for nothing. Tables derived
+      for the mixed-spacing layouts the builder makes (each vertex's spacing a power of 2 of
+      its cell's) would decide those squares as cheaply as before; not done.
 - **Supplied boundary curves (3.14).**
   - **Fixed: corner slivers on PEIRCE>3857.** Near Peirce's singular points the field read
     null on slivers along the folded edge: `locate()` rejected points whose inverse was 5 m off

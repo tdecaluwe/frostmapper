@@ -1,0 +1,7 @@
+108 classes (c0, c1, c2: 21 each; o1: 45; o2 is o1 turned)
+c0: T at most 0.00230 (proved; the largest sampled bound 0.00222, the target MODEL_T 0.0023), fan [0, 0, 0, 0]
+c1: T at most 0.00180 (proved; the largest sampled bound 0.00171, the target MODEL_T 0.0018), fan [0, 1, 1, 2]
+c2: T at most 0.00180 (proved; the largest sampled bound 0.00170, the target MODEL_T 0.0018), fan [0, 0, 1, 1]
+o1: T at most 0.00428 (proved; the largest sampled bound 0.00414, the target MODEL_T 0.0043), fan [0, 0, 2, 0]
+SARD_DELTA.T ≥ 0.00428
+MODEL_T [0.0023, 0.0018, 0.0018, 0.0043] and SARD_DELTA.T 0.0043 hold them

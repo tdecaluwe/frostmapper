@@ -11,6 +11,20 @@
 # so SARD_DELTA = S .0548, R .0024, SP .0038, M .0038, T .0038 (rounded up;
 # M the larger of MV and MI).
 #   python3 sard_fixed.py c0 c1 c2 o1 o2 > sard_fixed.out
+#
+# What this table missed (fixed with core/surface_builder.js #tabled() and
+# sard_t_sup.py; docs/bezier-surface.md 3.13, 8):
+# - Its model is every vertex estimated by one stencil, the same at every
+#   vertex, at SPACING times its own cell's side. The builder also makes
+#   vertices estimated for a finer cell (a finer neighbour), one-sided
+#   stencils near the domain's end mixed with others, and halved stencils;
+#   on those the Sard bound of the whole functional exceeds the table (T up
+#   to 2.15 times on squares, docs/proofs/aniso_k/unit_fit.py (b)). The
+#   builder now uses the table only on squares whose data is this model.
+# - T is a sup over each piece, but tgrid 4 takes 15 points per piece: a
+#   sample. Between them the bound reaches .00415 (o1, fan (0, 0, 0, 0)).
+#   sard_t_sup.py proves it per stencil; SARD_DELTA.T is now .0043.
+# S, R, SP and M are maxima over finite sets of rows: not sampled.
 import sys, os, itertools, json
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'smooth'))
 from multiprocessing import Pool
