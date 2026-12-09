@@ -190,5 +190,31 @@ for (const [t, s] of [['EPSG:3035', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3857'], ['
   const r = L * h / R, f0 = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) * (1 + r) ** 2 / (L * h)
   assert.ok(Math.abs(trip.bend(0, h, pa, pb) / (L * L * f0 * (1 + r) / (1 - r) ** 3 * (4 + 2 * r) / (R * (1 - r * r))) - 1) < 1e-12, 'Triptychial south edge: R from 45° S')
 }
+// An ill-conditioned area (areaScale's fourth-order refinement): the
+// spherical LAEA about (0, 0) in lon/lat radians, near its antipode, where it
+// compresses radially and stretches around (condition 6e3 at 1°). It is
+// equal-area: ½·log2 cos φ exactly. Second-order differences alone were off
+// by 1.5e-3 at 1°, 6e-6 at 4°. A centre image given is the one used, and a
+// conformal map, whose two directions' errors cancel in the area, keeps its
+// second-order area (z ↦ 1/z, near its pole: 1/|z|⁴).
+{
+  const laea = ([l, p]) => { const k = Math.sqrt(2 / (1 + Math.cos(p) * Math.cos(l))); return [k * Math.cos(p) * Math.sin(l), k * Math.sin(p)] }
+  const inverse = ([x, y]) => { const r2 = x * x + y * y; return [x / r2, -y / r2] }
+  for (const [deg, limit] of [[1, 2e-5], [2, 3e-6], [4, 5e-7], [8, 5e-8]]) {
+    let max = 0
+    for (let i = 0; i < 64; i++) {
+      const a = 2 * Math.PI * (i + .5) / 64, d = deg * Math.PI / 180, p = [Math.PI - d * Math.cos(a), d * Math.sin(a)]
+      max = Math.max(max, Math.abs(DistortionField.areaScale(p, {map: laea, step: 1e-5}) - Math.log2(Math.cos(p[1])) / 2))
+    }
+    assert.ok(max < limit, `LAEA at ${deg}° from its antipode: off by ${max}`)
+  }
+  const p = [3.1, .02], c = laea(p)
+  assert.equal(DistortionField.areaScale(p, {map: laea, step: 1e-5, center: c}), DistortionField.areaScale(p, {map: laea, step: 1e-5}))
+  assert.equal(DistortionField.areaScale(p, {map: q => q === p ? null : laea(q), step: 1e-5, center: c}), DistortionField.areaScale(p, {map: laea, step: 1e-5}))
+  for (let i = 0; i < 200; i++) {
+    const a = 2 * Math.PI * random(), r = 10 ** (2 * random() - 3), q = [r * Math.cos(a), r * Math.sin(a)]
+    assert.ok(Math.abs(DistortionField.areaScale(q, {map: inverse, step: 1e-5}) + 2 * Math.log2(r)) < 1e-7, `1/z at ${q}`)
+  }
+}
 console.log(report.join('\n'))
 console.log('DistortionField agrees with plain differences and ground stencils; its data rebuilds the same field')

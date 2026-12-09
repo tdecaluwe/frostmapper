@@ -164,10 +164,14 @@ for (const [name, exact] of Object.entries(FIELDS)) {
 }
 // at() (the builder's samples) is ill-conditioned near the other
 // projection's singular point, 3035's antipode and 3031's north pole: K is
-// null within the excluded cap, and wherever K is non-null at() is within
-// 1e-6 of the field (less its constant).
-for (const [name, lon, lat, radius] of [['EPSG:3035>EPSG:3857@source', -170, -52, 8], ['EPSG:3031>EPSG:4326@source', 0, 90, 1]]) {
+// null within the cap its error model gives (docs/proofs/stencil/ 4: about
+// 2.9° and 0.125° for the default step), and wherever K is non-null at() is
+// within DistortionField.STENCIL_ACCURACY (1e-6) of the field (less its
+// constant).
+for (const [name, lon, lat, range] of [['EPSG:3035>EPSG:3857@source', -170, -52, [2.8, 3]], ['EPSG:3031>EPSG:4326@source', 0, 90, [.12, .13]]]) {
   const field = make(name, {smoothness: true}), e = field.extent, exact = FIELDS[name], D = Math.PI / 180
+  const {radius} = field.smoothnessCap
+  assert.ok(field.smoothnessCap.lon === lon && field.smoothnessCap.lat === lat && radius > range[0] && radius < range[1], `${name}: cap ${JSON.stringify(field.smoothnessCap)}`)
   const plane = name.includes('3857') ? ([l, p]) => [A * l * D, A * Math.atanh(Math.sin(p * D))] : g => g
   const d = []
   for (let i = 0; i < 400; i++) {
@@ -188,7 +192,7 @@ for (const [name, lon, lat, radius] of [['EPSG:3035>EPSG:3857@source', -170, -52
     const v = field.unclipped(q), b = exact(q)
     if (K === null || v === null || !Number.isFinite(b)) continue
     bounded++
-    assert.ok(Math.abs(v - b - offset) <= 1e-6, `${name}: at() off the field by ${v - b - offset} at ${r / D}° where K = ${K}`)
+    assert.ok(Math.abs(v - b - offset) <= DistortionField.STENCIL_ACCURACY, `${name}: at() off the field by ${v - b - offset} at ${r / D}° where K = ${K}`)
   }
   assert.ok(nulled > 100 && bounded > 100, `${name}: ${nulled} nulled, ${bounded} bounded`)
 }
