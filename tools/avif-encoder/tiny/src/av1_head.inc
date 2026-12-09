@@ -10,10 +10,14 @@
 #endif
 #ifdef TINY_CPP_TUNING
 #include "speed_policy.hpp"
+#include "block_work.hpp"
+#define TINY_CPP_FEEDBACK
+#include "luma_trial_quota.hpp"
+#include "work_feedback.hpp"
 #endif
-// Work counters (TINY_STATS builds only; WK() compiles to nothing in the shipped modules): calls / pixels / operations of the
-// hot kernels, summed over the frames of one encode (colour + alpha). A deterministic, load-independent measure of how much
-// work an encode did; bench/logcost.py fits native instruction counts (callgrind Ir) to them (bench/cost_model.json).
+// Count calls, samples and coding operations in the hot kernels. The stats build
+// exposes the complete set. The C++ encoder keeps the counters it needs for
+// deterministic search budgeting without consulting a clock.
 //   frames: frames coded; leaf / leaf_px: eval_leaf calls and n*n; ll_px: lossless leaves (eval_ll) n*n;
 //   pred / pred_px / pred_dir_px: predict_e calls, n*n, n*n of directional modes; edge_px: dir_edge filter / upsample samples;
 //   cp / cp_px: code_plane calls and n*n; tx_px: quantise n*n per transform type tried; fdct_lee: Lee DCT n*n*log2(n);
@@ -25,12 +29,38 @@
 #ifdef TINY_STATS
 #define WK_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) X(tx_px) \
   X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(pal_map_px) \
-  X(txb_cost) X(txb_coef) X(rc_sym) X(br)
+  X(txb_cost) X(txb_coef) X(rc_sym) X(br) X(cp4)
 #define X(n) WK_##n,
 enum { WK_FIELDS WK_N };
 #undef X
 static uint64_t tiny_wk[WK_N];
 #define WK(f, v) (tiny_wk[WK_##f] += (uint64_t)(v))
+#elif defined(TINY_CPP_FEEDBACK)
+enum class WorkCounter { Off, Samples, Coding, LeafSetup, Transform, TinyTransform };
+static constexpr WorkCounter wk_leaf = WorkCounter::LeafSetup;
+static constexpr WorkCounter wk_cp = WorkCounter::Transform;
+static constexpr WorkCounter wk_cp4 = WorkCounter::TinyTransform;
+#define WK_SAMPLE_FIELDS X(pred_px) X(edge_px) X(tx_px) X(fdct_lee) X(fmm_ops) \
+  X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px)
+#define WK_CODING_FIELDS X(rdoq_coef) X(pal_map_px) X(txb_coef) X(rc_sym) X(br)
+#define WK_IGNORED_FIELDS X(frames) X(leaf_px) X(ll_px) X(pred) X(pred_dir_px) X(cp_px) X(txb_cost)
+#define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Samples;
+WK_SAMPLE_FIELDS
+#undef X
+#define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Coding;
+WK_CODING_FIELDS
+#undef X
+#define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Off;
+WK_IGNORED_FIELDS
+#undef X
+static uint64_t sample_work, coding_work;
+static uint32_t prefix_rdoq_work;
+static uint32_t transform_calls, tiny_transform_calls;
+#define WK(f, v) ((void)(wk_##f == WorkCounter::Samples ? sample_work += (uint64_t)(v) : \
+                         wk_##f == WorkCounter::Coding ? coding_work += (uint64_t)(v) : \
+                         wk_##f == WorkCounter::LeafSetup ? sample_work += 768 * (uint64_t)(v) : \
+                         wk_##f == WorkCounter::Transform ? transform_calls += (uint32_t)(v) : \
+                         wk_##f == WorkCounter::TinyTransform ? tiny_transform_calls += (uint32_t)(v) : 0))
 #else
 #define WK(f, v) ((void)0)
 #endif
@@ -98,7 +128,7 @@ static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   static const cdf_t half[3] = {16384, 0, 0};
   rc_sym(r, bit, half, 2);
 }
-static size_t rc_done(rc_t *r, uint8_t **out) {
+static void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
   uint32_t e = ((l + m) & ~m) | (m + 1);
   int c = r->cnt, s = c + 10;
@@ -106,11 +136,15 @@ static size_t rc_done(rc_t *r, uint8_t **out) {
     uint32_t n = ((uint32_t)1 << (c + 16)) - 1;
     do { rc_out(r, e >> (c + 16)); e &= n; s -= 8; c -= 8; n >>= 8; } while (s > 0);
   }
-  uint8_t *o = (uint8_t *)malloc(r->n + 1);
+}
+
+static void rc_copy(const rc_t *r, uint8_t *out) {
   unsigned carry = 0;
-  for (size_t i = r->n; i-- > 0;) { carry += r->pre[i]; o[i] = (uint8_t)carry; carry >>= 8; }
-  *out = o;
-  return r->n;
+  for (size_t i = r->n; i-- > 0;) {
+    carry += r->pre[i];
+    out[i] = (uint8_t)carry;
+    carry >>= 8;
+  }
 }
 
 static void adapt(cdf_t *cdf, int val, int nsyms) {
@@ -124,10 +158,13 @@ static void adapt(cdf_t *cdf, int val, int nsyms) {
 static void put(rc_t *r, cdf_t *cdf, int val, int nsyms) { rc_sym(r, val, cdf, nsyms); adapt(cdf, val, nsyms); }
 
 // ---------------------------------------------------------------- frame
-static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
+static void obu_header(bytes_t *out, int type, size_t size) {
   bput(out, type << 3 | 2);
-  size_t v = n;
-  do { int b = v & 0x7f; v >>= 7; bput(out, b | (v ? 0x80 : 0)); } while (v);
+  do { int b = size & 0x7f; size >>= 7; bput(out, b | (size ? 0x80 : 0)); } while (size);
+}
+
+static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
+  obu_header(out, type, n);
   for (size_t i = 0; i < n; i++) bput(out, p[i]);
 }
 
@@ -153,7 +190,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -164,14 +201,18 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 1, 1); bits(b, 0, 1); bits(b, 0, 1);  // uniform tiles, no col / row split
   bits(b, f->qidx, 8);
   bits(b, 0, 1);                       // DeltaQYDc
-  if (!mono) { bits(b, 0, 1); bits(b, 0, 1); }   // DeltaQUDc, DeltaQUAc
+  if (!mono) {
+    bits(b, 0, 1);  // DeltaQUDc
+    bits(b, f->uv_ac_delta != 0, 1);
+    if (f->uv_ac_delta) bits(b, (unsigned)f->uv_ac_delta & 127, 7);
+  }
   bits(b, 0, 1);                       // using_qmatrix
   bits(b, 0, 1);                       // segmentation
   if (f->qidx > 0) bits(b, f->dq, 1);  // delta_q_present
   if (f->qidx > 0 && f->dq) { bits(b, 0, 2); bits(b, 0, 1); }   // delta_q_res 0 (steps of 1), delta_lf_present 0
   if (f->qidx > 0) {                   // not coded-lossless
     bits(b, f->lf0, 6); bits(b, f->lf1, 6);
-    if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf0, 6); bits(b, f->lf0, 6); }
+    if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
     bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
     bits(b, f->cdef_y_pri, 4); bits(b, f->cdef_y_sec, 2);

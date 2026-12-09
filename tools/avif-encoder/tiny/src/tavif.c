@@ -45,37 +45,36 @@ static void patch32(buf *b, size_t at, uint32_t v) {
 
 typedef struct { buf data; int profile, level, tier; } av1_payload;
 
-// Gives fully transparent pixels the colour of the nearest visible pixel in
-// their row (else the nearest filled row), so the hidden area codes almost
-// for free and does not ring into visible edge pixels.
-static void fill_transparent(uint8_t *rgb, const uint8_t *rgba, int w, int h) {
-  int *row_ok = (int *)calloc(h, sizeof *row_ok);
+// Fill hidden pixels from the last visible pixel in their row (or the
+// first one for a leading run), then fill empty rows from the closest row.
+static void fill_transparent(uint8_t *dst, const uint8_t *rgba, int w, int h) {
+  uint8_t row_ok[256] = {0};
+  const size_t row_bytes = 4 * (size_t)w;
   for (int y = 0; y < h; y++) {
-    const uint8_t *s = rgba + 4 * w * y;
-    uint8_t *d = rgb + 3 * w * y;
-    int first = -1;
-    for (int x = 0; x < w; x++) if (s[4 * x + 3]) { first = x; break; }
-    if (first < 0) continue;
+    const uint8_t *src = rgba + row_bytes * y;
+    uint8_t *row = dst + row_bytes * y;
+    int first = 0;
+    while (first < w && !src[4 * first + 3]) ++first;
+    if (first == w) continue;
     row_ok[y] = 1;
-    const uint8_t *last = s + 4 * first;
-    for (int x = 0; x < w; x++) {
-      if (s[4 * x + 3]) last = s + 4 * x;
-      d[3 * x] = last[0]; d[3 * x + 1] = last[1]; d[3 * x + 2] = last[2];
+    const uint8_t *last = src + 4 * first;
+    for (int x = 0; x < w; ++x) {
+      if (src[4 * x + 3]) last = src + 4 * x;
+      memcpy(row + 4 * x, last, 4);
     }
   }
-  int any = 0;
-  for (int y = 0; y < h; y++) any |= row_ok[y];
+  int prev = -1, next = 0;
   for (int y = 0; y < h; y++) {
-    if (row_ok[y]) continue;
-    int src = -1;
-    for (int k = 1; k < h && src < 0; k++) {
-      if (y - k >= 0 && row_ok[y - k]) src = y - k;
-      else if (y + k < h && row_ok[y + k]) src = y + k;
+    if (row_ok[y]) { prev = y; continue; }
+    if (next <= y) {
+      next = y + 1;
+      while (next < h && !row_ok[next]) ++next;
     }
-    if (src >= 0 && any) memcpy(rgb + 3 * w * y, rgb + 3 * w * src, 3 * w);
-    else memset(rgb + 3 * w * y, 255, 3 * w);
+    const int src = prev >= 0 && (next == h || y - prev <= next - y) ? prev : next;
+    uint8_t *row = dst + row_bytes * y;
+    if (src < h) memcpy(row, dst + row_bytes * src, row_bytes);
+    else memset(row, 255, row_bytes);
   }
-  free(row_ok);
 }
 
 static void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
@@ -184,41 +183,83 @@ static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1
 static uint8_t *g_out;
 void tavif_free(void) { free(g_out); g_out = NULL; }
 
+#ifdef TINY_CPP_TUNING
+static int filter_luma(const uint8_t *pixel) {
+  return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2] + 128) >> 8;
+}
+
+static int color_deblock_adjustment(const uint8_t *rgba, int w, int h) {
+  int visible = 0, strong_edges = 0, aligned_edges = 0;
+  for (int y = 1; y < h; y += 4) for (int x = 1; x < w; x += 4) {
+    const uint8_t *pixel = rgba + 4 * (y * w + x);
+    const uint8_t *left = pixel - 4, *top = pixel - 4 * w;
+    if (!pixel[3] || !left[3] || !top[3]) continue;
+    const int light = filter_luma(pixel);
+    const int dx = abs(light - filter_luma(left));
+    const int dy = abs(light - filter_luma(top));
+    strong_edges += dx >= 28 || dy >= 28;
+    aligned_edges += (dx == 0 && dy > 4) || (dy == 0 && dx > 4);
+    ++visible;
+  }
+  if (!visible) return 0;
+
+  // Raise the level on hard edges, and lower it when the edge follows one axis.
+  // All ratios share this denominator. Round the signed level to even.
+  int edge_mix = 100 * strong_edges - 4 * visible;
+  if (edge_mix < 0) edge_mix = 0;
+  if (edge_mix > 26 * visible) edge_mix = 26 * visible;
+  int aligned = 85 * (100 * aligned_edges - 6 * visible);
+  if (aligned < 0) aligned = 0;
+  if (aligned > 700 * visible) aligned = 700 * visible;
+  const int denominator = 2600 * visible;
+  int offset = 3 * denominator + 600 * edge_mix - 17 * aligned;
+  if (offset < 0) offset = 0;
+  const int level = offset / denominator - 6;
+  const int remainder = offset % denominator;
+  return level + (2 * remainder > denominator ||
+                  (2 * remainder == denominator && level % 2 != 0));
+}
+#endif
+
 // RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
 // on the same scale. Returns size, < 0 on error.
 static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                   uint8_t **out, const tiny_settings *settings, const tiny_search *search) {
+                   uint8_t **out, const tiny_settings *settings, const double *speed) {
 #ifndef TINY_CPP_TUNING
-  (void)search;
+  (void)speed;
 #endif
   tavif_free();
   if (w != 256 || h != 256 || !rgba) return -1;
   size_t np = (size_t)w * h;
-  int opaque = 1;
-  for (size_t i = 0; i < np; i++) if (rgba[4 * i + 3] != 255) { opaque = 0; break; }
+  size_t first_alpha = 0;
+  while (first_alpha < np && rgba[4 * first_alpha + 3] == 255) ++first_alpha;
+  const int opaque = first_alpha == np;
   uint8_t *rgba2 = NULL;
-  if (!opaque) {
-    uint8_t *rgb = (uint8_t *)malloc(np * 3);
-    if (!rgb) return -1;
+  for (size_t i = first_alpha; i < np; ++i) {
+    if (rgba[4 * i + 3]) continue;
     rgba2 = (uint8_t *)malloc(np * 4);
-    if (!rgba2) { free(rgb); return -1; }
-    fill_transparent(rgb, rgba, w, h);
-    for (size_t i = 0; i < np; i++) {
-      const uint8_t *s = rgba[4 * i + 3] ? rgba + 4 * i : rgb + 3 * i;
-      memcpy(rgba2 + 4 * i, s, 3);
-      rgba2[4 * i + 3] = 255;
-    }
-    free(rgb);
+    if (!rgba2) return -1;
+    fill_transparent(rgba2, rgba, w, h);
+    break;
   }
   long result = -1;
   int cmono;
   buf f = {0};
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
-  const uint8_t *color_pixels = opaque ? rgba : rgba2;
+  const uint8_t *color_pixels = rgba2 ? rgba2 : rgba;
+#ifdef TINY_CPP_TUNING
+  int color_filter_adjustment = 0;
+  if (speed && *speed > 0.52 && *speed < 1) {
+    if (quality >= 54 && quality <= 66)
+      color_filter_adjustment = color_deblock_adjustment(rgba, w, h);
+    else if (quality >= 76 && quality <= 86 && rgba2)
+      color_filter_adjustment = 3;
+  }
+#endif
   long n =
 #ifdef TINY_CPP_TUNING
-      search ? tiny_encode_rgba_search(color_pixels, quality, &obus, search) :
+      speed ? tiny_encode_rgba_search(color_pixels, quality, &obus, speed, color_filter_adjustment) :
 #endif
       tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
   free(rgba2);
@@ -232,7 +273,7 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
     const int aq = alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality;
     n =
 #ifdef TINY_CPP_TUNING
-        search ? tiny_encode_search(1, aq, &obus, search) :
+        speed ? tiny_encode_search(1, aq, &obus, speed) :
 #endif
         tiny_encode_settings(1, aq, &obus, settings);
     if (n <= 0) goto done;
@@ -260,15 +301,6 @@ long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int 
 
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed) {
-  const tiny_search search{speed, -1, 0};
-  return encode(rgba, w, h, quality, alpha_quality, out, NULL, &search);
-}
-#endif
-
-#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
-long tavif_encode_transition(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                            uint8_t **out, int stage, int share) {
-  const tiny_search search{0, stage, share};
-  return encode(rgba, w, h, quality, alpha_quality, out, NULL, &search);
+  return encode(rgba, w, h, quality, alpha_quality, out, NULL, &speed);
 }
 #endif

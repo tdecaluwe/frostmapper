@@ -9,6 +9,7 @@ if (!wasmPath) throw new Error('Usage: node bench/test_speed_curve.mjs tiny-cpp.
 const module = await WebAssembly.compile(readFileSync(wasmPath))
 const encoder = await createEncoder(module, {variant: 'tiny-cpp'})
 const first = await createEncoder(module, {variant: 'tiny-cpp'})
+assert.equal(encoder.exports.fm_encode, undefined, 'C++ WASM must export only its tuned encode entry point')
 const fixtures = [
   (x, y) => [x, (x + y) % 256, y, 255],
   (x, y) => [(x + y + x * y % 11) % 256, (y >> 4) * 15, (x >> 4) * 15, y],
@@ -23,10 +24,11 @@ const before = await first.encodeTile(fixtures[0], lossless)
 for (const rgba of fixtures) {
   for (const quality of [75, 100]) {
     const slow = await encoder.encodeTile(rgba, {quality, speedTune: 0})
-    const best = await encoder.encodeTile(rgba, {quality, effort: 'best'})
-    assert(Buffer.from(slow).equals(best), 'Slow endpoint must match Best')
+    const defaultSpeed = await encoder.encodeTile(rgba, {quality})
+    const s50 = await encoder.encodeTile(rgba, {quality, speedTune: 50 / 99})
+    assert(Buffer.from(s50).equals(defaultSpeed), 'Omitted speedTune must use s50')
     const plateau = await encoder.encodeTile(rgba, {quality, speedTune: 0.5})
-    assert(Buffer.from(plateau).equals(best), 'Fully active search must hold at Best')
+    assert(Buffer.from(plateau).equals(slow), 'Fully active search must hold at Best')
     const mixed = {quality, speedTune: quality === 100 ? 0.995 : 0.9}
     const mid = await encoder.encodeTile(rgba, mixed)
     await encoder.encodeTile(rgba, {quality, speedTune: 1})
@@ -40,4 +42,16 @@ const slightlyFaster = await encoder.encodeTile(fixtures[1], {quality: 75, speed
 assert(!Buffer.from(slightlySlower).equals(slightlyFaster), 'Fractional speed must reach the block selector')
 const after = await encoder.encodeTile(fixtures[0], lossless)
 assert(Buffer.from(before).equals(after), 'Lossless output must be independent of prior frames')
+
+// Exercise arena usage with high-entropy color and alpha payloads.
+const noise = new Uint8Array(4 * 256 * 256)
+let state = 160441
+for (let i = 0; i < noise.length; ++i) {
+  state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+  noise[i] = state >>> 24
+}
+const noisyLossless = await encoder.encodeTile(noise, {quality: 100, speedTune: 1})
+assert(noisyLossless.byteLength > 0, 'Lossless color and alpha must fit in the WASM arena')
+
 await assert.rejects(encoder.encodeTile(fixtures[0], {speedTune: 1.01}), /speedTune/)
+await assert.rejects(encoder.encodeTile(fixtures[0], {effort: 'balanced'}), /speedTune/)

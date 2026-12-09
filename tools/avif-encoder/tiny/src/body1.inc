@@ -7,6 +7,10 @@ enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_
        SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED, UV_CFL = 13 };
 enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
 
+#ifdef TINY_CPP_FEEDBACK
+enum class ChildTransformSearch { Normal, BestMode, PolicyModes };
+#endif
+
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad, uad;   // uad: chroma angle delta (directional uv mode)
   uint8_t pn[2], pc[24];                // palette sizes (Y, UV) and colours (Y[8], U[8], V[8])
@@ -27,8 +31,26 @@ typedef struct {
   const tiny_settings *settings;
 #ifdef TINY_CPP_TUNING
   const tuning::SearchSettings *speed_choices;
+  float cfl_dc_trial_share;
+#ifdef TINY_CPP_FEEDBACK
+  tuning::LumaTrialQuota luma_quota;
+  float split_probe_share;
+  float split_score_margin;
+  float chroma_angle_share;
+  ChildTransformSearch child_transform_search;
+  const tiny_settings *budget_floor;
+  double block_work_deadline;
+  double candidate_work_deadline;
+  bool reserve_candidates;
+  double superblock_work_allowance;
+  unsigned spare_parent_trials;
+  unsigned transform_setup_cost;
+  unsigned tiny_transform_setup_cost;
+  float chroma_rate_increase;
+  bool block_work_limited;
 #endif
-  int qidx, dcq, acq, quality;
+#endif
+  int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
@@ -62,7 +84,13 @@ static tiny_settings base_settings = {
 };
 
 #ifdef TINY_CPP_TUNING
-static void set_effort(tiny_settings *settings, int e);
+void tiny_reset_search(void) {
+  tuning::set_search_defaults(base_settings);
+  tuning::set_partition(base_settings, 0);
+  tuning::set_chroma_palette(base_settings, 0);
+  tuning::set_luma_transform(base_settings, 0);
+  tuning::set_lossless(base_settings, 0);
+}
 
 static int transform_split_enabled(int txs, int photo) {
   return txs == 2 || (txs == 1 && photo) || (txs == 3 && !photo);
@@ -75,11 +103,37 @@ tiny_settings tiny_resolve_settings(const tiny_tune &tune) {
 }
 #endif
 
+#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+static unsigned luma_trial_quota;
+static int block_rate_feedback = 2;
+static tuning::WorkFeedbackMode work_feedback_mode;
+#endif
+#if defined(TINY_CPP_TUNING) && !defined(TINY_STATS)
+static constexpr unsigned luma_trial_quota = 0;
+static constexpr int block_rate_feedback = 2;
+static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
+#endif
+
 void tiny_param(const char *name, double v) {
+#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+  if (!strcmp(name, "work_feedback")) {
+    using tuning::WorkFeedbackMode;
+    work_feedback_mode = v == 2 ? WorkFeedbackMode::TileBudget :
+                         v > 0 ? WorkFeedbackMode::Relative : WorkFeedbackMode::Off;
+    return;
+  }
+  if (!strcmp(name, "luma_trial_quota")) {
+    const auto max = tuning::LumaTrialQuota::maximum;
+    luma_trial_quota = !(v > 0) ? 0 : v >= max ? max : unsigned(v);
+    return;
+  }
+#endif
+#ifndef TINY_CPP_TUNING
   if (!strcmp(name, "effort")) {
     tiny_effort((int)v);
     return;
   }
+#endif
 #define TINY_SET_Core(type, key) if (!strcmp(name, #key)) { base_settings.key = (type)v; return; }
 #define TINY_SET_Legacy TINY_SET_Core
 #ifdef TINY_STATS

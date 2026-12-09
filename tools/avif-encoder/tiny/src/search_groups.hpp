@@ -67,6 +67,20 @@ inline void set_lossless(tiny_settings &settings, unsigned level) {
 
 #undef APPLY_LEVEL
 
+inline void set_search_defaults(tiny_settings &settings) {
+  settings.rq = 0.8f;
+  settings.qr = 0.55f;
+  settings.rqe = 8;
+  settings.rqz = 2;
+  settings.pf = 0;
+  settings.pnu = 16;
+  settings.pnl = 0;
+  settings.a32 = 0;
+  settings.rpq = 2.0f;
+  settings.fi = 1;
+  settings.linear_work = 0;
+}
+
 constexpr bool owns_search_knob(Knob knob) {
   switch (knob) {
 #define OWNED_KNOB(key, ...) case Knob::key:

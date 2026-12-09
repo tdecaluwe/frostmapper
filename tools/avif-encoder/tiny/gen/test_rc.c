@@ -24,7 +24,11 @@ int main(void) {
       val[i] = rand() % nsyms[i];
       rc_sym(&rc, val[i], cdfs[i], nsyms[i]);
     }
-    uint8_t *out; size_t n = rc_done(&rc, &out);
+    rc_finish(&rc);
+    const size_t n = rc.n;
+    uint8_t *out = malloc(n);
+    if (!out) return 1;
+    rc_copy(&rc, out);
     od_ec_dec dec; od_ec_dec_init(&dec, out, (uint32_t)n);
     for (int i = 0; i < N; i++) {
       int s = od_ec_decode_cdf_q15(&dec, cdfs[i], nsyms[i]);

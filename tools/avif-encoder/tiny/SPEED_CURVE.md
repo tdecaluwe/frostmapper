@@ -27,8 +27,8 @@ work at one common reference workload. The resolver needs the relative
 returns, so multiplying every return by the same positive constant gives
 the same allocation. Return values must be finite, nonnegative and
 nonincreasing. Supply several `Work` samples for a piecewise-linear work
-estimate. The optional `content` argument in the bid expression lets an
-author choose rates or costs by content class.
+estimate. A bid can use the compile-time `lossless` flag to price a
+proposal differently for the two encoding modes.
 
 Use one proposal for coupled settings. The tune expression can combine
 several binds with `+`, and the marginal return and work estimates apply to
@@ -65,6 +65,119 @@ keeps the number of settings combinations linear in the number of proposals.
 Block decisions remain discrete, so nearby budgets can produce identical
 output on a finite tile.
 
+## Place work within a frame
+
+The experimental [block work bias](src/block_work.hpp) is disabled by
+default. Set its weights to `{2, 1}` and rebuild to reproduce the edge trial.
+It scores luma and chroma edges from
+gradients sampled inside each block. For a deterministic subset of horizontal
+pairs of equally sized blocks, the higher-scoring block receives the more
+expensive search assignment. The pair keeps its original two assignments.
+The luma and chroma weights control how the encoder ranks the blocks.
+
+The bias applies when a lossy colour frame mixes search levels. The tile's
+modeled budget and each visited pair's mix of search levels stay fixed.
+The feature probes take a little work, and different partition decisions can
+change which pairs are visited, so operation counts and runtime can move.
+
+### Experimental luma trial quota
+
+In a C++ stats build, pass `luma_trial_quota=N` through `fm_config` to let
+the luma search try one additional, previously untested mode on eligible
+lossy colour blocks. A 4×4 trial costs one unit, an 8×8 trial costs four,
+and larger trials are charged by area. The 64×64 prediction-only path
+does not use this quota. The default is zero.
+
+Each superblock releases a share of the quota, and unused work carries
+forward. The next superblock relaxes the SAD-gap threshold after an
+underspend and tightens it after spending the available work. Near-exact
+predictions are skipped. The threshold uses the cheapest prediction and
+the best mode still untested, scaled by block area and quantizer. The
+`luma_quota_spent` and `luma_quota_trials` stats include extra trials on
+blocks the partition search later discards. The quota adds work above the
+selected `speedTune` for this experiment.
+
+### Shared tile work budget
+
+The C++ encoder applies a shared tile budget on lossy color frames in
+the active part of the public speed curve. The encoder counts work in
+partition, chroma, palette, luma and transform search, including trials
+in branches it discards. It compares accumulated work with the scheduled
+budget and adjusts discretionary search for the next superblock. Within
+a superblock, the budget can curtail search before starting the next
+block. All superblocks can search from the start. The target uses
+operation counts across tiles, so wall time can also vary with the work
+required for reconstruction, entropy coding and lossless alpha.
+
+The tile budget weights a coding operation eight times as heavily as a
+sample visit. It uses the same weights for its reference and measured
+work. The speed curve's search allocation uses its own work estimates.
+
+Before search begins, the tile budget uses the existing ramp prepass's
+8×8 luma ranges to distribute discretionary work across superblocks.
+Each cell's range is capped in quantizer-scaled units. The shares sum
+to the same tile budget, and actual work still updates the remaining
+allocation as the encode proceeds.
+
+Mixed search policies can still compare chroma-from-luma when DC
+quantizes both chroma residuals to zero. This keeps a useful prediction
+available for gentle color gradients. The comparison is available through
+q44 and fades out by q60. Saturated endpoint policies keep their original
+choices.
+
+When the tile feedback tightens search, it also reduces the fraction of
+luma palette blocks screened down to one candidate. Full rate–distortion
+comparisons of the existing palette sizes can recover compression on
+tiles whose other search was curtailed. These comparisons count against
+the same work budget.
+
+At higher search effort, the tile budget also spends more of its work on
+coefficient rate–distortion search. The change fades in from q20 to q40
+and from about s15 to s23. At full strength the frame keeps the
+split-transform signalling selected by the requested speed policy unless
+the lower-quality probe needs to enable it.
+
+At lower quality the budget also gives certain 8×8 blocks a cheaper
+split-transform trial. When ordinary split search was curtailed and the
+unsplit coefficient scan reaches position 12, the encoder can try
+splitting with the luma mode it already selected. The trial shares the
+tile budget and uses no tile classification.
+
+The same budget can retain both parts of a partition search when a
+16×16 palette candidate costs at least 0.9 estimated bits per pixel.
+In that case the search compares four 8×8 children with their usual
+split-transform candidates available. The lower-quality coefficient
+search uses a gentler rate weight to preserve decoded quality.
+
+For costly unsplit 16×16 blocks near the learned split cutoff, the tile
+budget also checks the four 8×8 children with one split-transform mode
+available per child. The comparison counts against the same budget. The
+cutoff margin grows from q48 to q80.
+
+At higher quality the budget can screen directional chroma using angle
+deltas −3, 0 and 3 for horizontal and vertical prediction. It also
+tries the selected luma direction when that supplies a distinct
+candidate. The coarser scan fades in from q50 to q60.
+
+From the third superblock, unused budget can buy up to two more luma
+mode trials and one more split-transform trial. At coarse quantizers the
+feedback also measures the setup work for 4×4 transforms. Loose budgets
+can buy up to three more luma trials, with half as many additional
+split-transform trials in expectation. The deterministic block hash
+rounds fractional trial counts. At q54 through q66 the search preserves
+the option of shared chroma prediction in an 8×8 partition and increases
+primary chroma CDEF by one level. The s1 and s100 endpoints and lossless
+frames use their original policies.
+
+At q76 through q86, the share of flat samples and strong edges can raise
+luma deblock and CDEF while reducing chroma deblock and primary chroma
+CDEF. This uses two counts from the existing source scan.
+
+Stats builds default to open-loop search. Set `work_feedback=2` through
+`fm_config` to enable the tile budget, or `work_feedback=1` to try the
+reference-superblock experiment. The stats build collects detailed
+counters, so use the normal C++ build to measure production wall time.
+
 ## Built-in proposals
 
 The original preset differences are split into four proposals. Each keeps
@@ -79,9 +192,10 @@ its own search levels and advances on its own activation:
 
 Lossy frames allocate work across the first three proposals. Lossless frames
 allocate to the last one. Local levels use the original settings where
-applicable. The per-content costs are hand estimates informed by the old
-preset totals. The marginal returns are also estimates. Intermediate speed
-values can select combinations absent from the original ladder.
+applicable. One shared lossy curve uses the former map cost estimates.
+Lossless uses its own work estimates for its distinct search tools. The
+marginal returns are hand estimates. Intermediate speed values can select
+combinations absent from the original ladder.
 
 Edit [search_groups.hpp](src/search_groups.hpp) to change a built-in group's
 settings, [speed_costs.inc](src/speed_costs.inc) to change its operation
@@ -105,5 +219,4 @@ CPP=1 STATS=1 sh tiny/build_wasm.sh /tmp/tiny-speed-stats.wasm
 node bench/calibrate_speed_curve.mjs /tmp/tiny-speed-stats.wasm /path/to/tiles speed 75 /tmp/speed-avifs
 ```
 
-The `stages` benchmark mode measures the original preset transitions for
-comparison. Use `speed` or `all` to measure the current allocation.
+Use `speed` for a sampled sweep or `all` for the full set of public speed settings.

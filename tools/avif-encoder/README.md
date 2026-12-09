@@ -180,7 +180,7 @@ with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
 `{quality: 75, speedTune: 0.9}` to `encodeTile`.
 `speedTune` has a fixed logarithmic budget from 1× Ultra's work at 1 to 100×
 at 0. The encoder holds at full activation once it runs out of search to add.
-The quantizer still uses `quality`. Omit `speedTune` to use an existing effort preset.
+The quantizer uses `quality`. The C++ build defaults to s50 (`speedTune: 50 / 99`). The C build uses `effort`.
 See [the cost model and validation](tiny/SPEED_CURVE.md) for stage definitions,
 hand-supplied costs, and optional benchmarking.
 

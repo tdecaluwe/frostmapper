@@ -1,7 +1,34 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #include "../src/speed_policy.hpp"
+#include "../src/block_work.hpp"
+#include "../src/luma_trial_quota.hpp"
+#include "../src/work_feedback.hpp"
 
 using namespace tuning;
+
+constexpr bool adjusts_work_after_reference() {
+  WorkFeedback feedback(16, 0.8);
+  const double initial = feedback.speed(1);
+  if (feedback.speed(0) != 1 || feedback.speed(9) != 1) return false;
+  feedback.observe(0, 100);
+  auto expensive = feedback;
+  expensive.observe(1, 1000);
+  feedback.observe(1, 100);
+  return expensive.speed(2) > initial && feedback.speed(2) < initial;
+}
+static_assert(adjusts_work_after_reference());
+
+constexpr bool adjusts_against_tile_budget() {
+  TileWorkFeedback feedback(16, 0.8, 1600);
+  const double initial = feedback.speed(0);
+  if (feedback.speed(0, 1.25) >= initial) return false;
+  auto expensive = feedback;
+  expensive.observe(1000);
+  feedback.observe(170);
+  return expensive.speed(1) == 1 && feedback.speed(1) < initial &&
+         feedback.speed(1, 1, 0.25) < feedback.speed(1);
+}
+static_assert(adjusts_against_tile_budget());
 
 constexpr auto samples = Work<2>{{1.0, 3.0}};
 constexpr auto coding = Work<2>{{3.0, 7.0}};
@@ -47,7 +74,6 @@ constexpr auto free_stage = invert_cost(TestState::Base, 1.0,
 static_assert(free_stage(1).low == TestState::Base);
 static_assert(free_stage(0.9999).low == TestState::Expanded);
 static_assert(free_stage(0.9999).share > 0);
-static_assert(transition(0, 128).share == full_activation / 2);
 static_assert(!invert_cost(TestState::Base, 1.0,
                            Stage{TestState::Full, Work<2>{{2.0, 1.0}}}).valid);
 static_assert(!invert_cost(TestState::Base, 0.0, Stage{TestState::Full, extra}).valid);
@@ -76,14 +102,14 @@ static_assert(close(tied(speed_for(160, 100)).shares[1], 0.5));
 static_assert(!allocate_work(100.0, Bid{Work<1>{{100}}, MarginalReturn{1, 2}}).valid);
 static_assert(!allocate_work(100.0, Bid{Work<2>{{100, 10}}, MarginalReturn{3, 1}}).valid);
 
-constexpr auto map_middle = compile_search_allocation<Content::Map>()(0.82);
-static_assert(map_middle.shares[unsigned(SearchTune::Partition)] > 0);
-static_assert(map_middle.shares[unsigned(SearchTune::ChromaPalette)] >
-              map_middle.shares[unsigned(SearchTune::Partition)]);
-static_assert(map_middle.shares[unsigned(SearchTune::LumaTransform)] > 0);
-static_assert(map_middle.shares[unsigned(SearchTune::Lossless)] == 0);
+constexpr auto lossy_middle = lossy_search(0.82);
+static_assert(lossy_middle.shares[unsigned(SearchTune::Partition)] > 0);
+static_assert(lossy_middle.shares[unsigned(SearchTune::ChromaPalette)] >
+              lossy_middle.shares[unsigned(SearchTune::Partition)]);
+static_assert(lossy_middle.shares[unsigned(SearchTune::LumaTransform)] > 0);
+static_assert(lossy_middle.shares[unsigned(SearchTune::Lossless)] == 0);
 
-constexpr auto lossless_middle = compile_search_allocation<Content::Lossless>()(0.995);
+constexpr auto lossless_middle = lossless_search(0.995);
 static_assert(lossless_middle.shares[unsigned(SearchTune::Partition)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::ChromaPalette)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::LumaTransform)] == 0);
@@ -99,5 +125,34 @@ static_assert(overlap(0.5).shares[0] == 1 && overlap(0.5).shares[1] == 1);
 constexpr auto extended = allocate_work(1.0, Bid{Work<1>{{100'000'000}}, MarginalReturn{4, 2}});
 static_assert(close(extended(speed_for(50'000'001, 1)).shares[0], 0.5));
 static_assert(extended(speed_for(200'000'000, 1)).shares[0] == 1);
+
+static_assert(place_block_work(80, 20, 9, 2) == 20);
+static_assert(place_block_work(20, 80, 2, 9) == 80);
+static_assert(place_block_work(80, 20, 9, 9) == 80);
+static_assert(place_block_work(20, 80, 9, 9) == 20);
+constexpr uint8_t hard_edge[4][4] = {{0, 255, 255, 255}, {0, 255, 255, 255},
+                                      {0, 255, 255, 255}, {0, 255, 255, 255}};
+static_assert(local_edge_score(hard_edge, 0, 0, 4) == 510);
+
+constexpr bool quota_caps_extra_work() {
+  LumaTrialQuota quota{8};
+  quota.next_superblock(2);
+  if (quota.offer(64, 0, 0, 32)) return false;   // Near-exact prediction.
+  if (quota.offer(64, 400, 800, 32)) return false; // Clear winner.
+  if (!quota.offer(64, 400, 410, 32) || quota.available()) return false;
+  quota.next_superblock(2);
+  if (quota.threshold != 6 || quota.offer(256, 1000, 1000, 32)) return false;
+  if (!quota.offer(64, 400, 410, 32)) return false;
+  return quota.spent == 8 && quota.trials == 2 && !quota.available();
+}
+static_assert(quota_caps_extra_work());
+
+constexpr bool quota_carries_unused_work() {
+  LumaTrialQuota quota{16};
+  quota.next_superblock(2);
+  quota.next_superblock(2);
+  return quota.threshold == 10 && quota.offer(256, 1000, 1000, 32) && quota.spent == 16;
+}
+static_assert(quota_carries_unused_work());
 
 int main() {}

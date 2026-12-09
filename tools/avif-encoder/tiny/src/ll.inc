@@ -1,6 +1,35 @@
 // ================================================================ lossless (alpha) coding
 // libaom's 4x4 Walsh-Hadamard pair (av1_fwht4x4_c / av1_highbd_iwht4x4_16_add_c); levels = coefficient / 4.
+#ifdef __wasm_simd128__
+static inline void wht_butterfly(v128_t *a, v128_t *b, v128_t *c, v128_t *d) {
+  const v128_t sum = wasm_i32x4_add(*a, *b), diff = wasm_i32x4_sub(*d, *c);
+  const v128_t e = wasm_i32x4_shr(wasm_i32x4_sub(sum, diff), 1);
+  const v128_t out_b = wasm_i32x4_sub(e, *b), out_c = wasm_i32x4_sub(e, *c);
+  *a = wasm_i32x4_sub(sum, out_c);
+  *b = out_c;
+  *c = wasm_i32x4_add(diff, out_b);
+  *d = out_b;
+}
+#endif
+
 static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster (stride 4), lev: libaom layout
+#ifdef __wasm_simd128__
+  v128_t a = wasm_v128_load(res), b = wasm_v128_load(res + 4);
+  v128_t c = wasm_v128_load(res + 8), d = wasm_v128_load(res + 12);
+  wht_butterfly(&a, &b, &c, &d);
+
+  const v128_t ab0 = wasm_i32x4_shuffle(a, b, 0, 4, 1, 5);
+  const v128_t ab1 = wasm_i32x4_shuffle(a, b, 2, 6, 3, 7);
+  const v128_t cd0 = wasm_i32x4_shuffle(c, d, 0, 4, 1, 5);
+  const v128_t cd1 = wasm_i32x4_shuffle(c, d, 2, 6, 3, 7);
+  a = wasm_i32x4_shuffle(ab0, cd0, 0, 1, 4, 5);
+  b = wasm_i32x4_shuffle(ab0, cd0, 2, 3, 6, 7);
+  c = wasm_i32x4_shuffle(ab1, cd1, 0, 1, 4, 5);
+  d = wasm_i32x4_shuffle(ab1, cd1, 2, 3, 6, 7);
+  wht_butterfly(&a, &b, &c, &d);
+  wasm_v128_store(lev, wasm_i16x8_narrow_i32x4(a, b));
+  wasm_v128_store(lev + 8, wasm_i16x8_narrow_i32x4(c, d));
+#else
   int out[16];
   for (int i = 0; i < 4; i++) {
     int a = res[0 * 4 + i], b = res[1 * 4 + i], c = res[2 * 4 + i], d = res[3 * 4 + i], e;
@@ -12,6 +41,21 @@ static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster 
     a += b; d -= c; e = (a - d) >> 1; b = e - b; c = e - c; a -= c; d += b;
     lev[4 * 0 + i] = (int16_t)a; lev[4 * 1 + i] = (int16_t)c; lev[4 * 2 + i] = (int16_t)d; lev[4 * 3 + i] = (int16_t)b;
   }
+#endif
+}
+
+// The byte narrowing preserves zero versus nonzero. A mask of the
+// reordered lanes then identifies the last nonzero scan position.
+static inline int wht_eob(const int16_t *levels) {
+#ifdef __wasm_simd128__
+  const v128_t packed = wasm_i8x16_narrow_i16x8(wasm_v128_load(levels), wasm_v128_load(levels + 8));
+  const v128_t ordered = wasm_i8x16_swizzle(packed, wasm_v128_load(scan4_bytes));
+  const unsigned mask = wasm_i8x16_bitmask(wasm_i8x16_ne(ordered, wasm_i8x16_splat(0)));
+  return mask ? 32 - __builtin_clz(mask) : 0;
+#else
+  for (int c = 15; c >= 0; c--) if (levels[scan_tab[0][c]]) return c + 1;
+  return 0;
+#endif
 }
 
 // Filter intra prediction of a 4x4 block (spec 7.11.2.3): two 4x2 patches per row pair, each pixel a 7-tap filter of
@@ -80,7 +124,7 @@ static int ll_uv_pal(int x, int y, int n, blk_t *t, int *exact) {
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { int d = E.src[p][y + r4 * 4 + r][x + c4 * 4 + c] - pred[(r4 * 4 + r) * n + c4 * 4 + c]; res[r * 4 + c] = d; nz |= d; }
         if (!nz) { memset(l, 0, 32); bits += 64; continue; }   // ~ a quarter bit for the all-zero flag
         ex = 0; fwht4(res, l);
-        int eob = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) eob = c + 1;
+        int eob = wht_eob(l);
         sink_t ks2 = {0, 0}; code_txb(&ks2, p, 2, l, eob, TX_DCT, DC_PRED, 10, 0); bits += ks2.cost;
       }
     }
@@ -114,13 +158,13 @@ static int ll_uv4(int x, int y, blk_t *b) {
       uint8_t pred[16]; int res[16]; predict_e(&ed[p - 1], 4, m, 0, pred);
       for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[p][y + r][x + c] - pred[r * 4 + c];
       fwht4(res, lv[p - 1]);
-      int e = 0; for (int c = 0; c < 16; c++) if (lv[p - 1][scan_tab[0][c]]) e = c + 1;
+      int e = wht_eob(lv[p - 1]);
       sink_t k = {0, 0}; code_txb(&k, p, 2, lv[p - 1], e, TX_DCT, m, 7, 0); bits += k.cost; eob[p - 1] = e;
     }
     if (bits < best) { best = bits; bm = m; memcpy(blv, lv, sizeof lv); beob[0] = eob[0]; beob[1] = eob[1]; }
   }
   if (E.settings->llcfl) {   // CfL: chroma = DC + alpha * (luma - mean), exact luma here, so alpha = 1 is a per-pixel subtract-green
-    int ac[16]; cfl_ac(x, y, 4, ac); int al[2], ab[2], ae[2]; int16_t cl[2][16];
+    int16_t ac[16]; cfl_ac(x, y, 4, ac); int al[2], ab[2], ae[2]; int16_t cl[2][16];
     for (int p = 1; p < 3; p++) {
       uint8_t dc[16], pp[16]; int res[16]; predict_e(&ed[p - 1], 4, DC_PRED, 0, dc); ab[p - 1] = 1 << 30; al[p - 1] = 0;
       long sxy = 0, sxx = 0;   // least-squares alpha (1/8 units), then its neighbours and 8 (= luma difference copied)
@@ -130,7 +174,7 @@ static int ll_uv4(int x, int y, blk_t *b) {
         int a = cand[j]; if (a < -16 || a > 16 || (j == 3 && a >= est - 1 && a <= est + 1)) continue;
         cfl_pred(dc, ac, 4, a, pp); int16_t l[16];
         for (int i = 0; i < 16; i++) res[i] = E.src[p][y + i / 4][x + i % 4] - pp[i];
-        fwht4(res, l); int e = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) e = c + 1;
+        fwht4(res, l); int e = wht_eob(l);
         sink_t k = {0, 0}; code_txb(&k, p, 2, l, e, TX_DCT, UV_CFL, 7, 0);
         if (k.cost < ab[p - 1]) { ab[p - 1] = k.cost; al[p - 1] = a; ae[p - 1] = e; memcpy(cl[p - 1], l, 32); }
       }
@@ -175,7 +219,7 @@ static float eval_ll(int x, int y, int lvl) {
       km = mx >= E.settings->lld;
     }
     if (nu < 1 || (nu > 8 && !km)) return 1e30f;
-    static uint8_t best_map[64 * 64], pred[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
+    static uint8_t best_map[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
     for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
@@ -184,18 +228,23 @@ static float eval_ll(int x, int y, int lvl) {
       else m = pal_build(0, k, cols);
       if (!m) continue;
       pal_map_fill(0, x, y, n, cols, m);
-      int sse = 0;   // nonzero: the palette leaves a residual
-      for (int r = 0; r < n && !sse; r++) for (int c = 0; c < n; c++) if (cols[E.pm[0][y + r][x + c]] != E.src[0][y + r][x + c]) { sse = 1; break; }
-      blk_t t = {0}; t.lvl = (uint8_t)lvl; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); t.ymode = DC_PRED; t.skip = sse == 0;
+      // An exact palette contains all source values. Each k-means
+      // candidate has fewer entries than distinct source values.
+      const int has_residual = k != 0;
+      blk_t t = {0}; t.lvl = (uint8_t)lvl; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); t.ymode = DC_PRED; t.skip = !has_residual;
       int mb = mode_bits(x, y, n, &t), bits = 0, lim = bestJ < 1e29f ? (int)(bestJ * 256 / E.lambda) + 1 : 1 << 30;   // stop once worse than the best
-      if (sse && mb < lim) {
-        pal_pred(0, x, y, n, &t, pred);
+      if (has_residual && mb < lim) {
         uint8_t ca[16] = {0}, cl[16] = {0};          // in-block neighbour levels (block edges approximated as 0)
         for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
           int res[16]; int16_t *l = lv + (r4 * u + c4) * 16;
-          for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r4 * 4 + r][x + c4 * 4 + c] - pred[(r4 * 4 + r) * n + c4 * 4 + c];
+          const int px = x + c4 * 4, py = y + r4 * 4;
+          for (int r = 0; r < 4; ++r) {
+            const uint8_t *src = &E.src[0][py + r][px];
+            const uint8_t *map = &E.pm[0][py + r][px];
+            for (int c = 0; c < 4; ++c) res[r * 4 + c] = src[c] - cols[map[c]];
+          }
           fwht4(res, l);
-          int eob = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) eob = c + 1;
+          int eob = wht_eob(l);
           sink_t ks = {0, 0};
           int cul = code_txb(&ks, 0, 2, l, eob, TX_DCT, DC_PRED, txb_skip_ctx4[ca[c4] > 4 ? 4 : ca[c4]][cl[r4] > 4 ? 4 : cl[r4]], 0);
           ca[c4] = cl[r4] = (uint8_t)(cul & 7); bits += ks.cost;
@@ -278,7 +327,7 @@ static float eval_ll(int x, int y, int lvl) {
   }
   for (int i = 0; i < nm; i++) {
     int m = ord[i]; const int16_t *lev = levs[m];
-    int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
+    int eob = wht_eob(lev);
     sink_t k = {0, 0};
     int ym = m < 13 ? m : DC_PRED, fi = m < 13 ? 0 : m - 12;
     code_txb(&k, 0, 2, lev, eob, TX_DCT, ym, 0, 0);

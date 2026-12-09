@@ -1,7 +1,0 @@
-// SPDX-License-Identifier: BSD-2-Clause
-// Original search anchors for the stats comparison path.
-SPEED_BASE(Ultra, 3)
-SPEED_PRESET(ChromaPalette, 3, restore_chroma_palette(settings))
-SPEED_PRESET(Fast, 2, (void)settings)
-SPEED_PRESET(Balanced, 1, (void)settings)
-SPEED_PRESET(Best, 0, (void)settings)

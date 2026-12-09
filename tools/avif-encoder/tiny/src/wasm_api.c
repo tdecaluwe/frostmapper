@@ -21,10 +21,19 @@ void *malloc(size_t n) {
 }
 void free(void *p) { (void)p; }
 void *calloc(size_t a, size_t b) { void *p = malloc(a * b); if (p) { uint8_t *q = p; for (size_t i = 0; i < a * b; i++) q[i] = 0; } return p; }
-void *realloc(void *p, size_t n) {
+// Share one allocation and copy path across the byte writers.
+__attribute__((noinline)) void *realloc(void *p, size_t n) {
   if (!p) return malloc(n);
   hdr_t *h = (hdr_t *)p - 1;
   if (n <= h->size) return p;
+  // An arena allocation at the end can grow without leaving the old
+  // capacity behind. Other live allocations keep their addresses.
+  const size_t offset = (uint8_t *)p - arena;
+  if (offset + h->size == top && n <= ARENA - offset) {
+    h->size = n;
+    top = offset + n;
+    return p;
+  }
   void *q = malloc(n);
   if (q) { uint8_t *d = q; const uint8_t *s = p; for (size_t i = 0; i < h->size; i++) d[i] = s[i]; }
   return q;
@@ -79,7 +88,7 @@ int strcmp(const char *a, const char *b) { while (*a && *a == *b) a++, b++; retu
 #ifdef TINY_STATS
 // Stats / settings build only (bench/LOGGING.md): never in the shipped modules.
 //   fm_config_buf(): 1 KB buffer for "key=value,key=value" tiny_param overrides; fm_config() parses it. The overrides are
-//                    re-applied before every encode, after the tier's tiny_effort (an "effort" key is applied first).
+//                    re-applied before every encode. The C build applies any "effort" override first.
 //                    Settings persist in an instance, so the log runner uses one instance per (build, settings).
 //   fm_stats(): int[2][fm_stats_count()] decision counters of the last encode (colour frame, alpha frame);
 //   fm_stats_names(): their comma-separated names.
@@ -114,8 +123,12 @@ EXPORT int fm_config(void) {          // parses cfg_buf (NUL-terminated); return
   return ncfg;
 }
 static void stats_apply(void) {
+#ifdef TINY_CPP_TUNING
+  for (int i = 0; i < ncfg; i++) tiny_param(cfg[i].k, cfg[i].v);
+#else
   for (int i = 0; i < ncfg; i++) if (!strcmp(cfg[i].k, "effort")) tiny_param(cfg[i].k, cfg[i].v);
   for (int i = 0; i < ncfg; i++) if (strcmp(cfg[i].k, "effort")) tiny_param(cfg[i].k, cfg[i].v);
+#endif
   tiny_stats_reset();
 }
 EXPORT int *fm_stats(void) { return tiny_stats(); }
@@ -131,6 +144,7 @@ static uint8_t *last_out;
 
 EXPORT void *fm_alloc(size_t n) { return n <= sizeof input_buf ? input_buf : 0; }
 EXPORT void fm_dealloc(void *p) { (void)p; }
+#ifndef TINY_CPP_TUNING
 // effort: 0 = best, 1 = balanced, 2 = fast, 3 = ultra (speed settings; same quality scale). < 0 or omitted by the caller = the
 // build's default (TINY_EFFORT / TINY_FAST, else 0), so modules built per tier keep working with old callers.
 #ifdef TINY_FAST
@@ -151,25 +165,17 @@ EXPORT long fm_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_
   encode_begin(effort);
   return tavif_encode(rgba, w, h, quality, alpha_quality, &last_out);   // alpha_quality 100 = lossless alpha
 }
-#ifdef TINY_CPP_TUNING
+#else
 EXPORT long fm_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                            int effort, double speed) {
-  (void)effort;
-  encode_begin(3);
+                            double speed) {
   if (!(speed >= 0 && speed <= 1) || quality < 0 || quality > 100) return -1;
-  return tavif_encode_tuned(rgba, w, h, quality, alpha_quality, &last_out, speed);
-}
+  top = 0;
+  last_out = 0;
+  tiny_reset_search();
+#ifdef TINY_STATS
+  stats_apply();
 #endif
-
-#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
-EXPORT unsigned fm_speed_stage_count(void) { return tiny_speed_stage_count(); }
-EXPORT const char *fm_speed_stage_name(unsigned stage) { return tiny_speed_stage_name(stage); }
-
-EXPORT long fm_encode_transition(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                                 int stage, int share) {
-  encode_begin(3);
-  if ((unsigned)stage >= tiny_speed_stage_count() || share < 0 || share > 256 || quality < 0 || quality > 100) return -1;
-  return tavif_encode_transition(rgba, w, h, quality, alpha_quality, &last_out, stage, share);
+  return tavif_encode_tuned(rgba, w, h, quality, alpha_quality, &last_out, speed);
 }
 #endif
 

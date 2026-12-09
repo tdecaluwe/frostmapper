@@ -113,29 +113,37 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
 // common no-upsampling case keeps plain shifts.
 static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, uint8_t *dst) {
   if (angle < 90) {                     // z1: above row, going right
-    int maxbx = (n + n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
+    const int maxbx = (2 * n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
     for (int r = 0; r < n; r++) {
-      int pos = (r + 1) * dx, base = pos >> fb, sh = ((pos << ua) & 63) >> 1;
-      for (int c = 0; c < n; c++, base += inc) {
-        if (base < maxbx) dst[r * n + c] = (uint8_t)((a[base] * (32 - sh) + a[base + 1] * sh + 16) >> 5);
-        else dst[r * n + c] = (uint8_t)a[maxbx];
-      }
+      const int pos = (r + 1) * dx;
+      const int shift = ((pos << ua) & 63) >> 1;
+      int base = pos >> fb;
+      int count = (maxbx - base + inc - 1) >> ua;
+      count = count < 0 ? 0 : count > n ? n : count;
+      uint8_t *row = dst + r * n;
+      for (int c = 0; c < count; c++, base += inc)
+        row[c] = (uint8_t)((a[base] * (32 - shift) + a[base + 1] * shift + 16) >> 5);
+      if (count < n) memset(row + count, a[maxbx], n - count);
     }
   } else if (angle < 180) {             // z2: both edges
-    int minbx = -(1 << ua), fbx = 6 - ua, fby = 6 - ul;
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-      int posx = (c << 6) - (r + 1) * dx;
-      int base_x = posx >> fbx;
-      int v;
-      if (base_x >= minbx) {
-        int sh = ((posx * (1 << ua)) & 63) >> 1;
-        v = (a[base_x] * (32 - sh) + a[base_x + 1] * sh + 16) >> 5;
-      } else {
-        int posy = (r << 6) - (c + 1) * dy;
-        int base_y = posy >> fby, sh = ((posy * (1 << ul)) & 63) >> 1;
-        v = (l[base_y] * (32 - sh) + l[base_y + 1] * sh + 16) >> 5;
+    const int fbx = 6 - ua, fby = 6 - ul, inc = 1 << ua;
+    for (int r = 0; r < n; r++) {
+      uint8_t *row = dst + r * n;
+      const int edge_distance = (r + 1) * dx;
+      // Above is usable when c * 64 - edge_distance >= -64.
+      int left_count = (edge_distance - 1) >> 6;
+      if (left_count > n) left_count = n;
+      int pos_y = (r << 6) - dy;
+      for (int c = 0; c < left_count; ++c, pos_y -= dy) {
+        const int base = pos_y >> fby;
+        const int shift = ((pos_y * (1 << ul)) & 63) >> 1;
+        row[c] = (uint8_t)((l[base] * (32 - shift) + l[base + 1] * shift + 16) >> 5);
       }
-      dst[r * n + c] = (uint8_t)v;
+      const int pos_x = (left_count << 6) - edge_distance;
+      const int shift = ((pos_x * inc) & 63) >> 1;
+      int base = pos_x >> fbx;
+      for (int c = left_count; c < n; ++c, base += inc)
+        row[c] = (uint8_t)((a[base] * (32 - shift) + a[base + 1] * shift + 16) >> 5);
     }
   } else {                              // z3: left column, going down
     int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;

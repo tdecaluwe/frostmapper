@@ -1,6 +1,9 @@
 
 // ================================================================ coefficient coding
 static uint16_t scan_tab[4][1024];  // default (zig-zag) scan of each square transform size, filled by init_iscan
+#ifdef __wasm_simd128__
+static uint8_t scan4_bytes[16];
+#endif
 static uint16_t iscan_tab[4][1024];
 static uint16_t cp_ix[4][1024];     // per scan index: index into the padded level array, base-context offset, coeff_br context offset
 static int8_t cp_nz[4][1024];
@@ -18,6 +21,9 @@ static void init_iscan(void) {
     }
     for (int p = 0; p < n * n; p++) nzoff_tab[t][p] = off[p / n < 4 ? p / n : 4][p % n < 4 ? p % n : 4];
   }
+#ifdef __wasm_simd128__
+  for (int i = 0; i < 16; i++) scan4_bytes[i] = (uint8_t)scan_tab[0][i];
+#endif
   for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i;
   for (int t = 0; t < 4; t++) {
     int n = 4 << t, S_ = n + 4;

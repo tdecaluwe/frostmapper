@@ -259,6 +259,30 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
 }
 #endif
 
+#ifdef TINY_CPP_FEEDBACK
+static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int cnt[8],
+                                  int m, int plane, float saved_bits) {
+  uint8_t cache[16];
+  const int cached = pal_cache(mi_lvl, ptag_x, ptag_y, plane, cache);
+  WK(pal_build_ops, cached * m);
+  for (int q = 0; q < m && cached; ++q) {
+    if (!cnt[q]) continue;
+    const int original = cen[q][0];
+    int best = original, best_error = 1 << 30;
+    for (int j = 0; j < cached; ++j) {
+      const int next = cache[j], delta = next - original;
+      if (delta < -6 || delta > 6) continue;
+      const int error = delta * (cnt[q] * (next + original) - 2 * sum[q][0]);
+      if (error >= best_error) continue;
+      bool duplicate = false;
+      for (int i = 0; i < m; ++i) duplicate |= i != q && cen[i][0] == next;
+      if (!duplicate) { best = next; best_error = error; }
+    }
+    if (best_error < saved_bits * E.lambda) cen[q][0] = best;
+  }
+}
+#endif
+
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
 static int pal_build(int uv, int k, uint8_t *cols) {
@@ -311,6 +335,11 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 #endif
         int same = 1;
         for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
+#ifdef TINY_CPP_FEEDBACK
+        if ((same || it + 1 == iterations) && E.budget_floor && ptag_n <= 16 &&
+            (E.quality <= 44 || (E.quality >= 54 && E.quality <= 66) || E.quality >= 76))
+          prefer_cached_centers(cen, sum, cnt, m, 0, E.quality <= 44 ? 5.0f : 8.0f);
+#endif
         if (same) break;                             // centres fixed: every further iteration repeats this one
         continue;
       }
@@ -341,6 +370,11 @@ static int pal_build(int uv, int k, uint8_t *cols) {
         int v0 = (sum[q][0] + cnt[q] / 2) / cnt[q], v1 = (sum[q][1] + cnt[q] / 2) / cnt[q];
         same &= v0 == cen[q][0] && v1 == cen[q][1]; cen[q][0] = v0; cen[q][1] = v1;
       }
+#ifdef TINY_CPP_FEEDBACK
+      constexpr int cache_entry_bits = 6;
+      if ((same || it + 1 == iterations) && E.budget_floor && E.quality >= 76 && ptag_n <= 16)
+        prefer_cached_centers(cen, sum, cnt, m, 1, cache_entry_bits);
+#endif
       if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }

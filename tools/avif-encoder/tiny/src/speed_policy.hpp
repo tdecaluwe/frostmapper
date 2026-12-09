@@ -7,44 +7,6 @@
 
 namespace tuning {
 
-enum class Policy : uint8_t {
-#define SPEED_BASE(name, effort) name,
-#define SPEED_PRESET(name, effort, patch) name,
-#include "legacy_search.def"
-#undef SPEED_BASE
-#undef SPEED_PRESET
-  Count
-};
-
-enum class Content : uint8_t { Flat, Sparse, Palette, Map, Relief, Photo, Lossless };
-using Plan = Activation<Policy>;
-
-inline constexpr unsigned speed_stage_count = unsigned(Policy::Count) - 1;
-
-constexpr Plan transition(unsigned index, unsigned share) {
-  return {Policy(index), Policy(index + 1), share * (full_activation / 256)};
-}
-
-#ifdef TINY_STATS
-inline constexpr const char *speed_stage_names[] = {
-#define SPEED_BASE(name, effort)
-#define SPEED_PRESET(name, effort, patch) #name,
-#include "legacy_search.def"
-#undef SPEED_BASE
-#undef SPEED_PRESET
-};
-
-inline void restore_chroma_palette(tiny_settings &settings) {
-  // CfL, DC deferral, directional chroma and the palette search are coupled.
-  settings.uvp = 0;
-  settings.uvd = 1;
-  settings.pscr = 0;
-  settings.ucs = 0;
-  settings.cfr = 1;
-  settings.pit = 5;
-}
-#endif
-
 #include "speed_costs.inc"
 
 constexpr bool block_search_knob(Knob knob) {
@@ -97,16 +59,14 @@ constexpr bool valid_search_tunes() {
 }
 static_assert(valid_search_tunes(), "Use one proposal for coupled or shared block-search knobs");
 
-template<Content content>
+template<bool lossless>
 constexpr auto compile_search_allocation() {
-  constexpr unsigned i = unsigned(content);
-  constexpr bool lossless = content == Content::Lossless;
   // Estimated marginal compression returns in common units. These can be
   // refined independently without imposing a global preset order.
-  return allocate_work(ultra_work[i],
-      Bid{partition_work[i].combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{4.4, 1.1}},
-      Bid{chroma_palette_work[i].combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{4.8, 1.6}},
-      Bid{luma_transform_work[i].combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{3.7, 0.9}},
+  return allocate_work(lossless ? lossless_ultra_work : lossy_ultra_work,
+      Bid{lossless ? Work<3>{} : partition_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{4.4, 1.1}},
+      Bid{lossless ? Work<3>{} : chroma_palette_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{4.8, 1.6}},
+      Bid{lossless ? Work<3>{} : luma_transform_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{3.7, 0.9}},
       Bid{lossless ? lossless_work.combined() : Work<2>{}, lossless ? MarginalReturn{4, 1.2} : MarginalReturn{0, 0}}
 #define SPEED_TUNE(name, bid, ...) , bid
 #include "speed_tunes.def"
@@ -116,45 +76,14 @@ constexpr auto compile_search_allocation() {
 
 using SearchAllocation = Allocation<search_tune_count>;
 
-inline SearchAllocation search_allocation(Content content, double speed) {
-  static constexpr decltype(compile_search_allocation<Content::Map>()) curves[] = {
-      compile_search_allocation<Content::Flat>(), compile_search_allocation<Content::Sparse>(),
-      compile_search_allocation<Content::Palette>(), compile_search_allocation<Content::Map>(),
-      compile_search_allocation<Content::Relief>(), compile_search_allocation<Content::Photo>(),
-      compile_search_allocation<Content::Lossless>(),
-  };
-  static_assert([](const auto &models) {
-    for (const auto &model : models) if (!model.valid) return false;
-    return true;
-  }(curves), "Supply finite nondecreasing work and nonincreasing marginal returns");
-  return curves[unsigned(content)](speed);
-}
+inline constexpr auto lossy_search = compile_search_allocation<false>();
+inline constexpr auto lossless_search = compile_search_allocation<true>();
+static_assert(lossy_search.valid && lossless_search.valid,
+              "Supply finite nondecreasing work and nonincreasing marginal returns");
 
-#ifdef TINY_STATS
-template<class SetEffort>
-void set_policy(tiny_settings &settings, Policy policy, SetEffort set_effort) {
-  int effort = 0;
-  switch (policy) {
-#define SPEED_BASE(name, tier) case Policy::name: effort = tier; break;
-#define SPEED_PRESET(name, tier, patch) case Policy::name: effort = tier; break;
-#include "legacy_search.def"
-#undef SPEED_BASE
-#undef SPEED_PRESET
-    default: break;
-  }
-  set_effort(&settings, effort);
-  settings.linear_work = 0;
-  switch (policy) {
-#define SPEED_BASE(name, effort)
-#define SPEED_PRESET(name, effort, patch) case Policy::name: patch; break;
-#include "legacy_search.def"
-#undef SPEED_BASE
-#undef SPEED_PRESET
-    default: break;
-  }
+inline SearchAllocation search_allocation(bool lossless, double speed) {
+  return (lossless ? lossless_search : lossy_search)(speed);
 }
-
-#endif
 
 struct SearchSettings {
   tiny_settings values[search_tune_count + 1];
@@ -167,11 +96,10 @@ struct SearchSettings {
     return &values[index];
   }
 
-  template<class SetEffort>
-  void prepare(const tiny_settings &base, SetEffort effort, const SearchAllocation &allocation) {
+  void prepare(const tiny_settings &base, const SearchAllocation &allocation) {
     constexpr unsigned levels[] = {
-        partition_work[0].samples.segments, chroma_palette_work[0].samples.segments,
-        luma_transform_work[0].samples.segments, lossless_work.samples.segments,
+        partition_work.samples.segments, chroma_palette_work.samples.segments,
+        luma_transform_work.samples.segments, lossless_work.samples.segments,
     };
     unsigned lower[search_tune_count]{};
     uint32_t thresholds[search_tune_count]{};
@@ -190,8 +118,7 @@ struct SearchSettings {
     }
 
     tiny_settings ultra = base;
-    effort(&ultra, 3);
-    ultra.linear_work = 0;
+    set_search_defaults(ultra);
     for (unsigned i = 0; i <= count; ++i) {
       const uint32_t hash = i == count ? 0 : limits[i];
       auto &settings = values[i] = ultra;
@@ -204,21 +131,6 @@ struct SearchSettings {
         if (level(group)) apply(settings, search_tunes[group - built_in_tune_count + 1]);
     }
   }
-
-#ifdef TINY_STATS
-  // Keep the old transitions measurable for A/B experiments.
-  template<class SetEffort>
-  void prepare_legacy(const tiny_settings &base, SetEffort effort, Plan plan) {
-    values[0] = base;
-    set_policy(values[0], plan.share == full_activation ? plan.high : plan.low, effort);
-    if (plan.share && plan.share < full_activation) {
-      limits[0] = plan.share;
-      count = 1;
-      values[1] = base;
-      set_policy(values[1], plan.high, effort);
-    }
-  }
-#endif
 };
 
 } // namespace tuning

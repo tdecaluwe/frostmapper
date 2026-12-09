@@ -10,10 +10,14 @@
 #endif
 #ifdef TINY_CPP_TUNING
 #include "speed_policy.hpp"
+#include "block_work.hpp"
+#define TINY_CPP_FEEDBACK
+#include "luma_trial_quota.hpp"
+#include "work_feedback.hpp"
 #endif
-// Work counters (TINY_STATS builds only; WK() compiles to nothing in the shipped modules): calls / pixels / operations of the
-// hot kernels, summed over the frames of one encode (colour + alpha). A deterministic, load-independent measure of how much
-// work an encode did; bench/logcost.py fits native instruction counts (callgrind Ir) to them (bench/cost_model.json).
+// Count calls, samples and coding operations in the hot kernels. The stats build
+// exposes the complete set. The C++ encoder keeps the counters it needs for
+// deterministic search budgeting without consulting a clock.
 //   frames: frames coded; leaf / leaf_px: eval_leaf calls and n*n; ll_px: lossless leaves (eval_ll) n*n;
 //   pred / pred_px / pred_dir_px: predict_e calls, n*n, n*n of directional modes; edge_px: dir_edge filter / upsample samples;
 //   cp / cp_px: code_plane calls and n*n; tx_px: quantise n*n per transform type tried; fdct_lee: Lee DCT n*n*log2(n);
@@ -25,12 +29,38 @@
 #ifdef TINY_STATS
 #define WK_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) X(tx_px) \
   X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(pal_map_px) \
-  X(txb_cost) X(txb_coef) X(rc_sym) X(br)
+  X(txb_cost) X(txb_coef) X(rc_sym) X(br) X(cp4)
 #define X(n) WK_##n,
 enum { WK_FIELDS WK_N };
 #undef X
 static uint64_t tiny_wk[WK_N];
 #define WK(f, v) (tiny_wk[WK_##f] += (uint64_t)(v))
+#elif defined(TINY_CPP_FEEDBACK)
+enum class WorkCounter { Off, Samples, Coding, LeafSetup, Transform, TinyTransform };
+static constexpr WorkCounter wk_leaf = WorkCounter::LeafSetup;
+static constexpr WorkCounter wk_cp = WorkCounter::Transform;
+static constexpr WorkCounter wk_cp4 = WorkCounter::TinyTransform;
+#define WK_SAMPLE_FIELDS X(pred_px) X(edge_px) X(tx_px) X(fdct_lee) X(fmm_ops) \
+  X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px)
+#define WK_CODING_FIELDS X(rdoq_coef) X(pal_map_px) X(txb_coef) X(rc_sym) X(br)
+#define WK_IGNORED_FIELDS X(frames) X(leaf_px) X(ll_px) X(pred) X(pred_dir_px) X(cp_px) X(txb_cost)
+#define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Samples;
+WK_SAMPLE_FIELDS
+#undef X
+#define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Coding;
+WK_CODING_FIELDS
+#undef X
+#define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Off;
+WK_IGNORED_FIELDS
+#undef X
+static uint64_t sample_work, coding_work;
+static uint32_t prefix_rdoq_work;
+static uint32_t transform_calls, tiny_transform_calls;
+#define WK(f, v) ((void)(wk_##f == WorkCounter::Samples ? sample_work += (uint64_t)(v) : \
+                         wk_##f == WorkCounter::Coding ? coding_work += (uint64_t)(v) : \
+                         wk_##f == WorkCounter::LeafSetup ? sample_work += 768 * (uint64_t)(v) : \
+                         wk_##f == WorkCounter::Transform ? transform_calls += (uint32_t)(v) : \
+                         wk_##f == WorkCounter::TinyTransform ? tiny_transform_calls += (uint32_t)(v) : 0))
 #else
 #define WK(f, v) ((void)0)
 #endif
@@ -98,7 +128,7 @@ static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   static const cdf_t half[3] = {16384, 0, 0};
   rc_sym(r, bit, half, 2);
 }
-static size_t rc_done(rc_t *r, uint8_t **out) {
+static void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
   uint32_t e = ((l + m) & ~m) | (m + 1);
   int c = r->cnt, s = c + 10;
@@ -106,11 +136,15 @@ static size_t rc_done(rc_t *r, uint8_t **out) {
     uint32_t n = ((uint32_t)1 << (c + 16)) - 1;
     do { rc_out(r, e >> (c + 16)); e &= n; s -= 8; c -= 8; n >>= 8; } while (s > 0);
   }
-  uint8_t *o = (uint8_t *)malloc(r->n + 1);
+}
+
+static void rc_copy(const rc_t *r, uint8_t *out) {
   unsigned carry = 0;
-  for (size_t i = r->n; i-- > 0;) { carry += r->pre[i]; o[i] = (uint8_t)carry; carry >>= 8; }
-  *out = o;
-  return r->n;
+  for (size_t i = r->n; i-- > 0;) {
+    carry += r->pre[i];
+    out[i] = (uint8_t)carry;
+    carry >>= 8;
+  }
 }
 
 static void adapt(cdf_t *cdf, int val, int nsyms) {
@@ -124,10 +158,13 @@ static void adapt(cdf_t *cdf, int val, int nsyms) {
 static void put(rc_t *r, cdf_t *cdf, int val, int nsyms) { rc_sym(r, val, cdf, nsyms); adapt(cdf, val, nsyms); }
 
 // ---------------------------------------------------------------- frame
-static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
+static void obu_header(bytes_t *out, int type, size_t size) {
   bput(out, type << 3 | 2);
-  size_t v = n;
-  do { int b = v & 0x7f; v >>= 7; bput(out, b | (v ? 0x80 : 0)); } while (v);
+  do { int b = size & 0x7f; size >>= 7; bput(out, b | (size ? 0x80 : 0)); } while (size);
+}
+
+static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
+  obu_header(out, type, n);
   for (size_t i = 0; i < n; i++) bput(out, p[i]);
 }
 
@@ -153,7 +190,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -164,14 +201,18 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 1, 1); bits(b, 0, 1); bits(b, 0, 1);  // uniform tiles, no col / row split
   bits(b, f->qidx, 8);
   bits(b, 0, 1);                       // DeltaQYDc
-  if (!mono) { bits(b, 0, 1); bits(b, 0, 1); }   // DeltaQUDc, DeltaQUAc
+  if (!mono) {
+    bits(b, 0, 1);  // DeltaQUDc
+    bits(b, f->uv_ac_delta != 0, 1);
+    if (f->uv_ac_delta) bits(b, (unsigned)f->uv_ac_delta & 127, 7);
+  }
   bits(b, 0, 1);                       // using_qmatrix
   bits(b, 0, 1);                       // segmentation
   if (f->qidx > 0) bits(b, f->dq, 1);  // delta_q_present
   if (f->qidx > 0 && f->dq) { bits(b, 0, 2); bits(b, 0, 1); }   // delta_q_res 0 (steps of 1), delta_lf_present 0
   if (f->qidx > 0) {                   // not coded-lossless
     bits(b, f->lf0, 6); bits(b, f->lf1, 6);
-    if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf0, 6); bits(b, f->lf0, 6); }
+    if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
     bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
     bits(b, f->cdef_y_pri, 4); bits(b, f->cdef_y_sec, 2);
@@ -189,6 +230,10 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
 enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
        SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED, UV_CFL = 13 };
 enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
+
+#ifdef TINY_CPP_FEEDBACK
+enum class ChildTransformSearch { Normal, BestMode, PolicyModes };
+#endif
 
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad, uad;   // uad: chroma angle delta (directional uv mode)
@@ -210,8 +255,26 @@ typedef struct {
   const tiny_settings *settings;
 #ifdef TINY_CPP_TUNING
   const tuning::SearchSettings *speed_choices;
+  float cfl_dc_trial_share;
+#ifdef TINY_CPP_FEEDBACK
+  tuning::LumaTrialQuota luma_quota;
+  float split_probe_share;
+  float split_score_margin;
+  float chroma_angle_share;
+  ChildTransformSearch child_transform_search;
+  const tiny_settings *budget_floor;
+  double block_work_deadline;
+  double candidate_work_deadline;
+  bool reserve_candidates;
+  double superblock_work_allowance;
+  unsigned spare_parent_trials;
+  unsigned transform_setup_cost;
+  unsigned tiny_transform_setup_cost;
+  float chroma_rate_increase;
+  bool block_work_limited;
 #endif
-  int qidx, dcq, acq, quality;
+#endif
+  int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
@@ -245,7 +308,13 @@ static tiny_settings base_settings = {
 };
 
 #ifdef TINY_CPP_TUNING
-static void set_effort(tiny_settings *settings, int e);
+void tiny_reset_search(void) {
+  tuning::set_search_defaults(base_settings);
+  tuning::set_partition(base_settings, 0);
+  tuning::set_chroma_palette(base_settings, 0);
+  tuning::set_luma_transform(base_settings, 0);
+  tuning::set_lossless(base_settings, 0);
+}
 
 static int transform_split_enabled(int txs, int photo) {
   return txs == 2 || (txs == 1 && photo) || (txs == 3 && !photo);
@@ -258,11 +327,37 @@ tiny_settings tiny_resolve_settings(const tiny_tune &tune) {
 }
 #endif
 
+#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+static unsigned luma_trial_quota;
+static int block_rate_feedback = 2;
+static tuning::WorkFeedbackMode work_feedback_mode;
+#endif
+#if defined(TINY_CPP_TUNING) && !defined(TINY_STATS)
+static constexpr unsigned luma_trial_quota = 0;
+static constexpr int block_rate_feedback = 2;
+static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
+#endif
+
 void tiny_param(const char *name, double v) {
+#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+  if (!strcmp(name, "work_feedback")) {
+    using tuning::WorkFeedbackMode;
+    work_feedback_mode = v == 2 ? WorkFeedbackMode::TileBudget :
+                         v > 0 ? WorkFeedbackMode::Relative : WorkFeedbackMode::Off;
+    return;
+  }
+  if (!strcmp(name, "luma_trial_quota")) {
+    const auto max = tuning::LumaTrialQuota::maximum;
+    luma_trial_quota = !(v > 0) ? 0 : v >= max ? max : unsigned(v);
+    return;
+  }
+#endif
+#ifndef TINY_CPP_TUNING
   if (!strcmp(name, "effort")) {
     tiny_effort((int)v);
     return;
   }
+#endif
 #define TINY_SET_Core(type, key) if (!strcmp(name, #key)) { base_settings.key = (type)v; return; }
 #define TINY_SET_Legacy TINY_SET_Core
 #ifdef TINY_STATS
@@ -690,29 +785,37 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
 // common no-upsampling case keeps plain shifts.
 static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, uint8_t *dst) {
   if (angle < 90) {                     // z1: above row, going right
-    int maxbx = (n + n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
+    const int maxbx = (2 * n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
     for (int r = 0; r < n; r++) {
-      int pos = (r + 1) * dx, base = pos >> fb, sh = ((pos << ua) & 63) >> 1;
-      for (int c = 0; c < n; c++, base += inc) {
-        if (base < maxbx) dst[r * n + c] = (uint8_t)((a[base] * (32 - sh) + a[base + 1] * sh + 16) >> 5);
-        else dst[r * n + c] = (uint8_t)a[maxbx];
-      }
+      const int pos = (r + 1) * dx;
+      const int shift = ((pos << ua) & 63) >> 1;
+      int base = pos >> fb;
+      int count = (maxbx - base + inc - 1) >> ua;
+      count = count < 0 ? 0 : count > n ? n : count;
+      uint8_t *row = dst + r * n;
+      for (int c = 0; c < count; c++, base += inc)
+        row[c] = (uint8_t)((a[base] * (32 - shift) + a[base + 1] * shift + 16) >> 5);
+      if (count < n) memset(row + count, a[maxbx], n - count);
     }
   } else if (angle < 180) {             // z2: both edges
-    int minbx = -(1 << ua), fbx = 6 - ua, fby = 6 - ul;
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
-      int posx = (c << 6) - (r + 1) * dx;
-      int base_x = posx >> fbx;
-      int v;
-      if (base_x >= minbx) {
-        int sh = ((posx * (1 << ua)) & 63) >> 1;
-        v = (a[base_x] * (32 - sh) + a[base_x + 1] * sh + 16) >> 5;
-      } else {
-        int posy = (r << 6) - (c + 1) * dy;
-        int base_y = posy >> fby, sh = ((posy * (1 << ul)) & 63) >> 1;
-        v = (l[base_y] * (32 - sh) + l[base_y + 1] * sh + 16) >> 5;
+    const int fbx = 6 - ua, fby = 6 - ul, inc = 1 << ua;
+    for (int r = 0; r < n; r++) {
+      uint8_t *row = dst + r * n;
+      const int edge_distance = (r + 1) * dx;
+      // Above is usable when c * 64 - edge_distance >= -64.
+      int left_count = (edge_distance - 1) >> 6;
+      if (left_count > n) left_count = n;
+      int pos_y = (r << 6) - dy;
+      for (int c = 0; c < left_count; ++c, pos_y -= dy) {
+        const int base = pos_y >> fby;
+        const int shift = ((pos_y * (1 << ul)) & 63) >> 1;
+        row[c] = (uint8_t)((l[base] * (32 - shift) + l[base + 1] * shift + 16) >> 5);
       }
-      dst[r * n + c] = (uint8_t)v;
+      const int pos_x = (left_count << 6) - edge_distance;
+      const int shift = ((pos_x * inc) & 63) >> 1;
+      int base = pos_x >> fbx;
+      for (int c = left_count; c < n; ++c, base += inc)
+        row[c] = (uint8_t)((a[base] * (32 - shift) + a[base + 1] * shift + 16) >> 5);
     }
   } else {                              // z3: left column, going down
     int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;
@@ -824,6 +927,9 @@ static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst) 
 
 // ================================================================ coefficient coding
 static uint16_t scan_tab[4][1024];  // default (zig-zag) scan of each square transform size, filled by init_iscan
+#ifdef __wasm_simd128__
+static uint8_t scan4_bytes[16];
+#endif
 static uint16_t iscan_tab[4][1024];
 static uint16_t cp_ix[4][1024];     // per scan index: index into the padded level array, base-context offset, coeff_br context offset
 static int8_t cp_nz[4][1024];
@@ -841,6 +947,9 @@ static void init_iscan(void) {
     }
     for (int p = 0; p < n * n; p++) nzoff_tab[t][p] = off[p / n < 4 ? p / n : 4][p % n < 4 ? p % n : 4];
   }
+#ifdef __wasm_simd128__
+  for (int i = 0; i < 16; i++) scan4_bytes[i] = (uint8_t)scan_tab[0][i];
+#endif
   for (int t = 0; t < 4; t++) for (int i = 0; i < (16 << (2 * t)); i++) iscan_tab[t][scan_tab[t][i]] = (uint16_t)i;
   for (int t = 0; t < 4; t++) {
     int n = 4 << t, S_ = n + 4;
@@ -1301,6 +1410,30 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
 }
 #endif
 
+#ifdef TINY_CPP_FEEDBACK
+static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int cnt[8],
+                                  int m, int plane, float saved_bits) {
+  uint8_t cache[16];
+  const int cached = pal_cache(mi_lvl, ptag_x, ptag_y, plane, cache);
+  WK(pal_build_ops, cached * m);
+  for (int q = 0; q < m && cached; ++q) {
+    if (!cnt[q]) continue;
+    const int original = cen[q][0];
+    int best = original, best_error = 1 << 30;
+    for (int j = 0; j < cached; ++j) {
+      const int next = cache[j], delta = next - original;
+      if (delta < -6 || delta > 6) continue;
+      const int error = delta * (cnt[q] * (next + original) - 2 * sum[q][0]);
+      if (error >= best_error) continue;
+      bool duplicate = false;
+      for (int i = 0; i < m; ++i) duplicate |= i != q && cen[i][0] == next;
+      if (!duplicate) { best = next; best_error = error; }
+    }
+    if (best_error < saved_bits * E.lambda) cen[q][0] = best;
+  }
+}
+#endif
+
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
 static int pal_build(int uv, int k, uint8_t *cols) {
@@ -1353,6 +1486,11 @@ static int pal_build(int uv, int k, uint8_t *cols) {
 #endif
         int same = 1;
         for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
+#ifdef TINY_CPP_FEEDBACK
+        if ((same || it + 1 == iterations) && E.budget_floor && ptag_n <= 16 &&
+            (E.quality <= 44 || (E.quality >= 54 && E.quality <= 66) || E.quality >= 76))
+          prefer_cached_centers(cen, sum, cnt, m, 0, E.quality <= 44 ? 5.0f : 8.0f);
+#endif
         if (same) break;                             // centres fixed: every further iteration repeats this one
         continue;
       }
@@ -1383,6 +1521,11 @@ static int pal_build(int uv, int k, uint8_t *cols) {
         int v0 = (sum[q][0] + cnt[q] / 2) / cnt[q], v1 = (sum[q][1] + cnt[q] / 2) / cnt[q];
         same &= v0 == cen[q][0] && v1 == cen[q][1]; cen[q][0] = v0; cen[q][1] = v1;
       }
+#ifdef TINY_CPP_FEEDBACK
+      constexpr int cache_entry_bits = 6;
+      if ((same || it + 1 == iterations) && E.budget_floor && E.quality >= 76 && ptag_n <= 16)
+        prefer_cached_centers(cen, sum, cnt, m, 1, cache_entry_bits);
+#endif
       if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }
@@ -1626,6 +1769,9 @@ static inline int eob_c(int t, int pt, int e) {
 static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit) {
   int t = lg - 2, n = 1 << lg, S_ = n + 4, nn = n * n;
   WK(rdoq_coef, eob);
+#if defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
+  prefix_rdoq_work += eob;
+#endif
   const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
   const int8_t *nzt = cp_nz[t];
   const uint8_t *brt = cp_br[t];
@@ -1744,36 +1890,63 @@ static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int e
 static int g_norec;        // 1: code_plane evaluates only (no reconstruction written to E.rec; also selects the rate model, see below)
 static int g_nowr;         // 1: like g_norec for the E.rec writes only (caller reconstructs with recon_to)
 // Reconstruction of a coded block (prediction + dequantised residual) into dst (n x n, stride n).
-static void recon_to(uint8_t *dst, int lg, const uint8_t *pred, const int16_t *lev, int eob, int tx) {
+static void recon_to(int p, uint8_t *dst, int lg, const uint8_t *pred, const int16_t *lev, int eob, int tx) {
   int n = 1 << lg;
   memcpy(dst, pred, n * n);
-  if (eob) dequant_recon(lev, eob, lg, tx, E.dcq, E.acq, dst, n);
+  if (eob) dequant_recon(lev, eob, lg, tx, E.dcq, p ? E.uv_acq : E.acq, dst, n);
 }
 
 // Codes one plane block with the given prediction. Tries DCT (and IDTX when allowed), keeps the best.
 // Writes the reconstruction, fills lev/eob/txtype and returns J = SSE + lambda * bits.
+#ifdef TINY_CPP_FEEDBACK
+static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred);
+#endif
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
+  const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
   WK(cp, 1); WK(cp_px, n * n);
+#ifdef TINY_CPP_FEEDBACK
+  if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
+#endif
   float res[32 * 32];
   int ei = 0, mri = 0;  // Integer residual energy and peak preserve the scalar rounding below.
 #ifdef __wasm_simd128__
   v128_t energy = wasm_i32x4_splat(0);
   v128_t peak = wasm_i16x8_splat(0);
-  for (int r = 0; r < n; r++) {
-    const uint8_t *src = &E.src[p][y + r][x];
-    const uint8_t *pr = pred + r * n;
-    float *row = res + r * n;
-    for (int c = 0; c < n; c += 8) {
-      v128_t a = n == 4 ? wasm_v128_load32_zero(src + c) : wasm_v128_load64_zero(src + c);
-      v128_t b = n == 4 ? wasm_v128_load32_zero(pr + c) : wasm_v128_load64_zero(pr + c);
-      v128_t d = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(a), wasm_u16x8_extend_low_u8x16(b));
-      energy = wasm_i32x4_add(energy, wasm_i32x4_dot_i16x8(d, d));
-      peak = wasm_i16x8_max(peak, wasm_i16x8_abs(d));
-      wasm_v128_store(row + c, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(d)));
-      if (n != 4)
+  if (n == 4) {
+    // Pack all four rows so energy and peak take only two vector reductions.
+    const uint8_t *src = &E.src[p][y][x];
+    v128_t rows = wasm_v128_load32_zero(src);
+    rows = wasm_v128_load32_lane(src + FW, rows, 1);
+    rows = wasm_v128_load32_lane(src + 2 * FW, rows, 2);
+    rows = wasm_v128_load32_lane(src + 3 * FW, rows, 3);
+    const v128_t estimated = wasm_v128_load(pred);
+    const v128_t lower = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(rows),
+                                        wasm_u16x8_extend_low_u8x16(estimated));
+    const v128_t upper = wasm_i16x8_sub(wasm_u16x8_extend_high_u8x16(rows),
+                                        wasm_u16x8_extend_high_u8x16(estimated));
+    energy = wasm_i32x4_add(wasm_i32x4_dot_i16x8(lower, lower),
+                           wasm_i32x4_dot_i16x8(upper, upper));
+    peak = wasm_i16x8_max(wasm_i16x8_abs(lower), wasm_i16x8_abs(upper));
+    wasm_v128_store(res, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(lower)));
+    wasm_v128_store(res + 4, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(lower)));
+    wasm_v128_store(res + 8, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(upper)));
+    wasm_v128_store(res + 12, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(upper)));
+  } else {
+    for (int r = 0; r < n; r++) {
+      const uint8_t *src = &E.src[p][y + r][x];
+      const uint8_t *pr = pred + r * n;
+      float *row = res + r * n;
+      for (int c = 0; c < n; c += 8) {
+        const v128_t a = wasm_v128_load64_zero(src + c);
+        const v128_t b = wasm_v128_load64_zero(pr + c);
+        const v128_t d = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(a), wasm_u16x8_extend_low_u8x16(b));
+        energy = wasm_i32x4_add(energy, wasm_i32x4_dot_i16x8(d, d));
+        peak = wasm_i16x8_max(peak, wasm_i16x8_abs(d));
+        wasm_v128_store(row + c, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(d)));
         wasm_v128_store(row + c + 4, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(d)));
+      }
     }
   }
   int32_t lanes[4];
@@ -1805,7 +1978,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     float e = 0, mr = (float)mri;
     if (ei <= (1 << 24)) e = (float)ei;               // every partial float sum of these integers is exact: same value as the sequential float loop
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
-    float qm = (E.dcq < E.acq ? E.dcq : E.acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
+    float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
       int sse = (int)(e + 0.5f);
@@ -1820,20 +1993,34 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int rqon = E.settings->rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried
   for (int ti = 0; ti < ntypes; ti++) {
     int type = types[ti];
-    int eob = quantise(res, lg, type, tmp, E.dcq, E.acq);
+    int eob = quantise(res, lg, type, tmp, E.dcq, plane_acq);
     float gg = type == TX_IDTX ? gain_id[lg - 2] : gain_dct[lg - 2];
     int rq = eob && rqon;
-    if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * E.settings->rq * gg * gg * (1.0f / 256),
+    float coefficient_rate_weight = E.settings->rq;
+#ifdef TINY_CPP_FEEDBACK
+    if (p > 0 && E.budget_floor) coefficient_rate_weight *= 1.0f + E.chroma_rate_increase;
+#endif
+    if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
     if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
-      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, E.acq, cur, n);
+      if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       int s2 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
       sse = (float)s2;
     }
+#ifdef TINY_CPP_FEEDBACK
+    if (p > 0 && E.budget_floor && E.transform_setup_cost && !E.block_work_limited && n <= 16 && type == TX_DCT && eob == 1) {
+      // The chroma block has one uniform residual. Compare its rounded,
+      // clipped reconstruction rather than the transform's squared error.
+      uint8_t candidate[16 * 16];
+      memcpy(candidate, pred, n * n);
+      dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, candidate, n);
+      sse = float(prediction_sse(p, x, y, n, candidate));
+    }
+#endif
     float bits;
     if (rq) bits = (q_rate + txb_head(p, lg, type, ymode, skip_ctx)) * (1.0f / 256);   // rdoq's own rate estimate
     else if (eob == 0 || !E.settings->px || (ntypes == 1 && !(E.settings->pxc && p > 0 && lg >= E.settings->pxc) && !(E.settings->pxm && g_norec))) {
@@ -1863,7 +2050,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   *txtype = best_type;
   if (g_norec || g_nowr) return bestJ;
   put_pred(p, x, y, n, pred);
-  if (*eob_out) dequant_recon(lev, *eob_out, lg, best_type, E.dcq, E.acq, &E.rec[p][y][x], FW);
+  if (*eob_out) dequant_recon(lev, *eob_out, lg, best_type, E.dcq, plane_acq, &E.rec[p][y][x], FW);
   return bestJ;
 }
 
@@ -1873,11 +2060,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 static int round_signed6(int v) { return v >= 0 ? (v + 32) >> 6 : -((-v + 32) >> 6); }
 
 // CfL: chroma prediction from the reconstructed luma of this block (4:4:4).
-static void cfl_ac(int x, int y, int n, int *ac) {
+static void cfl_ac(int x, int y, int n, int16_t *ac) {
   int sum = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) sum += E.rec[0][y + r][x + c] << 3;
   int avg = (sum + (n * n >> 1)) >> (2 * ilog2(n));
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) ac[r * n + c] = (E.rec[0][y + r][x + c] << 3) - avg;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) ac[r * n + c] = (int16_t)((E.rec[0][y + r][x + c] << 3) - avg);
 }
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
@@ -1906,20 +2093,22 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
 #endif
 }
 
-static void cfl_pred(const uint8_t *dc, const int *ac, int n, int alpha, uint8_t *dst) {
+static void cfl_pred(const uint8_t *dc, const int16_t *ac, int n, int alpha, uint8_t *dst) {
   WK(cfl_px, n * n);
 #ifdef __wasm_simd128__
-  // round_signed6 on magnitudes, then the saturating narrows clamp to 0..255 exactly like clampi
-  v128_t va = wasm_i32x4_splat(alpha), r32 = wasm_i32x4_splat(32);
+  // Luma AC is in [-2040, 2040] and alpha is in [-16, 16].
+  // Products and the rounding bias fit in signed 16-bit lanes.
+  const v128_t va = wasm_i16x8_splat(alpha), bias = wasm_i16x8_splat(32);
   for (int i = 0; i < n * n; i += 16) {
-    v128_t dcv = wasm_v128_load(dc + i), d16[2] = {wasm_u16x8_extend_low_u8x16(dcv), wasm_u16x8_extend_high_u8x16(dcv)}, t[4];
-    for (int j = 0; j < 4; j++) {
-      v128_t v = wasm_i32x4_mul(wasm_v128_load(ac + i + 4 * j), va), sg = wasm_i32x4_shr(v, 31);
-      v128_t r = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(wasm_v128_xor(v, sg), sg), r32), 6);
-      v128_t d = j & 1 ? wasm_u32x4_extend_high_u16x8(d16[j >> 1]) : wasm_u32x4_extend_low_u16x8(d16[j >> 1]);
-      t[j] = wasm_i32x4_add(d, wasm_i32x4_sub(wasm_v128_xor(r, sg), sg));
-    }
-    wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(t[0], t[1]), wasm_i16x8_narrow_i32x4(t[2], t[3])));
+    const v128_t d = wasm_v128_load(dc + i);
+    v128_t lo = wasm_i16x8_mul(va, wasm_v128_load(ac + i));
+    v128_t hi = wasm_i16x8_mul(va, wasm_v128_load(ac + i + 8));
+    // round_signed6 is (v + 32 - (v < 0)) >> 6.
+    lo = wasm_i16x8_shr(wasm_i16x8_add(lo, wasm_i16x8_add(bias, wasm_i16x8_shr(lo, 15))), 6);
+    hi = wasm_i16x8_shr(wasm_i16x8_add(hi, wasm_i16x8_add(bias, wasm_i16x8_shr(hi, 15))), 6);
+    const v128_t p0 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d), lo);
+    const v128_t p1 = wasm_i16x8_add(wasm_u16x8_extend_high_u8x16(d), hi);
+    wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(p0, p1));
   }
 #else
   for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
@@ -2037,6 +2226,15 @@ static void dc64(int x, int y) {
   }
 }
 
+#ifdef TINY_CPP_FEEDBACK
+static double measured_work(tuning::WorkMix mix);
+
+static bool candidate_affordable(double work) {
+  return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
+      (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
+}
+#endif
+
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
@@ -2059,10 +2257,17 @@ static float eval_leaf(int x, int y, int lvl) {
     if (vx == 0 && vy == 0) vx = 1;
     float ex = -vy, ey = vx;                           // edge direction (perpendicular to the gradient)
     static const float dv[13][2] = {{0,0},{0,1},{1,0},{-1,1},{1,1},{.42f,1},{1,.42f},{1,-.42f},{-.42f,1},{0,0},{0,0},{0,0},{0,0}};
-    float sc[13]; int ndir = 0;
-    for (int m = 1; m < 9; m++) { float l = fsqrt(dv[m][0] * dv[m][0] + dv[m][1] * dv[m][1]), dt = (ex * dv[m][0] + ey * dv[m][1]) / l; sc[m] = dt < 0 ? -dt : dt; }
+    // Lengths of the fixed direction vectors, rounded exactly as fsqrt.
+    static const float lengths[] = {
+      1.0f, 1.0f, 0x1.6a09e6p+0f, 0x1.6a09e6p+0f,
+      0x1.15a9a4p+0f, 0x1.15a9a4p+0f, 0x1.15a9a4p+0f, 0x1.15a9a4p+0f,
+    };
+    float sc[13];
+    for (int m = 1; m < 9; m++) {
+      const float score = (ex * dv[m][0] + ey * dv[m][1]) / lengths[m - 1];
+      sc[m] = score < 0 ? -score : score;
+    }
     for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < dr; }
-    (void)ndir;
   }
   edges_t edy; get_edges(0, x, y, n, &edy);
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
@@ -2080,15 +2285,38 @@ static float eval_leaf(int x, int y, int lvl) {
     K = tuning::round_trials(trials, block);
   }
 #endif
-  uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
-  for (int r = 0; r < n; r++) memcpy(&save_rec[0][r * n], &E.rec[0][y + r][x], n);
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
+#ifdef TINY_CPP_FEEDBACK
+  const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
+  for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
+    bool extra = false;
+    if (pick >= 2 && E.reserve_candidates && E.budget_floor) {
+      const double area = n * n;
+      const double work = tuning::operation_work(12 * area + E.transform_setup_cost,
+                                                 area, tuning::tile_work_mix);
+      if (!candidate_affordable(work)) break;
+    }
+#else
   for (int pick = 0; pick < K + 3 && pick < nc; pick++) {
+#endif
     int bi = pick;
     if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
     else {                                                     // extra candidates: forced modes the SAD ranking left out
       bi = -1;
+#ifdef TINY_CPP_FEEDBACK
+      if (pick < K + 3)
+#endif
       for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
+#ifdef TINY_CPP_FEEDBACK
+      // Keep the normal shortlist and forced trials. Spend on one mode
+      // that would otherwise go untested, using the best ranked SAD as reference.
+      if (bi < 0 && allow_extra && K > 0) {
+        int next = pick;
+        for (int i = pick + 1; i < nc; ++i) if (cand[i].sad < cand[next].sad) next = i;
+        extra = E.luma_quota.offer(n * n, cand[0].sad, cand[next].sad, E.dcq);
+        if (extra) bi = next;
+      }
+#endif
       if (bi < 0) break;
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
@@ -2101,7 +2329,7 @@ static float eval_leaf(int x, int y, int lvl) {
     float J;
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     if (n == 64) {                                  // 64x64 blocks are prediction only
-      put_pred(0, x, y, n, pred); J = (float)sse_block(0, x, y, n);
+      J = (float)prediction_sse(0, x, y, n, pred);
     } else {
       g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
     }
@@ -2110,10 +2338,11 @@ static float eval_leaf(int x, int y, int lvl) {
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
       bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, pred, (size_t)n * n);
-      if (n < 64) { recon_to(rec_y, lg, pred, lev, eob, tx); memcpy(q_y, lev, n * n * 2); }
-      else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+      if (n < 64) memcpy(q_y, lev, n * n * 2);
     }
-    if (n == 64) for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);   // undo (only the 64x64 path writes E.rec here)
+#ifdef TINY_CPP_FEEDBACK
+    if (extra) break;
+#endif
   }
   if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     memcpy(pred, bpred, (size_t)n * n);
@@ -2123,15 +2352,28 @@ static float eval_leaf(int x, int y, int lvl) {
     J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
     if (J < bestY) {
       bestY = J; eob_y = eob; ytx = tx;
-      recon_to(rec_y, lg, pred, lev, eob, tx);
       memcpy(q_y, lev, n * n * 2);
     }
   }
   // ---- 8x8 luma as four 4x4 transform blocks (tx_depth 1): each predicted from the reconstruction of the previous ones
   int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
+#ifdef TINY_CPP_FEEDBACK
+  // A long unsplit coefficient scan can justify trying the same luma mode
+  // with smaller transforms even when feedback cut the ordinary split search.
+  const bool split_probe = !E.block_work_limited && g_txsel && n == 8 && E.split_probe_share > 0 &&
+      E.speed_choices && E.child_transform_search == ChildTransformSearch::Normal &&
+      !transform_split_enabled(E.settings->txs, g_photo) &&
+      eob_y >= 12 && dith(E.split_probe_share, x, y, lvl) &&
+      // Four small transforms and their coefficient decisions must fit.
+      candidate_affordable(1500);
+#endif
   if (g_txsel && n == 8 && bestY < 1e29f
 #ifdef TINY_CPP_TUNING
-      && (!E.speed_choices || transform_split_enabled(E.settings->txs, g_photo))
+      && (!E.speed_choices || transform_split_enabled(E.settings->txs, g_photo)
+#ifdef TINY_CPP_FEEDBACK
+          || split_probe || E.child_transform_search != ChildTransformSearch::Normal
+#endif
+      )
 #endif
   ) {
     g_eox = x; g_eoy = y;
@@ -2140,8 +2382,16 @@ static float eval_leaf(int x, int y, int lvl) {
     // source as the not yet reconstructed neighbours), directional ones with their best angle delta
     int sm[16], sa[16], ns = 1;
     sm[0] = bestb.ymode; sa[0] = bestb.ad;
-    const int txk = BLOCK_COUNT(txk, x, y, lvl);
-    if (txk > 1) {
+    const int txk =
+#ifdef TINY_CPP_FEEDBACK
+        (split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
+#endif
+        BLOCK_COUNT(txk, x, y, lvl);
+    if (txk > 1
+#ifdef TINY_CPP_FEEDBACK
+        && (!E.reserve_candidates || candidate_affordable(2200))
+#endif
+    ) {
       for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
       edges_t e4[4];
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
@@ -2157,9 +2407,17 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
     for (int ci = 0; ci < ns; ci++) {
+#ifdef TINY_CPP_FEEDBACK
+      if (ci && E.reserve_candidates && !candidate_affordable(2200)) break;
+#endif
       int m = sm[ci], ad = sa[ci];
+      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
+      const float mode_cost = E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
       float J = 0; int16_t lv4[64]; int e4[4], t4[4], cul[4];
-      for (int i = 0; i < 4; i++) {
+      int i = 0;
+      for (; i < 4; i++) {
+        // The remaining transforms cannot reduce a candidate's cost.
+        if (E.lambda >= 0 && J + mode_cost >= bestY) break;
         int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
         uint8_t p4[16]; predict(0, sx, sy, 4, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
@@ -2167,8 +2425,8 @@ static float eval_leaf(int x, int y, int lvl) {
         int s = 0; for (int j = 0; j < 16; j++) s += abs(lv4[16 * i + j]);
         cul[i] = s > 4 ? 4 : s;
       }
-      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
-      J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+      if (i != 4) continue;
+      J += mode_cost;
       if (J < bestY) {
         bestY = J; bestb.ymode = m; bestb.ad = ad; best_txsp = 1;
         eob_y = e4[0] | e4[1] | e4[2] | e4[3]; ytx = TX_DCT;
@@ -2212,23 +2470,31 @@ static float eval_leaf(int x, int y, int lvl) {
       }
       if (E.settings->pg && E.lambda * pal_est > bestY) continue;
       blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8);
+      t.skip = n == 64;
+      const float mode_cost = E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
+      // With nonnegative rates, signaling alone is a lower bound on the
+      // total cost. A candidate that cannot win needs no transform trial.
+      if (E.lambda >= 0 && mode_cost >= bestY) continue;
       pal_pred(0, x, y, n, &t, pred);
       float J; int16_t lev[32 * 32]; int eob = 0, tx = 0;
-      if (n == 64) { put_pred(0, x, y, n, pred); J = (float)sse_block(0, x, y, n); }
+      if (n == 64) { J = (float)prediction_sse(0, x, y, n, pred); }
       else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0); g_nowr = 0; }
-      t.skip = n == 64;
-      J += E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
+      J += mode_cost;
       if (J < bestY) {
         bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8); best_txsp = 0;
-        if (n < 64) recon_to(rec_y, lg, pred, lev, eob, tx); else for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+        memcpy(bpred, pred, n * n);
         for (int r = 0; r < n; r++) memcpy(&best_pm[0][r * n], &E.pm[0][y + r][x], n);
         if (n < 64) memcpy(q_y, lev, n * n * 2);
       }
-      if (n == 64) for (int r = 0; r < n; r++) memcpy(&E.rec[0][y + r][x], &save_rec[0][r * n], n);
     }
     if (best_pn0) for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &best_pm[0][r * n], n);
   }
-  put_pred(0, x, y, n, rec_y);
+  // An unsplit candidate does not feed another prediction until it wins.
+  if (n == 64) put_pred(0, x, y, n, bpred);
+  else {
+    if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
+    put_pred(0, x, y, n, rec_y);
+  }
   if (n < 64) memcpy(qy, q_y, n * n * 2);
   b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8);
   b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
@@ -2260,40 +2526,84 @@ static float eval_leaf(int x, int y, int lvl) {
         predict_e(&edc[p - 1], n, DC_PRED, 0, dc);
         if (dc_defer) { eob_dc[p - 1] = 1; continue; }
         g_nowr = 1; J_dc += code_plane(p, x, y, n, dc, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
-        recon_to(rec_dc[p - 1], lg, dc, lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
       }
     }
     float J_cfl = 1e30f;
-    int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; uint8_t rec_cfl[2][64 * 64]; int alpha_sel[2] = {0, 0};
-    if (n <= 32 && !E.grey && !(E.settings->cs && eob_dc[0] == 0 && eob_dc[1] == 0)) {
-      int ac[32 * 32]; cfl_ac(x, y, n, ac);
+    int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; int alpha_sel[2] = {0, 0};
+    uint8_t predictors[3][32 * 32];
+    uint8_t *ppx[2], *scratch = predictors[2];
+    int skip_cfl = E.settings->cs && eob_dc[0] == 0 && eob_dc[1] == 0;
+#ifdef TINY_CPP_TUNING
+    // At coarse quantization DC can round both chroma residuals to zero
+    // even when reconstructed luma predicts their gradients well.
+    if (skip_cfl && E.speed_choices && E.cfl_dc_trial_share > 0)
+      skip_cfl = !dith(E.cfl_dc_trial_share, x, y, lvl);
+#endif
+    if (n <= 32 && !E.grey && !skip_cfl) {
+      int16_t ac[32 * 32]; cfl_ac(x, y, n, ac);
       J_cfl = 0;
-      uint8_t ppx[2][32 * 32]; long s_dc = 0, s_cfl = 0;
+      long s_dc = 0, s_cfl = 0;
+      int radius = dith(E.settings->cfr, x, y, lvl);
+#ifdef TINY_CPP_FEEDBACK
+      if (radius && E.budget_floor) {
+        // Each extra slope visits both chroma planes twice, to predict and
+        // score each sample. Always test the fitted slope itself.
+        const double extra_work = tuning::operation_work(
+            8.0 * n * n * radius, 0, tuning::tile_work_mix);
+        if (!candidate_affordable(extra_work))
+          radius = 0;
+      }
+#endif
       for (int p = 1; p < 3; p++) {
         const uint8_t *dc = pred_dc[p - 1];
         int bestA = 0, bestS = 1 << 30;
         long sxy = 0, sxx = 0, s0 = 0;
         for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - dc[r * n + c]; s0 += d * d; sxy += (long)d * ac[r * n + c]; sxx += (long)ac[r * n + c] * ac[r * n + c]; }
-        int est = sxx ? (int)((sxy * 64 + (sxy >= 0 ? sxx / 2 : -sxx / 2)) / sxx) : 0;
-        est = clampi(est, -16, 16);
-        int rad = dith(E.settings->cfr, x, y, lvl);
-        for (int a = clampi(est - rad, -16, 16); a <= clampi(est + rad, -16, 16); a++) {
-          uint8_t pp[32 * 32]; cfl_pred(dc, ac, n, a, pp);
-          int s = prediction_sse(p, x, y, n, pp);
-          if (s < bestS) { bestS = s; bestA = a; }
+        int est = 0;
+        if (sxx) {
+          const long rounding = sxy >= 0 ? sxx / 2 : -sxx / 2;
+#ifdef TINY_CPP_FEEDBACK
+          if (E.budget_floor)
+            est = (int)(((int64_t)sxy * 64 + rounding) / sxx);
+          else
+#endif
+            est = (int)((sxy * 64 + rounding) / sxx);
         }
-        alpha_sel[p - 1] = bestA; s_dc += s0; s_cfl += bestS;
-        cfl_pred(dc, ac, n, bestA, ppx[p - 1]);
+        est = clampi(est, -16, 16);
+        const int first = clampi(est - radius, -16, 16);
+        const int last = clampi(est + radius, -16, 16);
+        uint8_t *best = predictors[p - 1];
+        for (int a = first; a <= last; ++a) {
+          cfl_pred(dc, ac, n, a, scratch);
+          const int s = prediction_sse(p, x, y, n, scratch);
+          if (s < bestS) {
+            bestS = s;
+            bestA = a;
+            uint8_t *previous = best;
+            best = scratch;
+            scratch = previous;
+          }
+        }
+        alpha_sel[p - 1] = bestA;
+        s_dc += s0;
+        s_cfl += bestS;
+        ppx[p - 1] = best;
       }
       ucs_dc = s_dc; ucs_cfl = s_cfl;
-      if (s_cfl * 100 > s_dc * E.settings->cg || (!alpha_sel[0] && !alpha_sel[1])) {
+      // The products can exceed 32 bits on WASM. Use the wider
+      // comparison in the adaptive policy while preserving endpoint bytes.
+      const bool poor_cfl =
+#ifdef TINY_CPP_FEEDBACK
+          E.budget_floor ? (int64_t)s_cfl * 100 > (int64_t)s_dc * E.settings->cg :
+#endif
+          s_cfl * 100 > s_dc * E.settings->cg;
+      if (poor_cfl || (!alpha_sel[0] && !alpha_sel[1])) {
         J_cfl = 1e30f;  // Joint sign (0,0) is invalid and needs no transform evaluation.
       } else {
         for (int p = 1; p < 3; p++) {
           g_nowr = 1;
           J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
           g_nowr = 0;
-          recon_to(rec_cfl[p - 1], lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
         }
         int su = alpha_sel[0] == 0 ? 0 : alpha_sel[0] < 0 ? 1 : 2, sv = alpha_sel[1] == 0 ? 0 : alpha_sel[1] < 0 ? 1 : 2;
         cfl_js = su * 3 + sv - 1;
@@ -2304,7 +2614,6 @@ static float eval_leaf(int x, int y, int lvl) {
       if (J_cfl < 1e29f && ucs_cfl * 100 <= ucs_dc * E.settings->ucs) J_dc = 1e30f;
       else for (int p = 1; p < 3; p++) {
         g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
-        recon_to(rec_dc[p - 1], lg, pred_dc[p - 1], lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
       }
     }
     blk_t tb = {0}; tb.ymode = b->ymode; tb.ad = b->ad; tb.pn[0] = b->pn[0]; memcpy(tb.pc, b->pc, 8);
@@ -2317,8 +2626,14 @@ static float eval_leaf(int x, int y, int lvl) {
     if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f; }
     // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
     // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
-    int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t rec_dir[2][32 * 32];
-    if (E.settings->uvd && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
+    int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t pred_dir[2][32 * 32]; int tx_dir[2];
+    bool chroma_from_luma = false;
+#ifdef TINY_CPP_FEEDBACK
+    // Existing luma direction and angle supply one cheap chroma candidate
+    // when budget pressure has cut the usual directional search.
+    chroma_from_luma = E.budget_floor && !E.settings->uvd && n <= 16 && is_directional(b->ymode);
+#endif
+    if ((E.settings->uvd || chroma_from_luma) && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
       long bs = 0;
       for (int p = 1; p < 3; p++) bs += prediction_sse(p, x, y, n, pred_dc[p - 1]);
       long bs_dc = bs;
@@ -2329,10 +2644,24 @@ static float eval_leaf(int x, int y, int lvl) {
       if (E.settings->uvlog) bs = bs_dc * 15 / 16;
 #endif
       int bm = -1, ba = 0;
-      for (int ci = 0; ci < 3; ci++) {
+#ifdef TINY_CPP_FEEDBACK
+      // Keep both chroma directions and the winning luma mode. A coarser
+      // angle scan leaves more of the shared budget for other searches.
+      const bool coarse_angles =
+          (!E.block_work_limited && E.chroma_angle_share > 0 && dith(E.chroma_angle_share, x, y, lvl)) ||
+          (E.reserve_candidates && !candidate_affordable(tuning::operation_work(32.0 * n * n, 0, tuning::tile_work_mix)));
+      const int angle_step = coarse_angles ? 3 : 1;
+#endif
+      for (int ci = chroma_from_luma ? 2 : 0; ci < 3; ci++) {
         int m = ci == 0 ? V_PRED : ci == 1 ? H_PRED : b->ymode;
-        if (ci == 2 && (!is_directional(m) || m == V_PRED || m == H_PRED)) break;
-        for (int a = ci < 2 ? -3 : b->ad; a <= (ci < 2 ? 3 : b->ad); a++) {
+        if (ci == 2 && !chroma_from_luma && (!is_directional(m) || m == V_PRED || m == H_PRED)) break;
+        for (int a = ci < 2 ? -3 : b->ad; a <= (ci < 2 ? 3 : b->ad);
+#ifdef TINY_CPP_FEEDBACK
+             a += angle_step
+#else
+             a++
+#endif
+        ) {
           long s2 = 0;
           for (int p = 1; p < 3 && s2 < bs; p++) {
             predict_e(&edc[p - 1], n, m, a, pred);
@@ -2342,12 +2671,12 @@ static float eval_leaf(int x, int y, int lvl) {
         }
       }
       if (bm >= 0) {
-        float J = 0; int tx[2]; uint8_t pp[2][32 * 32];
+        float J = 0;
         g_ftx = uv_txtype(bm, lg);
         for (int p = 1; p < 3; p++) {
-          predict_e(&edc[p - 1], n, bm, ba, pp[p - 1]);
-          g_nowr = 1; J += code_plane(p, x, y, n, pp[p - 1], lev_dir[p - 1], &eob_dir[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0;
-          recon_to(rec_dir[p - 1], lg, pp[p - 1], lev_dir[p - 1], eob_dir[p - 1], g_ftx);
+          uint8_t *pp = pred_dir[p - 1];
+          predict_e(&edc[p - 1], n, bm, ba, pp);
+          g_nowr = 1; J += code_plane(p, x, y, n, pp, lev_dir[p - 1], &eob_dir[p - 1], &tx_dir[p - 1], DC_PRED, 0, 7); g_nowr = 0;
         }
         g_ftx = -1;
         blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
@@ -2360,7 +2689,7 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
-    int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t rec_pal[2][64 * 64];
+    int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
       static const int ks[4] = {0, 3, 5, 8}; int seen = 0;
       for (int ki = 0; ki < 4; ki++) {
@@ -2370,19 +2699,23 @@ static float eval_leaf(int x, int y, int lvl) {
         pal_map_fill(1, x, y, n, cols, m);
         if (E.settings->pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
         blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16);
+        const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
+        if (E.lambda >= 0 &&
+            (mode_cost >= c_pal || mode_cost >= c_dc || mode_cost >= c_cfl || mode_cost >= c_dir))
+          continue;
         float J = 0; int16_t lev[2][32 * 32]; int eob[2] = {0, 0}, tx[2]; uint8_t pp2[2][32 * 32];
         for (int p = 1; p < 3; p++) {
           pal_pred(p, x, y, n, &t, pred);
           if (n == 64) { put_pred(p, x, y, n, pred); J += (float)sse_block(p, x, y, n); }
           else { memcpy(pp2[p - 1], pred, n * n); g_nowr = 1; J += code_plane(p, x, y, n, pred, lev[p - 1], &eob[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
         }
-        J += E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
+        J += mode_cost;
         if (J < c_pal) {
           c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16);
           for (int p = 1; p < 3; p++) {
             eob_pal[p - 1] = eob[p - 1];
-            if (n < 64) { memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); recon_to(rec_pal[p - 1], lg, pp2[p - 1], lev[p - 1], eob[p - 1], tx[p - 1]); }
-            else for (int r = 0; r < n; r++) memcpy(&rec_pal[p - 1][r * n], &E.rec[p][y + r][x], n);
+            if (n < 64) { memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); memcpy(best_pal_pixels[p - 1], pp2[p - 1], n * n); tx_pal[p - 1] = tx[p - 1]; }
+            else for (int r = 0; r < n; r++) memcpy(&best_pal_pixels[p - 1][r * n], &E.rec[p][y + r][x], n);
           }
           for (int r = 0; r < n; r++) memcpy(&best_pm[1][r * n], &E.pm[1][y + r][x], n);
         }
@@ -2391,8 +2724,11 @@ static float eval_leaf(int x, int y, int lvl) {
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
       uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
       for (int p = 1; p < 3; p++) {
-        put_pred(p, x, y, n, rec_pal[p - 1]);
-        if (n < 64) memcpy(qcoef(p, x, y), lev_pal[p - 1], n * n * 2);
+        if (n < 64) {
+          recon_to(p, pred, lg, best_pal_pixels[p - 1], lev_pal[p - 1], eob_pal[p - 1], tx_pal[p - 1]);
+          put_pred(p, x, y, n, pred);
+          memcpy(qcoef(p, x, y), lev_pal[p - 1], n * n * 2);
+        } else put_pred(p, x, y, n, best_pal_pixels[p - 1]);
         b->eob[p] = (int16_t)(n < 64 ? eob_pal[p - 1] : 0);
       }
       b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16);
@@ -2400,14 +2736,16 @@ static float eval_leaf(int x, int y, int lvl) {
     } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
       uvmode = dir_m; Jc = c_dir - mb_dc;
       for (int p = 1; p < 3; p++) {
-        put_pred(p, x, y, n, rec_dir[p - 1]);
+        recon_to(p, pred, lg, pred_dir[p - 1], lev_dir[p - 1], eob_dir[p - 1], tx_dir[p - 1]);
+        put_pred(p, x, y, n, pred);
         memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_dir[p - 1];
       }
     } else if (n < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
       for (int p = 1; p < 3; p++) {
-        put_pred(p, x, y, n, rec_cfl[p - 1]);
+        recon_to(p, pred, lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
+        put_pred(p, x, y, n, pred);
         memcpy(qcoef(p, x, y), lev_cfl[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_cfl[p - 1];
       }
@@ -2415,7 +2753,8 @@ static float eval_leaf(int x, int y, int lvl) {
       Jc = J_dc;
       if (n == 64) for (int p = 1; p < 3; p++) { put_pred(p, x, y, n, rec_dc[p - 1]); b->eob[p] = 0; }
       else for (int p = 1; p < 3; p++) {
-        put_pred(p, x, y, n, rec_dc[p - 1]);
+        recon_to(p, pred, lg, pred_dc[p - 1], lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
+          put_pred(p, x, y, n, pred);
         memcpy(qcoef(p, x, y), lev_dc[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_dc[p - 1];
       }
@@ -2425,14 +2764,52 @@ static float eval_leaf(int x, int y, int lvl) {
   b->skip = (b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0);
   if (n == 64) b->skip = 1;
   bestJ = bestY + Jc;
-  { int mx = 0; for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = abs(E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]); if (d > mx) mx = d; } E.last_sse = (float)mx; }
+  // The partition stop tests only need a maximum for coefficient-free
+  // blocks or when the optional max-error stop limit is enabled.
+  if (lvl != E.settings->ml &&
+      (E.settings->spm > 0 || (E.settings->et > 0 && b->skip && !b->pn[0] && !b->pn[1]))) {
+    int max_error = 0;
+    for (int p = 0; p < 3; ++p) for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+      const int error = abs(E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]);
+      if (error > max_error) max_error = error;
+    }
+    E.last_sse = (float)max_error;
+  }
   set_mi(x, y, n, b->skip, b->ymode, b->txsp ? 4 : n);
-  (void)save_q; (void)lg;
   return bestJ;
 }
 // ================================================================ lossless (alpha) coding
 // libaom's 4x4 Walsh-Hadamard pair (av1_fwht4x4_c / av1_highbd_iwht4x4_16_add_c); levels = coefficient / 4.
+#ifdef __wasm_simd128__
+static inline void wht_butterfly(v128_t *a, v128_t *b, v128_t *c, v128_t *d) {
+  const v128_t sum = wasm_i32x4_add(*a, *b), diff = wasm_i32x4_sub(*d, *c);
+  const v128_t e = wasm_i32x4_shr(wasm_i32x4_sub(sum, diff), 1);
+  const v128_t out_b = wasm_i32x4_sub(e, *b), out_c = wasm_i32x4_sub(e, *c);
+  *a = wasm_i32x4_sub(sum, out_c);
+  *b = out_c;
+  *c = wasm_i32x4_add(diff, out_b);
+  *d = out_b;
+}
+#endif
+
 static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster (stride 4), lev: libaom layout
+#ifdef __wasm_simd128__
+  v128_t a = wasm_v128_load(res), b = wasm_v128_load(res + 4);
+  v128_t c = wasm_v128_load(res + 8), d = wasm_v128_load(res + 12);
+  wht_butterfly(&a, &b, &c, &d);
+
+  const v128_t ab0 = wasm_i32x4_shuffle(a, b, 0, 4, 1, 5);
+  const v128_t ab1 = wasm_i32x4_shuffle(a, b, 2, 6, 3, 7);
+  const v128_t cd0 = wasm_i32x4_shuffle(c, d, 0, 4, 1, 5);
+  const v128_t cd1 = wasm_i32x4_shuffle(c, d, 2, 6, 3, 7);
+  a = wasm_i32x4_shuffle(ab0, cd0, 0, 1, 4, 5);
+  b = wasm_i32x4_shuffle(ab0, cd0, 2, 3, 6, 7);
+  c = wasm_i32x4_shuffle(ab1, cd1, 0, 1, 4, 5);
+  d = wasm_i32x4_shuffle(ab1, cd1, 2, 3, 6, 7);
+  wht_butterfly(&a, &b, &c, &d);
+  wasm_v128_store(lev, wasm_i16x8_narrow_i32x4(a, b));
+  wasm_v128_store(lev + 8, wasm_i16x8_narrow_i32x4(c, d));
+#else
   int out[16];
   for (int i = 0; i < 4; i++) {
     int a = res[0 * 4 + i], b = res[1 * 4 + i], c = res[2 * 4 + i], d = res[3 * 4 + i], e;
@@ -2444,6 +2821,21 @@ static void fwht4(const int *res, int16_t *lev) {            // res: 4x4 raster 
     a += b; d -= c; e = (a - d) >> 1; b = e - b; c = e - c; a -= c; d += b;
     lev[4 * 0 + i] = (int16_t)a; lev[4 * 1 + i] = (int16_t)c; lev[4 * 2 + i] = (int16_t)d; lev[4 * 3 + i] = (int16_t)b;
   }
+#endif
+}
+
+// The byte narrowing preserves zero versus nonzero. A mask of the
+// reordered lanes then identifies the last nonzero scan position.
+static inline int wht_eob(const int16_t *levels) {
+#ifdef __wasm_simd128__
+  const v128_t packed = wasm_i8x16_narrow_i16x8(wasm_v128_load(levels), wasm_v128_load(levels + 8));
+  const v128_t ordered = wasm_i8x16_swizzle(packed, wasm_v128_load(scan4_bytes));
+  const unsigned mask = wasm_i8x16_bitmask(wasm_i8x16_ne(ordered, wasm_i8x16_splat(0)));
+  return mask ? 32 - __builtin_clz(mask) : 0;
+#else
+  for (int c = 15; c >= 0; c--) if (levels[scan_tab[0][c]]) return c + 1;
+  return 0;
+#endif
 }
 
 // Filter intra prediction of a 4x4 block (spec 7.11.2.3): two 4x2 patches per row pair, each pixel a 7-tap filter of
@@ -2512,7 +2904,7 @@ static int ll_uv_pal(int x, int y, int n, blk_t *t, int *exact) {
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { int d = E.src[p][y + r4 * 4 + r][x + c4 * 4 + c] - pred[(r4 * 4 + r) * n + c4 * 4 + c]; res[r * 4 + c] = d; nz |= d; }
         if (!nz) { memset(l, 0, 32); bits += 64; continue; }   // ~ a quarter bit for the all-zero flag
         ex = 0; fwht4(res, l);
-        int eob = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) eob = c + 1;
+        int eob = wht_eob(l);
         sink_t ks2 = {0, 0}; code_txb(&ks2, p, 2, l, eob, TX_DCT, DC_PRED, 10, 0); bits += ks2.cost;
       }
     }
@@ -2546,13 +2938,13 @@ static int ll_uv4(int x, int y, blk_t *b) {
       uint8_t pred[16]; int res[16]; predict_e(&ed[p - 1], 4, m, 0, pred);
       for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[p][y + r][x + c] - pred[r * 4 + c];
       fwht4(res, lv[p - 1]);
-      int e = 0; for (int c = 0; c < 16; c++) if (lv[p - 1][scan_tab[0][c]]) e = c + 1;
+      int e = wht_eob(lv[p - 1]);
       sink_t k = {0, 0}; code_txb(&k, p, 2, lv[p - 1], e, TX_DCT, m, 7, 0); bits += k.cost; eob[p - 1] = e;
     }
     if (bits < best) { best = bits; bm = m; memcpy(blv, lv, sizeof lv); beob[0] = eob[0]; beob[1] = eob[1]; }
   }
   if (E.settings->llcfl) {   // CfL: chroma = DC + alpha * (luma - mean), exact luma here, so alpha = 1 is a per-pixel subtract-green
-    int ac[16]; cfl_ac(x, y, 4, ac); int al[2], ab[2], ae[2]; int16_t cl[2][16];
+    int16_t ac[16]; cfl_ac(x, y, 4, ac); int al[2], ab[2], ae[2]; int16_t cl[2][16];
     for (int p = 1; p < 3; p++) {
       uint8_t dc[16], pp[16]; int res[16]; predict_e(&ed[p - 1], 4, DC_PRED, 0, dc); ab[p - 1] = 1 << 30; al[p - 1] = 0;
       long sxy = 0, sxx = 0;   // least-squares alpha (1/8 units), then its neighbours and 8 (= luma difference copied)
@@ -2562,7 +2954,7 @@ static int ll_uv4(int x, int y, blk_t *b) {
         int a = cand[j]; if (a < -16 || a > 16 || (j == 3 && a >= est - 1 && a <= est + 1)) continue;
         cfl_pred(dc, ac, 4, a, pp); int16_t l[16];
         for (int i = 0; i < 16; i++) res[i] = E.src[p][y + i / 4][x + i % 4] - pp[i];
-        fwht4(res, l); int e = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) e = c + 1;
+        fwht4(res, l); int e = wht_eob(l);
         sink_t k = {0, 0}; code_txb(&k, p, 2, l, e, TX_DCT, UV_CFL, 7, 0);
         if (k.cost < ab[p - 1]) { ab[p - 1] = k.cost; al[p - 1] = a; ae[p - 1] = e; memcpy(cl[p - 1], l, 32); }
       }
@@ -2607,7 +2999,7 @@ static float eval_ll(int x, int y, int lvl) {
       km = mx >= E.settings->lld;
     }
     if (nu < 1 || (nu > 8 && !km)) return 1e30f;
-    static uint8_t best_map[64 * 64], pred[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
+    static uint8_t best_map[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
     for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
@@ -2616,18 +3008,23 @@ static float eval_ll(int x, int y, int lvl) {
       else m = pal_build(0, k, cols);
       if (!m) continue;
       pal_map_fill(0, x, y, n, cols, m);
-      int sse = 0;   // nonzero: the palette leaves a residual
-      for (int r = 0; r < n && !sse; r++) for (int c = 0; c < n; c++) if (cols[E.pm[0][y + r][x + c]] != E.src[0][y + r][x + c]) { sse = 1; break; }
-      blk_t t = {0}; t.lvl = (uint8_t)lvl; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); t.ymode = DC_PRED; t.skip = sse == 0;
+      // An exact palette contains all source values. Each k-means
+      // candidate has fewer entries than distinct source values.
+      const int has_residual = k != 0;
+      blk_t t = {0}; t.lvl = (uint8_t)lvl; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); t.ymode = DC_PRED; t.skip = !has_residual;
       int mb = mode_bits(x, y, n, &t), bits = 0, lim = bestJ < 1e29f ? (int)(bestJ * 256 / E.lambda) + 1 : 1 << 30;   // stop once worse than the best
-      if (sse && mb < lim) {
-        pal_pred(0, x, y, n, &t, pred);
+      if (has_residual && mb < lim) {
         uint8_t ca[16] = {0}, cl[16] = {0};          // in-block neighbour levels (block edges approximated as 0)
         for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
           int res[16]; int16_t *l = lv + (r4 * u + c4) * 16;
-          for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) res[r * 4 + c] = E.src[0][y + r4 * 4 + r][x + c4 * 4 + c] - pred[(r4 * 4 + r) * n + c4 * 4 + c];
+          const int px = x + c4 * 4, py = y + r4 * 4;
+          for (int r = 0; r < 4; ++r) {
+            const uint8_t *src = &E.src[0][py + r][px];
+            const uint8_t *map = &E.pm[0][py + r][px];
+            for (int c = 0; c < 4; ++c) res[r * 4 + c] = src[c] - cols[map[c]];
+          }
           fwht4(res, l);
-          int eob = 0; for (int c = 0; c < 16; c++) if (l[scan_tab[0][c]]) eob = c + 1;
+          int eob = wht_eob(l);
           sink_t ks = {0, 0};
           int cul = code_txb(&ks, 0, 2, l, eob, TX_DCT, DC_PRED, txb_skip_ctx4[ca[c4] > 4 ? 4 : ca[c4]][cl[r4] > 4 ? 4 : cl[r4]], 0);
           ca[c4] = cl[r4] = (uint8_t)(cul & 7); bits += ks.cost;
@@ -2710,7 +3107,7 @@ static float eval_ll(int x, int y, int lvl) {
   }
   for (int i = 0; i < nm; i++) {
     int m = ord[i]; const int16_t *lev = levs[m];
-    int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
+    int eob = wht_eob(lev);
     sink_t k = {0, 0};
     int ym = m < 13 ? m : DC_PRED, fi = m < 13 ? 0 : m - 12;
     code_txb(&k, 0, 2, lev, eob, TX_DCT, ym, 0, 0);
@@ -2816,8 +3213,24 @@ static void ramp_prep(void) {
 static float decide(int x, int y, int lvl);
 static float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
+#ifdef TINY_CPP_FEEDBACK
+  bool floor_split_bought = false;
+  const bool minimum_eight = E.budget_floor &&
+      E.quality >= 54 && E.quality <= 66;
+#endif
   int try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
   if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
+#ifdef TINY_CPP_FEEDBACK
+  if (!try_none && lvl == 3 && E.spare_parent_trials && !E.block_work_limited &&
+      activity(x, y, n) <= 2 * E.acq) {
+    const double area = n * n;
+    const double trial_work = tuning::operation_work(24 * area, 3 * area, tuning::tile_work_mix);
+    if (candidate_affordable(trial_work)) {
+      --E.spare_parent_trials;
+      try_none = 1;
+    }
+  }
+#endif
   if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (E.settings->llr && lvl <= E.settings->llm)));
   if (!E.lossless && try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
   if (E.settings->rpk > 0 && lvl == 2 && !E.lossless && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
@@ -2826,13 +3239,102 @@ static float decide_block(int x, int y, int lvl) {
     rc = rc * 256 / (n * n);
     if (rc >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq) try_none = 0;
   }
+#ifdef TINY_CPP_FEEDBACK
+  if (minimum_eight && lvl == 1) try_none = 1;
+#endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+#ifdef TINY_CPP_FEEDBACK
+  if (minimum_eight && lvl == 1 && try_none) {
+    const blk_t &parent = E.bl[lvl][idx];
+    // When luma already has four separate transforms, preserve a
+    // joint chroma palette or CfL predictor over the 8x8 block.
+    if (!E.block_work_limited && (parent.pn[0] || parent.pn[1])) {
+      // Reserve the scheduled share for the unvisited 8x8 cells in the
+      // superblock. Only already-available work can buy the four children.
+      const unsigned bx = (x & 63) / 8, by = (y & 63) / 8;
+      unsigned order = 0;
+      for (unsigned bit = 0; bit < 3; ++bit)
+        order |= (((bx >> bit) & 1) | (((by >> bit) & 1) << 1)) << (2 * bit);
+      const double reserve = E.superblock_work_allowance * (63 - order) / 64;
+      const double trial_work = tuning::operation_work(1152, 640, tuning::tile_work_mix);
+      if (measured_work(tuning::tile_work_mix) + reserve + trial_work <= E.block_work_deadline) {
+        const int bits = mode_bits(x, y, n, &parent);
+        constexpr int minimum_bits = 64;
+        floor_split_bought = bits > minimum_bits * 256;
+      }
+    }
+    // An 8x8 floor can preserve a shared chroma prediction. Give the
+    // luma partition its own choice when the block has no chroma signal.
+    bool neutral_chroma = E.mono;
+    if (!E.mono && !parent.pn[1] &&
+        !parent.eob[1] && !parent.eob[2] && parent.uvmode == DC_PRED) {
+      neutral_chroma = true;
+      for (int r = 0; r < n && neutral_chroma; ++r)
+        for (int c = 0; c < n; ++c)
+          if (E.src[1][y + r][x + c] != 128 || E.src[2][y + r][x + c] != 128) {
+            neutral_chroma = false;
+            break;
+          }
+    }
+    if (!neutral_chroma && !floor_split_bought) {
+      E.split[lvl][idx] = 0;
+      set_lvl(x, y, n, lvl);
+      return jn;
+    }
+  }
+#endif
   if (lvl == (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+#ifdef TINY_CPP_FEEDBACK
+  if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
+    // After using the allocation, keep the 8x8 parent while preserving
+    // its independently selected split transform.
+    E.split[lvl][idx] = 0;
+    set_lvl(x, y, n, lvl);
+    return jn;
+  }
+#endif
   // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
   if (E.lossless && lvl == 1 && jn < 1e29f && (jn < E.settings->lls || (E.settings->llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
+#ifdef TINY_CPP_FEEDBACK
+  if (!floor_split_bought)
+#endif
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+#ifdef TINY_CPP_FEEDBACK
+  const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
+      (E.bl[lvl][idx].pn[0] || E.bl[lvl][idx].pn[1]) &&
+      dith(E.split_probe_share, x, y, lvl);
+  auto child_search = ChildTransformSearch::Normal;
+  const auto can_stop = [&](long sse, float cutoff_distance = 0, float unsplit_bpp = 0) {
+    if (E.block_work_limited) {
+      // Retain only the near-cutoff split when its parent is already
+      // expensive. The reduced transform search still prices the children.
+      if (lvl == 2 &&
+          cutoff_distance <= 0.75f && unsplit_bpp >= 1.25f) {
+        child_search = ChildTransformSearch::BestMode;
+        return false;
+      }
+      return true;
+    }
+    // Check costly parents near the learned cutoff with one transform
+    // mode per child. The fixed stop gate supplies no learned score.
+    if (lvl == 2 && cutoff_distance <= E.split_score_margin && unsplit_bpp >= 1.25f) {
+      child_search = ChildTransformSearch::BestMode;
+      return false;
+    }
+    // Keep the partition and its child transform searches together if the
+    // unsplit palette already costs roughly a bit per pixel.
+    if (check_palette_rate && jn - sse >= E.lambda * n * n * 0.9f) {
+      child_search = ChildTransformSearch::PolicyModes;
+      return false;
+    }
+    return true;
+  };
+#endif
+#ifdef TINY_CPP_FEEDBACK
+  if (!floor_split_bought)
+#endif
   if ((PH(ph_part) ? E.settings->smp > -50 : E.settings->sm) && !E.lossless && try_none && lvl == (PH(ph_part) ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
@@ -2851,29 +3353,49 @@ static float decide_block(int x, int y, int lvl) {
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
     const float *w = PH(ph_part) ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    if (sc < (PH(ph_part) ? E.settings->smp : g_lowcol ? E.settings->sml : E.settings->smt) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    const float cutoff = PH(ph_part) ? E.settings->smp : g_lowcol ? E.settings->sml : E.settings->smt;
+    if (sc < cutoff && !stop_gate(x, y, n)
+#ifdef TINY_CPP_FEEDBACK
+        && can_stop(se, cutoff - sc, f[1])
+#endif
+    ) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
+#ifdef TINY_CPP_FEEDBACK
+  if (!floor_split_bought)
+#endif
   if (!E.lossless && !PH(ph_part) && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
-    if ((float)se * 100.0f <= (lvl == 1 ? E.settings->sp8 : E.settings->sp) * q * q * (n * n) * 3 / 12.0f && (E.settings->spm <= 0 || E.last_sse <= E.settings->spm * q) && (E.settings->spa <= 0 || activity(x, y, n) <= E.settings->spa * 16) && (E.settings->spr <= 0 || lvl == 1 || jn - (float)se <= E.settings->spr * E.lambda * (n * n)) && !stop_gate(x, y, n)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    if ((float)se * 100.0f <= (lvl == 1 ? E.settings->sp8 : E.settings->sp) * q * q * (n * n) * 3 / 12.0f && (E.settings->spm <= 0 || E.last_sse <= E.settings->spm * q) && (E.settings->spa <= 0 || activity(x, y, n) <= E.settings->spa * 16) && (E.settings->spr <= 0 || lvl == 1 || jn - (float)se <= E.settings->spr * E.lambda * (n * n)) && !stop_gate(x, y, n)
+#ifdef TINY_CPP_FEEDBACK
+        && can_stop(se)
+#endif
+    ) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
   S(&k, E.mc.partition[pc], 0, nsym);
   jn += E.lambda * k.cost / 256.0f;
-  // snapshot the NONE result
-  static uint8_t sr[5][3][64 * 64]; static int16_t sq[5][3][64 * 64];
-  for (int p = 0; p < 3; p++) {
-    for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
-    memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
-  }
-  blk_t save_b = E.bl[lvl][idx];
+  // Children use lower levels in E.bl. Keep only the parent state
+  // that those children can overwrite and the writer will consume.
+  static uint8_t sr[5][3][64 * 64];
+  static int16_t sq[5][3][64 * 64];
   static uint8_t spm[5][2][64 * 64];
-  for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&spm[lvl][q][r * n], &E.pm[q][y + r][x], n);
-  uint8_t svs[16][16], svy[16][16], svt[16][16]; // mi arrays of the area (up to 64x64 = 16x16 cells)
-  for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { svs[r][c] = E.mi_skip[(y >> 2) + r][(x >> 2) + c]; svy[r][c] = E.mi_ymode[(y >> 2) + r][(x >> 2) + c]; svt[r][c] = E.mi_tx[(y >> 2) + r][(x >> 2) + c]; }
+#ifdef TINY_DEV
+  const int planes = 3;   // Split diagnostics inspect all reconstructed planes.
+#else
+  const int planes = E.mono ? 1 : 3;
+#endif
+  const blk_t *parent = &E.bl[lvl][idx];
+  if (try_none) {
+    for (int p = 0; p < planes; p++) {
+      for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
+      memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
+    }
+    for (int q = 0; q < 2; q++) if (parent->pn[q])
+      for (int r = 0; r < n; r++) memcpy(&spm[lvl][q][r * n], &E.pm[q][y + r][x], n);
+  }
   sink_t k2 = {0, 0};
   S(&k2, E.mc.partition[pc], 3, nsym);
   float js = E.lambda * k2.cost / 256.0f;
@@ -2882,7 +3404,21 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_DEV
   struct timespec t0d, t1d; if (E.settings->slog) clock_gettime(CLOCK_MONOTONIC, &t0d);
 #endif
-  for (int i = 0; i < 4; i++) js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+#ifdef TINY_CPP_FEEDBACK
+  const auto saved_transform_search = E.child_transform_search;
+  if (child_search != ChildTransformSearch::Normal) E.child_transform_search = child_search;
+#endif
+  for (int i = 0; i < 4; i++) {
+#ifndef TINY_DEV
+    // The undecided children can only add rate and distortion. The existing
+    // rollback below restores the parent if the split has already lost.
+    if (try_none && E.lambda >= 0 && js >= jn) break;
+#endif
+    js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+  }
+#ifdef TINY_CPP_FEEDBACK
+  E.child_transform_search = saved_transform_search;
+#endif
 #ifdef TINY_DEV
   if (E.settings->slog && try_none) {   // split-decision features vs outcome (dev only)
     clock_gettime(CLOCK_MONOTONIC, &t1d);
@@ -2901,19 +3437,19 @@ static float decide_block(int x, int y, int lvl) {
     long qx = 0; for (int i = 0; i < 4; i++) qx = qse[i] > qx ? qse[i] : qx;
     float bv = 0; for (int i = 0; i < 4; i++) bv += (qmu[i] - mu) * (qmu[i] - mu);
     fprintf(stderr, "XF %d %.3f %.3f\n", qs, se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0);
-    fprintf(stderr, "SPLIT %d %d %d %.4f %.4f %d %d %d %d %d %.1f %.1f %.1f\n", lvl, x, y, se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), (int)activity(x, y, n), nc, qm, save_b.pn[0], save_b.skip, jn, js,
+    fprintf(stderr, "SPLIT %d %d %d %.4f %.4f %d %d %d %d %d %.1f %.1f %.1f\n", lvl, x, y, se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), (int)activity(x, y, n), nc, qm, parent->pn[0], parent->skip, jn, js,
             (t1d.tv_sec - t0d.tv_sec) * 1e6 + (t1d.tv_nsec - t0d.tv_nsec) * 1e-3);
   }
 #endif
-  if (jn <= js) {
+  if (try_none && jn <= js) {
     E.split[lvl][idx] = 0;
-    for (int p = 0; p < 3; p++) {
+    for (int p = 0; p < planes; p++) {
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
       memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2);
     }
-    E.bl[lvl][idx] = save_b;
-    for (int q = 0; q < 2; q++) for (int r = 0; r < n; r++) memcpy(&E.pm[q][y + r][x], &spm[lvl][q][r * n], n);
-    for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = svs[r][c]; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = svy[r][c]; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = svt[r][c]; }
+    for (int q = 0; q < 2; q++) if (parent->pn[q])
+      for (int r = 0; r < n; r++) memcpy(&E.pm[q][y + r][x], &spm[lvl][q][r * n], n);
+    set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? 4 : n);
     set_lvl(x, y, n, lvl);
     return jn;
   }
@@ -2921,15 +3457,69 @@ static float decide_block(int x, int y, int lvl) {
   return js;
 }
 
+#ifdef TINY_CPP_TUNING
+static uint32_t search_draw(int x, int y, int lvl) {
+  const tuning::BlockKey key{uint32_t(x), uint32_t(y), uint32_t(lvl)};
+  return tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
+}
+
+static unsigned block_work_score(int x, int y, int size) {
+  using tuning::block_work_bias;
+  const unsigned luma = tuning::local_edge_score(E.src[0], x, y, size);
+  if (E.mono) return block_work_bias.luma_edge * luma;
+  const unsigned chroma = tuning::local_edge_score(E.src[1], x, y, size) +
+                          tuning::local_edge_score(E.src[2], x, y, size);
+  return block_work_bias.luma_edge * luma + block_work_bias.chroma_edge * chroma;
+}
+#endif
+
+#ifdef TINY_CPP_FEEDBACK
+static double measured_work(tuning::WorkMix mix);
+#endif
+
 static float decide(int x, int y, int lvl) {
 #ifdef TINY_CPP_TUNING
   if (E.speed_choices) {
     const auto *previous = E.settings;
-    const tuning::BlockKey key{(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
-    const auto hash = tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
-    E.settings = E.speed_choices->select(hash);
+#ifdef TINY_CPP_FEEDBACK
+    const bool previous_limit = E.block_work_limited;
+    if (E.budget_floor && E.reserve_candidates) {
+      const int end_cell = morton((x & 63) >> 2, (y & 63) >> 2) + (1 << (2 * lvl));
+      const double unvisited = (256 - end_cell) / 256.0;
+      E.candidate_work_deadline = E.block_work_deadline - 0.38 * E.superblock_work_allowance * unvisited;
+      E.block_work_limited = measured_work(tuning::tile_work_mix) >= E.block_work_deadline;
+    }
+    if (E.budget_floor &&
+        (E.block_work_limited || (!E.reserve_candidates &&
+         measured_work(tuning::tile_work_mix) >= E.block_work_deadline))) {
+      E.block_work_limited = true;
+      E.settings = E.budget_floor;
+      const float cost = decide_block(x, y, lvl);
+      E.settings = previous;
+      if (E.reserve_candidates) E.block_work_limited = previous_limit;
+      return cost;
+    }
+#endif
+    const uint32_t own = search_draw(x, y, lvl);
+    E.settings = E.speed_choices->select(own);
+    if (tuning::block_work_bias.enabled() && !E.lossless && !E.aux) {
+      const int size = 4 << lvl, peer_x = x ^ size;
+      const uint32_t peer = search_draw(peer_x, y, lvl);
+      // Use a low bit for a symmetric half-sample of pairs without
+      // excluding pairs that straddle the median search threshold.
+      if (((own ^ peer) & 1) == 0) {
+        const auto *peer_settings = E.speed_choices->select(peer);
+        if (peer_settings != E.settings &&
+            tuning::place_block_work(own, peer, block_work_score(x, y, size),
+                                     block_work_score(peer_x, y, size)) != own)
+          E.settings = peer_settings;
+      }
+    }
     const float cost = decide_block(x, y, lvl);
     E.settings = previous;
+#ifdef TINY_CPP_FEEDBACK
+    if (E.reserve_candidates) E.block_work_limited = previous_limit;
+#endif
     return cost;
   }
 #endif
@@ -2940,10 +3530,15 @@ static float decide(int x, int y, int lvl) {
 // Counts what the write pass actually coded, per frame kind (0 = colour, 1 = alpha). Pure bookkeeping: compiled out of the
 // shipped modules, and the bitstream does not depend on it. Field names in order: tiny_stats_names() (comma-separated).
 #ifdef TINY_STATS
+#ifdef TINY_CPP_TUNING
+#define TS_QUOTA X(luma_quota_spent) X(luma_quota_trials)
+#else
+#define TS_QUOTA
+#endif
 #define TS_FIELDS X(bytes) X(qidx) X(photo) X(gphoto) X(lowcol) X(ncolours) X(ief) X(txsel) X(lf0) X(lf1) \
   X(cdef_y_pri) X(cdef_y_sec) X(cdef_uv_pri) X(cdef_uv_sec) X(blk4) X(blk8) X(blk16) X(blk32) X(blk64) X(skip) \
   X(pal_y) X(pal_uv) X(cfl) X(uv_dir) X(uv_dc) X(uv_smooth) X(uv_paeth) X(y_dc) X(y_dir) X(y_smooth) X(y_paeth) X(angle_delta) \
-  X(uv_angle_delta) X(tx4split) X(tx_dct) X(tx_adst_dct) X(tx_dct_adst) X(tx_adst_adst) X(tx_idtx) X(tx_other) X(nz_y) X(nz_uv) X(speed_class)
+  X(uv_angle_delta) X(tx4split) X(tx_dct) X(tx_adst_dct) X(tx_dct_adst) X(tx_adst_adst) X(tx_idtx) X(tx_other) X(nz_y) X(nz_uv) TS_QUOTA
 #define X(n) TS_##n,
 enum { TS_FIELDS TS_N };
 #undef X
@@ -3023,7 +3618,7 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
         for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
           int cx = x4 + c4, cy = y4 + r4;
           const int16_t *lev = qcoef(p, cx * 4, cy * 4);
-          int eob = 0; for (int c = 0; c < 16; c++) if (lev[scan_tab[0][c]]) eob = c + 1;
+          int eob = wht_eob(lev);
           uint8_t *a = &w_aec[p][cx], *l = &w_lec[p][cy];
           int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
           int top = *a & 7, left = *l & 7;
@@ -3077,15 +3672,44 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
   for (int i = 0; i < 4; i++) write_tree(rc, x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
 }
 
+#ifdef TINY_CPP_FEEDBACK
+static double measured_work(tuning::WorkMix mix) {
+#ifdef TINY_STATS
+  const auto samples = tiny_wk[WK_pred_px] + tiny_wk[WK_edge_px] + tiny_wk[WK_tx_px] +
+    tiny_wk[WK_fdct_lee] + tiny_wk[WK_fmm_ops] + tiny_wk[WK_itx_px] + tiny_wk[WK_cfl_px] +
+    tiny_wk[WK_sad_px] + tiny_wk[WK_pal_prep_px] + tiny_wk[WK_pal_build_ops] + tiny_wk[WK_pal_fill_px] +
+    768 * tiny_wk[WK_leaf] + E.transform_setup_cost * tiny_wk[WK_cp] +
+    E.tiny_transform_setup_cost * tiny_wk[WK_cp4];
+  const auto coding = tiny_wk[WK_rdoq_coef] + tiny_wk[WK_pal_map_px] + tiny_wk[WK_txb_coef] +
+    tiny_wk[WK_rc_sym] + tiny_wk[WK_br];
+  return tuning::operation_work(samples, coding, mix);
+#else
+  return tuning::operation_work(sample_work + uint64_t(E.transform_setup_cost) * transform_calls +
+                                uint64_t(E.tiny_transform_setup_cost) * tiny_transform_calls,
+                                coding_work, mix);
+#endif
+}
+#endif
+
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_settings *settings, const tiny_search *search) {
+static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_settings *settings, const double *speed, int color_filter_adjustment) {
   E.settings = settings ? settings : &base_settings;
 #ifdef TINY_CPP_TUNING
   E.speed_choices = NULL;
+  E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
+#ifdef TINY_CPP_FEEDBACK
+  E.budget_floor = nullptr;
+  E.spare_parent_trials = 0;
+  E.transform_setup_cost = 0;
+  E.tiny_transform_setup_cost = 0;
+  E.reserve_candidates = false;
+  E.chroma_rate_increase = 0;
+  E.block_work_limited = false;
+#endif
 #else
-  (void)search;
+  (void)speed;
 #endif
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
@@ -3103,6 +3727,11 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
     memcpy(tiny_wk, wk0, sizeof wk0);
 #endif
   }
+#if defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
+  sample_work = coding_work = 0;
+  prefix_rdoq_work = 0;
+  transform_calls = tiny_transform_calls = 0;
+#endif
   WK(frames, 1);
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
@@ -3114,6 +3743,7 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
+  E.uv_ac_delta = 0; E.uv_acq = E.acq;
   E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
   memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
   memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
@@ -3193,22 +3823,113 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   }
 #ifdef TINY_CPP_TUNING
   tuning::SearchSettings choices;
-  if (search) {
-    using tuning::Content;
-    const auto content = E.lossless ? Content::Lossless : g_photo ? (E.grey ? Content::Relief : Content::Photo) :
-                         alpha ? Content::Map : nu <= 8 ? Content::Flat : nu <= 32 ? Content::Sparse :
-                         g_lowcol ? Content::Palette : Content::Map;
-#ifdef TINY_STATS
-    tiny_st[alpha][TS_speed_class] = int(content);
-#endif
-#ifdef TINY_STATS
-    if (search->stage >= 0)
-      choices.prepare_legacy(*E.settings, set_effort, tuning::transition(search->stage, search->share));
-    else
-#endif
-      choices.prepare(*E.settings, set_effort, tuning::search_allocation(content, search->speed));
+  if (speed) {
+    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, *speed));
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
+  }
+#endif
+#ifdef TINY_CPP_FEEDBACK
+  // Feed back work only in the active part of the public speed curve.
+  // Fade into the full-search plateau before the default s50 setting.
+  const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(*speed) : 0;
+  const bool use_feedback = work_feedback_mode != tuning::WorkFeedbackMode::Off &&
+                            !E.lossless && !E.aux && feedback_strength > 0 && *speed < 1;
+  const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
+  const auto feedback_work_mix = tile_budget ? tuning::tile_work_mix : tuning::portable_work_mix;
+  constexpr unsigned superblocks = (FW / 64) * (FH / 64);
+  static_assert(superblocks >= 4);
+  const double requested_speed = use_feedback ? *speed : 1;
+  const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
+  const double transform_setup_share = use_feedback && tile_budget
+      ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality)
+      : 0;
+  const double low_quality_parent_share = tuning::Ramp{1, 0, {44, 56}}(E.quality);
+  const double high_quality_parent_share = tuning::Ramp{0, 1, {66, 78}}(E.quality);
+  const double low_quality_trials = E.quality < 47 ? 4 : 2;
+  const double spare_parents = low_quality_trials * low_quality_parent_share + 2 * high_quality_parent_share +
+                                3 * transform_setup_share;
+  const unsigned parent_trial_limit = unsigned(feedback_strength * spare_parents + 0.5);
+  E.transform_setup_cost = unsigned(256 * feedback_strength * transform_setup_share + 0.5);
+  E.tiny_transform_setup_cost = unsigned(64 * feedback_strength * lower_quality + 0.5);
+  E.reserve_candidates = E.quality >= 76;
+  constexpr int mid_quality_chroma_ac_offset = 8;
+  constexpr int high_quality_chroma_ac_offset = 8;
+  const double chroma_ac_offset = mid_quality_chroma_ac_offset * transform_setup_share +
+                                  high_quality_chroma_ac_offset * high_quality_parent_share;
+  if (use_feedback && tile_budget && !E.mono && chroma_ac_offset > 0) {
+    E.uv_ac_delta = int(feedback_strength * chroma_ac_offset + 0.5);
+    E.uv_acq = ac_q[clampi(E.qidx + E.uv_ac_delta, 0, 255)];
+  }
+  E.chroma_rate_increase = float(0.1 * feedback_strength * high_quality_parent_share);
+  const double coefficient_rate_weight = 0.86 - 0.05 * lower_quality;
+  const double coefficient_search = use_feedback && tile_budget
+      ? tuning::Ramp{1, 0, {0.78 + 0.02 * lower_quality, 0.86}}(requested_speed) *
+        tuning::Ramp{0, 1, {20, 40}}(E.quality) * feedback_strength
+      : 0;
+  E.child_transform_search = ChildTransformSearch::Normal;
+  E.split_score_margin = use_feedback && tile_budget
+      ? float(feedback_strength * tuning::Ramp{0, 1.1f, {48, 80}}(E.quality))
+      : 0;
+  E.split_probe_share = use_feedback && tile_budget
+      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(requested_speed) *
+              lower_quality * feedback_strength)
+      : 0;
+  E.chroma_angle_share = use_feedback && tile_budget
+      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(requested_speed) *
+              tuning::Ramp{0, 1, {50, 60}}(E.quality) * feedback_strength)
+      : 0;
+  double budget_speed = requested_speed;
+  double coherent_filter_strength = 0;
+  if (use_feedback && tile_budget && !E.mono && transform_setup_share > 0) {
+    unsigned strong_chroma = 0;
+    for (int y = 1; y < FH; y += 4) for (int x = 1; x < FW; x += 4) {
+      const int u = E.src[1][y][x], v = E.src[2][y][x];
+      strong_chroma += abs(E.src[1][y][x + 1] - u) + abs(E.src[2][y][x + 1] - v) > 24;
+      strong_chroma += abs(E.src[1][y + 1][x] - u) + abs(E.src[2][y + 1][x] - v) > 24;
+    }
+    // Transfer optional work around a fixed chroma-edge density.
+    // This uses source samples and the existing logarithmic work scale.
+    const double share = double(strong_chroma) / (2 * (FW / 4) * (FH / 4));
+    const double transfer = (share - 1.0 / 24) * 12 * transform_setup_share;
+    const double bounded = transfer < -0.20 ? -0.20 : transfer > 0.25 ? 0.25 : transfer;
+    const double extra = tuning::exp2_delta((1 - requested_speed) * tuning::speed_log_span) - 1;
+    budget_speed = 1 - tuning::cost_log2(1 + extra * (1 + feedback_strength * bounded)) / tuning::speed_log_span;
+  }
+  if (use_feedback && tile_budget && E.quality > 66) {
+    // Reserve additional search for coherent fills and edges, where
+    // another partition or predictor may replace substantial residual.
+    unsigned flat = 0, small_edges = 0, strong_edges = 0;
+    for (int y = 1; y < FH; y += 4) for (int x = 1; x < FW; x += 4) {
+      const int v = E.src[0][y][x];
+      const int dx = abs(v - E.src[0][y][x - 1]);
+      const int dy = abs(v - E.src[0][y - 1][x]);
+      const int edge = dx > dy ? dx : dy;
+      flat += edge == 0;
+      small_edges += edge > 3 && edge < 20;
+      strong_edges += edge >= 28;
+    }
+    constexpr double sample_count = (FW / 4) * (FH / 4);
+    if (E.quality >= 76 && E.quality <= 86 && !color_filter_adjustment)
+      coherent_filter_strength = tuning::Ramp{0, 1, {0.030, 0.055}}(
+          (flat / sample_count) * (strong_edges / sample_count));
+    const double quality_share = tuning::Ramp{0, 1, {66, 76}}(E.quality);
+    constexpr double edge_budget_gain = 1.8;
+    const double transfer = edge_budget_gain * quality_share *
+        (0.42 * (flat / sample_count - 0.40) - 0.36 * (small_edges / sample_count - 0.20));
+    const double bounded = transfer < -0.26 ? -0.26 : transfer > 0.26 ? 0.26 : transfer;
+    const double extra = tuning::exp2_delta((1 - budget_speed) * tuning::speed_log_span) - 1;
+    budget_speed = 1 - tuning::cost_log2(1 + extra * (1 + feedback_strength * bounded)) /
+        tuning::speed_log_span;
+  }
+  tuning::WorkFeedback feedback(superblocks, requested_speed);
+  tuning::TileWorkFeedback tile_feedback(superblocks, budget_speed, tuning::lossy_tile_budget_reference);
+  const auto &local_base = *E.settings;
+  tuning::SearchSettings local_choices;
+  tuning::SearchSettings budget_floor;
+  if (use_feedback && tile_budget && block_rate_feedback) {
+    budget_floor.prepare(local_base, tuning::search_allocation(false, 1.0));
+    E.budget_floor = &budget_floor.values[0];
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
@@ -3216,6 +3937,11 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   if (!E.lossless)
     for (unsigned i = 1; i <= choices.count; ++i)
       if (transform_split_enabled(choices.values[i].txs, g_photo)) g_txsel = 1;
+#endif
+#ifdef TINY_CPP_FEEDBACK
+  // With the full coefficient adjustment, keep the original frame syntax
+  // unless the lower-quality split probe needs it enabled.
+  if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono);
@@ -3225,12 +3951,49 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   int pri_s = fq <= 75 ? 6 : fq <= 80 ? 3 : 0;   // sixths of the base strength (kept up to q75: less ringing there)
   int sec_m = fq <= 80 ? 3 : fq <= 85 ? 2 : fq <= 90 ? 1 : 0, lf_s = fq <= 80 ? 6 : fq <= 90 ? 3 : 0;
   fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .lf1 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(ph_cdef) ? E.settings->pyp : E.settings->ypri) * pri_s / 6, .cdef_y_sec = ((PH(ph_cdef) ? E.settings->pys : E.settings->ysec) < sec_m ? (PH(ph_cdef) ? E.settings->pys : E.settings->ysec) : sec_m), .cdef_uv_pri = (PH(ph_cdef) ? E.settings->puvp : E.settings->uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) < sec_m ? (PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) : sec_m), .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
+  f.lf_uv = f.lf0;
+#ifdef TINY_CPP_FEEDBACK
+  if (E.budget_floor) {
+    if (E.quality >= 76 && (f.lf0 || f.lf1)) {
+      // Keep the filter fields present and avoid blurring coded lines.
+      constexpr int deblock_reduction = 4;
+      f.lf0 = clampi(f.lf0 - deblock_reduction, 1, 63);
+      f.lf1 = clampi(f.lf1 - deblock_reduction, 1, 63);
+    }
+    if (E.quality >= 54 && E.quality <= 66 && color_filter_adjustment && (f.lf0 || f.lf1)) {
+      f.lf0 = clampi(f.lf0 + color_filter_adjustment, 1, 63);
+      f.lf1 = clampi(f.lf1 + color_filter_adjustment, 1, 63);
+    }
+    f.lf_uv = f.lf0;
+    // Favor more primary smoothing at coarse quantization and fade it
+    // sooner where the quantizer retains fine detail.
+    const int coarse_boost = int(4 * feedback_strength * low_quality_parent_share + 0.5);
+    const int fine_luma_drop = int(2 * feedback_strength * high_quality_parent_share + 0.5);
+    f.cdef_y_pri = clampi(f.cdef_y_pri + coarse_boost - fine_luma_drop, 0, 15);
+    const int chroma_boost = E.quality >= 54 && E.quality <= 66 ? 1 : 0;
+    f.cdef_uv_pri = clampi(f.cdef_uv_pri + coarse_boost + chroma_boost, 0, 15);
+    if (E.quality >= 76 && E.quality <= 86) {
+      const int luma_loop_boost = int(3 * coherent_filter_strength + 0.5);
+      const int chroma_loop_reduction = int(2 * coherent_filter_strength + 0.5);
+      const int cdef_adjustment = int(coherent_filter_strength + 0.5);
+      if (f.lf0 || f.lf1) {
+        f.lf0 = clampi(f.lf0 + luma_loop_boost, 1, 63);
+        f.lf1 = clampi(f.lf1 + luma_loop_boost, 1, 63);
+        f.lf_uv = clampi(f.lf_uv - chroma_loop_reduction, 1, 63);
+      }
+      f.cdef_y_pri = clampi(clampi(f.cdef_y_pri + color_filter_adjustment, 0, 15) + cdef_adjustment, 0, 15);
+      f.cdef_y_sec = clampi(f.cdef_y_sec + cdef_adjustment, 0, 3);
+      f.cdef_uv_pri = clampi(clampi(f.cdef_uv_pri + 2, 0, 15) - cdef_adjustment, 0, 15);
+    }
+  }
+#endif
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
     st[TS_lf0] = w * f.lf0; st[TS_lf1] = w * f.lf1; st[TS_cdef_y_pri] = w * f.cdef_y_pri; st[TS_cdef_y_sec] = w * f.cdef_y_sec; st[TS_cdef_uv_pri] = wc * f.cdef_uv_pri; st[TS_cdef_uv_sec] = wc * f.cdef_uv_sec; }
 #endif
   bitw_t b = {0};
+  f.uv_ac_delta = E.uv_ac_delta;
   frame_header(&b, &f, E.mono);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
@@ -3242,13 +4005,150 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   int use_ramp = E.settings->rpk > 0;
 #ifdef TINY_CPP_TUNING
-  if (search) {
+  if (speed) {
     for (unsigned i = 1; i <= choices.count; ++i) use_ramp |= choices.values[i].rpk > 0;
     use_ramp = !E.lossless && use_ramp;
   }
 #endif
+#ifdef TINY_CPP_FEEDBACK
+  if (use_feedback) use_ramp = 1;
+#endif
   if (use_ramp) ramp_prep();
+#ifdef TINY_CPP_FEEDBACK
+  double extra_work_shares[superblocks];
+  double allotted_extra_shares = 0;
+  if (use_feedback && tile_budget) {
+    // Reuse the ramp prepass's per-cell luma ranges. Cap each cell's
+    // contribution so a few extreme ranges cannot dominate the allocation.
+    const unsigned range_cap = 4 * (E.acq / 8 + 1);
+    unsigned scores[superblocks], low = 0, high = 0, sum = 0;
+    for (unsigned i = 0; i < superblocks; ++i) {
+      const unsigned bx = (i % (FW / 64)) * 8, by = (i / (FW / 64)) * 8;
+      unsigned score = 0;
+      for (unsigned r = by; r < by + 8; ++r) for (unsigned c = bx; c < bx + 8; ++c) {
+        const unsigned range = g_mx8[r][c] - g_mn8[r][c];
+        score += range < range_cap ? range : range_cap;
+      }
+      if (i == 0 || score < low) low = score;
+      if (score > high) high = score;
+      scores[i] = score;
+      sum += score;
+    }
+    const double mean = double(sum) / superblocks;
+    const double tilt = 0.3 / (high - low + 64);
+    for (unsigned i = 0; i < superblocks; ++i)
+      extra_work_shares[i] = 1 + tilt * (scores[i] - mean);
+  }
+  E.luma_quota = {};
+  if (speed && !E.lossless && !E.aux) E.luma_quota.budget = luma_trial_quota;
+#endif
+#ifdef TINY_CPP_FEEDBACK
+  const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
+  const double base_block_work = tuning::lossy_tile_budget_reference / superblocks;
+  const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);
+  double available_budget = 1.0;
+#if !defined(TINY_STATS)
+  const bool low_quality_probe = E.budget_floor && E.quality < 47;
+  const bool mid_quality_probe = E.budget_floor && E.quality >= 54 && E.quality <= 66;
+#endif
+#endif
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
+#ifdef TINY_CPP_FEEDBACK
+    if (E.luma_quota.budget) E.luma_quota.next_superblock((FW / 64) * (FH / 64));
+    const unsigned index = (sy / 64) * (FW / 64) + sx / 64;
+#if !defined(TINY_STATS)
+    if ((low_quality_probe || mid_quality_probe) && index == 2) {
+      const double planned = base_block_work * (index + target_extra * allotted_extra_shares);
+      const double coding_fraction = tuning::operation_work(0, coding_work, tuning::tile_work_mix) / planned;
+      const double residual_fraction = tuning::operation_work(0, prefix_rdoq_work, tuning::tile_work_mix) / planned;
+      const double tiny_setup_fraction = tuning::operation_work(
+          64.0 * tiny_transform_calls, 0, tuning::tile_work_mix) / planned;
+      const double pressure = low_quality_probe ?
+          .60 * residual_fraction / .15 + .15 * coding_fraction / .25 +
+          .25 * tiny_setup_fraction / .025 :
+          0.8 * (residual_fraction / 0.17) + 0.2 * (coding_fraction / 0.32);
+      const double change = (low_quality_probe ? .75 : .9) * (1 - pressure);
+      const double minimum = low_quality_probe ? -.31 : -.42;
+      const double maximum = low_quality_probe ? .32 : .33;
+      available_budget = 1 + (change < minimum ? minimum : change > maximum ? maximum : change);
+    }
+#endif
+    double start_work = 0;
+    if (use_feedback) {
+      local_choices.count = 0;
+      double local_speed;
+      if (tile_budget) {
+        const double share = extra_work_shares[index] * available_budget;
+        local_speed = tile_feedback.speed(index, share, allotted_extra_shares - index);
+        allotted_extra_shares += share;
+      } else {
+        local_speed = feedback.speed(index);
+      }
+      if (feedback_strength < 1)
+        local_speed = requested_speed + feedback_strength * (local_speed - requested_speed);
+      local_choices.prepare(local_base, tuning::search_allocation(false, local_speed));
+      const double extra_coefficient_search = coefficient_search * (1 - transform_setup_share);
+      if (extra_coefficient_search > 0) {
+        for (unsigned i = 0; i <= local_choices.count; ++i) {
+          auto &policy = local_choices.values[i];
+          policy.rq = float(0.80 + (coefficient_rate_weight - 0.80) * extra_coefficient_search);
+          policy.qr = float(0.55 + (0.58 - 0.55) * extra_coefficient_search);
+          policy.rqe = 8 + int(8 * extra_coefficient_search + 0.5);
+        }
+      }
+      if (tile_budget && local_speed > requested_speed) {
+        // When the budget tightens, retain full RD comparisons for more of
+        // the existing palette candidates. The same counter budget pays for
+        // those trials and can reduce other search on following superblocks.
+        const double reduction = (local_speed - requested_speed) / 0.05;
+        const float screening = reduction < 1 ? float(1 - reduction) : 0;
+        for (unsigned i = 0; i <= local_choices.count; ++i)
+          local_choices.values[i].pscr *= screening;
+      }
+      E.settings = &local_choices.values[0];
+      E.speed_choices = &local_choices;
+      start_work = measured_work(feedback_work_mix);
+      if (E.budget_floor && index >= 2) {
+        // Banked work can buy additional full RD trials. The ordinary
+        // candidate deadline still reserves work for unvisited blocks.
+        const double last_share = extra_work_shares[index] * available_budget;
+        const double planned = base_block_work *
+            (index + target_extra * (allotted_extra_shares - last_share));
+        const double used = (start_work - frame_work_start) / planned;
+        const double allowance = tuning::Ramp{2, 0, {0.45, 0.85}}(used);
+        const int extra = int(allowance + 0.5);
+        for (unsigned i = 0; i <= local_choices.count; ++i) {
+          auto &policy = local_choices.values[i];
+          if (E.quality <= 44) {
+            // Use the existing block hash to sample a fractional count.
+            const double budget = tuning::Ramp{3, 0, {0.45, 0.85}}(used);
+            const double luma_count = policy.k + policy.k_fraction + budget;
+            const double split_count = policy.txk + policy.txk_fraction + 0.5 * budget;
+            policy.k = int(luma_count);
+            policy.k_fraction = float(luma_count - policy.k);
+            policy.txk = int(split_count);
+            policy.txk_fraction = float(split_count - policy.txk);
+          } else {
+            policy.k += extra;
+            policy.txk += extra / 2;
+          }
+        }
+      }
+      if (E.budget_floor) {
+        const double share = extra_work_shares[index] * available_budget;
+        const double local_limit = start_work + base_block_work * (1 + target_extra * share);
+        E.superblock_work_allowance = base_block_work * (1 + target_extra * share);
+        const double cumulative_limit = frame_work_start +
+            base_block_work * (index + 1 + target_extra * allotted_extra_shares);
+        E.block_work_deadline = block_rate_feedback == 1 ? local_limit : cumulative_limit;
+        if (feedback_strength < 1)
+          E.block_work_deadline += tuning::lossy_tile_budget_reference * (1 - feedback_strength) / feedback_strength;
+        E.block_work_limited = false;
+        // Spend an undershoot on up to two low-gradient parent trials.
+        E.spare_parent_trials = local_speed + 0.01 < requested_speed ? parent_trial_limit : 0;
+      }
+    }
+#endif
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
     if (E.settings->aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
       int ns = 0, nb = 0;
@@ -3258,41 +4158,58 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
         float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < E.settings->aqv;
       }
       int qs = E.qidx - (int)(E.settings->aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
+      E.uv_acq = ac_q[clampi(qs + E.uv_ac_delta, 0, 255)];
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
     if (E.settings->rq > 0) eob_tab_init();
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
+#ifdef TINY_CPP_FEEDBACK
+    if (use_feedback) {
+      const double work = measured_work(feedback_work_mix) - start_work;
+      if (tile_budget) tile_feedback.observe(work);
+      else feedback.observe(index, work);
+    }
+#endif
   }
-  uint8_t *tile; size_t tn = rc_done(&rc, &tile);
-  for (size_t i = 0; i < tn; i++) bput(&b.b, tile[i]);
-  obu(&o, 6, b.b.buf, b.b.n);
-  free(b.b.buf); free(tile); free(rc.pre);
+  rc_finish(&rc);
+  const size_t payload_size = b.b.n + rc.n;
+  obu_header(&o, 6, payload_size);
+  const size_t frame_size = o.n + payload_size;
+  uint8_t *frame = (uint8_t *)realloc(o.buf, frame_size);
+  if (frame) {
+    memcpy(frame + o.n, b.b.buf, b.b.n);
+    // Resolve the range-coder carry into the final frame payload.
+    rc_copy(&rc, frame + o.n + b.b.n);
+    o.n = frame_size;
+  } else {
+    free(o.buf);
+    o.n = 0;
+  }
+  free(b.b.buf);
+  free(rc.pre);
 #ifdef TINY_STATS
   tiny_st[alpha][TS_bytes] = (int)o.n;
+#ifdef TINY_CPP_TUNING
+  tiny_st[alpha][TS_luma_quota_spent] = E.luma_quota.spent;
+  tiny_st[alpha][TS_luma_quota_trials] = E.luma_quota.trials;
 #endif
-  *out = o.buf;
+#endif
+  *out = frame;
   E.settings = NULL;
 #ifdef TINY_CPP_TUNING
   E.speed_choices = NULL;
 #endif
-  return (long)o.n;
+  return frame ? (long)o.n : -1;
 }
 
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_frame(alpha, quality, out, settings, NULL);
+  return encode_frame(alpha, quality, out, settings, NULL, 0);
 }
 
 #ifdef TINY_CPP_TUNING
-#ifdef TINY_STATS
-unsigned tiny_speed_stage_count(void) { return tuning::speed_stage_count; }
-const char *tiny_speed_stage_name(unsigned stage) {
-  return stage < tuning::speed_stage_count ? tuning::speed_stage_names[stage] : NULL;
-}
-#endif
-
-long tiny_encode_search(int alpha, int quality, uint8_t **out, const tiny_search *search) {
-  return encode_frame(alpha, quality, out, NULL, search);
+long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed) {
+  return encode_frame(alpha, quality, out, NULL, speed, 0);
 }
 #endif
 
@@ -3304,6 +4221,7 @@ long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, qual
 int tiny_mono(void) { return E.mono; }
 void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
 
+#ifndef TINY_CPP_TUNING
 // Effort presets (native sweep, equal-PSNR size vs 0 = old best; see RESULTS.md).
 //  0 = best: full partition search (defaults; a32 = 0 skips the forced 32x32 try, dr = 3 keeps more directional modes).
 //  1 = balanced: stop splitting blocks that are already good enough (sp 20) and, from 16x16 up, cheap (spr 0.75 bits/pixel), one SAD-ranked mode, no identity/exact-rate refinement.
@@ -3333,6 +4251,7 @@ static void set_effort(tiny_settings *settings, int e) {
 }
 
 void tiny_effort(int e) { set_effort(&base_settings, e); }
+#endif
 
 // ================================================================ public API
 uint8_t *tiny_plane(int p) { return &E.src[p][0][0]; }
@@ -3342,14 +4261,49 @@ int tiny_ident(void) { return g_ident; }   // 1: the last colour frame used the 
 // RGBA (opaque assumed) -> BT.601 full-range YCbCr 4:4:4, then encode. Quality 100 is lossless: colour tiles use the
 // identity matrix (Y = G, Cb = B, Cr = R, exact), grey tiles (R = G = B) the BT.601 planes (Y = grey, chroma 128, exact).
 static long encode_rgba(const uint8_t *rgba, int quality, uint8_t **out,
-                        const tiny_settings *settings, const tiny_search *search) {
+                        const tiny_settings *settings, const double *speed, int color_filter_adjustment) {
   int grey = 1;
-  for (int i = 0; i < FW * FH && grey; i++) grey = rgba[4 * i] == rgba[4 * i + 1] && rgba[4 * i] == rgba[4 * i + 2];
+  if (quality >= 100)
+    for (int i = 0; i < FW * FH && grey; i++) grey = rgba[4 * i] == rgba[4 * i + 1] && rgba[4 * i] == rgba[4 * i + 2];
   g_ident = quality >= 100 && !grey;
   if (g_ident) {
     for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) { const uint8_t *p = rgba + 4 * (y * FW + x); E.src[0][y][x] = p[1]; E.src[1][y][x] = p[2]; E.src[2][y][x] = p[0]; }
-    return encode_frame(0, quality, out, settings, search);
+    return encode_frame(0, quality, out, settings, speed, color_filter_adjustment);
   }
+#ifdef __wasm_simd128__
+  const v128_t byte_mask = wasm_i32x4_splat(255);
+  const v128_t rounding = wasm_i32x4_splat(32768);
+  const v128_t chroma_center = wasm_i32x4_splat(128);
+  uint8_t *dst_y = (uint8_t *)&E.src[0];
+  uint8_t *dst_u = (uint8_t *)&E.src[1];
+  uint8_t *dst_v = (uint8_t *)&E.src[2];
+  // Each lane holds one RGBA pixel. Keep the scalar BT.601 coefficients,
+  // rounding and clipping in the same integer domains.
+  for (unsigned i = 0; i < FW * FH; i += 4) {
+    const v128_t pixels = wasm_v128_load(rgba + 4 * i);
+    const v128_t red = wasm_v128_and(pixels, byte_mask);
+    const v128_t green = wasm_v128_and(wasm_u32x4_shr(pixels, 8), byte_mask);
+    const v128_t blue = wasm_v128_and(wasm_u32x4_shr(pixels, 16), byte_mask);
+    const v128_t red_green_y = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(19595)),
+                                             wasm_i32x4_mul(green, wasm_i32x4_splat(38470)));
+    const v128_t red_green_u = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(-11059)),
+                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-21709)));
+    const v128_t red_green_v = wasm_i32x4_add(wasm_i32x4_shl(red, 15),
+                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-27439)));
+    const v128_t y = wasm_i32x4_shr(wasm_i32x4_add(red_green_y,
+        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(7471)), rounding)), 16);
+    const v128_t u = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_u,
+        wasm_i32x4_add(wasm_i32x4_shl(blue, 15), rounding)), 16));
+    const v128_t v = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_v,
+        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(-5329)), rounding)), 16));
+    const v128_t yu = wasm_i16x8_narrow_i32x4(y, u);
+    const v128_t vv = wasm_i16x8_narrow_i32x4(v, v);
+    const v128_t samples = wasm_u8x16_narrow_i16x8(yu, vv);
+    wasm_v128_store32_lane(dst_y + i, samples, 0);
+    wasm_v128_store32_lane(dst_u + i, samples, 1);
+    wasm_v128_store32_lane(dst_v + i, samples, 2);
+  }
+#else
   for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
     const uint8_t *p = rgba + 4 * (y * FW + x);
     int r = p[0], g = p[1], bl = p[2];
@@ -3357,14 +4311,15 @@ static long encode_rgba(const uint8_t *rgba, int quality, uint8_t **out,
     E.src[1][y][x] = clamp8(((-11059 * r - 21709 * g + 32768 * bl + 32768) >> 16) + 128);
     E.src[2][y][x] = clamp8(((32768 * r - 27439 * g - 5329 * bl + 32768) >> 16) + 128);
   }
-  return encode_frame(0, quality, out, settings, search);
+#endif
+  return encode_frame(0, quality, out, settings, speed, color_filter_adjustment);
 }
 long tiny_encode_rgba_settings(const uint8_t *rgba, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_rgba(rgba, quality, out, settings, NULL);
+  return encode_rgba(rgba, quality, out, settings, NULL, 0);
 }
 #ifdef TINY_CPP_TUNING
-long tiny_encode_rgba_search(const uint8_t *rgba, int quality, uint8_t **out, const tiny_search *search) {
-  return encode_rgba(rgba, quality, out, NULL, search);
+long tiny_encode_rgba_search(const uint8_t *rgba, int quality, uint8_t **out, const double *speed, int color_filter_adjustment) {
+  return encode_rgba(rgba, quality, out, NULL, speed, color_filter_adjustment);
 }
 #endif
 long tiny_encode_rgba(const uint8_t *rgba, int quality, uint8_t **out) {
