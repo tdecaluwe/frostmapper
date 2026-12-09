@@ -1898,8 +1898,10 @@ export class SurfaceBuilder {
   // leaf's own data points, or seen at the parent's; its boundary from the
   // parent's chords and its own.
   decide(node, x, y, w, h, depth, parentNode) {
-    if (!this.smooth) return this.#decide(node, x, y, w, h, depth, parentNode)
-    try { return this.#decide(node, x, y, w, h, depth, parentNode) } finally { this.tolerance = this.tau; this.leafSmooth = false }
+    // (The tolerance and τ as they were before this leaf, whatever its
+    // decision changed: restored with K given or not.)
+    const tau = this.tau, tolerance = this.tolerance
+    try { return this.#decide(node, x, y, w, h, depth, parentNode) } finally { this.tau = tau; this.tolerance = tolerance; this.leafSmooth = false }
   }
 
   #decide(node, x, y, w, h, depth, parentNode) {
