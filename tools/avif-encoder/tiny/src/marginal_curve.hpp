@@ -24,6 +24,8 @@ struct Bid {
   Work<N> work;
   MarginalReturn returns;
 
+  constexpr bool enabled() const { return returns.first > 0 || work.deltas[N - 1] > 0; }
+
   constexpr double cost(double activation) const {
     if (activation >= 1) return work.deltas[N - 1];
     const double position = activation * N;
@@ -117,6 +119,7 @@ constexpr auto allocate_work(double base, Bid<Knots>... bids) {
   Event ordered[events]{};
   unsigned count = 0;
   const auto add = [&](auto bid) {
+    if (!bid.enabled()) return;
     constexpr unsigned steps = sizeof(bid.work.deltas) / sizeof(double);
     for (unsigned i = 0; i <= steps; ++i) {
       const double activation = double(i) / steps;
@@ -139,11 +142,12 @@ constexpr auto allocate_work(double base, Bid<Knots>... bids) {
     if (i && event.price == ordered[i - 1].price &&
         event.tied_activation == ordered[i - 1].tied_activation) continue;
     typename decltype(result)::Point point{
-        base, {{bids.returns.activation(event.price, event.tied_activation)...}}};
+        base, {{(bids.enabled() ? bids.returns.activation(event.price, event.tied_activation) : 0)...}}};
     unsigned group = 0;
     ((point.work += bids.cost(point.allocation.shares[group++])), ...);
     result.points[result.count++] = point;
   }
+  if (!result.count) return result;
   const double maximum = result.points[result.count - 1].work;
   result.valid = maximum > base && maximum <= DBL_MAX;
   return result;

@@ -212,9 +212,56 @@ static int pu[128][2], pcnt[128], pnu, pnu_cur;
 static int16_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
+#ifdef TINY_CPP_TUNING
+// Screen photo blocks on a regular 4x4 sample before building a full histogram.
+static bool concentrated_palette_sample(int uv, int x, int y, int n, float coverage) {
+  unsigned colors[16], counts[16]{}, distinct = 0;
+  const int stride = n / 4;
+  WK(pal_prep_px, 16);
+  for (int r = stride / 2; r < n; r += stride) {
+    for (int c = stride / 2; c < n; c += stride) {
+      unsigned color = E.src[uv ? 1 : 0][y + r][x + c];
+      if (uv) color = (color << 8) | E.src[2][y + r][x + c];
+      unsigned i = 0;
+      while (i < distinct && colors[i] != color) ++i;
+      if (i == distinct) colors[distinct++] = color;
+      ++counts[i];
+    }
+  }
+  unsigned top[4]{};
+  for (unsigned i = 0; i < distinct; ++i) {
+    unsigned count = counts[i];
+    for (unsigned &value : top) {
+      if (count > value) {
+        const unsigned previous = value;
+        value = count;
+        count = previous;
+      }
+    }
+  }
+  return top[0] + top[1] + top[2] + top[3] >= coverage * 16;
+}
+#endif
+
 static int pal_prep(int uv, int x, int y, int n) {
-  if (PH(ph_pal)) return 0;
+  if (PH(ph_pal)) {
+#ifdef TINY_CPP_TUNING
+#ifdef TINY_STATS
+    if (E.settings->ph_pal >= 0) return 0;
+#endif
+    if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
+#else
+    return 0;
+#endif
+  }
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) { pnu_cur = pnu; return pnu; }   // same block again (partition check, then leaf): its state is still here
+#ifdef TINY_CPP_TUNING
+  if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
+    ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
+    pnu = pnu_cur = 0;
+    return 0;
+  }
+#endif
   WK(pal_prep_px, n * n);
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;

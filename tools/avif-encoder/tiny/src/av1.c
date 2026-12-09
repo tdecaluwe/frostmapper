@@ -173,7 +173,7 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief_on, g_fion, g_llsm;
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
-static void seq_header(bytes_t *out, int w, int h, int mono) {
+static void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
@@ -181,8 +181,8 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, 0, 1);                                           // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
-  bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : 6, 8);  // colour description
-  bits(&b, 1, 1);                                           // full range
+  bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : 6, 8);  // colour description
+  if (!identity) bits(&b, 1, 1);                            // identity RGB implies full range
   if (!mono) bits(&b, 0, 1);                                // separate_uv_delta_q
   bits(&b, 0, 1);                                           // film grain
   bits_trailing(&b);
@@ -262,7 +262,8 @@ typedef struct {
   float split_score_margin;
   float chroma_angle_share;
   ChildTransformSearch child_transform_search;
-  const tiny_settings *budget_floor;
+  const tiny_settings *budget_floor, *alpha_budget_floor;
+  double alpha_work_deadline;
   double block_work_deadline;
   double candidate_work_deadline;
   bool reserve_candidates;
@@ -1363,9 +1364,56 @@ static int pu[128][2], pcnt[128], pnu, pnu_cur;
 static int16_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
+#ifdef TINY_CPP_TUNING
+// Screen photo blocks on a regular 4x4 sample before building a full histogram.
+static bool concentrated_palette_sample(int uv, int x, int y, int n, float coverage) {
+  unsigned colors[16], counts[16]{}, distinct = 0;
+  const int stride = n / 4;
+  WK(pal_prep_px, 16);
+  for (int r = stride / 2; r < n; r += stride) {
+    for (int c = stride / 2; c < n; c += stride) {
+      unsigned color = E.src[uv ? 1 : 0][y + r][x + c];
+      if (uv) color = (color << 8) | E.src[2][y + r][x + c];
+      unsigned i = 0;
+      while (i < distinct && colors[i] != color) ++i;
+      if (i == distinct) colors[distinct++] = color;
+      ++counts[i];
+    }
+  }
+  unsigned top[4]{};
+  for (unsigned i = 0; i < distinct; ++i) {
+    unsigned count = counts[i];
+    for (unsigned &value : top) {
+      if (count > value) {
+        const unsigned previous = value;
+        value = count;
+        count = previous;
+      }
+    }
+  }
+  return top[0] + top[1] + top[2] + top[3] >= coverage * 16;
+}
+#endif
+
 static int pal_prep(int uv, int x, int y, int n) {
-  if (PH(ph_pal)) return 0;
+  if (PH(ph_pal)) {
+#ifdef TINY_CPP_TUNING
+#ifdef TINY_STATS
+    if (E.settings->ph_pal >= 0) return 0;
+#endif
+    if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
+#else
+    return 0;
+#endif
+  }
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) { pnu_cur = pnu; return pnu; }   // same block again (partition check, then leaf): its state is still here
+#ifdef TINY_CPP_TUNING
+  if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
+    ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
+    pnu = pnu_cur = 0;
+    return 0;
+  }
+#endif
   WK(pal_prep_px, n * n);
   static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
@@ -2321,7 +2369,11 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
     int m = cand[pick].mode, ad = 0;
-    if (n >= 8 && is_directional(m)) {
+    if (n >= 8 && is_directional(m)
+#ifdef TINY_CPP_FEEDBACK
+        && !E.block_work_limited
+#endif
+    ) {
       int bs = cand[pick].sad;
       for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, apred); int s = sad_pred(x, y, n, apred); if (s < bs) { bs = s; ad = a; memcpy(pred, apred, (size_t)n * n); } }
     }
@@ -3283,7 +3335,7 @@ static float decide_block(int x, int y, int lvl) {
     }
   }
 #endif
-  if (lvl == (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (lvl <= (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
 #ifdef TINY_CPP_FEEDBACK
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
     // After using the allocation, keep the 8x8 parent while preserving
@@ -3479,6 +3531,15 @@ static double measured_work(tuning::WorkMix mix);
 
 static float decide(int x, int y, int lvl) {
 #ifdef TINY_CPP_TUNING
+#ifdef TINY_CPP_FEEDBACK
+  if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline) {
+    const auto *previous = E.settings;
+    E.settings = E.alpha_budget_floor;
+    const float cost = decide_block(x, y, lvl);
+    E.settings = previous;
+    return cost;
+  }
+#endif
   if (E.speed_choices) {
     const auto *previous = E.settings;
 #ifdef TINY_CPP_FEEDBACK
@@ -3694,13 +3755,14 @@ static double measured_work(tuning::WorkMix mix) {
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_settings *settings, const double *speed, int color_filter_adjustment) {
+static long encode_frame(int alpha, int identity, int quality, uint8_t **out, const tiny_settings *settings, const double *speed, int color_filter_adjustment) {
   E.settings = settings ? settings : &base_settings;
 #ifdef TINY_CPP_TUNING
   E.speed_choices = NULL;
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
   E.budget_floor = nullptr;
+  E.alpha_budget_floor = nullptr;
   E.spare_parent_trials = 0;
   E.transform_setup_cost = 0;
   E.tiny_transform_setup_cost = 0;
@@ -3738,7 +3800,7 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   E.aux = alpha; E.lossless = quality >= 100; E.quality = quality;   // colour: lossless needs the identity matrix (tiny_encode_rgba)
   E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
   if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
-  E.mono = alpha || (E.settings->gmono && E.grey);
+  E.mono = alpha || (!identity && E.settings->gmono && E.grey);
   if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
@@ -3830,16 +3892,18 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   }
 #endif
 #ifdef TINY_CPP_FEEDBACK
-  // Feed back work only in the active part of the public speed curve.
-  // Fade into the full-search plateau before the default s50 setting.
-  const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(*speed) : 0;
-  const bool use_feedback = work_feedback_mode != tuning::WorkFeedbackMode::Off &&
-                            !E.lossless && !E.aux && feedback_strength > 0 && *speed < 1;
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
+  const double feedback_strength = !speed ? 0 : tile_budget ? 1 :
+      tuning::Ramp{0, 1, {0.52, 0.56}}(*speed);
+  const bool use_feedback = work_feedback_mode != tuning::WorkFeedbackMode::Off &&
+                            !E.lossless && !E.aux && feedback_strength > 0 &&
+                            (tile_budget || *speed < 1);
   const auto feedback_work_mix = tile_budget ? tuning::tile_work_mix : tuning::portable_work_mix;
   constexpr unsigned superblocks = (FW / 64) * (FH / 64);
   static_assert(superblocks >= 4);
-  const double requested_speed = use_feedback ? *speed : 1;
+  // Cap the shared budget where additional search mostly widens tile-to-tile latency.
+  const double requested_speed = !use_feedback ? 1 :
+      tile_budget && *speed < tuning::tile_budget_slow_limit ? tuning::tile_budget_slow_limit : *speed;
   const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
   const double transform_setup_share = use_feedback && tile_budget
       ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality)
@@ -3929,6 +3993,16 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   tuning::SearchSettings budget_floor;
   if (use_feedback && tile_budget && block_rate_feedback) {
     budget_floor.prepare(local_base, tuning::search_allocation(false, 1.0));
+    // When we exhaust the work allowance, finish the remaining blocks with
+    // an 8x8 minimum and a shorter coefficient search. Keep palette coding
+    // available for hard-edged data layers.
+    budget_floor.values[0].ml = 1;
+    budget_floor.values[0].rqe = 2;
+    budget_floor.values[0].dr = 1;
+    budget_floor.values[0].pa = 16;
+    budget_floor.values[0].kv = 3;
+    budget_floor.values[0].ucs = 0;
+    budget_floor.values[0].cs = 1;
     E.budget_floor = &budget_floor.values[0];
   }
 #endif
@@ -3944,7 +4018,7 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
-  seq_header(&o, FW, FH, E.mono);
+  seq_header(&o, FW, FH, E.mono, identity);
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
   // 26 tiles, PSNR + glyph + ringing: primary strength helps up to ~q60 and hurts from ~q80, secondary up to ~q80).
   int fq = E.settings->fq ? E.quality : 0;
@@ -4043,6 +4117,18 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   if (speed && !E.lossless && !E.aux) E.luma_quota.budget = luma_trial_quota;
 #endif
 #ifdef TINY_CPP_FEEDBACK
+  tiny_settings alpha_budget_floor;
+  if (speed && tile_budget && E.aux && E.lossless) {
+    alpha_budget_floor = *E.settings;
+    alpha_budget_floor.llm = 1;
+    alpha_budget_floor.llk = 1;
+    alpha_budget_floor.llt = 2;
+    E.alpha_budget_floor = &alpha_budget_floor;
+  }
+  const double alpha_work_start = E.alpha_budget_floor ? measured_work(tuning::tile_work_mix) : 0;
+  const double alpha_work_budget = speed && E.alpha_budget_floor
+      ? tuning::Ramp{tuning::alpha_budget_slow, tuning::alpha_budget_fast,
+                     {tuning::tile_budget_slow_limit, 1}}(*speed) : 0;
   const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
   const double base_block_work = tuning::lossy_tile_budget_reference / superblocks;
   const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);
@@ -4056,6 +4142,8 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
 #ifdef TINY_CPP_FEEDBACK
     if (E.luma_quota.budget) E.luma_quota.next_superblock((FW / 64) * (FH / 64));
     const unsigned index = (sy / 64) * (FW / 64) + sx / 64;
+    if (E.alpha_budget_floor)
+      E.alpha_work_deadline = alpha_work_start + alpha_work_budget * (index + 1) / superblocks;
 #if !defined(TINY_STATS)
     if ((low_quality_probe || mid_quality_probe) && index == 2) {
       const double planned = base_block_work * (index + target_extra * allotted_extra_shares);
@@ -4204,12 +4292,12 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
 }
 
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_frame(alpha, quality, out, settings, NULL, 0);
+  return encode_frame(alpha, 0, quality, out, settings, NULL, 0);
 }
 
 #ifdef TINY_CPP_TUNING
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed) {
-  return encode_frame(alpha, quality, out, NULL, speed, 0);
+  return encode_frame(alpha, 0, quality, out, NULL, speed, 0);
 }
 #endif
 
@@ -4268,7 +4356,7 @@ static long encode_rgba(const uint8_t *rgba, int quality, uint8_t **out,
   g_ident = quality >= 100 && !grey;
   if (g_ident) {
     for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) { const uint8_t *p = rgba + 4 * (y * FW + x); E.src[0][y][x] = p[1]; E.src[1][y][x] = p[2]; E.src[2][y][x] = p[0]; }
-    return encode_frame(0, quality, out, settings, speed, color_filter_adjustment);
+    return encode_frame(0, g_ident, quality, out, settings, speed, color_filter_adjustment);
   }
 #ifdef __wasm_simd128__
   const v128_t byte_mask = wasm_i32x4_splat(255);
@@ -4312,7 +4400,7 @@ static long encode_rgba(const uint8_t *rgba, int quality, uint8_t **out,
     E.src[2][y][x] = clamp8(((32768 * r - 27439 * g - 5329 * bl + 32768) >> 16) + 128);
   }
 #endif
-  return encode_frame(0, quality, out, settings, speed, color_filter_adjustment);
+  return encode_frame(0, 0, quality, out, settings, speed, color_filter_adjustment);
 }
 long tiny_encode_rgba_settings(const uint8_t *rgba, int quality, uint8_t **out, const tiny_settings *settings) {
   return encode_rgba(rgba, quality, out, settings, NULL, 0);

@@ -71,6 +71,11 @@ int main() {
   assert(physical_value(physical, Knob::fif) == 0.3);
   assert(physical_value(physical, Knob::cg) == 5);
 
+  auto content = defaults;
+  apply(content, (Bind{photo_palette_min_top4_share, scale(0.75)} +
+                  Bind{smooth_aq_qindex_delta, scale(12)})(1));
+  assert(content.p4 == 0.75f && content.aq == 12.0f);
+
   auto work = defaults;
   const auto budget = Bind{luma_direction_work, scale(2100000)}(1)
                     + Bind{luma_directional_candidates, scale(0.25)}(1)

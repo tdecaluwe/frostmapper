@@ -1,5 +1,6 @@
 // Dev CLI: tiny_cli in.rgba quality out.obu [recon.yuv]   (256x256 RGBA; opaque, BT.601 full-range 4:4:4)
 //   build: cc -O2 -DTINY_DEV -I tiny/src tiny/gen/tiny_cli.c tiny/src/av1.c tiny/src/tavif.c -lm -o tiny_cli
+//   env TINY_SPEED=0..1 (C++ AVIF build): use the continuous speed policy
 //   env TINY="effort=N,key=val,..."  tiny_param overrides (fresh process per encode: nothing leaks between configs)
 //   env TINY_AVIF=1 (or =alpha quality 2..100): write a complete AVIF file (tavif_encode, alpha item if any) instead of OBUs
 //   env TINY_STATS=1: one JSON line on stderr: {"ms": encode ms, "names": [...], "colour": [...], "alpha": [...],
@@ -26,6 +27,16 @@ int main(int argc, char **argv) {
   if (argc < 4) return 1;
   uint8_t *rgba = malloc(256 * 256 * 4);
   FILE *f = fopen(argv[1], "rb"); if (!f || fread(rgba, 1, 256 * 256 * 4, f) != 256 * 256 * 4) return 2; fclose(f);
+#ifdef TINY_CPP_TUNING
+  const char *speed_text = getenv("TINY_SPEED");
+  double speed = 0;
+  if (speed_text) {
+    char *end;
+    speed = strtod(speed_text, &end);
+    if (end == speed_text || *end || !(speed >= 0 && speed <= 1) || !getenv("TINY_AVIF")) return 1;
+    tiny_reset_search();
+  }
+#endif
   { const char *e = getenv("TINY"); if (e) { char b[1024]; strncpy(b, e, 1023); b[1023] = 0; for (char *t = strtok(b, ","); t; t = strtok(0, ",")) { char *eq = strchr(t, '='); if (eq) { *eq = 0; tiny_param(t, atof(eq + 1)); } } } }
   uint8_t *out; long n;
   const char *avif = getenv("TINY_AVIF");
@@ -35,6 +46,10 @@ int main(int argc, char **argv) {
   tiny_stats_reset();
   if (cg) CG_TOGGLE();
   clock_gettime(CLOCK_MONOTONIC, &t0); clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
+#ifdef TINY_CPP_TUNING
+  if (speed_text) { int aq = atoi(avif); n = tavif_encode_tuned(rgba, 256, 256, atoi(argv[2]), aq > 1 ? aq : 100, &out, speed); }
+  else
+#endif
   if (avif) { int aq = atoi(avif); n = tavif_encode(rgba, 256, 256, atoi(argv[2]), aq > 1 ? aq : 100, &out); }
   else if (getenv("TINY_ALPHA")) { uint8_t *pl = tiny_plane(0); for (int i = 0; i < 256 * 256; i++) pl[i] = rgba[4 * i + 3]; int aq = atoi(getenv("TINY_ALPHA")); n = tiny_encode(1, aq > 1 ? aq : 100, &out); }   // TINY_ALPHA=1: lossless, 2..100: alpha quality
   else n = tiny_encode_rgba(rgba, atoi(argv[2]), &out);

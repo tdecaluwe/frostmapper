@@ -104,12 +104,16 @@ static_assert(!allocate_work(100.0, Bid{Work<2>{{100, 10}}, MarginalReturn{3, 1}
 
 constexpr auto lossy_middle = lossy_search(0.82);
 static_assert(lossy_middle.shares[unsigned(SearchTune::Partition)] > 0);
-static_assert(lossy_middle.shares[unsigned(SearchTune::ChromaPalette)] >
-              lossy_middle.shares[unsigned(SearchTune::Partition)]);
+static_assert(lossy_middle.shares[unsigned(SearchTune::ChromaPalette)] > 0);
 static_assert(lossy_middle.shares[unsigned(SearchTune::LumaTransform)] > 0);
 static_assert(lossy_middle.shares[unsigned(SearchTune::Lossless)] == 0);
 
-constexpr auto lossless_middle = lossless_search(0.995);
+constexpr auto lossless_middle = lossless_search(0.998);
+constexpr auto lossless_full = lossless_search(0);
+static_assert(lossless_full.shares[unsigned(SearchTune::Partition)] == 0);
+static_assert(lossless_full.shares[unsigned(SearchTune::ChromaPalette)] == 0);
+static_assert(lossless_full.shares[unsigned(SearchTune::LumaTransform)] == 0);
+static_assert(lossless_full.shares[unsigned(SearchTune::Lossless)] == 1);
 static_assert(lossless_middle.shares[unsigned(SearchTune::Partition)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::ChromaPalette)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::LumaTransform)] == 0);

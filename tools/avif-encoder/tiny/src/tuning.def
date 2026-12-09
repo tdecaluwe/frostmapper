@@ -74,8 +74,8 @@ TINY_KNOB(int, px, 1, Select, Core, 0, 1, proxy_transform_rate, Native, "0 = exa
 TINY_KNOB(int, pxc, 0, Add, Core, 0, 5, chroma_proxy_min_transform_octave, Native, "log2(transform edge in pixels)")
 TINY_KNOB(int, pxm, 0, Select, Core, 0, 1, proxy_luma_rate_without_recon, Native, "0 = off, 1 = on")
 TINY_KNOB(float, f5, 0.5f, LogDelta, Core, 0.01, 10, transform_32px_quantizer_scale, Native, "32px quantizer scale relative to frame quantizer")
-TINY_KNOB(float, aq, 0, Add, Stats, 0, 255, smooth_aq_qindex_delta, Native, "qindex steps")
-TINY_KNOB(float, aqv, 24, Add, Stats, 0, 16256.25, smooth_aq_max_variance, Native, "squared 8-bit luma samples")
+TINY_KNOB(float, aq, 0, Add, Core, 0, 255, smooth_aq_qindex_delta, Native, "qindex steps")
+TINY_KNOB(float, aqv, 24, Add, Core, 0, 16256.25, smooth_aq_max_variance, Native, "squared 8-bit luma samples")
 
 // Filter
 TINY_KNOB(int, fq, 1, Select, Core, 0, 1, quality_scaled_post_filters, Native, "0 = off, 1 = on")
@@ -120,6 +120,8 @@ TINY_KNOB(int, ph_cdef, -1, Select, Stats, -1, 1, cdef_content_override, Native,
 TINY_KNOB(int, ph_pal, -1, Select, Stats, -1, 1, palette_content_override, Native, "-1 = auto, 0 = map, 1 = photo")
 TINY_KNOB(int, ph_part, -1, Select, Stats, -1, 1, partition_content_override, Native, "-1 = auto, 0 = map, 1 = photo")
 TINY_KNOB(int, ph_xm, -1, Select, Stats, -1, 1, forced_modes_content_override, Native, "-1 = auto, 0 = map, 1 = photo")
+
+TINY_KNOB(float, p4, 0, Add, Core, 0, 1, photo_palette_min_top4_share, Native, "minimum sampled four-colour coverage, 0 = off")
 
 // Logging
 TINY_KNOB(int, slog, 0, Select, Debug, 0, 2, split_trace, Native, "0 = off, 1 = partition trace, 2 = aerial trace")

@@ -732,7 +732,11 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
     int m = cand[pick].mode, ad = 0;
-    if (n >= 8 && is_directional(m)) {
+    if (n >= 8 && is_directional(m)
+#ifdef TINY_CPP_FEEDBACK
+        && !E.block_work_limited
+#endif
+    ) {
       int bs = cand[pick].sad;
       for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, apred); int s = sad_pred(x, y, n, apred); if (s < bs) { bs = s; ad = a; memcpy(pred, apred, (size_t)n * n); } }
     }

@@ -99,15 +99,23 @@ selected `speedTune` for this experiment.
 
 ### Shared tile work budget
 
-The C++ encoder applies a shared tile budget on lossy color frames in
-the active part of the public speed curve. The encoder counts work in
+The C++ encoder applies a shared tile budget on lossy color frames at
+all speed settings. Requests slower than normalized speed 0.69 share the
+same bounded budget. The encoder counts work in
 partition, chroma, palette, luma and transform search, including trials
 in branches it discards. It compares accumulated work with the scheduled
 budget and adjusts discretionary search for the next superblock. Within
 a superblock, the budget can curtail search before starting the next
-block. All superblocks can search from the start. The target uses
-operation counts across tiles, so wall time can also vary with the work
-required for reconstruction, entropy coding and lossless alpha.
+block. After spending its allowance, the encoder keeps an 8×8 minimum
+where possible and shortens coefficient and angle search. It can still
+code palette blocks. A separate budget reduces approximate palette and
+prediction search on costly alpha tiles. Alpha samples remain exact.
+
+At q65 and above a translucent tile with at most five visible RGB colors
+uses the exact color palette path. This shortens search on categorical
+overlays without smoothing their edges. Required reconstruction,
+entropy coding and device timing can still put individual tiles
+outside a twofold range.
 
 The tile budget weights a coding operation eight times as heavily as a
 sample visit. It uses the same weights for its reference and measured
@@ -166,8 +174,7 @@ can buy up to three more luma trials, with half as many additional
 split-transform trials in expectation. The deterministic block hash
 rounds fractional trial counts. At q54 through q66 the search preserves
 the option of shared chroma prediction in an 8×8 partition and increases
-primary chroma CDEF by one level. The s1 and s100 endpoints and lossless
-frames use their original policies.
+primary chroma CDEF by one level. Plain lossless color uses the lossless search ladder.
 
 At q76 through q86, the share of flat samples and strong edges can raise
 luma deblock and CDEF while reducing chroma deblock and primary chroma
@@ -192,9 +199,13 @@ its own search levels and advances on its own activation:
 
 Lossy frames allocate work across the first three proposals. Lossless frames
 allocate to the last one. Local levels use the original settings where
-applicable. One shared lossy curve uses the former map cost estimates.
-Lossless uses its own work estimates for its distinct search tools. The
-marginal returns are hand estimates. Intermediate speed values can select
+applicable. Four tiles per layer from nine map, data and aerial layers
+supplied cumulative sample and coding-counter deltas at q65, q75 and
+q85. Lossless uses auxiliary alpha trials on the same calibration split.
+Marginal returns use log-size savings per unit of work, matching decoded
+PSNR by interpolation at q75 for lossy color and comparing bytes for exact
+alpha. Adjacent slopes that rose with work were pooled. Two additional
+tiles per layer were held back for validation. Intermediate speed values can select
 combinations absent from the original ladder.
 
 Edit [search_groups.hpp](src/search_groups.hpp) to change a built-in group's
@@ -207,10 +218,31 @@ Colour and auxiliary alpha frames resolve separately. Frame-syntax changes
 still need to be applied at frame scope. For example, if any selected
 settings enable transform split, the frame permits signaling it.
 
-## Optional measurements
+On the 18 held-out tiles at q75, production WASM in Node had a
+p90/p10 CPU-time ratio of 2.06–2.40 across seven sampled speeds. Full
+max/min ratios were 4.12–7.83, with IGN slopes the slowest layer in each
+case. At the default-speed plateau the median was about 28 ms, down from
+52 ms before calibration on this machine. These are encoder CPU timings
+from five runs per tile and speed.
 
-The build uses hand-supplied costs and returns. A stats build can check them
-against work, wall time and AVIF size. Use 256×256 RGBA inputs and pass an
+## Content controls
+
+`photo_palette_min_top4_share` (`p4`) can admit a palette trial inside a
+photo-classified frame when its local sample is sufficiently concentrated.
+Zero keeps the default palette policy. The sample uses 16 regularly spaced
+pixels and measures luma or chroma separately. Rate–distortion search
+still chooses the predictor. A threshold of 0.75 recovered some Swiss
+topo palettes and left the sampled aerial encodes byte-identical. It
+remains opt-in because screening itself costs work.
+
+`smooth_aq_qindex_delta` (`aq`) and `smooth_aq_max_variance` (`aqv`) can be
+composed in a normal C++ build. AQ remains off at zero. The variance-based
+AQ reduced plateaus on Swiss relief more than the tested plane-fit
+gates. CDEF and deblock remain independently adjustable.
+
+## Measurements
+
+A stats build can check the speed curve against work, wall time and AVIF size. Use 256×256 RGBA inputs and pass an
 output directory to save AVIFs for decoded quality comparisons.
 
 ```sh
@@ -220,3 +252,17 @@ node bench/calibrate_speed_curve.mjs /tmp/tiny-speed-stats.wasm /path/to/tiles s
 ```
 
 Use `speed` for a sampled sweep or `all` for the full set of public speed settings.
+
+To measure isolated search groups with the native C++ stats CLI:
+
+```sh
+cd tools/avif-encoder
+cc -O2 -DTINY_CPP_TUNING -c tiny/gen/tiny_cli.c -o /tmp/fm-tiny-cli.o
+c++ -std=gnu++20 -O2 -ffp-contract=off -DTINY_CPP_TUNING -DTINY_STATS \
+  tiny/src/av1.c tiny/src/tavif.c /tmp/fm-tiny-cli.o -o /tmp/fm-tiny-cli
+python bench/calibrate_search_groups.py /tmp/fm-tiny-cli /path/to/rgba-tiles > /tmp/fm-search-groups.csv
+```
+
+Each file is a raw 256×256 RGBA tile. The CLI accepts `TINY_SPEED` between
+0 and 1 together with `TINY_AVIF=1` to measure the full policy. Set
+`TINY=work_feedback=2` to enable feedback in the stats build.

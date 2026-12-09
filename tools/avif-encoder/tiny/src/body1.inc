@@ -38,7 +38,8 @@ typedef struct {
   float split_score_margin;
   float chroma_angle_share;
   ChildTransformSearch child_transform_search;
-  const tiny_settings *budget_floor;
+  const tiny_settings *budget_floor, *alpha_budget_floor;
+  double alpha_work_deadline;
   double block_work_deadline;
   double candidate_work_deadline;
   bool reserve_candidates;

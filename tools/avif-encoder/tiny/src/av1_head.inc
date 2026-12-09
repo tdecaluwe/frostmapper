@@ -173,7 +173,7 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief_on, g_fion, g_llsm;
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
-static void seq_header(bytes_t *out, int w, int h, int mono) {
+static void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
@@ -181,8 +181,8 @@ static void seq_header(bytes_t *out, int w, int h, int mono) {
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, 0, 1);                                           // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
-  bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : 6, 8);  // colour description
-  bits(&b, 1, 1);                                           // full range
+  bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : 6, 8);  // colour description
+  if (!identity) bits(&b, 1, 1);                            // identity RGB implies full range
   if (!mono) bits(&b, 0, 1);                                // separate_uv_delta_q
   bits(&b, 0, 1);                                           // film grain
   bits_trailing(&b);

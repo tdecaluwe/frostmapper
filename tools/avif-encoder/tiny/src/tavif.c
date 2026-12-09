@@ -184,6 +184,21 @@ static uint8_t *g_out;
 void tavif_free(void) { free(g_out); g_out = NULL; }
 
 #ifdef TINY_CPP_TUNING
+static bool small_visible_palette(const uint8_t *rgba, size_t pixels) {
+  uint32_t colors[5];
+  unsigned count = 0;
+  for (size_t i = 0; i < pixels; ++i, rgba += 4) {
+    if (!rgba[3]) continue;
+    const uint32_t color = (uint32_t(rgba[0]) << 16) | (uint32_t(rgba[1]) << 8) | rgba[2];
+    unsigned j = 0;
+    while (j < count && colors[j] != color) ++j;
+    if (j < count) continue;
+    if (count == sizeof colors / sizeof colors[0]) return false;
+    colors[count++] = color;
+  }
+  return true;
+}
+
 static int filter_luma(const uint8_t *pixel) {
   return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2] + 128) >> 8;
 }
@@ -250,7 +265,10 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   const uint8_t *color_pixels = rgba2 ? rgba2 : rgba;
 #ifdef TINY_CPP_TUNING
   int color_filter_adjustment = 0;
-  if (speed && *speed > 0.52 && *speed < 1) {
+  // A tiny visible palette can be coded exactly without lossy mode search.
+  const int color_quality = speed && !opaque && quality >= 65 &&
+      small_visible_palette(rgba, np) ? 100 : quality;
+  if (speed) {
     if (quality >= 54 && quality <= 66)
       color_filter_adjustment = color_deblock_adjustment(rgba, w, h);
     else if (quality >= 76 && quality <= 86 && rgba2)
@@ -259,7 +277,7 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
 #endif
   long n =
 #ifdef TINY_CPP_TUNING
-      speed ? tiny_encode_rgba_search(color_pixels, quality, &obus, speed, color_filter_adjustment) :
+      speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment) :
 #endif
       tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
   free(rgba2);
