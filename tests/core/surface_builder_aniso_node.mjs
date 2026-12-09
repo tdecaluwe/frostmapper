@@ -34,12 +34,11 @@ for (const [name, at] of Object.entries(fields)) {
   assert.ok(max <= tolerance, `${name}: error ${max}`)
   console.log(`${name}: ${s.evaluations} evaluations (both axes: ${iso.stats.evaluations}), splits x/y/xy ${s.splits.slice(1)}, aspect ${s.aspect}, max error ${max.toExponential(2)}`)
 
-  // Data: the current version (v5) round-trips the rectangles; v1 is not read.
+  // Data: v5 round-trips the rectangles; another version is not read.
   const data = surface.toData(), copy = BezierSurface.fromData(structuredClone(data))
   assert.equal(data.version, 5)
   for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(copy.at(p), surface.at(p)) }
   assert.equal(BezierSurface.fromData({...data, version: 1}), null)
-  // (v2 to v4 data, v5 reads as it did: bezier_surface_storage_node.mjs.)
 }
 
 // Off by default: a field opts in with anisotropic: true.

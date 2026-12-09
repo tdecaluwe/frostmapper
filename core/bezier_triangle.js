@@ -71,18 +71,14 @@ export class BezierTriangle {
     return (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6
   }
 
-  /**
-   * The stored piece's value at barycentrics (l0, l1, l2): its centre the
-   * prediction plus `residual` (k = 1), or `residual` itself (k = 0: the
-   * data before v5, which stored the centre).
-   */
-  static storedValue(A, a, B, b, C, c, ex, ey, fx, fy, gx, gy, residual, k, l0, l1, l2) {
+  /** The stored piece's value at barycentrics (l0, l1, l2): its centre the prediction plus `residual`. */
+  static storedValue(A, a, B, b, C, c, ex, ey, fx, fy, gx, gy, residual, l0, l1, l2) {
     const f0 = A[a], f1 = B[b], f2 = C[c]
     const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
     const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx + B[b + 2] * gy) / 3
     const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx + C[c + 2] * gy) / 3
     // (storedPrediction()'s expression: the same operations, the same bits.)
-    const centre = k ? (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6 + residual : residual
+    const centre = (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6 + residual
     return f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
       + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
       + 6 * centre * l0 * l1 * l2

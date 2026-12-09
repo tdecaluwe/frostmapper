@@ -6,10 +6,8 @@
 //   an offset of 1e4).
 // - A coordinate-valued field (projected x in metres over a continent, at
 //   0.1 m) stores what Float32 cannot hold as Float32 pairs, within τ.
-// - The data round trip reads the same; data v4 still reads, bit for bit,
-//   and is written back as v4.
+// - The data round trip reads the same; data before v5 is not read.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {BezierSurface} from '../../core/bezier_surface.js'
 
 let seed = 11
@@ -55,23 +53,15 @@ const worst = (S, f, extent, n = 20000) => {
   assert.equal(copy.toData().version, 5)
 }
 
-// Data v4 reads as it did, and is written back as v4.
+// Data before v5 is not read: fromData() gives null (the caller rebuilds), the constructor says why.
 {
-  const fixture = JSON.parse(await readFile(new URL('../fixtures/bezier_surface_v4.json', import.meta.url), 'utf8'))
-  const data = {}
-  for (const [k, v] of Object.entries(fixture.data)) {
-    if (v && v.base64 !== undefined) { const b = Buffer.from(v.base64, 'base64'), T = globalThis[v.type]; data[k] = new T(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) } else data[k] = v
-  }
-  assert.equal(data.version, 4)
-  const S = BezierSurface.fromData(data)
-  fixture.points.forEach((p, i) => {
-    const v = S.at(p), want = fixture.values[i]
-    assert.ok(want === 'NaN' ? Number.isNaN(v) : Object.is(v, want), `v4 at ${p}: ${v} against ${want}`)
-  })
-  const again = S.toData()
-  assert.equal(again.version, 4)
-  assert.equal(again.offset, undefined)
-  const copy = BezierSurface.fromData(structuredClone(again))
-  for (const p of fixture.points) assert.ok(Object.is(copy.at(p), S.at(p)))
+  const S = BezierSurface.fromField({extent: [0, 0, 1, 1], at: ([x, y]) => x * y}, {tolerance: 1e-3})
+  const data = S.toData(), old = {...data, version: 4}
+  delete old.offset
+  assert.equal(BezierSurface.fromData(old), null)
+  assert.throws(() => BezierSurface.deserialize(old), /data version 4 is not read \(only 5\)/)
+  const untagged = {...old}
+  delete untagged.version
+  assert.throws(() => BezierSurface.deserialize(untagged), /data version before 5 is not read/)
 }
 console.log('bezier surface storage ok')

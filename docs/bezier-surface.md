@@ -199,40 +199,31 @@ in the builder follows from these two, the field's measured noise and the grid's
   point is found by bisection, with its data from forward differences, and cached per edge, so
   both triangles agree and the surface stays continuous across the cut. A jump splits a triangle
   into two sides, each built from its own side's data.
-- **Format v3** (`BezierSurface`, `VERSION = 3`, reads v2 and v3): extent, periodicX, tolerance,
-  resolution, depth, `children` (the kd encoding; since v3 a split may halve one axis only) and, in
-  walk order:
+- **Format v5** (`BezierSurface`, `VERSION = 5`, the only version read). It stores what was
+  certified, within the storage charge ρ each leaf's acceptance paid for (3.15): extent,
+  periodicX, tolerance, resolution, depth, `children` (the kd encoding; a split may halve one axis
+  only), `offset` (f64: every value is stored relative to it, the first finite value the build
+  saw) and, in walk order:
   - `kinds` (u8): per fan triangle, 255 for whole, otherwise its piece count;
   - `refs` (u16): per clipped piece, its corners (0 to 2 the triangle's own, 3+i off-grid point i);
-  - `points` (f32): off-grid points, each as a position relative to the leaf (in its width and
-    height) and f, ∂x, ∂y;
-  - `vertices` (f32): grid vertex data, stored once per vertex;
-  - `centres` (f32): b111 per piece, NaN on an unresolved leaf.
-
-  The fans are implied by the tree, not stored. `stats` is diagnostic only. Float32 is used
-  throughout (v2 to v4; v5 below certifies what it stores). v2 (a quadtree, XY splits only) is v3 with no one-axis
-  code, so v2 data decodes unchanged (checked on data written by e408526); the bump keeps a v2
-  reader from misreading v3's one-axis splits.
-- **Format v4** (`VERSION = 4`, reads v2 to v4) adds two optional arrays, written only when
-  supplied curves clip some leaf (3.14):
-  - `curveLeaves` (u8): one bit per leaf in walk order, set where the curves clip it;
-  - `curves` (f64): the curves' polylines in grid coordinates, with NaN pairs between them.
-  Data without them reads as v3 does, and v2 and v3 data still read.
-- **Format v5** (`VERSION = 5`, reads v2 to v5) stores what was certified, within the storage
-  charge ρ each leaf's acceptance paid for (3.15):
-  - `offset` (f64): every value is stored relative to it (the first finite value the build saw);
-  - `vertices` (f32): per vertex [f_hi, f_lo, ∂x, ∂y], f − offset = f_hi + f_lo (a Float32 pair: the
-    sum is exact in Float64, about 48 bits);
+  - `points` (f32): per off-grid point [rx, ry, f_hi, f_lo, ∂x_hi, ∂x_lo, ∂y_hi, ∂y_lo]: its position
+    relative to the leaf (in its width and height) as one Float32, values and gradients as pairs;
+  - `vertices` (f32): per grid vertex, stored once, [f_hi, f_lo, ∂x, ∂y], f − offset = f_hi + f_lo (a
+    Float32 pair: the sum is exact in Float64, about 48 bits);
   - `fine` (u8, optional): one bit per vertex in vertex order, set where its gradient is stored
     fine. `fineData` (f32) then holds, per such vertex in order, ∂x's and ∂y's low halves;
-  - `points` (f32): per off-grid point [rx, ry, f_hi, f_lo, ∂x_hi, ∂x_lo, ∂y_hi, ∂y_lo]: values and
-    gradients as pairs, the position (relative to the leaf) as one Float32;
   - `centres` (f32): per piece b111's residual from the Farin prediction made from the data as read,
-    (Σ edge controls)/4 − (Σ f)/6 (`BezierTriangle.storedPrediction`), NaN on an unresolved leaf.
+    (Σ edge controls)/4 − (Σ f)/6 (`BezierTriangle.storedPrediction`), NaN on an unresolved leaf;
+  - `crossed` (u8, optional): one bit per leaf, set where the domain's boundary may cross it;
+  - `curveLeaves` (u8) and `curves` (f64), optional, written only when supplied curves clip some
+    leaf (3.14): one bit per leaf, set where the curves clip it; the curves' polylines in grid
+    coordinates, with NaN pairs between them.
 
-  Each stored datum is a function of its vertex or point alone, never of the leaf reading it, so
-  two leaves sharing a vertex read the same Float64 data and C⁰ is exact, as before. v2 to v4 data
-  reads as it did and is written back as it was, with its own version.
+  The fans are implied by the tree, not stored. `stats` is diagnostic only. Each stored datum is a
+  function of its vertex or point alone, never of the leaf reading it, so two leaves sharing a
+  vertex read the same Float64 data and C⁰ is exact. Data of an earlier version (v2 to v4: no
+  offset, everything in one Float32, the rounding uncharged) is not read: `fromData()` gives null
+  and the caller rebuilds; the constructor throws, naming the version.
 
 ## 3. The algorithm
 
@@ -923,7 +914,7 @@ evaluations (7.11). With `field.boundary()` (section 1):
      convex leaf and crosses no other part, so it stays in one region
      (`docs/proofs/curves/` §5).
    - **The data behind it.** The leaf-relative clip of each part is computed once when the
-     surface is decoded (Float64 since v5, six values per part).
+     surface is decoded (Float64, six values per part).
    - **Leaves with more than 8 parts** also get a G × G grid of cells, G a power of 2 from 4 to
      32 (about two cells per part). A cell no part meets lies in one region, so its side is
      stored. In a cell some part meets, the nearest point is sought among those parts, clipped
