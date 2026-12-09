@@ -652,10 +652,13 @@ work, and mixing certified and uncertified leaves is avoided.
       children.
     - Singular points (Peirce's four, the poles of 3857 and 4326, the LAEA antipode), and the
       3857 source's |ψ| > π in target coordinates, give null.
-    - So do the caps where `at()` is ill-conditioned: in source coordinates, within 8° of
-      3035's antipode and 1° of 3031's north pole. There the stencil, mapped through the
-      target, is off by up to 0.5, smoothly, which neither K nor A1 covers. Outside, `at()` is
-      within 1e-6 of the field (`docs/proofs/projk/` 4).
+    - So do the caps where `at()` is ill-conditioned: in source coordinates, within 2.92° of
+      3035's antipode and 0.125° of 3031's north pole (8° and 1° before the stencil's
+      fourth-order refinement, 7.14). There the stencil, mapped through the target, is off
+      smoothly (up to 4e-4 at 0.25° from the antipode), which neither K nor A1 covers. The
+      radii are derived from the stencil's error model and its target accuracy
+      (`docs/proofs/stencil/` 4); outside, `at()` is within 1e-6 of the field
+      (`docs/proofs/projk/` 4).
   - **Coverage.** All 12 projection cases of the 70. Unsupported definitions and pairs give
     null, so the build is as without K (`docs/proofs/projk/` 6).
   - **Sound and tight.** No sampled 5th difference quotient of an independent formula exceeds K:
@@ -821,11 +824,13 @@ are no longer assumptions about the field beyond the input:
   field's duty, though a finite K on a box covering the edge implies it there.
 - **DistortionField's own K** (`{smoothness: true}`, 3.13) is a theorem about the exact field,
   given one more assumption: L, that `Math`'s elementary functions are within 4 ulps (V8's are
-  within 1). What `at()` adds to the exact field is the stencil's truncation, PROJ's polynomial
+  within 1). What `at()` adds to the exact field is the stencil's truncation (refined to fourth
+  order where the second-order bound exceeds 1e-8, `docs/proofs/stencil/` 3), PROJ's polynomial
   approximation of Peirce's elliptic integral and the edge extrapolation (measured p99 2e-6,
   `docs/proofs/projk/` 7). K does not bound it. It is evaluation error, covered by A1 like any
   other noise. The exception is near the target's singular point in source coordinates, where
-  that error is smooth and up to 0.5 (3035's antipode, 3031's north pole); K is null there. A K that bounds the exact field but not that error is the right input: the
+  that error is smooth and up to 4e-4 (0.52 before the refinement) at 0.25° from 3035's
+  antipode, or 2.9e-4 within 0.09° of 3031's north pole; K is null there. A K that bounds the exact field but not that error is the right input: the
   certificate's remainder is the smooth part's, and the noise terms are charged separately.
 
 **With supplied boundary curves (3.14).** These replace the boundary bisection of 3.7 on the
@@ -2185,6 +2190,39 @@ every one-axis leaf is accepted only where its clipped bound under K passes. On 
 52 + 13 one-axis splits, 223 such leaves all certified, 0 over, 57,372 → 57,684 evaluations.
 osc2 .003 takes none. steep .003 did not finish in 15 minutes.
 
+### 7.14 DistortionField's fourth-order stencil refinement against 9bdd2a7
+
+`areaScale()` takes fourth-order differences where the error model says the second-order
+area's error may exceed 1e-8 (`docs/proofs/stencil/`). It reuses the stencil's centre, which at()
+has already evaluated. DistortionSmoothness's caps are now derived from the same model.
+
+- **at() against the closed forms** (5,000 seeded points per case, before → after):
+  - 3035>3857@source: p99 3.2e-8 → 2.8e-9, max 2.0e-5 → 5.7e-8.
+  - 3031>4326@source: p99 1.7e-7 → 3.7e-9. The max, 2.9e-4, is unchanged: it lies in the shrink
+    zone within 0.09° of the pole.
+  - 3857>ground: p99 7.2e-9 → 6.0e-9.
+  - Other cases: unchanged.
+  - Near the antipode: 1.5e-3 → 5.2e-6 at 1°, and 2.0e-5 → 2.4e-7 at the new cap's 2.92°.
+- **Cost per at()** (5,000 points per case, the best of 5 runs):
+  - Transforms per at(): one fewer on most cases, e.g. trip:source 12 → 10, 3857>ground 7 → 6.11.
+  - Time over the 12 cases: 37.8 → 35.3 µs (−6.8%).
+  - Per case, the changes lie within the run-to-run spread of about 10%.
+- **Caps**: 8° → 2.92° about 3035's antipode, and 1° → 0.125° about 3031's north pole.
+- **70-case suite** (KMODE none):
+  - Over (19), lost (22,093), spurious (0) and the max error are unchanged in every case.
+  - 7 digests change; their stats are identical. 3035>3857@source keeps its digest at
+    1,363 → 1,272 evaluations.
+- **Provable-K mode** (the 12 projection cases):
+  - Over 0, lost and max unchanged, and the certified area is unchanged.
+  - Evaluations: 1,786,272 → 1,786,181 (3035>3857@source 1,190 → 1,099).
+  - In the K-mode build of 3035>3857@source, samples off by more than 1e-6 drop from 39 (up to
+    1.7e-3) to 1 (2.7e-6, 0.8° from the antipode). As before, none lies in a box with a non-null
+    K.
+- **200k-point band checks** (9 cases): identical.
+- **Contour atlas digests**: two cases change, 3857>ground and Triptychial>3857.
+  - Paths and points are the same per level and stage.
+  - Coordinates shift by at most 1e-9 and 8.4e-8 of the extent.
+
 ## 8. Known limits
 
 - **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
@@ -2274,6 +2312,9 @@ osc2 .003 takes none. steep .003 did not finish in 15 minutes.
       stencil choice alone (3.13).
     - It bounds the exact field: `at()`'s own error is A1's (4.2), and K is null where that
       error is smooth and large (near the target's singular point, in source coordinates).
+      Those caps are as small as the stencil allows from map evaluations alone (2.92° about
+      3035's antipode, where proj's own rounding sets the floor, `docs/proofs/stencil/` 4);
+      smaller ones would need an analytic area scale per projection.
   - **Certification costs more on most refined fields** (1.33× in total, 7.10). It buys a proof,
     not speed.
   - **One-axis fans are not tabled.** Their Sard remainder tables (2:1 parents, the cheap set,
