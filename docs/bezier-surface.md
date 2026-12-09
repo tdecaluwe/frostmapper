@@ -638,7 +638,10 @@ parents, the cheap set, the 24 points).
   it.
 - **Stencils.** Where K is known within twice a stencil's spacing, central stencils are tried
   first (the tables are for c0 to c2) and no forward difference replaces them: a jump there would
-  contradict K.
+  contradict K. "K known" is first asked on an aligned box of side 2S that holds the stencil's
+  box (S the power of 2 at least its side), kept per box, then on the box itself where K is not
+  known on the larger one (`Smoothness.near()`). On triptychial target this halves K5's time
+  (0.89 → 0.42 s) at 5 more evaluations of 84,117 (7.19).
 - **Noise** is handled as before (A1, A3), against τ: the noise verdicts, `rough()` and the
   noise-limited tests do not use τ_L.
 - **Clipped under K** (`clippedBound()` with `kc`, `docs/proofs/k_clip/clipped.py`). The
@@ -2705,6 +2708,23 @@ area over the accepted leaves' area.
   point enclosure above need: no K4 can pass there). The 7044b9a prototype's figures (65,953
   evaluations against no K's 36,947) are of that tree's evaluations; ec9a2e9 returns to
   fdbbf56's (48,015 no K).
+
+### 7.19 "K known" on aligned boxes (3.13, Stencils) against 7b1460f
+
+Triptychial, τ = .003, as 7.18; 0 over in every row. K5 is the K5 model's time; build is the
+profiled build (two runs each, interleaved); CPU is three interleaved runs.
+
+| case | evaluations before / after | K5 s before / after | build s before / after | CPU s before / after | hash after |
+|---|---|---|---|---|---|
+| target | 84,117 / 84,122 | 0.81–0.87 / 0.40–0.45 | 7.19, 7.31 / 7.20, 6.54 | 9.3–9.9 / 9.2–10.1 | 75fb6447 |
+| source | 76,527 / 76,532 | 0.09–0.12 / 0.06–0.07 | | 5.2–6.4 / 5.2–6.0 | 333ba9ce |
+| tear | 8,820 / 8,820 | 0.10 / 0.09 | | 2.0 / 2.0 | 35fefb21 (unchanged) |
+
+- Certified shares and max errors are unchanged (target .904, .00142; source .958, .000397).
+- Of target's 57k queries, 36k are answered on an aligned box (3.3k such boxes bounded). The
+  rest, near the singular points where the larger box is not bounded, are asked as before.
+- The gain (about 0.45 s, 5 % of the build) is within the machine's run-to-run noise in total
+  CPU; the profiles' K5 share shows it.
 
 ## 8. Known limits
 

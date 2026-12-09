@@ -227,6 +227,9 @@ export function weightUp(x) {
 }
 
 export class Smoothness {
+  // near()'s aligned boxes, whether K is known on each.
+  nearKnown = new Map()
+
   // input: a function (box → K | per partial | null), a number or six
   // (per partial, above); extent: the field's; N: the grid (grid units per
   // extent side). Per partial, everything but the run-time bounds (Sard's
@@ -353,8 +356,15 @@ export class Smoothness {
   }
 
   // Whether K is known on the box of half-side `reach` around a grid point.
+  // First on the aligned box of side 2S (S the power of 2 at least 2·reach,
+  // its corner at a multiple of S below the box) that holds it, kept per
+  // box: neighbouring points share it, and K known there is known here.
+  // Only where it is not, on the box itself.
   near(x, y, reach) {
-    return this.bound(x - reach, y - reach, x + reach, y + reach) !== null
+    const S = 2 ** Math.ceil(Math.log2(2 * reach)), i = Math.floor((x - reach) / S), j = Math.floor((y - reach) / S), key = S + ',' + i + ',' + j
+    let known = this.nearKnown.get(key)
+    if (known === undefined) this.nearKnown.set(key, known = this.bound(i * S, j * S, (i + 2) * S, (j + 2) * S) !== null)
+    return known || this.bound(x - reach, y - reach, x + reach, y + reach) !== null
   }
 
   // The start depth: the shallowest (≥ 2, ≤ max) at which a start cell's
