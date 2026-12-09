@@ -63,6 +63,19 @@ export class DistortionField extends AbstractField {
   static POLAR = .1
   /** The largest bend a stencil is accepted with (areaScale()'s curvatureTolerance). */
   static STENCIL_CURVATURE = .02
+  // The stencil's error model (docs/proofs/stencil/): with c the bend and
+  // cond = |u||v|/|u × v| the area's condition, the relative error in the
+  // area of second-order differences is at most K2·cond·c², of fourth-order
+  // ones K4·cond·c⁴ (one unit of field is ½·log2 of the area: a relative
+  // area error e is a field error e/(2·ln2)).
+  /** What at() is to be within of the field, away from singular points (DistortionSmoothness's caps keep it; free). */
+  static STENCIL_ACCURACY = 1e-6
+  /** The share of it the second-order truncation may take before the fourth-order refinement (free). */
+  static STENCIL_TRUNCATION_SHARE = .01
+  /** K2: h²f‴/6f′ = (4/3)·c² per difference at distance d from a logarithmic singularity (c = h/2d), 8/3 if both add in full; 1.7 measured at most; between them (docs/proofs/stencil/ 5 has the sensitivity). */
+  static STENCIL_K2 = 2
+  /** K4: 0.8·(h/d)⁴ = 12.8·c⁴ per difference at distance d from a logarithmic singularity (h⁴f⁽⁵⁾/30f′, c = h/2d), 25.6 for both; 112 measured (Peirce's cone); with a margin. */
+  static STENCIL_K4 = 256
 
   #sample
   #definitions
@@ -94,11 +107,14 @@ export class DistortionField extends AbstractField {
     this.#definitions = definitions
     if (smoothness) {
       // (Opt-in: a field with smoothness is built in certified mode.)
-      const bound = DistortionSmoothness.of({target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic})
+      const stencil = {step: absoluteStep ?? relativeStep * box(extent), curvature: DistortionField.STENCIL_CURVATURE, k4: DistortionField.STENCIL_K4, accuracy: DistortionField.STENCIL_ACCURACY}
+      const bound = DistortionSmoothness.of({target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic, stencil})
       /** K over box = [x0, y0, x1, y1] (plane coordinates), per partial where the field varies in y only, or null where none is proved (docs/proofs/projk/). */
       this.smoothness = bound ? box => bound.partials(box) : () => null
       /** Its cost: queries, cells bounded, ms. */
       this.smoothnessStats = bound ? bound.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0}
+      /** Where K is null for at()'s sake: {lon, lat, radius} (degrees) about a singular point, or null. */
+      this.smoothnessCap = bound?.cap ?? null
     }
     const te = target.getExtent(), tp = target.canWrapX(), tw = width(target)
     // Patches are seen in the target projection.
@@ -120,15 +136,18 @@ export class DistortionField extends AbstractField {
       const side = geographic ? p => fold(geographic(p, undefined, 2)) : null
       return {forward, step, map: bounded(p => forward(p, undefined, 2), e, wrap), worldWidth: width(to), extent: e, wrap, side}
     }
-    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false, side = null}) => {
+    // `image`: q's image under the stencil's map where the caller has it
+    // already (it located the point with it), not evaluated again.
+    const scale = (q, {map, step, worldWidth, extent: e = null, wrap = false, side = null}, image = null) => {
       // A stencil keeps to its centre's side of the target's fold: points
       // across it read as outside, and areaScale() takes one-sided
       // quadrants.
-      const at = r => {
+      const at = (r, center = null) => {
         const s = side && side(r)
-        return s ? DistortionField.areaScale(r, {map: p => side(p) === s ? map(p) : null, step, worldWidth, cut: true}) : DistortionField.areaScale(r, {map, step, worldWidth})
+        return s ? DistortionField.areaScale(r, {map: p => side(p) === s ? map(p) : null, step, worldWidth, cut: true, center}) : DistortionField.areaScale(r, {map, step, worldWidth, center})
       }
-      if (!e) return at(q)
+      if (image && e && !inside(q, e, wrap)) return null
+      if (!e) return at(q, image)
       // Near its plane's extent edge a stencil reaches the edge, where a
       // transform may lose precision (PEIRCE's folded edge snaps points within
       // ~1e-8 of the extent onto it: values on the edge line were up to 0.17
@@ -146,7 +165,7 @@ export class DistortionField extends AbstractField {
       // e = 2c²/(3 ln 2) (two of them in ½·log2 of an area); the combination,
       // by (2 + 3 + 1)·e = 2.3e-3 at most. A singular edge (a lon/lat plane's
       // poles, ½·log2 of the distance) misses by ½: left as it was.
-      const v = at(q)
+      const v = at(q, image)
       if (v === null) return null
       const c = DistortionField.STENCIL_CURVATURE, linear = 6 * 2 * c * c / (3 * Math.LN2)
       const reach = 3 * step, q1 = [q[0], q[1]], near = []
@@ -174,14 +193,14 @@ export class DistortionField extends AbstractField {
     if (coordinate === 'source') {
       const s = forwardStencil(source, target)
       const shown = te ? [te[0] - (te[2] - te[0]) / 64, te[1] - (te[3] - te[1]) / 64, te[2] + (te[2] - te[0]) / 64, te[3] + (te[3] - te[1]) / 64] : null
-      const unclipped = p => {
-        const v = scale(p, s)
+      const unclipped = (p, q) => {
+        const v = scale(p, s, q)
         return v === null ? null : -v
       }
       this.#sample = p => {
         const q = s.forward(p, undefined, 2)
         if (!finite(q) || !inside(q, shown, tp)) return null
-        return unclipped(p)
+        return unclipped(p, q)
       }
       if (!shown) return
       // The domain (see SurfaceBuilder): the view's extent, padded, is a clip
@@ -203,7 +222,7 @@ export class DistortionField extends AbstractField {
       /** The field without the view's clip: null only where it fails. */
       this.unclipped = p => {
         if (!p.every(Number.isFinite)) return null
-        try { return finite(s.forward(p, undefined, 2)) ? unclipped(p) : null } catch { return null }
+        try { const q = s.forward(p, undefined, 2); return finite(q) ? unclipped(p, q) : null } catch { return null }
       }
       return
     }
@@ -227,7 +246,8 @@ export class DistortionField extends AbstractField {
       // two. A point within rounding of the equator may still land on its
       // other image (Mercator's y rounds to −7e-10 m there): on the
       // extent's edge, which the exception below covers.
-      return Math.hypot(dx, r[1] - p[1]) <= relativeStep * box(extent) || onEdge(p) && onEdge(r) ? q : null
+      // (With its image r, the stencil's centre.)
+      return Math.hypot(dx, r[1] - p[1]) <= relativeStep * box(extent) || onEdge(p) && onEdge(r) ? [q, r] : null
     }
     if (ground) {
       const lonLat = transforms(target, 'EPSG:4326'), geographic = transforms('EPSG:4326', target)
@@ -242,10 +262,11 @@ export class DistortionField extends AbstractField {
       }
       this.#sample = p => {
         if (!inside(p, extent, periodic)) return null
-        const g = where(p)
-        if (!g) return null
-        if (Math.abs(g[1]) > 90 - DistortionField.POLAR) return scale(p, polar)
-        const a = scale(g, surface), b = scale(g, projected)
+        const located = where(p)
+        if (!located) return null
+        const [g, r] = located
+        if (Math.abs(g[1]) > 90 - DistortionField.POLAR) return scale(p, polar, Wgs84.ecef(g))
+        const a = scale(g, surface), b = scale(g, projected, r)
         return a === null || b === null ? null : a - b
       }
       return
@@ -254,9 +275,10 @@ export class DistortionField extends AbstractField {
     const where = locate(transforms(target, source), s.forward, q => inside(q, sourceExtent, sourcePeriodic))
     this.#sample = p => {
       if (!inside(p, extent, periodic)) return null
-      const q = where(p)
-      if (!q) return null
-      const v = scale(q, s)
+      const located = where(p)
+      if (!located) return null
+      const [q, r] = located
+      const v = scale(q, s, r)
       return v === null ? null : -v
     }
     if (!sourceExtent) return
@@ -432,8 +454,8 @@ export class DistortionField extends AbstractField {
    * shrinks by its quadrants' bend, as a complete one by its own, until it
    * fits on its side.
    */
-  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE, cut = false}) {
-    const center = map(point)
+  static areaScale(point, {map, step, worldWidth = 0, maxRefinements = 12, curvatureTolerance = DistortionField.STENCIL_CURVATURE, cut = false, center: image = null}) {
+    const center = image ?? map(point)
     if (!finite(center)) return null
     const n = center.length
     const at = (dx, dy) => {
@@ -452,9 +474,37 @@ export class DistortionField extends AbstractField {
       if (xm && xp && ym && yp) {
         const u = sub(xp, xm), v = sub(yp, ym)
         curvature = Math.max(bend(xm, center, xp) / (norm(u) || Number.MIN_VALUE), bend(ym, center, yp) / (norm(v) || Number.MIN_VALUE))
-        const a = area(u, v) / (4 * h * h)
+        const s = area(u, v), a = s / (4 * h * h)
         last = a > 1e-300 && Number.isFinite(a) ? Math.log2(a) / 2 : null
-        if (curvature <= curvatureTolerance) return last
+        if (curvature <= curvatureTolerance) {
+          // The second-order area is off by up to K2·cond·c² relatively
+          // (the error model above): where the map is strongly anisotropic
+          // the cross product amplifies the differences' truncation while
+          // the bend passes (3035's antipode: cond 6e3 at 1° from it, c =
+          // 3e-3, the area off by 2e-3). Where that bound exceeds the share
+          // of STENCIL_ACCURACY given to it, and on the base step only (a
+          // shrunk stencil is at a fold or singular point, left as it was):
+          // the fourth-order differences, Richardson's of h and 2h, (8(f(h)
+          // − f(−h)) − (f(2h) − f(−2h)))/12h, from four more points. They
+          // are taken if those pass the curvature test too, and if the area
+          // moves by more than their own bound K4·cond·c⁴ (else the second-
+          // order area is as good as they can tell: in a conformal map the
+          // two directions' errors cancel in it, the Peirce planes) and by
+          // no more than the second-order bound K2·cond·c² (else the points
+          // straddle a crease the bend does not show: the Peirce plane's
+          // mirrored equator, 0.5 m apart).
+          const condition = norm(u) * norm(v) / s, c2 = curvature * curvature, second = DistortionField.STENCIL_K2 * condition * c2
+          if (last === null || round > 0 || !(second > 2 * Math.LN2 * DistortionField.STENCIL_ACCURACY * DistortionField.STENCIL_TRUNCATION_SHARE)) return last
+          const xmm = at(-2 * h, 0), xpp = at(2 * h, 0), ymm = at(0, -2 * h), ypp = at(0, 2 * h)
+          if (!xmm || !xpp || !ymm || !ypp) return last
+          const U = sub(xpp, xmm), V = sub(ypp, ymm)
+          if (!(Math.max(bend(xmm, center, xpp) / (norm(U) || Number.MIN_VALUE), bend(ymm, center, ypp) / (norm(V) || Number.MIN_VALUE)) <= curvatureTolerance)) return last
+          for (let i = 0; i < n; i++) { U[i] = 8 * u[i] - U[i]; V[i] = 8 * v[i] - V[i] }
+          const a4 = area(U, V) / (144 * h * h)
+          if (!(a4 > 1e-300 && Number.isFinite(a4))) return last
+          const fourth = Math.log2(a4) / 2, moved = Math.abs(fourth - last) * 2 * Math.LN2
+          return moved > DistortionField.STENCIL_K4 * condition * c2 * c2 && moved <= second ? fourth : last
+        }
       }
       // One-sided quadrants (second order) for a stencil straddling a fold.
       let best = null, bestBend = Infinity

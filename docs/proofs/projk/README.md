@@ -176,19 +176,30 @@ only for |ψ| ≤ π (|s| ≤ tanh π, |ζ| within [e^{−π}, e^{π}]). A cell 
 **Where `at()` is ill-conditioned.** In source coordinates, `at()` maps its stencil through the
 target. Near the target's singular point the field itself is smooth (3035>3857@source is a
 function of latitude alone), but the stencil is not. Measured, by angular distance r from the
-point, after the constant offset:
+point, after the constant offset (the largest of 100 directions; before → after the
+fourth-order refinement of `docs/proofs/stencil/` 3):
 
-| r | 0.25° | 1° | 2° | 4° | 6° | 8° | 10° |
+| r | 0.25° | 1° | 2° | 2.92° | 4° | 6° | 8° |
 |---|---|---|---|---|---|---|---|
-| 3035's antipode (−170°, −52°), in 3857 | 0.50 | 1.5e-3 | 9.2e-5 | 5.8e-6 | 1.2e-6 | 3.9e-7 | 1.7e-7 |
-| 3031's north pole, in 4326 | 9.4e-6 | 5.8e-7 | 1.5e-7 | 3.6e-8 | 1.6e-8 | 9.1e-9 | 5.8e-9 |
+| 3035's antipode (−170°, −52°), in 3857, before | 0.52 | 1.5e-3 | 9.1e-5 | 2.0e-5 | 5.7e-6 | 1.1e-6 | 3.5e-7 |
+| after | 3.8e-4 | 5.2e-6 | 7.1e-7 | 2.4e-7 | 1.1e-7 | 2.8e-8 | 1.3e-8 |
+
+| r | 0.05° | 0.1° | 0.125° | 0.25° | 0.5° | 1° | 2° |
+|---|---|---|---|---|---|---|---|
+| 3031's north pole, in 4326, before | 2.3e-4 | 5.8e-5 | 3.7e-5 | 9.3e-6 | 2.3e-6 | 5.8e-7 | 1.5e-7 |
+| after | 2.3e-4 | 1.9e-8 | 7.8e-9 | 5.1e-10 | 4.1e-11 | 2.4e-11 | 1.0e-11 |
 
 That is not noise the builder can see: it is smooth on the scale of a leaf, so A1's σ does not
 catch it, and K (of the exact field) does not bound it. So `bound()` is null on any box that
-meets the cap of radius 8° about the antipode, or 1° about the north pole (a lat/lon box
-holding the cap, in the plane's coordinates, wrapped where periodic). Outside, `at()` is
-within 1e-6 of the field. Both deviations predate this work: they are the same at 49ee9a7 and
-426cb5d. The north pole cap lies outside 3857's extent, so 3031>3857@source is unchanged.
+meets a cap about the point (a lat/lon box holding the cap, in the plane's coordinates, wrapped
+where periodic). The cap's radius is derived from the stencil's error model
+(`docs/proofs/stencil/` 4): the least δ beyond which the model of `at()`'s error (fourth-order
+truncation K4·cond·(h/δ)⁴ plus the projection's rounding, and unbounded within the stencil's
+bend limit) stays within STENCIL_ACCURACY/CAP_MARGIN = 5e-7. At the default step that is 2.92°
+about the antipode (8° before the refinement, hand-set) and 0.125° about the north pole (1°
+before). `field.smoothnessCap` reports it. Outside, `at()` is within 1e-6 of the field. The
+north pole lies outside 3857's extent, where the cap vanishes, so 3031>3857@source is
+unchanged.
 
 ## 5. Cells: covering a box
 
@@ -226,11 +237,12 @@ The 12 projection cases of the suite are all covered.
 
 - **L (library accuracy).** `Math`'s elementary functions are within 4 ulps of the true value.
   V8's are within 1 (its fdlibm port); ECMAScript itself does not promise it.
-- **A1 (evaluation error).** `at()` = f + n, with n the stencil's truncation (at most about 1e-7
-  relative at 2.5e-6 steps), the PROJ port's polynomial approximation of the elliptic integral
-  in Peirce (about 1e-6), and the edge extrapolation. K does not bound n's derivatives. Near
-  the target's singular point in source coordinates, n is smooth and large (up to 0.5), and K
-  is null there (4). The
+- **A1 (evaluation error).** `at()` = f + n, with n the stencil's truncation (refined to fourth
+  order where its second-order bound exceeds 1e-8, `docs/proofs/stencil/` 3), the PROJ port's
+  polynomial approximation of the elliptic integral in Peirce (about 1e-6), and the edge
+  extrapolation. K does not bound n's derivatives. Near the target's singular point in source
+  coordinates, n is smooth and large (up to 4e-4 at 0.25° from the antipode, 0.52 before the
+  refinement), and K is null there (4). The
   builder treats n as noise (A1, A3), as it does without K. Measured against the closed forms:
   p50 ≤ 3.5e-7, p99 ≤ 2e-6, after a constant offset (`tests/geo/distortion_smoothness_node.mjs`
   asserts p95 < 2e-5).
@@ -248,9 +260,15 @@ The 12 projection cases of the suite are all covered.
   the samples miss the box's worst point.
 - **`at()` where K is known.** The unit test samples 600 boxes about each of the two
   ill-conditioned points (4): K is null within the cap and `at()` within 1e-6 of the field
-  wherever K is non-null. In the K-mode build of 3035>3857@source, 39 of 1,190 samples are off
-  by more than 1e-6 (up to 1.7e-3); none lies in a box with a non-null K. Before the caps, one
-  (1.7e-3) lay in 69 such boxes. 3031>4326@source has none either way.
+  wherever K is non-null; the test reads the caps from `field.smoothnessCap`. In the K-mode
+  build of 3035>3857@source, 1 of 1,099 samples is off by more than 1e-6 (2.7e-6, 0.8° from the
+  antipode, inside the cap); none lies in a box with a non-null K. Before the fourth-order
+  refinement (`docs/proofs/stencil/`), 39 of 1,190 were (up to 1.7e-3), and before the caps one
+  of them lay in 69 such boxes. 3031>4326@source has none either way.
+- **The refinement** (`docs/proofs/stencil/`, against 9bdd2a7, whose provable-K evaluations are
+  the "k-clip" column of the builds table below). In provable-K mode, over, lost, max and the certified area are unchanged in all
+  12 cases. Evaluations go from 1,786,272 to 1,786,181: 3035>3857@source drops from 1,190 to
+  1,099, and the rest are equal. Seven digests change, with identical stats.
 - **Against the survey** (`smooth/proj_k.mjs`: 5th differences on 64 × 64 tiles × 4 safety), tile
   by tile, K/survey:
 

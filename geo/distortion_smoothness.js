@@ -388,12 +388,26 @@ const TRIPTYCHIAL = (() => {
   const t = deg(135 / 2), c2 = icos(t), s2 = isin(t), h = cexpi(deg(22.5))
   return peirce(creal(h, c2), creal(h, s2), creal(crec(h), ineg(s2)), creal(crec(h), c2), -1, cx(KE))
 })()
+// A singular point of a projection, where at() in a plane mapped through it
+// is ill-conditioned (docs/proofs/stencil/ 4): at angular distance δ, the
+// area's condition cond(δ) and the stencil's bend c = h/δ for a step of h
+// radians on the ground; `noise(δ, h)`, the relative error in the area that
+// the projection's own rounding brings (0: none above the stencil's).
+//   LAEA's antipode: radially ρ = 2R·cos(δ/2) (compressed by δ/2), around
+//     stretched by 2/δ: cond = 4/δ². proj's forward takes ρ from 1 + cos c,
+//     c = π − δ, which cancels: its absolute error ε makes ρ off by
+//     relatively ε/δ², differenced over the radial step δh/2: 4ε/(δ³h).
+//   The polar stereographic's far pole: conformal, ρ ∝ 1/δ: cond = 1.
+const SINGULAR = {
+  antipode: (lon, lat) => ({lon, lat, condition: d => 4 / (d * d), noise: (d, h) => 4 * EPS / (d * d * d * h)}),
+  pole: (lon, lat) => ({lon, lat, condition: () => 1, noise: () => 0}),
+}
 const DEFINITIONS = new Map([
   ['+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs', {...latitude(-1), plane: 'mercator'}],
   ['+proj=longlat +datum=WGS84 +no_defs', {...latitude(0), plane: 'lonlat'}],
   ['ground:wgs84-ecef-area', ground(WGS84)],
-  ['+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m +no_defs', {...ground(GRS80), plane: 'laea', singular: {lon: -170, lat: -52, radius: 8}}],
-  ['+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs', {...STERE, plane: 'stere', singular: {lon: 0, lat: 90, radius: 1}}],
+  ['+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m +no_defs', {...ground(GRS80), plane: 'laea', singular: SINGULAR.antipode(-170, -52)}],
+  ['+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs', {...STERE, plane: 'stere', singular: SINGULAR.pole(0, 90)}],
   ['+proj=peirce_q +lon_0=25 +shape=horizontal +units=m +no_defs', {...PEIRCE, plane: 'theta'}],
   ['+proj=pipeline +step +proj=ob_tran +o_proj=peirce_q +o_lat_p=-45 +o_lon_p=45 +o_type=horizontal +o_scrollx=-0.25 +step +proj=affine +s11=-1 +s12=0 +s21=0 +s22=-1', {...TRIPTYCHIAL, plane: 'theta'}],
 ])
@@ -728,21 +742,56 @@ export class DistortionSmoothness {
   static REFINE_1D = 8
   static REFINE_2D = 5
 
-  static of({target, source, coordinate, definition, extent, periodicX}) {
+  /** The caps' margin: at() is to be within ACCURACY/CAP_MARGIN of the field outside them by the error model (free: docs/proofs/stencil/ 5). */
+  static CAP_MARGIN = 2
+
+  /**
+   * `stencil`: DistortionField's, {step (plane units), curvature (its bend
+   * tolerance), k4 (the fourth-order bound), accuracy (what at() is to
+   * meet)}; it sizes the caps about singular points.
+   */
+  static of({target, source, coordinate, definition, extent, periodicX, stencil}) {
     const d = code => DEFINITIONS.get(definition(code) ?? CODES[code])
     const T = d(target), S = d(source), plane = coordinate === 'source' ? S : T, other = coordinate === 'source' ? T : S
     if (!T || !S || !plane?.plane) return null
     const model = DistortionSmoothness.#model(plane, other, coordinate, S, T)
     if (!model) return null
     // K bounds the field; the builder samples at(), whose stencil (mapped
-    // through the other projection) is ill-conditioned near that
-    // projection's singular point: 3035's antipode (−170°, −52°), where
-    // at() is off by 0.5 at 0.25°, 1.5e-3 at 1°, 1.2e-6 at 6°; 3031's north
-    // pole, 9e-6 at 0.25°, 5.8e-7 at 1°. Within `radius` degrees of it (at()
-    // within 1e-6 of the field outside), K is null.
-    const exclusion = other.singular ? DistortionSmoothness.#exclusion(plane.plane, other.singular) : null
+    // through the other projection: source coordinates, the only ones with
+    // a cap) is ill-conditioned near that projection's singular point:
+    // 3035's antipode (−170°, −52°), 3031's north pole. Within the cap
+    // (#cap) K is null.
+    const cap = other.singular ? DistortionSmoothness.#cap(plane.plane, other.singular, stencil) : null
+    const exclusion = cap ? DistortionSmoothness.#exclusion(plane.plane, cap) : null
     if (other.singular && !exclusion) return null
-    return new DistortionSmoothness(model, extent, periodicX, exclusion)
+    const bound = new DistortionSmoothness(model, extent, periodicX, exclusion)
+    /** The cap about the singular point, {lon, lat, radius} in degrees, or null. */
+    bound.cap = cap
+    return bound
+  }
+
+  // The cap's radius (docs/proofs/stencil/ 4): the least δ beyond which the
+  // error model of at()'s area stays within 2·ln2·accuracy/CAP_MARGIN (the
+  // relative area error of a field error accuracy/CAP_MARGIN). The model,
+  // for a base step of h radians on the ground (hMax along the plane's
+  // longer ground axis there, hMin the shorter):
+  //   within 2·hMax/curvature the fourth-order stencil fails its bend test
+  //     (c = h/δ at 2h) and the second-order one, shrunk, may be off by its
+  //     whole budget: unbounded;
+  //   beyond, its truncation k4·cond(δ)·(hMax/δ)⁴ plus the projection's
+  //     noise(δ, hMin).
+  // Both decrease with δ: bisection.
+  static #cap(plane, singular, {step, curvature, k4, accuracy}) {
+    const D = Math.PI / 180, R = 6378137, c = Math.cos(singular.lat * D)
+    // The step's ground length in radians, along x and y of the plane.
+    const h = plane === 'mercator' ? [step / R * c, step / R * c] : plane === 'lonlat' ? [step * D * c, step * D] : null
+    if (!h) return null
+    const hMax = Math.max(...h), hMin = Math.min(...h), budget = 2 * Math.LN2 * accuracy / DistortionSmoothness.CAP_MARGIN
+    const error = d => d < 2 * hMax / curvature ? Infinity : k4 * singular.condition(d) * (hMax / d) ** 4 + singular.noise(d, hMin)
+    let lo = 0, hi = Math.PI / 2
+    if (error(hi) > budget) return null
+    for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (error(m) > budget) lo = m; else hi = m }
+    return {lon: singular.lon, lat: singular.lat, radius: hi / D}
   }
 
   // A box of the plane holding the cap of `radius` degrees about (lon, lat),
