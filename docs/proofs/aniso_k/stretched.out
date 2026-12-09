@@ -1,0 +1,10 @@
+aspect     1: end to end, true/bound at most 0.563; short-side scaling, true/bound up to 0.931
+aspect     2: end to end, true/bound at most 0.721; short-side scaling, true/bound up to 21.6
+aspect     4: end to end, true/bound at most 0.806; short-side scaling, true/bound up to 900
+aspect     8: end to end, true/bound at most 0.845; short-side scaling, true/bound up to 2.63e+04
+aspect    32: end to end, true/bound at most 0.814; short-side scaling, true/bound up to 3.12e+07
+aspect   128: end to end, true/bound at most 0.816; short-side scaling, true/bound up to 2.76e+10
+aspect  1024: end to end, true/bound at most 0.809; short-side scaling, true/bound up to 1.04e+15
+(a) 3710 functionals on 42 configurations: run-time bound / quadrature in [1.0000, 1.0068]
+(b) the certificate holds on every configuration, the true error at most 0.845 of the bound
+(c) the square-unit bound with the short side fails: up to 1.04e+15 times exceeded

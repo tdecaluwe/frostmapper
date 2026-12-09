@@ -84,7 +84,10 @@ in the builder follows from these two, the field's measured noise and the grid's
   - **Cost.** A proof costs more evaluations than the default's tests on most refined fields
     (1.23× geomean, 1.33× in total over 70 cases; 7.10); smooth fields that a coarser start grid
     covers are cheaper (0.2 to 0.3×). Leaves are split in both axes always when K is given, even
-    on a field with the anisotropic hint. Without the option the build is unchanged, bit for bit.
+    on a field with the anisotropic hint. A single K bounds the 5th derivative along a leaf's
+    long side as it does along its short one, so a stretched leaf's remainder follows its long
+    side, and splitting in one axis buys nothing a proof can use (3.13; measured, it costs 1 to
+    7 % more). Without the option the build is unchanged, bit for bit.
   - **DistortionField proves its own K, on request.** `new DistortionField(target, source,
     {smoothness: true})` exposes `field.smoothness(box)`: a bound derived from the projections'
     formulas by interval Taylor arithmetic, not estimated from samples, null at singular points,
@@ -548,15 +551,20 @@ both axes and the tree is the quadtree of e408526, bit for bit.
   built on the unclipped field, so its certificate is unchanged.
 - **Tests.** `SurfaceBuilder.ANISOTROPIC` (null: follow the field) forces it on or off; off
   reproduces e408526 bit for bit (85 cases: digests and evaluations).
+- **Under the smoothness given** one-axis splits are off. The run-time Sard bound certifies a
+  one-axis child of any aspect, but with a single K its remainder follows its long side, so
+  stretching cannot beat squares there (3.13, *One-axis leaves under K*).
 
 ### 3.13 Certified mode: the smoothness given (`core/smoothness.js`, `docs/proofs/smooth/`)
 
 With `smoothness` (section 1), a leaf whose support has a known K and which no chord crosses
 (neither its own nor its parent's) is decided in *certified mode*. A leaf a chord crosses (its
 own, its parent's, or a supplied curve's, with no jump) is certified on its clipped bound with
-the remainder added (*clipped under K*, below). Every other leaf is decided as above. One-axis splits are off in a build with K (whatever the field's hint): their fans (2:1
-parents, the cheap set, the 24 points) are not in the remainder tables below, which are future
-work, and mixing certified and uncertified leaves is avoided.
+the remainder added (*clipped under K*, below). Every other leaf is decided as above. One-axis
+splits are off in a build with K (whatever the field's hint). Their fans (2:1 parents, the cheap
+set, the 24 points) are not in the remainder tables below, but that is not what stops them: the
+clipped leaf's run-time bound certifies them (*One-axis leaves under K*, below). They would not
+pay, because K bounds every 5th partial alike.
 
 - **The remainder.** r = K·L⁵, with K over the box within 5 sides of the leaf's centre per axis
   (its parent's data points and its vertices' stencil nodes) and L its side in coordinates (the
@@ -631,6 +639,38 @@ work, and mixing certified and uncertified leaves is avoided.
     the field (the formula continued past the curve). A clipped leaf's box crosses the
     boundary, and Sard's lines from the leaf's centre (x, then y) may leave the domain. A K
     that reads null on boxes crossing the boundary leaves those leaves uncertified.
+- **One-axis leaves under K** (a prototype, not built; `docs/proofs/aniso_k/`).
+  - **They can be certified.** A one-axis child is decided as a clipped leaf under K: its rows
+    and parts take the run-time Sard bound, with K over the box of every node read. That bound
+    assumes no square. In leaf units z = (p − c)/L every 5th partial is L⁵ times the field's,
+    each kernel runs on its own nodes, and a w × h leaf's terms carry w⁵, h⁵ and w^i·h^(5−i)
+    from the geometry itself. `stretched.py` checks it on one-axis children of aspect 1 to 1024,
+    with stencils at their own or finer spacing. The bound is 1.000 to 1.007 times the
+    quadrature of the same kernels over 3,710 functionals, and the certificate holds end to end
+    on quintic and sextic fields: the true error is at most 0.85 of the bound.
+  - **Only the long side is sound for the tabled constants.** SARD_DELTA in the leaf's per-axis
+    units bounds a w × h leaf's functionals with L = max(w, h): normalizing scales
+    ∂x^i∂y^(5−i) by w^i·h^(5−i). With the short side it fails, by up to 10¹⁵ at aspect 1024
+    (`stretched.py` (c)).
+  - **Why they do not pay.** A single K bounds ∂y⁵ as it bounds ∂x⁵. Along the long side the
+    1-D kernel (the functional on a line in y, exact on quartics) has its own nonzero L¹ norm,
+    so the remainder of a leaf h long carries K·h⁵ whatever its width. Narrowing a leaf never
+    certifies it: a one-axis leaf is accepted only where a square of side h would be too
+    (5.7 a).
+  - **The steep blow-up** (7.13's prototype did not finish). The axis choice reads the
+    quartic error, which says x on steep. Tall children near the front failed on K·h⁵, so every
+    column was split in x down to the grid floor (8 grid units) before y was split at all:
+    exponentially many leaves, not a loop. Clipped bounds over fans with hundreds of side
+    vertices (narrow neighbours along a wide side) took 0.2 to 0.7 s each. A remainder-aware
+    choice fixes it: where the children of the split asked for would keep less than half the
+    tolerance after K·L⁵, the split that leaves the least remainder is taken. steep .01 then
+    builds in about 40 s with 531,863 evaluations, against 509,111 for squares (31 s).
+  - **Measured** (scalar K, anisotropic hint forced on, against the square K build): steep .01
+    1.045×, .003 1.065×; ridge .001 1.043×; steepdiag .001 1.008×; bumps .003 0.999×; osc2
+    .003 1.000×; wave1d and kinky take no one-axis split. 0 over everywhere, every leaf
+    certified, 1.2 to 1.6× the CPU (three builds at a time). So they stay off.
+  - **What would make them pay** is a K per partial (8): with |∂x^a∂y^b f| ≤ K_ab given, each
+    kernel weighs by its own partial, and a leaf across a front in x is certified by K_50·w⁵.
 - **Not included.** A lattice reconstruction (values derived by tensor quartic interpolation
   from a coarser lattice, error 0.0283·K·H⁵ from `lag.py`) was prototyped and dropped. Its
   charge on every leaf (35/512·τ) cost more than the samples it saved on most fields (1.73× HEAD
@@ -788,6 +828,9 @@ The configurations enumerated have side splits at 1/2 and at quarters; eighths w
    h is its long side L: the unchecked part is c_Γ·K5·L⁵, and a bump of half-side about L/32
    between its sample levels goes unseen, so where η is large the guarantee is materially weaker
    than on squares of side w (on steep at τ = .001, a 57 τ bump within the field's own K5: 5.7).
+   With K given this cannot be bought back on long leaves: K bounds the long side's 5th
+   derivative too, so the certified remainder of a one-axis leaf is still K·h⁵ in its long
+   side h (3.13, *One-axis leaves under K*), and one-axis splits stay off.
 3. **A1: the σ estimate.** |n| ≤ 2σ on the leaf's samples; a lower estimate of a supremum (2σ
    covers about 95 % of Gaussian samples; uniform noise is 1.73σ). The global noise term makes the
    same assumption.
@@ -1407,7 +1450,9 @@ leaf size at which the quartic error reaches τ, and η = K5·h_μ⁵/τ.
    tests see the field's actual error, not K's worst case, so certification costs more there
    (7.10).
    Scope: square leaves split in both axes, side splits at 1/2 and quarters, as in 4.1. One-axis
-   splits are off under K.
+   splits are off under K. The run-time bound would certify them (its Sard argument holds on
+   any geometry, `docs/proofs/aniso_k/stretched.py`), but with one K for every partial a w × h
+   leaf's remainder carries K·h⁵ for its long side h, so they cannot beat squares (3.13).
 6. **With supplied curves [T] for the geometry; values as 3.6.** Let the curves be the
    domain's boundary, each with a valid bend bound (4.2 items 8 and 9). Then:
    - the surface's domain is within `band` ≤ a quarter resolution unit of the true one;
@@ -1859,7 +1904,7 @@ because it must make K's worst case small on every leaf (5.9, item 5). It is che
 coarser start grid suffices. It is sound where HEAD is not: `tiny` (HEAD's start grid misses
 the bump, 4 to 7 over) costs 15 to 22×. The prototype's lattice reconstruction (dropped, 3.13)
 gave 1.237 and 1.73× in total. One-axis splits under K gave 1.257 (steep 1.55× dearer than without
-them).
+them; 3.13 says why they cannot pay with a single K).
 
 | Case | HEAD | Over | With K | Over | Ratio | Start depth | Evaluations / patch |
 |---|---|---|---|---|---|---|---|
@@ -2183,7 +2228,26 @@ accepted leaves are certified, 178 of them clipped.
 **One-axis splits under K** (a prototype, not built). With the anisotropic hint forced on,
 every one-axis leaf is accepted only where its clipped bound under K passes. On bumps .003:
 52 + 13 one-axis splits, 223 such leaves all certified, 0 over, 57,372 → 57,684 evaluations.
-osc2 .003 takes none. steep .003 did not finish in 15 minutes.
+osc2 .003 takes none. steep .003 did not finish in 15 minutes. The cause, and a fix, are in
+3.13 (*One-axis leaves under K*): the axis choice kept splitting tall leaves in x, which K·h⁵
+fails whatever their width, down to the grid floor. With the remainder-aware choice every case
+finishes, all leaves certified and 0 over, but at 1.00 to 1.065× the square build's
+evaluations:
+
+| Case (K, hint on) | Squares | One-axis, certified at run time | One-axis splits | Leaves certified at run time |
+|---|---|---|---|---|
+| steep .01 | 509,111 | 531,863 (1.045) | 1,110 | 2,608 |
+| steep .003 | 1,139,732 | 1,213,519 (1.065) | 3,386 | 7,372 |
+| ridge .001 | 525,840 | 548,243 (1.043) | 588 | 1,299 |
+| steepdiag .001 | 1,472,746 | 1,485,003 (1.008) | 636 | 1,895 |
+| bumps .003 | 57,372 | 57,324 (0.999) | 7 | 24 |
+| osc2 .003 | 2,363,545 | 2,362,655 (1.000) | 0 | 0 |
+| wave1d .001 | 588,613 | 588,613 | 0 | 0 |
+| kinky .001 | 23,947 | 23,964 | 0 | 0 |
+
+(The few evaluations gained or lost without a one-axis split are the axis fit's samples.)
+Without K, the same fields with the hint take 37,075 (steep .01), 48,910 (steep .003),
+47,015 (ridge .001) and 99,588 (wave1d .001): 6 to 23 times fewer, uncertified.
 
 ## 8. Known limits
 
@@ -2276,12 +2340,20 @@ osc2 .003 takes none. steep .003 did not finish in 15 minutes.
       error is smooth and large (near the target's singular point, in source coordinates).
   - **Certification costs more on most refined fields** (1.33× in total, 7.10). It buys a proof,
     not speed.
-  - **One-axis fans are not tabled.** Their Sard remainder tables (2:1 parents, the cheap set,
-    the 24 points) are future work, so one-axis splits are off under K. The clipped leaf's
-    run-time bound (3.13) needs no table and would certify them too. Prototyped (7.13, not
-    built): on bumps .003 every one-axis leaf it accepted was certified, with 0 over, but the
-    build took 0.5 % more evaluations, osc2 took no one-axis split and steep did not finish in
-    15 minutes. It stays open.
+  - **One-axis splits are off under K, because a single K makes them useless.** Their fans
+    have no Sard tables, but the clipped leaf's run-time bound needs none and certifies them
+    (`docs/proofs/aniso_k/stretched.py`: sound at aspect 1 to 1024). They do not pay: K bounds
+    every 5th partial alike, so a leaf's remainder carries K·h⁵ for its long side h, and a
+    one-axis leaf passes only where a square of side h would. Prototyped (3.13, 7.13): 0 over
+    and every leaf certified, but 1.00 to 1.065× the square build's evaluations and 1.2 to
+    1.6× its CPU. The steep blow-up of the first prototype (an axis choice blind to the
+    remainder, splitting in x to the grid floor) is understood and fixed there.
+    - **Open: a K per partial.** A field that bounds |∂x^a∂y^b f| ≤ K_ab separately (a front
+      across x: K_05 small) would let each Sard kernel weigh by its own partial, and a leaf
+      across the front be certified by K_50·w⁵. That changes the `smoothness` input, and it is
+      not built. DistortionField's interval jets already hold every c_ab (each partial's
+      a!·b!·|c_ab|), and the latitude-only planes (Mercator, lon/lat) have K_ab = 0 for every
+      a > 0, so it could supply them at little cost.
   - **The certificate needs a known K, and exact data.** Leaves where K is null are decided as
     without K. A clipped leaf is certified only where every piece's data is exact on quartics
     and K is known on the box of its functionals' nodes (3.13). Otherwise it is accepted as
