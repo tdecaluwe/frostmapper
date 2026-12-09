@@ -19,7 +19,7 @@
 #   vertices estimated for a finer cell (a finer neighbour), one-sided
 #   stencils near the domain's end mixed with others, and halved stencils;
 #   on those the Sard bound of the whole functional exceeds the table (T up
-#   to 2.15 times on squares, docs/proofs/aniso_k/unit_fit.py (b)). The
+#   to 1.848 times on squares, docs/proofs/aniso_k/unit_fit.py (b)). The
 #   builder now uses the table only on squares whose data is this model.
 # - T is a sup over each piece, but tgrid 4 takes 15 points per piece: a
 #   sample. Between them the bound reaches .00415 (o1, fan (0, 0, 0, 0)).

@@ -606,7 +606,7 @@ parents, the cheap set, the 24 points).
   vertex, at SPACING times its own cell's side (`sard_fixed.py`). The builder makes others: a
   vertex shared with a finer cell is estimated at the finer spacing, near the domain's end the
   stencils are one-sided, a stencil may be halved or replaced by a forward difference. On those
-  the tables' derivation (the Sard bound of the whole functional) gives up to 2.15 times δ_T on
+  the tables' derivation (the Sard bound of the whole functional) gives up to 1.848 times δ_T on
   squares (`unit_fit.py` (b)), so they do not bound them. A square is decided by the tables only
   where its data is the model (about 4 % of steepdiag's squares; a vertex estimated for a finer
   cell is the usual exception). Every other square with K known on the tables' box is decided
@@ -733,9 +733,9 @@ parents, the cheap set, the 24 points).
     - (e) the models: their whole functionals by quadrature within MODEL_T·r on the rectangle,
       each datum less the model's within its weighted Sard bound.
   - **δ_T assumes alike stencils.** (b) also measures the tabled δ_T·r on the builder's
-    layouts: it holds where every vertex's stencils are central (at most 0.64 of it, at any
-    spacings) and where they are all one kind at one spacing (`sard_fixed.py`'s model), not
-    where one-sided stencils mix spacings (up to 2.15 times it on squares, 3.6 at aspect 1/4).
+    layouts: it holds where they are all one kind at one spacing (`sard_fixed.py`'s model),
+    not where one-sided stencils mix spacings (up to 1.848 times it on squares, 1.432 at
+    aspect 1/4; the 1-D extremal fields reach at most 0.130 of it, `unit_fit.out`).
     Hence `#tabled()` (above) and the model tail.
   - **Run time, where the fit fails.** A leaf that is not a square, or a one-axis child, or a
     square not in the tables' model, the fit not passing, is decided as a clipped leaf under K
@@ -2836,8 +2836,8 @@ area over the accepted leaves' area.
     - They are derived for every vertex estimated by one stencil at its own cell's spacing
       (`sard_fixed.py`). Vertices shared with finer cells, one-sided stencils near the domain's
       end and halved stencils give other functionals, whose Sard bounds exceed the tables (δ_T
-      up to 2.15 times on squares, `unit_fit.py` (b)). No field is known to reach the excess:
-      the 1-D extremal fields stay within 0.19 of δ_T.
+      up to 1.848 times on squares, `unit_fit.py` (b)). No field is known to reach the excess:
+      the 1-D extremal fields stay within 0.130 of δ_T.
     - δ_T, a sup over each piece, was the largest of 15 points per piece. Between them the
       bound reaches .00415 (o1's plain fan), above .0038.
     Now a square is decided by the tables only where its data is their layout (`#tabled()`,

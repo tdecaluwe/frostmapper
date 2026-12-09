@@ -1411,7 +1411,7 @@ export class SurfaceBuilder {
   // data not changed since. Then no finer cell uses its vertices, so its
   // fan and its parent's are not split on their sides. The tables do not
   // hold for other data: stencils at mixed spacings (a finer neighbour, a
-  // halving), one-sided ones in particular, exceed SARD_DELTA (up to 2.15
+  // halving), one-sided ones in particular, exceed SARD_DELTA (up to 1.848
   // times δ_T on squares; docs/proofs/aniso_k/unit_fit.py (b)).
   #tabled(own, parentNode, w) {
     const sampler = this.sampler
