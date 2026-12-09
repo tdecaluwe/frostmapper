@@ -2480,6 +2480,71 @@ now take fewer evaluations than in 7.13: steep .003 1,139,732 → 1,042,546.
   K_ab are in the bound (error 3e-5). A bound without them, claiming ∂y⁵ = 0, misses it by
   its full height.
 
+### 7.16 The tables' layout and δ_T (3.13) against 018b02d
+
+The fix of section 8's two gaps: a square is decided on the tables only where its data is
+their layout (`#tabled()`), else at run time (the fit with the model tail first, then the
+clipped certificate); δ_T is proved over each piece, .0043. Builds go through a shared queue
+of 3 slots on a 4-core machine; each case's builds run back to back.
+
+- **With K** (the 70 cases: the stress fields' formula K, the 12 projection cases
+  DistortionField's provable K): 0 over but spike .001's 2, as before (its strip 1e-5 wide,
+  uncertified in both). 49 cases are identical, bit for bit. The 21 others take
+  11,627,160 → 10,196,300 evaluations in all (0.877, geomean 0.846): the run-time bounds
+  accept squares the tables' τ_L (less (D + δ_T)·r on every leaf) rejected. tiny .01 0.34,
+  bumps .01 0.43, 3035>3857 0.46, steep .01 0.58, osc2 .01 0.70, PEIRCE@source 0.93.
+  Three cases take more, at the same output:
+
+  | Case | 018b02d | Now | |
+  |---|---|---|---|
+  | osc2 .003 | 2,363,545 | 2,403,970 | +1.7 % |
+  | osc2 .001 | 2,363,545 | 2,384,254 | +0.9 % |
+  | 3031>3857@source | 632 | 638 | +6 |
+
+  On osc2 .003, 40,466 squares that are split fail their run-time certificate on its
+  remainder alone (#ownRemainder() over τ), after the measured checks (with their noise
+  probes) passed. On the tables their τ_L was negative, so they failed with no probe. Deciding
+  that failure before the checks gives 2,363,545 at the same output. It is not done here
+  because it also skips the noise test that marks such a leaf unresolved.
+- **The 12 projection cases** (provable K): 1,784,259 → 1,773,316 evaluations, 0 over; 3 of 12
+  differ (3035>3857 6,222 → 2,835, 3857>3035@source the same, 3857>PEIRCE@source 58,012 →
+  53,837).
+- **K per partial** (the anisotropic set, 7.15's), 0 over in every case:
+
+  | Field, τ | 018b02d | Now | Ratio |
+  |---|---|---|---|
+  | bumps .003 | 57,372 | 27,078 | 0.47 |
+  | osc2 .01 | 892,667 | 595,399 | 0.67 |
+  | holes .003 / .001 | 9,918 / 11,609 | 8,604 / 9,891 | 0.87 / 0.85 |
+  | steepdiag .01 / .003 / .001 | 181,935 / 341,324 / 503,654 | 176,500 / 335,774 / 498,084 | 0.97 / 0.98 / 0.99 |
+  | ridge .003 / .001 | 4,836 / 5,619 | 4,742 / 5,525 | 0.98 |
+  | steep .003 / .001, wave1d .003 / .001, periodic .003, kinky .001 | | unchanged, bit for bit | 1.000 |
+  | steep .01 | 5,888 | 5,891 | +3, same output |
+  | osc2 .003 / .001 | 2,362,655 | 2,402,633 / 2,382,776 | +1.7 % / +0.9 %, same output |
+- **CPU.** The fix alone (every non-model square at run time, nothing kept) costs 2 to 5 times
+  018b02d's CPU. Keeping the run-time bounds per layout (3.13, *Kept per layout*) gives the
+  same builds, bit for bit (14 cases, both K modes, and 4 projection cases with
+  `#surelyFails()`), at 3 to 4 times less CPU. One run of each, back to back:
+
+  | Case, K | 018b02d | The fix alone | Kept per layout |
+  |---|---|---|---|
+  | steepdiag .01, single | 9.5 s | 27.1 s | 7.4 s |
+  | steepdiag .01, per partial | 7.6 s | 16.4 s | 5.2 s |
+  | steepdiag .003, single | 21.7 s | 59.1 s | 15.3 s |
+  | steepdiag .003, per partial | 15.4 s | 35.0 s | 9.2 s |
+  | osc2 .01, single | 16.5 s | 46.1 s | 11.7 s |
+  | osc2 .01, per partial | 16.6 s | 43.9 s | 11.1 s |
+  | osc2 .003, single | 36.8 s | 183.9 s | 47.6 s |
+  | osc2 .003, per partial | 39.9 s | 198.5 s | 55.6 s |
+
+  With `#surelyFails()` as well, two paired runs each against 018b02d: steepdiag .01 8.6 →
+  6.6 s, osc2 .01 16.5 → 11.1 s, osc2 .003 34.8 → 43.4 s single (1.25) and 41.0 → 49.5 s
+  per partial (1.21). Most of osc2 .003's squares are not in the tables' layout, and only
+  the tables made 018b02d cheap on them (section 8). The rest of its cost: `#tabled()`, the
+  layout keys, the fit's tail lookups and the run-time squares that fail after their
+  measured checks (their noise probes are kept, so a leaf is marked noisy as before: the
+  extra 40,466 evaluations).
+
 ## 8. Known limits
 
 - **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
@@ -2605,7 +2670,7 @@ now take fewer evaluations than in 7.13: steep .003 1,139,732 → 1,042,546.
     on its prediction before. It must now pass its clipped bound, and near a singular point it
     may fail and split down to where K is unknown, certifying nothing: gridsing .01 costs
     1.16× (7.13).
-  - **The remainder tables are for one layout, and δ_T was sampled** (fixed, 3.13). Until
+  - **The remainder tables are for one layout, and δ_T was sampled** (fixed in 7.16). Until
     then the tables certified every square under K. Two gaps:
     - They are derived for every vertex estimated by one stencil at its own cell's spacing
       (`sard_fixed.py`). Vertices shared with finer cells, one-sided stencils near the domain's
@@ -2630,7 +2695,7 @@ now take fewer evaluations than in 7.13: steep .003 1,139,732 → 1,042,546.
     - Most squares are not in the tables' layout (a parent's vertex shared with a finer cell
       is estimated at the finer spacing: 96 % of steepdiag's), so the run-time path's cost
       falls on nearly every square. Where it accepts little more than the tables did, that is
-      CPU for nothing. Tables derived
+      CPU for nothing: osc2 .003 takes 1.2 to 1.3 times 018b02d's CPU (7.16). Tables derived
       for the mixed-spacing layouts the builder makes (each vertex's spacing a power of 2 of
       its cell's) would decide those squares as cheaply as before; not done.
 - **Supplied boundary curves (3.14).**
