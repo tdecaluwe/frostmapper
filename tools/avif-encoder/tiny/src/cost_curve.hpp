@@ -10,20 +10,18 @@ namespace tuning {
 // interval, excluding the implicit zero at activation 0.
 template<size_t N>
 struct Work {
-  static_assert(N > 0);
+  static_assert(N > 0 && N <= UINT16_MAX);
+  static constexpr unsigned segments = N;
+  static constexpr bool logarithmic = false;
   double deltas[N];
 
-  constexpr double operator()(double start, unsigned activation) const {
-    if (!activation) return start;
-    const unsigned position = activation * N;
-    const unsigned index = (position - 1) / 256;
-    const double left = index ? deltas[index - 1] : 0;
-    return start + left + (deltas[index] - left) * ((position - index * 256) / 256.0);
+  constexpr double knot(double start, unsigned index) const {
+    return index ? start + deltas[index - 1] : start;
   }
 };
 
-// Axis deltas have already been expressed relative to their own baseline.
-// The mix is a ratio, so 1:1 and 2:2 describe the same total work.
+// The weights express the relative cost of the two counters.
+// A ratio of 2:2 gives the same weighted average as 1:1.
 struct WorkMix {
   double samples, coding;
   constexpr bool valid() const {
@@ -45,9 +43,12 @@ constexpr Work<N> mix_work(WorkMix mix, Work<N> samples, Work<N> coding) {
 
 // A coupled change can instead be priced as a log2 multiplier on preceding work.
 struct WorkFactor {
+  static constexpr unsigned segments = 1;
+  static constexpr bool logarithmic = true;
   double log2_factor;
-  constexpr double operator()(double start, unsigned activation) const {
-    return start * exp2_delta(log2_factor * (activation / 256.0));
+
+  constexpr double knot(double start, unsigned index) const {
+    return index ? start * exp2_delta(log2_factor) : start;
   }
 };
 
@@ -60,66 +61,115 @@ struct Stage {
 template<class State, class Cost>
 Stage(State, Cost) -> Stage<State, Cost>;
 
+// A fixed-point probability keeps block selection an integer comparison.
+inline constexpr unsigned activation_bits = 24;
+inline constexpr uint32_t full_activation = uint32_t{1} << activation_bits;
+
 template<class State>
 struct Activation {
   State low, high;
-  uint16_t share;  // 0..256, probability of using high
+  uint32_t share;
 };
 
-inline constexpr unsigned speed_steps = 99;
+constexpr double cost_log2(double ratio) {
+  return ratio >= 2 ? 1.0 / Log{ratio}(2) : Log{2}(ratio);
+}
 
-template<class State>
-struct SpeedTable {
-  Activation<State> entries[speed_steps]{};
-  bool valid = true;
-};
+template<class State, unsigned Capacity, unsigned Factors>
+struct SpeedCurve {
+  struct Segment {
+    double end_cost;
+    uint16_t part, parts; // parts == 0 selects a log multiplier by index
+    State low, high;
+  };
 
-template<class State, class... Stages>
-constexpr SpeedTable<State> invert_cost(State first, double base, Stages... stages) {
-  static_assert(sizeof...(Stages) > 0);
-  SpeedTable<State> table;
-  if (!(base > 0)) {
-    table.valid = false;
-    return table;
+  struct FactorInverse {
+    double log_start, slope;
+  };
+
+  State fastest, slowest;
+  double log_range = 0;
+  Segment segments[Capacity]{};
+  FactorInverse factors[Factors ? Factors : 1]{};
+  unsigned count = 0;
+  bool valid = false;
+
+  constexpr Activation<State> operator()(double speed) const {
+    if (!(speed < 1)) return {fastest, fastest, 0};
+    if (speed <= 0 || !valid) return {slowest, slowest, 0};
+
+    const double progress = (1 - speed) * log_range;
+    return at_work(exp2_delta(progress), progress);
   }
+
+  constexpr Activation<State> at_work(double target) const {
+    return at_work(target, Factors ? cost_log2(target) : 0);
+  }
+
+  constexpr Activation<State> at_work(double target, double progress) const {
+    unsigned left = 0, right = count - 1;
+    while (left < right) {
+      const unsigned mid = (left + right) / 2;
+      if (target <= segments[mid].end_cost) right = mid;
+      else left = mid + 1;
+    }
+    const auto &segment = segments[left];
+    double share = 0;
+    if (Factors && !segment.parts) {
+      const auto &factor = factors[segment.part];
+      share = (progress - factor.log_start) * factor.slope;
+    } else {
+      const double start_cost = left ? segments[left - 1].end_cost : 1.0;
+      const double within = (target - start_cost) / (segment.end_cost - start_cost);
+      share = (segment.part + within) / segment.parts;
+    }
+    const double bounded = share <= 0 ? 0 : share >= 1 ? 1 : share;
+    return {segment.low, segment.high, uint32_t(bounded * full_activation + 0.5)};
+  }
+};
+
+template<class State, class... Costs>
+constexpr auto invert_cost(State first, double base, Stage<State, Costs>... stages) {
+  static_assert(sizeof...(Costs) > 0);
+  constexpr unsigned factors = (unsigned(Costs::logarithmic) + ...);
+  SpeedCurve<State, (Costs::segments + ...), factors> curve{first, first};
+  if (!(base > 0)) return curve;
 
   double maximum = base;
-  ((maximum = stages.cost(maximum, 256)), ...);
-  if (!(maximum > base && maximum <= DBL_MAX && maximum / base <= 16777216.0)) {
-    table.valid = false;
-    return table;
-  }
-  const double log_range = maximum >= 2 * base ? 1.0 / Log{maximum / base}(2)
-                                                : Log{2}(maximum / base); // log2(maximum / base)
-  unsigned step = speed_steps;
+  ((maximum = stages.cost.knot(maximum, stages.cost.segments)), ...);
+  if (!(maximum > base && maximum <= DBL_MAX && maximum / base <= 16777216.0)) return curve;
+
+  curve.log_range = cost_log2(maximum / base);
   double start = base;
   State low = first;
+  uint16_t factor_count = 0;
   const auto compile = [&](auto stage) {
-    unsigned activation = 0;
+    constexpr unsigned knots = decltype(stage.cost)::segments;
+    constexpr bool logarithmic = decltype(stage.cost)::logarithmic;
     double before = start;
-    if (stage.cost(start, 0) != start) table.valid = false;
-    const double end = stage.cost(start, 256);
-    for (unsigned j = 1; j <= 256; ++j) {
-      const double next = stage.cost(start, j);
-      if (!(next >= before) || !(next <= DBL_MAX)) table.valid = false;
-      before = next;
+    for (unsigned j = 1; j <= knots; ++j) {
+      const double after = stage.cost.knot(start, j);
+      if (!(after >= before && after <= DBL_MAX)) return false;
+      const double start_cost = before / base, end_cost = after / base;
+      before = after;
+      if (end_cost <= start_cost) continue;
+      if constexpr (logarithmic) {
+        const double log_start = cost_log2(start_cost);
+        const double log_span = cost_log2(end_cost) - log_start;
+        if (!(log_span > 0)) return false;
+        curve.factors[factor_count] = {log_start, 1 / log_span};
+        curve.segments[curve.count++] = {end_cost, factor_count++, 0, low, stage.end};
+      } else {
+        curve.segments[curve.count++] = {end_cost, uint16_t(j - 1), knots, low, stage.end};
+      }
     }
-    while (step) {
-      const double target = base * exp2_delta(log_range * ((speed_steps - step) / double(speed_steps - 1)));
-      if (target > end && step != 1) break;
-      while (activation < 256 && stage.cost(start, activation + 1) <= target) ++activation;
-      const double lo = stage.cost(start, activation);
-      if (activation < 256 && target - lo > stage.cost(start, activation + 1) - target) ++activation;
-      table.entries[--step] = {low, stage.end, uint16_t(activation)};
-    }
-    start = end;
+    start = before;
     low = stage.end;
+    return true;
   };
-  (compile(stages), ...);
-  if (step > 1) table.valid = false;
-  table.entries[0] = {low, low, 0};
-  table.entries[speed_steps - 1] = {first, first, 0};
-  return table;
+  curve.valid = (compile(stages) && ...) && curve.count > 0;
+  curve.slowest = low;
+  return curve;
 }
 
 } // namespace tuning

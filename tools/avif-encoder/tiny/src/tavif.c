@@ -7,7 +7,7 @@
 #include <string.h>
 #include "av1.h"
 #ifdef TINY_CPP_TUNING
-#include "speed_policy.hpp"
+#include "tune.hpp"
 #endif
 
 typedef struct { uint8_t *d; size_t n, cap; int err; } buf;
@@ -260,7 +260,7 @@ long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int 
 
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed) {
-  const tiny_search search{int(speed * (tuning::speed_steps - 1) + 0.5), -1, 0};
+  const tiny_search search{speed, -1, 0};
   return encode(rgba, w, h, quality, alpha_quality, out, NULL, &search);
 }
 #endif

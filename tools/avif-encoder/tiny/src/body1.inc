@@ -26,9 +26,7 @@ typedef struct {
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   const tiny_settings *settings;
 #ifdef TINY_CPP_TUNING
-  double mode_trials;
-  const tiny_settings *inexpensive, *expensive;
-  unsigned activation;
+  const tuning::SearchSettings *speed_choices;
 #endif
   int qidx, dcq, acq, quality;
   float lambda, last_sse;

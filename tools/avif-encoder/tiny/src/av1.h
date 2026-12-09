@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 typedef struct tiny_settings tiny_settings;
-typedef struct { int step, stage, share; } tiny_search;
+typedef struct { double speed; int stage, share; } tiny_search;
 
 long tiny_encode(int alpha, int quality, uint8_t **out);
 uint8_t *tiny_plane(int p);
@@ -42,6 +42,8 @@ long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alph
                        uint8_t **out, double speed);
 #endif
 #if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+unsigned tiny_speed_stage_count(void);
+const char *tiny_speed_stage_name(unsigned stage);
 long tavif_encode_transition(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                             uint8_t **out, int stage, int share);
 #endif

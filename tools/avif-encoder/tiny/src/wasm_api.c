@@ -162,10 +162,13 @@ EXPORT long fm_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int 
 #endif
 
 #if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+EXPORT unsigned fm_speed_stage_count(void) { return tiny_speed_stage_count(); }
+EXPORT const char *fm_speed_stage_name(unsigned stage) { return tiny_speed_stage_name(stage); }
+
 EXPORT long fm_encode_transition(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                                  int stage, int share) {
   encode_begin(3);
-  if (stage < 0 || stage > 3 || share < 0 || share > 256 || quality < 0 || quality > 100) return -1;
+  if ((unsigned)stage >= tiny_speed_stage_count() || share < 0 || share > 256 || quality < 0 || quality > 100) return -1;
   return tavif_encode_transition(rgba, w, h, quality, alpha_quality, &last_out, stage, share);
 }
 #endif

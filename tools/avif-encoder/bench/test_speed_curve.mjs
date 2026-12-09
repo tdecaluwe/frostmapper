@@ -31,6 +31,10 @@ for (const rgba of fixtures) {
     assert(Buffer.from(mid).equals(repeat), 'Mixed block activation must be deterministic')
   }
 }
+// Both inputs rounded to the same index in the original 99-entry table.
+const slightlySlower = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.496})
+const slightlyFaster = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.504})
+assert(!Buffer.from(slightlySlower).equals(slightlyFaster), 'Fractional speed must reach the block selector')
 const after = await encoder.encodeTile(fixtures[0], lossless)
 assert(Buffer.from(before).equals(after), 'Lossless output must be independent of prior frames')
 await assert.rejects(encoder.encodeTile(fixtures[0], {speedTune: 1.01}), /speedTune/)

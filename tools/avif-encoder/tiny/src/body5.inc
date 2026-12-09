@@ -197,11 +197,11 @@ static float decide_block(int x, int y, int lvl) {
 
 static float decide(int x, int y, int lvl) {
 #ifdef TINY_CPP_TUNING
-  if (E.activation) {
+  if (E.speed_choices) {
     const auto *previous = E.settings;
     const tuning::BlockKey key{(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
-    E.settings = (tuning::hash(key, tuning::Knob::linear_work) >> 24) < E.activation
-                   ? E.expensive : E.inexpensive;
+    const auto hash = tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
+    E.settings = E.speed_choices->select(hash);
     const float cost = decide_block(x, y, lvl);
     E.settings = previous;
     return cost;
@@ -357,10 +357,7 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
 static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_settings *settings, const tiny_search *search) {
   E.settings = settings ? settings : &base_settings;
 #ifdef TINY_CPP_TUNING
-  // Median modeled cost of one extra luma trial per eligible leaf across
-  // the calibration tiles. This converts a tile-level request to an effort target.
-  E.activation = 0;
-  E.mode_trials = E.settings->k + (double)E.settings->k_fraction + E.settings->linear_work / tuning::luma_trial_cost;
+  E.speed_choices = NULL;
 #else
   (void)search;
 #endif
@@ -469,7 +466,7 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
 #ifdef TINY_CPP_TUNING
-  tiny_settings low, high;
+  tuning::SearchSettings choices;
   if (search) {
     using tuning::Content;
     const auto content = E.lossless ? Content::Lossless : g_photo ? (E.grey ? Content::Relief : Content::Photo) :
@@ -478,27 +475,21 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
 #ifdef TINY_STATS
     tiny_st[alpha][TS_speed_class] = int(content);
 #endif
-    auto plan =
 #ifdef TINY_STATS
-        search->stage >= 0 ? tuning::transition(search->stage, search->share) :
+    if (search->stage >= 0)
+      choices.prepare_legacy(*E.settings, set_effort, tuning::transition(search->stage, search->share));
+    else
 #endif
-        tuning::speed_plan(content, search->step);
-    if (plan.share == 256) plan = {plan.high, plan.high, 0};
-    low = *E.settings;
-    tuning::set_policy(low, plan.low, set_effort);
-    E.inexpensive = &low;
-    E.settings = &low;
-    E.activation = plan.share;
-    if (E.activation) {
-      high = low;
-      tuning::set_policy(high, plan.high, set_effort);
-      E.expensive = &high;
-    }
+      choices.prepare(*E.settings, set_effort, tuning::search_allocation(content, search->speed));
+    E.settings = &choices.values[0];
+    if (choices.count) E.speed_choices = &choices;
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
 #ifdef TINY_CPP_TUNING
-  if (E.activation && !E.lossless && transform_split_enabled(E.expensive->txs, g_photo)) g_txsel = 1;
+  if (!E.lossless)
+    for (unsigned i = 1; i <= choices.count; ++i)
+      if (transform_split_enabled(choices.values[i].txs, g_photo)) g_txsel = 1;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono);
@@ -525,7 +516,10 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   int use_ramp = E.settings->rpk > 0;
 #ifdef TINY_CPP_TUNING
-  if (search) use_ramp = !E.lossless && (use_ramp || (E.activation && E.expensive->rpk > 0));
+  if (search) {
+    for (unsigned i = 1; i <= choices.count; ++i) use_ramp |= choices.values[i].rpk > 0;
+    use_ramp = !E.lossless && use_ramp;
+  }
 #endif
   if (use_ramp) ramp_prep();
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
@@ -554,9 +548,7 @@ static long encode_frame(int alpha, int quality, uint8_t **out, const tiny_setti
   *out = o.buf;
   E.settings = NULL;
 #ifdef TINY_CPP_TUNING
-  E.expensive = NULL;
-  E.inexpensive = NULL;
-  E.activation = 0;
+  E.speed_choices = NULL;
 #endif
   return (long)o.n;
 }
@@ -566,6 +558,13 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
 }
 
 #ifdef TINY_CPP_TUNING
+#ifdef TINY_STATS
+unsigned tiny_speed_stage_count(void) { return tuning::speed_stage_count; }
+const char *tiny_speed_stage_name(unsigned stage) {
+  return stage < tuning::speed_stage_count ? tuning::speed_stage_names[stage] : NULL;
+}
+#endif
+
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const tiny_search *search) {
   return encode_frame(alpha, quality, out, NULL, search);
 }

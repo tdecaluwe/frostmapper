@@ -178,10 +178,10 @@ runtime pieces linked in (libc) are MIT/BSD-style. No GPL anywhere. Provider til
 Build Tiny as C++ with `CPP=1 sh tiny/build_wasm.sh`. In the JavaScript loader, opt in
 with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
 `{quality: 75, speedTune: 0.25}` to `encodeTile`.
-`speedTune` selects one of 99 steps from 0 (Best) to 1 (Ultra).
+`speedTune` sets the search budget from 0 (Best) to 1 (Ultra).
 The quantizer still uses `quality`. Omit `speedTune` to use an existing effort preset.
-See [the cost model and validation](tiny/SPEED_CURVE.md) for the authoring API,
-the calibration, and observed accuracy.
+See [the cost model and validation](tiny/SPEED_CURVE.md) for stage definitions,
+hand-supplied costs, and optional benchmarking.
 
 ### Composing explicit parameter settings
 

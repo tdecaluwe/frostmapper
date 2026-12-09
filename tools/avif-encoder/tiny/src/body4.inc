@@ -629,7 +629,9 @@ static float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_CPP_TUNING
   if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
     const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
-    K = tuning::round_trials(E.mode_trials, block);
+    const double trials = K + (double)E.settings->k_fraction +
+                          E.settings->linear_work / tuning::luma_trial_cost;
+    K = tuning::round_trials(trials, block);
   }
 #endif
   uint8_t save_rec[3][64 * 64]; int16_t save_q[3][64 * 64];
@@ -683,7 +685,7 @@ static float eval_leaf(int x, int y, int lvl) {
   int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
   if (g_txsel && n == 8 && bestY < 1e29f
 #ifdef TINY_CPP_TUNING
-      && (!E.activation || transform_split_enabled(E.settings->txs, g_photo))
+      && (!E.speed_choices || transform_split_enabled(E.settings->txs, g_photo))
 #endif
   ) {
     g_eox = x; g_eoy = y;

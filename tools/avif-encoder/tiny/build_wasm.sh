@@ -7,7 +7,7 @@ set -e
 cd "$(dirname "$0")"
 if [ "${CPP:-0}" = 1 ]; then
   OUT="${1:-../dist/tiny-cpp.wasm}"
-  set -- -DTINY_CPP_TUNING -Wl,--export=fm_encode_tuned ${STATS:+-Wl,--export=fm_encode_transition} -fno-exceptions -fno-rtti -x c++ src/av1.c src/tavif.c -x c src/wasm_api.c
+  set -- -DTINY_CPP_TUNING -Wl,--export=fm_encode_tuned ${STATS:+-Wl,--export=fm_encode_transition -Wl,--export=fm_speed_stage_count -Wl,--export=fm_speed_stage_name} -fno-exceptions -fno-rtti -x c++ src/av1.c src/tavif.c -x c src/wasm_api.c
 else
   OUT="${1:-../dist/tiny.wasm}"
   set -- src/av1.c src/tavif.c src/wasm_api.c
