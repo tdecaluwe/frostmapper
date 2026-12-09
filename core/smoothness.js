@@ -69,8 +69,11 @@ const UNREAD = .233, CONVERGENCE = 16
 export function sardBound(xs, ys, ws, n, kappa = null) {
   // (Kept by its exact inputs: leaves of one shape and fan share their
   // functionals in leaf units to the bit, so most calls are repeats.)
-  let key = kappa ? kappa.join(',') : ''
-  for (let k = 0; k < n; k++) key += ';' + xs[k] + ',' + ys[k] + ',' + ws[k]
+  const m = 3 * n + (kappa ? 6 : 0)
+  if (keyBits.length < m) keyBits = new Float64Array(2 * m)
+  for (let k = 0; k < n; k++) keyBits[3 * k] = xs[k], keyBits[3 * k + 1] = ys[k], keyBits[3 * k + 2] = ws[k]
+  if (kappa) for (let i = 0; i < 6; i++) keyBits[3 * n + i] = kappa[i]
+  const key = String.fromCharCode.apply(null, new Uint16Array(keyBits.buffer, 0, 4 * m))
   let v = SARD_KEPT.get(key)
   if (v !== undefined) return v
   v = kappa ? Math.min(sardOrder(xs, ys, ws, n, kappa[0], i => kappa[5 - i]), sardOrder(ys, xs, ws, n, kappa[5], i => kappa[i]))
@@ -80,6 +83,7 @@ export function sardBound(xs, ys, ws, n, kappa = null) {
   return v
 }
 const SARD_KEPT = new Map()
+let keyBits = new Float64Array(256)
 
 // Taylor's bound on |R(p)|, R = f − T4 about the centre, p − c = (dx, dy)
 // in units of L, per K·L⁵: (|dx| + |dy|)⁵/5!, or with per-partial weights
@@ -199,7 +203,9 @@ export class Smoothness {
     const k = this.#read(x0, y0, x1, y1)
     if (Array.isArray(k)) {
       const K = Math.max(...k)
-      return {K, kappa: K > 0 ? k.map(v => v / K) : k.map(() => 1)}
+      // (Each weight rounded up to a multiple of 2⁻³⁰: still a bound, and
+      // the same weights for the same proportions, whatever K's rounding.)
+      return {K, kappa: K > 0 ? k.map(v => Math.min(1, Math.ceil(v / K * 2 ** 30) / 2 ** 30)) : k.map(() => 1)}
     }
     return k !== null && k >= 0 && Number.isFinite(k) ? {K: k, kappa: null} : null
   }
