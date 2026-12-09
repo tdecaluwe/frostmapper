@@ -855,4 +855,12 @@ export class DistortionSmoothness {
       this.stats.ms += performance.now() - t
     }
   }
+
+  /** K over box per partial, [K50, K41, K32, K23, K14, K05] (core/
+   *  smoothness.js), where the field varies in y only (the 1-D planes:
+   *  f = h(t(y)), so every partial with an x is 0); else bound(box). */
+  partials(box) {
+    const K = this.bound(box)
+    return K !== null && this.model.yOnly ? [0, 0, 0, 0, 0, K] : K
+  }
 }

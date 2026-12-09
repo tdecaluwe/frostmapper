@@ -95,8 +95,8 @@ export class DistortionField extends AbstractField {
     if (smoothness) {
       // (Opt-in: a field with smoothness is built in certified mode.)
       const bound = DistortionSmoothness.of({target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic})
-      /** K over box = [x0, y0, x1, y1] (plane coordinates), or null where none is proved (docs/proofs/projk/). */
-      this.smoothness = bound ? box => bound.bound(box) : () => null
+      /** K over box = [x0, y0, x1, y1] (plane coordinates), per partial where the field varies in y only, or null where none is proved (docs/proofs/projk/). */
+      this.smoothness = bound ? box => bound.partials(box) : () => null
       /** Its cost: queries, cells bounded, ms. */
       this.smoothnessStats = bound ? bound.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0}
     }

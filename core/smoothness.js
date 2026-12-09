@@ -5,6 +5,15 @@
 //   smoothness(box) → K | null   box = [x0, y0, x1, y1]; null where unknown
 //   smoothness = K               a constant
 //
+// Either form may give the bound per partial instead, [K50, K41, K32, K23,
+// K14, K05], K_ab bounding |∂x^a ∂y^b f| (a function may return either
+// form, box by box). A number is the six alike, and a build with it is as
+// with that number always. Per partial, a leaf's remainder is Σ_ab over its
+// partials (K_ab·w^a·h^b, w × h its sides): a leaf long in x where f varies
+// in y only keeps a small remainder, so it may be split in one axis, and is
+// certified at run time with each partial's own bound (sardBound() with
+// weights; docs/bezier-surface.md §3.13, docs/proofs/aniso_k/).
+//
 // K finite on a box also says the field is defined (finite) there. Where K
 // is known, every acceptance is certified with no remainder assumption
 // (docs/bezier-surface.md §5.9): a leaf's checks are linear functionals l_j
@@ -52,37 +61,68 @@ const UNREAD = .233, CONVERGENCE = 16
 // they share a sign; halved up to 3 times where they do not), so the result
 // is an upper bound, not a quadrature. The centre is fixed: a bound at
 // another centre is of another remainder (docs/proofs/k_clip/).
-export function sardBound(xs, ys, ws, n) {
-  return Math.min(sardOrder(xs, ys, ws, n), sardOrder(ys, xs, ws, n))
+//
+// kappa (optional): per-partial weights [κ50, κ41, κ32, κ23, κ14, κ05] in
+// [0, 1], where the field bounds each 5th partial ∂x^a∂y^b by κ_ab·K (K
+// their largest): each kernel then weighs by its own partial's bound
+// (x then y: the rows ∂x⁵, G_i ∂x^i∂y^(5−i); y then x the mirror).
+export function sardBound(xs, ys, ws, n, kappa = null) {
+  // (Kept by its exact inputs: leaves of one shape and fan share their
+  // functionals in leaf units to the bit, so most calls are repeats.)
+  let key = kappa ? kappa.join(',') : ''
+  for (let k = 0; k < n; k++) key += ';' + xs[k] + ',' + ys[k] + ',' + ws[k]
+  let v = SARD_KEPT.get(key)
+  if (v !== undefined) return v
+  v = kappa ? Math.min(sardOrder(xs, ys, ws, n, kappa[0], i => kappa[5 - i]), sardOrder(ys, xs, ws, n, kappa[5], i => kappa[i]))
+    : Math.min(sardOrder(xs, ys, ws, n), sardOrder(ys, xs, ws, n))
+  if (SARD_KEPT.size >= 4096) SARD_KEPT.clear()
+  SARD_KEPT.set(key, v)
+  return v
 }
+const SARD_KEPT = new Map()
+
+// Taylor's bound on |R(p)|, R = f − T4 about the centre, p − c = (dx, dy)
+// in units of L, per K·L⁵: (|dx| + |dy|)⁵/5!, or with per-partial weights
+// Σ_a C(5, a)·|dx|^a·|dy|^(5−a)·κ_(a,5−a)/5!.
+export function taylorBound(dx, dy, kappa = null) {
+  dx = Math.abs(dx), dy = Math.abs(dy)
+  if (!kappa) return (dx + dy) ** 5 / 120
+  let t = 0
+  for (let a = 0; a <= 5; a++) t += BINOMIAL5[a] * dx ** a * dy ** (5 - a) * kappa[5 - a]
+  return t / 120
+}
+const BINOMIAL5 = [1, 5, 10, 10, 5, 1]
 
 const FACT = [1, 1, 2, 6, 24, 120]
 let scratchZ = new Float64Array(64), scratchA = new Float64Array(64), scratchI = new Int32Array(64)
 
-// Expanding in a (rows of equal b), then in b at a = 0.
-function sardOrder(as, bs, ws, n) {
+// Expanding in a (rows of equal b), then in b at a = 0 (rowWeight: the
+// rows' partial's weight, gWeight(i): G_i's; both 1 without weights).
+function sardOrder(as, bs, ws, n, rowWeight = 1, gWeight = null) {
   if (scratchZ.length < n) scratchZ = new Float64Array(2 * n), scratchA = new Float64Array(2 * n), scratchI = new Int32Array(2 * n)
   const order = scratchI
   for (let k = 0; k < n; k++) order[k] = k
   const idx = Array.from(order.subarray(0, n)).sort((i, j) => bs[i] - bs[j])
   let total = 0
   // Σ_rows ∫|H_row|: the nodes on each line b = const, along a, degree 4.
-  for (let s = 0; s < n;) {
+  if (rowWeight > 0) for (let s = 0; s < n;) {
     let e = s
     while (e < n && bs[idx[e]] === bs[idx[s]]) e++
     let m = 0
     for (let j = s; j < e; j++) { const k = idx[j]; if (ws[k] !== 0 && as[k] !== 0) scratchZ[m] = as[k], scratchA[m++] = ws[k] }
-    if (m) total += kernelL1(scratchZ, scratchA, m, 4)
+    if (m) total += gWeight ? rowWeight * kernelL1(scratchZ, scratchA, m, 4) : kernelL1(scratchZ, scratchA, m, 4)
     s = e
   }
   // Σ_i ∫|G_i|: along b at a = 0, weights w·a^i/i!, degree 4 − i.
   for (let i = 0; i <= 4; i++) {
+    const g = gWeight ? gWeight(i) : 1
+    if (!(g > 0)) continue
     let m = 0
     for (let k = 0; k < n; k++) {
       const c = ws[k] * as[k] ** i / FACT[i]
       if (c !== 0 && bs[k] !== 0) scratchZ[m] = bs[k], scratchA[m++] = c
     }
-    if (m) total += kernelL1(scratchZ, scratchA, m, 4 - i)
+    if (m) total += gWeight ? g * kernelL1(scratchZ, scratchA, m, 4 - i) : kernelL1(scratchZ, scratchA, m, 4 - i)
   }
   return total
 }
@@ -127,12 +167,16 @@ function pieceL1(pts, j, lo, hi, d, depth) {
 }
 
 export class Smoothness {
-  // input: a function (box → K | null) or a number; extent: the field's;
-  // N: the grid (grid units per extent side).
+  // input: a function (box → K | per partial | null), a number or six
+  // (per partial, above); extent: the field's; N: the grid (grid units per
+  // extent side). Per partial, everything but the run-time bounds (Sard's
+  // and Taylor's, weighted) and the remainder's estimate for the axis choice
+  // takes their largest, K. Six that are not all finite and ≥ 0: unknown.
   constructor(input, extent, N, periodicX) {
+    const read = k => Array.isArray(k) ? (k.length === 6 && k.every(v => v !== null && Number.isFinite(+v) && +v >= 0) ? k.map(Number) : null) : k === null || k === undefined ? null : +k
     this.fn = typeof input === 'function' ? box => {
-      try { const k = input(box); return k === null || k === undefined ? null : +k } catch { return null }
-    } : () => +input
+      try { return read(input(box)) } catch { return null }
+    } : (c => () => c)(read(input))
     this.extent = extent
     this.N = N
     this.periodicX = periodicX
@@ -144,11 +188,29 @@ export class Smoothness {
   // K over a box in grid units ([x0, y0, x1, y1]), clamped to the extent
   // (y always, x unless periodic), or null (unknown, negative, infinite).
   bound(x0, y0, x1, y1) {
+    const k = this.#read(x0, y0, x1, y1)
+    if (Array.isArray(k)) return Math.max(...k)
+    return k !== null && k >= 0 && Number.isFinite(k) ? k : null
+  }
+
+  // K over a box as bound() gives it, with its per-partial weights κ_ab =
+  // K_ab/K (null: a single K, every weight 1): {K, kappa}, or null.
+  partials(x0, y0, x1, y1) {
+    const k = this.#read(x0, y0, x1, y1)
+    if (Array.isArray(k)) {
+      const K = Math.max(...k)
+      return {K, kappa: K > 0 ? k.map(v => v / K) : k.map(() => 1)}
+    }
+    return k !== null && k >= 0 && Number.isFinite(k) ? {K: k, kappa: null} : null
+  }
+
+  // The input's value over a box in grid units, clamped to the extent (y
+  // always, x unless periodic).
+  #read(x0, y0, x1, y1) {
     const N = this.N, e = this.extent
     y0 = Math.max(0, y0), y1 = Math.min(N, y1)
     if (!this.periodicX) x0 = Math.max(0, x0), x1 = Math.min(N, x1)
-    const k = this.fn([e[0] + x0 * this.sx, e[1] + y0 * this.sy, e[0] + x1 * this.sx, e[1] + y1 * this.sy])
-    return k !== null && k >= 0 && Number.isFinite(k) ? k : null
+    return this.fn([e[0] + x0 * this.sx, e[1] + y0 * this.sy, e[0] + x1 * this.sx, e[1] + y1 * this.sy])
   }
 
   // A leaf w × h at (x, y) (grid units): K·L⁵, K over its functionals'
@@ -158,6 +220,19 @@ export class Smoothness {
   remainder(x, y, w, h) {
     const cx = x + w / 2, cy = y + h / 2, k = this.bound(cx - 5 * w, cy - 5 * h, cx + 5 * w, cy + 5 * h)
     return k === null ? null : k * Math.max(w * this.sx, h * this.sy) ** 5
+  }
+
+  // A leaf's remainder per partial, an estimate (the axis choice's): K_ab
+  // over its support (remainder()'s) times w^a·h^b (coordinates), the
+  // largest term (a single K: K·L⁵, remainder() itself).
+  remainderParts(x, y, w, h) {
+    const cx = x + w / 2, cy = y + h / 2, k = this.partials(cx - 5 * w, cy - 5 * h, cx + 5 * w, cy + 5 * h)
+    if (k === null) return null
+    if (!k.kappa) return k.K * Math.max(w * this.sx, h * this.sy) ** 5
+    const W = w * this.sx, H = h * this.sy
+    let top = 0
+    for (let a = 0; a <= 5; a++) top = Math.max(top, k.K * k.kappa[5 - a] * W ** a * H ** (5 - a))
+    return top
   }
 
   // A leaf's tolerance τ_L (≥ 0) at its rate, given its remainder r = K·L⁵,
@@ -179,14 +254,19 @@ export class Smoothness {
 
   // The start depth: the shallowest (≥ 2, ≤ max) at which a start cell's
   // remainder at rate 1 takes at most half the tolerance, K known on the
-  // whole extent; else max (the default grid).
+  // whole extent; else max (the default grid). Per partial, the remainder
+  // one-axis splits leave: a cell split on in y alone keeps its K50·w⁵
+  // term, in x alone its K05·h⁵, so a start cell is finished by such splits
+  // where the less of the two passes.
   startDepth(tau, max) {
-    const k = this.bound(0, 0, this.N, this.N)
+    const k = this.partials(0, 0, this.N, this.N)
     if (k === null) return max
     for (let d = 2; d < max; d++) {
-      const L = Math.max(this.sx, this.sy) * this.N / 2 ** d
-      if (this.tolerance(tau, 1, k * L ** 5).tolerance >= tau / 2) return d
+      const W = this.sx * this.N / 2 ** d, H = this.sy * this.N / 2 ** d
+      const r = k.kappa ? k.K * Math.min(k.kappa[0] * W ** 5, k.kappa[5] * H ** 5) : k.K * Math.max(W, H) ** 5
+      if (this.tolerance(tau, 1, r).tolerance >= tau / 2) return d
     }
     return max
   }
+
 }

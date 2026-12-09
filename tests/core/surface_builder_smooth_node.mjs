@@ -9,8 +9,9 @@
 // - Null K: unknown everywhere builds what no option builds (the same
 //   evaluations, the same values); unknown on a box (a jump there) leaves
 //   it to the uncertified tests, certified elsewhere.
-// - The option overrides field.smoothness; with K, splits are in both axes
-//   even where the field opts into one-axis splits.
+// - The option overrides field.smoothness; with a single K, splits are in
+//   both axes even where the field opts into one-axis splits (per partial:
+//   surface_builder_partials_node.mjs).
 import assert from 'node:assert/strict'
 import {BezierSurface} from '../../core/bezier_surface.js'
 import {Smoothness} from '../../core/smoothness.js'
@@ -104,7 +105,7 @@ for (const tolerance of [.01, .001]) {
   assert.equal(over, 0)
 }
 
-// The option overrides the field's own; one-axis splits are off with K.
+// The option overrides the field's own; one-axis splits are off with a single K.
 {
   const smooth = ([x, y]) => Math.sin(3 * x) * Math.cos(2 * y) + x * y
   const field = {...plane(smooth), smoothness: 1e12}

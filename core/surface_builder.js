@@ -3,7 +3,7 @@ import {EdgeCutter} from './edge_cutter.js'
 import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
-import {Smoothness, sardBound} from './smoothness.js'
+import {Smoothness, sardBound, taylorBound} from './smoothness.js'
 import {BoundaryCurves} from './boundary_curves.js'
 
 const finite = Number.isFinite
@@ -348,6 +348,11 @@ const release = (...arrays) => { for (const a of arrays) if (a && !a.buffer.deta
  * check. Its failing leaves may then be split in one axis (see axes()),
  * into long cells the assumption covers; without it, in both axes always,
  * so a leaf's sides stay within the isotropic K5 assumption's reach.
+ * Under a smoothness given per partial (smoothness.js), the bound itself
+ * says so, hint or not: a leaf whose K is per partial may be split in one
+ * axis, and every leaf that is not a square, or a one-axis split's child,
+ * is certified at run time with each partial's own bound (§3.13). Under a
+ * single K, splits are in both axes always.
  */
 export class SurfaceBuilder {
   static START_DEPTH = START_DEPTH
@@ -401,7 +406,8 @@ export class SurfaceBuilder {
    *   visibility (kept); optionally domainParts(point) and unclipped(point),
    *   and anisotropic (see above)
    * @param options.tolerance, options.resolution, options.metric see above
-   * @param options.smoothness K, or box → K | null (smoothness.js); default
+   * @param options.smoothness K, [K50, K41, K32, K23, K14, K05] (per
+   *   partial), or box → either | null (smoothness.js); default
    *   field.smoothness
    */
   constructor(field, {tolerance, resolution, metric = null, smoothness = null}) {
@@ -413,12 +419,14 @@ export class SurfaceBuilder {
     this.startDepth = START_DEPTH
     // The field's smoothness, given (smoothness.js): the option, else the
     // field's own. With it, every leaf where it is known (and no cut
-    // crosses) is accepted on a certificate with no remainder assumption,
-    // and splits are in both axes always (the one-axis families are not
-    // tabled: docs/bezier-surface.md §5.9).
+    // crosses) is accepted on a certificate with no remainder assumption.
+    // Splits are in both axes where K is a single bound (a one-axis leaf's
+    // remainder follows its longer side: it cannot pay, docs/bezier-
+    // surface.md §3.13); where it is per partial, a leaf may be split in
+    // one axis (#oneAxis()), hint or not.
     smoothness ??= field.smoothness ?? null
     if (smoothness !== null) this.smooth = new Smoothness(smoothness, field.extent, this.N, !!field.periodicX)
-    this.anisotropic = !this.smooth && (SurfaceBuilder.ANISOTROPIC ?? field.anisotropic === true)
+    this.anisotropic = this.smooth ? SurfaceBuilder.ANISOTROPIC !== false : SurfaceBuilder.ANISOTROPIC ?? field.anisotropic === true
     if (typeof field.domainParts === 'function') {
       if (typeof field.unclipped !== 'function') throw Error('SurfaceBuilder: a field with domainParts() needs unclipped()')
       this.domainParts = p => field.domainParts(p)
@@ -960,15 +968,14 @@ export class SurfaceBuilder {
       for (let i = 0; i < 9; i++) D[i / 3 | 0][i % 3] = i === j ? 1 : 0
       card.push(BezierTriangle.through(BezierTriangle.controls(P, D), l0, l1, l2, j === 9 ? 1 : 0))
     }
-    const eps = fs.map(f => this.#sard(f.x, f.y, f.w, cx, cy, L))
-    return {P, fs, card, eps}
+    return {P, fs, card, eps: null}
   }
 
   // Sard's bound for nodes (grid units) about (cx, cy), lengths in units of
   // L (the leaf's longer side, in coordinates): |Σ w·R| ≤ K·L⁵·this.
-  #sard(xs, ys, ws, cx, cy, L) {
+  #sard(xs, ys, ws, cx, cy, L, kappa = null) {
     const sx = this.smooth.sx / L, sy = this.smooth.sy / L
-    return sardBound(xs.map(X => (X - cx) * sx), ys.map(Y => (Y - cy) * sy), ws, ws.length)
+    return sardBound(xs.map(X => (X - cx) * sx), ys.map(Y => (Y - cy) * sy), ws, ws.length, kappa)
   }
 
   // The clipped leaf's data functionals and remainder (r = K·L⁵), or null
@@ -1001,12 +1008,15 @@ export class SurfaceBuilder {
       for (const piece of pieces) if (piece) for (const f of piece.fs) for (let k = 0; k < f.x.length; k++) {
         b[0] = Math.min(b[0], f.x[k]); b[1] = Math.min(b[1], f.y[k]); b[2] = Math.max(b[2], f.x[k]); b[3] = Math.max(b[3], f.y[k])
       }
-      return this.smooth.bound(...b)
+      return this.smooth.partials(...b)
     }
-    let K = box([...mine, ...theirs])
-    if (K === null) K = box(mine), theirs = theirs.map(() => null)
+    let k = box([...mine, ...theirs])
+    if (k === null) k = box(mine), theirs = theirs.map(() => null)
     this.clipMiss = 2
-    return K === null ? null : {mine, theirs, cx, cy, L, r: K * L ** 5}
+    if (k === null) return null
+    // (Each data functional's Sard bound, with the box's per-partial weights.)
+    for (const piece of [...mine, ...theirs]) if (piece) piece.eps = piece.fs.map(f => this.#sard(f.x, f.y, f.w, cx, cy, L, k.kappa))
+    return {mine, theirs, cx, cy, L, r: k.K * L ** 5, kappa: k.kappa}
   }
 
   // Sard's bound for a row: f(px, py) less the patch of piece `piece` there.
@@ -1020,7 +1030,7 @@ export class SurfaceBuilder {
       const f = fs[j]
       for (let k = 0; k < f.w.length; k++) xs.push(f.x[k]), ys.push(f.y[k]), ws.push(-b * f.w[k])
     }
-    return this.#sard(xs, ys, ws, kc.cx, kc.cy, kc.L)
+    return this.#sard(xs, ys, ws, kc.cx, kc.cy, kc.L, kc.kappa)
   }
 
   // The remainder's share of the error of piece `piece` on its part T, per
@@ -1030,7 +1040,13 @@ export class SurfaceBuilder {
   #partSard(kc, piece, T) {
     const {P, card, eps} = piece, sx = this.smooth.sx / kc.L, sy = this.smooth.sy / kc.L
     let top = 0
-    for (const p of T) top = Math.max(top, (Math.abs((p[0] - kc.cx) * sx) + Math.abs((p[1] - kc.cy) * sy)) ** 5 / 120)
+    if (kc.kappa) {
+      // (Per partial: |dx|^a·|dy|^b is not convex, so its sup over T is
+      // bounded by the largest |dx| and |dy| at T's corners, each convex.)
+      let dx = 0, dy = 0
+      for (const p of T) dx = Math.max(dx, Math.abs((p[0] - kc.cx) * sx)), dy = Math.max(dy, Math.abs((p[1] - kc.cy) * sy))
+      top = taylorBound(dx, dy, kc.kappa)
+    } else for (const p of T) top = Math.max(top, (Math.abs((p[0] - kc.cx) * sx) + Math.abs((p[1] - kc.cy) * sy)) ** 5 / 120)
     const {points, matrix} = bernstein4(), vals = new Float64Array(15), sums = new Float64Array(15), l = [0, 0, 0]
     for (let j = 0; j < 10; j++) {
       if (!(eps[j] > 0)) continue
@@ -1552,12 +1568,16 @@ export class SurfaceBuilder {
     // its remainder (smoothness.js), no rule E (its prediction and the
     // look-ahead are certified at any rate), the spokes read where the
     // unread path's slack is used up.
-    const r = this.smooth && !own.chords.length && !parent.chords.length && !curveLeaf ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
+    // A leaf not a square, or a one-axis split's child (only where K is per
+    // partial), is certified at run time (its functionals' own Sard bounds,
+    // each partial's K: the tables are for squares).
+    const runtime = this.smooth && (one || w !== h)
+    const r = this.smooth && !own.chords.length && !parent.chords.length && !curveLeaf && !runtime ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
     // Clipped (its own chords, its parent's, a curve's; no jump), the
     // smoothness known on its support: accepted on its clipped bound with
     // the remainder (clippedBound() with kc), certified where its pieces' data
     // is exact on quartics (kc); no rule E nor look-ahead veto then.
-    const clipped = this.clipSmooth && !smooth && (own.chords.length || curveLeaf || parent.chords.length && !one) && !own.chords.some(c => c.jump) && !parent.chords.some(c => c.jump)
+    const clipped = this.clipSmooth && !smooth && (own.chords.length || curveLeaf || parent.chords.length || runtime) && !own.chords.some(c => c.jump) && !parent.chords.some(c => c.jump)
     const kc = clipped ? this.#clipData(own, parent, parentNode, x, y, w, h) : null
     let readSpokes = false
     if (smooth) {
@@ -1749,8 +1769,13 @@ export class SurfaceBuilder {
       // The axes, of those allowed, its error needs (axes()); any choice is
       // safe: every child's acceptance is certified for its family. Both
       // where a chord or roughness make the quartic model moot.
+      // Under the smoothness given, per partial: then the split that
+      // leaves the children the least remainder where the one asked for
+      // would leave them less than half the tolerance (#remainderAxes()).
       let axes = 3
-      if (this.anisotropic && failing && !straying && !own.chords.length && !parent.chords.length && !curveLeaf && !rough && !blind) axes = this.axes(x, y, w, h, own, untrusted, pr[4])
+      const oneAxis = this.anisotropic && this.#oneAxis(x, y, w, h)
+      if (oneAxis && failing && !straying && !own.chords.length && !parent.chords.length && !curveLeaf && !rough && !blind) axes = this.axes(x, y, w, h, own, untrusted, pr[4])
+      if (oneAxis && this.smooth) axes = this.#remainderAxes(x, y, w, h, axes)
       axes &= allowed
       return keep(axes || allowed)
     }
@@ -1759,6 +1784,63 @@ export class SurfaceBuilder {
     // resolution): reported as noise-limited too.
     if (failing && sigma !== null && limitK * B(sigma) >= tau) this.flags[node] |= NOISY
     return 0
+  }
+
+  // Whether a leaf may be split in one axis: always without the smoothness
+  // given; with it, where its K (over its support, as remainder()'s) is per
+  // partial.
+  #oneAxis(x, y, w, h) {
+    if (!this.smooth) return true
+    const cx = x + w / 2, cy = y + h / 2
+    return !!this.smooth.partials(cx - 5 * w, cy - 5 * h, cx + 5 * w, cy + 5 * h)?.kappa
+  }
+
+  // Under the smoothness given, the cost model's tolerance after i splits in
+  // x and j in y: τ less the remainder K_ab·w^a·h^b (its largest term, K
+  // over the leaf's support), as smoothness.js's tolerance() takes it.
+  #axisTolerance() {
+    const [x, y, w, h] = this.axisRect, cx = x + w / 2, cy = y + h / 2, sm = this.smooth
+    const k = sm.partials(cx - 5 * w, cy - 5 * h, cx + 5 * w, cy + 5 * h)
+    if (k === null) return null
+    const W = w * sm.sx, H = h * sm.sy, kappa = k.kappa ?? [1, 1, 1, 1, 1, 1]
+    return (i, j) => {
+      const a = W / 2 ** i, b = H / 2 ** j
+      let r = 0
+      for (let n = 0; n <= 5; n++) r = Math.max(r, kappa[5 - n] * a ** n * b ** (5 - n))
+      return sm.tolerance(this.tau, 1, k.K * r).tolerance
+    }
+  }
+
+  // Under the smoothness given, the axes to split a leaf in, given those
+  // its error asks for (axes()). A child's remainder is K_ab·w^a·h^b over
+  // its partials (smoothness.js remainderParts()): a split that leaves its
+  // largest term as it is cannot make it small, and splitting on would not
+  // end (to the floor, exponentially many leaves). Where the children of
+  // the split asked for would keep less than half the tolerance (their
+  // remainder with the certificate's constants, at rate 1), the split that
+  // leaves them the least remainder, one axis before both on a tie. K
+  // unknown there: as asked.
+  #remainderAxes(x, y, w, h, axes) {
+    // (The children's remainder after a split in `a`: the larger of the two
+    // outer children's, null where K is unknown.)
+    const rest = a => {
+      const cw = a & 1 ? w / 2 : w, ch = a & 2 ? h / 2 : h
+      let top = 0
+      for (const [kx, ky] of [[x, y], [x + w - cw, y + h - ch]]) {
+        const r = this.smooth.remainderParts(kx, ky, cw, ch)
+        if (r === null) return null
+        top = Math.max(top, r)
+      }
+      return top
+    }
+    const tau = this.tau, r = rest(axes)
+    if (r === null || this.smooth.tolerance(tau, 1, r).tolerance >= tau / 2) return axes
+    let best = axes, least = Infinity
+    for (const a of [1, 2, 3]) {
+      const ra = rest(a)
+      if (ra !== null && ra < least) best = a, least = ra
+    }
+    return best
   }
 
   // A leaf's error bound from the values already known around it (no
@@ -1932,6 +2014,8 @@ export class SurfaceBuilder {
       if (!fit) return 3
       if (SurfaceBuilder.#fits.size < 4096) SurfaceBuilder.#fits.set(shape, fit)
     }
+    // (The leaf's rectangle, for the cost model's tolerance under K.)
+    this.axisRect = [x, y, w, h]
     return this.axesFrom(fit.rows, fit.inv, e, fv, untrusted, from)
   }
 
@@ -1977,9 +2061,9 @@ export class SurfaceBuilder {
     let E = 0, Ex = 0, Ey = 0
     for (let k = 0; k < 5; k++) { const a = MONO_SUP[k] * Math.abs(c[k]); E += a; Ex += a / 2 ** (4 - k); Ey += a / 2 ** k }
     if (!(misfit <= AXIS_EXPLAINED * size)) return 3
-    const a0 = MONO_SUP[0] * Math.abs(c[0]), a4 = MONO_SUP[4] * Math.abs(c[4]), tol = this.tolerance
+    const a0 = MONO_SUP[0] * Math.abs(c[0]), a4 = MONO_SUP[4] * Math.abs(c[4]), tol = this.smooth ? this.tau : this.tolerance
     if (!untrusted) {
-      const k = SurfaceBuilder.cheapest(c, tol)
+      const k = SurfaceBuilder.cheapest(c, tol, this.smooth ? this.#axisTolerance() : null)
       return k === 1 && AXIS_RATIO * (E - a0) <= a0 || k === 2 && AXIS_RATIO * (E - a4) <= a4 ? k : 3
     }
     // The quarters' centres are fv[6q] (q = i + 2j), their neighbours along
@@ -2005,8 +2089,9 @@ export class SurfaceBuilder {
   // both axes (the trusted prediction), ONE_AXIS_MARGIN for one of a
   // one-axis split (measured); it costs COST_QUAD or COST_ONE; a failing
   // node is split the cheapest way. Ties (an isotropic q: always) go to both
-  // axes.
-  static cheapest(c, tol) {
+  // axes. tolAt(i, j), where given, is the node's tolerance after i and j
+  // splits (under K: τ less its remainder, #axisTolerance()), else tol.
+  static cheapest(c, tol, tolAt = null) {
     const a = c.map((ck, k) => MONO_SUP[k] * Math.abs(ck)), memo = new Map()
     const err = (i, j) => a.reduce((t, ak, k) => t + ak * 2 ** (-((4 - k) * i + k * j)), 0)
     const cost = (i, j, one) => {
@@ -2014,7 +2099,7 @@ export class SurfaceBuilder {
       let v = memo.get(key)
       if (v !== undefined) return v
       const own = one ? COST_ONE : COST_QUAD
-      if ((one ? ONE_AXIS_MARGIN : PRED_MARGIN) * err(i, j) <= tol || i + j > 2 * AXIS_DEPTH) v = own
+      if ((one ? ONE_AXIS_MARGIN : PRED_MARGIN) * err(i, j) <= (tolAt ? tolAt(i, j) : tol) || i + j > 2 * AXIS_DEPTH) v = own
       else v = own + Math.min(...split(i, j))
       memo.set(key, v)
       return v

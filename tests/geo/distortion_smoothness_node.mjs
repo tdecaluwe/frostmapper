@@ -107,6 +107,11 @@ const comb = (n, k) => { let r = 1; for (let i = 0; i < k; i++) r = r * (n - i) 
   assert.equal(typeof revived.smoothness, 'function')
   assert.equal(DistortionField.deserialize(data, {projection, transforms: getTransform, definitions: PROJECTION_STRINGS}).smoothness, undefined)
   for (const p of [[0, 0], [1e6, -3e6], [-1.5e7, 1.2e7]]) assert.equal(opted.at(p), plain.at(p))
+  // A 1-D plane: K per partial, ∂y⁵'s only (the field varies in y alone);
+  // a 2-D one: a single K.
+  const k = opted.smoothness([0, 1e6, 1e6, 2e6])
+  assert.ok(Array.isArray(k) && k.slice(0, 5).every(v => v === 0) && k[5] > 0, `3857>ground per partial: ${k}`)
+  assert.equal(typeof make('EPSG:3035>EPSG:3857', {smoothness: true}).smoothness([0, 0, 1e5, 1e5]), 'number')
 }
 
 const report = []
@@ -129,7 +134,9 @@ for (const [name, exact] of Object.entries(FIELDS)) {
     const size = 10 ** (-2.7 + 2.4 * random()), bw = size * W, bh = size * H
     const x0 = e[0] + random() * (W - bw), y0 = e[1] + random() * (H - bh), K = field.smoothness([x0, y0, x0 + bw, y0 + bh])
     if (K === null) continue
-    assert.ok(K >= 0 && Number.isFinite(K), `${name}: K`)
+    // (Per partial on the 1-D planes: [0, 0, 0, 0, 0, K], each checked.)
+    const Ks = Array.isArray(K) ? K : [K, K, K, K, K, K]
+    assert.ok(Ks.length === 6 && Ks.every(k => k >= 0 && Number.isFinite(k)), `${name}: K`)
     bounded++
     for (let r = 0; r < 6; r++) {
       const h = Math.min(bw, bh) / (6 + 10 * random()), px = x0 + random() * (bw - 5 * h), py = y0 + random() * (bh - 5 * h)
@@ -143,9 +150,9 @@ for (const [name, exact] of Object.entries(FIELDS)) {
       for (let a = 0; a <= 5; a++) {
         let s = 0
         for (let i = 0; i <= a; i++) for (let j = 0; j <= 5 - a; j++) s += (-1) ** (5 - i - j) * comb(a, i) * comb(5 - a, j) * v[j][i]
-        const quotient = Math.abs(s) / h ** 5, noise = 32e-13 * fmax / h ** 5
-        assert.ok(quotient - noise <= K, `${name}: box ${[x0, y0, x0 + bw, y0 + bh]} K ${K} < |Δ⁵f|/h⁵ ${quotient} (a = ${a})`)
-        if (noise < .05 * quotient) worst = Math.max(worst, quotient / K)
+        const quotient = Math.abs(s) / h ** 5, noise = 32e-13 * fmax / h ** 5, Ka = Ks[5 - a]
+        assert.ok(quotient - noise <= Ka, `${name}: box ${[x0, y0, x0 + bw, y0 + bh]} K ${Ka} < |Δ⁵f|/h⁵ ${quotient} (a = ${a})`)
+        if (noise < .05 * quotient && Ka > 0) worst = Math.max(worst, quotient / Ka)
       }
     }
   }
