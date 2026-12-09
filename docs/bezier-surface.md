@@ -210,7 +210,7 @@ in the builder follows from these two, the field's measured noise and the grid's
   - `centres` (f32): b111 per piece, NaN on an unresolved leaf.
 
   The fans are implied by the tree, not stored. `stats` is diagnostic only. Float32 is used
-  throughout; there is no Float64 fallback. v2 (a quadtree, XY splits only) is v3 with no one-axis
+  throughout (v2 to v4; v5 below certifies what it stores). v2 (a quadtree, XY splits only) is v3 with no one-axis
   code, so v2 data decodes unchanged (checked on data written by e408526); the bump keeps a v2
   reader from misreading v3's one-axis splits.
 - **Format v4** (`VERSION = 4`, reads v2 to v4) adds two optional arrays, written only when
@@ -218,6 +218,21 @@ in the builder follows from these two, the field's measured noise and the grid's
   - `curveLeaves` (u8): one bit per leaf in walk order, set where the curves clip it;
   - `curves` (f64): the curves' polylines in grid coordinates, with NaN pairs between them.
   Data without them reads as v3 does, and v2 and v3 data still read.
+- **Format v5** (`VERSION = 5`, reads v2 to v5) stores what was certified, within the storage
+  charge ρ each leaf's acceptance paid for (3.15):
+  - `offset` (f64): every value is stored relative to it (the first finite value the build saw);
+  - `vertices` (f32): per vertex [f_hi, f_lo, ∂x, ∂y], f − offset = f_hi + f_lo (a Float32 pair: the
+    sum is exact in Float64, about 48 bits);
+  - `fine` (u8, optional): one bit per vertex in vertex order, set where its gradient is stored
+    fine. `fineData` (f32) then holds, per such vertex in order, ∂x's and ∂y's low halves;
+  - `points` (f32): per off-grid point [rx, ry, f_hi, f_lo, ∂x_hi, ∂x_lo, ∂y_hi, ∂y_lo]: values and
+    gradients as pairs, the position (relative to the leaf) as one Float32;
+  - `centres` (f32): per piece b111's residual from the Farin prediction made from the data as read,
+    (Σ edge controls)/4 − (Σ f)/6 (`BezierTriangle.storedPrediction`), NaN on an unresolved leaf.
+
+  Each stored datum is a function of its vertex or point alone, never of the leaf reading it, so
+  two leaves sharing a vertex read the same Float64 data and C⁰ is exact, as before. v2 to v4 data
+  reads as it did and is written back as it was, with its own version.
 
 ## 3. The algorithm
 
@@ -908,11 +923,58 @@ evaluations (7.11). With `field.boundary()` (section 1):
      convex leaf and crosses no other part, so it stays in one region
      (`docs/proofs/curves/` §5).
    - **The data behind it.** The leaf-relative clip of each part is computed once when the
-     surface is decoded (Float32, six values per part).
+     surface is decoded (Float64 since v5, six values per part).
    - **Leaves with more than 8 parts** also get a G × G grid of cells, G a power of 2 from 4 to
      32 (about two cells per part). A cell no part meets lies in one region, so its side is
      stored. In a cell some part meets, the nearest point is sought among those parts, clipped
      to the cell. That is the same argument with the cell as the convex region.
+
+### 3.15 Stored data and the storage charge (format v5)
+
+Up to v4 every acceptance path certified the surface in Float64, and `#pack()` then stored it in
+Float32 with no charge. The rounding was relative to |f|, so a field with an offset broke the
+guarantee: `waves` at τ = 10⁻⁴ plus 10⁴ was off by up to 4.88 τ on 309,117 of 450,814 audited
+points; a projected x in metres over a continent at τ = 0.1 m, by 1.23 τ (7.17). Since v5 the
+leaf is certified as stored:
+
+- **The charge.** At decide time (`#storageCharge()`, right after the leaf's pieces are known)
+  each piece's ρ bounds |stored surface − certified surface| over the piece, as `at()` reads it.
+  Every test of the decision then runs at τ − ρ. A leaf whose bound + ρ exceeds τ fails like any
+  other, and is split or refined on the ordinary path. ρ is the largest over the leaf's pieces of:
+  - **Controls.** The Bernstein basis is ≥ 0 and sums to 1, so |Σ(b̃ − b)B| ≤ max|b̃ − b| = Δ.
+    Each control's error is bounded per channel from its corners' stored data (value, gradient,
+    and the edge vector as read) and Float64 rounding of the controls. The centre's error is half a
+    Float32 ulp of its residual, plus the prediction's move under its inputs' errors (≤ 4Δ).
+  - **Geometry.** An off-grid corner is read up to δ from where it was certified. The stored
+    piece is then the certified one over an affine image of the triangle, each point moved by
+    ≤ s·δ, so it costs s³·G·δ, G a bound on the certified piece's gradient from its gradient
+    control net.
+  - **Reading beyond the piece.** `at()` takes the first piece with every λ ≥ −2⁻⁴⁰ (`SELECT`), so
+    Σ|λ| ≤ s = 1 + 4·2⁻⁴⁰. On a curve leaf (3.14) a chord piece is also read over the slab beyond
+    its chord. There the stored and certified polynomials are re-expressed by blossoming over
+    each slab triangle (`#extensions()`, as read and as certified) and compared control by
+    control, at the same points, so no geometry term. Such leaves store fine (below).
+  - **`at()`'s own Float64 rounding.** Its point and barycentrics (2⁻⁵⁰ of N and of the leaf, times
+    G), its sums, and the offset.
+  Beyond a piece by up to 10⁻⁶ (`LOOSE`, where no piece holds the point: past a cut), `at()`
+  extrapolates as before. That is not part of the surface certified.
+- **Fine gradients.** A leaf whose charge with Float32 gradients exceeds τ/64 (`FINE_SHARE`) has its
+  vertices' gradients stored as pairs too, and is charged so. The flag is per vertex and only
+  ever set, and a pair is never worse than its Float32, so a charge stays valid whatever
+  later leaves set.
+- **Why values are always pairs.** Values relative to the offset in one Float32 would charge about
+  2⁻²⁴|f − offset|. On `waves` 10⁻⁴ that is ≈ 10⁻³ τ, and it changed the build (1,219 → 1,222
+  leaves): a decision near its threshold flips with probability ≈ ρ/τ. With pairs ρ
+  is ≈ 10⁻⁴ τ there, and the evaluations are identical to v4's on every field measured (7.17).
+- **Why not per-block offsets.** A block offset removes the value's magnitude, not its variation
+  within the block. To make ρ/τ negligible on `waves` 10⁻⁴, blocks would have to be about leaf
+  size: 4,096 × 8 B = 32 KB, against 10 KB for value pairs. Blocks at the τ/64 share flip about 0.5%
+  of decisions. They do nothing for gradients, which are what broke projx (∂x ≈ 10⁵, 1.23 τ in
+  v4). Pairs only where needed do that: no vertex on projx at 0.1 m, 9,294 at 0.01 m.
+
+What it costs (7.17): 16–17% more bytes on smooth fields (4 B per vertex), up to 49% on the
+coordinate field at 1 cm where gradients go fine; `at()` within noise; builds 5–18% longer (median
+of 3).
 
 ## 4. The guarantee
 
@@ -922,7 +984,8 @@ For every point where the surface is defined, |s(x) − f(x)| ≤ τ, where f is
 evaluated* (its round-off included), to leading order (the quartic certificate, plus the
 remainder term of 4.2), under assumptions A1 to A3 and K5, on the trusted and clipped paths. Rule
 E's path holds under its stated margin assumption. The regions the surface reports (4.3) are
-excluded.
+excluded. f is compared with the surface as stored (v5): each path's τ is less the leaf's storage
+charge ρ (3.15).
 
 **Per path [C, T]** (constants §3, §4, §8; quartic, noise 0; with noise, Lemma R adds the c·B
 charges of 3.9, which each test already includes):
@@ -1031,7 +1094,7 @@ The proofs are in `docs/proofs/curves/`, and its section 8 lists every item.
 
 What is **proved** for curve leaves:
 
-- `at()`'s side test is exact for the polyline (Float32 clip rounding aside, under 2⁻²⁴ of the
+- `at()`'s side test is exact for the polyline (Float64 clip rounding aside, under 2⁻⁵² of the
   leaf's side).
 - Every point `at()` keeps lies in a piece or in a slab covered by the chord piece's
   polynomial (`docs/proofs/curves/` §5, §6).
@@ -2545,6 +2608,39 @@ of 3 slots on a 4-core machine; each case's builds run back to back.
   measured checks (their noise probes are kept, so a leaf is marked noisy as before: the
   extra 40,466 evaluations).
 
+### 7.17 Format v5: the storage charge (3.15) against fdbbf56
+
+Synthetic fields (`waves` = the reproducer, + offset; `projx`: R·cos(lat)·sin(lon − 10°) in
+metres over [−25, 35] × [45, 72], K given; `projxu`: the same uncertified). Audit: every piece
+sampled densely (pieceN points), `at()` against the certified Float64 polynomial; over = points
+> τ. at() ns and build s are single runs (re-timed below).
+
+| Field | τ | offset | bytes v4 → v5 | evaluations v4 / v5 | leaves | max/τ v4 → v5 | over v4 → v5 | ρ/τ max | fine vertices |
+|---|---|---|---|---|---|---|---|---|---|
+| waves | 1e-4 | 0 | 62,182 → 72,486 | 11,442 / 11,442 | 1,219 | 0.170 → 0.170 | 0 → 0 | 9.7e-5 | 0 |
+| waves | 1e-4 | 1e3 | 62,182 → 72,486 | 11,442 / 11,442 | 1,219 | 0.429 → 0.170 | 0 → 0 | 9.7e-5 | 0 |
+| waves | 1e-4 | 1e4 | 62,182 → 72,486 | 11,442 / 11,442 | 1,219 | **4.88** → 0.170 | **309,117** → 0 | 9.7e-5 | 0 |
+| waves | 1e-4 | 1e6 | 62,182 → 72,486 | 11,442 / 11,442 | 1,219 | **312** → 0.170 | **448,562** → 0 | 1.0e-4 | 0 |
+| waves | 1e-4 | 1e8 | 62,039 → 72,319 | 11,426 / 11,426 | 1,216 | **17,600** → 0.170 | **449,789** → 0 | 8.8e-4 | 0 |
+| waves | 1e-3 | 0 | 51,296 → 59,748 | 9,121 / 9,121 | 1,024 | 0.017 → 0.017 | 0 → 0 | 9.7e-6 | 0 |
+| waves | 1e-5 | 0 | 203,616 → 236,900 | 36,425 / 36,425 | 4,096 | 0.109 → 0.105 | 0 → 0 | 9.9e-4 | 0 |
+| front30 | 1e-4 | 0 | 26,752 → 31,152 | 11,207 / 11,207 | 482 | 0.395 → 0.395 | 0 → 0 | 4.7e-3 | 0 |
+| tiny | 1e-4 | 0 | 155,472 → 180,820 | 29,961 / 29,961 | 3,073 | 0.070 → 0.070 | 0 → 0 | 1.8e-3 | 0 |
+| sine45 | 1e-3 | 0 | 203,616 → 236,900 | 36,713 / 36,713 | 4,096 | 0.026 → 0.026 | 0 → 0 | 2.4e-6 | 0 |
+| euler30 | 1e-3 | 0 | 51,660 → 60,176 | 9,339 / 9,339 | 1,030 | 0.109 → 0.109 | 0 → 0 | 2.5e-7 | 0 |
+| projx | 0.1 m | 0 | 203,616 → 236,900 | 36,461 / 36,461 | 4,096 | **1.23** → 0.018 | **6,636** → 0 | 0.016 | 0 |
+| projxu | 0.1 m | 0 | 51,296 → 65,637 | 13,193 / 13,193 | 1,024 | **1.23** → 0.162 | **2,002** → 0 | 0.016 | 703 |
+| projx | 0.01 m | 0 | 231,624 → 345,086 | 57,731 / 57,731 | 4,600 | **12.4** → 0.097 | **994,901** → 0 | 0.016 | 9,294 |
+
+- Evaluations are unchanged everywhere, so the decisions are too. Only the stored data changed
+  (the golden and projection tests' at() digests were recorded anew, their evaluations not).
+  At offset 10⁸ the field's own Float64 rounding changes the build, v4 and v5 alike.
+- v4's random-point audit (20,000 points) saw the same: over 13,417 at 10⁴, about 20,000 at 10⁶
+  and 10⁸, 54 / 74 / 10,803 on the projx rows; v5 0 everywhere.
+- Re-timed (median of 3, the queue's machine): build waves 1e-4 0.84 → 0.99 s, waves 1e-5
+  1.31 → 1.50 s, sine45 1.47 → 1.56 s, projx 0.01 3.48 → 3.65 s; `at()` 140 → 143 ns, within
+  the runs' spread (120 to 170 ns).
+
 ## 8. Known limits
 
 - **Memory against the atlas.** On Triptychial target the compact build takes **83 to 85 MB**
@@ -2757,7 +2853,7 @@ of 3 slots on a 4-core machine; each case's builds run back to back.
     - The fix: `#wrap()` is exact for x already in [0, 1), and `#snapInside()` keeps the vertex
       inside in all three forms, x and x ± 1. On 400 random holes in a periodic field, the
       dropped paths went from 41 to 0 (`tests/geo/contour_atlas_snap_node.mjs`).
-- Also open: Float32 only (no Float64 fallback); CapacityError aborts the build; the global noise
+- Also open: CapacityError aborts the build; the global noise
   probe counts undefined points as noiseless; eighth side splits are not in the LP enumeration.
 
 ## Appendix: inconsistencies among the sources
