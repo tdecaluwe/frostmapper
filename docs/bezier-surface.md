@@ -760,9 +760,34 @@ parents, the cheap set, the 24 points).
     takes at most half the tolerance. A field varying in one axis starts at depth 2.
   - **Cost.** A run-time bound per leaf costs CPU (the clipped certificate's LP and Sard
     kernels). Sard bounds are kept by their inputs' bits: leaves of one shape and fan share
-    them exactly (99.8 % repeat on wave1d), and the weights are rounded up to a multiple of
-    2⁻³⁰ so the same proportions give the same key. That cuts the time by a third to a half,
-    and speeds up single-K builds with clipped leaves as well (7.15).
+    them exactly (99.8 % repeat on wave1d), and the weights are rounded up to 30 significant
+    bits (`weightUp()`) so the same proportions give the same key. That cuts the time by a
+    third to a half, and speeds up single-K builds with clipped leaves as well (7.15). (Rounded
+    up to a multiple of 2⁻³⁰, as first, a weight that is 0 but for rounding, 1e-17 from a
+    rotated frame, became 2⁻³⁰, which cost about 4 times the evaluations in a rotated-frame
+    prototype. On the 7 per-partial cases compared the two give the same builds.)
+    - **Kept per layout.** What the run-time bounds compute from the leaf's geometry and its
+      vertices' stencils is kept per layout, in the leaf's units: its pieces' corners less its
+      centre over its sides, per vertex each axis's stencil and cell side over the leaf's, and
+      the weights (`#layoutKey()`, `#cornerKey()`). Kept so: the fit's tail (with which models
+      are inside the extent), each piece's data functionals' Sard bounds and each row's
+      (`#pieceEps()`, `#rowSard()`), the box of the leaf's own nodes, the clipped
+      certificate's basis patches and Bernstein coefficients per piece shape (CLIP_PIECES),
+      the cardinal patches' coefficients per part (PART_COEFS), and the corner functionals per
+      vertex slot. The grid is dyadic and the leaves' sides powers of 2, so the leaf's units
+      are exact and the patches read differences alone: a layout at another place gives the
+      same bits, and the same at another scale where the result is in the leaf's units (the
+      tail; the Sard bounds of gradients are not, so their keys hold the sides). The builds
+      are bit for bit those without the caches (checked on 14 cases, both K modes). Most
+      leaves hit: on steepdiag .01 the tail 99.9 %, the pieces' Sard bounds 96 %, the
+      certificate's pieces 99.8 %.
+    - **Sure failures without the parent's data** (`#surelyFails()`). The certificate fails
+      where its pieces' own share of the remainder (`#ownRemainder()`) is above the tolerance.
+      That share with K over the box of the leaf's own nodes alone is at most it (each K_ab
+      there is at most the certificate's box's, and the share grows with each). So where it is
+      above the tolerance (a margin of 2⁻²⁰ for the weights' rounding), the parent's pieces
+      are not gathered (`#clipData()`): the leaf fails as before, after the same checks and
+      noise test. Kept per layout. On osc2 .003 these are 40,466 of the squares that split.
   - **Measured** (7.15). Fronts in one axis take 30 to 125 times fewer evaluations than the
     single-K build, and 4 to 6 times fewer than the uncertified build with the hint, with less
     CPU than either. steepdiag (a front at 17° to the y axis, K_ab = K·.3^b) takes 0.45 to

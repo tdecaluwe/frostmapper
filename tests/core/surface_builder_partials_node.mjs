@@ -23,7 +23,8 @@ import {Smoothness} from '../../core/smoothness.js'
   const e = [0, 0, 1, 1], N = 1 << 10
   const six = new Smoothness([1, 2, 3, 4, 5, 6], e, N, false)
   assert.equal(six.bound(0, 0, N, N), 6)
-  // (Weights K_ab/K, rounded up by at most 2⁻³⁰.)
+  // (Weights K_ab/K, rounded up to 30 significant bits: here by at most
+  // 2⁻³⁰.)
   const {K, kappa} = six.partials(0, 0, N, N)
   assert.equal(K, 6)
   kappa.forEach((k, i) => assert.ok(k >= (i + 1) / 6 && k <= (i + 1) / 6 + 2 ** -30, `${kappa}`))

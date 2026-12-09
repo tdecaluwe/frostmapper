@@ -27,6 +27,18 @@ const FIT_REACH = 1.5
 const FITS = new Map()
 // Cardinal patches per triangle shape (#cards()).
 const CARDS = new Map()
+// Per cardinal patches (#cards()), per part T (by its corners less the
+// piece's first): the Bernstein coefficients' magnitudes of each on T
+// (#partSard()). Exact: they read differences alone.
+const PART_COEFS = new WeakMap()
+// clippedBound()'s pieces per shape in the leaf's own units (corners less
+// its centre, over its sides; the interior point): each basis quartic's
+// patch, the error's Bernstein coefficients on the piece and on its parts
+// split in 16. Exact: the leaf's dyadic coordinates make the units exact,
+// and the patches read differences alone.
+const CLIP_PIECES = new Map()
+// A run-time leaf's certificate data where it surely fails (#surelyFails()).
+const SURE = Object.freeze({sure: true})
 const BINOMIAL5 = [1, 5, 10, 10, 5, 1]
 // The true error's remainder share in the tables' model, per stencil
 // (FieldSampler's: c0, c1, c2, one-sided), a proven sup per K·L⁵ over each
@@ -417,6 +429,19 @@ export class SurfaceBuilder {
   pointSets = [new PointSet(), new PointSet(), new PointSet()]
   // (fitBound()'s known values, reused.)
   fitValues = new Float64Array(FIT_POINTS.length)
+  // #fitTail()'s value per K·L⁵, per leaf layout (#layoutKey()) and weights.
+  tails = new Map()
+  // A piece's data functionals' Sard bounds per its layout in the leaf
+  // (#pieceEps()) and weights (#clipData()).
+  pieceEps = new Map()
+  // #cornerFunctionals() per vertex slot (its data fixed but by steady()).
+  cornerFs = new Map()
+  // #rowSard() per piece layout (#pieceEps()) and point in the leaf.
+  rowEps = new Map()
+  // #ownBox() per layout.
+  boxes = new Map()
+  // #surelyFails()'s share per K·L⁵, per layout, sides and weights.
+  owns = new Map()
   // The output pool: a record per kept leaf (see #output()).
   pool = growable(Float32Array, 2 ** 31)
   poolLength = 0
@@ -953,6 +978,20 @@ export class SurfaceBuilder {
     const sampler = this.sampler, axes = []
     if (ref >= 0) {
       if (sampler.steadyLog.has(ref)) return null
+      const kept = this.cornerFs.get(ref)
+      if (kept !== undefined && kept.x === p[0] && kept.y === p[1]) return kept.fs
+    }
+    const fs = this.#cornerFunctionalsOf(p, ref, axes)
+    if (ref >= 0) {
+      if (this.cornerFs.size >= 1 << 17) this.cornerFs.clear()
+      this.cornerFs.set(ref, {x: p[0], y: p[1], fs})
+    }
+    return fs
+  }
+
+  #cornerFunctionalsOf(p, ref, axes) {
+    const sampler = this.sampler
+    if (ref >= 0) {
       for (const axis of [1, 2]) {
         const s = sampler.stencil(ref, axis)
         if (!s) return null
@@ -979,15 +1018,16 @@ export class SurfaceBuilder {
     if (!interior) return null
     const fs = []
     for (let i = 0; i < 3; i++) {
-      const key = P[i][0] + ',' + P[i][1] + ',' + refs[i]
-      let c = corners.get(key)
+      // (A vertex slot's are kept with it: #cornerFunctionals().)
+      const key = refs[i] >= 0 ? null : P[i][0] + ',' + P[i][1] + ',' + refs[i]
+      let c = key === null ? this.#cornerFunctionals(P[i], refs[i]) : corners.get(key)
       if (c === undefined) corners.set(key, c = this.#cornerFunctionals(P[i], refs[i]))
       if (!c) return null
       fs.push(...c)
     }
     const [l0, l1, l2] = l
     fs.push({x: [l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0]], y: [l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1]], w: [1]})
-    return {P, fs, card: SurfaceBuilder.#cards(P, l), eps: null}
+    return {P, fs, card: SurfaceBuilder.#cards(P, l), eps: null, key: null}
   }
 
   // A triangle's cardinal patches through its interior point l: they read
@@ -1057,13 +1097,31 @@ export class SurfaceBuilder {
       if (e === undefined) eps.set(f, e = this.#sard(f.x, f.y, f.w, cx, cy, L, k.kappa))
       return e
     }
-    for (const piece of [...mine, ...theirs]) if (piece) piece.eps = piece.fs.map(sard)
+    // (The gradients' bounds are in grid units: w as well as the aspect.)
+    const tail = '|' + w + ',' + h + (k.kappa ? '|' + k.kappa.join(',') : '')
+    mine.forEach((piece, i) => this.#pieceEps(piece, own.patches[i].slots, own.patches[i].l, cx, cy, w, h, tail, sard))
+    theirs.forEach((piece, i) => piece && this.#pieceEps(piece, refs.subarray(3 * i, 3 * i + 3), null, cx, cy, w, h, tail))
     return {mine, theirs, cx, cy, L, r: k.K * L ** 5, kappa: k.kappa}
   }
 
   // Sard's bound for a row: f(px, py) less the patch of piece `piece` there.
   #rowSard(kc, piece, px, py) {
     if (!piece) return null
+    // (Kept per the piece's layout, the leaf's sides and weights with it,
+    // and the point's place in the leaf.)
+    const key = piece.key ? piece.key + '@' + (px - kc.cx) + ',' + (py - kc.cy) : null
+    let e = key === null ? undefined : this.rowEps.get(key)
+    if (e === undefined) {
+      e = this.#rowSardOf(kc, piece, px, py)
+      if (key !== null) {
+        if (this.rowEps.size >= 1 << 17) this.rowEps.clear()
+        this.rowEps.set(key, e)
+      }
+    }
+    return e
+  }
+
+  #rowSardOf(kc, piece, px, py) {
     const {P, fs, card} = piece, l = BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], px, py)
     const xs = [px], ys = [py], ws = [1]
     for (let j = 0; j < 10; j++) {
@@ -1089,28 +1147,27 @@ export class SurfaceBuilder {
       for (const p of T) dx = Math.max(dx, Math.abs((p[0] - kc.cx) * sx)), dy = Math.max(dy, Math.abs((p[1] - kc.cy) * sy))
       top = taylorBound(dx, dy, kc.kappa)
     } else for (const p of T) top = Math.max(top, (Math.abs((p[0] - kc.cx) * sx) + Math.abs((p[1] - kc.cy) * sy)) ** 5 / 120)
-    const {points, matrix} = bernstein4(), vals = new Float64Array(15), sums = new Float64Array(15), l = [0, 0, 0]
-    for (let j = 0; j < 10; j++) {
-      if (!(eps[j] > 0)) continue
-      for (let t = 0; t < 15; t++) {
-        const i = points[3 * t], jj = points[3 * t + 1], k = points[3 * t + 2]
-        BezierTriangle.barycentric(P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], (i * T[0][0] + jj * T[1][0] + k * T[2][0]) / 4, (i * T[0][1] + jj * T[1][1] + k * T[2][1]) / 4, l)
-        vals[t] = BezierTriangle.evaluate(card[j], l[0], l[1], l[2])
-      }
-      for (let row = 0; row < 15; row++) {
-        let s = 0
-        for (let t = 0; t < 15; t++) s += matrix[15 * row + t] * vals[t]
-        sums[row] += eps[j] * Math.abs(s)
-      }
+    const B = SurfaceBuilder.#partCoefs(P, card, T)
+    let most = 0
+    for (let row = 0; row < 15; row++) {
+      let s = 0
+      for (let j = 0; j < 10; j++) if (eps[j] > 0) s += eps[j] * B[15 * j + row]
+      if (s > most) most = s
     }
-    return top + Math.max(...sums)
+    return top + most
   }
 
   // Each cardinal patch's Bernstein coefficients on T, magnitudes (15 per
-  // patch, 10 patches).
+  // patch, 10 patches), kept per patches and T's shape (PART_COEFS).
   static #partCoefs(P, card, T) {
+    let byPart = PART_COEFS.get(card)
+    if (!byPart) PART_COEFS.set(card, byPart = new Map())
+    const x0 = P[0][0], y0 = P[0][1]
+    const key = (T[0][0] - x0) + ',' + (T[0][1] - y0) + ',' + (T[1][0] - x0) + ',' + (T[1][1] - y0) + ',' + (T[2][0] - x0) + ',' + (T[2][1] - y0)
+    let B = byPart.get(key)
+    if (B) return B
     const {points, matrix} = bernstein4(), vals = new Float64Array(15), l = [0, 0, 0]
-    const B = new Float64Array(150)
+    B = new Float64Array(150)
     for (let j = 0; j < 10; j++) {
       for (let t = 0; t < 15; t++) {
         const i = points[3 * t], jj = points[3 * t + 1], k = points[3 * t + 2]
@@ -1123,6 +1180,8 @@ export class SurfaceBuilder {
         B[15 * j + row] = Math.abs(s)
       }
     }
+    if (byPart.size >= 64) byPart.clear()
+    byPart.set(key, B)
     return B
   }
 
@@ -1133,6 +1192,42 @@ export class SurfaceBuilder {
     let e = 0
     for (const piece of kc.mine) e = Math.max(e, this.#partSard(kc, piece, piece.P) * kc.r)
     return e
+  }
+
+  // Whether #ownRemainder() of the leaf's #clipData() is surely above tol,
+  // without the parent's pieces (#clipData()'s cost): the same share with K
+  // over the box of the leaf's own functionals' nodes (b: #ownBox()), which
+  // #clipData()'s box holds (or is, where K is unknown over the parent's).
+  // Each K_ab there is at most #clipData()'s, and the share grows with each,
+  // so it is at most #ownRemainder(); a margin of 2⁻²⁰ covers the weights'
+  // rounding. Where this holds, #clipData() is not null (its pieces are
+  // exact, K known over b) and its certificate fails (`sure`). Kept per
+  // layout (in the leaf's units), sides and weights.
+  #surelyFails(own, x, y, w, h, b, layout, tol) {
+    const k = b && layout !== null ? this.smooth.partials(...b) : null
+    if (k === null) return false
+    const L = Math.max(w * this.smooth.sx, h * this.smooth.sy)
+    const tail = '|' + w + ',' + h + (k.kappa ? '|' + k.kappa.join(',') : '')
+    let u = this.owns.get(layout + tail)
+    if (u === undefined) {
+      const cx = x + w / 2, cy = y + h / 2, corners = new Map(), eps = new Map()
+      const mine = own.patches.map(({P, slots, l}, i) => this.#pieceFunctionals(P, slots, finite(own.points[4 * i][2]), corners, l))
+      u = -1
+      if (mine.length && mine.every(m => m)) {
+        const sard = f => {
+          let e = eps.get(f)
+          if (e === undefined) eps.set(f, e = this.#sard(f.x, f.y, f.w, cx, cy, L, k.kappa))
+          return e
+        }
+        mine.forEach((piece, i) => this.#pieceEps(piece, own.patches[i].slots, own.patches[i].l, cx, cy, w, h, tail, sard))
+        const kc = {mine, cx, cy, L, kappa: k.kappa}
+        u = 0
+        for (const piece of mine) u = Math.max(u, this.#partSard(kc, piece, piece.P))
+      }
+      if (this.owns.size >= 65536) this.owns.clear()
+      this.owns.set(layout + tail, u)
+    }
+    return u >= 0 && u * (k.K * L ** 5) > tol * (1 + 2 ** -20)
   }
 
   // Whether a run-time leaf's certificate surely fails before its data
@@ -1161,7 +1256,9 @@ export class SurfaceBuilder {
   // box (FIT_REACH), which holds its nodes and the models'. At run time, not
   // δ_T: the tabled δ_T is for stencils alike at every vertex, and one-sided
   // stencils at mixed spacings exceed it (docs/proofs/aniso_k/unit_fit.py).
-  #fitTail(own, x, y, w, h) {
+  // Kept per layout (#layoutKey(), null: not kept), the models inside the
+  // extent and the weights.
+  #fitTail(own, x, y, w, h, layout) {
     const cx = x + w / 2, cy = y + h / 2, L = Math.max(w * this.smooth.sx, h * this.smooth.sy)
     const k = this.smooth.partials(cx - FIT_REACH * w, cy - FIT_REACH * h, cx + FIT_REACH * w, cy + FIT_REACH * h)
     if (k === null) return Infinity
@@ -1173,7 +1270,15 @@ export class SurfaceBuilder {
       const reach = [[1, 1], [.5, .5], [.5, .5], [0, 1], [1, 0]], [ax, ay] = MODELS[m]
       if (inX(...reach[ax]) && inY(...reach[ay])) mask |= 1 << m
     }
-    const top = this.#tailOf(own, x, y, w, h, L, k.kappa, mask)
+    const key = layout === null ? null : layout + '|' + mask + (k.kappa ? '|' + k.kappa.join(',') : '')
+    let top = key === null ? undefined : this.tails.get(key)
+    if (top === undefined) {
+      top = this.#tailOf(own, x, y, w, h, L, k.kappa, mask)
+      if (key !== null) {
+        if (this.tails.size >= 65536) this.tails.clear()
+        this.tails.set(key, top)
+      }
+    }
     return top === Infinity ? top : top * (k.K * L ** 5)
   }
 
@@ -1231,6 +1336,65 @@ export class SurfaceBuilder {
     return top
   }
 
+  // A piece's layout key (#layoutKey()'s, the piece's alone, and `tail`:
+  // the leaf's sides and weights; null where it has none) and, given sard,
+  // its data functionals' Sard bounds (sard(f) each), kept per that key. (A
+  // parent's piece needs none: only its rows' bounds, #rowSard().)
+  #pieceEps(piece, refs, l, cx, cy, w, h, tail, sard = null) {
+    const P = piece.P, lw = Math.log2(w), lh = Math.log2(h)
+    let key = l ? l.join(',') : ''
+    for (let j = 0; j < 3 && key !== null; j++) {
+      const c = this.#cornerKey(P[j], refs[j], cx, cy, w, h, lw, lh)
+      key = c === null ? null : key + c
+    }
+    if (key === null) return void (piece.eps = sard && piece.fs.map(sard), piece.key = null)
+    piece.key = key += tail
+    if (!sard) return
+    let eps = this.pieceEps.get(key)
+    if (!eps) {
+      eps = piece.fs.map(sard)
+      if (this.pieceEps.size >= 65536) this.pieceEps.clear()
+      this.pieceEps.set(key, eps)
+    }
+    piece.eps = eps
+  }
+
+  // A leaf's layout, what its pieces' data functionals and their Sard
+  // bounds (in its own units: #sard()) depend on: per piece its corners
+  // less its centre over its sides, its interior point, and per corner each
+  // axis's stencil and spacing over the leaf's side; null where one is not
+  // a stencil's (a forward difference, steady() data, a cut point, explicit
+  // data) or a piece's interior value is not exact. The same layout at
+  // another place or scale (a power of 2) gives the same bounds bit for bit:
+  // the units are exact on the dyadic grid, and the bounds scale exactly.
+  #layoutKey(own, x, y, w, h) {
+    const cx = x + w / 2, cy = y + h / 2, lw = Math.log2(w), lh = Math.log2(h)
+    let key = h / w + ''
+    for (let i = 0; i < own.patches.length; i++) {
+      if (!finite(own.points[4 * i][2])) return null
+      const {P, slots, l} = own.patches[i]
+      key += ';' + (l ? l.join(',') : '')
+      for (let j = 0; j < 3; j++) {
+        const c = this.#cornerKey(P[j], slots[j], cx, cy, w, h, lw, lh)
+        if (c === null) return null
+        key += c
+      }
+    }
+    return key
+  }
+
+  // A corner's part of a layout (#layoutKey()): its place less the leaf's
+  // centre over its sides, each axis's stencil and its cell's side over the
+  // leaf's, as 6 characters; null where its data is not a stencil's or its
+  // place not on a 1/1024 lattice of the sides within 32 of them.
+  #cornerKey(p, ref, cx, cy, w, h, lw, lh) {
+    const sampler = this.sampler
+    if (ref < 0 || sampler.steadyLog.has(ref) || sampler.step(ref, 1) || sampler.step(ref, 2)) return null
+    const ax = sampler.vstencil[2 * ref], ay = sampler.vstencil[2 * ref + 1], u = (p[0] - cx) / w * 1024, v = (p[1] - cy) / h * 1024
+    if (!ax || !ay || !Number.isInteger(u) || !Number.isInteger(v) || Math.abs(u) >= 32768 || Math.abs(v) >= 32768) return null
+    return String.fromCharCode(u + 32768, v + 32768, ax, ay, sampler.vsize[2 * ref] - lw + 128, sampler.vsize[2 * ref + 1] - lh + 128)
+  }
+
   // Whether a square leaf's data is the remainder tables' model
   // (docs/proofs/k_clip/sard_fixed.py): every vertex of its fan and of its
   // parent's (as recorded), along both axes, estimated by one stencil, the
@@ -1261,8 +1425,22 @@ export class SurfaceBuilder {
 
   // The box of the nodes a leaf's own data functionals read (and the
   // leaf), or null where one is not exact on quartics (#clipData()'s
-  // test) or it has no piece.
-  #ownBox(own, x, y, w, h) {
+  // test) or it has no piece. Kept per layout (#layoutKey(), null: none)
+  // in the leaf's units.
+  #ownBox(own, x, y, w, h, layout = null) {
+    let u = layout === null ? undefined : this.boxes.get(layout)
+    if (u === undefined) {
+      const b = this.#ownBoxOf(own, x, y, w, h)
+      u = b && [(b[0] - x) / w, (b[1] - y) / h, (b[2] - x) / w, (b[3] - y) / h]
+      if (layout !== null) {
+        if (this.boxes.size >= 65536) this.boxes.clear()
+        this.boxes.set(layout, u)
+      }
+    }
+    return u && [x + u[0] * w, y + u[1] * h, x + u[2] * w, y + u[3] * h]
+  }
+
+  #ownBoxOf(own, x, y, w, h) {
     const b = [x, y, x + w, y + h]
     for (let i = 0; i < own.patches.length; i++) {
       if (!finite(own.points[4 * i][2])) return null
@@ -1459,13 +1637,18 @@ export class SurfaceBuilder {
     // Per piece, the patches each basis quartic gets ({P, cs: 5 controls}).
     // (ls: each piece's interior point, INTERIOR where not given.)
     const fit = (triangles, ls = []) => triangles.map((P, i) => {
+      const key = (P[0][0] - cx) / w + ',' + (P[0][1] - cy) / h + ',' + (P[1][0] - cx) / w + ',' + (P[1][1] - cy) / h + ',' + (P[2][0] - cx) / w + ',' + (P[2][1] - cy) / h + ',' + (ls[i] ?? INTERIOR).join(',')
+      let piece = CLIP_PIECES.get(key)
+      if (piece) return {P, cs: piece.cs, piece}
       const cs = [0, 1, 2, 3, 4].map(k => {
         const D = P.map(p => { const m = mono(...p), g = grad(...p); return [m[k], g[0][k], g[1][k]] })
         const c = BezierTriangle.controls(P, D), [l0, l1, l2] = ls[i] ?? INTERIOR
         BezierTriangle.through(c, l0, l1, l2, mono(l0 * P[0][0] + l1 * P[1][0] + l2 * P[2][0], l0 * P[0][1] + l1 * P[1][1] + l2 * P[2][1])[k])
         return c
       })
-      return {P, cs}
+      if (CLIP_PIECES.size >= 16384) CLIP_PIECES.clear()
+      CLIP_PIECES.set(key, piece = {cs, own: null, parts: null})
+      return {P, cs, piece}
     })
     // (where: the piece's index into where[0].)
     const at = (fan, px, py, where = null) => {
@@ -1594,12 +1777,13 @@ export class SurfaceBuilder {
     const extra = (k, T) => kc ? this.#partSard(kc, kc.mine[k], T) * kc.r : 0
     let upper = 0, upperN = 0
     for (let k = 0; k < mine.length; k++) {
-      const {P, cs} = mine[k], e = extra(k, P)
-      coefficients(P, cs, P)
+      const {P, cs, piece} = mine[k], e = extra(k, P)
+      if (!piece.own) coefficients(P, cs, P), piece.own = coef.slice()
+      const onPiece = piece.own
       let estimate = 0, estimateN = 0
       for (let k5 = 0; k5 < 5; k5++) {
         let most = 0
-        for (let row = 0; row < 15; row++) most = Math.max(most, Math.abs(coef[5 * row + k5]))
+        for (let row = 0; row < 15; row++) most = Math.max(most, Math.abs(onPiece[5 * row + k5]))
         estimate += most * spread[k5]
         estimateN += most * spreadN[k5]
       }
@@ -1623,9 +1807,9 @@ export class SurfaceBuilder {
     }
     if (passes(upper, upperN)) return [upper, upperN]
     let bound = 0, noise = 0
-    const parts = ext.length || kc ? mine.map(({P, cs}, k) => ({P, cs, part: P, e: extra(k, P)})) : mine
-    for (const {k, tris} of ext) for (const T of tris) parts.push({P: mine[k].P, cs: mine[k].cs, part: T, e: extra(k, T)})
-    for (const {P, cs, part = P, e = 0} of parts) {
+    const parts = ext.length || kc ? mine.map(({P, cs, piece}, k) => ({P, cs, piece, part: P, e: extra(k, P)})) : mine
+    for (const {k, tris} of ext) for (const T of tris) parts.push({P: mine[k].P, cs: mine[k].cs, piece: null, part: T, e: extra(k, T)})
+    const split = part => {
       let tris = [part.map(p => p.slice())]
       for (let level = 0; level < 2; level++) {
         tris = tris.flatMap(([a, b, c]) => {
@@ -1633,8 +1817,19 @@ export class SurfaceBuilder {
           return [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
         })
       }
-      for (const T of tris) {
-        coefficients(P, cs, T)
+      return tris
+    }
+    for (const {P, cs, piece = null, part = P, e = 0} of parts) {
+      // (A piece's own parts: their coefficients kept with its shape.)
+      let all = piece?.parts
+      if (!all) {
+        const tris = split(part)
+        all = new Float64Array(75 * tris.length)
+        tris.forEach((T, t) => { coefficients(P, cs, T); all.set(coef, 75 * t) })
+        if (piece) piece.parts = all
+      }
+      for (let o = 0; o < all.length; o += 75) {
+        const coef = all.subarray(o, o + 75)
         for (let row = 0; row < 15; row++) {
           let estimate = 0, estimateN = 0
           for (let k5 = 0; k5 < 5; k5++) {
@@ -1805,7 +2000,8 @@ export class SurfaceBuilder {
     // segments and Sard's lines from the centre stay in it).
     // (Its data exact on quartics, as δ_T is for, its nodes in that box.)
     const plainRuntime = runtime && !own.chords.length && !parent.chords.length && !curveLeaf && SurfaceBuilder.#quarterFan(own.patches, w, h)
-    const ownBox = plainRuntime ? this.#ownBox(own, x, y, w, h) : null, cx = x + w / 2, cy = y + h / 2
+    const layout = plainRuntime ? this.#layoutKey(own, x, y, w, h) : null
+    const ownBox = plainRuntime ? this.#ownBox(own, x, y, w, h, layout) : null, cx = x + w / 2, cy = y + h / 2
     const unit = ownBox && ownBox[0] >= cx - FIT_REACH * w && ownBox[1] >= cy - FIT_REACH * h && ownBox[2] <= cx + FIT_REACH * w && ownBox[3] <= cy + FIT_REACH * h ? this.smooth.unit(x, y, w, h, FIT_REACH) : null
     const fitR = unit
     let readSpokes = false
@@ -1852,13 +2048,15 @@ export class SurfaceBuilder {
     let failing, oneMeasured = null
     // Where the smoothness is known: accepted with no further sample on the
     // bound its known values give (fitBound()), if that passes.
-    const fit = (smooth || fitR !== null) && checked && !blind && !this.stats.noiseLimited && (smooth ? this.fitBound(x, y, w, h, r, B(free)) : this.fitBound(x, y, w, h, fitR.r, B(free), fitR.kappa, () => this.#fitTail(own, x, y, w, h)))
+    const fit = (smooth || fitR !== null) && checked && !blind && !this.stats.noiseLimited && (smooth ? this.fitBound(x, y, w, h, r, B(free)) : this.fitBound(x, y, w, h, fitR.r, B(free), fitR.kappa, () => this.#fitTail(own, x, y, w, h, layout)))
     // Not fitted, a run-time leaf whose remainder alone is over the
     // tolerance fails its certificate whatever its data (#hopeless()): its
     // data functionals are not computed, nor (#clipData(), the pieces' own
     // share of the remainder over it) the certificate.
     const hopeless = clipped && !fit && fitR !== null && this.#hopeless(own, x, y, w, h, this.tolerance, ownBox)
-    const kc = clipped && !fit && !hopeless ? this.#clipData(own, parent, parentNode, x, y, w, h) : null
+    // (Where its certificate surely fails on its own share of the
+    // remainder, its data is not gathered: kc is SURE.)
+    const kc = clipped && !fit && !hopeless ? fitR !== null && this.#surelyFails(own, x, y, w, h, ownBox, layout, this.tolerance) ? SURE : this.#clipData(own, parent, parentNode, x, y, w, h) : null
     if (fit) failing = false, this.stats.fitted++
     else if (!one || own.chords.length) {
       failing = blind || !checked || !(tol > 0) || predicted > tol || this.residual(own, parent, x, y, w, h, pr, near) > tol || (readSpokes || CONVERGENCE * predicted > tol) && SPOKE_MARGIN * this.spokes(own, x, y, w, h, near) > tol ||
@@ -1912,7 +2110,7 @@ export class SurfaceBuilder {
       // (Over the tolerance on its remainder alone (hopeless, or its pieces'
       // own share, which the certificate adds to each: #ownRemainder()), it
       // fails: its noise gain, not computed, taken as 0.)
-      const sure = hopeless || fitR !== null && kc !== null && this.#ownRemainder(kc) > tol
+      const sure = hopeless || fitR !== null && kc !== null && (kc === SURE || this.#ownRemainder(kc) > tol)
       const [bound, gain] = sure ? [Infinity, 0] : this.clippedBound(own, parent, x, y, w, h, near, surplus, {R, r, SP, sp}, (K, N) => surely(K, 1 + N, tol), curveLeaf ? extension.ext : undefined, kc)
       this.stats.clipChecked++
       if (!within(bound, 1 + gain, tol)) {

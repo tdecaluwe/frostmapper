@@ -203,6 +203,21 @@ function pieceL1(pts, j, lo, hi, d, depth) {
   return (hi - lo) / (d + 1) * sum
 }
 
+// A weight in [0, 1] rounded up to 30 significant bits (1 at most): still
+// a bound, and exact as a memo key. Relative, so a tiny weight (a partial
+// that is 0 but for rounding, 1e-17 from a rotated frame) stays tiny
+// rather than becoming 2⁻³⁰, which costs evaluations.
+export function weightUp(x) {
+  if (!(x > 0)) return 0
+  if (x >= 1) return 1
+  if (x < 2 ** -1000) return 2 ** -1000
+  let e = Math.floor(Math.log2(x))
+  if (2 ** e > x) e--
+  else if (2 ** (e + 1) <= x) e++
+  const q = 2 ** (e - 29)
+  return Math.min(1, Math.ceil(x / q) * q)
+}
+
 export class Smoothness {
   // input: a function (box → K | per partial | null), a number or six
   // (per partial, above); extent: the field's; N: the grid (grid units per
@@ -238,9 +253,10 @@ export class Smoothness {
       const K = Math.max(...k)
       // (Six alike: a single K, as the number.)
       if (k.every(v => v === K)) return {K, kappa: null}
-      // (Each weight rounded up to a multiple of 2⁻³⁰: still a bound, and
-      // the same weights for the same proportions, whatever K's rounding.)
-      return {K, kappa: K > 0 ? k.map(v => Math.min(1, Math.ceil(v / K * 2 ** 30) / 2 ** 30)) : k.map(() => 1)}
+      // (Each weight rounded up to 30 significant bits (weightUp): still a
+      // bound, and the same weights for the same proportions, whatever K's
+      // rounding.)
+      return {K, kappa: K > 0 ? k.map(v => weightUp(v / K)) : k.map(() => 1)}
     }
     return k !== null && k >= 0 && Number.isFinite(k) ? {K: k, kappa: null} : null
   }
@@ -293,7 +309,7 @@ export class Smoothness {
     const W = w * this.sx, H = h * this.sy, v = new Array(6)
     let top = 0
     for (let a = 0; a <= 5; a++) top = Math.max(top, v[5 - a] = k.K * k.kappa[5 - a] * W ** a * H ** (5 - a))
-    return {r: top, kappa: top > 0 ? v.map(t => Math.min(1, Math.ceil(t / top * 2 ** 30) / 2 ** 30)) : v.map(() => 1)}
+    return {r: top, kappa: top > 0 ? v.map(t => weightUp(t / top)) : v.map(() => 1)}
   }
 
   // A leaf's tolerance τ_L (≥ 0) at its rate, given its remainder r = K·L⁵,
