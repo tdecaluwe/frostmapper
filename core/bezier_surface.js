@@ -1,4 +1,5 @@
 import {AbstractField} from './abstract_field.js'
+import {BezierTriangle} from './bezier_triangle.js'
 import {FloatTable} from './float_table.js'
 import {KdMesh} from './kd_mesh.js'
 import {SurfaceBuilder} from './surface_builder.js'
@@ -8,6 +9,9 @@ const finite = Number.isFinite
 const WHOLE = 255
 // Words per piece at run time (see #decode()).
 const PIECE = 10
+// at()'s test that a point is in a piece (see BezierTriangle.SELECT); the
+// looser one, as before v5, only where no piece passes it (a cut's rounding).
+const SELECT = BezierTriangle.SELECT, LOOSE = 1e-6
 // Curve leaves with more curve segments than this get a grid of cells (#decodeCurves()).
 const CELLS_MIN = 8
 // The nearest curve segment part found (#insideCurve(); no allocation): its
@@ -63,12 +67,12 @@ const nearerIn = (K, j, rx, ry, x0, y0, x1, y1) => {
  * the domain's boundary); unresolved leaves (a singular point, a jump not
  * followed, noise beyond tolerance) are undefined.
  *
- * Data (v3): extent, periodicX, tolerance, resolution, depth (the grid is
+ * Data (v5): extent, periodicX, tolerance, resolution, depth (the grid is
  * 2^depth per axis), children (KdMesh's encoding: since v3 a split may
- * halve one axis only, so leaves are rectangles), and, the leaves taken in
- * KdMesh.walk() order and each leaf's fan in its order (from the centre,
- * sides bottom, right, top, left, counter-clockwise; the fan is the tree's,
- * not stored):
+ * halve one axis only, so leaves are rectangles), offset (a number: values
+ * are stored relative to it), and, the leaves taken in KdMesh.walk() order
+ * and each leaf's fan in its order (from the centre, sides bottom, right,
+ * top, left, counter-clockwise; the fan is the tree's, not stored):
  * - kinds (Uint8Array): per fan triangle, 255 for the whole triangle, else
  *   the number of pieces it is clipped into (0: none, undefined);
  * - refs (Uint16Array): per piece of a clipped triangle its corners: 0…2 the
@@ -76,17 +80,28 @@ const nearerIn = (K, j, rx, ry, x0, y0, x1, y1) => {
  *   first use, consecutively over the leaves);
  * - points (Float32Array): per off-grid point (a cut at the domain's
  *   boundary or a jump: one per side) its position relative to the leaf in
- *   the leaf's width and height, and its data f, ∂x, ∂y;
+ *   the leaf's width and height, and its data f − offset, ∂x, ∂y, each as a
+ *   pair (a Float32, the remainder: the value is their sum);
  * - vertices (Float32Array): per grid vertex, numbered in order of first
  *   use (a whole triangle's corners, a piece's grid corners; x wraps when
- *   periodic), its data f, ∂x, ∂y (per grid unit);
+ *   periodic), its data f − offset (a pair), ∂x, ∂y (per grid unit);
+ * - fine (Uint8Array, optional): per vertex a bit (vertex i: bit i & 7 of
+ *   byte i >> 3), set where its gradient is stored finer: its ∂x, ∂y
+ *   remainders are then the next pair in fineData (Float32Array);
  * - centres (Float32Array): per piece (a whole triangle is one) its centre
- *   control point b111; NaN on an unresolved leaf's;
+ *   control point b111 less its prediction from its corners' data as read
+ *   (BezierTriangle.storedPrediction()); NaN on an unresolved leaf's;
  * - crossed (Uint8Array, optional): built with a field's domain (see
  *   SurfaceBuilder: domainParts()), per leaf a bit (leaf i: bit i & 7 of
  *   byte i >> 3), set where the domain's boundary may cross the leaf;
+ * - curveLeaves, curves (v4, optional): see the constructor;
  * and stats (diagnostics, not part of the format). A piece's other control
- * points are its corners' Hermite data (BezierTriangle.controls()).
+ * points are its corners' Hermite data (BezierTriangle.controls()). The
+ * builder certifies what is stored: each leaf's tolerance is charged the
+ * stored data's distance from the data it was tested on, and at()'s
+ * rounding (SurfaceBuilder: #storageCharge(); docs/bezier-surface.md §2).
+ * Data v2 to v4 (no offset; vertices' data, centres in one Float32 each;
+ * points five Float32 each) still reads, and is written back as it was.
  *
  * The domain itself is not data (its constraints evaluate the field's own
  * transforms): fromField() keeps the field as `domain`; deserialize() takes
@@ -97,10 +112,11 @@ const nearerIn = (K, j, rx, ry, x0, y0, x1, y1) => {
 export class BezierSurface extends AbstractField {
   static MODULE = import.meta.url
   static TYPE = 'bezier-surface'
-  static VERSION = 4
+  static VERSION = 5
   // v2 (a quadtree: every split in both axes) reads as v3 does; a v2 reader
-  // would misread v3's one-axis splits, hence the bump.
-  static READS = [2, 3, 4]
+  // would misread v3's one-axis splits, hence the bump. v5 stores values
+  // relative to an offset, centres as residuals, finer data where needed.
+  static READS = [2, 3, 4, 5]
 
   /**
    * @param field an AbstractField, or an object with at(p) → number | null,
@@ -125,11 +141,18 @@ export class BezierSurface extends AbstractField {
   }
 
   /** From the packed data (see serialize()). */
-  constructor({extent, periodicX = false, visibility = null, domain = null, tolerance, resolution, depth, children, vertices, kinds, refs, points, centres, crossed = null, curveLeaves = null, curves = null, stats = {}}) {
+  constructor({version = null, extent, periodicX = false, visibility = null, domain = null, tolerance, resolution, depth, children, offset, vertices, fine = null, fineData = null, kinds, refs, points, centres, crossed = null, curveLeaves = null, curves = null, stats = {}}) {
     super()
     Object.assign(this, {extent: [...extent], periodicX, visibility, tolerance, resolution, stats})
     this.N = 2 ** depth
     Object.assign(this, {children, vertices, kinds, refs, points, centres})
+    // v5: values relative to `offset`, centres residuals (k = 1), some
+    // vertices' data finer (fine, fineData); before, absolute (k = 0).
+    // (Untagged data: v5 has an offset.)
+    this.version = version ?? (offset === undefined ? 4 : BezierSurface.VERSION)
+    this.v5 = this.version >= 5
+    this.offset = this.v5 ? offset : 0
+    if (this.v5 && fine) Object.assign(this, {fine, fineData})
     if (crossed) Object.assign(this, {crossed, domain})
     // v4: the supplied boundary curves (grid coordinates, a NaN pair after
     // each component) and per leaf a bit: clipped by them at the query.
@@ -144,7 +167,7 @@ export class BezierSurface extends AbstractField {
   // offset in points).
   #decode() {
     const N = this.N, periodic = this.periodicX, mesh = new KdMesh({N, periodicX: periodic, children: this.children})
-    const {kinds, refs, points} = this, pieces = this.centres.length
+    const {kinds, refs, points} = this, pieces = this.centres.length, v5 = this.v5, stride = v5 ? 8 : 5
     const leafPieces = new Uint32Array(2 * mesh.nodes), corners = new Float32Array(PIECE * pieces), data = new Int32Array(corners.buffer)
     const vertexIndex = new FloatTable(1, Int32Array)
     let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0, leaf = 0
@@ -189,10 +212,10 @@ export class BezierSurface extends AbstractField {
           for (let k = 0; k < kind; k++, piece++) for (let i = 0; i < 3; i++) {
             const ref = refs[nr++]
             if (ref < 3) { grid(i, T[ref]); continue }
-            const o = 5 * (off + ref - 3)
-            corners[PIECE * piece + 2 * i] = points[o]
-            corners[PIECE * piece + 2 * i + 1] = points[o + 1]
-            data[PIECE * piece + 7 + i] = -1 - (o + 2)
+            const o = off + ref - 3
+            corners[PIECE * piece + 2 * i] = points[stride * o]
+            corners[PIECE * piece + 2 * i + 1] = points[stride * o + 1]
+            data[PIECE * piece + 7 + i] = -1 - 3 * o
             used = Math.max(used, ref - 2)
           }
         }
@@ -203,15 +226,44 @@ export class BezierSurface extends AbstractField {
       return true
     })
     vertexIndex.release()
-    if (clipped && leaf > 8 * this.crossed.length || nk !== kinds.length || nr !== refs.length || piece !== pieces || 5 * off !== points.length || 3 * vertexCount !== this.vertices.length) {
+    if (clipped && leaf > 8 * this.crossed.length || nk !== kinds.length || nr !== refs.length || piece !== pieces || stride * off !== points.length || (v5 ? 4 : 3) * vertexCount !== this.vertices.length) {
       throw Error('BezierSurface: data inconsistent with its tree')
     }
     for (let i = 0; i < pieces; i++) corners[PIECE * i + 6] = this.centres[i]
+    this.#decodeData(off)
     this.leafPieces = leafPieces
     this.clipped = clipped
     if (curveNode) this.#decodeCurves(mesh, curveNode, leafExt, ext)
     this.pieces = corners
     this.pieceData = data
+  }
+
+  // The corners' data as at() reads it (Float64, [f, ∂x, ∂y] each; f
+  // relative to the offset since v5): per vertex (vertexData) and per
+  // off-grid point (pointData). v5: a vertex's [f, f's remainder, ∂x, ∂y]
+  // in Float32 (f the pair's sum, exact in Float64), its gradient plus,
+  // where its fine bit is set, the next pair of remainders in fineData; a
+  // point's data as Float32 pairs.
+  #decodeData(count) {
+    const v = this.vertices, p = this.points, Q = new Float64Array(3 * count)
+    let V
+    if (this.v5) {
+      const n = v.length / 4
+      V = new Float64Array(3 * n)
+      for (let i = 0; i < n; i++) { V[3 * i] = v[4 * i] + v[4 * i + 1]; V[3 * i + 1] = v[4 * i + 2]; V[3 * i + 2] = v[4 * i + 3] }
+      if (this.fine) {
+        const bits = this.fine, lo = this.fineData
+        let k = 0
+        for (let i = 0; i < n; i++) if (bits[i >> 3] >> (i & 7) & 1) { V[3 * i + 1] += lo[k]; V[3 * i + 2] += lo[k + 1]; k += 2 }
+        if (k !== lo.length) throw Error('BezierSurface: data inconsistent with its tree')
+      }
+      for (let i = 0; i < count; i++) for (let j = 0; j < 3; j++) Q[3 * i + j] = p[8 * i + 2 + 2 * j] + p[8 * i + 3 + 2 * j]
+    } else {
+      V = Float64Array.from(v)
+      for (let i = 0; i < count; i++) for (let j = 0; j < 3; j++) Q[3 * i + j] = p[5 * i + 2 + j]
+    }
+    this.vertexData = V
+    this.pointData = Q
   }
 
   // Per curve leaf its curve segments (vertex index i: i → i + 1,
@@ -249,7 +301,7 @@ export class BezierSurface extends AbstractField {
     // Per curve leaf, each segment's part in it (precomputed clip): ax, ay,
     // bx, by (grid, relative to the leaf's corner; Float32), whether each end is a cut (not a curve vertex): 6 floats.
     {
-      const clip = new Float32Array(6 * (segs.length / 2))
+      const clip = new Float64Array(6 * (segs.length / 2))
       mesh.walk((node, x, y, w, h) => {
         if (!mesh.isLeaf(node)) return true
         for (let j = start[node]; j < start[node + 1]; j++) {
@@ -344,12 +396,12 @@ export class BezierSurface extends AbstractField {
 
   /** The bytes of the data (what serialize() gives). */
   get dataByteLength() {
-    return this.children.byteLength + this.vertices.byteLength + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength + (this.crossed?.byteLength ?? 0) + (this.curveLeaves ? this.curveLeaves.byteLength + this.curves.byteLength : 0)
+    return this.children.byteLength + this.vertices.byteLength + (this.fine ? this.fine.byteLength + this.fineData.byteLength : 0) + this.kinds.byteLength + this.refs.byteLength + this.points.byteLength + this.centres.byteLength + (this.crossed?.byteLength ?? 0) + (this.curveLeaves ? this.curveLeaves.byteLength + this.curves.byteLength : 0)
   }
 
   /** The bytes held: the data and what at() reads. */
   get byteLength() {
-    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength + (this.curveSegs ? this.curveSegs.byteLength + this.curveStart.byteLength + this.leafExt.byteLength + this.ext.byteLength + (this.curveClip?.byteLength ?? 0) + this.cellBytes : 0)
+    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength + this.vertexData.byteLength + this.pointData.byteLength + (this.curveSegs ? this.curveSegs.byteLength + this.curveStart.byteLength + this.leafExt.byteLength + this.ext.byteLength + (this.curveClip?.byteLength ?? 0) + this.cellBytes : 0)
   }
 
   /** The value at a plane point, or null where the surface is undefined. */
@@ -376,28 +428,37 @@ export class BezierSurface extends AbstractField {
     if (this.clipped?.[node] && this.domain && this.leafPieces[2 * node + 1] && !this.#inDomain(u, v)) return null
     const curve = this.curveSegs && this.curveStart[node + 1] > this.curveStart[node]
     if (curve && !this.#insideCurve(node, x, y, w, h, gx, gy)) return null
-    const p = this.pieces, data = this.pieceData
+    // The first piece holding the point (up to rounding: SELECT); where
+    // none does, the first within LOOSE of it.
+    const p = this.pieces
+    let loose = -1
     for (let i = this.leafPieces[2 * node], end = i + this.leafPieces[2 * node + 1]; i < end; i++) {
       // Barycentric coordinates (as BezierTriangle.barycentric()).
       const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
       const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
       const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
-      if (!(l0 >= -1e-6 && l1 >= -1e-6 && l2 >= -1e-6)) continue
-      const centre = p[o + 6]
-      if (!finite(centre)) return null
-      // The controls of BezierTriangle.controls() from the corners' data,
-      // the centre's given.
-      const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertices, q = this.points
-      const A = da >= 0 ? v : q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? v : q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? v : q, c = dc >= 0 ? dc : -1 - dc
-      const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx2 = (x2 - x1) * w, gy2 = (y2 - y1) * h
-      const f0 = A[a], f1 = B[b], f2 = C[c]
-      const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
-      const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx2 + B[b + 2] * gy2) / 3
-      const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx2 + C[c + 2] * gy2) / 3
-      return f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
-        + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
-        + 6 * centre * l0 * l1 * l2
+      if (l0 >= -SELECT && l1 >= -SELECT && l2 >= -SELECT) {
+        // Its value (inline: #value()'s, BezierTriangle.storedValue()'s):
+        // the controls of BezierTriangle.controls() from the corners' data,
+        // the centre the prediction (storedPrediction()'s expression, bit
+        // for bit) plus its residual (v5; before, the centre itself).
+        const data = this.pieceData, centre = p[o + 6]
+        if (!finite(centre)) return null
+        const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertexData, q = this.pointData
+        const A = da >= 0 ? v : q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? v : q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? v : q, c = dc >= 0 ? dc : -1 - dc
+        const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx2 = (x2 - x1) * w, gy2 = (y2 - y1) * h
+        const f0 = A[a], f1 = B[b], f2 = C[c]
+        const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
+        const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx2 + B[b + 2] * gy2) / 3
+        const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx2 + C[c + 2] * gy2) / 3
+        const b111 = this.v5 ? (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6 + centre : centre
+        return this.offset + (f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
+          + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
+          + 6 * b111 * l0 * l1 * l2)
+      }
+      if (loose < 0 && l0 >= -LOOSE && l1 >= -LOOSE && l2 >= -LOOSE) loose = i
     }
+    if (loose >= 0) return this.#evaluate(loose, lx, ly, w, h)
     if (!curve) return null
     // Beyond a boundary chord, within its fan triangle: the chord piece's
     // polynomial, extrapolated.
@@ -406,29 +467,37 @@ export class BezierSurface extends AbstractField {
       const o = 7 * k, x0 = E[o], y0 = E[o + 1], x1 = E[o + 2], y1 = E[o + 3], x2 = E[o + 4], y2 = E[o + 5]
       const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
       const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
-      if (l0 >= -1e-6 && l1 >= -1e-6 && l2 >= -1e-6) return this.#evaluate(E[o + 6], lx, ly, w, h)
+      if (l0 >= -LOOSE && l1 >= -LOOSE && l2 >= -LOOSE) return this.#evaluate(E[o + 6], lx, ly, w, h)
     }
     return null
   }
 
   // Piece i's polynomial at leaf-relative (lx, ly), outside it too.
   #evaluate(i, lx, ly, w, h) {
-    const p = this.pieces, data = this.pieceData
-    const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
+    const p = this.pieces, o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
     const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
-    const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
-    const centre = p[o + 6]
+    const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det
+    return this.#value(o, 1 - l1 - l2, l1, l2, w, h)
+  }
+
+  // The piece at word o's value at barycentrics (l0, l1, l2) (null on an
+  // unresolved leaf): its controls from its corners' data and its edges
+  // (BezierTriangle.controls(), as stored: storedValue()), plus the offset.
+  #value(o, l0, l1, l2, w, h) {
+    const p = this.pieces, data = this.pieceData, centre = p[o + 6]
     if (!finite(centre)) return null
-    const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertices, q = this.points
+    const x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
+    const da = data[o + 7], db = data[o + 8], dc = data[o + 9], v = this.vertexData, q = this.pointData
     const A = da >= 0 ? v : q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? v : q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? v : q, c = dc >= 0 ? dc : -1 - dc
-    const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx2 = (x2 - x1) * w, gy2 = (y2 - y1) * h
+    const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx = (x2 - x1) * w, gy = (y2 - y1) * h
     const f0 = A[a], f1 = B[b], f2 = C[c]
     const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
-    const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx2 + B[b + 2] * gy2) / 3
-    const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx2 + C[c + 2] * gy2) / 3
-    return f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
+    const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx + B[b + 2] * gy) / 3
+    const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx + C[c + 2] * gy) / 3
+    const b111 = this.v5 ? (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6 + centre : centre
+    return this.offset + (f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
       + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
-      + 6 * centre * l0 * l1 * l2
+      + 6 * b111 * l0 * l1 * l2)
   }
 
   // Whether normalized (u, v) is within the domain: every constraint ≤ 0.
@@ -442,8 +511,9 @@ export class BezierSurface extends AbstractField {
   }
 
   serialize() {
-    const {extent, periodicX, tolerance, resolution, children, vertices, kinds, refs, points, centres, stats} = this
-    return {extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, kinds, refs, points, centres, ...this.crossed ? {crossed: this.crossed} : {}, ...this.curveLeaves ? {curveLeaves: this.curveLeaves, curves: this.curves} : {}, stats}
+    const {extent, periodicX, tolerance, resolution, children, offset, vertices, kinds, refs, points, centres, stats} = this
+    // (Data read from an older version is written as it was, tagged so.)
+    return {...this.v5 ? {offset} : {version: this.version}, extent, periodicX, tolerance, resolution, depth: Math.log2(this.N), children, vertices, ...this.fine ? {fine: this.fine, fineData: this.fineData} : {}, kinds, refs, points, centres, ...this.crossed ? {crossed: this.crossed} : {}, ...this.curveLeaves ? {curveLeaves: this.curveLeaves, curves: this.curves} : {}, stats}
   }
 
   /**

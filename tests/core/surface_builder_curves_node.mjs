@@ -5,8 +5,8 @@
 // defined inside it but within the certified band, within the tolerance, and
 // cheaper than the same field cut by the mesh. Without the bound the curve
 // is used but uncertified; a curve whose given side the field contradicts is
-// dropped; the side is found by probing when not given. The data is v4 and
-// round-trips; v2 and v3 data still read.
+// dropped; the side is found by probing when not given. The data (v4 on)
+// round-trips.
 import assert from 'node:assert/strict'
 import {BezierSurface} from '../../core/bezier_surface.js'
 
@@ -71,19 +71,18 @@ const probed = BezierSurface.fromField(field({inside: undefined}), {tolerance})
 assert.equal(probed.stats.curves.certified, 1)
 for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(probed.at(p), surface.at(p)) }
 
-// v4: the curves and the leaves they clip round-trip.
+// v4 (and on): the curves and the leaves they clip round-trip.
 const data = surface.toData()
-assert.equal(data.version, 4)
+assert.equal(data.version, 5)
 assert.ok(data.curves instanceof Float64Array && data.curveLeaves instanceof Uint8Array)
 const copy = BezierSurface.fromData(structuredClone(data))
 for (let i = 0; i < 5000; i++) { const p = [random(), random()]; assert.equal(copy.at(p), surface.at(p)) }
-// A field without curves writes none; its data reads as v2 and v3 too.
+// A field without curves writes none (data v2 to v4 still reads:
+// bezier_surface_storage_node.mjs).
 const plain = cut.toData()
 assert.equal(plain.curves, undefined)
-for (const version of [2, 3, 4]) {
-  const old = BezierSurface.fromData({...structuredClone(plain), version})
-  for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(old.at(p), cut.at(p)) }
-}
+const plainCopy = BezierSurface.fromData(structuredClone(plain))
+for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(plainCopy.at(p), cut.at(p)) }
 // Corners: a certified march ends a chord at each break, so a bend bound
 // that holds on each side only (here 0 on each edge of a square, none across
 // a corner) certifies the curve, with the corners as vertices. (Before, the

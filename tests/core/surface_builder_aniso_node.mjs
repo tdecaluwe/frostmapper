@@ -4,7 +4,7 @@
 // takes fewer evaluations than with splits in both axes only (the default;
 // SurfaceBuilder.ANISOTROPIC forces either, tests only), and stays within
 // the tolerance on a dense sample. A field with no preferred axis splits in
-// both. The format: v3 data round-trips; v2 data (a quadtree) still reads.
+// both. The format: its data round-trips.
 import assert from 'node:assert/strict'
 import {BezierSurface} from '../../core/bezier_surface.js'
 import {SurfaceBuilder} from '../../core/surface_builder.js'
@@ -34,14 +34,12 @@ for (const [name, at] of Object.entries(fields)) {
   assert.ok(max <= tolerance, `${name}: error ${max}`)
   console.log(`${name}: ${s.evaluations} evaluations (both axes: ${iso.stats.evaluations}), splits x/y/xy ${s.splits.slice(1)}, aspect ${s.aspect}, max error ${max.toExponential(2)}`)
 
-  // Data: the current version (v4) round-trips the rectangles; v1 is not read.
+  // Data: the current version (v5) round-trips the rectangles; v1 is not read.
   const data = surface.toData(), copy = BezierSurface.fromData(structuredClone(data))
-  assert.equal(data.version, 4)
+  assert.equal(data.version, 5)
   for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(copy.at(p), surface.at(p)) }
   assert.equal(BezierSurface.fromData({...data, version: 1}), null)
-  // A quadtree's data reads the same as v2 (its format unchanged).
-  const old = iso.toData(), v2 = BezierSurface.fromData({...structuredClone(old), version: 2})
-  for (let i = 0; i < 2000; i++) { const p = [random(), random()]; assert.equal(v2.at(p), iso.at(p)) }
+  // (v2 to v4 data, v5 reads as it did: bezier_surface_storage_node.mjs.)
 }
 
 // Off by default: a field opts in with anisotropic: true.

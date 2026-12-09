@@ -244,6 +244,42 @@ const RECORD = 13
 const PLAIN = 5 * 5 + 4
 // A fan triangle's kind in the output, unclipped (else its piece count: 0 none).
 const WHOLE = 255
+// Storage (format v5, #storageCharge(), #pack()). A leaf whose charge with
+// its vertices' gradients in Float32 would exceed this share of the
+// tolerance has them stored fine (a Float32 pair each, as values always are).
+const FINE_SHARE = 2 ** -6
+// at()'s test that a point is in a stored piece (BezierTriangle.SELECT),
+// and its looser fallback (where no piece holds the point; the extensions'
+// fan triangles too).
+const SELECT = BezierTriangle.SELECT, LOOSE = 1e-6
+// A cubic's gradient control net: per degree-2 index α, the indices of its
+// controls at α + e0, α + e1, α + e2 (BezierTriangle's order).
+const GRAD_NET = [[0, 3, 4], [5, 1, 6], [7, 8, 2], [3, 5, 9], [4, 9, 7], [9, 6, 8]]
+// Its edge controls: [control, from corner, to corner].
+const EDGE_CONTROLS = [[3, 0, 1], [4, 0, 2], [5, 1, 0], [6, 1, 2], [7, 2, 0], [8, 2, 1]]
+const U = 2 ** -53
+// A cubic's controls over a triangle (BezierTriangle's order) by index
+// (i, j, k), and its blossom at barycentric arguments u, v, w (de Casteljau
+// with three arguments): its controls over another triangle are its blossom
+// at that one's corners (i, j, k times each).
+const CUBIC = [[3, 0, 0], [0, 3, 0], [0, 0, 3], [2, 1, 0], [2, 0, 1], [1, 2, 0], [0, 2, 1], [1, 0, 2], [0, 1, 2], [1, 1, 1]]
+const QUADRATIC = [[2, 0, 0], [1, 1, 0], [1, 0, 1], [0, 2, 0], [0, 1, 1], [0, 0, 2]]
+const net = rows => (i, j) => rows.findIndex(r => r[0] === i && r[1] === j)
+const at3 = net(CUBIC), at2 = net(QUADRATIC)
+const UP3 = QUADRATIC.map(([i, j]) => [at3(i + 1, j), at3(i, j + 1), at3(i, j)])
+const UP2 = [[1, 0], [0, 1], [0, 0]].map(([i, j]) => [at2(i + 1, j), at2(i, j + 1), at2(i, j)])
+const blossom = (b, u, v, w) => {
+  const d2 = UP3.map(([p, q, r]) => u[0] * b[p] + u[1] * b[q] + u[2] * b[r])
+  const d1 = UP2.map(([p, q, r]) => v[0] * d2[p] + v[1] * d2[q] + v[2] * d2[r])
+  return w[0] * d1[0] + w[1] * d1[1] + w[2] * d1[2]
+}
+// The controls over triangle Q (barycentrics of its corners in b's triangle).
+const reexpress = (b, Q) => CUBIC.map(([i, j, k]) => {
+  const args = [...Array(i).fill(Q[0]), ...Array(j).fill(Q[1]), ...Array(k).fill(Q[2])]
+  return blossom(b, args[0], args[1], args[2])
+})
+// x as stored: a Float32, or (fine) a Float32 pair (their sum, exact).
+const stored = (x, fine) => { const hi = Math.fround(x); return fine ? hi + Math.fround(x - hi) : hi }
 // Per-node flags: unresolved; to be written again; noise-limited (unresolved
 // too); decided again once for a neighbour's noise (see build()).
 const UNRESOLVED = 1, STALE = 2, NOISY = 4, AGAIN = 8
@@ -442,9 +478,14 @@ export class SurfaceBuilder {
   boxes = new Map()
   // #surelyFails()'s share per K·L⁵, per layout, sides and weights.
   owns = new Map()
-  // The output pool: a record per kept leaf (see #output()).
-  pool = growable(Float32Array, 2 ** 31)
+  // The output pool: a record per kept leaf (see #output()), Float64: the
+  // data as certified, rounded only when packed.
+  pool = growable(Float64Array, 2 ** 31)
   poolLength = 0
+  // The stored values' offset (#storageCharge(): set at the first leaf with
+  // data), and per vertex slot whether its data is stored fine.
+  offset = null
+  fineSlots = growable(Uint8Array, 2 ** 28)
 
   /**
    * @param field at(point) → number | null (may throw), extent, periodicX,
@@ -1898,8 +1939,9 @@ export class SurfaceBuilder {
   // leaf's own data points, or seen at the parent's; its boundary from the
   // parent's chords and its own.
   decide(node, x, y, w, h, depth, parentNode) {
-    if (!this.smooth) return this.#decide(node, x, y, w, h, depth, parentNode)
-    try { return this.#decide(node, x, y, w, h, depth, parentNode) } finally { this.tolerance = this.tau; this.leafSmooth = false }
+    // (#decide() lowers both by the leaf's storage charge.)
+    const tau = this.tau, tolerance = this.tolerance
+    try { return this.#decide(node, x, y, w, h, depth, parentNode) } finally { this.tau = tau; this.tolerance = tolerance; this.leafSmooth = false }
   }
 
   #decide(node, x, y, w, h, depth, parentNode) {
@@ -1946,6 +1988,15 @@ export class SurfaceBuilder {
     const curveLeaf = segs.length > 0 && !own.chords.some(c => c.jump) && !parent.chords.some(c => c.jump)
     if (segs.length && !curveLeaf) this.stats.curveJumpLeaves++
     const extension = curveLeaf ? this.#extensions(own, segs, ruler, x, y, w, h) : null
+    // What is stored is certified: the tolerance less the storage charge ρ
+    // (#storageCharge(): the packed surface's distance from the one tested
+    // here, and at()'s own rounding), for every test below.
+    const charge = this.#storageCharge(own, x, y, w, h, curveLeaf, extension?.ext)
+    own.fine = charge.fine
+    // (stats.storageCharge: the largest, as a share of the tolerance.)
+    this.stats.storageCharge = Math.max(this.stats.storageCharge ?? 0, charge.rho / this.tau)
+    this.tau -= charge.rho
+    this.tolerance -= charge.rho
     // How far its cuts stray from the parent's chords: grid units, ruler units.
     let stray = 0, strayUnits = 0
     for (const chord of own.chords) for (const c of [chord.p, chord.q]) {
@@ -3022,14 +3073,155 @@ export class SurfaceBuilder {
     if (this.periodicX && x === 0) walk(0, -N, 0, N, N)
   }
 
+  // A leaf's storage charge ρ: a bound on |at() − the surface certified|
+  // over the leaf, at() reading the data as #pack() stores it; and whether
+  // its vertices' data is stored fine (where Float32 would charge more than
+  // FINE_SHARE of the tolerance; a vertex fine for one leaf is for all).
+  // Values are stored relative to the offset (the first value seen) as
+  // Float32 pairs; a vertex's gradient as a Float32 each (a pair, fine), an
+  // off-grid point's as pairs, its position relative to the leaf as a
+  // Float32, a centre as a Float32 residual from the prediction
+  // BezierTriangle.storedPrediction() makes from the data as read. Per
+  // piece (ρ: the leaf's largest):
+  // - its controls: the stored piece's less the certified ones, bounded per
+  //   channel (a vertex's data may yet be stored fine: its error only
+  //   falls). Bernstein bases are ≥ 0 and sum to 1, so their largest
+  //   difference Δ bounds the values' (s³·Δ where at() reads the piece
+  //   beyond it, s ≥ Σ|λ| there: rounding, SELECT; an extension's fan
+  //   triangle);
+  // - its geometry: an off-grid corner read moves by δ; the stored piece
+  //   over its triangle is the certified one over the affine image, each
+  //   point moved by s·δ at most: s³·G·δ, G the certified piece's gradient
+  //   bound (its gradient's control net);
+  // - at()'s rounding: its point and barycentrics (backward stable: moved
+  //   2^-50 of N and of the leaf), its sums, the offset (generously).
+  // Beyond its pieces by up to LOOSE (no piece holding the point: past a
+  // cut), at() extrapolates, as before: not part of the surface certified.
+  #storageCharge({triangles, patches}, x, y, w, h, curve, ext = null) {
+    const vd = this.sampler.vd, fineSlots = this.fineSlots
+    let g = this.offset
+    if (g === null) {
+      for (const {c} of patches) if (finite(c[0])) { g = c[0]; break }
+      if (g === null) return {rho: 0, fine: false}
+      this.offset = g
+    }
+    const F = new Float64Array(9), E = new Float64Array(9), sx = [0, 0, 0], sy = [0, 0, 0], diameter = Math.hypot(w, h)
+    // A curve leaf's chord pieces (two off-grid corners) are read beyond
+    // them, over their fan triangle: their vertices are stored fine (so
+    // their stored polynomial is final here).
+    const offGridOf = (T, D, piece) => piece.P.reduce((n, p, i) => { const k = T.indexOf(p); return n + (k >= 0 && piece.D[i] === D[k] ? 0 : 1) }, 0)
+    const extending = curve && triangles.some(({T, D, pieces}) => pieces.some(piece => offGridOf(T, D, piece) === 2))
+    // (A chord piece's slab triangles, by its index.)
+    const slabs = ext ? new Map(ext.map(e => [e.k, e.tris])) : null
+    const charge = fine => {
+      let rho = 0, n = 0
+      for (const {T, D, pieces} of triangles) for (const piece of pieces) {
+        const c = patches[n++].c, P = piece.P
+        let ok = true
+        for (let k = 0; k < 10; k++) if (!finite(c[k])) ok = false
+        if (!ok) continue
+        // Its corners: as read (positions, data) and their errors.
+        let delta = 0, offGrid = 0
+        for (let i = 0; i < 3; i++) {
+          const k = T.indexOf(P[i]), d = piece.D[i], vertex = k >= 0 && d === D[k]
+          const rx = (P[i][0] - x) / w, ry = (P[i][1] - y) / h
+          sx[i] = vertex ? rx : Math.fround(rx); sy[i] = vertex ? ry : Math.fround(ry)
+          if (!vertex) offGrid++, delta = Math.max(delta, Math.hypot((sx[i] - rx) * w, (sy[i] - ry) * h))
+          const f = d[0] - g, fn = !vertex || fine || extending || d.buffer === vd.buffer && fineSlots[d.byteOffset / 24] === 1
+          F[3 * i] = stored(f, true); F[3 * i + 1] = stored(d[1], fn); F[3 * i + 2] = stored(d[2], fn)
+          E[3 * i] = Math.abs(F[3 * i] - f) + U * (Math.abs(f) + Math.abs(d[0]))
+          E[3 * i + 1] = Math.abs(F[3 * i + 1] - d[1]); E[3 * i + 2] = Math.abs(F[3 * i + 2] - d[2])
+        }
+        // Its controls' differences (the edges: value, gradient, edge vector
+        // as read; the rounding of the certified controls), then its centre's.
+        let delta9 = Math.max(E[0], E[3], E[6]), M = 0
+        for (const [k, i, j] of EDGE_CONTROLS) {
+          const ex = P[j][0] - P[i][0], ey = P[j][1] - P[i][1], sex = (sx[j] - sx[i]) * w, sey = (sy[j] - sy[i]) * h
+          const ax = Math.abs(piece.D[i][1]), ay = Math.abs(piece.D[i][2])
+          const e = E[3 * i] + (E[3 * i + 1] * Math.abs(sex) + ax * Math.abs(sex - ex) + E[3 * i + 2] * Math.abs(sey) + ay * Math.abs(sey - ey)) / 3
+            + 4 * U * (Math.abs(c[k]) + ax * Math.abs(ex) + ay * Math.abs(ey))
+          if (e > delta9) delta9 = e
+          M = Math.max(M, Math.abs(c[k] - g) + ax * Math.abs(ex) + ay * Math.abs(ey))
+        }
+        const pred = BezierTriangle.storedPrediction(F, 0, F, 3, F, 6, (sx[1] - sx[0]) * w, (sy[1] - sy[0]) * h, (sx[2] - sx[0]) * w, (sy[2] - sy[0]) * h, (sx[2] - sx[1]) * w, (sy[2] - sy[1]) * h)
+        // (Its residual rounded to Float32: half an ulp, 2^-24 of it, 2^-150
+        // below the normal range; its prediction moved by 2·Δ at most, now
+        // and as finally stored: 4·Δ.)
+        const c9 = c[9] - g, d9 = 2 ** -24 * (Math.abs(c9 - pred) + 4 * delta9) * (1 + 2 ** -20) + 2 ** -149 + 4 * U * (Math.abs(c[9]) + Math.abs(pred))
+        const Delta = Math.max(delta9, d9)
+        for (let k = 0; k < 10; k++) M = Math.max(M, Math.abs(c[k] - g))
+        // Its gradient bound: the control net of ∂x, ∂y over its triangle.
+        const x0 = P[0][0], y0 = P[0][1], x1 = P[1][0], y1 = P[1][1], x2 = P[2][0], y2 = P[2][1]
+        const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if (!(det !== 0 && finite(det))) continue
+        const a1 = (y2 - y0) / det, a2 = -(y1 - y0) / det, b1 = -(x2 - x0) / det, b2 = (x1 - x0) / det
+        let gx = 0, gy = 0
+        for (const [i0, i1, i2] of GRAD_NET) {
+          const d1 = c[i1] - c[i0], d2 = c[i2] - c[i0]
+          gx = Math.max(gx, Math.abs(3 * (a1 * d1 + a2 * d2))); gy = Math.max(gy, Math.abs(3 * (b1 * d1 + b2 * d2)))
+        }
+        const G = Math.hypot(gx, gy) * (1 + 2 ** -40)
+        // Over its triangle (at() reads it up to SELECT beyond: Σ|λ| ≤ s).
+        const s = 1 + 4 * SELECT, s3 = s * s * s
+        let r = s3 * (Delta + G * delta) + 2 ** -40 * (M * s3 + 2 * s * s * G * diameter)
+        // A chord piece, read beyond its chord over the slab its certified
+        // bound covers (#extensions(): triangles): the stored polynomial
+        // and the certified one, each re-expressed over each triangle (its
+        // corners' barycentrics in each piece's triangle, as read and as
+        // certified), compared there control by control: at the same
+        // points, so no geometry term.
+        for (const tri of slabs?.get(n - 1) ?? []) {
+          const sex = (sx[1] - sx[0]) * w, sey = (sy[1] - sy[0]) * h, sfx = (sx[2] - sx[0]) * w, sfy = (sy[2] - sy[0]) * h, sgx = (sx[2] - sx[1]) * w, sgy = (sy[2] - sy[1]) * h
+          const b = [F[0], F[3], F[6], F[0] + (F[1] * sex + F[2] * sey) / 3, F[0] + (F[1] * sfx + F[2] * sfy) / 3, F[3] - (F[4] * sex + F[5] * sey) / 3,
+            F[3] + (F[4] * sgx + F[5] * sgy) / 3, F[6] - (F[7] * sfx + F[8] * sfy) / 3, F[6] - (F[7] * sgx + F[8] * sgy) / 3, 0]
+          b[9] = pred + Math.fround(c9 - pred)
+          const own = c.map(v => v - g), stored = [], exact = []
+          let t = 1
+          for (const q of tri) {
+            stored.push(BezierTriangle.barycentric(x + sx[0] * w, y + sy[0] * h, x + sx[1] * w, y + sy[1] * h, x + sx[2] * w, y + sy[2] * h, q[0], q[1]))
+            exact.push(BezierTriangle.barycentric(x0, y0, x1, y1, x2, y2, q[0], q[1]))
+          }
+          for (const l of [...stored, ...exact]) t = Math.max(t, (Math.abs(l[0]) + Math.abs(l[1]) + Math.abs(l[2])) * (1 + 8 * LOOSE))
+          const B = reexpress(b, stored), C = reexpress(own, exact), t3 = t * t * t
+          let diff = 0
+          for (let k = 0; k < 10; k++) diff = Math.max(diff, Math.abs(B[k] - C[k]))
+          // (The re-expression's rounding: 16 roundings of terms up to t³·M;
+          // at()'s, as over the piece, Σ|λ| ≤ t.)
+          r = Math.max(r, diff + 16 * U * t3 * M + 2 ** -40 * (M * t3 + 2 * t * t * G * diameter))
+        }
+        r = (r + 2 ** -50 * G * this.N + 2 ** -52 * Math.abs(g)) * (1 + 2 ** -30)
+        if (!(r <= rho)) rho = r
+      }
+      // (Data Float32 cannot hold: no leaf passes.)
+      return rho === rho ? rho : Infinity
+    }
+    const rho = charge(false)
+    return rho > FINE_SHARE * this.tau || extending ? {rho: charge(true), fine: true} : {rho, fine: false}
+  }
+
   // A kept leaf's surface as a record in the output pool (in its old place
-  // when it fits), Float32 throughout: its fan's length, its piece count,
-  // its off-grid point count; per fan triangle its kind (WHOLE, else its
-  // piece count); per piece of a clipped triangle its corners (0…2:
-  // the triangle's, its vertex data; 3 + i: off-grid point i); per piece
-  // its centre control; per off-grid point its position relative to the
-  // leaf (in leaf sizes, as BezierSurface reads it) and data [f, ∂x, ∂y].
-  #output(node, x, y, w, h, {triangles, patches}) {
+  // when it fits), Float64 throughout (as certified: #pack() rounds it): its
+  // fan's length, its piece count, its off-grid point count; per fan
+  // triangle its kind (WHOLE, else its piece count); per piece of a clipped
+  // triangle its corners (0…2: the triangle's, its vertex data; 3 + i:
+  // off-grid point i); per piece its centre control; per off-grid point its
+  // position relative to the leaf (in leaf sizes, as BezierSurface reads
+  // it) and data [f, ∂x, ∂y].
+  #output(node, x, y, w, h, own) {
+    const {triangles, patches} = own
+    // Its vertices stored fine, as its charge assumed (as decided; else,
+    // written again from new data, its charge now).
+    const fine = own.fine ?? (patches.length > 0 && this.#storageCharge(own, x, y, w, h, !!(this.flags[node] & CURVE_LEAF)).fine)
+    if (fine) {
+      const vd = this.sampler.vd
+      for (const {T, D, pieces} of triangles) for (const {P, D: PD} of pieces) for (let i = 0; i < 3; i++) {
+        const k = T.indexOf(P[i])
+        if (k < 0 || PD[i] !== D[k] || PD[i].buffer !== vd.buffer) continue
+        const slot = PD[i].byteOffset / 24
+        ensure(this.fineSlots, slot + 1)
+        this.fineSlots[slot] = 1
+      }
+    }
     const record = [triangles.length, patches.length, 0], refs = [], off = []
     // (Off-grid points, matched as their strings were: by SameValueZero.)
     const same = (a, b) => a === b || a !== a && b !== b
@@ -3065,29 +3257,53 @@ export class SurfaceBuilder {
     this.outCount[node] = n
   }
 
-  // The surface's data (BezierSurface's, which see): the tree; the leaves'
-  // records in leaf order, their vertices' data once per grid point.
+  // The surface's data (BezierSurface's, which see; format v5): the tree;
+  // the leaves' records in leaf order, their vertices' data once per grid
+  // point. As #storageCharge() charged it: values relative to the offset,
+  // as Float32 pairs (the value, the remainder: their sum exact); a
+  // vertex's gradient in Float32, plus, where it is fine, the remainders
+  // (in fineData; a bit per vertex in `fine`); an off-grid point's position
+  // relative to the leaf in Float32, its data as Float32 pairs; a centre as
+  // a Float32 residual from its prediction from the data as read.
   #pack() {
-    const mesh = this.mesh, flags = this.flags, pool = this.pool, sampler = this.sampler, vd = sampler.vd
+    const mesh = this.mesh, flags = this.flags, pool = this.pool, sampler = this.sampler, vd = sampler.vd, g = this.offset ?? 0
     const kinds = growable(Uint8Array, 2 ** 32), refs = growable(Uint16Array, 2 ** 31), points = growable(Float32Array, 2 ** 31)
     const centres = growable(Float32Array, 2 ** 31), vertices = growable(Float32Array, 2 ** 31), slots = sampler.vertices
-    let nk = 0, nr = 0, np = 0, nc = 0, nv = 0, leaf = 0
+    // The vertices' data as read (at()'s), their fine bits and remainders.
+    const read = growable(Float64Array, 2 ** 31), fine = growable(Uint8Array, 2 ** 28), fineData = growable(Float32Array, 2 ** 31)
+    let nk = 0, nr = 0, np = 0, nc = 0, nv = 0, nf = 0, leaf = 0
     // With a domain: per leaf (a bit, in leaf order) whether it is clipped at the query.
     const crossed = this.domainParts ? growable(Uint8Array, 2 ** 28) : null
     // With supplied curves: per leaf (a bit, in leaf order) whether they clip it.
     const curveBits = this.curves ? growable(Uint8Array, 2 ** 28) : null
     let curveIndex = 0
+    // A grid point's vertex index (numbered at first use, as BezierSurface
+    // does).
     const vertex = p => {
       const k = sampler.key(p[0], p[1])
       // The sampler's slot table marks a vertex packed (−1 − its index):
       // nothing reads it after.
       const v = slots.get(k)
-      if (v < 0) return
+      if (v < 0) return -1 - v
       slots.set(k, 0, -1 - nv)
-      ensure(vertices, 3 * nv + 3)
-      vertices[3 * nv] = vd[3 * v]; vertices[3 * nv + 1] = vd[3 * v + 1]; vertices[3 * nv + 2] = vd[3 * v + 2]
-      nv++
+      ensure(vertices, 4 * nv + 4); ensure(read, 3 * nv + 3)
+      const isFine = this.fineSlots.length > v && this.fineSlots[v] === 1
+      if (isFine) { ensure(fine, (nv >> 3) + 1); fine[nv >> 3] |= 1 << (nv & 7); ensure(fineData, nf + 2) }
+      const f = vd[3 * v] - g, hi = Math.fround(f), lo = Math.fround(f - hi)
+      vertices[4 * nv] = hi; vertices[4 * nv + 1] = lo
+      read[3 * nv] = hi + lo
+      for (let j = 1; j < 3; j++) {
+        const x = vd[3 * v + j], hi = Math.fround(x)
+        vertices[4 * nv + 1 + j] = hi
+        read[3 * nv + j] = hi
+        if (isFine) { const lo = Math.fround(x - hi); fineData[nf++] = lo; read[3 * nv + j] = hi + lo }
+      }
+      return nv++
     }
+    // Per piece in the leaf: its corners' positions (relative, as read) and
+    // data (arrays and offsets, as at() reads them).
+    const pos = [], src = []
+    let pointData = new Float64Array(0)
     mesh.walk((node, x, y, w, h) => {
       if (!mesh.isLeaf(node)) return true
       const fan = this.fan(x, y, w, h)
@@ -3108,35 +3324,64 @@ export class SurfaceBuilder {
       }
       o += 3
       ensure(kinds, nk + length)
+      // Its off-grid points (after its refs and centres in the record).
       let r = o + length
+      for (let i = 0; i < length; i++) if (pool[o + i] !== WHOLE) r += 3 * pool[o + i]
+      const centreAt = r, pointAt = r + pieces
+      if (pointData.length < 3 * offCount) pointData = new Float64Array(3 * offCount)
+      ensure(points, np + 8 * offCount)
+      for (let i = 0; i < offCount; i++) {
+        const q = pointAt + 5 * i
+        points[np++] = pool[q]; points[np++] = pool[q + 1]
+        for (let j = 0; j < 3; j++) {
+          const x = j ? pool[q + 2 + j] : pool[q + 2] - g, hi = Math.fround(x), lo = Math.fround(x - hi)
+          points[np++] = hi; points[np++] = lo
+          pointData[3 * i + j] = hi + lo
+        }
+      }
+      pos.length = src.length = 0
+      r = o + length
       for (const T of fan) {
         const kind = pool[o++]
         kinds[nk++] = kind
-        if (kind === WHOLE) { for (const p of T) vertex(p); continue }
+        if (kind === WHOLE) {
+          for (const p of T) pos.push((p[0] - x) / w, (p[1] - y) / h), src.push(read, 3 * vertex(p))
+          continue
+        }
         ensure(refs, nr + 3 * kind)
         for (let i = 0; i < 3 * kind; i++) {
           const ref = pool[r++]
           refs[nr++] = ref
-          if (ref < 3) vertex(T[ref])
+          if (ref < 3) pos.push((T[ref][0] - x) / w, (T[ref][1] - y) / h), src.push(read, 3 * vertex(T[ref]))
+          else {
+            const q = pointAt + 5 * (ref - 3)
+            pos.push(Math.fround(pool[q]), Math.fround(pool[q + 1])), src.push(pointData, 3 * (ref - 3))
+          }
         }
       }
       ensure(centres, nc + pieces)
-      if (flags[node] & UNRESOLVED) centres.fill(NaN, nc, nc += pieces)
-      else for (let i = 0; i < pieces; i++) centres[nc++] = pool[r++]
-      if (flags[node] & UNRESOLVED) r += pieces
-      ensure(points, np + 5 * offCount)
-      for (let i = 0; i < 5 * offCount; i++) points[np++] = pool[r++]
+      for (let i = 0; i < pieces; i++) {
+        const c = pool[centreAt + i]
+        if (flags[node] & UNRESOLVED || !finite(c)) { centres[nc++] = NaN; continue }
+        const t = 6 * i, x0 = pos[t], y0 = pos[t + 1], x1 = pos[t + 2], y1 = pos[t + 3], x2 = pos[t + 4], y2 = pos[t + 5]
+        const pred = BezierTriangle.storedPrediction(src[t], src[t + 1], src[t + 2], src[t + 3], src[t + 4], src[t + 5], (x1 - x0) * w, (y1 - y0) * h, (x2 - x0) * w, (y2 - y0) * h, (x2 - x1) * w, (y2 - y1) * h)
+        // (Undefined data: the piece's value is NaN, as before, not null.)
+        centres[nc++] = finite(pred) ? Math.fround(c - g - pred) : 0
+      }
       return true
     })
-    release(this.pool)
-    this.pool = null
+    ensure(fine, (nv + 7) >> 3)
+    release(this.pool, this.fineSlots, read)
+    this.pool = this.fineSlots = null
     const fixed = (array, length) => new array.constructor(array.buffer.transferToFixedLength(length * array.BYTES_PER_ELEMENT))
     const stats = this.stats
     stats.patches = nc
+    stats.fineVertices = nf / 2
     return {
       extent: this.extent, periodicX: this.periodicX, visibility: this.field.visibility ?? null, tolerance: this.tolerance, resolution: this.resolution,
-      depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, mesh.nodes),
-      vertices: fixed(vertices, 3 * nv), kinds: fixed(kinds, nk), refs: fixed(refs, nr), points: fixed(points, np), centres: fixed(centres, nc), stats,
+      depth: FLOOR_DEPTH + 3, children: mesh.children.slice(0, mesh.nodes), offset: g,
+      vertices: fixed(vertices, 4 * nv), ...nf ? {fine: fixed(fine, (nv + 7) >> 3), fineData: fixed(fineData, nf)} : {},
+      kinds: fixed(kinds, nk), refs: fixed(refs, nr), points: fixed(points, np), centres: fixed(centres, nc), stats,
       ...crossed ? {crossed: fixed(crossed, (leaf + 7) >> 3), domain: this.field} : {},
       ...curveBits ? {curveLeaves: fixed(curveBits, (curveIndex + 7) >> 3), curves: this.curves.flat()} : {},
     }

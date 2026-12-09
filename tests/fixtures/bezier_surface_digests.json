@@ -1,83 +1,83 @@
 {
  "smooth@0.01": {
   "evaluations": 2313,
-  "at": "d8f06040f3651883"
+  "at": "21ed8c0428c59482"
  },
  "smooth@0.003": {
   "evaluations": 2313,
-  "at": "d8f06040f3651883"
+  "at": "21ed8c0428c59482"
  },
  "bumps@0.01": {
   "evaluations": 6100,
-  "at": "7859173f1fe4928b"
+  "at": "6d09ac6115647237"
  },
  "bumps@0.003": {
   "evaluations": 8924,
-  "at": "2a17e7bbf2d6a9f3"
+  "at": "1833e873e6f435ed"
  },
  "logsing@0.01": {
   "evaluations": 8555,
-  "at": "d6c6ae2664be8701"
+  "at": "b658093049043902"
  },
  "logsing@0.003": {
   "evaluations": 12777,
-  "at": "e267f259e14a3460"
+  "at": "9290f135fe4df1df"
  },
  "gridsing@0.01": {
   "evaluations": 7308,
-  "at": "531e7b7e0e4b6286"
+  "at": "1b694673277c3c13"
  },
  "gridsing@0.003": {
   "evaluations": 9668,
-  "at": "551cb601c21f13cd"
+  "at": "f7d3094a4373ecf6"
  },
  "holes@0.01": {
   "evaluations": 8544,
-  "at": "9dbc91da287d5853"
+  "at": "1e679c3d3f30f0c1"
  },
  "holes@0.003": {
   "evaluations": 8957,
-  "at": "0fc32ec85a3da926"
+  "at": "078bc3f98a542781"
  },
  "throws@0.01": {
   "evaluations": 2602,
-  "at": "f502185da1795c71"
+  "at": "a47507c5b3382ed4"
  },
  "throws@0.003": {
   "evaluations": 2602,
-  "at": "f502185da1795c71"
+  "at": "a47507c5b3382ed4"
  },
  "periodic@0.01": {
   "evaluations": 3520,
-  "at": "76f7bf3a6790d71c"
+  "at": "d6ab66a9475beed4"
  },
  "periodic@0.003": {
   "evaluations": 5568,
-  "at": "76f7bf3a6790d71c"
+  "at": "d6ab66a9475beed4"
  },
  "noisy4@0.01": {
   "evaluations": 2466,
-  "at": "bb24887869fd4af5"
+  "at": "19fd069949ef4f4d"
  },
  "noisy4@0.003": {
   "evaluations": 3282,
-  "at": "4e1fa62b0ec6833d"
+  "at": "235473ce7e5d0831"
  },
  "jump@0.01": {
   "evaluations": 5840,
-  "at": "eea5eafae479045d"
+  "at": "8140e58e032fd290"
  },
  "jump@0.003": {
   "evaluations": 5840,
-  "at": "eea5eafae479045d"
+  "at": "8140e58e032fd290"
  },
  "crack@0.01": {
   "evaluations": 3718,
-  "at": "ff4240f6a295054b"
+  "at": "bc11a974937bdbc0"
  },
  "crack@0.003": {
   "evaluations": 3718,
-  "at": "ff4240f6a295054b"
+  "at": "bc11a974937bdbc0"
  },
  "allnull@0.01": {
   "evaluations": 609,
@@ -89,18 +89,18 @@
  },
  "kink@0.01": {
   "evaluations": 3412,
-  "at": "47a4a70fbf54706c"
+  "at": "5c5fe3c2e64af293"
  },
  "kink@0.003": {
   "evaluations": 12414,
-  "at": "a6489a19edbac753"
+  "at": "9c3cd94422548b41"
  },
  "infinity@0.01": {
   "evaluations": 2550,
-  "at": "34071e273842f408"
+  "at": "827d85664bbc3686"
  },
  "infinity@0.003": {
   "evaluations": 2550,
-  "at": "34071e273842f408"
+  "at": "827d85664bbc3686"
  }
 }
