@@ -1,0 +1,7 @@
+108 classes (c0, c1, c2: 21 each; o1: 45; o2 is o1 turned)
+c0: T at most 0.01200 (proved; the largest sampled bound 0.00940, the target MODEL_T 0.012), fan [0, 0, 0, 2]
+c1: T at most 0.01200 (proved; the largest sampled bound 0.00675, the target MODEL_T 0.012), fan [0, 0, 0, 1]
+c2: T at most 0.01200 (proved; the largest sampled bound 0.00613, the target MODEL_T 0.012), fan [0, 0, 0, 1]
+o1: T at most 0.02800 (proved; the largest sampled bound 0.02502, the target MODEL_T 0.028), fan [0, 0, 2, 1]
+MODEL_T4 ≥ 0.02800
+MODEL_T4 [0.012, 0.012, 0.012, 0.028] holds them

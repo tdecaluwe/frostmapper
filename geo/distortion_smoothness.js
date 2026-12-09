@@ -313,12 +313,13 @@ class Jet {
     }
     return [new Jet(F, this.dim, S), new Jet(F, this.dim, Co)]
   }
-  // The largest a!·b!·|c_ab| over degree 5: a bound on every 5th partial.
-  fifth() {
-    const P = this.parts[N], fact = [1, 1, 2, 6, 24, 120]
+  // The largest a!·b!·|c_ab| over degree n (5, or 4): a bound on every nth
+  // partial.
+  fifth(n = N) {
+    const P = this.parts[n], fact = [1, 1, 2, 6, 24, 120]
     let k = 0
     for (let b = 0; b < P.length; b++) {
-      const a = this.dim === 1 ? N : N - b, f = fact[a] * fact[this.dim === 1 ? 0 : b]
+      const a = this.dim === 1 ? n : n - b, f = fact[a] * fact[this.dim === 1 ? 0 : b]
       k = Math.max(k, upl(mag(P[b]) * f))
     }
     return k
@@ -539,6 +540,49 @@ const compose = (f, t) => {
   return new Jet(R, t.dim, parts)
 }
 
+// The degree-`upTo` part of log J for a one-variable complex jet J,
+// with the same interval operations as Jet.log, in the same order, on [re lo, re hi, im lo, im hi]
+// arrays (one allocation per operation, none per interval). A part that is the shared zero
+// (CZERO) anywhere: Jet.log itself, whose zero-skipping this does not replicate.
+const fimR = (a0, a1, b0, b1, out, o) => {
+  const p = a0 * b0, q = a0 * b1, r = a1 * b0, s = a1 * b1
+  const lo = Math.min(p, q, r, s), hi = Math.max(p, q, r, s)
+  if (!(lo <= hi)) fail()
+  out[o] = dn(lo); out[o + 1] = up(hi)
+}
+const FT = new Float64Array(8)
+// cmul(a, b): re = is(im(a.re, b.re), im(a.im, b.im)), im = ia(im(a.re, b.im), im(a.im, b.re))
+const fcmul = (a, b) => {
+  fimR(a[0], a[1], b[0], b[1], FT, 0); fimR(a[2], a[3], b[2], b[3], FT, 2)
+  fimR(a[0], a[1], b[2], b[3], FT, 4); fimR(a[2], a[3], b[0], b[1], FT, 6)
+  return [dn(FT[0] - FT[3]), up(FT[1] - FT[2]), dn(FT[4] + FT[6]), up(FT[5] + FT[7])]
+}
+// creal(a, r): cx(im(a.re, r), im(a.im, r))
+const fcreal = (a, r0, r1) => { const o = [0, 0, 0, 0]; fimR(a[0], a[1], r0, r1, o, 0); fimR(a[2], a[3], r0, r1, o, 2); return o }
+const fcadd = (a, b) => [dn(a[0] + b[0]), up(a[1] + b[1]), dn(a[2] + b[2]), up(a[3] + b[3])]
+const fcsub = (a, b) => [dn(a[0] - b[1]), up(a[1] - b[0]), dn(a[2] - b[3]), up(a[3] - b[2])]
+const flat = z => [z.re[0], z.re[1], z.im[0], z.im[1]]
+const logPart = (J, upTo) => {
+  const P = J.parts
+  if (J.F !== C || J.dim !== 1) return J.log(null, upTo).parts[upTo][0]
+  for (let k = 0; k <= upTo; k++) if (P[k][0] === CZERO) return J.log(null, upTo).parts[upTo][0]
+  const u = []
+  for (let k = 0; k <= upTo; k++) u.push(flat(P[k][0]))
+  const iv = flat(crec(P[0][0])), L = [null]
+  for (let k = 1; k <= upTo; k++) {
+    let s = null
+    for (let j = 1; j < k; j++) {
+      const t = fcreal(fcmul(L[j], u[k - j]), j, j)
+      s = s === null ? t : fcadd(s, t)
+    }
+    let d = u[k]
+    if (s !== null) { const r = 1 / k; d = fcsub(u[k], fcreal(s, dn(r), up(r))) }
+    L.push(fcmul(d, iv))
+  }
+  const z = L[upTo]
+  return cx([z[0], z[1]], [z[2], z[3]])
+}
+
 // ------------------------------------------------------- theta functions
 // θ1..θ4 of nome q = e^{−π} (Jacobi's lemniscatic case, k = 1/√2):
 // θ1 = 2Σ(−1)ⁿq^((n+½)²) sin((2n+1)z), θ2 = 2Σq^((n+½)²) cos((2n+1)z),
@@ -559,20 +603,34 @@ const thetaCoefficients = (() => {
   return out
 })()
 const thetaJet = (j, Z, trig = new Map()) => {
-  const parts = [[j >= 3 ? CONE : CZERO]]
-  for (let k = 1; k <= N; k++) parts.push([CZERO])
+  // The same interval operations, in the same order, as the Interval/Complex form, on plain
+  // numbers: no object per term. acc holds, per k, re lo, hi, im lo, hi.
+  const acc = new Float64Array(4 * (N + 1))
+  if (j >= 3) acc[0] = 1, acc[1] = 1
   const terms = thetaCoefficients[j]
   for (let t = 0; t < TERMS; t++) {
     const {m, ck} = terms[t]
     // (cos, sin of mZ: shared by θ1 and θ2, and by θ3 and θ4)
     let cs = trig.get(m)
     if (!cs) { const W = creal(Z, exact(m)); trig.set(m, cs = [ccos(W), csin(W)]) }
-    const [cw, sw] = cs
+    const cw = cs[0], sw = cs[1]
     // the k-th derivative of sin or cos at W: a rotation of (sin, cos)
-    const d = j === 1 ? [sw, cw, cneg(sw), cneg(cw)] : [cw, cneg(sw), cneg(cw), sw]
     for (let k = 0; k <= N; k++) {
-      const term = creal(d[k % 4], ck[k])
-      parts[k][0] = cadd(parts[k][0], term)
+      const r = k % 4
+      let D, neg
+      if (j === 1) D = r % 2 === 0 ? sw : cw, neg = r >= 2
+      else D = r % 2 === 0 ? cw : sw, neg = r === 1 || r === 2
+      const a0 = neg ? -D.re[1] : D.re[0], a1 = neg ? -D.re[0] : D.re[1], b0 = neg ? -D.im[1] : D.im[0], b1 = neg ? -D.im[0] : D.im[1]
+      const c = ck[k], c0 = c[0], c1 = c[1]
+      let p = a0 * c0, q = a0 * c1, u = a1 * c0, v = a1 * c1
+      let lo = Math.min(p, q, u, v), hi = Math.max(p, q, u, v)
+      if (!(lo <= hi)) fail()
+      const r0 = dn(lo), r1 = up(hi)
+      p = b0 * c0, q = b0 * c1, u = b1 * c0, v = b1 * c1
+      lo = Math.min(p, q, u, v), hi = Math.max(p, q, u, v)
+      if (!(lo <= hi)) fail()
+      const i0 = dn(lo), i1 = up(hi), o = 4 * k
+      acc[o] = dn(acc[o] + r0); acc[o + 1] = up(acc[o + 1] + r1); acc[o + 2] = dn(acc[o + 2] + i0); acc[o + 3] = up(acc[o + 3] + i1)
     }
   }
   // Tail: n ≥ TERMS, each coefficient's term ≤ |c|·m⁵·cosh(m·B).
@@ -585,7 +643,8 @@ const thetaJet = (j, Z, trig = new Map()) => {
     if (t === terms.length - 1) fail()
   }
   if (!Number.isFinite(tail)) fail()
-  for (let k = 0; k <= N; k++) { const z = parts[k][0]; parts[k][0] = cx(ia(z.re, [-tail, tail]), ia(z.im, [-tail, tail])) }
+  const parts = []
+  for (let k = 0; k <= N; k++) { const o = 4 * k; parts.push([cx([dn(acc[o] + -tail), up(acc[o + 1] + tail)], [dn(acc[o + 2] + -tail), up(acc[o + 3] + tail)])]) }
   return new Jet(C, 1, parts)
 }
 const theta0 = j => thetaJet(j, cx(ZERO)).parts[0][0].re
@@ -595,8 +654,8 @@ const EMIPI4 = cx(isqrt(half(ONE)), ineg(isqrt(half(ONE)))) // e^{−iπ/4}
 // ------------------------------------------------------------------ models
 // Each model bounds K over a cell [x0, y0, x1, y1] (plane coordinates),
 // throwing UNBOUNDED where it cannot.
-function latitudeModel(plane, terms, sLimit) {
-  const p = latitudePlanes[plane], parts = split(terms), divisor = im(LN2, exact(dn(dn(dn(p.scale ** 5)))))
+function latitudeModel(plane, terms, sLimit, order) {
+  const p = latitudePlanes[plane], parts = split(terms), divisor = im(LN2, exact(dn(dn(dn(p.scale ** order)))))
   return {
     yOnly: p.yOnly,
     cell(box) {
@@ -604,7 +663,9 @@ function latitudeModel(plane, terms, sLimit) {
       const {s, f} = p.h(Jet.variable(1, t0, 0), parts)
       const s0 = s.parts[0][0]
       if (sLimit && !(s0[0] >= -sLimit && s0[1] <= sLimit)) fail()
-      return id(exact((p.yOnly ? f : compose(f, t)).fifth()), divisor)[1]
+      // (compose() keeps degree 5 only: order 4 on the 1-D planes alone.)
+      if (order !== N && !p.yOnly) fail()
+      return id(exact((p.yOnly ? f : compose(f, t)).fifth(order)), divisor)[1]
     },
   }
 }
@@ -612,8 +673,9 @@ function latitudeModel(plane, terms, sLimit) {
 // A Mercator plane against a Peirce projection: f·ln2 = Re G + linear, G =
 // ½·Σ_k log(e^{iz/a} − r_k) (r_k = M⁻¹(e^{iπ(2k+1)/4}), the singular
 // points), so ∂⁵f is within |G⁽⁵⁾|/ln2 = ½·a⁻⁵·Σ_k |q_k·A4(q_k)|/|1 − q_k|⁵
-// /ln2, q_k = e^{iz/a}/r_k, A4(q) = 1 + 11q + 11q² + q³ (Eulerian).
-function mercatorPeirceModel(P) {
+// /ln2, q_k = e^{iz/a}/r_k, A4(q) = 1 + 11q + 11q² + q³ (Eulerian); ∂⁴f
+// (order 4) likewise with a⁻⁴, A3(q) = 1 + 4q + q² and |1 − q_k|⁴.
+function mercatorPeirceModel(P, order) {
   const roots = [1, 3, 5, 7].map(k => {
     const eta = cexpi(im(PI, exact(k / 4)))
     const r = cdiv(csub(cmul(P.de, eta), P.be), csub(P.al, cmul(P.ga, eta)))
@@ -625,7 +687,7 @@ function mercatorPeirceModel(P) {
     if (!(rr[0] > 0) || hi - lo > 1e-6) throw Error('Peirce singular points not located')
     return {r: rr, arg: [dnl(lo) - 1e-15, upl(hi) + 1e-15]}
   })
-  const K0 = up(id(half(ONE), im(LN2, exact(A ** 5)))[1])
+  const K0 = up(id(half(ONE), im(LN2, exact(A ** order)))[1])
   // The least |1 − ρe^{it}| over ρ ∈ [r0, r1], t ∈ [t0, t1].
   const nearest = (r0, r1, t0, t1) => {
     if (t1 - t0 >= TAU - 1e-9) return r0 <= 1 && r1 >= 1 ? 0 : dn(Math.min(Math.abs(1 - r0), Math.abs(1 - r1)))
@@ -644,10 +706,10 @@ function mercatorPeirceModel(P) {
       let sum = 0
       for (const {r, arg} of roots) {
         const rho = [dn(e[0] / r[1]), up(e[1] / r[0])], t = is(X, arg)
-        const m = rho[1], a4 = upl(m * (1 + 11 * m + 11 * m * m + m * m * m))
+        const m = rho[1], a4 = order === N ? upl(m * (1 + 11 * m + 11 * m * m + m * m * m)) : upl(m * (1 + 4 * m + m * m))
         const d = nearest(rho[0], rho[1], t[0], t[1])
         if (!(d > 0)) fail()
-        sum = up(sum + upl(a4 / dnl(d ** 5)))
+        sum = up(sum + upl(a4 / dnl(d ** order)))
       }
       return upl(K0 * sum)
     },
@@ -658,18 +720,22 @@ function mercatorPeirceModel(P) {
 // and D = αθ4 − γ̃θ2 (ζ = N/D, δ̃ = δ·e^{−iπ/4}·c0, γ̃ likewise),
 //   f·ln2 = ±[(c − 1)/2·Re log(ND) + Re log(θ1θ3) − (c + 1)/2·log Σ + R(s)]
 // + const, Σ = |N|² + |D|², s = (|D|² − |N|²)/Σ. The harmonic part through
-// complex jets (|∂⁵ Re G| ≤ |G⁽⁵⁾|), the rest through real jets.
-function thetaModel(P, L, zetaLimit) {
+// complex jets (|∂⁵ Re G| ≤ |G⁽⁵⁾|), the rest through real jets; order 4
+// likewise from the jets' degree-4 parts. cell(box, true) on a point box:
+// a lower bound of what cell() gives on any box holding the point (its
+// harmonic part's least magnitude there, rounded down; the rest, ≥ 0,
+// dropped).
+function thetaModel(P, L, zetaLimit, order) {
   const k2 = id(PI, iscale(KE, 2)) // π/(2K)
   const kappa = im(k2, id(isqrt(half(ONE)), exact(A))) // |dz/dw|
   const unit = P.sigma > 0 ? EMIPI4 : cneg(EMIPI4) // dz/dw / |dz/dw|
-  const kappa5 = upl(kappa[1] ** 5)
+  const kappa5 = upl(kappa[1] ** order)
   const dt = cmul(P.de, creal(EMIPI4, C0)), gt = cmul(P.ga, creal(EMIPI4, C0))
   const plain = czero(P.be) && czero(P.ga)
   const hw = (L.c - 1) / 2, nonHarmonic = !(L.c === -1 && L.terms.length === 0)
   const lin = (a, J1, b, J2) => J1.scale(a).add(J2.scale(b))
-  // The 5th coefficient of log J (J a complex jet).
-  const log5 = J => J.log().parts[N][0]
+  // The order's coefficient of log J (J a complex jet).
+  const log5 = J => logPart(J, order)
   const toReal = (J, rot) => { // (Re, Im) of J(z0 + κ'·t), t = x + iy, as real jets
     const re = [], imag = []
     let r = CONE
@@ -688,7 +754,8 @@ function thetaModel(P, L, zetaLimit) {
   }
   return {
     yOnly: false,
-    cell([x0, y0, x1, y1]) {
+    lower: true,
+    cell([x0, y0, x1, y1], lower = false) {
       // z = (π/2K)·(K + (1 − i)(u + K)/2), u = σ·w/a + u0
       const w = cx([dn(dn(P.sigma > 0 ? x0 : -x1) / A), up(up(P.sigma > 0 ? x1 : -x0) / A)], [dn(dn(P.sigma > 0 ? y0 : -y1) / A), up(up(P.sigma > 0 ? y1 : -y0) / A)])
       const u = cadd(w, P.u0), t = cadd(u, cx(KE))
@@ -712,13 +779,14 @@ function thetaModel(P, L, zetaLimit) {
       }
       let G = cadd(log5(t1), log5(t3))
       if (hw !== 0) G = cadd(G, creal(cadd(log5(Nj), log5(Dj)), exact(hw)))
-      let k = upl(upl(120 * cabsHi(G)) * kappa5)
+      if (lower) return Math.max(0, id(exact(Math.max(0, dnl(dnl(FACT[order] * cabsLo(G)) * kappa5))), LN2)[0])
+      let k = upl(upl(FACT[order] * cabsHi(G)) * kappa5)
       if (nonHarmonic) {
         const [nr, ni] = toReal(plain ? Nj.scale(cx(C0)) : Nj, unit), [dr, di] = toReal(Dj, unit)
         const n2 = nr.mul(nr).add(ni.mul(ni)), d2 = dr.mul(dr).add(di.mul(di)), sigma = n2.add(d2), s = d2.sub(n2).div(sigma)
         let h = ofS(s, L.terms)
         if (L.c !== -1) h = h.add(sigma.log(ilog).scale(exact(-(L.c + 1) / 2)))
-        k = up(k + upl(h.fifth() * kappa5))
+        k = up(k + upl(h.fifth(order) * kappa5))
       }
       return up(id(exact(k), LN2)[1])
     },
@@ -748,13 +816,15 @@ export class DistortionSmoothness {
   /**
    * `stencil`: DistortionField's, {step (plane units), curvature (its bend
    * tolerance), k4 (the fourth-order bound), accuracy (what at() is to
-   * meet)}; it sizes the caps about singular points.
+   * meet)}; it sizes the caps about singular points. `order` 4: bounds on
+   * the 4th partials instead (for the builder's order-4 acceptance; none
+   * for the latitude planes not 1-D).
    */
-  static of({target, source, coordinate, definition, extent, periodicX, stencil}) {
+  static of({target, source, coordinate, definition, extent, periodicX, stencil, order = 5}) {
     const d = code => DEFINITIONS.get(definition(code) ?? CODES[code])
     const T = d(target), S = d(source), plane = coordinate === 'source' ? S : T, other = coordinate === 'source' ? T : S
     if (!T || !S || !plane?.plane) return null
-    const model = DistortionSmoothness.#model(plane, other, coordinate, S, T)
+    const model = DistortionSmoothness.#model(plane, other, coordinate, S, T, order)
     if (!model) return null
     // K bounds the field; the builder samples at(), whose stencil (mapped
     // through the other projection: source coordinates, the only ones with
@@ -807,7 +877,7 @@ export class DistortionSmoothness {
     return null
   }
 
-  static #model(plane, other, coordinate, S, T) {
+  static #model(plane, other, coordinate, S, T, order) {
     // Target coordinates: the domain is the source's; bounded only where it
     // is known (3857: |ψ| ≤ π, i.e. |s| ≤ tanh π; ground and 4326: all).
     const mercator = DEFINITIONS.get(CODES['EPSG:3857'])
@@ -816,9 +886,9 @@ export class DistortionSmoothness {
       if (S === mercator) { sLimit = dnl(TANH_PI); zetaLimit = [upl(Math.exp(-Math.PI)), dnl(Math.exp(Math.PI))] }
       else if (S.plane && S.plane !== 'lonlat') return null
     }
-    if (plane.kind === 'latitude' && other.kind === 'latitude') return latitudeModel(plane.plane, difference(S, T), sLimit)
-    if (plane.plane === 'mercator' && other.kind === 'peirce') return mercatorPeirceModel(other)
-    if (plane.kind === 'peirce' && other.kind === 'latitude') return thetaModel(plane, other, zetaLimit)
+    if (plane.kind === 'latitude' && other.kind === 'latitude') return latitudeModel(plane.plane, difference(S, T), sLimit, order)
+    if (plane.plane === 'mercator' && other.kind === 'peirce') return mercatorPeirceModel(other, order)
+    if (plane.kind === 'peirce' && other.kind === 'latitude') return thetaModel(plane, other, zetaLimit, order)
     return null
   }
 
@@ -828,8 +898,11 @@ export class DistortionSmoothness {
     this.extent = extent
     this.periodicX = !!periodicX
     this.levels = []
+    // (refined()'s cells and points.)
+    this.cells4 = new Map()
+    this.least = new Map()
     this.refine = model.yOnly ? DistortionSmoothness.REFINE_1D : DistortionSmoothness.REFINE_2D
-    this.stats = {queries: 0, cells: 0, unbounded: 0, ms: 0}
+    this.stats = {queries: 0, cells: 0, unbounded: 0, ms: 0, refinedMs: 0}
   }
 
   #cell(level, i, j) {
@@ -903,6 +976,94 @@ export class DistortionSmoothness {
     } finally {
       this.stats.ms += performance.now() - t
     }
+  }
+
+  /**
+   * K over box (bound()'s), refined until it is within `need` or cannot be:
+   * core/smoothness.js's order-4 input (box, need, cell), box a leaf grown
+   * by one side each way and cell its sides (coordinates; box is then a
+   * whole number of cells per axis, else bound(box) alone). The steps, each
+   * only where the last is above need: bound(box); the model's least value
+   * (cell(point, true)) at the box's centre and corners, above need: no
+   * cover of the box can be within it, so none is tried; the box's cells,
+   * then each split 2 × 2, then 4 × 4, each step stopping at its first cell
+   * above need. A cell's value is the less of its own (the model's, kept
+   * across queries) and its parent's (both bound it); one whose parent is
+   * within need is not computed. A cell above need after a step: its
+   * centre's least value above need stops the refinement too. null where
+   * K is not known, or the box meets the exclusion.
+   */
+  refined(box, need, cell = null) {
+    const t = performance.now()
+    try {
+      let v = this.bound(box)
+      if (v !== null && v <= need) return v
+      if (this.exclusion && this.#excluded(box)) return null
+      const lower = this.model.lower === true
+      if (lower && [[(box[0] + box[2]) / 2, (box[1] + box[3]) / 2], [box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]].some(([x, y]) => this.#least(x, y) > need)) return v
+      if (!cell) return v
+      const e = this.extent, W = box[2] - box[0], H = box[3] - box[1], nx = Math.round(W / cell[0]), ny = Math.round(H / cell[1])
+      if (!(nx >= 1 && ny >= 1 && Math.abs(nx * cell[0] - W) <= 1e-9 * W && Math.abs(ny * cell[1] - H) <= 1e-9 * H)) return v
+      // (Cells by their size, as a count per extent side, and index: the
+      // leaf's sides are the extent's over powers of 2.)
+      const kx = Math.round((e[2] - e[0]) / cell[0]), ky = Math.round((e[3] - e[1]) / cell[1])
+      const ix0 = Math.round((box[0] - e[0]) / cell[0]), iy0 = Math.round((box[1] - e[1]) / cell[1])
+      const own = (n, i, j) => {
+        const key = kx * n + ',' + ky * n + ',' + (ix0 * n + i) + ',' + (iy0 * n + j)
+        let c = this.cells4.get(key)
+        if (c === undefined) {
+          const dx = W / (nx * n), dy = H / (ny * n), px = dx * 1e-9, py = dy * 1e-9
+          c = this.#model4([box[0] + i * dx - px, box[1] + j * dy - py, box[0] + (i + 1) * dx + px, box[1] + (j + 1) * dy + py])
+          this.cells4.set(key, c)
+        }
+        return c
+      }
+      const steps = [1, 2, 4], values = new Map()
+      const value = (s, i, j) => {
+        const key = s * 1e6 + i * 1e3 + j
+        let c = values.get(key)
+        if (c !== undefined) return c
+        const r = s > 0 ? steps[s] / steps[s - 1] : 0, p = s > 0 ? value(s - 1, Math.floor(i / r), Math.floor(j / r)) : v
+        if (p !== null && p <= need) c = p
+        else {
+          const k = own(steps[s], i, j)
+          c = k === null ? p : p === null ? k : Math.min(k, p)
+        }
+        values.set(key, c)
+        return c
+      }
+      for (let s = 0; s < steps.length; s++) {
+        const X = nx * steps[s], Y = ny * steps[s]
+        let K = 0, above = null
+        for (let i = 0; i < X && above === null; i++) for (let j = 0; j < Y; j++) {
+          const c = value(s, i, j)
+          if (c === null || c > need) { above = [i, j, c]; break }
+          if (c > K) K = c
+        }
+        if (above === null) return v === null || K < v ? K : v
+        if (lower && above[2] !== null && this.#least(box[0] + (above[0] + .5) * W / X, box[1] + (above[1] + .5) * H / Y) > need) break
+      }
+      return v
+    } finally {
+      this.stats.refinedMs += performance.now() - t
+    }
+  }
+
+  // The model on one cell (null where unbounded), counted.
+  #model4(box) {
+    this.stats.cells++
+    try { const k = this.model.cell(box); return k >= 0 && k < Infinity ? k : null } catch (error) { if (error !== UNBOUNDED) throw error; this.stats.unbounded++; return null }
+  }
+
+  // The model's least value at a point (cell(point, true)), kept by point.
+  #least(x, y) {
+    const e = this.extent, key = Math.round((x - e[0]) / (e[2] - e[0]) * 2 ** 40) + ',' + Math.round((y - e[1]) / (e[3] - e[1]) * 2 ** 40)
+    let k = this.least.get(key)
+    if (k === undefined) {
+      try { k = this.model.cell([x, y, x, y], true); if (!(k >= 0)) k = 0 } catch (error) { if (error !== UNBOUNDED) throw error; k = 0 }
+      this.least.set(key, k)
+    }
+    return k
   }
 
   /** K over box per partial, [K50, K41, K32, K23, K14, K05] (core/

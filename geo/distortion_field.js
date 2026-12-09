@@ -87,10 +87,11 @@ export class DistortionField extends AbstractField {
    * @param options.transforms (from, to) → transform function
    * @param options.definitions PROJ strings by code: the field's identity (toData)
    * @param options.relativeStep, step the stencil: relative to the plane's extent, or absolute
-   * @param options.smoothness true: expose smoothness(box), a proved bound K
-   *   on the exact field's 5th partials over a box (or null), which a
-   *   BezierSurface build then uses (docs/bezier-surface.md §3.13); default
-   *   false: no smoothness, the build unchanged
+   * @param options.smoothness true: expose smoothness, {5: box → K, 4:
+   *   (box, need, cell) → K4}, proved bounds on the exact field's 5th and
+   *   4th partials over a box (or null), which a BezierSurface build then
+   *   uses (core/smoothness.js, docs/bezier-surface.md §3.13, §3.16);
+   *   default false: no smoothness, the build unchanged
    */
   constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null, smoothness = false} = {}) {
     super()
@@ -108,11 +109,18 @@ export class DistortionField extends AbstractField {
     if (smoothness) {
       // (Opt-in: a field with smoothness is built in certified mode.)
       const stencil = {step: absoluteStep ?? relativeStep * box(extent), curvature: DistortionField.STENCIL_CURVATURE, k4: DistortionField.STENCIL_K4, accuracy: DistortionField.STENCIL_ACCURACY}
-      const bound = DistortionSmoothness.of({target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic, stencil})
-      /** K over box = [x0, y0, x1, y1] (plane coordinates), per partial where the field varies in y only, or null where none is proved (docs/proofs/projk/). */
-      this.smoothness = bound ? box => bound.partials(box) : () => null
-      /** Its cost: queries, cells bounded, ms. */
+      const args = {target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic, stencil}
+      const bound = DistortionSmoothness.of(args), bound4 = bound ? DistortionSmoothness.of({...args, order: 4}) : null
+      /**
+       * 5: K over box = [x0, y0, x1, y1] (plane coordinates), per partial
+       * where the field varies in y only, or null where none is proved
+       * (docs/proofs/projk/); 4: K4 over box likewise, refined until within
+       * need where it can be (DistortionSmoothness.refined()).
+       */
+      this.smoothness = {5: bound ? box => bound.partials(box) : () => null, 4: bound4 ? (box, need, cell) => bound4.refined(box, need, cell) : () => null}
+      /** Its cost: queries, cells bounded, ms (K5; K4's as smoothness4Stats). */
       this.smoothnessStats = bound ? bound.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0}
+      this.smoothness4Stats = bound4 ? bound4.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0, refinedMs: 0}
       /** Where K is null for at()'s sake: {lon, lat, radius} (degrees) about a singular point, or null. */
       this.smoothnessCap = bound?.cap ?? null
     }

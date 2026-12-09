@@ -29,8 +29,14 @@
 # the target where every part got there). (o1's rows were made against
 # 1.02 times its largest sample, a lower target: bounds as valid, its parts
 # split further.)
+#
+# ORDER=4 (environment): the order-4 acceptance's MODEL_T4 (surface_builder.js,
+# docs/bezier-surface.md §3.16). Every 4th partial within K, R = f − T3 and
+# |∂x R(p)| ≤ (|p − c|₁)³/3!; Sard's bound at order 4 (bernstein_sard.py with
+# ORDER=4); the target per stencil MODEL_T4; rows in sard_t_sup_o4.jsonl.
 #   python3 sard_t_sup.py sample|prove KIND I N  (chunks; see the end)
 #   python3 sard_t_sup.py > sard_t_sup.out
+#   ORDER=4 python3 sard_t_sup.py > sard_t_sup_o4.out
 import sys, os, re, itertools, json, numpy as np
 from math import factorial as fa
 D = os.path.dirname(os.path.abspath(__file__))
@@ -44,7 +50,8 @@ import stretched as S
 SPL = [[], [.5], [.25, .5, .75]]
 SPACING = .5
 CORE = os.path.join(D, '..', '..', '..', 'core')
-MODEL_T = dict(zip(('c0', 'c1', 'c2', 'o1'), json.loads(re.search(r'const MODEL_T = (\[.*?\])', open(os.path.join(CORE, 'surface_builder.js')).read()).group(1).replace('[.', '[0.').replace(' .', ' 0.'))))
+ORD = int(os.environ.get('ORDER', '5'))
+MODEL_T = dict(zip(('c0', 'c1', 'c2', 'o1'), json.loads(re.search(r'const MODEL_T%s = (\[.*?\])' % ('4' if ORD == 4 else ''), open(os.path.join(CORE, 'surface_builder.js')).read()).group(1).replace('[.', '[0.').replace(' .', ' 0.'))))
 LEVELS = {'c0': 11, 'c1': 11, 'c2': 11, 'o1': 8}
 
 
@@ -93,7 +100,7 @@ def lipschitz(pc, tau, dmemo):
     mids = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), ((b[0] + c[0]) / 2, (b[1] + c[1]) / 2), ((c[0] + a[0]) / 2, (c[1] + a[1]) / 2)]
     G = []
     for axis in (0, 1):
-        g = max(abs(p[0]) + abs(p[1]) for p in tau) ** 4 / 24
+        g = max(abs(p[0]) + abs(p[1]) for p in tau) ** (ORD - 1) / fa(ORD - 1)
         for j in range(10):
             if pc['eps'][j] == 0: continue
             v = [dc(j, p, axis) for p in tau]
@@ -179,7 +186,7 @@ if __name__ == '__main__':
     #   python3 sard_t_sup.py > sard_t_sup.out
     # (results appended to sard_t_sup.jsonl)
     fans = list(itertools.product(range(3), repeat=4))
-    out = os.path.join(D, 'sard_t_sup.jsonl')
+    out = os.path.join(D, 'sard_t_sup.jsonl' if ORD == 5 else f'sard_t_sup_o{ORD}.jsonl')
     kinds = ('c0', 'c1', 'c2', 'o1')
     rows = [json.loads(l) for l in open(out)] if os.path.exists(out) else []
     sampled = {}
@@ -203,9 +210,12 @@ if __name__ == '__main__':
     for kind in kinds:
         p, ls = worst[kind]
         print(f'{kind}: T at most {p:.5f} (proved; the largest sampled bound {sampled[kind]:.5f}, the target MODEL_T {MODEL_T[kind]}), fan {ls}')
-    print(f'SARD_DELTA.T ≥ {max(v[0] for v in worst.values()):.5f}')
+    print(f'{"SARD_DELTA.T" if ORD == 5 else "MODEL_T" + str(ORD)} ≥ {max(v[0] for v in worst.values()):.5f}')
     # The constants hold them.
-    delta_t = float(re.search(r'SARD_DELTA = Object.freeze\(\{.*?T: ([.\d]+)\}', open(os.path.join(CORE, 'smoothness.js')).read()).group(1))
     for kind in kinds: assert worst[kind][0] <= MODEL_T[kind], (kind, worst[kind][0], MODEL_T[kind])
+    if ORD != 5:
+        print(f'MODEL_T{ORD} {list(MODEL_T.values())} holds them')
+        sys.exit(0)
+    delta_t = float(re.search(r'SARD_DELTA = Object.freeze\(\{.*?T: ([.\d]+)\}', open(os.path.join(CORE, 'smoothness.js')).read()).group(1))
     assert max(MODEL_T.values()) <= delta_t
     print(f'MODEL_T {list(MODEL_T.values())} and SARD_DELTA.T {delta_t} hold them')

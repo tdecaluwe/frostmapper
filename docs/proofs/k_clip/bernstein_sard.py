@@ -16,11 +16,14 @@
 # basis polynomial (b - a)/(d + 1)), with equality where they share a sign;
 # where they do not, the interval is halved (3 times at most). An upper bound,
 # not a quadrature.
+# ORDER=4 (environment): the same at order 4 (R = f − T3, every 4th partial
+# within K: core/smoothness.js sardBound4(), the order-4 acceptance).
 #   python3 bernstein_sard.py
 import sys, os, numpy as np
 from math import factorial as fa
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'smooth'))
 from sard import sard, STENCILS
+ORD = int(os.environ.get('ORDER', '5'))
 
 def piece(pts, lo, hi, d, depth=0):
     # int_lo^hi |sum_k a_k (z_k - s)^d| ds, z_k >= hi (pts: [(z, a)]).
@@ -46,9 +49,9 @@ def order(a, b, w):
     tot, rows = 0., {}
     for ak, bk, wk in zip(a, b, w):
         if wk != 0 and ak != 0: rows.setdefault(bk, []).append((ak, wk))
-    tot += sum(kernel(r, 4) for r in rows.values())
-    for i in range(5):
-        tot += kernel([(bk, wk * ak ** i / fa(i)) for ak, bk, wk in zip(a, b, w) if bk != 0 and wk * ak ** i != 0], 4 - i)
+    tot += sum(kernel(r, ORD - 1) for r in rows.values())
+    for i in range(ORD):
+        tot += kernel([(bk, wk * ak ** i / fa(i)) for ak, bk, wk in zip(a, b, w) if bk != 0 and wk * ak ** i != 0], ORD - 1 - i)
     return tot
 
 def sard_bound(x, y, w):

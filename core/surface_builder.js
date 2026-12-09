@@ -3,7 +3,7 @@ import {EdgeCutter} from './edge_cutter.js'
 import {FieldSampler} from './field_sampler.js'
 import {KdMesh} from './kd_mesh.js'
 import {ResolutionMetric} from './resolution_metric.js'
-import {Smoothness, sardBound, taylorBound} from './smoothness.js'
+import {Smoothness, sardBound, sardBound4, taylorBound} from './smoothness.js'
 import {BoundaryCurves} from './boundary_curves.js'
 
 const finite = Number.isFinite
@@ -50,6 +50,11 @@ const MODEL_T = [.0023, .0018, .0018, .0043]
 // leaf's sides.
 const MODELS = [[0, 0, 0], [1, 1, 1], [2, 2, 2], [3, 3, 3], [3, 4, 3], [4, 3, 3], [4, 4, 3]]
 const MODEL_SPACING = 1 / 2
+// The order-4 acceptance's sup per stencil (c0, c1, c2, one-sided): over
+// each piece of the 81 fans of a model leaf (MODELS), the true error per
+// K4·L⁴, K4 bounding the 4th partials over the leaf grown by one side
+// (docs/proofs/k_clip/sard_t_sup.py at ORDER 4; #order4Const()).
+const MODEL_T4 = [.012, .012, .012, .028]
 // Grid coordinates are integers 0…N, N = 2^(FLOOR_DEPTH + 3), so that every
 // data point of a cell (eighths of it) is a grid point; keys y·(N+1) + x are
 // exact while N² < 2^53. Cells stop at 2^-FLOOR_DEPTH of the extent.
@@ -431,6 +436,8 @@ export class SurfaceBuilder {
   fitValues = new Float64Array(FIT_POINTS.length)
   // #fitTail()'s value per K·L⁵, per leaf layout (#layoutKey()) and weights.
   tails = new Map()
+  // #order4Const() per leaf layout and the models inside the extent.
+  order4Consts = new Map()
   // A piece's data functionals' Sard bounds per its layout in the leaf
   // (#pieceEps()) and weights (#clipData()).
   pieceEps = new Map()
@@ -500,6 +507,8 @@ export class SurfaceBuilder {
       // take stencils exact on quartics where K is known around them.
       this.clipSmooth = SurfaceBuilder.CLIP_SMOOTH
       Object.assign(this.stats, {certified: 0, accepted: 0, clipCertified: 0, clipUncertified: 0, clipInexact: 0, clipUnknown: 0})
+      // (The order-4 acceptance, where K4 is given: leaves asked, accepted, with no layout key, layouts bounded.)
+      if (this.smooth.k4fn) Object.assign(this.stats, {order4Asked: 0, order4: 0, order4NoLayout: 0, order4Layouts: 0})
       if (this.clipSmooth) {
         this.cutter.exact = (p, size) => this.smooth.near(p[0], p[1], size / 4)
         Object.assign(this.stats, {exactCuts: 0, exactCutsForward: 0})
@@ -1982,10 +1991,10 @@ export class SurfaceBuilder {
     // A leaf not a square, or a one-axis split's child (only where K is per
     // partial), is certified at run time (its functionals' own Sard bounds,
     // each partial's K: the tables are for squares); so is a square whose
-    // data is not the tables' model (#tabled()) where the tables would
-    // certify it (K known around it, remainder()); one where K is not known
-    // there is decided as without it, as before.
-    const runtime = this.smooth && (one || w !== h || !this.#tabled(own, parentNode, w) && this.smooth.remainder(x, y, w, h) !== null)
+    // data is not the tables' model (#tabled()), and one where K is not
+    // known on the tables' support (remainder(), 5 sides about its centre):
+    // the run-time certificate asks K on what its own functionals read only.
+    const runtime = this.smooth && (one || w !== h || !this.#tabled(own, parentNode, w) || this.smooth.remainder(x, y, w, h) === null)
     const r = this.smooth && !own.chords.length && !parent.chords.length && !curveLeaf && !runtime ? this.smooth.remainder(x, y, w, h) : null, smooth = r !== null
     // Clipped (its own chords, its parent's, a curve's; no jump), the
     // smoothness known on its support: accepted on its clipped bound with
@@ -2002,10 +2011,6 @@ export class SurfaceBuilder {
     // segments and Sard's lines from the centre stay in it).
     // (Its data exact on quartics, as δ_T is for, its nodes in that box.)
     const plainRuntime = runtime && !own.chords.length && !parent.chords.length && !curveLeaf && SurfaceBuilder.#quarterFan(own.patches, w, h)
-    const layout = plainRuntime ? this.#layoutKey(own, x, y, w, h) : null
-    const ownBox = plainRuntime ? this.#ownBox(own, x, y, w, h, layout) : null, cx = x + w / 2, cy = y + h / 2
-    const unit = ownBox && ownBox[0] >= cx - FIT_REACH * w && ownBox[1] >= cy - FIT_REACH * h && ownBox[2] <= cx + FIT_REACH * w && ownBox[3] <= cy + FIT_REACH * h ? this.smooth.unit(x, y, w, h, FIT_REACH) : null
-    const fitR = unit
     let readSpokes = false
     if (smooth) {
       const t = this.smooth.tolerance(this.tau, rate, r)
@@ -2048,6 +2053,40 @@ export class SurfaceBuilder {
     // free σ), probing nothing: where it does, within() does as well.
     const surely = (v, c, limit) => !(v > limit) && NOISE_LIMIT * B(sigma ?? free) < tol && !(v + Math.max(c * B(sigma ?? free), tol - limit) > tol)
     let failing, oneMeasured = null
+    // Order-4 acceptance, where K4 is given (smoothness.js): a plain leaf (no
+    // chord or curve, its fan's sides split to quarters at most, checked,
+    // not blind) whose data is all stencils' (#layoutKey()) is within
+    // C·K4·L⁴ + B(σ) of the field, C its layout's constant (#order4Const()),
+    // K4 over the leaf grown by one side each way (its stencils' nodes and
+    // the models'), clamped to the extent: accepted, certified, before any
+    // K5 is asked for it (docs/bezier-surface.md §3.16). Otherwise it is
+    // decided as below.
+    let order4Layout
+    if (this.smooth?.k4fn && !one && !own.chords.length && !parent.chords.length && !curveLeaf && !blind && checked && !this.stats.noiseLimited && own.patches.length && SurfaceBuilder.#quarterFan(own.patches, w, h)) {
+      this.stats.order4Asked++
+      order4Layout = this.#layoutKey(own, x, y, w, h)
+      if (order4Layout === null) this.stats.order4NoLayout++
+      else {
+        const sm = this.smooth, N = sm.N, L = Math.max(w * sm.sx, h * sm.sy), C = this.#order4Const(own, x, y, w, h, L, order4Layout)
+        if (C < Infinity) {
+          const x0 = sm.periodicX ? x - w : Math.max(0, x - w), x1 = sm.periodicX ? x + 2 * w : Math.min(N, x + 2 * w)
+          const K4 = sm.k4(x0, Math.max(0, y - h), x1, Math.min(N, y + 2 * h), w, h, this.tau / (C * L ** 4))
+          if (K4 !== null) {
+            const v = C * K4 * L ** 4, ok = s => v + B(s) <= this.tau
+            if (v < this.tau && (ok(free) || ok(noise()))) {
+              this.stats.order4++
+              this.flags[node] |= CERTIFIED
+              return 0
+            }
+          }
+        }
+      }
+    }
+    // (The fit's K5 and data, asked only now.)
+    const layout = plainRuntime ? order4Layout !== undefined ? order4Layout : this.#layoutKey(own, x, y, w, h) : null
+    const ownBox = plainRuntime ? this.#ownBox(own, x, y, w, h, layout) : null, cx = x + w / 2, cy = y + h / 2
+    const unit = ownBox && ownBox[0] >= cx - FIT_REACH * w && ownBox[1] >= cy - FIT_REACH * h && ownBox[2] <= cx + FIT_REACH * w && ownBox[3] <= cy + FIT_REACH * h ? this.smooth.unit(x, y, w, h, FIT_REACH) : null
+    const fitR = unit
     // Where the smoothness is known: accepted with no further sample on the
     // bound its known values give (fitBound()), if that passes.
     const fit = (smooth || fitR !== null) && checked && !blind && !this.stats.noiseLimited && (smooth ? this.fitBound(x, y, w, h, r, B(free)) : this.fitBound(x, y, w, h, fitR.r, B(free), fitR.kappa, () => this.#fitTail(own, x, y, w, h, layout)))
@@ -2355,6 +2394,92 @@ export class SurfaceBuilder {
       }
     }
     return {W, beta, g, parts}
+  }
+
+  // The order-4 constant C of a leaf's layout (#layoutKey()): its error is
+  // within C·K4·L⁴ for any f whose 4th partials are within K4 over the leaf
+  // grown by one side each way, its data exact (docs/bezier-surface.md
+  // §3.16). Infinity where a piece's data is not exact on cubics. The less of
+  // - each piece's own: |R(q)| ≤ K4·|q − c|₁⁴/4! (convex: at its corners)
+  //   plus Σ_j |card_j(q)|·sard4(d_j), by card_j's Bernstein coefficients on
+  //   the piece;
+  // - per model whose nodes are inside the extent (a plain fan): MODEL_T4
+  //   plus Σ_j |card_j(q)|·sard4(m_j − d_j) (#tailOf()'s split, at order 4).
+  // In the leaf's unit square, so any w × h leaf: its partials there are
+  // within K4·L⁴. Kept per layout and the models inside the extent.
+  #order4Const(own, x, y, w, h, L, layout) {
+    const N = this.smooth.N, px = this.smooth.periodicX, inX = (a, b) => px || x - a * w >= 0 && x + w + b * w <= N, inY = (a, b) => y - a * h >= 0 && y + h + b * h <= N
+    let mask = 0
+    for (let m = 0; m < MODELS.length; m++) {
+      const reach = [[1, 1], [.5, .5], [.5, .5], [0, 1], [1, 0]], [ax, ay] = MODELS[m]
+      if (inX(...reach[ax]) && inY(...reach[ay])) mask |= 1 << m
+    }
+    const key = layout + '|' + mask
+    let C = this.order4Consts.get(key)
+    if (C !== undefined) return C
+    C = this.#order4Of(own, x, y, w, h, L, mask)
+    this.stats.order4Layouts++
+    this.order4Consts.set(key, C)
+    return C
+  }
+
+  #order4Of(own, x, y, w, h, L, mask) {
+    // (In the leaf's unit square, u = (x − cx)/w, v = (y − cy)/h: there every 4th partial
+    // is within K4·W^a·H^b ≤ K4·L⁴ (W, H its sides in coordinates), and the models'
+    // stencils are at MODEL_SPACING of its sides, as in the proof.)
+    const cx = x + w / 2, cy = y + h / 2, sx = 1 / w, sy = 1 / h, cmap = new Map(), eps = new Map(), pieces = []
+    const sard4 = (X, Y, W) => sardBound4(X.map(v => (v - cx) * sx), Y.map(v => (v - cy) * sy), W, W.length)
+    let top = 0, plain = true
+    for (let i = 0; i < own.patches.length; i++) {
+      const {P, slots, l} = own.patches[i], piece = this.#pieceFunctionals(P, slots, finite(own.points[4 * i][2]), cmap, l)
+      if (!piece) return Infinity
+      if (l && !(l.length === 3 && l.every((c, k) => c === INTERIOR[k]))) plain = false
+      piece.eps4 = piece.fs.map(f => {
+        let e = eps.get(f)
+        if (e === undefined) eps.set(f, e = sard4(f.x, f.y, f.w))
+        return e
+      })
+      let t = 0
+      for (const p of P) t = Math.max(t, (Math.abs((p[0] - cx) * sx) + Math.abs((p[1] - cy) * sy)) ** 4 / 24)
+      const Bc = SurfaceBuilder.#partCoefs(P, piece.card, P)
+      let most = 0
+      for (let row = 0; row < 15; row++) {
+        let s = 0
+        for (let j = 0; j < 10; j++) if (piece.eps4[j] > 0) s += piece.eps4[j] * Bc[15 * j + row]
+        if (s > most) most = s
+      }
+      top = Math.max(top, t + most)
+      pieces.push(piece)
+    }
+    // (The models: a square leaf, in coordinates too, its fan through INTERIOR.)
+    if (!plain) return top
+    for (let m = 0; m < MODELS.length; m++) {
+      if (!(mask & 1 << m)) continue
+      const [mx, my, t] = MODELS[m], diff = new Map()
+      let most = 0
+      for (const piece of pieces) {
+        const d = new Float64Array(10)
+        for (let i = 0; i < 3; i++) for (let a = 1; a <= 2; a++) {
+          const f = piece.fs[3 * i + a]
+          let e = diff.get(f)
+          if (e === undefined) {
+            const {t: ts, w: ws} = FieldSampler.stencilShape(a === 1 ? mx : my), s = MODEL_SPACING * (a === 1 ? w : h), p = piece.P[i]
+            const X = [...f.x], Y = [...f.y], W = f.w.map(c => -c)
+            for (let k = 0; k < ts.length; k++) X.push(p[0] + (a === 1 ? ts[k] * s : 0)), Y.push(p[1] + (a === 1 ? 0 : ts[k] * s)), W.push(ws[k] / s)
+            diff.set(f, e = sard4(X, Y, W))
+          }
+          d[3 * i + a] = e
+        }
+        const Bc = SurfaceBuilder.#partCoefs(piece.P, piece.card, piece.P)
+        for (let row = 0; row < 15; row++) {
+          let sum = 0
+          for (let j = 0; j < 10; j++) if (d[j] > 0) sum += d[j] * Bc[15 * j + row]
+          if (sum > most) most = sum
+        }
+      }
+      if (MODEL_T4[t] + most < top) top = MODEL_T4[t] + most
+    }
+    return top
   }
 
   // Whether a leaf's fan (its pieces P, the centre first) has each side
@@ -2941,7 +3066,7 @@ export class SurfaceBuilder {
     // leaf whose fan changed after it was decided in the last pass.
     const steadied = sampler.steadied
     for (let i = 0; i < steadied.length; i += 2) this.#leavesAt(steadied[i], steadied[i + 1], node => { flags[node] |= STALE })
-    let unresolved = 0, area = 0, noisy = 0, noisyArea = 0
+    let unresolved = 0, area = 0, noisy = 0, noisyArea = 0, acceptedArea = 0, certifiedArea = 0
     mesh.walk((node, x, y, w, h) => {
       if (!mesh.isLeaf(node)) return true
       stats.leaves++
@@ -2954,10 +3079,12 @@ export class SurfaceBuilder {
         // (Written from data other than it was decided on: not certified.)
         flags[node] &= ~CERTIFIED
       }
-      // Under the smoothness given: the leaves accepted, those certified.
+      // Under the smoothness given: the leaves accepted, those certified,
+      // and the share of the accepted area certified.
       if (this.smooth && !(flags[node] & (UNRESOLVED | OUTSIDE))) {
         stats.accepted++
-        if (flags[node] & CERTIFIED) stats.certified++
+        acceptedArea += w * h
+        if (flags[node] & CERTIFIED) stats.certified++, certifiedArea += w * h
       }
       if (flags[node] & UNRESOLVED) {
         unresolved++
@@ -2976,6 +3103,7 @@ export class SurfaceBuilder {
     stats.unresolvedArea = area
     stats.noisy = noisy
     stats.noisyArea = noisyArea
+    if (this.smooth) stats.certifiedShare = acceptedArea > 0 ? certifiedArea / acceptedArea : 0
     stats.nodes = mesh.nodes
     // What the packing does not read is given back first, the rest after
     // it: the surface is decoded next.

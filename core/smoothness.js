@@ -4,6 +4,14 @@
 //
 //   smoothness(box) → K | null   box = [x0, y0, x1, y1]; null where unknown
 //   smoothness = K               a constant
+//   smoothness = {5: either form above, 4: K4}
+//
+// The last adds a bound K4 on every 4th partial, for the order-4 acceptance
+// (surface_builder.js, docs/bezier-surface.md §3.16): a number, or
+// (box, need, cell) → K4 | null, need the K4 that would let the leaf pass
+// (a caller may stop refining its bound once it is within need, or once it
+// cannot be), cell the leaf's sides in coordinates (box is the leaf grown
+// by one side each way; a caller may bound it cell by cell).
 //
 // Either form may give the bound per partial instead, [K50, K41, K32, K23,
 // K14, K05], K_ab bounding |∂x^a ∂y^b f| (a function may return either
@@ -225,6 +233,13 @@ export class Smoothness {
   // and Taylor's, weighted) and the remainder's estimate for the axis choice
   // takes their largest, K. Six that are not all finite and ≥ 0: unknown.
   constructor(input, extent, N, periodicX) {
+    // ({5: K5, 4: K4}: K4 for the order-4 acceptance, K5 as a single input.)
+    let k4 = null
+    if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
+      k4 = input[4] ?? null
+      input = input[5] ?? null
+    }
+    this.k4fn = typeof k4 === 'function' ? k4 : k4 !== null && +k4 >= 0 && Number.isFinite(+k4) ? (c => () => c)(+k4) : null
     const read = k => Array.isArray(k) ? (k.length === 6 && k.every(v => v !== null && Number.isFinite(+v) && +v >= 0) ? (k.every(v => typeof v === 'number') ? k : k.map(Number)) : null) : k === null || k === undefined ? null : +k
     this.fn = typeof input === 'function' ? box => {
       try { return read(input(box)) } catch { return null }
@@ -324,6 +339,19 @@ export class Smoothness {
     return {tolerance: t, spokes}
   }
 
+  // K4 over a box in grid units, clamped to the extent as bound(), for a
+  // leaf w × h (grid units) whose acceptance needs K4 ≤ need; null where
+  // unknown (or no K4 is given).
+  k4(x0, y0, x1, y1, w, h, need) {
+    if (!this.k4fn) return null
+    const N = this.N, e = this.extent
+    y0 = Math.max(0, y0), y1 = Math.min(N, y1)
+    if (!this.periodicX) x0 = Math.max(0, x0), x1 = Math.min(N, x1)
+    let k
+    try { k = this.k4fn([e[0] + x0 * this.sx, e[1] + y0 * this.sy, e[0] + x1 * this.sx, e[1] + y1 * this.sy], need, [w * this.sx, h * this.sy]) } catch { return null }
+    return k !== null && k !== undefined && +k >= 0 && Number.isFinite(+k) ? +k : null
+  }
+
   // Whether K is known on the box of half-side `reach` around a grid point.
   near(x, y, reach) {
     return this.bound(x - reach, y - reach, x + reach, y + reach) !== null
@@ -346,4 +374,52 @@ export class Smoothness {
     return max
   }
 
+}
+
+// Sard's bound at order 4: for a functional l exact on cubics (Σ_k w_k·f(x_k,
+// y_k), nodes in leaf units about the expansion centre at 0),
+// |l(f)| ≤ K4·sardBound4(...), K4 bounding every 4th partial over the box of
+// the nodes and the centre. As sardBound() one order down: expanding f in a,
+// then b (and the other order; the less), rows of degree 3, G_i (i ≤ 3) of
+// degree 3 − i (docs/bezier-surface.md §3.16; the same kernels as
+// docs/proofs/k_clip/bernstein_sard.py at ORDER 4). Kept by its nodes and
+// weights.
+export function sardBound4(xs, ys, ws, n) {
+  const m = 3 * n
+  if (keyBits4.length < m) keyBits4 = new Float64Array(2 * m)
+  for (let k = 0; k < n; k++) keyBits4[3 * k] = xs[k], keyBits4[3 * k + 1] = ys[k], keyBits4[3 * k + 2] = ws[k]
+  const key = String.fromCharCode.apply(null, new Uint16Array(keyBits4.buffer, 0, 4 * m))
+  let v = SARD4_KEPT.get(key)
+  if (v === undefined) {
+    v = Math.min(sardOrder4(xs, ys, ws, n), sardOrder4(ys, xs, ws, n))
+    if (SARD4_KEPT.size >= 16384) SARD4_KEPT.clear()
+    SARD4_KEPT.set(key, v)
+  }
+  return v
+}
+const SARD4_KEPT = new Map()
+let keyBits4 = new Float64Array(256)
+
+// sardOrder() at order 4: degree-3 kernels.
+function sardOrder4(as, bs, ws, n) {
+  const idx = Array.from({length: n}, (_, k) => k).sort((i, j) => bs[i] - bs[j])
+  const Z = new Float64Array(n), A = new Float64Array(n)
+  let total = 0
+  for (let s = 0; s < n;) {
+    let e = s
+    while (e < n && bs[idx[e]] === bs[idx[s]]) e++
+    let m = 0
+    for (let j = s; j < e; j++) { const k = idx[j]; if (ws[k] !== 0 && as[k] !== 0) Z[m] = as[k], A[m++] = ws[k] }
+    if (m) total += kernelL1(Z, A, m, 3)
+    s = e
+  }
+  for (let i = 0; i <= 3; i++) {
+    let m = 0
+    for (let k = 0; k < n; k++) {
+      const c = ws[k] * as[k] ** i / FACT[i]
+      if (c !== 0 && bs[k] !== 0) Z[m] = bs[k], A[m++] = c
+    }
+    if (m) total += kernelL1(Z, A, m, 3 - i)
+  }
+  return total
 }

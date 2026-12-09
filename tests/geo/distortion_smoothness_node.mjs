@@ -101,17 +101,18 @@ const comb = (n, k) => { let r = 1; for (let i = 0; i < k; i++) r = r * (n - i) 
   assert.equal(plain.smoothness, undefined)
   assert.equal('smoothness' in data, false)
   const opted = make('EPSG:3857>ground', {smoothness: true})
-  assert.equal(typeof opted.smoothness, 'function')
+  assert.equal(typeof opted.smoothness[5], 'function')
+  assert.equal(typeof opted.smoothness[4], 'function')
   assert.equal(opted.serialize().smoothness, true)
   const revived = DistortionField.deserialize(opted.serialize(), {projection, transforms: getTransform, definitions: PROJECTION_STRINGS})
-  assert.equal(typeof revived.smoothness, 'function')
+  assert.equal(typeof revived.smoothness[5], 'function')
   assert.equal(DistortionField.deserialize(data, {projection, transforms: getTransform, definitions: PROJECTION_STRINGS}).smoothness, undefined)
   for (const p of [[0, 0], [1e6, -3e6], [-1.5e7, 1.2e7]]) assert.equal(opted.at(p), plain.at(p))
   // A 1-D plane: K per partial, ∂y⁵'s only (the field varies in y alone);
   // a 2-D one: a single K.
-  const k = opted.smoothness([0, 1e6, 1e6, 2e6])
+  const k = opted.smoothness[5]([0, 1e6, 1e6, 2e6])
   assert.ok(Array.isArray(k) && k.slice(0, 5).every(v => v === 0) && k[5] > 0, `3857>ground per partial: ${k}`)
-  assert.equal(typeof make('EPSG:3035>EPSG:3857', {smoothness: true}).smoothness([0, 0, 1e5, 1e5]), 'number')
+  assert.equal(typeof make('EPSG:3035>EPSG:3857', {smoothness: true}).smoothness[5]([0, 0, 1e5, 1e5]), 'number')
 }
 
 const report = []
@@ -132,7 +133,7 @@ for (const [name, exact] of Object.entries(FIELDS)) {
   let bounded = 0, worst = 0
   for (let b = 0; b < 24; b++) {
     const size = 10 ** (-2.7 + 2.4 * random()), bw = size * W, bh = size * H
-    const x0 = e[0] + random() * (W - bw), y0 = e[1] + random() * (H - bh), K = field.smoothness([x0, y0, x0 + bw, y0 + bh])
+    const x0 = e[0] + random() * (W - bw), y0 = e[1] + random() * (H - bh), K = field.smoothness[5]([x0, y0, x0 + bw, y0 + bh])
     if (K === null) continue
     // (Per partial on the 1-D planes: [0, 0, 0, 0, 0, K], each checked.)
     const Ks = Array.isArray(K) ? K : [K, K, K, K, K, K]
@@ -157,17 +158,49 @@ for (const [name, exact] of Object.entries(FIELDS)) {
     }
   }
   assert.ok(bounded >= 12, `${name}: ${bounded} of 24 boxes bounded`)
-  report.push(`${name} ${bounded}/24 bounded, max |Δ⁵f|/h⁵/K ${worst.toFixed(3)}, ${field.smoothnessStats.cells} cells ${field.smoothnessStats.ms.toFixed(0)} ms`)
+  // K4 (order 4) likewise against every 4th difference quotient: over the
+  // box (need ∞: its cover alone), and refined on its 3 × 3 cells towards a
+  // need below that (the cells' bounds, their splits, the parent's where
+  // less). None for the latitude planes not 1-D.
+  let bounded4 = 0, worst4 = 0
+  for (let b = 0; b < 16; b++) {
+    const size = 10 ** (-2.7 + 2.4 * random()), bw = size * W, bh = size * H
+    const x0 = e[0] + random() * (W - bw), y0 = e[1] + random() * (H - bh), box = [x0, y0, x0 + bw, y0 + bh]
+    const K0 = field.smoothness[4](box, Infinity)
+    if (K0 === null) continue
+    const K1 = field.smoothness[4](box, K0 / 8, [bw / 3, bh / 3])
+    assert.ok(K1 !== null && K1 >= 0 && K1 <= K0, `${name}: K4 refined ${K1} against ${K0}`)
+    bounded4++
+    for (let r = 0; r < 6; r++) {
+      const h = Math.min(bw, bh) / (5 + 10 * random()), px = x0 + random() * (bw - 4 * h), py = y0 + random() * (bh - 4 * h)
+      const v = []
+      let finite = true, fmax = 0
+      for (let j = 0; j <= 4 && finite; j++) {
+        v.push([])
+        for (let i = 0; i <= 4; i++) { const y = exact([px + i * h, py + j * h]); finite &&= Number.isFinite(y); v[j].push(y); fmax = Math.max(fmax, Math.abs(y)) }
+      }
+      if (!finite) continue
+      for (let a = 0; a <= 4; a++) {
+        let s = 0
+        for (let i = 0; i <= a; i++) for (let j = 0; j <= 4 - a; j++) s += (-1) ** (4 - i - j) * comb(a, i) * comb(4 - a, j) * v[j][i]
+        const quotient = Math.abs(s) / h ** 4, noise = 16e-13 * fmax / h ** 4
+        assert.ok(quotient - noise <= K1, `${name}: box ${box} K4 ${K1} < |Δ⁴f|/h⁴ ${quotient} (a = ${a})`)
+        if (noise < .05 * quotient && K1 > 0) worst4 = Math.max(worst4, quotient / K1)
+      }
+    }
+  }
+  if (name.startsWith('trip') || name.includes('PEIRCE')) assert.ok(bounded4 >= 8, `${name}: K4 on ${bounded4} of 16 boxes`)
+  report.push(`${name} ${bounded}/24 bounded, max |Δ⁵f|/h⁵/K ${worst.toFixed(3)}, ${field.smoothnessStats.cells} cells ${field.smoothnessStats.ms.toFixed(0)} ms; K4 ${bounded4}/16, max |Δ⁴f|/h⁴/K4 ${worst4.toFixed(3)}`)
 }
 
 // Null at the singular points: Peirce's corners, Triptychial's in its source plane.
 {
   const p = make('EPSG:PEIRCE>EPSG:3857', {smoothness: true}), e = p.extent, w = (e[2] - e[0]) * 1e-3
-  for (const [x, y] of [[e[0], e[1]], [e[2], e[3]], [e[0], e[3]], [e[2], e[1]]]) assert.equal(p.smoothness([x - w, y - w, x + w, y + w]), null)
+  for (const [x, y] of [[e[0], e[1]], [e[2], e[3]], [e[0], e[3]], [e[2], e[1]]]) assert.equal(p.smoothness[5]([x - w, y - w, x + w, y + w]), null)
   const t = make('trip:source', {smoothness: true}), f = t.extent, u = (f[2] - f[0]) * 1e-4
   // (a singular point of the Triptychial in its Mercator source plane: at() diverges there)
   const c = [f[0] + .75 * (f[2] - f[0]), (f[1] + f[3]) / 2]
-  assert.equal(t.smoothness([c[0] - u, c[1] - u, c[0] + u, c[1] + u]), null)
+  assert.equal(t.smoothness[5]([c[0] - u, c[1] - u, c[0] + u, c[1] + u]), null)
 }
 // at() (the builder's samples) is ill-conditioned near the other
 // projection's singular point, 3035's antipode and 3031's north pole: K is
@@ -194,7 +227,7 @@ for (const [name, lon, lat, range] of [['EPSG:3035>EPSG:3857@source', -170, -52,
     const l = lon * D + Math.atan2(Math.sin(az) * Math.sin(r) * Math.cos(p0), Math.cos(r) - Math.sin(p0) * sp)
     const q = plane([((l / D + 540) % 360) - 180, phi / D])
     if (!(q[1] > e[1] && q[1] < e[3])) continue
-    const K = field.smoothness([q[0] - u, q[1] - u, q[0] + u, q[1] + u])
+    const K = field.smoothness[5]([q[0] - u, q[1] - u, q[0] + u, q[1] + u])
     if (r < radius * D) { assert.equal(K, null, `${name}: K within ${radius}° of the singular point (${r / D}°)`); nulled++; continue }
     const v = field.unclipped(q), b = exact(q)
     if (K === null || v === null || !Number.isFinite(b)) continue
@@ -206,7 +239,7 @@ for (const [name, lon, lat, range] of [['EPSG:3035>EPSG:3857@source', -170, -52,
 // A pair it cannot bound: smoothness null everywhere (the build unchanged).
 {
   const f = make('EPSG:3031>EPSG:3035', {smoothness: true}), e = f.extent
-  assert.equal(f.smoothness([e[0], e[1], e[0] + (e[2] - e[0]) / 8, e[1] + (e[3] - e[1]) / 8]), null)
+  assert.equal(f.smoothness[5]([e[0], e[1], e[0] + (e[2] - e[0]) / 8, e[1] + (e[3] - e[1]) / 8]), null)
 }
 console.log(report.join('\n'))
 console.log('distortion smoothness tests passed')

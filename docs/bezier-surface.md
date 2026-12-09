@@ -90,6 +90,12 @@ in the builder follows from these two, the field's measured noise and the grid's
     leaves along the front), with or without the anisotropic hint, and still proves every leaf
     within τ (3.13). Each K_ab must be true: a zero that is not voids the proof as any false K
     does.
+  - **A bound on the 4th partials too (optional).** `smoothness = {5: K5, 4: K4}`, K5 either
+    form above and K4 a number or a function `(box, need, cell) → K4 | null`: every 4th partial
+    is at most K4 on the box. A leaf is then first tried on the order-4 bound C·K4·L⁴ over itself
+    grown by one side, which reaches far less than K5's support (3.16); need is the K4 that would
+    pass, so the function may stop refining there. The single form still means K5 alone.
+    DistortionField's `{smoothness: true}` gives both.
   - **Cost.** A proof costs more evaluations than the default's tests on most refined fields
     (1.23× geomean, 1.33× in total over 70 cases; 7.10); smooth fields that a coarser start grid
     covers are cheaper (0.2 to 0.3×). With a single K, leaves are split in both axes always,
@@ -100,7 +106,7 @@ in the builder follows from these two, the field's measured noise and the grid's
     than with a single K, and fewer than without K (7.15). Without the option the build is
     unchanged, bit for bit.
   - **DistortionField proves its own K, on request.** `new DistortionField(target, source,
-    {smoothness: true})` exposes `field.smoothness(box)`: a bound derived from the projections'
+    {smoothness: true})` exposes `field.smoothness[5](box)` (and `[4]`, the 4th partials', 3.16): a bound derived from the projections'
     formulas by interval Taylor arithmetic, not estimated from samples (per partial on the 1-D
     planes 3857 and 4326, where the field varies in y only), null at singular points,
     where `at()` is ill-conditioned, and for pairs it cannot bound (3.13, `docs/proofs/projk/`). The flag is kept in its data
@@ -605,7 +611,8 @@ parents, the cheap set, the 24 points).
   where its data is the model (about 4 % of steepdiag's squares; a vertex estimated for a finer
   cell is the usual exception). Every other square with K known on the tables' box is decided
   at run time, as a stretched leaf: the fit bound with the run-time tail, then the clipped
-  certificate (below). A square where K is not known there is decided without it, as before.
+  certificate (below). So is a square where K is not known there: the run-time certificate asks
+  K only over what its own functionals read (3.16; before, such a square was decided without K).
 - **The leaf's tolerance.** τ_L = τ − (D + δ_T)·r, D = max(1.8·rate·δ_S, δ_R, 1.25·δ_SP, 5.3·δ_M),
   each margin being the one its test applies (PRED_MARGIN at the leaf's rate, residual 1,
   SPOKE_MARGIN, SPLIT_LOOK_MARGIN the largest on measured rows; a rate not compared counts as 1).
@@ -949,6 +956,55 @@ normalization, the barycentrics, the Bernstein sum. That was so in every version
   (`SELECT`: rounding). Only where none is, it takes the first within 10⁻⁶ (`LOOSE`: past a cut,
   extrapolated as before). The polynomial of a sliver extrapolated by 10⁻⁶ in a barycentric can be
   far off when its controls span thousands, so a piece that holds the point is preferred.
+
+### 3.16 Order-4 acceptance (`core/surface_builder.js`, `docs/proofs/k_clip/sard_t_sup.py` at ORDER=4)
+
+The certificates of 3.13 charge the quintic remainder: K5·L⁵ with K5 over the box within 5 sides
+of the leaf's centre (the tables), or within 3/2 sides (run time). Near a singular point that
+box reaches it long before the leaf's own error is large, and K5 is null or huge there. A cubic
+fan is exact on cubics, so its error is also bounded by the 4th partials over what it reads:
+its data's stencil nodes, one side beyond the leaf at most. Where the field gives that bound
+too, `smoothness = {4: K4, 5: K5}` (section 1), a leaf is first tried on it.
+
+- **The bound.** For f with every 4th partial within K4 on the leaf grown by one side each way
+  (clamped to the extent; x periodic unclamped), the error is within C·K4·L⁴, L the longer side
+  in coordinates. C is per leaf layout (`#layoutKey()`, 3.13), computed at run time
+  (`#order4Const()`), the less of:
+  - each piece's own: Taylor's |q − c|₁⁴/4! at its corners (convex), plus Σ_j |card_j(q)|·
+    sard4(d_j), by card_j's Bernstein coefficients on the piece (sard4: `sardBound4()`, the
+    run-time Sard bound of 3.13 at order 4, `bernstein_sard.py` with ORDER=4, matched to 1e-16);
+  - per model inside the extent (`#tailOf()`'s split at order 4): MODEL_T4 plus
+    Σ_j |card_j(q)|·sard4(m_j − d_j). MODEL_T4 = [.012, .012, .012, .028] (c0, c1, c2,
+    one-sided) is proved by `sard_t_sup.py` at ORDER=4 over all 108 classes
+    (`sard_t_sup_o4.out`: sampled maxima .0094, .0068, .0061, .0250).
+  It is taken in the leaf's unit square, so it holds at any aspect, and it is kept per layout
+  and the mask of models inside the extent. A uniform layout gives MODEL_T4 exactly; mixed ones
+  are about .014 on triptychial (a vertex estimated for a finer cell).
+- **The test.** A plain leaf (no chord, its parent's or its own, no curve, not one-axis, checked,
+  not blind, not noise-limited, its fan's sides split to quarters at most) whose data is all
+  stencils' (a layout key; forward differences, cut points and steady() data have none) is
+  accepted, certified, where v = C·K4·L⁴ < τ and v + B(σ) ≤ τ (B as everywhere, free σ or the
+  noise estimate). Nothing else is asked: no K5, no fit, no certificate. Every other leaf, and
+  one that fails, is decided by 3.13 as before, K5 asked only then.
+- **K4 asked with what it would take.** The function form is called as (box, need, cell): box
+  the grown leaf, need = τ/(C·L⁴) the K4 that would pass, cell the leaf's sides. A caller may
+  stop refining once its bound is within need, or once it cannot get there. A number is a
+  constant K4. A K4 that is not true voids the proof, as a false K5 does (5.4).
+- **DistortionField's K4** (`geo/distortion_smoothness.js` `refined()`). The same interval jets
+  as its K5 at order 4 (the Mercator–Peirce closed form with A₃; the latitude models where the
+  field is y-only; null where no order-4 model is derived: 3031>ground, 3035>3857,
+  3857>3035@source in the unit test's set). Refinement, each step only where the last is above need: the box's bound;
+  the model's least value (a point enclosure's lower end) at the box's centre and corners, any
+  above need ends it (no cover can pass); the leaf-sized cells, then 2 × 2 and 4 × 4 splits,
+  each stopping at its first cell above need, a cell taken as the less of its own and its
+  parent's enclosure, and not computed where its parent passes. Cells are cached by size and
+  index, least values by point. The unit test checks K4 against sampled 4th differences.
+- **The runtime default.** A square whose tables' K5 (5 sides about the centre) is null was
+  decided without K, uncertified, before (3.13). It now goes to the run-time certificate, which
+  asks K5 only over what its functionals read (3/2 sides). So the only uncertified leaves under
+  K are the chord, curve and unknown-K ones of 3.13.
+- **Measured** (7.18). On triptychial at τ .003, 0 over: target 84,117 evaluations against
+  234,174 certified without order 4 (no K: 48,015), with 90 % of the accepted area certified.
 
 ## 4. The guarantee
 
@@ -1715,6 +1771,7 @@ Classes: **D** derived from τ or the resolution; **M** mathematical; **C** cert
 | STRIDE, RECORD, PLAIN, WHOLE | 16, 13, 29, 255 | S | Record and format layout. |
 | SARD_DELTA (`smoothness.js`) | S .0548, R .0024, SP .0038, M .0038, T .0043 | C | Sard kernel L¹ norms per unit side at the leaf's centre, the less of both orders, worst over 171 configurations × c0–c2 and the one-sided o1, o2, rounded up (`docs/proofs/smooth/sard.py`, `docs/proofs/k_clip/sard_fixed.py`, `sard_fixed.out`). T is a sup over each piece, proved by branch and bound (`sard_t_sup.py`, `sard_t_sup.out`): MODEL_T's largest. They hold for squares whose data is their layout (`#tabled()`, 3.13). |
 | MODEL_T (`surface_builder.js`) | c0 .0023, c1 .0018, c2 .0018, one-sided .0043 | C | δ_T per stencil, every vertex alike: proved sups over each piece of the 81 fans, rounded up (`sard_t_sup.py`). The run-time fit's tail against a model (3.13). |
+| MODEL_T4 (`surface_builder.js`) | c0 .012, c1 .012, c2 .012, one-sided .028 | C | The same sups at order 4 (per K4·L⁴, K4 over the leaf grown by one side): `sard_t_sup.py` with ORDER=4, `sard_t_sup_o4.out` (sampled .0094, .0068, .0061, .0250). The order-4 constant against a model (3.16). |
 | UNREAD | 0.233 | C | The unread-spokes path's LP bound (4.1); spokes are read once it is used up. |
 | certified start depth | shallowest d ≥ 2 with τ_L ≥ τ/2 at rate 1 | D | A start cell keeps half the tolerance (3.13). |
 | FIT_POINTS, FIT_TERMS | 33 points, 15 monomials | S | Values cached around a leaf; total degree ≤ 4. |
@@ -2606,6 +2663,48 @@ and their evaluations count the domain hook's too.
 - The offsets were single runs.
 - Held at run time (`byteLength`): waves 1e-4 273 KB (v4), 345 KB (a, with its decoded Float64
   copies), 522 KB (c).
+
+### 7.18 Order-4 acceptance (3.16) against ec9a2e9
+
+Triptychial, τ = .003 (tear: target coordinates on the sub-extent [.52, .53, .64, .77] of the
+extent's fractions, about the tear), DistortionField's own K (`{smoothness: true}`), ContourVisibility's metric;
+error over the compared points (99,758; tear 95,714), 0 over in every row. CPU is one run on the shared
+queue's machine (4 cores, load about 5), K included. Certified share = the certified leaves'
+area over the accepted leaves' area.
+
+| case | build | evaluations | leaves | CPU s | certified share | max error | hash |
+|---|---|---|---|---|---|---|---|
+| target | no K | 48,015 | 2,191 | 2.96 | - | .00142 | 074cd7c2 |
+| target | ec9a2e9, K | 47,922 | 2,191 | 3.43 | 77 of 2,090 leaves | .00142 | 4e280988 |
+| target | K5 only (runtime default) | 234,174 | 21,037 | 13.44 | .905 | .00142 | 449e39eb |
+| target | order 4 | 84,117 | 6,436 | 8.5 | .904 | .00142 | b89f845a |
+| source | no K | 54,963 | 2,905 | 2.58 | - | .000814 | 939bef7c |
+| source | ec9a2e9, K | 55,215 | 2,905 | 2.72 | 14 of 2,798 leaves | .000767 | 8ebb7b99 |
+| source | K5 only (runtime default) | 110,031 | 8,524 | 6.79 | .966 | .000267 | 2589a268 |
+| source | order 4 | 76,527 | 5,446 | 5.60 | .958 | .000397 | 9f17cbdd |
+| tear | no K | 8,917 | 445 | 1.35 | - | .000395 | c1825c0b |
+| tear | ec9a2e9, K | 8,915 | 445 | 1.46 | 94 of 445 leaves | .000395 | 740fdddc |
+| tear | K5 only (runtime default) | 17,939 | 1,255 | 2.57 | .442 | .000395 | b4feba15 |
+| tear | order 4 | 8,820 | 451 | 2.14 | .548 | .000395 | 35fefb21 |
+
+- **ec9a2e9 with K certified almost nothing** on target and source: their squares' tables' K5
+  (5 sides about the centre) is null near the singular points, and such a square was decided
+  without K. Its evaluations are the no-K build's. The runtime default (3.16) certifies them.
+- **Order 4 per case** (accepted of asked, layouts bounded, K4 time): target 5,371 of 8,447,
+  424 layouts, 1.8 s; source 3,940 of 7,223, 490, 0.12 s; tear 145 of 272, 47 layouts.
+  Layouts without a key: 77, 80, 0.
+- **Against the scratch prototype.** The hashes are those of the prototype with K4 supplied by
+  the caller (k4hook_s, the same refinement), so the port changed no decision. Its K4 jets are
+  faster (the theta series and log parts on plain numbers, the same interval operations):
+  target 11.1 → 9.6 s, source 6.9 → 5.6 s, same runner and evaluations.
+- **Timing.** Target's CPU is the median of 3 runs (8.3 to 9.6 s). Interleaved on the same
+  machine, the 7044b9a prototype (65,953 evaluations, 5,014 leaves) took 7.6 and 9.1 s; profiled,
+  its build 7.33 s against this one's 7.24 s (K4 1.53 s against 1.72 s, K5 0.95 against 0.92):
+  the same cost with 28 % more leaves. Its earlier 5.5 s was on a quieter machine.
+- **The leaves order 4 does not take** are mostly where the 4th partials are provably large (a
+  point enclosure above need: no K4 can pass there). The 7044b9a prototype's figures (65,953
+  evaluations against no K's 36,947) are of that tree's evaluations; ec9a2e9 returns to
+  fdbbf56's (48,015 no K).
 
 ## 8. Known limits
 
