@@ -199,13 +199,13 @@ its own search levels and advances on its own activation:
 
 Lossy frames allocate work across the first three proposals. Lossless frames
 allocate to the last one. Local levels use the original settings where
-applicable. Four tiles per layer from nine map, data and aerial layers
-supplied cumulative sample and coding-counter deltas at q65, q75 and
-q85. Lossless uses auxiliary alpha trials on the same calibration split.
-Marginal returns use log-size savings per unit of work, matching decoded
-PSNR by interpolation at q75 for lossy color and comparing bytes for exact
-alpha. Adjacent slopes that rose with work were pooled. Two additional
-tiles per layer were held back for validation. Intermediate speed values can select
+applicable. The original operation estimates and marginal returns set
+the default allocation. Replacing them with a fit from isolated search
+groups shifted work toward more expensive policies in closed-loop
+encodes. At normalized speed 0.82, the fitted allocator on its own
+increased median CPU time from 16.5 ms to 18.4 ms on the 18 held-out q75
+tiles. The shared tile budget remains separate from these estimates.
+Intermediate speed values can select
 combinations absent from the original ladder.
 
 Edit [search_groups.hpp](src/search_groups.hpp) to change a built-in group's
@@ -218,12 +218,13 @@ Colour and auxiliary alpha frames resolve separately. Frame-syntax changes
 still need to be applied at frame scope. For example, if any selected
 settings enable transform split, the frame permits signaling it.
 
-On the 18 held-out tiles at q75, production WASM in Node had a
-p90/p10 CPU-time ratio of 2.06–2.40 across seven sampled speeds. Full
-max/min ratios were 4.12–7.83, with IGN slopes the slowest layer in each
-case. At the default-speed plateau the median was about 28 ms, down from
-52 ms before calibration on this machine. These are encoder CPU timings
-from five runs per tile and speed.
+With the original allocation restored and the new tile budget enabled,
+at q75 the median CPU time at 0.82 was 15.9 ms. The p90/p10 CPU-time
+ratio was 1.8× and the full max/min ratio was 4.1×. At 0.0 the median
+fell from 47.6 ms to 25.5 ms compared with the encoder before the tile
+budget changes. These are production WASM measurements in Node, with
+three runs per tile and speed. They characterize the tested tiles and
+do not bound every tile's encode time.
 
 ## Content controls
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Measured additional operations per 256x256 tile. Cumulative knots are means
-// from isolated search-group sweeps on the calibration tiles (see SPEED_CURVE.md).
+// Hand estimates of additional operations per 256x256 tile. Knots are cumulative
+// within a proposal, one per local search level. The original preset counters
+// informed the estimates, but did not isolate the individual groups.
 inline constexpr WorkMix portable_work_mix{1.0, 1.0};
 static_assert(portable_work_mix.valid());
 
@@ -19,10 +20,9 @@ struct AxisWork {
   }
 };
 
-// The static allocator and feedback controller use different baselines.
-// The feedback reference below uses a separate coding-weighted operation mix.
-inline constexpr double lossy_ultra_work = operation_work(3'951'000, 539'000);
-inline constexpr double lossless_ultra_work = operation_work(1'121'000, 624'000);
+// Use the previous map estimates as the shared lossy baseline.
+inline constexpr double lossy_ultra_work = operation_work(5'680'000, 630'000);
+inline constexpr double lossless_ultra_work = operation_work(1'200'000, 1'520'000);
 
 // A coding operation typically involves several context and rate operations.
 // Charge it more than a sample visit in the shared tile budget.
@@ -36,9 +36,9 @@ inline constexpr double lossy_tile_budget_reference =
     operation_work(3'635'200, 403'200, tile_work_mix);
 
 inline constexpr AxisWork<3> partition_work{
-    {{1'117'000, 1'843'000, 2'987'000}}, {{75'000, 113'000, 168'000}}};
+    {{2'627'000, 6'450'000, 9'994'000}}, {{147'000, 285'000, 534'000}}};
 inline constexpr AxisWork<3> chroma_palette_work{
-    {{2'202'000, 3'034'000, 3'073'000}}, {{121'000, 124'000, 171'000}}};
+    {{3'856'000, 5'246'000, 7'271'000}}, {{235'000, 285'000, 427'000}}};
 inline constexpr AxisWork<3> luma_transform_work{
-    {{296'000, 2'064'000, 6'144'000}}, {{10'000, 109'000, 333'000}}};
-inline constexpr AxisWork<2> lossless_work{{{7'500, 16'000}}, {{9'600, 19'300}}};
+    {{2'149'000, 3'887'000, 8'444'000}}, {{120'000, 183'000, 503'000}}};
+inline constexpr AxisWork<2> lossless_work{{{40'000, 46'000}}, {{89'000, 170'000}}};

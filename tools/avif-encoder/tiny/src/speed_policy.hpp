@@ -61,13 +61,13 @@ static_assert(valid_search_tunes(), "Use one proposal for coupled or shared bloc
 
 template<bool lossless>
 constexpr auto compile_search_allocation() {
-  // Fitted marginal log-size savings at equal decoded PSNR (lossless: exact
-  // pixels) per million combined operations. See SPEED_CURVE.md.
+  // Estimated marginal compression returns in common units. These can be
+  // refined independently without imposing a global preset order.
   return allocate_work(lossless ? lossless_ultra_work : lossy_ultra_work,
-      Bid{lossless ? Work<3>{} : partition_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{1.97, 0.79}},
-      Bid{lossless ? Work<3>{} : chroma_palette_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{1.09, 0.43}},
-      Bid{lossless ? Work<3>{} : luma_transform_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{2.05, 0.50}},
-      Bid{lossless ? lossless_work.combined() : Work<2>{}, lossless ? MarginalReturn{27.9, 18.0} : MarginalReturn{0, 0}}
+      Bid{lossless ? Work<3>{} : partition_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{4.4, 1.1}},
+      Bid{lossless ? Work<3>{} : chroma_palette_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{4.8, 1.6}},
+      Bid{lossless ? Work<3>{} : luma_transform_work.combined(), lossless ? MarginalReturn{0, 0} : MarginalReturn{3.7, 0.9}},
+      Bid{lossless ? lossless_work.combined() : Work<2>{}, lossless ? MarginalReturn{4, 1.2} : MarginalReturn{0, 0}}
 #define SPEED_TUNE(name, bid, ...) , bid
 #include "speed_tunes.def"
 #undef SPEED_TUNE
