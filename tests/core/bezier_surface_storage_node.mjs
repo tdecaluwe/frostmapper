@@ -1,11 +1,9 @@
-// BezierSurface's stored format (v5): what is stored is certified.
-// - A field plus a large constant is certified as the field is: the values
-//   are stored relative to an offset, every leaf charged what storing costs
-//   (SurfaceBuilder #storageCharge()); at every certified leaf's pieces the
-//   stored surface is within the tolerance (Float32 data was 4.9 τ off at
-//   an offset of 1e4).
+// BezierSurface's stored format (v5): Float64, what was certified.
+// - A field plus a large constant is certified as the field is: at an offset
+//   of 1e4 or 1e6, the same leaves, within the tolerance (Float32 data, before
+//   v5, was 4.9 τ off at 1e4).
 // - A coordinate-valued field (projected x in metres over a continent, at
-//   0.1 m) stores what Float32 cannot hold as Float32 pairs, within τ.
+//   0.1 m) is within τ (Float32 data: 1.23 τ).
 // - The data round trip reads the same; data before v5 is not read.
 import assert from 'node:assert/strict'
 import {BezierSurface} from '../../core/bezier_surface.js'
@@ -39,7 +37,7 @@ const worst = (S, f, extent, n = 20000) => {
   }
 }
 
-// Projected x (metres) over a continent at 0.1 m: within τ, its data partly fine.
+// Projected x (metres) over a continent at 0.1 m: within τ.
 {
   const R = 6371008.8, D = Math.PI / 180, extent = [-25, 35, 45, 72], tau = .1
   const f = ([lon, lat]) => R * Math.cos(lat * D) * Math.sin((lon - 10) * D)
@@ -56,10 +54,9 @@ const worst = (S, f, extent, n = 20000) => {
 // Data before v5 is not read: fromData() gives null (the caller rebuilds), the constructor says why.
 {
   const S = BezierSurface.fromField({extent: [0, 0, 1, 1], at: ([x, y]) => x * y}, {tolerance: 1e-3})
-  const data = S.toData(), old = {...data, version: 4}
-  delete old.offset
+  const data = S.toData(), old = {...data, version: 4, vertices: Float32Array.from(data.vertices), points: Float32Array.from(data.points), centres: Float32Array.from(data.centres)}
   assert.equal(BezierSurface.fromData(old), null)
-  assert.throws(() => BezierSurface.deserialize(old), /data version 4 is not read \(only 5\)/)
+  assert.throws(() => BezierSurface.deserialize(old), /data version 4 is not read \(only 5, Float64\)/)
   const untagged = {...old}
   delete untagged.version
   assert.throws(() => BezierSurface.deserialize(untagged), /data version before 5 is not read/)

@@ -16,8 +16,8 @@ import {DistortionField} from '../../geo/distortion_field.js'
 
 const {BezierSurface} = await import(process.env.BEZIER_MODULE ?? '../../core/bezier_surface.js')
 const metricOf = process.env.METRIC_MODULE ? (await import(process.env.METRIC_MODULE)).contourMetric : field => ContourVisibility.metric(field)
-// (at() digest since format v5: its data closer to what was certified.)
-const RECORDED = {evaluations: 2337, at: 'ce77d7059c2de15e'}
+// (at() digest since format v5: Float64 data, as certified.)
+const RECORDED = {evaluations: 2337, at: 'a8bdcb954d73e092'}
 
 const field = new DistortionField(get('EPSG:3857'), get('EPSG:3035'), {coordinate: 'source', definitions: PROJECTION_STRINGS, transforms: getTransform})
 const surface = BezierSurface.fromField(field, {tolerance: .003, metric: metricOf(field)}), e = field.extent

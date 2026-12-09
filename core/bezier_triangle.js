@@ -15,13 +15,6 @@
  * 1, 2 (towards the next and the other vertex), the centre.
  */
 export class BezierTriangle {
-  /**
-   * BezierSurface.at()'s test that a point is in a stored piece: each
-   * barycentric ≥ −SELECT (rounding; the builder charges the extrapolation
-   * it allows).
-   */
-  static SELECT = 2 ** -40
-
   /** The control points over P from vertex data D (into `out`, a 10-array). */
   static controls(P, D, out = new Float64Array(10)) {
     const along = (i, j) => (D[i][1] * (P[j][0] - P[i][0]) + D[i][2] * (P[j][1] - P[i][1])) / 3
@@ -52,36 +45,6 @@ export class BezierTriangle {
     return c[o] * l0 * l0 * l0 + c[o + 1] * l1 * l1 * l1 + c[o + 2] * l2 * l2 * l2
       + 3 * (c[o + 3] * l0 * l0 * l1 + c[o + 4] * l0 * l0 * l2 + c[o + 5] * l1 * l1 * l0 + c[o + 6] * l1 * l1 * l2 + c[o + 7] * l2 * l2 * l0 + c[o + 8] * l2 * l2 * l1)
       + 6 * c[o + 9] * l0 * l1 * l2
-  }
-
-  // --- As BezierSurface stores a piece (format v5) ------------------------
-  // Its corners' data [f, ∂x, ∂y] are read from arrays (A at a, B at b, C at
-  // c); (ex, ey), (fx, fy), (gx, gy) are its edges 0→1, 0→2, 1→2. Its centre
-  // is stored as a residual from the prediction below (Farin's centre, the
-  // one that reproduces quadratics, from the edge controls as read): the
-  // builder and at() take it from this one function, so they agree to the
-  // bit (JavaScript's arithmetic is IEEE double, never contracted).
-
-  /** The stored piece's centre prediction. */
-  static storedPrediction(A, a, B, b, C, c, ex, ey, fx, fy, gx, gy) {
-    const f0 = A[a], f1 = B[b], f2 = C[c]
-    const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
-    const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx + B[b + 2] * gy) / 3
-    const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx + C[c + 2] * gy) / 3
-    return (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6
-  }
-
-  /** The stored piece's value at barycentrics (l0, l1, l2): its centre the prediction plus `residual`. */
-  static storedValue(A, a, B, b, C, c, ex, ey, fx, fy, gx, gy, residual, l0, l1, l2) {
-    const f0 = A[a], f1 = B[b], f2 = C[c]
-    const b210 = f0 + (A[a + 1] * ex + A[a + 2] * ey) / 3, b201 = f0 + (A[a + 1] * fx + A[a + 2] * fy) / 3
-    const b120 = f1 - (B[b + 1] * ex + B[b + 2] * ey) / 3, b021 = f1 + (B[b + 1] * gx + B[b + 2] * gy) / 3
-    const b102 = f2 - (C[c + 1] * fx + C[c + 2] * fy) / 3, b012 = f2 - (C[c + 1] * gx + C[c + 2] * gy) / 3
-    // (storedPrediction()'s expression: the same operations, the same bits.)
-    const centre = (b210 + b201 + b120 + b021 + b102 + b012) / 4 - (f0 + f1 + f2) / 6 + residual
-    return f0 * l0 * l0 * l0 + f1 * l1 * l1 * l1 + f2 * l2 * l2 * l2
-      + 3 * (b210 * l0 * l0 * l1 + b201 * l0 * l0 * l2 + b120 * l1 * l1 * l0 + b021 * l1 * l1 * l2 + b102 * l2 * l2 * l0 + b012 * l2 * l2 * l1)
-      + 6 * centre * l0 * l1 * l2
   }
 
   /**
