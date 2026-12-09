@@ -575,9 +575,10 @@ With `smoothness` (section 1), a leaf whose support has a known K and which no c
 own, its parent's, or a supplied curve's, with no jump) is certified on its clipped bound with
 the remainder added (*clipped under K*, below). Every other leaf is decided as above. Under a
 single K one-axis splits are off (whatever the field's hint): K bounds every 5th partial alike,
-so they would not pay. Under a K per partial they are on, and every leaf that is not a square
-is certified at run time (*K per partial*, below); their fans (2:1 parents, the cheap set, the
-24 points) are not in the remainder tables.
+so they would not pay. Under a K per partial they are on. A leaf that is not a square is
+accepted on its fit bound mapped to the unit square where that passes, else certified at run
+time (*K per partial*, below); the remainder tables do not cover its prediction's fans (2:1
+parents, the cheap set, the 24 points).
 
 - **The remainder.** r = K·L⁵, with K over the box within 5 sides of the leaf's centre per axis
   (its parent's data points and its vertices' stencil nodes) and L its side in coordinates (the
@@ -671,9 +672,39 @@ is certified at run time (*K per partial*, below); their fans (2:1 parents, the 
     the same weighted kernels over 860 functionals; end to end the certificate holds on random
     quintics with exact K_ab (true error at most 1.000 of the bound); the JS bounds match the
     Python port to 4e-16.
-  - **Run time, not tables.** A leaf that is not a square, or a one-axis child, is decided as a
-    clipped leaf under K (above): its rows and parts take the weighted run-time bounds, with
-    the box's own κ. The run-time bound assumes no square: each kernel runs on its own nodes, so
+  - **The fit first, on the unit square** (`unit_fit.py`). A leaf W × H (coordinates) maps to
+    the unit square by u = (x − c_x)/W, v = (y − c_y)/H. There ∂u^a∂v^b = W^a·H^b·∂x^a∂y^b, so
+    the leaf is a unit square under the single K r = max_ab K_ab·W^a·H^b with weights
+    κ̃_ab = K_ab·W^a·H^b/r (`Smoothness.unit()`). The patches are affine-invariant, and its
+    stencils are exact on quartics, so the fan's error on each quartic u^(4−q)v^q is within
+    FIT_SUP[q] as on a square, and the fit's coefficients are within β_q·r of the Taylor
+    quartic's, Taylor's term per partial Σ_a C(5, a)·|u|^a·|v|^(5−a)·κ̃_(a,5−a)/120. The
+    remainder's share of the true error is not tabled here: it is bounded at run time, per
+    piece, as the clipped certificate bounds a part (`#partSard()`: Taylor's term at the
+    piece's corners plus the cardinal patches' Bernstein coefficients times each datum's
+    weighted Sard bound), its own pieces only, no parent, no LP (`#fitTail()`, computed only
+    where the rest of the bound passes). An unclipped stretched leaf whose fan's sides are
+    split to quarters at most, its own data exact on quartics, is accepted on that bound
+    (`fitBound()` with r, the weights and the tail), K over the box within 3/2 sides of its
+    centre per axis: everything the fit reads (FIT_POINTS, its vertices' stencil nodes) and
+    the segments and Sard's lines from the centre to them. No aspect enters: the bound holds
+    at any W/H, so the aspects the builder produces need no bound. `unit_fit.py` checks it at
+    aspects 1/16 to 16:
+    - (a) FIT_SUP on all 81 fans;
+    - (b) the true-error functionals' weighted Sard kernels by quadrature, with random
+      stencils per vertex and axis (c0, c1, c2, o1, o2, at SPACING times the side or up to 8
+      times finer), five profiles: within the run-time tail;
+    - (c) end to end on random quintics with exact K_ab, all FIT_POINTS known or a random 15
+      or more;
+    - (d) the JS against the port.
+  - **δ_T assumes alike stencils.** (b) also measures the tabled δ_T·r: it holds where every
+    vertex's stencils are central (at most 0.64 of it, at any spacings) and where they are
+    all one kind at one spacing (`sard_fixed.py`'s model), not where one-sided stencils mix
+    spacings (up to 2.15 times it). A square leaf at the domain's end with a finer neighbour
+    can be such; its tabled acceptance is not changed here.
+  - **Run time, where the fit fails.** A leaf that is not a square, or a one-axis child, the fit
+    not passing, is decided as a clipped leaf under K (above): its rows and parts take the
+    weighted run-time bounds, with the box's own κ. The run-time bound assumes no square: each kernel runs on its own nodes, so
     a w × h leaf's terms carry w⁵, h⁵ and w^i·h^(5−i) from the geometry itself (`stretched.py`:
     aspects 1 to 1024, 1.000 to 1.007 times the quadrature, true error at most 0.85 of the
     bound). SARD_DELTA would hold only with the long side (`stretched.py` (c): the short side
