@@ -340,3 +340,13 @@ The 12 projection cases of the suite are all covered.
     corners take the provable stencil choice.
   - The certified area is the fraction of accepted leaf area whose last decision ran in
     certified mode (K known on its support, no chord).
+- **K per partial on the 1-D planes** (bezier-surface 3.13, 7.15). On the 3857 and 4326 planes
+  the field varies in y alone, so `field.smoothness` returns `[0, 0, 0, 0, 0, K]`
+  (`DistortionSmoothness.partials()`), and the builder splits in y only, certified at run time.
+  The unit test checks every partial on random boxes; the x partials' difference quotients stay
+  within rounding of 0. Against 565d257: 3857>ground goes 2,208 → 1,396 evaluations and
+  3031>3857@source 1,480 → 760, with every leaf certified and 0 over. 3035>3857@source (1,099)
+  and 3031>4326@source (1,520,130) are unchanged, because K is null on nearly all of their
+  leaves. The other 2-D models' jets hold every c_ab too, but those fields vary in both axes,
+  so six numbers would buy little there. The Mercator–Peirce form is harmonic, with every
+  partial the same.

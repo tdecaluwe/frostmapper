@@ -1,0 +1,7 @@
+aspect    1: end to end with per-partial K, true/bound at most 0.801
+aspect    4: end to end with per-partial K, true/bound at most 0.975
+aspect   32: end to end with per-partial K, true/bound at most 1.000
+aspect  256: end to end with per-partial K, true/bound at most 1.000
+(a) 860 weighted functionals: bound / quadrature in [1.0000, 1.0020]
+(b) every certificate held, true error at most 1.000 of the bound
+(c) 200 node sets: JS against Python, relative difference at most 3.8e-16 (Sard), 1.9e-16 (Taylor)
