@@ -11,8 +11,8 @@
 // as monochrome AVIF: -0.3 % bytes, -3..4 % encode time on them; false if a browser cannot decode 4:0:0 AVIF). Everything else (speed 7, screen tuning, 4:4:4,
 // BT.601, PSNR tuning, CDEF) is fixed in the module, which is profile-split to the code that
 // configuration executes and has libaom's slower-speed decision tables zeroed (see ../README.md).
-// speedTune (tiny-cpp only): 0..1 sets the cost-based search budget at fixed quality.
-// Larger values run less search. The effort preset is used when speedTune is omitted.
+// speedTune (tiny-cpp only): a logarithmic budget from 1x Ultra's work at 1 to 100x at 0.
+// Search holds at full activation below its saturation point. Omit speedTune to use an effort preset.
 // Returns Uint8Array | null.
 
 const BUILDS = new Map([

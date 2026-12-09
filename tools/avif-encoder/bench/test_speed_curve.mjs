@@ -18,22 +18,25 @@ const fixtures = [
     for (let x = 0; x < 256; x++) rgba.set(pixel(x, y), 4 * (y * 256 + x))
   return rgba
 })
-const lossless = {quality: 100, speedTune: 0.5}
+const lossless = {quality: 100, speedTune: 0.995}
 const before = await first.encodeTile(fixtures[0], lossless)
 for (const rgba of fixtures) {
   for (const quality of [75, 100]) {
     const slow = await encoder.encodeTile(rgba, {quality, speedTune: 0})
     const best = await encoder.encodeTile(rgba, {quality, effort: 'best'})
     assert(Buffer.from(slow).equals(best), 'Slow endpoint must match Best')
-    const mid = await encoder.encodeTile(rgba, {quality, speedTune: 0.5})
+    const plateau = await encoder.encodeTile(rgba, {quality, speedTune: 0.5})
+    assert(Buffer.from(plateau).equals(best), 'Fully active search must hold at Best')
+    const mixed = {quality, speedTune: quality === 100 ? 0.995 : 0.9}
+    const mid = await encoder.encodeTile(rgba, mixed)
     await encoder.encodeTile(rgba, {quality, speedTune: 1})
-    const repeat = await encoder.encodeTile(rgba, {quality, speedTune: 0.5})
+    const repeat = await encoder.encodeTile(rgba, mixed)
     assert(Buffer.from(mid).equals(repeat), 'Mixed block activation must be deterministic')
   }
 }
-// Both inputs rounded to the same index in the original 99-entry table.
-const slightlySlower = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.496})
-const slightlyFaster = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.504})
+// These nearby values are inside the active part of the fixed scale.
+const slightlySlower = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.896})
+const slightlyFaster = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.904})
 assert(!Buffer.from(slightlySlower).equals(slightlyFaster), 'Fractional speed must reach the block selector')
 const after = await encoder.encodeTile(fixtures[0], lossless)
 assert(Buffer.from(before).equals(after), 'Lossless output must be independent of prior frames')

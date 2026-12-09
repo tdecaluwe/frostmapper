@@ -52,6 +52,10 @@ struct Allocation {
   double shares[N]{};
 };
 
+// A fixed scale: s1 is the baseline and s100 requests 100 times its work.
+inline constexpr double speed_work_span = 100;
+inline constexpr double speed_log_span = cost_log2(speed_work_span);
+
 template<size_t N, size_t Capacity>
 struct MarginalCurve {
   struct Point {
@@ -61,14 +65,25 @@ struct MarginalCurve {
 
   Point points[Capacity]{};
   unsigned count = 0;
-  double base, log_range = 0;
+  double base;
   bool valid = false;
 
   constexpr Allocation<N> operator()(double speed) const {
     if (!(speed < 1) || !valid) return {};
-    if (speed <= 0) return points[count - 1].allocation;
-    const double work = base * exp2_delta((1 - speed) * log_range);
-    if (work >= points[count - 1].work) return points[count - 1].allocation;
+    const auto &end = points[count - 1];
+    double work = base;
+    double exponent = (1 - speed) * speed_log_span;
+    // exp2_delta handles up to 24 octaves. Continue beyond the public
+    // range in chunks, stopping before work can overflow.
+    constexpr double chunk = 16777216.0;
+    while (exponent > 24) {
+      if (work >= end.work / chunk) return end.allocation;
+      work *= chunk;
+      exponent -= 24;
+    }
+    const double multiplier = speed == 0 ? speed_work_span : exp2_delta(exponent);
+    if (work >= end.work / multiplier) return end.allocation;
+    work *= multiplier;
 
     unsigned left = 0, right = count - 1;
     while (left + 1 < right) {
@@ -130,10 +145,7 @@ constexpr auto allocate_work(double base, Bid<Knots>... bids) {
     result.points[result.count++] = point;
   }
   const double maximum = result.points[result.count - 1].work;
-  if (maximum > base && maximum <= DBL_MAX && maximum / base <= 16777216.0) {
-    result.log_range = cost_log2(maximum / base);
-    result.valid = true;
-  }
+  result.valid = maximum > base && maximum <= DBL_MAX;
   return result;
 }
 

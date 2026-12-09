@@ -54,39 +54,50 @@ static_assert(!invert_cost(TestState::Base, 0.0, Stage{TestState::Full, extra}).
 
 constexpr auto overlap = allocate_work(100.0, Bid{Work<1>{{100}}, MarginalReturn{4, 2}},
                                       Bid{Work<1>{{100}}, MarginalReturn{3, 1}});
-constexpr double speed_for(double target, double maximum, double base) {
-  return 1 - cost_log2(target / base) / cost_log2(maximum / base);
+constexpr double speed_for(double target, double base) {
+  return 1 - cost_log2(target / base) / speed_log_span;
 }
 constexpr bool close(double value, double expected) {
   return value - expected < 1e-8 && expected - value < 1e-8;
 }
 static_assert(overlap.valid && overlap.count == 4);
-static_assert(close(overlap(speed_for(150, 300, 100)).shares[0], 0.5));
-static_assert(close(overlap(speed_for(150, 300, 100)).shares[1], 0.0));
-static_assert(close(overlap(speed_for(200, 300, 100)).shares[0], 0.75));
-static_assert(close(overlap(speed_for(200, 300, 100)).shares[1], 0.25));
-static_assert(close(overlap(speed_for(250, 300, 100)).shares[0], 1.0));
-static_assert(close(overlap(speed_for(250, 300, 100)).shares[1], 0.5));
+static_assert(close(overlap(speed_for(150, 100)).shares[0], 0.5));
+static_assert(close(overlap(speed_for(150, 100)).shares[1], 0.0));
+static_assert(close(overlap(speed_for(200, 100)).shares[0], 0.75));
+static_assert(close(overlap(speed_for(200, 100)).shares[1], 0.25));
+static_assert(close(overlap(speed_for(250, 100)).shares[0], 1.0));
+static_assert(close(overlap(speed_for(250, 100)).shares[1], 0.5));
 
 constexpr auto tied = allocate_work(100.0, Bid{Work<2>{{10, 100}}, MarginalReturn{3, 3}},
                                    Bid{Work<1>{{100}}, MarginalReturn{3, 3}});
 static_assert(tied.valid);
-static_assert(close(tied(speed_for(160, 300, 100)).shares[0], 0.5));
-static_assert(close(tied(speed_for(160, 300, 100)).shares[1], 0.5));
+static_assert(close(tied(speed_for(160, 100)).shares[0], 0.5));
+static_assert(close(tied(speed_for(160, 100)).shares[1], 0.5));
 static_assert(!allocate_work(100.0, Bid{Work<1>{{100}}, MarginalReturn{1, 2}}).valid);
 static_assert(!allocate_work(100.0, Bid{Work<2>{{100, 10}}, MarginalReturn{3, 1}}).valid);
 
-constexpr auto map_middle = compile_search_allocation<Content::Map>()(0.5);
+constexpr auto map_middle = compile_search_allocation<Content::Map>()(0.82);
 static_assert(map_middle.shares[unsigned(SearchTune::Partition)] > 0);
 static_assert(map_middle.shares[unsigned(SearchTune::ChromaPalette)] >
               map_middle.shares[unsigned(SearchTune::Partition)]);
 static_assert(map_middle.shares[unsigned(SearchTune::LumaTransform)] > 0);
 static_assert(map_middle.shares[unsigned(SearchTune::Lossless)] == 0);
 
-constexpr auto lossless_middle = compile_search_allocation<Content::Lossless>()(0.5);
+constexpr auto lossless_middle = compile_search_allocation<Content::Lossless>()(0.995);
 static_assert(lossless_middle.shares[unsigned(SearchTune::Partition)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::ChromaPalette)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::LumaTransform)] == 0);
 static_assert(lossless_middle.shares[unsigned(SearchTune::Lossless)] > 0);
+
+constexpr auto over_public_range = allocate_work(100.0, Bid{Work<1>{{19'900}}, MarginalReturn{4, 2}});
+static_assert(close(over_public_range(0).shares[0], 9'900.0 / 19'900));
+static_assert(close(over_public_range(0.5).shares[0], 900.0 / 19'900));
+static_assert(close(over_public_range(speed_for(15'000, 100)).shares[0], 14'900.0 / 19'900));
+static_assert(over_public_range(speed_for(25'000, 100)).shares[0] == 1);
+static_assert(overlap(0.5).shares[0] == 1 && overlap(0.5).shares[1] == 1);
+
+constexpr auto extended = allocate_work(1.0, Bid{Work<1>{{100'000'000}}, MarginalReturn{4, 2}});
+static_assert(close(extended(speed_for(50'000'001, 1)).shares[0], 0.5));
+static_assert(extended(speed_for(200'000'000, 1)).shares[0] == 1);
 
 int main() {}

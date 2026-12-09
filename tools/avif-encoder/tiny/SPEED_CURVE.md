@@ -49,9 +49,16 @@ and one-quarter active respectively. Work estimates determine the budget
 at which each change occurs. A shared return with constant slopes uses
 the same activation fraction for the tied proposals.
 
-At runtime the encoder converts the public speed value to a logarithmic
-work target, then interpolates the compiled allocation once per frame. It
-prepares the settings for the thresholds used on that frame. A deterministic
+At runtime the encoder converts `speedTune` to a work target of
+`Ultra work × 100^(1 − speedTune)`. The numbered scale runs from s1 at
+`speedTune = 1` to s100 at `speedTune = 0`. Each numbered step multiplies
+the budget by `100^(1/99)`. Adding a more expensive tune can extend the
+active range without changing the step size.
+
+The internal resolver can continue on the same curve beyond s100. Search
+holds at full activation once there is no more work to allocate, even when
+that happens before s100. The encoder interpolates the compiled allocation
+once per frame and prepares the settings for that frame's thresholds. A deterministic
 block hash selects the complete settings for each search decision. Using a
 shared draw gives each proposal its requested activation probability and
 keeps the number of settings combinations linear in the number of proposals.
