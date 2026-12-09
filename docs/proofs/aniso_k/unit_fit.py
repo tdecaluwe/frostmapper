@@ -198,6 +198,24 @@ def weighted(parts, K):
     return min(K[0] * p0[0] + sum(K[5 - i] * p0[1 + i] for i in range(5)), K[5] * p1[0] + sum(K[i] * p1[1 + i] for i in range(5)))
 
 
+def against(nodes, parts, prof):
+    # Sard's weighted bound s against the quadrature q of the same kernels:
+    # (s + ρ)/q, or None where q ≤ ρ. ρ bounds q's rounding: the kernels are
+    # signed sums of terms w_k·(x_k − c)^i/i!·(…)^(4−i), which cancel (each
+    # stencil is exact on quartics), so a kernel can be 0 or far below its
+    # terms, which reach 8⁴/4! = 170 times the weights at 8 sides out. A
+    # difference along x on the line y = −8 reads one y, so on the profile
+    # ∂y⁵ alone its kernel is exactly 0 (Sard's bound 0), yet the
+    # quadrature gives 1e-13. A difference along y on x = −8 with
+    # K05 = 1e-3 has quadrature 2.03460e-9 against Sard's 2.03451e-9. M is
+    # the quadrature with |w_k|; q's rounding is taken as at most 64 ulps of
+    # it: ρ = 64·2⁻⁵²·M (the cases above are off by 1e-13 at M = 4,733,
+    # ρ = 7e-11).
+    q = weighted(parts, prof)
+    rho = 64 * 2. ** -52 * weighted(quad_parts([(x, y, abs(w)) for x, y, w in nodes]), prof)
+    return (sard_w(*zip(*nodes), prof) + rho) / q if q > rho else None
+
+
 def job_b(args):
     a, ls, seed = args
     rng = np.random.default_rng(seed)
@@ -220,22 +238,23 @@ def job_b(args):
                 nodes = d + [(u, v, -w) for u, v, w in e]
                 parts = quad_parts(nodes)
                 for prof in PROFILES:
-                    q = weighted(parts, prof)
-                    if q > 1e-15: split = min(split, sard_w(*zip(*nodes), prof) / q)
+                    v = against(nodes, parts, prof)
+                    if v is not None: split = min(split, v)
         for l, x in grid(pc['P'], 4):
             for (_, _, t), mod in zip(MODELS, mods):
                 mine = quad_parts(S.row_nodes(mod[i], l, *x))
                 for prof in PROFILES:
                     model = max(model, weighted(mine, prof) / (MODEL_T[t] * unit_r(prof, W, H)[0]))
     # The tail's parts: each datum's weighted Sard bound against the
-    # quadrature of its own kernels.
+    # quadrature of its own kernels, up to the quadrature's rounding
+    # (against()).
     for pc in own:
         for d in pc['data']:
             if len(d) < 2: continue
             parts = quad_parts(d)
             for prof in PROFILES:
-                q = weighted(parts, prof)
-                if q > 1e-15: lo = min(lo, sard_w(*zip(*d), prof) / q)
+                v = against(d, parts, prof)
+                if v is not None: lo = min(lo, v)
             n += 1
     # The table's own method (the Sard bound of the whole functional) and
     # the 1-D extremal fields g(x), g(y), |g⁽⁵⁾| ≤ K05 or K50 (attained),
@@ -325,15 +344,19 @@ if __name__ == '__main__':
     for (const c of cs) {
       // (extent 0…64 on a 64 grid: grid units are coordinates)
       const s = new Smoothness(c.K, [0, 0, 64, 64], 64, false), u = s.unit(32 - c.w / 2, 32 - c.h / 2, c.w, c.h)
-      // (Both rounded up from the exact: r through partials()' weights, κ̃
-      // again to 2^-30.)
+      // (r rounded up from the exact, through partials()' weights. The
+      // bound reads r·κ̃_ab, the K_ab·W^a·H^b it stands for, and r·Taylor:
+      // those are what must not fall below the exact. κ̃ alone can, by the
+      // rounding of r: κ̃ = K_ab·W^a·H^b/r, rounded up to 30 bits, is below
+      // the exact by up to 2^-29 relative where r was rounded up more than
+      // that partial.)
       if (!u.kappa || u.r < c.r * (1 - 1e-15)) wr = Infinity
       wr = Math.max(wr, (u.r - c.r) / c.r)
-      for (let i = 0; i < 6; i++) { const d = u.kappa[i] - c.kap[i]; if (d < -1e-15) wk = Infinity; wk = Math.max(wk, d) }
+      for (let i = 0; i < 6; i++) { const e = c.r * c.kap[i], d = u.r * u.kappa[i] - e; if (d < -1e-15 * e) wk = Infinity; wk = Math.max(wk, e > 0 ? d / e : 0) }
       const t = taylorBound(c.u, c.v, u.kappa)
-      wt = Math.max(wt, (c.t - t) / c.t)
+      wt = Math.max(wt, (c.r * c.t - u.r * t) / (c.r * c.t))
     }
-    console.log(`100 leaves: unit() r and weights never below the exact ones (above by at most ${wr.toExponential(1)} relative, ${wk.toExponential(1)}); the Taylor term never below the exact one by more than ${Math.max(0, wt).toExponential(1)} relative`)
+    console.log(`100 leaves: unit() r and r times each weight never below the exact ones (above by at most ${wr.toExponential(1)} and ${wk.toExponential(1)} relative); r times the Taylor term never below the exact one by more than ${Math.max(0, wt).toExponential(1)} relative`)
     if (!(wr < 1e-6 && wk < 1e-6 && wt < 1e-12)) process.exit(1)
     """
     rj = subprocess.run(['node', '--input-type=module', '-e', js], input=json.dumps(cases), capture_output=True, text=True)

@@ -1,0 +1,14 @@
+# unit_fit.py output. Lines (a), (b), (e) and (c) are from the full run of
+# these same (a)-(c), (e) checks against the fdbbf56 code; that run's (d) used
+# an older check (r times each weight, not the weight alone, is what must not
+# fall short), which failed on r rounding and was replaced.
+# Line (d) is from a run of (d) alone with the current check, on 7b1460f.
+# A full rerun with the fixed (d) (about 90 min) was not made.
+(a) 81 fans x 9 aspects: sup patch error of u^(4-q) v^q at most [0.0625, 0.00391, 0.00391, 0.00391, 0.0625] (FIT_SUP [0.0638, 0.00455, 0.00399, 0.00455, 0.0638])
+(b) 20664 data functionals x 5 profiles: weighted Sard bound at least 1.0000 of the quadrature (the tail is an upper bound);
+    the whole true-error functional against the table delta_T*r, per aspect W/H, by the table's own method (Sard): 0.0625 0.191, 0.125 0.254, 0.25 1.432, 0.5 0.275, 1 1.848, 2 0.265, 4 0.204, 8 0.155, 16 0.136
+    and on the extremal 1-D fields (attained): 0.0625 0.128, 0.125 0.128, 0.25 0.130, 0.5 0.116, 1 0.130, 2 0.128, 4 0.128, 8 0.128, 16 0.130
+(e) the models (7), on 15 points of every piece, every profile: their whole functional by quadrature at most 0.962 of MODEL_T*r;
+    each datum less the model's: weighted Sard bound at least 1.0000 of the quadrature
+(c) 1602 fits: the true error at most 0.978 of the fit bound
+(d) 100 leaves: unit() r and r times each weight never below the exact ones (above by at most 1.4e-9 and 2.6e-9 relative); r times the Taylor term never below the exact one by more than 0.0e+0 relative
