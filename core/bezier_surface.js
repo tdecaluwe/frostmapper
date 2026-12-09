@@ -6,18 +6,22 @@ import {SurfaceBuilder} from './surface_builder.js'
 const finite = Number.isFinite
 // A fan triangle's kind: unclipped (else its piece count, 0: none).
 const WHOLE = 255
-// Words per piece at run time (see #decode()).
-const PIECE = 10
+// Words per piece at run time (see #decode()): 6 Float32 corners, 3 Int32 refs.
+const PIECE = 9
+// A leaf some of whose corners Float32 does not hold (off-grid points): its
+// piece count's flag; its corners are read in Float64 (exactPos).
+const EXACT = 2 ** 31
 // at()'s test that a point is in a piece: each barycentric ≥ −SELECT (its
 // rounding); the looser one only where no piece passes it (a cut's
 // rounding: the piece extrapolated, as near a chord).
 const SELECT = 2 ** -40, LOOSE = 1e-6
-// The value of the piece at word o of `pieces` at barycentrics (l0, l1, l2):
-// its controls BezierTriangle.controls()'s from its corners' data (refs
-// ≥ 0 in V, the vertices, else −1 − the offset in Q, the points; edges in
-// grid units: the leaf is w × h), its centre control `centre`.
-const pieceValue = (p, o, V, Q, w, h, centre, l0, l1, l2) => {
-  const x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5], da = p[o + 7], db = p[o + 8], dc = p[o + 9]
+// The value at barycentrics (l0, l1, l2) of the piece whose refs are at word
+// o of R, corners (x0, y0)… relative to the w × h leaf, centre control
+// `centre`: its other controls BezierTriangle.controls()'s from its corners'
+// data (refs ≥ 0 in V, the vertices, else −1 − the offset in Q, the points;
+// edges in grid units).
+const pieceValue = (R, o, V, Q, w, h, x0, y0, x1, y1, x2, y2, centre, l0, l1, l2) => {
+  const da = R[o + 6], db = R[o + 7], dc = R[o + 8]
   const A = da >= 0 ? V : Q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? V : Q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? V : Q, c = dc >= 0 ? dc : -1 - dc
   const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx = (x2 - x1) * w, gy = (y2 - y1) * h
   const f0 = A[a], f1 = B[b], f2 = C[c]
@@ -163,14 +167,19 @@ export class BezierSurface extends AbstractField {
     this.#decode()
   }
 
-  // What at() reads, from the data: per node its pieces [first, count]; per
-  // piece (PIECE doubles) its corners relative to the leaf (in leaf sizes),
-  // its centre control, and its corners' data offsets (≥ 0 in vertices,
-  // else −1 − the offset in points).
+  // What at() reads, from the data: per node its pieces [first, count] (the
+  // count flagged EXACT where Float32 does not hold some corner); per piece
+  // (PIECE words, 36 bytes) its corners relative to the leaf (in leaf sizes,
+  // Float32: exact for grid corners), and its corners' data offsets (Int32:
+  // ≥ 0 in vertices, else −1 − the offset in points); per piece of an EXACT
+  // leaf its corners in Float64 (exactPos, from 6 · (piece + exactBase[node])).
+  // Its centre control is centres'. (Each value as the data has it: at()
+  // reads what a Float64 table would hold, to the bit.)
   #decode() {
     const N = this.N, periodic = this.periodicX, mesh = new KdMesh({N, periodicX: periodic, children: this.children})
     const {kinds, refs, points} = this, pieces = this.centres.length
-    const leafPieces = new Uint32Array(2 * mesh.nodes), corners = new Float64Array(PIECE * pieces)
+    const leafPieces = new Uint32Array(2 * mesh.nodes), corners = new Float32Array(PIECE * pieces), cref = new Int32Array(corners.buffer)
+    const exact = [], exactBase = new Int32Array(mesh.nodes)
     const vertexIndex = new FloatTable(1, Int32Array)
     let nk = 0, nr = 0, piece = 0, off = 0, vertexCount = 0, leaf = 0
     // With a domain: per node whether at() clips it.
@@ -191,11 +200,20 @@ export class BezierSurface extends AbstractField {
       if (leafExt) leafExt[2 * node] = ext.length / 7
       const c = [x + w / 2, y + h / 2]
       let used = 0
-      const grid = (i, p) => {
-        corners[PIECE * piece + 2 * i] = (p[0] - x) / w
-        corners[PIECE * piece + 2 * i + 1] = (p[1] - y) / h
-        corners[PIECE * piece + 7 + i] = vertex(p)
+      // (Its corners in Float64, and whether Float32 holds them all.)
+      const pos = []
+      let held = true
+      const corner = (i, rx, ry) => {
+        corners[PIECE * piece + 2 * i] = rx
+        corners[PIECE * piece + 2 * i + 1] = ry
+        if (Math.fround(rx) !== rx || Math.fround(ry) !== ry) held = false
+        pos.push(rx, ry)
       }
+      const grid = (i, p) => {
+        corner(i, (p[0] - x) / w, (p[1] - y) / h)
+        cref[PIECE * piece + 6 + i] = vertex(p)
+      }
+      const first = piece
       leafPieces[2 * node] = piece
       for (let side = 0; side < 4; side++) {
         const edge = mesh.gridEdgePoints(x, y, w, h, side)
@@ -215,14 +233,18 @@ export class BezierSurface extends AbstractField {
             const ref = refs[nr++]
             if (ref < 3) { grid(i, T[ref]); continue }
             const o = off + ref - 3
-            corners[PIECE * piece + 2 * i] = points[5 * o]
-            corners[PIECE * piece + 2 * i + 1] = points[5 * o + 1]
-            corners[PIECE * piece + 7 + i] = -1 - (5 * o + 2)
+            corner(i, points[5 * o], points[5 * o + 1])
+            cref[PIECE * piece + 6 + i] = -1 - (5 * o + 2)
             used = Math.max(used, ref - 2)
           }
         }
       }
-      leafPieces[2 * node + 1] = piece - leafPieces[2 * node]
+      leafPieces[2 * node + 1] = piece - first
+      if (!held) {
+        leafPieces[2 * node + 1] |= EXACT
+        exactBase[node] = exact.length / 6 - first
+        for (const v of pos) exact.push(v)
+      }
       if (leafExt) leafExt[2 * node + 1] = ext.length / 7 - leafExt[2 * node]
       off += used
       return true
@@ -231,11 +253,12 @@ export class BezierSurface extends AbstractField {
     if (clipped && leaf > 8 * this.crossed.length || nk !== kinds.length || nr !== refs.length || piece !== pieces || 5 * off !== points.length || 3 * vertexCount !== this.vertices.length) {
       throw Error('BezierSurface: data inconsistent with its tree')
     }
-    for (let i = 0; i < pieces; i++) corners[PIECE * i + 6] = this.centres[i]
     this.leafPieces = leafPieces
     this.clipped = clipped
     if (curveNode) this.#decodeCurves(mesh, curveNode, leafExt, ext)
     this.pieces = corners
+    this.pieceRefs = cref
+    if (exact.length) Object.assign(this, {exactPos: Float64Array.from(exact), exactBase})
   }
 
   // Per curve leaf its curve segments (vertex index i: i → i + 1,
@@ -373,7 +396,7 @@ export class BezierSurface extends AbstractField {
 
   /** The bytes held: the data and what at() reads. */
   get byteLength() {
-    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength + (this.curveSegs ? this.curveSegs.byteLength + this.curveStart.byteLength + this.leafExt.byteLength + this.ext.byteLength + (this.curveClip?.byteLength ?? 0) + this.cellBytes : 0)
+    return this.dataByteLength + this.leafPieces.byteLength + this.pieces.byteLength + (this.exactPos ? this.exactPos.byteLength + this.exactBase.byteLength : 0) + (this.curveSegs ? this.curveSegs.byteLength + this.curveStart.byteLength + this.leafExt.byteLength + this.ext.byteLength + (this.curveClip?.byteLength ?? 0) + this.cellBytes : 0)
   }
 
   /** The value at a plane point, or null where the surface is undefined. */
@@ -402,18 +425,20 @@ export class BezierSurface extends AbstractField {
     if (curve && !this.#insideCurve(node, x, y, w, h, gx, gy)) return null
     // The first piece holding the point (up to rounding: SELECT); where
     // none does, the first within LOOSE of it.
-    const p = this.pieces
+    const p = this.pieces, count = this.leafPieces[2 * node + 1], X = count & EXACT ? this.exactPos : null, xb = X ? this.exactBase[node] : 0
     let loose = -1
-    for (let i = this.leafPieces[2 * node], end = i + this.leafPieces[2 * node + 1]; i < end; i++) {
+    for (let i = this.leafPieces[2 * node], end = i + (count & ~EXACT); i < end; i++) {
+      let x0, y0, x1, y1, x2, y2
+      if (X === null) { const o = PIECE * i; x0 = p[o]; y0 = p[o + 1]; x1 = p[o + 2]; y1 = p[o + 3]; x2 = p[o + 4]; y2 = p[o + 5] }
+      else { const o = 6 * (i + xb); x0 = X[o]; y0 = X[o + 1]; x1 = X[o + 2]; y1 = X[o + 3]; x2 = X[o + 4]; y2 = X[o + 5] }
       // Barycentric coordinates (as BezierTriangle.barycentric()).
-      const o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
       const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
       const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
       if (l0 >= -SELECT && l1 >= -SELECT && l2 >= -SELECT) {
         // Its value (pieceValue()'s, inline: a call here costs about 10%).
-        const centre = p[o + 6]
+        const centre = this.centres[i]
         if (!finite(centre)) return null
-        const da = p[o + 7], db = p[o + 8], dc = p[o + 9], V = this.vertices, Q = this.points
+        const R = this.pieceRefs, o = PIECE * i, da = R[o + 6], db = R[o + 7], dc = R[o + 8], V = this.vertices, Q = this.points
         const A = da >= 0 ? V : Q, a = da >= 0 ? da : -1 - da, B = db >= 0 ? V : Q, b = db >= 0 ? db : -1 - db, C = dc >= 0 ? V : Q, c = dc >= 0 ? dc : -1 - dc
         const ex = (x1 - x0) * w, ey = (y1 - y0) * h, fx = (x2 - x0) * w, fy = (y2 - y0) * h, gx2 = (x2 - x1) * w, gy2 = (y2 - y1) * h
         const f0 = A[a], f1 = B[b], f2 = C[c]
@@ -426,7 +451,7 @@ export class BezierSurface extends AbstractField {
       }
       if (loose < 0 && l0 >= -LOOSE && l1 >= -LOOSE && l2 >= -LOOSE) loose = i
     }
-    if (loose >= 0) return this.#evaluate(loose, lx, ly, w, h)
+    if (loose >= 0) return this.#evaluate(node, loose, lx, ly, w, h)
     if (!curve) return null
     // Beyond a boundary chord, within its fan triangle: the chord piece's
     // polynomial, extrapolated.
@@ -435,24 +460,22 @@ export class BezierSurface extends AbstractField {
       const o = 7 * k, x0 = E[o], y0 = E[o + 1], x1 = E[o + 2], y1 = E[o + 3], x2 = E[o + 4], y2 = E[o + 5]
       const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
       const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det, l0 = 1 - l1 - l2
-      if (l0 >= -LOOSE && l1 >= -LOOSE && l2 >= -LOOSE) return this.#evaluate(E[o + 6], lx, ly, w, h)
+      if (l0 >= -LOOSE && l1 >= -LOOSE && l2 >= -LOOSE) return this.#evaluate(node, E[o + 6], lx, ly, w, h)
     }
     return null
   }
 
-  // Piece i's polynomial at leaf-relative (lx, ly), outside it too.
-  #evaluate(i, lx, ly, w, h) {
-    const p = this.pieces, o = PIECE * i, x0 = p[o], y0 = p[o + 1], x1 = p[o + 2], y1 = p[o + 3], x2 = p[o + 4], y2 = p[o + 5]
+  // Piece i's (of node's leaf) polynomial at leaf-relative (lx, ly), outside
+  // it too (null on an unresolved leaf).
+  #evaluate(node, i, lx, ly, w, h) {
+    const centre = this.centres[i]
+    if (!finite(centre)) return null
+    let x0, y0, x1, y1, x2, y2
+    if (this.leafPieces[2 * node + 1] & EXACT) { const X = this.exactPos, o = 6 * (i + this.exactBase[node]); x0 = X[o]; y0 = X[o + 1]; x1 = X[o + 2]; y1 = X[o + 3]; x2 = X[o + 4]; y2 = X[o + 5] }
+    else { const p = this.pieces, o = PIECE * i; x0 = p[o]; y0 = p[o + 1]; x1 = p[o + 2]; y1 = p[o + 3]; x2 = p[o + 4]; y2 = p[o + 5] }
     const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
     const l1 = ((lx - x0) * (y2 - y0) - (x2 - x0) * (ly - y0)) / det, l2 = ((x1 - x0) * (ly - y0) - (lx - x0) * (y1 - y0)) / det
-    return this.#value(o, 1 - l1 - l2, l1, l2, w, h)
-  }
-
-  // The piece at word o's value at barycentrics (l0, l1, l2) (null on an
-  // unresolved leaf).
-  #value(o, l0, l1, l2, w, h) {
-    const p = this.pieces, centre = p[o + 6]
-    return finite(centre) ? pieceValue(p, o, this.vertices, this.points, w, h, centre, l0, l1, l2) : null
+    return pieceValue(this.pieceRefs, PIECE * i, this.vertices, this.points, w, h, x0, y0, x1, y1, x2, y2, centre, 1 - l1 - l2, l1, l2)
   }
 
   // Whether normalized (u, v) is within the domain: every constraint ≤ 0.
