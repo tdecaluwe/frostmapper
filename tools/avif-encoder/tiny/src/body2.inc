@@ -146,13 +146,53 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
         row[c] = (uint8_t)((a[base] * (32 - shift) + a[base + 1] * shift + 16) >> 5);
     }
   } else {                              // z3: left column, going down
+#ifdef __wasm_simd128__
+    if (!ul && dy < 64) {
+      // Interpolate four rows at once and write a transposed 4-column group.
+      for (int c = 0; c < n; c += 4) {
+        const int *start[4];
+        v128_t weight[4];
+        for (int k = 0; k < 4; ++k) {
+          const int pos = (c + k + 1) * dy;
+          start[k] = l + (pos >> 6);
+          weight[k] = wasm_i32x4_splat((pos & 63) >> 1);
+        }
+        for (int r = 0; r < n; r += 4) {
+          v128_t col[4];
+          for (int k = 0; k < 4; ++k) {
+            const int *edge = start[k] + r;
+            const v128_t first = wasm_v128_load(edge);
+            const v128_t next = wasm_v128_load(edge + 1);
+            col[k] = wasm_i32x4_add(first, wasm_i32x4_shr(
+                wasm_i32x4_add(wasm_i32x4_mul(wasm_i32x4_sub(next, first), weight[k]),
+                               wasm_i32x4_splat(16)), 5));
+          }
+          const v128_t left = wasm_i16x8_narrow_i32x4(col[0], col[1]);
+          const v128_t right = wasm_i16x8_narrow_i32x4(col[2], col[3]);
+          const v128_t columns = wasm_u8x16_narrow_i16x8(left, right);
+          const v128_t pixels = wasm_i8x16_shuffle(columns, columns,
+              0,4,8,12,1,5,9,13,2,6,10,14,3,7,11,15);
+          uint8_t *row = dst + r * n + c;
+          wasm_v128_store32_lane(row, pixels, 0);
+          wasm_v128_store32_lane(row + n, pixels, 1);
+          wasm_v128_store32_lane(row + 2 * n, pixels, 2);
+          wasm_v128_store32_lane(row + 3 * n, pixels, 3);
+        }
+      }
+      return;
+    }
+#endif
     int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;
     for (int c = 0; c < n; c++) {
       int pos = (c + 1) * dy, base = pos >> fb, sh = ((pos << ul) & 63) >> 1;
-      for (int r = 0; r < n; r++, base += inc) {
-        if (base < maxby) dst[r * n + c] = (uint8_t)((l[base] * (32 - sh) + l[base + 1] * sh + 16) >> 5);
-        else dst[r * n + c] = (uint8_t)l[maxby];
+      int count = (maxby - base + inc - 1) >> ul;
+      count = count < 0 ? 0 : count > n ? n : count;
+      int r = 0;
+      for (; r < count; r++, base += inc) {
+        const int first = l[base];
+        dst[r * n + c] = (uint8_t)(first + (((l[base + 1] - first) * sh + 16) >> 5));
       }
+      for (; r < n; r++) dst[r * n + c] = (uint8_t)l[maxby];
     }
   }
 }
