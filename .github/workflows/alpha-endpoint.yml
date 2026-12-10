@@ -1,0 +1,22 @@
+name: Alpha endpoint experiment
+on:
+  push:
+    branches: [experiment/alpha-endpoint-overshoot]
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libavif-bin python3-numpy python3-pil
+          git worktree add --detach /tmp/base 416bfca
+          for tree in /tmp/base "$PWD"; do
+            d="$tree/tools/avif-encoder/tiny"
+            name=proto
+            if [ "$tree" = /tmp/base ]; then name=base; fi
+            g++ -std=gnu++20 -O2 -DTINY_DEV -DTINY_STATS -DTINY_CPP_TUNING -DTINY_CPP_FEEDBACK -I "$d/src" "$d/gen/tiny_cli.c" "$d/src/av1.c" "$d/src/tavif.c" -lm -o "/tmp/$name"
+          done
+          /usr/bin/python3 tools/avif-encoder/bench/alpha_endpoint_bench.py /tmp/base /tmp/proto
