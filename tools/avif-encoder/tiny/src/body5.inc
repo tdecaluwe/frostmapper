@@ -162,7 +162,7 @@ static float decide_block(int x, int y, int lvl) {
     }
   }
 #endif
-  if (lvl <= (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (lvl == 0 || (lvl <= (E.lossless ? 0 : E.settings->ml) && !bad_alpha_parent)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
 #ifdef TINY_CPP_FEEDBACK
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
     // After using the allocation, keep the 8x8 parent while preserving
@@ -313,7 +313,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifndef TINY_DEV
     // The undecided children can only add rate and distortion. The existing
     // rollback below restores the parent if the split has already lost.
-    if (try_none && E.lambda >= 0 && js >= jn) break;
+    if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
 #endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
   }
@@ -342,7 +342,7 @@ static float decide_block(int x, int y, int lvl) {
             (t1d.tv_sec - t0d.tv_sec) * 1e6 + (t1d.tv_nsec - t0d.tv_nsec) * 1e-3);
   }
 #endif
-  if (try_none && jn <= js) {
+  if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[lvl][idx] = 0;
     for (int p = 0; p < planes; p++) {
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
@@ -1232,8 +1232,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   return frame ? (long)o.n : -1;
 }
 
-// Retry using the existing lossless path if any original endpoint is wrong.
-// Source samples are not modified by the overshoot.
+// Defensive invariant check: never emit an invalid alpha frame.
 static int alpha_endpoints_exact(void) {
   for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
     const int a = E.src[0][y][x];
@@ -1246,7 +1245,7 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
   long n = encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
     free(*out); *out = NULL;
-    n = encode_frame(alpha, 0, 100, out, settings, NULL, 0, 0, NULL, NULL);
+    return -1;
   }
   return n;
 }
@@ -1261,10 +1260,8 @@ long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *spe
                         double *frame_work) {
   long n = encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
-    const double first_work = frame_work ? *frame_work : 0;
     free(*out); *out = NULL;
-    n = encode_frame(alpha, 0, 100, out, NULL, speed, 0, 0, frame_work, NULL);
-    if (frame_work) *frame_work += first_work;
+    return -1;
   }
   return n;
 }

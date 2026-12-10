@@ -2021,6 +2021,39 @@ static void recon_to(int p, uint8_t *dst, int lg, const uint8_t *pred, const int
 #ifdef TINY_CPP_FEEDBACK
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred);
 #endif
+// 4x4 IDTX is spatially separable: one coefficient controls one sample.
+// Exact integer reconstruction, matching the two identity passes.
+static int alpha_idtx4_delta(int level, int q) {
+  int v = clampi(level * q, -32768, 32767);
+  v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
+  v = clampi(v, -32768, 32767);
+  v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
+  return (v + 8) >> 4;
+}
+
+static int alpha_idtx4_repair(int x, int y, const uint8_t *pred, int16_t *lev) {
+  int eob = 0;
+  for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) {
+    const int i = 4*r+c, pos = 4*c+r;
+    const int a = E.src[0][y+r][x+c], d = a-pred[i];
+    const int q = pos ? E.acq : E.dcq;
+    // Start at nearest level and move outward only as far as clipping
+    // requires. A zero residual stays zero at an already exact endpoint.
+    int l = (abs(d)*8 + q/2)/q;
+    if (d < 0) l = -l;
+    if (a == 0) {
+      while (pred[i]+alpha_idtx4_delta(l,q)>0) --l;
+      while (l<0 && pred[i]+alpha_idtx4_delta(l+1,q)<=0) ++l;
+    } else if (a == 255) {
+      while (pred[i]+alpha_idtx4_delta(l,q)<255) ++l;
+      while (l>0 && pred[i]+alpha_idtx4_delta(l-1,q)>=255) --l;
+    }
+    lev[pos]=(int16_t)l;
+    if (l && iscan_tab[0][pos]+1>eob) eob=iscan_tab[0][pos]+1;
+  }
+  return eob;
+}
+
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
   const int plane_acq = p ? E.uv_acq : E.acq;
@@ -2121,7 +2154,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
-    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
+    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f) &&
+        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n))) {   // every coefficient quantises to zero
       int sse = constrained ? alpha_distortion(x, y, n, pred, n) : (int)(e + 0.5f);
       memset(lev, 0, n * n * 2);
       WK(txb_cost, 1);
@@ -2203,6 +2237,20 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
         best_type = TX_DCT;
         memset(lev, 0, n * n * 2);
       }
+    }
+  }
+  // A minimum-size leaf must always have a valid candidate, regardless of
+  // transform shortlist or RDOQ. Larger invalid leaves can be subdivided.
+  if (constrained && n == 4) {
+    uint8_t cur[16];
+    recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
+    if (alpha_endpoint_errors(x,y,n,cur,n)) {
+      *eob_out = alpha_idtx4_repair(x,y,pred,lev);
+      best_type = TX_IDTX;
+      recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
+      sink_t k = {0,0};
+      code_txb(&k,p,lg,lev,*eob_out,best_type,ymode,skip_ctx,0);
+      bestJ = alpha_distortion(x,y,n,cur,n) + E.lambda*k.cost*(1.0f/256);
     }
   }
   *txtype = best_type;
@@ -3558,7 +3606,7 @@ static float decide_block(int x, int y, int lvl) {
     }
   }
 #endif
-  if (lvl <= (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (lvl == 0 || (lvl <= (E.lossless ? 0 : E.settings->ml) && !bad_alpha_parent)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
 #ifdef TINY_CPP_FEEDBACK
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
     // After using the allocation, keep the 8x8 parent while preserving
@@ -3709,7 +3757,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifndef TINY_DEV
     // The undecided children can only add rate and distortion. The existing
     // rollback below restores the parent if the split has already lost.
-    if (try_none && E.lambda >= 0 && js >= jn) break;
+    if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
 #endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
   }
@@ -3738,7 +3786,7 @@ static float decide_block(int x, int y, int lvl) {
             (t1d.tv_sec - t0d.tv_sec) * 1e6 + (t1d.tv_nsec - t0d.tv_nsec) * 1e-3);
   }
 #endif
-  if (try_none && jn <= js) {
+  if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[lvl][idx] = 0;
     for (int p = 0; p < planes; p++) {
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
@@ -4628,8 +4676,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   return frame ? (long)o.n : -1;
 }
 
-// Retry using the existing lossless path if any original endpoint is wrong.
-// Source samples are not modified by the overshoot.
+// Defensive invariant check: never emit an invalid alpha frame.
 static int alpha_endpoints_exact(void) {
   for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
     const int a = E.src[0][y][x];
@@ -4642,7 +4689,7 @@ long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_sett
   long n = encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
     free(*out); *out = NULL;
-    n = encode_frame(alpha, 0, 100, out, settings, NULL, 0, 0, NULL, NULL);
+    return -1;
   }
   return n;
 }
@@ -4657,10 +4704,8 @@ long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *spe
                         double *frame_work) {
   long n = encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
-    const double first_work = frame_work ? *frame_work : 0;
     free(*out); *out = NULL;
-    n = encode_frame(alpha, 0, 100, out, NULL, speed, 0, 0, frame_work, NULL);
-    if (frame_work) *frame_work += first_work;
+    return -1;
   }
   return n;
 }
