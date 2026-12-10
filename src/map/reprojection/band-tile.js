@@ -42,14 +42,16 @@ export class BandTile extends Tile{
   * @param {Array<number>} coord Requested tile coordinate.
   * @param {Object} options extent (of the wrapped coordinate), width, height
   *   (canvas pixels, also those of the plan), resolution (per canvas pixel),
-  *   spans (packed x,y,w,band),
-  *   zoomOf(band), reprojected(sourceZoom,box,keep) (box: canvas pixels, or
-  *   none for the whole tile; keep(targetTriangle): the triangles to keep),
-  *   onRefresh().
+  *   spans (packed x,y,w,band) or, while they are being planned,
+  *   plan(signal,demand) (a promise of the spans, or of null: no valued
+  *   pixel, the tile is reprojected as a whole), zoomOf(band),
+  *   reprojected(sourceZoom,box,keep) (box: canvas pixels, or none for the
+  *   whole tile; keep(targetTriangle): the triangles to keep), onRefresh().
   */
  constructor(coord,options,tileOptions){
   super(coord,TileState.IDLE,{...tileOptions,transition:0})
-  Object.assign(this,options);this.canvas=null;this.listeners=[];this.layers=this.planLayers()
+  Object.assign(this,options);this.canvas=null;this.listeners=[];this.planning=null
+  this.layers=this.spans?this.planLayers():[]
  }
  getImage(){return this.canvas}
  /** How soon this tile is needed (tile-demand.js); its layers' source tiles inherit it. */
@@ -101,11 +103,32 @@ export class BandTile extends Tile{
  }
  load(){
   if(this.state!==TileState.IDLE)return
+  if(!this.spans&&this.plan){
+   // The plan first (the spline's worker): the tile is loading meanwhile, and
+   // releasing it drops the request if it is still queued.
+   this.state=TileState.LOADING;this.changed()
+   const planning=this.planning=new AbortController()
+   this.plan(planning.signal,()=>this.demand()).then(spans=>{
+    if(planning.signal.aborted||this.state!==TileState.LOADING)return
+    this.planning=null;this.spans=spans
+    // No valued pixel: one reprojection of the whole tile at OpenLayers' choice of zoom.
+    this.layers=spans?this.planLayers():[{zoom:null,whole:true,spans:[],rows:new Map(),pixels:0}]
+    this.loadLayers()
+   },error=>{
+    if(planning.signal.aborted||this.state!==TileState.LOADING)return
+    this.planning=null;console.error('Band tile not planned:',error);this.state=TileState.ERROR;this.changed()
+   })
+   return
+  }
   if(!this.layers.length){this.state=TileState.EMPTY;this.changed();return}
   this.state=TileState.LOADING;this.changed()
+  this.loadLayers()
+ }
+ loadLayers(){
+  if(!this.layers.length){this.state=TileState.EMPTY;this.changed();return}
   // The base layer over the whole tile, the others over their own box.
   for(const layer of this.layers){
-   layer.tile=this.reprojected(layer.zoom,layer.box&&layer.box.width>0&&layer.box.height>0?layer.box:null,this.keep(layer))
+   layer.tile=this.reprojected(layer.zoom,layer.box&&layer.box.width>0&&layer.box.height>0?layer.box:null,layer.whole?null:this.keep(layer))
    const tile=layer.tile;if(!tile)continue
    tile.owner=this
    const listener=()=>this.update();tile.addEventListener('change',listener);this.listeners.push([tile,listener])
@@ -183,6 +206,7 @@ export class BandTile extends Tile{
   for(const layer of this.layers){layer.tile?.release();layer.tile=null}
  }
  release(){
+  this.planning?.abort();this.planning=null
   this.releaseLayers()
   if(this.canvas?.getContext){this.canvas.width=0;this.canvas.height=0}else this.canvas?.close?.()
   this.canvas=null

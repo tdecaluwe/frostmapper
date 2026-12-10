@@ -4,8 +4,10 @@
 // where the spline has a value is in band floor(steps·at(centre)), exactly;
 // against the distortion field itself, a pixel's band differs only where the
 // field is within the spline's tolerance of a level. A tile without any value
-// has no mask. BandPlanner (band-planner.js) returns the direct mask and
-// caches it.
+// has no mask. The same masks come from the spline's worker (spline-host.js,
+// run in process behind a RemoteSpline, remote-spline.js, with every message
+// structured-cloned and its buffers transferred, as postMessage does), and
+// BandPlanner (band-planner.js) returns them and caches them.
 import assert from 'node:assert/strict'
 import {getTransform} from 'ol/proj.js'
 import {get, PROJECTION_STRINGS} from '../src/map/projections/worker-index.js'
@@ -15,6 +17,25 @@ import {TriangularSpline} from '../spline/index.js'
 import {bandSpans} from '../src/map/reprojection/band-mask.js'
 import {BandPlanner} from '../src/map/reprojection/band-planner.js'
 import {BandTile} from '../src/map/reprojection/band-tile.js'
+import {RemoteSpline} from '../src/map/reprojection/remote-spline.js'
+import {SplineHost, isExpensive} from '../src/map/reprojection/spline-host.js'
+import {candidateCount} from '../src/map/reprojection/band-mask.js'
+
+// A worker running spline-host.js in this process: messages are cloned (and
+// their buffers transferred) and delivered as separate tasks, both ways. The
+// tile store is the location whose prefix names band tiles.
+function inProcessWorker(store, tiles = tileStore()) {
+  const listeners = {message: [], error: []}, log = []
+  const deliver = (message, transfer, to) => { const copy = structuredClone(message, {transfer}); setImmediate(() => to(copy)) }
+  const host = new SplineHost({post: (message, transfer = []) => deliver(message, transfer, data => listeners.message.forEach(f => f({data}))),
+    store: location => String(location.prefix).startsWith('band-tile') ? tiles : store,
+    projections: async () => ({projection: get, transforms: getTransform, definitions: PROJECTION_STRINGS})})
+  return {log, host, tiles, addEventListener: (type, f) => listeners[type].push(f), terminate() {},
+    postMessage(message, transfer = []) { log.push(message.type); deliver(message, transfer, data => host.receive(data)) }}
+}
+const memoryStore = record => ({records: [], async get() { return record }, touch() {}, async put(key, value) { this.records.push(value) }})
+// IndexedDB as the tile cache sees it (records cloned in and out).
+const tileStore = () => ({map: new Map(), async get(key) { const r = this.map.get(key); return r && structuredClone(r) }, touch() {}, async put(key, record) { assert.ok(record.bytes > 0, 'a tile record states its bytes'); this.map.set(key, structuredClone(record)) }})
 
 const STEPS = 4, TOLERANCE = .003
 
@@ -40,10 +61,16 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   // As the page gets it: a structured clone with the buffers transferred.
   const spline = TriangularSpline.fromData(structuredClone(data, {transfer: TriangularSpline.transferables(data)}))
   const truth = p => { try { const v = field.at(p); return Number.isFinite(v) ? v : null } catch { return null } }
+  // The worker's copy, read from its cache (a record of this field).
+  const fieldData = field.toData(), worker = inProcessWorker(memoryStore({value: {field: fieldData, spline: spline.toData()}}))
+  const remote = new RemoteSpline({worker})
+  assert.equal((await remote.init({key: 'k', field: fieldData, tolerance: TOLERANCE, store: {}, tiles: {prefix: 'band-tile:test'}})).origin, 'cache')
   let valued = 0, compared = 0, differing = 0, worst = 0, masks = 0
   for (const {extent: [l, b, r, t]} of tiles(spline.extent, p => spline.at(p), options)) {
     for (const size of [256, 191]) {
       const spans = bandSpans(spline, [l, b, r, t], size, size, STEPS)
+      // from the worker: the same spans
+      assert.deepEqual(await remote.spans({extent: [l, b, r, t], width: size, height: size, steps: STEPS}), spans, `worker spans ${target} ${[l, b, r, t]} ${size}px`)
       const band = new Int32Array(size * size).fill(-2147483648)
       if (spans) { masks++; for (let i = 0; i < spans.length; i += 4) band.fill(spans[i + 3], spans[i + 1] * size + spans[i], spans[i + 1] * size + spans[i] + spans[i + 2]) }
       // the spans tile every row exactly once
@@ -66,11 +93,50 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   // Beyond the spline's extent: no value, no mask.
   const E = spline.extent, w = E[2] - E[0]
   assert.equal(bandSpans(spline, [E[2] + w, E[1], E[2] + 2 * w, E[3]], 64, 64, STEPS), null)
-  // BandPlanner: the direct mask, the same array again from its cache.
-  const planner = new BandPlanner(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2]
-  const planned = planner.plan(spline, 'tile', {extent: tile, width: 200, height: 200, steps: STEPS})
+  assert.equal(await remote.spans({extent: [E[2] + w, E[1], E[2] + 2 * w, E[3]], width: 64, height: 64, steps: STEPS}), null)
+  // BandPlanner: the direct mask from the worker, asked once by two tiles at
+  // once, then the same array again from its cache.
+  const planner = new BandPlanner(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2], request = {extent: tile, width: 200, height: 200, steps: STEPS}
+  assert.equal(planner.cached('tile'), undefined)
+  const asked = remote.stats.requested, [planned, again] = await Promise.all([planner.plan(remote, 'tile', request), planner.plan(remote, 'tile', request)])
+  assert.equal(remote.stats.requested - asked, 1, 'one request for two tiles waiting for the same plan')
   assert.deepEqual(planned, bandSpans(spline, tile, 200, 200, STEPS))
-  assert.equal(planner.plan(spline, 'tile', {extent: tile, width: 200, height: 200, steps: STEPS}), planned)
+  assert.equal(again, planned)
+  assert.equal(await planner.plan(remote, 'tile', request), planned)
+  assert.equal(planner.cached('tile'), planned)
+  // The worker's tile cache (IndexedDB): an expensive tile is computed once,
+  // then read; a cheap one is computed every time and never stored. All the
+  // same spans.
+  {
+    const list = tiles(spline.extent, p => spline.at(p), {full: 2, per: 6}).map(t => t.extent)
+    const expensive = list.filter(e => isExpensive(candidateCount(spline, e), 256)), cheap = list.filter(e => !isExpensive(candidateCount(spline, e), 256))
+    assert.ok(expensive.length >= 5 && cheap.length >= 5, `${expensive.length} expensive and ${cheap.length} cheap tiles`)
+    const sources = async e => { const before = {...remote.stats}, spans = await remote.spans({extent: e, width: 256, height: 256, steps: STEPS})
+      assert.deepEqual(spans, bandSpans(spline, e, 256, 256, STEPS)); return ['computed', 'disk'].find(k => remote.stats[k] > before[k]) }
+    worker.tiles.map.clear()
+    for (const e of expensive) assert.equal(await sources(e), 'computed')
+    assert.equal(worker.tiles.map.size, expensive.length, 'every expensive tile stored')
+    for (const e of expensive) assert.equal(await sources(e), 'disk')
+    for (const e of cheap) { assert.equal(await sources(e), 'computed'); assert.equal(await sources(e), 'computed') }
+    assert.equal(worker.tiles.map.size, expensive.length, 'no cheap tile stored')
+    console.log(`${target}: tile cache: ${expensive.length} expensive tiles computed, then read from IndexedDB; ${cheap.length} cheap ones computed each time`)
+  }
+  // Stale requests: queued ones are dropped once every tile waiting has given
+  // up (two are posted at a time; the third and fourth wait in the page's
+  // queue), and the most needed queued one is posted next.
+  {
+    const quarter = (i, j) => ({extent: [E[0] + i * w / 4, E[1] + j * (E[3] - E[1]) / 4, E[0] + (i + 1) * w / 4, E[1] + (j + 1) * (E[3] - E[1]) / 4], width: 64, height: 64, steps: STEPS})
+    const controllers = [0, 1, 2, 3].map(() => new AbortController()), before = {...remote.stats}, order = []
+    const plans = [0, 1, 2, 3].map(i => planner.plan(remote, `q${i}`, quarter(i, 1), {signal: controllers[i].signal, demand: () => -i}).then(spans => { order.push(i); return spans }, error => error.name))
+    controllers[2].abort()
+    const results = await Promise.all(plans)
+    assert.equal(results[2], 'AbortError')
+    assert.equal(remote.stats.dropped - before.dropped, 1, 'the abandoned queued request was dropped')
+    assert.equal(remote.stats.answered - before.answered, 3)
+    assert.deepEqual(order, [0, 1, 3], 'the two first posted, then the most needed')
+    for (const i of [0, 1, 3]) assert.deepEqual(results[i], bandSpans(spline, quarter(i, 1).extent, 64, 64, STEPS))
+    assert.equal(planner.cached('q2'), undefined)
+  }
   // The notch at ?loc=@-1.588738,-93.211250,10.27z (Triptychial, 2x screen):
   // in this tile band -9 (zoom 11) only clips the top-right corner (0.35% of
   // its pixels), but it goes on into the next tile, where it is drawn at zoom
@@ -93,8 +159,9 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   console.log(`${target}: ${masks} masks, ${valued} valued pixels exact; ${differing} of ${compared} differ from the field's bands, all within ${worst.toFixed(4)} of a level`)
 }
 
-// SplinePreparer (spline-preparer.js): a cached record of this field is
-// read as it is; one of another field is rebuilt.
+// SplinePreparer (spline-preparer.js) with its worker (spline-host.js): a
+// cached record of this field is read as it is; one of another field is
+// rebuilt and stored. The debugging copy is the same spline.
 {
   const {SplinePreparer} = await import('../src/map/reprojection/spline-preparer.js')
   const {get: olGet, getTransform: olTransform} = await import('ol/proj.js')
@@ -102,15 +169,15 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   const target = 'EPSG:3031', source = 'EPSG:3857'
   const fieldData = new DistortionField(olGet(target), olGet(source), {coordinate: 'target', transforms: olTransform, definitions: strings}).toData()
   const built = TriangularSpline.build(distortionSplineField(DistortionField.fromData(fieldData, {projection: get, transforms: getTransform, definitions: PROJECTION_STRINGS})), {tolerance: TOLERANCE})
-  let submitted = 0
-  const pool = {submit: () => { submitted++; return {promise: Promise.resolve({spline: built.toData()})} }}
-  const store = record => ({records: [], async get() { return record }, touch() {}, async put(key, value) { this.records.push(value) }})
-  const other = store({value: {field: {...fieldData, sourceDefinition: 'another'}, spline: built.toData()}})
-  const rebuilt = await new SplinePreparer({pool, store: other}).prepare(target, source)
-  assert.equal(submitted, 1, 'a record of another field is rebuilt')
+  const other = memoryStore({value: {field: {...fieldData, sourceDefinition: 'another'}, spline: built.toData()}})
+  const rebuilt = await new SplinePreparer({createWorker: () => inProcessWorker(other)}).prepare(target, source)
+  assert.equal(rebuilt.info.origin, 'built', 'a record of another field is rebuilt')
   assert.equal(other.records.length, 1)
-  const read = await new SplinePreparer({pool, store: store(other.records[0])}).prepare(target, source)
-  assert.equal(submitted, 1, 'a record of this field is read')
-  assert.equal(read.at([0, 0]), rebuilt.at([0, 0]))
-  console.log('SplinePreparer: a record of another field rebuilt, one of this field read')
+  const read = await new SplinePreparer({createWorker: () => inProcessWorker(memoryStore(other.records[0]))}).prepare(target, source)
+  assert.equal(read.info.origin, 'cache', 'a record of this field is read')
+  assert.equal(read.info.checksum, rebuilt.info.checksum)
+  const [a, b] = await Promise.all([rebuilt.copy(), read.copy()])
+  assert.equal(a.at([0, 0]), b.at([0, 0]))
+  assert.equal(a.at([0, 0]), built.at([0, 0]))
+  console.log('SplinePreparer: a record of another field rebuilt, one of this field read, in the spline\'s worker')
 }

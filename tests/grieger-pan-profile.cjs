@@ -60,9 +60,12 @@ const server=http.createServer((req,res)=>{
    const settle=async(limit=20000)=>{const start=performance.now();let quiet=0,last=-1;while(performance.now()-start<limit){await sleep(250);for(const l of map.getLayers().getArray())if(l.getSource?.())wrapSource(l.getSource());const now=stats.reproject+stats.getTile;if(now===last){if(++quiet>=6)return true}else quiet=0;last=now}return false};
    // Band-plan statistics: requests, masks actually computed, their
    // main-thread cost and nulls (no valued pixel → ordinary single-zoom reprojection).
-   const plans={requests:0,computed:0,failed:0,ms:0,keys:[]};window.__plans=plans
-   {const planner=manager.planner,plan=planner.plan.bind(planner)
-    planner.plan=(spline,key,request)=>{plans.requests++;if(planner.cache.has(key))return plan(spline,key,request);const t=performance.now(),result=plan(spline,key,request);plans.ms+=performance.now()-t;plans.computed++;plans.keys.push(key);if(!result)plans.failed++;(window.__planMessages??=[]).push({key,...request});return result}}
+   // Masks are planned in the spline's worker (remote-spline.js): ms is the
+   // page's share, latencyMs the wait from request to plan.
+   const plans={requests:0,computed:0,failed:0,ms:0,latencyMs:0,keys:[]};window.__plans=plans
+   {const planner=manager.planner,plan=planner.plan.bind(planner),cached=planner.cached.bind(planner)
+    planner.cached=key=>{plans.requests++;return cached(key)}
+    planner.plan=(spline,key,request,options)=>{if(planner.cache.has(key))return plan(spline,key,request,options);const t=performance.now(),result=plan(spline,key,request,options);plans.ms+=performance.now()-t;plans.computed++;plans.keys.push(key);result.then(spans=>{plans.latencyMs+=performance.now()-t;if(!spans)plans.failed++},()=>{});(window.__planMessages??=[]).push({key,...request});return result}}
    // ERROR_PX: override OpenLayers' reprojection error threshold (pixels) on every layer source.
    if(errorPx)for(const l of map.getLayers().getArray()){const src=l.getSource?.();if(src&&'reprojectionErrorThreshold_' in src)src.reprojectionErrorThreshold_=errorPx}
    const select=document.querySelector('#projection');select.value='FROST:TRIPTYCHIAL';select.dispatchEvent(new Event('change'));
@@ -90,22 +93,22 @@ const server=http.createServer((req,res)=>{
    phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
    return {splineMs:Math.round(splineMs),phases,plans:planReport()};
   },[frameMode,Number(process.env.ERROR_PX||0)]);
-  // MASK_BENCH=<reps>: replay every requested mask through a fresh planner on
-  // the main thread under the CPU profiler (line-level), and report per-mask
-  // work: output spans and time split by function and line.
+  // MASK_BENCH=<reps>: replay every requested mask on the main thread (with
+  // a copy of the worker's spline) under the CPU profiler (line-level), and
+  // report per-mask work: output spans and time split by function and line.
   if(process.env.MASK_BENCH){
    const reps=Number(process.env.MASK_BENCH)||5,cdp=await page.context().newCDPSession(page)
    await page.evaluate(async()=>{
-    const [{BandPlanner}]=await Promise.all([import('/src/map/reprojection/band-planner.js?bench')])
-    const manager=window.__frost.contourReprojection,spline=manager.zoomSupervisor.getSpline('FROST:TRIPTYCHIAL','EPSG:3857')
-    window.__bench={planner:()=>new BandPlanner(),spline,messages:[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]}
+    const [{bandSpans}]=await Promise.all([import('/src/map/reprojection/band-mask.js?bench')])
+    const manager=window.__frost.contourReprojection,spline=await manager.zoomSupervisor.getSpline('FROST:TRIPTYCHIAL','EPSG:3857').copy()
+    window.__bench={bandSpans,spline,messages:[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]}
    })
-   // Unprofiled timing first: best of three passes over all masks (fresh cache).
-   const unprofiled=await page.evaluate(()=>{const {planner,spline,messages}=window.__bench;let best=Infinity;for(let r=0;r<3;r++){const p=planner(),t=performance.now();for(const m of messages)p.plan(spline,m.key,m);best=Math.min(best,performance.now()-t)}return Math.round(best*1000/messages.length)})
+   // Unprofiled timing first: best of three passes over all masks.
+   const unprofiled=await page.evaluate(()=>{const {bandSpans,spline,messages}=window.__bench;let best=Infinity;for(let r=0;r<3;r++){const t=performance.now();for(const m of messages)bandSpans(spline,m.extent,m.width,m.height,m.steps);best=Math.min(best,performance.now()-t)}return Math.round(best*1000/messages.length)})
    await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:50});await cdp.send('Profiler.start')
    const bench=await page.evaluate(reps=>{
-    const {planner,spline,messages}=window.__bench;let ms=0,spans=0,empty=0
-    for(let r=0;r<reps;r++){const p=planner(),t=performance.now();for(const m of messages){const res=p.plan(spline,m.key,m);if(r===0){if(res)spans+=res.length/4;else empty++}}ms+=performance.now()-t}
+    const {bandSpans,spline,messages}=window.__bench;let ms=0,spans=0,empty=0
+    for(let r=0;r<reps;r++){const t=performance.now();for(const m of messages){const res=bandSpans(spline,m.extent,m.width,m.height,m.steps);if(r===0){if(res)spans+=res.length/4;else empty++}}ms+=performance.now()-t}
     return {masks:messages.length,reps,usPerMask:Math.round(ms*1000/(reps*messages.length)),spansPerMask:Math.round(spans/messages.length),masksWithoutValue:empty}
    },reps)
    const {profile}=await cdp.send('Profiler.stop')

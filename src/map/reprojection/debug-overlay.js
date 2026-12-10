@@ -1,5 +1,6 @@
 // Optional developer overlay, activated with ?debugBands=1: the distortion
-// spline's triangles (measured, uncertified patches in orange).
+// spline's triangles (measured, uncertified patches in orange). The spline
+// lives in its worker (remote-spline.js): the overlay asks it for a copy.
 export class SplineDebugOverlay{
  constructor(map,reprojection){
   this.map=map;this.reprojection=reprojection;this.canvas=document.createElement('canvas')
@@ -12,8 +13,11 @@ export class SplineDebugOverlay{
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,...size)
   // Splines are in target coordinates: the view's.
-  const spline=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
-  if(!spline)return
+  const remote=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
+  if(!remote)return
+  this.copies??=new WeakMap()
+  if(!this.copies.has(remote)){this.copies.set(remote,null);remote.copy().then(spline=>{this.copies.set(remote,spline);map.render()},error=>console.error('Spline copy failed:',error))}
+  const spline=this.copies.get(remote);if(!spline)return
   const [x0,y0,x1,y1]=map.getView().calculateExtent(size),Q=new Float64Array(6)
   ctx.lineWidth=1
   for(const measured of [false,true]){

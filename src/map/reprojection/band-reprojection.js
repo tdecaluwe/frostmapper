@@ -1,10 +1,10 @@
 import {StepTileGrid} from './step-tile-grid.js'
 import './step-preload.js?v=responsive-v7'
 import {equivalent} from 'ol/proj.js'
-import {BandPlanner} from './band-planner.js?v=band-reprojection-v1'
+import {BandPlanner} from './band-planner.js?v=band-worker-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=spline-v2'
-import {BandTile} from './band-tile.js?v=spline-v2'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-worker-v1'
+import {BandTile} from './band-tile.js?v=band-worker-v1'
 import {toSize} from 'ol/size.js'
 
 // Band reprojection: each reprojected target tile is assembled band by
@@ -15,21 +15,21 @@ import {toSize} from 'ol/size.js'
 // (beyond, a band's zoom is computed and clamped).
 const MAX_LOOKUP_ZOOM=20
 // ?splineInfo=1: a fingerprint of each spline (leaves, entries, checksum of
-// its controls), to compare a device's spline with another's.
+// its controls, from its worker: spline-host.js), to compare a device's
+// spline with another's.
 const SPLINE_INFO=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('splineInfo')==='1'
 let splineInfo=null
 function showSplineInfo(entry){
- const spline=entry.spline;if(!spline)return
- let sum=0;const ct=spline.ct
- for(let i=0;i<ct.length;i++)sum=(sum+Math.round(ct[i]*1e6)%1000000007*(i%1000+1))%1000000007
+ const info=entry.spline?.info;if(!info)return
  if(!splineInfo){splineInfo=document.createElement('pre');splineInfo.style.cssText='position:fixed;left:4px;top:24px;z-index:9;margin:0;padding:3px 5px;background:#000c;color:#fff;font:10px/1.3 ui-monospace,monospace;pointer-events:none';document.body.append(splineInfo)}
- const built=spline.data.buildMs?`, built in ${Math.round(spline.data.buildMs)} ms`:''
- const line=`${entry.coordinateProjection} ${entry.status}: ${spline.id.length} leaves, ${ct.length/10} entries, #${sum}${built}`
+ const built=info.buildMs?`, built in ${Math.round(info.buildMs)} ms`:''
+ const line=`${entry.coordinateProjection} ${entry.status}: ${info.leaves} leaves, ${info.entries} entries, #${info.checksum}${built}`
  const lines=(splineInfo.textContent?splineInfo.textContent.split('\n'):[]).filter(l=>!l.startsWith(entry.coordinateProjection+' '));lines.push(line);splineInfo.textContent=lines.join('\n')
  console.info('Distortion spline',line)
 }
 
-// Owns the projection pairs' splines and the band plans. addSource
+// Owns the projection pairs' splines (each in its own worker:
+// remote-spline.js) and the band plans. addSource
 // adapts a tile source (OpenLayers integration).
 export class BandReprojection {
  constructor(map,{steps=4}={}){
@@ -78,14 +78,14 @@ export class BandReprojection {
   return grids.get(code)
  }
  /** What a source's key adds: whether the spline its tiles are planned with
-  * is ready (plans are synchronous, so the key only changes with it). */
+  * is ready (a tile waits for its plan, so the key only changes with it). */
  keySuffix(source){
   return `bands:${this.signature}|${this.zoomSupervisor.getSpline(this.signature,source.getProjection()?.getCode())?'ready':'pending'}`
  }
  /** The band tile for target tile z/x/y of `source`: planned in target space,
   * each band reprojected at its own zoom; null until the spline is ready (or
-  * where the tile has no valued pixel), when the source reprojects the tile
-  * as a whole. */
+  * where the tile is known to have no valued pixel), when the source
+  * reprojects the tile as a whole. */
  bandTile(source,z,x,y,pixelRatio,target){
   const src=source.getProjection(),supervisor=this.zoomSupervisor,spline=target&&src&&supervisor.getSpline(target.getCode(),src.getCode())
   if(!spline||equivalent(src,target))return null
@@ -95,13 +95,16 @@ export class BandReprojection {
   const steps=supervisor.steps,id=supervisor.splineId(code,srcCode)
   // Masks are planned at the canvas's own density (exact band edges).
   const ratio=source.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
-  const spans=this.planner.plan(spline,`${id}|${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}`,{extent,width,height,steps})
-  if(!spans)return null
+  // A known plan is used at once (no valued pixel: the tile is reprojected as
+  // a whole); otherwise the tile asks the spline's worker when it loads.
+  const key=`${id}|${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}`,spans=this.planner.cached(key)
+  if(spans===null)return null
+  const plan=spans?null:(signal,demand)=>this.planner.plan(spline,key,{extent,width,height,steps},{signal,demand})
   const reference=Math.log2(sourceGrid.getResolution(0)/resolution)+(targetGrid.phase?.(z)||0)
   const lookup=supervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),-MAX_LOOKUP_ZOOM*steps,MAX_LOOKUP_ZOOM*steps,steps)
   const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
   const tile=new BandTile([z,x,y],{
-   extent,resolution:(extent[2]-extent[0])/width,width,height,spans,zoomOf,
+   extent,resolution:(extent[2]-extent[0])/width,width,height,spans,plan,zoomOf,
    // An ordinary reprojection of this tile at a band's source zoom, of the
    // band's box only (the whole tile for the base layer).
    reprojected:(sourceZoom,box,keep)=>source.reprojectedTile(z,x,y,pixelRatio,target,{zoom:sourceZoom,box,keep}),

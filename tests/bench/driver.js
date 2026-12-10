@@ -118,9 +118,9 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const BandTile=bandModule.BandTile
  if(BandTile){
   const load=BandTile.prototype.load
-  BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
+  BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
   const update=BandTile.prototype.update
-  BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
+  BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING){const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1}if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
   time(BandTile.prototype,'composite','composite','compositeMs')
  }
  let depth=0;const addQuad=Triangulation.prototype.addQuad_

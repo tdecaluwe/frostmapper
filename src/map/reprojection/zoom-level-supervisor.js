@@ -1,6 +1,7 @@
-import {SplinePreparer} from './spline-preparer.js?v=spline-v2'
+import {SplinePreparer} from './spline-preparer.js?v=band-worker-v1'
 
-// Owns the projection pairs' distortion splines (one build each, then
+// Owns the projection pairs' distortion splines (RemoteSplines, each held by
+// its own worker: remote-spline.js; one build or cache read each, then
 // 'ready') and announces each to the reprojection. It also fixes
 // band-to-source zoom mappings per target zoom so panning cannot change a
 // band’s translation.

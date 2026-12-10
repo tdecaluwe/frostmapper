@@ -1,4 +1,6 @@
 // Total main-thread band-planning (mask) time for fixed Grieger Triptychial views, per DPR. Usage: RUNS=3 node tests/mask-time-browser.cjs
+// Masks are planned in the spline's worker (remote-spline.js): maskMs is the page's share (the synchronous part of
+// BandPlanner.plan), workerMs the worker's own mask time; with an older revision (synchronous plans) maskMs is all of it.
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright')
 const path=require('node:path'),os=require('node:os')
 const {createBenchServer}=require('./bench/server.cjs')
@@ -20,7 +22,7 @@ const VIEWS={world:[20,0,2.9],atlantic:[35,-40,6]}
    await page.waitForFunction(()=>{const m=window.__frost?.contourReprojection;return m&&m.signature==='FROST:TRIPTYCHIAL'},null,{timeout:600000,polling:100})
    const r=await page.evaluate(async()=>{const {map,contourReprojection:m}=window.__frost;let last=performance.now();map.on('postrender',()=>{last=performance.now()});const t=performance.now()
     while(performance.now()-t<120000){await new Promise(r=>setTimeout(r,200));const q=map.tileQueue_;if(q.getTilesLoading()===0&&q.getCount()===0&&!m.refreshQueue.jobs.size&&performance.now()-last>2500)break}
-    const s=m.zoomSupervisor.getSpline('FROST:TRIPTYCHIAL','EPSG:3857');return {maskMs:+window.__maskMs.toFixed(1),plans:window.__plans,precomputeMs:s?.masks?.ms!=null?Math.round(s.masks.ms):null,maskLevels:s?.masks?.levels??null,maskBytes:s?.masks?s.masks.tiles.byteLength+s.masks.index.byteLength+s.masks.data.byteLength:null,buildMs:Math.round(s?.data?.buildMs??0)}})
+    const s=m.zoomSupervisor.getSpline('FROST:TRIPTYCHIAL','EPSG:3857');return {maskMs:+window.__maskMs.toFixed(1),plans:window.__plans,workerMs:s?.stats?+s.stats.workerMs.toFixed(1):null,buildMs:Math.round(s?.info?.buildMs??s?.data?.buildMs??0)}})
    out.push({dpr,view:name,run,...r});process.stderr.write(JSON.stringify(out.at(-1))+'\n')
    await context.close()
   }

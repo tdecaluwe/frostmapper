@@ -1,6 +1,6 @@
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v1'
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
-import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
+import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=spline-v2'
 import './map/projections/index.js?v=arctic-imagery-v1'
@@ -13,7 +13,7 @@ import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-car
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=polar-cards-v2'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=spline-v2'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=spline-v2'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=spline-v2'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=band-worker-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=idle-cache-v3'
@@ -32,7 +32,7 @@ trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 aerialSource.configureZoomBands(contourReprojection)
-if(new URL(location.href).searchParams.get('debugBands')==='1')import('./map/reprojection/debug-overlay.js?v=band-reprojection-v1').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
+if(new URL(location.href).searchParams.get('debugBands')==='1')import('./map/reprojection/debug-overlay.js?v=band-worker-v1').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
 import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)

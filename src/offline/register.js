@@ -12,3 +12,10 @@ export function enableOfflineStart({delayMs=2000}={}){
   else addEventListener('load',()=>setTimeout(send,delayMs),{once:true})
  }).catch(error=>console.warn('Offline start unavailable:',error))
 }
+
+/** Hands the service worker more files to keep: those a worker loaded, which
+ * the page's resource timing does not list (e.g. remote-spline.js's worker). */
+export function precacheFiles(urls){
+ if(!('serviceWorker' in navigator)||!urls?.length)return
+ navigator.serviceWorker.ready.then(registration=>registration.active?.postMessage({type:'precache',urls})).catch(()=>{})
+}

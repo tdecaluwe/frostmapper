@@ -1,34 +1,37 @@
 // Distortion splines of projection pairs (TriangularSpline of a DistortionField,
-// spline/): built once per pair on the worker pool (spline-job.js), the typed
-// arrays transferred here, and kept in IndexedDB so later visits load them at
-// once. A cached spline is used only if it was built of exactly this field
-// (projections and their definitions) at this tolerance.
+// spline/), each held by its own worker (remote-spline.js): the worker reads it
+// from IndexedDB, where later visits find it at once, or builds it and stores
+// it (spline-host.js), and plans band masks with it; the page gets a
+// RemoteSpline. A cached spline is used only if it was built of exactly this
+// field (projections and their definitions) at this tolerance.
 import {get,getTransform} from 'ol/proj.js'
-import {PROJECTION_STRINGS} from '../projections/index.js?v=spline-v2'
-import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
+import {PROJECTION_STRINGS} from '../projections/index.js?v=arctic-imagery-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
+import {precacheFiles} from '../../offline/register.js?v=band-worker-v1'
 import {DistortionField} from '../../../geo/distortion_field.js'
-import {TriangularSpline} from '../../../spline/index.js'
+import {RemoteSpline} from './remote-spline.js?v=band-worker-v1'
 
-const JOB=new URL('./spline-job.js?v=band-reprojection-v1',import.meta.url).href
-// The cache's revision: a change rebuilds every cached spline.
+const WORKER=new URL('./spline-worker.js?v=band-worker-v1',import.meta.url)
+const STORE={database:'frostmapper-reprojection',store:'splines',maximum:8}
+// The cache's revision: a change rebuilds every cached spline (and drops every cached tile).
 const CACHE_PREFIX='distortion-spline:v21'
-// listed in the cached-data overview
-registerStorageOwner({id:'distortion-splines',label:'Distortion splines',stores:[{database:'frostmapper-reprojection',store:'splines'}]})
+// Plans of expensive tiles (spline-host.js), in the splines' store under
+// their own prefix (with the splines' revision): the most recently used kept.
+const TILES={...STORE,prefix:`band-tile:v1:${CACHE_PREFIX}`,maximum:2048}
+// listed in the cached-data overview (the splines' store holds both)
+registerStorageOwner({id:'distortion-splines',label:'Distortion splines',stores:[{database:STORE.database,store:STORE.store}]})
 // The localStorage keys of an older cache (contour atlases), removed on first use.
 const OLD_PREFIX='frostmapper:contour-atlas:'
 const TOLERANCE=.003
 
 export class SplinePreparer{
  pending=new Map()
- #pool;#store
+ #createWorker
 
- constructor({pool=null,store=null}={}){this.#pool=pool;this.#store=store}
+ /** @param {Object} options createWorker(): a worker running spline-worker.js (tests run spline-host.js in process). */
+ constructor({createWorker=()=>new Worker(WORKER,{type:'module'})}={}){this.#createWorker=createWorker}
 
- get store(){return this.#store??=new IndexedDBStore({database:'frostmapper-reprojection',store:'splines',prefix:CACHE_PREFIX,maximum:8})}
-
- /** The spline of a projection pair (a TriangularSpline in `coordinate`'s plane): cached, or built on the pool. */
+ /** The spline of a projection pair (a RemoteSpline in `coordinate`'s plane), once its worker holds it. */
  prepare(targetCode,sourceCode,coordinate='target'){
   const source=sourceCode===DistortionField.GROUND?DistortionField.GROUND:get(sourceCode)
   let fieldData
@@ -43,17 +46,14 @@ export class SplinePreparer{
 
  async #load(key,field){
   removeOldAtlases()
-  const identity=JSON.stringify(field),store=this.store
   // ?rebuildSpline=1 ignores a cached spline (diagnosing a faulty one).
   const rebuild=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('rebuildSpline')==='1'
-  const cached=rebuild?null:await store.get(key).catch(()=>null)
-  // A cached spline this code cannot read (another data version) is rebuilt.
-  if(cached?.value&&JSON.stringify(cached.value.field)===identity){try{const spline=TriangularSpline.fromData(cached.value.spline);store.touch(key);return spline}catch{}}
-  const pool=this.#pool??=workerPool()
-  const value=await pool.submit({module:JOB,payload:{field,tolerance:TOLERANCE},priority:'interactive'}).promise
-  const bytes=TriangularSpline.transferables(value.spline).reduce((sum,buffer)=>sum+buffer.byteLength,0)
-  store.put(key,{version:1,value:{field,...value},bytes}).catch(error=>console.warn('Distortion spline not cached:',error))
-  return TriangularSpline.fromData(value.spline)
+  const spline=new RemoteSpline({worker:this.#createWorker()})
+  try{await spline.init({key,field,tolerance:TOLERANCE,rebuild,store:{...STORE,prefix:CACHE_PREFIX},tiles:TILES})}
+  catch(error){spline.dispose();throw error}
+  // The worker's modules, so it starts offline too.
+  spline.resources().then(precacheFiles,()=>{})
+  return spline
  }
 }
 

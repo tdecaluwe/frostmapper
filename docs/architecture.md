@@ -71,21 +71,47 @@ Exceptions:
 Nothing in the new tree imports `src/`. The app reaches it through pool jobs and
 their callers:
 
-- `src/map/reprojection/spline-job.js` builds a projection pair's `TriangularSpline`
-  (`TriangularSpline.build(distortionSplineField(field), {tolerance})`)
-  on a pool worker from the `DistortionField`'s data and transfers its typed arrays;
-  `spline-preparer.js` submits it and keeps the result in IndexedDB.
+- Each projection pair's spline lives in a dedicated worker (`spline-worker.js`, whose
+  logic is `SplineHost` in `spline-host.js`): it reads the spline from IndexedDB
+  (`frostmapper-reprojection/splines`, a record of exactly this field at this tolerance)
+  or builds it there (`TriangularSpline.build(distortionSplineField(field), {tolerance})`,
+  the projections loaded only for a build) and stores it, so the worker that built the
+  spline keeps it and its arrays exist once. The page holds a `RemoteSpline`
+  (`remote-spline.js`), not the spline; debugging views ask it for a copy (`copy()`).
+  `spline-preparer.js` (`SplinePreparer`) creates the worker and resolves once it holds
+  the spline. A dedicated worker rather than the shared pool: the spline is state that
+  cannot move, and a pinned pool worker would queue mask requests behind terrain, route
+  and sun jobs.
 - `src/map/reprojection/band-mask.js` walks a spline's leaves through its accessors
   (`leafCount`, `leafEntries`, `leafCorners`) and reads its run-time arrays `ct`
   (controls) and `aff` (barycentric maps) directly, as `at()` does, to plan each
-  tile's band mask (see `spline/README.md`, "Leaves and entries").
+  tile's band mask (see `spline/README.md`, "Leaves and entries"). It runs in the
+  spline's worker only.
+- The worker caches the plans of expensive tiles (`isExpensive`: `candidateCount` ·
+  height/256 ≥ `EXPENSIVE_WORK`, 10, about 57 µs at p10 and 137 µs at p50 of planning)
+  in IndexedDB, encoded by `band-codec.js` (the stored form only): in the splines' store
+  (`frostmapper-reprojection/splines`) under the prefix `band-tile:v1:<CACHE_PREFIX>`, at
+  most 2048 records, keyed by the spline's key and fingerprint, `BAND_CODEC_VERSION` and
+  the tile's extent, size and steps. It decodes a stored tile itself: the page always
+  gets plain spans, transferred. Cheap tiles are planned every time and never cached;
+  finished spans are kept in memory by the page's `BandPlanner` only.
 - `src/map/reprojection/band-reprojection.js` (`BandReprojection`) owns the
   splines (through `zoom-level-supervisor.js`) and the band plans, and builds each
   reprojected tile band by band (`band-tile.js`).
-- `band-planner.js` (`BandPlanner`) plans every tile directly with `bandSpans`
-  (`band-mask.js`), synchronously while the tile is built, and keeps the plans in an
-  LRU. Precomputed, deflated masks of the coarsest levels were tried and dropped
-  (see [distortion spline](distortion-spline.md), "Precomputed band masks").
+- `band-planner.js` (`BandPlanner`) keeps the finished plans in an LRU on the page and
+  asks the spline's worker for the others (`RemoteSpline.spans`, a transferred
+  `Int32Array`). A band tile with a known plan is built at once; otherwise it is loading
+  until its plan arrives (it asks when OpenLayers loads it). The `RemoteSpline` queues
+  requests on the page and posts two at a time, the most needed first (`tile-demand.js`);
+  a request every waiting tile has given up (released tiles) is dropped while queued.
+  Compositing stays on the page. Precomputed, deflated masks of the coarsest levels
+  were tried and dropped (see [distortion spline](distortion-spline.md), "Precomputed
+  band masks").
+- `tests/band-mask-node.mjs` runs `SplineHost` in process behind a `RemoteSpline`
+  (messages cloned, buffers transferred) and checks its masks, the tile cache and the
+  request queue against `bandSpans`; `tests/version-tags-node.mjs` checks that every
+  module changed since a base ref is imported with a new `?v=` tag; `tests/band-worker-responsiveness-browser.cjs`
+  compares responsiveness with a revision that plans on the page.
 
 ## Core (`core/`)
 

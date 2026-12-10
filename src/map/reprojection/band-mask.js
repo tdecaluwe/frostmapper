@@ -139,6 +139,14 @@ function edgeRun(x0, y0, x1, y1, x2, y2, row, width) {
   if (EDGE.kR >= 0 && RUNX[1] >= EDGE.xr) RUN[1] = Math.max(RUN[1], EDGE.kR + 1)
 }
 
+/** How many entries (leaf triangles or pieces of clipped ones) meet the tile `extent`: what planning its mask costs
+ * grows with (spline-host.js caches the masks of tiles with many). */
+export function candidateCount(spline, extent) {
+  let S = prepared.get(spline)
+  if (!S) prepared.set(spline, S = prepare(spline))
+  return candidates(S, extent)
+}
+
 /** Packed spans [x, y, width, band, …] of the tile `extent` (spline coordinates) at width × height pixels, or null
  * where no pixel has a value. */
 export function bandSpans(spline, extent, width, height, steps) {
