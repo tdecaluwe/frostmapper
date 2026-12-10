@@ -1,15 +1,25 @@
-
 // ================================================================ coefficient coding
 static uint16_t scan_tab[4][1024];  // default (zig-zag) scan of each square transform size, filled by init_iscan
 #ifdef __wasm_simd128__
 static uint8_t scan4_bytes[16];
 #endif
 static uint16_t iscan_tab[4][1024];
-static uint16_t cp_ix[4][1024];     // per scan index: index into the padded level array, base-context offset, coeff_br context offset
-static int8_t cp_nz[4][1024];
-static uint8_t cp_br[4][1024];
-static uint16_t lvq[36 * 36];       // padded level array shared by code_txb_cost (all zero between calls)
-static int8_t nzoff_tab[4][1024];    // base-level context offset of each coefficient position
+// The scan position, padded level index and two context offsets fit
+// in one word. A reverse scan needs all four for each nonzero level.
+static uint32_t coeff_scan[4][1024];
+static uint16_t lvq[36 * 36];  // Padded context levels, zero between calls.
+
+static inline unsigned coeff_position(uint32_t info) { return info & 1023; }
+static inline unsigned coeff_level_index(uint32_t info) { return (info >> 10) & 2047; }
+static inline unsigned coeff_base_offset(uint32_t info) { return (info >> 21) & 31; }
+static inline unsigned coeff_br_offset(uint32_t info) { return info >> 26; }
+
+static inline void clear_coeff_contexts(const uint32_t *scan, int n, int eob) {
+  const size_t stride = n + 4;
+  if (eob > n * n / 4) memset(lvq, 0, stride * stride * sizeof(*lvq));
+  else for (int c = 0; c < eob; ++c) lvq[coeff_level_index(scan[c])] = 0;
+}
+
 static void init_iscan(void) {
   // The default scans zig-zag over anti-diagonals; the context offset depends on min(row, 4) and min(col, 4) only.
   static const int8_t off[5][5] = {{0, 1, 6, 6, 21}, {1, 6, 6, 21, 21}, {6, 6, 21, 21, 21}, {6, 21, 21, 21, 21}, {21, 21, 21, 21, 21}};
@@ -19,7 +29,6 @@ static void init_iscan(void) {
       int a = d & 1 ? d - k : k, b = d - a;
       if (a >= 0 && a < n && b >= 0 && b < n) scan_tab[t][i++] = (uint16_t)(a * n + b);
     }
-    for (int p = 0; p < n * n; p++) nzoff_tab[t][p] = off[p / n < 4 ? p / n : 4][p % n < 4 ? p % n : 4];
   }
 #ifdef __wasm_simd128__
   for (int i = 0; i < 16; i++) scan4_bytes[i] = (uint8_t)scan_tab[0][i];
@@ -29,8 +38,10 @@ static void init_iscan(void) {
     int n = 4 << t, S_ = n + 4;
     for (int c = 0; c < n * n; c++) {
       int pos = scan_tab[t][c], row = pos & (n - 1), col = pos >> (t + 2);
-      cp_ix[t][c] = (uint16_t)(col * S_ + row); cp_nz[t][c] = nzoff_tab[t][pos];
-      cp_br[t][c] = (uint8_t)(pos == 0 ? 0 : (row < 2 && col < 2) ? 7 : 14);
+      const unsigned index = col * S_ + row;
+      const unsigned base = off[col < 4 ? col : 4][row < 4 ? row : 4];
+      const unsigned br = pos == 0 ? 0 : (row < 2 && col < 2) ? 7 : 14;
+      coeff_scan[t][c] = (unsigned)pos | index << 10 | base << 21 | br << 26;
     }
   }
 }
@@ -92,41 +103,38 @@ static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob
     for (int i = 1; i < nb; i++) BIT(k, (extra >> (nb - 1 - i)) & 1);
   }
   const uint16_t *scan = scan_tab[t];
-  const int8_t *nzo = nzoff_tab[t];
-  int S_ = n + 4;
-  uint8_t lv[36 * 36], l3[36 * 36];
-  memset(lv, 0, (size_t)S_ * (n + 4)); memset(l3, 0, (size_t)S_ * (n + 4));
-  for (int c = 0; c < eob; c++) { int pos = scan[c]; int a = abs(lev[pos]); int ix = (pos >> lg) * S_ + (pos & (n - 1)); lv[ix] = a > 63 ? 63 : a; l3[ix] = a > 3 ? 3 : a; }
-  for (int c = eob - 1; c >= 0; c--) {
-    int pos = scan[c], row = pos & (n - 1), col = pos >> lg, level = abs(lev[pos]);
-    int *dummy = 0; (void)dummy;
-    const uint8_t *q = lv + col * S_ + row;
+  const uint32_t *metadata = coeff_scan[t];
+  const int stride = n + 4;
+  for (int c = eob - 1; c >= 0; --c) {
+    const unsigned info = metadata[c];
+    const int level = abs(lev[coeff_position(info)]);
+    const int base_level = level > 3 ? 3 : level;
+    uint16_t *q = lvq + coeff_level_index(info);
     if (c == eob - 1) {
-      int ctx = c == 0 ? 0 : c <= (n * n) / 8 ? 1 : c <= (n * n) / 4 ? 2 : 3;
-      S(k, cc->base_eob[txs][pt][ctx], (level > 3 ? 3 : level) - 1, 3);
+      const int ctx = c == 0 ? 0 : c <= (n * n) / 8 ? 1 : c <= (n * n) / 4 ? 2 : 3;
+      S(k, cc->base_eob[txs][pt][ctx], base_level - 1, 3);
     } else {
-      int ctx;
-      if (pos == 0) ctx = 0;
-      else {
-        const uint8_t *q3 = l3 + col * S_ + row;
-        int mag = q3[1] + q3[S_] + q3[S_ + 1] + q3[2] + q3[2 * S_];
-        ctx = ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzo[pos];
-      }
-      S(k, cc->base[txs][pt][ctx], level > 3 ? 3 : level, 4);
+      const int mag = (q[1] + q[stride] + q[stride + 1] + q[2] + q[2 * stride]) >> 12;
+      const int rounded = (mag + 1) >> 1;
+      const int ctx = c ? (rounded > 4 ? 4 : rounded) + coeff_base_offset(info) : 0;
+      S(k, cc->base[txs][pt][ctx], base_level, 4);
     }
-    if (level > 2) {
-      int mag = q[1] + q[S_] + q[S_ + 1];
-      mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
-      int ctx = pos == 0 ? mag : (row < 2 && col < 2) ? mag + 7 : mag + 14;
-      cdf_t *cdf = cc->br[txs][pt][ctx];
-      int base_range = level - 3;
-      for (int idx = 0; idx < 12; idx += 3) {
-        int kk = base_range - idx; if (kk > 3) kk = 3;
-        S(k, cdf, kk, 4);
-        if (kk < 3) break;
+    if (level) {
+      *q = (uint16_t)((level > 63 ? 63 : level) | (base_level << 12));
+      if (level > 2) {
+        int mag = (((q[1] + q[stride] + q[stride + 1]) & 0xfff) + 1) >> 1;
+        const int ctx = (mag > 6 ? 6 : mag) + coeff_br_offset(info);
+        cdf_t *cdf = cc->br[txs][pt][ctx];
+        int base_range = level - 3;
+        for (int idx = 0; idx < 12; idx += 3) {
+          int kk = base_range - idx; if (kk > 3) kk = 3;
+          S(k, cdf, kk, 4);
+          if (kk < 3) break;
+        }
       }
     }
   }
+  clear_coeff_contexts(metadata, n, eob);
   int cul = 0;
   for (int c = 0; c < eob; c++) {
     int pos = scan[c], v = lev[pos], level = abs(v);
@@ -171,6 +179,55 @@ static int txb_head(int plane, int lg, int txtype, int ymode, int skip_ctx) {
   }
   return c;
 }
+// The write pass adapts CDFs after the superblock decision. Cache the
+// decision costs lazily for each transform size and plane type.
+typedef struct {
+  uint16_t base[42][4];
+  uint16_t last[4][3];
+  uint16_t br[21][13];
+  unsigned br_ready;
+} rdoq_costs;
+static rdoq_costs rdoq_tables[4][2];
+static unsigned rdoq_tables_ready;
+
+static rdoq_costs *rdoq_cost_table(int t, int pt) {
+  rdoq_costs *costs = &rdoq_tables[t][pt];
+  unsigned bit = 1u << (2 * t + pt);
+  if (!(rdoq_tables_ready & bit)) {
+    for (int ctx = 0; ctx < 42; ctx++)
+      for (int i = 0; i < 4; i++) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
+    for (int ctx = 0; ctx < 4; ctx++)
+      for (int i = 0; i < 3; i++) costs->last[ctx][i] = (uint16_t)sym_cost(E.cc.base_eob[t][pt][ctx], i);
+    costs->br_ready = 0;
+    rdoq_tables_ready |= bit;
+  }
+  return costs;
+}
+
+static const uint16_t *rdoq_br_table(rdoq_costs *costs, const cdf_t *cdf, int ctx) {
+  uint16_t *table = costs->br[ctx];
+  unsigned bit = 1u << ctx;
+  if (!(costs->br_ready & bit)) {
+    int first = sym_cost(cdf, 0), second = sym_cost(cdf, 1);
+    int third = sym_cost(cdf, 2), continuation = sym_cost(cdf, 3);
+    for (int i = 0; i < 4; i++) {
+      int cost = i * continuation;
+      table[3 * i] = (uint16_t)(cost + first);
+      table[3 * i + 1] = (uint16_t)(cost + second);
+      table[3 * i + 2] = (uint16_t)(cost + third);
+    }
+    table[12] = (uint16_t)(4 * continuation);
+    costs->br_ready |= bit;
+  }
+  return table;
+}
+
+static inline int rdoq_br_cost(const uint16_t *table, int level) {
+  WK(br, 1);
+  if (level <= 14) return table[level - 3];
+  return table[12] + 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
+}
+
 // Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
 static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                          int skip_ctx, int dcs_ctx) {
@@ -180,37 +237,39 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
   WK(txb_cost, 1); WK(txb_coef, eob);
   if (eob == 0) { k->cost += sym_cost(cc->txb_skip[txs][skip_ctx], 1); return 0; }
   int cost = txb_head(plane, lg, txtype, ymode, skip_ctx) + eob_cost(lg, pt, eob);
-  const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
-  const int8_t *nzt = cp_nz[t];
-  const uint8_t *brt = cp_br[t];
+  const uint32_t *metadata = coeff_scan[t];
   int S_ = n + 4;
   // Every context neighbour of a coefficient (right / below) comes later in the scan (checked for all four scans), so the level array
   // is filled on the fly while walking the scan backwards: only the non-zero levels are written.
-  cdf_t (*base)[5] = cc->base[txs][pt];
+  rdoq_costs *costs = rdoq_cost_table(t, pt);
   cdf_t (*br)[5] = cc->br[txs][pt];
   int cul = 0, nnz = 0;
   for (int c = eob - 1; c >= 0; c--) {
-    int level = abs(lev[scan[c]]);
-    const uint16_t *q = lvq + ixt[c];
+    const unsigned info = metadata[c], offset = coeff_level_index(info);
+    int level = abs(lev[coeff_position(info)]);
+    uint16_t *q = lvq + offset;
     int lc = level > 3 ? 3 : level;
     if (c == eob - 1) {
       int ctx = c == 0 ? 0 : c <= (n * n) / 8 ? 1 : c <= (n * n) / 4 ? 2 : 3;
-      cost += sym_cost(cc->base_eob[txs][pt][ctx], lc - 1);
+      cost += costs->last[ctx][lc - 1];
     } else {
       int ctx = 0;
       if (c) {
         int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
-        ctx = ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c];
+        ctx = ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + coeff_base_offset(info);
       }
-      cost += sym_cost(base[ctx], lc);
+      cost += costs->base[ctx][lc];
     }
     if (level) {
       cul += level; nnz++;
-      lvq[ixt[c]] = (uint16_t)((level > 63 ? 63 : level) | (lc << 12));
-      if (level > 2) cost += br_cost(br[br_mag(q, S_) + brt[c]], level);
+      *q = (uint16_t)((level > 63 ? 63 : level) | (lc << 12));
+      if (level > 2) {
+        const int ctx = br_mag(q, S_) + coeff_br_offset(info);
+        cost += rdoq_br_cost(rdoq_br_table(costs, br[ctx], ctx), level);
+      }
     }
   }
-  for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  clear_coeff_contexts(metadata, n, eob);
   int dc = lev[0];
   cost += 256 * nnz;                       // sign bits (the DC sign below is context coded instead of a raw bit)
   if (dc) cost += sym_cost(cc->dc_sign[pt][dcs_ctx], dc < 0) - 256;

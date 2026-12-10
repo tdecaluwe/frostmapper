@@ -120,55 +120,6 @@ static void init_eob_index(void) {
     eob_index[e] = (uint8_t)(2 * token + extra);
   }
 }
-// The write pass adapts CDFs after the superblock decision. Cache the
-// decision costs lazily for each transform size and plane type.
-typedef struct {
-  uint16_t base[42][4];
-  uint16_t last[4][3];
-  uint16_t br[21][13];
-  unsigned br_ready;
-} rdoq_costs;
-static rdoq_costs rdoq_tables[4][2];
-static unsigned rdoq_tables_ready;
-
-static rdoq_costs *rdoq_cost_table(int t, int pt) {
-  rdoq_costs *costs = &rdoq_tables[t][pt];
-  unsigned bit = 1u << (2 * t + pt);
-  if (!(rdoq_tables_ready & bit)) {
-    for (int ctx = 0; ctx < 42; ctx++)
-      for (int i = 0; i < 4; i++) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
-    for (int ctx = 0; ctx < 4; ctx++)
-      for (int i = 0; i < 3; i++) costs->last[ctx][i] = (uint16_t)sym_cost(E.cc.base_eob[t][pt][ctx], i);
-    costs->br_ready = 0;
-    rdoq_tables_ready |= bit;
-  }
-  return costs;
-}
-
-static const uint16_t *rdoq_br_table(rdoq_costs *costs, const cdf_t *cdf, int ctx) {
-  uint16_t *table = costs->br[ctx];
-  unsigned bit = 1u << ctx;
-  if (!(costs->br_ready & bit)) {
-    int first = sym_cost(cdf, 0), second = sym_cost(cdf, 1);
-    int third = sym_cost(cdf, 2), continuation = sym_cost(cdf, 3);
-    for (int i = 0; i < 4; i++) {
-      int cost = i * continuation;
-      table[3 * i] = (uint16_t)(cost + first);
-      table[3 * i + 1] = (uint16_t)(cost + second);
-      table[3 * i + 2] = (uint16_t)(cost + third);
-    }
-    table[12] = (uint16_t)(4 * continuation);
-    costs->br_ready |= bit;
-  }
-  return table;
-}
-
-static inline int rdoq_br_cost(const uint16_t *table, int level) {
-  WK(br, 1);
-  if (level <= 14) return table[level - 3];
-  return table[12] + 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
-}
-
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
   for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
@@ -183,9 +134,31 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
 #if defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
   prefix_rdoq_work += eob;
 #endif
-  const uint16_t *scan = scan_tab[t], *ixt = cp_ix[t];
-  const int8_t *nzt = cp_nz[t];
-  const uint8_t *brt = cp_br[t];
+  if (eob == 1) {
+    const int l = abs(lev[0]);
+    const cdf_t *base = E.cc.base_eob[t][pt][0];
+    const cdf_t *br = E.cc.br[t][pt][0];
+    const int base_cost = sym_cost(base, (l > 3 ? 3 : l) - 1);
+    int rate = base_cost + 256 + (l > 2 ? br_cost(br, l) : 0);
+    if (l > 1) {
+      const float a = __builtin_fabsf(q_cf[0]), step = q_st[0];
+      const float error = a - l * step, delta = step * (step + 2 * error);
+      if (l < 3 || delta < lam * 2048) {
+        const int k = l - 1;
+        const int candidate = (k < 3 ? sym_cost(base, k - 1) : base_cost) + 256 +
+                              (k > 2 ? br_cost(br, k) : 0);
+        if (delta + lam * (candidate - rate) < 0) {
+          q_err += delta;
+          rate = candidate;
+          lev[0] = (int16_t)(lev[0] < 0 ? -k : k);
+        }
+      }
+    }
+    q_rate = rate + eob_c(t, pt, 1);
+    return 1;
+  }
+  const uint16_t *scan = scan_tab[t];
+  const uint32_t *metadata = coeff_scan[t];
   CoefCtx *cc = &E.cc;
   rdoq_costs *costs = rdoq_cost_table(t, pt);
   cdf_t (*br)[5] = cc->br[t][pt];
@@ -193,13 +166,14 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
   int tail_rate = 0, tail_nz = 0, test_tail = 0;
   float qe = q_err, tail_dist = 0, best = 0, bd = 0;
   for (int c = eob - 1; c >= 0; c--) {
-    int pos = scan[c], l = abs(lev[pos]), last = c == eob - 1;
-    const uint16_t *q = lvq + ixt[c];
+    const unsigned info = metadata[c], offset = coeff_level_index(info);
+    int pos = coeff_position(info), l = abs(lev[pos]), last = c == eob - 1;
+    uint16_t *q = lvq + offset;
     const uint16_t *bc;
     if (last) bc = costs->last[c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3];
     else {
       int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
-      bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + nzt[c] : 0];
+      bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + coeff_base_offset(info) : 0];
     }
     int extend_tail = c > 0 && tail_nz < tail_limit;
     if (!l) {
@@ -210,7 +184,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
     }
     const uint16_t *brc = NULL;
     if (l > 2) {
-      int ctx = br_mag(q, S_) + brt[c];
+      int ctx = br_mag(q, S_) + coeff_br_offset(info);
       brc = rdoq_br_table(costs, br[ctx], ctx);
     }
     float a = __builtin_fabsf(q_cf[pos]), st = q_st[pos != 0], e1 = a - l * st, dd = st * (st + 2 * e1);
@@ -221,7 +195,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
     }
     tot += r1;
     if (l) {
-      lvq[ixt[c]] = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
+      *q = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
       // The coefficients after c have already been optimized. Test c as
       // the new last coefficient before adding it to the removable tail.
       if (test_tail) {
@@ -236,8 +210,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
     if (extend_tail) tail_rate += r1;
     test_tail = extend_tail;
   }
-  if (eob > nn / 4) memset(lvq, 0, (size_t)S_ * S_ * sizeof(*lvq));
-  else for (int c = 0; c < eob; c++) lvq[ixt[c]] = 0;
+  clear_coeff_contexts(metadata, n, eob);
   for (int c = best_eob; c < eob; c++) lev[scan[c]] = 0;
   eob = best_eob;
   q_err = qe + bd; q_rate = tot + ec0 + br_;
@@ -394,11 +367,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
       int sse = (int)(e + 0.5f);
       memset(lev, 0, n * n * 2);
-      sink_t k = {0, 0};
-      code_txb(&k, p, lg, lev, 0, TX_DCT, ymode, skip_ctx, 0);
+      WK(txb_cost, 1);
+      const int rate = sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1);
       if (!g_norec && !g_nowr) put_pred(p, x, y, n, pred);
       *eob_out = 0; *txtype = TX_DCT;
-      return sse + E.lambda * k.cost * (1.0f / 256);
+      return sse + E.lambda * rate * (1.0f / 256);
     }
   }
   int rqon = E.settings->rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried

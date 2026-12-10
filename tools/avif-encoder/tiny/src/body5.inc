@@ -1146,6 +1146,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
     if (E.settings->rq > 0) eob_tab_init();
+    else rdoq_tables_ready = 0;
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
 #ifdef TINY_CPP_FEEDBACK

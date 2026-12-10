@@ -125,8 +125,10 @@ static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
   rc_norm(r, l, rng);
 }
 static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
-  static const cdf_t half[3] = {16384, 0, 0};
-  rc_sym(r, bit, half, 2);
+  WK(rc_sym, 1);
+  const uint32_t upper = ((r->rng >> 8) << 7) + 4;
+  const uint32_t lower = r->rng - upper;
+  rc_norm(r, r->low + (bit ? lower : 0), bit ? upper : lower);
 }
 static void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
