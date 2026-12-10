@@ -345,6 +345,20 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
 #endif
+  // Alpha endpoint overshoot in signed residual space, shared by scalar and SIMD.
+  // Preserve perfectly predicted endpoints so flat masks retain cheap skips.
+  const int endpoint_bias = E.aux && !E.lossless && p == 0 ? (E.acq + 7) / 8 : 0;
+  if (endpoint_bias) {
+    ei = 0; mri = 0;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+      const int a = E.src[p][y + r][x + c];
+      int d = (int)res[r * n + c];
+      if (d) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
+      res[r * n + c] = (float)d;
+      ei += d * d;
+      if (abs(d) > mri) mri = abs(d);
+    }
+  }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
   int types[5], ntypes = 0;
@@ -387,7 +401,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
-    if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
+    if (lg == 5 || endpoint_bias) {                  // measure actual clipped reconstruction for biased alpha
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
@@ -424,7 +438,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
-  if (rqon && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
+  if (rqon && !endpoint_bias && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
     // Prediction SSE bounds the cost of an all-zero residual when lambda
     // is nonnegative. Check the full cost before any eligibility scan.
     const float skip_cost = (float)ei +

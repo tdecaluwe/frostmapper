@@ -978,6 +978,11 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
     st[TS_lf0] = w * f.lf0; st[TS_lf1] = w * f.lf1; st[TS_cdef_y_pri] = w * f.cdef_y_pri; st[TS_cdef_y_sec] = w * f.cdef_y_sec; st[TS_cdef_uv_pri] = wc * f.cdef_uv_pri; st[TS_cdef_uv_sec] = wc * f.cdef_uv_sec; }
 #endif
+  // The final alpha samples must match the unfiltered reconstruction.
+  if (alpha && !E.lossless) {
+    f.lf0 = f.lf1 = f.lf_uv = 0;
+    f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = 0;
+  }
   bitw_t b = {0};
   f.uv_ac_delta = E.uv_ac_delta;
   frame_header(&b, &f, E.mono);
@@ -1225,8 +1230,23 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   return frame ? (long)o.n : -1;
 }
 
+// Retry using the existing lossless path if any original endpoint is wrong.
+// Source samples are not modified by the overshoot.
+static int alpha_endpoints_exact(void) {
+  for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
+    const int a = E.src[0][y][x];
+    if ((a == 0 || a == 255) && E.rec[0][y][x] != a) return 0;
+  }
+  return 1;
+}
+
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
+  long n = encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
+  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
+    free(*out); *out = NULL;
+    n = encode_frame(alpha, 0, 100, out, settings, NULL, 0, 0, NULL, NULL);
+  }
+  return n;
 }
 
 #ifdef TINY_CPP_TUNING
@@ -1237,7 +1257,14 @@ int tiny_share_alpha_budget(double speed) {
 
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
                         double *frame_work) {
-  return encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  long n = encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
+    const double first_work = frame_work ? *frame_work : 0;
+    free(*out); *out = NULL;
+    n = encode_frame(alpha, 0, 100, out, NULL, speed, 0, 0, frame_work, NULL);
+    if (frame_work) *frame_work += first_work;
+  }
+  return n;
 }
 #endif
 

@@ -2059,6 +2059,20 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
 #endif
+  // Alpha endpoint overshoot in signed residual space, shared by scalar and SIMD.
+  // Preserve perfectly predicted endpoints so flat masks retain cheap skips.
+  const int endpoint_bias = E.aux && !E.lossless && p == 0 ? (E.acq + 7) / 8 : 0;
+  if (endpoint_bias) {
+    ei = 0; mri = 0;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+      const int a = E.src[p][y + r][x + c];
+      int d = (int)res[r * n + c];
+      if (d) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
+      res[r * n + c] = (float)d;
+      ei += d * d;
+      if (abs(d) > mri) mri = abs(d);
+    }
+  }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
   int types[5], ntypes = 0;
@@ -2101,7 +2115,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
-    if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
+    if (lg == 5 || endpoint_bias) {                  // measure actual clipped reconstruction for biased alpha
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
@@ -2138,7 +2152,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
-  if (rqon && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
+  if (rqon && !endpoint_bias && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
     // Prediction SSE bounds the cost of an all-zero residual when lambda
     // is nonnegative. Check the full cost before any eligibility scan.
     const float skip_cost = (float)ei +
@@ -4330,6 +4344,11 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
     st[TS_lf0] = w * f.lf0; st[TS_lf1] = w * f.lf1; st[TS_cdef_y_pri] = w * f.cdef_y_pri; st[TS_cdef_y_sec] = w * f.cdef_y_sec; st[TS_cdef_uv_pri] = wc * f.cdef_uv_pri; st[TS_cdef_uv_sec] = wc * f.cdef_uv_sec; }
 #endif
+  // The final alpha samples must match the unfiltered reconstruction.
+  if (alpha && !E.lossless) {
+    f.lf0 = f.lf1 = f.lf_uv = 0;
+    f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = 0;
+  }
   bitw_t b = {0};
   f.uv_ac_delta = E.uv_ac_delta;
   frame_header(&b, &f, E.mono);
@@ -4577,8 +4596,23 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   return frame ? (long)o.n : -1;
 }
 
+// Retry using the existing lossless path if any original endpoint is wrong.
+// Source samples are not modified by the overshoot.
+static int alpha_endpoints_exact(void) {
+  for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
+    const int a = E.src[0][y][x];
+    if ((a == 0 || a == 255) && E.rec[0][y][x] != a) return 0;
+  }
+  return 1;
+}
+
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
+  long n = encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
+  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
+    free(*out); *out = NULL;
+    n = encode_frame(alpha, 0, 100, out, settings, NULL, 0, 0, NULL, NULL);
+  }
+  return n;
 }
 
 #ifdef TINY_CPP_TUNING
@@ -4589,7 +4623,14 @@ int tiny_share_alpha_budget(double speed) {
 
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
                         double *frame_work) {
-  return encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  long n = encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
+    const double first_work = frame_work ? *frame_work : 0;
+    free(*out); *out = NULL;
+    n = encode_frame(alpha, 0, 100, out, NULL, speed, 0, 0, frame_work, NULL);
+    if (frame_work) *frame_work += first_work;
+  }
+  return n;
 }
 #endif
 
