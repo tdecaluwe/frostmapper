@@ -72,6 +72,7 @@ const post=message=>{try{parent.postMessage({source:'frost-bench',...message},'*
 
 export async function start(frost){
  const params=new URL(location.href).searchParams,mode=params.get('bench'),panel=createPanel()
+ if(HOSTED&&!FRAMED)import('./log.js').then(m=>m.startLog(frost,panel)).catch(error=>console.error('log',error))
  if(FRAMED)return runHosted(frost,config(params),panel)
  if(HOSTED)return panel.idle(config(params),cfg=>runHosted(frost,cfg,panel),null)
  let state=readState()
