@@ -3,7 +3,7 @@ import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
 import {TRIPTYCHIAL_CODE} from '../projections/proj-strings.js?v=antarctica-v1'
-import {clipLayer,restrictTileRequests} from './clip.js?v=offline-v4'
+import {clipLayer,restrictTileRequests} from './clip.js?v=polar-cards-v1'
 import {guardReprojection} from './reprojection-budget.js?v=responsive-v7'
 
 const SERVICE='https://server.arcgisonline.com/arcgis/rest/services/Polar/Arctic_Imagery/MapServer'

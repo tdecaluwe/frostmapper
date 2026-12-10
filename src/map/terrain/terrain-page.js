@@ -4,9 +4,9 @@
 //   ?terrainDevice=auto|gpu|cpu    which hardware smooths a missing tile
 //   ?terrainContext=worker|page    where that runs
 //   ?terrainSoftware=1             allow a software WebGPU adapter (tests)
-import {terrainFields} from './terrain-field.js?v=terrain-field-v1'
-import {createElevationLoader} from './elevation.js?v=mapterhorn-v2'
-import {elevationTiles} from './elevation-level.js?v=mapterhorn-v2'
+import {terrainFields} from './terrain-field.js?v=dedup-tags-v1'
+import {createElevationLoader} from './elevation.js?v=dedup-tags-v1'
+import {elevationTiles} from './elevation-level.js?v=dedup-tags-v1'
 
 export function terrainOptions(){
  const params=new URL(location.href).searchParams,pick=(name,values)=>values.includes(params.get(name))?params.get(name):values[0]

@@ -10,7 +10,7 @@ import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
-import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=arctic-overlay-v1'
+import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=dedup-tags-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=spline-v2'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=spline-v2'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=band-worker-v1'
@@ -44,7 +44,7 @@ const cards=attachMapLayerCards({
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
  onModeChange(mode){topo.setVisible(mode==='topo');aerial.setVisible(mode==='aerial')}
 })
-import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=spline-v2'
+import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=dedup-tags-v1'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,cards,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES],
  preview:'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/12/2136/1456.jpeg'})
 nationalLayer(map,{name:'France',border:'fr',source:france,cards,contourReprojection,
@@ -72,12 +72,12 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=spline-v2'
+import {RoutePlanner} from './map/planner/editor.js?v=dedup-tags-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=spline-v2'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=dedup-tags-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=spline-v2'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=dedup-tags-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
