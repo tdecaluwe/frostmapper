@@ -2,7 +2,7 @@
 // (tests/bench/driver.js, served by tests/bench/server.cjs) in Chromium with
 // CPU throttling, so the numbers come from the same code as on a real device.
 // Grieger Triptychial against Web Mercator at the same places and gestures
-// once the contour atlas is ready; synthetic tiles with a fixed latency.
+// once the distortion spline is ready; synthetic tiles with a fixed latency.
 //
 // Headless Chromium here rasterizes 2D canvas in software on the main thread,
 // unlike phones (GPU canvas): treat its canvas costs as an upper bound and
@@ -24,7 +24,7 @@ const {createBenchServer}=require('./bench/server.cjs')
 const PORT=Number(process.env.PORT||8795)
 const [VW,VH]=(process.env.VIEWPORT||'390x844').split('x').map(Number),DPR=Number(process.env.DPR||3)
 const THROTTLES=(process.env.THROTTLES||'4,6').split(',').map(Number)
-const CODES={grieger:'FROST:TRIPTYCHIAL',mercator:'EPSG:3857'}
+const CODES={grieger:'FROST:TRIPTYCHIAL',mercator:'EPSG:3857',laea:'EPSG:3035'}
 // Fixed views for the same-picture check: [lat, lon, zoom].
 // singularPoint*: centred on the singular point at 90°W on the equator (the
 // top edge's corner), where tiles hold many bands.
@@ -44,7 +44,7 @@ function summariseProfile(profile){
   if(/Triangulation\.js$/.test(file))return 'triangulation (ol)'
   if(/proj4|ob-tran|peirce|ol\/proj/.test(file))return 'projection transforms'
   if(/band-tile\.js$/.test(file))return 'band compositing'
-  if(/band-mask|contour-planner|contour_atlas|bezier_path|distortion_field/.test(file))return 'band planning'
+  if(/band-mask|band-planner|spline\/|distortion_field/.test(file))return 'band planning'
   if(/reprojection-budget\.js$/.test(file))return 'reprojection guard'
   if(/ol\/renderer\//.test(file))return 'layer rendering (ol renderer)'
   if(/ol\/reproj\/Tile\.js$/.test(file))return 'reproj tile (ol)'
@@ -94,31 +94,21 @@ function summariseTrace(buffer){
 const TRACE_CATEGORIES=['devtools.timeline','disabled-by-default-devtools.timeline','v8','v8.execute','blink','cc','gpu','skia','toplevel','disabled-by-default-v8.gc','blink.image_decoding','sequence_manager']
 
 
-async function newContext(browser,{projection,atlas}){
+async function newContext(browser,{projection}){
  const context=await browser.newContext({viewport:{width:VW,height:VH},deviceScaleFactor:DPR,serviceWorkers:'block'})
  // Nothing leaves the machine: only the benchmark server is reachable.
  await context.route(url=>!url.href.startsWith(`http://127.0.0.1:${PORT}/`),route=>route.abort())
- await context.addInitScript(([projection,atlas])=>{
+ await context.addInitScript(projection=>{
   if(!sessionStorage.getItem('frostmapper:bench'))localStorage.setItem('frostmapper.projection',projection)
-  if(atlas)for(const [k,v] of Object.entries(atlas))if(!localStorage.getItem(k))localStorage.setItem(k,v)
- },[projection,atlas])
+ },projection)
  return context
 }
 const url=(query,[lat,lon,zoom])=>`http://127.0.0.1:${PORT}/?${query}&loc=@${lat},${lon},${zoom}z`
-async function waitAtlas(page,code){
+async function waitSpline(page,code){
  await page.waitForFunction(code=>{const m=window.__frost?.contourReprojection;return m&&(code==='EPSG:3857'||m.signature===code&&[...m.zoomSupervisor.entries.values()].filter(e=>e.targetCode===code&&e.anticipated).every(e=>e.status==='ready'))},code,{timeout:600000,polling:250})
 }
-async function buildAtlas(browser){
- const file=process.env.ATLAS_CACHE||path.join(os.tmpdir(),'frost-grieger-atlas.json')
- try{const atlas=JSON.parse(fs.readFileSync(file,'utf8'));if(Object.keys(atlas).length)return atlas}catch{}
- const context=await newContext(browser,{projection:CODES.grieger}),page=await context.newPage()
- await page.goto(url('x=1',[-30,80,8]));await waitAtlas(page,CODES.grieger)
- const atlas=await page.evaluate(()=>{const out={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k.startsWith('frostmapper:contour-atlas:'))out[k]=localStorage.getItem(k)}return out})
- fs.writeFileSync(file,JSON.stringify(atlas));await context.close();return atlas
-}
-
-async function runThrottled(browser,throttle,atlas){
- const context=await newContext(browser,{projection:'EPSG:3857',atlas}),page=await context.newPage(),errors=[]
+async function runThrottled(browser,throttle){
+ const context=await newContext(browser,{projection:'EPSG:3857'}),page=await context.newPage(),errors=[]
  page.on('pageerror',e=>errors.push(e.message))
  if(process.env.DEBUG)page.on('console',m=>process.stderr.write(`[page] ${m.type()} ${m.text()}\n`)),page.on('pageerror',e=>process.stderr.write(`[pageerror] ${e.message}\n`)),page.on('framenavigated',f=>f===page.mainFrame()&&process.stderr.write(`[nav] ${f.url()}\n`))
  const cdp=await context.newCDPSession(page)
@@ -147,12 +137,12 @@ async function runThrottled(browser,throttle,atlas){
  return data
 }
 
-async function shots(browser,atlas,dir){
+async function shots(browser,dir){
  fs.mkdirSync(dir,{recursive:true})
  for(const proj of (process.env.PROJS||'grieger,mercator').split(',')){
-  const context=await newContext(browser,{projection:CODES[proj],atlas}),page=await context.newPage()
+  const context=await newContext(browser,{projection:CODES[proj]}),page=await context.newPage()
   for(const [name,place] of Object.entries(SHOT_VIEWS)){
-   await page.goto(url(`shot=1${process.env.SHOT_QUERY?'&'+process.env.SHOT_QUERY:''}`,place));await waitAtlas(page,CODES[proj])
+   await page.goto(url(`shot=1${process.env.SHOT_QUERY?'&'+process.env.SHOT_QUERY:''}`,place));await waitSpline(page,CODES[proj])
    // SHOT_LAYERS=Steepness,…: data layers switched on (labels in the layer menu).
    if(process.env.SHOT_LAYERS)await page.evaluate(names=>{for(const name of names){const input=[...document.querySelectorAll('#layers-data label')].find(l=>l.textContent.includes(name))?.querySelector('input');if(input&&!input.disabled&&!input.checked)input.click()}},process.env.SHOT_LAYERS.split(','))
    // Settled: tile queue and refresh queue idle, nothing rendered for 2.5 s.
@@ -170,10 +160,9 @@ if(require.main===module)(async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined,args:['--no-sandbox']})
  const out={runs:[]}
  try{
-  const atlas=await buildAtlas(browser)
-  if(process.env.SHOTS){await shots(browser,atlas,process.env.SHOTS);return}
+  if(process.env.SHOTS){await shots(browser,process.env.SHOTS);return}
   for(const throttle of THROTTLES){
-   const data=await runThrottled(browser,throttle,atlas);out.runs.push(data)
+   const data=await runThrottled(browser,throttle);out.runs.push(data)
    process.stderr.write(`×${throttle} done (${data.results.length} place runs)\n`)
   }
  }finally{

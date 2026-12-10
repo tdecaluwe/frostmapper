@@ -10,7 +10,7 @@ the main thread, so its canvas costs are an upper bound).
 
 A Grieger view tile (a *target tile*) of a source in Web Mercator:
 
-1. **Plan**: the contour atlas gives the tile a band plan (pixel spans per
+1. **Plan**: the distortion spline gives the tile a band plan (pixel spans per
    distortion band); each band calls for a source zoom (quarter-zoom steps).
 2. **Band layers**: each source zoom present is one OpenLayers reprojection
    (`ReprojTile`), culled to the triangles touching its pixels

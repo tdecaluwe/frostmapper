@@ -228,7 +228,7 @@ const canvases=[]
 function canvasCensus(){let live=0,pixels=0;for(let i=canvases.length-1;i>=0;i--){const c=canvases[i].deref();if(!c){canvases.splice(i,1);continue}const a=c.width*c.height;if(a>1){live++;pixels+=a}}return {canvases:live,canvasMB:+(pixels*4/1048576).toFixed(1)}}
 
 // ------------------------------------------------------------------- steps
-async function waitAtlas(manager,code,limit=600000){
+async function waitSpline(manager,code,limit=600000){
  if(code==='EPSG:3857')return true
  const t=performance.now()
  while(performance.now()-t<limit){
@@ -268,8 +268,8 @@ async function runHosted(frost,cfg,panel){
  for(const step of plan(cfg)){
   const code=CODES[step.proj]
   if(map.getView().getProjection().getCode()!==code){select.value=code;select.dispatchEvent(new Event('change'))}
-  panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the contour atlas…`)
-  if(!await waitAtlas(manager,code)){panel.progress('The contour atlas did not finish; stopped.');return}
+  panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the distortion spline…`)
+  if(!await waitSpline(manager,code)){panel.progress('The distortion spline did not finish; stopped.');return}
   P.jump(HOME)
   await runPlaces(P,frost,state,step,panel)
  }
@@ -279,10 +279,10 @@ async function runHosted(frost,cfg,panel){
 async function runStep(frost,state,panel){
  const step=state.steps[state.index],code=CODES[step.proj],cfg=state.cfg
  let wakeLock=null;try{wakeLock=await navigator.wakeLock?.request('screen')}catch{}
- panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the contour atlas…`)
+ panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the distortion spline…`)
  const {contourReprojection:manager}=frost
  await sleep(300)
- if(!await waitAtlas(manager,code)){panel.progress('Atlas not ready, giving up');return}
+ if(!await waitSpline(manager,code)){panel.progress('Spline not ready, giving up');return}
  const P=await installProbe(frost,cfg)
  state.meta??=await meta(P,cfg)
  state.meta.layers=enableLayers(cfg)
@@ -305,13 +305,13 @@ async function runPlaces(P,frost,state,step,panel){
   await hook('place-end',{proj:step.proj,place})
   state.results.push({run:step.run,projection:step.proj,place,phases})
  }
- // Switching to Grieger after the atlas is cached: the first frames after it.
+ // Switching to Grieger after the spline is cached: the first frames after it.
  if(step.proj==='mercator'&&cfg.switch&&cfg.projs.includes('grieger')){
   panel.progress(`Run ${step.run+1}/${cfg.runs} · switch Mercator → Grieger`)
   P.jump(PLACES.norway);await P.settle(60000)
   const report=await runPhase(P,'switch-to-grieger',async()=>{
    const select=document.querySelector('#projection');select.value=CODES.grieger;select.dispatchEvent(new Event('change'))
-   await waitAtlas(manager,CODES.grieger,120000)
+   await waitSpline(manager,CODES.grieger,120000)
   },60000)
   state.results.push({run:step.run,projection:'grieger',place:'norway',phases:[report]})
  }
@@ -351,7 +351,7 @@ function createPanel(){
  const button=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.style.cssText='margin:4px 6px 0 0;padding:8px 10px;font:inherit';b.onclick=fn;return b}
  return {
   idle(cfg,begin,last){
-   el.innerHTML=`<b>Frostmapper benchmark</b><br>Places: ${cfg.places.join(', ')} · ${cfg.runs} runs · ${cfg.projs.join(' vs ')}.<br>Keep the screen on and the page in front; it reloads once per projection. The first Grieger run builds the contour atlas (not measured).`
+   el.innerHTML=`<b>Frostmapper benchmark</b><br>Places: ${cfg.places.join(', ')} · ${cfg.runs} runs · ${cfg.projs.join(' vs ')}.<br>Keep the screen on and the page in front; it reloads once per projection. The first Grieger run builds the distortion spline (not measured).`
    const choice=document.createElement('div');choice.style.margin='6px 0 0'
    choice.append('Data layers: ')
    for(const [key,name] of Object.entries(DATA_LAYERS)){

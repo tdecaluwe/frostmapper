@@ -1,18 +1,19 @@
-import {AtlasPreparer} from './atlas_preparer.js'
+import {SplinePreparer} from './spline-preparer.js?v=spline-v1'
 
-// Owns projection-pair atlas lifecycles and announces each usable snapshot to
-// the contour planner. It also fixes band-to-source zoom mappings per target
-// zoom so panning cannot change a band’s translation.
+// Owns the projection pairs' distortion splines (one build each, then
+// 'ready') and announces each to the reprojection. It also fixes
+// band-to-source zoom mappings per target zoom so panning cannot change a
+// band’s translation.
 export class ZoomLevelSupervisor {
- constructor({planClient,onAtlasChange=()=>{},preparer=new AtlasPreparer(),steps=4}={}){
+ constructor({onSplineChange=()=>{},preparer=new SplinePreparer(),steps=4}={}){
   if(!Number.isInteger(steps)||steps<1)throw Error('Zoom-level steps must be a positive integer')
-  this.planClient=planClient;this.onAtlasChange=onAtlasChange;this.preparer=preparer;this.steps=steps;this.entries=new Map()
+  this.onSplineChange=onSplineChange;this.preparer=preparer;this.steps=steps;this.entries=new Map()
  }
  key(targetCode,sourceCode,coordinateProjection='target'){return `${targetCode}|${sourceCode}|${coordinateProjection}|steps=${this.steps}`}
- atlasId(targetCode,sourceCode,coordinateProjection='target'){return `${targetCode}:${sourceCode}:${coordinateProjection}:steps-${this.steps}`}
+ splineId(targetCode,sourceCode,coordinateProjection='target'){return `${targetCode}:${sourceCode}:${coordinateProjection}`}
  register(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   const key=this.key(targetCode,sourceCode,coordinateProjection)
-  if(!this.entries.has(key))this.entries.set(key,{key,targetCode,sourceCode,coordinateProjection,steps:this.steps,status:'registered',data:null,revision:0,promise:null,anticipated:false,translations:new Map(),zoomLookups:new Map()})
+  if(!this.entries.has(key))this.entries.set(key,{key,targetCode,sourceCode,coordinateProjection,steps:this.steps,status:'registered',spline:null,promise:null,anticipated:false,translations:new Map(),zoomLookups:new Map()})
   return this.entries.get(key)
  }
  // Signal likely future need before a reprojection tile asks for its mask.
@@ -21,24 +22,16 @@ export class ZoomLevelSupervisor {
   entry.anticipated=true
   if(entry.promise||entry.status==='ready'||entry.status==='failed')return entry.promise
   entry.status='preparing'
-  const onUpdate=(data,stage)=>{
-   entry.data=data;entry.revision++;entry.status=stage==='complete'?'ready':'refining'
-   this.planClient?.register(this.atlasId(targetCode,sourceCode,coordinateProjection),data)
-   this.onAtlasChange(entry,stage)
-  }
-  entry.promise=this.preparer.prepare(targetCode,sourceCode,coordinateProjection,this.steps,onUpdate).then(data=>{
-   entry.data=data;entry.status='ready';return data
-  }).catch(error=>{
-   entry.status='failed';entry.error=error;this.onAtlasChange(entry,'failed');throw error
+  entry.promise=this.preparer.prepare(targetCode,sourceCode,coordinateProjection,this.steps).then(spline=>{
+   entry.spline=spline;entry.status='ready';this.onSplineChange(entry);return spline
+  },error=>{
+   entry.status='failed';entry.error=error;this.onSplineChange(entry);throw error
   })
   entry.promise.catch(()=>{})
   return entry.promise
  }
- getAtlas(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
-  return this.register(targetCode,sourceCode,coordinateProjection).data
- }
- getRevision(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
-  return this.register(targetCode,sourceCode,coordinateProjection).revision
+ getSpline(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
+  return this.register(targetCode,sourceCode,coordinateProjection).spline
  }
  getStatus(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   return this.register(targetCode,sourceCode,coordinateProjection).status

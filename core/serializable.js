@@ -2,9 +2,9 @@
  * Gives a class a plain-data form (structured-cloneable, JSON-safe) that
  * moves between workers and caches:
  *
- *   class ContourAtlas extends Serializable() {
- *     static TYPE = 'contour-atlas'
- *     static VERSION = 3
+ *   class DistortionField extends Serializable() {
+ *     static TYPE = 'distortion-field'
+ *     static VERSION = 1
  *     serialize() { … }                 // → plain object
  *     static deserialize(data, …) { … } // → instance
  *   }
@@ -15,7 +15,7 @@
  * `type`) is read when its version is readable.
  */
 export const Serializable = (Base = class {}) => class extends Base {
-  /** The data's type tag, e.g. 'contour-atlas'. */
+  /** The data's type tag, e.g. 'distortion-field'. */
   static TYPE = null
   /** The format version written. */
   static VERSION = 1

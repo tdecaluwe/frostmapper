@@ -9,9 +9,6 @@ import {PROJECTION_STRINGS} from '../../src/map/projections/index.js'
 import {get, getTransform} from 'ol/proj.js'
 import {AbstractField} from '../../core/abstract_field.js'
 import {DistortionField} from '../../geo/distortion_field.js'
-import {DistortionSmoothness} from '../../geo/distortion_smoothness.js'
-import {DualPlaneContours} from '../../geo/dual_plane_contours.js'
-import {SplitAddressContourBuilder} from '../../geo/split_address_contours.js'
 import {Wgs84} from '../../geo/wgs84.js'
 import {get as projection} from '../../src/map/projections/worker-index.js'
 
@@ -89,15 +86,12 @@ assert.throws(() => DistortionField.fromData(data, {...context, definitions: {..
 assert.throws(() => new DistortionField(get('EPSG:3035'), get('EPSG:3857'), {transforms: getTransform}).toData(), /Unsupported/)
 assert.throws(() => new AbstractField(), /abstract/)
 // Unknown coordinate names are refused (a name not 'source' would read as
-// target), by the field, its smoothness, its data and the contour builders.
+// target), by the field and its data.
 for (const coordinate of ['tear', 'Target', '', null, 1]) {
   const unknown = /Unknown coordinate/
   assert.throws(() => new DistortionField(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS}), unknown)
   assert.throws(() => new DistortionField(get('EPSG:3031'), DistortionField.GROUND, {coordinate, transforms: getTransform}), unknown)
   assert.throws(() => DistortionField.fromData({...data, coordinate}, context), unknown)
-  assert.throws(() => DistortionSmoothness.of({target: 'FROST:TRIPTYCHIAL', source: 'EPSG:3857', coordinate, definition: c => PROJECTION_STRINGS[c], extent: [0, 0, 1, 1], periodicX: false, stencil: null}), unknown)
-  await assert.rejects(DualPlaneContours.build(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS}), unknown)
-  assert.throws(() => new SplitAddressContourBuilder(get('FROST:TRIPTYCHIAL'), get('EPSG:3857'), {coordinate, transforms: getTransform, definitions: PROJECTION_STRINGS}), unknown)
 }
 assert.deepEqual(DistortionField.COORDINATES, ['target', 'source'])
 // Edge continuity: on its source plane's extent edge the field is the
@@ -123,7 +117,7 @@ assert.deepEqual(DistortionField.COORDINATES, ['target', 'source'])
   assert.ok(near.every(Number.isFinite) && near[1] - near[0] > .5, `the pole's singularity kept: ${near}`)
 }
 // Source coordinates: the view's padded extent is the domain's known part
-// (domainParts, unclipped; see SurfaceBuilder): at() is unclipped() where
+// (domainParts, unclipped; as TriangularSpline clips by them): at() is unclipped() where
 // every constraint is ≤ 0, else null. Target coordinates have none.
 for (const [t, s] of [['EPSG:3035', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3857'], ['EPSG:3031', 'EPSG:3035']]) {
   const field = new DistortionField(get(t), get(s), {coordinate: 'source', transforms: getTransform})

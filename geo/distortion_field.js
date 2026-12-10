@@ -1,5 +1,4 @@
 import {AbstractField} from '../core/abstract_field.js'
-import {DistortionSmoothness} from './distortion_smoothness.js'
 import {Wgs84} from './wgs84.js'
 
 // Definitions the caller need not supply: geographic coordinates, and the
@@ -43,8 +42,7 @@ const area = (u, v) => u.length === 2
  *     ellipsoid (ECEF, R³) and the target; their ratio is the ground scale.
  *     Near a pole the stencil is taken in the target plane instead.
  *
- * Its plane is the coordinate projection's extent; patches are seen in the
- * target projection. Its data (the projection codes and their definitions)
+ * Its plane is the coordinate projection's extent. Its data (the projection codes and their definitions)
  * rebuilds it on another worker, from the worker's projections.
  *
  * Projections are any objects with getExtent(), canWrapX() and getCode()
@@ -75,7 +73,7 @@ export class DistortionField extends AbstractField {
   // area of second-order differences is at most K2·cond·c², of fourth-order
   // ones K4·cond·c⁴ (one unit of field is ½·log2 of the area: a relative
   // area error e is a field error e/(2·ln2)).
-  /** What at() is to be within of the field, away from singular points (DistortionSmoothness's caps keep it; free). */
+  /** What at() is to be within of the field, away from singular points (free). */
   static STENCIL_ACCURACY = 1e-6
   /** The share of it the second-order truncation may take before the fourth-order refinement (free). */
   static STENCIL_TRUNCATION_SHARE = .01
@@ -94,52 +92,22 @@ export class DistortionField extends AbstractField {
    * @param options.transforms (from, to) → transform function
    * @param options.definitions PROJ strings by code: the field's identity (toData)
    * @param options.relativeStep, step the stencil: relative to the plane's extent, or absolute
-   * @param options.smoothness true: expose smoothness, {5: box → K, 4:
-   *   (box, need, cell) → K4}, proved bounds on the exact field's 5th and
-   *   4th partials over a box (or null), which a BezierSurface build then
-   *   uses (core/smoothness.js, docs/bezier-surface.md §3.13, §3.16);
-   *   default false: no smoothness, the build unchanged
    */
-  constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null, smoothness = false} = {}) {
+  constructor(target, source, {coordinate = 'target', transforms, definitions = {}, relativeStep = 2.5e-6, step: absoluteStep = null} = {}) {
     super()
     if (typeof transforms !== 'function') throw Error('DistortionField requires a transforms(from, to) function')
     DistortionField.coordinate(coordinate)
     const ground = source === DistortionField.GROUND || source?.getCode?.() === DistortionField.GROUND
     if (ground) coordinate = 'target'
     const plane = coordinate === 'source' ? source : target, extent = plane.getExtent(), periodic = plane.canWrapX()
-    if (!extent) throw Error('Contour coordinate projection requires a finite extent')
+    if (!extent) throw Error('The coordinate projection requires a finite extent')
     this.target = target.getCode()
     this.source = ground ? DistortionField.GROUND : source.getCode()
     this.coordinate = coordinate
     this.extent = extent
     this.periodicX = periodic
     this.#definitions = definitions
-    if (smoothness) {
-      // (Opt-in: a field with smoothness is built in certified mode.)
-      const stencil = {step: absoluteStep ?? relativeStep * box(extent), curvature: DistortionField.STENCIL_CURVATURE, k4: DistortionField.STENCIL_K4, accuracy: DistortionField.STENCIL_ACCURACY}
-      const args = {target: this.target, source: this.source, coordinate, definition: code => definition(definitions, code), extent, periodicX: periodic, stencil}
-      const bound = DistortionSmoothness.of(args), bound4 = bound ? DistortionSmoothness.of({...args, order: 4}) : null
-      /**
-       * 5: K over box = [x0, y0, x1, y1] (plane coordinates), per partial
-       * where the field varies in y only, or null where none is proved
-       * (docs/proofs/projk/); 4: K4 over box likewise, refined until within
-       * need where it can be (DistortionSmoothness.refined()).
-       */
-      this.smoothness = {5: bound ? box => bound.partials(box) : () => null, 4: bound4 ? (box, need, cell) => bound4.refined(box, need, cell) : () => null}
-      /** Its cost: queries, cells bounded, ms (K5; K4's as smoothness4Stats). */
-      this.smoothnessStats = bound ? bound.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0}
-      this.smoothness4Stats = bound4 ? bound4.stats : {queries: 0, cells: 0, unbounded: 0, ms: 0, refinedMs: 0}
-      /** Where K is null for at()'s sake: {lon, lat, radius} (degrees) about a singular point, or null. */
-      this.smoothnessCap = bound?.cap ?? null
-    }
     const te = target.getExtent(), tp = target.canWrapX(), tw = width(target)
-    // Patches are seen in the target projection.
-    const toTarget = plane === target ? null : transforms(plane, target)
-    this.visibility = {
-      project: toTarget ? p => toTarget(p, undefined, p.length) : p => p,
-      resolutionAtZoom: z => (te ? box(te) : box(extent)) / 256 / 2 ** z,
-      worldWidth: tp && te ? te[2] - te[0] : 0,
-    }
     // A stencil point outside its plane's extent is rejected, not clamped (as
     // OpenLayers clamps Mercator latitude): edges get one-sided differences.
     const bounded = (map, e, wrap) => p => inside(p, e, wrap) ? map(p) : null
@@ -219,7 +187,7 @@ export class DistortionField extends AbstractField {
         return unclipped(p, q)
       }
       if (!shown) return
-      // The domain (see SurfaceBuilder): the view's extent, padded, is a clip
+      // The domain (what a spline of the field is clipped by): the view's extent, padded, is a clip
       // of a field defined beyond it; its constraints are the image's
       // overshoot past each side (wrapped views: in y only), in fractions of
       // the padded extent's larger side. Unknown where the image fails.
@@ -299,7 +267,7 @@ export class DistortionField extends AbstractField {
     }
     if (!sourceExtent) return
     // The domain is the source extent's forward image. Its boundary within
-    // the plane, as curves (SurfaceBuilder, docs/bezier-surface.md §1): the
+    // the plane, as curves (a spline's domain in target coordinates): the
     // forward images of the source extent's edges (a wrapped source: its two
     // y edges), counter-clockwise in the source; each with a bend bound where
     // one is proved for the pair (#bends(), docs/proofs/curves/), else none.
@@ -557,10 +525,8 @@ export class DistortionField extends AbstractField {
 
   serialize() {
     const targetDefinition = definition(this.#definitions, this.target), sourceDefinition = definition(this.#definitions, this.source)
-    if (!targetDefinition || !sourceDefinition) throw Error('Unsupported contour projection')
-    const data = {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
-    if (this.smoothness) data.smoothness = true
-    return data
+    if (!targetDefinition || !sourceDefinition) throw Error('Unsupported projection: no definition')
+    return {target: this.target, source: this.source, coordinate: this.coordinate, targetDefinition, sourceDefinition}
   }
 
   /**
@@ -570,9 +536,9 @@ export class DistortionField extends AbstractField {
    */
   static deserialize(data, {projection, transforms, definitions = {}} = {}) {
     if (definition(definitions, data.target) !== data.targetDefinition || definition(definitions, data.source) !== data.sourceDefinition) {
-      throw Error('Projection definition changed while preparing the atlas')
+      throw Error('Projection definition changed')
     }
     const source = data.source === DistortionField.GROUND ? DistortionField.GROUND : projection(data.source)
-    return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions, smoothness: data.smoothness === true})
+    return new DistortionField(projection(data.target), source, {coordinate: data.coordinate, transforms, definitions})
   }
 }

@@ -1,5 +1,5 @@
 // Offline start: load the app once online (including a Grieger switch, so the
-// atlas workers run), let the service worker fill its cache, then go offline
+// spline job runs), let the service worker fill its cache, then go offline
 // and reload. The app must start, switch projection and render without errors.
 // Usage: OL_NODE_MODULES=<dir with ol, proj4, rbush, quickselect> node tests/offline-start-browser.cjs
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
@@ -30,14 +30,14 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  let last=-1,now=await cacheSize();for(let i=0;i<40&&now!==last;i++){await page.waitForTimeout(500);last=now;now=await cacheSize()}
  const cached=await page.evaluate(async()=>(await (await caches.open('frostmapper-app-v1')).keys()).map(r=>new URL(r.url).pathname+new URL(r.url).search));
  assert.ok(cached.some(u=>u.startsWith('/src/app.js')),'app entry cached');assert.ok(cached.includes('/'),'index cached');
- // Offline: reload, start, switch projection again (atlas worker from cache).
+ // Offline: reload, start, switch projection again (spline from IndexedDB, job module from cache).
  await context.setOffline(true);down=true;errors.length=0;
  const failed=[];page.on('requestfailed',r=>failed.push(r.url()+' '+(r.failure()?.errorText||'')));page.on('console',m=>failed.push('console '+m.type()+': '+m.text().slice(0,200)));
  await page.reload();try{await page.waitForFunction(()=>window.__frost,null,{timeout:20000})}catch(error){console.error('OFFLINE START FAILED',JSON.stringify({errors,failed:failed.slice(0,25),cachedCount:cached.length,cachedSample:cached.filter(u=>/app|offline|register|proj/.test(u)).slice(0,20)},null,1));throw error}
  await switchToGrieger();
  const offline=await page.evaluate(()=>({projection:window.__frost.map.getView().getProjection().getCode(),signature:window.__frost.contourReprojection.signature,layers:window.__frost.map.getLayers().getLength()}));
- if(offline.signature!=='FROST:TRIPTYCHIAL')console.error('OFFLINE ATLAS',JSON.stringify({offline,failed:failed.filter(f=>!/opentopomap|kartverket|geopf|thredds|arcgis|amazonaws|geonorge|geo.admin|xgeo|nve|jsdelivr/.test(f)).slice(0,30)},null,1))
- assert.equal(offline.signature,'FROST:TRIPTYCHIAL','contour atlas prepared offline');
+ if(offline.signature!=='FROST:TRIPTYCHIAL')console.error('OFFLINE SPLINE',JSON.stringify({offline,failed:failed.filter(f=>!/opentopomap|kartverket|geopf|thredds|arcgis|amazonaws|geonorge|geo.admin|xgeo|nve|jsdelivr/.test(f)).slice(0,30)},null,1))
+ assert.equal(offline.signature,'FROST:TRIPTYCHIAL','distortion spline ready offline');
  // The Swiss layer reads its WMTS capabilities from swisstopo at startup; offline it is
  // reported unavailable and disabled (tile caching is not part of offline start).
  assert.deepEqual(errors.filter(e=>!/^Switzerland TypeError: Failed to fetch/.test(e)),[]);

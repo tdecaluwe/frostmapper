@@ -7,7 +7,7 @@ import {tileDemand} from './tile-demand.js?v=responsive-v7'
 // only chooses their source zoom and culls their triangles).
 //
 // The tile's band plan (spans of target pixels per distortion band, from a
-// target-coordinate contour atlas) says which source zoom each pixel needs.
+// target-coordinate distortion spline) says which source zoom each pixel needs.
 // Each zoom present is one reprojection of this tile at that zoom (all from
 // the same triangulation), culled to the triangles touching its pixels: it draws, fetches and stitches only its
 // own region, so a narrow band two zooms up stays cheap. The layers are drawn

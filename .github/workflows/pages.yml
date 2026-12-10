@@ -38,7 +38,7 @@ jobs:
       - name: Prepare static files
         run: |
           mkdir -p _site properties.d
-          cp -r src data index.html sw.js manifest.webmanifest _site/
+          cp -r src core geo spline data index.html sw.js manifest.webmanifest _site/
           touch _site/.nojekyll
       - name: Collect property sources
         env:
