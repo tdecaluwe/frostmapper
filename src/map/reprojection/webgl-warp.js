@@ -199,10 +199,11 @@ export const warpQueue={enabled:true}
 const queue=[]
 let busy=false
 const FENCE_LIMIT_MS=250
+let fencesWork=true
 export const warpState=()=>({busy,waiting:queue.length})
 warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
- if(!warpQueue.enabled)return null
+ if(!warpQueue.enabled||!fencesWork)return null
  const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null
  return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
 }
@@ -216,15 +217,16 @@ function pump(){
   let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
-  reason='';const drawn=warp(true,...entry.args)
+  reason='';const drawn=warp(fencesWork,...entry.args)
   if(!drawn||!drawn.fence){settle(entry,drawn);continue}
   busy=true;let polls=0
   const poll=()=>{
    const gl=state?.gl
    if(!gl||gl.isContextLost()){busy=false;reason='lost';settle(entry,null);pump();return}
    let status=gl.clientWaitSync(drawn.fence,0,0)
-   // A fence that never reports (seen as stuck tiles on a phone): after a while wait for it the blocking way.
-   if(status===gl.TIMEOUT_EXPIRED&&performance.now()-drawn.since>FENCE_LIMIT_MS){warpStats.fenceTimeouts++;status=gl.clientWaitSync(drawn.fence,gl.SYNC_FLUSH_COMMANDS_BIT,1e9)}
+   // A fence that never reports (Safari on iOS never signals one on an offscreen canvas): take the
+   // bitmap anyway, which waits for the GPU, and stop queueing: tiles warp at once from now on.
+   if(status===gl.TIMEOUT_EXPIRED&&performance.now()-drawn.since>FENCE_LIMIT_MS){warpStats.fenceTimeouts++;fencesWork=false;status=gl.ALREADY_SIGNALED}
    if(status===gl.TIMEOUT_EXPIRED){if(++polls<4){channel.port2.postMessage(0);waiting=poll}else setTimeout(poll,1);return}
    gl.deleteSync(drawn.fence);const now=performance.now();warpStats.ms.wait+=now-drawn.since
    let bitmap=null
