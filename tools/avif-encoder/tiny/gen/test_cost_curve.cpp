@@ -190,4 +190,11 @@ constexpr bool shared_budget_prices_alpha_work() {
 }
 static_assert(shared_budget_prices_alpha_work());
 
+constexpr auto high_alpha_split_price = [](double price) {
+  return fast_color_budget(900'000, float(lossy_cutback_share(price)), price).split_work_price;
+};
+static_assert(high_alpha_split_price(4.70) == float(Ramp{3.5, 10.0, {4.62, 4.80}}(4.70)));
+static_assert(close(high_alpha_split_price(4.80), 18));
+static_assert(fast_color_budget(350'000, 1, 4.80).split_work_price == 0);
+
 int main() {}

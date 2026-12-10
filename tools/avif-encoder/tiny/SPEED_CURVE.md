@@ -142,7 +142,9 @@ luma values to cover at least 40% of the block. With a costly alpha frame,
 a 16×16 parent can stop if its rate–distortion cost per pixel is below the
 split trial price. The parent cost bounds the possible gain from a split.
 The split trial price increases with both measured alpha work and the
-marginal return required by the requested speed.
+marginal return required by the requested speed. The extra split charge
+ramps up between marginal returns of 4.70 and 4.80, near the fastest end
+of the speed curve.
 
 Before search begins, the tile budget uses the existing ramp prepass's
 8×8 luma ranges to distribute discretionary work across superblocks.

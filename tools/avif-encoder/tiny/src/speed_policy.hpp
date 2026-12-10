@@ -105,7 +105,8 @@ constexpr FastColorBudget fast_color_budget(double alpha_work, float cutback, do
   constexpr double palette_limit = 470'000;
   // Price the split per pixel in lambda-scaled rate–distortion units.
   // The expensive-alpha cut grows toward the cheapest end of the curve.
-  const double split_trial_price = Ramp{3.5, 10.0, {4.62, 4.80}}(marginal_price);
+  const double split_trial_price = Ramp{3.5, 10.0, {4.62, 4.80}}(marginal_price) +
+                                   Ramp{0, 8.0, {4.70, 4.80}}(marginal_price);
   const double palette_share = Ramp{1, 0, {alpha_allowance, palette_limit}}(alpha_work);
   constexpr double palette_reserve = 0.20 * lossy_tile_budget_reference;
   const double alpha_debit = alpha_work > alpha_allowance ? alpha_work - alpha_allowance : 0;
