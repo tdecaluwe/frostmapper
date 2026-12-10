@@ -30,20 +30,33 @@ def encode(cli,rgba,q,d,bias=2,penalty=65536):
  import avif_boxes
  info=avif_boxes.check(data)
  return len(data), a, sum(i['bytes'] for i in info['items'].values() if i['kind']=='alpha')
+import json
 with tempfile.TemporaryDirectory() as tmp:
  d=pathlib.Path(tmp)
- print("case,quality,bias16,penalty,baseline_total,prototype_total,baseline_alpha,prototype_alpha,alpha_mae,endpoint_errors",flush=True)
  for name, a in cases.items():
   if a.ndim==2:
    rgba=np.empty((256,256,4),np.uint8); rgba[:,:,:3]=[90,130,170]; rgba[:,:,3]=a
   else: rgba=a; a=rgba[:,:,3]
   b, dec, ba=encode(base,rgba,100,d)
   assert np.array_equal(a,dec)
+  mask=(a>0)&(a<255)
   for q in (60,75,85,95):
-   for bias in (0,1,2,4,8):
-    for penalty in (0,65536):
-     n,dec,na=encode(proto,rgba,q,d,bias,penalty)
-     err=np.count_nonzero((dec!=a)&((a==0)|(a==255)))
-     mae=np.abs(dec.astype(int)-a).mean()
-     print(f"{name},{q},{bias},{penalty},{b},{n},{ba},{na},{mae:.4f},{err}",flush=True)
-     assert err==0
+   for bias in (1,2):
+    n,dec,na=encode(proto,rgba,q,d,bias,65536)
+    delta=dec.astype(int)-a.astype(int)
+    assert not np.any(delta[~mask])
+    e=delta[mask]; ab=np.abs(e)
+    if not len(e): continue
+    near=np.zeros_like(mask)
+    for dy,dx in ((0,1),(0,-1),(1,0),(-1,0)):
+     shifted=np.roll(~mask,(dy,dx),(0,1))
+     if dy==1: shifted[0,:]=False
+     if dy==-1: shifted[-1,:]=False
+     if dx==1: shifted[:,0]=False
+     if dx==-1: shifted[:,-1]=False
+     near |= shifted
+    edge=delta[near&mask]
+    def metrics(e):
+     ab=np.abs(e)
+     return dict(count=len(e),mean=float(e.mean()),mae=float(ab.mean()),rmse=float(np.sqrt(np.mean(e*e))),p95=float(np.percentile(ab,95)),p99=float(np.percentile(ab,99)),p999=float(np.percentile(ab,99.9)),max=int(ab.max()),hist=[int(np.count_nonzero(ab==i)) for i in range(9)]+[int(np.count_nonzero(ab>=9))],signed_hist={str(i):int(np.count_nonzero(e==i)) for i in np.unique(e)})
+    print("DIST "+json.dumps(dict(case=name,q=q,bias16=bias,alpha_bytes=na,all=metrics(e),edge=metrics(edge) if len(edge) else None)),flush=True)
