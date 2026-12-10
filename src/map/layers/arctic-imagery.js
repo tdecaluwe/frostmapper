@@ -28,8 +28,8 @@ export function createArcticImagery(){
 
 export function attachArcticImagery(map,aerial,cards){
  const layer=new TileLayer({visible:false})
- // World Imagery is drawn above the polar fill wherever it has imagery.
- map.getLayers().insertAt(map.getLayers().getArray().indexOf(aerial),layer)
+ // Draw above the aerial basemap, below the data overlays.
+ map.getLayers().insertAt(map.getLayers().getArray().indexOf(aerial)+1,layer)
  let loading=false, selected=false
  const card=cards.addPolar({name:'North Pole',preview:`${SERVICE}/tile/5/15/15`,modes:['aerial'],
   onVisibility(available,checked,ready){selected=available&&checked&&ready;update()}
