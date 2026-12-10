@@ -1,6 +1,12 @@
 import {persist} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from './layer-menus.js?v=layer-menus-v1'
 
+function thumbnailUrl(preview){
+ const url=new URL(preview)
+ url.searchParams.set('frostmapper-preview','1')
+ return url.href
+}
+
 function layerCard({name,preview,type}){
  const label=document.createElement('label')
  label.className='map-layer-card'
@@ -10,10 +16,9 @@ function layerCard({name,preview,type}){
  image.alt=''
  image.loading='lazy'
  image.decoding='async'
- image.addEventListener('error',()=>image.remove())
- const thumbnailUrl=new URL(preview)
- thumbnailUrl.searchParams.set('frostmapper-preview','1')
- image.src=thumbnailUrl.href
+ image.addEventListener('error',()=>{image.hidden=true})
+ image.addEventListener('load',()=>{image.hidden=false})
+ image.src=thumbnailUrl(preview)
  thumbnail.append(image)
  const caption=document.createElement('span')
  caption.className='map-layer-caption'
@@ -21,7 +26,7 @@ function layerCard({name,preview,type}){
  input.type=type
  caption.append(input,name)
  label.append(thumbnail,caption)
- return {label,input}
+ return {label,input,image}
 }
 
 export function attachMapLayerCards({topoPreview,aerialPreview,onModeChange}){
@@ -48,23 +53,20 @@ export function attachMapLayerCards({topoPreview,aerialPreview,onModeChange}){
   read:()=>mode,
   apply:value=>setMode(value==='aerial'?'aerial':'topo')
  })
- return {
-  addNational({name,preview,onVisibility,action}){
-   const {label,input}=layerCard({name,preview,type:'checkbox'})
-   const row=document.createElement('div')
-   row.className='national-layer-card'
-   row.append(label)
-   if(action)row.append(action)
-   layerMenu('map').append(row)
-   input.checked=true
+ function addOverlay(container,{name,preview,aerialPreview,onVisibility,initiallySelected=true,modes=['topo']}){
+   const thumbnails={topo:preview,aerial:aerialPreview}
+   const {label,input,image}=layerCard({name,preview,type:'checkbox'})
+   container.append(label)
+   input.checked=initiallySelected
    let ready=false
    let error=''
    function update(){
-    const available=mode==='topo'
+    const available=modes.includes(mode)
+    const thumb=thumbnailUrl(thumbnails[mode]??preview)
+    if(image.src!==thumb)image.src=thumb
     input.disabled=!available||!ready
-    if(action)action.disabled=input.disabled
-    label.title=available?error:'Unavailable in Aerial'
-    onVisibility(available,input.checked,ready)
+    label.title=available?error:`Unavailable in ${mode==='topo'?'Topo':'Aerial'}`
+    onVisibility(available,input.checked,ready,mode)
    }
    input.addEventListener('change',update)
    listeners.add(update)
@@ -74,6 +76,9 @@ export function attachMapLayerCards({topoPreview,aerialPreview,onModeChange}){
     setReady(){ready=true;update()},
     setError(message){error=message;update()}
    }
-  }
+ }
+ return {
+  addNational(options){return addOverlay(layerMenu('map'),options)},
+  addPolar(options){return addOverlay(document.querySelector('#layers-polar'),options)}
  }
 }

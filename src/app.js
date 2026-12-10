@@ -9,8 +9,8 @@ import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
 import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
-import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=map-layer-cards-v1'
-import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=arctic-imagery-v1'
+import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
+import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=polar-cards-v2'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=spline-v2'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=spline-v2'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=spline-v2'
@@ -25,7 +25,6 @@ const aerialSource=createWorldImagery()
 const topo=new OccludableTileLayer({properties:{storageLabel:'OpenTopoMap'},preload:1,cacheSize:16384,source:baseSource})
 const aerial=new OccludableTileLayer({visible:false,preload:1,source:aerialSource})
 const map = new Map({target:'map',interactions:defaultInteractions({onFocusOnly:false}),layers:[topo,aerial],view:createMapView('EPSG:3857',[10,50],4)})
-attachArcticImagery(map,aerial)
 handleCancelledTouches(map)
 const navigation = attachNavigation(map)
 enableTileLoadingWhileInteracting(map)
@@ -40,15 +39,10 @@ const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-let antarctica
-function updateTopoVisibility(){
- const basCoversView=antarctica?.getVisible()&&map.getView().getProjection().getCode()==='EPSG:3031'
- topo.setVisible(!aerial.getVisible()&&!basCoversView)
-}
 const cards=attachMapLayerCards({
  topoPreview:'https://tile.opentopomap.org/12/2136/1456.png',
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
- onModeChange(mode){aerial.setVisible(mode==='aerial');updateTopoVisibility()}
+ onModeChange(mode){topo.setVisible(mode==='topo');aerial.setVisible(mode==='aerial')}
 })
 import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=spline-v2'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,cards,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES],
@@ -90,11 +84,9 @@ addSeasonalSunLayer(map,contourReprojection)
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=spline-v2'
 addDistortionLayer(map)
 
-import {addAntarcticaLayer} from './map/layers/antarctica.js?v=map-layer-cards-v1'
-antarctica=addAntarcticaLayer(map,cards)
-antarctica.on('change:visible',updateTopoVisibility)
-map.on('change:view',updateTopoVisibility)
-updateTopoVisibility()
+import {addAntarcticaLayer} from './map/layers/antarctica.js?v=coastal-clip-v1'
+addAntarcticaLayer(map,cards)
+attachArcticImagery(map,aerial,cards)
 
 import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=idle-cache-v3'
 const snowSeasons=addSnowSeasonLayer(map)

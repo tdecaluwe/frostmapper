@@ -19,10 +19,8 @@ The NPI internal Antarctic service was not used because its published
 service description requires permission.
 
 The layer supports ordinary guarded raster reprojection, and a native
-EPSG:3031 view covers the South Pole itself. The arrow alongside its layer
-control switches to that view. The Web Mercator base is hidden in the native
-polar view while the Antarctic layer is enabled, avoiding redundant Mercator
-requests at the pole. Showing the trek returns to Web Mercator if necessary.
+EPSG:3031 view covers the South Pole itself. The Antarctica card selects the BAS relief in
+Topo and Esri Antarctic Imagery in Aerial.
 No Antarctic tiles are requested for the Norway viewport.
 
 Checks cover pole transforms, native tile addressing, level limits,
@@ -32,6 +30,6 @@ to the Norway trek. Application projection registries and workers register
 
 ## Land and coastal clip mask
 
-`mask.geojson` buffers the land polygons from the [SCAR Antarctic Digital Database medium-resolution coastline v7.13](https://data.bas.ac.uk/items/96ffb7ba-69a9-4ec3-aede-07e746f1555a/) by 22,224 m (12 nautical miles) in Antarctic Polar Stereographic (EPSG:3031). The input uses the dataset's land class as the baseline. This is a map coverage mask; the buffer is measured in projected metres. Read the geometry as EPSG:3031.
+`mask.geojson` buffers the land polygons from the [SCAR Antarctic Digital Database medium-resolution coastline v7.13](https://data.bas.ac.uk/items/96ffb7ba-69a9-4ec3-aede-07e746f1555a/) by 22,224 m (12 nautical miles) in Antarctic Polar Stereographic (EPSG:3031). The input uses the dataset's land class as the baseline. This is a map coverage mask; the buffer is measured in projected metres. Frostmapper applies it to BAS relief and Esri Antarctic Imagery. The geometry uses EPSG:3031.
 
 Source © Scientific Committee on Antarctic Research, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Frostmapper filtered the source to land polygons, buffered them, and dissolved the result. The coastline and mask are simplified with a 100 m tolerance. Regenerate with `tools/borders/build-antarctic-mask.py`.

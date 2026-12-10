@@ -2,10 +2,10 @@ import GeoJSON from 'ol/format/GeoJSON.js'
 import {BorderClip} from './border-clip.js?v=cached-border-v1'
 import {unByKey} from 'ol/Observable.js'
 import {createEmpty,extend} from 'ol/extent.js'
-import {createCoverageIndex} from './coverage.js?v=offline-v4'
+import {createCoverageIndex} from './coverage.js?v=polar-cards-v1'
 export async function clipLayer(map,layer,url){
  const response=await fetch(url);if(!response.ok)throw new Error(`Border: ${response.status}`)
- const data=await response.json(),format=new GeoJSON();let projection,borderClip,borderExtent,worldWidth=0
+ const data=await response.json(),format=new GeoJSON(),dataProjection=format.readProjection(data);let projection,borderClip,borderExtent,worldWidth=0
  // Keep a finite extent around the visible world copies so OpenLayers can
  // still skip an overlay when it is outside the view, including near the poles.
  let viewKeys=[],lastExtent
@@ -31,7 +31,7 @@ export async function clipLayer(map,layer,url){
   if(code!==projection){
    projection=code
    worldWidth=(code==='FROST:TRIPTYCHIAL'||code==='EPSG:3857') && viewProjection.canWrapX()?viewProjection.getExtent()[2]-viewProjection.getExtent()[0]:0
-   const geometries=format.readFeatures(data,{dataProjection:'EPSG:4326',featureProjection:code}).map(f=>f.getGeometry())
+   const geometries=format.readFeatures(data,{dataProjection,featureProjection:code}).map(f=>f.getGeometry())
    const extent=createEmpty()
    for(const geometry of geometries)extend(extent,geometry.getExtent())
    // An invalid transform must not hide the layer.

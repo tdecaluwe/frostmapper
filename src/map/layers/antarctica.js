@@ -1,9 +1,8 @@
+import {clipLayer,restrictTileRequests} from './clip.js?v=polar-cards-v1'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
-import {get as getProjection} from 'ol/proj.js'
-import {createMapView} from '../projections/view.js?v=viewport-model'
 import {guardReprojection} from './reprojection-budget.js?v=responsive-v7'
 
 // BAS public raster service (OGL 3.0). Its cache uses Antarctic stereographic
@@ -18,23 +17,55 @@ export function createAntarcticSource(){
  })
  guardReprojection(source);return source
 }
+const IMAGERY='https://server.arcgisonline.com/arcgis/rest/services/Polar/Antarctic_Imagery/MapServer'
+function createAntarcticImagery(){
+ const source=new XYZ({
+  projection:'EPSG:3031',url:`${IMAGERY}/tile/{z}/{y}/{x}`,crossOrigin:'anonymous',wrapX:false,
+  tileGrid:new TileGrid({
+   extent:ANTARCTIC_EXTENT,origin:[-33699550.99203,33699551.01703],
+   resolutions:Array.from({length:15},(_,z)=>238810.813354/2**z),tileSize:256
+  }),
+  attributions:'Antarctic imagery © Esri and Earthstar Geographics'
+ })
+ guardReprojection(source)
+ return source
+}
+
 export function addAntarcticaLayer(map,cards){
  const name='Antarctica · BAS'
- const layer=new TileLayer({properties:{storageLabel:name},source:createAntarcticSource(),visible:false,zIndex:1,preload:2,cacheSize:512})
+ const layer=new TileLayer({properties:{storageLabel:name},visible:false,zIndex:1,preload:2,cacheSize:512})
+ const imagery=new TileLayer({visible:false,zIndex:1})
  map.addLayer(layer)
- const show=document.createElement('button')
- show.type='button';show.textContent='↗';show.title='Show Antarctica';show.setAttribute('aria-label',show.title)
- const card=cards.addNational({name,preview:`${ANTARCTIC_SERVICE}/tile/4/7/7`,action:show,onVisibility(available,selected,ready){
-  layer.setVisible(available&&selected&&ready)
+ map.addLayer(imagery)
+ const sources=new Map([[layer,createAntarcticSource],[imagery,createAntarcticImagery]])
+ const loading=new Set()
+ const maskUrl=new URL('../../../data/antarctica/mask.geojson',import.meta.url)
+ let activeLayer
+ async function updateLayer(target,createSource){
+  const selected=target===activeLayer
+  target.setVisible(selected&&!!target.getSource())
+  if(!selected||target.getSource()||loading.has(target))return
+  loading.add(target)
+  try{
+   const source=createSource()
+   const mask=await clipLayer(map,target,maskUrl)
+   target.set('tileCoverage',restrictTileRequests(source,mask))
+   target.setSource(source)
+   target.setVisible(target===activeLayer)
+  }catch(error){
+   console.warn('Antarctica layer unavailable',error)
+  }finally{
+   loading.delete(target)
+  }
+ }
+ const card=cards.addPolar({name:'Antarctica',preview:`${ANTARCTIC_SERVICE}/tile/4/7/7`,
+  aerialPreview:`${IMAGERY}/tile/5/17/17`,modes:['topo','aerial'],
+  onVisibility(available,selected,ready,mode){
+   activeLayer=available&&selected&&ready?(mode==='topo'?layer:imagery):null
+   for(const [target,createSource] of sources)updateLayer(target,createSource)
  }})
  persistToggle('layer:antarctica',card.input,{layer})
  card.setReady()
- show.addEventListener('click',()=>{
-  if(!card.input.checked)card.input.click()
-  map.setView(createMapView('EPSG:3031',[0,-90],2,0,{exactRotation:true}))
-  document.querySelector('#projection').value='EPSG:3031'
-  const extent=getProjection('EPSG:3031').getExtent()
-  map.getView().fit(extent,{size:map.getSize(),padding:[20,55,20,20]})
- })
+
  return layer
 }

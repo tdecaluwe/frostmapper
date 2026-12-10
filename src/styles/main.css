@@ -287,13 +287,8 @@ body .map-inspection .map-inspection-content>:last-child{border-bottom:0}
 .map-layer-preview img{display:block;width:100%;height:100%;object-fit:cover}
 .map-layer-caption{display:flex;align-items:center;gap:.35rem;min-height:2rem;padding:0 .45rem;font-weight:500}
 .map-layer-caption input{flex:none;margin:0;accent-color:#15789c}
-.national-layer-card{position:relative;min-width:0}
-.national-layer-card:has(button) .map-layer-caption{padding-right:2.25rem}
-.national-layer-card button{
- position:absolute;bottom:1px;right:1px;width:2rem;height:2rem;
- border:0;border-radius:.3rem;background:#fffffff0;color:#263d48;font:inherit;cursor:pointer;
-}
 .map-layer-card:has(input:disabled){background:#eff1f2;border-color:#d5dbde;color:#616e74;cursor:default}
 .map-layer-card:has(input:disabled) .map-layer-preview{filter:grayscale(1);opacity:.35}
-#layers-map{margin-bottom:.8rem}
-@media(pointer:coarse){.map-layer-caption{min-height:2.25rem}.national-layer-card button{height:2.25rem}}
+#layers-polar{margin-bottom:.8rem}
+.map-layer-preview img[hidden]{display:none}
+@media(pointer:coarse){.map-layer-caption{min-height:2.25rem}}

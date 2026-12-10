@@ -20,7 +20,8 @@ function segmentIntersects(segment, extent) {
 }
 
 export function createCoverageIndex(data, projection, grid) {
- const features=new GeoJSON().readFeatures(data,{dataProjection:'EPSG:4326',featureProjection:projection})
+ const format=new GeoJSON()
+ const features=format.readFeatures(data,{dataProjection:format.readProjection(data),featureProjection:projection})
  const polygons=features.flatMap(feature=>{const g=feature.getGeometry();return g.getType()==='MultiPolygon'?g.getPolygons():[g]})
  const segments=[], extents=[]
  for(const polygon of polygons) for(const ring of polygon.getCoordinates()) for(let i=1;i<ring.length;i++) {

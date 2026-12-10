@@ -1,3 +1,4 @@
+import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
@@ -25,13 +26,19 @@ export function createArcticImagery(){
  return source
 }
 
-export function attachArcticImagery(map,aerial){
+export function attachArcticImagery(map,aerial,cards){
  const layer=new TileLayer({visible:false})
  // World Imagery is drawn above the polar fill wherever it has imagery.
  map.getLayers().insertAt(map.getLayers().getArray().indexOf(aerial),layer)
- let loading=false
+ let loading=false, selected=false
+ const card=cards.addPolar({name:'North Pole',preview:`${SERVICE}/tile/5/15/15`,modes:['aerial'],
+  onVisibility(available,checked,ready){selected=available&&checked&&ready;update()}
+ })
+ persistToggle('layer:arctic-imagery',card.input)
+ card.setReady()
+
  async function update(){
-  const enabled=aerial.getVisible()&&map.getView().getProjection().getCode()===TRIPTYCHIAL_CODE
+  const enabled=selected&&map.getView().getProjection().getCode()===TRIPTYCHIAL_CODE
   layer.setVisible(enabled&&!!layer.getSource())
   if(!enabled||loading||layer.getSource())return
   loading=true
@@ -48,6 +55,5 @@ export function attachArcticImagery(map,aerial){
   }
  }
  map.on('change:view',update)
- aerial.on('change:visible',update)
  return layer
 }

@@ -26,13 +26,15 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
 
  // Change things: projection, layers, snow metric, property filters.
  await page.evaluate(()=>{const s=document.querySelector('#projection');s.value='EPSG:3035';s.dispatchEvent(new Event('change'))});
- await setChecked('map','Norway',false);await setChecked('data','Steepness',true);await setChecked('map','Antarctica',false);
+ await setChecked('map','Norway',false);await setChecked('data','Steepness',true);await setChecked('polar','Antarctica',false);
  const basemap=mode=>click(`#base-map-cards input[value="${mode}"]`);
  const getMapLayers=()=>page.evaluate(()=>Object.fromEntries(window.__frost.map.getLayers().getArray()
   .filter(layer=>layer.get('storageLabel')).map(layer=>[layer.get('storageLabel'),layer.getVisible()])));
  await basemap('aerial');
- assert.equal(await page.locator('#layers-map input:disabled').count(),5,'national cards are disabled in Aerial');
- assert.equal(await page.getByRole('button',{name:'Show Antarctica',includeHidden:true}).isDisabled(),true);
+ assert.equal(await page.locator('#layers-map input:disabled').count(),4,'national cards are disabled in Aerial');
+ assert.equal(await page.locator('#layers-polar button').count(),0,'polar cards have layer toggles only');
+ assert.equal(await page.locator('#layers-polar input:enabled').count(),2,'both poles can be toggled in Aerial');
+ await setChecked('polar','North Pole',false);
  let visibility=await getMapLayers();
  assert.equal(visibility.OpenTopoMap,false,'topographic base is hidden in Aerial');
  for(const name of ['Switzerland','France','Norway','Belgium','Antarctica · BAS'])assert.equal(visibility[name],false);
@@ -40,9 +42,11 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
   layer.getVisible()&&layer.getSource()?.getUrls?.()?.[0]?.includes('World_Imagery'))),true);
  await basemap('topo');
  visibility=await getMapLayers();
+ assert.equal(visibility.OpenTopoMap,true,'topographic base is restored');
+ assert.equal(await page.locator('#layers-polar label').filter({hasText:'North Pole'}).locator('input').isDisabled(),true);
  assert.equal(visibility.France,true,'selected national overlay returns');
  assert.equal(visibility.Norway,false,'deselected national overlay stays off');
- assert.equal(await isChecked('map','Antarctica'),false,'deselected BAS overlay stays off');
+ assert.equal(await isChecked('polar','Antarctica'),false,'deselected BAS overlay stays off');
  await basemap('aerial');
  await setChecked('data','Snow season',true);
  await page.evaluate(()=>{const s=document.querySelector('#snow-season-controls select');s.value='start';s.dispatchEvent(new Event('change'))});
@@ -60,13 +64,14 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  assert.ok(Math.abs(after.zoom-before.zoom)<0.05,`zoom restored (${before.zoom} → ${after.zoom})`);
  assert.ok(Math.hypot(after.center[0]-before.center[0],after.center[1]-before.center[1])<50,'centre restored');
  assert.equal(await page.locator('#base-map-cards input:checked').inputValue(),'aerial','Aerial selection restored');
- assert.equal(await page.locator('#layers-map input:disabled').count(),5,'national cards stay disabled after reopening Aerial');
+ assert.equal(await page.locator('#layers-map input:disabled').count(),4,'national cards stay disabled after reopening Aerial');
  await basemap('topo');
  await page.waitForFunction(()=>[...document.querySelectorAll('#layers-map label')]
   .find(label=>label.textContent.includes('France'))?.querySelector('input:checked:enabled'));
  assert.equal((await getMapLayers()).France,true,'returning to Topo after reload restores the overlay');
  assert.equal(await isChecked('map','Norway'),false,'Norway stays off');
- assert.equal(await isChecked('map','Antarctica'),false,'Antarctica stays off');
+ assert.equal(await isChecked('polar','Antarctica'),false,'Antarctica stays off');
+ assert.equal(await isChecked('polar','North Pole'),false,'North Pole stays off');
  assert.equal(await isChecked('data','Steepness'),true,'steepness stays on');
  assert.equal(await isChecked('data','Snow season'),true,'snow season stays on');
  assert.equal(await page.evaluate(()=>document.querySelector('#snow-season-controls select').value),'start','snow metric restored');
