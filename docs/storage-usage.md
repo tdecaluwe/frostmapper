@@ -11,7 +11,8 @@ Only the snow-season layer currently has IndexedDB stores: `chunks` (compressed
 111×111 blocks and older cached formats, across cohorts) and `summaries` (legacy per-cell estimates).
 Other layers show zero IndexedDB usage. Distortion splines are kept in IndexedDB
 (`frostmapper-reprojection`, at most eight projection pairs, each with the band masks of
-its coarsest tile levels: about 1–2 MB a pair) but not counted;
+its coarsest tile levels, deflated per tile and kept so in memory: the masks take at
+most the spline's own size, so about 1–1.5 MB a pair in all) but not counted;
 network tile caching and in-memory OpenLayers tiles are separate.
 
 `storage/usage.js` scans registered object stores with read-only cursors. It

@@ -80,10 +80,18 @@ their callers:
 - The coarsest tile levels are the slowest to plan (a tile there holds most of the
   spline). `spline-job.js` plans their masks once, after the build, at the density
   tiles of a coarser level than the view are drawn at (`√2 ×` the device pixel
-  ratio, at most 3), for levels 0, 1, … while one level's masks take no more memory
-  than the spline itself; `band-planner.js` keeps them packed by row and unpacks a
-  tile's mask when it matches exactly (extent, size, steps). Any other tile is
-  planned directly.
+  ratio, at most 3). Each tile's spans are written as bytes (a varint width and a
+  zigzag band per span) and deflated on their own (`CompressionStream('deflate-raw')`).
+  Levels 0, 1, … are added in order while (a) all kept levels, compressed with their
+  index, take no more memory than the spline itself (`spline.bytes`) and (b) the job,
+  inflating every tile of the level as the page will, measures that to be faster
+  than planning the level was; the first level that fails either is left out, with
+  every later one. Each kept mask is checked equal to its plan once inflated. The
+  masks stay compressed: in the transfer to the page, in memory and in IndexedDB.
+  `band-planner.js` inflates a tile's mask (`inflate-raw.js`, a small synchronous
+  raw-DEFLATE decoder: plans are synchronous) when the tile matches exactly (extent,
+  size, steps). Any other tile is planned directly. Decoded masks are kept only in
+  the planner's LRU of plans, like direct plans.
 
 ## Core (`core/`)
 

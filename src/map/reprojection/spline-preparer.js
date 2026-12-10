@@ -4,19 +4,20 @@
 // once. A cached spline is used only if it was built of exactly this field
 // (projections and their definitions) at this tolerance. A target-plane
 // spline comes with the band masks of the coarsest tile levels at this
-// screen's density (band-planner.js); a tile planned at another density is
-// planned directly.
+// screen's density (band-planner.js), deflated per tile, kept so in memory and
+// in IndexedDB; a tile planned at another density is planned directly.
 import {get,getTransform} from 'ol/proj.js'
 import {PROJECTION_STRINGS} from '../projections/index.js?v=antarctica-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
 import {MAX_REPROJECTION_PIXEL_RATIO} from './refreshable-tile-source.js?v=idle-cache-v3'
 import {DistortionField} from '../../../geo/distortion_field.js'
+import {MASK_FORMAT} from './band-planner.js?v=masks-v1'
 import {TriangularSpline} from '../../../spline/index.js'
 
-const JOB=new URL('./spline-job.js?v=spline-v1',import.meta.url).href
+const JOB=new URL('./spline-job.js?v=masks-v1',import.meta.url).href
 // The cache's revision: a change rebuilds every cached spline.
-const CACHE_PREFIX='distortion-spline:v19'
+const CACHE_PREFIX='distortion-spline:v20'
 // The localStorage keys of an older cache (contour atlases), removed on first use.
 const OLD_PREFIX='frostmapper:contour-atlas:'
 const TOLERANCE=.003
@@ -55,13 +56,18 @@ export class SplinePreparer{
   if(cached?.value&&JSON.stringify(cached.value.field)===identity){try{const spline=withMasks(cached.value);store.touch(key);return spline}catch{}}
   const pool=this.#pool??=workerPool()
   const value=await pool.submit({module:JOB,payload:{field,tolerance:TOLERANCE,masks},priority:'interactive'}).promise
-  const bytes=TriangularSpline.transferables(value.spline).reduce((sum,buffer)=>sum+buffer.byteLength,0)+(value.masks?value.masks.tiles.byteLength+value.masks.rows.byteLength:0)
+  const bytes=TriangularSpline.transferables(value.spline).reduce((sum,buffer)=>sum+buffer.byteLength,0)+(value.masks?maskBytes(value.masks):0)
   store.put(key,{version:1,value:{field,...value},bytes}).catch(error=>console.warn('Distortion spline not cached:',error))
   return withMasks(value)
  }
 }
 
-function withMasks({spline,masks}){const out=TriangularSpline.fromData(spline);out.masks=masks??null;return out}
+// Masks in another format (an older cached record) are not read: the record is rebuilt.
+function withMasks({spline,masks}){
+ if(masks&&(masks.format!==MASK_FORMAT||!(masks.data instanceof Uint8Array)||!(masks.index instanceof Uint32Array)||!(masks.tiles instanceof Float64Array)))throw Error('Precomputed masks in another format')
+ const out=TriangularSpline.fromData(spline);out.masks=masks??null;return out
+}
+const maskBytes=masks=>masks.tiles.byteLength+masks.index.byteLength+masks.data.byteLength
 
 // Frees the older cache's localStorage space (up to a few MB per projection pair).
 let oldAtlasesRemoved=false
