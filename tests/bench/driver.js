@@ -305,7 +305,8 @@ async function runStep(frost,state,panel){
 }
 async function runPlaces(P,frost,state,step,panel){
  const {contourReprojection:manager}=frost,cfg=state.cfg
- await P.settle(60000)
+ {const t=performance.now(),tick=setInterval(()=>panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: loading the start position… ${Math.round((performance.now()-t)/1000)} s`),500)
+  try{await P.settle(60000)}finally{clearInterval(tick)}}
  await hook('step-start',{proj:step.proj,run:step.run})
  for(const place of cfg.places){
   panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj} · ${place}`)
