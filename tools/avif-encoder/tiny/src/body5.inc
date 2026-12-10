@@ -120,6 +120,8 @@ static float decide_block(int x, int y, int lvl) {
   if (minimum_eight && lvl == 1) try_none = 1;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  const int bad_alpha_parent = try_none && alpha_constrained(0) &&
+      alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1 && try_none) {
     const blk_t &parent = E.bl[lvl][idx];
@@ -177,7 +179,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
   const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
       (E.bl[lvl][idx].pn[0] || E.bl[lvl][idx].pn[1]) &&
@@ -214,7 +216,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none && lvl == (photo_stop ? 1 : 2) &&
+  if (!E.lossless && try_none && !bad_alpha_parent && lvl == (photo_stop ? 1 : 2) &&
       (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
@@ -244,7 +246,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && !photo_stop && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !photo_stop && try_none && !bad_alpha_parent && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);

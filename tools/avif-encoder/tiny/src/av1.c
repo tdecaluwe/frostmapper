@@ -342,7 +342,12 @@ static constexpr int block_rate_feedback = 2;
 static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
 #endif
 
+// Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
+static int alpha_bias16 = 2;
+static int alpha_endpoint_penalty = 65536;
 void tiny_param(const char *name, double v) {
+  if (!strcmp(name, "alpha_bias16")) { alpha_bias16 = v < 0 ? 0 : v > 8 ? 8 : (int)v; return; }
+  if (!strcmp(name, "alpha_endpoint_penalty")) { alpha_endpoint_penalty = v < 0 ? 0 : v > 65536 ? 65536 : (int)v; return; }
 #if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
   if (!strcmp(name, "work_feedback")) {
     using tuning::WorkFeedbackMode;
@@ -1957,6 +1962,23 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
   inv_txfm_add(dq, type, lg, n, dst, ds);
 }
 
+static inline int alpha_constrained(int p) { return E.aux && !E.lossless && p == 0; }
+static int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
+  int errors = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    const int a = E.src[0][y+r][x+c];
+    errors += (a == 0 || a == 255) && a != dst[r*stride+c];
+  }
+  return errors;
+}
+static int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
+  int cost = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    const int a = E.src[0][y+r][x+c], d = a - dst[r*stride+c];
+    cost += d*d + ((a == 0 || a == 255) && d ? alpha_endpoint_penalty : 0);
+  }
+  return cost;
+}
 static int sse_block(int p, int x, int y, int n) {
   WK(sad_px, n * n);
   int s = 0;
@@ -2059,15 +2081,22 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
 #endif
-  // Alpha endpoint overshoot in signed residual space, shared by scalar and SIMD.
-  // Preserve perfectly predicted endpoints so flat masks retain cheap skips.
-  const int endpoint_bias = E.aux && !E.lossless && p == 0 ? (E.acq + 7) / 8 : 0;
+  // Bias all endpoint residuals in nonconstant blocks, even when prediction
+  // is exact. Constant, exactly predicted blocks retain zero residuals.
+  const int constrained = alpha_constrained(p);
+  const int endpoint_bias = constrained ? (E.acq * alpha_bias16 + 15) / 16 : 0;
+  int mixed = 0;
+  if (endpoint_bias) {
+    const int first = E.src[p][y][x];
+    for (int r = 0; r < n && !mixed; r++) for (int c = 0; c < n; c++)
+      if (E.src[p][y+r][x+c] != first) { mixed = 1; break; }
+  }
   if (endpoint_bias) {
     ei = 0; mri = 0;
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
       const int a = E.src[p][y + r][x + c];
       int d = (int)res[r * n + c];
-      if (d) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
+      if (d || mixed) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
       res[r * n + c] = (float)d;
       ei += d * d;
       if (abs(d) > mri) mri = abs(d);
@@ -2093,7 +2122,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
-      int sse = (int)(e + 0.5f);
+      int sse = constrained ? alpha_distortion(x, y, n, pred, n) : (int)(e + 0.5f);
       memset(lev, 0, n * n * 2);
       WK(txb_cost, 1);
       const int rate = sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1);
@@ -2115,13 +2144,13 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
-    if (lg == 5 || endpoint_bias) {                  // measure actual clipped reconstruction for biased alpha
+    if (lg == 5 || constrained) {                  // measure actual clipped reconstruction for biased alpha
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       int s2 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
-      sse = (float)s2;
+      sse = (float)(constrained ? alpha_distortion(x, y, n, cur, n) : s2);
     }
 #ifdef TINY_CPP_FEEDBACK
     if (p > 0 && E.budget_floor && E.transform_setup_cost && !E.block_work_limited && n <= 16 && type == TX_DCT && eob == 1) {
@@ -2152,7 +2181,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
-  if (rqon && !endpoint_bias && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
+  if (rqon && !constrained && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
     // Prediction SSE bounds the cost of an all-zero residual when lambda
     // is nonnegative. Check the full cost before any eligibility scan.
     const float skip_cost = (float)ei +
@@ -2198,6 +2227,7 @@ static void cfl_ac(int x, int y, int n, int16_t *ac) {
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
   WK(sad_px, n * n);
+  if (alpha_constrained(p)) return alpha_distortion(x, y, n, pred, n);
 #ifdef __wasm_simd128__
   v128_t sum = wasm_i32x4_splat(0);
   for (int r = 0; r < n; r++) {
@@ -3486,6 +3516,8 @@ static float decide_block(int x, int y, int lvl) {
   if (minimum_eight && lvl == 1) try_none = 1;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  const int bad_alpha_parent = try_none && alpha_constrained(0) &&
+      alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1 && try_none) {
     const blk_t &parent = E.bl[lvl][idx];
@@ -3543,7 +3575,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
   const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
       (E.bl[lvl][idx].pn[0] || E.bl[lvl][idx].pn[1]) &&
@@ -3580,7 +3612,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none && lvl == (photo_stop ? 1 : 2) &&
+  if (!E.lossless && try_none && !bad_alpha_parent && lvl == (photo_stop ? 1 : 2) &&
       (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
@@ -3610,7 +3642,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && !photo_stop && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !photo_stop && try_none && !bad_alpha_parent && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
