@@ -378,6 +378,9 @@ static unsigned block_work_score(int x, int y, int size) {
 static double measured_work(tuning::WorkMix mix);
 #endif
 
+#ifdef TINY_CPP_TUNING
+static const tuning::SearchSettings *alpha_exchange_settings;
+#endif
 static float decide(int x, int y, int lvl) {
 #ifdef TINY_CPP_TUNING
 #ifdef TINY_CPP_FEEDBACK
@@ -414,6 +417,7 @@ static float decide(int x, int y, int lvl) {
 #endif
     const uint32_t own = search_draw(x, y, lvl);
     E.settings = E.speed_choices->select(own);
+    if (alpha_exchange_settings && dith(alpha_exchange_share,x,y,lvl)) E.settings = alpha_exchange_settings->select(own);
     if (tuning::block_work_bias.enabled() && !E.lossless && !E.aux) {
       const int size = 4 << lvl, peer_x = x ^ size;
       const uint32_t peer = search_draw(peer_x, y, lvl);
@@ -612,6 +616,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.settings = settings ? settings : &base_settings;
 #ifdef TINY_CPP_TUNING
   E.speed_choices = NULL;
+  alpha_exchange_settings = nullptr;
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
   E.budget_floor = nullptr;
@@ -747,6 +752,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   }
 #ifdef TINY_CPP_TUNING
   tuning::SearchSettings choices;
+  tuning::SearchSettings alpha_exchange_choices;
   // Measure unstructured, non-endpoint alpha texture. For white noise the
   // mean absolute second difference is close to twice the first; ramps
   // have almost zero second difference. Exclude endpoint triples so that
@@ -795,8 +801,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     // Development-only measurements: isolate donor and recipient costs at
     // the original public speed. No noise remapping in kernel-only mode 5.
     if (alpha && !E.lossless && alpha_even_work == 5 && alpha_exchange_probe) {
-      for (unsigned i=0;i<=choices.count;++i) {
-        auto &p=choices.values[i];
+      alpha_exchange_choices = choices;
+      alpha_exchange_settings = &alpha_exchange_choices;
+      for (unsigned i=0;i<=alpha_exchange_choices.count;++i) {
+        auto &p=alpha_exchange_choices.values[i];
         if (alpha_exchange_probe & 1) {
           p.dr=1; p.k=1; p.k_fraction=0; p.txk=1; p.xm=0; p.pxs=0;
         }
@@ -806,7 +814,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       }
     }
     E.settings = &choices.values[0];
-    if (choices.count) E.speed_choices = &choices;
+    if (choices.count || alpha_exchange_settings) E.speed_choices = &choices;
   }
 #endif
 #ifdef TINY_CPP_FEEDBACK
@@ -936,6 +944,8 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   if (!E.lossless)
     for (unsigned i = 1; i <= choices.count; ++i)
       if (transform_split_enabled(choices.values[i].txs, g_photo)) g_txsel = 1;
+    if (alpha_exchange_settings) for (unsigned i=0;i<=alpha_exchange_choices.count;++i)
+      if (transform_split_enabled(alpha_exchange_choices.values[i].txs,g_photo)) g_txsel=1;
 #endif
 #ifdef TINY_CPP_FEEDBACK
   // With the full coefficient adjustment, keep the original frame syntax
