@@ -746,6 +746,36 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   }
 #ifdef TINY_CPP_TUNING
   tuning::SearchSettings choices;
+  // Measure unstructured, non-endpoint alpha texture. For white noise the
+  // mean absolute second difference is close to twice the first; ramps
+  // have almost zero second difference. Exclude endpoint triples so that
+  // antialiased masks retain their normal search allocation.
+  double alpha_search_speed;
+  if (speed && alpha && !E.lossless && alpha_even_work && *speed < 1) {
+    unsigned triples = 0, first = 0, second = 0;
+    for (int y = 1; y < FH-1; y += 2) for (int x = 1; x < FW-1; x += 2) {
+      const int a = E.src[0][y][x];
+      if (a == 0 || a == 255) continue;
+      for (int axis = 0; axis < 2; ++axis) {
+        const int b = E.src[0][y-axis][x-(1-axis)];
+        const int c = E.src[0][y+axis][x+(1-axis)];
+        if (b == 0 || b == 255 || c == 0 || c == 255) continue;
+        ++triples;
+        first += abs(a-b)+abs(a-c);
+        second += abs(b+c-2*a);
+      }
+    }
+    const double rough = first ? double(second)/first : 0;
+    const double activity = triples ? double(first)/ (2*triples) : 0;
+    const double coverage = double(triples)/(2*(FW/2-1)*(FH/2-1));
+    const double noise = tuning::Ramp{0,1,{0.55,0.82}}(rough) *
+                         tuning::Ramp{0,1,{1.5,4.0}}(activity) *
+                         tuning::Ramp{0,1,{0.50,0.90}}(coverage);
+    // Preserve the public speed ordering, but taper the optional work on
+    // noisy planes toward the fast policy. Mandatory repair is unchanged.
+    alpha_search_speed = *speed + noise * 0.85 * (1-*speed);
+    speed = &alpha_search_speed;
+  }
   // The credit changes the budget. The feedback ramp uses the public speed.
   const double feedback_speed = speed ? *speed : 1;
   double best_budget_speed;
