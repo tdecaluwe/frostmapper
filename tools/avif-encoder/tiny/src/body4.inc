@@ -243,6 +243,23 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
   inv_txfm_add(dq, type, lg, n, dst, ds);
 }
 
+static inline int alpha_constrained(int p) { return E.aux && !E.lossless && p == 0; }
+static int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
+  int errors = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    const int a = E.src[0][y+r][x+c];
+    errors += (a == 0 || a == 255) && a != dst[r*stride+c];
+  }
+  return errors;
+}
+static int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
+  int cost = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    const int a = E.src[0][y+r][x+c], d = a - dst[r*stride+c];
+    cost += d*d + ((a == 0 || a == 255) && d ? alpha_endpoint_penalty : 0);
+  }
+  return cost;
+}
 static int sse_block(int p, int x, int y, int n) {
   WK(sad_px, n * n);
   int s = 0;
@@ -285,6 +302,39 @@ static void recon_to(int p, uint8_t *dst, int lg, const uint8_t *pred, const int
 #ifdef TINY_CPP_FEEDBACK
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred);
 #endif
+// 4x4 IDTX is spatially separable: one coefficient controls one sample.
+// Exact integer reconstruction, matching the two identity passes.
+static int alpha_idtx4_delta(int level, int q) {
+  int v = clampi(level * q, -32768, 32767);
+  v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
+  v = clampi(v, -32768, 32767);
+  v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
+  return (v + 8) >> 4;
+}
+
+static int alpha_idtx4_repair(int x, int y, const uint8_t *pred, int16_t *lev) {
+  int eob = 0;
+  for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) {
+    const int i = 4*r+c, pos = 4*c+r;
+    const int a = E.src[0][y+r][x+c], d = a-pred[i];
+    const int q = pos ? E.acq : E.dcq;
+    // Start at nearest level and move outward only as far as clipping
+    // requires. A zero residual stays zero at an already exact endpoint.
+    int l = (abs(d)*8 + q/2)/q;
+    if (d < 0) l = -l;
+    if (a == 0) {
+      while (pred[i]+alpha_idtx4_delta(l,q)>0) --l;
+      while (l<0 && pred[i]+alpha_idtx4_delta(l+1,q)<=0) ++l;
+    } else if (a == 255) {
+      while (pred[i]+alpha_idtx4_delta(l,q)<255) ++l;
+      while (l>0 && pred[i]+alpha_idtx4_delta(l-1,q)>=255) --l;
+    }
+    lev[pos]=(int16_t)l;
+    if (l && iscan_tab[0][pos]+1>eob) eob=iscan_tab[0][pos]+1;
+  }
+  return eob;
+}
+
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
   const int plane_acq = p ? E.uv_acq : E.acq;
@@ -345,6 +395,27 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
 #endif
+  // Bias all endpoint residuals in nonconstant blocks, even when prediction
+  // is exact. Constant, exactly predicted blocks retain zero residuals.
+  const int constrained = alpha_constrained(p);
+  const int endpoint_bias = constrained ? (E.acq * alpha_bias16 + 15) / 16 : 0;
+  int mixed = 0;
+  if (endpoint_bias) {
+    const int first = E.src[p][y][x];
+    for (int r = 0; r < n && !mixed; r++) for (int c = 0; c < n; c++)
+      if (E.src[p][y+r][x+c] != first) { mixed = 1; break; }
+  }
+  if (endpoint_bias) {
+    ei = 0; mri = 0;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+      const int a = E.src[p][y + r][x + c];
+      int d = (int)res[r * n + c];
+      if (d || mixed) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
+      res[r * n + c] = (float)d;
+      ei += d * d;
+      if (abs(d) > mri) mri = abs(d);
+    }
+  }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
   int types[5], ntypes = 0;
@@ -364,8 +435,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
-    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
-      int sse = (int)(e + 0.5f);
+    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f) &&
+        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n))) {   // every coefficient quantises to zero
+      int sse = constrained ? alpha_distortion(x, y, n, pred, n) : (int)(e + 0.5f);
       memset(lev, 0, n * n * 2);
       WK(txb_cost, 1);
       const int rate = sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1);
@@ -387,13 +459,13 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
-    if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
+    if (lg == 5 || constrained) {                  // measure actual clipped reconstruction for biased alpha
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       int s2 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
-      sse = (float)s2;
+      sse = (float)(constrained ? alpha_distortion(x, y, n, cur, n) : s2);
     }
 #ifdef TINY_CPP_FEEDBACK
     if (p > 0 && E.budget_floor && E.transform_setup_cost && !E.block_work_limited && n <= 16 && type == TX_DCT && eob == 1) {
@@ -424,7 +496,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
-  if (rqon && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
+  if (rqon && !constrained && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
     // Prediction SSE bounds the cost of an all-zero residual when lambda
     // is nonnegative. Check the full cost before any eligibility scan.
     const float skip_cost = (float)ei +
@@ -446,6 +518,20 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
         best_type = TX_DCT;
         memset(lev, 0, n * n * 2);
       }
+    }
+  }
+  // A minimum-size leaf must always have a valid candidate, regardless of
+  // transform shortlist or RDOQ. Larger invalid leaves can be subdivided.
+  if (constrained && n == 4) {
+    uint8_t cur[16];
+    recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
+    if (alpha_endpoint_errors(x,y,n,cur,n)) {
+      *eob_out = alpha_idtx4_repair(x,y,pred,lev);
+      best_type = TX_IDTX;
+      recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
+      sink_t k = {0,0};
+      code_txb(&k,p,lg,lev,*eob_out,best_type,ymode,skip_ctx,0);
+      bestJ = alpha_distortion(x,y,n,cur,n) + E.lambda*k.cost*(1.0f/256);
     }
   }
   *txtype = best_type;
@@ -470,6 +556,7 @@ static void cfl_ac(int x, int y, int n, int16_t *ac) {
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
   WK(sad_px, n * n);
+  if (alpha_constrained(p)) return alpha_distortion(x, y, n, pred, n);
 #ifdef __wasm_simd128__
   v128_t sum = wasm_i32x4_splat(0);
   for (int r = 0; r < n; r++) {

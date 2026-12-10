@@ -342,7 +342,14 @@ static constexpr int block_rate_feedback = 2;
 static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
 #endif
 
+// Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
+static int alpha_bias16 = 2;
+static int alpha_even_work = 1;
+static int alpha_endpoint_penalty = 65536;
 void tiny_param(const char *name, double v) {
+  if (!strcmp(name, "alpha_even_work")) { alpha_even_work = v > 0; return; }
+  if (!strcmp(name, "alpha_bias16")) { alpha_bias16 = v < 0 ? 0 : v > 8 ? 8 : (int)v; return; }
+  if (!strcmp(name, "alpha_endpoint_penalty")) { alpha_endpoint_penalty = v < 0 ? 0 : v > 65536 ? 65536 : (int)v; return; }
 #if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
   if (!strcmp(name, "work_feedback")) {
     using tuning::WorkFeedbackMode;
@@ -1997,6 +2004,23 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
   inv_txfm_add(dq, type, lg, n, dst, ds);
 }
 
+static inline int alpha_constrained(int p) { return E.aux && !E.lossless && p == 0; }
+static int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
+  int errors = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    const int a = E.src[0][y+r][x+c];
+    errors += (a == 0 || a == 255) && a != dst[r*stride+c];
+  }
+  return errors;
+}
+static int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
+  int cost = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    const int a = E.src[0][y+r][x+c], d = a - dst[r*stride+c];
+    cost += d*d + ((a == 0 || a == 255) && d ? alpha_endpoint_penalty : 0);
+  }
+  return cost;
+}
 static int sse_block(int p, int x, int y, int n) {
   WK(sad_px, n * n);
   int s = 0;
@@ -2039,6 +2063,39 @@ static void recon_to(int p, uint8_t *dst, int lg, const uint8_t *pred, const int
 #ifdef TINY_CPP_FEEDBACK
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred);
 #endif
+// 4x4 IDTX is spatially separable: one coefficient controls one sample.
+// Exact integer reconstruction, matching the two identity passes.
+static int alpha_idtx4_delta(int level, int q) {
+  int v = clampi(level * q, -32768, 32767);
+  v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
+  v = clampi(v, -32768, 32767);
+  v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
+  return (v + 8) >> 4;
+}
+
+static int alpha_idtx4_repair(int x, int y, const uint8_t *pred, int16_t *lev) {
+  int eob = 0;
+  for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) {
+    const int i = 4*r+c, pos = 4*c+r;
+    const int a = E.src[0][y+r][x+c], d = a-pred[i];
+    const int q = pos ? E.acq : E.dcq;
+    // Start at nearest level and move outward only as far as clipping
+    // requires. A zero residual stays zero at an already exact endpoint.
+    int l = (abs(d)*8 + q/2)/q;
+    if (d < 0) l = -l;
+    if (a == 0) {
+      while (pred[i]+alpha_idtx4_delta(l,q)>0) --l;
+      while (l<0 && pred[i]+alpha_idtx4_delta(l+1,q)<=0) ++l;
+    } else if (a == 255) {
+      while (pred[i]+alpha_idtx4_delta(l,q)<255) ++l;
+      while (l>0 && pred[i]+alpha_idtx4_delta(l-1,q)>=255) --l;
+    }
+    lev[pos]=(int16_t)l;
+    if (l && iscan_tab[0][pos]+1>eob) eob=iscan_tab[0][pos]+1;
+  }
+  return eob;
+}
+
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
   const int plane_acq = p ? E.uv_acq : E.acq;
@@ -2099,6 +2156,27 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
   }
 #endif
+  // Bias all endpoint residuals in nonconstant blocks, even when prediction
+  // is exact. Constant, exactly predicted blocks retain zero residuals.
+  const int constrained = alpha_constrained(p);
+  const int endpoint_bias = constrained ? (E.acq * alpha_bias16 + 15) / 16 : 0;
+  int mixed = 0;
+  if (endpoint_bias) {
+    const int first = E.src[p][y][x];
+    for (int r = 0; r < n && !mixed; r++) for (int c = 0; c < n; c++)
+      if (E.src[p][y+r][x+c] != first) { mixed = 1; break; }
+  }
+  if (endpoint_bias) {
+    ei = 0; mri = 0;
+    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+      const int a = E.src[p][y + r][x + c];
+      int d = (int)res[r * n + c];
+      if (d || mixed) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
+      res[r * n + c] = (float)d;
+      ei += d * d;
+      if (abs(d) > mri) mri = abs(d);
+    }
+  }
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   int16_t tmp[32 * 32];
   int types[5], ntypes = 0;
@@ -2118,8 +2196,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
-    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f)) {   // every coefficient quantises to zero
-      int sse = (int)(e + 0.5f);
+    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f) &&
+        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n))) {   // every coefficient quantises to zero
+      int sse = constrained ? alpha_distortion(x, y, n, pred, n) : (int)(e + 0.5f);
       memset(lev, 0, n * n * 2);
       WK(txb_cost, 1);
       const int rate = sym_cost(E.cc.txb_skip[lg - 2][skip_ctx], 1);
@@ -2141,13 +2220,13 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
     float sse = q_err / (gg * gg);
-    if (lg == 5) {                                   // 32x32 dequantisation scaling differs: measure the real reconstruction
+    if (lg == 5 || constrained) {                  // measure actual clipped reconstruction for biased alpha
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       int s2 = 0;
       for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
-      sse = (float)s2;
+      sse = (float)(constrained ? alpha_distortion(x, y, n, cur, n) : s2);
     }
 #ifdef TINY_CPP_FEEDBACK
     if (p > 0 && E.budget_floor && E.transform_setup_cost && !E.block_work_limited && n <= 16 && type == TX_DCT && eob == 1) {
@@ -2178,7 +2257,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     code_txb(&k, p, lg, lev, *eob_out, best_type, ymode, skip_ctx, 0);
     bestJ = best_sse + E.lambda * k.cost * (1.0f / 256);
   }
-  if (rqon && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
+  if (rqon && !constrained && *eob_out && ((float)ei < bestJ || E.lambda < 0)) {
     // Prediction SSE bounds the cost of an all-zero residual when lambda
     // is nonnegative. Check the full cost before any eligibility scan.
     const float skip_cost = (float)ei +
@@ -2200,6 +2279,20 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
         best_type = TX_DCT;
         memset(lev, 0, n * n * 2);
       }
+    }
+  }
+  // A minimum-size leaf must always have a valid candidate, regardless of
+  // transform shortlist or RDOQ. Larger invalid leaves can be subdivided.
+  if (constrained && n == 4) {
+    uint8_t cur[16];
+    recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
+    if (alpha_endpoint_errors(x,y,n,cur,n)) {
+      *eob_out = alpha_idtx4_repair(x,y,pred,lev);
+      best_type = TX_IDTX;
+      recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
+      sink_t k = {0,0};
+      code_txb(&k,p,lg,lev,*eob_out,best_type,ymode,skip_ctx,0);
+      bestJ = alpha_distortion(x,y,n,cur,n) + E.lambda*k.cost*(1.0f/256);
     }
   }
   *txtype = best_type;
@@ -2224,6 +2317,7 @@ static void cfl_ac(int x, int y, int n, int16_t *ac) {
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
   WK(sad_px, n * n);
+  if (alpha_constrained(p)) return alpha_distortion(x, y, n, pred, n);
 #ifdef __wasm_simd128__
   v128_t sum = wasm_i32x4_splat(0);
   for (int r = 0; r < n; r++) {
@@ -3512,6 +3606,8 @@ static float decide_block(int x, int y, int lvl) {
   if (minimum_eight && lvl == 1) try_none = 1;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+  const int bad_alpha_parent = try_none && alpha_constrained(0) &&
+      alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1 && try_none) {
     const blk_t &parent = E.bl[lvl][idx];
@@ -3552,7 +3648,7 @@ static float decide_block(int x, int y, int lvl) {
     }
   }
 #endif
-  if (lvl <= (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (lvl == 0 || (lvl <= (E.lossless ? 0 : E.settings->ml) && !bad_alpha_parent)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
 #ifdef TINY_CPP_FEEDBACK
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
     // After using the allocation, keep the 8x8 parent while preserving
@@ -3569,7 +3665,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
   const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
       (E.bl[lvl][idx].pn[0] || E.bl[lvl][idx].pn[1]) &&
@@ -3606,7 +3702,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none && lvl == (photo_stop ? 1 : 2) &&
+  if (!E.lossless && try_none && !bad_alpha_parent && lvl == (photo_stop ? 1 : 2) &&
       (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
@@ -3636,7 +3732,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && !photo_stop && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !photo_stop && try_none && !bad_alpha_parent && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
@@ -3703,7 +3799,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifndef TINY_DEV
     // The undecided children can only add rate and distortion. The existing
     // rollback below restores the parent if the split has already lost.
-    if (try_none && E.lambda >= 0 && js >= jn) break;
+    if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
 #endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
   }
@@ -3732,7 +3828,7 @@ static float decide_block(int x, int y, int lvl) {
             (t1d.tv_sec - t0d.tv_sec) * 1e6 + (t1d.tv_nsec - t0d.tv_nsec) * 1e-3);
   }
 #endif
-  if (try_none && jn <= js) {
+  if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[lvl][idx] = 0;
     for (int p = 0; p < planes; p++) {
       for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
@@ -4136,6 +4232,36 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   }
 #ifdef TINY_CPP_TUNING
   tuning::SearchSettings choices;
+  // Measure unstructured, non-endpoint alpha texture. For white noise the
+  // mean absolute second difference is close to twice the first; ramps
+  // have almost zero second difference. Exclude endpoint triples so that
+  // antialiased masks retain their normal search allocation.
+  double alpha_search_speed;
+  if (speed && alpha && !E.lossless && alpha_even_work && *speed < 1) {
+    unsigned triples = 0, first = 0, second = 0;
+    for (int y = 1; y < FH-1; y += 2) for (int x = 1; x < FW-1; x += 2) {
+      const int a = E.src[0][y][x];
+      if (a == 0 || a == 255) continue;
+      for (int axis = 0; axis < 2; ++axis) {
+        const int b = E.src[0][y-axis][x-(1-axis)];
+        const int c = E.src[0][y+axis][x+(1-axis)];
+        if (b == 0 || b == 255 || c == 0 || c == 255) continue;
+        ++triples;
+        first += abs(a-b)+abs(a-c);
+        second += abs(b+c-2*a);
+      }
+    }
+    const double rough = first ? double(second)/first : 0;
+    const double activity = triples ? double(first)/ (2*triples) : 0;
+    const double coverage = double(triples)/(2*(FW/2-1)*(FH/2-1));
+    const double noise = tuning::Ramp{0,1,{0.55,0.82}}(rough) *
+                         tuning::Ramp{0,1,{1.5,4.0}}(activity) *
+                         tuning::Ramp{0,1,{0.50,0.90}}(coverage);
+    // Preserve the public speed ordering, but taper the optional work on
+    // noisy planes toward the fast policy. Mandatory repair is unchanged.
+    alpha_search_speed = *speed + noise * 0.85 * (1-*speed);
+    speed = &alpha_search_speed;
+  }
   // The credit changes the budget. The feedback ramp uses the public speed.
   const double feedback_speed = speed ? *speed : 1;
   double best_budget_speed;
@@ -4370,6 +4496,11 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
     st[TS_lf0] = w * f.lf0; st[TS_lf1] = w * f.lf1; st[TS_cdef_y_pri] = w * f.cdef_y_pri; st[TS_cdef_y_sec] = w * f.cdef_y_sec; st[TS_cdef_uv_pri] = wc * f.cdef_uv_pri; st[TS_cdef_uv_sec] = wc * f.cdef_uv_sec; }
 #endif
+  // The final alpha samples must match the unfiltered reconstruction.
+  if (alpha && !E.lossless) {
+    f.lf0 = f.lf1 = f.lf_uv = 0;
+    f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = 0;
+  }
   bitw_t b = {0};
   f.uv_ac_delta = E.uv_ac_delta;
   frame_header(&b, &f, E.mono);
@@ -4617,8 +4748,22 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   return frame ? (long)o.n : -1;
 }
 
+// Defensive invariant check: never emit an invalid alpha frame.
+static int alpha_endpoints_exact(void) {
+  for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
+    const int a = E.src[0][y][x];
+    if ((a == 0 || a == 255) && E.rec[0][y][x] != a) return 0;
+  }
+  return 1;
+}
+
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
+  long n = encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
+  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
+    free(*out); *out = NULL;
+    return -1;
+  }
+  return n;
 }
 
 #ifdef TINY_CPP_TUNING
@@ -4629,7 +4774,12 @@ int tiny_share_alpha_budget(double speed) {
 
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
                         double *frame_work) {
-  return encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  long n = encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
+    free(*out); *out = NULL;
+    return -1;
+  }
+  return n;
 }
 #endif
 
