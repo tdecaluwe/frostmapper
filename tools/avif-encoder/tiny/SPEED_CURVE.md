@@ -130,6 +130,20 @@ The tile budget weights a coding operation eight times as heavily as a
 sample visit. It uses the same weights for its reference and measured
 work. The speed curve's search allocation uses its own work estimates.
 
+At the fast end, tiles with lossy color and lossless alpha can share a work
+budget. The encoder searches alpha first and charges its measured work to
+color after an allowance for simple masks. Costly alpha uses a shorter
+lossless search once its deadline is reached. The color budget remains
+positive because required coding still needs work.
+
+The cheap color policy restores the wider palette ladder where alpha work
+leaves room for it. Larger palette trials require the four most frequent
+luma values to cover at least 40% of the block. With a costly alpha frame,
+a 16×16 parent can stop if its rate–distortion cost per pixel is below the
+split trial price. The parent cost bounds the possible gain from a split.
+The split trial price increases with both measured alpha work and the
+marginal return required by the requested speed.
+
 Before search begins, the tile budget uses the existing ramp prepass's
 8×8 luma ranges to distribute discretionary work across superblocks.
 Each cell's range is capped in quantizer-scaled units. The shares sum

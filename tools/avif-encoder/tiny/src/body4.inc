@@ -960,13 +960,29 @@ static float eval_leaf(int x, int y, int lvl) {
   static uint8_t best_pm[2][64 * 64];
   int best_pn0 = 0; uint8_t best_pc[24] = {0};
   if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
-    static const int ksA[6] = {0, 2, 3, 4, 6, 8}, ksB[6] = {0, 3, 5, 8, 0, 0}, ksC[6] = {0, 4, 8, 0, 0, 0}, ksD[6] = {0, 5, 0, 0, 0, 0}; int kvm = E.settings->kv; if (!kvm) { int st = dith(E.settings->pld, x, y, lvl); if (g_lowcol && st < 1) st = 1; kvm = st >= 2 ? 3 : st == 1 ? 2 : 0; } const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB; int seen = 0;
+    static const int ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
+                     ksC[] = {0, 4, 8}, ksD[] = {0, 5};
+    int palette_cap = E.settings->pa, kvm = E.settings->kv;
+#ifdef TINY_CPP_FEEDBACK
+    if (E.settings == E.cheap_budget_floor && dith(E.palette_search_share, x, y, lvl)) {
+      kvm = E.budget_floor->kv;
+      if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
+        palette_cap = E.budget_floor->pa;
+    }
+#endif
+    if (!kvm) {
+      int level = dith(E.settings->pld, x, y, lvl);
+      if (g_lowcol && level < 1) level = 1;
+      kvm = level >= 2 ? 3 : level == 1 ? 2 : 0;
+    }
+    const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
+    int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
     int sw_m = 0; float sw_est = 0; uint8_t sw_cols[8]; static uint8_t sw_map[32 * 32];   // the screen winner, reused below
     if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
       float bs = 1e30f; int sn = 0;
       for (int ki = 0; ki < nks; ki++) {
-        if (ks[ki] && pnu_cur > E.settings->pa) break;
+        if (ks[ki] && pnu_cur > palette_cap) break;
         uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
         if (!m || (sn >> m & 1)) continue;
         sn |= 1 << m;
@@ -977,7 +993,7 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
     for (int ki = 0; ki < nks; ki++) {
-      if (ks[ki] && pnu_cur > E.settings->pa) break;
+      if (ks[ki] && pnu_cur > palette_cap) break;
       if (only >= 0 && ki != only) continue;
       uint8_t cols[24] = {0}; int m;
       if (only >= 0) { m = sw_m; memcpy(cols, sw_cols, 8); pal_est = sw_est; for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &sw_map[r * n], n); }

@@ -213,9 +213,25 @@ static int16_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 #ifdef TINY_CPP_TUNING
+static int top_four_palette_count(const int *counts, unsigned distinct) {
+  int top[4]{};
+  for (unsigned i = 0; i < distinct; ++i) {
+    int count = counts[i];
+    for (int &value : top) {
+      if (count > value) {
+        const int previous = value;
+        value = count;
+        count = previous;
+      }
+    }
+  }
+  return top[0] + top[1] + top[2] + top[3];
+}
+
 // Screen photo blocks on a regular 4x4 sample before building a full histogram.
 static bool concentrated_palette_sample(int uv, int x, int y, int n, float coverage) {
-  unsigned colors[16], counts[16]{}, distinct = 0;
+  unsigned colors[16], distinct = 0;
+  int counts[16]{};
   const int stride = n / 4;
   WK(pal_prep_px, 16);
   for (int r = stride / 2; r < n; r += stride) {
@@ -228,18 +244,7 @@ static bool concentrated_palette_sample(int uv, int x, int y, int n, float cover
       ++counts[i];
     }
   }
-  unsigned top[4]{};
-  for (unsigned i = 0; i < distinct; ++i) {
-    unsigned count = counts[i];
-    for (unsigned &value : top) {
-      if (count > value) {
-        const unsigned previous = value;
-        value = count;
-        count = previous;
-      }
-    }
-  }
-  return top[0] + top[1] + top[2] + top[3] >= coverage * 16;
+  return top_four_palette_count(counts, distinct) >= coverage * 16;
 }
 #endif
 

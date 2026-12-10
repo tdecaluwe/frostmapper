@@ -14,9 +14,11 @@ long tiny_encode_rgba_settings(const uint8_t *rgba, int quality, uint8_t **out,
                                const tiny_settings *settings);
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings);
 #ifdef TINY_CPP_TUNING
-long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed);
+int tiny_share_alpha_budget(double speed);
+long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
+                        double *frame_work);
 long tiny_encode_rgba_search(const uint8_t *rgba, int quality, uint8_t **out,
-                             const double *speed, int color_filter_adjustment);
+                             const double *speed, int color_filter_adjustment, double alpha_work);
 #endif
 int tiny_ident(void);                      // last colour encode used the identity matrix (lossless colour, quality 100)
 int tiny_mono(void);                       // last encode was monochrome (alpha frame, or grey colour frame with gmono=1)

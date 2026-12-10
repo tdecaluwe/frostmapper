@@ -236,6 +236,20 @@ static int color_deblock_adjustment(const uint8_t *rgba, int w, int h) {
 }
 #endif
 
+static long encode_alpha(const uint8_t *rgba, size_t pixels, int quality,
+                         uint8_t **out, const tiny_settings *settings, const double *speed,
+                         double *work) {
+  uint8_t *plane = tiny_plane(0);
+  for (size_t i = 0; i < pixels; ++i) plane[i] = rgba[4 * i + 3];
+#ifdef TINY_CPP_TUNING
+  if (speed) return tiny_encode_search(1, quality, out, speed, work);
+#else
+  (void)speed;
+  (void)work;
+#endif
+  return tiny_encode_settings(1, quality, out, settings);
+}
+
 // RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
 // on the same scale. Returns size, < 0 on error.
 static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
@@ -263,11 +277,20 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
   const uint8_t *color_pixels = rgba2 ? rgba2 : rgba;
+  const int aq = alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality;
 #ifdef TINY_CPP_TUNING
   int color_filter_adjustment = 0;
   // A tiny visible palette can be coded exactly without lossy mode search.
   const int color_quality = speed && !opaque && quality >= 65 &&
       small_visible_palette(rgba, np) ? 100 : quality;
+  double alpha_work = 0;
+  if (speed && !opaque && color_quality < 100 && aq == 100 && tiny_share_alpha_budget(*speed)) {
+    // Price the auxiliary frame's actual work before allocating color search.
+    const long size = encode_alpha(rgba, np, aq, &obus, settings, speed, &alpha_work);
+    if (size <= 0) { free(rgba2); return -1; }
+    alpha.data.d = obus;
+    alpha.data.n = size;
+  }
   if (speed) {
     if (quality >= 54 && quality <= 66)
       color_filter_adjustment = color_deblock_adjustment(rgba, w, h);
@@ -277,7 +300,7 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
 #endif
   long n =
 #ifdef TINY_CPP_TUNING
-      speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment) :
+      speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment, alpha_work) :
 #endif
       tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
   free(rgba2);
@@ -286,16 +309,12 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   cmono = tiny_mono();
   color.profile = cmono ? 0 : 1; color.level = 0; color.tier = 0;
   if (!opaque) {
-    uint8_t *pl = tiny_plane(0);
-    for (size_t i = 0; i < np; i++) pl[i] = rgba[4 * i + 3];
-    const int aq = alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality;
-    n =
-#ifdef TINY_CPP_TUNING
-        speed ? tiny_encode_search(1, aq, &obus, speed) :
-#endif
-        tiny_encode_settings(1, aq, &obus, settings);
-    if (n <= 0) goto done;
-    alpha.data.d = obus; alpha.data.n = n;
+    if (!alpha.data.d) {
+      n = encode_alpha(rgba, np, aq, &obus, settings, speed, NULL);
+      if (n <= 0) goto done;
+      alpha.data.d = obus;
+      alpha.data.n = n;
+    }
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
   }
   result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, tiny_ident() ? 0 : 6, 0, cmono);   // 0: identity (lossless)

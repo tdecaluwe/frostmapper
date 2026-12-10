@@ -39,7 +39,7 @@ typedef struct {
   float chroma_angle_share;
   ChildTransformSearch child_transform_search;
   const tiny_settings *budget_floor, *cheap_budget_floor, *alpha_budget_floor;
-  float lossy_cutback, alpha_cutback;
+  float lossy_cutback, alpha_cutback, palette_search_share, split_work_price;
   double alpha_work_deadline;
   double block_work_deadline;
   double candidate_work_deadline;

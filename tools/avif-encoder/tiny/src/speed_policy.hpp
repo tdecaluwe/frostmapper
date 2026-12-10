@@ -92,6 +92,37 @@ constexpr double search_cutback_share(bool lossless, double speed) {
                   : lossy_cutback_share(lossy_search.at(speed).price);
 }
 
+struct FastColorBudget {
+  double reference_work;
+  float palette_search_share;
+  float split_work_price;
+};
+
+constexpr FastColorBudget fast_color_budget(double alpha_work, float cutback, double marginal_price) {
+  // Alpha gets a small allowance for simple masks. Charge additional alpha
+  // work to the color search in the same weighted operation units.
+  constexpr double alpha_allowance = 370'000;
+  constexpr double palette_limit = 470'000;
+  // Price the split per pixel in lambda-scaled rate–distortion units.
+  // The expensive-alpha cut grows toward the cheapest end of the curve.
+  const double split_trial_price = Ramp{3.5, 10.0, {4.62, 4.80}}(marginal_price);
+  const double palette_share = Ramp{1, 0, {alpha_allowance, palette_limit}}(alpha_work);
+  constexpr double palette_reserve = 0.20 * lossy_tile_budget_reference;
+  const double alpha_debit = alpha_work > alpha_allowance ? alpha_work - alpha_allowance : 0;
+  const double debit = alpha_debit > palette_reserve ? alpha_debit : palette_reserve;
+  const double color_debit = Ramp{0, 0.58, {0, 0.58 * lossy_tile_budget_reference}}(debit);
+  const double partition_pressure = Ramp{0, 1, {palette_limit, 750'000}}(alpha_work);
+  return {lossy_tile_budget_reference * (1 - cutback * color_debit),
+          float(cutback > 0 ? palette_share : 0),
+          float(split_trial_price * cutback * partition_pressure)};
+}
+
+constexpr double alpha_search_budget(float cutback, bool shared) {
+  const double budget = Ramp{alpha_budget_entry, alpha_budget_fast, {0, 1}}(cutback);
+  // Under a shared deadline, expensive alpha consumes work needed for color.
+  return shared ? budget * (1 - 0.35 * cutback) : budget;
+}
+
 inline SearchAllocation search_allocation(bool lossless, double speed) {
   return (lossless ? lossless_search : lossy_search)(speed);
 }

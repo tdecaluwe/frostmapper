@@ -171,4 +171,23 @@ constexpr bool quota_carries_unused_work() {
 }
 static_assert(quota_carries_unused_work());
 
+constexpr bool shared_budget_prices_alpha_work() {
+  const auto slow = fast_color_budget(900'000, 0, 0);
+  if (slow.reference_work != lossy_tile_budget_reference || slow.palette_search_share != 0 ||
+      slow.split_work_price != 0) return false;
+  auto previous = fast_color_budget(0, 1, 4.8);
+  for (int work = 10'000; work <= 1'200'000; work += 10'000) {
+    const auto next = fast_color_budget(work, 1, 4.8);
+    if (next.reference_work > previous.reference_work ||
+        next.palette_search_share > previous.palette_search_share ||
+        next.split_work_price < previous.split_work_price) return false;
+    previous = next;
+  }
+  return previous.reference_work > 0 && previous.split_work_price > 0 &&
+         fast_color_budget(900'000, 1, 4.65).split_work_price < previous.split_work_price &&
+         alpha_search_budget(1, true) < alpha_search_budget(1, false) &&
+         alpha_search_budget(0, true) == alpha_search_budget(0, false);
+}
+static_assert(shared_budget_prices_alpha_work());
+
 int main() {}
