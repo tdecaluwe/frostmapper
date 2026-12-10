@@ -227,7 +227,7 @@ function pump(){
    // A fence that never reports (Safari on iOS never signals one on an offscreen canvas): take the
    // bitmap anyway, which waits for the GPU, and stop queueing: tiles warp at once from now on.
    if(status===gl.TIMEOUT_EXPIRED&&performance.now()-drawn.since>FENCE_LIMIT_MS){warpStats.fenceTimeouts++;fencesWork=false;status=gl.ALREADY_SIGNALED}
-   if(status===gl.TIMEOUT_EXPIRED){if(++polls<4){channel.port2.postMessage(0);waiting=poll}else setTimeout(poll,1);return}
+   if(status===gl.TIMEOUT_EXPIRED){if(++polls<4){channel.port2.postMessage(0);waiting=poll}else if(typeof requestAnimationFrame==='function')requestAnimationFrame(poll);else setTimeout(poll,1);return}
    gl.deleteSync(drawn.fence);const now=performance.now();warpStats.ms.wait+=now-drawn.since
    let bitmap=null
    if(status!==gl.WAIT_FAILED){bitmap=state.canvas.transferToImageBitmap()}else reason='fence'
