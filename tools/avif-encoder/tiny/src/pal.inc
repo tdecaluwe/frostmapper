@@ -449,15 +449,28 @@ static float pal_est;   // rough lower bound of the colour-map bits of the last 
 static void pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
   WK(pal_fill_px, n * n);
   int ch = 0;
-  uint8_t nb[128]; int nd[128];
-  int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
+  uint8_t nb[128];
+  const int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
+#ifdef __wasm_simd128__
+  if (fast && !uv) {
+    // Sorted luma centers meet at their integer midpoints. A value
+    // exactly at a midpoint belongs to the lower palette index.
+    int16_t limit[8] = {255, 255, 255, 255, 255, 255, 255, 255};
+    for (int q = 1; q < m; ++q) limit[q - 1] = (cols[q - 1] + cols[q]) >> 1;
+    const v128_t boundaries = wasm_v128_load(limit);
+    for (int u = 0; u < pnu; ++u) {
+      const v128_t color = wasm_i16x8_splat(pu[u][0]);
+      nb[u] = (uint8_t)__builtin_popcount(wasm_i16x8_bitmask(wasm_i16x8_gt(color, boundaries)));
+    }
+  } else
+#endif
   if (fast) for (int u = 0; u < pnu; u++) {        // nearest colour once per distinct value
     int bi = 0, bd = 1 << 30;
     for (int q = 0; q < m; q++) {
       int d0 = pu[u][0] - cols[q], d1 = uv ? pu[u][1] - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
       if (d < bd) { bd = d; bi = q; }
     }
-    nb[u] = (uint8_t)bi; nd[u] = bd;
+    nb[u] = (uint8_t)bi;
   }
   if (fast) {                                      // every pixel's colour was prepared by pal_prep: table lookups only
     for (int r = 0; r < n; r++) {
@@ -471,13 +484,10 @@ static void pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m
   }
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;
-    if (fast) { int u = pidx[r * n + c]; bi = nb[u]; bd = nd[u]; }
-    else {
-      int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0;
-      for (int q = 0; q < m; q++) {
-        int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
-        if (d < bd) { bd = d; bi = q; }
-      }
+    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0;
+    for (int q = 0; q < m; q++) {
+      int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
+      if (d < bd) { bd = d; bi = q; }
     }
     E.pm[uv][y + r][x + c] = (uint8_t)bi;
     if ((c && bi != E.pm[uv][y + r][x + c - 1]) && (r && bi != E.pm[uv][y + r - 1][x + c])) ch++;
