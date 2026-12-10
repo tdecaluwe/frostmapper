@@ -132,15 +132,70 @@ inline SearchAllocation search_allocation(bool lossless, double speed) {
   return (lossless ? lossless_search : lossy_search)(speed);
 }
 
+struct BestSearchMix {
+  double stock_speed, tuned_share;
+};
+
+constexpr double work_multiplier(double speed) {
+  return exp2_delta((1 - speed) * speed_log_span);
+}
+
+// This high-work section uses measured whole-color search alternatives.
+// Interpolate by requested work so the coupled partition/palette changes
+// share one budget and one activation.
+constexpr BestSearchMix best_search_mix(double speed) {
+  constexpr double best = 0.52, tuned = 0.574, faster = 0.62;
+  if (speed <= best || speed >= faster) return {speed, 0};
+  const double work = work_multiplier(speed);
+  if (speed >= tuned)
+    return {faster, Ramp{0, 1, {work_multiplier(faster), work_multiplier(tuned)}}(work)};
+  return {best, Ramp{1, 0, {work_multiplier(tuned), work_multiplier(best)}}(work)};
+}
+
+constexpr double best_search_budget_speed(double speed, int quality) {
+  const double share = best_search_mix(speed).tuned_share;
+  if (!share) return speed;
+  // Use part of the measured q75 saving to allow for variation in the
+  // cost of mixed search settings. Fade the credit out at coarser quantizers.
+  constexpr double work_credit = 0.055;
+  const double credit = work_credit * share * Ramp{0, 1, {60, 75}}(quality);
+  return speed - cost_log2(1 + credit) / speed_log_span;
+}
+
+inline tiny_settings resolve_block_local_best(tiny_settings best) {
+  set_search_defaults(best);
+  set_partition(best, partition_work.samples.segments);
+  set_chroma_palette(best, chroma_palette_work.samples.segments);
+  set_luma_transform(best, luma_transform_work.samples.segments);
+  best.smt = -1.85f;
+  apply(best, block_local_best_tune);
+  return best;
+}
+
 struct SearchSettings {
-  tiny_settings values[search_tune_count + 1];
-  uint32_t limits[search_tune_count];
+  tiny_settings values[search_tune_count + 2];
+  uint32_t limits[search_tune_count + 1];
   unsigned count = 0;
 
   const tiny_settings *select(uint32_t hash) const {
     unsigned index = 0;
     while (index < count && hash < limits[index]) ++index;
     return &values[index];
+  }
+
+  void mix_local_best(const tiny_settings &best, double share) {
+    const uint32_t limit = uint32_t(share * full_activation + 0.5);
+    if (!limit) return;
+    if (limit == full_activation) {
+      count = 0;
+      values[0] = best;
+      return;
+    }
+    // Reserve the low part of the block hash for the tuned policy.
+    for (unsigned i = 0; i < count; ++i)
+      limits[i] = limit + uint64_t(limits[i]) * (full_activation - limit) / full_activation;
+    limits[count++] = limit;
+    values[count] = best;
   }
 
   void prepare(const tiny_settings &base, const SearchAllocation &allocation) {

@@ -269,6 +269,35 @@ composed in a normal C++ build. AQ remains off at zero. The variance-based
 AQ reduced plateaus on Swiss relief more than the tested plane-fit
 gates. CDEF and deblock remain independently adjustable.
 
+## Explicit Best tune
+
+The explicit C++ API accepts `tuning::block_local_best_tune` from
+`tune.hpp`. Use it with the stock C++ settings. It applies a learned
+score cutoff of −2.95 on eligible 16×16 blocks and an MSE-to-quantizer-noise
+ratio of 0.66 on eligible 8×8 blocks. Both use block-local statistics
+and keep the smooth-area veto. The tune also uses three palette passes
+and deblocking level 4 before the usual quality scaling.
+
+```cpp
+tavif_encode_with_tune(rgba, width, height, quality, alpha_quality, &out,
+                       tuning::block_local_best_tune);
+```
+
+### Best tune on the speed curve
+
+The lossy colour curve also has a high-work interval for the joint tune.
+The explicit profile supplies the partition and palette settings together
+at its measured rate–distortion point. The adjacent stock policies and
+the tuned policy interpolate in the existing logarithmic work scale.
+The allocation credits the tuned share with up to 5.5% extra work at q75
+and above, with the credit fading in from q60. The feedback strength
+ramp and search deadline use the requested speed. The deadline keeps
+the existing redistribution of work across superblocks.
+The block hash distributes the two policies, and the frame's deblocking
+level follows the same share. Tile feedback still accounts for work on
+the faster side of the interval. Lossless and auxiliary alpha frames keep
+their own search allocation.
+
 ## Measurements
 
 A stats build can check the speed curve against work, wall time and AVIF size. Use 256×256 RGBA inputs and pass an

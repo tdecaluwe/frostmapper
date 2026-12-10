@@ -209,10 +209,13 @@ static float decide_block(int x, int y, int lvl) {
     return true;
   };
 #endif
+  const int block_local_stop = E.settings->sm == 2;
+  const int photo_stop = !block_local_stop && PH(ph_part);
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if ((PH(ph_part) ? E.settings->smp > -50 : E.settings->sm) && !E.lossless && try_none && lvl == (PH(ph_part) ? 1 : 2)) {   // learned stop (maps: 16x16, photos: 8x8): predicted split gain per unit of search time
+  if (!E.lossless && try_none && lvl == (photo_stop ? 1 : 2) &&
+      (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
     for (int i = 0; i < 4; i++) {
       int ox = x + (i & 1) * h, oy = y + (i >> 1) * h; long qs = 0; float m = 0;
@@ -228,9 +231,10 @@ static float decide_block(int x, int y, int lvl) {
     float f[6] = {se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), activity(x, y, n), se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0, jn};
     static const float wm[7] = {5.9280f, -0.3580f, -0.4645f, 7.2614f, 3.6878f, 0.5922f, -8.4552f},   // fitted on map tiles
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
-    const float *w = PH(ph_part) ? wp : wm;
+    const float *w = photo_stop ? wp : wm;
     float sc = w[6]; for (int i = 0; i < 6; i++) sc += w[i] * 0.6931f * flog2(1 + (f[i] < 0 ? -f[i] : f[i]));
-    const float cutoff = PH(ph_part) ? E.settings->smp : g_lowcol ? E.settings->sml : E.settings->smt;
+    const float cutoff = photo_stop ? E.settings->smp :
+                         !block_local_stop && g_lowcol ? E.settings->sml : E.settings->smt;
     if (sc < cutoff && !stop_gate(x, y, n)
 #ifdef TINY_CPP_FEEDBACK
         && can_stop(se, cutoff - sc, f[1])
@@ -240,7 +244,7 @@ static float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && !PH(ph_part) && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
+  if (!E.lossless && !photo_stop && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
     for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
@@ -740,15 +744,27 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   }
 #ifdef TINY_CPP_TUNING
   tuning::SearchSettings choices;
+  // The credit changes the budget. The feedback ramp uses the public speed.
+  const double feedback_speed = speed ? *speed : 1;
+  double best_budget_speed;
+  if (speed && !E.lossless && !E.aux) {
+    best_budget_speed = tuning::best_search_budget_speed(*speed, E.quality);
+    speed = &best_budget_speed;
+  }
+  const auto best_mix = speed && !E.lossless && !E.aux
+      ? tuning::best_search_mix(*speed) : tuning::BestSearchMix{speed ? *speed : 1, 0};
+  tiny_settings tuned_best;
+  if (best_mix.tuned_share > 0) tuned_best = tuning::resolve_block_local_best(*E.settings);
   if (speed) {
-    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, *speed));
+    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed));
+    if (best_mix.tuned_share > 0) choices.mix_local_best(tuned_best, best_mix.tuned_share);
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
   }
 #endif
 #ifdef TINY_CPP_FEEDBACK
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
-  const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(*speed) : 0;
+  const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(feedback_speed) : 0;
   const double lossy_price = speed && tile_budget && !E.lossless && !E.aux
       ? tuning::lossy_search.at(*speed).price : 0;
   E.lossy_cutback = float(tuning::lossy_cutback_share(lossy_price));
@@ -946,6 +962,17 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     }
   }
 #endif
+#ifdef TINY_CPP_TUNING
+  if (best_mix.tuned_share > 0) {
+    const int target = 4 * lf_s / 6;
+    const auto level = [&](int stock) {
+      return int(stock + best_mix.tuned_share * (target - stock) + 0.5);
+    };
+    f.lf0 = level(f.lf0);
+    f.lf1 = level(f.lf1);
+    f.lf_uv = level(f.lf_uv);
+  }
+#endif
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -1017,6 +1044,11 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
   const double base_block_work = color_budget.reference_work / superblocks;
   const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);
+  // Retain the tile's measured work redistribution at the requested deadline.
+  const double deadline_extra = feedback_speed > requested_speed && best_mix.tuned_share > 0
+      ? target_extra * (tuning::work_multiplier(feedback_speed) - 1) /
+          (tuning::work_multiplier(requested_speed) - 1)
+      : target_extra;
   double available_budget = 1.0;
 #if !defined(TINY_STATS)
   const bool low_quality_probe = E.budget_floor && E.quality < 47;
@@ -1059,7 +1091,8 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       }
       if (feedback_strength < 1)
         local_speed = requested_speed + feedback_strength * (local_speed - requested_speed);
-      local_choices.prepare(local_base, tuning::search_allocation(false, local_speed));
+      local_choices.prepare(local_base, tuning::search_allocation(
+          false, local_speed + (best_mix.stock_speed - requested_speed)));
       const double extra_coefficient_search = coefficient_search * (1 - transform_setup_share);
       if (extra_coefficient_search > 0) {
         for (unsigned i = 0; i <= local_choices.count; ++i) {
@@ -1078,6 +1111,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
         for (unsigned i = 0; i <= local_choices.count; ++i)
           local_choices.values[i].pscr *= screening;
       }
+      if (best_mix.tuned_share > 0) local_choices.mix_local_best(tuned_best, best_mix.tuned_share);
       E.settings = &local_choices.values[0];
       E.speed_choices = &local_choices;
       start_work = measured_work(feedback_work_mix);
@@ -1109,10 +1143,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       }
       if (E.budget_floor) {
         const double share = extra_work_shares[index] * available_budget;
-        const double local_limit = start_work + base_block_work * (1 + target_extra * share);
-        E.superblock_work_allowance = base_block_work * (1 + target_extra * share);
+        const double local_limit = start_work + base_block_work * (1 + deadline_extra * share);
+        E.superblock_work_allowance = base_block_work * (1 + deadline_extra * share);
         const double cumulative_limit = frame_work_start +
-            base_block_work * (index + 1 + target_extra * allotted_extra_shares);
+            base_block_work * (index + 1 + deadline_extra * allotted_extra_shares);
         E.block_work_deadline = block_rate_feedback == 1 ? local_limit : cumulative_limit;
         if (feedback_strength < 1)
           E.block_work_deadline += tuning::lossy_tile_budget_reference * (1 - feedback_strength) / feedback_strength;

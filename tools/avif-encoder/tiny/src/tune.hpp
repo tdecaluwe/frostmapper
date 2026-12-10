@@ -223,6 +223,7 @@ inline constexpr auto luma_direction_work = InstructionBudget{luma_directional_c
 inline constexpr auto transform_split_work = InstructionBudget{transform_split_candidates, 43000000};
 
 enum class Switch { Off, On };
+enum class SplitStop { Default, ContentAdaptive, BlockLocal };
 enum class EdgeFilter { Off, On, Auto };
 enum class TransformSplit { Off, Photo, All, Map };
 enum class ContentOverride { Auto = -1, Map, Photo };
@@ -349,6 +350,15 @@ template<class Left, class Right, class = typename Left::expression,
 constexpr auto operator+(Left left, Right right) {
   return Sum<Left, Right>{left, right};
 }
+
+// Deltas from the stock C++ settings for an explicit Best search tune.
+inline constexpr auto block_local_best_tune =
+    (Bind{learned_split_stop, Choice{SplitStop::BlockLocal}}
+   + Bind{map_split_score_cutoff, scale(-1.10)}
+   + Bind{early_stop_8px_mse_ratio, scale(0.26)}
+   + Bind{palette_clustering_iterations, scale(-2)}
+   + Bind{map_deblock_level, scale(-4)}
+   + Bind{photo_deblock_level, scale(-2)})(1);
 
 } // namespace tuning
 

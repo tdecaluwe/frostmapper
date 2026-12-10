@@ -32,6 +32,13 @@ static_assert(mid[Knob::linear_work] > 9999999 && mid[Knob::linear_work] < 10000
 static_assert(mid[Knob::uvr] > 0.999999 && mid[Knob::uvr] < 1.000001);
 
 int main() {
+  auto block_local = defaults;
+  apply(block_local, block_local_best_tune);
+  assert(block_local.sm == int(SplitStop::BlockLocal));
+  assert(block_local.smt == -2.95f && block_local.sp8 == 66);
+  assert(block_local.pit == 3 && block_local.pit_fraction == 0);
+  assert(block_local.lf == 4 && block_local.plf == 4);
+
   auto neutral = defaults;
   apply(neutral, Bind{uvr, scale(0)}(1) + Bind{pit, scale(0)}(1));
 #define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) assert(neutral.key == defaults.key);

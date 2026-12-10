@@ -2,6 +2,7 @@
 #include "../src/speed_policy.hpp"
 #include "../src/block_work.hpp"
 #include "../src/luma_trial_quota.hpp"
+#include <assert.h>
 #include "../src/work_feedback.hpp"
 
 using namespace tuning;
@@ -197,4 +198,43 @@ static_assert(high_alpha_split_price(4.70) == float(Ramp{3.5, 10.0, {4.62, 4.80}
 static_assert(close(high_alpha_split_price(4.80), 14));
 static_assert(fast_color_budget(350'000, 1, 4.80).split_work_price == 0);
 
-int main() {}
+static_assert(best_search_mix(0.50).tuned_share == 0);
+static_assert(best_search_mix(0.75).tuned_share == 0);
+static_assert(best_search_mix(0.574).tuned_share == 1);
+static_assert(best_search_mix(0.54).stock_speed == 0.52);
+static_assert(best_search_mix(0.60).stock_speed == 0.62);
+static_assert(best_search_mix(0.54).tuned_share > 0 && best_search_mix(0.54).tuned_share < 1);
+static_assert(best_search_mix(0.60).tuned_share > 0 && best_search_mix(0.60).tuned_share < 1);
+static_assert(best_search_budget_speed(0.574, 60) == 0.574);
+static_assert(best_search_budget_speed(0.574, 75) < 0.574);
+static_assert(best_search_budget_speed(0.75, 75) == 0.75);
+
+constexpr bool best_search_budget_is_monotonic() {
+  double previous = 0.50;
+  for (int step = 501; step <= 650; ++step) {
+    const double speed = best_search_budget_speed(step / 1000.0, 75);
+    if (speed < previous) return false;
+    previous = speed;
+  }
+  return true;
+}
+static_assert(best_search_budget_is_monotonic());
+
+int main() {
+  SearchSettings settings{};
+  tiny_settings base = {
+#include "../src/settings_init.inc"
+  };
+  settings.prepare(base, search_allocation(false, 0.62));
+  const auto stock = settings.select(full_activation - 1)->sm;
+  const auto best = resolve_block_local_best(base);
+  settings.mix_local_best(best, 0.5);
+  assert(settings.select(full_activation - 1)->sm == stock);
+  assert(settings.select(full_activation / 2)->sm != int(SplitStop::BlockLocal));
+  const auto &tuned = *settings.select(full_activation / 2 - 1);
+  assert(tuned.sm == int(SplitStop::BlockLocal) && tuned.smt == -2.95f);
+  assert(tuned.sp8 == 66 && tuned.pit == 3);
+
+  settings.mix_local_best(best, 1);
+  assert(settings.count == 0 && settings.select(full_activation - 1)->sm == int(SplitStop::BlockLocal));
+}

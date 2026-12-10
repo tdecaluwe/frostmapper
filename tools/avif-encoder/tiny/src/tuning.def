@@ -7,7 +7,7 @@ TINY_KNOB(int, rpk, 0, Add, Core, 0, 256, ramp_share, Ratio256, "ramp pixel frac
 TINY_KNOB(float, rpq, 2.0f, LogDelta, Core, 0, 1000000, ramp_min_range_in_qsteps, Native, "luma range in AC quantizer steps")
 TINY_KNOB(int, pnl, 0, Select, Core, 0, 1, low_colour_coarse_palette_only, Native, "0 = off, 1 = on")
 TINY_KNOB(float, spr, 0, Add, Core, 0, 1000000, early_stop_bits_per_pixel, Native, "bits / pixel")
-TINY_KNOB(int, sm, 0, Select, Core, 0, 1, learned_split_stop, Native, "0 = off, 1 = on")
+TINY_KNOB(int, sm, 0, Select, Core, 0, 2, learned_split_stop, Native, "0 = default, 1 = content-adaptive, 2 = block-local")
 TINY_KNOB(float, smt, -1.85f, Add, Core, -128, 128, map_split_score_cutoff, Native, "learned score")
 TINY_KNOB(float, smp, -99, Add, Core, -128, 128, photo_split_score_cutoff, Native, "learned score")
 TINY_KNOB(float, sml, -1.85f, Add, Core, -128, 128, low_colour_split_score_cutoff, Native, "learned score")

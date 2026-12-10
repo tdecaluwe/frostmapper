@@ -29,11 +29,13 @@ for (const rgba of fixtures) {
     assert(Buffer.from(s50).equals(defaultSpeed), 'Omitted speedTune must use s50')
     const plateau = await encoder.encodeTile(rgba, {quality, speedTune: 0.5})
     assert(Buffer.from(plateau).equals(slow), 'Fully active search must hold at Best')
-    const mixed = {quality, speedTune: quality === 100 ? 0.995 : 0.9}
-    const mid = await encoder.encodeTile(rgba, mixed)
-    await encoder.encodeTile(rgba, {quality, speedTune: 1})
-    const repeat = await encoder.encodeTile(rgba, mixed)
-    assert(Buffer.from(mid).equals(repeat), 'Mixed block activation must be deterministic')
+    for (const speedTune of quality === 100 ? [0.995] : [0.574, 0.60, 0.9]) {
+      const mixed = {quality, speedTune}
+      const mid = await encoder.encodeTile(rgba, mixed)
+      await encoder.encodeTile(rgba, {quality, speedTune: 1})
+      const repeat = await encoder.encodeTile(rgba, mixed)
+      assert(Buffer.from(mid).equals(repeat), 'Mixed block activation must be deterministic')
+    }
   }
 }
 // These nearby values are inside the active part of the fixed scale.
