@@ -198,7 +198,9 @@ export const CANCELLED=Symbol('cancelled')
 export const warpQueue={enabled:true}
 const queue=[]
 let busy=false
-warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
+const FENCE_LIMIT_MS=250
+export const warpState=()=>({busy,waiting:queue.length})
+warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
  if(!warpQueue.enabled)return null
  const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null
@@ -220,7 +222,9 @@ function pump(){
   const poll=()=>{
    const gl=state?.gl
    if(!gl||gl.isContextLost()){busy=false;reason='lost';settle(entry,null);pump();return}
-   const status=gl.clientWaitSync(drawn.fence,0,0)
+   let status=gl.clientWaitSync(drawn.fence,0,0)
+   // A fence that never reports (seen as stuck tiles on a phone): after a while wait for it the blocking way.
+   if(status===gl.TIMEOUT_EXPIRED&&performance.now()-drawn.since>FENCE_LIMIT_MS){warpStats.fenceTimeouts++;status=gl.clientWaitSync(drawn.fence,gl.SYNC_FLUSH_COMMANDS_BIT,1e9)}
    if(status===gl.TIMEOUT_EXPIRED){if(++polls<4){channel.port2.postMessage(0);waiting=poll}else setTimeout(poll,1);return}
    gl.deleteSync(drawn.fence);const now=performance.now();warpStats.ms.wait+=now-drawn.since
    let bitmap=null

@@ -131,7 +131,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
  if(refreshModule.RefreshableReprojTile){time(refreshModule.RefreshableReprojTile.prototype,'warp_','reproject','reprojectMs');time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')}
- const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{}
+ const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{};globalThis.__warpModule=warpModule
  if(warpModule.warpQueue)warpModule.warpQueue.enabled=cfg.warpQueue!==false
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
