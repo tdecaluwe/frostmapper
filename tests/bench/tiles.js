@@ -11,7 +11,7 @@ for(const worker of workers)worker.onmessage=({data})=>{const w=waiting.get(data
 export const tileStats={requests:0,generated:0}
 function parse(url){
  const [layer,...rest]=url.slice('bench-tile:'.length).split('/'),path=rest.join('/')
- if(layer==='otm'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.webp/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
+ if(layer==='otm'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.(png|webp)/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
  if(layer==='kartverket'){const m=path.match(/(\d+)\/(\d+)\/(\d+)\.png/);return m&&{layer,z:+m[1],x:+m[3],y:+m[2]}}
  if(layer==='terrain'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.webp/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
  if(layer==='geopf'){const q=new URLSearchParams(url.split('?')[1]||''),g=k=>q.get(k)??q.get(k.toUpperCase());return {layer,z:+g('TileMatrix'),x:+g('TileCol'),y:+g('TileRow')}}
