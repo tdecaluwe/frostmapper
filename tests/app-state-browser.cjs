@@ -27,6 +27,23 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  // Change things: projection, layers, snow metric, property filters.
  await page.evaluate(()=>{const s=document.querySelector('#projection');s.value='EPSG:3035';s.dispatchEvent(new Event('change'))});
  await setChecked('map','Norway',false);await setChecked('data','Steepness',true);await setChecked('map','Antarctica',false);
+ const basemap=mode=>click(`#base-map-cards input[value="${mode}"]`);
+ const getMapLayers=()=>page.evaluate(()=>Object.fromEntries(window.__frost.map.getLayers().getArray()
+  .filter(layer=>layer.get('storageLabel')).map(layer=>[layer.get('storageLabel'),layer.getVisible()])));
+ await basemap('aerial');
+ assert.equal(await page.locator('#layers-map input:disabled').count(),5,'national cards are disabled in Aerial');
+ assert.equal(await page.getByRole('button',{name:'Show Antarctica',includeHidden:true}).isDisabled(),true);
+ let visibility=await getMapLayers();
+ assert.equal(visibility.OpenTopoMap,false,'topographic base is hidden in Aerial');
+ for(const name of ['Switzerland','France','Norway','Belgium','Antarctica · BAS'])assert.equal(visibility[name],false);
+ assert.equal(await page.evaluate(()=>window.__frost.map.getLayers().getArray().some(layer=>
+  layer.getVisible()&&layer.getSource()?.getUrls?.()?.[0]?.includes('World_Imagery'))),true);
+ await basemap('topo');
+ visibility=await getMapLayers();
+ assert.equal(visibility.France,true,'selected national overlay returns');
+ assert.equal(visibility.Norway,false,'deselected national overlay stays off');
+ assert.equal(await isChecked('map','Antarctica'),false,'deselected BAS overlay stays off');
+ await basemap('aerial');
  await setChecked('data','Snow season',true);
  await page.evaluate(()=>{const s=document.querySelector('#snow-season-controls select');s.value='start';s.dispatchEvent(new Event('change'))});
  await setChecked('property','Property listings',true);
@@ -37,12 +54,17 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
 
  // Reopen like a home-screen app: no ?loc.
  await page.goto(`http://127.0.0.1:${PORT}/`);await page.waitForFunction(()=>window.__frost);
- await page.waitForFunction(()=>{const l=[...document.querySelectorAll('#layers-map label')].find(l=>l.textContent.includes('Norway'));return l&&!l.querySelector('input').disabled},null,{timeout:20000});
  await page.waitForTimeout(300);
  const after=await page.evaluate(()=>{const v=window.__frost.map.getView();return {projection:v.getProjection().getCode(),zoom:v.getZoom(),center:v.getCenter()}});
  assert.equal(after.projection,before.projection,'projection restored');
  assert.ok(Math.abs(after.zoom-before.zoom)<0.05,`zoom restored (${before.zoom} → ${after.zoom})`);
  assert.ok(Math.hypot(after.center[0]-before.center[0],after.center[1]-before.center[1])<50,'centre restored');
+ assert.equal(await page.locator('#base-map-cards input:checked').inputValue(),'aerial','Aerial selection restored');
+ assert.equal(await page.locator('#layers-map input:disabled').count(),5,'national cards stay disabled after reopening Aerial');
+ await basemap('topo');
+ await page.waitForFunction(()=>[...document.querySelectorAll('#layers-map label')]
+  .find(label=>label.textContent.includes('France'))?.querySelector('input:checked:enabled'));
+ assert.equal((await getMapLayers()).France,true,'returning to Topo after reload restores the overlay');
  assert.equal(await isChecked('map','Norway'),false,'Norway stays off');
  assert.equal(await isChecked('map','Antarctica'),false,'Antarctica stays off');
  assert.equal(await isChecked('data','Steepness'),true,'steepness stays on');

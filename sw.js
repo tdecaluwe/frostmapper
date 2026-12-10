@@ -30,6 +30,8 @@ const immutable=url=>CDNS.has(url.origin)||url.searchParams.has('v')
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url)
  if(request.method!=='GET')return
+ // Card thumbnails load directly and do not use the offline tile caches.
+ if(request.destination==='image'&&url.searchParams.get('frostmapper-preview')==='1')return
  if(TILE_HOSTS.has(url.host)||url.host.endsWith('.geo.admin.ch')){event.respondWith(tile(request));return}
  if(!cacheable(url))return
  // All navigations within the app share one cached index page.

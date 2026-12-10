@@ -1,5 +1,4 @@
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
@@ -19,20 +18,23 @@ export function createAntarcticSource(){
  })
  guardReprojection(source);return source
 }
-export function addAntarcticaLayer(map){
- const layer=new TileLayer({properties:{storageLabel:'Antarctica · BAS'},source:createAntarcticSource(),visible:true,zIndex:1,preload:2,cacheSize:512});map.addLayer(layer)
- const row=document.createElement('div');row.className='trek-row'
- const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.checked=true;label.append(input,' Antarctica · BAS');row.append(label)
- const show=document.createElement('button');show.type='button';show.textContent='↗';show.title='Show Antarctica';show.setAttribute('aria-label',show.title);row.append(show);layerMenu('map').append(row)
- const base=map.getLayers().item(0)
- const update=()=>{base.setVisible(!(layer.getVisible()&&map.getView().getProjection().getCode()==='EPSG:3031'))}
- input.addEventListener('change',()=>{layer.setVisible(input.checked);update()});map.on('change:view',update);persistToggle('layer:antarctica',input,{layer})
+export function addAntarcticaLayer(map,cards){
+ const name='Antarctica · BAS'
+ const layer=new TileLayer({properties:{storageLabel:name},source:createAntarcticSource(),visible:false,zIndex:1,preload:2,cacheSize:512})
+ map.addLayer(layer)
+ const show=document.createElement('button')
+ show.type='button';show.textContent='↗';show.title='Show Antarctica';show.setAttribute('aria-label',show.title)
+ const card=cards.addNational({name,preview:`${ANTARCTIC_SERVICE}/tile/4/7/7`,action:show,onVisibility(available,selected,ready){
+  layer.setVisible(available&&selected&&ready)
+ }})
+ persistToggle('layer:antarctica',card.input,{layer})
+ card.setReady()
  show.addEventListener('click',()=>{
-  layer.setVisible(true);input.checked=true
+  if(!card.input.checked)card.input.click()
   map.setView(createMapView('EPSG:3031',[0,-90],2,0,{exactRotation:true}))
   document.querySelector('#projection').value='EPSG:3031'
-  const extent=getProjection('EPSG:3031').getExtent();map.getView().fit(extent,{size:map.getSize(),padding:[20,55,20,20]})
-  update()
+  const extent=getProjection('EPSG:3031').getExtent()
+  map.getView().fit(extent,{size:map.getSize(),padding:[20,55,20,20]})
  })
- update();return layer
+ return layer
 }

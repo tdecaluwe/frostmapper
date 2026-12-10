@@ -29,3 +29,9 @@ Checks cover pole transforms, native tile addressing, level limits,
 out-of-coverage rejection, real browser tile loading at the pole, and return
 to the Norway trek. Application projection registries and workers register
 3031 consistently; only tile grids using this service use its native grid.
+
+## Land and coastal clip mask
+
+`mask.geojson` buffers the land polygons from the [SCAR Antarctic Digital Database medium-resolution coastline v7.13](https://data.bas.ac.uk/items/96ffb7ba-69a9-4ec3-aede-07e746f1555a/) by 22,224 m (12 nautical miles) in Antarctic Polar Stereographic (EPSG:3031). The input uses the dataset's land class as the baseline. This is a map coverage mask; the buffer is measured in projected metres. Read the geometry as EPSG:3031.
+
+Source © Scientific Committee on Antarctic Research, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Frostmapper filtered the source to land polygons, buffered them, and dissolved the result. The coastline and mask are simplified with a 100 m tolerance. Regenerate with `tools/borders/build-antarctic-mask.py`.
