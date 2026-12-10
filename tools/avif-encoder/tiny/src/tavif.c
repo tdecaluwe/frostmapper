@@ -300,7 +300,8 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
 #endif
   long n =
 #ifdef TINY_CPP_TUNING
-      speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment, alpha_work) :
+      speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment, alpha_work,
+                                     alpha_work > 0 ? rgba : NULL) :
 #endif
       tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
   free(rgba2);

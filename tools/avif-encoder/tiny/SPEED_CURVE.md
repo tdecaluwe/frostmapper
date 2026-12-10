@@ -144,11 +144,18 @@ split trial price. The parent cost bounds the possible gain from a split.
 The split trial price increases with both measured alpha work and the
 marginal return required by the requested speed. The extra split charge
 ramps up between marginal returns of 4.70 and 4.80, near the fastest end
-of the speed curve. When the split price exceeds 10 lambda-scaled bits
+of the speed curve. When the split price exceeds four lambda-scaled bits
 per pixel, the cheap color policy defers the DC chroma transform. It
 skips that transform when a valid chroma-from-luma candidate reduces
 squared prediction error by at least 15%. The saved work allows more splits at
 the fastest setting.
+
+When alpha work prices a full split out of the budget, the encoder can
+still try four 8×8 blocks with one ranked luma mode each. This reduced
+search skips the additional luma mode and transform-split trials.
+For tiles with that same alpha pressure, the color encoder samples
+squared opacity per superblock and uses delta-qindex to favor visible
+regions. Lossless alpha coding is unaffected by this color allocation.
 
 Before search begins, the tile budget uses the existing ramp prepass's
 8×8 luma ranges to distribute discretionary work across superblocks.

@@ -92,6 +92,10 @@ constexpr double search_cutback_share(bool lossless, double speed) {
                   : lossy_cutback_share(lossy_search.at(speed).price);
 }
 
+// Normalized split price above which the cheap color policy uses
+// reduced split trials, CfL screening and opacity-based allocation.
+inline constexpr float fast_color_trial_price = 4;
+
 struct FastColorBudget {
   double reference_work;
   float palette_search_share;

@@ -8,7 +8,7 @@ enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_
 enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
 
 #ifdef TINY_CPP_FEEDBACK
-enum class ChildTransformSearch { Normal, BestMode, PolicyModes };
+enum class ChildTransformSearch { Normal, BestMode, PolicyModes, CheapPartition };
 #endif
 
 typedef struct {

@@ -792,6 +792,10 @@ static float eval_leaf(int x, int y, int lvl) {
     cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
   int K = E.settings->k;
+#ifdef TINY_CPP_FEEDBACK
+  const bool cheap_partition = E.child_transform_search == ChildTransformSearch::CheapPartition;
+  if (cheap_partition) K = 1;
+#endif
 #ifdef TINY_CPP_TUNING
   if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
     const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
@@ -819,6 +823,7 @@ static float eval_leaf(int x, int y, int lvl) {
     else {                                                     // extra candidates: forced modes the SAD ranking left out
       bi = -1;
 #ifdef TINY_CPP_FEEDBACK
+      if (cheap_partition) break;
       if (pick < K + 3)
 #endif
       for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
@@ -888,6 +893,9 @@ static float eval_leaf(int x, int y, int lvl) {
 #endif
   if (g_txsel && n == 8 && bestY < 1e29f
 #ifdef TINY_CPP_TUNING
+#ifdef TINY_CPP_FEEDBACK
+      && !cheap_partition
+#endif
       && (!E.speed_choices || transform_split_enabled(E.settings->txs, g_photo)
 #ifdef TINY_CPP_FEEDBACK
           || split_probe || E.child_transform_search != ChildTransformSearch::Normal

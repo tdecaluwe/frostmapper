@@ -255,14 +255,21 @@ static float decide_block(int x, int y, int lvl) {
   S(&k, E.mc.partition[pc], 0, nsym);
   jn += E.lambda * k.cost / 256.0f;
 #ifdef TINY_CPP_FEEDBACK
-  // The parent cost bounds what the split can save. Reserve the split
-  // trial for blocks that can repay its price under the shared budget.
+  // Search a cheaper set of 8x8 children when a full split trial is
+  // too expensive but the parent's cost can still repay a reduced trial.
   if (lvl == 2 && try_none && E.settings == E.cheap_budget_floor &&
-      E.split_work_price > 0 && E.lambda > 0 &&
-      jn < E.split_work_price * E.lambda * (n * n)) {
-    E.split[lvl][idx] = 0;
-    set_lvl(x, y, n, lvl);
-    return jn;
+      E.split_work_price > 0 && E.lambda > 0) {
+    const float full_trial_price = E.split_work_price * E.lambda * (n * n);
+    if (jn < full_trial_price) {
+      constexpr float cheap_trial_share = 0.25f;
+      if (E.split_work_price > tuning::fast_color_trial_price && jn >= cheap_trial_share * full_trial_price) {
+        child_search = ChildTransformSearch::CheapPartition;
+      } else {
+        E.split[lvl][idx] = 0;
+        set_lvl(x, y, n, lvl);
+        return jn;
+      }
+    }
   }
 #endif
   // Children use lower levels in E.bl. Keep only the parent state
@@ -595,7 +602,7 @@ static double measured_work(tuning::WorkMix mix) {
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
                          const tiny_settings *settings, const double *speed,
-                         int color_filter_adjustment, double alpha_work, double *frame_work) {
+                         int color_filter_adjustment, double alpha_work, double *frame_work, const uint8_t *rgba_alpha) {
   E.settings = settings ? settings : &base_settings;
 #ifdef TINY_CPP_TUNING
   E.speed_choices = NULL;
@@ -640,6 +647,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
 #else
   (void)alpha_work;
   (void)frame_work;
+  (void)rgba_alpha;
 #endif
   WK(frames, 1);
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
@@ -854,7 +862,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       cheap_budget_floor.kv = 3;
       // Reuse the CfL residual when it is likely to beat DC. Spend
       // the saved transform work on the lower split trial price.
-      cheap_budget_floor.ucs = E.split_work_price > 10 ? 85 : 0;
+      cheap_budget_floor.ucs = E.split_work_price > tuning::fast_color_trial_price ? 85 : 0;
       cheap_budget_floor.cs = 1;
       E.cheap_budget_floor = &cheap_budget_floor;
     }
@@ -881,6 +889,29 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .lf1 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(ph_cdef) ? E.settings->pyp : E.settings->ypri) * pri_s / 6, .cdef_y_sec = ((PH(ph_cdef) ? E.settings->pys : E.settings->ysec) < sec_m ? (PH(ph_cdef) ? E.settings->pys : E.settings->ysec) : sec_m), .cdef_uv_pri = (PH(ph_cdef) ? E.settings->puvp : E.settings->uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) < sec_m ? (PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) : sec_m), .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
   f.lf_uv = f.lf0;
 #ifdef TINY_CPP_FEEDBACK
+  int visibility_qdelta[superblocks]{};
+  const bool opacity_aq = rgba_alpha && E.split_work_price > tuning::fast_color_trial_price && E.qidx > 0;
+  if (opacity_aq) {
+    // Compositing onto a fixed background scales color squared error by
+    // alpha squared. Sample that weight per superblock to allocate bits.
+    float visibility[superblocks], mean = 0;
+    unsigned sb = 0;
+    for (int y = 0; y < FH; y += 64) for (int x = 0; x < FW; x += 64) {
+      unsigned sum = 0;
+      for (int r = y; r < y + 64; r += 4) for (int c = x; c < x + 64; c += 4) {
+        const unsigned alpha = rgba_alpha[4 * (r * FW + c) + 3];
+        sum += alpha * alpha;
+      }
+      visibility[sb] = sum * (1.0f / (256 * 255 * 255));
+      mean += visibility[sb++];
+    }
+    mean /= superblocks;
+    for (unsigned i = 0; i < superblocks; ++i) {
+      const float delta = 15 * flog2((mean + .15f) / (visibility[i] + .15f));
+      visibility_qdelta[i] = clampi((int)(delta + (delta >= 0 ? .5f : -.5f)), -14, 24);
+    }
+    f.dq = true;
+  }
   if (E.budget_floor) {
     if (E.quality >= 76 && (f.lf0 || f.lf1)) {
       // Keep the filter fields present and avoid blurring coded lines.
@@ -1092,6 +1123,14 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     }
 #endif
     if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    int qs = E.qidx;
+    bool superblock_quantizer = false;
+#ifdef TINY_CPP_FEEDBACK
+    if (opacity_aq) {
+      qs = clampi(E.qidx + visibility_qdelta[index], 1, 255);
+      superblock_quantizer = true;
+    } else
+#endif
     if (E.settings->aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
       int ns = 0, nb = 0;
       for (int by = sy; by < sy + 64 && by < FH; by += 8) for (int bx = sx; bx < sx + 64 && bx < FW; bx += 8, nb++) {
@@ -1099,7 +1138,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) { int v = E.src[0][by + r][bx + c]; s += v; s2 += v * v; }
         float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < E.settings->aqv;
       }
-      int qs = E.qidx - (int)(E.settings->aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
+      qs = E.qidx - (int)(E.settings->aq * ns / nb + 0.5f); if (qs < 1) qs = 1;
+      superblock_quantizer = true;
+    }
+    if (superblock_quantizer) {
       E.uv_acq = ac_q[clampi(qs + E.uv_ac_delta, 0, 255)];
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
@@ -1149,7 +1191,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
 }
 
 long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  return encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL);
+  return encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
 }
 
 #ifdef TINY_CPP_TUNING
@@ -1160,7 +1202,7 @@ int tiny_share_alpha_budget(double speed) {
 
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
                         double *frame_work) {
-  return encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work);
+  return encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
 }
 #endif
 
