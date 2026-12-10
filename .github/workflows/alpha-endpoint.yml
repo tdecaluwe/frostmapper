@@ -21,4 +21,4 @@ jobs:
           done
           /usr/bin/python3 tools/avif-encoder/bench/alpha_repair_bench.py /tmp/base /tmp/proto
           /usr/bin/python3 tools/avif-encoder/bench/alpha_speed_bench.py /tmp/base /tmp/proto
-          /usr/bin/python3 tools/avif-encoder/bench/alpha_recovery_bench.py /tmp/base /tmp/proto
+          /usr/bin/python3 tools/avif-encoder/bench/alpha_exchange_bench.py /tmp/base /tmp/proto
