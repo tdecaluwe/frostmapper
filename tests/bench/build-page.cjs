@@ -40,12 +40,13 @@ let appRev='working tree'
 try{appRev=execFileSync('git',['rev-parse','--short',rev||'HEAD'],{cwd:ROOT}).toString().trim()+(rev?'':'+working tree')}catch{}
 const files=[]
 const write=(rel,body)=>{const file=path.join(out,prefix,rel);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,body);files.push(path.posix.join(prefix,rel))}
-for(const rel of list(rev,'src').filter(f=>f.endsWith('.js'))){
+// The app's own modules, and the modules it imports from the repository root (the band worker loads spline/, geo/ and core/).
+for(const rel of ['src','spline','geo','core'].flatMap(dir=>list(rev,dir)).filter(f=>f.endsWith('.js'))){
  let body=rewrite(read(rev,rel))
  if(rel==='src/app.js')body+=`\nwindow.__frost={map,contourReprojection,baseSource,load:specifier=>import(specifier)}\nimport('../bench/driver.js').then(m=>m.start(window.__frost)).catch(e=>console.error('bench driver',e))\n`
  write(rel,body)
 }
-for(const rel of list(rev,'data').filter(f=>/^data\/[a-z]{2}\.geojson$/.test(f)))write(rel,read(rev,rel))
+for(const rel of list(rev,'data').filter(f=>/^data\/([a-z]{2}|(arctic|antarctica)\/mask)\.geojson$/.test(f)))write(rel,read(rev,rel))
 for(const name of ['driver.js','tiles.js','tile-worker.js'])write(`bench/${name}`,fs.readFileSync(path.join(__dirname,name)))
 const html=read(rev,'index.html'),body=html.slice(html.indexOf('<body>')+6,html.lastIndexOf('</body>')).replace(/<script[\s\S]*?<\/script>/g,'')
 const css=fs.readFileSync(path.join(NODE,'ol/ol.css'),'utf8')+'\n'+read(rev,'src/styles/main.css')
