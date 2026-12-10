@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
  d=pathlib.Path(tmp);src=d/'in.rgba';out=d/'out.avif'
  for provider in providers:
   samples=list(download(provider))
-  print('COVERAGE '+json.dumps(dict(provider=provider,tiles=len(samples),alpha=sum(np.any(a[:,:,3]<255) for _,a in samples),mixed=sum(np.any((a[:,:,3]>0)&(a[:,:,3]<255)) for _,a in samples))),flush=True)
+  print('COVERAGE '+json.dumps(dict(provider=provider,tiles=len(samples),alpha=sum(bool(np.any(a[:,:,3]<255)) for _,a in samples),mixed=sum(bool(np.any((a[:,:,3]>0)&(a[:,:,3]<255))) for _,a in samples))),flush=True)
   for name,rgba in samples:
    rgba.tofile(src);a=rgba[:,:,3];has_alpha=bool(np.any(a<255));mask=(a>0)&(a<255)
    for q in (60,75,95):
