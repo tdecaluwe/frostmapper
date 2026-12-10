@@ -40,17 +40,15 @@
 const prepared = new WeakMap()
 
 function prepare(spline) {
-  const {extent: E, id, vxy: V, lv: LV, lf, np, aff: A, ct: C} = spline, NL = id.length, NE = C.length / 10
-  // leaf i's corners (counter-clockwise, x y) at Q[o…o+6)
-  const corners = (i, Q, o) => { for (let k = 0; k < 3; k++) { const v = 2 * LV[3 * i + k]; Q[o + 2 * k] = V[v]; Q[o + 2 * k + 1] = V[v + 1] } return Q }
+  // the entries' controls (ct) and barycentric maps (aff) are read as at() reads them; the mesh through the accessors
+  const {extent: E, aff: A, ct: C} = spline, NL = spline.leafCount, NE = C.length / 10
   const P = new Float64Array(6 * NE), BOX = new Float64Array(4 * NE), LO = new Float64Array(NE), HI = new Float64Array(NE)
   const entries = [], hosts = [], holes = []
   const boxOf = (Q, o) => [Math.min(Q[o], Q[o + 2], Q[o + 4]), Math.min(Q[o + 1], Q[o + 3], Q[o + 5]), Math.max(Q[o], Q[o + 2], Q[o + 4]), Math.max(Q[o + 1], Q[o + 3], Q[o + 5])]
   for (let i = 0; i < NL; i++) {
-    const first = lf[i]
-    if (first < 0) { holes.push(...boxOf(corners(i, [], 0), 0)); continue }
-    const pieces = np[i]
-    if (!pieces) { corners(i, P, 6 * first); entries.push(first); continue }
+    const {first, pieces} = spline.leafEntries(i)
+    if (first < 0) { holes.push(...boxOf(spline.leafCorners(i), 0)); continue }
+    if (!pieces) { spline.leafCorners(i, P, 6 * first); entries.push(first); continue }
     // a clipped leaf: its pieces' corners from their barycentric maps (l1 = a0 + a1 x + a2 y, l2 = b0 + b1 x + b2 y)
     const e = []
     for (let j = first; j < first + pieces; j++) {
@@ -59,7 +57,7 @@ function prepare(spline) {
       corner(0, 0, 0); corner(1, 1, 0); corner(2, 0, 1)
       entries.push(j); e.push(j)
     }
-    const Q = corners(i, new Float64Array(6), 0)
+    const Q = spline.leafCorners(i)
     hosts.push({e, P: Q, box: boxOf(Q, 0)})
   }
   for (const i of entries) {

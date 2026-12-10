@@ -192,8 +192,8 @@ the field value at that vertex, so it is the same bits in every entry around the
 vertex. It is stored once in `vf`, and an entry where that fails keeps all 10. `fromData` rebuilds the controls (`ct`, Float64 ×10 per entry),
 the barycentric maps (`aff`, Float64 ×6 per entry, the builder's expressions)
 and each leaf's first entry (`lf`). These are the run-time arrays (`s.bytes`).
-For older callers, `s.tv` (corners, 6 per leaf), `s.leaf` and `s.npc` (by
-triangle id) and `s.nok` (per entry) are built on first read.
+For the tests (golden hashes over `s.tv`), `s.tv` (corners, 6 per leaf), `s.leaf`
+and `s.npc` (by triangle id) and `s.nok` (per entry) are built on first read.
 
 `locate` walks straight across leaf edges from the seed of the point's bucket.
 Where the walk is blocked (at the hull, or the came-from edge of a sliver), it
@@ -201,6 +201,24 @@ descends the DAG from the root cell instead (`locate.js`). That fallback gives
 the exact v1 answer on shared edges, where neighbouring patches can differ in
 the last bit. `at` then evaluates the entry's patch in Bernstein form, in
 barycentrics.
+
+### Leaves and entries
+
+A renderer that walks the mesh (the band masks, `src/map/reprojection/band-mask.js`;
+the debug overlay) reads it through these, so the vertex layout stays private:
+
+```js
+s.leafCount                 // leaf indices 0 … leafCount − 1 (the order of s.id)
+s.leafCorners(i, out?, o?)  // its corners [x0, y0, x1, y1, x2, y2], counter-clockwise, into out (a new Float64Array(6))
+s.leafEntries(i)            // {first, pieces}: entries first … first + max(1, pieces) − 1; first −1: no patch
+s.entryMeasured(e)          // entry e's patch is measured, not certified
+```
+
+Entry `e`'s patch is `s.ct[10e … 10e + 10)` (Bernstein order 300 210 201 120 111
+102 030 021 012 003) in the barycentrics $(l_0, l_1, l_2)$ with
+$l_1 = $ `aff[6e] + aff[6e+1]·x + aff[6e+2]·y`, $l_2 = $ `aff[6e+3] + aff[6e+4]·x + aff[6e+5]·y`,
+$l_0 = 1 - l_1 - l_2$. A caller that must reproduce `at()` bit for bit reads these two
+arrays directly, with `at()`'s expressions.
 
 ### Continuity (verified)
 
@@ -500,7 +518,7 @@ constant on its value samples.
 | **h12 vertex gradients** (12 samples, $O(s^4)$) | bumps 5,093 evals vs 9,088 (kd 8,516); bumps-sub 1,655 | +8 to +35 % CPU; pays only where an evaluation costs more than ~30 µs |
 | **Taylor-model Hermite part** (`herm=tm`: $a_4, a_5$ from one point jet, $K_6$ by the disc model) | $K_6$ tight (×1.07–1.2), wins 7–14× more often than with interval cells; saves 0.6–4 % evals (1–12 ms) | its own CPU is 50–200 ms per trip row: total CPU rises on every row |
 | **K cache eviction during the build** (`kevict=dead`) | ≤ 1 MB of peak | changes meshes (target 3,395 → 3,392 leaves); later triangles re-query the very same boxes |
-| **kd-mesh** (`core/kd_mesh.js`, quads fanned from their centres, the repo's old certified builder) | trip target 77,720 evals / 7.0 s (min CPU) vs this builder's 36,577 / 2.9 s at the time (now 24,481 / 1.8 s); steep 339,546 vs 1,620; kd certified only part of the area by bound (bumps 38 %) and had 51 / 8 points over τ on spikeOff7 / jump | the metric-Delaunay mesh needs fewer evaluations on every trip row and certifies the whole area |
+| **kd-mesh** (`core/kd_mesh.js`, since deleted: quads fanned from their centres, the repo's old certified builder) | trip target 77,720 evals / 7.0 s (min CPU) vs this builder's 36,577 / 2.9 s at the time (now 24,481 / 1.8 s); steep 339,546 vs 1,620; kd certified only part of the area by bound (bumps 38 %) and had 51 / 8 points over τ on spikeOff7 / jump | the metric-Delaunay mesh needs fewer evaluations on every trip row and certifies the whole area |
 | **$\tau^{-1/2}$ leaf count** (if every leaf sat at τ: leaves ∝ $\sum\sqrt{q_i}$ per area) | bumps would need ≈ 1,090 leaves instead of 1,978 | unreachable by refinement (children end at $q \lesssim \rho/4$), and τ sweeps show an eval floor: 3.1× fewer leaves from τ = .003 to .1 cost only 2.3× fewer evals, the gradient stencils and the $\delta$ floor setting the rest |
 | **Residual tiers** (shape-dependent residual certificate, user's proof): as yields 2–7 after the isotropic one. $E \le \min(U,\, B + \rho(q)\,U)$, $q$ = (longest median / $W$)⁴, $W$ the longest edge, the frame from the triangle; tiers 3 (edge midpoints), 6 (+ median $1-d$), 9 (+ outer child centroids at 1/3), 12 (+ edge $\tfrac12 - d$), 15 (+ median $1 - 2d$), 18 (+ edge $\tfrac12 + d$), $d \in \{1/128 \ldots 1/8\}$, the uploaded $\rho$ table and recovery weights (exact on cubics); $B$ from the Bernstein coefficients of the reconstructed child cubics, $\delta$ per sample and the vertex-gradient errors charged; samples that become vertices reused | sound: 11,682 yield bounds against a dense sup of $\lvert f - s_T\rvert$ (quartics, exponential ridges, steep, bumps) 0 over, closest 0.94; `check()` and the audit clean. Taken freely: leaves −37 to −75 % (trip target 3,395 → 2,121, bumps 1,989 → 999, 3031 → 896) but evals +20 to +40 % and CPU +33 to +100 % on trip, 3857 and the synthetic rows | they never pay their samples: under a cost rule from the build's own counts (evaluations per vertex × inserts saved, pass rates learned per tier) they are almost never taken, and their setups alone cost trip ≈ 20 % CPU. The isotropic yield gives the 3031 / 3035 gain without a sample. Kept as `docs/residual-tiers.patch` |
 | look-ahead certificate; vertex removal (coarsening) after the build; other insertion points (centroid, longest-edge midpoint, points nearer the incentre) | look-ahead: leaves .39–.84× but evals 1.04–2.6×; coarsening: −2.5 % leaves at +25 % CPU; no insertion point helps | children are subsets of the parent, so they land at $q \approx \rho/4$ whatever the point |

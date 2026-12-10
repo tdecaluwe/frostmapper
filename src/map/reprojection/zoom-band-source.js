@@ -5,7 +5,7 @@ import {RefreshableTileSource} from './refreshable-tile-source.js?v=idle-cache-v
 // built within the stitch budgets (layers/reprojection-budget.js) and are
 // refreshable: when a source tile changes after the first reprojection, the
 // target tile is redrawn through the manager's cooperative refresh queue.
-// With a contour manager (contour-reprojection.js, configureZoomBands) the
+// With a band manager (band-reprojection.js, configureZoomBands) the
 // view projection's grid has quarter-zoom levels and each tile is assembled
 // band by band at the source zoom its distortion calls for.
 export function ZoomBandSource(Base){

@@ -18,7 +18,6 @@ const RUN_ARRAYS = ['extent', 'vxy', 'lv', 'nb', 'id', 'np', 'pv', 'seed', 'ek',
 // ek (per entry): bit 0 the entry has controls, bit 1 measured (not certified), bit 2 (data only) its corner controls
 // are stored with the others (not the vertices' values)
 const HAS = 1, NOK = 2, FULL = 4
-const orient = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
 
 export class TriangularSpline {
   /**
@@ -184,10 +183,22 @@ export class TriangularSpline {
   #byTriangle() { const id = this.id; let m = 0; for (let i = 0; i < id.length; i++) if (id[i] > m) m = id[i]
     const leaf = this._leaf = new Int32Array(m + 1).fill(-1), npc = this._npc = new Int32Array(m + 1)
     for (let i = 0; i < id.length; i++) { leaf[id[i]] = this.lf[i]; npc[id[i]] = this.np[i] } }
-  /** The leaf corners [x0, y0, x1, y1, x2, y2] of leaf index i (leaf order, as id). */
-  leafCorners(i) { const V = this.vxy, o = 3 * i; return [0, 1, 2].flatMap(e => [V[2 * this.lv[o + e]], V[2 * this.lv[o + e] + 1]]) }
-  /** Entry range of leaf index i: {first (−1: none), pieces (0: the leaf's own triangle)}. */
+
+  // Leaves and entries, for renderers that walk the mesh (README "Leaves and entries"). Leaf indices are 0 … leafCount − 1
+  // (the order of id); an entry is a leaf's own triangle or one piece of a clipped leaf, its patch's controls at
+  // ct[10e … 10e + 10) and its barycentric map at aff[6e … 6e + 6).
+  /** The number of leaves. */
+  get leafCount() { return this.id.length }
+  /** The corners of leaf index i, counter-clockwise, as [x0, y0, x1, y1, x2, y2] written into `out` at `o`. */
+  leafCorners(i, out = new Float64Array(6), o = 0) {
+    const V = this.vxy, LV = this.lv
+    for (let k = 0; k < 3; k++) { const v = 2 * LV[3 * i + k]; out[o + 2 * k] = V[v]; out[o + 2 * k + 1] = V[v + 1] }
+    return out
+  }
+  /** The entries of leaf index i, [first, first + max(1, pieces)): first −1 where it has no patch, pieces 0 where it is not clipped. */
   leafEntries(i) { return {first: this.lf[i], pieces: this.np[i]} }
+  /** Whether entry e's patch is measured (not certified). */
+  entryMeasured(e) { return (this.ek[e] & NOK) !== 0 }
 }
 
 // The entries' barycentric maps (from their corners: the same expressions as the builder's) and each leaf's first entry

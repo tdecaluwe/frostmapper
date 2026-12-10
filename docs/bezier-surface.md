@@ -1,5 +1,16 @@
 # Bézier surface
 
+> **Historical.** This note describes `BezierSurface` and its builder (`core/bezier_surface.js`,
+> `core/surface_builder.js` and the other `core/` files it cites), deleted when the certified
+> triangular spline replaced them; the code is in commit `5b41fa1`, and file paths and section
+> references below are as of that commit. The current design is in
+> [`spline/README.md`](../spline/README.md) and [distortion spline](distortion-spline.md).
+> It is kept for its mathematics (the guarantee and optimality arguments of sections 4 and 5, and
+> the measured tables), which the spline README does not repeat.
+> `docs/proofs/` `aniso/`, `aniso_k/`, `gap/`, `iso/`, `k_clip/` and `smooth/` are this note's
+> scripts and belong to the same history; `curves/`, `stencil/` and `projk/` are still cited by
+> `geo/`.
+
 `BezierSurface.fromField(field, {tolerance, resolution, metric, smoothness})` (`core/bezier_surface.js`, built
 by `core/surface_builder.js` with `field_sampler.js`, `edge_cutter.js` and `kd_mesh.js`) replaces a
 scalar field by a surface of cubic Bézier triangles. This note states what the builder guarantees,

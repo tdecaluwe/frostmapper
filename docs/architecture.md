@@ -34,7 +34,7 @@ no import map.
 ## Conventions
 
 - **One class per file.** The file is named after the class in snake_case
-  (`BezierPath` → `bezier_path.js`) and exports it by name.
+  (`TriangularSpline` → `triangular_spline.js`) and exports it by name.
 - **No stray helper functions.** A helper belongs to the class that owns its concern,
   as a static method if it needs no instance. Module-level functions that are not
   exported (private helpers) are fine.
@@ -75,23 +75,17 @@ their callers:
   (`TriangularSpline.build(distortionSplineField(field), {tolerance})`)
   on a pool worker from the `DistortionField`'s data and transfers its typed arrays;
   `spline-preparer.js` submits it and keeps the result in IndexedDB.
-- `src/map/reprojection/band-mask.js` reads a spline's arrays (vertices, controls,
-  clipped leaves) to plan each tile's band mask.
-- The coarsest tile levels are the slowest to plan (a tile there holds most of the
-  spline). `spline-job.js` plans their masks once, after the build, at the density
-  tiles of a coarser level than the view are drawn at (`√2 ×` the device pixel
-  ratio, at most 3). Each tile's spans are written as bytes (a varint width and a
-  zigzag band per span) and deflated on their own (`CompressionStream('deflate-raw')`).
-  Levels 0, 1, … are added in order while (a) all kept levels, compressed with their
-  index, take no more memory than the spline itself (`spline.bytes`) and (b) the job,
-  inflating every tile of the level as the page will, measures that to be faster
-  than planning the level was; the first level that fails either is left out, with
-  every later one. Each kept mask is checked equal to its plan once inflated. The
-  masks stay compressed: in the transfer to the page, in memory and in IndexedDB.
-  `band-planner.js` inflates a tile's mask (`inflate-raw.js`, a small synchronous
-  raw-DEFLATE decoder: plans are synchronous) when the tile matches exactly (extent,
-  size, steps). Any other tile is planned directly. Decoded masks are kept only in
-  the planner's LRU of plans, like direct plans.
+- `src/map/reprojection/band-mask.js` walks a spline's leaves through its accessors
+  (`leafCount`, `leafEntries`, `leafCorners`) and reads its run-time arrays `ct`
+  (controls) and `aff` (barycentric maps) directly, as `at()` does, to plan each
+  tile's band mask (see `spline/README.md`, "Leaves and entries").
+- `src/map/reprojection/band-reprojection.js` (`BandReprojection`) owns the
+  splines (through `zoom-level-supervisor.js`) and the band plans, and builds each
+  reprojected tile band by band (`band-tile.js`).
+- `band-planner.js` (`BandPlanner`) plans every tile directly with `bandSpans`
+  (`band-mask.js`), synchronously while the tile is built, and keeps the plans in an
+  LRU. Precomputed, deflated masks of the coarsest levels were tried and dropped
+  (see [distortion spline](distortion-spline.md), "Precomputed band masks").
 
 ## Core (`core/`)
 

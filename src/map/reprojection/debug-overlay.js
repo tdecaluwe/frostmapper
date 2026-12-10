@@ -14,16 +14,16 @@ export class SplineDebugOverlay{
   // Splines are in target coordinates: the view's.
   const spline=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
   if(!spline)return
-  const {vxy:V,lv,lf,ek}=spline,[x0,y0,x1,y1]=map.getView().calculateExtent(size)
+  const [x0,y0,x1,y1]=map.getView().calculateExtent(size),Q=new Float64Array(6)
   ctx.lineWidth=1
   for(const measured of [false,true]){
    ctx.strokeStyle=measured?'#ff8c00':'#00b6ff';ctx.beginPath()
-   for(let i=0;i<lf.length;i++){
-    // ek bit 1: a measured, uncertified patch
-    const e=lf[i];if(e<0||!!(ek[e]&2)!==measured)continue
-    const a=2*lv[3*i],b=2*lv[3*i+1],c=2*lv[3*i+2]
-    if(Math.max(V[a],V[b],V[c])<x0||Math.min(V[a],V[b],V[c])>x1||Math.max(V[a+1],V[b+1],V[c+1])<y0||Math.min(V[a+1],V[b+1],V[c+1])>y1)continue
-    for(const [k,v] of [a,b,c].entries()){const p=map.getPixelFromCoordinate([V[v],V[v+1]]);if(k)ctx.lineTo(...p);else ctx.moveTo(...p)}
+   for(let i=0;i<spline.leafCount;i++){
+    // a leaf with a patch, by its (first) entry's kind
+    const {first}=spline.leafEntries(i);if(first<0||spline.entryMeasured(first)!==measured)continue
+    spline.leafCorners(i,Q)
+    if(Math.max(Q[0],Q[2],Q[4])<x0||Math.min(Q[0],Q[2],Q[4])>x1||Math.max(Q[1],Q[3],Q[5])<y0||Math.min(Q[1],Q[3],Q[5])>y1)continue
+    for(let k=0;k<3;k++){const p=map.getPixelFromCoordinate([Q[2*k],Q[2*k+1]]);if(k)ctx.lineTo(...p);else ctx.moveTo(...p)}
     ctx.closePath()
    }
    ctx.stroke()

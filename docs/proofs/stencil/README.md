@@ -5,8 +5,9 @@ evaluations only (`DistortionField.areaScale()`). This note sets out the stencil
 
 - where each error comes from and how large it is (sections 1 and 2);
 - the fourth-order refinement the model leads to (section 3);
-- how the stencil's thresholds and DistortionSmoothness's caps follow from the model and the
-  target accuracy (sections 3 and 4);
+- how the stencil's thresholds and the K model's caps follow from the model and the
+  target accuracy (sections 3 and 4; the caps were DistortionSmoothness's, and are now `capOf`
+  and `SINGULAR` in `geo/distortion_bounds.js`);
 - which constants are free, and how sensitive the results are to them (section 5);
 - the results (section 6).
 
@@ -184,7 +185,7 @@ hMin along the shorter. At angular distance δ the bend is c ≈ h/δ, and the m
 - **Beyond it: K4·cond(δ)·(hMax/δ)⁴ + noise(δ, hMin).** The fourth-order truncation plus the
   projection's own rounding, differenced.
 
-Per singular point (`SINGULAR` in `geo/distortion_smoothness.js`):
+Per singular point (`SINGULAR` in `geo/distortion_bounds.js`, formerly `geo/distortion_smoothness.js`):
 
 - **LAEA's antipode (3035).**
   - Radially ρ = 2R·cos(δ/2), compressed by δ/2; around, the map stretches by 2/δ. So cond = 4/δ².

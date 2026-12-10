@@ -1,5 +1,13 @@
 # Provable K for DistortionField: the method and its proof
 
+> **Historical code, current mathematics.** The code described here, `geo/distortion_smoothness.js`
+> (5th-derivative K for the deleted `BezierSurface`) and its test, was deleted with it (commit
+> `5b41fa1`). Its successor is the K model `geo/distortion_bounds.js`, which bounds the 4th
+> partials the spline needs ([distortion spline](../../distortion-spline.md)) on the same
+> foundations: the closed forms of section 1, the planes' inverses of section 2 and the analytic
+> expressions of section 3 (`identities.mjs` still checks those). Sections 4 to 8 are as of that
+> commit.
+
 `docs/bezier-surface.md` 3.13 and 8 refer here. The code is `geo/distortion_smoothness.js`. It is
 wired in through `new DistortionField(target, source, {smoothness: true})`. The unit test is
 `tests/geo/distortion_smoothness_node.mjs`. `identities.mjs` checks the two analytic identities

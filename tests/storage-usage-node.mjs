@@ -7,6 +7,7 @@ test('saved data counts compressed buffers, typed-array views, blobs and UTF-8 l
  assert.equal(savedDataBytes({payload:{data:new Uint8Array(new ArrayBuffer(100),10,20)}}),20)
  assert.equal(savedDataBytes({payload:{data:new Blob(['snow'])}}),4)
  assert.equal(savedDataBytes({value:'ø'}),4)
+ assert.equal(savedDataBytes({value:{spline:{vxy:new Float64Array(8)}},bytes:64}),64) // a record that states its size
  assert.equal(savedDataBytes({value:{days:0}}),10);assert.equal(savedDataBytes({value:null}),4)
 })
 test('size labels distinguish bytes, binary units, zero and unavailable readings',()=>{

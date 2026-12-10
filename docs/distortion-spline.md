@@ -55,8 +55,8 @@ const copy2 = TriangularSpline.fromData(data, {inside: distortionSplineField(fie
   1-D fields. `K5Box` (harmonic fields only) enables the hexagonal gradient
   stencil.
 
-The K model is rebuilt from `field.serialize()` (codes and definitions); the
-adapter does not need DistortionField's `smoothness` option.
+The K model is rebuilt from `field.serialize()` (codes and definitions), so
+the adapter needs nothing from the field beyond its public API.
 
 | plane / pair | K |
 |---|---|
@@ -339,6 +339,10 @@ meshes can differ from Node's in the last bits on rows whose field calls
 `exp`/`sin` (V8 15.8's libm is correctly rounded, Node's fdlibm is within
 1.3 ulp). Both stay inside the K model's 4-ulp widening, and the browser meshes
 audit at 0 over τ, 0 over bound, 0 structural.
+
+### Precomputed band masks (tried, not adopted)
+
+Deflated per-tile precomputed masks of the coarsest levels saved main-thread planning only on the first view of a coarse level after each load (Chromium, unthrottled: 29–42 ms at the whole-world view, z2.9, DPR 1–2; ≤ 7 ms at z6), which didn't justify ~260 lines, 450–650 ms of worker time and 0.5–0.7 MB.
 
 ### Memory
 

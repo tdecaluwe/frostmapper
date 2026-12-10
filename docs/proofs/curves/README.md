@@ -1,6 +1,12 @@
 # Supplied boundary curves: proofs and assumptions
 
-`docs/bezier-surface.md` 3.14 and 5.10 refer here. The code is in `core/boundary_curves.js`,
+> **Current code.** The curves and their bend bounds are still `DistortionField.boundary()`,
+> `#edgeCurves()` and `#bends()` (`geo/distortion_field.js`; sections 3, 9 and 10). The spline
+> turns them into its domain polygon in `Domain.fromCurves` (`spline/domain.js`: chords within
+> `allow` by the Peano sagitta of section 2). Sections 4 to 7 describe how the deleted
+> `BezierSurface` builder used the curves (commit `5b41fa1`), not the spline.
+
+`docs/bezier-surface.md` 3.14 and 5.10 refer here. The code was in `core/boundary_curves.js`,
 `SurfaceBuilder.#supplyCurves()` and `#extensions()`, `EdgeCutter.#curveCut()`,
 `BezierSurface.#insideCurve()` and `DistortionField.#edgeCurves()` and `#bends()`. Three scripts
 check the numerical claims for the projection pairs that get a bound. Run them from the

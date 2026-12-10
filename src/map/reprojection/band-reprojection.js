@@ -1,13 +1,13 @@
 import {StepTileGrid} from './step-tile-grid.js'
 import './step-preload.js?v=responsive-v7'
 import {equivalent} from 'ol/proj.js'
-import {BandPlanner} from './band-planner.js?v=masks-v1'
+import {BandPlanner} from './band-planner.js?v=band-reprojection-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=masks-v1'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-reprojection-v1'
 import {BandTile} from './band-tile.js?v=responsive-v7'
 import {toSize} from 'ol/size.js'
 
-// Contour reprojection: each reprojected target tile is assembled band by
+// Band reprojection: each reprojected target tile is assembled band by
 // band in target space (band-tile.js), planned with the projection pair's
 // distortion spline in target coordinates: a band's pixels are reprojected at
 // the source zoom its distortion calls for.
@@ -31,7 +31,7 @@ function showSplineInfo(entry){
 
 // Owns the projection pairs' splines and the band plans. addSource
 // adapts a tile source (OpenLayers integration).
-export class ContourReprojection {
+export class BandReprojection {
  constructor(map,{steps=4}={}){
   this.map=map;this.sources=new Set();this.signature='none'
   this.planner=new BandPlanner()

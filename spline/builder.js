@@ -36,7 +36,6 @@ import {Noise} from './noise.js'
 import {Jump} from './jump.js'
 import {dagLocate} from './locate.js'
 
-const angDeg = (u, v, w) => { const x1 = v[0] - u[0], y1 = v[1] - u[1], x2 = w[0] - u[0], y2 = w[1] - u[1]; return Math.atan2(Math.abs(x1 * y2 - y1 * x2), x1 * x2 + y1 * y2) * 180 / Math.PI }
 // Math.hypot(a, b), bitwise V8's for two arguments (no allocation per call)
 const hypot2 = (a, b) => { const x = Math.abs(a), y = Math.abs(b); if (x === Infinity || y === Infinity) return Infinity; if (x !== x || y !== y) return NaN; const m = x > y ? x : y; if (m === 0) return 0; const p = x / m, q = y / m; return Math.sqrt(p * p + q * q) * m }
 // the longest edge of triangle P

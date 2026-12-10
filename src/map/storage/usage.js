@@ -4,6 +4,8 @@ export function savedDataBytes(entry){
  const data=entry?.payload?.data
  if(data instanceof ArrayBuffer||ArrayBuffer.isView(data))return data.byteLength
  if(typeof Blob!=='undefined'&&data instanceof Blob)return data.size
+ // A record that states its payload size (IndexedDBStore: typed arrays, e.g. distortion splines)
+ if(Number.isFinite(entry?.bytes))return entry.bytes
  const json=JSON.stringify(entry&&Object.hasOwn(entry,'value')?entry.value:entry,(_,value)=>typeof value==='bigint'?String(value):value)
  return json===undefined?0:new TextEncoder().encode(json).byteLength
 }

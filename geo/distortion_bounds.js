@@ -1224,12 +1224,6 @@ function thetaModel(P, L, zetaLimit) {
   }
 }
 
-// --------------------------------------------------------------- the bound
-/**
- * The smoothness of a DistortionField: bound(box) → K | null, or null for a
- * pair it cannot bound. `definition(code)` gives a projection's definition.
- */
-
 // --------------------------------------------------------------- the model
 /** The caps' margin: at() is to be within accuracy/CAP_MARGIN of the field outside them. */
 const CAP_MARGIN = 2

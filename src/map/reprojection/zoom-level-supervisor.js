@@ -1,4 +1,4 @@
-import {SplinePreparer} from './spline-preparer.js?v=masks-v1'
+import {SplinePreparer} from './spline-preparer.js?v=band-reprojection-v1'
 
 // Owns the projection pairs' distortion splines (one build each, then
 // 'ready') and announces each to the reprojection. It also fixes
@@ -22,7 +22,7 @@ export class ZoomLevelSupervisor {
   entry.anticipated=true
   if(entry.promise||entry.status==='ready'||entry.status==='failed')return entry.promise
   entry.status='preparing'
-  entry.promise=this.preparer.prepare(targetCode,sourceCode,coordinateProjection,this.steps).then(spline=>{
+  entry.promise=this.preparer.prepare(targetCode,sourceCode,coordinateProjection).then(spline=>{
    entry.spline=spline;entry.status='ready';this.onSplineChange(entry);return spline
   },error=>{
    entry.status='failed';entry.error=error;this.onSplineChange(entry);throw error
@@ -33,15 +33,11 @@ export class ZoomLevelSupervisor {
  getSpline(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
   return this.register(targetCode,sourceCode,coordinateProjection).spline
  }
- getStatus(targetCode,sourceCode='EPSG:3857',coordinateProjection='target'){
-  return this.register(targetCode,sourceCode,coordinateProjection).status
- }
  referenceFor(targetCode,sourceCode,targetZoom,reference){
   const entry=this.register(targetCode,sourceCode),key=String(targetZoom)
   if(!entry.translations.has(key))entry.translations.set(key,reference)
   return entry.translations.get(key)
  }
- zoomCorrectionForBand(band,steps=this.steps){return Math.round(band/steps)}
  sourceZoomForBand(targetCode,sourceCode,targetZoom,reference,band,minimum,maximum,steps=this.steps){
   const fixedReference=this.referenceFor(targetCode,sourceCode,targetZoom,reference)
   return Math.max(minimum,Math.min(maximum,Math.round(fixedReference-band/steps)))

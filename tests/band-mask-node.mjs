@@ -4,20 +4,16 @@
 // where the spline has a value is in band floor(steps·at(centre)), exactly;
 // against the distortion field itself, a pixel's band differs only where the
 // field is within the spline's tolerance of a level. A tile without any value
-// has no mask. The precomputed masks of the coarsest grid levels
-// (band-planner.js, deflated per tile) equal the direct ones exactly once
-// inflated, at ratios 1, √2, 2 and 2√2; their levels obey the rule (all kept
-// levels within the budget, each faster to inflate than to plan); a tile they
-// do not hold is planned directly; masks in an older format are ignored.
+// has no mask. BandPlanner (band-planner.js) returns the direct mask and
+// caches it.
 import assert from 'node:assert/strict'
 import {getTransform} from 'ol/proj.js'
 import {get, PROJECTION_STRINGS} from '../src/map/projections/worker-index.js'
 import {DistortionField} from '../geo/distortion_field.js'
 import {distortionSplineField} from '../geo/distortion_spline_field.js'
 import {TriangularSpline} from '../spline/index.js'
-import {createForProjection} from 'ol/tilegrid.js'
 import {bandSpans} from '../src/map/reprojection/band-mask.js'
-import {BandPlanner, precomputeMasks, MASK_FORMAT} from '../src/map/reprojection/band-planner.js'
+import {BandPlanner} from '../src/map/reprojection/band-planner.js'
 
 const STEPS = 4, TOLERANCE = .003
 
@@ -69,47 +65,16 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   // Beyond the spline's extent: no value, no mask.
   const E = spline.extent, w = E[2] - E[0]
   assert.equal(bandSpans(spline, [E[2] + w, E[1], E[2] + 2 * w, E[3]], 64, 64, STEPS), null)
-  // Precomputed masks, as the page gets them, against the direct ones.
-  const grid = createForProjection(get(target)), budget = spline.bytes
-  for (const ratio of [1, Math.SQRT2, 2, 2 * Math.SQRT2]) {
-    const pre = await precomputeMasks(spline, grid, {ratio, steps: STEPS, budget})
-    assert.equal(pre.format, MASK_FORMAT)
-    const bytes = pre.tiles.byteLength + pre.index.byteLength + pre.data.byteLength
-    assert.ok(bytes <= budget, `${target}: ${bytes} bytes of masks over the budget ${budget}`)
-    assert.equal(pre.report.length, pre.levels)
-    assert.equal(pre.report.reduce((sum, level) => sum + level.bytes, 0), bytes)
-    for (const level of pre.report) assert.ok(level.decodeMs < level.planMs, `${target}: level ${level.z} kept, slower to inflate`)
-    assert.ok(['budget', 'slower'].includes(pre.stop), `${target}: stopped (${pre.stop})`)
-    const page = spline; page.masks = structuredClone(pre, {transfer: [pre.tiles.buffer, pre.index.buffer, pre.data.buffer]})
-    const planner = new BandPlanner(), size = Math.round(256 * ratio); let tiles = 0
-    assert.ok(pre.levels >= 3, `${target}: ${pre.levels} levels precomputed at ${ratio}`)
-    for (let z = 0; z <= pre.levels; z++) {
-      const range = grid.getFullTileRange(z)
-      for (let x = range.minX; x <= range.maxX; x++) for (let y = range.minY; y <= range.maxY; y++) {
-        const extent = grid.getTileCoordExtent([z, x, y]), request = {extent, width: size, height: size, steps: STEPS}
-        // the first level not precomputed: planned directly
-        assert.deepEqual(planner.plan(page, `${z}/${x}/${y}`, request), bandSpans(spline, extent, size, size, STEPS), `${target} precomputed ${z}/${x}/${y} at ${ratio}`)
-        tiles++
-      }
-    }
-    // not held: another size, another step count
-    const extent = grid.getTileCoordExtent([1, 0, grid.getFullTileRange(1).minY])
-    assert.deepEqual(planner.plan(page, 'other size', {extent, width: size + 1, height: size + 1, steps: STEPS}), bandSpans(spline, extent, size + 1, size + 1, STEPS))
-    assert.deepEqual(planner.plan(page, 'other steps', {extent, width: size, height: size, steps: 2}), bandSpans(spline, extent, size, size, 2))
-    // masks of the older format (Uint16 rows): ignored, the tile planned directly
-    const old = {steps: STEPS, levels: 3, tiles: new Float64Array(8), rows: new Uint16Array(1)}, tile = grid.getTileCoordExtent([0, 0, grid.getFullTileRange(0).minY])
-    const kept = page.masks; page.masks = old
-    assert.deepEqual(new BandPlanner().plan(page, 'old', {extent: tile, width: size, height: size, steps: STEPS}), bandSpans(spline, tile, size, size, STEPS))
-    page.masks = kept
-    const levels = pre.report.map(l => `L${l.z} ${(l.bytes / 1024).toFixed(0)} KB plan ${(1000 * l.planMs / l.tiles).toFixed(0)} µs inflate ${(1000 * l.decodeMs / l.tiles).toFixed(0)} µs`).join('; ')
-    console.log(`${target}: ${tiles} precomputed masks at ratio ${ratio.toFixed(3)} exact (${pre.levels} levels, ${bytes} bytes, spline ${budget}, stopped: ${pre.stop}; ${levels})`)
-  }
+  // BandPlanner: the direct mask, the same array again from its cache.
+  const planner = new BandPlanner(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2]
+  const planned = planner.plan(spline, 'tile', {extent: tile, width: 200, height: 200, steps: STEPS})
+  assert.deepEqual(planned, bandSpans(spline, tile, 200, 200, STEPS))
+  assert.equal(planner.plan(spline, 'tile', {extent: tile, width: 200, height: 200, steps: STEPS}), planned)
   console.log(`${target}: ${masks} masks, ${valued} valued pixels exact; ${differing} of ${compared} differ from the field's bands, all within ${worst.toFixed(4)} of a level`)
 }
 
-// SplinePreparer (spline-preparer.js): a cached record whose masks are in the
-// older format (Uint16 rows) is rebuilt, not read; a record in this format is
-// used as it is.
+// SplinePreparer (spline-preparer.js): a cached record of this field is
+// read as it is; one of another field is rebuilt.
 {
   const {SplinePreparer} = await import('../src/map/reprojection/spline-preparer.js')
   const {get: olGet, getTransform: olTransform} = await import('ol/proj.js')
@@ -118,16 +83,14 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   const fieldData = new DistortionField(olGet(target), olGet(source), {coordinate: 'target', transforms: olTransform, definitions: strings}).toData()
   const built = TriangularSpline.build(distortionSplineField(DistortionField.fromData(fieldData, {projection: get, transforms: getTransform, definitions: PROJECTION_STRINGS})), {tolerance: TOLERANCE})
   let submitted = 0
-  const pool = {submit: ({payload}) => { submitted++; return {promise: (async () => ({spline: built.toData(), masks: await precomputeMasks(built, createForProjection(get(target)), {...payload.masks, budget: built.bytes})}))()} }}
+  const pool = {submit: () => { submitted++; return {promise: Promise.resolve({spline: built.toData()})} }}
   const store = record => ({records: [], async get() { return record }, touch() {}, async put(key, value) { this.records.push(value) }})
-  const old = store({value: {field: fieldData, spline: built.toData(), masks: {steps: STEPS, levels: 3, tiles: new Float64Array(8), rows: new Uint16Array(1)}}})
-  const rebuilt = await new SplinePreparer({pool, store: old}).prepare(target, source)
-  assert.equal(submitted, 1, 'an old-format record is rebuilt')
-  assert.equal(rebuilt.masks.format, MASK_FORMAT)
-  assert.equal(old.records.length, 1)
-  const current = store(old.records[0])
-  const read = await new SplinePreparer({pool, store: current}).prepare(target, source)
-  assert.equal(submitted, 1, 'a record in this format is read')
-  assert.equal(read.masks.levels, rebuilt.masks.levels)
-  console.log(`SplinePreparer: an old-format cached record rebuilt (${rebuilt.masks.levels} levels), a current one read`)
+  const other = store({value: {field: {...fieldData, sourceDefinition: 'another'}, spline: built.toData()}})
+  const rebuilt = await new SplinePreparer({pool, store: other}).prepare(target, source)
+  assert.equal(submitted, 1, 'a record of another field is rebuilt')
+  assert.equal(other.records.length, 1)
+  const read = await new SplinePreparer({pool, store: store(other.records[0])}).prepare(target, source)
+  assert.equal(submitted, 1, 'a record of this field is read')
+  assert.equal(read.at([0, 0]), rebuilt.at([0, 0]))
+  console.log('SplinePreparer: a record of another field rebuilt, one of this field read')
 }

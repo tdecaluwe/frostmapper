@@ -1,5 +1,10 @@
 # Bézier surface: certified worst-case constants
 
+> **Historical.** The margins certified here belong to the deleted `core/surface_builder.js`
+> (commit `5b41fa1`); nothing in the current code uses them. Kept as the companion of
+> [bezier-surface.md](bezier-surface.md), whose sections 4 and 5 cite it. The current spline's
+> own constants (Hermite tables, margins) are derived in [`spline/README.md`](../spline/README.md).
+
 The margins of `core/surface_builder.js` (PRED_MARGIN, SPOKE_MARGIN, VERTEX_MARGIN,
 SPLIT_LOOK_MARGIN, the plain-parent gauge, rule E's drop gate, the clipped-leaf bound, its
 sliver samples and its noise term) are certified here by linear programming. Code comments cite
