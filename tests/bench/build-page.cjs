@@ -47,7 +47,7 @@ for(const rel of ['src','spline','geo','core'].flatMap(dir=>list(rev,dir)).filte
  write(rel,body)
 }
 for(const rel of list(rev,'data').filter(f=>/^data\/([a-z]{2}|(arctic|antarctica)\/mask)\.geojson$/.test(f)))write(rel,read(rev,rel))
-for(const name of ['driver.js','tiles.js','tile-worker.js'])write(`bench/${name}`,fs.readFileSync(path.join(__dirname,name)))
+for(const name of ['driver.js','tiles.js','tile-worker.js','tile-check.js'])write(`bench/${name}`,fs.readFileSync(path.join(__dirname,name)))
 const html=read(rev,'index.html'),body=html.slice(html.indexOf('<body>')+6,html.lastIndexOf('</body>')).replace(/<script[\s\S]*?<\/script>/g,'')
 const css=fs.readFileSync(path.join(NODE,'ol/ol.css'),'utf8')+'\n'+read(rev,'src/styles/main.css')
 write('index.html',`${framed?'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">':''}<title>${title}</title>

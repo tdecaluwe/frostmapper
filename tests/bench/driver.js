@@ -92,12 +92,13 @@ export async function start(frost){
 async function installProbe({map,contourReprojection:manager,load},cfg){
  const names=performance.getEntriesByType('resource').map(e=>e.name),find=re=>names.find(n=>re.test(n))
  const [{default:ReprojTile},{default:Triangulation},{default:ImageTile},{default:TileState},{unByKey}]=await Promise.all(['ol/reproj/Tile.js','ol/reproj/Triangulation.js','ol/ImageTile.js','ol/TileState.js','ol/Observable.js'].map(load))
+ const {transform}=await load('ol/proj.js'),{checkBandTile}=await import('./tile-check.js')
  const bandURL=find(/reprojection\/band-tile\.js/),refreshURL=find(/reprojection\/refreshable-reproj-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
  const [bandModule,refreshModule,{CanonicalZoom}]=await Promise.all([bandURL?load(bandURL):{},refreshURL?load(refreshURL):{},load(zoomURL||'/src/map/projections/canonical-zoom.js')])
  // Progressive tiles on or off for this run (refreshable-reproj-tile.js).
  if(refreshModule.progressiveTiles)refreshModule.progressiveTiles.enabled=cfg.progressive!==false
  const progress=refreshModule.progressStats??{early:0}
- const zero=()=>({reprojZ:{},imagesByZ:{},bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0})
+ const zero=()=>({reprojZ:{},imagesByZ:{},bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0,sourceUses:0,offScreen:0,offTile:0,offBand:0,needed:0,layersChecked:0,layersOffScreen:0})
  // Diagnostics of the final frame: which cells of a 32-wide grid are not
  // covered ('#' covered, '.' empty; rows joined by '/'), and (shots=1) a small
  // JPEG of the map.
@@ -122,6 +123,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
   const update=BandTile.prototype.update
   BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING){const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1}if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
+  {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
   time(BandTile.prototype,'composite','composite','compositeMs')
  }
  let depth=0;const addQuad=Triangulation.prototype.addQuad_
@@ -204,7 +206,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const sharp=P.loaded.filter(([t,tile])=>{const e=tile.extent;if(t<end||!e||e[0]>viewExtent[2]||e[2]<viewExtent[0]||e[1]>viewExtent[3]||e[3]<viewExtent[1])return false;const ratio=(e[2]-e[0])/256/resolution;return ratio>0.6&&ratio<1.7}).map(([t])=>t)
   return {...diagnostics(),phase:name,settled,gestureMs:Math.round(end-start),coveredMs:Math.round(coveredAt-end),completeMs:Math.round(completeAt-end),sharpMs:P.loaded.length?(sharp.length?Math.round(Math.max(...sharp)-end):0):null,finalCoverage:+finalCoverage.toFixed(3),minCoverageDuringGesture:during.length?+Math.min(...during).toFixed(3):null,
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
-   work:{reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
+   work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
     imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),
     warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
