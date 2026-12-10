@@ -19,4 +19,4 @@ jobs:
             if [ "$tree" = /tmp/base-tree ]; then name=base; fi
             g++ -std=gnu++20 -fpermissive -O2 -DTINY_DEV -DTINY_STATS -DTINY_CPP_TUNING -I "$d/src" "$d/gen/tiny_cli.c" "$d/src/av1.c" "$d/src/tavif.c" -lm -o "/tmp/$name"
           done
-          /usr/bin/python3 tools/avif-encoder/bench/alpha_endpoint_bench.py /tmp/base /tmp/proto
+          /usr/bin/python3 tools/avif-encoder/bench/alpha_speed_bench.py /tmp/base /tmp/proto
