@@ -1,6 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
+import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v5'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -107,7 +108,7 @@ function trimTextures(s,keep){
  for(const image of s.textures.keys()){if(s.textureBytes<=TEXTURE_BUDGET)break;if(!keep.has(image))dropTexture(s,image)}
 }
 /** Forgets an image's texture (its pixels changed: a source tile refreshed). */
-export function forgetImage(image){if(state&&image)dropTexture(state,image)}
+export function forgetImage(image){if(state&&image)dropTexture(state,image);gpu?.forget(image)}
 
 /**
  * OpenLayers' render() arguments (ol/reproj.js, 10.6.1); the tile as an
@@ -201,10 +202,12 @@ let busy=false
 const FENCE_LIMIT_MS=250
 let fencesWork=true
 export const warpState=()=>({busy,waiting:queue.length})
-warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
+warpStats.gpu=0;warpStats.gpuError='';warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
- if(!warpQueue.enabled||!fencesWork)return null
- const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null
+ if(!warpQueue.enabled)return null
+ startGpu()
+ if(!gpu&&!fencesWork)return null
+ if(!gpu){const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null}
  return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
 }
 const settle=(entry,canvas)=>{
@@ -212,11 +215,28 @@ const settle=(entry,canvas)=>{
  if(!canvas)warpStats.reasons[reason||'other']=(warpStats.reasons[reason||'other']??0)+1
  entry.resolve(canvas)
 }
+// WebGPU, when there is any: its GPU wait is a promise, so the manager needs no fence. Tiles
+// asked for before it is ready use WebGL; if it fails, WebGL again.
+let gpu=null,gpuStarted=false
+function startGpu(){
+ if(gpuStarted)return;gpuStarted=true
+ if(FORCE_CANVAS||new URL(globalThis.location?.href??'http://localhost/').searchParams.get('gpu')==='0')return
+ createGpuWarp().then(g=>{gpu=g},error=>{warpStats.gpuError=String(error?.message??error)})
+}
 function pump(){
  while(!busy&&queue.length){
   let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
+  if(gpu){
+   busy=true;const since=performance.now(),g=gpu
+   g.warp(...entry.args).then(bitmap=>{
+    busy=false;warpStats.ms.wait+=performance.now()-since;reason=g.reason
+    if(bitmap)warpStats.gpu++
+    settle(entry,bitmap);pump()
+   },error=>{busy=false;gpu=null;warpStats.gpuError=String(error?.message??error);queue.unshift(entry);pump()})
+   return
+  }
   reason='';const drawn=warp(fencesWork,...entry.args)
   if(!drawn||!drawn.fence){settle(entry,drawn);continue}
   busy=true;let polls=0
