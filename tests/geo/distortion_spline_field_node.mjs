@@ -59,7 +59,7 @@ function audit(name, s, f, E, n = 5000) {
   for (let i = 0; i < 5000; i++) { const p = [E[0] + random() * (E[2] - E[0]), E[1] + random() * (E[3] - E[1])]; assert.equal(copy.at(p), s.at(p)) }
   audit('trip source', s, p => F.at(p), E)
 }
-for (const [code, clip, golden] of [['EPSG:3031', 'domain', {hash: 893630779, evaluations: 18719, leaves: 3692}], ['EPSG:3035', null, {hash: -1302744127, evaluations: 2288, leaves: 461}]]) {
+for (const [code, clip, golden] of [['EPSG:3031', 'domain', {hash: -1686038527, evaluations: 9971, leaves: 1882}], ['EPSG:3035', null, {hash: 880810290, evaluations: 1269, leaves: 239}]]) {
   const F = field(code), f = distortionSplineField(F)
   assert.equal(typeof f.K4Box, 'function', `${code}: a K model`)
   const s = TriangularSpline.build(f, {tolerance: .003, certificates: true})

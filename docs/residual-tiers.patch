@@ -1,0 +1,593 @@
+The residual tiers (spline/README.md, "Results tried and dropped"): the certificate's yields 2-7, with
+spline/residual.js, residual_stencils.js (the uploaded stencils and rho table) and shape_remainder.js.
+Against spline/builder.js before the certificate generator (yield 0 and the isotropic yield) was added;
+not adopted. Apply to that version with `git apply`.
+
+--- a/spline/builder.js
++++ b/spline/builder.js
+@@ -35,6 +35,7 @@
+ import {Noise} from './noise.js'
+ import {Jump} from './jump.js'
+ import {dagLocate} from './locate.js'
++import {Residual, TIERS} from './residual.js'
+ 
+ const angDeg = (u, v, w) => { const x1 = v[0] - u[0], y1 = v[1] - u[1], x2 = w[0] - u[0], y2 = w[1] - u[1]; return Math.atan2(Math.abs(x1 * y2 - y1 * x2), x1 * x2 + y1 * y2) * 180 / Math.PI }
+ // Math.hypot(a, b), bitwise V8's for two arguments (no allocation per call)
+@@ -42,6 +43,7 @@
+ // the longest edge of triangle P
+ const maxEdge = P => Math.max(hypot2(P[0][0] - P[1][0], P[0][1] - P[1][1]), hypot2(P[1][0] - P[2][0], P[1][1] - P[2][1]), hypot2(P[2][0] - P[0][0], P[2][1] - P[0][1]))
+ const orient = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
++const KD_BIN = [1, 4, 6, 4, 1], KD_MJ = [0, 1, 2, 3, 4].map(j => (j === 0 || j === 4) ? 1 : ((4 - j) / 4) ** ((4 - j) / 2) * (j / 4) ** (j / 2))
+ 
+ /**
+  * field: the hooks the builder reads
+@@ -90,6 +92,11 @@
+     this.noise = new Noise(this); this.jump = new Jump(this)
+     this.noUp = false
+     this.checking = false; this.checkNew = 0 // check() in progress; uncached samples it asked for (refused)
++    // the certificate's yields (certify): a cap on how many are taken (a test hook: 1 = the a-priori bound only); per
++    // triangle under check() the number its stored record took; the residual estimator (made on first use) and the
++    // evaluations it spent
++    this.maxYields = o.maxYields ?? Infinity; this.capOf = null; this.res = undefined; this.rEvals = 0
++    this.ystats = {reach: [], pass: []}; this.rlearn = new Map()
+   }
+   key(a, b) { return a < b ? a * 4194304 + b : b * 4194304 + a }
+   addV(x, y, val) { return this.node(x, y, val !== undefined ? val : this.outV && this.outV(x, y) ? null : this.sample(x, y), false) }
+@@ -319,6 +326,22 @@
+     let r = this.bcache.get(t)
+     if (r && r.prov && !this.deferC) { r = this.confirm(t, r); if (r) return r; this.bcache.delete(t) } // deferred centre: confirmed now
+     if (r) return r
++    // the certificate generator, pulled until a yield is within τ, the cap is reached, or the rule (resNext) says
++    // splitting is cheaper than the next yield; the least bound is kept (each yield's bound is sound)
++    const cap = this.checking ? this.capOf?.get(t) ?? 1 : this.maxYields
++    let best = null, y = 0; const tr = []
++    for (const q of this.certify(t)) { y++; if (!best || q.bound < best.bound || q.bound === best.bound && !best.deps) best = q
++      if (best.bound <= this.tau || y >= cap || !best.open || !this.resNext(t, best, y, tr)) break }
++    if (best.open) best.open = false
++    // what the tiers tried for t cost and gave: from each tier reached, the evaluations to the end and whether t passed
++    for (const [L, e] of tr) { L.r++; L.c += this.evals - e; if (best.bound <= this.tau) L.e++ }
++    if (!this.checking && y > 1) { const k = y - 1; if (best.bound <= this.tau) this.ystats.pass[k] = (this.ystats.pass[k] ?? 0) + 1 }
++    if (y > 1) { best.y = y; this.bcache.set(t, best) }
++    return best
++  }
++  // yield 0 of the certificate: the a-priori bound record (split certificate, delta certificate, pieces, measured rule)
++  bound0(t) {
++    let r
+     this.stats.bounds++
+     const vs = this.T[t].v, P = vs.map(v => [this.X[v], this.Y[v]])
+     if (this.outT && vs.every(v => !this.has(v)) && this.outT(P)) { r = {bound: 0, out: true}; this.bcache.set(t, r); return r }
+@@ -335,7 +358,7 @@
+     let nodes = null, ctl = null
+     const prep = () => { if (ctl) return; const d = this.dense(t, P, vs, gv, this.centre(t)); nodes = d.nodes; ctl = d.B }
+     // split certificate: Hermite part (exact data, per-triangle O(1)) + fit part (stored per-vertex E_v)
+-    const splitB = this.splitBound(t, P, vs)
++    this.sbH = null; const splitB = this.splitBound(t, P, vs), h0 = this.sbH
+     // deferred centre: the lower bound is within τ, the centroid not sampled yet: provisionally passing, so the final pass
+     // re-takes it with the centroid sampled (a triangle replaced before then never samples it)
+     if (this.sbProv) { r = {bound: splitB, prov: true, ...this.sbProvRec, g: vs.map(v => this.grad(v))}; this.bcache.set(t, r); return r }
+@@ -362,7 +385,7 @@
+           if (n) return this.bound(t) } } }
+     // a finite split bound above τ: refined on it; none (null or ∞): bound ∞, K-null when K was unknown somewhere in the
+     // split certificate (the measured rule below then measures it)
+-    if (splitB !== null && Number.isFinite(splitB)) { r = {bound: splitB}; this.bcache.set(t, r); return r }
++    if (splitB !== null && Number.isFinite(splitB)) { r = {bound: splitB, open: true, h0}; this.bcache.set(t, r); return r } // open: later yields may lower it
+     if (lazyC && !this.centre(t).ids) { r = {bound: Infinity}; this.bcache.set(t, r); return r }
+     r = {bound: Infinity, knull: !!this.sbKnull}
+     if (r.knull) { const jr = this.jump.leaf(t, P, vs); if (jr) { jr.deps = [...vs.map(v => this.grad(v)), this.centre(t)]; this.bcache.set(t, jr); return jr } } // a jump across t: its pieces
+@@ -416,6 +439,106 @@
+     this.bcache.set(t, r)
+     return r
+   }
++  // K_dir over the points' box: a bound on every directional 4th derivative. From the axis partials K_j:
++  // D_e⁴f = Σ C(4,j) e_x^(4−j) e_y^j ∂_j f, so K_dir ≤ Σ_j C(4,j)·K_j·max_θ |cos|^(4−j)|sin|^j and ≤ 4·max_j K_j
++  // ((|cos| + |sin|)⁴ ≤ 4); kIso: K itself. t (optional): the K its yield-0 certificate used (kIso), over a box ⊇ t's.
++  kDir(pts, t = -1) {
++    if (this.kIso && t >= 0) { const u = this.kbOf(t); if (u >= 0) return this.kbK[t] }
++    const K = this.kFrame(0, pts); if (!K) return null; if (this.kIso) return K[0]
++    let a = 0, m = 0; for (let j = 0; j < 5; j++) { a += KD_BIN[j] * K[j] * KD_MJ[j]; m = Math.max(m, K[j]) }
++    return Math.min(a * (1 + 2 ** -40), 4 * m) }
++  // The certificate of t as a generator, one bound record per yield (each sound; the caller keeps the least):
++  //   0  the a-priori bound (bound0: split certificate, delta certificate, pieces, measured rule), unchanged;
++  //   1  (K not isotropic) the split certificate with the isotropic Hermite rule C_H(A)·1.05·K_dir·L⁴ where it is less
++  //      than yield 0's Hermite part: no sample;
++  //   2… the residual tiers 3, 6, 9, 12, 15, 18 (residual.js), each adding three samples (the first also t's centroid,
++  //      where it is not sampled yet).
++  // Only a finite failing split bound (open) goes on. Before each later yield, ynext says what it is (resNext reads it).
++  // A later yield's pass leaves the delta certificate's record (T[t].cert) as it was: yield 0 then reads the same state
++  // in check() as in the build.
++  *certify(t) {
++    this.ynext = null
++    const r0 = this.bound0(t)
++    if (!r0.open) { yield r0; return }
++    const vs = this.T[t].v, P = vs.map(v => [this.X[v], this.Y[v]]), grads = () => vs.map(v => this.grad(v))
++    let cur = r0
++    if (!this.kIso && r0.h0 != null && !this.jump.near(t, P)) {
++      this.ynext = {iso: true}; yield r0
++      const Kd = this.kDir(P), [L2, A] = SC.longestEdgeAngles(P), h = Kd === null ? Infinity : SC.hermIso(A) * SC.HERM_MARGIN * Kd * L2 * L2 * (1 + 2 ** -40)
++      if (h < r0.h0) { const b = this.splitBound(t, P, vs, h)
++        if (this.sbProv) cur = {bound: b, prov: true, ...this.sbProvRec, g: grads()}
++        else if (b !== null && b <= this.tau) cur = {bound: b, splitCert: true, deps: [...grads(), this.centre(t)]}
++        else if (b !== null && Number.isFinite(b)) cur = {bound: b, open: true, h0: h} }
++      if (!cur.open) { this.ynext = null; yield cur; return } }
++    // the residual tiers: not where the noise module raised δ (a new sample's error is known only at the vertices), on a
++    // piece, or next to a jump. Their setup (corner gradients, U, the spacing, the child-form floor: no sample) is made
++    // only when the rule asks for it (ynext.setup)
++    if (this.noise.active || this.T[t].piece) { this.ynext = null; yield cur; return }
++    let R = null, gen = null
++    const setup = () => { if (gen) return R; if (this.jump.near(t, P)) return null
++      R = this.res ??= new Residual(this.resCtx()); this.resVs = vs; this.resT = t; gen = R.rounds(P, null, Infinity)
++      return gen.next().done ? null : R }
++    this.ynext = {cost: this.ccache.has(t) ? 3 : 4, setup, rest: TIERS, lower: 0, rnd: 0}
++    yield cur
++    if (!gen || !R) return
++    // the patch: its controls need the centroid (sampled now if it was not)
++    const c = this.centre(t); if (!c.ids) return
++    const sc = this.surfCtl(t); if (!sc) return
++    let bm = 0; for (const x of sc.b) bm = Math.max(bm, Math.abs(x)); const g = sc.n * 2 ** -53 / (1 - sc.n * 2 ** -53)
++    const rnd = 2 * g * (sc.wsum + Math.abs(sc.fref)) + 16 * 2 ** -52 * (Math.abs(sc.fref) + bm) + this.noise.point(vs)
++    R.b = sc.b
++    for (let k = 0; k < TIERS.length; k++) {
++      this.resVs = vs; this.resT = t; const e0 = this.evals
++      const it = gen.next(); this.rEvals += this.evals - e0
++      if (it.done) return
++      const b = (R.bound + rnd) * (1 + 2 ** -40), last = k === TIERS.length - 1
++      cur = {bound: b, resid: R.tier, deps: [...grads(), this.centre(t)], open: !last}
++      this.ynext = last ? null : {cost: 3, setup, rest: TIERS.slice(k + 1), lower: R.lower, B: R.shapeB, rnd}
++      yield cur }
++  }
++  // The rule between yields: go on only where the next yields can still pass and their samples cost less than
++  // splitting t is expected to. The isotropic yield (no sample) is always taken. For the residual tiers:
++  //   possible: some remaining tier's floor ≤ τ. A tier's bound is ≥ the samples' lower bound on |f − s| plus its
++  //     shape form's ρ(q)·U, or (child form) ≥ max(lower, floorNext): both known before the tier's samples;
++  //   cost: the samples up to the first such tier, against the samples a split costs: the evaluations per mesh vertex so
++  //     far (the estimator's excluded) times the inserts that bring t within τ (order 4: the leaf count grows as
++  //     √(bound/τ), two leaves per insert: max(1, √(bound/τ)/2)).
++  resNext(t, best, y, tr) {
++    const n = this.ynext; if (!n) return false
++    if (this.checking) { n.setup?.(); return true }
++    this.ystats.reach[y] = (this.ystats.reach[y] ?? 0) + 1
++    if (n.iso) return true
++    // the split's cost in evaluations: the evaluations per mesh vertex so far (the estimator's excluded) times the
++    // inserts it saves: order 4, t's area needs √(bound/τ) leaves, an insert adds two, so (√(bound/τ) − 1)/2 inserts.
++    // The tiers' expected cost: what a try from this tier has cost so far over the chance it passed (both counted in
++    // this build, from a uniform prior, per tier and per octave of bound/τ)
++    const split = (this.evals - this.rEvals) / (this.stats.inserts + (this.n0 + 1) ** 2) * (Math.sqrt(best.bound / this.tau) - 1) / 2
++    const lk = TIERS.indexOf(n.rest[0]) * 64 + Math.max(0, Math.min(63, Math.ceil(Math.log2(best.bound / this.tau))))
++    let L = this.rlearn.get(lk); if (!L) this.rlearn.set(lk, L = {r: 0, e: 0, c: 0})
++    const P = (L.e + 1) / (L.r + 2), worth = c => (L.c + c) / (L.r + 1) <= P * split
++    if (!worth(n.cost)) return false
++    const e0 = this.evals, R = n.setup(); if (!R) return false
++    tr.push([L, e0])
++    const U = R.U, lower = n.lower, rnd = n.rnd, fc = R.floorNext
++    let cost = 0
++    for (const tt of n.rest) { cost += tt === n.rest[0] ? n.cost : 3
++      const fl = Math.min(U === null ? Infinity : lower + R.rho(tt) * U, Math.max(lower, fc)) + rnd
++      if (fl > this.tau) continue
++      if (n.B === undefined || U !== null && Math.max(lower, n.B) + R.rho(tt) * U + rnd <= this.tau) return worth(cost) }
++    return false
++  }
++  // the residual estimator's view of the builder (resVs: the corners of the triangle it is certifying)
++  resCtx() { const B = this
++    return {sample: (x, y) => B.outV && B.outV(x, y) ? null : B.sample(x, y), evals: () => B.evals, get delta() { return B.dOf(B.resVs) },
++      Kdir: pts => B.kDir(pts, B.resT), // (T's K: the estimator asks for no other)
++      cornerGrad: i => { const v = B.resVs[i], g = B.grad(v); if (!g.ids || g.vw) return null; const e = B.gradErr(v); if (!e || !(e[0] < Infinity && e[1] < Infinity)) return null
++        const gv = B.gradValue(v); return gv ? {g: gv, E: [e[0], e[1]]} : null },
++      // a child's Hermite part: the isotropic rule (kIso: K itself; else K_dir) and, with frame K, the frame bound
++      hermPart: Z => { const Kd = B.kDir(Z); let h = Kd === null ? Infinity : B.isoRule(Z, Kd)
++        if (!B.kIso) { const hf = SC.hermFrame(Z, phi => B.kFrame(phi, Z)); if (hf !== null && hf < h) h = hf }
++        return h === Infinity ? null : h },
++      hermIsoK: (Z, K) => B.isoRule(Z, K)} }
++  isoRule(Z, K) { const [L2, A] = SC.longestEdgeAngles(Z); return SC.hermIso(A) * SC.HERM_MARGIN * K * L2 * L2 * (1 + 2 ** -40) }
+   // edge-only order-4 length: max over the segment's frame rectangle of D⁴ along e (least over candidate frames)
+   measure(a, b) {
+     const k = this.key(a, b); let m = this.mcache.get(k); if (m !== undefined) return m
+@@ -867,7 +990,7 @@
+     const sups = SC.partSupsHull(vs.map(v => [this.X[v], this.Y[v]]), this.supA ??= SC.partSupsHull(vs.map(v => [this.X[v], this.Y[v]]))) // scratch
+     const b = (r.H + (SC.fitPart(sups, r.E, Ec, this.dOf(vs)) + this.noise.point(vs)) + 2 * g * (sc.wsum + Math.abs(sc.fref)) + 16 * 2 ** -52 * (Math.abs(sc.fref) + bm)) * (1 + 2 ** -40)
+     if (!(b <= this.tau)) return null
+-    const rec = {bound: b, splitCert: true, deps: [...r.g, c]}; this.T[t].cert = {b: sc.b, bound: b}
++    const rec = {bound: b, splitCert: true, deps: [...r.g, c]}; if (r.y) rec.y = r.y; else this.T[t].cert = {b: sc.b, bound: b}
+     this.bcache.set(t, rec); return rec }
+   // the centroid may wait (lazy centre): not sampled yet and inside the domain
+   lazyCentre(t) { if (this.ccache.has(t)) return false
+@@ -875,7 +998,7 @@
+     return !(this.outV && this.outV(x, y)) }
+   // The split certificate of t: H + F + rounding (certificate.js), or null (K or a functional unknown: sbKnull), or a
+   // lower bound that already fails (lazy centre), or a provisional pass (deferred centre: sbProv).
+-  splitBound(t, P, vs) {
++  splitBound(t, P, vs, Hgiven = null) {
+     this.sbKnull = false; this.sbProv = false
+     const E0 = this.gradErr(vs[0]), E1 = this.gradErr(vs[1]), E2 = this.gradErr(vs[2]); if (E0 === null || E1 === null || E2 === null) return null; const E = [E0, E1, E2]
+     if (E.some(e => !(e[0] < Infinity && e[1] < Infinity)) && this.jump.near(t, P)) { this.sbKnull = true; return null } // a gradient with no error bound next to a jump: the measured rule, not refinement
+@@ -891,8 +1014,8 @@
+     else { Ec = this.centreErr(t); if (Ec === null) { this.sbKnull = true; return null } c = this.centre(t) }
+     const sups = SC.partSupsHull(P, this.supB ??= SC.partSupsHull(P)) // a function of the corners: computed per call into a scratch table
+     const lowFit = () => SC.fitPart(sups, E, this.delta, this.dOf(vs)) + this.noise.point(vs)
+-    let H = Infinity
+-    if (this.kIso && this.f.K4s && !this.f.K4) { // a rotation-invariant scalar K: the isotropic rule, C_H(A)·K·L⁴
++    let H = Hgiven ?? Infinity
++    if (Hgiven === null && this.kIso && this.f.K4s && !this.f.K4) { // a rotation-invariant scalar K: the isotropic rule, C_H(A)·K·L⁴
+       const [L2, A] = SC.longestEdgeAngles(P), CT = SC.hermIso(A)
+       // need (a hint only; the bound below uses whatever K comes back): the K at which this bound reaches τ, the fit part
+       // taken now (the rounding terms are left out, hence the 2⁻¹⁰ short)
+@@ -916,10 +1039,11 @@
+       if (K) { const h = CT * SC.HERM_MARGIN * K[0] * L2 * L2 * (1 + 2 ** -40); if (h < H) H = h }
+     }
+     // a frame-K field: the Hermite part in the longest-edge frame (closed form, max-K table, envelope: the least)
+-    if (this.f.K4) { const h = SC.hermFrame(P, phi => this.kFrame(phi, P)); if (h !== null && h < H) H = h }
++    if (Hgiven === null && this.f.K4) { const h = SC.hermFrame(P, phi => this.kFrame(phi, P)); if (h !== null && h < H) H = h }
+     // no bound yet (K unknown in that frame): the frames' Hermite part, each frame stopping once a part reaches the H in hand
+     if (H === Infinity) for (const phi of [...this.frames(vs), ...[0, 1, 2].map(i => { const p = P[i], q = P[(i + 1) % 3]; return Math.atan2(q[0] - p[0], -(q[1] - p[1])) })]) { const K = this.kFrame(phi, P); if (!K) continue; const h = SC.hermite(P, [c.x, c.y], sups, phi, K, H); if (h < H) H = h }
+     if (H === Infinity || dead) { this.sbKnull = true; return null }
++    this.sbH = H // (the Hermite part taken: the isotropic yield starts from it)
+     if (lazy) { const lb = (H + lowFit()) * (1 + 2 ** -40); if (lb > this.tau) return lb
+       if (defer) { this.sbProv = true; this.sbProvRec = {H, E}; return lb } // deferred: confirmed in the final pass
+       if (!unlazy()) { this.sbKnull = true; return null } }
+@@ -994,7 +1118,7 @@
+     const bands = []; for (const [t, bd] of this.jump.bands) if (!T[t].kids && this.bcache.get(t)?.jump) bands.push([t, bd])
+     const band = {leaf: Int32Array.from(bands.map(b => b[0])), q: Float64Array.from(bands.flatMap(([, bd]) => bd.Q.flat())), w: Float64Array.from(bands.map(b => b[1].w)), or: Int8Array.from(bands.map(b => b[1].or)), box: Float64Array.from(bands.flatMap(b => b[1].box))}
+     let maxDepth = 0, sd = 0; for (const t of L) { maxDepth = Math.max(maxDepth, T[t].depth); sd += T[t].depth }
+-    const stats = {leaves: NL, entries: ENT.length, unresolved: this.unres.size, evaluations: this.evals, maxDepth, meanDepth: sd / NL, maxBound: bmax, measuredLeaves: nokN, measuredArea: nokArea}
++    const stats = {leaves: NL, entries: ENT.length, unresolved: this.unres.size, evaluations: this.evals, maxDepth, meanDepth: sd / NL, maxBound: bmax, measuredLeaves: nokN, measuredArea: nokArea, yields: this.ystats, estimatorEvals: this.rEvals, tierTries: Object.fromEntries(this.rlearn)}
+     return {tolerance: this.tau, extent: E64, n0: this.n0, vxy: V, lv, nb, id, np, pv: Int32Array.from(pvs), ct, ek, seed, ks, kl, dv, roots, band, stats}
+   }
+   /**
+@@ -1003,7 +1127,7 @@
+    */
+   certificates() {
+     const T = this.T, X = this.X, Y = this.Y, Pof = u => T[u].v.map(v => [X[v], Y[v]])
+-    const kindOf = r => r.out ? 'out' : r.pieces ? 'piece' : r.nok ? 'no-K' : r.splitCert ? 'splitCert' : r.delta ? 'delta' : 'other'
++    const kindOf = r => r.out ? 'out' : r.pieces ? 'piece' : r.nok ? 'no-K' : r.splitCert ? 'splitCert' : r.resid ? 'residual' : r.delta ? 'delta' : 'other'
+     return this.leaves().map(t => { const r = this.bcache.get(t)
+       if (this.unres.has(t) || !r) return {id: t, P: Pof(t), bound: r ? r.bound : null, kind: 'unresolved'}
+       const e = {id: t, P: Pof(t), bound: r.bound, kind: kindOf(r)}
+@@ -1025,6 +1149,7 @@
+         if (!old || this.T[t].kids) { failures.push({id: t, kind: e.kind, P: e.P, stored: e.bound, fresh: null, error: 'no record'}); continue }
+         const ps = old.pieces ?? [], oldP = ps.map(p => this.bcache.get(p))
+         this.bcache.delete(t); for (const p of ps) this.bcache.delete(p)
++        this.capOf = new Map([[t, old.y ?? 1], ...ps.map((p, i) => [p, oldP[i]?.y ?? 1])])
+         const n0 = this.checkNew; let r = null, err
+         try { r = this.bound(t) } catch (x) { err = String(x) }
+         const fresh = r ? r.bound : null, newS = this.checkNew - n0
+@@ -1034,7 +1159,7 @@
+         this.bcache.set(t, old); ps.forEach((p, i) => { if (oldP[i]) this.bcache.set(p, oldP[i]); else this.bcache.delete(p) })
+       }
+     } finally {
+-      this.checking = false; this.deferC = dc; this.noUp = nu; this.stamp = undefined
++      this.checking = false; this.deferC = dc; this.noUp = nu; this.stamp = undefined; this.capOf = null
+       const st = this.stats; for (const k of Object.keys(st)) delete st[k]; Object.assign(st, JSON.parse(st0)) }
+     if (this.evals !== ev0) failures.push({error: 'evals changed', by: this.evals - ev0})
+     return {ok: failures.length === 0, failures, checked, byKind, ms: +(performance.now() - t0).toFixed(1)}
+--- /dev/null
++++ b/spline/residual.js
+@@ -0,0 +1,265 @@
++// The residual certificate: a sound bound on |f − s| over a leaf T (s: the leaf's patch, Bernstein controls b) from
++// value samples at the residual stencils, one tier at a time. A generator: each tier is one yield, the bound is
++// monotone (the least over the yields so far), and the caller may stop at any yield.
++//
++// T is cut at its edge midpoints into four similar children (corners: T's corners and the midpoints M). Each child
++// gets the cubic Hermite interpolant Q_k of its corner values, corner gradients and centroid value. At T's corners
++// these are the builder's own data (gradient g_v with its certified error E_v); at a midpoint M the value is sampled
++// and the gradient is reconstructed from two directional derivatives, values only:
++//   median g(t) = f(o + t(M − o)) (o: the opposite corner):  g′(1) ≈ Σ w·g(t_i) + β·g′(0)
++//   edge   h(t) = f(p + t(q − p)):                           h′(½) ≈ Σ c·h(t_i) + α_p·h′(0) + α_q·h′(1)
++// (residual_stencils.js: the recovery weights completed to general endpoint data, exact on all cubics). An outer
++// child's centroid (t = 1/3 on the median) is sampled from tier 9 on, below that recovered from the median (cen).
++// Tiers (nested samples per T): 3 the midpoints; 6 + the medians at 1 − d; 9 + the outer centroids; 12 + the edges
++// at ½ − d; 15 + the medians at 1 − 2d; 18 + the edges at ½ + d. d ∈ {1/128 … 1/8}, one per T (the spacing whose
++// tier-18 error, K part plus δ part, is least).
++//
++// Two bounds per tier, the least taken:
++//  (a) child form: |f − s| ≤ max_k (sup|Q_k − s| + R_k), R_k = the child's own Hermite part (the builder's, from K
++//      over the child) + the data errors' effect on Q_k (Λ_H·δ for values, each reconstructed gradient's error through
++//      the Hermite basis: its K part N or T·K_dir|d|⁴/384, its δ part, the corner gradients' E, rounding).
++//  (b) shape form (the shape-dependent remainder theorem, shape_remainder.js): with r = f − P (P: the Hermite
++//      interpolant of T from exact data) and U ≥ K·W⁴/384 the isotropic Hermite bound of T (K bounding every
++//      directional 4th derivative over T, W the longest edge), |r − Q[r]| ≤ ρ(q)·U, q = (longest median/W)⁴ in T's
++//      longest-edge frame. Q reproduces cubics, so f − s − Q[f − s] = r − Q[r], and the computed Q differs from Q[f − s]
++//      only by the data errors (their K-free parts: δ through every weight, the corner gradients' E, rounding).
++//      Hence |f − s| ≤ max_k sup|Q_k − s| + data part + ρ·U.
++//      Tier 3: the theorem's Q takes the midpoint tangent from the corner data alone; the stencil's tangent adds
++//      c·(h(½) − H(½)) (c ≈ 0.0037), a sampled quantity, charged as an extra error along the edge.
++//
++// Interface:
++//   const r = new Residual(ctx)   ctx: {sample(x, y) → value | null, evals(), delta, Kdir(points) → K | null,
++//                                       cornerGrad(i) → {g, E} | null, hermPart(Z) → H | null, hermIsoK(Z, K) → U}
++//   for (const _ of r.rounds(P, b, plain)) r.tier, r.bound, r.lower, r.evals, r.nextSamples, r.floorNext, r.rhoMin(t)
++//   yield 0: no samples (bound = plain); yield i ≥ 1: tier TIERS[i − 1].
++import {remainderFraction} from './shape_remainder.js'
++import {STENCILS} from './residual_stencils.js'
++
++// ---- Bernstein machinery (multi-indices i + j + k = n, i descending then j descending: bezier.js's TRI order)
++const IDX = [], IDXOF = []
++const idx = n => { if (!IDX[n]) { const o = [], m = new Map(); for (let i = n; i >= 0; i--) for (let j = n - i; j >= 0; j--) { m.set(i * 1024 + j, o.length); o.push([i, j, n - i - j]) } IDX[n] = o; IDXOF[n] = m } return IDX[n] }
++const pos = (n, a) => (idx(n), IDXOF[n].get(a[0] * 1024 + a[1]))
++const FA = [1, 1, 2, 6]
++const mult = (n, a) => FA[n] / (FA[a[0]] * FA[a[1]] * FA[a[2]])
++const L3 = idx(3)
++function blossom(c, args, n = 3) { let cur = Array.from(c)
++  for (const u of args) { const nxt = new Array(idx(n - 1).length).fill(0); idx(n - 1).forEach((a, q) => { let s = 0; for (let k = 0; k < 3; k++) { const b = [...a]; b[k]++; s += u[k] * cur[pos(n, b)] } nxt[q] = s }); cur = nxt; n-- }
++  return cur[0] }
++// the restriction of a cubic (controls on the parent) to a piece with corners U (parent barycentrics): R[q][p]
++function restrictMatrix(U) { const R = L3.map(() => new Float64Array(10))
++  for (let p = 0; p < 10; p++) { const e = new Float64Array(10); e[p] = 1
++    L3.forEach((al, q) => { const args = []; for (let s = 0; s < 3; s++) for (let t = 0; t < al[s]; t++) args.push(U[s]); R[q][p] = blossom(e, args) }) }
++  return R }
++// the four children of the midpoint subdivision, corners in T's barycentrics (the middle child: m12, m02, m01)
++const E3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], mid = (a, b) => a.map((x, i) => (x + b[i]) / 2)
++const KIDS = [[E3[0], mid(E3[0], E3[1]), mid(E3[0], E3[2])], [mid(E3[0], E3[1]), E3[1], mid(E3[1], E3[2])], [mid(E3[0], E3[2]), mid(E3[1], E3[2]), E3[2]], [mid(E3[1], E3[2]), mid(E3[0], E3[2]), mid(E3[0], E3[1])]]
++const RK = KIDS.map(restrictMatrix) // exact (dyadic) entries
++// the Hermite cubic (corner values, corner gradients, centroid value) in Bernstein form: b_{3eᵢ} = f_i,
++// b_{2eᵢ+eⱼ} = f_i + g_i·(Z_j − Z_i)/3, b₁₁₁ = (27 f_c − Σ_{α≠111} (6/α!)·b_α)/6; its basis vectors val[i], gx[i], gy[i], cen
++const Q111 = pos(3, [1, 1, 1]), W3 = L3.map(a => 6 / (FA[a[0]] * FA[a[1]] * FA[a[2]]))
++function hermBasis(Z) {
++  const B = () => new Float64Array(10), val = [], gx = [], gy = [], cen = B(); cen[Q111] = 27 / 6
++  for (let i = 0; i < 3; i++) { const v = B(), x = B(), y = B(), a = [0, 0, 0]; a[i] = 3; v[pos(3, a)] = 1
++    for (let j = 0; j < 3; j++) if (j !== i) { const a2 = [0, 0, 0]; a2[i] = 2; a2[j] = 1; const q = pos(3, a2); v[q] = 1; x[q] = (Z[j][0] - Z[i][0]) / 3; y[q] = (Z[j][1] - Z[i][1]) / 3 }
++    for (const c of [v, x, y]) { let s = 0; for (let q = 0; q < 10; q++) if (q !== Q111) s += W3[q] * c[q]; c[Q111] = -s / 6 }
++    val.push(v); gx.push(x); gy.push(y) }
++  return {val, gx, gy, cen} }
++// Λ_H ≥ sup_T Σ (|ℓ_i| + |ℓ_c|) over the Hermite cubic's value and centroid cardinal functions (shape-free), by
++// best-first Bernstein subdivision to 0.1 %, padded by (1 + 2⁻³⁰)
++const LAMBDA_H = 1.263895671751161
++const RU = 32 * 2 ** -53
++// sup over a child of |child cubic − parent cubic restricted| (Bernstein coefficients cg − R·cp, padded: the children's
++// and parent's pads carried through, plus this step's rounding), by branch and bound: a piece's max |coef| bounds it
++// above, its corner coefficients are values (below); a piece is subdivided (exact dyadic maps) only while its upper
++// bound exceeds the best value found by more than tol, 1/16 of itself and twice its pad
++const CORN = [0, 6, 9]
++function diffSup(cg, pg, Rk, cp, pp, tol) { const d = new Float64Array(10), pad = new Float64Array(10)
++  for (let q = 0; q < 10; q++) { let s = cg[q], a = Math.abs(cg[q]), e = pg[q]; const Rq = Rk[q]
++    for (let r = 0; r < 10; r++) { if (!Rq[r]) continue; const u = Rq[r] * cp[r]; s -= u; a += Math.abs(u); e += Math.abs(Rq[r]) * pp[r] }
++    d[q] = s; pad[q] = e + RU * a }
++  let lo = 0; const bb = (d, pad, lev) => { let m = 0, pm = 0; for (let q = 0; q < 10; q++) { m = Math.max(m, Math.abs(d[q]) + pad[q]); pm = Math.max(pm, pad[q]) }
++    for (const q of CORN) lo = Math.max(lo, Math.abs(d[q]) - pad[q])
++    if (m - lo <= Math.max(tol, m / 16, 2 * pm) || lev >= 12) return m
++    let best = 0; for (let k = 0; k < 4; k++) { const d2 = new Float64Array(10), p2 = new Float64Array(10), R = RK[k]
++      for (let q = 0; q < 10; q++) { let s = 0, a = 0, e = 0; for (let r = 0; r < 10; r++) { if (!R[q][r]) continue; const t = R[q][r] * d[r]; s += t; a += Math.abs(t); e += R[q][r] * pad[r] } d2[q] = s; p2[q] = e + RU * a }
++      best = Math.max(best, bb(d2, p2, lev + 1)) }
++    return Math.min(m, best) }
++  return bb(d, pad, 0) }
++const ZERO10 = new Float64Array(10)
++
++/** The tiers, in ladder order (nested sample sets). */
++export const TIERS = [3, 6, 9, 12, 15, 18]
++const DELTAS = Object.keys(STENCILS).map(Number).sort((a, b) => a - b)
++// site codes: 0 o or p (t = 0), 1 T's centroid (median 2/3), 2 M, 3 the outer child's centroid (median 1/3), 4 median
++// 1 − d, 5 median 1 − 2d, 6 edge q (t = 1), 7 edge ½ − d, 8 edge ½ + d
++const ST = DELTAS.map(d => Object.fromEntries(TIERS.map(n => [n, (() => { const e = STENCILS[String(d)][n], near = (a, b) => Math.abs(a - b) < 1e-12
++  const med = e.med.map(([isD, t, w]) => [isD, isD ? 0 : near(t, 0) ? 0 : near(t, 2 / 3) ? 1 : near(t, 1) ? 2 : near(t, 1 / 3) ? 3 : near(t, 1 - d) ? 4 : near(t, 1 - 2 * d) ? 5 : -1, w])
++  const edge = e.edge.map(([isD, t, w]) => [isD, near(t, 0) ? 0 : near(t, 1) ? 6 : near(t, .5) ? 2 : near(t, .5 - d) ? 7 : near(t, .5 + d) ? 8 : -1, w])
++  const cen = e.cen ? e.cen.map(([isD, t, w]) => [isD, isD ? 0 : near(t, 0) ? 0 : near(t, 2 / 3) ? 1 : near(t, 1) ? 2 : near(t, 1 - d) ? 4 : -1, w]) : null
++  for (const l of [med, edge, cen ?? []]) for (const s of l) if (s[1] < 0) throw new Error('residual: stencil site')
++  const amp = l => l.reduce((a, s) => a + (s[0] ? 0 : Math.abs(s[2])), 0)
++  return {med, edge, cen, N: e.N, T: e.T, C: e.C ?? 0, ampM: amp(med), ampE: amp(edge), d} })()])))
++// the lattice: T's barycentrics over ND = 6 (corners, midpoints, T's centroid, the outer children's centroids)
++const ND = 6, NG = (ND + 1) * (ND + 1)
++const ix = (i, j) => i * (ND + 1) + j
++const CE = [[ND, 0], [0, ND], [0, 0]]
++const mm = (a, c) => [(CE[a][0] + CE[c][0]) / 2, (CE[a][1] + CE[c][1]) / 2]
++const CKIDS = [[CE[0], mm(0, 1), mm(0, 2)], [mm(0, 1), CE[1], mm(1, 2)], [mm(0, 2), mm(1, 2), CE[2]], [mm(1, 2), mm(0, 2), mm(0, 1)]]
++
++export class Residual {
++  constructor(ctx) { this.ctx = ctx; this.st = 0
++    this.vv = new Float64Array(NG); this.vs = new Int32Array(NG); this.vn = new Uint8Array(NG)            // lattice values
++    this.g = new Float64Array(NG * 8); this.gs = new Int32Array(NG); this.gt = new Int8Array(NG)            // gradients + frame
++    this.gD = new Float64Array(NG * 2)                                                                       // their K-free errors
++    this.xv = new Float64Array(NG * 4); this.xs = new Int32Array(NG * 4); this.xn = new Uint8Array(NG * 4)  // stencil points
++    this.cv = new Float64Array(NG); this.ce = new Float64Array(NG); this.ceD = new Float64Array(NG); this.cs = new Int32Array(NG) // recovered centroids
++    this.kv = new Float64Array(NG); this.ks = new Int32Array(NG)                                             // K per piece
++    this.pa = new Array(NG); this.ps = new Int32Array(NG); this.pg = new Array(NG); this.pgs = new Int32Array(NG)
++    this.nl = 0; this.nx = 0; this.dsel = 0 }
++  get tier() { return this._t } get bound() { return this._b } get lower() { return this._lo } get poly() { return this._p }
++  get evals() { return this.ctx.evals() - this._e0 }
++  // the next tier's new samples (3 per tier; tier 3 also T's centroid where the caller has not sampled it)
++  get nextTier() { const i = TIERS.indexOf(this._t); return i + 1 < TIERS.length ? TIERS[i + 1] : null }
++  /** U, T's isotropic Hermite bound (null: no K). */
++  get U() { return this._U }
++  // the shape form's K-free part B (+ the data part) at the last tier: its later tiers' bounds are ≈ B + ρ(t)·U
++  get shapeB() { return this._B3 }
++  /** The shape form's remainder fraction ρ(q) at tier t (the spacing this T uses). */
++  rho(t) { const g = this._shape(); return t === 3 ? remainderFraction(g.W, g.H, g.u, 8, 3) : remainderFraction(g.W, g.H, g.u, Math.round(1 / DELTAS[this.dsel]), t) }
++  // sample-free floor of the child form at any tier: an outer child's own Hermite part plus what T's corner gradient
++  // error alone puts on its Bernstein coefficients (neither depends on the samples)
++  get floorNext() { if (this._fl !== undefined) return this._fl; let m = 0
++    for (let i = 0; i < 3; i++) { const C = CKIDS[i], gm = this._geom(C); if (!(gm.hp < Infinity)) { m = Infinity; break }
++      let ge = 0; const q0 = ix(CE[i][0], CE[i][1]); for (let q = 0; q < 10; q++) { const tx = gm.B.gx[i][q], ty = gm.B.gy[i][q]; if (tx || ty) ge = Math.max(ge, this._gerr(q0, tx, ty)) }
++      m = Math.max(m, gm.hp + ge) }
++    return this._fl = m }
++  _geom(C) { const q = ix((C[0][0] + C[1][0] + C[2][0]) / 3, (C[0][1] + C[1][1] + C[2][1]) / 3), ok = ix(C[0][0], C[0][1])
++    if (this.pgs[q] === this.st && this.pg[q].o === ok) return this.pg[q]
++    const Z = C.map(c => this._pt(c[0], c[1])); this.pgs[q] = this.st; return this.pg[q] = {o: ok, B: hermBasis(Z), hp: this.ctx.hermPart(Z) ?? Infinity} }
++  _pt(i, j) { const q = ix(i, j); if (this.ps[q] === this.st) return this.pa[q]; this.ps[q] = this.st; return this.pa[q] = this._pt0(i, j) }
++  // a lattice point's coordinates: edge midpoints as (a + b)/2 (the same bits from either leaf on the edge, and as an
++  // insertion at that midpoint), corners exactly, else the barycentric combination
++  _pt0(i, j) { const P = this._P, l = ND - i - j
++    if ((i === 0) + (j === 0) + (l === 0) === 1 && (i === j || j === l || i === l)) { const [a, b] = i === 0 ? [1, 2] : j === 0 ? [0, 2] : [0, 1]; return [(P[a][0] + P[b][0]) / 2, (P[a][1] + P[b][1]) / 2] }
++    if (i === ND) return P[0]; if (j === ND) return P[1]; if (l === ND) return P[2]
++    return [(i * P[0][0] + j * P[1][0] + l * P[2][0]) / ND, (i * P[0][1] + j * P[1][1] + l * P[2][1]) / ND] }
++  _val(i, j) { const q = ix(i, j); if (this.vs[q] === this.st) return this.vn[q] ? null : this.vv[q]
++    const [x, y] = this._pt(i, j), v = this.ctx.sample(x, y); this.vs[q] = this.st; this.nl++; if (v === null) { this.vn[q] = 1; return null } this.vn[q] = 0; this.vv[q] = v; return v }
++  // a piece's centroid value, its position as the builder's centre() computes it from the corner points (T's own
++  // centroid: the builder's centre sample)
++  _cenVal(C) { const Z = C.map(c => this._pt(c[0], c[1]))
++    const qg = ix((C[0][0] + C[1][0] + C[2][0]) / 3, (C[0][1] + C[1][1] + C[2][1]) / 3)
++    if (this.vs[qg] === this.st) return this.vn[qg] ? null : this.vv[qg]
++    const v = this.ctx.sample((Z[0][0] + Z[1][0] + Z[2][0]) / 3, (Z[0][1] + Z[1][1] + Z[2][1]) / 3); this.vs[qg] = this.st; this.nl++; if (v === null) { this.vn[qg] = 1; return null } this.vn[qg] = 0; this.vv[qg] = v; return v }
++  _has(i, j) { const q = ix(i, j); return this.vs[q] === this.st && !this.vn[q] }
++  _extra(q, slot, x, y) { const k = q * 4 + slot; if (this.xs[k] === this.st) return this.xn[k] ? null : this.xv[k]
++    const v = this.ctx.sample(x, y); this.xs[k] = this.st; this.nx++; if (v === null) { this.xn[k] = 1; return null } this.xn[k] = 0; this.xv[k] = v; return v }
++  // a gradient's error along v (lattice point q, its frame d1, d2 with errors e1, e2): v = a1 d1 + a2 d2, |a1| e1 + |a2| e2
++  _gerr(q, vx, vy, D = false) { const g = this.g, o = q * 8, det = g[o + 2] * g[o + 5] - g[o + 3] * g[o + 4], a1 = (vx * g[o + 5] - vy * g[o + 4]) / det, a2 = (g[o + 2] * vy - g[o + 3] * vx) / det
++    const e1 = D ? this.gD[q * 2] : g[o + 6], e2 = D ? this.gD[q * 2 + 1] : g[o + 7]
++    return (Math.abs(a1) * e1 + Math.abs(a2) * e2) * (1 + 2 ** -40) }
++  _setG(q, gx, gy, d1x, d1y, d2x, d2y, e1, e2, tier) { const g = this.g, o = q * 8
++    // (the rounding of g·d_k against the directional values it was solved from: padded into e_k)
++    g[o] = gx; g[o + 1] = gy; g[o + 2] = d1x; g[o + 3] = d1y; g[o + 4] = d2x; g[o + 5] = d2y
++    g[o + 6] = e1 + RU * (Math.abs(gx * d1x) + Math.abs(gy * d1y)); g[o + 7] = e2 + RU * (Math.abs(gx * d2x) + Math.abs(gy * d2y)); this.gs[q] = this.st; this.gt[q] = tier }
++  // T's longest-edge frame: W, apex height H, apex abscissa u ∈ [0, 1] (once per T)
++  _shape() { if (this._shp) return this._shp; const P = this._P; let L2 = -1, e = 0
++    for (let i = 0; i < 3; i++) { const l = (P[(i + 1) % 3][0] - P[i][0]) ** 2 + (P[(i + 1) % 3][1] - P[i][1]) ** 2; if (l > L2) { L2 = l; e = i } }
++    const a = P[e], c = P[(e + 1) % 3], o = P[(e + 2) % 3], ex = c[0] - a[0], ey = c[1] - a[1], W = Math.sqrt(L2)
++    return this._shp = {W, H: Math.abs(ex * (o[1] - a[1]) - ey * (o[0] - a[0])) / W, u: Math.min(1, Math.max(0, ((o[0] - a[0]) * ex + (o[1] - a[1]) * ey) / L2))} }
++  _K(C) { const k = ix((C[0][0] + C[1][0] + C[2][0]) / 3, (C[0][1] + C[1][1] + C[2][1]) / 3)
++    if (this.ks[k] === this.st) return Number.isNaN(this.kv[k]) ? null : this.kv[k]
++    const K = this.ctx.Kdir(C.map(c => this._pt(c[0], c[1]))); this.ks[k] = this.st; this.kv[k] = K === null ? NaN : K; return K }
++  // M's gradient (edge (p, q) of T, opposite corner o) at tier t; false where a sample or a gradient is missing
++  _recon(Cp, Cq, Co, K, t) {
++    const Mi = (Cp[0] + Cq[0]) / 2, Mj = (Cp[1] + Cq[1]) / 2, qM = ix(Mi, Mj)
++    if (this.gs[qM] === this.st && this.gt[qM] >= t) return true
++    if (K === null) return false
++    const eta = this.ctx.delta, S = ST[this.dsel][t], dl = S.d
++    const o = this._pt(Co[0], Co[1]), p = this._pt(Cp[0], Cp[1]), q = this._pt(Cq[0], Cq[1]), M = this._pt(Mi, Mj)
++    const qo = ix(Co[0], Co[1]), qp = ix(Cp[0], Cp[1]), qq = ix(Cq[0], Cq[1])
++    const Ci = (2 * Co[0] + Mi) / 3, Cj = (2 * Co[1] + Mj) / 3
++    const dm = [M[0] - o[0], M[1] - o[1]], de = [q[0] - p[0], q[1] - p[1]]
++    const site = c => { switch (c) {
++      case 1: return this._cenVal([Cp, Cq, Co]); case 2: return this._val(Mi, Mj); case 3: return this._cenVal([Co, [(Co[0] + Cp[0]) / 2, (Co[1] + Cp[1]) / 2], [(Co[0] + Cq[0]) / 2, (Co[1] + Cq[1]) / 2]])
++      case 4: return this._extra(qM, 0, o[0] + (1 - dl) * dm[0], o[1] + (1 - dl) * dm[1]); case 5: return this._extra(qM, 1, o[0] + (1 - 2 * dl) * dm[0], o[1] + (1 - 2 * dl) * dm[1])
++      case 6: return this._val(Cq[0], Cq[1]); case 7: return this._extra(qM, 2, p[0] + (.5 - dl) * de[0], p[1] + (.5 - dl) * de[1]); case 8: return this._extra(qM, 3, p[0] + (.5 + dl) * de[0], p[1] + (.5 + dl) * de[1]) } }
++    const gd = (qx, v) => this.g[qx * 8] * v[0] + this.g[qx * 8 + 1] * v[1]
++    // one directional functional along dv: [value, error, its K-free part (δ, the corner gradients' E, rounding)]
++    const fun = (list, kern, dv, zeroPt, zeroC) => { let D = 0, A = 0, W = 0, E = 0
++      const L4 = (dv[0] ** 2 + dv[1] ** 2) ** 2
++      for (const [isD, c, w] of list) { let v
++        if (isD) { const qx = c === 0 ? zeroPt : qq; v = gd(qx, dv); E += Math.abs(w) * this._gerr(qx, dv[0], dv[1]) }
++        else { v = c === 0 ? this._val(zeroC[0], zeroC[1]) : site(c); if (v === null) return null; W += Math.abs(w) }
++        D += w * v; A += Math.abs(w * v) }
++      return [D, kern * K * L4 / 384 + eta * W + E + 2 * RU * A, eta * W + E + 2 * RU * A] }
++    const med = fun(S.med, S.N, dm, qo, Co); if (med === null) return false
++    const ed = fun(S.edge, S.T, de, qp, Cp); if (ed === null) return false
++    const det = de[0] * dm[1] - de[1] * dm[0], gx = (ed[0] * dm[1] - med[0] * de[1]) / det, gy = (de[0] * med[0] - dm[0] * ed[0]) / det
++    this._setG(qM, gx, gy, de[0], de[1], dm[0], dm[1], ed[1], med[1], t)
++    this.gD[qM * 2] = ed[2] + RU * (Math.abs(gx * de[0]) + Math.abs(gy * de[1])); this.gD[qM * 2 + 1] = med[2] + RU * (Math.abs(gx * dm[0]) + Math.abs(gy * dm[1]))
++    // tier 3, shape form: the theorem's Q takes the tangent from the corner data (the edge Hermite H′(½)); the stencil's
++    // tangent adds c·(h(½) − H(½)), sampled: charged along the edge direction, with its δ, gradient error and rounding
++    if (t === 3) { let c = 0; for (const [isD, cc, w] of S.edge) if (!isD && cc === 2) c += w
++      if (c !== 0) { const h0 = this._val(Cp[0], Cp[1]), h1 = this._val(Cq[0], Cq[1]), hm = this._val(Mi, Mj), d0 = gd(qp, de), d1 = gd(qq, de)
++        const H = (h0 + h1) / 2 + (d0 - d1) / 8, dlt = Math.abs(c * (hm - H)) + Math.abs(c) * (RU * (Math.abs(hm) + Math.abs(h0) + Math.abs(h1) + Math.abs(d0) + Math.abs(d1)) + (2 * eta + (this._gerr(qp, de[0], de[1]) + this._gerr(qq, de[0], de[1])) / 8))
++        this.gD[qM * 2] += dlt * (1 + 2 ** -40) } }
++    if (S.cen && !this._has(Ci, Cj)) { const c = fun(S.cen, S.C, dm, qo, Co); if (c !== null) { const k = ix(Ci, Cj); this.cv[k] = c[0]; this.ce[k] = c[1]; this.ceD[k] = c[2]; this.cs[k] = this.st } }
++    return true }
++  _reconAll(K, t) { const C = CE; return this._recon(C[0], C[1], C[2], K, t) && this._recon(C[0], C[2], C[1], K, t) && this._recon(C[1], C[2], C[0], K, t) }
++  // a child's Hermite cubic (coefficients, pads) and its R0: the child form (its own Hermite part + the data errors'
++  // effect, K parts included), or (shape) the data errors' K-free effect only
++  _piece(C, t, shape) {
++    const c = new Float64Array(10), p = new Float64Array(10), fv = [0, 0, 0], qs = C.map(cc => ix(cc[0], cc[1]))
++    for (let i = 0; i < 3; i++) { const f = this._val(C[i][0], C[i][1]); if (f === null || this.gs[qs[i]] !== this.st) return null; fv[i] = f }
++    const Gi = (C[0][0] + C[1][0] + C[2][0]) / 3, Gj = (C[0][1] + C[1][1] + C[2][1]) / 3, qG = ix(Gi, Gj)
++    let fc, ec = 0; if (!this._has(Gi, Gj) && t <= 6 && this.cs[qG] === this.st) { fc = this.cv[qG]; ec = shape ? this.ceD[qG] : this.ce[qG] } else { fc = this._cenVal(C); if (fc === null) return null }
++    const gm = this._geom(C), B = gm.B, g = this.g; let ge = 0
++    for (let q = 0; q < 10; q++) { let z = B.cen[q] * fc, A = Math.abs(z), e = Math.abs(B.cen[q]) * ec
++      for (let i = 0; i < 3; i++) { const o = qs[i] * 8, tx = B.gx[i][q], ty = B.gy[i][q]; z += B.val[i][q] * fv[i] + tx * g[o] + ty * g[o + 1]; A += Math.abs(B.val[i][q] * fv[i]) + Math.abs(tx * g[o]) + Math.abs(ty * g[o + 1])
++        if (tx || ty) e += this._gerr(qs[i], tx, ty, shape) }
++      c[q] = z; p[q] = RU * A; ge = Math.max(ge, e) }
++    if (shape) return {c, p, R0: (LAMBDA_H * this.ctx.delta + ge) * (1 + 2 ** -30)}
++    if (!(gm.hp < Infinity)) return null
++    return {c, p, R0: (gm.hp + LAMBDA_H * this.ctx.delta + ge) * (1 + 2 ** -30)} }
++  /**
++   * The bound generator for T = P (its patch's controls b, the caller's bound plain). Yield 0: before any sample (the
++   * corner gradients read, T's spacing and U set: floorNext, rho(), U available). Then one yield per tier; it ends
++   * where a sample, a gradient or a K is missing, or after tier 18.
++   */
++  *rounds(P, b, plain) {
++    this.st++; this.b = null; this._fl = undefined; this._shp = undefined; this._P = P; this.nl = 0; this.nx = 0; this._e0 = this.ctx.evals(); this._t = 0; this._b = plain; this._p = NaN; this._lo = 0; this._U = null; this._B3 = Infinity
++    for (let i = 0; i < 3; i++) { const cg = this.ctx.cornerGrad(i); if (!cg) return; const q = ix(CE[i][0], CE[i][1]); this._setG(q, cg.g[0], cg.g[1], 1, 0, 0, 1, cg.E[0], cg.E[1], 99); this.gD[q * 2] = this.g[q * 8 + 6]; this.gD[q * 2 + 1] = this.g[q * 8 + 7] }
++    const sh = this._shape(), K0 = this._K(CE)
++    if (K0 !== null) { const hU = this.ctx.hermIsoK(P, K0); this._U = hU === null ? null : Math.max(hU, K0 * sh.W ** 4 / 384 * (1 + 2 ** -40)) }
++    // the spacing (one for T's three midpoints): the least tier-18 error, K part (T's K over its longest edge) + δ part
++    { let best = Infinity; const K4 = (K0 ?? 0) * sh.W ** 4 / 384
++      for (let k = 0; k < DELTAS.length; k++) { const s = ST[k][18], e = (s.N + s.T) * K4 + (s.ampM + s.ampE) * this.ctx.delta; if (e < best) { best = e; this.dsel = k } } }
++    yield true
++    if (this.b) b = this.b // (the caller may give the patch only now: its controls can need a sample)
++    if (K0 === null) return
++    const sv = (i, j) => { const l0 = i / ND, l1 = j / ND, l2 = 1 - l0 - l1; let s = 0; for (let q = 0; q < 10; q++) { const a = L3[q]; s += mult(3, a) * l0 ** a[0] * l1 ** a[1] * l2 ** a[2] * b[q] } return s }
++    const kid = [0, 1, 2, 3].map(k => CKIDS[k])
++    for (const t of TIERS) {
++      if (!this._reconAll(K0, t)) return
++      // (a) the child form
++      let Bb = Infinity, Pp = NaN
++      { let m = 0, pm = 0
++        for (let k = 0; k < 4; k++) { const g = this._piece(kid[k], t, false); if (g === null) { m = Infinity; break }
++          const ds = diffSup(g.c, g.p, RK[k], b, ZERO10, g.R0), tot = ds + g.R0; if (tot > m) { m = tot; pm = ds } }
++        Bb = m; Pp = pm }
++      // (b) the shape form: max_k sup|Q_k − s| + the data part + ρ(q)·U
++      if (this._U !== null) { let B3 = 0, ok = true
++        for (let k = 0; k < 4 && ok; k++) { const N = this._piece(kid[k], t, true); if (N === null) { ok = false; break }
++          B3 = Math.max(B3, diffSup(N.c, N.p, RK[k], b, ZERO10, 0) + N.R0) }
++        this._B3 = ok ? B3 : Infinity
++        if (ok) { const Br = (B3 + this.rho(t) * this._U) * (1 + 2 ** -40); if (Br < Bb) { Bb = Br; Pp = B3 } } }
++      // a lower bound on |f − s| over T: |f̃ − s| − δ at the lattice samples
++      let lower = 0
++      for (let i = 0; i <= ND; i++) for (let j = 0; i + j <= ND; j++) { const q = ix(i, j); if (this.vs[q] !== this.st || this.vn[q]) continue
++        const f = this.vv[q], s = sv(i, j); lower = Math.max(lower, Math.abs(f - s) * (1 - 2 ** -40) - this.ctx.delta - 1e-15 * (Math.abs(f) + Math.abs(s))) }
++      this._t = t; this._lo = lower
++      const Bn = Bb * (1 + 2 ** -40); if (Bn < this._b) this._b = Bn; this._p = Pp
++      yield true }
++  }
++}
+--- /dev/null
++++ b/spline/residual_stencils.js
+@@ -0,0 +1,6 @@
++// The residual stencils' recovery functionals per spacing d (key) and tier: [isDerivative, t, weight] on the median
++// g(t) = f(o + t(M − o)) (med: g′(1); cen: g(1/3), the outer child's centroid) and the edge h(t) = f(p + t(q − p)) (edge:
++// h′(½)), completed to general endpoint data (exact on all cubics). The value weights are the exact rationals of the
++// residual certificate's recovery tables (shape-remainder.json, in floating point); N, T, C its Peano factors (× K|d|⁴/384),
++// rounded upward to 1e-6.
++export const STENCILS = {"0.0078125":{"3":{"med":[[0.0,0.6666666666666666,-6.75],[0.0,1.0,5.0],[0.0,0.0,1.75],[1.0,0.0,0.5]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.5],[0.0,1.0,-0.1111111111111111],[0.0,0.0,0.6111111111111112],[1.0,0.0,0.1111111111111111]],"N":5.333333338666666,"T":1.000038359785554,"C":0.3950617287901236},"6":{"med":[[0.0,0.6666666666666666,0.134766629341224],[0.0,1.0,132.49567832113377],[0.0,0.0,-0.010782587019192071],[1.0,0.0,-0.0019514894532825884],[0.0,0.9921875,-132.6196623634558]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.9224363244205955],[0.0,1.0,7.711783785566583],[0.0,0.0,0.5030728050639317],[1.0,0.0,0.08031231230529341],[0.0,0.9921875,-8.13729291505111]],"N":0.031011,"T":1.000039,"C":0.239177},"9":{"med":[[0.0,0.6666666666666666,0.19183013995746173],[0.0,1.0,133.0652175072324],[0.0,0.0,0.013045416484210585],[1.0,0.0,0.0015604723177445813],[0.0,0.9921875,-133.2181001890359],[0.0,0.3333333333333333,-0.05199287463816522]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"N":0.022854,"T":1.000039,"C":0.0},"12":{"med":[[0.0,0.6666666666666666,0.19183013995746173],[0.0,1.0,133.0652175072324],[0.0,0.0,0.013045416484210585],[1.0,0.0,0.0015604723177445813],[0.0,0.9921875,-133.2181001890359],[0.0,0.3333333333333333,-0.05199287463816522]],"edge":[[0.0,0.0,0.030612365661216962],[0.0,1.0,0.0300962046922405],[1.0,0.0,0.0036836442344024183],[1.0,1.0,-0.0036790182407522745],[0.0,0.5,127.97173360447381],[0.0,0.4921875,-128.03244217482728]],"N":0.022854,"T":0.013155,"C":0.0},"15":{"med":[[0.0,0.6666666666666666,-0.005289335822191091],[0.0,1.0,195.602460276706],[0.0,0.0,-7.810914042484837e-05],[1.0,0.0,-8.673440392956189e-06],[0.0,0.9921875,-263.3964206913459],[0.0,0.3333333333333333,0.0003879728419010669],[0.0,0.984375,67.79893988676064]],"edge":[[0.0,0.0,0.030612365661216962],[0.0,1.0,0.0300962046922405],[1.0,0.0,0.0036836442344024183],[1.0,1.0,-0.0036790182407522745],[0.0,0.5,127.97173360447381],[0.0,0.4921875,-128.03244217482728]],"N":0.000581,"T":0.013155,"C":0.0},"18":{"med":[[0.0,0.6666666666666666,-0.005289335822191091],[0.0,1.0,195.602460276706],[0.0,0.0,-7.810914042484837e-05],[1.0,0.0,-8.673440392956189e-06],[0.0,0.9921875,-263.3964206913459],[0.0,0.3333333333333333,0.0003879728419010669],[0.0,0.984375,67.79893988676064]],"edge":[[0.0,0.0,0.0006149765779214627],[0.0,1.0,-0.0006149765779214627],[1.0,0.0,6.178599684985716e-05],[1.0,1.0,6.178599684985716e-05],[0.0,0.5,0.0],[0.0,0.4921875,-64.03144989339019],[0.0,0.5078125,64.03144989339019]],"N":0.000581,"T":0.000343,"C":0.0}},"0.015625":{"3":{"med":[[0.0,0.6666666666666666,-6.75],[0.0,1.0,5.0],[0.0,0.0,1.75],[1.0,0.0,0.5]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.5],[0.0,1.0,-0.1111111111111111],[0.0,0.0,0.6111111111111112],[1.0,0.0,0.1111111111111111]],"N":5.333333338666666,"T":1.000038359785554,"C":0.3950617287901236},"6":{"med":[[0.0,0.6666666666666666,0.27637946219626774],[0.0,1.0,68.49765143614405],[0.0,0.0,-0.02182285123531203],[1.0,0.0,-0.003949614572571819],[0.0,0.984375,-68.752208047105]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.9310786773588253],[0.0,1.0,3.7845628620575322],[0.0,0.0,0.5024071825325203],[1.0,0.0,0.08019306370501077],[0.0,0.984375,-4.218048721948878]],"N":0.062096,"T":1.000039,"C":0.237271},"9":{"med":[[0.0,0.6666666666666666,0.38842011203651255],[0.0,1.0,69.03804224428764],[0.0,0.0,0.025102498930036403],[1.0,0.0,0.003002633635409063],[0.0,0.984375,-69.34958592132506],[0.0,0.3333333333333333,-0.1019789339291414]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"N":0.04579,"T":1.000039,"C":0.0},"12":{"med":[[0.0,0.6666666666666666,0.38842011203651255],[0.0,1.0,69.03804224428764],[0.0,0.0,0.025102498930036403],[1.0,0.0,0.003002633635409063],[0.0,0.984375,-69.34958592132506],[0.0,0.3333333333333333,-0.1019789339291414]],"edge":[[0.0,0.0,0.06573701368559391],[0.0,1.0,0.057318806640868615],[1.0,0.0,0.008083251000700585],[1.0,1.0,-0.0070067570562600155],[0.0,0.5,64.07743119266055],[0.0,0.484375,-64.20048701298701]],"N":0.04579,"T":0.026326,"C":0.0},"15":{"med":[[0.0,0.6666666666666666,-0.023539835825898605],[0.0,1.0,99.65522820519075],[0.0,0.0,-0.0003923525742559432],[1.0,0.0,-4.5626887053179676e-05],[0.0,0.984375,-135.71230575388492],[0.0,0.3333333333333333,0.0018358988843383702],[0.0,0.96875,36.07917383820998]],"edge":[[0.0,0.0,0.06573701368559391],[0.0,1.0,0.057318806640868615],[1.0,0.0,0.008083251000700585],[1.0,1.0,-0.0070067570562600155],[0.0,0.5,64.07743119266055],[0.0,0.484375,-64.20048701298701]],"N":0.002339,"T":0.026326,"C":0.0},"18":{"med":[[0.0,0.6666666666666666,-0.023539835825898605],[0.0,1.0,99.65522820519075],[0.0,0.0,-0.0003923525742559432],[1.0,0.0,-4.5626887053179676e-05],[0.0,0.984375,-135.71230575388492],[0.0,0.3333333333333333,0.0018358988843383702],[0.0,0.96875,36.07917383820998]],"edge":[[0.0,0.0,0.0026043672519316],[0.0,1.0,-0.0025948121764761346],[1.0,0.0,0.0002706641837726743],[1.0,1.0,0.00026967455853620103],[0.0,0.5,0.00572133722234687],[0.0,0.484375,-32.06876147724954],[0.0,0.515625,32.06303058495174]],"N":0.002339,"T":0.00134,"C":0.0}},"0.03125":{"3":{"med":[[0.0,0.6666666666666666,-6.75],[0.0,1.0,5.0],[0.0,0.0,1.75],[1.0,0.0,0.5]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.5],[0.0,1.0,-0.1111111111111111],[0.0,0.0,0.6111111111111112],[1.0,0.0,0.1111111111111111]],"N":5.333333338666666,"T":1.000038359785554,"C":0.3950617287901236},"6":{"med":[[0.0,0.6666666666666666,0.5823021669268109],[0.0,1.0,36.50174264309297],[0.0,0.0,-0.04471426608672202],[1.0,0.0,-0.008092623275692991],[0.0,0.96875,-37.039330543933055]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.9497463775186133],[0.0,1.0,1.8211325848947832],[0.0,0.0,0.5010275082429293],[1.0,0.0,0.07994589020779024],[0.0,0.96875,-2.271906470656326]],"N":0.1245,"T":1.000039,"C":0.233444},"9":{"med":[[0.0,0.6666666666666666,0.8194776929353474],[0.0,1.0,37.044301490495066],[0.0,0.0,0.051907275559921626],[1.0,0.0,0.006208886599781379],[0.0,0.96875,-37.70481314526683],[0.0,0.3333333333333333,-0.21087331372350138]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"N":0.091903,"T":1.000039,"C":0.0},"12":{"med":[[0.0,0.6666666666666666,0.8194776929353474],[0.0,1.0,37.044301490495066],[0.0,0.0,0.051907275559921626],[1.0,0.0,0.006208886599781379],[0.0,0.96875,-37.70481314526683],[0.0,0.3333333333333333,-0.21087331372350138]],"edge":[[0.0,0.0,0.1271062139920724],[0.0,1.0,0.11958927334391431],[1.0,0.0,0.015125250393826822],[1.0,1.0,-0.015179474731975248],[0.0,0.5,31.87531074185529],[0.0,0.46875,-32.12200622919128]],"N":0.091903,"T":0.052626,"C":0.0},"15":{"med":[[0.0,0.6666666666666666,-0.10319521058706817],[0.0,1.0,51.5384838545543],[0.0,0.0,-0.0012762707264571825],[1.0,0.0,-0.00014664735839899038],[0.0,0.96875,-71.88348682801457],[0.0,0.3333333333333333,0.006281109267598957],[0.0,0.9375,20.443193345506188]],"edge":[[0.0,0.0,0.1271062139920724],[0.0,1.0,0.11958927334391431],[1.0,0.0,0.015125250393826822],[1.0,1.0,-0.015179474731975248],[0.0,0.5,31.87531074185529],[0.0,0.46875,-32.12200622919128]],"N":0.00947,"T":0.052626,"C":0.0},"18":{"med":[[0.0,0.6666666666666666,-0.10319521058706817],[0.0,1.0,51.5384838545543],[0.0,0.0,-0.0012762707264571825],[1.0,0.0,-0.00014664735839899038],[0.0,0.96875,-71.88348682801457],[0.0,0.3333333333333333,0.006281109267598957],[0.0,0.9375,20.443193345506188]],"edge":[[0.0,0.0,0.009947046909317811],[0.0,1.0,-0.009910445146551062],[1.0,0.0,0.0010004276035364152],[1.0,1.0,0.000996743500926794],[0.0,0.5,0.005560928433268859],[0.0,0.46875,-16.129703963873556],[0.0,0.53125,16.12410643367752]],"N":0.00947,"T":0.005144,"C":0.0}},"0.0625":{"3":{"med":[[0.0,0.6666666666666666,-6.75],[0.0,1.0,5.0],[0.0,0.0,1.75],[1.0,0.0,0.5]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.5],[0.0,1.0,-0.1111111111111111],[0.0,0.0,0.6111111111111112],[1.0,0.0,0.1111111111111111]],"N":5.333333338666666,"T":1.000038359785554,"C":0.3950617287901236},"6":{"med":[[0.0,0.6666666666666666,1.281142766377226],[0.0,1.0,20.46738606857836],[0.0,0.0,-0.0889003437087607],[1.0,0.0,-0.015579535619278698],[0.0,0.9375,-21.659628491246828]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,1.0207693143865226],[0.0,1.0,0.8918520128925623],[0.0,0.0,0.4918699397017855],[1.0,0.0,0.07767900697765533],[0.0,0.9375,-1.4044912669808705]],"N":0.250002,"T":1.000039,"C":0.225493},"9":{"med":[[0.0,0.6666666666666666,1.807893409928307],[0.0,1.0,21.02194323373035],[0.0,0.0,0.10119419714134989],[1.0,0.0,0.01192778111844188],[0.0,0.9375,-22.502824288884405],[0.0,0.3333333333333333,-0.4282065519156024]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"N":0.185108,"T":1.000039,"C":0.0},"12":{"med":[[0.0,0.6666666666666666,1.807893409928307],[0.0,1.0,21.02194323373035],[0.0,0.0,0.10119419714134989],[1.0,0.0,0.01192778111844188],[0.0,0.9375,-22.502824288884405],[0.0,0.3333333333333333,-0.4282065519156024]],"edge":[[0.0,0.0,0.28985454134190203],[0.0,1.0,0.214289419932782],[1.0,0.0,0.0344264790304109],[1.0,1.0,-0.027199770525765447],[0.0,0.5,15.984749673923949],[0.0,0.4375,-16.488893635198632]],"N":0.185108,"T":0.105028,"C":0.0},"15":{"med":[[0.0,0.6666666666666666,-0.5723551832469316],[0.0,1.0,27.463887955951478],[0.0,0.0,-0.004751968708412018],[1.0,0.0,-0.0005357519247461758],[0.0,0.9375,-40.67748881894981],[0.0,0.3333333333333333,0.024933834795932582],[0.0,0.875,13.765774180157742]],"edge":[[0.0,0.0,0.28985454134190203],[0.0,1.0,0.214289419932782],[1.0,0.0,0.0344264790304109],[1.0,1.0,-0.027199770525765447],[0.0,0.5,15.984749673923949],[0.0,0.4375,-16.488893635198632]],"N":0.038753,"T":0.105028,"C":0.0},"18":{"med":[[0.0,0.6666666666666666,-0.5723551832469316],[0.0,1.0,27.463887955951478],[0.0,0.0,-0.004751968708412018],[1.0,0.0,-0.0005357519247461758],[0.0,0.9375,-40.67748881894981],[0.0,0.3333333333333333,0.024933834795932582],[0.0,0.875,13.765774180157742]],"edge":[[0.0,0.0,0.042006102655700636],[0.0,1.0,-0.04216113971112753],[1.0,0.0,0.004314729740354172],[1.0,1.0,0.0043306531630756045],[0.0,0.5,-0.0056909382752079385],[0.0,0.4375,-8.264582918574558],[0.0,0.5625,8.270428893905192]],"N":0.038753,"T":0.019066,"C":0.0}},"0.125":{"3":{"med":[[0.0,0.6666666666666666,-6.75],[0.0,1.0,5.0],[0.0,0.0,1.75],[1.0,0.0,0.5]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,0.5],[0.0,1.0,-0.1111111111111111],[0.0,0.0,0.6111111111111112],[1.0,0.0,0.1111111111111111]],"N":5.333333338666666,"T":1.000038359785554,"C":0.3950617287901236},"6":{"med":[[0.0,0.6666666666666666,3.2957877336898207],[0.0,1.0,12.441324247177645],[0.0,0.0,-0.18626294186765255],[1.0,0.0,-0.031523160512688934],[0.0,0.875,-15.550849038999813]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"cen":[[0.0,0.6666666666666666,1.1893326499607946],[0.0,1.0,0.3995056666376256],[0.0,0.0,0.47824654139077655],[1.0,0.0,0.07463848412905849],[0.0,0.875,-1.0670848579891967]],"N":0.504522,"T":1.000039,"C":0.208628},"9":{"med":[[0.0,0.6666666666666666,4.604827703931148],[0.0,1.0,12.977478231762994],[0.0,0.0,0.1984150768035888],[1.0,0.0,0.023074109009167763],[0.0,0.875,-16.880363949342186],[0.0,0.3333333333333333,-0.9003570631555456]],"edge":[[0.0,0.0,-1.5018412217047548],[0.0,1.0,1.4981587782952452],[1.0,0.0,-0.2504603054261887],[1.0,1.0,-0.24953969457381134],[0.0,0.5,0.0036824434095093688]],"N":0.375351,"T":1.000039,"C":0.0},"12":{"med":[[0.0,0.6666666666666666,4.604827703931148],[0.0,1.0,12.977478231762994],[0.0,0.0,0.1984150768035888],[1.0,0.0,0.023074109009167763],[0.0,0.875,-16.880363949342186],[0.0,0.3333333333333333,-0.9003570631555456]],"edge":[[0.0,0.0,0.6595069162881481],[0.0,1.0,0.39528731379399373],[1.0,0.0,0.07284085124662783],[1.0,1.0,-0.05195474446564575],[0.0,0.5,7.834995325646619],[0.0,0.375,-8.889789555728761]],"N":0.375351,"T":0.208464,"C":0.0},"15":{"med":[[0.0,0.6666666666666666,-6.804737598568626],[0.0,1.0,15.32734990707386],[0.0,0.0,-0.014750225431269874],[1.0,0.0,-0.0016003893149723236],[0.0,0.875,-26.95323084940073],[0.0,0.3333333333333333,0.09409768055817462],[0.0,0.75,18.35127108576859]],"edge":[[0.0,0.0,0.6595069162881481],[0.0,1.0,0.39528731379399373],[1.0,0.0,0.07284085124662783],[1.0,1.0,-0.05195474446564575],[0.0,0.5,7.834995325646619],[0.0,0.375,-8.889789555728761]],"N":0.160523,"T":0.208464,"C":0.0},"18":{"med":[[0.0,0.6666666666666666,-6.804737598568626],[0.0,1.0,15.32734990707386],[0.0,0.0,-0.014750225431269874],[1.0,0.0,-0.0016003893149723236],[0.0,0.875,-26.95323084940073],[0.0,0.3333333333333333,0.09409768055817462],[0.0,0.75,18.35127108576859]],"edge":[[0.0,0.0,0.1747255414678369],[0.0,1.0,-0.17408300953331676],[1.0,0.0,0.017223844744974494],[1.0,1.0,0.01716049849989045],[0.0,0.5,0.005583819332423377],[0.0,0.375,-4.5631929046563195],[0.0,0.625,4.556966553389376]],"N":0.160523,"T":0.066573,"C":0.0}}}
+--- /dev/null
++++ b/spline/shape_remainder.js
+@@ -0,0 +1,53 @@
++/**
++ * Shape-dependent remainder allowances for the existing 3..18-point residual stencils.
++ * Assumes exact original Hermite data, sound isotropic K, W the longest edge,
++ * apex (u*W,H), H>0 and 0<=u<=1. No new sample locations or recovery weights.
++ * rho is a remainder fraction, NOT the total residual error. A certified B
++ * from the matching reconstructed child cubics is required:
++ *     upper = min(U, B + rho*U), U=K*W^4/384 (already rounded upward).
++ * Default 6-point layout: 3 midpoints + 3 inward median points.
++ * hexFirst=true: 3 midpoints + 3 outer child centroids at tier 6 only.
++ * At tier 15 use the second inward median samples, not the reflected edge samples.
++ * All inputs refer to exact represented numbers. Geometry rounding upstream,
++ * residual sample uncertainties and original gradient errors are separate.
++ * Coefficients rounded upward to integers in units 1e-12, verified offline.
++ */
++const SCALE = 1e12;
++const TABLE = {"1/128":{"6":[[100986007112,199035351585],[89716944186,219069241232],[82423050673,228794432582]],"9":[[136576962963,0]],"12":[[63474444445,0],[63322187500,2856750000]],"15":[[63474444445,0]],"18":[[62525407408,0],[62521437500,72625000]]},"1/64":{"6":[[101326953967,197066161574],[89959058311,217275753850],[82888562175,226703082032]],"9":[[136576962963,0]],"12":[[64450074075,0],[64145375000,5723750000]],"15":[[64450074075,0]],"18":[[62599259260,0],[62583750000,292375000]]},"1/32":{"6":[[101925405470,193384314365],[90712990006,213317497412],[83823163303,222503933016]],"9":[[136576962963,0]],"12":[[66398222223,0],[65789125000,11487875000]],"15":[[66398222223,0],[65789125000,1183750000]],"18":[[62881037038,0],[62821500000,1183750000]]},"1/16":{"6":[[103360950229,185389509989],[91986006728,205611631768],[85511820289,214243880354]],"9":[[136576962963,0],[125002437500,23138500000]],"12":[[70279851852,0],[69064250000,23138500000]],"15":[[70279851852,0],[69064250000,4844125000]],"18":[[63912296297,0],[63691625000,4844125000]]},"1/8":{"6":[[106181795001,169078483431],[94724864150,189446360501],[89613650873,196261311536]],"9":[[136576962963,0],[125002437500,46918875000]],"12":[[77941777778,0],[75529000000,46918875000]],"15":[[77941777778,0],[75529000000,20065375000]],"18":[[67431333334,0],[66660812500,20065375000]]},"hex6":{"6":[[136574074075,0],[125000000000,350383250000]]},"three":{"3":[[136574074075,646090534980],[125000000000,666666666667]]}};
++const bits = new DataView(new ArrayBuffer(8));
++function up(x) {
++    if (x === Infinity) return x;
++    if (!(x >= 0)) throw new RangeError('Nonnegative arithmetic required');
++    bits.setFloat64(0,x,false);
++    bits.setBigUint64(0,bits.getBigUint64(0,false)+1n,false);
++    return bits.getFloat64(0,false);
++}
++const add=(a,b)=>up(a+b), mul=(a,b)=>up(a*b), div=(a,b)=>up(a/b);
++const sq=x=>mul(x,x);
++/** q = (longest median / longest edge)^4, conservatively rounded upward. */
++export function medianRatio4(W,H,u) {
++    if (!(Number.isFinite(W)&&W>0&&Number.isFinite(H)&&H>0&&u>=0&&u<=1)) throw new RangeError('Invalid triangle');
++    const h2=sq(div(H,W));
++    const a=Math.max(u,up(1-u));
++    const m2=Math.max(add(sq(up(Math.abs(u-.5))),h2),div(add(sq(add(1,a)),h2),4));
++    // The lower and upper caps follow from the promised longest-edge frame.
++    return Math.min(1,Math.max(81/256,sq(m2)));
++}
++/** spacingDenominator in {8,16,32,64,128}; samples in {0,3,6,9,12,15,18}. */
++export function remainderFraction(W,H,u,spacingDenominator,samples,hexFirst=false) {
++    if(samples===0) return 1;
++    const rows=samples===3?TABLE.three[3]:(samples===6&&hexFirst?TABLE.hex6[6]:TABLE['1/'+spacingDenominator]?.[samples]);
++    if(!rows) throw new RangeError('Unsupported tier or spacing');
++    const q=medianRatio4(W,H,u);
++    let result=0;
++    for(const [a,b] of rows) result=Math.max(result,div(add(a,mul(b,q)),SCALE));
++    return result;
++}
++/** U and B must themselves be rigorous nonnegative upper bounds. */
++export function combine(U,B,rho) {
++    if (!(U>=0&&B>=0&&rho>=0&&Number.isFinite(rho))) throw new RangeError('Invalid bound');
++    if (U===0) return 0;
++    if (U===Infinity) return Infinity;
++    return Math.min(U,add(B,mul(U,rho)));
++}
++export default remainderFraction;

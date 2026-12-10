@@ -219,9 +219,13 @@ No $hi$ is below a reference partial and no $lo$ above one (3031: 69 boxes,
 per plane (boxes of 1 m to 300 km) and checks the singular points.
 
 **Leaf count.** The certified leaves are smaller than the measured ones were,
-because the split certificate bounds the error at 40–80× the error the audit
-finds (max err/τ .005–.009, bounds up to τ). K's tightness is not what limits
-it: K × 0.25 would give 2,240 leaves for 3031 instead of 3,692.
+because the split certificate bounds the error well above the error the audit
+finds. These planes' K is a bound per axis partial, not on every directional
+derivative, so the a-priori Hermite part comes from the frames' Taylor scan,
+4–9× above the isotropic rule. The certificate's isotropic yield (`spline/README.md`,
+"The certificate as a generator") bounds the directional 4th derivative by
+$K_{dir}$ from the axis partials and halves the leaves (3031: 3,692 → 1,882;
+3035: 461 → 239); the audit's max err/τ is still only .011–.03.
 
 The K cover (`spline/k_cover.js`) queries these cells; the `lo` end lets it
 stop when no cover of a box could pass.
@@ -237,8 +241,8 @@ including JIT and GC); "main" is main-thread CPU. MB = 10⁶ bytes.
 |---|---|---|---|---|---|---|
 | FROST:TRIPTYCHIAL | 3,395 | 24,481 | 89 | 153 | 1.8–2.1 | 1,386,076 |
 | EPSG:3857 | 1,465 | 8,969 | 0 | 72 | 0.81 | 540,657 |
-| EPSG:3031 | 3,692 | 18,719 | 0 | 0 | 1.9 | ×4.5 |
-| EPSG:3035 | 461 | 2,288 | 0 | 0 | 0.38 | ×8.6 |
+| EPSG:3031 | 1,882 | 9,971 | 0 | 0 | 1.4 | ×2.3 |
+| EPSG:3035 | 239 | 1,269 | 0 | 0 | 0.35 | ×4.5 |
 
 - **No failures.** Every build completes and `check()` is ok.
 - **EPSG:3857 → 3857** is the identity, so the field is 0 up to rounding
@@ -251,9 +255,11 @@ including JIT and GC); "main" is main-thread CPU. MB = 10⁶ bytes.
 - **EPSG:3031 and 3035** are 2-D latitude planes, certified through the
   composed K (above). Before it every leaf was measured: 740 leaves (766
   entries), 20,496 evaluations, 1.0–1.15 s for 3031; 55 leaves, 1,398
-  evaluations, 0.09–0.12 s for 3035. Certified, 3031 has 5× the leaves (and
-  fewer evaluations: no fresh check samples) and 1.9× the CPU; 3035 has 8.4×
-  the leaves and 4× the CPU. Their output bytes are the ratio to the measured
+  evaluations, 0.09–0.12 s for 3035. Certified, 3031 has 2.5× the leaves (and
+  half the evaluations: no fresh check samples) and 1.3× the CPU; 3035 has 4.3×
+  the leaves and 3× the CPU. At the domain's hole edge, leaves with no sampled
+  corner that refinement cannot split (the resolution floor) and that lie outside
+  the domain polygon are out (`spline/README.md`, "Where s is null"). Their output bytes are the ratio to the measured
   build in the same data format (the spline's data format changed after the
   other rows were measured).
 
@@ -395,8 +401,8 @@ where `at` is null (method: [`spline/README.md`](../spline/README.md#continuity-
 | Triptychial source | 3,578 / 0 / 135 | 0 / 0 / .246 | 164,588 / 0 / 0 / .667 | ok (3,433) |
 | Triptychial tear | 352 / 80 / 0 | 0 / 0 / .36 | 16,656 / 0 / 0 / .41 | ok (347) |
 | EPSG:3857 target | 1,465 / 72 / 0 | 0 / 0 / 7.8e-9 | 67,390 / 0 / 0 / 6.8e-9 | ok (1,465) |
-| EPSG:3031 target | 3,692 / 0 / 0 | 0 / 0 / .0052 | 171,288 / 0 / 0 / .0060 | ok (3,657) |
-| EPSG:3035 target | 461 / 0 / 0 | 0 / 0 / .0072 | 21,206 / 0 / 0 / .0095 | ok (461) |
+| EPSG:3031 target | 1,882 / 0 / 0 | 0 / 0 / .024 | 82,869 / 0 / 0 / .030 | ok (1,815) |
+| EPSG:3035 target | 239 / 0 / 0 | 0 / 0 / .011 | 10,994 / 0 / 0 / .012 | ok (239) |
 
 - "lost" points (null where the field is defined): 0 random on every row. The
   structural ones (4,940 target, 6,597 source) all lie in unresolved leaves.

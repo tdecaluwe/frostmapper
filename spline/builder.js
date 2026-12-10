@@ -42,6 +42,7 @@ const hypot2 = (a, b) => { const x = Math.abs(a), y = Math.abs(b); if (x === Inf
 // the longest edge of triangle P
 const maxEdge = P => Math.max(hypot2(P[0][0] - P[1][0], P[0][1] - P[1][1]), hypot2(P[1][0] - P[2][0], P[1][1] - P[2][1]), hypot2(P[2][0] - P[0][0], P[2][1] - P[0][1]))
 const orient = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+const KD_BIN = [1, 4, 6, 4, 1], KD_MJ = [0, 1, 2, 3, 4].map(j => (j === 0 || j === 4) ? 1 : ((4 - j) / 4) ** ((4 - j) / 2) * (j / 4) ** (j / 2))
 
 /**
  * field: the hooks the builder reads
@@ -68,6 +69,7 @@ export class Builder {
     const dom = o.domain ?? null
     this.outV = dom ? (x, y) => dom.outV(x, y) : null
     this.outT = dom ? P => dom.outT(P) : null
+    this.offT = dom ? P => dom.outT(P, 0) : null // outside the polygon, maybe within the band
     this.crossEdge = dom ? (p, q) => dom.crossEdge(p, q) : null
     this.band = dom ? dom.band : undefined
     this.extrap = !!dom // corners without a sample: values extrapolated by fits (the domain's edge)
@@ -90,6 +92,10 @@ export class Builder {
     this.noise = new Noise(this); this.jump = new Jump(this)
     this.noUp = false
     this.checking = false; this.checkNew = 0 // check() in progress; uncached samples it asked for (refused)
+    // the certificate's yields (certify): a cap on how many are taken (a test hook: 1 = the a-priori bound only); per
+    // triangle under check() the number its stored record took; per later yield, how often it was reached and passed
+    this.maxYields = o.maxYields ?? Infinity; this.capOf = null
+    this.ystats = {reach: [], pass: []}
   }
   key(a, b) { return a < b ? a * 4194304 + b : b * 4194304 + a }
   addV(x, y, val) { return this.node(x, y, val !== undefined ? val : this.outV && this.outV(x, y) ? null : this.sample(x, y), false) }
@@ -319,6 +325,20 @@ export class Builder {
     let r = this.bcache.get(t)
     if (r && r.prov && !this.deferC) { r = this.confirm(t, r); if (r) return r; this.bcache.delete(t) } // deferred centre: confirmed now
     if (r) return r
+    // the certificate generator, pulled until a yield is within τ, the cap (maxYields; in check() the yield the build
+    // stopped at) is reached, or no sample-free yield is left (resNext); the least bound is kept (each yield is sound)
+    const cap = this.checking ? this.capOf?.get(t) ?? 1 : this.maxYields
+    let best = null, y = 0
+    for (const q of this.certify(t)) { y++; if (!best || q.bound < best.bound || q.bound === best.bound && !best.deps) best = q
+      if (best.bound <= this.tau || y >= cap || !best.open || !this.resNext(y)) break }
+    if (best.open) best.open = false
+    if (!this.checking && y > 1) { const k = y - 1; if (best.bound <= this.tau) this.ystats.pass[k] = (this.ystats.pass[k] ?? 0) + 1 }
+    if (y > 1) { best.y = y; this.bcache.set(t, best) }
+    return best
+  }
+  // yield 0 of the certificate: the a-priori bound record (split certificate, delta certificate, pieces, measured rule)
+  bound0(t) {
+    let r
     this.stats.bounds++
     const vs = this.T[t].v, P = vs.map(v => [this.X[v], this.Y[v]])
     if (this.outT && vs.every(v => !this.has(v)) && this.outT(P)) { r = {bound: 0, out: true}; this.bcache.set(t, r); return r }
@@ -335,7 +355,7 @@ export class Builder {
     let nodes = null, ctl = null
     const prep = () => { if (ctl) return; const d = this.dense(t, P, vs, gv, this.centre(t)); nodes = d.nodes; ctl = d.B }
     // split certificate: Hermite part (exact data, per-triangle O(1)) + fit part (stored per-vertex E_v)
-    const splitB = this.splitBound(t, P, vs)
+    this.sbH = null; const splitB = this.splitBound(t, P, vs), h0 = this.sbH
     // deferred centre: the lower bound is within τ, the centroid not sampled yet: provisionally passing, so the final pass
     // re-takes it with the centroid sampled (a triangle replaced before then never samples it)
     if (this.sbProv) { r = {bound: splitB, prov: true, ...this.sbProvRec, g: vs.map(v => this.grad(v))}; this.bcache.set(t, r); return r }
@@ -362,7 +382,7 @@ export class Builder {
           if (n) return this.bound(t) } } }
     // a finite split bound above τ: refined on it; none (null or ∞): bound ∞, K-null when K was unknown somewhere in the
     // split certificate (the measured rule below then measures it)
-    if (splitB !== null && Number.isFinite(splitB)) { r = {bound: splitB}; this.bcache.set(t, r); return r }
+    if (splitB !== null && Number.isFinite(splitB)) { r = {bound: splitB, open: true, h0}; this.bcache.set(t, r); return r } // open: later yields may lower it
     if (lazyC && !this.centre(t).ids) { r = {bound: Infinity}; this.bcache.set(t, r); return r }
     r = {bound: Infinity, knull: !!this.sbKnull}
     if (r.knull) { const jr = this.jump.leaf(t, P, vs); if (jr) { jr.deps = [...vs.map(v => this.grad(v)), this.centre(t)]; this.bcache.set(t, jr); return jr } } // a jump across t: its pieces
@@ -416,6 +436,45 @@ export class Builder {
     this.bcache.set(t, r)
     return r
   }
+  // K_dir over the points' box: a bound on every directional 4th derivative. From the axis partials K_j:
+  // D_e⁴f = Σ C(4,j) e_x^(4−j) e_y^j ∂_j f, so K_dir ≤ Σ_j C(4,j)·K_j·max_θ |cos|^(4−j)|sin|^j and ≤ 4·max_j K_j
+  // ((|cos| + |sin|)⁴ ≤ 4)
+  kDir(pts) {
+    const K = this.kFrame(0, pts); if (!K) return null
+    let a = 0, m = 0; for (let j = 0; j < 5; j++) { a += KD_BIN[j] * K[j] * KD_MJ[j]; m = Math.max(m, K[j]) }
+    return Math.min(a * (1 + 2 ** -40), 4 * m) }
+  // The certificate of t as a generator, one bound record per yield (each sound; the caller keeps the least):
+  //   0  the a-priori bound (bound0: split certificate, delta certificate, pieces, measured rule), unchanged;
+  //   1  (K not isotropic, not next to a jump) the split certificate with the isotropic Hermite rule
+  //      C_H(A)·1.05·K_dir·L⁴ where it is less than yield 0's Hermite part: no sample.
+  // Only a finite failing split bound (open) goes on. Next to a jump the jump module's state can still change between
+  // the build and check(), where yield 0 must read it the same: only yield 0 there. Before each later yield, ynext says
+  // what it is (resNext reads it).
+  // A later yield's pass leaves the delta certificate's record (T[t].cert) as it was: yield 0 then reads the same state
+  // in check() as in the build.
+  *certify(t) {
+    this.ynext = null
+    const r0 = this.bound0(t)
+    if (!r0.open) { yield r0; return }
+    const vs = this.T[t].v, P = vs.map(v => [this.X[v], this.Y[v]]), grads = () => vs.map(v => this.grad(v))
+    let cur = r0
+    if (!this.kIso && r0.h0 != null && !this.jump.near(t, P)) {
+      this.ynext = {iso: true}; yield r0
+      const Kd = this.kDir(P), h = Kd === null ? Infinity : this.isoRule(P, Kd)
+      if (h < r0.h0) { const b = this.splitBound(t, P, vs, h)
+        if (this.sbProv) cur = {bound: b, prov: true, ...this.sbProvRec, g: grads()}
+        else if (b !== null && b <= this.tau) cur = {bound: b, splitCert: true, deps: [...grads(), this.centre(t)]}
+        else if (b !== null && Number.isFinite(b)) cur = {bound: b, open: true, h0: h} }
+      if (!cur.open) { this.ynext = null; yield cur; return } }
+    this.ynext = null; yield cur
+  }
+  // between yields: the next one is taken when it is a sample-free one (ynext)
+  resNext(y) {
+    const n = this.ynext; if (!n) return false
+    if (!this.checking) this.ystats.reach[y] = (this.ystats.reach[y] ?? 0) + 1
+    return !!n.iso
+  }
+  isoRule(Z, K) { const [L2, A] = SC.longestEdgeAngles(Z); return SC.hermIso(A) * SC.HERM_MARGIN * K * L2 * L2 * (1 + 2 ** -40) }
   // edge-only order-4 length: max over the segment's frame rectangle of D⁴ along e (least over candidate frames)
   measure(a, b) {
     const k = this.key(a, b); let m = this.mcache.get(k); if (m !== undefined) return m
@@ -655,13 +714,21 @@ export class Builder {
         if (!(r.deps && vs.every((v, i) => this.grad(v) === r.deps[i]) && this.centre(t) === r.deps[3])) this.bcache.delete(t) }
       this.stale.clear()
       this.unres = new Set()
-      for (const t of this.leaves()) { if (this.dead?.has(t)) { this.unres.add(t); continue } const r = this.bound(t); if (!(r.bound <= this.tau)) { const [a, b] = this.bestEdge(t, r.bound === Infinity || !this.frameK); if ((this.X[b] - this.X[a]) ** 2 + (this.Y[b] - this.Y[a]) ** 2 < this.minLen2) this.unres.add(t); else this.push(t) } }
+      for (const t of this.leaves()) { if (this.dead?.has(t)) { if (this.bandOut(t)) continue; this.unres.add(t); continue } const r = this.bound(t); if (!(r.bound <= this.tau)) { const [a, b] = this.bestEdge(t, r.bound === Infinity || !this.frameK); if ((this.X[b] - this.X[a]) ** 2 + (this.Y[b] - this.Y[a]) ** 2 < this.minLen2) this.unres.add(t); else this.push(t) } }
       if (!this.queue.length) break
       this.deferC = true
       this.eager = true // later passes track changes exactly (signatures)
     }
     this.release()
     return this
+  }
+  // A leaf that cannot be refined (minLen), no corner sampled, outside the domain's polygon: out. The domain's part in
+  // it, if any, is a sliver within the band of the polyline (band ≤ allow = minLen/4, finer than any refinement can
+  // resolve: inserted points are minLen/2 apart), the same sliver a clipped leaf's pieces leave out at their cut.
+  bandOut(t) {
+    const vs = this.T[t].v; if (!this.offT || vs.some(v => this.has(v))) return false
+    if (!this.offT(vs.map(v => [this.X[v], this.Y[v]]))) return false
+    this.bcache.set(t, {bound: 0, out: true}); return true
   }
   // ----------------------------------------------------------- refinement
   // the local metric as a linear map A (M = AᵀA), applied to coordinates. Frame: among the candidates (axis, each
@@ -867,7 +934,7 @@ export class Builder {
     const sups = SC.partSupsHull(vs.map(v => [this.X[v], this.Y[v]]), this.supA ??= SC.partSupsHull(vs.map(v => [this.X[v], this.Y[v]]))) // scratch
     const b = (r.H + (SC.fitPart(sups, r.E, Ec, this.dOf(vs)) + this.noise.point(vs)) + 2 * g * (sc.wsum + Math.abs(sc.fref)) + 16 * 2 ** -52 * (Math.abs(sc.fref) + bm)) * (1 + 2 ** -40)
     if (!(b <= this.tau)) return null
-    const rec = {bound: b, splitCert: true, deps: [...r.g, c]}; this.T[t].cert = {b: sc.b, bound: b}
+    const rec = {bound: b, splitCert: true, deps: [...r.g, c]}; if (r.y) rec.y = r.y; else this.T[t].cert = {b: sc.b, bound: b}
     this.bcache.set(t, rec); return rec }
   // the centroid may wait (lazy centre): not sampled yet and inside the domain
   lazyCentre(t) { if (this.ccache.has(t)) return false
@@ -875,7 +942,7 @@ export class Builder {
     return !(this.outV && this.outV(x, y)) }
   // The split certificate of t: H + F + rounding (certificate.js), or null (K or a functional unknown: sbKnull), or a
   // lower bound that already fails (lazy centre), or a provisional pass (deferred centre: sbProv).
-  splitBound(t, P, vs) {
+  splitBound(t, P, vs, Hgiven = null) {
     this.sbKnull = false; this.sbProv = false
     const E0 = this.gradErr(vs[0]), E1 = this.gradErr(vs[1]), E2 = this.gradErr(vs[2]); if (E0 === null || E1 === null || E2 === null) return null; const E = [E0, E1, E2]
     if (E.some(e => !(e[0] < Infinity && e[1] < Infinity)) && this.jump.near(t, P)) { this.sbKnull = true; return null } // a gradient with no error bound next to a jump: the measured rule, not refinement
@@ -891,8 +958,8 @@ export class Builder {
     else { Ec = this.centreErr(t); if (Ec === null) { this.sbKnull = true; return null } c = this.centre(t) }
     const sups = SC.partSupsHull(P, this.supB ??= SC.partSupsHull(P)) // a function of the corners: computed per call into a scratch table
     const lowFit = () => SC.fitPart(sups, E, this.delta, this.dOf(vs)) + this.noise.point(vs)
-    let H = Infinity
-    if (this.kIso && this.f.K4s && !this.f.K4) { // a rotation-invariant scalar K: the isotropic rule, C_H(A)·K·L⁴
+    let H = Hgiven ?? Infinity
+    if (Hgiven === null && this.kIso && this.f.K4s && !this.f.K4) { // a rotation-invariant scalar K: the isotropic rule, C_H(A)·K·L⁴
       const [L2, A] = SC.longestEdgeAngles(P), CT = SC.hermIso(A)
       // need (a hint only; the bound below uses whatever K comes back): the K at which this bound reaches τ, the fit part
       // taken now (the rounding terms are left out, hence the 2⁻¹⁰ short)
@@ -916,10 +983,11 @@ export class Builder {
       if (K) { const h = CT * SC.HERM_MARGIN * K[0] * L2 * L2 * (1 + 2 ** -40); if (h < H) H = h }
     }
     // a frame-K field: the Hermite part in the longest-edge frame (closed form, max-K table, envelope: the least)
-    if (this.f.K4) { const h = SC.hermFrame(P, phi => this.kFrame(phi, P)); if (h !== null && h < H) H = h }
+    if (Hgiven === null && this.f.K4) { const h = SC.hermFrame(P, phi => this.kFrame(phi, P)); if (h !== null && h < H) H = h }
     // no bound yet (K unknown in that frame): the frames' Hermite part, each frame stopping once a part reaches the H in hand
     if (H === Infinity) for (const phi of [...this.frames(vs), ...[0, 1, 2].map(i => { const p = P[i], q = P[(i + 1) % 3]; return Math.atan2(q[0] - p[0], -(q[1] - p[1])) })]) { const K = this.kFrame(phi, P); if (!K) continue; const h = SC.hermite(P, [c.x, c.y], sups, phi, K, H); if (h < H) H = h }
     if (H === Infinity || dead) { this.sbKnull = true; return null }
+    this.sbH = H // (the Hermite part taken: the isotropic yield starts from it)
     if (lazy) { const lb = (H + lowFit()) * (1 + 2 ** -40); if (lb > this.tau) return lb
       if (defer) { this.sbProv = true; this.sbProvRec = {H, E}; return lb } // deferred: confirmed in the final pass
       if (!unlazy()) { this.sbKnull = true; return null } }
@@ -994,7 +1062,7 @@ export class Builder {
     const bands = []; for (const [t, bd] of this.jump.bands) if (!T[t].kids && this.bcache.get(t)?.jump) bands.push([t, bd])
     const band = {leaf: Int32Array.from(bands.map(b => b[0])), q: Float64Array.from(bands.flatMap(([, bd]) => bd.Q.flat())), w: Float64Array.from(bands.map(b => b[1].w)), or: Int8Array.from(bands.map(b => b[1].or)), box: Float64Array.from(bands.flatMap(b => b[1].box))}
     let maxDepth = 0, sd = 0; for (const t of L) { maxDepth = Math.max(maxDepth, T[t].depth); sd += T[t].depth }
-    const stats = {leaves: NL, entries: ENT.length, unresolved: this.unres.size, evaluations: this.evals, maxDepth, meanDepth: sd / NL, maxBound: bmax, measuredLeaves: nokN, measuredArea: nokArea}
+    const stats = {leaves: NL, entries: ENT.length, unresolved: this.unres.size, evaluations: this.evals, maxDepth, meanDepth: sd / NL, maxBound: bmax, measuredLeaves: nokN, measuredArea: nokArea, yields: this.ystats}
     return {tolerance: this.tau, extent: E64, n0: this.n0, vxy: V, lv, nb, id, np, pv: Int32Array.from(pvs), ct, ek, seed, ks, kl, dv, roots, band, stats}
   }
   /**
@@ -1025,6 +1093,7 @@ export class Builder {
         if (!old || this.T[t].kids) { failures.push({id: t, kind: e.kind, P: e.P, stored: e.bound, fresh: null, error: 'no record'}); continue }
         const ps = old.pieces ?? [], oldP = ps.map(p => this.bcache.get(p))
         this.bcache.delete(t); for (const p of ps) this.bcache.delete(p)
+        this.capOf = new Map([[t, old.y ?? 1], ...ps.map((p, i) => [p, oldP[i]?.y ?? 1])])
         const n0 = this.checkNew; let r = null, err
         try { r = this.bound(t) } catch (x) { err = String(x) }
         const fresh = r ? r.bound : null, newS = this.checkNew - n0
@@ -1034,7 +1103,7 @@ export class Builder {
         this.bcache.set(t, old); ps.forEach((p, i) => { if (oldP[i]) this.bcache.set(p, oldP[i]); else this.bcache.delete(p) })
       }
     } finally {
-      this.checking = false; this.deferC = dc; this.noUp = nu; this.stamp = undefined
+      this.checking = false; this.deferC = dc; this.noUp = nu; this.stamp = undefined; this.capOf = null
       const st = this.stats; for (const k of Object.keys(st)) delete st[k]; Object.assign(st, JSON.parse(st0)) }
     if (this.evals !== ev0) failures.push({error: 'evals changed', by: this.evals - ev0})
     return {ok: failures.length === 0, failures, checked, byKind, ms: +(performance.now() - t0).toFixed(1)}

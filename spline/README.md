@@ -62,8 +62,9 @@ in its data and needs nothing else. One clipped by a predicate
 | `tolerance` | `.003` | $\tau$, in the field's units |
 | `extent` | `field.extent` | `[x0, y0, x1, y1]`, any rectangle inside the field's plane |
 | `certificates` | `false` | keep the builder: `s.certificates` (per leaf: corners, bound, kind) and `s.check()` |
+| `maxYields` | `Infinity` | a test hook: the certificate's yields taken per leaf (`1`: the a-priori bound only) |
 
-There are no other options. Everything else is derived from the field.
+There are no other options (`maxYields` is for tests). Everything else is derived from the field.
 
 **Fields.** Any object with these members (plain data and callbacks; the
 builder reads nothing else):
@@ -118,6 +119,10 @@ handful of typed arrays.
   resolution floor (the extent's larger side / 4096), or that is noise-limited;
 - outside the field's **domain**: by the domain polygon (`curves`, `polygons`), or
   where `inside(p)` is false;
+- in a leaf with no sampled corner, outside the domain polygon but within its
+  band, that refinement cannot split (the resolution floor): the domain's part
+  in it, if any, is a sliver within the band (≤ minLen/4), the sliver a clipped
+  leaf's pieces leave out at their cut too. Such a leaf is `out`, not unresolved;
 - in the **band about a jump**: half a resolution unit around the cut through a
   leaf where the field jumps.
 
@@ -445,6 +450,25 @@ Each bound adds rounding ($16\cdot 2^{-53}|f|\sum|w|$). A corner with no sample
 (outside the domain) gets a cubic-exact least-$\rho$ fit to its ring's samples,
 with the remainder of every node charged in K's frame.
 
+**The certificate as a generator.** A leaf's certificate (`certify(t)`) yields
+bound records, each sound; the builder keeps the least and stops at the first
+within $\tau$, or when no further yield is offered. Yield 0 is the a-priori
+bound above (split certificate, delta certificate, pieces, measured rule),
+unchanged. A finite failing split bound offers yield 1 when K is not isotropic
+(and the leaf is not next to a jump): the split certificate with the Hermite part
+$C_H(A)\cdot 1.05\cdot K_{dir} L^4$ where that is less than yield 0's. $K_{dir}$
+bounds every directional 4th derivative from the axis partials $K_j$ over the
+leaf's box: $D_e^4 f = \sum_j \binom4j e_x^{4-j} e_y^j\,\partial_j f$, so
+$$K_{dir} \le \min\Big(\sum_j \tbinom4j K_j\, m_j,\; 4\max_j K_j\Big),\quad m_j = \max_\theta |\cos\theta|^{4-j}|\sin\theta|^j = \big(\tfrac{4-j}4\big)^{\frac{4-j}2}\big(\tfrac j4\big)^{\frac j2}$$
+($(|\cos| + |\sin|)^4 \le 4$). Yield 1 takes no sample. On the 2-D latitude planes
+(per-axis K: yield 0 falls back to the frames' Taylor scan) it halves the leaves:
+EPSG:3031 3,692 → 1,882, 3035 461 → 239; isotropic-K fields (Triptychial,
+3857) never reach it and are unchanged. A pass at yield 1 does not set the leaf's
+delta-certificate record, and `check()` replays each record to the yield the
+build stopped at, so it reads the same state. Next to a jump only yield 0 is
+taken: the jump module's state can change between the build and `check()`.
+(`maxYields: 1`, a test hook, gives the build without yield 1, bit for bit.)
+
 **Deferred / provisional certification.** During the loop a leaf's centre value
 may be *deferred*. Its bound uses the centre's predicted error, and the leaf is
 accepted *provisionally*. The final pass samples the centre, re-certifies the
@@ -478,6 +502,7 @@ constant on its value samples.
 | **K cache eviction during the build** (`kevict=dead`) | ≤ 1 MB of peak | changes meshes (target 3,395 → 3,392 leaves); later triangles re-query the very same boxes |
 | **kd-mesh** (`core/kd_mesh.js`, quads fanned from their centres, the repo's old certified builder) | trip target 77,720 evals / 7.0 s (min CPU) vs this builder's 36,577 / 2.9 s at the time (now 24,481 / 1.8 s); steep 339,546 vs 1,620; kd certified only part of the area by bound (bumps 38 %) and had 51 / 8 points over τ on spikeOff7 / jump | the metric-Delaunay mesh needs fewer evaluations on every trip row and certifies the whole area |
 | **$\tau^{-1/2}$ leaf count** (if every leaf sat at τ: leaves ∝ $\sum\sqrt{q_i}$ per area) | bumps would need ≈ 1,090 leaves instead of 1,978 | unreachable by refinement (children end at $q \lesssim \rho/4$), and τ sweeps show an eval floor: 3.1× fewer leaves from τ = .003 to .1 cost only 2.3× fewer evals, the gradient stencils and the $\delta$ floor setting the rest |
+| **Residual tiers** (shape-dependent residual certificate, user's proof): as yields 2–7 after the isotropic one. $E \le \min(U,\, B + \rho(q)\,U)$, $q$ = (longest median / $W$)⁴, $W$ the longest edge, the frame from the triangle; tiers 3 (edge midpoints), 6 (+ median $1-d$), 9 (+ outer child centroids at 1/3), 12 (+ edge $\tfrac12 - d$), 15 (+ median $1 - 2d$), 18 (+ edge $\tfrac12 + d$), $d \in \{1/128 \ldots 1/8\}$, the uploaded $\rho$ table and recovery weights (exact on cubics); $B$ from the Bernstein coefficients of the reconstructed child cubics, $\delta$ per sample and the vertex-gradient errors charged; samples that become vertices reused | sound: 11,682 yield bounds against a dense sup of $\lvert f - s_T\rvert$ (quartics, exponential ridges, steep, bumps) 0 over, closest 0.94; `check()` and the audit clean. Taken freely: leaves −37 to −75 % (trip target 3,395 → 2,121, bumps 1,989 → 999, 3031 → 896) but evals +20 to +40 % and CPU +33 to +100 % on trip, 3857 and the synthetic rows | they never pay their samples: under a cost rule from the build's own counts (evaluations per vertex × inserts saved, pass rates learned per tier) they are almost never taken, and their setups alone cost trip ≈ 20 % CPU. The isotropic yield gives the 3031 / 3035 gain without a sample. Kept as `docs/residual-tiers.patch` |
 | look-ahead certificate; vertex removal (coarsening) after the build; other insertion points (centroid, longest-edge midpoint, points nearer the incentre) | look-ahead: leaves .39–.84× but evals 1.04–2.6×; coarsening: −2.5 % leaves at +25 % CPU; no insertion point helps | children are subsets of the parent, so they land at $q \approx \rho/4$ whatever the point |
 
 ### The C⁰ statement

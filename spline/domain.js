@@ -107,10 +107,11 @@ export class Domain {
 
   /** The point is surely outside the domain. */
   outV(x, y) { return this.#outsidePoly(x, y) && !this.#near(x, y, this.margin) }
-  /** Triangle P is surely outside the domain. */
-  outT(P) {
+  /** Triangle P is surely outside the domain (m = 0: outside the polygon; the domain's part in it, if any, lies within
+   *  the band of the polyline). */
+  outT(P, m = this.margin) {
     for (const [x, y] of P) if (!this.#outsidePoly(x, y)) return false
-    const bx = bbox(P), margin = this.margin
+    const bx = bbox(P), margin = m
     for (const [a, b] of this.segs) {
       if (Math.max(a[0], b[0]) < bx[0] - margin || Math.min(a[0], b[0]) > bx[2] + margin || Math.max(a[1], b[1]) < bx[1] - margin || Math.min(a[1], b[1]) > bx[3] + margin) continue
       if (segTriDist(a, b, P) <= margin) return false

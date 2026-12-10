@@ -5,7 +5,7 @@ import {TriangularSpline} from '../../spline/index.js'
 import {steep, noise, jump, discCurves, discPolygon, discInside, unitHash} from './fields.mjs'
 
 const rows = [
-  ['steep', steep, 349110651, 1620, 247],
+  ['steep', steep, 465469238, 1568, 237],
   ['noise', noise, 568080446, 2507, 387],
   ['jump', jump, 744326090, 10211, 333],
   ['disc curves', discCurves, 718612344, 805, 44],

@@ -38,8 +38,9 @@ export class TriangularSpline {
    *   domain: {curves: [...]} | {polygons: [{pts, interior}], band?} | {inside(p) → boolean}
    * Without K4 or K4Box every leaf is measured (uncertified).
    *   certificates: keep the builder for certificates and check() (memory: the whole build stays alive).
+   *   maxYields: (a test hook) the certificate's yields taken per triangle; 1: the a-priori bound only.
    */
-  static build(field, {tolerance = .003, extent = null, certificates = false} = {}) {
+  static build(field, {tolerance = .003, extent = null, certificates = false, maxYields = Infinity} = {}) {
     const e = extent ?? field.extent ?? [0, 0, 1, 1], root = field.extent ?? e
     const minLen = Math.max(e[2] - e[0], e[3] - e[1]) / 4096
     const hooks = {at: p => field.at(p)}
@@ -57,7 +58,7 @@ export class TriangularSpline {
       if (typeof field.K5Box === 'function') hooks.K5 = b => { let v; try { v = field.K5Box(b) } catch { v = null } return v >= 0 && v < Infinity ? v : null }
       hooks.kIso = !!field.isotropic
     }
-    const B = new Builder(hooks, {tolerance, extent: [...e], evalErr: field.evalErr ?? 1e-12, certificates, domain}).build()
+    const B = new Builder(hooks, {tolerance, extent: [...e], evalErr: field.evalErr ?? 1e-12, certificates, domain, maxYields}).build()
     const run = B.splineData()
     for (const k of ['lv', 'id', 'pv', 'seed', 'dv', 'ks', 'kl', 'roots']) run[k] = narrow(run[k]) // as fromData holds them
     cover?.clear()
