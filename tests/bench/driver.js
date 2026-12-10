@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places',Object.keys(PLACES).join(',')),runs:Number(params.get('runs')||2),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -66,7 +66,8 @@ function navigate(state){
 // iframe; it runs its URL's options at once and posts the results to the
 // runner, which saves them.
 const HOSTED=!!globalThis.__benchEnv?.hosted
-const FRAMED=HOSTED&&globalThis.parent!==globalThis
+// Set by the variants runner only: claude.ai also frames a hosted page.
+const FRAMED=HOSTED&&!!globalThis.__benchEnv?.framed&&globalThis.parent!==globalThis
 const post=message=>{try{parent.postMessage({source:'frost-bench',...message},'*')}catch{}}
 
 export async function start(frost){

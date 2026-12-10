@@ -52,7 +52,7 @@ const html=read(rev,'index.html'),body=html.slice(html.indexOf('<body>')+6,html.
 const css=fs.readFileSync(path.join(NODE,'ol/ol.css'),'utf8')+'\n'+read(rev,'src/styles/main.css')
 write('index.html',`${framed?'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">':''}<title>${title}</title>
 <meta name="description" content="Frostmapper benchmark: Grieger Triptychial against Web Mercator">
-<script>performance.setResourceTimingBufferSize?.(100000);window.__benchEnv={hosted:true,latency:60,app:${JSON.stringify(appRev)}}</script>
+<script>performance.setResourceTimingBufferSize?.(100000);window.__benchEnv={hosted:true,${framed?'framed:true,':''}latency:60,app:${JSON.stringify(appRev)}}</script>
 <script type="importmap">${JSON.stringify({imports:IMPORTS})}</script>
 <style>${css}
 html,body{height:100%;background:#fff}

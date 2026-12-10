@@ -18,8 +18,8 @@ node tests/bench/server.cjs
 
 The server prints its addresses, e.g. `http://192.168.1.20:8795/?bench`.
 Open that in Safari on the iPhone/iPad (or `http://localhost:8795/?bench` in
-Safari on the Mac) and press **Run** (about 10 minutes for two runs of four
-places; **Quick** is Norway only). Keep the screen on and Safari in front:
+Safari on the Mac) and press **Run** (about 3 minutes: one run of Norway and the equator singularity;
+**Quick** is Norway only). Keep the screen on and Safari in front:
 the page reloads once per projection and continues by itself. When it is
 done it shows a table and saves the full JSON to `tests/bench/results/` on
 the computer (or use **Copy JSON**).
