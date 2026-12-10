@@ -345,9 +345,11 @@ static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
 // Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
 static int alpha_bias16 = 2;
 static int alpha_even_work = 1;
+static int alpha_exchange_probe = 0;
 static int alpha_endpoint_penalty = 65536;
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "alpha_even_work")) { alpha_even_work = v < 0 ? 0 : v > 4 ? 4 : (int)v; return; }
+  if (!strcmp(name, "alpha_even_work")) { alpha_even_work = v < 0 ? 0 : v > 5 ? 5 : (int)v; return; }
+  if (!strcmp(name, "alpha_exchange_probe")) { alpha_exchange_probe = v < 0 ? 0 : v > 15 ? 15 : (int)v; return; }
   if (!strcmp(name, "alpha_bias16")) { alpha_bias16 = v < 0 ? 0 : v > 8 ? 8 : (int)v; return; }
   if (!strcmp(name, "alpha_endpoint_penalty")) { alpha_endpoint_penalty = v < 0 ? 0 : v > 65536 ? 65536 : (int)v; return; }
 #if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
@@ -4277,7 +4279,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   // have almost zero second difference. Exclude endpoint triples so that
   // antialiased masks retain their normal search allocation.
   double alpha_search_speed;
-  if (speed && alpha && !E.lossless && alpha_even_work && *speed < 1) {
+  if (speed && alpha && !E.lossless && alpha_even_work && alpha_even_work < 5 && *speed < 1) {
     unsigned triples = 0, first = 0, second = 0;
     for (int y = 1; y < FH-1; y += 2) for (int x = 1; x < FW-1; x += 2) {
       const int a = E.src[0][y][x];
@@ -4317,6 +4319,19 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   if (speed) {
     choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed));
     if (best_mix.tuned_share > 0) choices.mix_local_best(tuned_best, best_mix.tuned_share);
+    // Development-only measurements: isolate donor and recipient costs at
+    // the original public speed. No noise remapping in kernel-only mode 5.
+    if (alpha && !E.lossless && alpha_even_work == 5 && alpha_exchange_probe) {
+      for (unsigned i=0;i<=choices.count;++i) {
+        auto &p=choices.values[i];
+        if (alpha_exchange_probe & 1) {
+          p.dr=1; p.k=1; p.k_fraction=0; p.txk=1; p.xm=0; p.pxs=0;
+        }
+        if (alpha_exchange_probe & 2) tuning::set_partition(p,3);
+        if (alpha_exchange_probe & 4) p.rqe=16;
+        if (alpha_exchange_probe & 8) { p.pit=5; p.pld=0; p.pscr=0; }
+      }
+    }
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
   }
