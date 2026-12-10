@@ -1145,7 +1145,7 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
     if (dc_defer) {
-      if (J_cfl < 1e29f && ucs_cfl * 100 <= ucs_dc * E.settings->ucs) J_dc = 1e30f;
+      if (J_cfl < 1e29f && (int64_t)ucs_cfl * 100 <= ucs_dc * E.settings->ucs) J_dc = 1e30f;
       else for (int p = 1; p < 3; p++) {
         g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       }

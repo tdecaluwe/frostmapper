@@ -852,7 +852,9 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       cheap_budget_floor.dr = 1;
       cheap_budget_floor.pa = 16;
       cheap_budget_floor.kv = 3;
-      cheap_budget_floor.ucs = 0;
+      // Reuse the CfL residual when it is likely to beat DC. Spend
+      // the saved transform work on the lower split trial price.
+      cheap_budget_floor.ucs = E.split_work_price > 10 ? 85 : 0;
       cheap_budget_floor.cs = 1;
       E.cheap_budget_floor = &cheap_budget_floor;
     }
