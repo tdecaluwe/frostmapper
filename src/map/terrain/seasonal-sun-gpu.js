@@ -1,8 +1,8 @@
 import {createElevationLoader} from './elevation.js?v=mapterhorn-v2'
 import {elevationTiles} from './elevation-level.js?v=mapterhorn-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {EARTH_RADIUS} from './winter-sun.js?v=seasonal-sun-v1'
-import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=seasonal-detail-v1'
+import {EARTH_RADIUS} from './winter-sun.js?v=spline-v2'
+import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=spline-v2'
 
 export const SEASONAL_TILE_SIZE = 128
 const ROWS_PER_PASS = 64

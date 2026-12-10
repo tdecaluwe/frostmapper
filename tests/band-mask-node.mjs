@@ -14,6 +14,7 @@ import {distortionSplineField} from '../geo/distortion_spline_field.js'
 import {TriangularSpline} from '../spline/index.js'
 import {bandSpans} from '../src/map/reprojection/band-mask.js'
 import {BandPlanner} from '../src/map/reprojection/band-planner.js'
+import {BandTile} from '../src/map/reprojection/band-tile.js'
 
 const STEPS = 4, TOLERANCE = .003
 
@@ -70,6 +71,25 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   const planned = planner.plan(spline, 'tile', {extent: tile, width: 200, height: 200, steps: STEPS})
   assert.deepEqual(planned, bandSpans(spline, tile, 200, 200, STEPS))
   assert.equal(planner.plan(spline, 'tile', {extent: tile, width: 200, height: 200, steps: STEPS}), planned)
+  // The notch at ?loc=@-1.588738,-93.211250,10.27z (Triptychial, 2x screen):
+  // in this tile band -9 (zoom 11) only clips the top-right corner (0.35% of
+  // its pixels), but it goes on into the next tile, where it is drawn at zoom
+  // 11. Merged into the zoom-10 layer, it ended at the tile edge in a step.
+  if (target === 'FROST:TRIPTYCHIAL') {
+    const extent = [-14597153.776635254, 9793027.21723631, -14412379.678196833, 9977801.315674732], size = 724
+    const spans = bandSpans(spline, extent, size, size, STEPS)
+    for (let i = 0; i < spans.length; i += 4) for (let x = spans[i]; x < spans[i] + spans[i + 2]; x += 7) {
+      const v = spline.at([extent[0] + (x + .5) * (extent[2] - extent[0]) / size, extent[3] - (spans[i + 1] + .5) * (extent[3] - extent[1]) / size])
+      if (v !== null) assert.equal(spans[i + 3], Math.floor(STEPS * v), 'notch tile: the mask is the spline\'s')
+    }
+    const zoomOf = band => band <= -9 ? 11 : 10
+    const tile = new BandTile([34, 49, 10], {extent, resolution: (extent[2] - extent[0]) / size, width: size, height: size, spans, zoomOf}, {})
+    const fine = tile.layers.find(layer => layer.zoom === 11)
+    assert.ok(fine && fine.pixels > 0 && fine.pixels < .01 * size * size, `a small band at the tile's border keeps its own layer (${tile.layers.map(l => l.zoom + ':' + l.pixels)})`)
+    // A small band inside the tile (no border pixel) still joins the coarser layer.
+    const inner = new BandTile([0, 0, 0], {extent, resolution: 1, width: 100, height: 100, zoomOf, spans: Int32Array.from(Array.from({length: 100}, (_, y) => y === 50 ? [[0, y, 50, -8], [50, y, 5, -9], [55, y, 45, -8]] : [[0, y, 100, -8]]).flat(2))}, {})
+    assert.deepEqual(inner.layers.map(layer => layer.zoom), [10], 'a small band inside the tile joins the coarser layer')
+  }
   console.log(`${target}: ${masks} masks, ${valued} valued pixels exact; ${differing} of ${compared} differ from the field's bands, all within ${worst.toFixed(4)} of a level`)
 }
 

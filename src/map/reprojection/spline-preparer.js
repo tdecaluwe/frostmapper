@@ -4,10 +4,10 @@
 // once. A cached spline is used only if it was built of exactly this field
 // (projections and their definitions) at this tolerance.
 import {get,getTransform} from 'ol/proj.js'
-import {PROJECTION_STRINGS} from '../projections/index.js?v=antarctica-v1'
+import {PROJECTION_STRINGS} from '../projections/index.js?v=spline-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
-import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
+import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 import {DistortionField} from '../../../geo/distortion_field.js'
 import {TriangularSpline} from '../../../spline/index.js'
 

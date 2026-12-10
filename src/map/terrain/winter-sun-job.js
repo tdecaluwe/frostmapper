@@ -2,7 +2,7 @@
 // Elevation comes from the page's shared level and is decoded and cached on
 // this worker, shared by its jobs (nearby tiles share a worker).
 import {createElevationLoader} from './elevation.js?v=mapterhorn-v2'
-import {paintWinterSun,SUN_TILE_SIZE,winterSunTile} from './winter-sun.js?v=seasonal-sun-v1'
+import {paintWinterSun,SUN_TILE_SIZE,winterSunTile} from './winter-sun.js?v=spline-v2'
 
 const elevation=createElevationLoader({cacheSize:64,maxConcurrent:8})
 

@@ -24,7 +24,7 @@ import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGr
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
 import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=terrain-field-v1'
-import {registerStorageOwner} from '../storage/layers.js?v=tile-owners-v1'
+import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 
 // Route planning's storage: the smoothed terrain and elevation tiles its
 // jobs use (owner 'routing'), listed in the storage overview.

@@ -1,4 +1,4 @@
-import {layerStorageDefinitions,storageLayers} from './layers.js?v=tile-owners-v1'
+import {layerStorageDefinitions,storageLayers} from './layers.js?v=spline-v2'
 import {layerTiles} from '../../offline/layer-tiles.js?v=mapterhorn-v2'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'

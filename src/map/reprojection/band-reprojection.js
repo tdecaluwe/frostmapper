@@ -3,8 +3,8 @@ import './step-preload.js?v=responsive-v7'
 import {equivalent} from 'ol/proj.js'
 import {BandPlanner} from './band-planner.js?v=band-reprojection-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-reprojection-v1'
-import {BandTile} from './band-tile.js?v=responsive-v7'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=spline-v2'
+import {BandTile} from './band-tile.js?v=spline-v2'
 import {toSize} from 'ol/size.js'
 
 // Band reprojection: each reprojected target tile is assembled band by

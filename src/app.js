@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=offline-start-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=mapterhorn-v2'
+import {attachNavigation} from './map/controls/navigation.js?v=spline-v2'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -11,9 +11,9 @@ import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/v
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=map-layer-cards-v1'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=arctic-imagery-v1'
-import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=map-layer-cards-v1'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=idle-cache-v3'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=band-reprojection-v1'
+import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=spline-v2'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=spline-v2'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=spline-v2'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=idle-cache-v3'
@@ -50,7 +50,7 @@ const cards=attachMapLayerCards({
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
  onModeChange(mode){aerial.setVisible(mode==='aerial');updateTopoVisibility()}
 })
-import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=map-layer-cards-v1'
+import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=spline-v2'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,cards,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES],
  preview:'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/12/2136/1456.jpeg'})
 nationalLayer(map,{name:'France',border:'fr',source:france,cards,contourReprojection,
@@ -78,16 +78,16 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=terrain-field-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=spline-v2'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=terrain-field-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=spline-v2'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=idle-cache-v3'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=spline-v2'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=distortion-v5'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=spline-v2'
 addDistortionLayer(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=map-layer-cards-v1'

@@ -1,10 +1,10 @@
-import './storage-panel.js?v=tile-owners-v1'
+import './storage-panel.js?v=spline-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-const USAGE_JOB=new URL('../storage/usage-job.js?v=tile-owners-v1',import.meta.url).href
+const USAGE_JOB=new URL('../storage/usage-job.js?v=spline-v2',import.meta.url).href
 import {levelLocations,withLevelStorage,clearLayerStorage} from '../storage/level-usage.js?v=responsive-v7'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
-import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=mapterhorn-v2'
-export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=tile-owners-v1'
+import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=spline-v2'
+export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=spline-v2'
 
 // The cache overview: a toggle in the navigation bar and the panel view
 // (storage-panel.js) of the storage model (storage-model.js). This control
@@ -44,7 +44,7 @@ export class StorageUsageControl{
   await Promise.all(levelLocations(layers).map(({level})=>level.graph.store?.flush?.().catch(()=>{})))
   const located=levelLocations(layers),payload={layers:layers.map(({id,label,stores})=>({id,label,stores})),levels:located.map(item=>item.location)}
   const combine=({stores,levels})=>{const usage=new Map(located.map((item,i)=>[item.level,levels[i]]));return withLevelStorage(stores,layers,level=>usage.has(level)?usage.get(level):level.storageUsage())}
-  if(!globalThis.Worker){const {run}=await import('../storage/usage-job.js?v=tile-owners-v1');return combine((await run(payload)).result)}
+  if(!globalThis.Worker){const {run}=await import('../storage/usage-job.js?v=spline-v2');return combine((await run(payload)).result)}
   this.scan?.cancel()
   const scan=this.scan=workerPool().submit({module:USAGE_JOB,payload,priority:'interactive'})
   try{return await combine(await scan.promise)}

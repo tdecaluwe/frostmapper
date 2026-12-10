@@ -1,4 +1,4 @@
-import {SplinePreparer} from './spline-preparer.js?v=band-reprojection-v1'
+import {SplinePreparer} from './spline-preparer.js?v=spline-v2'
 
 // Owns the projection pairs' distortion splines (one build each, then
 // 'ready') and announces each to the reprojection. It also fixes

@@ -68,9 +68,15 @@ export class BandTile extends Tile{
    into.spans.push(...from.spans);into.pixels+=from.pixels
    for(const [y,row] of from.rows){const target=into.rows.get(y);if(target)target.push(...row);else into.rows.set(y,row)}
   }
-  const minimum=this.width*this.height*MIN_LAYER_SHARE
-  for(let i=layers.length-1;i>0;i--)if(layers[i].pixels<minimum){merge(layers[i],layers[i-1]);layers.splice(i,1)}
-  if(layers.length>1&&layers[0].pixels<minimum){merge(layers[0],layers[1]);layers.shift()}
+  // A band reaching the tile's border goes on into the neighbouring tile,
+  // where it may be large and get its own layer: merged here, it would end at
+  // the tile edge in a step (a notch of the coarser zoom). Only bands inside
+  // the tile (the rings round a singular point) are merged.
+  const minimum=this.width*this.height*MIN_LAYER_SHARE,width=this.width,height=this.height
+  const inside=layer=>{const s=layer.spans;for(let i=0;i<s.length;i+=3)if(s[i]===0||s[i]+s[i+2]>=width||s[i+1]===0||s[i+1]===height-1)return false;return true}
+  const tiny=layer=>layer.pixels<minimum&&inside(layer)
+  for(let i=layers.length-1;i>0;i--)if(tiny(layers[i])){merge(layers[i],layers[i-1]);layers.splice(i,1)}
+  if(layers.length>1&&tiny(layers[0])){merge(layers[0],layers[1]);layers.shift()}
   // Layers above the base are drawn through a mask over their own surroundings
   // only (spans dilated by EXTEND, padded for the softening): they are also
   // reprojected over just that box.
