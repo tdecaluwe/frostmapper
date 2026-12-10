@@ -114,12 +114,12 @@ export function forgetImage(image){if(state&&image)dropTexture(state,image)}
  * ImageBitmap (or a 2D canvas), or null to use OpenLayers' canvas warp.
  */
 export function warpTile(...args){
- reason='';const canvas=warp(...args)
+ reason='';const canvas=warp(false,...args)
  warpStats[canvas?'webgl':'canvas']++
  if(!canvas)warpStats.reasons[reason||'other']=(warpStats.reasons[reason||'other']??0)+1
  return canvas
 }
-function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolution,targetExtent,triangulation,sources,gutter,renderEdges,interpolate){
+function warp(deferred,width,height,pixelRatio,sourceResolution,sourceExtent,targetResolution,targetExtent,triangulation,sources,gutter,renderEdges,interpolate){
  if(renderEdges||!sources.length){reason='options';return null}
  const smooth=interpolate!==false
  const triangles=triangulation.getTriangles()
@@ -163,6 +163,11 @@ function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolu
   trimTextures(s,new Set(images.map(({image})=>image)))
   if(gl.isContextLost()){reason='lost';return null}
   warpStats.ms.upload+=upload;warpStats.ms.draw-=upload;t=lap('draw',t)
+  if(s.offscreen&&deferred){
+   // The draw is queued on the GPU; the manager takes the bitmap once a fence after it has passed.
+   gl.flush();const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
+   if(fence)return {fence,since:t}
+  }
   if(s.offscreen){const bitmap=canvas.transferToImageBitmap();lap('copy',t);return bitmap}
   const output=createCanvasContext2D(w,h,canvasPool)
   output.drawImage(canvas,0,0,w,h,0,0,w,h);lap('copy',t)
@@ -174,3 +179,55 @@ function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolu
   return null
  }
 }
+
+/**
+ * The warp manager: a queue that draws one tile at a time on the shared canvas
+ * without making the main thread wait for the GPU. A tile is drawn, a fence is
+ * placed after it, and the fence is polled every millisecond or so; once it has
+ * passed, the bitmap is taken (no wait left) and the next tile is drawn. The
+ * most urgent queued tile goes first (its demand(), tile-demand.js).
+ *
+ * warpTileAsync(args,{demand,cancelled}) is a promise of what warpTile()
+ * returns (an ImageBitmap, or null: use OpenLayers' canvas warp), or CANCELLED
+ * if cancelled() was true when the tile's turn came. It returns null itself
+ * when the queue cannot be used (no OffscreenCanvas or WebGL2): the caller then
+ * calls warpTile().
+ */
+export const CANCELLED=Symbol('cancelled')
+const queue=[]
+let busy=false
+warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
+export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
+ const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null
+ return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
+}
+const settle=(entry,canvas)=>{
+ warpStats[canvas?'webgl':'canvas']++
+ if(!canvas)warpStats.reasons[reason||'other']=(warpStats.reasons[reason||'other']??0)+1
+ entry.resolve(canvas)
+}
+function pump(){
+ while(!busy&&queue.length){
+  let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
+  const entry=queue.splice(best,1)[0]
+  if(entry.cancelled()){entry.resolve(CANCELLED);continue}
+  reason='';const drawn=warp(true,...entry.args)
+  if(!drawn||!drawn.fence){settle(entry,drawn);continue}
+  busy=true;let polls=0
+  const poll=()=>{
+   const gl=state?.gl
+   if(!gl||gl.isContextLost()){busy=false;reason='lost';settle(entry,null);pump();return}
+   const status=gl.clientWaitSync(drawn.fence,0,0)
+   if(status===gl.TIMEOUT_EXPIRED){if(++polls<4){channel.port2.postMessage(0);waiting=poll}else setTimeout(poll,1);return}
+   gl.deleteSync(drawn.fence);const now=performance.now();warpStats.ms.wait+=now-drawn.since
+   let bitmap=null
+   if(status!==gl.WAIT_FAILED){bitmap=state.canvas.transferToImageBitmap()}else reason='fence'
+   lap('copy',now);busy=false;settle(entry,bitmap);pump()
+  }
+  poll()
+ }
+}
+// A message port wakes sooner than a timer (which waits at least 4 ms after a few rounds).
+let waiting=null
+const channel=typeof MessageChannel==='function'?new MessageChannel():{port1:{},port2:{postMessage(){setTimeout(()=>{const f=waiting;waiting=null;f?.()},0)}}}
+channel.port1.onmessage=()=>{const f=waiting;waiting=null;f?.()}

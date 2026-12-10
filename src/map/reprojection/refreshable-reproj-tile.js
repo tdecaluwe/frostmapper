@@ -3,7 +3,7 @@ import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v7'
-import {forgetImage,warpTile} from './webgl-warp.js?v=responsive-v7'
+import {CANCELLED,forgetImage,warpTile,warpTileAsync} from './webgl-warp.js?v=warp-queue-v1'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 const recycle=image=>{if(!image)return;if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}else image.close?.()}
 
@@ -34,12 +34,15 @@ export function RefreshableReprojection(Base){
   reproject_(){
    const previous=this.canvas_,version=this.sourceVersion
    this.sourceTiles_=this.dependencies.slice()
-   this.warp_()
-   if(this.state===TileState.LOADED){
-    this.preparedVersion=version
-    if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}
-    if(previous&&previous!==this.publishedImage&&previous!==this.canvas_)recycle(previous)
+   const finish=()=>{
+    if(this.state===TileState.LOADED){
+     this.preparedVersion=version
+     if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}
+     if(previous&&previous!==this.publishedImage&&previous!==this.canvas_)recycle(previous)
+    }
    }
+   const pending=this.warp_()
+   if(pending)pending.then(finish);else finish()
   }
   // OpenLayers' reproject_ (10.6.1): the loaded source images, warped
   // through the triangulation, with WebGL (webgl-warp.js) or else OpenLayers'
@@ -57,6 +60,14 @@ export function RefreshableReprojection(Base){
    else{
     const z=this.wrappedTileCoord_[0],size=this.targetTileGrid_.getTileSize(z)
     const args=[typeof size==='number'?size:size[0],typeof size==='number'?size:size[1],this.pixelRatio_,this.sourceTileGrid_.getResolution(this.sourceZ_),this.sourceTileGrid_.getExtent(),this.targetTileGrid_.getResolution(z),this.targetTileGrid_.getTileCoordExtent(this.wrappedTileCoord_),this.triangulation_,sources,this.gutter_,this.renderEdges_,this.interpolate]
+    // The first warp of a tile waits in the warp manager (its GPU wait is not
+    // the main thread's) while the tile stays LOADING; a refresh warps at once.
+    const queued=this.state===TileState.LOADING?warpTileAsync(args,{demand:()=>this.demand(),cancelled:()=>this.released_}):null
+    if(queued)return queued.then(result=>{
+     if(this.released_){if(result&&result!==CANCELLED&&!result.getContext)result.close();return}
+     if(result===CANCELLED)return
+     this.canvas_=result??canvasWarp(args);this.state=TileState.LOADED;this.changed()
+    })
     this.canvas_=warpTile(...args)??canvasWarp(args)
     this.state=TileState.LOADED
    }
@@ -96,6 +107,7 @@ export function RefreshableReprojection(Base){
    this.canvas_=null;this.publishedImage=null;return image
   }
   release(){
+   this.released_=true
    for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.(this)}
    this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[]
    // OpenLayers pools the canvas; a bitmap is closed here.
