@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -131,6 +131,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
  if(refreshModule.RefreshableReprojTile){time(refreshModule.RefreshableReprojTile.prototype,'warp_','reproject','reprojectMs');time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')}
  const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{}
+ if(warpModule.warpQueue)warpModule.warpQueue.enabled=cfg.warpQueue!==false
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
   if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;{const src=String(this.src_??''),name=src.match(/^([a-z-]+:(?:\/\/)?[a-z]*)/i)?.[1]??'?',k=name.replace(/[:/]+$/,'')+' z'+this.tileCoord?.[0];P.c.imagesByZ[k]=(P.c.imagesByZ[k]||0)+1}if(P.phase&&!P.phase.end)P.c.imagesInGesture++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
@@ -231,11 +232,16 @@ const canvases=[]
 function canvasCensus(){let live=0,pixels=0;for(let i=canvases.length-1;i>=0;i--){const c=canvases[i].deref();if(!c){canvases.splice(i,1);continue}const a=c.width*c.height;if(a>1){live++;pixels+=a}}return {canvases:live,canvasMB:+(pixels*4/1048576).toFixed(1)}}
 
 // ------------------------------------------------------------------- steps
-async function waitSpline(manager,code,limit=600000){
+async function waitSpline(manager,code,limit=600000,panel=null){
  if(code==='EPSG:3857')return true
  const t=performance.now()
  while(performance.now()-t<limit){
-  if(manager.signature===code&&[...manager.zoomSupervisor.entries.values()].filter(e=>e.targetCode===code&&e.anticipated).every(e=>e.status==='ready'))return true
+  const entries=[...manager.zoomSupervisor.entries.values()].filter(e=>e.targetCode===code&&e.anticipated)
+  if(manager.signature===code&&entries.every(e=>e.status==='ready'))return true
+  // Say what it is doing (the build can take minutes on a phone) and stop on an error.
+  const failed=entries.find(e=>e.status==='failed'||e.error)
+  if(failed){console.error('spline',failed.error);waitSpline.reason=`failed: ${failed.error?.message??failed.error??failed.status}`;return false}
+  panel?.progress(`waiting for the distortion spline… ${Math.round((performance.now()-t)/1000)} s (${manager.signature===code?entries.map(e=>e.status).join(', ')||'no entries':'projection not set yet'})`)
   await sleep(250)
  }
  return false
@@ -272,7 +278,7 @@ async function runHosted(frost,cfg,panel){
   const code=CODES[step.proj]
   if(map.getView().getProjection().getCode()!==code){select.value=code;select.dispatchEvent(new Event('change'))}
   panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the distortion spline…`)
-  if(!await waitSpline(manager,code)){panel.progress('The distortion spline did not finish; stopped.');return}
+  if(!await waitSpline(manager,code,600000,panel)){panel.progress('The distortion spline did not finish; stopped. '+(waitSpline.reason??''));return}
   P.jump(HOME)
   await runPlaces(P,frost,state,step,panel)
  }
@@ -285,7 +291,7 @@ async function runStep(frost,state,panel){
  panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj}: waiting for the distortion spline…`)
  const {contourReprojection:manager}=frost
  await sleep(300)
- if(!await waitSpline(manager,code)){panel.progress('Spline not ready, giving up');return}
+ if(!await waitSpline(manager,code,600000,panel)){panel.progress('Spline not ready, giving up. '+(waitSpline.reason??''));return}
  const P=await installProbe(frost,cfg)
  state.meta??=await meta(P,cfg)
  state.meta.layers=enableLayers(cfg)
@@ -366,6 +372,7 @@ function createPanel(){
    el.append(choice)
    const prog=document.createElement('label'),progBox=document.createElement('input');progBox.type='checkbox';progBox.id='bench-progressive';progBox.checked=cfg.progressive!==false
    progBox.onchange=()=>{cfg.progressive=progBox.checked};prog.append(progBox,' Progressive tiles');const progRow=document.createElement('div');progRow.style.margin='4px 0 0';progRow.append(prog);el.append(progRow)
+   const queue=document.createElement('label'),queueBox=document.createElement('input');queueBox.type='checkbox';queueBox.id='bench-warp-queue';queueBox.checked=cfg.warpQueue!==false;queueBox.onchange=()=>{cfg.warpQueue=queueBox.checked};queue.append(queueBox,' Warp queue (off: the warp waits for the GPU)');const queueRow=document.createElement('div');queueRow.style.margin='4px 0 0';queueRow.append(queue);el.append(queueRow)
    el.append(button('Run',()=>begin(cfg)),button('Quick (Norway, 1 run)',()=>begin({...cfg,places:['norway'],runs:1})))
    if(last)el.append(button('Show last results',()=>this.done({meta:last.meta,results:last.results},null)))
   },

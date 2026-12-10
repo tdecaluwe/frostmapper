@@ -194,10 +194,13 @@ function warp(deferred,width,height,pixelRatio,sourceResolution,sourceExtent,tar
  * calls warpTile().
  */
 export const CANCELLED=Symbol('cancelled')
+/** Off: warpTileAsync() returns null and tiles warp at once (to compare; the benchmark's switch). */
+export const warpQueue={enabled:true}
 const queue=[]
 let busy=false
 warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
+ if(!warpQueue.enabled)return null
  const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null
  return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
 }
