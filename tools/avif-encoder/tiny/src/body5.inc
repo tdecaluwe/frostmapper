@@ -662,6 +662,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
   if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
   E.mono = alpha || (!identity && E.settings->gmono && E.grey);
+  if (alpha && !E.lossless && alpha_even_work >= 2) alpha_endpoint_prep();
   if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
@@ -773,7 +774,8 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
                          tuning::Ramp{0,1,{0.50,0.90}}(coverage);
     // Preserve the public speed ordering, but taper the optional work on
     // noisy planes toward the fast policy. Mandatory repair is unchanged.
-    alpha_search_speed = *speed + noise * 0.85 * (1-*speed);
+    const double taper = alpha_even_work == 3 ? 0.65 : alpha_even_work == 4 ? 0.45 : 0.85;
+    alpha_search_speed = *speed + noise * taper * (1-*speed);
     speed = &alpha_search_speed;
   }
   // The credit changes the budget. The feedback ramp uses the public speed.

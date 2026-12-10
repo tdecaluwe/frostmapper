@@ -121,7 +121,7 @@ static int alpha_bias16 = 2;
 static int alpha_even_work = 1;
 static int alpha_endpoint_penalty = 65536;
 void tiny_param(const char *name, double v) {
-  if (!strcmp(name, "alpha_even_work")) { alpha_even_work = v > 0; return; }
+  if (!strcmp(name, "alpha_even_work")) { alpha_even_work = v < 0 ? 0 : v > 4 ? 4 : (int)v; return; }
   if (!strcmp(name, "alpha_bias16")) { alpha_bias16 = v < 0 ? 0 : v > 8 ? 8 : (int)v; return; }
   if (!strcmp(name, "alpha_endpoint_penalty")) { alpha_endpoint_penalty = v < 0 ? 0 : v > 65536 ? 65536 : (int)v; return; }
 #if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
