@@ -241,7 +241,7 @@ async function waitSpline(manager,code,limit=600000,panel=null){
   // Say what it is doing (the build can take minutes on a phone) and stop on an error.
   const failed=entries.find(e=>e.status==='failed'||e.error)
   if(failed){console.error('spline',failed.error);waitSpline.reason=`failed: ${failed.error?.message??failed.error??failed.status}`;return false}
-  panel?.progress(`waiting for the distortion spline… ${Math.round((performance.now()-t)/1000)} s (${manager.signature===code?entries.map(e=>e.status).join(', ')||'no entries':'projection not set yet'})`)
+  panel?.progress(`waiting for the distortion spline… ${Math.round((performance.now()-t)/1000)} s (${entries.length?entries.map(e=>`${e.sourceCode??'?'}→${e.targetCode}: ${e.status}`).join('; '):'not started: no entry for '+code})`)
   await sleep(250)
  }
  return false
