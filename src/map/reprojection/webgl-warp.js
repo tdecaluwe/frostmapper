@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v5'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v6'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -200,15 +200,15 @@ export const warpQueue={enabled:true,gpu:true,ring:true,worker:true,dummy:false}
 const queue=[]
 let busy=false
 const FENCE_LIMIT_MS=250
-let fencesWork=true
+let fencesWork=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('fences')!=='0' // ?fences=0: as on iOS, where none signals
 export const warpState=()=>({busy,waiting:queue.length})
 warpStats.gpu=0;warpStats.gpuError='';warpStats.workerError='';warpStats.gpuWorker=false;warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
  if(!warpQueue.enabled)return null
  startGpu()
  const useGpu=gpu&&warpQueue.gpu
- if(!useGpu&&!fencesWork)return null
- if(!useGpu){const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null}
+ // Without WebGPU: queued too, with or without fences (see pump: no fence means a time-sliced drain).
+ if(!useGpu){const s=setup();if(!s||!s.offscreen)return null}
  return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
 }
 const settle=(entry,canvas)=>{
@@ -229,7 +229,14 @@ function startGpu(){
  ;(worker?createGpuWorkerWarp(warpStats.ms).catch(error=>{warpStats.workerError=String(error?.message??error);return main()}):main())
   .then(g=>{gpu=g;warpStats.gpuWorker=!!g.worker},error=>{warpStats.gpuError=String(error?.message??error)})
 }
+// Tiles warped at once (no fence: iOS Safari never signals one) come a slice of the frame at a
+// time: at least one tile, then to the next animation frame once SLICE_MS is spent. All of them in
+// one task made a 100 ms frame of it (a tile's read back is about 3 ms there, in a queue of dozens).
+const SLICE_MS=6
+let slicePending=false
 function pump(){
+ if(slicePending)return
+ const start=performance.now()
  while(!busy&&queue.length){
   let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
   const entry=queue.splice(best,1)[0]
@@ -244,7 +251,11 @@ function pump(){
    return
   }
   reason='';const drawn=warp(fencesWork,...entry.args)
-  if(!drawn||!drawn.fence){settle(entry,drawn);continue}
+  if(!drawn||!drawn.fence){
+   settle(entry,drawn)
+   if(queue.length&&performance.now()-start>SLICE_MS){slicePending=true;(typeof requestAnimationFrame==='function'?requestAnimationFrame:cb=>setTimeout(cb,16))(()=>{slicePending=false;pump()});return}
+   continue
+  }
   busy=true;let polls=0
   const poll=()=>{
    const gl=state?.gl
