@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('warp')==='gpu',pace:params.get('pace')!=='0',diag:params.get('diag')||'',dpr:Number(params.get('dpr'))||0,tileWorker:params.get('tileworker')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('warp')==='gpu',pace:params.get('pace')!=='0',diag:params.get('diag')||'',dpr:Number(params.get('dpr'))||0,record:params.get('record')==='1',tileWorker:params.get('tileworker')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -239,13 +239,33 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
     const tally=cls=>{ // the class, its area (MPx) and its on-screen size (CSS px, longer side of the image's box)
      const by=(c.dsBy??={})[cls]??={n:0,mpx:0,size:{}},css=Math.max(d.box[2]-d.box[0],d.box[3]-d.box[1])/map.pixelRatio_,k=css<64?'<64':css<128?'64-128':css<256?'128-256':css<512?'256-512':css<1024?'512-1024':'>1024'
      const cc=d.content,ck=cc<16?'<16':cc<32?'16-32':cc<64?'32-64':cc<128?'64-128':cc<256?'128-256':'>256';(by.content??={})[ck]=(by.content[ck]||0)+1;by.n++;by.mpx+=d.area;by.shown=(by.shown||0)+(cls==='needed'?cells[i].filter(cell=>owner[cell]===i&&!hidden[cell]).length*W*H/(cols*rows)/1e6:0);by.size[k]=(by.size[k]||0)+1}
-    if(!cells[i].length){c.dsEmpty=(c.dsEmpty||0)+1;tally('empty');return}
+    if(!cells[i].length){c.dsEmpty=(c.dsEmpty||0)+1;tally('empty');d.cls='empty';return}
     const shows=cells[i].some(cell=>owner[cell]===i&&!hidden[cell])
-    if(shows){c.dsNeeded=(c.dsNeeded||0)+1;tally('needed')}
-    else if(cells[i].every(cell=>owner[cell]!==i)){c.dsReplaced=(c.dsReplaced||0)+1;tally('replaced')}
-    else{c.dsCovered=(c.dsCovered||0)+1;tally('covered')}
+    if(shows){c.dsNeeded=(c.dsNeeded||0)+1;tally('needed');d.cls='needed'}
+    else if(cells[i].every(cell=>owner[cell]!==i)){c.dsReplaced=(c.dsReplaced||0)+1;tally('replaced');d.cls='replaced'}
+    else{c.dsCovered=(c.dsCovered||0)+1;tally('covered');d.cls='covered'}
    })
    for(let cell=0;cell<cols*rows;cell++)if(owner[cell]>=0){if(!hidden[cell])c.dsOwned=(c.dsOwned||0)+W*H/(cols*rows)/1e6;if(opaque)hidden[cell]=1}
+  }
+  if(P.record&&P.phase&&P.frames&&P.frames.length<240){ // the source tiles behind this frame's draws, as outlines on screen
+   const view=map.getView().getProjection(),tiles=new Map(),layerOf=new Map(canvases.map((cv,i)=>[cv,i]))
+   for(const cv of canvases)for(const d of drawLists.get(cv)){
+    const tile=tileOfCanvas.get(d.image);if(!tile)continue
+    for(const owner of tile.layers?tile.layers.map(l=>l.tile).filter(Boolean):[tile])for(const {tile:src,offset} of owner.dependencies||[]){
+     const key=layerOf.get(cv)+'/'+src.tileCoord.join('/')+'/'+offset;if(tiles.has(key))continue
+     const e=owner.sourceTileGrid_.getTileCoordExtent(src.tileCoord);e[0]+=offset;e[2]+=offset
+     const mx=(e[0]+e[2])/2,my=(e[1]+e[3])/2,ring=[[e[0],e[3]],[mx,e[3]],[e[2],e[3]],[e[2],my],[e[2],e[1]],[mx,e[1]],[e[0],e[1]],[e[0],my]]
+     let v;try{v=ring.map(q=>transform(q,'EPSG:3857',view))}catch{continue}
+     if(v.some(q=>!Number.isFinite(q[0])||!Number.isFinite(q[1])))continue
+     const px=v.flatMap(q=>map.getPixelFromCoordinate(q).map(a=>Math.round(a*10)/10))
+     tiles.set(key,[layerOf.get(cv),...src.tileCoord,src.getState(),...px])
+    }
+   }
+   // the target tiles: what was drawn, as boxes on screen (CSS px) with the class the draw got
+   const ratio=map.pixelRatio_,targets=[],CLS={needed:0,replaced:1,covered:2,empty:3}
+   for(const cv of canvases)for(const d of drawLists.get(cv)){const tile=tileOfCanvas.get(d.image);if(!tile||d.off)continue
+    targets.push([layerOf.get(cv),...(tile.tileCoord||[0,0,0]),CLS[d.cls]??4,...d.box.map(a=>Math.round(a/ratio*10)/10),Math.round((d.content||0)*10)/10])}
+   P.frames.push({t:Math.round(performance.now()-P.phase.start),tiles:[...tiles.values()],targets})
   }
   drawLists.clear()
  }
@@ -319,7 +339,8 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const key=map.on('postrender',()=>{lastRender=performance.now()})
   try{while(performance.now()-start<limit){await sleep(100);if(idle()&&performance.now()-lastRender>=quiet)return true}return false}finally{unByKey(key)}
  }
- P.begin=name=>{globalThis.__probe=newProbe();P.c=zero();P.loaded.length=0;P.early0=progress.early;P.warp0={...warpModule.warpStats,reasons:{...warpModule.warpStats?.reasons},ms:{...warpModule.warpStats?.ms}};P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
+ P.record=cfg.record===true
+ P.begin=name=>{P.frames=[];globalThis.__probe=newProbe();P.c=zero();P.loaded.length=0;P.early0=progress.early;P.warp0={...warpModule.warpStats,reasons:{...warpModule.warpStats?.reasons},ms:{...warpModule.warpStats?.ms}};P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
  P.endAction=()=>{P.phase.end=performance.now();P.coverage.push([P.phase.end,P.measureCoverage()])}
  const stats=values=>{if(!values.length)return {n:0};const v=values.slice().sort((a,b)=>a-b),q=p=>v[Math.min(v.length-1,Math.floor(v.length*p))];return {n:v.length,p50:+q(.5).toFixed(1),p95:+q(.95).toFixed(1),max:+v.at(-1).toFixed(1)}}
  P.report=settled=>{
@@ -386,7 +407,22 @@ async function waitSpline(manager,code,limit=600000,panel=null){
 async function runPhase(P,name,action,limit){
  P.begin(name);await action();P.endAction()
  const settled=await P.settle(limit)
- return P.report(settled)
+ const report=P.report(settled)
+ await saveFrames(P,name)
+ return report
+}
+// The recorded frames (cfg.record) go to the collection benchFrames, a few frames to a document (documents are
+// limited to 256 KiB), and stay in globalThis.__benchFrames.
+async function saveFrames(P,name){
+ const frames=P.frames;if(!P.record||!frames?.length)return
+ const size=P.map.getSize(),head={session:P.session,where:P.where,phase:name,w:size[0],h:size[1],ratio:P.map.pixelRatio_}
+ ;(globalThis.__benchFrames??={})[`${P.where}-${name}`]={...head,frames}
+ try{
+  const db=await globalThis.claude?.use?.('db');if(!db)return
+  let k=0
+  for(let i=0;i<frames.length;){let n=0,bytes=0;while(i+n<frames.length&&(n===0||bytes+JSON.stringify(frames[i+n]).length<150000)){bytes+=JSON.stringify(frames[i+n]).length;n++}
+   await db.collection('benchFrames').doc(`${P.session}-${P.where}-${name}-${String(k++).padStart(2,'0')}`).set({...head,k,frames:frames.slice(i,i+n)});i+=n}
+ }catch(error){console.error('saving frames',error)}
 }
 async function meta(P,cfg){
  let server={};if(!HOSTED)try{server=await (await fetch('/bench-stats')).json()}catch{}
@@ -431,6 +467,7 @@ async function runStep(frost,state,panel){
  if(!await waitSpline(manager,code,600000,panel)){panel.progress('Spline not ready, giving up. '+(waitSpline.reason??''));return}
  const P=await installProbe(frost,cfg)
  state.meta??=await meta(P,cfg)
+ P.session=state.meta.date.replace(/[^0-9]/g,'').slice(0,14);P.map=frost.map
  state.meta.layers=enableLayers(cfg)
  await runPlaces(P,frost,state,step,panel)
  wakeLock?.release?.().catch(()=>{})
@@ -447,7 +484,7 @@ async function runPlaces(P,frost,state,step,panel){
  for(const place of cfg.places){
   panel.progress(`Run ${step.run+1}/${cfg.runs} · ${step.proj} · ${place}`)
   await hook('place-start',{proj:step.proj,place})
-  const phases=[]
+  const phases=[];P.where=`${step.proj}-${place}`
   for(const [name,action] of PHASES)phases.push(await runPhase(P,name,()=>action(P,PLACES[place]),60000))
   await hook('place-end',{proj:step.proj,place})
   state.results.push({run:step.run,projection:step.proj,place,phases})
@@ -455,7 +492,7 @@ async function runPlaces(P,frost,state,step,panel){
  // Switching to Grieger after the spline is cached: the first frames after it.
  if(step.proj==='mercator'&&cfg.switch&&cfg.projs.includes('grieger')){
   panel.progress(`Run ${step.run+1}/${cfg.runs} · switch Mercator → Grieger`)
-  P.jump(PLACES.norway);await P.settle(60000)
+  P.jump(PLACES.norway);await P.settle(60000);P.where=`${step.proj}-switch`
   const report=await runPhase(P,'switch-to-grieger',async()=>{
    const select=document.querySelector('#projection');select.value=CODES.grieger;select.dispatchEvent(new Event('change'))
    await waitSpline(manager,CODES.grieger,120000)
@@ -513,6 +550,7 @@ function createPanel(){
    const queue=document.createElement('label'),queueBox=document.createElement('input');queueBox.type='checkbox';queueBox.id='bench-warp-queue';queueBox.checked=cfg.warpQueue!==false;queueBox.onchange=()=>{cfg.warpQueue=queueBox.checked};queue.append(queueBox,' Warp in the worker (off: OpenLayers\' canvas warp on the main thread)');const queueRow=document.createElement('div');queueRow.style.margin='4px 0 0';queueRow.append(queue);el.append(queueRow)
    const gpuLabel=document.createElement('label'),gpuBox=document.createElement('input');gpuBox.type='checkbox';gpuBox.id='bench-gpu';gpuBox.checked=cfg.gpu===true;gpuBox.onchange=()=>{cfg.gpu=gpuBox.checked};gpuLabel.append(gpuBox,' WebGPU warp manager (off: WebGL)');const gpuRow=document.createElement('div');gpuRow.style.margin='4px 0 0';gpuRow.append(gpuLabel);el.append(gpuRow)
    {const l=document.createElement('label'),sel=document.createElement('select');for(const o of [0,2,1]){const op=document.createElement('option');op.value=o;op.textContent=o?'pixel ratio '+o:'device pixel ratio';sel.append(op)}sel.value=cfg.dpr||0;sel.onchange=()=>{cfg.dpr=Number(sel.value)};l.append('Render at: ',sel);const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
+   {const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-record';b.checked=cfg.record===true;b.onchange=()=>{cfg.record=b.checked};l.append(b,' Record the source tiles on screen, frame by frame (for the tile viewer)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
    {const l=document.createElement('label'),sel=document.createElement('select');for(const o of ['','skip','discard','quarter','nodraw']){const op=document.createElement('option');op.value=o;op.textContent=o||'(none)';sel.append(op)}sel.value=cfg.diag||'';sel.onchange=()=>{cfg.diag=sel.value};l.append('Diagnostic: ',sel,' (skip: no GL at all · discard: page gets a 1x1 bitmap · quarter: half-size output · nodraw: upload only)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
    {const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-pace';b.checked=cfg.pace!==false;b.onchange=()=>{cfg.pace=b.checked};l.append(b,' Lock the worker out while the page renders a frame (off: it draws flat out)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
    {const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-tileworker';b.checked=cfg.tileWorker!==false;b.onchange=()=>{cfg.tileWorker=b.checked};l.append(b,' Tiles decoded in the worker (off: the browser)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
