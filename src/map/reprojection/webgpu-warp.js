@@ -16,9 +16,9 @@
 // Differences from the WebGL warp: no mipmaps (WebGPU has no generateMipmap), so
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v4'
-import {workerLink} from './worker-link.js?v=warp-worker-v4'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v4'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v5'
+import {workerLink} from './worker-link.js?v=warp-worker-v5'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v5'
 
 const version=image=>image.currentSrc||image.src||''
 

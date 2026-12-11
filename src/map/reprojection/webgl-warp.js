@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v4'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v5'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -220,7 +220,7 @@ const settle=(entry,canvas)=>{
 // asked for before it is ready use WebGL; if it fails, WebGL again.
 let gpu=null,gpuStarted=false
 function startGpu(){
- if(gpuStarted)return;gpuStarted=true
+ if(gpuStarted||!warpQueue.gpu)return;gpuStarted=true
  if(FORCE_CANVAS||new URL(globalThis.location?.href??'http://localhost/').searchParams.get('gpu')==='0')return
  const params=new URL(globalThis.location?.href??'http://localhost/').searchParams
  // In a worker if it can (no WebGPU there: on the main thread).
