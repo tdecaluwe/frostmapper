@@ -16,7 +16,7 @@
 // Differences from the WebGL warp: no mipmaps (WebGPU has no generateMipmap), so
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v1'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v2'
 
 const version=image=>image.currentSrc||image.src||''
 
@@ -75,7 +75,7 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
 // The core in a worker: nothing of the GPU's work runs on the main thread.
 export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  if(typeof Worker!=='function'||typeof createImageBitmap!=='function')throw new Error('no worker')
- const worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v1',import.meta.url),{type:'module'})
+ const worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v2',import.meta.url),{type:'module'})
  const waiting=new Map();let nextId=0,fail=null
  const ready=new Promise((resolve,reject)=>{waiting.set(0,{resolve,reject})})
  worker.onmessage=({data})=>{const w=waiting.get(data.id);waiting.delete(data.id);if(data.error)w?.reject(new Error(data.error));else w?.resolve(data)}
@@ -95,7 +95,7 @@ export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0})
   for(let attempt=0;attempt<3;attempt++){
    t=performance.now()
    const transfer=[prepared.data.buffer.slice(0)],images=[]
-   const job={w:prepared.w,h:prepared.h,data:new Float32Array(transfer[0]),smooth:prepared.smooth,mode:gpu.useRing?'transfer':'readback',images}
+   const job={w:prepared.w,h:prepared.h,data:new Float32Array(transfer[0]),smooth:prepared.smooth,mode:gpu.dummy?'dummy':gpu.useRing?'transfer':'readback',images}
    const fresh=[]
    try{
     for(const source of prepared.images){
@@ -108,8 +108,10 @@ export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0})
     }
    }catch(error){for(const item of images)item.image?.close?.();gpu.reason=error?.name||'error';return null}
    ms.upload+=performance.now()-t
-   const result=await send(job,transfer)
-   for(const [name,value] of Object.entries(result.ms??{}))ms[name]=(ms[name]??0)+value
+   t=performance.now();const pending=send(job,transfer);ms.post=(ms.post??0)+performance.now()-t // main thread: the clone and the hand-over
+   const result=await pending
+   // The worker's own times, apart from the main thread's (w + name).
+   for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);ms[key]=(ms[key]??0)+value}
    for(const key of result.evicted??[]){const image=byKey.get(key);if(image){entries.delete(image);byKey.delete(key)}}
    if(result.missing){for(const key of result.missing){const image=byKey.get(key);if(image){const entry=entries.get(image);if(entry)entry.sent=false}}continue}
    gpu.reason=result.reason??'';gpu.error=null

@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v1'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v2'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -196,7 +196,7 @@ function warp(deferred,width,height,pixelRatio,sourceResolution,sourceExtent,tar
  */
 export const CANCELLED=Symbol('cancelled')
 /** Off: warpTileAsync() returns null and tiles warp at once (to compare; the benchmark's switch). */
-export const warpQueue={enabled:true,gpu:true,ring:true,worker:true}
+export const warpQueue={enabled:true,gpu:true,ring:true,worker:true,dummy:false}
 const queue=[]
 let busy=false
 const FENCE_LIMIT_MS=250
@@ -235,7 +235,7 @@ function pump(){
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
   if(gpu&&warpQueue.gpu){
-   busy=true;const since=performance.now(),g=gpu;g.useRing=warpQueue.ring
+   busy=true;const since=performance.now(),g=gpu;g.useRing=warpQueue.ring;g.dummy=warpQueue.dummy
    g.warp(...entry.args).then(bitmap=>{
     busy=false;warpStats.ms.wait+=performance.now()-since;reason=g.reason
     if(bitmap)warpStats.gpu++
