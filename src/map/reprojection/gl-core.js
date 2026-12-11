@@ -46,7 +46,7 @@ export async function createGlCore(ms){
    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE)
    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image)
    const error=gl.getError();if(error!==gl.NO_ERROR){gl.deleteTexture(texture);throw new Error('texture: '+error)}
-   entry={texture,version,bytes:width*height*4}
+   entry={texture,version,bytes:width*height*4};ms.nUpload=(ms.nUpload??0)+1;ms.mbUpload=(ms.mbUpload??0)+entry.bytes/1048576
    textures.set(key,entry);textureBytes+=entry.bytes
   }
   gl.bindTexture(gl.TEXTURE_2D,entry.texture)
@@ -77,7 +77,7 @@ export async function createGlCore(ms){
   })
   // Least recently used textures out (not those this tile draws).
   const keep=new Set(images.map(({key})=>key))
-  for(const key of textures.keys()){if(textureBytes<=TEXTURE_BUDGET)break;if(!keep.has(key)){drop(key);evicted.push(key)}}
+  for(const key of textures.keys()){if(textureBytes<=TEXTURE_BUDGET)break;if(!keep.has(key)){drop(key);evicted.push(key);ms.nEvict=(ms.nEvict??0)+1}}
   if(gl.isContextLost()){dead=true;throw new Error('context lost')}
   lap('draw')
   const bitmap=canvas.transferToImageBitmap();lap('copy')  // waits for the GPU: in the worker
