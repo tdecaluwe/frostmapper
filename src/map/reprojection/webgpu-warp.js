@@ -131,10 +131,15 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
   await readback.mapAsync(GPUMapMode.READ)
   if(dead)throw new Error(gpu.error||'device lost')
   t=performance.now()
-  const mapped=new Uint8Array(readback.getMappedRange(0,row*h)),pixels=new Uint8ClampedArray(w*h*4)
-  for(let y=0;y<h;y++)pixels.set(mapped.subarray(y*row,y*row+w*4),y*w*4)
+  // The mapped memory itself is the ImageData's data when a row has no padding (no copy of ours);
+  // createImageBitmap() takes its own snapshot at the call, so the buffer is unmapped after it.
+  const mapped=new Uint8Array(readback.getMappedRange(0,row*h))
+  let pixels
+  if(row===w*4)pixels=new Uint8ClampedArray(mapped.buffer,mapped.byteOffset,w*h*4)
+  else{pixels=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)pixels.set(mapped.subarray(y*row,y*row+w*4),y*w*4)}
+  lap('copy');ms.bitmap??=0
+  const pending=createImageBitmap(new ImageData(pixels,w,h),{premultiplyAlpha:'premultiply'});lap('bitmap')
   readback.unmap()
-  const pending=createImageBitmap(new ImageData(pixels,w,h),{premultiplyAlpha:'premultiply'});lap('copy')
   return pending
  }
  return gpu
