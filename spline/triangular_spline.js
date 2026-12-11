@@ -62,13 +62,13 @@ export class TriangularSpline {
     for (const k of ['lv', 'id', 'pv', 'seed', 'dv', 'ks', 'kl', 'roots']) run[k] = narrow(run[k]) // as fromData holds them
     cover?.clear()
     run.clip = domain ? {kind: 'domain', domain: domain.toData()} : inside ? {kind: 'inside'} : null
-    const s = new TriangularSpline(null, {inside, run})
+    const s = new this(null, {inside, run})
     if (certificates) { const certs = B.certificates(); s.certificates = certs; s.check = () => B.check(certs) }
     return s
   }
 
   /** From toData()'s result. A spline clipped by a domain predicate (field.domain.inside) needs it again: {inside}. */
-  static fromData(data, {inside = null} = {}) { return new TriangularSpline(data, {inside}) }
+  static fromData(data, {inside = null} = {}) { return new this(data, {inside}) }
 
   constructor(data, {inside = null, run = null} = {}) {
     if (!run) {

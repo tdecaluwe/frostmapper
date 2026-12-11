@@ -76,7 +76,7 @@ function prepare(spline) {
   for (let c = 0; c < G * G; c++) start[c + 1] += start[c]
   const list = new Int32Array(start[G * G]), fill = start.slice(0, G * G)
   each((c, i) => { list[fill[c]++] = i })
-  return {P, C, A, BOX, LO, HI, entries: Int32Array.from(entries), extent: E, G, gx, gy, start, list, hosts, holes: Float64Array.from(holes),
+  return {P, C, A, BOX, LO, HI, extent: E, G, gx, gy, start, list, hosts, holes: Float64Array.from(holes),
     stamp: new Int32Array(NE), epoch: 0, cand: new Int32Array(64), TLO: new Float64Array(64), THI: new Float64Array(64),
     segS: new Int32Array(1024), segE: new Int32Array(1024), segB: new Int32Array(1024), segN: new Int32Array(1024),
     head: new Int32Array(64), hostHead: new Int32Array(64), rowFirst: new Int32Array(64), order: new Int32Array(64),
@@ -139,44 +139,6 @@ function edgeRun(x0, y0, x1, y1, x2, y2, row, width) {
   if (EDGE.kR >= 0 && RUNX[1] >= EDGE.xr) RUN[1] = Math.max(RUN[1], EDGE.kR + 1)
 }
 
-/**
- * A bound on how much of the domain has a value of at most v (a finer zoom than
- * v calls for), for every v: a table over [lo, hi] (the spline's range) of n + 1
- * levels, area[i] the summed area of the pieces whose hull reaches down to level
- * lo + i (hi - lo) / n. A piece with a value of at most v has a hull reaching v,
- * so the sum is an upper bound on the area of {s <= v} (the extent's units
- * squared): the most pixels any viewport, at any zoom, can have in the bands
- * from v down. The pieces: each entry's patch cut into quarters (blossoming, as
- * the tile hulls) until its hull spans at most `spread` (the bound is exact to
- * that much of the value) or `depth`.
- */
-export function areaAtMost(spline, n = 1024, spread = 1 / 16, depth = 24) {
-  let S = prepared.get(spline)
-  if (!S) prepared.set(spline, S = prepare(spline))
-  const {P, C, LO, HI, entries} = S
-  let lo = Infinity, hi = -Infinity
-  for (const e of entries) { if (LO[e] < lo) lo = LO[e]; if (HI[e] > hi) hi = HI[e] }
-  const area = new Float64Array(n + 1), dx = (hi - lo) / n
-  if (!(dx > 0)) return {lo: 0, hi: 0, area: new Float64Array(1)}
-  const bin = v => Math.min(n, Math.max(0, Math.ceil((v - lo) / dx)))
-  const stack = []
-  for (const e of entries) {
-    const q = 6 * e, a = Math.abs((P[q + 2] - P[q]) * (P[q + 5] - P[q + 1]) - (P[q + 4] - P[q]) * (P[q + 3] - P[q + 1])) / 2
-    stack.push([1, 0, 0, 0, 1, 0, 0, 0, 1, 0])
-    while (stack.length) {
-      const T = stack.pop(), d = T[9]
-      restrict(C, 10 * e, T, 0, 3, 6)
-      let l = Infinity, h = -Infinity
-      for (let k = 0; k < 10; k++) { const v = SUB[k]; if (v < l) l = v; if (v > h) h = v }
-      if (h - l <= spread || d >= depth) { area[bin(l)] += a / 4 ** d; continue }
-      const m = (i, j) => [(T[i] + T[j]) / 2, (T[i + 1] + T[j + 1]) / 2, (T[i + 2] + T[j + 2]) / 2], ab = m(0, 3), bc = m(3, 6), ca = m(6, 0), c = d + 1
-      stack.push([...T.slice(0, 3), ...ab, ...ca, c], [...ab, ...T.slice(3, 6), ...bc, c], [...ca, ...bc, ...T.slice(6, 9), c], [...ab, ...bc, ...ca, c])
-    }
-  }
-  for (let i = 1; i <= n; i++) area[i] += area[i - 1]
-  return {lo, hi, area}
-}
-
 /** How many entries (leaf triangles or pieces of clipped ones) meet the tile `extent`: what planning its mask costs
  * grows with (spline-host.js caches the masks of tiles with many). */
 export function candidateCount(spline, extent) {
@@ -186,8 +148,11 @@ export function candidateCount(spline, extent) {
 }
 
 /** Packed spans [x, y, width, band, …] of the tile `extent` (spline coordinates) at width × height pixels, or null
- * where no pixel has a value. */
-export function bandSpans(spline, extent, width, height, steps) {
+ * where no pixel has a value. minArea (the extent's units squared; 0: none): where the connected region of the surface
+ * at or below a pixel's value is smaller than minArea (spline.sublevelFloor, a LevelSpline), the pixel takes the band
+ * of the lowest level at which that region reaches minArea: a finer band there would be a few pixels' worth. The
+ * answer depends on the surface and minArea only, so tiles sharing a patch agree (no step at a tile's edge). */
+export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
   let S = prepared.get(spline)
   if (!S) prepared.set(spline, S = prepare(spline))
   const [left, bottom, right, top] = extent, sx = width / (right - left), sy = height / (top - bottom)
@@ -197,11 +162,17 @@ export function bandSpans(spline, extent, width, height, steps) {
   // Per candidate, its range over the tile (TLO, THI). Uniform tile: every range in one band, and nothing without a
   // value or with a sliver meets the tile: one span per row.
   if (S.TLO.length < m) { S.TLO = new Float64Array(2 * m); S.THI = new Float64Array(2 * m) }
-  const TLO = S.TLO, THI = S.THI
+  if ((S.FB?.length ?? 0) < m) S.FB = new Float64Array(2 * m)
+  const TLO = S.TLO, THI = S.THI, FB = S.FB
+  // the lowest band an entry may take: the floor level of the region holding its centroid, as a band (−1e9: none)
+  const floors = minArea > 0 && typeof spline.sublevelFloor === 'function', NONE = -1e9
+  const levelAt = (x, y) => floors ? spline.sublevelFloor(x, y, minArea) ?? -Infinity : -Infinity
   let tileBand = NaN
   for (let q = 0; q < m; q++) { const i = cand[q]; let lo = LO[i], hi = HI[i]
     if (Math.floor(lo * steps) !== Math.floor(hi * steps) && (S.BOX[4 * i] < left || S.BOX[4 * i + 2] > right || S.BOX[4 * i + 1] < bottom || S.BOX[4 * i + 3] > top)) {
       tileHull(S, i, left, bottom, right, top); if (HULL[0] > lo) lo = HULL[0]; if (HULL[1] < hi) hi = HULL[1] }
+    if (floors) { const o = 6 * i, f = levelAt((P[o] + P[o + 2] + P[o + 4]) / 3, (P[o + 1] + P[o + 3] + P[o + 5]) / 3)
+      if (f > lo) lo = f; if (f > hi) hi = f; FB[q] = Number.isFinite(f) ? Math.floor(f * steps) : NONE } else FB[q] = NONE
     TLO[q] = lo; THI[q] = hi
     const b = Math.floor(lo * steps); tileBand = q === 0 || tileBand === b ? (b === Math.floor(hi * steps) ? b : NaN) : NaN }
   uniform: if (tileBand === tileBand) {
@@ -222,8 +193,11 @@ export function bandSpans(spline, extent, width, height, steps) {
     if (nseg === S.segS.length) grow()
     S.segS[nseg] = k0; S.segE[nseg] = k1; S.segB[nseg] = band; S.segN[nseg] = head[row]; head[row] = nseg++
   }
+  let fbq = NONE
+  const pushFloor = (row, k0, k1, band) => push(row, k0, k1, band < fbq ? fbq : band)
   for (let q = 0; q < m; q++) {
     const i = cand[q], o = 6 * i
+    fbq = FB[q]
     // corners in pixel coordinates (x right, y down)
     const x0 = (P[o] - left) * sx, y0 = (top - P[o + 1]) * sy, x1 = (P[o + 2] - left) * sx, y1 = (top - P[o + 3]) * sy, x2 = (P[o + 4] - left) * sx, y2 = (top - P[o + 5]) * sy
     const miny = Math.min(y0, y1, y2), maxy = Math.max(y0, y1, y2)
@@ -300,7 +274,7 @@ export function bandSpans(spline, extent, width, height, steps) {
         // shift to the run start k0 (h from the polynomials' own edge point)
         const h = k0 - (xS + u * ek), n = k1 - k0
         const g0 = D0 + h * (D1 + h * (D2 + h * g3)), G1 = (D1 + h * (2 * D2 + 3 * g3 * h)) * n, G2 = (D2 + 3 * g3 * h) * n * n, G3 = g3 * n * n * n
-        runBands(row, k0, k1, g0, G1, G2, G3, steps, push)
+        runBands(row, k0, k1, g0, G1, G2, G3, steps, pushFloor)
       }
     }
     // the extent's edge rows outside [n0, n1): on their own line, the Taylor coefficients at the run's start
@@ -310,13 +284,14 @@ export function bandSpans(spline, extent, width, height, steps) {
       const k0 = RUN[0], k1 = RUN[1]; if (k0 >= k1) continue
       const dy = lineY(row) - y0, ax = k0 - x0, s = a1x * ax + a1y * dy, t = a2x * ax + a2y * dy, n = k1 - k0
       const g0 = c300 + s * (m10 + s * (m20 + m30 * s + m21 * t) + t * (m11 + m12 * t)) + t * (m01 + t * (m02 + m03 * t))
-      runBands(row, k0, k1, g0, (n00 + s * (n10 + n20 * s + n11 * t) + t * (n01 + n02 * t)) * n, (r00 + r10 * s + r01 * t) * n * n, g3 * n * n * n, steps, push)
+      runBands(row, k0, k1, g0, (n00 + s * (n10 + n20 * s + n11 * t) + t * (n01 + n02 * t)) * n, (r00 + r10 * s + r01 * t) * n * n, g3 * n * n * n, steps, pushFloor)
     }
   }
   // Slivers: per clipped leaf meeting the tile and per row, the leaf's run (a second per-row list, band = host
   // index); the pixels of it no piece covers are evaluated in the row pass below.
   hostHead.fill(-1, 0, height)
-  const hosts = S.hosts
+  const hosts = S.hosts, hostFloors = new Map()
+  const hostFloor = h => { let b = hostFloors.get(h); if (b === undefined) { const p = hosts[h].P, f = levelAt((p[0] + p[2] + p[4]) / 3, (p[1] + p[3] + p[5]) / 3); b = Number.isFinite(f) ? Math.floor(f * steps) : NONE; hostFloors.set(h, b) } return b }
   for (let h = 0; h < hosts.length; h++) {
     const b = hosts[h].box
     if (b[0] > right || b[2] < left || b[1] > top || b[3] < bottom) continue
@@ -341,7 +316,7 @@ export function bandSpans(spline, extent, width, height, steps) {
   const gap = (row, g0, g1) => {
     for (let s = hostHead[row]; s >= 0; s = segN[s]) {
       const h0 = Math.max(g0, segS[s]), h1 = Math.min(g1, segE[s])
-      for (let k = h0; k < h1; k++) gapPixel(k, sliverBand(S, hosts[segB[s]].e, left + (k + .5) / sx, top - lineY(row) / sy, steps))
+      for (let k = h0; k < h1; k++) gapPixel(k, Math.max(sliverBand(S, hosts[segB[s]].e, left + (k + .5) / sx, top - lineY(row) / sy, steps), hostFloor(segB[s])))
     }
   }
   let order = S.order

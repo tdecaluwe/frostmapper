@@ -24,8 +24,8 @@
 //
 // What only a build needs (the projections, the field) is loaded only for a
 // build: a warm start loads the spline, the mask planner and the stores.
-import {TriangularSpline} from '../../../spline/index.js'
-import {bandSpans,candidateCount,areaAtMost} from './band-mask.js?v=band-floor-v1'
+import {TriangularSpline,LevelSpline} from '../../../spline/index.js'
+import {bandSpans,candidateCount} from './band-mask.js?v=level-floor-v1'
 import {encodeBands,decodeBands,BAND_CODEC_VERSION} from './band-codec.js'
 
 // The work from which a tile counts as expensive, and is cached:
@@ -61,20 +61,20 @@ export class SplineHost{
  }
  // A tile's plan: computed, or (expensive tiles) read from IndexedDB.
  // ms: this worker's own time (not the wait for IndexedDB).
- async spans({id,extent,width,height,steps}){
+ async spans({id,extent,width,height,steps,minArea=0}){
   let start=performance.now(),ms=0,spans=null,source='computed'
   if(this.tiles&&isExpensive(candidateCount(this.spline,extent),height)){
-   const key=`${this.key}|${this.checksum}|c${BAND_CODEC_VERSION}|${width}x${height}/${steps}/${extent.join(',')}`
+   const key=`${this.key}|${this.checksum}|c${BAND_CODEC_VERSION}|${width}x${height}/${steps}/${minArea}/${extent.join(',')}`
    ms+=performance.now()-start
    const record=await this.tiles.get(key).catch(()=>null)
    start=performance.now()
    if(record?.value instanceof Uint8Array){spans=decodeBands(record.value);source='disk';this.tiles.touch(key)}
    else{
-    spans=bandSpans(this.spline,extent,width,height,steps)
+    spans=bandSpans(this.spline,extent,width,height,steps,minArea)
     const stored=encodeBands(spans,width,height)
     this.tiles.put(key,{version:BAND_CODEC_VERSION,value:stored,bytes:Math.max(1,stored.byteLength)}).catch(error=>console.warn('Band tile not cached:',error))
    }
-  }else spans=bandSpans(this.spline,extent,width,height,steps)
+  }else spans=bandSpans(this.spline,extent,width,height,steps,minArea)
   return [{type:'spans',id,spans,ms:ms+performance.now()-start,source},spans?[spans.buffer]:[]]
  }
  /** The spline of `field` at `tolerance`: cached under `key`, or built and cached. */
@@ -84,7 +84,7 @@ export class SplineHost{
   const cached=rebuild||!store?null:await store.get(key).catch(()=>null)
   // A cached spline this code cannot read (another data version) is rebuilt.
   if(cached?.value&&JSON.stringify(cached.value.field)===identity){
-   try{this.spline=TriangularSpline.fromData(cached.value.spline);store.touch(key);return this.info('cache')}catch{}
+   try{this.spline=LevelSpline.fromData(cached.value.spline);store.touch(key);return this.info('cache')}catch{}
   }
   const [{DistortionField},{distortionSplineField},context]=await Promise.all([import('../../../geo/distortion_field.js'),import('../../../geo/distortion_spline_field.js'),this.projections()])
   const distortion=DistortionField.fromData(field,context)
@@ -93,7 +93,7 @@ export class SplineHost{
   const data=TriangularSpline.build(distortionSplineField(distortion),{tolerance}).toData()
   data.buildMs=performance.now()-start
   // As a warm start reads it: the same spline either way.
-  this.spline=TriangularSpline.fromData(data)
+  this.spline=LevelSpline.fromData(data)
   if(store){
    const bytes=TriangularSpline.transferables(data).reduce((sum,buffer)=>sum+buffer.byteLength,0)
    // Not awaited: the page need not wait for the write (it clones the arrays).
@@ -108,6 +108,6 @@ export class SplineHost{
   for(let i=0;i<ct.length;i++)sum=(sum+Math.round(ct[i]*1e6)%1000000007*(i%1000+1))%1000000007
   // Cached tiles belong to this very spline (a rebuilt one has its own).
   this.checksum=sum
-  return {origin,leaves:spline.leafCount,entries:ct.length/10,checksum:sum,buildMs:spline.data.buildMs??null,bytes:spline.bytes,extent:[...spline.extent],areas:areaAtMost(spline)}
+  return {origin,leaves:spline.leafCount,entries:ct.length/10,checksum:sum,buildMs:spline.data.buildMs??null,bytes:spline.bytes,extent:[...spline.extent]}
  }
 }
