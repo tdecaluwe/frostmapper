@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v19'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v19'
+import {workerLink} from './worker-link.js?v=warp-worker-v20'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v20'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -33,7 +33,7 @@ function prepare(width,height,pixelRatio,sourceResolution,sourceExtent,targetRes
   data[i++]=(source[k][0]-x0)/sw;data[i++]=(y1-source[k][1])/sh
  }
  const rect=e=>[(e[0]-x0)/sw,(y1-e[3])/sh,(e[2]-x0)/sw,(y1-e[1])/sh]
- return {w,h,data,smooth:interpolate!==false,images:images.map(({image,extent:e,clipExtent})=>({
+ return {w,h,data,smooth:interpolate!==false,diag:globalThis.__warpDiag,images:images.map(({image,extent:e,clipExtent})=>({
   image,version:version(image),width:image.width,height:image.height,
   uniform:[w,h,0,0,...rect(e),...(clipExtent?rect(clipExtent):[-1e9,-1e9,1e9,1e9]),gutter/image.width,gutter/image.height,1-2*gutter/image.width,1-2*gutter/image.height]}))}
 }

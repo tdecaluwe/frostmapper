@@ -3,7 +3,7 @@ import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v7'
-import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v19'
+import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v20'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 // A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.
 const recycle=image=>{if(!image)return;if(image.close)image.close();else if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}}

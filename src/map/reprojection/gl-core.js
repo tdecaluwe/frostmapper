@@ -57,7 +57,7 @@ export async function createGlCore(ms){
  function forget(key){drop(key)}
  function takeEvicted(){const list=evicted;evicted=[];return list}
 
- async function draw({w,h,data,smooth,images}){
+ async function draw({w,h,data,smooth,images,diag}){
   if(dead||gl.isContextLost())throw new Error(core.error||'context lost')
   core.reason='';let t=performance.now()
   const lap=name=>{const now=performance.now();ms[name]=(ms[name]??0)+now-t;t=now}
@@ -73,7 +73,7 @@ export async function createGlCore(ms){
   images.forEach(({key,uniform},n)=>{
    gl.bindTexture(gl.TEXTURE_2D,entries[n].texture)
    gl.uniform4f(u.rect,uniform[4],uniform[5],uniform[6],uniform[7]);gl.uniform4f(u.clip,uniform[8],uniform[9],uniform[10],uniform[11]);gl.uniform4f(u.inner,uniform[12],uniform[13],uniform[14],uniform[15])
-   gl.drawArrays(gl.TRIANGLES,0,data.length/4)
+   if(diag!=='nodraw')gl.drawArrays(gl.TRIANGLES,0,data.length/4)
   })
   // Least recently used textures out (not those this tile draws).
   const keep=new Set(images.map(({key})=>key))

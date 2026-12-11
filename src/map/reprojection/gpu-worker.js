@@ -9,8 +9,8 @@
 //  {ranks:[[id,rank]]}, {cancel:[id]} rerank queued jobs; drop those cancelled (answered {id,cancelled})
 //  {lock:true|false} no new job starts while the page renders a frame (see warp-manager.js)
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v19'
-import {createGlCore} from './gl-core.js?v=warp-worker-v19'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v20'
+import {createGlCore} from './gl-core.js?v=warp-worker-v20'
 const ms={},kept=new Map(),staged=new Map(),queue=[];let core=null,starting=null,drawing=false,locked=false,unlock=null
 
 // Bitmaps the page sent with queued jobs wait here until their texture exists, so a job that relies on
@@ -35,13 +35,16 @@ async function drain(){
 async function run(id,job){
  for(const k in ms)delete ms[k]
  for(const item of job.images)if(!item.image)item.image=staged.get(item.key)??kept.get(item.key)
+ // Diagnostics (bench only, job.diag): 'quarter' warps into half the width and height, 'discard' draws and
+ // copies but hands the page a 1x1 bitmap, 'nodraw' (gl-core.js) uploads but draws nothing and hands back the empty canvas.
+ if(job.diag==='quarter'){job.w=Math.ceil(job.w/2);job.h=Math.ceil(job.h/2);for(let i=0;i<job.data.length;i+=4){job.data[i]/=2;job.data[i+1]/=2}}
  let out
  try{out=await core.draw(job)}finally{for(const item of job.images)staged.delete(item.key)}
  const reply={id,evicted:core.takeEvicted()}
  let bitmap=null
  if(!out)reply.reason=core.reason
  else if(out.missing)reply.missing=out.missing
- else bitmap=out
+ else bitmap=job.diag==='discard'?(out.close(),await createImageBitmap(new ImageData(1,1))):out
  reply.ms={...ms}
  if(bitmap){reply.bitmap=bitmap;postMessage(reply,[bitmap])}else postMessage(reply)
 }
