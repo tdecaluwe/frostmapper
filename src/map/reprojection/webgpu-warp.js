@@ -15,6 +15,7 @@
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
 
+const TRANSFER=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('gpucopy')==='transfer'
 const TEXTURE_BUDGET=64*1024*1024,SLOT=256,MAX_IMAGES=64
 const SHADER=`
 struct U{size:vec2f,rect:vec4f,clip:vec4f,inner:vec4f}
@@ -124,13 +125,18 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
   // Least recently used textures out (not those this tile draws).
   const keep=new Set(images.map(({image})=>image))
   for(const image of textures.keys()){if(textureBytes<=TEXTURE_BUDGET)break;if(!keep.has(image))drop(image)}
+  // createImageBitmap() snapshots the canvas at once and resolves when the GPU has finished, without
+  // making the caller wait (transferToImageBitmap() costs about 12 ms of main thread per tile on an
+  // iPhone; ?gpucopy=transfer uses it, after the wait).
   lap('draw')
+  let pending=null
+  if(!TRANSFER){t=performance.now();pending=createImageBitmap(canvas);lap('copy')}
   const invalid=await device.popErrorScope()
-  if(invalid)throw new Error('draw: '+invalid.message)
+  if(invalid){pending?.then(b=>b.close(),()=>{});throw new Error('draw: '+invalid.message)}
   await device.queue.onSubmittedWorkDone()
   if(dead)throw new Error(gpu.error||'device lost')
-  t=performance.now();const bitmap=canvas.transferToImageBitmap();lap('copy')
-  return bitmap
+  if(TRANSFER){t=performance.now();const bitmap=canvas.transferToImageBitmap();lap('copy');return bitmap}
+  return pending
  }
  return gpu
 }
