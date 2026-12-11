@@ -4,7 +4,7 @@
 //
 // Ownership: a record's `owners` maps each owner (e.g. a map layer) that
 // used it to when it last did. Owners have their own policies ({maximum}
-// records, most recently used kept, or with `by: 'cost'` the dearest to
+// records and `bytes` (the records' own), most recently used kept, or with `by: 'cost'` the dearest to
 // recompute, weighed against disuse (GreedyDual: a record's priority is the
 // policy's floor when it was last used plus its own `cost`; the lowest goes
 // first and the floor rises to it); the store's `maximum` for owners without
@@ -21,12 +21,12 @@ const TOUCH_MS=5000,PRUNE_EVERY=32
 class Ownership{
  // flush(): the store's, writing the batched touches.
  constructor({maximum=Infinity,now=()=>Date.now(),flush,touchMs=TOUCH_MS}){this.maximum=maximum;this.now=now;this.flushStore=flush;this.touchMs=touchMs;this.policies=new Map();this.touches=new Map();this.timer=null;this.writes=0}
- /** owner's policy: {maximum, by} (Infinity: keep everything it used; by 'cost': GreedyDual over the records' `cost`, not the least recently used). */
+ /** owner's policy: {maximum, bytes, by}: at most `maximum` records and `bytes` bytes (Infinity: keep everything it used; by 'cost': GreedyDual over the records' `cost`, not the least recently used). */
  setPolicy(owner,policy){this.policies.set(owner,policy)}
  // What a use of a record of `cost` writes as its owner's value: the time, or (by 'cost') the policy's floor plus the cost.
  stamp(cost,time){return owner=>this.policies.get(owner)?.by==='cost'?(this.policies.get(owner).floor??0)+(cost??0):time}
  limit(owner){return this.policies.get(owner)?.maximum??this.maximum}
- limited(){return Number.isFinite(this.maximum)||[...this.policies.values()].some(policy=>Number.isFinite(policy.maximum))}
+ limited(){return Number.isFinite(this.maximum)||[...this.policies.values()].some(policy=>Number.isFinite(policy.maximum)||Number.isFinite(policy.bytes))}
  /** Records `owner` used `key` now; written in batches. */
  touch(key,owner=ANONYMOUS){
   if(!this.touches.has(key))this.touches.set(key,new Set())
@@ -41,9 +41,12 @@ class Ownership{
   for(const record of records)for(const [owner,time] of Object.entries(record.owners??{[ANONYMOUS]:0})){if(!byOwner.has(owner))byOwner.set(owner,[]);byOwner.get(owner).push([time,record])}
   const changed=new Map()
   for(const [owner,used] of byOwner){
-   const limit=this.limit(owner);if(used.length<=limit)continue
+   const policy=this.policies.get(owner),limit=this.limit(owner),room=policy?.bytes??Infinity
+   let total=0;for(const [,record] of used)total+=record.bytes??0
+   if(used.length<=limit&&total<=room)continue
    used.sort((a,b)=>a[0]-b[0])
-   const policy=this.policies.get(owner),dropped=used.slice(0,used.length-limit)
+   let count=0;while(count<used.length&&(used.length-count>limit||total>room)){total-=used[count][1].bytes??0;count++}
+   const dropped=used.slice(0,count)
    // By 'cost' the value is the priority; the floor, never above any kept priority, rises to the last one dropped.
    if(policy?.by==='cost')policy.floor=Math.max(policy.floor??0,used[0][0],dropped[dropped.length-1][0])
    for(const [,record] of dropped){
@@ -76,7 +79,7 @@ export class MemoryStore{
  async clear(){this.records.clear()}
  async prune(){
   await this.flush()
-  for(const {id,owners} of this.ownership.pruning([...this.records].map(([id,record])=>({id,owners:record.owners,cost:record.cost}))))
+  for(const {id,owners} of this.ownership.pruning([...this.records].map(([id,record])=>({id,owners:record.owners,cost:record.cost,bytes:record.bytes}))))
    if(owners)this.records.get(id).owners=owners;else this.records.delete(id)
  }
  /** Removes `owner` from every record; returns the keys deleted (no owner left). */

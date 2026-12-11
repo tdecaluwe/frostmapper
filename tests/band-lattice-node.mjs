@@ -79,4 +79,13 @@ assert.ok(total > 5e5, `${total} valued pixels compared`)
   assert.equal(store.records.size, 3)
   store.touch?.('n5', 'band'); await store.prune()
 }
+// 5. The limit is bytes: the dearest records that fit.
+{
+  const store = new MemoryStore({}); keepDearest(store, 100)
+  for (const [i, [bytes, cost]] of [[40, 3], [40, 9], [40, 5], [10, 1], [30, 8]].entries()) await store.put(`s${i}`, {version: 1, value: new Uint8Array(bytes), bytes, cost}, {owner: 'band'})
+  await store.prune()
+  const sizes = [...store.records.values()].reduce((sum, r) => sum + r.bytes, 0)
+  assert.ok(sizes <= 100, `${sizes} bytes kept`)
+  assert.deepEqual([...store.records.keys()].sort(), ['s1', 's4'], 'the cheapest dropped until the rest fit')
+}
 console.log(`band lattice: ${total} valued pixels joined from blocks equal the whole-tile plans; expensive blocks stored, shared across tiles, the dearest kept`)

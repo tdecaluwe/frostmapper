@@ -43,13 +43,13 @@ export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_W
 // 20 and more: 237 and 18), tens to hundreds of bytes stored. Of 108 corner tiles at 256 and 512 pixels (zooms 2–12) it
 // stores 471 blocks (30 KB, about the old whole-tile cache's total with keys) and reads 73 tiles back 3.3× faster than
 // planning them; from 4: 184 blocks, 61 tiles, 2×; from 8: 67 blocks, 27 tiles.
-// The store keeps BLOCKS blocks, by their cost against disuse. A block's cost is its encoded size: the planner's
+// The store keeps BLOCK_BYTES of blocks, by their cost against disuse. A block's cost is its encoded size: the planner's
 // time goes into the runs it produces (log-log correlation with measured plan times of 1,500 blocks of the Grieger
 // spline: 0.85, against 0.70 for the entries meeting the block, 0.56 for their rows, 0.79 for the spans), and it is
 // known exactly once the block is planned, with no timer (browsers coarsen those).
-export const BLOCK_WORK=2,BLOCKS=2048
-/** The blocks kept: at most BLOCKS, weighed by what planning one again costs (store.js, by 'cost') against disuse. */
-export const keepDearest=(store,blocks=BLOCKS)=>store.setPolicy('band',{maximum:blocks,by:'cost'})
+export const BLOCK_WORK=2,BLOCK_BYTES=100000
+/** The blocks kept: at most BLOCK_BYTES of them (the encoded blocks, not their keys), weighed by what planning one again costs (store.js, by 'cost') against disuse. */
+export const keepDearest=(store,bytes=BLOCK_BYTES)=>store.setPolicy('band',{bytes,by:'cost'})
 
 // A short name for what a block key must say (the spline's key, long, and its fingerprint; the codec, steps, minArea
 // and lattice): 53 bits of a string hash, so every record's key is the name and the block's place.
