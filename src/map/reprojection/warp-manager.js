@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v22'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v22'
+import {workerLink} from './worker-link.js?v=warp-worker-v23'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v23'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -174,7 +174,8 @@ export class WarpManager{
    if(result.cancelled)return CANCELLED
    // The worker's own times, apart from the main thread's (w + name).
    this.jobMs=(result.ms?.upload??0)+(result.ms?.draw??0)+(result.ms?.copy??0)
-   for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);stats.ms[key]=(stats.ms[key]??0)+value}
+   for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);stats.ms[key]=name.startsWith('max')?Math.max(stats.ms[key]??0,value):(stats.ms[key]??0)+value}
+   {const {upload=0,copy=0,nUpload=0}=result.ms??{};if(upload+copy>8){stats.wSlow??=[];if(stats.wSlow.length<20)stats.wSlow.push([Math.round(upload),Math.round(copy),nUpload])}} // single jobs over 8 ms: [upload, copy, textures uploaded]
    for(const key of result.evicted??[]){const image=byKey.get(key)?.deref();if(image){const known=entries.get(image);if(known&&!known.loaded){entries.delete(image);byKey.delete(key)}}}
    if(result.missing){
     // The worker no longer has these textures (or bitmaps): send them again.

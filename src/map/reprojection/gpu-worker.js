@@ -9,8 +9,8 @@
 //  {ranks:[[id,rank]]}, {cancel:[id]} rerank queued jobs; drop those cancelled (answered {id,cancelled})
 //  {lock:true|false} no new job starts while the page renders a frame (see warp-manager.js)
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v22'
-import {createGlCore} from './gl-core.js?v=warp-worker-v22'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v23'
+import {createGlCore} from './gl-core.js?v=warp-worker-v23'
 const ms={},kept=new Map(),staged=new Map(),queue=[];let core=null,starting=null,drawing=false,locked=false,unlock=null
 
 // Bitmaps the page sent with queued jobs wait here until their texture exists, so a job that relies on
@@ -46,7 +46,7 @@ async function run(id,job){
  if(!out)reply.reason=core.reason
  else if(out.missing)reply.missing=out.missing
  else bitmap=job.diag==='discard'?(out.close(),await createImageBitmap(new ImageData(1,1))):out
- reply.ms={...ms}
+ reply.ms={...ms,maxUpload:ms.upload??0,maxCopy:ms.copy??0}
  if(bitmap){reply.bitmap=bitmap;postMessage(reply,[bitmap])}else postMessage(reply)
 }
 function reorder({ranks=[],cancel=[]}){
