@@ -125,9 +125,10 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
   const update=BandTile.prototype.update
   BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING){const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1}if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
-  {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
+  {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){if(this.canvas)tileOfCanvas.set(this.canvas,this);try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
   time(BandTile.prototype,'composite','composite','compositeMs')
  }
+ for(const proto of [ReprojTile.prototype,refreshModule.RefreshableReprojTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
  let depth=0;const addQuad=Triangulation.prototype.addQuad_
  Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
@@ -177,31 +178,73 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const renderFrame=map.renderFrame_
  // drawImage by source kind (an ImageBitmap's first draw may upload it), and each frame's share of
  // the counters above: the slowest frames of a phase are kept with their breakdown (work.worstFrames).
- // What each frame drew onto a screen-sized canvas, by rectangle (bounding box of the transformed image): a draw is
- //   off screen: it misses the canvas,   tiny: it holds no sample point of a 24x48 grid,
- //   covered: every sample point it holds is drawn over by later draws on the same canvas (opaque tiles assumed),
- //   needed: it owns at least one sample point (visible in the end).
- // drawn is the area the draws fill (clipped to the canvas), owned the area still showing at the end of the frame.
- const drawLists=new Map()
+ // What each frame drew onto the screen-sized canvases (one per layer), tested on the tile's own pixel mask (the spans
+ // the band plan gives its layers: the pixels that hold data), at the centres of a 24x48 grid over the canvas. A draw is
+ //   off screen:    it misses the canvas,
+ //   empty:         no grid point lies in its mask (a sliver, or a tile with no data there),
+ //   replaced:      every such point is drawn over by a later tile of the same layer (a finer tile replaced it),
+ //   covered:       replaced or hidden by a layer above (counted only when that layer is opaque: opacity 1; its tiles are
+ //                  taken as opaque where they have data), not replaced alone,
+ //   needed:        otherwise (it shows at some point).
+ // drawn is the area the draws fill (clipped), owned the area that shows at the end of the frame.
+ const drawLists=new Map(),tileOfCanvas=new WeakMap()
+ const maskHas=(tile,ix,iy,image)=>{ // is the tile's image pixel (ix,iy) a pixel with data
+  if(!tile||!tile.layers)return true
+  const ratio=image.width/tile.width,x=ix/ratio,y=Math.floor(iy/ratio)
+  for(const layer of tile.layers){if(layer.whole)return true;const row=layer.rows.get(y);if(row)for(let i=0;i<row.length;i+=2)if(x>=row[i]&&x<row[i+1])return true}
+  return false}
  const analyseDraws=()=>{
-  for(const [cv,list] of drawLists){
-   const W=cv.width,H=cv.height,cols=24,rows=48,owner=new Int32Array(cols*rows).fill(-1),held=new Int32Array(list.length),c=P.c
-   list.forEach(([x0,y0,x1,y1],i)=>{
-    const a=Math.max(0,x0),b=Math.max(0,y0),e=Math.min(W,x1),f=Math.min(H,y1)
-    if(e<=a||f<=b){c.dsOff=(c.dsOff||0)+1;held[i]=-1;return}
+  if(!drawLists.size)return
+  const c=P.c,cols=24,rows=48,canvases=[...drawLists.keys()].sort((p,q)=>p.compareDocumentPosition(q)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1)
+  const own=new Map()
+  for(const cv of canvases){
+   const W=cv.width,H=cv.height,list=drawLists.get(cv),owner=new Int32Array(cols*rows).fill(-1),cells=list.map(()=>[])
+   const opaque=(()=>{let e=cv,o=1;while(e&&e!==document.body){o*=Number(getComputedStyle(e).opacity);e=e.parentElement}return o>=.999})()
+   list.forEach((d,i)=>{
+    const [x0,y0,x1,y1]=d.box,a=Math.max(0,x0),b=Math.max(0,y0),e=Math.min(W,x1),f=Math.min(H,y1)
+    if(e<=a||f<=b){c.dsOff=(c.dsOff||0)+1;d.off=true;return}
     c.dsDrawn=(c.dsDrawn||0)+(e-a)*(f-b)/1e6
-    for(let r=Math.max(0,Math.ceil(b/H*rows-.5));r<rows&&(r+.5)/rows*H<f;r++)for(let q=Math.max(0,Math.ceil(a/W*cols-.5));q<cols&&(q+.5)/cols*W<e;q++){owner[r*cols+q]=i;held[i]++}
+    const inv=new DOMMatrix(d.m).inverse(),tile=tileOfCanvas.get(d.image),mark=(r,q)=>{owner[r*cols+q]=i;cells[i].push(r*cols+q)}
+    const triangles=tile?.triangulation_?.getTriangles?.()
+    if(triangles?.length){ // a reprojected tile: its triangulation, in canvas pixels
+     const ratio=map.pixelRatio_,px=t=>map.getPixelFromCoordinate(t).map(v=>v*ratio),seen=new Set()
+     for(const {target} of triangles){
+      const [A,B,C]=target.map(px),ymin=Math.max(0,Math.min(A[1],B[1],C[1])),ymax=Math.min(H,Math.max(A[1],B[1],C[1])),xmin=Math.max(0,Math.min(A[0],B[0],C[0])),xmax=Math.min(W,Math.max(A[0],B[0],C[0]))
+      const side=(P,Q,x,y)=>(Q[0]-P[0])*(y-P[1])-(Q[1]-P[1])*(x-P[0])
+      for(let r=Math.max(0,Math.ceil(ymin/H*rows-.5));r<rows&&(r+.5)/rows*H<ymax;r++)for(let q=Math.max(0,Math.ceil(xmin/W*cols-.5));q<cols&&(q+.5)/cols*W<xmax;q++){
+       const x=(q+.5)/cols*W,y=(r+.5)/rows*H,s1=side(A,B,x,y),s2=side(B,C,x,y),s3=side(C,A,x,y)
+       if((s1>=0&&s2>=0&&s3>=0)||(s1<=0&&s2<=0&&s3<=0))if(!seen.has(r*cols+q)){seen.add(r*cols+q);mark(r,q)}
+      }
+     }
+    }else for(let r=Math.max(0,Math.ceil(b/H*rows-.5));r<rows&&(r+.5)/rows*H<f;r++)for(let q=Math.max(0,Math.ceil(a/W*cols-.5));q<cols&&(q+.5)/cols*W<e;q++){
+     const pt=inv.transformPoint({x:(q+.5)/cols*W,y:(r+.5)/rows*H}),ix=(pt.x-d.dx)/d.w*d.image.width,iy=(pt.y-d.dy)/d.h*d.image.height
+     if(ix<0||iy<0||ix>=d.image.width||iy>=d.image.height)continue
+     if(tile?.layers&&!maskHas(tile,ix,iy,d.image))continue
+     mark(r,q)
+    }
    })
-   const owned=new Int32Array(list.length);for(const o of owner)if(o>=0)owned[o]++
-   list.forEach((_,i)=>{if(held[i]<0)return;if(held[i]===0)c.dsTiny=(c.dsTiny||0)+1;else if(owned[i]===0)c.dsCovered=(c.dsCovered||0)+1;else c.dsNeeded=(c.dsNeeded||0)+1})
-   for(const o of owner)if(o>=0)c.dsOwned=(c.dsOwned||0)+W*H/(cols*rows)/1e6
+   own.set(cv,{list,owner,cells,opaque})
+  }
+  // from the top layer down: what an opaque layer above hides
+  const hidden=new Int32Array(cols*rows)
+  for(let k=canvases.length-1;k>=0;k--){
+   const {list,owner,cells,opaque}=own.get(canvases[k]),W=canvases[k].width,H=canvases[k].height
+   list.forEach((d,i)=>{
+    if(d.off)return
+    if(!cells[i].length){c.dsEmpty=(c.dsEmpty||0)+1;return}
+    const shows=cells[i].some(cell=>owner[cell]===i&&!hidden[cell])
+    if(shows)c.dsNeeded=(c.dsNeeded||0)+1
+    else if(cells[i].every(cell=>owner[cell]!==i))c.dsReplaced=(c.dsReplaced||0)+1
+    else c.dsCovered=(c.dsCovered||0)+1
+   })
+   for(let cell=0;cell<cols*rows;cell++)if(owner[cell]>=0){if(!hidden[cell])c.dsOwned=(c.dsOwned||0)+W*H/(cols*rows)/1e6;if(opaque)hidden[cell]=1}
   }
   drawLists.clear()
  }
  {const draw=CanvasRenderingContext2D.prototype.drawImage
   CanvasRenderingContext2D.prototype.drawImage=function(image,...a){const t=performance.now();try{return draw.call(this,image,...a)}finally{const d=performance.now()-t,k=image instanceof ImageBitmap?'Bitmap':image instanceof HTMLCanvasElement||image instanceof OffscreenCanvas?'Canvas':'Img';P.c['draw'+k+'Ms']=(P.c['draw'+k+'Ms']||0)+d;P.c['draw'+k]=(P.c['draw'+k]||0)+1;{const cv=this.canvas;if(cv&&cv.width*cv.height>=1e6){ // onto a screen-sized canvas: the area filled (device pixels)
  const n=a.length,dw=n>=8?a[6]:n>=4?a[2]:image.width,dh=n>=8?a[7]:n>=4?a[3]:image.height,m=this.getTransform();P.c.bigDraws=(P.c.bigDraws||0)+1;P.c.bigMPx=(P.c.bigMPx||0)+Math.abs(dw*dh*(m.a*m.d-m.b*m.c))/1e6;P.c.bigCanvasMPx=Math.max(P.c.bigCanvasMPx||0,cv.width*cv.height/1e6)
-  const dx=n>=8?a[4]:n>=2?a[0]:0,dy=n>=8?a[5]:n>=2?a[1]:0,p=[m.transformPoint({x:dx,y:dy}),m.transformPoint({x:dx+dw,y:dy+dh}),m.transformPoint({x:dx+dw,y:dy}),m.transformPoint({x:dx,y:dy+dh})],xs=p.map(q=>q.x),ys=p.map(q=>q.y);(drawLists.get(cv)||drawLists.set(cv,[]).get(cv)).push([Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)])}}}}}
+  const dx=n>=8?a[4]:n>=2?a[0]:0,dy=n>=8?a[5]:n>=2?a[1]:0,p=[m.transformPoint({x:dx,y:dy}),m.transformPoint({x:dx+dw,y:dy+dh}),m.transformPoint({x:dx+dw,y:dy}),m.transformPoint({x:dx,y:dy+dh})],xs=p.map(q=>q.x),ys=p.map(q=>q.y);(drawLists.get(cv)||drawLists.set(cv,[]).get(cv)).push({image,m:[m.a,m.b,m.c,m.d,m.e,m.f],dx,dy,w:dw,h:dh,box:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]})}}}}}
  const FRAME_KEYS=['compositeMs','reprojBuildMs','triangulationMs','getTileMs','reprojectMs','refreshMs','planMs','drawBitmapMs','drawCanvasMs','drawImgMs','drawBitmap','drawCanvas','drawImg','bigDraws','bigMPx']
  map.renderFrame_=function(...a){
   for(const k in layerMs)delete layerMs[k]
@@ -295,7 +338,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
    work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
-    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawStat:{off:c.dsOff||0,tiny:c.dsTiny||0,covered:c.dsCovered||0,needed:c.dsNeeded||0,drawnMPx:r1(c.dsDrawn||0),ownedMPx:r1(c.dsOwned||0)},bigDraw:{n:c.bigDraws||0,mpx:r1(c.bigMPx||0),canvasMPx:r1(c.bigCanvasMPx||0)},drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
+    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawStat:{off:c.dsOff||0,empty:c.dsEmpty||0,replaced:c.dsReplaced||0,covered:c.dsCovered||0,needed:c.dsNeeded||0,drawnMPx:r1(c.dsDrawn||0),ownedMPx:r1(c.dsOwned||0)},bigDraw:{n:c.bigDraws||0,mpx:r1(c.bigMPx||0),canvasMPx:r1(c.bigCanvasMPx||0)},drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
     warpProbe:globalThis.__probe,warpWebGL:(warpModule.warpStats?.warped??0)-(P.warp0?.warped??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }
