@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v16'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v16'
+import {workerLink} from './worker-link.js?v=warp-worker-v17'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v17'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -63,10 +63,12 @@ export class WarpManager{
   let entry
   const promise=new Promise(resolve=>{
    entry={args,demand,resolve,id:0,posted:false,dead:false};this.outstanding.add(entry);stats.queued++
+   globalThis.__warpProbe?.('request',args) // the benchmark's: what the view needs when the warp is asked for
    stats.maxQueued=Math.max(stats.maxQueued,this.outstanding.size)
    this.run(entry).then(bitmap=>{
     this.outstanding.delete(entry)
     if(bitmap===CANCELLED);else if(bitmap)stats.warped++;else{stats.canvas++;stats.reasons[this.reason||'other']=(stats.reasons[this.reason||'other']??0)+1}
+    if(bitmap&&bitmap!==CANCELLED)globalThis.__warpProbe?.('answer',args) // and when it is answered
     entry.resolve(bitmap)
    },error=>{this.outstanding.delete(entry);entry.resolve(null);this.fail(error)})
   })

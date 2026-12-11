@@ -132,6 +132,26 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
  if(refreshModule.RefreshableReprojTile){time(refreshModule.RefreshableReprojTile.prototype,'warp_','reproject','reprojectMs');time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')}
  const warpURL=find(/reprojection\/warp\.js/),warpModule=warpURL?await load(warpURL):{};globalThis.__warpModule=warpModule
+ // What the warp is asked for: per tile warped (at the request, and when it is answered), how much of the screen it covers.
+ // size: the tile's width in CSS pixels at the current view (256 is a tile at its own zoom); visible: its part inside the view.
+ // The extent is the tile's in the view's own projection (a copy of a wrapped world counts as outside).
+ const newProbe=()=>({request:{},answer:{}})
+ globalThis.__probe=newProbe()
+ globalThis.__warpProbe=(kind,args)=>{
+  try{
+   const view=frost.map.getView(),res=view.getResolution(),size=frost.map.getSize(),v=view.calculateExtent(size),t=args[6]
+   const width=(t[2]-t[0])/res,ix=Math.max(0,Math.min(t[2],v[2])-Math.max(t[0],v[0])),iy=Math.max(0,Math.min(t[3],v[3])-Math.max(t[1],v[1]))
+   const visible=ix*iy/res/res,screen=size[0]*size[1],dpr=devicePixelRatio
+   const bucket=width<128?'<128':width<256?'128-256':width<512?'256-512':width<1024?'512-1024':'>1024'
+   const c=globalThis.__probe[kind];c.n=(c.n||0)+1
+   if(visible>0)c.visible=(c.visible||0)+1
+   if(visible>=0.5*width*width)c.mostlyVisible=(c.mostlyVisible||0)+1
+   c.outputMPx=+(((c.outputMPx||0)+args[0]*args[1]*args[2]*args[2]/1e6).toFixed(2))
+   c.visibleMPx=+(((c.visibleMPx||0)+visible*dpr*dpr/1e6).toFixed(2))
+   c.screens=+(((c.screens||0)+visible/screen).toFixed(2))
+   c.size??={};c.size[bucket]=(c.size[bucket]||0)+1
+  }catch{}
+ }
  if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu===true}
  globalThis.__workerTilesOff=cfg.tileWorker===false
  const live=new Set(),imageLoad=ImageTile.prototype.load
@@ -223,7 +243,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   const key=map.on('postrender',()=>{lastRender=performance.now()})
   try{while(performance.now()-start<limit){await sleep(100);if(idle()&&performance.now()-lastRender>=quiet)return true}return false}finally{unByKey(key)}
  }
- P.begin=name=>{P.c=zero();P.loaded.length=0;P.early0=progress.early;P.warp0={...warpModule.warpStats,reasons:{...warpModule.warpStats?.reasons},ms:{...warpModule.warpStats?.ms}};P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
+ P.begin=name=>{globalThis.__probe=newProbe();P.c=zero();P.loaded.length=0;P.early0=progress.early;P.warp0={...warpModule.warpStats,reasons:{...warpModule.warpStats?.reasons},ms:{...warpModule.warpStats?.ms}};P.stalls.length=0;P.longTasks.length=0;P.raf.length=0;P.coverage.length=0;P.renderComplete.length=0;P.phase={name,start:performance.now(),end:null}}
  P.endAction=()=>{P.phase.end=performance.now();P.coverage.push([P.phase.end,P.measureCoverage()])}
  const stats=values=>{if(!values.length)return {n:0};const v=values.slice().sort((a,b)=>a-b),q=p=>v[Math.min(v.length-1,Math.floor(v.length*p))];return {n:v.length,p50:+q(.5).toFixed(1),p95:+q(.95).toFixed(1),max:+v.at(-1).toFixed(1)}}
  P.report=settled=>{
@@ -251,7 +271,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
     imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
-    warpWebGL:(warpModule.warpStats?.warped??0)-(P.warp0?.warped??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
+    warpProbe:globalThis.__probe,warpWebGL:(warpModule.warpStats?.warped??0)-(P.warp0?.warped??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }
  // Gestures: pan and pinch as interactions (rAF-driven, like DragPan and
