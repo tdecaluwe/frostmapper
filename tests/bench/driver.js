@@ -182,7 +182,14 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const warpTotal=()=>{const w=warpModule.warpStats?.ms;return w?w.prepare+w.upload+w.draw+w.copy+(w.post||0):0}
  const loop=now=>{
   const frame=P.c.frameMs,warp=warpTotal()
-  if(prevNow&&now-prevNow>30&&P.phase){P.c.slowIntervals??=[];P.c.slowIntervals.push({gap:Math.round(now-prevNow),render:Math.max(0,Math.round(frame-prevFrame)),warp:Math.max(0,Math.round(warp-prevWarp))});if(P.c.slowIntervals.length>40)P.c.slowIntervals.shift()}
+  // What one frame interval held (warpStats.frame, reset here every frame): the maxima over the phase, and the slow intervals.
+  const fw=warpModule.warpStats?.frame||{ms:0,n:0,max:0};if(warpModule.warpStats)warpModule.warpStats.frame={ms:0,n:0,max:0}
+  if(prevNow&&P.phase){
+   const gap=now-prevNow,row={gap:Math.round(gap),render:Math.max(0,Math.round(frame-prevFrame)),warp:Math.max(0,Math.round(warp-prevWarp)),tiles:fw.n,tileMs:Math.round(fw.ms),maxTile:Math.round(fw.max)}
+   const m=P.c.frameMax??={gap:0,render:0,warp:0,tiles:0,tileMs:0,maxTile:0,frames:0};m.frames++
+   for(const k of['gap','render','warp','tiles','tileMs','maxTile'])m[k]=Math.max(m[k],row[k])
+   if(gap>30){P.c.slowIntervals??=[];P.c.slowIntervals.push(row);if(P.c.slowIntervals.length>40)P.c.slowIntervals.shift()}
+  }
   prevNow=now;prevFrame=frame;prevWarp=warp
   P.raf.push(now);if(P.raf.length>20000)P.raf.splice(0,10000);requestAnimationFrame(loop)};requestAnimationFrame(loop)
  map.on('rendercomplete',()=>P.renderComplete.push(performance.now()))
@@ -243,7 +250,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
    work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
-    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
+    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
     warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }

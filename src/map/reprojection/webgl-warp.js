@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v7'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v8'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -251,7 +251,7 @@ function pump(){
    return
   }
   reason='';const began=performance.now(),drawn=warp(fencesWork,...entry.args)
-  {const d=performance.now()-began,t=warpStats.tile??={n:0,ms:0,max:0,over10:0,over30:0,slices:0,maxPerSlice:0};t.n++;t.ms+=d;t.max=Math.max(t.max,d);if(d>10)t.over10++;if(d>30)t.over30++}
+  {const d=performance.now()-began,f=warpStats.frame??={ms:0,n:0,max:0};f.ms+=d;f.n++;f.max=Math.max(f.max,d)} // warpStats.frame: since the benchmark last reset it, once a frame
   if(!drawn||!drawn.fence){
    settle(entry,drawn)
    if(queue.length&&performance.now()-start>SLICE_MS){slicePending=true;(typeof requestAnimationFrame==='function'?requestAnimationFrame:cb=>setTimeout(cb,16))(()=>{slicePending=false;pump()});return}
