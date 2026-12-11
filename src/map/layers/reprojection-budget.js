@@ -128,7 +128,8 @@ function sourceBoxes(triangulation){
  * - zoom: the source zoom to use (a band's); else OpenLayers' choice.
  * - box: only this part of the tile ({x,y,width,height} in canvas pixels).
  * - keep(targetTriangle): only the triangles passing it (a band's pixels);
- *   only source tiles under them are loaded.
+ *   only source tiles under them are loaded: under keep.footprint(triangle)
+ *   (source boxes of the pixels it carries), if given, else the whole triangle.
  * - sourceTile(z,x,y,pixelRatio,projection): the source tiles (default: the
  *   source's own getTileInternal).
  * The canvas is at the source's reprojection pixel ratio (the screen's, see
@@ -147,16 +148,17 @@ export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjecti
  const getTile=sourceTile?(tz,tx,ty,r)=>sourceTile(tz,tx,ty,r,sourceProjection):(tz,tx,ty,r)=>source.getTileInternal(tz,tx,ty,r,sourceProjection)
  // Culled: source tiles in the footprint's range but under no kept triangle
  // are not loaded.
- let under=null
+ let under=null,pad=0
  const worldWidth=sourceProjection.canWrapX()?getWidth(sourceProjection.getExtent()):0
  const getSourceTile=(tz,tx,ty,r)=>{
   if(under){
    const e=sourceGrid.getTileCoordExtent([tz,tx,ty])
-   if(!under.some(b=>[0,worldWidth,-worldWidth].some(shift=>b[0]<e[2]+shift&&b[2]>e[0]+shift&&b[1]<e[3]&&b[3]>e[1])))return null
+   if(!under.some(b=>[0,worldWidth,-worldWidth].some(shift=>b[0]-pad<e[2]+shift&&b[2]+pad>e[0]+shift&&b[1]-pad<e[3]&&b[3]+pad>e[1])))return null
   }
   return getTile(tz,tx,ty,r)
  }
  const build=(sourceZ,stitchFactor)=>{
+  pad=2*sourceGrid.getResolution(sourceZ)
   const tileGrid=box?targetGridBox(targetGrid,coord,box,ratio):targetGrid
   const tile=new TileClass(sourceProjection,sourceGridAt(sourceGrid,sourceZ,stitchFactor),targetProjection,tileGrid,[z,x,y],coord,ratio,source.getGutter(),getSourceTile,source.reprojectionErrorThreshold_,source.renderReprojectionEdges_,source.tileOptions)
   tileGrid.crop?.();tile.key=source.getKey();return tile
@@ -177,7 +179,7 @@ export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjecti
  return withSharedTriangulation(()=>{
   const triangulation=new Triangulation(sourceProjection,targetProjection,limitedTarget,maxSourceExtent,sourceResolution*(source.reprojectionErrorThreshold_??ERROR_THRESHOLD),targetResolution)
   if(!triangulation.getTriangles().length)return build(preferred,stitchRatio/ratio)
-  if(keep)under=sourceBoxes(triangulation)
+  if(keep)under=keep.footprint?triangulation.getTriangles().flatMap(keep.footprint):sourceBoxes(triangulation)
   let extent=triangulation.calculateSourceExtent()
   if(maxSourceExtent){
    if(sourceProjection.canWrapX()){

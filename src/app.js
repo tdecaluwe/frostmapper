@@ -10,7 +10,7 @@ import {createMapView} from './map/projections/view.js?v=viewport-model'
 import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/viewport.js?v=projection-menu-v1'
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
-import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=dedup-tags-v1'
+import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=warp-queue-v4'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v2'
@@ -84,14 +84,14 @@ addSeasonalSunLayer(map,contourReprojection)
 import {addDistortionLayer} from './map/layers/distortion-layer.js?v=spline-v2'
 addDistortionLayer(map)
 
-import {addAntarcticaLayer} from './map/layers/antarctica.js?v=coastal-clip-v1'
+import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'
 addAntarcticaLayer(map,cards)
 attachArcticImagery(map,aerial,cards)
 
 import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=warp-queue-v4'
 const snowSeasons=addSnowSeasonLayer(map)
 
-import {addCadastreLayer} from './map/layers/cadastre.js?v=responsive-v7'
+import {addCadastreLayer} from './map/layers/cadastre.js?v=footprint-v1'
 const cadastre=addCadastreLayer(map)
 
 import {addPropertyListings} from './map/layers/properties.js?v=seasonal-inspect-v1'

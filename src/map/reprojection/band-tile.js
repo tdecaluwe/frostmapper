@@ -24,6 +24,21 @@ import {tileDemand,layerDemand,demandViewId,IN_VIEW} from './tile-demand.js?v=la
 // reaches EXTEND pixels into the higher bands so there is something to blend
 // with. Layers are reprojected with a margin covering that.
 const EXTEND=3,FEATHER=2,MARGIN=EXTEND+2
+const FOOTPRINT_ROWS=16
+// The polygon `poly` clipped to the rectangle (Sutherland-Hodgman).
+function clipToRect(poly,x0,y0,x1,y1){
+ const sides=[p=>p[0]-x0,p=>x1-p[0],p=>p[1]-y0,p=>y1-p[1]]
+ for(const side of sides){
+  const out=[]
+  for(let i=0;i<poly.length;i++){
+   const p=poly[i],q=poly[(i+1)%poly.length],dp=side(p),dq=side(q)
+   if(dp>=0)out.push(p)
+   if((dp>=0)!==(dq>=0)){const t=dp/(dp-dq);out.push([p[0]+t*(q[0]-p[0]),p[1]+t*(q[1]-p[1])])}
+  }
+  poly=out;if(!poly.length)break
+ }
+ return poly
+}
 // A band covering less than this share of the tile's pixels is drawn at the
 // next coarser layer's zoom instead of as a layer of its own. Next to a
 // projection's singular point the zoom a band calls for grows without bound
@@ -108,12 +123,41 @@ export class BandTile extends Tile{
  // margin so the warp covers the mask edge).
  keep(layer){
   const [left,,,top]=this.extent,res=this.resolution
-  return target=>{
+  const test=target=>{
    const xs=target.map(p=>(p[0]-left)/res),ys=target.map(p=>(top-p[1])/res)
    const x0=Math.min(...xs)-MARGIN,x1=Math.max(...xs)+MARGIN,y0=Math.max(0,Math.floor(Math.min(...ys)-MARGIN)),y1=Math.min(this.height-1,Math.ceil(Math.max(...ys)+MARGIN))
    for(let y=y0;y<=y1;y++){const row=layer.rows.get(y);if(row)for(let i=0;i<row.length;i+=2)if(row[i]<x1&&row[i+1]>x0)return true}
    return false
   }
+  test.footprint=triangle=>this.footprint(layer,triangle)
+  return test
+ }
+ // Where in the source a kept triangle's part of the layer lies: boxes (source
+ // coordinates) of the triangle clipped to the layer's pixel rows (grown by the
+ // margin, as keep()), one per FOOTPRINT_ROWS rows. Source tiles under none of
+ // them are not needed: a triangle with a vertex at a singular point touches
+ // every tile meeting there, though its pixels in this layer lie in a few.
+ footprint(layer,{source,target}){
+  const [left,,,top]=this.extent,res=this.resolution
+  const tri=target.map(p=>[(p[0]-left)/res,(top-p[1])/res]),[[ax,ay],[bx,by],[cx,cy]]=tri
+  const det=(bx-ax)*(cy-ay)-(cx-ax)*(by-ay)
+  if(!det)return [[Math.min(...source.map(p=>p[0])),Math.min(...source.map(p=>p[1])),Math.max(...source.map(p=>p[0])),Math.max(...source.map(p=>p[1]))]]
+  const [[sx,sy],[ux,uy],[vx,vy]]=source
+  const y0=Math.max(0,Math.floor(Math.min(ay,by,cy)-MARGIN)),y1=Math.min(this.height-1,Math.ceil(Math.max(ay,by,cy)+MARGIN))
+  const boxes=[]
+  for(let from=y0;from<=y1;from+=FOOTPRINT_ROWS){
+   let box=null
+   for(let y=from;y<=y1&&y<from+FOOTPRINT_ROWS;y++){
+    const row=layer.rows.get(y);if(!row)continue
+    for(let i=0;i<row.length;i+=2)for(const [x,z] of clipToRect(tri,row[i]-MARGIN,y-MARGIN,row[i+1]+MARGIN,y+1+MARGIN)){
+     const u=((x-ax)*(cy-ay)-(cx-ax)*(z-ay))/det,v=((bx-ax)*(z-ay)-(x-ax)*(by-ay))/det
+     const X=sx+u*(ux-sx)+v*(vx-sx),Y=sy+u*(uy-sy)+v*(vy-sy)
+     if(!box)box=[X,Y,X,Y];else{if(X<box[0])box[0]=X;if(Y<box[1])box[1]=Y;if(X>box[2])box[2]=X;if(Y>box[3])box[3]=Y}
+    }
+   }
+   if(box)boxes.push(box)
+  }
+  return boxes
  }
  load(){
   if(this.state!==TileState.IDLE)return
