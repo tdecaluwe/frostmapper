@@ -206,6 +206,11 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
     d.area=(e-a)*(f-b)/1e6;c.dsDrawn=(c.dsDrawn||0)+d.area
     const inv=new DOMMatrix(d.m).inverse(),tile=tileOfCanvas.get(d.image),mark=(r,q)=>{owner[r*cols+q]=i;cells[i].push(r*cols+q)}
     const triangles=tile?.triangulation_?.getTriangles?.()
+    { // the size of what the tile holds (its mask's bounding box), in CSS px: a tile can be large and its data small
+     const ratio=map.pixelRatio_;let w=d.w,h=d.h
+     if(triangles?.length){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const {target} of triangles)for(const t of target){const q=map.getPixelFromCoordinate(t).map(v=>v*ratio);x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0]);y0=Math.min(y0,q[1]);y1=Math.max(y1,q[1])};w=x1-x0;h=y1-y0}
+     else if(tile?.layers&&!tile.layers.some(l=>l.whole)){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const l of tile.layers)for(const [y,row] of l.rows){y0=Math.min(y0,y);y1=Math.max(y1,y+1);for(let k=0;k<row.length;k+=2){x0=Math.min(x0,row[k]);x1=Math.max(x1,row[k+1])}};const k=d.w/tile.width;w=Math.max(0,x1-x0)*k;h=Math.max(0,y1-y0)*(d.h/tile.height)}
+     d.content=Math.max(w,h)/ratio}
     if(triangles?.length){ // a reprojected tile: its triangulation, in canvas pixels
      const ratio=map.pixelRatio_,px=t=>map.getPixelFromCoordinate(t).map(v=>v*ratio),seen=new Set()
      for(const {target} of triangles){
@@ -233,7 +238,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
     if(d.off)return
     const tally=cls=>{ // the class, its area (MPx) and its on-screen size (CSS px, longer side of the image's box)
      const by=(c.dsBy??={})[cls]??={n:0,mpx:0,size:{}},css=Math.max(d.box[2]-d.box[0],d.box[3]-d.box[1])/map.pixelRatio_,k=css<64?'<64':css<128?'64-128':css<256?'128-256':css<512?'256-512':css<1024?'512-1024':'>1024'
-     by.n++;by.mpx+=d.area;by.shown=(by.shown||0)+(cls==='needed'?cells[i].filter(cell=>owner[cell]===i&&!hidden[cell]).length*W*H/(cols*rows)/1e6:0);by.size[k]=(by.size[k]||0)+1}
+     const cc=d.content,ck=cc<16?'<16':cc<32?'16-32':cc<64?'32-64':cc<128?'64-128':cc<256?'128-256':'>256';(by.content??={})[ck]=(by.content[ck]||0)+1;by.n++;by.mpx+=d.area;by.shown=(by.shown||0)+(cls==='needed'?cells[i].filter(cell=>owner[cell]===i&&!hidden[cell]).length*W*H/(cols*rows)/1e6:0);by.size[k]=(by.size[k]||0)+1}
     if(!cells[i].length){c.dsEmpty=(c.dsEmpty||0)+1;tally('empty');return}
     const shows=cells[i].some(cell=>owner[cell]===i&&!hidden[cell])
     if(shows){c.dsNeeded=(c.dsNeeded||0)+1;tally('needed')}
@@ -341,7 +346,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
    work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
-    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawStat:{off:c.dsOff||0,empty:c.dsEmpty||0,replaced:c.dsReplaced||0,covered:c.dsCovered||0,needed:c.dsNeeded||0,drawnMPx:r1(c.dsDrawn||0),ownedMPx:r1(c.dsOwned||0),by:Object.fromEntries(Object.entries(c.dsBy||{}).map(([k,v])=>[k,{n:v.n,mpx:r1(v.mpx),shownMPx:r1(v.shown||0),size:v.size}]))},bigDraw:{n:c.bigDraws||0,mpx:r1(c.bigMPx||0),canvasMPx:r1(c.bigCanvasMPx||0)},drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
+    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawStat:{off:c.dsOff||0,empty:c.dsEmpty||0,replaced:c.dsReplaced||0,covered:c.dsCovered||0,needed:c.dsNeeded||0,drawnMPx:r1(c.dsDrawn||0),ownedMPx:r1(c.dsOwned||0),by:Object.fromEntries(Object.entries(c.dsBy||{}).map(([k,v])=>[k,{n:v.n,mpx:r1(v.mpx),shownMPx:r1(v.shown||0),size:v.size,content:v.content}]))},bigDraw:{n:c.bigDraws||0,mpx:r1(c.bigMPx||0),canvasMPx:r1(c.bigCanvasMPx||0)},drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
     warpProbe:globalThis.__probe,warpWebGL:(warpModule.warpStats?.warped??0)-(P.warp0?.warped??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }
