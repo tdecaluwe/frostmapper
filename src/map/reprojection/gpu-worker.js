@@ -5,7 +5,7 @@
 //  {id,load:{src,cors,key,keep,timeout}} -> {id,bitmap}; the bitmap is kept under key if keep
 //  {id,job}                     -> {id,bitmap|missing|reason,evicted,ms}
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v6'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v7'
 const ms={},kept=new Map();let core=null,starting=null
 onmessage=async({data})=>{
  const {id}=data
