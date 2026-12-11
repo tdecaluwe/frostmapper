@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v9'
+import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v10'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -196,7 +196,7 @@ function warp(deferred,width,height,pixelRatio,sourceResolution,sourceExtent,tar
  */
 export const CANCELLED=Symbol('cancelled')
 /** Off: warpTileAsync() returns null and tiles warp at once (to compare; the benchmark's switch). */
-export const warpQueue={enabled:true}
+export const warpQueue={enabled:true,gpu:true}
 const queue=[]
 let busy=false
 const FENCE_LIMIT_MS=250
@@ -206,8 +206,9 @@ warpStats.gpu=0;warpStats.gpuError='';warpStats.fenceTimeouts=0;warpStats.queued
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
  if(!warpQueue.enabled)return null
  startGpu()
- if(!gpu&&!fencesWork)return null
- if(!gpu){const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null}
+ const useGpu=gpu&&warpQueue.gpu
+ if(!useGpu&&!fencesWork)return null
+ if(!useGpu){const s=setup();if(!s||!s.offscreen||!s.gl.fenceSync)return null}
  return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
 }
 const settle=(entry,canvas)=>{
@@ -228,7 +229,7 @@ function pump(){
   let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
-  if(gpu){
+  if(gpu&&warpQueue.gpu){
    busy=true;const since=performance.now(),g=gpu
    g.warp(...entry.args).then(bitmap=>{
     busy=false;warpStats.ms.wait+=performance.now()-since;reason=g.reason
