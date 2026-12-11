@@ -2,7 +2,7 @@ import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canva
 if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=spline-v2'
+import {attachNavigation} from './map/controls/navigation.js?v=cost-evict-v1cost-evict-v1spline-v2'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import {defaults as defaultInteractions} from 'ol/interaction/defaults.js'
@@ -72,7 +72,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=dedup-tags-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 const planner=new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=warp-queue-v4'

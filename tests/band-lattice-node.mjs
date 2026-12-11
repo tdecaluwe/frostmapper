@@ -7,7 +7,7 @@ import {LevelSpline} from '../spline/index.js'
 import {steep} from './spline/fields.mjs'
 import {bandSpans, candidateCount} from '../src/map/reprojection/band-mask.js'
 import {latticeOf, blocksOf, joinBlocks, BLOCK} from '../src/map/reprojection/band-lattice.js'
-import {SplineHost, BLOCK_WORK, tierOf, keepTiers, TIERS} from '../src/map/reprojection/spline-host.js'
+import {SplineHost, BLOCK_WORK, keepDearest} from '../src/map/reprojection/spline-host.js'
 import {MemoryStore} from '../src/tiles/stores.js'
 
 const STEPS = 4, NONE = -(2 ** 31), spline = LevelSpline.build(steep)
@@ -63,18 +63,16 @@ assert.ok(total > 5e5, `${total} valued pixels compared`)
   assert.equal(tiles.records.size, stored)
   const w = image(first.spans, 256, 256), s = image(part.spans, 96, 100)
   for (let y = 0; y < 100; y++) for (let x = 0; x < 96; x++) assert.equal(s[y * 96 + x], w[(y + 30) * 256 + x + 110], 'one pixel, one band')
-  assert.ok([...tiles.records.values()].every(r => r.owners && Object.keys(r.owners).every(o => /^band[0-4]$/.test(o))))
-  assert.equal(tierOf(BLOCK_WORK), 'band0'); assert.equal(tierOf(BLOCK_WORK * 4), 'band2'); assert.equal(tierOf(1e9), 'band4')
   // a tile of cheap blocks only: planned whole, nothing stored
   const far = tile(p, 10, -300, 100, 100); const before = tiles.records.size, answer = await ask(far, 100, 100)
   assert.equal(answer.source, 'computed'); assert.equal(tiles.records.size, before)
 }
-// 4. Eviction: past its limit a tier drops its least recently used; the denser the tier, the more it keeps.
+// 4. Eviction by cost: past its limit the store drops the cheapest blocks first, the least recently used between equals.
 {
-  const store = new MemoryStore({}); keepTiers(store, 2)
-  for (let tier = 0; tier < TIERS; tier++) for (let k = 0; k < 40; k++) await store.put(`t${tier}/${k}`, {version: 1, value: new Uint8Array(1), bytes: 1}, {owner: tierOf(BLOCK_WORK * 2 ** tier * 1.5)})
+  const store = new MemoryStore({}); keepDearest(store, 3)
+  const costs = [5, 2, 9, 2, 7, 2, 3, 8]
+  for (const [i, cost] of costs.entries()) await store.put(`b${i}`, {version: 1, value: new Uint8Array(1), bytes: 1, cost}, {owner: 'band'})
   await store.prune()
-  const kept = tier => [...store.records.keys()].filter(key => key.startsWith(`t${tier}/`)).length
-  for (let tier = 0; tier < TIERS; tier++) assert.equal(kept(tier), 2 << tier, `tier ${tier} keeps ${2 << tier}`)
+  assert.deepEqual([...store.records.keys()].sort(), ['b2', 'b4', 'b7'], 'the three dearest kept')
 }
-console.log(`band lattice: ${total} valued pixels joined from blocks equal the whole-tile plans; expensive blocks stored by tier, shared across tiles`)
+console.log(`band lattice: ${total} valued pixels joined from blocks equal the whole-tile plans; expensive blocks stored, shared across tiles, the dearest kept`)

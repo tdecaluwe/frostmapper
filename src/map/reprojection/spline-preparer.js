@@ -16,8 +16,8 @@ const STORE={database:'frostmapper-reprojection',store:'splines',maximum:8}
 // The cache's revision: a change rebuilds every cached spline (and drops every cached tile).
 const CACHE_PREFIX='distortion-spline:v21'
 // Plans of the expensive blocks of tiles (spline-host.js, band-lattice.js), in the splines' store under
-// their own prefix (with the splines' revision), each kept by its own tier's policy.
-const TILES={...STORE,prefix:`band-tile:v2:${CACHE_PREFIX}`,maximum:2048}
+// their own prefix (with the splines' revision), the dearest to plan kept.
+const TILES={...STORE,prefix:`band-tile:v4:${CACHE_PREFIX}`,maximum:2048}
 // listed in the cached-data overview (the splines' store holds both)
 registerStorageOwner({id:'distortion-splines',label:'Distortion splines',stores:[{database:STORE.database,store:STORE.store}]})
 // The localStorage keys of an older cache (contour atlases), removed on first use.

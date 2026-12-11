@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routin
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
-import {smoothedField} from '../terrain/terrain-field.js?v=dedup-tags-v1'
+import {smoothedField} from '../terrain/terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15

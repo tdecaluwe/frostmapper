@@ -1,5 +1,5 @@
 import {createElevationLoader} from './elevation.js?v=dedup-tags-v1'
-import {elevationTiles} from './elevation-level.js?v=dedup-tags-v1'
+import {elevationTiles} from './elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 import {EARTH_RADIUS} from './winter-sun.js?v=spline-v2'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=spline-v2'

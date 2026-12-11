@@ -4,8 +4,9 @@
 //
 // Ownership: a record's `owners` maps each owner (e.g. a map layer) that
 // used it to when it last did. Owners have their own policies ({maximum}
-// records, most recently used kept; the store's `maximum` for owners without
-// one). Pruning or clearing removes an owner from records; a record is
+// records, most recently used kept, or with `by: 'cost'` the dearest: the
+// records' own `cost`, the latest use between equals; the store's `maximum` for
+// owners without one). Pruning or clearing removes an owner from records; a record is
 // deleted once no owner is left. Records stored without an owner belong to
 // '' (anonymous).
 //
@@ -18,7 +19,7 @@ const TOUCH_MS=5000,PRUNE_EVERY=32
 class Ownership{
  // flush(): the store's, writing the batched touches.
  constructor({maximum=Infinity,now=()=>Date.now(),flush,touchMs=TOUCH_MS}){this.maximum=maximum;this.now=now;this.flushStore=flush;this.touchMs=touchMs;this.policies=new Map();this.touches=new Map();this.timer=null;this.writes=0}
- /** owner's policy: {maximum} (Infinity: keep everything it used). */
+ /** owner's policy: {maximum, by} (Infinity: keep everything it used; by 'cost': drop the cheapest first, not the least recently used). */
  setPolicy(owner,policy){this.policies.set(owner,policy)}
  limit(owner){return this.policies.get(owner)?.maximum??this.maximum}
  limited(){return Number.isFinite(this.maximum)||[...this.policies.values()].some(policy=>Number.isFinite(policy.maximum))}
@@ -34,10 +35,11 @@ class Ownership{
  pruning(records){
   const byOwner=new Map()
   for(const record of records)for(const [owner,time] of Object.entries(record.owners??{[ANONYMOUS]:0})){if(!byOwner.has(owner))byOwner.set(owner,[]);byOwner.get(owner).push([time,record])}
+  const byCost=owner=>this.policies.get(owner)?.by==='cost'
   const changed=new Map()
   for(const [owner,used] of byOwner){
    const limit=this.limit(owner);if(used.length<=limit)continue
-   used.sort((a,b)=>a[0]-b[0])
+   used.sort(byCost(owner)?(a,b)=>(a[1].cost??0)-(b[1].cost??0)||a[0]-b[0]:(a,b)=>a[0]-b[0])
    for(const [,record] of used.slice(0,used.length-limit)){
     const owners=changed.get(record.id)??{...(record.owners??{[ANONYMOUS]:0})}
     delete owners[owner];changed.set(record.id,owners)
@@ -68,7 +70,7 @@ export class MemoryStore{
  async clear(){this.records.clear()}
  async prune(){
   await this.flush()
-  for(const {id,owners} of this.ownership.pruning([...this.records].map(([id,record])=>({id,owners:record.owners}))))
+  for(const {id,owners} of this.ownership.pruning([...this.records].map(([id,record])=>({id,owners:record.owners,cost:record.cost}))))
    if(owners)this.records.get(id).owners=owners;else this.records.delete(id)
  }
  /** Removes `owner` from every record; returns the keys deleted (no owner left). */
@@ -143,11 +145,11 @@ export class IndexedDBStore{
   return record&&{version:record.version,value:record.value,bytes:record.bytes,owners:record.owners}
  }
  /** Stores a record; `owner` (one or several) are added to its owners. */
- async put(key,{version,value,bytes},{owner}={}){
+ async put(key,{version,value,bytes,cost},{owner}={}){
   const time=this.ownership.now(),list=ownerList(owner)
   await this.transaction('readwrite',store=>{
    const request=store.get(this.id(key))
-   request.onsuccess=()=>store.put({id:this.id(key),version,value,bytes,owners:withOwners(request.result?.owners,list,time)})
+   request.onsuccess=()=>store.put({id:this.id(key),version,value,bytes,...cost===undefined?{}:{cost},owners:withOwners(request.result?.owners,list,time)})
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
@@ -177,7 +179,7 @@ export class IndexedDBStore{
  async records(){
   return await this.transaction('readonly',(store,done)=>{
    const found=[],request=store.openCursor(this.range())
-   request.onsuccess=()=>{const cursor=request.result;if(!cursor){done(found);return}const {id,owners,bytes}=cursor.value;found.push({id,owners,bytes});cursor.continue()}
+   request.onsuccess=()=>{const cursor=request.result;if(!cursor){done(found);return}const {id,owners,bytes,cost}=cursor.value;found.push({id,owners,bytes,cost});cursor.continue()}
   })??[]
  }
  /** {bytes, entries, owners: {owner: {bytes, entries}}} */

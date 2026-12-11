@@ -1,7 +1,7 @@
 // Entry of a remote spline's dedicated worker (remote-spline.js): one per
 // projection pair, holding its distortion spline (spline-host.js). Workers
 // get no import map: OpenLayers comes from its pinned URL.
-import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
+import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v2'
 import {SplineHost} from './spline-host.js?v=band-floor-v1'
 
 const host=new SplineHost({

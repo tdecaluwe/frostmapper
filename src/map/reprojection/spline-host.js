@@ -15,8 +15,7 @@
 // block, by its rows) are read from IndexedDB (the tile store the page names)
 // or computed and stored there, by the spline's key and fingerprint, the
 // codec's version, the steps, minArea and the block's place in its lattice,
-// encoded by band-codec.js (the stored form only), and kept by tier: the
-// densest blocks longest. Whatever else the tile needs is computed. Tiles with
+// encoded by band-codec.js (the stored form only). Whatever else the tile needs is computed. Tiles with
 // no expensive block are planned whole and never cached. The page always gets
 // plain spans, transferred. The page's BandPlanner keeps finished spans in
 // memory.
@@ -43,13 +42,11 @@ export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_W
 // the Grieger spline, a block of 2 to 4 takes 31 µs to plan and 3 µs to decode (4 to 10: 47 and 4; 10 to 20: 73 and 7;
 // 20 and more: 237 and 18), tens to hundreds of bytes stored. Of 108 corner tiles at 256 and 512 pixels (zooms 2–12) it
 // stores 471 blocks (30 KB, about the old whole-tile cache's total with keys) and reads 73 tiles back 3.3× faster than
-// planning them; from 4: 184 blocks, 61 tiles, 2×; from 8: 67 blocks, 27 tiles. A stored block is owned by the tier of
-// its work (a doubling of work per tier), each tier keeping its own most recently used: the dense blocks, dearest to
-// plan, outlast the many cheaper ones.
-export const BLOCK_WORK=2,TIERS=5,TIER_BLOCKS=256
-/** Gives each tier of `store` its own limit: blocks << tier (the denser, the more kept). */
-export const keepTiers=(store,blocks=TIER_BLOCKS)=>{for(let tier=0;tier<TIERS;tier++)store.setPolicy(`band${tier}`,{maximum:blocks<<tier})}
-export const tierOf=work=>`band${Math.max(0,Math.min(TIERS-1,Math.floor(Math.log2(work/BLOCK_WORK))))}`
+// planning them; from 4: 184 blocks, 61 tiles, 2×; from 8: 67 blocks, 27 tiles.
+// The store keeps the dearest blocks (by their work, the latest used between equals), BLOCKS of them.
+export const BLOCK_WORK=2,BLOCKS=2048
+/** The blocks kept: at most BLOCKS, the dearest to plan (their work), the latest used between equals. */
+export const keepDearest=(store,blocks=BLOCKS)=>store.setPolicy('band',{maximum:blocks,by:'cost'})
 
 // A short name for what a block key must say (the spline's key, long, and its fingerprint; the codec, steps, minArea
 // and lattice): 53 bits of a string hash, so every record's key is the name and the block's place.
@@ -92,7 +89,7 @@ export class SplineHost{
   return [{type:'spans',id,spans,ms:plan?ms:performance.now()-start,source:plan?.source??'computed'},spans?[spans.buffer]:[]]
  }
  // The plans of a tile's blocks: [{bi, bj, spans}] (a part is a block, or a row's neighbouring cheap blocks from the first), with the worker's own time and where they came from. A block is
- // stored from BLOCK_WORK; its record is kept by its work (tierOf).
+ // stored from BLOCK_WORK.
  // Null when no block is expensive: the tile is planned whole.
  async blocks(lattice,steps,minArea){
   const blocks=blocksOf(lattice),{spline,tiles}=this
@@ -114,10 +111,10 @@ export class SplineHost{
    const record=records[i],key=keys[i]
    if(!key){if(run&&run.first.bj===block.bj&&run.last.bi+1===block.bi)run.last=block;else{cheap();run={first:block,last:block}};return}
    cheap()
-   if(record?.value instanceof Uint8Array){tiles.touch(key,tierOf(work[i]));parts.push({bi:block.bi,bj:block.bj,spans:decodeBands(record.value)});return}
+   if(record?.value instanceof Uint8Array){tiles.touch(key,'band');parts.push({bi:block.bi,bj:block.bj,spans:decodeBands(record.value)});return}
    computed++
    const spans=bandSpans(spline,block.extent,BLOCK,BLOCK,steps,minArea),bytes=encodeBands(spans,BLOCK,BLOCK)
-   tiles.put(key,{version:BAND_CODEC_VERSION,value:bytes,bytes:Math.max(1,bytes.byteLength)},{owner:tierOf(work[i])}).catch(error=>console.warn('Band block not cached:',error))
+   tiles.put(key,{version:BAND_CODEC_VERSION,value:bytes,bytes:Math.max(1,bytes.byteLength),cost:work[i]},{owner:'band'}).catch(error=>console.warn('Band block not cached:',error))
    parts.push({bi:block.bi,bj:block.bj,spans})
   })
   cheap()
@@ -127,7 +124,7 @@ export class SplineHost{
  async init({key,field,tolerance,rebuild=false,store:location=null,tiles=null}){
   const identity=JSON.stringify(field),store=location?this.openStore(location):null
   this.key=key;this.tiles=tiles?this.openStore(tiles):null
-  if(this.tiles)keepTiers(this.tiles)
+  if(this.tiles)keepDearest(this.tiles)
   const cached=rebuild||!store?null:await store.get(key).catch(()=>null)
   // A cached spline this code cannot read (another data version) is rebuilt.
   if(cached?.value&&JSON.stringify(cached.value.field)===identity){

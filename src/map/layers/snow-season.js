@@ -15,7 +15,7 @@ import {CHUNK_SIZE} from '../snow-season/chunk-grid.js?v=chunk-grid-v1'
 import {applySnowOpacityBands} from '../snow-season/opacity-bands.js?v=snow-incremental-v1'
 import {snowLevels} from '../snow-season/levels.js?v=winter-bytes-v1'
 import {SnowCollection} from '../snow-season/collection.js?v=responsive-v7'
-import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
+import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 
 const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=winter-bytes-v1',import.meta.url).href
