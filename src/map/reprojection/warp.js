@@ -1,4 +1,4 @@
-import {CANCELLED,WebGLWarpManager,WebGPUWarpManager} from './warp-manager.js?v=warp-worker-v20'
+import {CANCELLED,WebGLWarpManager,WebGPUWarpManager} from './warp-manager.js?v=warp-worker-v21'
 
 // The page's warp: one manager, made on the first tile. ?warp=gpu uses the WebGPU manager (to compare),
 // ?warp=canvas none (OpenLayers' canvas warp on the main thread, to compare).
