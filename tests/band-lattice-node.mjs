@@ -7,7 +7,7 @@ import {LevelSpline} from '../spline/index.js'
 import {steep} from './spline/fields.mjs'
 import {bandSpans, candidateCount} from '../src/map/reprojection/band-mask.js'
 import {latticeOf, blocksOf, joinBlocks, BLOCK} from '../src/map/reprojection/band-lattice.js'
-import {SplineHost, BLOCK_WORK, tierOf} from '../src/map/reprojection/spline-host.js'
+import {SplineHost, BLOCK_WORK, tierOf, keepTiers, TIERS} from '../src/map/reprojection/spline-host.js'
 import {MemoryStore} from '../src/tiles/stores.js'
 
 const STEPS = 4, NONE = -(2 ** 31), spline = LevelSpline.build(steep)
@@ -68,5 +68,13 @@ assert.ok(total > 5e5, `${total} valued pixels compared`)
   // a tile of cheap blocks only: planned whole, nothing stored
   const far = tile(p, 10, -300, 100, 100); const before = tiles.records.size, answer = await ask(far, 100, 100)
   assert.equal(answer.source, 'computed'); assert.equal(tiles.records.size, before)
+}
+// 4. Eviction: past its limit a tier drops its least recently used; the denser the tier, the more it keeps.
+{
+  const store = new MemoryStore({}); keepTiers(store, 2)
+  for (let tier = 0; tier < TIERS; tier++) for (let k = 0; k < 40; k++) await store.put(`t${tier}/${k}`, {version: 1, value: new Uint8Array(1), bytes: 1}, {owner: tierOf(BLOCK_WORK * 2 ** tier * 1.5)})
+  await store.prune()
+  const kept = tier => [...store.records.keys()].filter(key => key.startsWith(`t${tier}/`)).length
+  for (let tier = 0; tier < TIERS; tier++) assert.equal(kept(tier), 2 << tier, `tier ${tier} keeps ${2 << tier}`)
 }
 console.log(`band lattice: ${total} valued pixels joined from blocks equal the whole-tile plans; expensive blocks stored by tier, shared across tiles`)

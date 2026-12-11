@@ -44,6 +44,8 @@ export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_W
 // 20 and more: 237 and 18), tens to hundreds of bytes stored. A stored block is owned by the tier of its work (a doubling of work per tier), each
 // tier keeping its own most recently used: the dense blocks, dearest to plan, outlast the many cheaper ones.
 export const BLOCK_WORK=2,TIERS=5,TIER_BLOCKS=256
+/** Gives each tier of `store` its own limit: blocks << tier (the denser, the more kept). */
+export const keepTiers=(store,blocks=TIER_BLOCKS)=>{for(let tier=0;tier<TIERS;tier++)store.setPolicy(`band${tier}`,{maximum:blocks<<tier})}
 export const tierOf=work=>`band${Math.max(0,Math.min(TIERS-1,Math.floor(Math.log2(work/BLOCK_WORK))))}`
 
 export class SplineHost{
@@ -118,7 +120,7 @@ export class SplineHost{
  async init({key,field,tolerance,rebuild=false,store:location=null,tiles=null}){
   const identity=JSON.stringify(field),store=location?this.openStore(location):null
   this.key=key;this.tiles=tiles?this.openStore(tiles):null
-  for(let tier=0;tier<TIERS&&this.tiles;tier++)this.tiles.setPolicy(`band${tier}`,{maximum:TIER_BLOCKS<<tier})
+  if(this.tiles)keepTiers(this.tiles)
   const cached=rebuild||!store?null:await store.get(key).catch(()=>null)
   // A cached spline this code cannot read (another data version) is rebuilt.
   if(cached?.value&&JSON.stringify(cached.value.field)===identity){

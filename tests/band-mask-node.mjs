@@ -35,6 +35,14 @@ function inProcessWorker(store, tiles = tileStore()) {
 }
 const memoryStore = record => ({records: [], async get() { return record }, touch() {}, async put(key, value) { this.records.push(value) }})
 // IndexedDB as the tile cache sees it (records cloned in and out).
+// Two plans of one tile (spans, or null) agree on the band of every pixel with a value (a tile planned from blocks
+// may choose differently where a pixel has none, and orders its spans alike but not always the same).
+function sameBands(spline, [l, b, r, t], size, planned, spans, label) {
+  if (planned === null || spans === null) { assert.equal(planned, spans, label); return }
+  const image = list => { const im = new Int32Array(size * size).fill(-2147483648); for (let i = 0; i < list.length; i += 4) im.fill(list[i + 3], list[i + 1] * size + list[i], list[i + 1] * size + list[i] + list[i + 2]); return im }
+  const a = image(planned), c = image(spans), pixel = (r - l) / size
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (spline.at([l + (x + .5) * pixel, t - (y + .5) * pixel]) !== null) assert.equal(a[y * size + x], c[y * size + x], `${label} at ${x},${y}`)
+}
 const tileStore = () => ({map: new Map(), async get(key) { const r = this.map.get(key); return r && structuredClone(r) }, touch() {}, setPolicy() {}, async put(key, record) { assert.ok(record.bytes > 0, 'a tile record states its bytes'); this.map.set(key, structuredClone(record)) }})
 
 const STEPS = 4, TOLERANCE = .003
@@ -69,8 +77,9 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   for (const {extent: [l, b, r, t]} of tiles(spline.extent, p => spline.at(p), options)) {
     for (const size of [256, 191]) {
       const spans = bandSpans(spline, [l, b, r, t], size, size, STEPS)
-      // from the worker: the same spans
-      assert.deepEqual(await remote.spans({extent: [l, b, r, t], width: size, height: size, steps: STEPS}), spans, `worker spans ${target} ${[l, b, r, t]} ${size}px`)
+      // from the worker: the same spans, or (a tile planned from blocks) the same band on every pixel with a value
+      const planned = await remote.spans({extent: [l, b, r, t], width: size, height: size, steps: STEPS})
+      sameBands(spline, [l, b, r, t], size, planned, spans, `worker spans ${target} ${[l, b, r, t]} ${size}px`)
       const band = new Int32Array(size * size).fill(-2147483648)
       if (spans) { masks++; for (let i = 0; i < spans.length; i += 4) band.fill(spans[i + 3], spans[i + 1] * size + spans[i], spans[i + 1] * size + spans[i] + spans[i + 2]) }
       // the spans tile every row exactly once
@@ -100,7 +109,7 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   assert.equal(planner.cached('tile'), undefined)
   const asked = remote.stats.requested, [planned, again] = await Promise.all([planner.plan(remote, 'tile', request), planner.plan(remote, 'tile', request)])
   assert.equal(remote.stats.requested - asked, 1, 'one request for two tiles waiting for the same plan')
-  assert.deepEqual(planned, bandSpans(spline, tile, 200, 200, STEPS))
+  sameBands(spline, tile, 200, planned, bandSpans(spline, tile, 200, 200, STEPS), 'planned tile')
   assert.equal(again, planned)
   assert.equal(await planner.plan(remote, 'tile', request), planned)
   assert.equal(planner.cached('tile'), planned)
