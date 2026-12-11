@@ -16,7 +16,9 @@
 // Differences from the WebGL warp: no mipmaps (WebGPU has no generateMipmap), so
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v3'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v4'
+import {workerLink} from './worker-link.js?v=warp-worker-v4'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v4'
 
 const version=image=>image.currentSrc||image.src||''
 
@@ -72,21 +74,17 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  return gpu
 }
 
-// The core in a worker: nothing of the GPU's work runs on the main thread.
+// The core in the worker (gpu-worker.js, shared with the tile decoding): nothing of the GPU's work
+// runs on the main thread. A source image the worker decoded itself (worker-tile-load.js) is
+// already there; any other crosses once, as an ImageBitmap.
 export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
- if(typeof Worker!=='function'||typeof createImageBitmap!=='function')throw new Error('no worker')
- const worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v3',import.meta.url),{type:'module'})
- const waiting=new Map();let nextId=0,fail=null
- const ready=new Promise((resolve,reject)=>{waiting.set(0,{resolve,reject})})
- worker.onmessage=({data})=>{const w=waiting.get(data.id);waiting.delete(data.id);if(data.error)w?.reject(new Error(data.error));else w?.resolve(data)}
- worker.onerror=event=>{fail=new Error('gpu worker: '+(event.message||'failed'));for(const w of waiting.values())w.reject(fail);waiting.clear()}
- try{await ready}catch(error){worker.terminate();throw error}
+ const link=workerLink()
+ if(!link)throw new Error('no worker')
+ await link.call({init:'gpu'}) // rejects when the worker has no WebGPU
+ link.keep=true
  const gpu={reason:'',error:null,useRing:true,worker:true,warp,forget}
- const entries=new Map(),byKey=new Map();let nextKey=0 // image -> {key,version,sent}
- const send=(job,transfer)=>new Promise((resolve,reject)=>{
-  if(fail)return reject(fail)
-  const id=++nextId;waiting.set(id,{resolve,reject});worker.postMessage({id,job},transfer)})
- function forget(image){const entry=entries.get(image);if(!entry)return;entries.delete(image);byKey.delete(entry.key);if(entry.sent)worker.postMessage({forget:entry.key})}
+ const entries=new WeakMap(),byKey=new Map();let nextKey=1e9 // image -> {key,version,sent,loaded} (weak: a tile's image can go); key -> its image; own keys apart from the loader's
+ function forget(image){const entry=entries.get(image);if(!entry)return;if(entry.sent)link.post({forget:entry.key});if(!entry.loaded){entries.delete(image);byKey.delete(entry.key)}}
  async function warp(...args){
   gpu.reason='';let t=performance.now()
   const prepared=prepare(...args)
@@ -100,20 +98,27 @@ export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0})
    try{
     for(const source of prepared.images){
      let entry=entries.get(source.image)
-     if(entry&&entry.version!==source.version){byKey.delete(entry.key);if(entry.sent)worker.postMessage({forget:entry.key});entry=null}
-     if(!entry){entry={key:++nextKey,version:source.version,sent:false};entries.set(source.image,entry);byKey.set(entry.key,source.image)}
+     if(entry&&entry.version!==source.version){byKey.delete(entry.key);if(entry.sent)link.post({forget:entry.key});entry=null}
+     if(!entry){
+      const loaded=workerKey(source.image)
+      entry=loaded!==undefined?{key:loaded,version:source.version,sent:true,loaded:true}:{key:++nextKey,version:source.version,sent:false,loaded:false}
+      entries.set(source.image,entry);byKey.set(entry.key,new WeakRef(source.image))
+     }
      const item={key:entry.key,version:entry.version,width:source.width,height:source.height,uniform:source.uniform}
      if(!entry.sent){item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(entry)}
      images.push(item)
     }
    }catch(error){for(const item of images)item.image?.close?.();gpu.reason=error?.name||'error';return null}
    ms.upload+=performance.now()-t
-   t=performance.now();const pending=send(job,transfer);ms.post=(ms.post??0)+performance.now()-t // main thread: the clone and the hand-over
+   t=performance.now();const pending=link.call({job},transfer);ms.post=(ms.post??0)+performance.now()-t // main thread: the clone and the hand-over
    const result=await pending
    // The worker's own times, apart from the main thread's (w + name).
    for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);ms[key]=(ms[key]??0)+value}
-   for(const key of result.evicted??[]){const image=byKey.get(key);if(image){entries.delete(image);byKey.delete(key)}}
-   if(result.missing){for(const key of result.missing){const image=byKey.get(key);if(image){const entry=entries.get(image);if(entry)entry.sent=false}}continue}
+   for(const key of result.evicted??[]){const image=byKey.get(key)?.deref();if(image){const entry=entries.get(image);if(entry&&!entry.loaded){entries.delete(image);byKey.delete(key)}}}
+   if(result.missing){
+    for(const key of result.missing){const image=byKey.get(key)?.deref(),entry=image&&entries.get(image);if(!entry)continue;if(entry.loaded){entries.delete(image);byKey.delete(key)}else entry.sent=false}
+    continue
+   }
    gpu.reason=result.reason??'';gpu.error=null
    if(!result.bitmap)return null
    for(const entry of fresh)entry.sent=true

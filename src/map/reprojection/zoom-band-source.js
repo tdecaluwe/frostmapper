@@ -1,4 +1,5 @@
 import {equivalent} from 'ol/proj.js'
+import {workerTileLoad} from './worker-tile-load.js?v=warp-worker-v4'
 import {RefreshableTileSource} from './refreshable-tile-source.js?v=warp-queue-v1'
 
 // Tile sources (XYZ, WMTS) shown in any projection. Reprojected tiles are
@@ -10,6 +11,8 @@ import {RefreshableTileSource} from './refreshable-tile-source.js?v=warp-queue-v
 // band by band at the source zoom its distortion calls for.
 export function ZoomBandSource(Base){
  return class extends RefreshableTileSource(Base) {
+  // Sources that load their tiles the plain way get them decoded in a worker (worker-tile-load.js).
+  constructor(options){super(options);if(options&&!options.tileLoadFunction&&options.crossOrigin)this.setTileLoadFunction(workerTileLoad(options.crossOrigin))}
   configureZoomBands(manager){this.zoomBands=manager;manager.addSource(this);this.changed()}
   getTileGridForProjection(projection){
    const grid=super.getTileGridForProjection(projection)

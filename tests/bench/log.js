@@ -20,7 +20,7 @@ export async function startLog(frost,panel){
   const queue=map.tileQueue_
   return {session,seconds:Math.round((performance.now()-started)/1000),writes,href:location.href.slice(0,200),agent:navigator.userAgent,
    projection:view.getProjection().getCode(),zoom:+view.getZoom()?.toFixed?.(2),center:view.getCenter()?.map(v=>+v.toFixed(1)),signature:manager?.signature,entries,
-   warp:{...globalThis.__warpModule?.warpStats,...globalThis.__warpModule?.warpState?.()},tilesLoading:queue?.getTilesLoading?.(),tilesQueued:queue?.getCount?.(),blockedMs:Math.round(worst),events}
+   warp:{...globalThis.__warpModule?.warpStats,...globalThis.__warpModule?.warpState?.(),tileWorker:globalThis.__tileWorkerStats},tilesLoading:queue?.getTilesLoading?.(),tilesQueued:queue?.getCount?.(),blockedMs:Math.round(worst),events}
  }
  let busy=false
  const write=async()=>{if(busy)return;busy=true;try{const data=snapshot();worst=0;writes++;await doc.set(data)}catch(error){push('log write failed',error?.message??error)}busy=false}

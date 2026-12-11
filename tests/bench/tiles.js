@@ -31,6 +31,8 @@ function tileURL(url){
 }
 // Elevation tiles are fetched (terrain/elevation.js): answer those too.
 function tileBlob(url){return tileURL(url).then(u=>fetchNative(u)).then(r=>r.blob())}
+// A tile worker (src/map/reprojection/worker-tile-load.js) cannot see these URLs: it gets blob URLs.
+globalThis.__resolveTileUrl=url=>typeof url==='string'&&url.startsWith('bench-tile:')?tileURL(url):url
 const fetchNative=globalThis.fetch.bind(globalThis)
 globalThis.fetch=function(input,init){
  const url=typeof input==='string'?input:input?.url
