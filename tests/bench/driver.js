@@ -166,7 +166,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    const d=performance.now()-t;c.frames++;c.frameMs+=d;c.maxFrameMs=Math.max(c.maxFrameMs,d)
    if(d>=20){
     const row={ms:Math.round(d),warp:Math.round((w?w.prepare+w.upload+w.draw+w.copy:0)-w0)}
-    FRAME_KEYS.forEach((k,i)=>{const v=(c[k]||0)-before[i];if(v)row[k.replace(/Ms$/,'')]=k.endsWith('Ms')?Math.round(v):v})
+    FRAME_KEYS.forEach((k,i)=>{const v=(c[k]||0)-before[i];if(v)row[k.endsWith('Ms')?k:'n'+k.slice(4)||k]=k.endsWith('Ms')?Math.round(v):v})
     for(const k in layerMs)if(layerMs[k]>=3)row[k]=Math.round(layerMs[k])
     c.worstFrames??=[];c.worstFrames.push(row);c.worstFrames.sort((x,y)=>y.ms-x.ms);if(c.worstFrames.length>8)c.worstFrames.length=8
    }
