@@ -126,10 +126,12 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
       for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) if (spline.at([e[0] + (x + .5) * pixel, e[3] - (y + .5) * pixel]) !== null) assert.equal(a[y * 256 + x], b[y * 256 + x], 'the band of a pixel with a value')
       return ['computed', 'disk'].find(k => remote.stats[k] > before[k]) }
     worker.tiles.map.clear()
-    for (const e of expensive) assert.equal(await sources(e), 'computed')
+    // a tile with a block of work BLOCK_WORK or more stores it; one of cheaper blocks only is planned whole every time
+    const storing = []
+    for (const e of expensive) { const before = worker.tiles.map.size; assert.equal(await sources(e), 'computed'); if (worker.tiles.map.size > before) storing.push(e) }
     const stored = worker.tiles.map.size
-    assert.ok(stored > 0, 'expensive blocks stored')
-    for (const e of expensive) assert.equal(await sources(e), 'disk')
+    assert.ok(stored > 0 && storing.length >= expensive.length / 2, `${storing.length} of ${expensive.length} expensive tiles store blocks`)
+    for (const e of storing) assert.equal(await sources(e), 'disk')
     for (const e of cheap) { assert.equal(await sources(e), 'computed'); assert.equal(await sources(e), 'computed') }
     assert.equal(worker.tiles.map.size, stored, 'no cheap tile stored')
     console.log(`${target}: block cache: ${expensive.length} expensive tiles planned from ${stored} stored blocks, then read from IndexedDB; ${cheap.length} cheap ones computed each time`)

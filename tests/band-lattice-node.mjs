@@ -50,7 +50,7 @@ assert.ok(total > 5e5, `${total} valued pixels compared`)
 
 // 3. The host: expensive blocks stored once, shared across tiles cutting one lattice differently, then read.
 {
-  const tiles = new MemoryStore({}), host = Object.assign(new SplineHost({post() {}, store: () => tiles, projections: async () => ({})}), {spline, tiles, key: 'steep', checksum: 1})
+  const tiles = new MemoryStore({}), host = Object.assign(new SplineHost({post() {}, store: () => tiles, projections: async () => ({})}), {spline, tiles, key: 'steep', checksum: 1, tag: 'steep1'})
   const p = 1 / 500, ask = async (extent, w, h) => { const [{spans, source}] = await host.spans({id: 1, extent, width: w, height: h, steps: STEPS, minArea: minArea(extent, w)}); return {spans, source} }
   const big = tile(p, ...at(p, 256, 256, 0, 0), 256, 256), small = tile(p, ...at(p, 256, 256, 110, 30), 96, 100)
   const blocks = blocksOf(latticeOf(big, 256, 256)), work = blocks.map(b => candidateCount(spline, b.extent) * BLOCK / 256)

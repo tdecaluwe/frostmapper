@@ -40,13 +40,18 @@ import {BLOCK,latticeOf,blocksOf,joinBlocks} from './band-lattice.js'
 export const EXPENSIVE_WORK=10
 export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_WORK
 // A block (BLOCK × BLOCK pixels) is stored from BLOCK_WORK, its work being candidates·BLOCK/256 as a tile's: measured on
-// the Grieger spline, a block of 2 to 4 takes 31 µs to plan and 3 µs to decode (4 to 10: 47 and 4; 10 to 20: 73 and 7;
-// 20 and more: 237 and 18), tens to hundreds of bytes stored. A stored block is owned by the tier of its work (a doubling of work per tier), each
+// the Grieger spline, a block of 4 to 10 takes 47 µs to plan and 4 µs to decode (10 to 20: 73 and 7; 20 and more: 237
+// and 18), tens to hundreds of bytes stored. At 2 half as much again is read back (3.3× faster than planning) but
+// 2.5 times the records for the same tiles (471 against 184; 4 keeps 61 of 108 corner tiles' blocks, 17 KB). A stored block is owned by the tier of its work (a doubling of work per tier), each
 // tier keeping its own most recently used: the dense blocks, dearest to plan, outlast the many cheaper ones.
-export const BLOCK_WORK=2,TIERS=5,TIER_BLOCKS=256
+export const BLOCK_WORK=4,TIERS=5,TIER_BLOCKS=256
 /** Gives each tier of `store` its own limit: blocks << tier (the denser, the more kept). */
 export const keepTiers=(store,blocks=TIER_BLOCKS)=>{for(let tier=0;tier<TIERS;tier++)store.setPolicy(`band${tier}`,{maximum:blocks<<tier})}
 export const tierOf=work=>`band${Math.max(0,Math.min(TIERS-1,Math.floor(Math.log2(work/BLOCK_WORK))))}`
+
+// A short name for what the block keys must say of the spline (its key, long, and its fingerprint): 53 bits of a
+// string hash, so every record's key stays short.
+const tagOf=text=>{let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677)}a=Math.imul(a^a>>>16,2246822507)^Math.imul(b^b>>>13,3266489909);b=Math.imul(b^b>>>16,2246822507)^Math.imul(a^a>>>13,3266489909);return (4294967296*(2097151&b)+(a>>>0)).toString(36)}
 
 export class SplineHost{
  /**
@@ -92,7 +97,7 @@ export class SplineHost{
   let start=performance.now(),ms=0
   const work=blocks.map(block=>candidateCount(spline,block.extent)*BLOCK/256)
   if(!work.some(w=>w>=BLOCK_WORK))return null
-  const prefix=`${this.key}|${this.checksum}|c${BAND_CODEC_VERSION}|${steps}/${minArea}/${lattice.key}/${BLOCK}`
+  const prefix=`${this.tag}/c${BAND_CODEC_VERSION}/${steps}/${minArea}/${lattice.key}/${BLOCK}`
   const keys=blocks.map((block,i)=>work[i]>=BLOCK_WORK?`${prefix}/${block.bi},${block.bj}`:null)
   ms+=performance.now()-start
   const records=await Promise.all(keys.map(key=>key&&tiles.get(key).catch(()=>null)))
@@ -147,7 +152,7 @@ export class SplineHost{
   const spline=this.spline,ct=spline.ct;let sum=0
   for(let i=0;i<ct.length;i++)sum=(sum+Math.round(ct[i]*1e6)%1000000007*(i%1000+1))%1000000007
   // Cached tiles belong to this very spline (a rebuilt one has its own).
-  this.checksum=sum
+  this.checksum=sum;this.tag=tagOf(`${this.key}|${sum}`)
   return {origin,leaves:spline.leafCount,entries:ct.length/10,checksum:sum,buildMs:spline.data.buildMs??null,bytes:spline.bytes,extent:[...spline.extent]}
  }
 }
