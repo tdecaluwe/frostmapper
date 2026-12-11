@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v5'
+import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v6'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -221,7 +221,7 @@ let gpu=null,gpuStarted=false
 function startGpu(){
  if(gpuStarted)return;gpuStarted=true
  if(FORCE_CANVAS||new URL(globalThis.location?.href??'http://localhost/').searchParams.get('gpu')==='0')return
- createGpuWarp().then(g=>{gpu=g},error=>{warpStats.gpuError=String(error?.message??error)})
+ createGpuWarp(warpStats.ms).then(g=>{gpu=g},error=>{warpStats.gpuError=String(error?.message??error)})
 }
 function pump(){
  while(!busy&&queue.length){

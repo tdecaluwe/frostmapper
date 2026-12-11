@@ -31,7 +31,7 @@ struct V{@builtin(position) p:vec4f,@location(0) t:vec2f}
  return textureSampleLevel(tex,samp,u.inner.xy+local*u.inner.zw,0.0);
 }`
 
-export async function createGpuWarp(){
+export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  if(typeof navigator==='undefined'||!navigator.gpu)throw new Error('no WebGPU')
  if(typeof OffscreenCanvas!=='function'||!('transferToImageBitmap' in OffscreenCanvas.prototype))throw new Error('no OffscreenCanvas')
  const adapter=await navigator.gpu.requestAdapter()
@@ -80,7 +80,8 @@ export async function createGpuWarp(){
 
  async function warp(width,height,pixelRatio,sourceResolution,sourceExtent,targetResolution,targetExtent,triangulation,sources,gutter,renderEdges,interpolate){
   if(dead)throw new Error(gpu.error||'device lost')
-  gpu.reason=''
+  gpu.reason='';let t=performance.now()
+  const lap=name=>{const now=performance.now();ms[name]+=now-t;t=now}
   if(renderEdges||!sources.length){gpu.reason='options';return null}
   const smooth=interpolate!==false,triangles=triangulation.getTriangles()
   const w=Math.round(pixelRatio*width),h=Math.round(pixelRatio*height)
@@ -97,8 +98,10 @@ export async function createGpuWarp(){
    data[i++]=(source[k][0]-x0)/sw;data[i++]=(y1-source[k][1])/sh
   }
   const rect=e=>[(e[0]-x0)/sw,(y1-e[3])/sh,(e[2]-x0)/sw,(y1-e[1])/sh]
+  lap('prepare')
   let entries
   try{entries=images.map(({image})=>textureOf(image))}catch(error){gpu.reason=error?.name||'error';return null}
+  lap('upload')
   if(data.byteLength>vertices.size){vertices.destroy();vertices=device.createBuffer({size:Math.max(data.byteLength,vertices.size*2),usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})}
   device.queue.writeBuffer(vertices,0,data)
   const slots=new Float32Array(SLOT/4*images.length)
@@ -121,11 +124,13 @@ export async function createGpuWarp(){
   // Least recently used textures out (not those this tile draws).
   const keep=new Set(images.map(({image})=>image))
   for(const image of textures.keys()){if(textureBytes<=TEXTURE_BUDGET)break;if(!keep.has(image))drop(image)}
+  lap('draw')
   const invalid=await device.popErrorScope()
   if(invalid)throw new Error('draw: '+invalid.message)
   await device.queue.onSubmittedWorkDone()
   if(dead)throw new Error(gpu.error||'device lost')
-  return canvas.transferToImageBitmap()
+  t=performance.now();const bitmap=canvas.transferToImageBitmap();lap('copy')
+  return bitmap
  }
  return gpu
 }
