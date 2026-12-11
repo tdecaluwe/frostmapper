@@ -117,7 +117,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   }catch{}
   return out
  }
- const P={c:zero(),stalls:[],longTasks:[],raf:[],coverage:[],renderComplete:[],loaded:[],phase:null}
+ const P={map,c:zero(),stalls:[],longTasks:[],raf:[],coverage:[],renderComplete:[],loaded:[],phase:null}
  const time=(obj,name,count,ms)=>{const fn=obj[name];if(!fn)return;obj[name]=function(...a){const t=performance.now();try{return fn.apply(this,a)}finally{P.c[count]++;P.c[ms]+=performance.now()-t}}}
  const BandTile=bandModule.BandTile
  if(BandTile){
@@ -125,10 +125,10 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
   const update=BandTile.prototype.update
   BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING){const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1}if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
-  {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){if(this.canvas)tileOfCanvas.set(this.canvas,this);try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
+  {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){if(this.canvas)tileOfCanvas.set(this.canvas,this);if(P.record)try{this.srcRings=ringsOf(this)}catch(error){console.error('rings',error)}try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
   time(BandTile.prototype,'composite','composite','compositeMs')
  }
- for(const proto of [ReprojTile.prototype,refreshModule.RefreshableReprojTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
+ for(const proto of [ReprojTile.prototype,refreshModule.RefreshableReprojTile?.prototype,BandTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
  let depth=0;const addQuad=Triangulation.prototype.addQuad_
  Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
@@ -188,6 +188,18 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  //   needed:        otherwise (it shows at some point).
  // drawn is the area the draws fill (clipped), owned the area that shows at the end of the frame.
  const drawLists=new Map(),tileOfCanvas=new WeakMap()
+ // The source tiles a tile is built from, as rings of 8 points (corners and edge midpoints) through the view's
+ // projection, in map coordinates; read when the band tile composites (its layers are released afterwards).
+ const ringsOf=tile=>{
+  const view=map.getView().getProjection(),out=[]
+  for(const owner of tile.layers?tile.layers.map(l=>l.tile).filter(Boolean):[tile])for(const {tile:src,offset} of owner.dependencies||[]){
+   const e=owner.sourceTileGrid_.getTileCoordExtent(src.tileCoord);e[0]+=offset;e[2]+=offset
+   const mx=(e[0]+e[2])/2,my=(e[1]+e[3])/2,ring=[[e[0],e[3]],[mx,e[3]],[e[2],e[3]],[e[2],my],[e[2],e[1]],[mx,e[1]],[e[0],e[1]],[e[0],my]]
+   let v;try{v=ring.map(q=>transform(q,'EPSG:3857',view))}catch{continue}
+   if(v.some(q=>!Number.isFinite(q[0])||!Number.isFinite(q[1])))continue
+   out.push({coord:src.tileCoord,state:src.getState(),offset,ring:v})
+  }
+  return out}
  const maskHas=(tile,ix,iy,image)=>{ // is the tile's image pixel (ix,iy) a pixel with data
   if(!tile||!tile.layers)return true
   const ratio=image.width/tile.width,x=ix/ratio,y=Math.floor(iy/ratio)
@@ -251,14 +263,10 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    const view=map.getView().getProjection(),tiles=new Map(),layerOf=new Map(canvases.map((cv,i)=>[cv,i]))
    for(const cv of canvases)for(const d of drawLists.get(cv)){
     const tile=tileOfCanvas.get(d.image);if(!tile)continue
-    for(const owner of tile.layers?tile.layers.map(l=>l.tile).filter(Boolean):[tile])for(const {tile:src,offset} of owner.dependencies||[]){
-     const key=layerOf.get(cv)+'/'+src.tileCoord.join('/')+'/'+offset;if(tiles.has(key))continue
-     const e=owner.sourceTileGrid_.getTileCoordExtent(src.tileCoord);e[0]+=offset;e[2]+=offset
-     const mx=(e[0]+e[2])/2,my=(e[1]+e[3])/2,ring=[[e[0],e[3]],[mx,e[3]],[e[2],e[3]],[e[2],my],[e[2],e[1]],[mx,e[1]],[e[0],e[1]],[e[0],my]]
-     let v;try{v=ring.map(q=>transform(q,'EPSG:3857',view))}catch{continue}
-     if(v.some(q=>!Number.isFinite(q[0])||!Number.isFinite(q[1])))continue
-     const px=v.flatMap(q=>map.getPixelFromCoordinate(q).map(a=>Math.round(a*10)/10))
-     tiles.set(key,[layerOf.get(cv),...src.tileCoord,src.getState(),...px])
+    for(const r of tile.srcRings??(tile.layers?[]:ringsOf(tile))){
+     const key=layerOf.get(cv)+'/'+r.coord.join('/')+'/'+r.offset;if(tiles.has(key))continue
+     const px=r.ring.flatMap(q=>map.getPixelFromCoordinate(q).map(a=>Math.round(a*10)/10))
+     tiles.set(key,[layerOf.get(cv),...r.coord,r.state,...px])
     }
    }
    // the target tiles: what was drawn, as boxes on screen (CSS px) with the class the draw got
@@ -415,6 +423,7 @@ async function runPhase(P,name,action,limit){
 // limited to 256 KiB), and stay in globalThis.__benchFrames.
 async function saveFrames(P,name){
  const frames=P.frames;if(!P.record||!frames?.length)return
+ P.session??=new Date().toISOString().replace(/[^0-9]/g,'').slice(0,14)
  const size=P.map.getSize(),head={session:P.session,where:P.where,phase:name,w:size[0],h:size[1],ratio:P.map.pixelRatio_}
  ;(globalThis.__benchFrames??={})[`${P.where}-${name}`]={...head,frames}
  try{
