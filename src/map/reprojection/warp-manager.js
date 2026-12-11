@@ -10,10 +10,10 @@
 // page; the page re-ranks the queued jobs whenever one is posted or answered and cancels one when its tile is released
 // (submit()'s promise has cancel()). submit() resolves to the tile's ImageBitmap, to null (use OpenLayers' canvas warp:
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
-// its turn came). Subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
+// its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v15'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v15'
+import {workerLink} from './worker-link.js?v=warp-worker-v16'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v16'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -160,4 +160,14 @@ export class WarpManager{
   }
   this.reason='textures';return null
  }
+}
+
+/** Warps in the worker with WebGL2 (gl-core.js): mipmaps, and the wait for the GPU blocks only the worker. */
+export class WebGLWarpManager extends WarpManager{
+ constructor(stats){super('gl',stats)}
+}
+
+/** Warps in the worker with WebGPU (gpu-core.js), for comparison with WebGL: no mipmaps, so an image finer than its tile is sampled bilinearly, not averaged. */
+export class WebGPUWarpManager extends WarpManager{
+ constructor(stats){super('gpu',stats)}
 }

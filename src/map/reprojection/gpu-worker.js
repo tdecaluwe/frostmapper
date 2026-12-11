@@ -8,8 +8,8 @@
 //  {id,job,rank}                -> {id,bitmap|missing|reason|cancelled,evicted,ms}
 //  {ranks:[[id,rank]]}, {cancel:[id]} rerank queued jobs; drop those cancelled (answered {id,cancelled})
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v15'
-import {createGlCore} from './gl-core.js?v=warp-worker-v15'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v16'
+import {createGlCore} from './gl-core.js?v=warp-worker-v16'
 const ms={},kept=new Map(),staged=new Map(),queue=[];let core=null,starting=null,drawing=false
 
 // Bitmaps the page sent with queued jobs wait here until their texture exists, so a job that relies on
