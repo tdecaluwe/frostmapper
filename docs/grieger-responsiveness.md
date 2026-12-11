@@ -142,7 +142,7 @@ next frame: on the iPhone a 768² tile cost about 13 ms with 2 triangles and
 33 ms with 288 (4 tiles per frame: 51 and 134 ms frames). One WebGL draw of
 all triangles kept 60 fps at every count.
 
-`webgl-warp.js` warps reprojected tiles this way:
+`warp-manager.js` (the WebGL core, `gl-core.js`, in a worker) warps reprojected tiles this way:
 - **Inputs:** the same as OpenLayers' `render()`. Positions come from the CPU
   triangulation, so no projection maths runs on the GPU.
 - **Textures:** each source image is a texture of its own, cached (64 MB),

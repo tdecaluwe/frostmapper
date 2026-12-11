@@ -1,5 +1,5 @@
 // The WebGL counterpart of gpu-core.js: the same job in, the same picture out (an ImageBitmap),
-// drawn with WebGL2 on an OffscreenCanvas (webgl-warp.js's shader and mipmaps). It has no imports
+// drawn with WebGL2 on an OffscreenCanvas (with mipmaps). It has no imports
 // and runs in the worker (gpu-worker.js), where waiting for the GPU (transferToImageBitmap)
 // blocks only the worker: no fence, no slicing. See gpu-core.js for the job.
 const TEXTURE_BUDGET=64*1024*1024
@@ -58,14 +58,13 @@ export async function createGlCore(ms){
  function forget(key){drop(key)}
  function takeEvicted(){const list=evicted;evicted=[];return list}
 
- async function draw({w,h,data,smooth,images,mode}){
+ async function draw({w,h,data,smooth,images}){
   if(dead||gl.isContextLost())throw new Error(core.error||'context lost')
   core.reason='';let t=performance.now()
   const lap=name=>{const now=performance.now();ms[name]=(ms[name]??0)+now-t;t=now}
   if(!(w>0&&h>0)||w>maxTexture||h>maxTexture||images.some(({width,height})=>width>maxTexture||height>maxTexture)){core.reason='size';return null}
   if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h
   gl.viewport(0,0,w,h);gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT)
-  if(mode==='dummy'){const bitmap=canvas.transferToImageBitmap();lap('copy');return bitmap} // a test: no drawing
   gl.useProgram(program);gl.bindVertexArray(vao);gl.activeTexture(gl.TEXTURE0)
   const entries=[],missing=[]
   for(const image of images){const entry=textureOf(image,smooth);if(entry)entries.push(entry);else missing.push(image.key)}

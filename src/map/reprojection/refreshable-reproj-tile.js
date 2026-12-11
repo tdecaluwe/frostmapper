@@ -3,7 +3,7 @@ import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v7'
-import {CANCELLED,forgetImage,warpTile,warpTileAsync} from './webgl-warp.js?v=warp-worker-v10'
+import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v11'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 // A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.
 const recycle=image=>{if(!image)return;if(image.close)image.close();else if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}}
@@ -50,32 +50,21 @@ export function RefreshableReprojection(Base){
     })
     if(!this.sourceTiles_.length)this.state=TileState.EMPTY
    }
-   this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null
-   // A changed source tile: its image's texture (webgl-warp.js) is stale.
+   this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null;this.refreshing=false
+   // A changed source tile: its image's texture (warp.js) is stale.
    this.dependencyChanged=event=>{forgetImage(event?.target?.getImage?.());this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
    for(const {tile} of this.dependencies){tile.addEventListener('change',this.dependencyChanged);tile.retain?.(this)}
   }
   /** How soon this reprojection is needed: its band tile's demand, else its own tile's. */
   demand(){return this.owner?.demand?.()??tileDemand(this.targetTileGrid_?.getTileCoordExtent(this.wrappedTileCoord_))}
   attachRefreshQueue(queue){this.refreshQueue=queue;this.refreshGeneration=queue.generation}
+  // OpenLayers' reproject_ (10.6.1), for the first load and for a refresh (the tile is then LOADED): the
+  // loaded source images warped through the triangulation in the warp worker (warp.js), else with
+  // OpenLayers' canvas warp. Returns whether a new image is staged, or a promise of it: a first load
+  // stays LOADING until the worker answers; a refresh stages the image (the queue publishes it).
   reproject_(){
-   const previous=this.canvas_,version=this.sourceVersion
+   const version=this.sourceVersion,refresh=this.state===TileState.LOADED,sources=[]
    this.sourceTiles_=this.dependencies.slice()
-   const finish=()=>{
-    if(this.state===TileState.LOADED){
-     this.preparedVersion=version
-     if(!this.publishedImage){this.publishedImage=this.canvas_;this.publishedVersion=version}
-     if(previous&&previous!==this.publishedImage&&previous!==this.canvas_)recycle(previous)
-    }
-   }
-   const pending=this.warp_()
-   if(pending)pending.then(finish);else finish()
-  }
-  // OpenLayers' reproject_ (10.6.1): the loaded source images, warped
-  // through the triangulation, with WebGL (webgl-warp.js) or else OpenLayers'
-  // canvas warp.
-  warp_(){
-   const sources=[]
    for(const {tile,offset} of this.sourceTiles_){
     if(tile?.getState()!==TileState.LOADED)continue
     const extent=this.sourceTileGrid_.getTileCoordExtent(tile.tileCoord);extent[0]+=offset;extent[2]+=offset
@@ -83,38 +72,42 @@ export function RefreshableReprojection(Base){
     sources.push({extent,clipExtent,image:tile.getImage()})
    }
    this.sourceTiles_.length=0
-   if(!sources.length)this.state=TileState.ERROR
-   else{
-    const z=this.wrappedTileCoord_[0],size=this.targetTileGrid_.getTileSize(z)
-    const args=[typeof size==='number'?size:size[0],typeof size==='number'?size:size[1],this.pixelRatio_,this.sourceTileGrid_.getResolution(this.sourceZ_),this.sourceTileGrid_.getExtent(),this.targetTileGrid_.getResolution(z),this.targetTileGrid_.getTileCoordExtent(this.wrappedTileCoord_),this.triangulation_,sources,this.gutter_,this.renderEdges_,this.interpolate]
-    // The first warp of a tile waits in the warp manager (its GPU wait is not
-    // the main thread's) while the tile stays LOADING; a refresh warps at once.
-    const queued=this.state===TileState.LOADING?warpTileAsync(args,{demand:()=>this.demand(),cancelled:()=>this.released_}):null
-    if(queued)return queued.then(result=>{
-     if(this.released_){if(result&&result!==CANCELLED)result.close?.();return}
-     if(result===CANCELLED)return
-     this.canvas_=result??canvasWarp(args);this.state=TileState.LOADED;this.changed()
-    })
-    this.canvas_=warpTile(...args)??canvasWarp(args)
-    this.state=TileState.LOADED
+   if(!sources.length){
+    if(refresh)throw new Error('Reprojection has no loaded source images')
+    this.state=TileState.ERROR;this.changed();return false
    }
-   this.changed()
+   const z=this.wrappedTileCoord_[0],size=this.targetTileGrid_.getTileSize(z)
+   const args=[typeof size==='number'?size:size[0],typeof size==='number'?size:size[1],this.pixelRatio_,this.sourceTileGrid_.getResolution(this.sourceZ_),this.sourceTileGrid_.getExtent(),this.targetTileGrid_.getResolution(z),this.targetTileGrid_.getTileCoordExtent(this.wrappedTileCoord_),this.triangulation_,sources,this.gutter_,this.renderEdges_,this.interpolate]
+   const apply=image=>{
+    const previous=this.canvas_;this.canvas_=image;this.preparedVersion=version
+    if(!refresh){this.state=TileState.LOADED;this.publishedImage=image;this.publishedVersion=version;this.changed();return false}
+    if(previous&&previous!==this.publishedImage)recycle(previous)
+    return image!==this.publishedImage
+   }
+   const queued=warpTileAsync(args,{demand:()=>this.demand(),cancelled:()=>this.released_})
+   if(!queued)return apply(canvasWarp(args))
+   return queued.then(result=>{
+    if(this.released_){if(result&&result!==CANCELLED)result.close?.();return false}
+    if(result===CANCELLED)return false
+    return apply(result??canvasWarp(args))
+   })
   }
-  needsRefresh(){return this.state===TileState.LOADED&&this.sourceVersion!==this.preparedVersion&&this.sourceVersion!==this.failedVersion}
+  needsRefresh(){return this.state===TileState.LOADED&&!this.refreshing&&this.sourceVersion!==this.preparedVersion&&this.sourceVersion!==this.failedVersion}
   getImage(){
    const image=this.publishedImage??super.getImage()
    if(image&&this.needsRefresh())this.refreshQueue?.enqueue(this)
    return image
   }
+  /** Stages a new image: true or false, or a promise of it (the queue waits for it). */
   prepareRefresh(){
    if(!this.needsRefresh())return false
+   const failed=error=>{this.refreshing=false;this.discardRefresh();this.state=TileState.LOADED;this.failedVersion=this.sourceVersion;throw error}
+   this.refreshing=true
    try{
-    this.reproject_()
-    if(this.state!==TileState.LOADED)throw new Error('Reprojection has no loaded source images')
-    return this.canvas_!==this.publishedImage
-   }catch(error){
-    this.discardRefresh();this.state=TileState.LOADED;this.failedVersion=this.sourceVersion;throw error
-   }
+    const staged=this.reproject_()
+    if(typeof staged?.then==='function')return staged.then(done=>{this.refreshing=false;return done},failed)
+    this.refreshing=false;return staged
+   }catch(error){failed(error)}
   }
   get stagedBytes(){return this.canvas_&&this.canvas_!==this.publishedImage?this.canvas_.width*this.canvas_.height*4:0}
   publishRefresh(){

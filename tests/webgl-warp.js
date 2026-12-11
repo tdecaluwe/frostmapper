@@ -4,9 +4,9 @@ import Triangulation from 'ol/reproj/Triangulation.js'
 import {calculateSourceExtentResolution,render} from 'ol/reproj.js'
 import {get,transform} from 'ol/proj.js'
 import {getIntersection} from 'ol/extent.js'
-import {warpTile,warpStats} from '../src/map/reprojection/webgl-warp.js'
+import {warpTileAsync,warpStats} from '../src/map/reprojection/warp.js'
 
-// The WebGL warp against OpenLayers' canvas warp on real Grieger
+// The warp in the worker (WebGL) against OpenLayers' canvas warp on real Grieger
 // triangulations (few triangles; hundreds next to the singular point), for
 // smoothed and unsmoothed (classified) sources. Source tiles are hard-edged
 // blocks, the worst case for resampling differences. The pictures may differ
@@ -55,9 +55,9 @@ const cases=[['Norway',[9,61.5],8],['near the singular point',[-89.6,0.3],9],['c
 for(const [name,lonLat,z] of cases){
  const {triangulation,args}=inputs(lonLat,z)
  for(const interpolate of [true,false]){
-  const before=warpStats.webgl,gl=warpTile(...args(interpolate))
-  if(!gl){if(warpStats.reasons.unavailable){results.push(`${name}: WebGL2 unavailable, skipped`);continue}fail(`${name} (interpolate ${interpolate}): WebGL warp declined (${JSON.stringify(warpStats.reasons)})`)}
-  if(warpStats.webgl!==before+1)fail('warp not counted')
+  const before=warpStats.warped,gl=await warpTileAsync(args(interpolate))
+  if(!gl){if(warpStats.error){results.push(`${name}: no warp worker (${warpStats.error}), skipped`);continue}fail(`${name} (interpolate ${interpolate}): warp declined (${JSON.stringify(warpStats.reasons)})`)}
+  if(warpStats.warped!==before+1)fail('warp not counted')
   const canvas=render(...args(interpolate)),a=pixels(canvas),b=pixels(gl)
   if(a.width!==b.width||a.height!==b.height)fail(`${name}: size ${b.width}×${b.height}, expected ${a.width}×${a.height}`)
   const exact=differing(a,b,0),near=differing(a,b,1)

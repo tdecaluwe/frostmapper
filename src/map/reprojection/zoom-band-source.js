@@ -1,6 +1,6 @@
 import {equivalent} from 'ol/proj.js'
-import {workerTileLoad} from './worker-tile-load.js?v=warp-worker-v10'
-import {RefreshableTileSource} from './refreshable-tile-source.js?v=warp-queue-v2'
+import {workerTileLoad} from './worker-tile-load.js?v=warp-worker-v11'
+import {RefreshableTileSource} from './refreshable-tile-source.js?v=warp-queue-v3'
 
 // Tile sources (XYZ, WMTS) shown in any projection. Reprojected tiles are
 // built within the stitch budgets (layers/reprojection-budget.js) and are

@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('gpu')==='1',ring:params.get('ring')!=='0',gpuWorker:params.get('gpuworker')!=='0',gpuDummy:params.get('gpudummy')==='1',tileWorker:params.get('tileworker')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('warp')==='gpu',tileWorker:params.get('tileworker')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -131,8 +131,8 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
  if(refreshModule.RefreshableReprojTile){time(refreshModule.RefreshableReprojTile.prototype,'warp_','reproject','reprojectMs');time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')}
- const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{};globalThis.__warpModule=warpModule
- if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu===true;warpModule.warpQueue.ring=cfg.ring!==false;warpModule.warpQueue.worker=cfg.gpuWorker!==false;warpModule.warpQueue.dummy=!!cfg.gpuDummy}
+ const warpURL=find(/reprojection\/warp\.js/),warpModule=warpURL?await load(warpURL):{};globalThis.__warpModule=warpModule
+ if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu===true}
  globalThis.__workerTilesOff=cfg.tileWorker===false
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
@@ -161,11 +161,11 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const FRAME_KEYS=['compositeMs','reprojBuildMs','triangulationMs','getTileMs','reprojectMs','refreshMs','planMs','drawBitmapMs','drawCanvasMs','drawImgMs','drawBitmap','drawCanvas','drawImg']
  map.renderFrame_=function(...a){
   for(const k in layerMs)delete layerMs[k]
-  const t=performance.now(),c=P.c,before=FRAME_KEYS.map(k=>c[k]||0),w=warpModule.warpStats?.ms,w0=w?w.prepare+w.upload+w.draw+w.copy:0
+  const t=performance.now(),c=P.c,before=FRAME_KEYS.map(k=>c[k]||0),w=warpModule.warpStats?.ms,w0=w?w.prepare+w.upload+w.post:0
   try{return renderFrame.apply(this,a)}finally{
    const d=performance.now()-t;c.frames++;c.frameMs+=d;c.maxFrameMs=Math.max(c.maxFrameMs,d)
    if(d>=20){
-    const row={ms:Math.round(d),warp:Math.round((w?w.prepare+w.upload+w.draw+w.copy:0)-w0)}
+    const row={ms:Math.round(d),warp:Math.round((w?w.prepare+w.upload+w.post:0)-w0)}
     FRAME_KEYS.forEach((k,i)=>{const v=(c[k]||0)-before[i];if(v)row[k.endsWith('Ms')?k:'n'+k.slice(4)||k]=k.endsWith('Ms')?Math.round(v):v})
     for(const k in layerMs)if(layerMs[k]>=3)row[k]=Math.round(layerMs[k])
     c.worstFrames??=[];c.worstFrames.push(row);c.worstFrames.sort((x,y)=>y.ms-x.ms);if(c.worstFrames.length>8)c.worstFrames.length=8
@@ -179,7 +179,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  // A frame interval over 30 ms is kept with what ran in it: the map's render, the warp's work (its
  // counters), and the rest (tasks that are neither: tile loading, decoding, OL's other work, the browser).
  let prevNow=0,prevFrame=0,prevWarp=0
- const warpTotal=()=>{const w=warpModule.warpStats?.ms;return w?w.prepare+w.upload+w.draw+w.copy+(w.post||0):0}
+ const warpTotal=()=>{const w=warpModule.warpStats?.ms;return w?w.prepare+w.upload+w.post:0}
  const loop=now=>{
   const frame=P.c.frameMs,warp=warpTotal()
   // What one frame interval held (warpStats.frame, reset here every frame): the maxima over the phase, and the slow intervals.
@@ -251,7 +251,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
     imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,frameMax:c.frameMax,drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
-    warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
+    warpWebGL:(warpModule.warpStats?.warped??0)-(P.warp0?.warped??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }
  // Gestures: pan and pinch as interactions (rAF-driven, like DragPan and
@@ -414,9 +414,9 @@ function createPanel(){
    el.append(choice)
    const prog=document.createElement('label'),progBox=document.createElement('input');progBox.type='checkbox';progBox.id='bench-progressive';progBox.checked=cfg.progressive!==false
    progBox.onchange=()=>{cfg.progressive=progBox.checked};prog.append(progBox,' Progressive tiles');const progRow=document.createElement('div');progRow.style.margin='4px 0 0';progRow.append(prog);el.append(progRow)
-   const queue=document.createElement('label'),queueBox=document.createElement('input');queueBox.type='checkbox';queueBox.id='bench-warp-queue';queueBox.checked=cfg.warpQueue!==false;queueBox.onchange=()=>{cfg.warpQueue=queueBox.checked};queue.append(queueBox,' Warp queue (off: the warp waits for the GPU)');const queueRow=document.createElement('div');queueRow.style.margin='4px 0 0';queueRow.append(queue);el.append(queueRow)
-   const gpuLabel=document.createElement('label'),gpuBox=document.createElement('input');gpuBox.type='checkbox';gpuBox.id='bench-gpu';gpuBox.checked=cfg.gpu===true;gpuBox.onchange=()=>{cfg.gpu=gpuBox.checked};gpuLabel.append(gpuBox,' WebGPU warp (off: WebGL)');const gpuRow=document.createElement('div');gpuRow.style.margin='4px 0 0';gpuRow.append(gpuLabel);el.append(gpuRow)
-   const ringLabel=document.createElement('label'),ringBox=document.createElement('input');ringBox.type='checkbox';ringBox.id='bench-ring';ringBox.checked=cfg.ring!==false;ringBox.onchange=()=>{cfg.ring=ringBox.checked};ringLabel.append(ringBox,' WebGPU result as a canvas (off: read back)');const ringRow=document.createElement('div');ringRow.style.margin='4px 0 0';ringRow.append(ringLabel);el.append(ringRow);{const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-gpuworker';b.checked=cfg.gpuWorker!==false;b.onchange=()=>{cfg.gpuWorker=b.checked};l.append(b,' Warp in a worker (WebGL, or WebGPU if ticked; off: main thread)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}{const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-tileworker';b.checked=cfg.tileWorker!==false;b.onchange=()=>{cfg.tileWorker=b.checked};l.append(b,' Tiles decoded in the worker (off: the browser)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}{const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-gpudummy';b.checked=!!cfg.gpuDummy;b.onchange=()=>{cfg.gpuDummy=b.checked;if(b.checked){cfg.gpu=cfg.gpuWorker=true;for(const id of['bench-gpu','bench-gpuworker']){const box=document.getElementById(id);if(box)box.checked=true}}};l.append(b,' Test: worker draws nothing (blank tiles)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
+   const queue=document.createElement('label'),queueBox=document.createElement('input');queueBox.type='checkbox';queueBox.id='bench-warp-queue';queueBox.checked=cfg.warpQueue!==false;queueBox.onchange=()=>{cfg.warpQueue=queueBox.checked};queue.append(queueBox,' Warp in the worker (off: OpenLayers\' canvas warp on the main thread)');const queueRow=document.createElement('div');queueRow.style.margin='4px 0 0';queueRow.append(queue);el.append(queueRow)
+   const gpuLabel=document.createElement('label'),gpuBox=document.createElement('input');gpuBox.type='checkbox';gpuBox.id='bench-gpu';gpuBox.checked=cfg.gpu===true;gpuBox.onchange=()=>{cfg.gpu=gpuBox.checked};gpuLabel.append(gpuBox,' WebGPU warp manager (off: WebGL)');const gpuRow=document.createElement('div');gpuRow.style.margin='4px 0 0';gpuRow.append(gpuLabel);el.append(gpuRow)
+   {const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-tileworker';b.checked=cfg.tileWorker!==false;b.onchange=()=>{cfg.tileWorker=b.checked};l.append(b,' Tiles decoded in the worker (off: the browser)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
    el.append(button('Run',()=>begin(cfg)),button('Quick (Norway, 1 run)',()=>begin({...cfg,places:['norway'],runs:1})),button('Quick (singularity, 1 run)',()=>begin({...cfg,places:['singular'],runs:1})))
    if(last)el.append(button('Show last results',()=>this.done({meta:last.meta,results:last.results},null)))
   },

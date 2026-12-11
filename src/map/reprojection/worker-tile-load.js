@@ -4,7 +4,7 @@
 // the worker the worker keeps its own bitmap, so the warp finds the tile's pixels already there
 // (workerKey()) and nothing is uploaded from the main thread.
 // Off: ?tileworker=0, or globalThis.__workerTilesOff (the benchmark's switch).
-import {workerLink} from './worker-link.js?v=warp-worker-v10'
+import {workerLink} from './worker-link.js?v=warp-worker-v11'
 
 const off=()=>globalThis.__workerTilesOff===true||new URL(globalThis.location?.href??'http://localhost/').searchParams.get('tileworker')==='0'
 const keys=new WeakMap();let nextKey=0

@@ -1,12 +1,12 @@
-// The worker for tiles and the WebGPU warp. It decodes tile images (load), and runs the warp's
-// core (gpu-core.js: textures, the draw, the wait for the GPU, the read back and the bitmap), one
-// job at a time (the manager's queue is serial). Messages (see worker-link.js):
+// The worker for tiles and the warp. It decodes tile images (load), and runs the warp's core (gl-core.js
+// for WebGL, gpu-core.js for WebGPU: textures, the draw, the wait for the GPU and the bitmap), one job
+// at a time (the manager's queue is serial). Messages (see worker-link.js):
 //  {id,init:'gpu'|'gl'}         -> {id} when the WebGPU or WebGL core is ready, else {id,error}
 //  {id,load:{src,cors,key,keep,timeout}} -> {id,bitmap}; the bitmap is kept under key if keep
 //  {id,job}                     -> {id,bitmap|missing|reason,evicted,ms}
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v10'
-import {createGlCore} from './gl-core.js?v=warp-worker-v10'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v11'
+import {createGlCore} from './gl-core.js?v=warp-worker-v11'
 const ms={},kept=new Map();let core=null,starting=null
 onmessage=async({data})=>{
  const {id}=data
@@ -32,7 +32,6 @@ onmessage=async({data})=>{
   let bitmap=null
   if(!out)reply.reason=core.reason
   else if(out.missing)reply.missing=out.missing
-  else if(out.buffer){const t=performance.now();bitmap=await createImageBitmap(new ImageData(new Uint8ClampedArray(out.buffer),out.w,out.h),{premultiplyAlpha:'premultiply'});ms.bitmap=(ms.bitmap??0)+performance.now()-t}
   else bitmap=out
   reply.ms={...ms}
   if(bitmap){reply.bitmap=bitmap;postMessage(reply,[bitmap])}else postMessage(reply)
