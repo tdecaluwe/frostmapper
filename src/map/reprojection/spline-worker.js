@@ -2,7 +2,7 @@
 // projection pair, holding its distortion spline (spline-host.js). Workers
 // get no import map: OpenLayers comes from its pinned URL.
 import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
-import {SplineHost} from './spline-host.js?v=band-worker-v1'
+import {SplineHost} from './spline-host.js?v=band-floor-v1'
 
 const host=new SplineHost({
  post:(message,transfer=[])=>self.postMessage(message,transfer),

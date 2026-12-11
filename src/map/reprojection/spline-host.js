@@ -25,7 +25,7 @@
 // What only a build needs (the projections, the field) is loaded only for a
 // build: a warm start loads the spline, the mask planner and the stores.
 import {TriangularSpline} from '../../../spline/index.js'
-import {bandSpans,candidateCount} from './band-mask.js?v=band-worker-v1'
+import {bandSpans,candidateCount,areaAtMost} from './band-mask.js?v=band-floor-v1'
 import {encodeBands,decodeBands,BAND_CODEC_VERSION} from './band-codec.js'
 
 // The work from which a tile counts as expensive, and is cached:
@@ -108,6 +108,6 @@ export class SplineHost{
   for(let i=0;i<ct.length;i++)sum=(sum+Math.round(ct[i]*1e6)%1000000007*(i%1000+1))%1000000007
   // Cached tiles belong to this very spline (a rebuilt one has its own).
   this.checksum=sum
-  return {origin,leaves:spline.leafCount,entries:ct.length/10,checksum:sum,buildMs:spline.data.buildMs??null,bytes:spline.bytes,extent:[...spline.extent]}
+  return {origin,leaves:spline.leafCount,entries:ct.length/10,checksum:sum,buildMs:spline.data.buildMs??null,bytes:spline.bytes,extent:[...spline.extent],areas:areaAtMost(spline)}
  }
 }

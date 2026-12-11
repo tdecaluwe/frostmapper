@@ -65,7 +65,7 @@ export class BandTile extends Tile{
   *   (canvas pixels, also those of the plan), resolution (per canvas pixel),
   *   spans (packed x,y,w,band) or, while they are being planned,
   *   plan(signal,demand) (a promise of the spans, or of null: no valued
-  *   pixel, the tile is reprojected as a whole), zoomOf(band),
+  *   pixel, the tile is reprojected as a whole), zoomOf(band), areas (the spline's areaAtMost table) and steps,
   *   reprojected(sourceZoom,box,keep) (box: canvas pixels, or none for the
   *   whole tile; keep(targetTriangle): the triangles to keep), onRefresh().
   */
@@ -77,10 +77,26 @@ export class BandTile extends Tile{
  getImage(){return this.canvas}
  /** How soon this tile is needed (tile-demand.js); its layers' source tiles inherit it. */
  demand(){return tileDemand(this.extent)}
+ // The finest band worth a layer (bands count up as the zoom falls): from the
+ // bands below it the spline, over its whole domain, has too few pixels at this
+ // resolution to show (no more than a layer's minimum share of a tile, a bound
+ // the spline's own patches give). A property of the band and the zoom, not of
+ // the tile, so neighbouring tiles agree on it (no notch at an edge); the finer
+ // bands draw at its zoom. Without the spline's table: no limit.
+ finestBand(){
+  const {areas,steps}=this,spans=this.spans
+  if(!areas||!(steps>0)||!spans.length)return -Infinity
+  const limit=this.width*this.height*MIN_LAYER_SHARE*this.resolution*this.resolution,{lo,hi,area}=areas,n=area.length-1
+  const bound=band=>{const v=(band+1)/steps;return v<lo?0:v>=hi?area[n]:area[Math.min(n,Math.ceil((v-lo)/(hi-lo)*n))]}
+  let top=-Infinity,bottom=Infinity;for(let i=3;i<spans.length;i+=4){if(spans[i]>top)top=spans[i];if(spans[i]<bottom)bottom=spans[i]}
+  let band=bottom;while(band<top&&!(bound(band)>=limit))band++
+  return band
+ }
  planLayers(){
   const byZoom=new Map(),spans=this.spans
+  const floor=this.finestBand()
   for(let i=0;i<spans.length;i+=4){
-   const zoom=this.zoomOf(spans[i+3]);let layer=byZoom.get(zoom)
+   const zoom=this.zoomOf(Math.max(spans[i+3],floor));let layer=byZoom.get(zoom)
    if(!layer){layer={zoom,spans:[],rows:new Map(),pixels:0};byZoom.set(zoom,layer)}
    const x=spans[i],y=spans[i+1],w=spans[i+2];layer.spans.push(x,y,w);layer.pixels+=w
    let row=layer.rows.get(y);if(!row){row=[];layer.rows.set(y,row)}row.push(x,x+w)

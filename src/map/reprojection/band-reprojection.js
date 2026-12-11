@@ -3,7 +3,7 @@ import './step-preload.js?v=responsive-v7'
 import {equivalent} from 'ol/proj.js'
 import {BandPlanner} from './band-planner.js?v=band-worker-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-worker-v1'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-floor-v1'
 import {BandTile} from './band-tile.js?v=warp-ring-v2'
 import {toSize} from 'ol/size.js'
 
@@ -104,7 +104,7 @@ export class BandReprojection {
   const lookup=supervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),-MAX_LOOKUP_ZOOM*steps,MAX_LOOKUP_ZOOM*steps,steps)
   const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
   const tile=new BandTile([z,x,y],{
-   extent,resolution:(extent[2]-extent[0])/width,width,height,spans,plan,zoomOf,
+   extent,resolution:(extent[2]-extent[0])/width,width,height,spans,plan,zoomOf,areas:spline.info?.areas,steps,
    // An ordinary reprojection of this tile at a band's source zoom, of the
    // band's box only (the whole tile for the base layer).
    reprojected:(sourceZoom,box,keep)=>source.reprojectedTile(z,x,y,pixelRatio,target,{zoom:sourceZoom,box,keep}),

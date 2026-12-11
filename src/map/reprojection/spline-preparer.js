@@ -11,7 +11,7 @@ import {precacheFiles} from '../../offline/register.js?v=band-worker-v1'
 import {DistortionField} from '../../../geo/distortion_field.js'
 import {RemoteSpline} from './remote-spline.js?v=band-worker-v1'
 
-const WORKER=new URL('./spline-worker.js?v=band-worker-v1',import.meta.url)
+const WORKER=new URL('./spline-worker.js?v=band-floor-v1',import.meta.url)
 const STORE={database:'frostmapper-reprojection',store:'splines',maximum:8}
 // The cache's revision: a change rebuilds every cached spline (and drops every cached tile).
 const CACHE_PREFIX='distortion-spline:v21'

@@ -76,7 +76,7 @@ function prepare(spline) {
   for (let c = 0; c < G * G; c++) start[c + 1] += start[c]
   const list = new Int32Array(start[G * G]), fill = start.slice(0, G * G)
   each((c, i) => { list[fill[c]++] = i })
-  return {P, C, A, BOX, LO, HI, extent: E, G, gx, gy, start, list, hosts, holes: Float64Array.from(holes),
+  return {P, C, A, BOX, LO, HI, entries: Int32Array.from(entries), extent: E, G, gx, gy, start, list, hosts, holes: Float64Array.from(holes),
     stamp: new Int32Array(NE), epoch: 0, cand: new Int32Array(64), TLO: new Float64Array(64), THI: new Float64Array(64),
     segS: new Int32Array(1024), segE: new Int32Array(1024), segB: new Int32Array(1024), segN: new Int32Array(1024),
     head: new Int32Array(64), hostHead: new Int32Array(64), rowFirst: new Int32Array(64), order: new Int32Array(64),
@@ -137,6 +137,44 @@ function edgeRun(x0, y0, x1, y1, x2, y2, row, width) {
   rowRun(x0, y0, x1, y1, x2, y2, lineY(row), width)
   if (EDGE.kL >= 0 && RUNX[0] <= EDGE.xl) RUN[0] = Math.min(RUN[0], EDGE.kL)
   if (EDGE.kR >= 0 && RUNX[1] >= EDGE.xr) RUN[1] = Math.max(RUN[1], EDGE.kR + 1)
+}
+
+/**
+ * A bound on how much of the domain has a value of at most v (a finer zoom than
+ * v calls for), for every v: a table over [lo, hi] (the spline's range) of n + 1
+ * levels, area[i] the summed area of the pieces whose hull reaches down to level
+ * lo + i (hi - lo) / n. A piece with a value of at most v has a hull reaching v,
+ * so the sum is an upper bound on the area of {s <= v} (the extent's units
+ * squared): the most pixels any viewport, at any zoom, can have in the bands
+ * from v down. The pieces: each entry's patch cut into quarters (blossoming, as
+ * the tile hulls) until its hull spans at most `spread` (the bound is exact to
+ * that much of the value) or `depth`.
+ */
+export function areaAtMost(spline, n = 1024, spread = 1 / 16, depth = 24) {
+  let S = prepared.get(spline)
+  if (!S) prepared.set(spline, S = prepare(spline))
+  const {P, C, LO, HI, entries} = S
+  let lo = Infinity, hi = -Infinity
+  for (const e of entries) { if (LO[e] < lo) lo = LO[e]; if (HI[e] > hi) hi = HI[e] }
+  const area = new Float64Array(n + 1), dx = (hi - lo) / n
+  if (!(dx > 0)) return {lo: 0, hi: 0, area: new Float64Array(1)}
+  const bin = v => Math.min(n, Math.max(0, Math.ceil((v - lo) / dx)))
+  const stack = []
+  for (const e of entries) {
+    const q = 6 * e, a = Math.abs((P[q + 2] - P[q]) * (P[q + 5] - P[q + 1]) - (P[q + 4] - P[q]) * (P[q + 3] - P[q + 1])) / 2
+    stack.push([1, 0, 0, 0, 1, 0, 0, 0, 1, 0])
+    while (stack.length) {
+      const T = stack.pop(), d = T[9]
+      restrict(C, 10 * e, T, 0, 3, 6)
+      let l = Infinity, h = -Infinity
+      for (let k = 0; k < 10; k++) { const v = SUB[k]; if (v < l) l = v; if (v > h) h = v }
+      if (h - l <= spread || d >= depth) { area[bin(l)] += a / 4 ** d; continue }
+      const m = (i, j) => [(T[i] + T[j]) / 2, (T[i + 1] + T[j + 1]) / 2, (T[i + 2] + T[j + 2]) / 2], ab = m(0, 3), bc = m(3, 6), ca = m(6, 0), c = d + 1
+      stack.push([...T.slice(0, 3), ...ab, ...ca, c], [...ab, ...T.slice(3, 6), ...bc, c], [...ca, ...bc, ...T.slice(6, 9), c], [...ab, ...bc, ...ca, c])
+    }
+  }
+  for (let i = 1; i <= n; i++) area[i] += area[i - 1]
+  return {lo, hi, area}
 }
 
 /** How many entries (leaf triangles or pieces of clipped ones) meet the tile `extent`: what planning its mask costs
