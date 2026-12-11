@@ -1,6 +1,6 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
-import {NOT_NEEDED} from './tile-demand.js?v=layer-demand-v1'
+import {NOT_NEEDED} from './tile-demand.js?v=layer-demand-v2'
 import {reprojectTile} from '../layers/reprojection-budget.js?v=responsive-v7'
 import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=warp-queue-v4'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'

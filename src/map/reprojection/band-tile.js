@@ -1,6 +1,6 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
-import {tileDemand,inView} from './tile-demand.js?v=layer-demand-v1'
+import {tileDemand,layerDemand,demandViewId,IN_VIEW} from './tile-demand.js?v=layer-demand-v2'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
@@ -96,16 +96,14 @@ export class BandTile extends Tile{
   }
   return layers
  }
- // The part of the tile a layer is for, in target coordinates (the whole tile for the base).
- partOf(layer){
-  const box=layer.box;if(!box)return this.extent
-  const [left,,,top]=this.extent,res=this.resolution
-  return layer.part??=[left+box.x*res,top-(box.y+box.height)*res,left+(box.x+box.width)*res,top-box.y*res]
+ /** How soon a layer is needed: by its own pixels in the view (tile-demand.js; the base layer draws the whole tile). */
+ layerDemand(layer){
+  const id=demandViewId();if(layer.demandOf?.id===id)return layer.demandOf.value
+  const value=layerDemand(this.extent,this.resolution,layer===this.layers[0]?null:layer.spans)
+  layer.demandOf={id,value};return value
  }
- /** How soon a layer is needed (tile-demand.js). */
- layerDemand(layer){return tileDemand(this.extent,undefined,this.partOf(layer))}
  // Whether the tile waits for the layer: the base, and those with pixels in the view.
- wanted(layer,index){return index===0||inView(this.partOf(layer))}
+ wanted(layer,index){return index===0||this.layerDemand(layer)<IN_VIEW}
  // Whether a target triangle touches the layer's pixels (box test, with a
  // margin so the warp covers the mask edge).
  keep(layer){
