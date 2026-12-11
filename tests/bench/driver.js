@@ -143,7 +143,14 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const wrapSource=(source,label)=>{if(!source||source.__probed)return;source.__probed=true;time(source,'getTile','getTile','getTileMs');time(source,'reprojectedTile','reprojBuilt','reprojBuildMs')
   // Which source zoom each reprojection uses, by target level (band zoom asked, zoom used).
   const built=source.reprojectedTile;if(built)source.reprojectedTile=function(z,x,y,r,proj,opts={}){const tile=built.apply(this,arguments);const k=`${label} L${z} ${opts.zoom??'-'}→${tile?.sourceZ_??'?'}${P.phase&&!P.phase.end?' gesture':''}`;P.c.reprojZ[k]=(P.c.reprojZ[k]||0)+1;return tile}}
- const wrapAll=()=>{for(const layer of map.getAllLayers())wrapSource(layer.getSource?.(),layer.get('storageLabel')??'?')}
+ // Each layer's render() inside a frame, and its renderer's prepareFrame (tiles chosen, requested) and renderFrame (drawn).
+ const layerMs={};const addLayer=(k,d)=>{layerMs[k]=(layerMs[k]||0)+d}
+ const timeLayer=(layer,index)=>{
+  if(layer.__timed)return;layer.__timed=true
+  const label=(layer.get('storageLabel')??layer.constructor.name)+'#'+index,render=layer.render
+  layer.render=function(...a){const t=performance.now();try{return render.apply(this,a)}finally{addLayer(label,performance.now()-t);const r=this.getRenderer?.();if(r&&!r.__timed){r.__timed=true;for(const m of['prepareFrame','renderFrame']){const f=r[m];if(f)r[m]=function(...b){const s=performance.now();try{return f.apply(this,b)}finally{addLayer(label+'.'+m.replace('Frame',''),performance.now()-s)}}}}}}
+ }
+ const wrapAll=()=>{map.getAllLayers().forEach((layer,i)=>{timeLayer(layer,i);wrapSource(layer.getSource?.(),layer.get('storageLabel')??'?')})}
  wrapAll();setInterval(wrapAll,500)
  time(manager.planner,'plan','plans','planMs')
  const renderFrame=map.renderFrame_
@@ -153,12 +160,14 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   CanvasRenderingContext2D.prototype.drawImage=function(image,...a){const t=performance.now();try{return draw.call(this,image,...a)}finally{const d=performance.now()-t,k=image instanceof ImageBitmap?'Bitmap':image instanceof HTMLCanvasElement||image instanceof OffscreenCanvas?'Canvas':'Img';P.c['draw'+k+'Ms']=(P.c['draw'+k+'Ms']||0)+d;P.c['draw'+k]=(P.c['draw'+k]||0)+1}}}
  const FRAME_KEYS=['compositeMs','reprojBuildMs','triangulationMs','getTileMs','reprojectMs','refreshMs','planMs','drawBitmapMs','drawCanvasMs','drawImgMs','drawBitmap','drawCanvas','drawImg']
  map.renderFrame_=function(...a){
+  for(const k in layerMs)delete layerMs[k]
   const t=performance.now(),c=P.c,before=FRAME_KEYS.map(k=>c[k]||0),w=warpModule.warpStats?.ms,w0=w?w.prepare+w.upload+w.draw+w.copy:0
   try{return renderFrame.apply(this,a)}finally{
    const d=performance.now()-t;c.frames++;c.frameMs+=d;c.maxFrameMs=Math.max(c.maxFrameMs,d)
    if(d>=20){
     const row={ms:Math.round(d),warp:Math.round((w?w.prepare+w.upload+w.draw+w.copy:0)-w0)}
     FRAME_KEYS.forEach((k,i)=>{const v=(c[k]||0)-before[i];if(v)row[k.replace(/Ms$/,'')]=k.endsWith('Ms')?Math.round(v):v})
+    for(const k in layerMs)if(layerMs[k]>=3)row[k]=Math.round(layerMs[k])
     c.worstFrames??=[];c.worstFrames.push(row);c.worstFrames.sort((x,y)=>y.ms-x.ms);if(c.worstFrames.length>8)c.worstFrames.length=8
    }
   }
@@ -167,7 +176,15 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  // Heartbeat: lateness of a 20 ms timer beyond 50 ms is a main-thread stall.
  let expected=performance.now()+20
  setInterval(()=>{const now=performance.now(),late=now-expected;if(late>50)P.stalls.push([expected,late]);expected=now+20},20)
- const loop=now=>{P.raf.push(now);if(P.raf.length>20000)P.raf.splice(0,10000);requestAnimationFrame(loop)};requestAnimationFrame(loop)
+ // A frame interval over 30 ms is kept with what ran in it: the map's render, the warp's work (its
+ // counters), and the rest (tasks that are neither: tile loading, decoding, OL's other work, the browser).
+ let prevNow=0,prevFrame=0,prevWarp=0
+ const warpTotal=()=>{const w=warpModule.warpStats?.ms;return w?w.prepare+w.upload+w.draw+w.copy+(w.post||0):0}
+ const loop=now=>{
+  const frame=P.c.frameMs,warp=warpTotal()
+  if(prevNow&&now-prevNow>30&&P.phase){P.c.slowIntervals??=[];P.c.slowIntervals.push({gap:Math.round(now-prevNow),render:Math.max(0,Math.round(frame-prevFrame)),warp:Math.max(0,Math.round(warp-prevWarp))});if(P.c.slowIntervals.length>40)P.c.slowIntervals.shift()}
+  prevNow=now;prevFrame=frame;prevWarp=warp
+  P.raf.push(now);if(P.raf.length>20000)P.raf.splice(0,10000);requestAnimationFrame(loop)};requestAnimationFrame(loop)
  map.on('rendercomplete',()=>P.renderComplete.push(performance.now()))
  // Coverage from the layer canvases scaled down to 32 px wide.
  // The layer canvases as shown: OpenLayers places each with a CSS transform
@@ -226,7 +243,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    framesGesture:{...stats(gesture),dropped:dropped(gesture)},framesAfter:{...stats(after),dropped:dropped(after)},stalls:sum(stalls),longTasks:P.longTaskApi?sum(long):null,
    work:{tileCheck:{sourceUses:c.sourceUses,offScreen:c.offScreen,offTile:c.offTile,offBand:c.offBand,needed:c.needed,layers:c.layersChecked,layersOffScreen:c.layersOffScreen},reprojZ:c.reprojZ,imagesByZ:c.imagesByZ,bandTilesInGesture:c.bandTilesInGesture,imagesInGesture:c.imagesInGesture,bandByZ:c.bandByZ,bandTiles:c.bandTiles,layersPerTile:c.layers,bandLoad:stats(c.bandLoadMs),composite:c.composite,compositeMs:r1(c.compositeMs),bandRefresh:c.bandRefresh,
     reprojBuilt:c.reprojBuilt,reprojBuildMs:r1(c.reprojBuildMs),triangulations:c.triangulations,triangulationMs:r1(c.triangulationMs),reproject:c.reproject,reprojectMs:r1(c.reprojectMs),refresh:c.refresh,refreshMs:r1(c.refreshMs),
-    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
+    imagesRequested:c.imagesRequested,imagesLoaded:c.imagesLoaded,plans:c.plans,planMs:r1(c.planMs),getTile:c.getTile,getTileMs:r1(c.getTileMs),mapFrames:c.frames,mapFrameMs:r1(c.frameMs),maxMapFrameMs:r1(c.maxFrameMs),worstFrames:c.worstFrames,slowIntervals:c.slowIntervals,drawMs:{bitmap:r1(c.drawBitmapMs||0),canvas:r1(c.drawCanvasMs||0),img:r1(c.drawImgMs||0),nBitmap:c.drawBitmap||0,nCanvas:c.drawCanvas||0,nImg:c.drawImg||0},
     warpWebGL:(warpModule.warpStats?.webgl??0)-(P.warp0?.webgl??0),warpCanvas:(warpModule.warpStats?.canvas??0)-(P.warp0?.canvas??0),warpFallbacks:Object.fromEntries(Object.entries(warpModule.warpStats?.reasons??{}).map(([k,v])=>[k,v-(P.warp0?.reasons?.[k]??0)]).filter(([,v])=>v)),earlyDraws:progress.early-(P.early0??0),warpUploads:(warpModule.warpStats?.uploads??0)-(P.warp0?.uploads??0),warpReused:(warpModule.warpStats?.reused??0)-(P.warp0?.reused??0),warpMs:Object.fromEntries(Object.entries(warpModule.warpStats?.ms??{}).map(([k,v])=>[k,+(v-(P.warp0?.ms?.[k]??0)).toFixed(1)]))},
    memory:{...canvasCensus(),decodedImages:liveImages(),heapMB:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null}}
  }
