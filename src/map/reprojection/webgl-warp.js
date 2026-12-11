@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v11'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v1'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -196,13 +196,13 @@ function warp(deferred,width,height,pixelRatio,sourceResolution,sourceExtent,tar
  */
 export const CANCELLED=Symbol('cancelled')
 /** Off: warpTileAsync() returns null and tiles warp at once (to compare; the benchmark's switch). */
-export const warpQueue={enabled:true,gpu:true,ring:true}
+export const warpQueue={enabled:true,gpu:true,ring:true,worker:true}
 const queue=[]
 let busy=false
 const FENCE_LIMIT_MS=250
 let fencesWork=true
 export const warpState=()=>({busy,waiting:queue.length})
-warpStats.gpu=0;warpStats.gpuError='';warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
+warpStats.gpu=0;warpStats.gpuError='';warpStats.workerError='';warpStats.gpuWorker=false;warpStats.fenceTimeouts=0;warpStats.queued=0;warpStats.maxQueued=0;warpStats.ms.wait=0
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
  if(!warpQueue.enabled)return null
  startGpu()
@@ -222,7 +222,12 @@ let gpu=null,gpuStarted=false
 function startGpu(){
  if(gpuStarted)return;gpuStarted=true
  if(FORCE_CANVAS||new URL(globalThis.location?.href??'http://localhost/').searchParams.get('gpu')==='0')return
- createGpuWarp(warpStats.ms).then(g=>{gpu=g},error=>{warpStats.gpuError=String(error?.message??error)})
+ const params=new URL(globalThis.location?.href??'http://localhost/').searchParams
+ // In a worker if it can (no WebGPU there: on the main thread).
+ const worker=warpQueue.worker&&params.get('gpuworker')!=='0'
+ const main=()=>createGpuWarp(warpStats.ms)
+ ;(worker?createGpuWorkerWarp(warpStats.ms).catch(error=>{warpStats.workerError=String(error?.message??error);return main()}):main())
+  .then(g=>{gpu=g;warpStats.gpuWorker=!!g.worker},error=>{warpStats.gpuError=String(error?.message??error)})
 }
 function pump(){
  while(!busy&&queue.length){
