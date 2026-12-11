@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('gpu')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('gpu')!=='0',ring:params.get('ring')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -132,7 +132,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
  if(refreshModule.RefreshableReprojTile){time(refreshModule.RefreshableReprojTile.prototype,'warp_','reproject','reprojectMs');time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')}
  const warpURL=find(/reprojection\/webgl-warp\.js/),warpModule=warpURL?await load(warpURL):{};globalThis.__warpModule=warpModule
- if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu!==false}
+ if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu!==false;warpModule.warpQueue.ring=cfg.ring!==false}
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
   if(this.state===TileState.IDLE||this.state===TileState.ERROR){P.c.imagesRequested++;{const src=String(this.src_??''),name=src.match(/^([a-z-]+:(?:\/\/)?[a-z]*)/i)?.[1]??'?',k=name.replace(/[:/]+$/,'')+' z'+this.tileCoord?.[0];P.c.imagesByZ[k]=(P.c.imagesByZ[k]||0)+1}if(P.phase&&!P.phase.end)P.c.imagesInGesture++;const done=()=>{if(this.state===TileState.LOADED){P.c.imagesLoaded++;live.add(new WeakRef(this))}if(this.state!==TileState.LOADING)this.removeEventListener('change',done)};this.addEventListener('change',done)}
@@ -376,6 +376,7 @@ function createPanel(){
    progBox.onchange=()=>{cfg.progressive=progBox.checked};prog.append(progBox,' Progressive tiles');const progRow=document.createElement('div');progRow.style.margin='4px 0 0';progRow.append(prog);el.append(progRow)
    const queue=document.createElement('label'),queueBox=document.createElement('input');queueBox.type='checkbox';queueBox.id='bench-warp-queue';queueBox.checked=cfg.warpQueue!==false;queueBox.onchange=()=>{cfg.warpQueue=queueBox.checked};queue.append(queueBox,' Warp queue (off: the warp waits for the GPU)');const queueRow=document.createElement('div');queueRow.style.margin='4px 0 0';queueRow.append(queue);el.append(queueRow)
    const gpuLabel=document.createElement('label'),gpuBox=document.createElement('input');gpuBox.type='checkbox';gpuBox.id='bench-gpu';gpuBox.checked=cfg.gpu!==false;gpuBox.onchange=()=>{cfg.gpu=gpuBox.checked};gpuLabel.append(gpuBox,' WebGPU warp (off: WebGL)');const gpuRow=document.createElement('div');gpuRow.style.margin='4px 0 0';gpuRow.append(gpuLabel);el.append(gpuRow)
+   const ringLabel=document.createElement('label'),ringBox=document.createElement('input');ringBox.type='checkbox';ringBox.id='bench-ring';ringBox.checked=cfg.ring!==false;ringBox.onchange=()=>{cfg.ring=ringBox.checked};ringLabel.append(ringBox,' WebGPU ring of canvases (off: read back)');const ringRow=document.createElement('div');ringRow.style.margin='4px 0 0';ringRow.append(ringLabel);el.append(ringRow)
    el.append(button('Run',()=>begin(cfg)),button('Quick (Norway, 1 run)',()=>begin({...cfg,places:['norway'],runs:1})))
    if(last)el.append(button('Show last results',()=>this.done({meta:last.meta,results:last.results},null)))
   },

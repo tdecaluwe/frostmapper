@@ -155,8 +155,9 @@ export class BandTile extends Tile{
   if(adopt&&!this.canvas&&base?.takeImage&&base.getState()===TileState.LOADED){
    const image=base.getImage()
    // A single layer drawn by the WebGL warp (an ImageBitmap): it is the tile.
-   if(image&&!image.getContext&&this.layers.length===1&&image.width===width&&image.height===height){this.canvas=base.takeImage();return}
-   if(image?.getContext&&image.width===width&&image.height===height){
+   if(image&&!image.getContext&&!image.gpu&&this.layers.length===1&&image.width===width&&image.height===height){this.canvas=base.takeImage();return}
+   // (A ring canvas of the WebGPU warp is not adopted: it cannot be drawn on, and its slot is freed with the layers.)
+   if(image?.getContext&&!image.gpu&&image.width===width&&image.height===height){
     // OpenLayers leaves its reprojection context scaled by the pixel ratio
     // and blending additively ('lighter'): reset before drawing on it.
     this.canvas=base.takeImage();const ctx=this.canvas.getContext('2d')

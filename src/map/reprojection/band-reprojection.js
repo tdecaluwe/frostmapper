@@ -4,7 +4,7 @@ import {equivalent} from 'ol/proj.js'
 import {BandPlanner} from './band-planner.js?v=band-worker-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-worker-v1'
-import {BandTile} from './band-tile.js?v=band-worker-v1'
+import {BandTile} from './band-tile.js?v=warp-ring-v1'
 import {toSize} from 'ol/size.js'
 
 // Band reprojection: each reprojected target tile is assembled band by

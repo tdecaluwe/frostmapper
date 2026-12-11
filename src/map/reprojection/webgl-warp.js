@@ -196,7 +196,7 @@ function warp(deferred,width,height,pixelRatio,sourceResolution,sourceExtent,tar
  */
 export const CANCELLED=Symbol('cancelled')
 /** Off: warpTileAsync() returns null and tiles warp at once (to compare; the benchmark's switch). */
-export const warpQueue={enabled:true,gpu:true}
+export const warpQueue={enabled:true,gpu:true,ring:true}
 const queue=[]
 let busy=false
 const FENCE_LIMIT_MS=250
@@ -230,7 +230,7 @@ function pump(){
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
   if(gpu&&warpQueue.gpu){
-   busy=true;const since=performance.now(),g=gpu
+   busy=true;const since=performance.now(),g=gpu;g.useRing=warpQueue.ring
    g.warp(...entry.args).then(bitmap=>{
     busy=false;warpStats.ms.wait+=performance.now()-since;reason=g.reason
     if(bitmap)warpStats.gpu++

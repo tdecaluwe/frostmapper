@@ -15,7 +15,7 @@
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
 
-const TEXTURE_BUDGET=64*1024*1024,SLOT=256,MAX_IMAGES=64
+const TEXTURE_BUDGET=64*1024*1024,SLOT=256,MAX_IMAGES=64,RING=20
 const SHADER=`
 struct U{size:vec2f,rect:vec4f,clip:vec4f,inner:vec4f}
 @group(0)@binding(0) var<uniform> u:U;
@@ -30,6 +30,12 @@ struct V{@builtin(position) p:vec4f,@location(0) t:vec2f}
  if(any(local<vec2f(0.0))||any(local>=vec2f(1.0))||any(v.t<u.clip.xy)||any(v.t>u.clip.zw)){discard;}
  let c=textureSampleLevel(tex,samp,u.inner.xy+local*u.inner.zw,0.0);
  return vec4f(c.rgb/max(c.a,0.0001),c.a);
+}
+// For a canvas (premultiplied alpha): the sampled colour as it is.
+@fragment fn fsRing(v:V)->@location(0) vec4f{
+ let local=(v.t-u.rect.xy)/(u.rect.zw-u.rect.xy);
+ if(any(local<vec2f(0.0))||any(local>=vec2f(1.0))||any(v.t<u.clip.xy)||any(v.t>u.clip.zw)){discard;}
+ return textureSampleLevel(tex,samp,u.inner.xy+local*u.inner.zw,0.0);
 }`
 
 export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
@@ -39,7 +45,7 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  if(!adapter)throw new Error('no adapter')
  const device=await adapter.requestDevice()
  const format='rgba8unorm'
- const gpu={reason:'',error:null,warp,forget}
+ const gpu={reason:'',error:null,useRing:true,warp,forget}
  let dead=false
  device.lost.then(info=>{dead=true;gpu.error='lost: '+info.message})
  device.addEventListener?.('uncapturederror',event=>{gpu.error=String(event.error?.message??event.error).slice(0,300)})
@@ -50,11 +56,13 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
   {binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform',hasDynamicOffset:true}},
   {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'float'}},
   {binding:2,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering'}}]})
- const pipeline=await device.createRenderPipelineAsync({
+ const makePipeline=entryPoint=>device.createRenderPipelineAsync({
   layout:device.createPipelineLayout({bindGroupLayouts:[layout]}),
   vertex:{module,entryPoint:'vs',buffers:[{arrayStride:16,attributes:[{shaderLocation:0,offset:0,format:'float32x2'},{shaderLocation:1,offset:8,format:'float32x2'}]}]},
-  fragment:{module,entryPoint:'fs',targets:[{format}]},
+  fragment:{module,entryPoint,targets:[{format}]},
   primitive:{topology:'triangle-list'}})
+ const [pipeline,ringPipeline]=await Promise.all([makePipeline('fs'),makePipeline('fsRing')])
+
  const samplers={true:device.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'clamp-to-edge',addressModeV:'clamp-to-edge'}),
   false:device.createSampler({magFilter:'nearest',minFilter:'nearest',addressModeU:'clamp-to-edge',addressModeV:'clamp-to-edge'})}
  const uniforms=device.createBuffer({size:SLOT*MAX_IMAGES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
@@ -70,6 +78,20 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  const toBitmap=(buffer,w,h)=>worker
   ?new Promise((resolve,reject)=>{const id=++nextId;waiting.set(id,{resolve,reject});worker.postMessage({id,pixels:buffer,w,h},[buffer])})
   :createImageBitmap(new ImageData(new Uint8ClampedArray(buffer),w,h),{premultiplyAlpha:'premultiply'})
+ // A ring of canvases: a tile drawn into one stays there as the tile's image (no readback; drawImage
+ // reads it on the GPU) until its close() frees the slot. A full ring falls back to the readback.
+ const ring=[]
+ function takeSlot(){
+  let slot=ring.find(slot=>!slot.busy)
+  if(!slot){
+   if(ring.length>=RING)return null
+   const canvas=new OffscreenCanvas(1,1),context=canvas.getContext('webgpu')
+   if(!context)return null
+   context.configure({device,format,alphaMode:'premultiplied'})
+   slot={canvas,context,busy:false};canvas.gpu=true;canvas.close=()=>{slot.busy=false};ring.push(slot)
+  }
+  slot.busy=true;return slot
+ }
  let target=null,readback=null // the tile's texture and its mappable copy, reused while the size stays
 
  const version=image=>image.currentSrc||image.src||''
@@ -120,24 +142,33 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
    slots.set([gutter/image.width,gutter/image.height,1-2*gutter/image.width,1-2*gutter/image.height],o+12)
   })
   device.queue.writeBuffer(uniforms,0,slots)
+  const slot=gpu.useRing?takeSlot():null
+  ms.ring??=0;ms.ringFull??=0;if(slot)ms.ring++;else if(gpu.useRing)ms.ringFull++
   const row=Math.ceil(w*4/256)*256
-  if(!target||target.width!==w||target.height!==h){target?.destroy();target=device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC})}
-  if(!readback||readback.size<row*h){readback?.destroy();readback=device.createBuffer({size:row*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST})}
+  if(!slot&&(!target||target.width!==w||target.height!==h)){target?.destroy();target=device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC})}
+  if(!slot&&(!readback||readback.size<row*h)){readback?.destroy();readback=device.createBuffer({size:row*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST})}
   device.pushErrorScope('validation')
   const encoder=device.createCommandEncoder()
-  const pass=encoder.beginRenderPass({colorAttachments:[{view:target.createView(),clearValue:{r:0,g:0,b:0,a:0},loadOp:'clear',storeOp:'store'}]})
-  pass.setPipeline(pipeline);pass.setVertexBuffer(0,vertices)
+  if(slot){slot.canvas.width=w;slot.canvas.height=h}
+  const pass=encoder.beginRenderPass({colorAttachments:[{view:slot?slot.context.getCurrentTexture().createView():target.createView(),clearValue:{r:0,g:0,b:0,a:0},loadOp:'clear',storeOp:'store'}]})
+  pass.setPipeline(slot?ringPipeline:pipeline);pass.setVertexBuffer(0,vertices)
   entries.forEach((entry,n)=>{
    const group=device.createBindGroup({layout,entries:[{binding:0,resource:{buffer:uniforms,size:64}},{binding:1,resource:entry.view},{binding:2,resource:samplers[smooth]}]})
    pass.setBindGroup(0,group,[n*SLOT]);pass.draw(triangles.length*3)
   })
-  pass.end();encoder.copyTextureToBuffer({texture:target},{buffer:readback,bytesPerRow:row},[w,h]);device.queue.submit([encoder.finish()])
+  pass.end();if(!slot)encoder.copyTextureToBuffer({texture:target},{buffer:readback,bytesPerRow:row},[w,h]);device.queue.submit([encoder.finish()])
   // Least recently used textures out (not those this tile draws).
   const keep=new Set(images.map(({image})=>image))
   for(const image of textures.keys()){if(textureBytes<=TEXTURE_BUDGET)break;if(!keep.has(image))drop(image)}
   lap('draw')
   const invalid=await device.popErrorScope()
-  if(invalid)throw new Error('draw: '+invalid.message)
+  if(invalid){slot?.canvas.close();throw new Error('draw: '+invalid.message)}
+  if(slot){
+   // Done on the GPU before the tile is called loaded, so drawing it later does not wait.
+   await device.queue.onSubmittedWorkDone()
+   if(dead){slot.canvas.close();throw new Error(gpu.error||'device lost')}
+   return slot.canvas
+  }
   await readback.mapAsync(GPUMapMode.READ)
   if(dead)throw new Error(gpu.error||'device lost')
   t=performance.now()

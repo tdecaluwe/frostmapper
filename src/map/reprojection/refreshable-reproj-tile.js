@@ -5,7 +5,8 @@ import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v7'
 import {CANCELLED,forgetImage,warpTile,warpTileAsync} from './webgl-warp.js?v=warp-queue-v11'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
-const recycle=image=>{if(!image)return;if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}else image.close?.()}
+// A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.
+const recycle=image=>{if(!image)return;if(image.close)image.close();else if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}}
 
 // OpenLayers' canvas warp, with the browser's better resampling filter
 // ('high' instead of bilinear 'low'): OpenLayers creates its canvases
@@ -64,7 +65,7 @@ export function RefreshableReprojection(Base){
     // the main thread's) while the tile stays LOADING; a refresh warps at once.
     const queued=this.state===TileState.LOADING?warpTileAsync(args,{demand:()=>this.demand(),cancelled:()=>this.released_}):null
     if(queued)return queued.then(result=>{
-     if(this.released_){if(result&&result!==CANCELLED&&!result.getContext)result.close();return}
+     if(this.released_){if(result&&result!==CANCELLED)result.close?.();return}
      if(result===CANCELLED)return
      this.canvas_=result??canvasWarp(args);this.state=TileState.LOADED;this.changed()
     })
@@ -111,7 +112,7 @@ export function RefreshableReprojection(Base){
    for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.(this)}
    this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[]
    // OpenLayers pools the canvas; a bitmap is closed here.
-   if(this.canvas_&&!this.canvas_.getContext){this.canvas_.close();this.canvas_=null}
+   if(this.canvas_?.close){this.canvas_.close();this.canvas_=null}
    super.release();this.publishedImage=null
   }
  }
