@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v10'
+import {createGpuWarp} from './webgpu-warp.js?v=warp-queue-v11'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on

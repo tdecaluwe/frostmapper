@@ -60,6 +60,16 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  const uniforms=device.createBuffer({size:SLOT*MAX_IMAGES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
  let vertices=device.createBuffer({size:1<<16,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
  const textures=new Map();let textureBytes=0
+ // Bitmaps are made in a worker (the main thread only copies the mapped pixels out); without one, here.
+ let worker=null,nextId=0;const waiting=new Map()
+ try{
+  worker=new Worker(new URL('./bitmap-worker.js?v=warp-queue-v11',import.meta.url),{type:'module'})
+  worker.onmessage=({data})=>{const w=waiting.get(data.id);waiting.delete(data.id);if(data.error)w?.reject(new Error(data.error));else w?.resolve(data.bitmap)}
+  worker.onerror=()=>{for(const w of waiting.values())w.reject(new Error('bitmap worker failed'));waiting.clear();worker=null}
+ }catch{worker=null}
+ const toBitmap=(buffer,w,h)=>worker
+  ?new Promise((resolve,reject)=>{const id=++nextId;waiting.set(id,{resolve,reject});worker.postMessage({id,pixels:buffer,w,h},[buffer])})
+  :createImageBitmap(new ImageData(new Uint8ClampedArray(buffer),w,h),{premultiplyAlpha:'premultiply'})
  let target=null,readback=null // the tile's texture and its mappable copy, reused while the size stays
 
  const version=image=>image.currentSrc||image.src||''
@@ -131,15 +141,14 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
   await readback.mapAsync(GPUMapMode.READ)
   if(dead)throw new Error(gpu.error||'device lost')
   t=performance.now()
-  // The mapped memory itself is the ImageData's data when a row has no padding (no copy of ours);
-  // createImageBitmap() takes its own snapshot at the call, so the buffer is unmapped after it.
+  // One copy of the mapped pixels (the buffer cannot be transferred), without row padding.
   const mapped=new Uint8Array(readback.getMappedRange(0,row*h))
-  let pixels
-  if(row===w*4)pixels=new Uint8ClampedArray(mapped.buffer,mapped.byteOffset,w*h*4)
-  else{pixels=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)pixels.set(mapped.subarray(y*row,y*row+w*4),y*w*4)}
-  lap('copy');ms.bitmap??=0
-  const pending=createImageBitmap(new ImageData(pixels,w,h),{premultiplyAlpha:'premultiply'});lap('bitmap')
+  let buffer
+  if(row===w*4)buffer=mapped.slice().buffer
+  else{const pixels=new Uint8Array(w*h*4);for(let y=0;y<h;y++)pixels.set(mapped.subarray(y*row,y*row+w*4),y*w*4);buffer=pixels.buffer}
   readback.unmap()
+  lap('copy');ms.bitmap??=0
+  const pending=toBitmap(buffer,w,h);lap('bitmap')
   return pending
  }
  return gpu
