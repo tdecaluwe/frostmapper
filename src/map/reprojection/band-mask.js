@@ -79,8 +79,8 @@ function prepare(spline) {
   return {P, C, A, BOX, LO, HI, extent: E, G, gx, gy, start, list, hosts, holes: Float64Array.from(holes),
     stamp: new Int32Array(NE), epoch: 0, cand: new Int32Array(64), TLO: new Float64Array(64), THI: new Float64Array(64),
     segS: new Int32Array(1024), segE: new Int32Array(1024), segB: new Int32Array(1024), segN: new Int32Array(1024),
-    head: new Int32Array(64), hostHead: new Int32Array(64), rowFirst: new Int32Array(64), order: new Int32Array(64),
-    slot: new Int32Array(64), slotRow: new Int32Array(64), slotEpoch: 0, gapX: new Int32Array(64), gapB: new Int32Array(64), out: new Int32Array(4 * 512)}
+    hostHead: new Int32Array(64), rowFirst: new Int32Array(64), near: new Int32Array(64), segR: new Int32Array(1024),
+    ord: new Int32Array(64), tmp: new Int32Array(64), cnt: new Int32Array(64), rowOff: new Int32Array(64), gapX: new Int32Array(64), gapB: new Int32Array(64), out: new Int32Array(4 * 512)}
 }
 
 // Entries whose box meets the extent (each once), in S.cand[0..count).
@@ -184,14 +184,14 @@ export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
     return out
   }
   extentEdges(S.extent, left, top, sx, sy, width, height)
-  if (S.head.length < height) { S.head = new Int32Array(height); S.hostHead = new Int32Array(height); S.rowFirst = new Int32Array(height) }
-  const head = S.head, hostHead = S.hostHead; head.fill(-1, 0, height)
-  // Runs per row: linked lists (head, segN) of [segS, segE) with band segB.
+  if (S.hostHead.length < height) { S.hostHead = new Int32Array(height); S.rowFirst = new Int32Array(height); S.rowOff = new Int32Array(height + 1) }
+  const hostHead = S.hostHead
+  // Runs [segS, segE) with band segB on row segR, sorted per row below.
   let nseg = 0
-  const grow = () => { for (const k of ['segS', 'segE', 'segB', 'segN']) { const g = new Int32Array(2 * nseg); g.set(S[k]); S[k] = g } }
+  const grow = () => { for (const k of ['segS', 'segE', 'segB', 'segN', 'segR']) { const g = new Int32Array(2 * nseg); g.set(S[k]); S[k] = g } }
   const push = (row, k0, k1, band) => {
     if (nseg === S.segS.length) grow()
-    S.segS[nseg] = k0; S.segE[nseg] = k1; S.segB[nseg] = band; S.segN[nseg] = head[row]; head[row] = nseg++
+    S.segS[nseg] = k0; S.segE[nseg] = k1; S.segB[nseg] = band; S.segR[nseg++] = row
   }
   let fbq = NONE
   const pushFloor = (row, k0, k1, band) => push(row, k0, k1, band < fbq ? fbq : band)
@@ -290,6 +290,7 @@ export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
   // Slivers: per clipped leaf meeting the tile and per row, the leaf's run (a second per-row list, band = host
   // index); the pixels of it no piece covers are evaluated in the row pass below.
   hostHead.fill(-1, 0, height)
+  const nRuns = nseg
   const hosts = S.hosts, hostFloors = new Map()
   const hostFloor = h => { let b = hostFloors.get(h); if (b === undefined) { const p = hosts[h].P, f = levelAt((p[0] + p[2] + p[4]) / 3, (p[1] + p[3] + p[5]) / 3); b = Number.isFinite(f) ? Math.floor(f * steps) : NONE; hostFloors.set(h, b) } return b }
   for (let h = 0; h < hosts.length; h++) {
@@ -319,29 +320,26 @@ export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
       for (let k = h0; k < h1; k++) gapPixel(k, Math.max(sliverBand(S, hosts[segB[s]].e, left + (k + .5) / sx, top - lineY(row) / sy, steps), hostFloor(segB[s])))
     }
   }
-  let order = S.order
-  const rowFirst = S.rowFirst
+  const rowFirst = S.rowFirst, rowOff = S.rowOff
+  // The entries' runs by (row, start): counting sorts by start pixel then by row, each stable; equal starts keep the
+  // reverse of push order.
+  if (S.ord.length < nRuns) { S.ord = new Int32Array(2 * nRuns); S.tmp = new Int32Array(2 * nRuns) }
+  if (S.cnt.length < Math.max(width, height) + 1) S.cnt = new Int32Array(Math.max(width, height) + 1)
+  const ord = S.ord, tmp = S.tmp, cnt = S.cnt, segR = S.segR
+  cnt.fill(0, 0, width + 1)
+  for (let s = 0; s < nRuns; s++) cnt[segS[s] + 1]++
+  for (let x = 0; x < width; x++) cnt[x + 1] += cnt[x]
+  for (let s = nRuns - 1; s >= 0; s--) tmp[cnt[segS[s]]++] = s
+  cnt.fill(0, 0, height + 1)
+  for (let s = 0; s < nRuns; s++) cnt[segR[s] + 1]++
+  for (let r = 0; r < height; r++) cnt[r + 1] += cnt[r]
+  for (let r = 0; r <= height; r++) rowOff[r] = cnt[r]
+  for (let a = 0; a < nRuns; a++) { const s = tmp[a]; ord[cnt[segR[s]]++] = s }
   for (let row = 0; row < height; row++) {
-    let k = 0
-    for (let s = head[row]; s >= 0; s = segN[s]) { if (k === order.length) { const g = new Int32Array(2 * k); g.set(order); order = S.order = g } order[k++] = s }
-    if (k * k <= width) { // insertion sort by start
-      for (let a = 1; a < k; a++) { const v = order[a], key = segS[v]; let b = a - 1; while (b >= 0 && segS[order[b]] > key) { order[b + 1] = order[b]; b-- } order[b + 1] = v }
-    } else { // chains per start pixel, read back in x order (O(k + width))
-      if (S.slot.length < width) { S.slot = new Int32Array(width); S.slotRow = new Int32Array(width) }
-      const slot = S.slot, stamp = S.slotRow, ep = ++S.slotEpoch
-      for (let a = k - 1; a >= 0; a--) { const v = order[a], x0 = segS[v]; segN[v] = stamp[x0] === ep ? slot[x0] : -1; stamp[x0] = ep; slot[x0] = v }
-      // runs tile the row: jump from a start to the run's end (an overlap from rounding at a shared edge starts one
-      // pixel before it; a gap is walked pixel by pixel)
-      let a = 0, x0 = 0
-      while (a < k && x0 < width) {
-        if (x0 > 0 && stamp[x0 - 1] === ep) x0--
-        if (stamp[x0] === ep) { stamp[x0] = 0; let e = x0 + 1; for (let v = slot[x0]; v >= 0; v = segN[v]) { order[a++] = v; if (segE[v] > e) e = segE[v] } x0 = e } else x0++
-      }
-      k = a
-    }
+    const base = rowOff[row], k = rowOff[row + 1] - base
     ng = 0
     if (hostHead[row] >= 0) {
-      let x = 0; for (let a = 0; a < k; a++) { const s = order[a]; if (segS[s] > x) gap(row, x, segS[s]); x = Math.max(x, segE[s]) } if (x < width) gap(row, x, width)
+      let x = 0; for (let a = 0; a < k; a++) { const s = ord[base + a]; if (segS[s] > x) gap(row, x, segS[s]); x = Math.max(x, segE[s]) } if (x < width) gap(row, x, width)
       // by x (several clipped leaves on a row)
       for (let a = 1; a < ng; a++) { const gx = gapX[a], gb = gapB[a]; let b = a - 1; while (b >= 0 && gapX[b] > gx) { gapX[b + 1] = gapX[b]; gapB[b + 1] = gapB[b]; b-- } gapX[b + 1] = gx; gapB[b + 1] = gb }
     }
@@ -356,8 +354,8 @@ export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
       emit(s0, row, s1 - s0, band); x = s1
     }
     while (a < k || g < ng) {
-      if (g < ng && (a >= k || gapX[g] < segS[order[a]])) { put(gapX[g], gapX[g] + 1, gapB[g]); g++ }
-      else { const s = order[a++]; put(segS[s], segE[s], segB[s]) }
+      if (g < ng && (a >= k || gapX[g] < segS[ord[base + a]])) { put(gapX[g], gapX[g] + 1, gapB[g]); g++ }
+      else { const s = ord[base + a++]; put(segS[s], segE[s], segB[s]) }
     }
     if (x < width) emit(x, row, width - x, out[len - 1])
   }
@@ -366,11 +364,17 @@ export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
   for (let row = 0; row < height; row++) if (rowFirst[row] >= 0) { any = true; break }
   if (!any) return null
   let full = len
-  for (let row = 0; row < height; row++) if (rowFirst[row] < 0) {
-    let near = -1
-    for (let d = 1; d < height; d++) { if (row - d >= 0 && rowFirst[row - d] >= 0) { near = row - d; break } if (row + d < height && rowFirst[row + d] >= 0) { near = row + d; break } }
-    if (full + 4 > out.length) { const g = new Int32Array(2 * out.length); g.set(out); out = S.out = g }
-    out[full] = 0; out[full + 1] = row; out[full + 2] = width; out[full + 3] = out[rowFirst[near] + 3]; full += 4
+  { // a row with none: its nearest valued row (the upper one on a tie), by one sweep each way
+    if (S.near.length < height) S.near = new Int32Array(height)
+    const next = S.near; let nx = -1
+    for (let row = height - 1; row >= 0; row--) { if (rowFirst[row] >= 0) nx = row; next[row] = nx }
+    let pv = -1
+    for (let row = 0; row < height; row++) {
+      if (rowFirst[row] >= 0) { pv = row; continue }
+      const nv = next[row], near = pv < 0 ? nv : nv < 0 ? pv : row - pv <= nv - row ? pv : nv
+      if (full + 4 > out.length) { const g = new Int32Array(2 * out.length); g.set(out); out = S.out = g }
+      out[full] = 0; out[full + 1] = row; out[full + 2] = width; out[full + 3] = out[rowFirst[near] + 3]; full += 4
+    }
   }
   return out.slice(0, full)
 }
