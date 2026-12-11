@@ -139,7 +139,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  globalThis.__probe=newProbe()
  globalThis.__warpProbe=(kind,args)=>{
   try{
-   const view=frost.map.getView(),res=view.getResolution(),size=frost.map.getSize(),v=view.calculateExtent(size),t=args[6]
+   const view=map.getView(),res=view.getResolution(),size=map.getSize(),v=view.calculateExtent(size),t=args[6]
    const width=(t[2]-t[0])/res,ix=Math.max(0,Math.min(t[2],v[2])-Math.max(t[0],v[0])),iy=Math.max(0,Math.min(t[3],v[3])-Math.max(t[1],v[1]))
    const visible=ix*iy/res/res,screen=size[0]*size[1],dpr=devicePixelRatio
    const bucket=width<128?'<128':width<256?'128-256':width<512?'256-512':width<1024?'512-1024':'>1024'
