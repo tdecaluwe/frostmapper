@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v8'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v9'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -229,15 +229,19 @@ function startGpu(){
  ;(worker?createGpuWorkerWarp(warpStats.ms).catch(error=>{warpStats.workerError=String(error?.message??error);return main()}):main())
   .then(g=>{gpu=g;warpStats.gpuWorker=!!g.worker},error=>{warpStats.gpuError=String(error?.message??error)})
 }
-// Tiles warped at once (no fence: iOS Safari never signals one) come a slice of the frame at a
-// time: at least one tile, then to the next animation frame once SLICE_MS is spent. All of them in
-// one task made a 100 ms frame of it (a tile's read back is about 3 ms there, in a queue of dozens).
-const SLICE_MS=6
-let slicePending=false
+// Tiles warped at once (no fence: iOS Safari never signals one) get a budget per frame, shared by
+// every call (tiles come in one at a time, as their images load, so a budget per call limits
+// nothing): SLICE_MS of warping in each 16 ms, the rest waits for the next animation frame. All of
+// them in one frame made 100 ms of it (a tile's read back is about 3 ms there).
+const SLICE_MS=6,WINDOW_MS=16
+let windowStart=0,spent=0,tickPending=false
+const later=cb=>typeof requestAnimationFrame==='function'?requestAnimationFrame(cb):setTimeout(cb,16)
+function defer(){if(tickPending)return;tickPending=true;later(()=>{tickPending=false;windowStart=performance.now();spent=0;pump()})}
 function pump(){
- if(slicePending)return
- const start=performance.now()
+ if(tickPending)return
  while(!busy&&queue.length){
+  const onGpu=gpu&&warpQueue.gpu
+  if(!onGpu){const now=performance.now();if(now-windowStart>=WINDOW_MS){windowStart=now;spent=0}if(spent>=SLICE_MS){defer();return}}
   let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
@@ -251,12 +255,8 @@ function pump(){
    return
   }
   reason='';const began=performance.now(),drawn=warp(fencesWork,...entry.args)
-  {const d=performance.now()-began,f=warpStats.frame??={ms:0,n:0,max:0};f.ms+=d;f.n++;f.max=Math.max(f.max,d)} // warpStats.frame: since the benchmark last reset it, once a frame
-  if(!drawn||!drawn.fence){
-   settle(entry,drawn)
-   if(queue.length&&performance.now()-start>SLICE_MS){slicePending=true;(typeof requestAnimationFrame==='function'?requestAnimationFrame:cb=>setTimeout(cb,16))(()=>{slicePending=false;pump()});return}
-   continue
-  }
+  {const d=performance.now()-began;spent+=d;const f=warpStats.frame??={ms:0,n:0,max:0};f.ms+=d;f.n++;f.max=Math.max(f.max,d)} // warpStats.frame: since the benchmark last reset it, once a frame
+  if(!drawn||!drawn.fence){settle(entry,drawn);continue}
   busy=true;let polls=0
   const poll=()=>{
    const gl=state?.gl
