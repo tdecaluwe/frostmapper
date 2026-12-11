@@ -40,7 +40,7 @@ function readState(){try{return JSON.parse(sessionStorage.getItem(STATE))}catch{
 function writeState(state){sessionStorage.setItem(STATE,JSON.stringify(state))}
 function config(params){
  const list=(k,d)=>(params.get(k)||d).split(',').map(s=>s.trim()).filter(Boolean)
- return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',warpQueue:params.get('queue')!=='0',gpu:params.get('warp')==='gpu',pace:params.get('pace')!=='0',diag:params.get('diag')||'',dpr:Number(params.get('dpr'))||0,record:params.get('record')==='1',tileWorker:params.get('tileworker')!=='0',shots:params.get('shots')==='1'}
+ return {projs:list('projs','grieger,mercator'),places:list('places','norway,singular'),runs:Number(params.get('runs')||1),switch:params.get('switch')!=='0',coverage:params.get('coverage')!=='0',layers:list('layers',''),progressive:params.get('progressive')!=='0',gpu:params.get('warp')==='gpu',pace:params.get('pace')!=='0',diag:params.get('diag')||'',dpr:Number(params.get('dpr'))||0,record:params.get('record')==='1',tileWorker:params.get('tileworker')!=='0',shots:params.get('shots')==='1'}
 }
 function plan(cfg){
  const steps=[]
@@ -154,7 +154,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    c.size??={};c.size[bucket]=(c.size[bucket]||0)+1
   }catch(error){globalThis.__probe.error=String(error?.message??error)}
  }
- if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu===true}
+ if(warpModule.warpQueue){warpModule.warpQueue.gpu=cfg.gpu===true}
  globalThis.__workerTilesOff=cfg.tileWorker===false;globalThis.__warpPaceOff=cfg.pace===false;globalThis.__warpDiag=cfg.diag||undefined
  const live=new Set(),imageLoad=ImageTile.prototype.load
  ImageTile.prototype.load=function(){
@@ -556,7 +556,7 @@ function createPanel(){
    el.append(choice)
    const prog=document.createElement('label'),progBox=document.createElement('input');progBox.type='checkbox';progBox.id='bench-progressive';progBox.checked=cfg.progressive!==false
    progBox.onchange=()=>{cfg.progressive=progBox.checked};prog.append(progBox,' Progressive tiles');const progRow=document.createElement('div');progRow.style.margin='4px 0 0';progRow.append(prog);el.append(progRow)
-   const queue=document.createElement('label'),queueBox=document.createElement('input');queueBox.type='checkbox';queueBox.id='bench-warp-queue';queueBox.checked=cfg.warpQueue!==false;queueBox.onchange=()=>{cfg.warpQueue=queueBox.checked};queue.append(queueBox,' Warp in the worker (off: OpenLayers\' canvas warp on the main thread)');const queueRow=document.createElement('div');queueRow.style.margin='4px 0 0';queueRow.append(queue);el.append(queueRow)
+
    const gpuLabel=document.createElement('label'),gpuBox=document.createElement('input');gpuBox.type='checkbox';gpuBox.id='bench-gpu';gpuBox.checked=cfg.gpu===true;gpuBox.onchange=()=>{cfg.gpu=gpuBox.checked};gpuLabel.append(gpuBox,' WebGPU warp manager (off: WebGL)');const gpuRow=document.createElement('div');gpuRow.style.margin='4px 0 0';gpuRow.append(gpuLabel);el.append(gpuRow)
    {const l=document.createElement('label'),sel=document.createElement('select');for(const o of [0,2,1]){const op=document.createElement('option');op.value=o;op.textContent=o?'pixel ratio '+o:'device pixel ratio';sel.append(op)}sel.value=cfg.dpr||0;sel.onchange=()=>{cfg.dpr=Number(sel.value)};l.append('Render at: ',sel);const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}
    {const l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.id='bench-record';b.checked=cfg.record===true;b.onchange=()=>{cfg.record=b.checked};l.append(b,' Record the source tiles on screen, frame by frame (for the tile viewer)');const r=document.createElement('div');r.style.margin='4px 0 0';r.append(l);el.append(r)}

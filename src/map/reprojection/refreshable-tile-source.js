@@ -13,8 +13,8 @@ import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2
 // blurry on high-density screens). A tile of a coarser grid level than the
 // view is rendered that much finer (up to √2, the largest gap), so drawing it
 // into the view never upscales. The source zoom does not depend on any of
-// this, and the stitch of source images stays at their own resolution
-// (layers/reprojection-budget.js), so only the output canvas grows.
+// this, and source images are warped at their own resolution, so only the
+// output canvas grows.
 export const MAX_REPROJECTION_PIXEL_RATIO=3
 export const REPROJECTION_RATIO_STEPS=4 // pixel ratios are multiples of 1/4
 /** The view resolution of the current frame (set by the map, see app.js). */

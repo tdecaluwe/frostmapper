@@ -3,7 +3,7 @@ import {workerTileLoad} from './worker-tile-load.js?v=warp-worker-v24'
 import {RefreshableTileSource} from './refreshable-tile-source.js?v=warp-queue-v4'
 
 // Tile sources (XYZ, WMTS) shown in any projection. Reprojected tiles are
-// built within the stitch budgets (layers/reprojection-budget.js) and are
+// built within the source budget (layers/reprojection-budget.js) and are
 // refreshable: when a source tile changes after the first reprojection, the
 // target tile is redrawn through the manager's cooperative refresh queue.
 // With a band manager (band-reprojection.js, configureZoomBands) the

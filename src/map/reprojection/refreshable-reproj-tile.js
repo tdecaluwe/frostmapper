@@ -1,21 +1,12 @@
 import ReprojTile from 'ol/reproj/Tile.js'
 import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
-import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
+import {canvasPool} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=layer-demand-v2'
 import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v24'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 // A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.
 const recycle=image=>{if(!image)return;if(image.close)image.close();else if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}}
-
-// OpenLayers' canvas warp, with the browser's better resampling filter
-// ('high' instead of bilinear 'low'): OpenLayers creates its canvases
-// internally, so drawImage is patched during this render only.
-function canvasWarp(args){
- const draw=CanvasRenderingContext2D.prototype.drawImage
- CanvasRenderingContext2D.prototype.drawImage=function(...a){this.imageSmoothingQuality='high';return draw.apply(this,a)}
- try{return renderReprojected(...args)}finally{CanvasRenderingContext2D.prototype.drawImage=draw}
-}
 
 // Whether the closed rectangle [x0,y0,x1,y1] meets the triangle a,b,c
 // (separating axes: the rectangle's sides, then the triangle's edges).
@@ -59,8 +50,8 @@ export function RefreshableReprojection(Base){
   demand(){return this.owner?.demand?.()??tileDemand(this.targetTileGrid_?.getTileCoordExtent(this.wrappedTileCoord_))}
   attachRefreshQueue(queue){this.refreshQueue=queue;this.refreshGeneration=queue.generation}
   // OpenLayers' reproject_ (10.6.1), for the first load and for a refresh (the tile is then LOADED): the
-  // loaded source images warped through the triangulation in the warp worker (warp.js), else with
-  // OpenLayers' canvas warp. Returns whether a new image is staged, or a promise of it: a first load
+  // loaded source images warped through the triangulation in the warp worker (warp.js); a tile the worker
+  // cannot draw is an error. Returns whether a new image is staged, or a promise of it: a first load
   // stays LOADING until the worker answers; a refresh stages the image (the queue publishes it).
   reproject_(){
    const version=this.sourceVersion,refresh=this.state===TileState.LOADED,sources=[]
@@ -84,12 +75,16 @@ export function RefreshableReprojection(Base){
     if(previous&&previous!==this.publishedImage)recycle(previous)
     return image!==this.publishedImage
    }
+   const unwarped=()=>{
+    if(refresh)throw new Error('The warp worker cannot draw this tile')
+    this.state=TileState.ERROR;this.changed();return false
+   }
    const queued=warpTileAsync(args,{demand:()=>this.demand()});this.warpRequest=queued
-   if(!queued)return apply(canvasWarp(args))
+   if(!queued)return unwarped()
    return queued.then(result=>{
     if(this.released_){if(result&&result!==CANCELLED)result.close?.();return false}
     if(result===CANCELLED)return false
-    return apply(result??canvasWarp(args))
+    return result?apply(result):unwarped()
    })
   }
   needsRefresh(){return this.state===TileState.LOADED&&!this.refreshing&&this.sourceVersion!==this.preparedVersion&&this.sourceVersion!==this.failedVersion}

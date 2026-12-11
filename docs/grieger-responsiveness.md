@@ -155,8 +155,8 @@ all triangles kept 60 fps at every count.
   image.
 - **Context:** one WebGL2 context serves every tile.
 
-A tile falls back to the canvas warp without WebGL2, on a lost context, for an
-image larger than a texture and for debug edges; `?warp=canvas` forces it.
+A tile the worker cannot draw (no WebGL2, an image larger than a texture, debug
+edges) is an error tile; after a lost context the worker starts a new core.
 
 The first versions stitched the source images into a 2D canvas, as OpenLayers
 does, and copied the result into a 2D canvas. On the iPhone that cost 7–10 ms

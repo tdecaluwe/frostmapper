@@ -2,13 +2,13 @@
 // double precision (source coordinates are too large for a GPU's floats), hands them over with the
 // source images, and gets the tile back as an ImageBitmap: the GPU, the wait for it and the bitmap
 // all stay off the main thread. The core in the worker draws all triangles in one call per source
-// image, a texture per source image (the same inputs as OpenLayers' canvas warp, ol/reproj.js).
+// image, a texture per source image (the same inputs as OpenLayers' warp, ol/reproj.js).
 //
 // A source image the worker decoded itself (worker-tile-load.js) is already there; any other crosses
 // once, as an ImageBitmap. The queue is the worker's: a job is posted as soon as it is prepared, with its
 // rank (demand(), tile-demand.js), and the worker draws the most urgent one next without waiting for the
 // page; the page re-ranks the queued jobs whenever one is posted or answered and cancels one when its tile is released
-// (submit()'s promise has cancel()). submit() resolves to the tile's ImageBitmap, to null (use OpenLayers' canvas warp:
+// (submit()'s promise has cancel()). submit() resolves to the tile's ImageBitmap, to null (the tile cannot be drawn:
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
@@ -16,6 +16,7 @@ import {workerLink} from './worker-link.js?v=warp-worker-v24'
 import {workerKey} from './worker-tile-load.js?v=warp-worker-v24'
 
 export const CANCELLED=Symbol('cancelled')
+const RESTART_MS=2000
 const version=image=>image.currentSrc||image.src||''
 
 // The job for one tile, or {reason}. images[i].image is the source image itself.
@@ -24,7 +25,7 @@ function prepare(width,height,pixelRatio,sourceResolution,sourceExtent,targetRes
  const triangles=triangulation.getTriangles()
  const w=Math.round(pixelRatio*width),h=Math.round(pixelRatio*height)
  const images=sources.filter(src=>src.image&&src.image.width>0&&src.image.height>0)
- // Vertices: target pixels (rounded as the canvas warp does) and their position in the sources' common extent.
+ // Vertices: target pixels (rounded as OpenLayers' warp does) and their position in the sources' common extent.
  const extent=createEmpty();for(const src of sources)extend(extent,src.extent)
  const left=targetExtent[0],top=targetExtent[3],x0=extent[0],y1=extent[3],sw=getWidth(extent),sh=getHeight(extent)
  const data=new Float32Array(triangles.length*12);let i=0
@@ -59,11 +60,13 @@ export class WarpManager{
   link.keep=true;this.link=link
  }
  fail(error){
-  this.failed=true;this.stats.error=String(error?.message??error)
+  this.failed=true;this.failedAt=performance.now();this.stats.error=String(error?.message??error)
   for(const entry of this.outstanding)entry.resolve(null)
   this.outstanding.clear()
  }
  submit(args,{demand=()=>0}={}){
+  // A failed core (a lost context) is started again, at most every RESTART_MS.
+  if(this.failed&&performance.now()-this.failedAt>=RESTART_MS){this.failed=false;this.ready=this.start().catch(error=>this.fail(error))}
   if(this.failed)return null
   const {stats}=this
   let entry

@@ -61,7 +61,8 @@ function reorder({ranks=[],cancel=[]}){
 onmessage=async({data})=>{
  const {id}=data
  try{
-  if(data.init){starting??=(data.init==='gl'?createGlCore:createGpuCore)(ms).then(c=>{core=c});await starting;postMessage({id});return}
+  if(data.init){if(core?.dead){starting=null;core=null} // a lost context: a new core
+  starting??=(data.init==='gl'?createGlCore:createGpuCore)(ms).then(c=>{core=c});await starting;postMessage({id});return}
   if(data.forget!==undefined){core?.forget(data.forget);return}
   if(data.release!==undefined){core?.forget(data.release);kept.get(data.release)?.close();kept.delete(data.release);return}
   if(data.lock!==undefined){locked=data.lock;if(!locked){unlock?.();unlock=null}return}

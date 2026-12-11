@@ -9,7 +9,7 @@ import {tileDemand,layerDemand,demandViewId,IN_VIEW} from './tile-demand.js?v=la
 // The tile's band plan (spans of target pixels per distortion band, from a
 // target-coordinate distortion spline) says which source zoom each pixel needs.
 // Each zoom present is one reprojection of this tile at that zoom (all from
-// the same triangulation), culled to the triangles touching its pixels: it draws, fetches and stitches only its
+// the same triangulation), culled to the triangles touching its pixels: it draws and fetches only its
 // own region, so a narrow band two zooms up stays cheap. The layers are drawn
 // through their masks once all are ready; they are then released unless one
 // failed and may still refresh (it redraws the tile).

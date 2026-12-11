@@ -1,16 +1,15 @@
 import {CANCELLED,WebGLWarpManager,WebGPUWarpManager} from './warp-manager.js?v=warp-worker-v24'
 
-// The page's warp: one manager, made on the first tile. ?warp=gpu uses the WebGPU manager (to compare),
-// ?warp=canvas none (OpenLayers' canvas warp on the main thread, to compare).
+// The page's warp: one manager, made on the first tile. ?warp=gpu uses the WebGPU manager (to compare).
 export {CANCELLED}
 const params=new URL(globalThis.location?.href??'http://localhost/').searchParams,mode=params.get('warp')
 if(params.get('pace')==='0')globalThis.__warpPaceOff=true // the worker draws flat out (to compare)
-/** enabled: off, warpTileAsync() returns null (the benchmark's switch); gpu: the WebGPU manager, set before the first tile. */
-export const warpQueue={enabled:mode!=='canvas',gpu:mode==='gpu'}
-/** Tiles warped in the worker, tiles handed back to the canvas warp (reasons), the main thread's time by step (ms) and the worker's (w…). */
+/** enabled: off, warpTileAsync() returns null (its tiles are errors); gpu: the WebGPU manager, set before the first tile. */
+export const warpQueue={enabled:true,gpu:mode==='gpu'}
+/** Tiles warped in the worker, tiles the worker could not draw (reasons), the main thread's time by step (ms) and the worker's (w…). */
 export const warpStats={api:'',warped:0,canvas:0,reasons:{},queued:0,maxQueued:0,error:'',fresh:{},slow:[],ms:{prepare:0,upload:0,post:0,wait:0},frame:{ms:0,n:0,max:0}}
 let manager=null
-/** A promise of the tile as an ImageBitmap, null (use the canvas warp) or CANCELLED; null itself when there is no warp. args: OpenLayers' render() arguments (ol/reproj.js, 10.6.1). */
+/** A promise of the tile as an ImageBitmap, null (the tile cannot be drawn) or CANCELLED; null itself when there is no warp. args: OpenLayers' render() arguments (ol/reproj.js, 10.6.1). */
 export function warpTileAsync(args,options){
  if(!warpQueue.enabled)return null
  manager??=new (warpQueue.gpu?WebGPUWarpManager:WebGLWarpManager)(warpStats)
