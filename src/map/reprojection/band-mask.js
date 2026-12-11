@@ -347,15 +347,14 @@ export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
     rowFirst[row] = len
     // runs and sliver pixels merged by position; uncovered pixels carry the band to their left (at the row start: right)
     let x = 0, a = 0, g = 0
-    const put = (s0, s1, band) => {
-      if (s1 <= x) return
-      s0 = Math.max(s0, x)
-      if (s0 > x) emit(x, row, s0 - x, len && out[len - 3] === row ? out[len - 1] : band)
-      emit(s0, row, s1 - s0, band); x = s1
-    }
     while (a < k || g < ng) {
-      if (g < ng && (a >= k || gapX[g] < segS[ord[base + a]])) { put(gapX[g], gapX[g] + 1, gapB[g]); g++ }
-      else { const s = ord[base + a++]; put(segS[s], segE[s], segB[s]) }
+      let s0, s1, band
+      if (g < ng && (a >= k || gapX[g] < segS[ord[base + a]])) { s0 = gapX[g]; s1 = s0 + 1; band = gapB[g]; g++ }
+      else { const s = ord[base + a++]; s0 = segS[s]; s1 = segE[s]; band = segB[s] }
+      if (s1 <= x) continue
+      if (s0 > x) emit(x, row, s0 - x, len && out[len - 3] === row ? out[len - 1] : band)
+      else s0 = x
+      emit(s0, row, s1 - s0, band); x = s1
     }
     if (x < width) emit(x, row, width - x, out[len - 1])
   }
@@ -454,12 +453,12 @@ function monotone(row, k0, k1, d0, d1, d2, d3, up, steps, push) {
   const n = k1 - k0
   // power form in t = (x - k0) / n, times steps; centre k at t = (k - k0 + .5) / n
   const c0 = d0 * steps, c1 = 3 * (d1 - d0) * steps, c2 = 3 * (d2 - 2 * d1 + d0) * steps, c3 = (d3 - 3 * (d2 - d1) - d0) * steps
-  let x = k0, tc = .5 / n, cur = Math.floor(((c3 * tc + c2) * tc + c1) * tc + c0)
-  tc = (k1 - k0 - .5) / n; const last = Math.floor(((c3 * tc + c2) * tc + c1) * tc + c0)
+  let x = k0, tc = .5 / n, va = ((c3 * tc + c2) * tc + c1) * tc + c0, cur = Math.floor(va)
+  tc = (k1 - k0 - .5) / n; const vb = ((c3 * tc + c2) * tc + c1) * tc + c0, last = Math.floor(vb) // the values at the first and last centre
   while (cur !== last) {
     const L = up ? cur + 1 : cur
     let ta = (x - k0 + .5) / n, tb = (k1 - k0 - .5) / n
-    const fa = ((c3 * ta + c2) * ta + c1) * ta + c0 - L, fb = ((c3 * tb + c2) * tb + c1) * tb + c0 - L
+    const fa = va - L, fb = vb - L
     let tt = ta + (tb - ta) * fa / (fa - fb)
     if (!(tt > ta && tt < tb)) tt = (ta + tb) / 2
     for (;;) {
@@ -473,7 +472,7 @@ function monotone(row, k0, k1, d0, d1, d2, d3, up, steps, push) {
     let k = Math.min(k1 - 1, Math.max(x + 1, Math.ceil(tt * n + k0 - .5)))
     for (;;) { const t = (k - k0 + .5) / n; if (Math.floor(((c3 * t + c2) * t + c1) * t + c0) === cur) k++; else break } // past it
     for (; k - 1 > x;) { const t = (k - 1 - k0 + .5) / n; if (Math.floor(((c3 * t + c2) * t + c1) * t + c0) !== cur) k--; else break } // not before it
-    push(row, x, k, cur); x = k; tc = (k - k0 + .5) / n; cur = Math.floor(((c3 * tc + c2) * tc + c1) * tc + c0)
+    push(row, x, k, cur); x = k; tc = (k - k0 + .5) / n; va = ((c3 * tc + c2) * tc + c1) * tc + c0; cur = Math.floor(va)
   }
   push(row, x, k1, cur)
 }

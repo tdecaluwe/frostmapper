@@ -41,8 +41,7 @@ export class LevelSpline extends TriangularSpline {
       while ((1 << K) <= deepest) K++ }
     const up = [parent.subarray(0, nodes)]
     for (let k = 1; k < K; k++) { const prev = up[k - 1], next = new Int32Array(nodes); for (let n = 0; n < nodes; n++) next[n] = prev[n] < 0 ? -1 : prev[prev[n]]; up.push(next) }
-    const index = new Map(); for (let i = 0; i < NL; i++) index.set(this.id[i], i)
-    return this.#tree = {lo, level, area, parent, up, index}
+    return this.#tree = {lo, level, area, parent, up}
   }
 
   /**
@@ -56,7 +55,7 @@ export class LevelSpline extends TriangularSpline {
   sublevelFloor(x, y, area) {
     const E = this.extent
     if (!(x >= E[0] && x <= E[2] && y >= E[1] && y <= E[3])) return null
-    const T = this.#tree ?? this.#build(), leaf = T.index.get(this.locate(x, y))
+    const T = this.#tree ?? this.#build(), leaf = this.leafIndex(x, y)
     if (leaf === undefined || T.lo[leaf] === Infinity) return null
     let n = leaf
     if (T.area[n] >= area) return T.level[n]

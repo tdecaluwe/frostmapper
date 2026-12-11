@@ -110,6 +110,9 @@ export class TriangularSpline {
   /** The leaf (triangle id) holding (x, y), within the extent: a straight walk across leaf edges from a seed leaf, the insertion DAG where the walk is blocked. */
   locate(px, py) { return this.id[this.#leafAt(px, py)] }
 
+  /** The index (0 … leafCount − 1, as leafCorners and leafEntries take it) of the leaf holding (x, y), within the extent. */
+  leafIndex(px, py) { return this.#leafAt(px, py) }
+
   // the leaf index holding (px, py)
   #leafAt(px, py) {
     const E = this.extent, G = this.G, NB = this.nb, V = this.vxy, LV = this.lv, NL = this.id.length
