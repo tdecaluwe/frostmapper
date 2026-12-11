@@ -11,12 +11,12 @@ import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/v
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=dedup-tags-v1'
-import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v3'
-import {createOpenTopoMap} from './map/layers/topographic-base.js?v=warp-queue-v3'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v1'
+import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
+import {createOpenTopoMap} from './map/layers/topographic-base.js?v=warp-queue-v4'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v2'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
-import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v3'
+import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'
 import {OccludableTileLayer,tileOcclusion} from './map/layers/occlusion.js?v=occlusion-v3'
 // Tiles hidden under opaque national layers are skipped; ?occlusion=0 draws everything.
 tileOcclusion.enabled=new URL(location.href).searchParams.get('occlusion')!=='0'
@@ -44,7 +44,7 @@ const cards=attachMapLayerCards({
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
  onModeChange(mode){topo.setVisible(mode==='topo');aerial.setVisible(mode==='aerial')}
 })
-import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=warp-queue-v3'
+import {nationalLayer,swiss,france,norway,belgium,SWISS_CAPABILITIES} from './map/layers/national.js?v=warp-queue-v4'
 nationalLayer(map,{name:'Switzerland',border:'ch',source:swiss,cards,contourReprojection,offlineExtraUrls:[SWISS_CAPABILITIES],
  preview:'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/12/2136/1456.jpeg'})
 nationalLayer(map,{name:'France',border:'fr',source:france,cards,contourReprojection,
@@ -75,9 +75,9 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=dedup-tags-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=warp-queue-v3'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=warp-queue-v4'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=warp-queue-v3'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=warp-queue-v4'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
@@ -88,7 +88,7 @@ import {addAntarcticaLayer} from './map/layers/antarctica.js?v=coastal-clip-v1'
 addAntarcticaLayer(map,cards)
 attachArcticImagery(map,aerial,cards)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=warp-queue-v3'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=warp-queue-v4'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=responsive-v7'

@@ -1,6 +1,6 @@
 import Tile from 'ol/Tile.js'
 import TileState from 'ol/TileState.js'
-import {tileDemand} from './tile-demand.js?v=responsive-v7'
+import {tileDemand,inView} from './tile-demand.js?v=layer-demand-v1'
 
 // A reprojected target tile assembled in target space, band by band, from
 // ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
@@ -13,6 +13,12 @@ import {tileDemand} from './tile-demand.js?v=responsive-v7'
 // own region, so a narrow band two zooms up stays cheap. The layers are drawn
 // through their masks once all are ready; they are then released unless one
 // failed and may still refresh (it redraws the tile).
+// A layer is as urgent as its own pixels' place in the view: the finest bands
+// round a singular point can lie in the part of a tile beyond the view's
+// edge. The tile is shown once the layers with pixels in the view are ready;
+// the others follow behind all visible work and redraw it (and are dropped
+// with the tile if it is released first). The coarser layer under them
+// covers those pixels meanwhile.
 // Band edges are anti-aliased: each layer above the base is drawn through a
 // softened mask (FEATHER: about two canvas pixels), over a lower layer that
 // reaches EXTEND pixels into the higher bands so there is something to blend
@@ -90,6 +96,16 @@ export class BandTile extends Tile{
   }
   return layers
  }
+ // The part of the tile a layer is for, in target coordinates (the whole tile for the base).
+ partOf(layer){
+  const box=layer.box;if(!box)return this.extent
+  const [left,,,top]=this.extent,res=this.resolution
+  return layer.part??=[left+box.x*res,top-(box.y+box.height)*res,left+(box.x+box.width)*res,top-box.y*res]
+ }
+ /** How soon a layer is needed (tile-demand.js). */
+ layerDemand(layer){return tileDemand(this.extent,undefined,this.partOf(layer))}
+ // Whether the tile waits for the layer: the base, and those with pixels in the view.
+ wanted(layer,index){return index===0||inView(this.partOf(layer))}
  // Whether a target triangle touches the layer's pixels (box test, with a
  // margin so the warp covers the mask edge).
  keep(layer){
@@ -130,25 +146,33 @@ export class BandTile extends Tile{
   for(const layer of this.layers){
    layer.tile=this.reprojected(layer.zoom,layer.box&&layer.box.width>0&&layer.box.height>0?layer.box:null,layer.whole?null:this.keep(layer))
    const tile=layer.tile;if(!tile)continue
-   tile.owner=this
+   tile.owner={demand:()=>this.layerDemand(layer)}
    const listener=()=>this.update();tile.addEventListener('change',listener);this.listeners.push([tile,listener])
    if(tile.getState()===TileState.IDLE)tile.load()
   }
   this.update()
  }
  update(){
-  const tiles=this.layers.map(layer=>layer.tile).filter(Boolean)
+  const layers=this.layers,tiles=layers.map(layer=>layer.tile).filter(Boolean)
+  const settled=tile=>tile.getState()!==TileState.IDLE&&tile.getState()!==TileState.LOADING
   if(this.state===TileState.LOADING){
-   if(tiles.some(tile=>tile.getState()===TileState.IDLE||tile.getState()===TileState.LOADING))return
-   if(!tiles.some(tile=>tile.getState()===TileState.LOADED)){this.state=tiles.some(tile=>tile.getState()===TileState.ERROR)?TileState.ERROR:TileState.EMPTY;this.changed();return}
-   // Layers are released unless one failed (it may still refresh): then
-   // the base layer's canvas can become this tile's, instead of a copy.
-   const release=!tiles.some(tile=>tile.getState()===TileState.ERROR)
+   if(layers.some((layer,i)=>layer.tile&&!settled(layer.tile)&&this.wanted(layer,i)))return
+   if(!tiles.some(tile=>tile.getState()===TileState.LOADED)){
+    if(!tiles.every(settled))return
+    this.state=tiles.some(tile=>tile.getState()===TileState.ERROR)?TileState.ERROR:TileState.EMPTY;this.changed();return
+   }
+   // Layers are released once all are settled, unless one failed (it may
+   // still refresh): then the base layer's canvas can become this tile's,
+   // instead of a copy.
+   const release=tiles.every(tile=>tile.getState()===TileState.LOADED||tile.getState()===TileState.EMPTY)
    this.composite(release);this.state=TileState.LOADED;this.changed()
    if(release)this.releaseLayers()
    return
   }
-  if(this.state===TileState.LOADED){this.composite();this.onRefresh?.()}
+  if(this.state===TileState.LOADED){
+   this.composite();this.onRefresh?.()
+   if(tiles.length&&tiles.every(tile=>tile.getState()===TileState.LOADED||tile.getState()===TileState.EMPTY))this.releaseLayers()
+  }
  }
  composite(adopt=false){
   const width=this.width,height=this.height,base=this.layers[0]?.tile
