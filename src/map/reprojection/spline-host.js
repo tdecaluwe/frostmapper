@@ -51,8 +51,8 @@ export const BLOCK_WORK=2,TIERS=5,TIER_BLOCKS=256
 export const keepTiers=(store,blocks=TIER_BLOCKS)=>{for(let tier=0;tier<TIERS;tier++)store.setPolicy(`band${tier}`,{maximum:blocks<<tier})}
 export const tierOf=work=>`band${Math.max(0,Math.min(TIERS-1,Math.floor(Math.log2(work/BLOCK_WORK))))}`
 
-// A short name for what the block keys must say of the spline (its key, long, and its fingerprint): 53 bits of a
-// string hash, so every record's key stays short.
+// A short name for what a block key must say (the spline's key, long, and its fingerprint; the codec, steps, minArea
+// and lattice): 53 bits of a string hash, so every record's key is the name and the block's place.
 const tagOf=text=>{let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677)}a=Math.imul(a^a>>>16,2246822507)^Math.imul(b^b>>>13,3266489909);b=Math.imul(b^b>>>16,2246822507)^Math.imul(a^a>>>13,3266489909);return (4294967296*(2097151&b)+(a>>>0)).toString(36)}
 
 export class SplineHost{
@@ -99,7 +99,7 @@ export class SplineHost{
   let start=performance.now(),ms=0
   const work=blocks.map(block=>candidateCount(spline,block.extent)*BLOCK/256)
   if(!work.some(w=>w>=BLOCK_WORK))return null
-  const prefix=`${this.tag}/c${BAND_CODEC_VERSION}/${steps}/${minArea}/${lattice.key}/${BLOCK}`
+  const prefix=tagOf(`${this.tag}/c${BAND_CODEC_VERSION}/${steps}/${minArea}/${lattice.key}/${BLOCK}`)
   const keys=blocks.map((block,i)=>work[i]>=BLOCK_WORK?`${prefix}/${block.bi},${block.bj}`:null)
   ms+=performance.now()-start
   const records=await Promise.all(keys.map(key=>key&&tiles.get(key).catch(()=>null)))
