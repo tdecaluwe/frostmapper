@@ -67,12 +67,16 @@ assert.ok(total > 5e5, `${total} valued pixels compared`)
   const far = tile(p, 10, -300, 100, 100); const before = tiles.records.size, answer = await ask(far, 100, 100)
   assert.equal(answer.source, 'computed'); assert.equal(tiles.records.size, before)
 }
-// 4. Eviction by cost: past its limit the store drops the cheapest blocks first, the least recently used between equals.
+// 4. Eviction by cost against disuse (GreedyDual): the dearest are kept, but a dear block unused while others are used goes.
 {
   const store = new MemoryStore({}); keepDearest(store, 3)
-  const costs = [5, 2, 9, 2, 7, 2, 3, 8]
-  for (const [i, cost] of costs.entries()) await store.put(`b${i}`, {version: 1, value: new Uint8Array(1), bytes: 1, cost}, {owner: 'band'})
+  for (const [i, cost] of [5, 2, 9, 2, 7, 2, 3, 8].entries()) await store.put(`b${i}`, {version: 1, value: new Uint8Array(1), bytes: 1, cost}, {owner: 'band'})
   await store.prune()
   assert.deepEqual([...store.records.keys()].sort(), ['b2', 'b4', 'b7'], 'the three dearest kept')
+  // the floor is 5 now (b0, the dearest dropped): a record of cost 2 stored since is worth 7, as is the kept b4, until used again
+  for (let k = 0; k < 6; k++) { await store.put(`n${k}`, {version: 1, value: new Uint8Array(1), bytes: 1, cost: 2}, {owner: 'band'}); await store.prune() }
+  assert.ok(!store.records.has('b4') || !store.records.has('b7') || !store.records.has('b2'), 'dear blocks unused for long enough are dropped for the recent ones')
+  assert.equal(store.records.size, 3)
+  store.touch?.('n5', 'band'); await store.prune()
 }
 console.log(`band lattice: ${total} valued pixels joined from blocks equal the whole-tile plans; expensive blocks stored, shared across tiles, the dearest kept`)

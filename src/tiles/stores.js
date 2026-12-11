@@ -4,9 +4,11 @@
 //
 // Ownership: a record's `owners` maps each owner (e.g. a map layer) that
 // used it to when it last did. Owners have their own policies ({maximum}
-// records, most recently used kept, or with `by: 'cost'` the dearest: the
-// records' own `cost`, the latest use between equals; the store's `maximum` for
-// owners without one). Pruning or clearing removes an owner from records; a record is
+// records, most recently used kept, or with `by: 'cost'` the dearest to
+// recompute, weighed against disuse (GreedyDual: a record's priority is the
+// policy's floor when it was last used plus its own `cost`; the lowest goes
+// first and the floor rises to it); the store's `maximum` for owners without
+// one). Pruning or clearing removes an owner from records; a record is
 // deleted once no owner is left. Records stored without an owner belong to
 // '' (anonymous).
 //
@@ -19,8 +21,10 @@ const TOUCH_MS=5000,PRUNE_EVERY=32
 class Ownership{
  // flush(): the store's, writing the batched touches.
  constructor({maximum=Infinity,now=()=>Date.now(),flush,touchMs=TOUCH_MS}){this.maximum=maximum;this.now=now;this.flushStore=flush;this.touchMs=touchMs;this.policies=new Map();this.touches=new Map();this.timer=null;this.writes=0}
- /** owner's policy: {maximum, by} (Infinity: keep everything it used; by 'cost': drop the cheapest first, not the least recently used). */
+ /** owner's policy: {maximum, by} (Infinity: keep everything it used; by 'cost': GreedyDual over the records' `cost`, not the least recently used). */
  setPolicy(owner,policy){this.policies.set(owner,policy)}
+ // What a use of a record of `cost` writes as its owner's value: the time, or (by 'cost') the policy's floor plus the cost.
+ stamp(cost,time){return owner=>this.policies.get(owner)?.by==='cost'?(this.policies.get(owner).floor??0)+(cost??0):time}
  limit(owner){return this.policies.get(owner)?.maximum??this.maximum}
  limited(){return Number.isFinite(this.maximum)||[...this.policies.values()].some(policy=>Number.isFinite(policy.maximum))}
  /** Records `owner` used `key` now; written in batches. */
@@ -35,12 +39,14 @@ class Ownership{
  pruning(records){
   const byOwner=new Map()
   for(const record of records)for(const [owner,time] of Object.entries(record.owners??{[ANONYMOUS]:0})){if(!byOwner.has(owner))byOwner.set(owner,[]);byOwner.get(owner).push([time,record])}
-  const byCost=owner=>this.policies.get(owner)?.by==='cost'
   const changed=new Map()
   for(const [owner,used] of byOwner){
    const limit=this.limit(owner);if(used.length<=limit)continue
-   used.sort(byCost(owner)?(a,b)=>(a[1].cost??0)-(b[1].cost??0)||a[0]-b[0]:(a,b)=>a[0]-b[0])
-   for(const [,record] of used.slice(0,used.length-limit)){
+   used.sort((a,b)=>a[0]-b[0])
+   const policy=this.policies.get(owner),dropped=used.slice(0,used.length-limit)
+   // By 'cost' the value is the priority; the floor, never above any kept priority, rises to the last one dropped.
+   if(policy?.by==='cost')policy.floor=Math.max(policy.floor??0,used[0][0],dropped[dropped.length-1][0])
+   for(const [,record] of dropped){
     const owners=changed.get(record.id)??{...(record.owners??{[ANONYMOUS]:0})}
     delete owners[owner];changed.set(record.id,owners)
    }
@@ -48,7 +54,7 @@ class Ownership{
   return [...changed].map(([id,owners])=>({id,owners:Object.keys(owners).length?owners:null}))
  }
 }
-const withOwners=(owners,list,time)=>{const result={...(owners??{})};for(const owner of list)result[owner]=time;return result}
+const withOwners=(owners,list,stamp)=>{const result={...(owners??{})};for(const owner of list)result[owner]=stamp(owner);return result}
 const ownerList=owner=>owner===undefined||owner===null?[ANONYMOUS]:[].concat(owner)
 
 export class MemoryStore{
@@ -57,13 +63,13 @@ export class MemoryStore{
  /** Stores a record; `owner` (one or several) are added to its owners. */
  async put(key,record,{owner}={}){
   const time=this.ownership.now()
-  this.records.set(key,{...record,owners:withOwners(this.records.get(key)?.owners,ownerList(owner),time)})
+  this.records.set(key,{...record,owners:withOwners(this.records.get(key)?.owners,ownerList(owner),this.ownership.stamp(record.cost,time))})
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
  touch(key,owner){this.ownership.touch(key,owner)}
  async flush(){
   const time=this.ownership.now()
-  for(const [key,owners] of this.ownership.takeTouches()){const record=this.records.get(key);if(record)record.owners=withOwners(record.owners,owners,time)}
+  for(const [key,owners] of this.ownership.takeTouches()){const record=this.records.get(key);if(record)record.owners=withOwners(record.owners,owners,this.ownership.stamp(record.cost,time))}
  }
  setPolicy(owner,policy){this.ownership.setPolicy(owner,policy)}
  async delete(key){this.records.delete(key)}
@@ -149,7 +155,7 @@ export class IndexedDBStore{
   const time=this.ownership.now(),list=ownerList(owner)
   await this.transaction('readwrite',store=>{
    const request=store.get(this.id(key))
-   request.onsuccess=()=>store.put({id:this.id(key),version,value,bytes,...cost===undefined?{}:{cost},owners:withOwners(request.result?.owners,list,time)})
+   request.onsuccess=()=>store.put({id:this.id(key),version,value,bytes,...cost===undefined?{}:{cost},owners:withOwners(request.result?.owners,list,this.ownership.stamp(cost,time))})
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
@@ -159,7 +165,7 @@ export class IndexedDBStore{
   const touches=this.ownership.takeTouches();if(!touches.size)return
   const time=this.ownership.now()
   await this.transaction('readwrite',store=>{
-   for(const [key,owners] of touches){const request=store.get(this.id(key));request.onsuccess=()=>{const record=request.result;if(record){record.owners=withOwners(record.owners,owners,time);store.put(record)}}}
+   for(const [key,owners] of touches){const request=store.get(this.id(key));request.onsuccess=()=>{const record=request.result;if(record){record.owners=withOwners(record.owners,owners,this.ownership.stamp(record.cost,time));store.put(record)}}}
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
