@@ -48,7 +48,7 @@ export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_W
 // spline: 0.85, against 0.70 for the entries meeting the block, 0.56 for their rows, 0.79 for the spans), and it is
 // known exactly once the block is planned, with no timer (browsers coarsen those).
 export const BLOCK_WORK=2,BLOCK_BYTES=100000
-/** The blocks kept: at most BLOCK_BYTES of them (the encoded blocks, not their keys), weighed by what planning one again costs (store.js, by 'cost') against disuse. */
+/** The blocks kept: at most BLOCK_BYTES of them (the encoded blocks and their keys), weighed by what planning one again costs (store.js, by 'cost') against disuse. */
 export const keepDearest=(store,bytes=BLOCK_BYTES)=>store.setPolicy('band',{bytes,by:'cost'})
 
 // A short name for what a block key must say (the spline's key, long, and its fingerprint; the codec, steps, minArea
@@ -117,7 +117,7 @@ export class SplineHost{
    if(record?.value instanceof Uint8Array){tiles.touch(key,'band');parts.push({bi:block.bi,bj:block.bj,spans:decodeBands(record.value)});return}
    computed++
    const spans=bandSpans(spline,block.extent,BLOCK,BLOCK,steps,minArea),bytes=encodeBands(spans,BLOCK,BLOCK)
-   tiles.put(key,{version:BAND_CODEC_VERSION,value:bytes,bytes:Math.max(1,bytes.byteLength),cost:bytes.byteLength},{owner:'band'}).catch(error=>console.warn('Band block not cached:',error))
+   tiles.put(key,{version:BAND_CODEC_VERSION,value:bytes,bytes:bytes.byteLength+key.length,cost:bytes.byteLength},{owner:'band'}).catch(error=>console.warn('Band block not cached:',error))
    parts.push({bi:block.bi,bj:block.bj,spans})
   })
   cheap()
