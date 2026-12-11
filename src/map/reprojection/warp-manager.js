@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v23'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v23'
+import {workerLink} from './worker-link.js?v=warp-worker-v24'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v24'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -144,7 +144,7 @@ export class WarpManager{
   t=this.spend('prepare',t)
   for(let attempt=0;attempt<3;attempt++){
    const transfer=[prepared.data.buffer.slice(0)],images=[]
-   const job={w:prepared.w,h:prepared.h,data:new Float32Array(transfer[0]),smooth:prepared.smooth,images}
+   const job={w:prepared.w,h:prepared.h,data:new Float32Array(transfer[0]),smooth:prepared.smooth,diag:prepared.diag,images}
    const fresh=[],kinds=[]
    try{
     for(const source of prepared.images){
