@@ -35,7 +35,7 @@ function inProcessWorker(store, tiles = tileStore()) {
 }
 const memoryStore = record => ({records: [], async get() { return record }, touch() {}, async put(key, value) { this.records.push(value) }})
 // IndexedDB as the tile cache sees it (records cloned in and out).
-const tileStore = () => ({map: new Map(), async get(key) { const r = this.map.get(key); return r && structuredClone(r) }, touch() {}, async put(key, record) { assert.ok(record.bytes > 0, 'a tile record states its bytes'); this.map.set(key, structuredClone(record)) }})
+const tileStore = () => ({map: new Map(), async get(key) { const r = this.map.get(key); return r && structuredClone(r) }, touch() {}, setPolicy() {}, async put(key, record) { assert.ok(record.bytes > 0, 'a tile record states its bytes'); this.map.set(key, structuredClone(record)) }})
 
 const STEPS = 4, TOLERANCE = .003
 
@@ -104,22 +104,26 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   assert.equal(again, planned)
   assert.equal(await planner.plan(remote, 'tile', request), planned)
   assert.equal(planner.cached('tile'), planned)
-  // The worker's tile cache (IndexedDB): an expensive tile is computed once,
-  // then read; a cheap one is computed every time and never stored. All the
-  // same spans.
+  // The worker's block cache (IndexedDB, band-lattice.js): a tile with expensive blocks is planned from them, each
+  // computed once, then read; one of cheap blocks only is planned whole and nothing is stored. The same band on every
+  // pixel with a value (a pixel with none carries its row's, which tiles and blocks may choose differently).
   {
     const list = tiles(spline.extent, p => spline.at(p), {full: 2, per: 6}).map(t => t.extent)
     const expensive = list.filter(e => isExpensive(candidateCount(spline, e), 256)), cheap = list.filter(e => !isExpensive(candidateCount(spline, e), 256))
     assert.ok(expensive.length >= 5 && cheap.length >= 5, `${expensive.length} expensive and ${cheap.length} cheap tiles`)
+    const image = spans => { const im = new Int32Array(256 * 256).fill(-(2 ** 31)); if (spans) for (let i = 0; i < spans.length; i += 4) im.fill(spans[i + 3], spans[i + 1] * 256 + spans[i], spans[i + 1] * 256 + spans[i] + spans[i + 2]); return im }
     const sources = async e => { const before = {...remote.stats}, spans = await remote.spans({extent: e, width: 256, height: 256, steps: STEPS})
-      assert.deepEqual(spans, bandSpans(spline, e, 256, 256, STEPS)); return ['computed', 'disk'].find(k => remote.stats[k] > before[k]) }
+      const a = image(spans), b = image(bandSpans(spline, e, 256, 256, STEPS)), pixel = (e[2] - e[0]) / 256
+      for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) if (spline.at([e[0] + (x + .5) * pixel, e[3] - (y + .5) * pixel]) !== null) assert.equal(a[y * 256 + x], b[y * 256 + x], 'the band of a pixel with a value')
+      return ['computed', 'disk'].find(k => remote.stats[k] > before[k]) }
     worker.tiles.map.clear()
     for (const e of expensive) assert.equal(await sources(e), 'computed')
-    assert.equal(worker.tiles.map.size, expensive.length, 'every expensive tile stored')
+    const stored = worker.tiles.map.size
+    assert.ok(stored > 0, 'expensive blocks stored')
     for (const e of expensive) assert.equal(await sources(e), 'disk')
     for (const e of cheap) { assert.equal(await sources(e), 'computed'); assert.equal(await sources(e), 'computed') }
-    assert.equal(worker.tiles.map.size, expensive.length, 'no cheap tile stored')
-    console.log(`${target}: tile cache: ${expensive.length} expensive tiles computed, then read from IndexedDB; ${cheap.length} cheap ones computed each time`)
+    assert.equal(worker.tiles.map.size, stored, 'no cheap tile stored')
+    console.log(`${target}: block cache: ${expensive.length} expensive tiles planned from ${stored} stored blocks, then read from IndexedDB; ${cheap.length} cheap ones computed each time`)
   }
   // Stale requests: queued ones are dropped once every tile waiting has given
   // up (two are posted at a time; the third and fourth wait in the page's

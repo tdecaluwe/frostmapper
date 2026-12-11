@@ -31,6 +31,9 @@ function showSplineInfo(entry){
 // Owns the projection pairs' splines (each in its own worker:
 // remote-spline.js) and the band plans. addSource
 // adapts a tile source (OpenLayers integration).
+// The smallest layer, in units of the tile area of a 256-pixel tile at the tile's resolution: a share of a pixel
+// count, not of the tile at hand, so tiles of any size at a resolution plan alike (and share their cached blocks).
+const REFERENCE_TILE=256
 export class BandReprojection {
  constructor(map,{steps=4}={}){
   this.map=map;this.sources=new Set();this.signature='none'
@@ -92,7 +95,7 @@ export class BandReprojection {
   const coord=source.getTileCoordForTileUrlFunction([z,x,y],target);if(!coord)return null
   const srcCode=src.getCode(),code=target.getCode()
   const sourceGrid=source.getTileGridForProjection(src),targetGrid=source.getTileGridForProjection(target),size=toSize(targetGrid.getTileSize(z)),extent=targetGrid.getTileCoordExtent(coord),resolution=targetGrid.getResolution(z)
-  const steps=supervisor.steps,id=supervisor.splineId(code,srcCode),minArea=MIN_LAYER_SHARE*(extent[2]-extent[0])*(extent[3]-extent[1])
+  const steps=supervisor.steps,id=supervisor.splineId(code,srcCode),minArea=MIN_LAYER_SHARE*REFERENCE_TILE**2*(extent[2]-extent[0])/size[0]*(extent[3]-extent[1])/size[1]
   // Masks are planned at the canvas's own density (exact band edges).
   const ratio=source.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   // A known plan is used at once (no valued pixel: the tile is reprojected as

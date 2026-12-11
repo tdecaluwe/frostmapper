@@ -80,7 +80,7 @@ function prepare(spline) {
     stamp: new Int32Array(NE), epoch: 0, cand: new Int32Array(64), TLO: new Float64Array(64), THI: new Float64Array(64),
     segS: new Int32Array(1024), segE: new Int32Array(1024), segB: new Int32Array(1024), segN: new Int32Array(1024),
     hostHead: new Int32Array(64), rowFirst: new Int32Array(64), near: new Int32Array(64), segR: new Int32Array(1024),
-    ord: new Int32Array(64), tmp: new Int32Array(64), cnt: new Int32Array(64), rowOff: new Int32Array(64), gapX: new Int32Array(64), gapB: new Int32Array(64), out: new Int32Array(4 * 512)}
+    ord: new Int32Array(64), tmp: new Int32Array(64), cnt: new Int32Array(64), rowOff: new Int32Array(65), gapX: new Int32Array(64), gapB: new Int32Array(64), out: new Int32Array(4 * 512)}
 }
 
 // Entries whose box meets the extent (each once), in S.cand[0..count).

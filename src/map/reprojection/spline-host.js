@@ -9,13 +9,17 @@
 // few requests at a time, most needed first, so its own queue decides (and
 // drops what is stale).
 //
-// Tiles whose plan is expensive (isExpensive: entries meeting the tile, by
-// its height) are cached in IndexedDB (the tile store the page names, keyed
-// by the spline's key and fingerprint, the codec's version and the tile's
-// extent, size and steps), encoded by band-codec.js (the stored form only).
-// The page always gets plain spans, transferred: the worker decodes a stored
-// tile itself. Cheap tiles are planned every time and never cached. The
-// page's BandPlanner keeps finished spans in memory.
+// A tile with expensive parts is planned from blocks of the pixel lattice it
+// lies on (band-lattice.js: the same blocks whatever tile, source or size
+// asks): the blocks whose plan is expensive (BLOCK_WORK: entries meeting the
+// block, by its rows) are read from IndexedDB (the tile store the page names)
+// or computed and stored there, by the spline's key and fingerprint, the
+// codec's version, the steps, minArea and the block's place in its lattice,
+// encoded by band-codec.js (the stored form only), and kept by tier: the
+// densest blocks longest. Whatever else the tile needs is computed. Tiles with
+// no expensive block are planned whole and never cached. The page always gets
+// plain spans, transferred. The page's BandPlanner keeps finished spans in
+// memory.
 //
 // Messages in:  init {key, field, tolerance, rebuild, store, tiles}
 //               spans {id, extent, width, height, steps} · copy {id}
@@ -27,6 +31,7 @@
 import {TriangularSpline,LevelSpline} from '../../../spline/index.js'
 import {bandSpans,candidateCount} from './band-mask.js?v=level-floor-v1'
 import {encodeBands,decodeBands,BAND_CODEC_VERSION} from './band-codec.js'
+import {BLOCK,latticeOf,blocksOf,joinBlocks} from './band-lattice.js'
 
 // The work from which a tile counts as expensive, and is cached:
 // candidateCount · height/256 (entries meeting the tile, scaled by its rows).
@@ -34,6 +39,12 @@ import {encodeBands,decodeBands,BAND_CODEC_VERSION} from './band-codec.js'
 // 57 µs at p10 and 137 µs at p50; those below, 4 µs at p50.
 export const EXPENSIVE_WORK=10
 export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_WORK
+// A block (BLOCK × BLOCK pixels) is stored from BLOCK_WORK, its work being candidates·BLOCK/256 as a tile's: measured on
+// the Grieger spline, a block of 2 to 4 takes 31 µs to plan and 3 µs to decode (4 to 10: 47 and 4; 10 to 20: 73 and 7;
+// 20 and more: 237 and 18), tens to hundreds of bytes stored. A stored block is owned by the tier of its work (a doubling of work per tier), each
+// tier keeping its own most recently used: the dense blocks, dearest to plan, outlast the many cheaper ones.
+export const BLOCK_WORK=2,TIERS=5,TIER_BLOCKS=256
+export const tierOf=work=>`band${Math.max(0,Math.min(TIERS-1,Math.floor(Math.log2(work/BLOCK_WORK))))}`
 
 export class SplineHost{
  /**
@@ -59,28 +70,55 @@ export class SplineHost{
   try{reply=await work()}catch(error){this.post({type:'error',id,error:String(error?.stack||error)});return}
   this.post(...reply)
  }
- // A tile's plan: computed, or (expensive tiles) read from IndexedDB.
- // ms: this worker's own time (not the wait for IndexedDB).
+ // A tile's plan: computed, or (an expensive tile) joined from its blocks, the expensive ones read from
+ // IndexedDB or computed and stored. ms: this worker's own time (not the wait for IndexedDB).
  async spans({id,extent,width,height,steps,minArea=0}){
-  let start=performance.now(),ms=0,spans=null,source='computed'
-  if(this.tiles&&isExpensive(candidateCount(this.spline,extent),height)){
-   const key=`${this.key}|${this.checksum}|c${BAND_CODEC_VERSION}|${width}x${height}/${steps}/${minArea}/${extent.join(',')}`
-   ms+=performance.now()-start
-   const record=await this.tiles.get(key).catch(()=>null)
-   start=performance.now()
-   if(record?.value instanceof Uint8Array){spans=decodeBands(record.value);source='disk';this.tiles.touch(key)}
-   else{
-    spans=bandSpans(this.spline,extent,width,height,steps,minArea)
-    const stored=encodeBands(spans,width,height)
-    this.tiles.put(key,{version:BAND_CODEC_VERSION,value:stored,bytes:Math.max(1,stored.byteLength)}).catch(error=>console.warn('Band tile not cached:',error))
-   }
-  }else spans=bandSpans(this.spline,extent,width,height,steps,minArea)
-  return [{type:'spans',id,spans,ms:ms+performance.now()-start,source},spans?[spans.buffer]:[]]
+  const start=performance.now()
+  minArea=Number(minArea.toPrecision(9)) // tiles agree on it to the digits the key names
+  const lattice=this.tiles&&isExpensive(candidateCount(this.spline,extent),height)?latticeOf(extent,width,height):null
+  const plan=lattice&&await this.blocks(lattice,steps,minArea)
+  let ms=plan?plan.ms:0,spans
+  if(plan){const joined=performance.now();spans=joinBlocks(lattice,plan.parts);ms+=performance.now()-joined}
+  else spans=bandSpans(this.spline,extent,width,height,steps,minArea)
+  return [{type:'spans',id,spans,ms:plan?ms:performance.now()-start,source:plan?.source??'computed'},spans?[spans.buffer]:[]]
+ }
+ // The plans of a tile's blocks: [{bi, bj, spans}] (a part is a block, or a row's neighbouring cheap blocks from the first), with the worker's own time and where they came from. A block is
+ // stored from BLOCK_WORK; its record is kept by its work (tierOf).
+ // Null when no block is expensive: the tile is planned whole.
+ async blocks(lattice,steps,minArea){
+  const blocks=blocksOf(lattice),{spline,tiles}=this
+  let start=performance.now(),ms=0
+  const work=blocks.map(block=>candidateCount(spline,block.extent)*BLOCK/256)
+  if(!work.some(w=>w>=BLOCK_WORK))return null
+  const prefix=`${this.key}|${this.checksum}|c${BAND_CODEC_VERSION}|${steps}/${minArea}/${lattice.key}/${BLOCK}`
+  const keys=blocks.map((block,i)=>work[i]>=BLOCK_WORK?`${prefix}/${block.bi},${block.bj}`:null)
+  ms+=performance.now()-start
+  const records=await Promise.all(keys.map(key=>key&&tiles.get(key).catch(()=>null)))
+  start=performance.now()
+  let computed=0,run=null
+  const parts=[],cheap=()=>{ // a row's neighbouring cheap blocks, planned as one
+   if(!run)return
+   const {first,last}=run,extent=[first.extent[0],first.extent[1],last.extent[2],first.extent[3]]
+   parts.push({bi:first.bi,bj:first.bj,spans:bandSpans(spline,extent,(last.bi-first.bi+1)*BLOCK,BLOCK,steps,minArea)});run=null
+  }
+  blocks.forEach((block,i)=>{
+   const record=records[i],key=keys[i]
+   if(!key){if(run&&run.first.bj===block.bj&&run.last.bi+1===block.bi)run.last=block;else{cheap();run={first:block,last:block}};return}
+   cheap()
+   if(record?.value instanceof Uint8Array){tiles.touch(key,tierOf(work[i]));parts.push({bi:block.bi,bj:block.bj,spans:decodeBands(record.value)});return}
+   computed++
+   const spans=bandSpans(spline,block.extent,BLOCK,BLOCK,steps,minArea),bytes=encodeBands(spans,BLOCK,BLOCK)
+   tiles.put(key,{version:BAND_CODEC_VERSION,value:bytes,bytes:Math.max(1,bytes.byteLength)},{owner:tierOf(work[i])}).catch(error=>console.warn('Band block not cached:',error))
+   parts.push({bi:block.bi,bj:block.bj,spans})
+  })
+  cheap()
+  return {parts,ms:ms+performance.now()-start,source:computed?'computed':'disk'}
  }
  /** The spline of `field` at `tolerance`: cached under `key`, or built and cached. */
  async init({key,field,tolerance,rebuild=false,store:location=null,tiles=null}){
   const identity=JSON.stringify(field),store=location?this.openStore(location):null
   this.key=key;this.tiles=tiles?this.openStore(tiles):null
+  for(let tier=0;tier<TIERS&&this.tiles;tier++)this.tiles.setPolicy(`band${tier}`,{maximum:TIER_BLOCKS<<tier})
   const cached=rebuild||!store?null:await store.get(key).catch(()=>null)
   // A cached spline this code cannot read (another data version) is rebuilt.
   if(cached?.value&&JSON.stringify(cached.value.field)===identity){
