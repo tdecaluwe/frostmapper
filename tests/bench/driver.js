@@ -150,7 +150,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
    c.visibleMPx=+(((c.visibleMPx||0)+visible*dpr*dpr/1e6).toFixed(2))
    c.screens=+(((c.screens||0)+visible/screen).toFixed(2))
    c.size??={};c.size[bucket]=(c.size[bucket]||0)+1
-  }catch{}
+  }catch(error){globalThis.__probe.error=String(error?.message??error)}
  }
  if(warpModule.warpQueue){warpModule.warpQueue.enabled=cfg.warpQueue!==false;warpModule.warpQueue.gpu=cfg.gpu===true}
  globalThis.__workerTilesOff=cfg.tileWorker===false
