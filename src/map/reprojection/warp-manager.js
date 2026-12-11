@@ -5,13 +5,14 @@
 // image, a texture per source image (the same inputs as OpenLayers' canvas warp, ol/reproj.js).
 //
 // A source image the worker decoded itself (worker-tile-load.js) is already there; any other crosses
-// once, as an ImageBitmap. The queue is serial, and its most urgent tile goes first (demand(),
-// tile-demand.js). submit() resolves to the tile's ImageBitmap, to null (use OpenLayers' canvas warp:
+// once, as an ImageBitmap. The queue is the worker's: a job is posted as soon as it is prepared, with its
+// rank (demand(), tile-demand.js), and the worker draws the most urgent one next without waiting for the
+// page; the page re-ranks and cancels the jobs still queued every TICK_MS. submit() resolves to the tile's ImageBitmap, to null (use OpenLayers' canvas warp:
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (cancelled() was true when
 // its turn came). Subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v13'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v13'
+import {workerLink} from './worker-link.js?v=warp-worker-v14'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v14'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -36,13 +37,15 @@ function prepare(width,height,pixelRatio,sourceResolution,sourceExtent,targetRes
   uniform:[w,h,0,0,...rect(e),...(clipExtent?rect(clipExtent):[-1e9,-1e9,1e9,1e9]),gutter/image.width,gutter/image.height,1-2*gutter/image.width,1-2*gutter/image.height]}))}
 }
 
+const TICK_MS=100
+
 export class WarpManager{
  /** api: 'gl' or 'gpu' (the worker's core); stats: the counters to fill (see warp.js). */
  constructor(api,stats){
   this.api=api;this.stats=stats;stats.api=api
-  this.queue=[];this.busy=false;this.failed=false;this.link=null;this.reason=''
+  this.outstanding=new Set();this.failed=false;this.link=null;this.reason='';this.timer=null
   this.entries=new WeakMap();this.byKey=new Map();this.nextKey=1e9 // image -> {key,version,sent,loaded} (weak: a tile's image can go); key -> its image; own keys apart from the loader's
-  this.ready=this.start().then(()=>this.pump(),error=>this.fail(error))
+  this.ready=this.start().catch(error=>this.fail(error))
  }
  async start(){
   const link=workerLink()
@@ -52,25 +55,41 @@ export class WarpManager{
  }
  fail(error){
   this.failed=true;this.stats.error=String(error?.message??error)
-  for(const entry of this.queue.splice(0))entry.resolve(null)
+  for(const entry of this.outstanding)entry.resolve(null)
+  this.outstanding.clear()
  }
  submit(args,{demand=()=>0,cancelled=()=>false}={}){
   if(this.failed)return null
   const {stats}=this
-  return new Promise(resolve=>{this.queue.push({args,demand,cancelled,resolve});stats.queued++;stats.maxQueued=Math.max(stats.maxQueued,this.queue.length);this.pump()})
+  return new Promise(resolve=>{
+   const entry={args,demand,cancelled,resolve,id:0,posted:false};this.outstanding.add(entry);stats.queued++
+   stats.maxQueued=Math.max(stats.maxQueued,this.outstanding.size)
+   this.run(entry).then(bitmap=>{
+    this.outstanding.delete(entry)
+    if(bitmap===CANCELLED);else if(bitmap)stats.warped++;else{stats.canvas++;stats.reasons[this.reason||'other']=(stats.reasons[this.reason||'other']??0)+1}
+    entry.resolve(bitmap)
+   },error=>{this.outstanding.delete(entry);entry.resolve(null);this.fail(error)})
+  })
  }
- pump(){
-  while(!this.busy&&this.link&&!this.failed&&this.queue.length){
-   let best=0;for(let i=1;i<this.queue.length;i++)if(this.queue[i].demand()<this.queue[best].demand())best=i
-   const entry=this.queue.splice(best,1)[0]
-   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
-   this.busy=true;const since=performance.now(),{stats}=this
-   this.warp(entry.args).then(bitmap=>{
-    this.busy=false;stats.ms.wait+=performance.now()-since
-    if(bitmap)stats.warped++;else{stats.canvas++;stats.reasons[this.reason||'other']=(stats.reasons[this.reason||'other']??0)+1}
-    entry.resolve(bitmap);this.pump()
-   },error=>{this.busy=false;entry.resolve(null);this.fail(error)})
-  }
+ async run(entry){
+  await this.ready
+  if(this.failed)return null
+  if(entry.cancelled())return CANCELLED
+  return this.warp(entry)
+ }
+ // Every TICK_MS while jobs are posted: their ranks (demand changes as the view moves), and those cancelled.
+ tick(){
+  if(this.timer!==null)return
+  this.timer=setTimeout(()=>{
+   this.timer=null
+   const ranks=[],cancel=[]
+   for(const entry of this.outstanding){
+    if(!entry.posted)continue
+    if(entry.cancelled())cancel.push(entry.id);else ranks.push([entry.id,entry.demand()])
+   }
+   if(ranks.length||cancel.length)this.link.post({ranks,cancel})
+   if([...this.outstanding].some(entry=>entry.posted))this.tick()
+  },TICK_MS)
  }
  // Main-thread time, by step, and in the benchmark's per-frame counter.
  spend(name,since){
@@ -90,10 +109,11 @@ export class WarpManager{
   if(entry.sent)this.link?.post({forget:entry.key})
   if(!entry.loaded){this.entries.delete(image);this.byKey.delete(entry.key)}
  }
- async warp(args){
+ // Prepares the job, posts it with its rank and waits for the worker's answer: the bitmap, null, or CANCELLED.
+ async warp(entry){
   const {link,entries,byKey,stats}=this
   this.reason='';let t=performance.now()
-  const prepared=prepare(...args)
+  const prepared=prepare(...entry.args)
   if(prepared.reason){this.reason=prepared.reason;return null}
   t=this.spend('prepare',t)
   for(let attempt=0;attempt<3;attempt++){
@@ -102,33 +122,39 @@ export class WarpManager{
    const fresh=[],kinds=[]
    try{
     for(const source of prepared.images){
-     let entry=entries.get(source.image)
-     if(entry&&entry.version!==source.version){byKey.delete(entry.key);if(entry.sent)link.post({forget:entry.key});entry=null}
-     if(!entry){
+     let known=entries.get(source.image)
+     if(known&&known.version!==source.version){byKey.delete(known.key);if(known.sent)link.post({forget:known.key});known=null}
+     if(!known){
       const loaded=workerKey(source.image)
-      entry=loaded!==undefined?{key:loaded,version:source.version,sent:true,loaded:true}:{key:++this.nextKey,version:source.version,sent:false,loaded:false}
-      entries.set(source.image,entry);byKey.set(entry.key,new WeakRef(source.image))
+      known=loaded!==undefined?{key:loaded,version:source.version,sent:true,loaded:true}:{key:++this.nextKey,version:source.version,sent:false,loaded:false}
+      entries.set(source.image,known);byKey.set(known.key,new WeakRef(source.image))
      }
-     const item={key:entry.key,version:entry.version,width:source.width,height:source.height,uniform:source.uniform}
-     if(!entry.sent){kinds.push(source.image.constructor.name);item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(entry)}
+     const item={key:known.key,version:known.version,width:source.width,height:source.height,uniform:source.uniform}
+     // A fresh image is marked sent at once: the worker keeps it until its texture exists, whichever job runs first.
+     if(!known.sent){kinds.push(source.image.constructor.name);item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(known);known.sent=true}
      images.push(item)
     }
-   }catch(error){for(const item of images)item.image?.close?.();this.reason=error?.name||'error';return null}
+   }catch(error){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;this.reason=error?.name||'error';return null}
+   if(entry.cancelled()){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;return CANCELLED}
    t=this.spend('upload',t)
-   const sentAt=t,pending=link.call({job},transfer);t=this.spend('post',sentAt) // main thread: the clone and the hand-over
+   const sentAt=t,pending=link.call({job,rank:entry.demand()},transfer)
+   entry.id=pending.id;entry.posted=true;this.tick()
+   t=this.spend('post',sentAt) // main thread: the clone and the hand-over
    this.note(t-sentAt,images.length,kinds)
-   const result=await pending;t=performance.now()
+   let result
+   try{result=await pending}finally{entry.posted=false}
+   t=performance.now();stats.ms.wait+=t-sentAt // from the post to the answer: the worker's queue and its work
+   if(result.cancelled)return CANCELLED
    // The worker's own times, apart from the main thread's (w + name).
    for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);stats.ms[key]=(stats.ms[key]??0)+value}
-   for(const key of result.evicted??[]){const image=byKey.get(key)?.deref();if(image){const entry=entries.get(image);if(entry&&!entry.loaded){entries.delete(image);byKey.delete(key)}}}
+   for(const key of result.evicted??[]){const image=byKey.get(key)?.deref();if(image){const known=entries.get(image);if(known&&!known.loaded){entries.delete(image);byKey.delete(key)}}}
    if(result.missing){
     // The worker no longer has these textures (or bitmaps): send them again.
-    for(const key of result.missing){const image=byKey.get(key)?.deref(),entry=image&&entries.get(image);if(!entry)continue;if(entry.loaded){entries.delete(image);byKey.delete(key)}else entry.sent=false}
+    for(const key of result.missing){const image=byKey.get(key)?.deref(),known=image&&entries.get(image);if(!known)continue;if(known.loaded){entries.delete(image);byKey.delete(key)}else known.sent=false}
     continue
    }
    this.reason=result.reason??''
    if(!result.bitmap)return null
-   for(const entry of fresh)entry.sent=true
    return result.bitmap
   }
   this.reason='textures';return null

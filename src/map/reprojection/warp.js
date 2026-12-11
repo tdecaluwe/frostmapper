@@ -1,6 +1,6 @@
-import {CANCELLED} from './warp-manager.js?v=warp-worker-v13'
-import {WebGLWarpManager} from './webgl-warp-manager.js?v=warp-worker-v13'
-import {WebGPUWarpManager} from './webgpu-warp-manager.js?v=warp-worker-v13'
+import {CANCELLED} from './warp-manager.js?v=warp-worker-v14'
+import {WebGLWarpManager} from './webgl-warp-manager.js?v=warp-worker-v14'
+import {WebGPUWarpManager} from './webgpu-warp-manager.js?v=warp-worker-v14'
 
 // The page's warp: one manager, made on the first tile. ?warp=gpu uses the WebGPU manager (to compare),
 // ?warp=canvas none (OpenLayers' canvas warp on the main thread, to compare).
@@ -21,4 +21,4 @@ export function warpTileAsync(args,options){
 }
 /** A source image's texture is stale (a source tile refreshed). */
 export const forgetImage=image=>{if(image)manager?.forget(image)}
-export const warpState=()=>manager?{busy:manager.busy,waiting:manager.queue.length}:{}
+export const warpState=()=>manager?{waiting:manager.outstanding.size}:{}
