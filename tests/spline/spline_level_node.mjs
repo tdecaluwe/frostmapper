@@ -26,6 +26,12 @@ const brute = (seed, A) => {
   return best
 }
 let checked = 0
+{ // every leaf in random order, a flood settling others on the way: always the brute-force answer
+  let seed = 7; const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const A = .003 * area.reduce((a, b) => a + b, 0), order = [...Array(NL).keys()].filter(i => lo[i] < Infinity).sort(() => random() - .5)
+  const fresh = LevelSpline.fromData(s.toData())
+  for (const i of order) { s.leafCorners(i, c); assert.equal(fresh.sublevelFloor((c[0] + c[2] + c[4]) / 3, (c[1] + c[3] + c[5]) / 3, A), brute(i, A), `leaf ${i} (random order)`); checked++ }
+}
 const total = area.reduce((a, b) => a + b, 0)
 for (const share of [1e-4, 1e-3, .01, .1, .5, 2]) {
   const A = share * total

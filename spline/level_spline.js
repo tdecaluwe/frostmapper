@@ -7,7 +7,7 @@ const MEMOS = 8
 export class LevelSpline extends TriangularSpline {
   #levels = null // per leaf index: the lowest control of its patch(es) (Infinity: no patch) and its triangle's area
   #memos = new Map() // area -> Float64Array per leaf: the answered levels (NaN: not yet)
-  #mark = null; #stamp = 0; #heap = {k: [], v: []}
+  #mark = null; #stamp = 0; #heap = {k: [], v: []}; #taken = [] // leaves taken by the last flood, each with the running level
 
   #prepare() {
     if (this.#levels) return this.#levels
@@ -29,7 +29,7 @@ export class LevelSpline extends TriangularSpline {
    * made of whole leaves, a leaf joining at the lowest control of its patch (a bound: it counts a leaf's whole
    * triangle from there). If the whole connected domain is smaller than `area`, the highest level it joins at.
    * null where the surface has no value at (x, y). The same answer for the same point whatever the caller's tile
-   * or zoom; answers are kept per leaf and `area` (the last few areas).
+   * or zoom; answers are kept per leaf and `area` (the last few areas), a flood settling every leaf it passes that it can.
    */
   sublevelFloor(x, y, area) {
     const E = this.extent
@@ -41,9 +41,11 @@ export class LevelSpline extends TriangularSpline {
     else { memo = new Float64Array(this.leafCount).fill(NaN); this.#memos.set(area, memo); if (this.#memos.size > MEMOS) this.#memos.delete(this.#memos.keys().next().value) }
     if (memo[seed] === memo[seed]) return memo[seed]
     // flood from the seed, always taking the lowest neighbour next: when the total first reaches `area`, nothing
-    // reachable below the level just taken is left out
-    const nb = this.nb, mark = this.#mark, stamp = ++this.#stamp, {k: hk, v: hv} = this.#heap
-    hk.length = hv.length = 0
+    // reachable below the level just taken is left out. Every leaf taken before the running level reached its final
+    // value L joined the seed's region below L, where it is too small and at L it is not: its answer is L too (all
+    // of them, if the whole connected domain stays below `area`), so one flood settles them all.
+    const nb = this.nb, mark = this.#mark, stamp = ++this.#stamp, {k: hk, v: hv} = this.#heap, taken = this.#taken
+    hk.length = hv.length = taken.length = 0
     let total = leafArea[seed], level = lo[seed]; mark[seed] = stamp
     const push = (key, v) => { let i = hk.length; hk.push(key); hv.push(v); while (i) { const p = (i - 1) >> 1; if (hk[p] <= key) break; hk[i] = hk[p]; hv[i] = hv[p]; i = p } hk[i] = key; hv[i] = v }
     const pop = () => { const key = hk[0], v = hv[0], lk = hk.pop(), lv = hv.pop(), m = hk.length
@@ -51,7 +53,9 @@ export class LevelSpline extends TriangularSpline {
       return v }
     const add = t => { for (let e = 0; e < 3; e++) { const n = nb[3 * t + e]; if (n >= 0 && mark[n] !== stamp && lo[n] !== Infinity) { mark[n] = stamp; push(lo[n], n) } } }
     add(seed)
-    while (total < area && hk.length) { const t = pop(); if (lo[t] > level) level = lo[t]; total += leafArea[t]; add(t) }
+    while (total < area && hk.length) { const t = pop(); if (lo[t] > level) level = lo[t]; taken.push(t, level); total += leafArea[t]; add(t) }
+    const whole = total < area
+    for (let i = 0; i < taken.length; i += 2) if (whole || taken[i + 1] < level) memo[taken[i]] = level
     return memo[seed] = level
   }
 }
