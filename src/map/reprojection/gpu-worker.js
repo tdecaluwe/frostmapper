@@ -1,16 +1,17 @@
 // The worker for tiles and the WebGPU warp. It decodes tile images (load), and runs the warp's
 // core (gpu-core.js: textures, the draw, the wait for the GPU, the read back and the bitmap), one
 // job at a time (the manager's queue is serial). Messages (see worker-link.js):
-//  {id,init:'gpu'}              -> {id} when the device is ready, else {id,error}
+//  {id,init:'gpu'|'gl'}         -> {id} when the WebGPU or WebGL core is ready, else {id,error}
 //  {id,load:{src,cors,key,keep,timeout}} -> {id,bitmap}; the bitmap is kept under key if keep
 //  {id,job}                     -> {id,bitmap|missing|reason,evicted,ms}
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v9'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v10'
+import {createGlCore} from './gl-core.js?v=warp-worker-v10'
 const ms={},kept=new Map();let core=null,starting=null
 onmessage=async({data})=>{
  const {id}=data
  try{
-  if(data.init){starting??=createGpuCore(ms).then(c=>{core=c});await starting;postMessage({id});return}
+  if(data.init){starting??=(data.init==='gl'?createGlCore:createGpuCore)(ms).then(c=>{core=c});await starting;postMessage({id});return}
   if(data.forget!==undefined){core?.forget(data.forget);return}
   if(data.release!==undefined){core?.forget(data.release);kept.get(data.release)?.close();kept.delete(data.release);return}
   if(data.load){

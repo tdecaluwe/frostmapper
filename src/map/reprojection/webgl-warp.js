@@ -1,7 +1,7 @@
 import {createCanvasContext2D} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v9'
+import {createGpuWarp,createGpuWorkerWarp} from './webgpu-warp.js?v=warp-worker-v10'
 
 // Draws a reprojected tile with WebGL: the same inputs as OpenLayers' canvas
 // warp (ol/reproj.js render(): source images, the triangulation computed on
@@ -206,7 +206,7 @@ warpStats.gpu=0;warpStats.gpuError='';warpStats.workerError='';warpStats.gpuWork
 export function warpTileAsync(args,{demand=()=>0,cancelled=()=>false}={}){
  if(!warpQueue.enabled)return null
  startGpu()
- const useGpu=gpu&&warpQueue.gpu
+ const useGpu=!!gpu
  // Without WebGPU: queued too, with or without fences (see pump: no fence means a time-sliced drain).
  if(!useGpu){const s=setup();if(!s||!s.offscreen)return null}
  return new Promise(resolve=>{queue.push({args,demand,cancelled,resolve});warpStats.queued++;warpStats.maxQueued=Math.max(warpStats.maxQueued,queue.length);pump()})
@@ -220,14 +220,16 @@ const settle=(entry,canvas)=>{
 // asked for before it is ready use WebGL; if it fails, WebGL again.
 let gpu=null,gpuStarted=false
 function startGpu(){
- if(gpuStarted||!warpQueue.gpu)return;gpuStarted=true
- if(FORCE_CANVAS||new URL(globalThis.location?.href??'http://localhost/').searchParams.get('gpu')==='0')return
+ if(gpuStarted)return;gpuStarted=true
  const params=new URL(globalThis.location?.href??'http://localhost/').searchParams
- // In a worker if it can (no WebGPU there: on the main thread).
- const worker=warpQueue.worker&&params.get('gpuworker')!=='0'
- const main=()=>createGpuWarp(warpStats.ms)
- ;(worker?createGpuWorkerWarp(warpStats.ms).catch(error=>{warpStats.workerError=String(error?.message??error);return main()}):main())
-  .then(g=>{gpu=g;warpStats.gpuWorker=!!g.worker},error=>{warpStats.gpuError=String(error?.message??error)})
+ if(FORCE_CANVAS||params.get('gpu')==='0')return
+ // In a worker if it can: WebGPU if asked for (warpQueue.gpu), else WebGL (waiting for the GPU there
+ // costs the page nothing). No worker, or none with that API: WebGPU on the main thread, else the
+ // WebGL below (a fence, or a budget per frame).
+ const api=warpQueue.gpu?'gpu':'gl',worker=warpQueue.worker&&params.get('gpuworker')!=='0'
+ const main=()=>api==='gpu'?createGpuWarp(warpStats.ms):null
+ ;(worker?createGpuWorkerWarp(warpStats.ms,api).catch(error=>{warpStats.workerError=String(error?.message??error);return main()}):Promise.resolve(main()))
+  .then(g=>{if(g){gpu=g;warpStats.gpuWorker=!!g.worker;warpStats.api=g.worker?g.api:'gpu'}},error=>{warpStats.gpuError=String(error?.message??error)})
 }
 // Tiles warped at once (no fence: iOS Safari never signals one) get a budget per frame, shared by
 // every call (tiles come in one at a time, as their images load, so a budget per call limits
@@ -240,12 +242,12 @@ function defer(){if(tickPending)return;tickPending=true;later(()=>{tickPending=f
 function pump(){
  if(tickPending)return
  while(!busy&&queue.length){
-  const onGpu=gpu&&warpQueue.gpu
+  const onGpu=!!gpu
   if(!onGpu){const now=performance.now();if(now-windowStart>=WINDOW_MS){windowStart=now;spent=0}if(spent>=SLICE_MS){defer();return}}
   let best=0;for(let i=1;i<queue.length;i++)if(queue[i].demand()<queue[best].demand())best=i
   const entry=queue.splice(best,1)[0]
   if(entry.cancelled()){entry.resolve(CANCELLED);continue}
-  if(gpu&&warpQueue.gpu){
+  if(gpu){
    busy=true;const since=performance.now(),g=gpu;g.useRing=warpQueue.ring;g.dummy=warpQueue.dummy
    g.warp(...entry.args).then(bitmap=>{
     busy=false;warpStats.ms.wait+=performance.now()-since;reason=g.reason

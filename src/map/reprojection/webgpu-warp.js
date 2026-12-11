@@ -16,9 +16,9 @@
 // Differences from the WebGL warp: no mipmaps (WebGPU has no generateMipmap), so
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v9'
-import {workerLink} from './worker-link.js?v=warp-worker-v9'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v9'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v10'
+import {workerLink} from './worker-link.js?v=warp-worker-v10'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v10'
 
 const version=image=>image.currentSrc||image.src||''
 
@@ -77,12 +77,12 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
 // The core in the worker (gpu-worker.js, shared with the tile decoding): nothing of the GPU's work
 // runs on the main thread. A source image the worker decoded itself (worker-tile-load.js) is
 // already there; any other crosses once, as an ImageBitmap.
-export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
+export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0},api='gpu'){
  const link=workerLink()
  if(!link)throw new Error('no worker')
- await link.call({init:'gpu'}) // rejects when the worker has no WebGPU
+ await link.call({init:api}) // 'gpu' (WebGPU) or 'gl' (WebGL): rejects when the worker has none
  link.keep=true
- const gpu={reason:'',error:null,useRing:true,worker:true,warp,forget}
+ const gpu={reason:'',error:null,useRing:true,worker:true,api,warp,forget}
  const entries=new WeakMap(),byKey=new Map();let nextKey=1e9 // image -> {key,version,sent,loaded} (weak: a tile's image can go); key -> its image; own keys apart from the loader's
  function forget(image){const entry=entries.get(image);if(!entry)return;if(entry.sent)link.post({forget:entry.key});if(!entry.loaded){entries.delete(image);byKey.delete(entry.key)}}
  async function warp(...args){
