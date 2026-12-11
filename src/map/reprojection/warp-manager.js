@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v18'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v18'
+import {workerLink} from './worker-link.js?v=warp-worker-v19'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v19'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -38,18 +38,17 @@ function prepare(width,height,pixelRatio,sourceResolution,sourceExtent,targetRes
   uniform:[w,h,0,0,...rect(e),...(clipExtent?rect(clipExtent):[-1e9,-1e9,1e9,1e9]),gutter/image.width,gutter/image.height,1-2*gutter/image.width,1-2*gutter/image.height]}))}
 }
 
-// Pacing. The GPU is shared with the page's own frames, so the worker pauses after each job while frames
-// are late: a frame interval over 1.5 refresh intervals (the shortest seen) is late. The pause starts at the
-// time a job took, doubles with every late frame and halves with every frame on time, up to a few frames.
-// Off: ?pace=0 or warpQueue.pace=false (the benchmark's switch).
-const PACE_CAP=4 // frames
+// Frame lock. The GPU is shared with the page's own frames, so the worker is locked out while the page
+// renders: the lock is taken when a frame starts and released one task later, after the page's rendering
+// for that frame has run. A job already drawing finishes (about 2 ms); no new one starts under the lock.
+// Off: ?pace=0 or __warpPaceOff (the benchmark's switch).
 
 export class WarpManager{
  /** api: 'gl' or 'gpu' (the worker's core); stats: the counters to fill (see warp.js). */
  constructor(api,stats){
   this.api=api;this.stats=stats;stats.api=api
   this.outstanding=new Set();this.failed=false;this.link=null;this.reason=''
-  this.gap=0;this.refresh=Infinity;this.lastFrame=0;this.looping=false;this.jobMs=0
+  this.lastFrame=0;this.looping=false;this.jobMs=0
   this.entries=new WeakMap();this.byKey=new Map();this.nextKey=1e9 // image -> {key,version,sent,loaded} (weak: a tile's image can go); key -> its image; own keys apart from the loader's
   this.ready=this.start().catch(error=>this.fail(error))
  }
@@ -83,22 +82,20 @@ export class WarpManager{
   promise.cancel=()=>this.cancel(entry)
   return promise
  }
- // While jobs are outstanding: watch the page's frames and tell the worker how long to pause between jobs.
+ // While jobs are outstanding: lock the worker out of every frame the page renders.
  watch(){
   if(this.looping||typeof requestAnimationFrame!=='function'||globalThis.__warpPaceOff)return
   this.looping=true;this.lastFrame=0
+  const unlock=new MessageChannel(),{stats}=this
+  unlock.port1.onmessage=()=>{this.link?.post({lock:false})}
   const step=now=>{
    if(this.lastFrame){
-    const dt=now-this.lastFrame,{stats}=this
-    this.refresh=Math.min(this.refresh,Math.max(dt,4))
-    const late=dt>1.5*this.refresh;stats.frames=(stats.frames??0)+1;if(late)stats.lateFrames=(stats.lateFrames??0)+1
-    const before=this.gap
-    this.gap=late?Math.min(Math.max(this.gap*2,this.jobMs),PACE_CAP*this.refresh):(this.gap<1?0:this.gap/2)
-    if(this.gap!==before&&this.link){this.link.post({gap:this.gap});stats.gapMax=Math.max(stats.gapMax??0,Math.round(this.gap))}
+    const dt=now-this.lastFrame;this.refresh=Math.min(this.refresh??Infinity,Math.max(dt,4))
+    stats.frames=(stats.frames??0)+1;if(dt>1.5*this.refresh)stats.lateFrames=(stats.lateFrames??0)+1
    }
    this.lastFrame=now
-   if(this.outstanding.size)requestAnimationFrame(step)
-   else{this.looping=false;if(this.gap&&this.link){this.gap=0;this.link.post({gap:0})}}
+   if(this.outstanding.size){this.link?.post({lock:true});unlock.port2.postMessage(0);requestAnimationFrame(step)}
+   else{this.looping=false;unlock.port1.close()}
   }
   requestAnimationFrame(step)
  }

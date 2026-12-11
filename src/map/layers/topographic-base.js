@@ -1,7 +1,7 @@
 import TileState from 'ol/TileState.js'
 import XYZ from 'ol/source/XYZ.js'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v3'
-import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v18'
+import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v19'
 
 const PRIMARY='https://tile.opentopomap.org'
 const BACKUP='https://backup.opentopomap.org'
