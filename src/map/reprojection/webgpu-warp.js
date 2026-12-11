@@ -16,7 +16,7 @@
 // Differences from the WebGL warp: no mipmaps (WebGPU has no generateMipmap), so
 // an image finer than its tile is sampled bilinearly, not averaged.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v2'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v3'
 
 const version=image=>image.currentSrc||image.src||''
 
@@ -75,7 +75,7 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
 // The core in a worker: nothing of the GPU's work runs on the main thread.
 export async function createGpuWorkerWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  if(typeof Worker!=='function'||typeof createImageBitmap!=='function')throw new Error('no worker')
- const worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v2',import.meta.url),{type:'module'})
+ const worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v3',import.meta.url),{type:'module'})
  const waiting=new Map();let nextId=0,fail=null
  const ready=new Promise((resolve,reject)=>{waiting.set(0,{resolve,reject})})
  worker.onmessage=({data})=>{const w=waiting.get(data.id);waiting.delete(data.id);if(data.error)w?.reject(new Error(data.error));else w?.resolve(data)}

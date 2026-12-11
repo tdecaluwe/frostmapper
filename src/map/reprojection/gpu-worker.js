@@ -1,7 +1,7 @@
 // Runs the WebGPU warp's core (gpu-core.js) off the main thread: textures, the draw, the wait
 // for the GPU, the read back and the bitmap all happen here. One job at a time (the manager's
 // queue is serial). Messages: {id,job} -> {id,bitmap|missing|reason,evicted,ms}; {forget:key}.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v2'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v3'
 const ms={};let core=null
 createGpuCore(ms).then(c=>{core=c;postMessage({id:0})},error=>postMessage({id:0,error:String(error?.message??error)}))
 onmessage=async({data})=>{

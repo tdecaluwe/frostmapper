@@ -100,7 +100,7 @@ export async function createGpuCore(ms){
   if(dead)throw new Error(core.error||'device lost')
   core.reason='';let t=performance.now()
   // A test: no GPU work at all, a blank tile (what the GPU's share of the dropped frames is).
-  if(mode==='dummy'){return new OffscreenCanvas(w,h).transferToImageBitmap()}
+  if(mode==='dummy'){const canvas=new OffscreenCanvas(w,h);canvas.getContext('2d');return canvas.transferToImageBitmap()}
   const lap=name=>{const now=performance.now();ms[name]=(ms[name]??0)+now-t;t=now}
   const limit=device.limits.maxTextureDimension2D
   if(!(w>0&&h>0)||w>limit||h>limit||images.length>MAX_IMAGES||images.some(({width,height})=>width>limit||height>limit)){core.reason='size';return null}
