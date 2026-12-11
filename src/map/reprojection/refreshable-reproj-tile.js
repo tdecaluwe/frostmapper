@@ -3,7 +3,7 @@ import TileState from 'ol/TileState.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool,render as renderReprojected} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=responsive-v7'
-import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v14'
+import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v15'
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 // A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.
 const recycle=image=>{if(!image)return;if(image.close)image.close();else if(image.getContext){releaseCanvas(image.getContext('2d'));canvasPool.push(image)}}
@@ -84,7 +84,7 @@ export function RefreshableReprojection(Base){
     if(previous&&previous!==this.publishedImage)recycle(previous)
     return image!==this.publishedImage
    }
-   const queued=warpTileAsync(args,{demand:()=>this.demand(),cancelled:()=>this.released_})
+   const queued=warpTileAsync(args,{demand:()=>this.demand()});this.warpRequest=queued
    if(!queued)return apply(canvasWarp(args))
    return queued.then(result=>{
     if(this.released_){if(result&&result!==CANCELLED)result.close?.();return false}
@@ -127,7 +127,7 @@ export function RefreshableReprojection(Base){
    this.canvas_=null;this.publishedImage=null;return image
   }
   release(){
-   this.released_=true
+   this.released_=true;this.warpRequest?.cancel?.()
    for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.(this)}
    this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[]
    // OpenLayers pools the canvas; a bitmap is closed here.

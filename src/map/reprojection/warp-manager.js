@@ -7,12 +7,13 @@
 // A source image the worker decoded itself (worker-tile-load.js) is already there; any other crosses
 // once, as an ImageBitmap. The queue is the worker's: a job is posted as soon as it is prepared, with its
 // rank (demand(), tile-demand.js), and the worker draws the most urgent one next without waiting for the
-// page; the page re-ranks and cancels the jobs still queued every TICK_MS. submit() resolves to the tile's ImageBitmap, to null (use OpenLayers' canvas warp:
-// the tile cannot be drawn, or the manager is out of use) or to CANCELLED (cancelled() was true when
+// page; the page re-ranks the queued jobs whenever one is posted or answered and cancels one when its tile is released
+// (submit()'s promise has cancel()). submit() resolves to the tile's ImageBitmap, to null (use OpenLayers' canvas warp:
+// the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). Subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v14'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v14'
+import {workerLink} from './worker-link.js?v=warp-worker-v15'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v15'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -37,13 +38,11 @@ function prepare(width,height,pixelRatio,sourceResolution,sourceExtent,targetRes
   uniform:[w,h,0,0,...rect(e),...(clipExtent?rect(clipExtent):[-1e9,-1e9,1e9,1e9]),gutter/image.width,gutter/image.height,1-2*gutter/image.width,1-2*gutter/image.height]}))}
 }
 
-const TICK_MS=100
-
 export class WarpManager{
  /** api: 'gl' or 'gpu' (the worker's core); stats: the counters to fill (see warp.js). */
  constructor(api,stats){
   this.api=api;this.stats=stats;stats.api=api
-  this.outstanding=new Set();this.failed=false;this.link=null;this.reason='';this.timer=null
+  this.outstanding=new Set();this.failed=false;this.link=null;this.reason=''
   this.entries=new WeakMap();this.byKey=new Map();this.nextKey=1e9 // image -> {key,version,sent,loaded} (weak: a tile's image can go); key -> its image; own keys apart from the loader's
   this.ready=this.start().catch(error=>this.fail(error))
  }
@@ -58,11 +57,12 @@ export class WarpManager{
   for(const entry of this.outstanding)entry.resolve(null)
   this.outstanding.clear()
  }
- submit(args,{demand=()=>0,cancelled=()=>false}={}){
+ submit(args,{demand=()=>0}={}){
   if(this.failed)return null
   const {stats}=this
-  return new Promise(resolve=>{
-   const entry={args,demand,cancelled,resolve,id:0,posted:false};this.outstanding.add(entry);stats.queued++
+  let entry
+  const promise=new Promise(resolve=>{
+   entry={args,demand,resolve,id:0,posted:false,dead:false};this.outstanding.add(entry);stats.queued++
    stats.maxQueued=Math.max(stats.maxQueued,this.outstanding.size)
    this.run(entry).then(bitmap=>{
     this.outstanding.delete(entry)
@@ -70,26 +70,26 @@ export class WarpManager{
     entry.resolve(bitmap)
    },error=>{this.outstanding.delete(entry);entry.resolve(null);this.fail(error)})
   })
+  promise.cancel=()=>this.cancel(entry)
+  return promise
+ }
+ /** The tile was released: a job not yet drawn is dropped (one being drawn finishes; the caller discards it). */
+ cancel(entry){
+  entry.dead=true
+  if(entry.posted)this.link.post({cancel:[entry.id]})
  }
  async run(entry){
   await this.ready
   if(this.failed)return null
-  if(entry.cancelled())return CANCELLED
+  if(entry.dead)return CANCELLED
   return this.warp(entry)
  }
- // Every TICK_MS while jobs are posted: their ranks (demand changes as the view moves), and those cancelled.
- tick(){
-  if(this.timer!==null)return
-  this.timer=setTimeout(()=>{
-   this.timer=null
-   const ranks=[],cancel=[]
-   for(const entry of this.outstanding){
-    if(!entry.posted)continue
-    if(entry.cancelled())cancel.push(entry.id);else ranks.push([entry.id,entry.demand()])
-   }
-   if(ranks.length||cancel.length)this.link.post({ranks,cancel})
-   if([...this.outstanding].some(entry=>entry.posted))this.tick()
-  },TICK_MS)
+ // The queued jobs' ranks, as the view is now (demand changes as it moves): sent with every post and every answer,
+ // so the worker's next pick follows the view.
+ rerank(){
+  const ranks=[]
+  for(const entry of this.outstanding)if(entry.posted&&!entry.dead)ranks.push([entry.id,entry.demand()])
+  if(ranks.length)this.link.post({ranks})
  }
  // Main-thread time, by step, and in the benchmark's per-frame counter.
  spend(name,since){
@@ -135,14 +135,15 @@ export class WarpManager{
      images.push(item)
     }
    }catch(error){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;this.reason=error?.name||'error';return null}
-   if(entry.cancelled()){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;return CANCELLED}
+   if(entry.dead){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;return CANCELLED}
    t=this.spend('upload',t)
    const sentAt=t,pending=link.call({job,rank:entry.demand()},transfer)
-   entry.id=pending.id;entry.posted=true;this.tick()
+   entry.id=pending.id;entry.posted=true;this.rerank()
    t=this.spend('post',sentAt) // main thread: the clone and the hand-over
    this.note(t-sentAt,images.length,kinds)
    let result
    try{result=await pending}finally{entry.posted=false}
+   this.rerank()
    t=performance.now();stats.ms.wait+=t-sentAt // from the post to the answer: the worker's queue and its work
    if(result.cancelled)return CANCELLED
    // The worker's own times, apart from the main thread's (w + name).
