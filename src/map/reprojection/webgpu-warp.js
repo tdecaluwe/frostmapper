@@ -50,7 +50,7 @@ export async function createGpuWarp(ms={prepare:0,upload:0,draw:0,copy:0}){
  const keys=new Map();let nextKey=0
  let worker=null,nextId=0;const waiting=new Map()
  try{
-  worker=new Worker(new URL('./bitmap-worker.js?v=warp-queue-v11',import.meta.url),{type:'module'})
+  worker=new Worker(new URL('./bitmap-worker.js?v=warp-queue-v21',import.meta.url),{type:'module'})
   worker.onmessage=({data})=>{const w=waiting.get(data.id);waiting.delete(data.id);if(data.error)w?.reject(new Error(data.error));else w?.resolve(data.bitmap)}
   worker.onerror=()=>{for(const w of waiting.values())w.reject(new Error('bitmap worker failed'));waiting.clear();worker=null}
  }catch{worker=null}

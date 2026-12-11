@@ -17,6 +17,22 @@ function canvasWarp(args){
  try{return renderReprojected(...args)}finally{CanvasRenderingContext2D.prototype.drawImage=draw}
 }
 
+// Whether the closed rectangle [x0,y0,x1,y1] meets the triangle a,b,c
+// (separating axes: the rectangle's sides, then the triangle's edges).
+function meetsTriangle(x0,y0,x1,y1,a,b,c){
+ if(Math.max(a[0],b[0],c[0])<x0||Math.min(a[0],b[0],c[0])>x1||Math.max(a[1],b[1],c[1])<y0||Math.min(a[1],b[1],c[1])>y1)return false
+ const sign=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+ for(const [p,q] of [[a,b],[b,c],[c,a]]){
+  // The rectangle lies strictly outside the edge p→q when every corner does.
+  let outside=true
+  for(const [x,y] of [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]){
+   if(((q[0]-p[0])*(y-p[1])-(q[1]-p[1])*(x-p[0]))*sign>=0){outside=false;break}
+  }
+  if(outside)return false
+ }
+ return true
+}
+
 /** Adds stale-image refreshes to OL's load-once reprojection lifecycle.
  * The private sourceTiles_/canvas_/reproject_ contract (and the fields
  * reproject_ reads) is pinned to OL 10.6.1. */
@@ -24,6 +40,16 @@ export function RefreshableReprojection(Base){
  return class extends Base{
   constructor(...args){
    super(...args)
+   // OpenLayers takes every source tile in the bounding box of the triangulation's source footprint;
+   // only those meeting a triangle are needed (the others are never loaded, decoded or warped).
+   if(this.sourceTiles_?.length&&this.triangulation_){
+    const triangles=this.triangulation_.getTriangles()
+    this.sourceTiles_=this.sourceTiles_.filter(({tile,offset})=>{
+     const [x0,y0,x1,y1]=this.sourceTileGrid_.getTileCoordExtent(tile.tileCoord)
+     return triangles.some(({source:[a,b,c]})=>meetsTriangle(x0+offset,y0,x1+offset,y1,a,b,c))
+    })
+    if(!this.sourceTiles_.length)this.state=TileState.EMPTY
+   }
    this.dependencies=this.sourceTiles_?.slice()??[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null
    // A changed source tile: its image's texture (webgl-warp.js) is stale.
    this.dependencyChanged=event=>{forgetImage(event?.target?.getImage?.());this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
