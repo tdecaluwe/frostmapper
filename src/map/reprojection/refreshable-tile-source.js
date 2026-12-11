@@ -16,12 +16,17 @@ import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2
 // this, and the stitch of source images stays at their own resolution
 // (layers/reprojection-budget.js), so only the output canvas grows.
 export const MAX_REPROJECTION_PIXEL_RATIO=3
+export const REPROJECTION_RATIO_STEPS=4 // pixel ratios are multiples of 1/4
 /** The view resolution of the current frame (set by the map, see app.js). */
 export const reprojectionView={resolution:NaN}
 export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
  const coarser=targetGrid&&reprojectionView.resolution>0?targetGrid.getResolution(z)/reprojectionView.resolution:1
  const density=Math.max(1,pixelRatio||1)*Math.min(Math.SQRT2,Math.max(1,coarser||1))
- return source.getTilePixelRatio(pixelRatio)*Math.min(density,MAX_REPROJECTION_PIXEL_RATIO)
+ const tileRatio=source.getTilePixelRatio(pixelRatio),ratio=tileRatio*Math.min(density,MAX_REPROJECTION_PIXEL_RATIO)
+ // Rounded up to a quarter: a tile's pixels (and the lattice blocks its band plan is cached in, band-lattice.js) then
+ // come in a few sizes per zoom, not one per view resolution; 256-pixel tiles get whole pixel counts. On a device
+ // pixel ratio of 3 the ratio is already at its cap and does not change.
+ return Math.min(Math.ceil(ratio*REPROJECTION_RATIO_STEPS-1e-9)/REPROJECTION_RATIO_STEPS,tileRatio*MAX_REPROJECTION_PIXEL_RATIO)
 }
 // Source tiles shared by the reprojected tiles of one source. OpenLayers gives
 // every reprojected tile its own source tiles, so neighbouring target tiles,

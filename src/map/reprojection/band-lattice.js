@@ -20,6 +20,9 @@
 // that agree to that share a lattice (and so, to that, their pixels).
 // BLOCK: whole tiles take a few blocks (fewer joins and reads), while cheap neighbours are planned as one; at 64 the
 // calls and the codec's fixed costs made a tile 30% dearer, at 256 a block holds too much that is cheap.
+// What makes the lattice independent of the pixels, apart from their size: pixel ratios are multiples of 1/4
+// (reprojectionPixelRatio, refreshable-tile-source.js), so a zoom has at most a few pixel sizes (3 on a pixel ratio
+// 1 screen, 5 on 2, 1 on 3), and tiles of any size lie on the same lattice of each.
 export const BLOCK = 128
 const PHASES = 1024
 
