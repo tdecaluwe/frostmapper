@@ -6,7 +6,7 @@ export function workerLink(){
  if(link!==null)return link||null
  if(typeof Worker!=='function'||typeof createImageBitmap!=='function'){link=false;return null}
  let worker
- try{worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v11',import.meta.url),{type:'module'})}catch{link=false;return null}
+ try{worker=new Worker(new URL('./gpu-worker.js?v=warp-worker-v12',import.meta.url),{type:'module'})}catch{link=false;return null}
  const waiting=new Map();let nextId=0,failed=null
  worker.onmessage=({data})=>{const w=waiting.get(data.id);waiting.delete(data.id);if(!w)return;if(data.error)w.reject(new Error(data.error));else w.resolve(data)}
  worker.onerror=event=>{failed=new Error('worker: '+(event.message||'failed'));for(const w of waiting.values())w.reject(failed);waiting.clear()}

@@ -10,8 +10,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (cancelled() was true when
 // its turn came). Subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v11'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v11'
+import {workerLink} from './worker-link.js?v=warp-worker-v12'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v12'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -78,6 +78,12 @@ export class WarpManager{
   stats.ms[name]+=d;const f=stats.frame;if(f){f.ms+=d;f.max=Math.max(f.max,d)}
   return now
  }
+ // For the benchmark: the slowest posts (8 ms and more) with the kinds of the source images that crossed fresh in them, and the totals by kind.
+ note(ms,images,kinds){
+  const {stats}=this
+  for(const kind of kinds)stats.fresh[kind]=(stats.fresh[kind]??0)+1
+  if(ms>=8&&stats.slow.length<40)stats.slow.push({t:Math.round(performance.now()),ms:Math.round(ms),images,fresh:kinds.join()})
+ }
  /** A source image's texture is stale (its pixels changed). */
  forget(image){
   const entry=this.entries.get(image);if(!entry)return
@@ -93,7 +99,7 @@ export class WarpManager{
   for(let attempt=0;attempt<3;attempt++){
    const transfer=[prepared.data.buffer.slice(0)],images=[]
    const job={w:prepared.w,h:prepared.h,data:new Float32Array(transfer[0]),smooth:prepared.smooth,images}
-   const fresh=[]
+   const fresh=[],kinds=[]
    try{
     for(const source of prepared.images){
      let entry=entries.get(source.image)
@@ -104,12 +110,13 @@ export class WarpManager{
       entries.set(source.image,entry);byKey.set(entry.key,new WeakRef(source.image))
      }
      const item={key:entry.key,version:entry.version,width:source.width,height:source.height,uniform:source.uniform}
-     if(!entry.sent){item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(entry)}
+     if(!entry.sent){kinds.push(source.image.constructor.name);item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(entry)}
      images.push(item)
     }
    }catch(error){for(const item of images)item.image?.close?.();this.reason=error?.name||'error';return null}
    t=this.spend('upload',t)
-   const pending=link.call({job},transfer);t=this.spend('post',t) // main thread: the clone and the hand-over
+   const sentAt=t,pending=link.call({job},transfer);t=this.spend('post',sentAt) // main thread: the clone and the hand-over
+   this.note(t-sentAt,images.length,kinds)
    const result=await pending;t=performance.now()
    // The worker's own times, apart from the main thread's (w + name).
    for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);stats.ms[key]=(stats.ms[key]??0)+value}
