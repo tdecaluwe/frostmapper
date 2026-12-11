@@ -40,11 +40,13 @@ import {BLOCK,latticeOf,blocksOf,joinBlocks} from './band-lattice.js'
 export const EXPENSIVE_WORK=10
 export const isExpensive=(candidates,height)=>candidates*height/256>=EXPENSIVE_WORK
 // A block (BLOCK × BLOCK pixels) is stored from BLOCK_WORK, its work being candidates·BLOCK/256 as a tile's: measured on
-// the Grieger spline, a block of 4 to 10 takes 47 µs to plan and 4 µs to decode (10 to 20: 73 and 7; 20 and more: 237
-// and 18), tens to hundreds of bytes stored. At 2 half as much again is read back (3.3× faster than planning) but
-// 2.5 times the records for the same tiles (471 against 184; 4 keeps 61 of 108 corner tiles' blocks, 17 KB). A stored block is owned by the tier of its work (a doubling of work per tier), each
-// tier keeping its own most recently used: the dense blocks, dearest to plan, outlast the many cheaper ones.
-export const BLOCK_WORK=4,TIERS=5,TIER_BLOCKS=256
+// the Grieger spline, a block of 2 to 4 takes 31 µs to plan and 3 µs to decode (4 to 10: 47 and 4; 10 to 20: 73 and 7;
+// 20 and more: 237 and 18), tens to hundreds of bytes stored. Of 108 corner tiles at 256 and 512 pixels (zooms 2–12) it
+// stores 471 blocks (30 KB, about the old whole-tile cache's total with keys) and reads 73 tiles back 3.3× faster than
+// planning them; from 4: 184 blocks, 61 tiles, 2×; from 8: 67 blocks, 27 tiles. A stored block is owned by the tier of
+// its work (a doubling of work per tier), each tier keeping its own most recently used: the dense blocks, dearest to
+// plan, outlast the many cheaper ones.
+export const BLOCK_WORK=2,TIERS=5,TIER_BLOCKS=256
 /** Gives each tier of `store` its own limit: blocks << tier (the denser, the more kept). */
 export const keepTiers=(store,blocks=TIER_BLOCKS)=>{for(let tier=0;tier<TIERS;tier++)store.setPolicy(`band${tier}`,{maximum:blocks<<tier})}
 export const tierOf=work=>`band${Math.max(0,Math.min(TIERS-1,Math.floor(Math.log2(work/BLOCK_WORK))))}`
