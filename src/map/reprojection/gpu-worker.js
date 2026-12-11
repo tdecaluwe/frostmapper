@@ -7,10 +7,11 @@
 //  {id,load:{src|blob,cors,key,keep,timeout}} -> {id,bitmap}; the bitmap is kept under key if keep
 //  {id,job,rank}                -> {id,bitmap|missing|reason|cancelled,evicted,ms}
 //  {ranks:[[id,rank]]}, {cancel:[id]} rerank queued jobs; drop those cancelled (answered {id,cancelled})
+//  {gap:ms} the pause after each job (the page's pacing)
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v17'
-import {createGlCore} from './gl-core.js?v=warp-worker-v17'
-const ms={},kept=new Map(),staged=new Map(),queue=[];let core=null,starting=null,drawing=false
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v18'
+import {createGlCore} from './gl-core.js?v=warp-worker-v18'
+const ms={},kept=new Map(),staged=new Map(),queue=[];let core=null,starting=null,drawing=false,gap=0 // gap: the pause after each job, set by the page (see warp-manager.js)
 
 // Bitmaps the page sent with queued jobs wait here until their texture exists, so a job that relies on
 // them runs correctly whichever of the two goes first.
@@ -26,6 +27,7 @@ async function drain(){
    let best=0;for(let i=1;i<queue.length;i++)if(queue[i].rank<queue[best].rank)best=i
    const {id,job}=queue.splice(best,1)[0]
    try{await run(id,job)}catch(error){postMessage({id,error:String(error?.message??error)})}
+   if(gap>0)await new Promise(resolve=>setTimeout(resolve,gap))
   }
  }finally{drawing=false}
 }
@@ -57,6 +59,7 @@ onmessage=async({data})=>{
   if(data.init){starting??=(data.init==='gl'?createGlCore:createGpuCore)(ms).then(c=>{core=c});await starting;postMessage({id});return}
   if(data.forget!==undefined){core?.forget(data.forget);return}
   if(data.release!==undefined){core?.forget(data.release);kept.get(data.release)?.close();kept.delete(data.release);return}
+  if(data.gap!==undefined){gap=data.gap;return}
   if(data.ranks||data.cancel){reorder(data);return}
   if(data.job){enqueue(data);return}
   if(data.load){

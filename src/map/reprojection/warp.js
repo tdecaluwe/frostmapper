@@ -1,9 +1,10 @@
-import {CANCELLED,WebGLWarpManager,WebGPUWarpManager} from './warp-manager.js?v=warp-worker-v17'
+import {CANCELLED,WebGLWarpManager,WebGPUWarpManager} from './warp-manager.js?v=warp-worker-v18'
 
 // The page's warp: one manager, made on the first tile. ?warp=gpu uses the WebGPU manager (to compare),
 // ?warp=canvas none (OpenLayers' canvas warp on the main thread, to compare).
 export {CANCELLED}
-const mode=new URL(globalThis.location?.href??'http://localhost/').searchParams.get('warp')
+const params=new URL(globalThis.location?.href??'http://localhost/').searchParams,mode=params.get('warp')
+if(params.get('pace')==='0')globalThis.__warpPaceOff=true // the worker draws flat out (to compare)
 /** enabled: off, warpTileAsync() returns null (the benchmark's switch); gpu: the WebGPU manager, set before the first tile. */
 export const warpQueue={enabled:mode!=='canvas',gpu:mode==='gpu'}
 /** Tiles warped in the worker, tiles handed back to the canvas warp (reasons), the main thread's time by step (ms) and the worker's (w…). */

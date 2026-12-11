@@ -1,5 +1,6 @@
 // The WebGL counterpart of gpu-core.js: the same job in, the same picture out (an ImageBitmap),
-// drawn with WebGL2 on an OffscreenCanvas (with mipmaps). It has no imports
+// drawn with WebGL2 on an OffscreenCanvas (no mipmaps, as in gpu-core.js: an image finer than its tile is
+// sampled bilinearly, not averaged; generating them cost a GPU pass per uploaded source). It has no imports
 // and runs in the worker (gpu-worker.js), where waiting for the GPU (transferToImageBitmap)
 // blocks only the worker: no fence, no slicing. See gpu-core.js for the job.
 const TEXTURE_BUDGET=64*1024*1024
@@ -45,13 +46,11 @@ export async function createGlCore(ms){
    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE)
    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image)
    const error=gl.getError();if(error!==gl.NO_ERROR){gl.deleteTexture(texture);throw new Error('texture: '+error)}
-   entry={texture,version,mipmaps:false,bytes:width*height*4}
+   entry={texture,version,bytes:width*height*4}
    textures.set(key,entry);textureBytes+=entry.bytes
   }
   gl.bindTexture(gl.TEXTURE_2D,entry.texture)
-  // Smoothed: mipmaps, so an image finer than the tile is averaged when scaled down. Else nearest.
-  if(smooth&&!entry.mipmaps){gl.generateMipmap(gl.TEXTURE_2D);entry.mipmaps=true;textureBytes+=entry.bytes/3;entry.bytes*=4/3}
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,smooth?gl.LINEAR_MIPMAP_LINEAR:gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,smooth?gl.LINEAR:gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,smooth?gl.LINEAR:gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,smooth?gl.LINEAR:gl.NEAREST)
   return entry
  }
  function drop(key){const entry=textures.get(key);if(!entry)return;gl.deleteTexture(entry.texture);textureBytes-=entry.bytes;textures.delete(key)}

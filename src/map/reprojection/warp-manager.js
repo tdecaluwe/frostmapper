@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v17'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v17'
+import {workerLink} from './worker-link.js?v=warp-worker-v18'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v18'
 
 export const CANCELLED=Symbol('cancelled')
 const version=image=>image.currentSrc||image.src||''
@@ -38,11 +38,18 @@ function prepare(width,height,pixelRatio,sourceResolution,sourceExtent,targetRes
   uniform:[w,h,0,0,...rect(e),...(clipExtent?rect(clipExtent):[-1e9,-1e9,1e9,1e9]),gutter/image.width,gutter/image.height,1-2*gutter/image.width,1-2*gutter/image.height]}))}
 }
 
+// Pacing. The GPU is shared with the page's own frames, so the worker pauses after each job while frames
+// are late: a frame interval over 1.5 refresh intervals (the shortest seen) is late. The pause starts at the
+// time a job took, doubles with every late frame and halves with every frame on time, up to a few frames.
+// Off: ?pace=0 or warpQueue.pace=false (the benchmark's switch).
+const PACE_CAP=4 // frames
+
 export class WarpManager{
  /** api: 'gl' or 'gpu' (the worker's core); stats: the counters to fill (see warp.js). */
  constructor(api,stats){
   this.api=api;this.stats=stats;stats.api=api
   this.outstanding=new Set();this.failed=false;this.link=null;this.reason=''
+  this.gap=0;this.refresh=Infinity;this.lastFrame=0;this.looping=false;this.jobMs=0
   this.entries=new WeakMap();this.byKey=new Map();this.nextKey=1e9 // image -> {key,version,sent,loaded} (weak: a tile's image can go); key -> its image; own keys apart from the loader's
   this.ready=this.start().catch(error=>this.fail(error))
  }
@@ -64,6 +71,7 @@ export class WarpManager{
   const promise=new Promise(resolve=>{
    entry={args,demand,resolve,id:0,posted:false,dead:false};this.outstanding.add(entry);stats.queued++
    globalThis.__warpProbe?.('request',args) // the benchmark's: what the view needs when the warp is asked for
+   this.watch()
    stats.maxQueued=Math.max(stats.maxQueued,this.outstanding.size)
    this.run(entry).then(bitmap=>{
     this.outstanding.delete(entry)
@@ -74,6 +82,25 @@ export class WarpManager{
   })
   promise.cancel=()=>this.cancel(entry)
   return promise
+ }
+ // While jobs are outstanding: watch the page's frames and tell the worker how long to pause between jobs.
+ watch(){
+  if(this.looping||typeof requestAnimationFrame!=='function'||globalThis.__warpPaceOff)return
+  this.looping=true;this.lastFrame=0
+  const step=now=>{
+   if(this.lastFrame){
+    const dt=now-this.lastFrame,{stats}=this
+    this.refresh=Math.min(this.refresh,Math.max(dt,4))
+    const late=dt>1.5*this.refresh;stats.frames=(stats.frames??0)+1;if(late)stats.lateFrames=(stats.lateFrames??0)+1
+    const before=this.gap
+    this.gap=late?Math.min(Math.max(this.gap*2,this.jobMs),PACE_CAP*this.refresh):(this.gap<1?0:this.gap/2)
+    if(this.gap!==before&&this.link){this.link.post({gap:this.gap});stats.gapMax=Math.max(stats.gapMax??0,Math.round(this.gap))}
+   }
+   this.lastFrame=now
+   if(this.outstanding.size)requestAnimationFrame(step)
+   else{this.looping=false;if(this.gap&&this.link){this.gap=0;this.link.post({gap:0})}}
+  }
+  requestAnimationFrame(step)
  }
  /** The tile was released: a job not yet drawn is dropped (one being drawn finishes; the caller discards it). */
  cancel(entry){
@@ -149,6 +176,7 @@ export class WarpManager{
    t=performance.now();stats.ms.wait+=t-sentAt // from the post to the answer: the worker's queue and its work
    if(result.cancelled)return CANCELLED
    // The worker's own times, apart from the main thread's (w + name).
+   this.jobMs=(result.ms?.upload??0)+(result.ms?.draw??0)+(result.ms?.copy??0)
    for(const [name,value] of Object.entries(result.ms??{})){const key='w'+name[0].toUpperCase()+name.slice(1);stats.ms[key]=(stats.ms[key]??0)+value}
    for(const key of result.evicted??[]){const image=byKey.get(key)?.deref();if(image){const known=entries.get(image);if(known&&!known.loaded){entries.delete(image);byKey.delete(key)}}}
    if(result.missing){
