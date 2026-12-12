@@ -3,8 +3,8 @@ import TileState from 'ol/TileState.js'
 import {tileDemand,layerDemand,demandViewId,IN_VIEW} from './tile-demand.js?v=layer-demand-v2'
 
 // A reprojected target tile assembled in target space, band by band, from
-// ordinary reprojected tiles (OpenLayers' ReprojTile; the reprojection guard
-// only chooses their source zoom and culls their triangles).
+// reprojected tiles (WarpTile, one per source zoom; the reprojection planner
+// chooses their source zoom and culls their triangles).
 //
 // The tile's band plan (spans of target pixels per distortion band, from a
 // target-coordinate distortion spline) says which source zoom each pixel needs.

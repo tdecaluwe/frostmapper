@@ -12,8 +12,8 @@ A Grieger view tile (a *target tile*) of a source in Web Mercator:
 
 1. **Plan**: the distortion spline gives the tile a band plan (pixel spans per
    distortion band); each band calls for a source zoom (quarter-zoom steps).
-2. **Band layers**: each source zoom present is one OpenLayers reprojection
-   (`ReprojTile`), culled to the triangles touching its pixels
+2. **Band layers**: each source zoom present is one reprojection
+   (`WarpTile`), culled to the triangles touching its pixels
    (`band-tile.js`, `reprojection-budget.js`).
 3. **Source tiles**: each reprojection lists the source tiles under its
    triangles and loads them: images from a tile server, or computed tiles
@@ -42,7 +42,7 @@ A Grieger view tile (a *target tile*) of a source in Web Mercator:
 | Change | Picture | Effect |
 | --- | --- | --- |
 | Band layers above the base reprojected over their own pixel box (OpenLayers' `render()` on a cropped extent) | identical | small bands cost their size, not a 768² canvas |
-| One triangulation per target tile, shared by its band layers and by all reprojected layers (`shared-triangulation.js`) | identical | triangulation near the singular point 72–80 → 17–25 ms per gesture |
+| One triangulation per target tile, shared by its band layers and by all reprojected layers (a small cache in `reprojection-budget.js`) | identical | triangulation near the singular point 72–80 → 17–25 ms per gesture |
 | Bands under 1% of a tile's pixels drawn at the next coarser layer's zoom | 0.01–0.05% of pixels in views centred on the singular point | 10 layers → 5 |
 | One canvas budget (128 MB) shared by the reprojected layers | — | memory 365 → 170 MB peak |
 | Source tiles shared by a source's reprojections, held by reference (`refreshable-tile-source.js`) | identical | iPhone, three data layers: 2.3–28× fewer source tiles; zoom-in 9.2 → 3.8 s, pinch-out 10.5 → 3.6 s |
@@ -76,9 +76,8 @@ next item, so queued work follows the view without being resubmitted.
 ### One factory for reprojected tiles
 
 Every reprojected tile (band layers, overlays, Antarctica, cadastre) is
-built by `reprojectTile` (`reprojection-budget.js`) from OpenLayers' own
-`ReprojTile` and two grid adapters, rather than by patching OpenLayers while
-it builds the tile:
+built by `reprojectTile` (`reprojection-budget.js`) as a `WarpTile` (`warp-tile.js`), an `ol/Tile` subclass planned from OpenLayers'
+`Triangulation` (no `ReprojTile`, no grid adapters, no patches):
 
 - the **source grid** answers with the chosen source zoom, and its stitch
   resolution is scaled for the screen's pixel ratio and the stitch budget;
@@ -111,8 +110,7 @@ avoids both.
 
 ## Proposed design changes
 
-1. **Own the reprojection of a target tile.** *(Done differently: grid
-   adapters, see above. OpenLayers still builds the tiles.)* Today a band layer is an
+1. **Own the reprojection of a target tile.** *(Done: `WarpTile`, see above.)* A band layer was an
    OpenLayers `ReprojTile` steered by patches: the guard replaces
    `getZForResolution` and `getTileInternal` during construction and captures
    the triangulation through a prototype patch; source tiles, smoothing and the

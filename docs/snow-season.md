@@ -273,16 +273,14 @@ the same time.
 Reprojected tiles retain their source dependencies and update in place when
 drawn after movement. `getImage()` returns the previous image and only queues
 a refresh; it never draws a replacement synchronously. The reusable
-`RefreshableTileSource` / `RefreshableReprojection` mixins retain dependencies
+`RefreshableTileSource` mixin and `WarpTile` retain dependencies
 and run refreshes in cooperative tasks with a 4 ms budget between tiles.
 A single OL reprojection cannot be interrupted, so one tile may exceed that
 budget. Prepared canvases publish together when the queue empties, or earlier
 at 32 MiB of staging memory (with up to one tile of overshoot). This cap
 excludes existing images and OL’s stitch canvases. Pausing, hiding or disposing
 cancels pending work and releases staged canvases. Configuration changes
-reject queued tiles from the old generation. The source adapter mirrors the
-ReprojTile construction in pinned OL 10.6.1; triangulation and initial loading
-remain inherited. A `reprojection-pixels` event requests the next frame without
+reject queued tiles from the old generation. `WarpTile` takes its triangulation from OL's `Triangulation`; the planning is `reprojectTile`'s. A `reprojection-pixels` event requests the next frame without
 invalidating the renderer cache. Other cached zoom levels stay available for zoom
 transitions. The worker applies the opacity bands before transferring the
 finished pixels. Hidden and off-viewport refreshes wait until needed.

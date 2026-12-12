@@ -95,9 +95,9 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const names=performance.getEntriesByType('resource').map(e=>e.name),find=re=>names.find(n=>re.test(n))
  const [{default:ReprojTile},{default:Triangulation},{default:ImageTile},{default:TileState},{unByKey}]=await Promise.all(['ol/reproj/Tile.js','ol/reproj/Triangulation.js','ol/ImageTile.js','ol/TileState.js','ol/Observable.js'].map(load))
  const {transform}=await load('ol/proj.js'),{checkBandTile}=await import('./tile-check.js')
- const bandURL=find(/reprojection\/band-tile\.js/),refreshURL=find(/reprojection\/refreshable-reproj-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
+ const bandURL=find(/reprojection\/band-tile\.js/),refreshURL=find(/reprojection\/warp-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
  const [bandModule,refreshModule,{CanonicalZoom}]=await Promise.all([bandURL?load(bandURL):{},refreshURL?load(refreshURL):{},load(zoomURL||'/src/map/projections/canonical-zoom.js')])
- // Progressive tiles on or off for this run (refreshable-reproj-tile.js).
+ // Progressive tiles on or off for this run (warp-tile.js).
  if(refreshModule.progressiveTiles)refreshModule.progressiveTiles.enabled=cfg.progressive!==false
  const progress=refreshModule.progressStats??{early:0}
  const zero=()=>({reprojZ:{},imagesByZ:{},bandTilesInGesture:0,imagesInGesture:0,bandByZ:{},bandTiles:0,layers:{},bandLoadMs:[],composite:0,compositeMs:0,bandRefresh:0,reprojBuilt:0,reprojBuildMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,refresh:0,refreshMs:0,imagesRequested:0,imagesLoaded:0,plans:0,planMs:0,getTile:0,getTileMs:0,frames:0,frameMs:0,maxFrameMs:0,sourceUses:0,offScreen:0,offTile:0,offBand:0,needed:0,layersChecked:0,layersOffScreen:0})
@@ -128,11 +128,11 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
   {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){if(this.canvas)tileOfCanvas.set(this.canvas,this);if(P.record)try{this.srcRings=ringsOf(this)}catch(error){console.error('rings',error)}try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
   time(BandTile.prototype,'composite','composite','compositeMs')
  }
- for(const proto of [ReprojTile.prototype,refreshModule.RefreshableReprojTile?.prototype,BandTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
+ for(const proto of [ReprojTile.prototype,refreshModule.WarpTile?.prototype,BandTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
  let depth=0;const addQuad=Triangulation.prototype.addQuad_
  Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
- if(refreshModule.RefreshableReprojTile){time(refreshModule.RefreshableReprojTile.prototype,'warp_','reproject','reprojectMs');time(refreshModule.RefreshableReprojTile.prototype,'prepareRefresh','refresh','refreshMs')}
+ if(refreshModule.WarpTile){time(refreshModule.WarpTile.prototype,'reproject_','reproject','reprojectMs');time(refreshModule.WarpTile.prototype,'prepareRefresh','refresh','refreshMs')}
  const warpURL=find(/reprojection\/warp\.js/),warpModule=warpURL?await load(warpURL):{};globalThis.__warpModule=warpModule
  // What the warp is asked for: per tile warped (at the request, and when it is answered), how much of the screen it covers.
  // size: the tile's width in CSS pixels at the current view (256 is a tile at its own zoom); visible: its part inside the view.
