@@ -1,5 +1,7 @@
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v1'
-if(new URL(location.href).searchParams.get('debugCanvas')==='1')enableCanvasMemoryDiagnostic()
+import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v1'
+import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v1'
+if(debugFlag('debugCanvas'))enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=cost-evict-v1cost-evict-v1spline-v2'
@@ -13,7 +15,7 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
-import {createOpenTopoMap,createZoomTiles} from './map/layers/topographic-base.js?v=otm-backup-v1'
+import {createOpenTopoMap,createZoomTiles} from './map/layers/topographic-base.js?v=debug-menu-v1'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v4'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
@@ -33,17 +35,18 @@ trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 aerialSource.configureZoomBands(contourReprojection)
-if(new URL(location.href).searchParams.get('debugZoom')==='1'){
+if(debugFlag('debugZoom')){
  const zoomSource=createZoomTiles();zoomSource.configureZoomBands(contourReprojection)
  map.addLayer(new TileLayer({opacity:.3,zIndex:1000,source:zoomSource}))
 }
-if(new URL(location.href).searchParams.get('debugBands')==='1'){contourReprojection.debugTiles=new Set();import('./map/reprojection/debug-overlay.js?v=debug-tiles-v2').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))}
+if(debugFlag('debugBands')){contourReprojection.debugTiles=new Set();import('./map/reprojection/debug-overlay.js?v=debug-tiles-v2').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))}
 import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
+attachDebugMenu()
 const cards=attachMapLayerCards({
  topoPreview:'https://tile.opentopomap.org/12/2136/1456.png',
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
