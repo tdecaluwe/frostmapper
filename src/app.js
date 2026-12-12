@@ -40,7 +40,7 @@ aerialSource.configureZoomBands(contourReprojection)
 let debugOverlay=null;const overlayParts=new Set()
 function useOverlay(part){
  overlayParts.add(part)
- debugOverlay??=import('./map/reprojection/debug-overlay.js?v=debug-live-v5').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
+ debugOverlay??=import('./map/reprojection/debug-overlay.js?v=debug-live-v7').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
  debugOverlay.then(overlay=>{
   overlay.set(part,true)
   // tiles are labelled as they are made: the sources make theirs again so that the ones on screen are
