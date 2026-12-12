@@ -97,7 +97,7 @@ their callers:
   finished spans are kept in memory by the page's `BandPlanner` only.
 - `src/map/reprojection/band-reprojection.js` (`BandReprojection`) owns the
   splines (through `zoom-level-supervisor.js`) and the band plans, and builds each
-  reprojected tile band by band (`band-tile.js`).
+  reprojected tile band by band (`band-layers.js`, `warp-tile.js`).
 - `band-spans.js` (`BandSpans`, a `TileGraph` data level) keeps the finished plans in an LRU on the page and
   asks the spline's worker for the others (`RemoteSpline.spans`, a transferred
   `Int32Array`). A band tile with a known plan is built at once; otherwise it is loading

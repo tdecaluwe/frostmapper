@@ -14,12 +14,15 @@ A Grieger view tile (a *target tile*) of a source in Web Mercator:
    distortion band); each band calls for a source zoom (quarter-zoom steps).
 2. **Band layers**: each source zoom present is one reprojection
    (`WarpTile`), culled to the triangles touching its pixels
-   (`band-tile.js`, `reprojection-budget.js`).
+   (`band-layers.js`, `warp-tile.js`, `reprojection-budget.js`).
 3. **Source tiles**: each reprojection lists the source tiles under its
    triangles and loads them: images from a tile server, or computed tiles
    (steepness, sun) from worker jobs that need elevation tiles.
-4. **Render**: stitch the source tiles, warp them through the triangles,
-   composite the band layers through feathered masks.
+4. **Render**: one job for the tile, in the warp worker (`warp-tile.js`): a pass
+   per source zoom, each warping its source tiles (one texture each, nothing
+   stitched) through its triangles; the passes above the base are laid over it
+   through feathered masks the worker builds from the plan's spans
+   (`warp-mask.js`).
 5. **Draw**: OpenLayers draws the target tiles into the layer canvas each frame.
 
 ## Baseline (main, iPhone)

@@ -5,7 +5,7 @@ import {ERROR_THRESHOLD} from 'ol/reproj/common.js'
 import {calculateSourceExtentResolution} from 'ol/reproj.js'
 import {equivalent,getTransform} from 'ol/proj.js'
 import {createEmpty,extend,extendCoordinate,getArea,getIntersection,getWidth,wrapAndSliceX} from 'ol/extent.js'
-import {WarpTile,meetsTriangle} from '../reprojection/warp-tile.js?v=warp-tile-v1'
+import {WarpTile,meetsTriangle} from '../reprojection/warp-tile.js?v=warp-tile-v2'
 
 // Limit decoded source-image load: the source tiles of a reprojected tile may
 // cover at most 32× its output area, in source pixels. Ordinary 3×3 source tiles
@@ -88,12 +88,10 @@ function triangulate(sourceProjection,targetProjection,extent,maxSourceExtent,so
 }
 
 /**
- * A reprojected tile of `source` for target tile z/x/y: a WarpTile
- * (warp-tile.js) planned within the budgets above.
+ * The plan of a reprojected tile of `source` for target tile z/x/y (for a
+ * WarpTile, warp-tile.js): its frame (the whole tile) and one pass, within the
+ * budgets above; null where the tile is empty.
  * - zoom: the source zoom to use (a band's); else OpenLayers' choice.
- * - box: only this part of the tile ({x,y,width,height} in canvas pixels, at
- *   the tile's pixel ratio): the tile's frame. Its triangles are the whole
- *   tile's (the same as the other band layers'), culled by keep.
  * - keep(targetTriangle): only the triangles passing it (a band's pixels);
  *   only source tiles under them are loaded: under keep.footprint(triangle)
  *   (source boxes of the pixels it carries), if given, else the whole triangle.
@@ -103,11 +101,11 @@ function triangulate(sourceProjection,targetProjection,extent,maxSourceExtent,so
  * refreshable-tile-source.js), warped from the source images as they are (the
  * warp worker, warp.js). If no source zoom fits the budget the tile is empty.
  */
-export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjection,zoom=null,box=null,keep=null,sourceTile=null}){
+export function planReprojection(source,{z,x,y,pixelRatio,projection:targetProjection,zoom=null,keep=null,sourceTile=null}){
  const sourceProjection=source.getProjection()
  const sourceGrid=source.getTileGridForProjection(sourceProjection),targetGrid=source.getTileGridForProjection(targetProjection)
  const coord=source.getTileCoordForTileUrlFunction([z,x,y],targetProjection)||[z,x,y]
- const empty=()=>{const tile=new ImageTile([z,x,y],TileState.EMPTY,'',null,()=>{});tile.key=source.getKey();return tile}
+ const empty=()=>null
  const targetExtent=targetGrid.getTileCoordExtent(coord)
  const coverage=!sourceProjection.isGlobal()&&(sourceGrid.getExtent()??sourceProjection.getExtent())
  if(coverage&&!tileOverlapsCoverage(targetExtent,coverage,sourceProjection,targetProjection))return empty()
@@ -159,10 +157,9 @@ export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjecti
   }
   return sources
  }
- // The frame: the whole tile, or the box of it, on the same pixel grid.
+ // The frame: the whole tile.
  const size=targetGrid.getTileSize(z),[w,h]=typeof size==='number'?[size,size]:size
- const pixel=targetResolution/ratio
- const frame=box?{extent:[targetExtent[0]+box.x*pixel,targetExtent[3]-(box.y+box.height)*pixel,targetExtent[0]+(box.x+box.width)*pixel,targetExtent[3]-box.y*pixel],width:box.width/ratio,height:box.height/ratio}:{extent:targetExtent,width:w,height:h}
+ const frame={extent:targetExtent,width:w,height:h}
  // The budget is relative to the whole tile's area at the source's ratio.
  const outputArea=Math.round(w*tileRatio)*Math.round(h*tileRatio)
  for(let sourceZ=preferred;sourceZ>=sourceGrid.getMinZoom();sourceZ--){
@@ -170,11 +167,18 @@ export function reprojectTile(source,{z,x,y,pixelRatio,projection:targetProjecti
   if(Math.round(width)*Math.round(height)>outputArea*MAX_NATIVE_SOURCE_AREA_RATIO)continue
   const sources=sourcesAt(sourceZ)
   if(!sources.length)return empty()
-  const tile=new WarpTile([z,x,y],{frame,triangles,sources,sourceGrid,sourceZ,targetResolution,targetExtent,clipExtent:sourceProjection.canWrapX()?projectionExtent:undefined,pixelRatio:ratio,gutter:source.getGutter(),renderEdges:source.renderReprojectionEdges_},source.tileOptions)
-  tile.key=source.getKey();return tile
+  return {frame,targetResolution,targetExtent,clipExtent:sourceProjection.canWrapX()?projectionExtent:undefined,pixelRatio:ratio,gutter:source.getGutter(),renderEdges:source.renderReprojectionEdges_,sourceGrid,passes:[{sources,triangles,sourceZ}]}
  }
  // No source zoom fits: an empty tile is preferable to an unsafe allocation.
  return empty()
+}
+
+/** The reprojected tile of `source` for target tile z/x/y: a WarpTile of one pass, or an empty tile (see planReprojection). */
+export function reprojectTile(source,options){
+ const plan=planReprojection(source,options),{z,x,y}=options
+ if(!plan){const tile=new ImageTile([z,x,y],TileState.EMPTY,'',null,()=>{});tile.key=source.getKey();return tile}
+ const tile=new WarpTile([z,x,y],{plan,extent:plan.targetExtent},source.tileOptions)
+ tile.key=source.getKey();return tile
 }
 
 // Sources outside the reprojection-aware family (refreshable-tile-source.js

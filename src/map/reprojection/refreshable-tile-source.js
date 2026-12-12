@@ -1,7 +1,7 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
 import {NOT_NEEDED} from './tile-demand.js?v=layer-demand-v2'
-import {reprojectTile} from '../layers/reprojection-budget.js?v=footprint-v1'
+import {planReprojection,reprojectTile} from '../layers/reprojection-budget.js?v=footprint-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
@@ -100,13 +100,19 @@ export function RefreshableTileSource(Base,{refreshOptions={}}={}){
    if(!sourceProjection||!projection||equivalent(sourceProjection,projection))return super.getTile(z,x,y,pixelRatio,projection)
    return this.reprojectedTile(z,x,y,pixelRatio,projection)
   }
-  /** A reprojection of target tile z/x/y (reprojection-budget.js): at source
-   * zoom `zoom` (else OpenLayers' choice), of `box` only (else the whole
-   * tile), from shared source tiles, refreshed when they change. */
-  reprojectedTile(z,x,y,pixelRatio,projection,{zoom=null,box=null,keep=null}={}){
-   const tile=reprojectTile(this,{z,x,y,pixelRatio,projection,zoom,box,keep,sourceTile:(tz,tx,ty,ratio,sourceProjection)=>this.getTileInternal(tz,tx,ty,ratio,sourceProjection,SHARED)})
+  /** A reprojection of target tile z/x/y (reprojection-budget.js), from
+   * shared source tiles, refreshed when they change. */
+  reprojectedTile(z,x,y,pixelRatio,projection){
+   const tile=reprojectTile(this,{z,x,y,pixelRatio,projection,sourceTile:this.sharedSourceTile})
    tile.attachRefreshQueue?.(this.reprojectionRefreshQueue);return tile
   }
+  /** The plan of one pass of a reprojection of target tile z/x/y (a band
+   * layer: at source zoom `zoom`, the triangles passing `keep`), or null where
+   * it is empty (see planReprojection). */
+  reprojectionPass(z,x,y,pixelRatio,projection,{zoom=null,keep=null}={}){
+   return planReprojection(this,{z,x,y,pixelRatio,projection,zoom,keep,sourceTile:this.sharedSourceTile})
+  }
+  sharedSourceTile=(tz,tx,ty,ratio,sourceProjection)=>this.getTileInternal(tz,tx,ty,ratio,sourceProjection,SHARED)
   // Reprojections ask for shared source tiles (the reprojection guard passes
   // the marker through when it culls). Keyed by the source's key, so tiles of
   // an earlier configuration are never reused.

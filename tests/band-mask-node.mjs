@@ -16,7 +16,7 @@ import {distortionSplineField} from '../geo/distortion_spline_field.js'
 import {TriangularSpline} from '../spline/index.js'
 import {bandSpans} from '../src/map/reprojection/band-mask.js'
 import {BandSpans} from '../src/map/reprojection/band-spans.js'
-import {BandTile} from '../src/map/reprojection/band-tile.js'
+import {BandLayers} from '../src/map/reprojection/band-layers.js?v=band-layers-v1'
 import {RemoteSpline} from '../src/map/reprojection/remote-spline.js'
 import {SplineHost, isExpensive} from '../src/map/reprojection/spline-host.js'
 import {candidateCount} from '../src/map/reprojection/band-mask.js'
@@ -165,11 +165,11 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
       if (v !== null) assert.equal(spans[i + 3], Math.floor(STEPS * v), 'notch tile: the mask is the spline\'s')
     }
     const zoomOf = band => band <= -9 ? 11 : 10
-    const tile = new BandTile([34, 49, 10], {extent, resolution: (extent[2] - extent[0]) / size, width: size, height: size, spans, zoomOf}, {})
+    const tile = new BandLayers({extent, resolution: (extent[2] - extent[0]) / size, width: size, height: size, spans, zoomOf})
     const fine = tile.layers.find(layer => layer.zoom === 11)
     assert.ok(fine && fine.pixels > 0 && fine.pixels < .01 * size * size, `a small band at the tile's border keeps its own layer (${tile.layers.map(l => l.zoom + ':' + l.pixels)})`)
     // A small band inside the tile (no border pixel) still joins the coarser layer.
-    const inner = new BandTile([0, 0, 0], {extent, resolution: 1, width: 100, height: 100, zoomOf, spans: Int32Array.from(Array.from({length: 100}, (_, y) => y === 50 ? [[0, y, 50, -8], [50, y, 5, -9], [55, y, 45, -8]] : [[0, y, 100, -8]]).flat(2))}, {})
+    const inner = new BandLayers({extent, resolution: 1, width: 100, height: 100, zoomOf, spans: Int32Array.from(Array.from({length: 100}, (_, y) => y === 50 ? [[0, y, 50, -8], [50, y, 5, -9], [55, y, 45, -8]] : [[0, y, 100, -8]]).flat(2))})
     assert.deepEqual(inner.layers.map(layer => layer.zoom), [10], 'a small band inside the tile joins the coarser layer')
   }
   console.log(`${target}: ${masks} masks, ${valued} valued pixels exact; ${differing} of ${compared} differ from the field's bands, all within ${worst.toFixed(4)} of a level`)

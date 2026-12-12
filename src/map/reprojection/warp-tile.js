@@ -4,7 +4,7 @@ import {listen,unlistenByKey} from 'ol/events.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=layer-demand-v2'
-import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v25'
+import {CANCELLED,forgetImage,warpPassesAsync,warpTileAsync} from './warp.js?v=warp-worker-v25'
 
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 // A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.
@@ -28,59 +28,104 @@ export function meetsTriangle(x0,y0,x1,y1,a,b,c){
 
 /**
  * A tile of a reprojected source: the loaded source images warped, in the
- * warp worker (warp.js), through a list of triangles (OpenLayers'
+ * warp worker (warp.js), through lists of triangles (OpenLayers'
  * Triangulation: source and target positions) into the tile's frame, a
- * rectangle of the target grid (the whole tile, or a box of it: the band
- * layers). One tile, one pass; every source image is its own texture, so
- * nothing is stitched. The planning (which source zoom, which source tiles,
- * which triangles) is reprojectTile's (layers/reprojection-budget.js).
+ * rectangle of the target grid. A tile is one or several passes, each at one
+ * source zoom (the band layers: the zoom changes over the tile, a pass is the
+ * part of it that wants that zoom); the passes are drawn in order into one
+ * picture, those above the first through their masks (warp-mask.js). Every
+ * source image is its own texture, so nothing is stitched. The planning
+ * (which source zooms, which source tiles, which triangles) is
+ * reprojectTile's (layers/reprojection-budget.js) and the bands' (band-layers.js).
  *
  * The tile keeps its image refreshed: a source tile that changes (a new
- * revision of its image) gets the tile warped again, staged and published by
- * the source's refresh queue (tile-refresh-queue.js), never torn.
+ * revision of its image, or a pass whose source tiles arrive late) gets the
+ * tile warped again, staged and published by the source's refresh queue
+ * (tile-refresh-queue.js), never torn.
  *
+ * options: extent (of the target tile: its demand is the view's), and
+ * - plan: the plan, or
+ * - planner(signal,demand): a promise of it (or of null: the tile is empty),
+ *   asked when the tile loads (the bands' plan comes from a worker).
  * plan:
  * - frame {extent,width,height}: the rectangle drawn, and its size in CSS
  *   pixels (the image is width×pixelRatio, rounded);
- * - triangles: [{source,target}], the ones to warp;
- * - sources: [{tile,offset}], the source tiles under them (the offset: worlds away);
- * - sourceGrid, sourceZ: the grid and level of those tiles;
- * - targetResolution, targetExtent: of the target tile the frame is in (the demand is its);
- * - clipExtent: the source projection's extent when it wraps in x;
- * - pixelRatio, gutter, renderEdges: as the source's.
+ * - sourceGrid and passes [{sourceZ,sources:[{tile,offset}],triangles:[{source,target}]}]:
+ *   a pass warps the source tiles of level sourceZ (the offset: worlds away) through
+ *   the triangles. Optional per pass: mask (see warp-mask.js: it is laid over the
+ *   passes before it), wanted() (whether the tile waits for it: the first load waits
+ *   for these; the others join in a refresh), demand() (how soon its pixels are
+ *   needed);
+ * - targetResolution, clipExtent (the source projection's extent when it wraps in x),
+ *   pixelRatio, gutter, renderEdges: as the source's.
  */
 export class WarpTile extends Tile{
- constructor(tileCoord,plan,options){
+ constructor(tileCoord,{plan=null,planner=null,extent},options){
   super(tileCoord,TileState.IDLE,options)
-  Object.assign(this,{frame:plan.frame,triangles:plan.triangles,sourceGrid:plan.sourceGrid,sourceZ_:plan.sourceZ,targetResolution:plan.targetResolution,targetExtent:plan.targetExtent,clipExtent:plan.clipExtent,pixelRatio_:plan.pixelRatio,gutter_:plan.gutter??0,renderEdges_:plan.renderEdges??false})
-  this.sourceTiles=plan.sources.slice()
-  this.listenerKeys=null;this.canvas_=null;this.released_=false;this.warpRequest=null
-  this.dependencies=this.sourceTiles.slice();this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null;this.refreshing=false
+  this.targetExtent=extent;this.planner=planner;this.passes=[];this.sourceTiles=[]
+  this.listenerKeys=null;this.canvas_=null;this.released_=false;this.warpRequest=null;this.planning=null
+  this.dependencies=[];this.sourceVersion=0;this.preparedVersion=-1;this.publishedVersion=-1;this.failedVersion=-1;this.publishedImage=null;this.refreshQueue=null;this.refreshing=false
   // A changed source tile: its image's texture (warp.js) is stale.
   this.dependencyChanged=event=>{forgetImage(event?.target?.getImage?.());this.sourceVersion++;if(this.state===TileState.LOADED)this.refreshQueue?.dirty(this)}
-  for(const {tile} of this.dependencies){tile.addEventListener('change',this.dependencyChanged);tile.retain?.(this)}
+  if(plan)this.adopt(plan)
  }
- /** How soon this tile is needed: its band tile's demand, else its own tile's. */
- demand(){return this.owner?.demand?.()??tileDemand(this.targetExtent)}
+ // The plan's passes become this tile's: their source tiles are held (retained, with the pass's demand)
+ // and listened to.
+ adopt(plan){
+  Object.assign(this,{frame:plan.frame,sourceGrid:plan.sourceGrid,targetResolution:plan.targetResolution,clipExtent:plan.clipExtent,pixelRatio_:plan.pixelRatio,gutter_:plan.gutter??0,renderEdges_:plan.renderEdges??false})
+  this.passes=plan.passes;this.sourceZ_=plan.passes[0]?.sourceZ??0
+  this.dependencies=[]
+  for(const pass of this.passes){
+   pass.holder={demand:()=>pass.demand?.()??this.demand()}
+   for(const source of pass.sources){this.dependencies.push(source);source.tile.addEventListener('change',this.dependencyChanged);source.tile.retain?.(pass.holder)}
+  }
+  this.sourceTiles=this.dependencies.slice()
+ }
+ /** How soon this tile is needed: its place in the view (tile-demand.js). */
+ demand(){return tileDemand(this.targetExtent)}
+ // How soon the warp is needed: that of the most urgent pass.
+ jobDemand(){let soonest=Infinity;for(const pass of this.passes)soonest=Math.min(soonest,pass.demand?.()??Infinity);return soonest<Infinity?soonest:this.demand()}
  attachRefreshQueue(queue){this.refreshQueue=queue;this.refreshGeneration=queue.generation}
- /** Waits for the source tiles, then warps. */
+ /** Plans (if need be), waits for the source tiles, then warps. */
  load(){
   if(this.state!==TileState.IDLE)return
   this.state=TileState.LOADING;this.changed()
+  if(!this.planner){this.loadSources();return}
+  // The plan first (the worker's): the tile is loading meanwhile, and releasing it drops the request if it is still queued.
+  const planning=this.planning=new AbortController()
+  this.planner(planning.signal,()=>this.demand()).then(plan=>{
+   if(planning.signal.aborted||this.released_)return
+   this.planning=null
+   if(!plan||!plan.passes.length){this.state=TileState.EMPTY;this.changed();return}
+   this.adopt(plan);this.loadSources()
+  },error=>{
+   if(planning.signal.aborted||this.released_)return
+   this.planning=null;console.error('Tile not planned:',error);this.state=TileState.ERROR;this.changed()
+  })
+ }
+ loadSources(){
+  if(!this.dependencies.length){this.state=TileState.EMPTY;this.changed();return}
+  // The first warp waits for the wanted passes; the others' source tiles load behind them and join in a refresh.
   let left=0;this.listenerKeys=[]
-  for(const {tile} of this.sourceTiles){
-   const state=tile.getState()
-   if(state!==TileState.IDLE&&state!==TileState.LOADING)continue
-   left++
-   const key=listen(tile,'change',()=>{
-    const now=tile.getState()
-    if(now!==TileState.LOADED&&now!==TileState.ERROR&&now!==TileState.EMPTY)return
-    unlistenByKey(key);if(--left===0){this.unlisten();this.reproject_()}
-   })
-   this.listenerKeys.push(key)
+  for(const pass of this.passes){
+   const wanted=pass.wanted?.()??true
+   for(const {tile} of pass.sources){
+    const state=tile.getState()
+    if(state===TileState.IDLE||state===TileState.LOADING){
+     if(wanted){
+      left++
+      const key=listen(tile,'change',()=>{
+       const now=tile.getState()
+       if(now!==TileState.LOADED&&now!==TileState.ERROR&&now!==TileState.EMPTY)return
+       unlistenByKey(key);if(--left===0){this.unlisten();this.reproject_()}
+      })
+      this.listenerKeys.push(key)
+     }
+    }
+   }
   }
   if(left===0)setTimeout(()=>{if(!this.released_)this.reproject_()},0)
-  else for(const {tile} of this.sourceTiles)if(tile.getState()===TileState.IDLE)tile.load()
+  for(const {tile} of this.dependencies)if(tile.getState()===TileState.IDLE)tile.load()
  }
  unlisten(){this.listenerKeys?.forEach(unlistenByKey);this.listenerKeys=null}
  getImage(){
@@ -94,19 +139,24 @@ export class WarpTile extends Tile{
  // queue publishes it).
  reproject_(){
   if(this.released_)return false
-  const version=this.sourceVersion,refresh=this.state===TileState.LOADED,sources=[]
-  for(const {tile,offset} of this.dependencies){
-   if(tile?.getState()!==TileState.LOADED)continue
-   const extent=this.sourceGrid.getTileCoordExtent(tile.tileCoord);extent[0]+=offset;extent[2]+=offset
-   const clipExtent=this.clipExtent?.slice();if(clipExtent){clipExtent[0]+=offset;clipExtent[2]+=offset}
-   sources.push({extent,clipExtent,image:tile.getImage()})
+  const version=this.sourceVersion,refresh=this.state===TileState.LOADED,specs=[]
+  const {extent,width,height}=this.frame
+  for(const pass of this.passes){
+   const sources=[]
+   for(const {tile,offset} of pass.sources){
+    if(tile?.getState()!==TileState.LOADED)continue
+    const sourceExtent=this.sourceGrid.getTileCoordExtent(tile.tileCoord);sourceExtent[0]+=offset;sourceExtent[2]+=offset
+    const clipExtent=this.clipExtent?.slice();if(clipExtent){clipExtent[0]+=offset;clipExtent[2]+=offset}
+    sources.push({extent:sourceExtent,clipExtent,image:tile.getImage()})
+   }
+   if(!sources.length)continue
+   const triangles=pass.triangles
+   specs.push({args:[width,height,this.pixelRatio_,this.sourceGrid.getResolution(pass.sourceZ),this.sourceGrid.getExtent(),this.targetResolution,extent,{getTriangles:()=>triangles},sources,this.gutter_,this.renderEdges_,this.interpolate],mask:pass.mask??null})
   }
-  if(!sources.length){
+  if(!specs.length){
    if(refresh)throw new Error('Reprojection has no loaded source images')
    this.state=TileState.ERROR;this.changed();return false
   }
-  const {extent,width,height}=this.frame,triangles=this.triangles
-  const args=[width,height,this.pixelRatio_,this.sourceGrid.getResolution(this.sourceZ_),this.sourceGrid.getExtent(),this.targetResolution,extent,{getTriangles:()=>triangles},sources,this.gutter_,this.renderEdges_,this.interpolate]
   const apply=image=>{
    const previous=this.canvas_;this.canvas_=image;this.preparedVersion=version
    if(!refresh){this.state=TileState.LOADED;this.publishedImage=image;this.publishedVersion=version;this.changed();return false}
@@ -117,7 +167,8 @@ export class WarpTile extends Tile{
    if(refresh)throw new Error('The warp worker cannot draw this tile')
    this.state=TileState.ERROR;this.changed();return false
   }
-  const queued=warpTileAsync(args,{demand:()=>this.demand()});this.warpRequest=queued
+  const options={demand:()=>this.jobDemand()}
+  const queued=this.warpRequest=specs.length===1?warpTileAsync(specs[0].args,options):warpPassesAsync(specs,options)
   if(!queued)return unwarped()
   return queued.then(result=>{
    if(this.released_){if(result&&result!==CANCELLED)result.close?.();return false}
@@ -147,17 +198,10 @@ export class WarpTile extends Tile{
   if(this.canvas_!==this.publishedImage)recycle(this.canvas_)
   this.canvas_=this.publishedImage;this.preparedVersion=this.publishedVersion
  }
- // Hands the published image to the caller, who then owns it: release()
- // will not close it. A staged refresh is discarded.
- takeImage(){
-  const image=this.publishedImage??this.canvas_
-  if(this.canvas_&&this.canvas_!==image)recycle(this.canvas_)
-  this.canvas_=null;this.publishedImage=null;return image
- }
  release(){
-  this.released_=true;this.warpRequest?.cancel?.();this.unlisten()
-  for(const {tile} of this.dependencies){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.(this)}
-  this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[];this.sourceTiles=[]
+  this.released_=true;this.planning?.abort();this.planning=null;this.warpRequest?.cancel?.();this.unlisten()
+  for(const pass of this.passes)for(const {tile} of pass.sources){tile.removeEventListener('change',this.dependencyChanged);tile.drop?.(pass.holder)}
+  this.refreshQueue?.remove(this);this.discardRefresh();this.dependencies=[];this.sourceTiles=[];this.passes=[]
   recycle(this.canvas_);this.canvas_=null;this.publishedImage=null
   super.release()
  }

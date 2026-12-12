@@ -95,8 +95,8 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  const names=performance.getEntriesByType('resource').map(e=>e.name),find=re=>names.find(n=>re.test(n))
  const [{default:ReprojTile},{default:Triangulation},{default:ImageTile},{default:TileState},{unByKey}]=await Promise.all(['ol/reproj/Tile.js','ol/reproj/Triangulation.js','ol/ImageTile.js','ol/TileState.js','ol/Observable.js'].map(load))
  const {transform}=await load('ol/proj.js'),{checkBandTile}=await import('./tile-check.js')
- const bandURL=find(/reprojection\/band-tile\.js/),refreshURL=find(/reprojection\/warp-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
- const [bandModule,refreshModule,{CanonicalZoom}]=await Promise.all([bandURL?load(bandURL):{},refreshURL?load(refreshURL):{},load(zoomURL||'/src/map/projections/canonical-zoom.js')])
+ const refreshURL=find(/reprojection\/warp-tile\.js/),zoomURL=find(/projections\/canonical-zoom\.js/)
+ const [refreshModule,{CanonicalZoom}]=await Promise.all([refreshURL?load(refreshURL):{},load(zoomURL||'/src/map/projections/canonical-zoom.js')])
  // Progressive tiles on or off for this run (warp-tile.js).
  if(refreshModule.progressiveTiles)refreshModule.progressiveTiles.enabled=cfg.progressive!==false
  const progress=refreshModule.progressStats??{early:0}
@@ -119,16 +119,15 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  }
  const P={map,c:zero(),stalls:[],longTasks:[],raf:[],coverage:[],renderComplete:[],loaded:[],phase:null}
  const time=(obj,name,count,ms)=>{const fn=obj[name];if(!fn)return;obj[name]=function(...a){const t=performance.now();try{return fn.apply(this,a)}finally{P.c[count]++;P.c[ms]+=performance.now()-t}}}
- const BandTile=bandModule.BandTile
- if(BandTile){
-  const load=BandTile.prototype.load
-  BandTile.prototype.load=function(){if(this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
-  const update=BandTile.prototype.update
-  BandTile.prototype.update=function(){const before=this.state,r=update.apply(this,arguments);if(before===TileState.LOADING&&this.state!==TileState.LOADING){const n=this.layers.length;P.c.layers[n]=(P.c.layers[n]||0)+1}if(before===TileState.LOADING&&this.state===TileState.LOADED)P.loaded.push([performance.now(),this]);if(before===TileState.LOADING&&this.state!==TileState.LOADING&&this.__t0)P.c.bandLoadMs.push(performance.now()-this.__t0);else if(before===TileState.LOADED)P.c.bandRefresh++;return r}
-  {const composite=BandTile.prototype.composite;BandTile.prototype.composite=function(...a){if(this.canvas)tileOfCanvas.set(this.canvas,this);if(P.record)try{this.srcRings=ringsOf(this)}catch(error){console.error('rings',error)}try{checkBandTile(this,map,transform,P.c)}catch(error){console.error('tile check',error)}return composite.apply(this,a)}}
-  time(BandTile.prototype,'composite','composite','compositeMs')
+ // A band tile is a WarpTile with a planner (its passes: one per source zoom, drawn in one job).
+ const WarpTile=refreshModule.WarpTile
+ if(WarpTile){
+  const load=WarpTile.prototype.load
+  WarpTile.prototype.load=function(){if(this.planner&&this.state===TileState.IDLE){P.c.bandTiles++;if(P.phase&&!P.phase.end)P.c.bandTilesInGesture++;const z=this.tileCoord?.[0];if(z!=null)P.c.bandByZ[z]=(P.c.bandByZ[z]||0)+1;this.__t0=performance.now()}return load.apply(this,arguments)}
+  const changed=WarpTile.prototype.changed
+  WarpTile.prototype.changed=function(){const r=changed.apply(this,arguments);if(this.planner&&this.state===TileState.LOADED&&!this.counted){this.counted=true;const n=this.passes.length;P.c.layers[n]=(P.c.layers[n]||0)+1;P.loaded.push([performance.now(),this])}return r}
  }
- for(const proto of [ReprojTile.prototype,refreshModule.WarpTile?.prototype,BandTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
+ for(const proto of [ReprojTile.prototype,refreshModule.WarpTile?.prototype]){if(!proto)continue;const getImage=proto.getImage;proto.getImage=function(){const image=getImage.call(this);if(image&&(typeof image==='object'))tileOfCanvas.set(image,this);return image}}
  let depth=0;const addQuad=Triangulation.prototype.addQuad_
  Triangulation.prototype.addQuad_=function(...a){if(depth++)try{return addQuad.apply(this,a)}finally{depth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{depth--;P.c.triangulations++;P.c.triangulationMs+=performance.now()-t}}
  time(ReprojTile.prototype,'reproject_','reproject','reprojectMs')
