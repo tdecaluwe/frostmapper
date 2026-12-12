@@ -73,10 +73,17 @@ export class SplineDebugOverlay{
    const xs=corners.map(c=>c[0]),ys=corners.map(c=>c[1]),left=Math.min(...xs),top=Math.min(...ys)
    if(Math.max(...xs)<0||left>size[0]||Math.max(...ys)<0||top>size[1])continue
    ctx.strokeStyle=age>500?'#999':'#c0c';ctx.beginPath();corners.forEach((c,i)=>i?ctx.lineTo(...c):ctx.moveTo(...c));ctx.closePath();ctx.stroke()
-   const x=Math.max(2,left+3),y0t=Math.max(2,top+3),key=`${Math.round(x)},${Math.round(y0t)}`,n=stacked.get(key)??0;stacked.set(key,n+1)
-   const text=age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,y=y0t+n*13
-   ctx.fillStyle='rgba(255,255,255,.75)';ctx.fillRect(x-1,y-1,ctx.measureText(text).width+2,12)
-   ctx.fillStyle=age>500?'#666':'#000';ctx.fillText(text,x,y)
+   // The label is set in the tile's own frame (along its top edge, so it turns with a rotated view), as near to
+   // the screen's top-left corner as the tile allows.
+   const [c0,c1,,c3]=corners,w=Math.hypot(c1[0]-c0[0],c1[1]-c0[1]),h=Math.hypot(c3[0]-c0[0],c3[1]-c0[1])
+   if(!(w>0&&h>0))continue
+   const e1=[(c1[0]-c0[0])/w,(c1[1]-c0[1])/w],e2=[(c3[0]-c0[0])/h,(c3[1]-c0[1])/h]
+   const text=age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,tw=ctx.measureText(text).width
+   const u=Math.min(Math.max((2-c0[0])*e1[0]+(2-c0[1])*e1[1],3),Math.max(3,w-tw-3)),v=Math.min(Math.max((2-c0[0])*e2[0]+(2-c0[1])*e2[1],3),Math.max(3,h-14))
+   const key=`${Math.round(c0[0]+u*e1[0]+v*e2[0])},${Math.round(c0[1]+u*e1[1]+v*e2[1])}`,n=stacked.get(key)??0;stacked.set(key,n+1)
+   ctx.save();ctx.translate(c0[0]+u*e1[0]+v*e2[0],c0[1]+u*e1[1]+v*e2[1]);ctx.rotate(Math.atan2(e1[1],e1[0]))
+   ctx.fillStyle='rgba(255,255,255,.75)';ctx.fillRect(-1,n*13-1,tw+2,12)
+   ctx.fillStyle=age>500?'#666':'#000';ctx.fillText(text,0,n*13);ctx.restore()
   }
  }
 }
