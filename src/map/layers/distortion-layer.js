@@ -159,7 +159,7 @@ export function addDistortionLayer(map){
  for(const [value,text] of DISTORTION_SOURCES){const option=document.createElement('option');option.value=value;option.textContent=text;select.append(option)}
  const note=document.createElement('small');note.textContent='Relative scale in zoom levels · lines every ¼ zoom'
  const value=document.createElement('output');value.className='distortion-value'
- panel.append(select,value,note);container.append(panel);layerMenu('data').append(container)
+ panel.append(select,value,note);container.append(panel);layerMenu('debug').append(container)
  let sample=null,pointer=null
  const show=()=>{
   if(!sample)return

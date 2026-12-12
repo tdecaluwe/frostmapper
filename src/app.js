@@ -89,7 +89,7 @@ import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=spline-v2'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v2'
 addDistortionLayer(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'
