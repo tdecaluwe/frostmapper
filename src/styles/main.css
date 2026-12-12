@@ -114,7 +114,7 @@ body.route-details-open #map-controls{bottom:var(--route-panel-height,310px);pad
 .layer-list input{margin:0;accent-color:#15789c}
 #scale{position:absolute;bottom:max(1rem,env(safe-area-inset-bottom));left:max(.6rem,env(safe-area-inset-left));pointer-events:none;line-height:0}
 /* one soft white glow for the labels and the bar alike, so the dark parts read on dark water */
-#scale svg{display:block;overflow:visible;filter:drop-shadow(0 0 2px #ffffff80) drop-shadow(0 0 2px #ffffff80) drop-shadow(0 0 2px #ffffff80)}
+#scale svg{display:block;overflow:visible;filter:drop-shadow(0 0 1.5px #ffffffb3) drop-shadow(0 0 1.5px #ffffffb3) drop-shadow(0 0 1.5px #ffffffb3)}
 #scale text{font:11px system-ui;fill:#111}
 #scale .scale-dark{fill:#111}#scale .scale-light{fill:#fff}
 #scale .scale-outline{fill:none;stroke:#111;stroke-width:1}#scale .scale-tick{stroke:#111;stroke-width:1}
