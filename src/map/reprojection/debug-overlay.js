@@ -13,10 +13,14 @@ export class SplineDebugOverlay{
  /** Switches the part 'triangles' or 'tiles' on or off. */
  set(part,on){
   this.show[part]=on
-  if(part==='tiles'){this.reprojection.debugTiles=on?new Set():undefined;this.labels=undefined}
+  if(part==='tiles'){
+   this.reprojection.debugTiles=on?new Set():undefined;this.labels=undefined
+   // the counts change as source tiles arrive, without the map moving: draw again twice a second
+   clearInterval(this.timer);this.timer=on?setInterval(()=>this.map.render(),500):0
+  }
   this.map.render()
  }
- dispose(){this.disposed=true;clearTimeout(this.retry);unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
+ dispose(){this.disposed=true;clearInterval(this.timer);clearTimeout(this.retry);unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
  render(){
   const {map,reprojection,canvas}=this,size=map.getSize();if(!size)return
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
@@ -59,6 +63,7 @@ export class SplineDebugOverlay{
    this.labels.set(coord,{extent:tile.targetExtent,text:`${coord} ${names[tile.getState()]??tile.getState()} ${passes||(tile.planning?'planning':'-')}`,at:now,coord})
   }
   ctx.lineWidth=1;ctx.font='10px sans-serif';ctx.textBaseline='top'
+  const stacked=new Map() // labels that start at the same place are set one under the other
   for(const [coord,label] of this.labels){
    const age=now-label.at
    if(age>KEEP_MS){this.labels.delete(coord);continue}
@@ -68,7 +73,10 @@ export class SplineDebugOverlay{
    const xs=corners.map(c=>c[0]),ys=corners.map(c=>c[1]),left=Math.min(...xs),top=Math.min(...ys)
    if(Math.max(...xs)<0||left>size[0]||Math.max(...ys)<0||top>size[1])continue
    ctx.strokeStyle=age>500?'#999':'#c0c';ctx.beginPath();corners.forEach((c,i)=>i?ctx.lineTo(...c):ctx.moveTo(...c));ctx.closePath();ctx.stroke()
-   ctx.fillStyle='#000';ctx.fillText(age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,Math.max(2,left+3),Math.max(2,top+3))
+   const x=Math.max(2,left+3),y0t=Math.max(2,top+3),key=`${Math.round(x)},${Math.round(y0t)}`,n=stacked.get(key)??0;stacked.set(key,n+1)
+   const text=age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,y=y0t+n*13
+   ctx.fillStyle='rgba(255,255,255,.75)';ctx.fillRect(x-1,y-1,ctx.measureText(text).width+2,12)
+   ctx.fillStyle=age>500?'#666':'#000';ctx.fillText(text,x,y)
   }
  }
 }
