@@ -1,9 +1,9 @@
 import {layerStorageDefinitions,storageLayers} from './layers.js?v=spline-v2'
-import {layerTiles} from '../../offline/layer-tiles.js?v=mapterhorn-v2'
+import {layerTiles} from '../../offline/layer-tiles.js?v=offline-avif-v1'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'
 import {TileStore} from '../../offline/tile-store.js?v=offline-v4'
-import {TileJobs} from '../../offline/tile-jobs.js?v=mapterhorn-v2'
+import {offlineDownloadRegion,TileJobs} from '../../offline/tile-jobs.js?v=offline-avif-v1'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //
@@ -55,12 +55,16 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
   const tileStore=watchStore(layerId),region=tileRegion(tiles,viewSnapshot(map))
   try{
    await tileStore.load()
-   if(!region){dispatch({type:'here',layerId,here:{none:false,total:0,exact:true,bytes:0,stored:0}});return}
-   const stored=await countStored(region,tileStore.index,{signal})
-   if(storedOnly){dispatch({type:'here',layerId,here:{stored}});return}
-   const {total,exact}=await countTiles(region,{signal})
-   const average=tileStore.count>=20?tileStore.bytes/tileStore.count:tiles.provider.averageBytes
-   dispatch({type:'here',layerId,here:{none:false,total,exact,bytes:total*average,stored}})
+   if(!region){dispatch({type:'here',layerId,here:{none:false,total:0,exact:true,bytes:0,stored:0,removable:0}});return}
+   const capped=offlineDownloadRegion(region)
+   const stored=await countStored(capped,tileStore.index,{signal})
+   const removable=region.maxZoom>capped.maxZoom?await countStored(region,tileStore.index,{signal}):stored
+   if(storedOnly){dispatch({type:'here',layerId,here:{stored,removable}});return}
+   const {total,exact}=await countTiles(capped,{signal})
+   const average=tiles.avif&&jobs.compression?.available
+    ?tiles.provider.avifBytes
+    :tileStore.count>=20?tileStore.bytes/tileStore.count:tiles.provider.averageBytes
+   dispatch({type:'here',layerId,here:{none:false,total,exact,bytes:total*average,stored,removable}})
   }catch(error){if(!signal.aborted)dispatch({type:'error',message:error.message})}
  }
  function countAll(){for(const {id} of store.getState().layers)countHere(id)}
@@ -93,7 +97,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
  function startJob(kind,layerId){
   const tiles=tilesFor(layerId),region=tileRegion(tiles,viewSnapshot(map)),here=store.getState().here[layerId]
   if(!tiles||!region)return
-  const tileStore=watchStore(layerId),run=kind==='download'?jobs.download(layerId,{tiles,region,store:tileStore,total:here?.total??0}):jobs.clear(layerId,{tiles,region,store:tileStore,total:here?.stored??0})
+  const tileStore=watchStore(layerId),run=kind==='download'?jobs.download(layerId,{tiles,region,store:tileStore,total:here?.total??0}):jobs.clear(layerId,{tiles,region,store:tileStore,total:here?.removable??0})
   run.catch(error=>dispatch({type:'error',message:`${kind==='download'?'Download':'Clearing'} failed: ${error.message}`}))
  }
 

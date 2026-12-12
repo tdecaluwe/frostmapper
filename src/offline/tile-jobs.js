@@ -1,3 +1,5 @@
+import {TileCompression} from './tile-compression.js?v=offline-avif-v1'
+import {supportsTileCompression} from './tile-providers.js?v=offline-avif-v1'
 import {TokenBucket} from './token-bucket.js?v=offline-v4'
 import {regionTiles,storedTiles} from './tile-walk.js?v=tags-aligned-v1'
 import {retryAfterMs} from '../map/snow-season/download-gate.js?v=snow-serial-v6'
@@ -25,11 +27,13 @@ export class RecentTiles{
  has(url){return this.urls.has(url)}
 }
 
+const MAX_OFFLINE_ZOOM=16
+export const offlineDownloadRegion=region=>({...region,maxZoom:Math.min(region.maxZoom,MAX_OFFLINE_ZOOM)})
 const PROGRESS_MS=100
 
 export class TileJobs extends EventTarget{
- constructor({concurrency=4,timeoutMs=20000,fetchImpl=(...args)=>fetch(...args),recent=new RecentTiles()}={}){
-  super();Object.assign(this,{concurrency,timeoutMs,fetchImpl,recent});this.buckets=new Map();this.jobs=new Map();this.timers=new Map()
+ constructor({concurrency=4,timeoutMs=20000,fetchImpl=(...args)=>fetch(...args),recent=new RecentTiles(),compression=new TileCompression()}={}){
+  super();Object.assign(this,{concurrency,timeoutMs,fetchImpl,recent,compression});this.buckets=new Map();this.jobs=new Map();this.timers=new Map()
  }
  job(layerId){return this.jobs.get(layerId)??null}
  bucket(url,provider){
@@ -43,7 +47,7 @@ export class TileJobs extends EventTarget{
   return this.run(layerId,'download',total,store,async(job,signal)=>{
    await store.load()
    for(const url of tiles.extraUrls)if(!(await (await store.cache()).match(url)))await this.fetchInto(store,url,null,tiles.provider,signal)
-   const entries=regionTiles(region,{signal})
+   const entries=regionTiles(offlineDownloadRegion(region),{signal})
    const worker=async()=>{
     for(;;){
      const next=await entries.next();if(next.done||signal.aborted)return
@@ -104,7 +108,10 @@ export class TileJobs extends EventTarget{
     // A store that accepts it records a tile the server does not have.
     if(response.status===404&&store.acceptsMissing){await store.put(url,null,null,coord);return true}
     if(!response.ok)return false
-    await store.put(url,await response.blob(),response.headers.get('Content-Type'),coord)
+    const source=await response.blob()
+    const compressed=coord&&supportsTileCompression(provider,url)?await this.compression.encode(source,provider,signal):null
+    if(signal.aborted)return false
+    await store.put(url,compressed??source,compressed?.type??response.headers.get('Content-Type'),coord)
     return true
    }catch{/* network error, timeout or cancel: retry unless cancelled */}
    finally{clearTimeout(timer);signal.removeEventListener('abort',abort)}

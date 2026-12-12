@@ -1,0 +1,158 @@
+// Tiny loader for fmavif.wasm (standalone wasm, no Emscripten JS runtime).
+// SPDX-License-Identifier: BSD-2-Clause
+//
+//   const enc = await createEncoder()
+//   const avif = await enc.encodeTile(imageData.data, {quality: 75, keepRatio: 90, originalBytes})
+//
+// Options: quality (0..100, default 75), alphaQuality (default 100 = lossless), effort (C Tiny build: 'best' | 'balanced' |
+// 'fast' or 0/1/2, a speed setting on the same quality scale; default = the module's own), keepRatio and
+// originalBytes (encodeTile returns null = "keep the original" unless the AVIF is at most keepRatio %
+// of originalBytes), width/height (default 256), greyMono (tiny only, default true: code tiles with R = G = B everywhere
+// as monochrome AVIF: -0.3 % bytes, -3..4 % encode time on them; false if a browser cannot decode 4:0:0 AVIF). Everything else (speed 7, screen tuning, 4:4:4,
+// BT.601, PSNR tuning, CDEF) is fixed in the module, which is profile-split to the code that
+// configuration executes and has libaom's slower-speed decision tables zeroed (see ../README.md).
+// speedTune (tiny-cpp only): a logarithmic budget from 1x Ultra's work at 1 to 100x at 0.
+// The C++ build defaults to s50 on the numbered scale and holds at full activation below its saturation point.
+// Returns Uint8Array | null.
+
+const BUILDS = new Map([
+  ['libaom', new URL('../dist/fmavif.wasm', import.meta.url)],
+  ['tiny-cpp', new URL('./tiny-cpp.wasm?v=offline-avif-v1', import.meta.url)],
+  ['tiny', new URL('../dist/tiny.wasm', import.meta.url)],
+  // one module; effort is a runtime option. The per-tier names are kept as aliases with that default effort.
+  ['tiny-balanced', new URL('../dist/tiny.wasm', import.meta.url)],
+  ['tiny-fast', new URL('../dist/tiny.wasm', import.meta.url)],
+])
+const DEFAULT_EFFORT = {'tiny-balanced': 1, 'tiny-fast': 2}
+const DEFAULT_SPEED_TUNE = (100 - 50) / 99
+const EFFORTS = {best: 0, balanced: 1, fast: 2}
+
+async function compile(source) {
+  if (source instanceof WebAssembly.Module) return source
+  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source)
+  const response = source instanceof Response ? source : await fetch(source)
+  if (!response.ok) throw new Error(`fmavif: WASM request failed (HTTP ${response.status})`)
+  if (WebAssembly.compileStreaming && response.headers.get('content-type') === 'application/wasm')
+    return WebAssembly.compileStreaming(response)
+  return WebAssembly.compile(await response.arrayBuffer())
+}
+
+function instantiate(module) {
+  let memory
+  const fail = () => { throw new Error('fmavif: unsupported system call') }
+  const wasi = new Proxy({
+    fd_write(fd, iov, iovcnt, nwritten) { // discard stdio, report bytes written
+      const v = new DataView(memory.buffer); let n = 0
+      for (let i = 0; i < iovcnt; i++) {
+        const len = v.getUint32(iov + 8 * i + 4, true); n += len
+        if (globalThis.FMAVIF_DEBUG && fd === 2)
+          console.error(new TextDecoder().decode(new Uint8Array(memory.buffer, v.getUint32(iov + 8 * i, true), len)).trimEnd())
+      }
+      v.setUint32(nwritten, n, true); return 0
+    },
+    environ_sizes_get(count, size) { const v = new DataView(memory.buffer); v.setUint32(count, 0, true); v.setUint32(size, 0, true); return 0 },
+    environ_get() { return 0 },
+    proc_exit(code) { throw new Error(`fmavif: exit(${code})`) },
+  }, {get: (t, k) => t[k] ?? (() => 52 /* ENOSYS */)})
+  // Built with -sSUPPORT_LONGJMP=0: setjmp returns 0, longjmp (libaom's error
+  // path, e.g. out of memory) traps; the instance is then recreated.
+  const env = new Proxy({emscripten_notify_memory_growth() {}, setjmp: () => 0,
+    longjmp() { throw new Error('fmavif: libaom internal error') }}, {get: (t, k) => t[k] ?? fail})
+  // Functions split off the lean module (never executed on the verified corpus) trap here.
+  const placeholder = new Proxy({}, {get: () => () => { throw new Error('fmavif: code outside the lean module reached') }})
+  const imports = {}
+  for (const {module: m} of WebAssembly.Module.imports(module))
+    imports[m] ??= m === 'env' ? env : m === 'placeholder' ? placeholder : wasi
+  const instance = new WebAssembly.Instance(module, imports)
+  memory = instance.exports.memory
+  instance.exports._initialize?.()
+  return instance.exports
+}
+
+export async function createEncoder(source, {variant = 'libaom'} = {}) {
+  const url = BUILDS.get(variant)
+  if (!url) throw new Error(`fmavif: unknown encoder variant "${variant}"`)
+  const module = await compile(source ?? url)
+  let x = instantiate(module)
+  const tuned = typeof x.fm_encode_tuned === 'function'
+  const uniform = new Map() // RGBA colour of a uniform tile -> encoded bytes (deterministic)
+  return {
+    get exports() { return x }, // for tooling (profiling)
+    async encodeTile(rgba, options = {}) {
+      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune} = options
+      let effort
+      if (tuned) {
+        if (options.effort != null) throw new Error('fmavif: the C++ build uses speedTune instead of effort')
+      } else {
+        const e = options.effort ?? DEFAULT_EFFORT[variant] ?? -1
+        effort = typeof e === 'string' ? EFFORTS[e] : e
+        if (!Number.isInteger(effort) || effort < -1 || effort > 2) throw new Error(`fmavif: bad effort "${e}"`)
+      }
+      const speed = tuned && speedTune === undefined ? DEFAULT_SPEED_TUNE : speedTune
+      if (speed !== undefined && (!tuned ||
+          !Number.isFinite(speed) || speed < 0 || speed > 1 ||
+          !Number.isInteger(quality) || quality < 0 || quality > 100))
+        throw new Error('fmavif: speedTune requires the C++ build, a speed from 0 to 1, and integer quality from 0 to 100')
+      if (!ArrayBuffer.isView(rgba) || rgba.BYTES_PER_ELEMENT !== 1)
+        throw new Error('fmavif: expected a byte array of RGBA pixels')
+      const pixelCount = width * height
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
+          !Number.isSafeInteger(pixelCount * 4) || rgba.byteLength !== pixelCount * 4)
+        throw new Error('fmavif: bad tile dimensions or pixel buffer size')
+      if (variant !== 'libaom' && (width !== 256 || height !== 256))
+        throw new Error('fmavif: tiny encoders require 256×256 tiles')
+
+      const key = uniformPixel(rgba, pixelCount)
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${alphaQuality}:${effort}:${greyMono ? 1 : 0}:${speed ?? 'preset'}`
+      const cached = uniform.get(cacheKey)
+      if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
+      let out
+      try {
+        const input = x.fm_alloc(rgba.byteLength)
+        if (!input) throw new Error('fmavif: pixel buffer allocation failed')
+        new Uint8Array(x.memory.buffer, input, rgba.byteLength)
+          .set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength))
+        x.fm_grey_mono?.(greyMono ? 1 : 0)
+        const n = tuned
+          ? x.fm_encode_tuned(input, width, height, quality, alphaQuality, speed)
+          : x.fm_encode(input, width, height, quality, alphaQuality, effort)
+        x.fm_dealloc(input)
+        const result = x.fm_result()
+        if (n <= 0 || !result) throw new Error('fmavif: encode failed')
+        out = new Uint8Array(x.memory.buffer, result, n).slice()
+        x.fm_release()
+      } catch (e) {
+        x = instantiate(module) // a trap leaves the instance unusable
+        throw e
+      }
+      if (cacheKey !== undefined) {
+        if (uniform.size === 64) uniform.delete(uniform.keys().next().value)
+        uniform.set(cacheKey, out.slice()) // callers may transfer `out`
+      }
+      return keep(out, originalBytes, keepRatio)
+    },
+  }
+}
+
+function uniformPixel(rgba, pixelCount) {
+  if (rgba.byteOffset % 4 === 0) {
+    const pixels = new Uint32Array(rgba.buffer, rgba.byteOffset, pixelCount)
+    const color = pixels[0]
+    for (let i = 1; i < pixelCount; i++) if (pixels[i] !== color) return undefined
+    return color
+  }
+  const view = new DataView(rgba.buffer, rgba.byteOffset, rgba.byteLength)
+  // Use the same byte order as Uint32Array so aligned and unaligned views share the cache.
+  const color = view.getUint32(0, littleEndian)
+  for (let i = 4; i < rgba.byteLength; i += 4)
+    if (view.getUint32(i, littleEndian) !== color) return undefined
+  return color
+}
+
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
+
+// keepRatio: return null (keep the original file) unless the AVIF is at most that % of it.
+function keep(out, originalBytes, keepRatio) {
+  if (keepRatio > 0 && originalBytes > 0 && out.length * 100 > originalBytes * keepRatio) return null
+  return out
+}

@@ -1,4 +1,4 @@
-import {tileProvider} from './tile-providers.js?v=mapterhorn-v2'
+import {tileProvider,supportsTileCompression} from './tile-providers.js?v=offline-avif-v1'
 
 // What a map layer offers offline: its tile grid and projection, the URL of
 // each tile, the provider policy for its host, and what restricts its tiles:
@@ -21,6 +21,7 @@ export function layerTiles(layer){
  return {
   id:layer.get('storageId')??layer.get('storageLabel'),grid,projection,url,provider,
   minZoom:grid.getMinZoom(),maxZoom:grid.getMaxZoom(),
+  avif:supportsTileCompression(provider,template),
   coverage:layer.get('tileCoverage')??null,margin:custom?.margin??0,
   extraUrls:layer.get('offlineExtraUrls')??[]
  }

@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Independent proposals. Arguments are name, Bid, and full-strength tune.
+// Place coupled knobs in the same proposal. Declaration order does not price them.

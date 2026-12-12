@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: BSD-2-Clause
+#ifndef TINY_SETTINGS_H
+#define TINY_SETTINGS_H
+
+typedef struct tiny_settings {
+#define TINY_FRACTION_Add(key)
+#define TINY_FRACTION_LogDelta(key)
+#define TINY_FRACTION_Select(key)
+#define TINY_FRACTION_BlockAdd(key) float key##_fraction;
+#define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) type key; TINY_FRACTION_##op(key)
+#include "tuning.def"
+#undef TINY_KNOB
+#undef TINY_FRACTION_BlockAdd
+#undef TINY_FRACTION_Select
+#undef TINY_FRACTION_LogDelta
+#undef TINY_FRACTION_Add
+} tiny_settings;
+
+#endif

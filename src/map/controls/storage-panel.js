@@ -76,7 +76,7 @@ export class StoragePanel extends LitElement{
    </div>
    <p class="total">Total saved data: ${formatStorageBytes(total)}</p>
    ${state.origin&&Number.isFinite(state.origin.usage)?html`<p class="note">Browser estimate for this origin: ${formatStorageBytes(state.origin.usage)}${Number.isFinite(state.origin.quota)?` / ${formatStorageBytes(state.origin.quota)} quota`:''}. Includes other site storage.</p>`:nothing}
-   <p class="note">Saved data: IndexedDB payloads and downloaded tiles; database overhead and the browser's own caches are excluded. Offline here: share of the tiles of the current view, at every zoom and within the layer's borders, that are stored for offline use.</p>
+   <p class="note">Saved data: IndexedDB payloads and downloaded tiles; database overhead and the browser's own caches are excluded. Offline here: share of the tiles of the current view, through zoom 16 and within the layer's borders, that are stored for offline use.</p>
    <footer><button type="button" title="Refresh cache usage" aria-label="Refresh cache usage" ?disabled=${busy} @click=${()=>this.intent('refresh')}>Refresh</button></footer>`
  }
  row({id,label}){
@@ -104,7 +104,7 @@ export class StoragePanel extends LitElement{
     ${saved?.levels&&saved.bytes>0?html`<frost-progress-button class="erase" icon="erase" ?disabled=${state.saved.status==='reading'}
       label=${`Delete the saved ${label} data (kept where other layers use it)`}
       @click=${event=>this.intent('clearSaved',id,event)}></frost-progress-button>`:nothing}
-    ${offline&&(here.stored>0||clearing)?html`<frost-progress-button class="clear" icon=${clearing?'stop':'clear'} .progress=${clearing?progress:null} ?disabled=${downloading}
+    ${offline&&((here.removable??here.stored)>0||clearing)?html`<frost-progress-button class="clear" icon=${clearing?'stop':'clear'} .progress=${clearing?progress:null} ?disabled=${downloading}
       label=${clearing?`Cancel clearing ${label}`:`Remove the stored ${label} tiles of the current view`}
       @click=${event=>this.intent(clearing?'cancel':'clear',id,event)}></frost-progress-button>`:nothing}
    </span>

@@ -12,7 +12,8 @@ const PROVIDERS=[
  {match:host=>host==='tile.opentopomap.org',name:'OpenTopoMap',httpCache:true,rate:2,burst:4,averageBytes:32e3},
  // CC BY 4.0. Tiles from zoom 12 contain Geovekst data that the terms say
  // may not be copied without the rights holders' permission.
- {match:host=>host==='cache.kartverket.no',name:'Kartverket',httpCache:true,rate:5,burst:10,averageBytes:30e3},
+ {match:host=>host==='cache.kartverket.no',name:'Kartverket',httpCache:true,rate:5,burst:10,averageBytes:30e3, avifBytes:8.2e3,
+  avif:path=>/^\/v1\/wmts\/1\.0\.0\/topo\/default\/webmercator\//.test(path)},
  // Etalab 2.0; the Géoplateforme WMTS has no published request limit.
  {match:host=>host==='data.geopf.fr',name:'IGN',rate:10,burst:20,averageBytes:40e3},
  // Free geodata; fair use 1,200 WMTS requests per minute; local caches are
@@ -23,9 +24,15 @@ const PROVIDERS=[
  // modest rate for a community-funded project. ~50 KB measured.
  {match:host=>host==='tiles.mapterhorn.com',name:'Mapterhorn',httpCache:true,rate:10,burst:20,averageBytes:50e3},
  // BAS basemap (OGL 3.0) on ArcGIS Online.
- {match:host=>host==='tiles.arcgis.com',name:'BAS / ArcGIS Online',rate:5,burst:10,averageBytes:25e3}
+ {match:host=>host==='tiles.arcgis.com',name:'BAS / ArcGIS Online',rate:5,burst:10,averageBytes:25e3, avifBytes:6.2e3,
+  avif:path=>path.startsWith('/tiles/tPxy1hrFDhJfZ0Mf/arcgis/rest/services/Antarctica_and_the_Southern_Ocean/MapServer/tile/')}
 ]
 export function tileProvider(url){
  let host;try{host=new URL(url).host}catch{return null}
  return PROVIDERS.find(provider=>provider.match(host))??null
+}
+
+/** Restrict AVIF to raster products tested for offline storage. */
+export function supportsTileCompression(provider,url){
+ return !!provider.avif?.(new URL(url).pathname)
 }
