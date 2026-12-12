@@ -1,4 +1,4 @@
-import {DEBUG_FLAGS,debugSetting,setDebugFlag,debugActive,setDebugActive} from '../debug/debug-flags.js?v=debug-menu-v6'
+import {DEBUG_FLAGS,debugSetting,setDebugFlag,debugActive,setDebugActive} from '../debug/debug-flags.js?v=debug-menu-v8'
 
 // The bug menu: the debug tools as switches, in the toolbar's menus but hidden. Debug mode is switched by pressing the
 // © button for five seconds (again to switch it off); it lasts a week, and the tools keep their settings meanwhile off.
