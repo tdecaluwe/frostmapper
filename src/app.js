@@ -1,6 +1,6 @@
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v1'
-import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v3'
-import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v3'
+import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v4'
+import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v4'
 if(debugFlag('debugCanvas'))enableCanvasMemoryDiagnostic()
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
@@ -15,7 +15,7 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
-import {createOpenTopoMap,createZoomTiles} from './map/layers/topographic-base.js?v=debug-menu-v3'
+import {createOpenTopoMap,createZoomTiles} from './map/layers/topographic-base.js?v=debug-menu-v4'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v4'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
@@ -89,7 +89,7 @@ import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v3'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v4'
 addDistortionLayer(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'
