@@ -32,7 +32,7 @@ trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 aerialSource.configureZoomBands(contourReprojection)
-if(new URL(location.href).searchParams.get('debugBands')==='1'){contourReprojection.debugTiles=new Set();import('./map/reprojection/debug-overlay.js?v=debug-tiles-v1').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))}
+if(new URL(location.href).searchParams.get('debugBands')==='1'){contourReprojection.debugTiles=new Set();import('./map/reprojection/debug-overlay.js?v=debug-tiles-v2').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))}
 import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
