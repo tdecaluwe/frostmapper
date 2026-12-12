@@ -1,4 +1,4 @@
-import {terrariumElevation} from './slope.js?v=feature-smoothing-v1'
+import {terrariumElevation} from './slope.js?v=palette-v2'
 
 // Elevation comes from Mapterhorn (https://mapterhorn.com): Terrarium-encoded,
 // lossless 512×512 WebP tiles. National bare-earth lidar models (Finland 2 m,
