@@ -1,5 +1,5 @@
 import {equivalent} from 'ol/proj.js'
-import {workerTileLoad} from './worker-tile-load.js?v=warp-worker-v24'
+import {workerTileLoad} from './worker-tile-load.js?v=warp-worker-v25'
 import {RefreshableTileSource} from './refreshable-tile-source.js?v=warp-queue-v4'
 
 // Tile sources (XYZ, WMTS) shown in any projection. Reprojected tiles are

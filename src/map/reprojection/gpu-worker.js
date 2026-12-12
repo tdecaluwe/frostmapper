@@ -5,18 +5,19 @@
 // Messages (see worker-link.js):
 //  {id,init:'gpu'|'gl'}         -> {id} when the WebGPU or WebGL core is ready, else {id,error}
 //  {id,load:{src|blob,cors,key,keep,timeout}} -> {id,bitmap}; the bitmap is kept under key if keep
-//  {id,job,rank}                -> {id,bitmap|missing|reason|cancelled,evicted,ms}
+//  {id,job,rank}                -> {id,bitmap|missing|reason|cancelled,evicted,ms}; job {w,h,smooth,passes:[{data,images,mask?}]} (see gl-core.js)
 //  {ranks:[[id,rank]]}, {cancel:[id]} rerank queued jobs; drop those cancelled (answered {id,cancelled})
 //  {lock:true|false} no new job starts while the page renders a frame (see warp-manager.js)
 //  {forget:key} drops the texture of a source; {release:key} also the kept bitmap.
-import {createGpuCore} from './gpu-core.js?v=warp-worker-v24'
-import {createGlCore} from './gl-core.js?v=warp-worker-v24'
+import {createGpuCore} from './gpu-core.js?v=warp-worker-v25'
+import {createGlCore} from './gl-core.js?v=warp-worker-v25'
 const ms={},kept=new Map(),staged=new Map(),queue=[];let core=null,starting=null,drawing=false,locked=false,unlock=null
 
 // Bitmaps the page sent with queued jobs wait here until their texture exists, so a job that relies on
 // them runs correctly whichever of the two goes first.
+const imagesOf=job=>job.passes.flatMap(pass=>pass.images)
 function enqueue({id,job,rank=0}){
- for(const item of job.images)if(item.image)staged.set(item.key,item.image)
+ for(const item of imagesOf(job))if(item.image)staged.set(item.key,item.image)
  queue.push({id,job,rank});drain()
 }
 async function drain(){
@@ -34,13 +35,13 @@ async function drain(){
 }
 async function run(id,job){
  for(const k in ms)delete ms[k]
- for(const item of job.images)if(!item.image)item.image=staged.get(item.key)??kept.get(item.key)
+ for(const item of imagesOf(job))if(!item.image)item.image=staged.get(item.key)??kept.get(item.key)
  // Diagnostics (bench only, job.diag): 'quarter' warps into half the width and height,  'skip' does no GL work at all, 'discard' draws and
  // copies but hands the page a 1x1 bitmap, 'nodraw' (gl-core.js) uploads but draws nothing and hands back the empty canvas.
- if(job.diag==='quarter'){job.w=Math.ceil(job.w/2);job.h=Math.ceil(job.h/2);for(let i=0;i<job.data.length;i+=4){job.data[i]/=2;job.data[i+1]/=2}}
- if(job.diag==='skip'){const bitmap=await createImageBitmap(new ImageData(1,1));for(const item of job.images)staged.delete(item.key);postMessage({id,evicted:[],bitmap,ms:{}},[bitmap]);return} // no GL at all
+ if(job.diag==='quarter'){job.w=Math.ceil(job.w/2);job.h=Math.ceil(job.h/2);for(const {data} of job.passes)for(let i=0;i<data.length;i+=4){data[i]/=2;data[i+1]/=2}}
+ if(job.diag==='skip'){const bitmap=await createImageBitmap(new ImageData(1,1));for(const item of imagesOf(job))staged.delete(item.key);postMessage({id,evicted:[],bitmap,ms:{}},[bitmap]);return} // no GL at all
  let out
- try{out=await core.draw(job)}finally{for(const item of job.images)staged.delete(item.key)}
+ try{out=await core.draw(job)}finally{for(const item of imagesOf(job))staged.delete(item.key)}
  const reply={id,evicted:core.takeEvicted()}
  let bitmap=null
  if(!out)reply.reason=core.reason
@@ -54,7 +55,7 @@ function reorder({ranks=[],cancel=[]}){
  for(const id of cancel){
   const i=queue.findIndex(e=>e.id===id);if(i<0)continue
   const [{job}]=queue.splice(i,1)
-  for(const item of job.images)if(item.image)staged.delete(item.key)
+  for(const item of imagesOf(job))if(item.image)staged.delete(item.key)
   postMessage({id,cancelled:true})
  }
 }

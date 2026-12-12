@@ -2,7 +2,7 @@
 // result as an ImageBitmap. It has no imports and runs in the worker (gpu-worker.js), where its wait for
 // the GPU costs the page nothing.
 //
-// A job: {w,h,data,smooth,images}. data holds the triangles (target pixel x, y and the position in the
+// A job: {w,h,smooth,passes:[{data,images}]}, one pass here. data holds the triangles (target pixel x, y and the position in the
 // sources' common extent, four floats a vertex); images[i] is {key,version,width,height,image?,uniform}:
 // image is the pixels, only needed when the key is not known yet (a miss returns {missing:[keys]}), and
 // uniform is sixteen floats: size, rect, clip, inner. The result: an ImageBitmap, or null (reason).
@@ -77,7 +77,10 @@ export async function createGpuCore(ms){
  function forget(key){drop(key)}
  function takeEvicted(){const list=evicted;evicted=[];return list}
 
- async function draw({w,h,data,smooth,images}){
+ // One pass without a mask only (several passes are the WebGL core's: gl-core.js).
+ async function draw({w,h,smooth,passes}){
+  if(passes.length!==1||passes[0].mask){core.reason='passes';return null}
+  const {data,images}=passes[0]
   if(dead)throw new Error(core.error||'device lost')
   core.reason='';let t=performance.now()
   const lap=name=>{const now=performance.now();ms[name]=(ms[name]??0)+now-t;t=now}

@@ -4,7 +4,7 @@ import {listen,unlistenByKey} from 'ol/events.js'
 import {releaseCanvas} from 'ol/dom.js'
 import {canvasPool} from 'ol/reproj.js'
 import {tileDemand} from './tile-demand.js?v=layer-demand-v2'
-import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v24'
+import {CANCELLED,forgetImage,warpTileAsync} from './warp.js?v=warp-worker-v25'
 
 // A tile image is a canvas (pooled again) or an ImageBitmap (WebGL warp: closed).
 // A bitmap or a ring canvas of the WebGPU warp has close(): a bitmap is released, a ring canvas frees its slot.

@@ -12,8 +12,8 @@
 // the tile cannot be drawn, or the manager is out of use) or to CANCELLED (the tile was released before
 // its turn came). The two subclasses name the core: WebGLWarpManager, WebGPUWarpManager.
 import {createEmpty,extend,getHeight,getWidth} from 'ol/extent.js'
-import {workerLink} from './worker-link.js?v=warp-worker-v24'
-import {workerKey} from './worker-tile-load.js?v=warp-worker-v24'
+import {workerLink} from './worker-link.js?v=warp-worker-v25'
+import {workerKey} from './worker-tile-load.js?v=warp-worker-v25'
 
 export const CANCELLED=Symbol('cancelled')
 const RESTART_MS=2000
@@ -142,26 +142,38 @@ export class WarpManager{
  async warp(entry){
   const {link,entries,byKey,stats}=this
   this.reason='';let t=performance.now()
-  const prepared=prepare(...entry.args)
-  if(prepared.reason){this.reason=prepared.reason;return null}
+  // One pass (OpenLayers' render() arguments), or several ({passes:[{args,mask}]}) drawn in order into one
+  // picture of the first's size; a pass with a mask is laid over the others through it (gl-core.js).
+  const specs=Array.isArray(entry.args)?[{args:entry.args}]:entry.args.passes
+  const prepared=[]
+  for(const spec of specs){
+   const pass=prepare(...spec.args)
+   if(pass.reason){this.reason=pass.reason;return null}
+   if(prepared.length&&(pass.w!==prepared[0].w||pass.h!==prepared[0].h)){this.reason='size';return null}
+   prepared.push({...pass,mask:spec.mask??null})
+  }
   t=this.spend('prepare',t)
-  for(let attempt=0;attempt<3;attempt++){
-   const transfer=[prepared.data.buffer.slice(0)],images=[]
-   const job={w:prepared.w,h:prepared.h,data:new Float32Array(transfer[0]),smooth:prepared.smooth,diag:prepared.diag,images}
+ for(let attempt=0;attempt<3;attempt++){
+   const transfer=[],images=[],passes=[]
+   const job={w:prepared[0].w,h:prepared[0].h,smooth:prepared[0].smooth,diag:prepared[0].diag,passes}
    const fresh=[],kinds=[]
    try{
-    for(const source of prepared.images){
-     let known=entries.get(source.image)
-     if(known&&known.version!==source.version){byKey.delete(known.key);if(known.sent)link.post({forget:known.key});known=null}
-     if(!known){
-      const loaded=workerKey(source.image)
-      known=loaded!==undefined?{key:loaded,version:source.version,sent:true,loaded:true}:{key:++this.nextKey,version:source.version,sent:false,loaded:false}
-      entries.set(source.image,known);byKey.set(known.key,new WeakRef(source.image))
+    for(const pass of prepared){
+     const data=pass.data.buffer.slice(0);transfer.push(data)
+     const list=[];passes.push({data:new Float32Array(data),images:list,mask:pass.mask})
+     for(const source of pass.images){
+      let known=entries.get(source.image)
+      if(known&&known.version!==source.version){byKey.delete(known.key);if(known.sent)link.post({forget:known.key});known=null}
+      if(!known){
+       const loaded=workerKey(source.image)
+       known=loaded!==undefined?{key:loaded,version:source.version,sent:true,loaded:true}:{key:++this.nextKey,version:source.version,sent:false,loaded:false}
+       entries.set(source.image,known);byKey.set(known.key,new WeakRef(source.image))
+      }
+      const item={key:known.key,version:known.version,width:source.width,height:source.height,uniform:source.uniform}
+      // A fresh image is marked sent at once: the worker keeps it until its texture exists, whichever job runs first.
+      if(!known.sent){kinds.push(source.image.constructor.name);item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(known);known.sent=true}
+      list.push(item);images.push(item)
      }
-     const item={key:known.key,version:known.version,width:source.width,height:source.height,uniform:source.uniform}
-     // A fresh image is marked sent at once: the worker keeps it until its texture exists, whichever job runs first.
-     if(!known.sent){kinds.push(source.image.constructor.name);item.image=await createImageBitmap(source.image);transfer.push(item.image);fresh.push(known);known.sent=true}
-     images.push(item)
     }
    }catch(error){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;this.reason=error?.name||'error';return null}
    if(entry.dead){for(const item of images)item.image?.close?.();for(const known of fresh)known.sent=false;return CANCELLED}
