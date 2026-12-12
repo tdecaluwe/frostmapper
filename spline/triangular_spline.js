@@ -62,13 +62,13 @@ export class TriangularSpline {
     for (const k of ['lv', 'id', 'pv', 'seed', 'dv', 'ks', 'kl', 'roots']) run[k] = narrow(run[k]) // as fromData holds them
     cover?.clear()
     run.clip = domain ? {kind: 'domain', domain: domain.toData()} : inside ? {kind: 'inside'} : null
-    const s = new this(null, {inside, run})
+    const s = new TriangularSpline(null, {inside, run})
     if (certificates) { const certs = B.certificates(); s.certificates = certs; s.check = () => B.check(certs) }
     return s
   }
 
   /** From toData()'s result. A spline clipped by a domain predicate (field.domain.inside) needs it again: {inside}. */
-  static fromData(data, {inside = null} = {}) { return new this(data, {inside}) }
+  static fromData(data, {inside = null} = {}) { return new TriangularSpline(data, {inside}) }
 
   constructor(data, {inside = null, run = null} = {}) {
     if (!run) {
@@ -109,9 +109,6 @@ export class TriangularSpline {
 
   /** The leaf (triangle id) holding (x, y), within the extent: a straight walk across leaf edges from a seed leaf, the insertion DAG where the walk is blocked. */
   locate(px, py) { return this.id[this.#leafAt(px, py)] }
-
-  /** The index (0 … leafCount − 1, as leafCorners and leafEntries take it) of the leaf holding (x, y), within the extent. */
-  leafIndex(px, py) { return this.#leafAt(px, py) }
 
   // the leaf index holding (px, py)
   #leafAt(px, py) {

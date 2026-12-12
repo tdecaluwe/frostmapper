@@ -61,11 +61,10 @@ function probe(){
    else P.plans.push([t,performance.now()-t,!!result])
    return result
   }
-  const url=performance.getEntriesByType('resource').map(e=>e.name).find(n=>/reprojection\/warp-tile\.js/.test(n))
-  const [{WarpTile},{default:TileState}]=await Promise.all([load(url),load('ol/TileState.js')])
-  // A band tile is a WarpTile with a planner; it is loaded once its first warp is drawn.
-  const changed=WarpTile.prototype.changed
-  WarpTile.prototype.changed=function(...args){if(this.planner&&this.state===TileState.LOADED&&!this.counted){this.counted=true;P.bandTiles++;P.firstBandTile??=performance.now()}return changed.apply(this,args)}
+  const url=performance.getEntriesByType('resource').map(e=>e.name).find(n=>/reprojection\/band-tile\.js/.test(n))
+  const [{BandTile},{default:TileState}]=await Promise.all([load(url),load('ol/TileState.js')])
+  const update=BandTile.prototype.update
+  BandTile.prototype.update=function(...args){const before=this.state,r=update.apply(this,args);if(before===TileState.LOADING&&this.state===TileState.LOADED){P.bandTiles++;P.firstBandTile??=performance.now()}return r}
  }
 }
 

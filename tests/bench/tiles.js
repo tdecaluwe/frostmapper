@@ -11,7 +11,7 @@ for(const worker of workers)worker.onmessage=({data})=>{const w=waiting.get(data
 export const tileStats={requests:0,generated:0}
 function parse(url){
  const [layer,...rest]=url.slice('bench-tile:'.length).split('/'),path=rest.join('/')
- if(layer==='otm'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.(png|webp)/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
+ if(layer==='otm'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.webp/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
  if(layer==='kartverket'){const m=path.match(/(\d+)\/(\d+)\/(\d+)\.png/);return m&&{layer,z:+m[1],x:+m[3],y:+m[2]}}
  if(layer==='terrain'){const m=path.match(/^(\d+)\/(\d+)\/(\d+)\.webp/);return m&&{layer,z:+m[1],x:+m[2],y:+m[3]}}
  if(layer==='geopf'){const q=new URLSearchParams(url.split('?')[1]||''),g=k=>q.get(k)??q.get(k.toUpperCase());return {layer,z:+g('TileMatrix'),x:+g('TileCol'),y:+g('TileRow')}}
@@ -31,8 +31,6 @@ function tileURL(url){
 }
 // Elevation tiles are fetched (terrain/elevation.js): answer those too.
 function tileBlob(url){return tileURL(url).then(u=>fetchNative(u)).then(r=>r.blob())}
-// A tile worker (src/map/reprojection/worker-tile-load.js) cannot see these URLs: it gets blob URLs.
-globalThis.__resolveTileUrl=url=>typeof url==='string'&&url.startsWith('bench-tile:')?tileURL(url):url
 const fetchNative=globalThis.fetch.bind(globalThis)
 globalThis.fetch=function(input,init){
  const url=typeof input==='string'?input:input?.url

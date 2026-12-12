@@ -1,0 +1,149 @@
+// Grieger pan profile: loads the full app with synthetic map tiles, waits for
+// the Mercator→Grieger distortion spline, then pans into new territory and settles.
+// Reports reprojection work, tile construction and main-thread stalls.
+// Usage: OL_NODE_MODULES=<dir with ol, proj4, rbush, quickselect> node tests/grieger-pan-profile.cjs
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const ROOT=process.env.FROST_ROOT||path.resolve(__dirname,'..'),NODE=process.env.OL_NODE_MODULES||path.dirname(path.dirname(require.resolve('ol/package.json')));
+const PORT=Number(process.env.PORT||8781),RUNS=Number(process.env.RUNS||1);
+const rewrite=text=>text.replaceAll('https://esm.sh/ol@10.6.1/','/modules/ol/').replaceAll('https://esm.sh/proj4@2.19.10','/proj4-esm.js').replace('"proj4":"/proj4-esm.js"','"proj4":"/proj4-esm.js","rbush":"/modules/rbush/index.js","quickselect":"/modules/quickselect/index.js"').replace('"lit":"https://esm.sh/lit@3.3.1","lit/":"https://esm.sh/lit@3.3.1/"','"lit":"/modules/lit/index.js","lit/":"/modules/lit/","lit-html":"/modules/lit-html/lit-html.js","lit-html/":"/modules/lit-html/","lit-element/":"/modules/lit-element/","@lit/reactive-element":"/modules/@lit/reactive-element/reactive-element.js","@lit/reactive-element/":"/modules/@lit/reactive-element/"');
+const server=http.createServer((req,res)=>{
+ const rel=new URL(req.url,'http://localhost').pathname;
+ if(rel==='/proj4-esm.js'){res.setHeader('Content-Type','application/javascript');return res.end("import '/modules/proj4/dist/proj4.js';export default globalThis.proj4;")}
+ const file=rel.startsWith('/modules/')?path.join(NODE,rel.slice(9)):path.join(ROOT,rel==='/'?'index.html':rel);
+ try{
+  let body=fs.readFileSync(file);
+  if(/\.(js|html)$/.test(file))body=Buffer.from(rewrite(body.toString()));
+  if(rel==='/src/app.js')body=Buffer.concat([body,Buffer.from('\nwindow.__frost={map,contourReprojection,baseSource}\n')]);
+  res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'application/json');res.end(body)
+ }catch{res.statusCode=404;res.end()}
+});
+(async()=>{
+ await new Promise(r=>server.listen(PORT,'127.0.0.1',r));
+ const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ try{for(let run=0;run<RUNS;run++){
+  // The app's service worker would fetch tiles itself, past page routing.
+  const page=await (await browser.newContext({viewport:{width:1920,height:1080},deviceScaleFactor:Number(process.env.DPR||1),serviceWorkers:'block'})).newPage();
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  // Synthetic, deterministic, moderately incompressible tiles so decode and
+  // drawImage costs resemble real imagery. Each source zoom has its own hue, so
+  // contour bands, and tiles drawn at one homogeneous zoom (a tile grid), are
+  // visible in screenshots. Latency is staggered per tile.
+  await page.goto(`http://127.0.0.1:${PORT}/src/styles/main.css`);
+  const pngs=(await page.evaluate(()=>{const out=[];for(let k=0;k<20;k++){const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d');let s=k*7919+1;const rnd=()=>(s=(s*16807)%2147483647)/2147483647;for(let i=0;i<400;i++){ctx.fillStyle=`hsl(${(k*67+rnd()*20)%360|0},${55+rnd()*30|0}%,${40+rnd()*25|0}%)`;ctx.fillRect(rnd()*256,rnd()*256,4+rnd()*40,4+rnd()*40)}out.push(c.toDataURL().split(',')[1])}return out})).map(b=>Buffer.from(b,'base64'));
+  // FAIL_RATE=0.1: a deterministic fraction of tile requests returns 503;
+  // with FAIL_ONCE=1 each of those URLs fails only on its first request.
+  let requests=0,failedRequests=0,inFlight=0,peakInFlight=0;const failedUrls=new Set(),perSecond=new Map();
+  const zoomOf=url=>Number(url.match(/TileMatrix=(\d+)/i)?.[1]??url.match(/\/(\d+)\/\d+\/\d+\.png/)?.[1]??0);
+  const tiles=async route=>{const url=route.request().url(),n=[...url].reduce((a,c)=>(a*31+c.charCodeAt(0))>>>0,7);requests++;inFlight++;peakInFlight=Math.max(peakInFlight,inFlight);const second=Math.floor(Date.now()/1000);perSecond.set(second,(perSecond.get(second)||0)+1);try{await new Promise(r=>setTimeout(r,25+n%60));if(((n>>>8)%1000)/1000<Number(process.env.FAIL_RATE||0)&&!(process.env.FAIL_ONCE&&failedUrls.has(url))){failedUrls.add(url);failedRequests++;return route.fulfill({status:503,body:''}).catch(()=>{})}try{await route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'},body:pngs[zoomOf(url)%pngs.length]})}catch{}}finally{inFlight--}};
+  for(const host of ['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr'])await page.route(`https://${host}/**`,tiles);
+  await page.route(/^https:\/\/(?!(tile|backup)\.opentopomap\.org|cache\.kartverket\.no|data\.geopf\.fr)/,route=>route.abort());
+  await page.addInitScript(()=>{localStorage.setItem('frostmapper.projection','EPSG:3857');localStorage.setItem('frostmapper.rotation','0')});
+  await page.goto(`http://127.0.0.1:${PORT}/?${process.env.QS||""}loc=${process.env.LOC||"@-0.6,-90.5,7.00z"}`);
+  await page.waitForFunction(()=>window.__frost);
+  const frameMode=!!process.env.FRAMES;
+  const result=await page.evaluate(async ([frameMode,errorPx])=>{
+   const {map,contourReprojection:manager}=window.__frost;
+   const [{default:ReprojTile},{default:TileState}]=await Promise.all([import('ol/reproj/Tile.js'),import('ol/TileState.js')]);
+   // Triangulation time (built in ReprojTile constructors, outside reproject_): top-level addQuad_ calls.
+   // Source tile assembly (old path): decoding and compositing source images.
+   const assemblerModule=[...performance.getEntriesByType('resource')].map(e=>e.name).find(n=>/source-assembler\.js/.test(n));if(assemblerModule){const {AssembledZoomTile}=await import(assemblerModule);const render=AssembledZoomTile.prototype.render;AssembledZoomTile.prototype.render=function(...a){const t=performance.now();try{return render.apply(this,a)}finally{stats.assemblies++;stats.assemblyMs+=performance.now()-t}}}
+   const {default:Triangulation}=await import('ol/reproj/Triangulation.js');let quadDepth=0;const addQuad=Triangulation.prototype.addQuad_;Triangulation.prototype.addQuad_=function(...a){if(quadDepth++)try{return addQuad.apply(this,a)}finally{quadDepth--};const t=performance.now();try{return addQuad.apply(this,a)}finally{quadDepth--;stats.triangulations++;stats.triangulationMs+=performance.now()-t}};
+   const stats={assemblies:0,assemblyMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,getTile:0,getTileMs:0,longTasks:0,longTaskMs:0,maxLongTask:0,frames:[]};
+   const reproject=ReprojTile.prototype.reproject_;ReprojTile.prototype.reproject_=function(...a){{const tris=this.triangulation_?.getTriangles()||[],tri=tris.length,src=(this.sourceTiles_||[]).length;let fp=0;for(const {source:[a,b,c]} of tris)fp+=Math.abs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]))/2;const bb=this.triangulation_?.calculateSourceExtent();let union=[Infinity,Infinity,-Infinity,-Infinity];for(const {tile} of this.sourceTiles_||[]){const e=this.sourceTileGrid_.getTileCoordExtent(tile.tileCoord);union=[Math.min(union[0],e[0]),Math.min(union[1],e[1]),Math.max(union[2],e[2]),Math.max(union[3],e[3])]}const area=e=>e&&e.every(Number.isFinite)?(e[2]-e[0])*(e[3]-e[1]):NaN,r=this.sourceTileGrid_.getResolution(this.sourceZ_),out=(this.targetTileGrid_.getTileSize(this.wrappedTileCoord_[0])**2)*this.pixelRatio_**2;(window.__warps??=[]).push([tri,src,this.wrappedTileCoord_?.[0],fp/r/r/out,area(bb)/r/r/out,area(union)/r/r/out])}const t=performance.now();try{return reproject.apply(this,a)}finally{stats.reproject++;stats.reprojectMs+=performance.now()-t}};
+   const wrapSource=source=>{if(!source||source.__profiled)return;source.__profiled=true;const getTile=source.getTile;source.getTile=function(...a){const t=performance.now();try{return getTile.apply(this,a)}finally{stats.getTile++;stats.getTileMs+=performance.now()-t}}};
+   for(const layer of map.getLayers().getArray())wrapSource(layer.getSource?.());
+   map.getLayers().on('add',e=>wrapSource(e.element.getSource?.()));
+   new PerformanceObserver(list=>{for(const e of list.getEntries()){stats.longTasks++;stats.longTaskMs+=e.duration;stats.maxLongTask=Math.max(stats.maxLongTask,e.duration)}}).observe({type:'longtask',buffered:false});
+   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+   // Settled: no reprojection or tile construction for 1.5 s (bounded).
+   const settle=async(limit=20000)=>{const start=performance.now();let quiet=0,last=-1;while(performance.now()-start<limit){await sleep(250);for(const l of map.getLayers().getArray())if(l.getSource?.())wrapSource(l.getSource());const now=stats.reproject+stats.getTile;if(now===last){if(++quiet>=6)return true}else quiet=0;last=now}return false};
+   // Band-plan statistics: requests, masks actually computed, their
+   // main-thread cost and nulls (no valued pixel → ordinary single-zoom reprojection).
+   // Masks are planned in the spline's worker (remote-spline.js): ms is the
+   // page's share, latencyMs the wait from request to plan.
+   const plans={requests:0,computed:0,failed:0,ms:0,latencyMs:0,keys:[]};window.__plans=plans
+   {const planner=manager.planner,plan=planner.plan.bind(planner),cached=planner.cached.bind(planner)
+    planner.cached=key=>{plans.requests++;return cached(key)}
+    planner.plan=(spline,key,request,options)=>{if(planner.cache.has(key))return plan(spline,key,request,options);const t=performance.now(),result=plan(spline,key,request,options);plans.ms+=performance.now()-t;plans.computed++;plans.keys.push(key);result.then(spans=>{plans.latencyMs+=performance.now()-t;if(!spans)plans.failed++},()=>{});(window.__planMessages??=[]).push({key,...request});return result}}
+   // ERROR_PX: override OpenLayers' reprojection error threshold (pixels) on every layer source.
+   if(errorPx)for(const l of map.getLayers().getArray()){const src=l.getSource?.();if(src&&'reprojectionErrorThreshold_' in src)src.reprojectionErrorThreshold_=errorPx}
+   const select=document.querySelector('#projection');select.value='FROST:TRIPTYCHIAL';select.dispatchEvent(new Event('change'));
+   const splineStart=performance.now();
+   while(manager.signature!=='FROST:TRIPTYCHIAL'&&performance.now()-splineStart<120000)await sleep(100);
+   const splineMs=performance.now()-splineStart;
+   await settle();
+   const snapshot=()=>{const {frames,...rest}=stats;return {...rest}};
+   const reset=()=>{Object.assign(stats,{assemblies:0,assemblyMs:0,triangulations:0,triangulationMs:0,reproject:0,reprojectMs:0,getTile:0,getTileMs:0,longTasks:0,longTaskMs:0,maxLongTask:0,frames:[]})};
+   const phase=async(name,action)=>{reset();const t=performance.now();await action();const pan=performance.now()-t;const frames=stats.frames.slice();const settled=await settle();const all=snapshot();const gaps=frames.slice(1).map((f,i)=>f-frames[i]);gaps.sort((a,b)=>a-b);return {name,actionMs:Math.round(pan),settleMs:Math.round(performance.now()-t-pan),settled,frames:frames.length,p95FrameMs:+(gaps[Math.floor(gaps.length*.95)]||0).toFixed(1),maxFrameMs:+(gaps.at(-1)||0).toFixed(1),...Object.fromEntries(Object.entries(all).map(([k,v])=>[k,typeof v==='number'?+v.toFixed(1):v]))}};
+   const view=map.getView(),size=map.getSize();
+   const pan=(dx,dy,ms)=>new Promise(resolve=>{const start=performance.now(),c0=view.getCenter().slice(),res=view.getResolution();const step=now=>{const f=Math.min(1,(now-start)/ms);stats.frames.push(now);view.setCenter([c0[0]+dx*size[0]*res*f,c0[1]+dy*size[1]*res*f]);if(f<1)requestAnimationFrame(step);else resolve()};view.setHint(1,1);requestAnimationFrame(step)}).finally(()=>view.setHint(1,-1));
+   const planReport=()=>{const {keys,...rest}=plans;rest.ms=+rest.ms.toFixed(1);rest.usPerMask=Math.round(plans.ms*1000/Math.max(1,plans.computed));rest.footprint=keys.filter(k=>k.startsWith('footprint/')).length;rest.source=keys.length-rest.footprint;rest.sourceIgnoringStep=new Set(keys.filter(k=>!k.startsWith('footprint/')).map(k=>k.replace(/\/s-?[\d.]+\|/,'|'))).size;return rest}
+   window.__planReport=planReport
+   if(frameMode){
+    // Timeline of contour-plan and tile-queue pressure while the pan settles.
+    window.__timeline=[];const t0=performance.now()
+    window.__pan=(...args)=>{const id=setInterval(()=>{const q=map.tileQueue_;window.__timeline.push([Math.round(performance.now()-t0),plans.computed,q.getTilesLoading(),q.getCount()])},250);setTimeout(()=>clearInterval(id),8500);return pan(...args)}
+    return {splineMs:Math.round(splineMs)}
+   }
+   const phases=[];
+   phases.push(await phase('pan-east-1.5w',()=>pan(1.5,0,2500)));
+   phases.push(await phase('pan-south-0.75h',()=>pan(0,-0.75,2000)));
+   phases.push(await phase('zoom-in',()=>new Promise(r=>view.animate({zoom:view.getZoom()+1.25,duration:1500},r))));
+   phases.push(await phase('pan-west-1w',()=>pan(-1,0,2000)));
+   return {splineMs:Math.round(splineMs),phases,plans:planReport()};
+  },[frameMode,Number(process.env.ERROR_PX||0)]);
+  // MASK_BENCH=<reps>: replay every requested mask on the main thread (with
+  // a copy of the worker's spline) under the CPU profiler (line-level), and
+  // report per-mask work: output spans and time split by function and line.
+  if(process.env.MASK_BENCH){
+   const reps=Number(process.env.MASK_BENCH)||5,cdp=await page.context().newCDPSession(page)
+   await page.evaluate(async()=>{
+    const [{bandSpans}]=await Promise.all([import('/src/map/reprojection/band-mask.js?bench')])
+    const manager=window.__frost.contourReprojection,spline=await manager.zoomSupervisor.getSpline('FROST:TRIPTYCHIAL','EPSG:3857').copy()
+    window.__bench={bandSpans,spline,messages:[...new Map((window.__planMessages||[]).map(m=>[m.key,m])).values()]}
+   })
+   // Unprofiled timing first: best of three passes over all masks.
+   const unprofiled=await page.evaluate(()=>{const {bandSpans,spline,messages}=window.__bench;let best=Infinity;for(let r=0;r<3;r++){const t=performance.now();for(const m of messages)bandSpans(spline,m.extent,m.width,m.height,m.steps);best=Math.min(best,performance.now()-t)}return Math.round(best*1000/messages.length)})
+   await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:50});await cdp.send('Profiler.start')
+   const bench=await page.evaluate(reps=>{
+    const {bandSpans,spline,messages}=window.__bench;let ms=0,spans=0,empty=0
+    for(let r=0;r<reps;r++){const t=performance.now();for(const m of messages){const res=bandSpans(spline,m.extent,m.width,m.height,m.steps);if(r===0){if(res)spans+=res.length/4;else empty++}}ms+=performance.now()-t}
+    return {masks:messages.length,reps,usPerMask:Math.round(ms*1000/(reps*messages.length)),spansPerMask:Math.round(spans/messages.length),masksWithoutValue:empty}
+   },reps)
+   const {profile}=await cdp.send('Profiler.stop')
+   const self=new Map(),lines=new Map();let all=0
+   const dt=new Map();for(let i=0;i<profile.samples.length;i++)dt.set(profile.samples[i],(dt.get(profile.samples[i])||0)+(profile.timeDeltas[i]||0)/1000)
+   for(const n of profile.nodes){const ms=dt.get(n.id)||0;if(!ms)continue;all+=ms;const f=n.callFrame,file=(f.url||'').replace(/^https?:\/\/[^/]+/,'').replace(/\?.*$/,''),label=`${f.functionName||'(anon)'} ${file.split('/').pop()}:${f.lineNumber+1}`;self.set(label,(self.get(label)||0)+ms)
+    const total=(n.positionTicks||[]).reduce((a,t)=>a+t.ticks,0);if(file.endsWith('band-mask.js')||file.endsWith('band-planner.js'))for(const t of n.positionTicks||[]){const k=`${file.split('/').pop()}:${t.line}`;lines.set(k,(lines.get(k)||0)+ms*t.ticks/total)}}
+   const top=(m,k)=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([l,v])=>`${v.toFixed(0).padStart(5)} ms ${l}`)
+   result.maskBench={unprofiledUsPerMask:unprofiled,...bench,sampledMs:Math.round(all),self:top(self,25),lines:top(lines,20)}
+  }
+  // FRAMES=<prefix>: pan east once and capture the screen while it settles.
+  if(frameMode){
+   // PROFILE=1: sample the main thread (CDP) from the start of the pan until
+   // the last frame, then aggregate self and inclusive time per function.
+   const cdp=process.env.PROFILE?await page.context().newCDPSession(page):null
+   if(cdp){await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:200});await cdp.send('Profiler.start')}
+   const started=Date.now();page.evaluate(()=>window.__pan(1.5,0,2500));
+   for(const at of [1500,2500,3200,4000,5500,8000]){await new Promise(r=>setTimeout(r,Math.max(0,started+at-Date.now())));await page.screenshot({path:`${process.env.FRAMES}-${run}-${at}ms.png`})}
+   if(cdp){
+    const {profile}=await cdp.send('Profiler.stop'),byId=new Map(profile.nodes.map(n=>[n.id,n])),parent=new Map()
+    for(const n of profile.nodes)for(const c of n.children||[])parent.set(c,n.id)
+    const dt=new Map();for(let i=0;i<profile.samples.length;i++)dt.set(profile.samples[i],(dt.get(profile.samples[i])||0)+(profile.timeDeltas[i]||0)/1000)
+    const label=n=>{const f=n.callFrame,file=(f.url||'').replace(/^https?:\/\/[^/]+/,'').replace(/\?.*$/,'');return `${f.functionName||'(anonymous)'} ${file}:${f.lineNumber+1}`}
+    const self=new Map(),total=new Map();let all=0
+    for(const [id,ms] of dt){const n=byId.get(id);all+=ms;self.set(label(n),(self.get(label(n))||0)+ms);const seen=new Set();for(let cur=id;cur!==undefined;cur=parent.get(cur)){const l=label(byId.get(cur));if(seen.has(l))continue;seen.add(l);total.set(l,(total.get(l)||0)+ms)}}
+    const top=(m,k)=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([l,ms])=>`${ms.toFixed(0).padStart(6)} ms  ${l}`)
+    const warps=await page.evaluate(()=>window.__warps||[]),q=(arr,f)=>{const v=arr.slice().sort((a,b)=>a-b);return v[Math.min(v.length-1,Math.floor(v.length*f))]};result.warps={count:warps.length,triangles:{p50:q(warps.map(w=>w[0]),.5),p90:q(warps.map(w=>w[0]),.9),max:Math.max(...warps.map(w=>w[0])),total:warps.reduce((a,w)=>a+w[0],0)},sources:{p50:q(warps.map(w=>w[1]),.5),p90:q(warps.map(w=>w[1]),.9),max:Math.max(...warps.map(w=>w[1]))},
+    // Areas in stitch pixels relative to the output tile's pixels.
+    footprintVsOutput:{p50:+q(warps.map(w=>w[3]).filter(Number.isFinite),.5).toFixed(2),p90:+q(warps.map(w=>w[3]).filter(Number.isFinite),.9).toFixed(2)},bboxVsOutput:{p50:+q(warps.map(w=>w[4]).filter(Number.isFinite),.5).toFixed(2),p90:+q(warps.map(w=>w[4]).filter(Number.isFinite),.9).toFixed(2)},stitchVsOutput:{p50:+q(warps.map(w=>w[5]).filter(Number.isFinite),.5).toFixed(2),p90:+q(warps.map(w=>w[5]).filter(Number.isFinite),.9).toFixed(2)}};
+    result.profile={sampledMs:Math.round(all),self:top(self,40),inclusive:top(total,60)}
+   }
+   await new Promise(r=>setTimeout(r,600));result.timeline=await page.evaluate(()=>window.__timeline.map(r=>r.join(' ')));result.plans=await page.evaluate(()=>window.__planReport())
+  }
+  if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}-${run}.png`});
+  console.log(JSON.stringify({run,requests,failedRequests,peakInFlight,peakPerSecond:Math.max(0,...perSecond.values()),busiestSeconds:[...perSecond.values()].sort((a,b)=>b-a).slice(0,8),errors:errors.slice(0,5),...result},null,1));
+  await page.context().close();
+ }}finally{await browser.close();await new Promise(r=>server.close(r))}
+})().catch(e=>{console.error(e);server.close();process.exitCode=1});

@@ -102,10 +102,10 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
   const tile=source.getTile(...coord,1,projection);tile.load()
   await new Promise(resolve=>{if(tile.getState()===2)resolve();else tile.addEventListener('change',()=>{if(tile.getState()===2)resolve()})})
   const old=tile.getImage(),dependency=tile.dependencies[0].tile
-  dependency.changed();await tile.prepareRefresh();const pending=tile.canvas_
+  dependency.changed();tile.prepareRefresh();const pending=tile.canvas_
   const staged=tile.getImage()===old&&pending!==old
   tile.release();const version=tile.sourceVersion;dependency.changed()
-  const result={staged,canvasesReleased:old.width<=1&&pending.width<=1,listenerRemoved:tile.sourceVersion===version,queueRemoved:!source.reprojectionRefreshQueue.jobs.has(tile)}
+  const result={staged,canvasesReleased:old.width===1&&pending.width===1,listenerRemoved:tile.sourceVersion===version,queueRemoved:!source.reprojectionRefreshQueue.jobs.has(tile)}
   source.dispose();return result
  });
  assert.deepEqual(lifecycle,{staged:true,canvasesReleased:true,listenerRemoved:true,queueRemoved:true});

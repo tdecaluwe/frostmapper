@@ -1,5 +1,5 @@
 import XYZ from 'ol/source/XYZ.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=spline-v2'
 
 export const WORLD_IMAGERY='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
 export function createWorldImagery(){

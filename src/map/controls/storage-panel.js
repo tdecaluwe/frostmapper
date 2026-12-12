@@ -1,5 +1,5 @@
 import {LitElement,html,css,svg,nothing} from 'lit'
-import {formatStorageBytes} from '../storage/usage.js?v=cost-evict-v1cost-evict-v1spline-v2'
+import {formatStorageBytes} from '../storage/usage.js?v=spline-v2'
 
 // View of the storage overview (storage-model.js): renders state and emits
 // intents as `intent` events ({detail:{type,layerId}}); it keeps no state.
