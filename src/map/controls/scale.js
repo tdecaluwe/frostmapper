@@ -26,11 +26,9 @@ export function attachScale(map){
   const n=Math.round(length/step),segment=width/n
   svg.setAttribute('width',String(Math.ceil(width+PAD_LEFT+PAD_RIGHT)));svg.setAttribute('height',String(TOP+HEIGHT+1))
   const g=el('g',{transform:`translate(${PAD_LEFT} 0.5)`})
-  // a white halo under the bar and its ticks, like the labels', so the dark steps read on dark water
-  g.append(el('rect',{x:-1.5,y:TOP-1.5,width:width+3,height:HEIGHT+3,class:'scale-halo'}))
   for(let i=0;i<n;i++)g.append(el('rect',{x:i*segment,y:TOP,width:segment,height:HEIGHT,class:i%2?'scale-light':'scale-dark'}))
   g.append(el('rect',{x:0,y:TOP,width,height:HEIGHT,class:'scale-outline'}))
-  for(const [x,text] of [[0,'0'],[width,format(length)]])g.append(el('line',{x1:x,x2:x,y1:TOP-4,y2:TOP,class:'scale-halo'}),el('line',{x1:x,x2:x,y1:TOP-3,y2:TOP,class:'scale-tick'}),el('text',{x,y:TOP-5,'text-anchor':'middle'},text))
+  for(const [x,text] of [[0,'0'],[width,format(length)]])g.append(el('line',{x1:x,x2:x,y1:TOP-3,y2:TOP,class:'scale-tick'}),el('text',{x,y:TOP-5,'text-anchor':'middle'},text))
   svg.replaceChildren(g);label.textContent=format(length)
  }
  function update(){
