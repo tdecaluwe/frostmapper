@@ -1,10 +1,9 @@
-// Canvas memory diagnostic (?debugCanvas=1): live canvas pixels, the largest
-// canvases and contexts the browser refused (iOS Safari stops allocating
-// canvases past its total canvas memory limit). Shown in a small overlay and
-// kept on window.__canvasMemory for the console.
-// Returns a function that switches it off again.
-export function enableCanvasMemoryDiagnostic(){
- const canvases=[],stats={failedContexts:0,peakMB:0,created:0}
+// Canvas memory diagnostic: the live canvas pixels, how many canvases are alive and how many contexts the browser
+// refused (iOS Safari stops allocating canvases past its total canvas memory limit). Written once a second into
+// `output` (the bug menu's readout) and kept on window.__canvasMemory for the console. Only canvases made after it
+// starts are counted, plus the ones in the page then. Returns a function that stops it.
+export function enableCanvasMemoryDiagnostic(output){
+ const canvases=[...document.querySelectorAll('canvas')].map(canvas=>new WeakRef(canvas)),stats={failedContexts:0,peakMB:0,created:0}
  const create=Document.prototype.createElement
  Document.prototype.createElement=function(tag,...rest){
   const element=create.call(this,tag,...rest)
@@ -19,19 +18,16 @@ export function enableCanvasMemoryDiagnostic(){
   if(!context&&this.width*this.height>0){stats.failedContexts++;console.warn('Canvas context refused',this.width,this.height)}
   return context
  }
- const overlay=document.createElement('pre')
- overlay.style.cssText='position:fixed;left:4px;top:4px;z-index:9;margin:0;padding:3px 5px;background:#000c;color:#fff;font:10px/1.3 ui-monospace,monospace;pointer-events:none'
- document.body.append(overlay)
  const measure=()=>{
   let live=0,pixels=0,largest=0
   for(let i=canvases.length-1;i>=0;i--){const canvas=canvases[i].deref();if(!canvas){canvases.splice(i,1);continue}const area=canvas.width*canvas.height;if(area>1){live++;pixels+=area;largest=Math.max(largest,area)}}
   const mb=pixels*4/1048576;stats.peakMB=Math.max(stats.peakMB,mb)
   Object.assign(stats,{live,mb:+mb.toFixed(1),largest:`${Math.round(Math.sqrt(largest))}²`})
-  overlay.textContent=`canvas ${stats.mb} MB (peak ${stats.peakMB.toFixed(0)}) · ${live} live · refused ${stats.failedContexts}`
+  output.textContent=`Canvas memory ${stats.mb} MB (peak ${stats.peakMB.toFixed(0)}) · ${live} canvases · ${stats.failedContexts} refused`
  }
  const timer=setInterval(measure,1000);globalThis.__canvasMemory=stats
  return ()=>{
-  clearInterval(timer);overlay.remove();Document.prototype.createElement=create;HTMLCanvasElement.prototype.getContext=getContext
+  clearInterval(timer);output.textContent='';Document.prototype.createElement=create;HTMLCanvasElement.prototype.getContext=getContext
   if(Offscreen)globalThis.OffscreenCanvas=Offscreen
   delete globalThis.__canvasMemory
  }

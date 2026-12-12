@@ -1,6 +1,6 @@
-import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v2'
-import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v6'
-import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v6'
+import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v4'
+import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
+import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=cost-evict-v1cost-evict-v1spline-v2'
@@ -14,7 +14,7 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
-import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v6'
+import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v8'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=toggle-fix-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
@@ -54,7 +54,6 @@ function releaseOverlay(part){
  else{debugOverlay=null;overlay.then(o=>o.dispose())}
 }
 const debugTools={
- debugCanvas:{start:()=>enableCanvasMemoryDiagnostic(),stop:off=>off()},
  debugZoom:{start:()=>{
   const source=createZoomTiles();source.configureZoomBands(contourReprojection)
   const layer=new TileLayer({opacity:.3,zIndex:1000,source});map.addLayer(layer);return layer
@@ -63,8 +62,13 @@ const debugTools={
  debugTargets:{start:()=>useOverlay('tiles'),stop:part=>releaseOverlay(part)},
  debugTiles:{start:()=>setDebugTiles(baseSource,true),stop:()=>setDebugTiles(baseSource,false)}
 }
+// The canvas memory numbers need no switch: they run, in the menu's readout, while debug mode is on.
+const canvasReadout=Object.assign(document.createElement('pre'),{id:'debug-canvas',className:'debug-readout'});document.querySelector('#layers-debug')?.after(canvasReadout)
+let canvasMemoryOff=null
 const debugRunning={} // (Map is OpenLayers' here)
 function applyDebug(){
+ if(debugActive()&&!canvasMemoryOff)canvasMemoryOff=enableCanvasMemoryDiagnostic(canvasReadout)
+ else if(!debugActive()&&canvasMemoryOff){canvasMemoryOff();canvasMemoryOff=null}
  for(const [name,tool] of Object.entries(debugTools)){
   const on=debugFlag(name)
   if(on&&!(name in debugRunning))debugRunning[name]={handle:tool.start()}
@@ -121,7 +125,7 @@ import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v6'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v8'
 addDistortionLayer(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'

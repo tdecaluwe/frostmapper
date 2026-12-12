@@ -3,8 +3,7 @@ export const DEBUG_FLAGS=[
  {name:'debugBands',label:'Spline triangles',hint:'blue certified, orange measured'},
  {name:'debugTargets',label:'Target tiles and their source passes',hint:'outline and label per tile: z/x/y state, then per source zoom loaded/total, m = masked'},
  {name:'debugZoom',label:'Source zoom overlay',hint:'every source tile as a colour per zoom, over the map at 30%'},
- {name:'debugTiles',label:'Replace the OpenTopoMap tiles by zoom tiles',hint:'no requests, flat colour per zoom with z/x/y'},
- {name:'debugCanvas',label:'Canvas memory diagnostic',hint:'logs the canvases the page holds'}
+ {name:'debugTiles',label:'Replace the OpenTopoMap tiles by zoom tiles',hint:'no requests, flat colour per zoom with z/x/y'}
 ]
 const KEY='frostmapper.debug.',WEEK_MS=7*24*3600*1000
 const storage=()=>{try{return globalThis.localStorage}catch{return null}}
