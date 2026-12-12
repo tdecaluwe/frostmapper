@@ -8,8 +8,9 @@ export class SplineDebugOverlay{
   this.map=map;this.reprojection=reprojection;this.canvas=document.createElement('canvas')
   Object.assign(this.canvas.style,{position:'absolute',left:'0',top:'0',width:'100%',height:'100%',pointerEvents:'none',zIndex:'2'})
   map.getViewport().append(this.canvas);this.listener=map.on('postrender',()=>this.render())
+  map.render() // draws at once, without waiting for the next move
  }
- dispose(){unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
+ dispose(){this.disposed=true;clearTimeout(this.retry);unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
  render(){
   const {map,reprojection,canvas}=this,size=map.getSize();if(!size)return
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
@@ -18,7 +19,7 @@ export class SplineDebugOverlay{
   this.drawTiles(ctx,size)
   // Splines are in target coordinates: the view's.
   const remote=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
-  if(!remote)return
+  if(!remote){if(!this.disposed){clearTimeout(this.retry);this.retry=setTimeout(()=>this.map.render(),500)};return} // not planned yet: look again
   this.copies??=new WeakMap()
   if(!this.copies.has(remote)){this.copies.set(remote,null);remote.copy().then(spline=>{this.copies.set(remote,spline);map.render()},error=>console.error('Spline copy failed:',error))}
   const spline=this.copies.get(remote);if(!spline)return
@@ -54,10 +55,13 @@ export class SplineDebugOverlay{
   for(const [coord,label] of this.labels){
    const age=now-label.at
    if(age>KEEP_MS){this.labels.delete(coord);continue}
-   const [x0,y0,x1,y1]=label.extent,a=this.map.getPixelFromCoordinate([x0,y1]),b=this.map.getPixelFromCoordinate([x1,y0])
-   if(!a||!b||b[0]<0||a[0]>size[0]||b[1]<0||a[1]>size[1])continue
-   ctx.strokeStyle=age>500?'#999':'#c0c';ctx.strokeRect(a[0],a[1],b[0]-a[0],b[1]-a[1])
-   ctx.fillStyle='#000';ctx.fillText(age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,Math.max(2,a[0]+3),Math.max(2,a[1]+3))
+   // the extent's four corners: a rotated view turns the rectangle
+   const [x0,y0,x1,y1]=label.extent,corners=[[x0,y1],[x1,y1],[x1,y0],[x0,y0]].map(c=>this.map.getPixelFromCoordinate(c))
+   if(corners.some(c=>!c))continue
+   const xs=corners.map(c=>c[0]),ys=corners.map(c=>c[1]),left=Math.min(...xs),top=Math.min(...ys)
+   if(Math.max(...xs)<0||left>size[0]||Math.max(...ys)<0||top>size[1])continue
+   ctx.strokeStyle=age>500?'#999':'#c0c';ctx.beginPath();corners.forEach((c,i)=>i?ctx.lineTo(...c):ctx.moveTo(...c));ctx.closePath();ctx.stroke()
+   ctx.fillStyle='#000';ctx.fillText(age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,Math.max(2,left+3),Math.max(2,top+3))
   }
  }
 }
