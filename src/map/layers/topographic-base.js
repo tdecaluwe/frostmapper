@@ -5,7 +5,7 @@ import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 const PRIMARY='https://tile.opentopomap.org'
 const BACKUP='https://backup.opentopomap.org'
-const TILE_TIMEOUT=8000
+const TILE_TIMEOUT=8000,BACKUP_FROM_ZOOM=11,RETRIES=4
 
 // Decoded in the worker when there is one (worker-tile-load.js), else by the browser as an image.
 // The worker's answer 'tile 502' is the server's: not asked again as an image (a failure to fetch is).
@@ -51,10 +51,19 @@ export function createOpenTopoMap(){
   attributions:'Map data © OpenStreetMap contributors, SRTM | Map style © OpenTopoMap (CC-BY-SA)',
   tileLoadFunction(tile,url){
    if(DEBUG_TILES){debugTile(tile);return}
-   loadImage(url).catch(error=>{
+   // The backup server draws the ocean flat light blue at every zoom, the primary shades its bathymetry up to zoom
+   // 10 (the two agree from 11): a tile of the backup below 11 would show as a flat patch in the middle of the sea
+   // (the lat/lon box of one source tile, a wedge round the pole). Below 11 the primary is asked again instead, a few
+   // times with growing pauses (it limits a burst of requests).
+   const backup=tile.getTileCoord()[0]>=BACKUP_FROM_ZOOM
+   const attempt=n=>loadImage(url).catch(error=>{
     if(tile.disposed)throw error
-    return loadImage(url.replace(PRIMARY,BACKUP))
-   }).then(image=>{if(!tile.disposed)tile.setImage(image)},()=>{if(!tile.disposed)tile.setState(TileState.ERROR)})
+    if(backup)return loadImage(url.replace(PRIMARY,BACKUP))
+    if(n>=RETRIES)throw error
+    return new Promise(resolve=>setTimeout(resolve,1000*2**n)).then(()=>tile.disposed?Promise.reject(error):attempt(n+1))
+   })
+   attempt(0)
+   .then(image=>{if(!tile.disposed)tile.setImage(image)},()=>{if(!tile.disposed)tile.setState(TileState.ERROR)})
   }
  })
 }
