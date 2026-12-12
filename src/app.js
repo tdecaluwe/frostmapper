@@ -3,7 +3,7 @@ import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=offline-avif-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=storage-icons-v1'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'

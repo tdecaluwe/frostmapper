@@ -21,7 +21,7 @@ export class ProgressButton extends LitElement{
   button:hover:not(:disabled){background:#e8eef0}
   button:focus-visible{outline:2px solid #2a6f8f;outline-offset:1px}
   button:disabled{opacity:.4;cursor:default}
-  svg{grid-area:1/1;width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+  svg{grid-area:1/1;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
   .track{stroke:#dce3e6;stroke-width:2}
   .bar{stroke:#2a6f8f;stroke-width:2;transform:rotate(-90deg);transform-origin:12px 12px;transition:stroke-dashoffset .2s}
  `
@@ -40,7 +40,7 @@ export class StoragePanel extends LitElement{
   :host{display:block;box-sizing:border-box;font:12px/1.4 system-ui;color:#263d48}
   header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
   h2{margin:0;font-size:14px;font-weight:600}
-  .close{min-width:36px;min-height:36px;padding:0;border:0;background:none;color:inherit;font-size:24px;cursor:pointer}
+  .close{min-width:36px;min-height:36px;padding:0;border:0;background:none;color:inherit;font-size:18px;cursor:pointer}
   [role=table]{display:grid;grid-template-columns:1fr auto auto auto;font-size:11px}
   [role=row]{display:contents}
   [role=row]>*{display:flex;align-items:center;justify-content:flex-end;padding:.35rem .2rem;border-bottom:1px solid #dce3e6;font-variant-numeric:tabular-nums;white-space:nowrap}
