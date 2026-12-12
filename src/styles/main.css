@@ -22,6 +22,7 @@ body{font:13px system-ui,sans-serif;color:#20272b}
  width:var(--button-size);height:var(--button-size);padding:0;margin:0;border:0;border-radius:0;
  background:transparent;color:#28383f;font:21px system-ui;cursor:pointer;
 }
+.layer-menu[hidden]{display:none}
 .layer-menu>summary{list-style:none}
 .layer-menu>summary::-webkit-details-marker{display:none}
 .layer-menu>summary:hover,.layer-menu[open]>summary,#navigation button:hover,#map-controls button:hover{background:#e8edef}
