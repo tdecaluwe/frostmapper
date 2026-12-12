@@ -8,8 +8,9 @@ export class SplineDebugOverlay{
   this.map=map;this.reprojection=reprojection;this.canvas=document.createElement('canvas')
   Object.assign(this.canvas.style,{position:'absolute',left:'0',top:'0',width:'100%',height:'100%',pointerEvents:'none',zIndex:'2'})
   map.getViewport().append(this.canvas);this.listener=map.on('postrender',()=>this.render())
+  map.render() // draws at once, without waiting for the next move
  }
- dispose(){unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
+ dispose(){this.disposed=true;clearTimeout(this.retry);unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
  render(){
   const {map,reprojection,canvas}=this,size=map.getSize();if(!size)return
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
@@ -18,7 +19,7 @@ export class SplineDebugOverlay{
   this.drawTiles(ctx,size)
   // Splines are in target coordinates: the view's.
   const remote=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
-  if(!remote)return
+  if(!remote){if(!this.disposed){clearTimeout(this.retry);this.retry=setTimeout(()=>this.map.render(),500)};return} // not planned yet: look again
   this.copies??=new WeakMap()
   if(!this.copies.has(remote)){this.copies.set(remote,null);remote.copy().then(spline=>{this.copies.set(remote,spline);map.render()},error=>console.error('Spline copy failed:',error))}
   const spline=this.copies.get(remote);if(!spline)return
