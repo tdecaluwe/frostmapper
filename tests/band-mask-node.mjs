@@ -7,7 +7,7 @@
 // has no mask. The same masks come from the spline's worker (spline-host.js,
 // run in process behind a RemoteSpline, remote-spline.js, with every message
 // structured-cloned and its buffers transferred, as postMessage does), and
-// BandPlanner (band-planner.js) returns them and caches them.
+// BandSpans (band-spans.js) returns them and caches them.
 import assert from 'node:assert/strict'
 import {getTransform} from 'ol/proj.js'
 import {get, PROJECTION_STRINGS} from '../src/map/projections/worker-index.js'
@@ -15,7 +15,7 @@ import {DistortionField} from '../geo/distortion_field.js'
 import {distortionSplineField} from '../geo/distortion_spline_field.js'
 import {TriangularSpline} from '../spline/index.js'
 import {bandSpans} from '../src/map/reprojection/band-mask.js'
-import {BandPlanner} from '../src/map/reprojection/band-planner.js'
+import {BandSpans} from '../src/map/reprojection/band-spans.js'
 import {BandTile} from '../src/map/reprojection/band-tile.js'
 import {RemoteSpline} from '../src/map/reprojection/remote-spline.js'
 import {SplineHost, isExpensive} from '../src/map/reprojection/spline-host.js'
@@ -103,16 +103,16 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   const E = spline.extent, w = E[2] - E[0]
   assert.equal(bandSpans(spline, [E[2] + w, E[1], E[2] + 2 * w, E[3]], 64, 64, STEPS), null)
   assert.equal(await remote.spans({extent: [E[2] + w, E[1], E[2] + 2 * w, E[3]], width: 64, height: 64, steps: STEPS}), null)
-  // BandPlanner: the direct mask from the worker, asked once by two tiles at
+  // BandSpans: the direct mask from the worker, asked once by two tiles at
   // once, then the same array again from its cache.
-  const planner = new BandPlanner(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2], request = {extent: tile, width: 200, height: 200, steps: STEPS}
-  assert.equal(planner.cached('tile'), undefined)
+  const planner = new BandSpans(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2], request = {extent: tile, width: 200, height: 200, steps: STEPS}
+  assert.equal(planner.peek('tile'), undefined)
   const asked = remote.stats.requested, [planned, again] = await Promise.all([planner.plan(remote, 'tile', request), planner.plan(remote, 'tile', request)])
   assert.equal(remote.stats.requested - asked, 1, 'one request for two tiles waiting for the same plan')
   sameBands(spline, tile, 200, planned, bandSpans(spline, tile, 200, 200, STEPS), 'planned tile')
   assert.equal(again, planned)
   assert.equal(await planner.plan(remote, 'tile', request), planned)
-  assert.equal(planner.cached('tile'), planned)
+  assert.equal(planner.peek('tile'), planned)
   // The worker's block cache (IndexedDB, band-lattice.js): a tile with expensive blocks is planned from them, each
   // computed once, then read; one of cheap blocks only is planned whole and nothing is stored. The same band on every
   // pixel with a value (a pixel with none carries its row's, which tiles and blocks may choose differently).
@@ -146,11 +146,12 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
     controllers[2].abort()
     const results = await Promise.all(plans)
     assert.equal(results[2], 'AbortError')
-    assert.equal(remote.stats.dropped - before.dropped, 1, 'the abandoned queued request was dropped')
+    // (Aborted before the level asked the worker, so it was never queued; one aborted while queued is dropped.)
+    assert.equal(remote.stats.requested - before.requested - (remote.stats.dropped - before.dropped), 3, 'the abandoned request was not served')
     assert.equal(remote.stats.answered - before.answered, 3)
     assert.deepEqual(order, [0, 1, 3], 'the two first posted, then the most needed')
     for (const i of [0, 1, 3]) assert.deepEqual(results[i], bandSpans(spline, quarter(i, 1).extent, 64, 64, STEPS))
-    assert.equal(planner.cached('q2'), undefined)
+    assert.equal(planner.peek('q2'), undefined)
   }
   // The notch at ?loc=@-1.588738,-93.211250,10.27z (Triptychial, 2x screen):
   // in this tile band -9 (zoom 11) only clips the top-right corner (0.35% of

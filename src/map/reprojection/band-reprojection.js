@@ -1,7 +1,7 @@
 import {StepTileGrid} from './step-tile-grid.js'
 import './step-preload.js?v=responsive-v7'
 import {equivalent} from 'ol/proj.js'
-import {BandPlanner} from './band-planner.js?v=band-worker-v1'
+import {BandSpans} from './band-spans.js?v=band-spans-v1'
 import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'
 import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=level-floor-v1'
 import {BandTile,MIN_LAYER_SHARE} from './band-tile.js?v=warp-ring-v2'
@@ -37,7 +37,7 @@ const REFERENCE_TILE=256
 export class BandReprojection {
  constructor(map,{steps=4}={}){
   this.map=map;this.sources=new Set();this.signature='none'
-  this.planner=new BandPlanner()
+  this.spans=new BandSpans()
   // Refinements of loaded tiles (a source tile changing after the first
   // reprojection) share one main-thread budget across all band sources and
   // keep the current image visible until the redraw is ready.
@@ -100,9 +100,9 @@ export class BandReprojection {
   const ratio=source.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   // A known plan is used at once (no valued pixel: the tile is reprojected as
   // a whole); otherwise the tile asks the spline's worker when it loads.
-  const key=`${id}|${minArea}|${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}`,spans=this.planner.cached(key)
+  const request={extent,width,height,steps,minArea},key=BandSpans.key(id,request),spans=this.spans.peek(key)
   if(spans===null)return null
-  const plan=spans?null:(signal,demand)=>this.planner.plan(spline,key,{extent,width,height,steps,minArea},{signal,demand})
+  const plan=spans?null:(signal,demand)=>this.spans.plan(spline,key,request,{signal,demand})
   const reference=Math.log2(sourceGrid.getResolution(0)/resolution)+(targetGrid.phase?.(z)||0)
   const lookup=supervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),-MAX_LOOKUP_ZOOM*steps,MAX_LOOKUP_ZOOM*steps,steps)
   const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}

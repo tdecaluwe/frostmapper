@@ -44,7 +44,7 @@ function summariseProfile(profile){
   if(/Triangulation\.js$/.test(file))return 'triangulation (ol)'
   if(/proj4|ob-tran|peirce|ol\/proj/.test(file))return 'projection transforms'
   if(/band-tile\.js$/.test(file))return 'band compositing'
-  if(/band-mask|band-planner|spline\/|distortion_field/.test(file))return 'band planning'
+  if(/band-mask|band-spans|spline\/|distortion_field/.test(file))return 'band planning'
   if(/reprojection-budget\.js$/.test(file))return 'reprojection guard'
   if(/ol\/renderer\//.test(file))return 'layer rendering (ol renderer)'
   if(/ol\/reproj\/Tile\.js$/.test(file))return 'reproj tile (ol)'

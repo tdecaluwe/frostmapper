@@ -115,7 +115,7 @@ const server=http.createServer((req,res)=>{
    const self=new Map(),lines=new Map();let all=0
    const dt=new Map();for(let i=0;i<profile.samples.length;i++)dt.set(profile.samples[i],(dt.get(profile.samples[i])||0)+(profile.timeDeltas[i]||0)/1000)
    for(const n of profile.nodes){const ms=dt.get(n.id)||0;if(!ms)continue;all+=ms;const f=n.callFrame,file=(f.url||'').replace(/^https?:\/\/[^/]+/,'').replace(/\?.*$/,''),label=`${f.functionName||'(anon)'} ${file.split('/').pop()}:${f.lineNumber+1}`;self.set(label,(self.get(label)||0)+ms)
-    const total=(n.positionTicks||[]).reduce((a,t)=>a+t.ticks,0);if(file.endsWith('band-mask.js')||file.endsWith('band-planner.js'))for(const t of n.positionTicks||[]){const k=`${file.split('/').pop()}:${t.line}`;lines.set(k,(lines.get(k)||0)+ms*t.ticks/total)}}
+    const total=(n.positionTicks||[]).reduce((a,t)=>a+t.ticks,0);if(file.endsWith('band-mask.js')||file.endsWith('band-spans.js'))for(const t of n.positionTicks||[]){const k=`${file.split('/').pop()}:${t.line}`;lines.set(k,(lines.get(k)||0)+ms*t.ticks/total)}}
    const top=(m,k)=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([l,v])=>`${v.toFixed(0).padStart(5)} ms ${l}`)
    result.maskBench={unprofiledUsPerMask:unprofiled,...bench,sampledMs:Math.round(all),self:top(self,25),lines:top(lines,20)}
   }
