@@ -13,7 +13,7 @@ import {ProjectionViewport,ProjectionUnavailableError} from './map/projections/v
 import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
-import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
+import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=aerial-overzoom-v1'
 import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v8'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=toggle-fix-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
