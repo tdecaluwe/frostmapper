@@ -41,14 +41,19 @@ export class StoragePanel extends LitElement{
   header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
   h2{margin:0;font-size:14px;font-weight:600}
   .close{min-width:36px;min-height:36px;padding:0;border:0;background:none;color:inherit;font-size:18px;cursor:pointer}
-  [role=table]{display:grid;grid-template-columns:1fr auto auto auto;font-size:11px}
-  [role=row]{display:contents}
-  [role=row]>*{display:flex;align-items:center;justify-content:flex-end;padding:.35rem .2rem;border-bottom:1px solid #dce3e6;font-variant-numeric:tabular-nums;white-space:nowrap}
+  [role=table]{--size:32px;--row-height:36px;font-size:11px}
+  [role=row]{display:grid;grid-template-columns:minmax(0,1fr) 6.6em 6.4em calc(3 * var(--size) + 4px);height:var(--row-height)}
+  [role=row]:first-child{height:24px}
+  [role=row]>*{display:flex;min-width:0;align-items:center;justify-content:flex-end;padding:0 .2rem;border-bottom:1px solid #dce3e6;font-variant-numeric:tabular-nums;white-space:nowrap}
   [role=row]>:first-child{justify-content:flex-start;white-space:normal}
   [role=columnheader]{font-weight:600}
-  .here{flex-direction:column;align-items:flex-end;justify-content:center;min-width:3.2em}
+  .layer-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.22}
+  .here{flex-direction:column;align-items:flex-end;justify-content:center}
   .here small{color:#56646b;font-size:10px}
-  .actions{gap:2px}
+  [role=row]>.actions{display:grid;grid-template-columns:repeat(3,var(--size));grid-template-rows:var(--size);align-content:center;justify-content:end;gap:2px;padding:0}
+  .actions .download{grid-area:1/1}
+  .actions .clear{grid-area:1/2}
+  .actions .erase{grid-area:1/3}
   .status{margin:.25rem 0;color:#56646b}
   .status:empty{display:none}
   .error{color:#a33625}
@@ -57,7 +62,7 @@ export class StoragePanel extends LitElement{
   .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
   footer{display:flex;justify-content:flex-end}
   footer button{min-height:32px;padding:3px 8px;border:1px solid #cad7dc;border-radius:3px;background:#fff;color:inherit;font:12px system-ui;cursor:pointer}
-  @media(pointer:coarse){frost-progress-button{--size:40px}.close{min-width:44px;min-height:44px}footer button{min-height:40px}}
+  @media(pointer:coarse){[role=table]{--size:40px;--row-height:44px}.close{min-width:44px;min-height:44px}footer button{min-height:40px}}
  `
  intent(type,layerId,event){if(event?.currentTarget?.disabled)return;this.dispatchEvent(new CustomEvent('intent',{detail:{type,layerId},bubbles:true,composed:true}))}
  focusHeading(){this.renderRoot.querySelector('h2')?.focus({preventScroll:true})}
@@ -94,7 +99,7 @@ export class StoragePanel extends LitElement{
   const progress=active?(active.total?active.done/active.total:0):null
   const failed=job&&!job.active&&job.failed?`; ${job.failed.toLocaleString()} tiles failed in the last download`:''
   return html`<div role="row" data-layer=${id}>
-   <span role="rowheader">${label}</span>
+   <span role="rowheader" title=${label}><span class="layer-name">${label}</span></span>
    <span role="cell" class="bytes" title=${saved?.levels?saved.levels.map(level=>`${level.name}: ${formatStorageBytes(level.bytes??NaN)}${level.shared?' (shared with other layers)':''}`).join('\n'):nothing}>${formatStorageBytes(savedBytes)}</span>
    <span role="cell" class="here" title=${title+failed}>${cell}</span>
    <span role="cell" class="actions">
