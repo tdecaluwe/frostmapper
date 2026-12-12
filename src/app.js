@@ -1,7 +1,6 @@
-import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v1'
-import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v4'
-import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v4'
-if(debugFlag('debugCanvas'))enableCanvasMemoryDiagnostic()
+import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v2'
+import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v5'
+import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v5'
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=cost-evict-v1cost-evict-v1spline-v2'
@@ -15,7 +14,7 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
-import {createOpenTopoMap,createZoomTiles} from './map/layers/topographic-base.js?v=debug-menu-v4'
+import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v5'
 import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v4'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
@@ -35,18 +34,37 @@ trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 aerialSource.configureZoomBands(contourReprojection)
-if(debugFlag('debugZoom')){
- const zoomSource=createZoomTiles();zoomSource.configureZoomBands(contourReprojection)
- map.addLayer(new TileLayer({opacity:.3,zIndex:1000,source:zoomSource}))
+// The debug tools (debug-flags.js) follow their switches live: `applyDebug` runs at start and on every change of the
+// menu or of debug mode, and sets each tool to what debugFlag says.
+const debugTools={
+ debugCanvas:{start:()=>enableCanvasMemoryDiagnostic(),stop:off=>off()},
+ debugZoom:{start:()=>{
+  const source=createZoomTiles();source.configureZoomBands(contourReprojection)
+  const layer=new TileLayer({opacity:.3,zIndex:1000,source});map.addLayer(layer);return layer
+ },stop:layer=>map.removeLayer(layer)},
+ debugBands:{start:()=>{
+  contourReprojection.debugTiles=new Set()
+  const overlay=import('./map/reprojection/debug-overlay.js?v=debug-live-v1').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
+  return overlay
+ },stop:overlay=>overlay.then(o=>o.dispose())},
+ debugTiles:{start:()=>setDebugTiles(baseSource,true),stop:()=>setDebugTiles(baseSource,false)}
 }
-if(debugFlag('debugBands')){contourReprojection.debugTiles=new Set();import('./map/reprojection/debug-overlay.js?v=debug-tiles-v2').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))}
+const debugRunning={} // (Map is OpenLayers' here)
+function applyDebug(){
+ for(const [name,tool] of Object.entries(debugTools)){
+  const on=debugFlag(name)
+  if(on&&!(name in debugRunning))debugRunning[name]={handle:tool.start()}
+  else if(!on&&name in debugRunning){tool.stop(debugRunning[name].handle);delete debugRunning[name]}
+ }
+}
+applyDebug()
 import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
 import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
 attachScale(map)
-attachDebugMenu()
+attachDebugMenu(applyDebug)
 const cards=attachMapLayerCards({
  topoPreview:'https://tile.opentopomap.org/12/2136/1456.png',
  aerialPreview:`${WORLD_IMAGERY}/tile/12/1456/2136`,
@@ -89,7 +107,7 @@ import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v4'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v5'
 addDistortionLayer(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'

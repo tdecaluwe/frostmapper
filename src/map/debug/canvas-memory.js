@@ -2,6 +2,7 @@
 // canvases and contexts the browser refused (iOS Safari stops allocating
 // canvases past its total canvas memory limit). Shown in a small overlay and
 // kept on window.__canvasMemory for the console.
+// Returns a function that switches it off again.
 export function enableCanvasMemoryDiagnostic(){
  const canvases=[],stats={failedContexts:0,peakMB:0,created:0}
  const create=Document.prototype.createElement
@@ -10,7 +11,8 @@ export function enableCanvasMemoryDiagnostic(){
   if(String(tag).toLowerCase()==='canvas'){canvases.push(new WeakRef(element));stats.created++}
   return element
  }
- if(globalThis.OffscreenCanvas){const Offscreen=globalThis.OffscreenCanvas;globalThis.OffscreenCanvas=class extends Offscreen{constructor(...args){super(...args);canvases.push(new WeakRef(this));stats.created++}}}
+ const Offscreen=globalThis.OffscreenCanvas
+ if(Offscreen){globalThis.OffscreenCanvas=class extends Offscreen{constructor(...args){super(...args);canvases.push(new WeakRef(this));stats.created++}}}
  const getContext=HTMLCanvasElement.prototype.getContext
  HTMLCanvasElement.prototype.getContext=function(...args){
   const context=getContext.apply(this,args)
@@ -27,5 +29,10 @@ export function enableCanvasMemoryDiagnostic(){
   Object.assign(stats,{live,mb:+mb.toFixed(1),largest:`${Math.round(Math.sqrt(largest))}²`})
   overlay.textContent=`canvas ${stats.mb} MB (peak ${stats.peakMB.toFixed(0)}) · ${live} live · refused ${stats.failedContexts}`
  }
- setInterval(measure,1000);globalThis.__canvasMemory=stats
+ const timer=setInterval(measure,1000);globalThis.__canvasMemory=stats
+ return ()=>{
+  clearInterval(timer);overlay.remove();Document.prototype.createElement=create;HTMLCanvasElement.prototype.getContext=getContext
+  if(Offscreen)globalThis.OffscreenCanvas=Offscreen
+  delete globalThis.__canvasMemory
+ }
 }
