@@ -1,7 +1,7 @@
 import TileState from 'ol/TileState.js'
 import XYZ from 'ol/source/XYZ.js'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
-import {debugFlag} from '../debug/debug-flags.js?v=debug-menu-v5'
+import {debugFlag} from '../debug/debug-flags.js?v=debug-menu-v6'
 import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 const PRIMARY='https://tile.opentopomap.org'

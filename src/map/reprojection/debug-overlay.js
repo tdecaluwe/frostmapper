@@ -1,14 +1,20 @@
 import {unByKey} from 'ol/Observable.js'
-// Optional developer overlay, activated with ?debugBands=1: the distortion
-// spline's triangles (measured, uncertified patches in orange). The spline
+// Optional developer overlay (the bug menu): two parts, switched separately with `set`: the distortion spline's
+// triangles (measured, uncertified patches in orange) and the target tiles' outlines with their source passes. The spline
 // lives in its worker (remote-spline.js): the overlay asks it for a copy.
 const KEEP_MS=20000
 export class SplineDebugOverlay{
  constructor(map,reprojection){
-  this.map=map;this.reprojection=reprojection;this.canvas=document.createElement('canvas')
+  this.map=map;this.reprojection=reprojection;this.show={triangles:false,tiles:false};this.canvas=document.createElement('canvas')
   Object.assign(this.canvas.style,{position:'absolute',left:'0',top:'0',width:'100%',height:'100%',pointerEvents:'none',zIndex:'2'})
   map.getViewport().append(this.canvas);this.listener=map.on('postrender',()=>this.render())
   map.render() // draws at once, without waiting for the next move
+ }
+ /** Switches the part 'triangles' or 'tiles' on or off. */
+ set(part,on){
+  this.show[part]=on
+  if(part==='tiles'){this.reprojection.debugTiles=on?new Set():undefined;this.labels=undefined}
+  this.map.render()
  }
  dispose(){this.disposed=true;clearTimeout(this.retry);unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
  render(){
@@ -16,12 +22,13 @@ export class SplineDebugOverlay{
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,...size)
-  this.drawTiles(ctx,size)
+  if(this.show.tiles)this.drawTiles(ctx,size)
+  if(!this.show.triangles)return
   // Splines are in target coordinates: the view's.
   const remote=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
   if(!remote){if(!this.disposed){clearTimeout(this.retry);this.retry=setTimeout(()=>this.map.render(),500)};return} // not planned yet: look again
   this.copies??=new WeakMap()
-  if(!this.copies.has(remote)){this.copies.set(remote,null);remote.copy().then(spline=>{this.copies.set(remote,spline);map.render()},error=>console.error('Spline copy failed:',error))}
+  if(!this.copies.has(remote)){this.copies.set(remote,null);remote.copy().then(spline=>{this.copies.set(remote,spline);map.render()},error=>{console.error('Spline copy failed:',error);this.copies.delete(remote);if(!this.disposed)setTimeout(()=>this.map.render(),1000)})}
   const spline=this.copies.get(remote);if(!spline)return
   const [x0,y0,x1,y1]=map.getView().calculateExtent(size),Q=new Float64Array(6)
   ctx.lineWidth=1

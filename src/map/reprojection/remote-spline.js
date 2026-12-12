@@ -61,6 +61,8 @@ export class RemoteSpline{
  /** A copy of the spline on the page (a TriangularSpline), for debugging views. */
  copy(){
   return this.copied??=Promise.all([import('../../../spline/index.js'),this.call('copy')]).then(([{TriangularSpline},data])=>TriangularSpline.fromData(data))
+  // a failed copy is not kept: the next ask tries again
+  .catch(error=>{this.copied=undefined;throw error})
  }
  /** The modules the worker loaded (for the offline cache). */
  resources(){return this.call('resources')}
