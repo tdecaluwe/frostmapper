@@ -1,3 +1,4 @@
+import {unByKey} from 'ol/Observable.js'
 // Optional developer overlay, activated with ?debugBands=1: the distortion
 // spline's triangles (measured, uncertified patches in orange). The spline
 // lives in its worker (remote-spline.js): the overlay asks it for a copy.
@@ -8,6 +9,7 @@ export class SplineDebugOverlay{
   Object.assign(this.canvas.style,{position:'absolute',left:'0',top:'0',width:'100%',height:'100%',pointerEvents:'none',zIndex:'2'})
   map.getViewport().append(this.canvas);this.listener=map.on('postrender',()=>this.render())
  }
+ dispose(){unByKey(this.listener);this.canvas.remove();this.reprojection.debugTiles=undefined;this.map.render()}
  render(){
   const {map,reprojection,canvas}=this,size=map.getSize();if(!size)return
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)

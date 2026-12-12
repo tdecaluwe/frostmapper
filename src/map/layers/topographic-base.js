@@ -1,7 +1,7 @@
 import TileState from 'ol/TileState.js'
 import XYZ from 'ol/source/XYZ.js'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
-import {debugFlag} from '../debug/debug-flags.js?v=debug-menu-v4'
+import {debugFlag} from '../debug/debug-flags.js?v=debug-menu-v5'
 import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 const PRIMARY='https://tile.opentopomap.org'
@@ -29,7 +29,9 @@ function loadElement(url){
 
 // ?debugTiles=1: each tile is a flat colour per zoom labelled z/x/y, drawn
 // locally (no requests), to see which source tiles a reprojected view uses.
-const DEBUG_TILES=debugFlag('debugTiles')
+let DEBUG_TILES=debugFlag('debugTiles')
+/** Switches the colour tiles on or off; the source then loads its tiles again. */
+export function setDebugTiles(source,on){if(on===DEBUG_TILES)return;DEBUG_TILES=on;source.refresh()}
 const ZOOM_COLOURS=['#000','#555','#a00','#080','#00c','#c90','#0aa','#a0a','#f70','#7f7','#77f','#fff','#336','#633','#363','#dd7','#7dd','#d7d']
 function debugTile(tile){
  const [z,x,y]=tile.getTileCoord(),canvas=document.createElement('canvas');canvas.width=canvas.height=256
