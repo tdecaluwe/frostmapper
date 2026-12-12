@@ -1,4 +1,4 @@
-import {downloadWakeLock} from './screen-wake-lock.js?v=download-wake-lock-v1'
+import {downloadWakeLock} from './screen-wake-lock.js?v=download-wake-status-v1'
 import {TileCompression} from './tile-compression.js?v=offline-avif-v1'
 import {supportsTileCompression} from './tile-providers.js?v=offline-avif-v1'
 import {TokenBucket} from './token-bucket.js?v=offline-v4'

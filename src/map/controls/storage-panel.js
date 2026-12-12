@@ -71,10 +71,13 @@ export class StoragePanel extends LitElement{
   const {saved}=state,busy=saved.status==='reading'
   let total=saved.total
   if(total!=null)for(const {bytes} of Object.values(state.tiles))total+=bytes
+  const wakeStatus=state.wakeLock==='held'?'Keeping the screen awake during downloads.':
+   state.wakeLock==='unavailable'?'Screen wake lock is unavailable. Check Auto-Lock and Low Power Mode.':''
   const status=state.error?'':busy?'Reading cached data…':!saved.supported?'IndexedDB is unavailable in this browser.':saved.status==='error'?saved.message:Object.values(saved.rows).some(row=>!row.available)?'Some cached data could not be read.':total===0?'No map data is saved yet.':''
   return html`
    <header><h2 id="storage-usage-title" tabindex="-1">Cached data</h2><button class="close" type="button" title="Close cache overview" aria-label="Close cache overview" @click=${()=>this.intent('close')}>×</button></header>
    <p class="status" role="status">${status}</p>${state.error?html`<p class="status error" role="alert">${state.error}</p>`:nothing}
+   <p class="status" role="status">${wakeStatus}</p>
    <div role="table" aria-label="Cached data by layer">
     <div role="row"><span role="columnheader">Layer</span><span role="columnheader">Saved data</span><span role="columnheader">Offline here</span><span role="columnheader"><span class="visually-hidden">Actions</span></span></div>
     ${state.layers.map(layer=>this.row(layer))}

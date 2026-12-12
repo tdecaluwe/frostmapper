@@ -5,11 +5,17 @@ import {TileJobs} from '../src/offline/tile-jobs.js'
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 const store={flush:async()=>{}}
+function sentinel(){
+ return Object.assign(new EventTarget(),{released:false,async release(){
+  this.released=true
+  this.dispatchEvent(new Event('release'))
+ }})
+}
 function fixture(){
  const doc=Object.assign(new EventTarget(),{visibilityState:'visible'}),locks=[]
  const api={async request(type){
   assert.equal(type,'screen')
-  const lock={released:false,async release(){this.released=true}}
+  const lock=sentinel()
   locks.push(lock)
   return lock
  }}
@@ -56,7 +62,7 @@ test('a lock arriving after completion is released',async()=>{
  let resolve
  const end=downloadWakeLock({request:()=>new Promise(done=>{resolve=done})},doc).hold()
  end()
- const lock={released:false,async release(){this.released=true}}
+ const lock=sentinel()
  resolve(lock)
  await tick()
  assert.equal(lock.released,true)
@@ -69,4 +75,39 @@ test('a failed download releases the lock, and a rejected lock never blocks down
  assert.equal(locks[0].released,true)
  const denied=new TileJobs({wakeLock:downloadWakeLock({request:async()=>{throw Error('denied')}},doc)})
  await denied.run('denied','download',1,store,async()=>{})
+})
+
+test('a revoked lock is recovered once per visible period and reported if revoked again',async()=>{
+ const {doc,api,locks,visibility}=fixture()
+ const controller=downloadWakeLock(api,doc)
+ const finish=controller.hold()
+ await tick()
+ assert.equal(controller.status,'held')
+ await locks[0].release()
+ await tick()
+ assert.equal(locks.length,2)
+ assert.equal(controller.status,'held')
+ await locks[1].release()
+ await tick()
+ assert.equal(locks.length,2)
+ assert.equal(controller.status,'unavailable')
+ visibility('hidden')
+ visibility('visible')
+ await tick()
+ assert.equal(locks.length,3)
+ assert.equal(controller.status,'held')
+ finish()
+ assert.equal(controller.status,'idle')
+})
+
+test('unsupported and denied wake locks report that the screen may lock',async()=>{
+ const {doc}=fixture()
+ for(const api of [null,{request:async()=>{throw Error('denied')}}]){
+  const controller=downloadWakeLock(api,doc)
+  const done=controller.hold()
+  await tick()
+  assert.equal(controller.status,'unavailable')
+  done()
+  assert.equal(controller.status,'idle')
+ }
 })

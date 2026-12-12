@@ -3,7 +3,7 @@ import {layerTiles} from '../../offline/layer-tiles.js?v=offline-avif-v1'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'
 import {TileStore} from '../../offline/tile-store.js?v=offline-v4'
-import {offlineDownloadRegion,TileJobs} from '../../offline/tile-jobs.js?v=download-wake-lock-v1'
+import {offlineDownloadRegion,TileJobs} from '../../offline/tile-jobs.js?v=download-wake-status-v1'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //
@@ -18,7 +18,7 @@ import {offlineDownloadRegion,TileJobs} from '../../offline/tile-jobs.js?v=downl
 // - here[id]: the current view for offline layers: {total,exact,bytes,stored},
 //   or {none:true} without downloadable tiles; live with the view and store;
 // - jobs[id]: the layer's download or clear job {kind,done,total,failed,active}.
-export const initialState={open:false,layers:[],saved:{status:'idle',supported:true,rows:{},total:0},origin:null,tiles:{},here:{},jobs:{},error:''}
+export const initialState={open:false,layers:[],saved:{status:'idle',supported:true,rows:{},total:0},origin:null,tiles:{},here:{},jobs:{},wakeLock:'idle',error:''}
 
 export function reducer(state,action){
  switch(action.type){
@@ -31,6 +31,7 @@ export function reducer(state,action){
   case 'tiles':return {...state,tiles:{...state.tiles,[action.layerId]:{bytes:action.bytes,count:action.count}}}
   case 'here':return {...state,here:{...state.here,[action.layerId]:{...state.here[action.layerId],...action.here}}}
   case 'job':return {...state,jobs:{...state.jobs,[action.layerId]:action.job}}
+  case 'wakeLock':return {...state,wakeLock:action.status}
   case 'error':return {...state,error:action.message}
   default:return state
  }
@@ -101,6 +102,7 @@ export function storageEffects(map,{jobs=new TileJobs(),readSaved,clearSaved=nul
   run.catch(error=>dispatch({type:'error',message:`${kind==='download'?'Download':'Clearing'} failed: ${error.message}`}))
  }
 
+ jobs.wakeLock?.addEventListener?.('change',()=>dispatch({type:'wakeLock',status:jobs.wakeLock.status}))
  jobs.addEventListener('progress',({detail:{layerId}})=>{
   const job=jobs.job(layerId);if(!job)return
   const {kind,done,total,failed,active,cancelled}=job
