@@ -173,7 +173,7 @@ async function installProbe({map,contourReprojection:manager,load},cfg){
  }
  const wrapAll=()=>{map.getAllLayers().forEach((layer,i)=>{timeLayer(layer,i);wrapSource(layer.getSource?.(),layer.get('storageLabel')??'?')})}
  wrapAll();setInterval(wrapAll,500)
- time(manager.planner,'plan','plans','planMs')
+ time(manager.spans,'plan','plans','planMs')
  const renderFrame=map.renderFrame_
  // drawImage by source kind (an ImageBitmap's first draw may upload it), and each frame's share of
  // the counters above: the slowest frames of a phase are kept with their breakdown (work.worstFrames).
