@@ -44,7 +44,7 @@ const debugTools={
  },stop:layer=>map.removeLayer(layer)},
  debugBands:{start:()=>{
   contourReprojection.debugTiles=new Set()
-  const overlay=import('./map/reprojection/debug-overlay.js?v=debug-live-v2').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
+  const overlay=import('./map/reprojection/debug-overlay.js?v=debug-live-v3').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
   return overlay
  },stop:overlay=>overlay.then(o=>o.dispose())},
  debugTiles:{start:()=>setDebugTiles(baseSource,true),stop:()=>setDebugTiles(baseSource,false)}
