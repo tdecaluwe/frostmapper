@@ -7,7 +7,7 @@
 // has no mask. The same masks come from the spline's worker (spline-host.js,
 // run in process behind a RemoteSpline, remote-spline.js, with every message
 // structured-cloned and its buffers transferred, as postMessage does), and
-// BandPlanner (band-planner.js) returns them and caches them.
+// BandSpans (band-spans.js) returns them and caches them.
 import assert from 'node:assert/strict'
 import {getTransform} from 'ol/proj.js'
 import {get, PROJECTION_STRINGS} from '../src/map/projections/worker-index.js'
@@ -15,8 +15,8 @@ import {DistortionField} from '../geo/distortion_field.js'
 import {distortionSplineField} from '../geo/distortion_spline_field.js'
 import {TriangularSpline} from '../spline/index.js'
 import {bandSpans} from '../src/map/reprojection/band-mask.js'
-import {BandPlanner} from '../src/map/reprojection/band-planner.js'
-import {BandTile} from '../src/map/reprojection/band-tile.js'
+import {BandSpans} from '../src/map/reprojection/band-spans.js'
+import {BandLayers} from '../src/map/reprojection/band-layers.js?v=band-layers-v1'
 import {RemoteSpline} from '../src/map/reprojection/remote-spline.js'
 import {SplineHost, isExpensive} from '../src/map/reprojection/spline-host.js'
 import {candidateCount} from '../src/map/reprojection/band-mask.js'
@@ -35,7 +35,15 @@ function inProcessWorker(store, tiles = tileStore()) {
 }
 const memoryStore = record => ({records: [], async get() { return record }, touch() {}, async put(key, value) { this.records.push(value) }})
 // IndexedDB as the tile cache sees it (records cloned in and out).
-const tileStore = () => ({map: new Map(), async get(key) { const r = this.map.get(key); return r && structuredClone(r) }, touch() {}, async put(key, record) { assert.ok(record.bytes > 0, 'a tile record states its bytes'); this.map.set(key, structuredClone(record)) }})
+// Two plans of one tile (spans, or null) agree on the band of every pixel with a value (a tile planned from blocks
+// may choose differently where a pixel has none, and orders its spans alike but not always the same).
+function sameBands(spline, [l, b, r, t], size, planned, spans, label) {
+  if (planned === null || spans === null) { assert.equal(planned, spans, label); return }
+  const image = list => { const im = new Int32Array(size * size).fill(-2147483648); for (let i = 0; i < list.length; i += 4) im.fill(list[i + 3], list[i + 1] * size + list[i], list[i + 1] * size + list[i] + list[i + 2]); return im }
+  const a = image(planned), c = image(spans), pixel = (r - l) / size
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (spline.at([l + (x + .5) * pixel, t - (y + .5) * pixel]) !== null) assert.equal(a[y * size + x], c[y * size + x], `${label} at ${x},${y}`)
+}
+const tileStore = () => ({map: new Map(), async get(key) { const r = this.map.get(key); return r && structuredClone(r) }, touch() {}, setPolicy() {}, async put(key, record) { assert.ok(record.bytes > 0, 'a tile record states its bytes'); this.map.set(key, structuredClone(record)) }})
 
 const STEPS = 4, TOLERANCE = .003
 
@@ -69,8 +77,9 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   for (const {extent: [l, b, r, t]} of tiles(spline.extent, p => spline.at(p), options)) {
     for (const size of [256, 191]) {
       const spans = bandSpans(spline, [l, b, r, t], size, size, STEPS)
-      // from the worker: the same spans
-      assert.deepEqual(await remote.spans({extent: [l, b, r, t], width: size, height: size, steps: STEPS}), spans, `worker spans ${target} ${[l, b, r, t]} ${size}px`)
+      // from the worker: the same spans, or (a tile planned from blocks) the same band on every pixel with a value
+      const planned = await remote.spans({extent: [l, b, r, t], width: size, height: size, steps: STEPS})
+      sameBands(spline, [l, b, r, t], size, planned, spans, `worker spans ${target} ${[l, b, r, t]} ${size}px`)
       const band = new Int32Array(size * size).fill(-2147483648)
       if (spans) { masks++; for (let i = 0; i < spans.length; i += 4) band.fill(spans[i + 3], spans[i + 1] * size + spans[i], spans[i + 1] * size + spans[i] + spans[i + 2]) }
       // the spans tile every row exactly once
@@ -94,32 +103,38 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
   const E = spline.extent, w = E[2] - E[0]
   assert.equal(bandSpans(spline, [E[2] + w, E[1], E[2] + 2 * w, E[3]], 64, 64, STEPS), null)
   assert.equal(await remote.spans({extent: [E[2] + w, E[1], E[2] + 2 * w, E[3]], width: 64, height: 64, steps: STEPS}), null)
-  // BandPlanner: the direct mask from the worker, asked once by two tiles at
+  // BandSpans: the direct mask from the worker, asked once by two tiles at
   // once, then the same array again from its cache.
-  const planner = new BandPlanner(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2], request = {extent: tile, width: 200, height: 200, steps: STEPS}
-  assert.equal(planner.cached('tile'), undefined)
+  const planner = new BandSpans(), tile = [E[0], E[1], E[0] + w / 2, E[1] + (E[3] - E[1]) / 2], request = {extent: tile, width: 200, height: 200, steps: STEPS}
+  assert.equal(planner.peek('tile'), undefined)
   const asked = remote.stats.requested, [planned, again] = await Promise.all([planner.plan(remote, 'tile', request), planner.plan(remote, 'tile', request)])
   assert.equal(remote.stats.requested - asked, 1, 'one request for two tiles waiting for the same plan')
-  assert.deepEqual(planned, bandSpans(spline, tile, 200, 200, STEPS))
+  sameBands(spline, tile, 200, planned, bandSpans(spline, tile, 200, 200, STEPS), 'planned tile')
   assert.equal(again, planned)
   assert.equal(await planner.plan(remote, 'tile', request), planned)
-  assert.equal(planner.cached('tile'), planned)
-  // The worker's tile cache (IndexedDB): an expensive tile is computed once,
-  // then read; a cheap one is computed every time and never stored. All the
-  // same spans.
+  assert.equal(planner.peek('tile'), planned)
+  // The worker's block cache (IndexedDB, band-lattice.js): a tile with expensive blocks is planned from them, each
+  // computed once, then read; one of cheap blocks only is planned whole and nothing is stored. The same band on every
+  // pixel with a value (a pixel with none carries its row's, which tiles and blocks may choose differently).
   {
     const list = tiles(spline.extent, p => spline.at(p), {full: 2, per: 6}).map(t => t.extent)
     const expensive = list.filter(e => isExpensive(candidateCount(spline, e), 256)), cheap = list.filter(e => !isExpensive(candidateCount(spline, e), 256))
     assert.ok(expensive.length >= 5 && cheap.length >= 5, `${expensive.length} expensive and ${cheap.length} cheap tiles`)
+    const image = spans => { const im = new Int32Array(256 * 256).fill(-(2 ** 31)); if (spans) for (let i = 0; i < spans.length; i += 4) im.fill(spans[i + 3], spans[i + 1] * 256 + spans[i], spans[i + 1] * 256 + spans[i] + spans[i + 2]); return im }
     const sources = async e => { const before = {...remote.stats}, spans = await remote.spans({extent: e, width: 256, height: 256, steps: STEPS})
-      assert.deepEqual(spans, bandSpans(spline, e, 256, 256, STEPS)); return ['computed', 'disk'].find(k => remote.stats[k] > before[k]) }
+      const a = image(spans), b = image(bandSpans(spline, e, 256, 256, STEPS)), pixel = (e[2] - e[0]) / 256
+      for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) if (spline.at([e[0] + (x + .5) * pixel, e[3] - (y + .5) * pixel]) !== null) assert.equal(a[y * 256 + x], b[y * 256 + x], 'the band of a pixel with a value')
+      return ['computed', 'disk'].find(k => remote.stats[k] > before[k]) }
     worker.tiles.map.clear()
-    for (const e of expensive) assert.equal(await sources(e), 'computed')
-    assert.equal(worker.tiles.map.size, expensive.length, 'every expensive tile stored')
-    for (const e of expensive) assert.equal(await sources(e), 'disk')
+    // a tile with a block of work BLOCK_WORK or more stores it; one of cheaper blocks only is planned whole every time
+    const storing = []
+    for (const e of expensive) { const before = worker.tiles.map.size; assert.equal(await sources(e), 'computed'); if (worker.tiles.map.size > before) storing.push(e) }
+    const stored = worker.tiles.map.size
+    assert.ok(stored > 0 && storing.length >= expensive.length / 2, `${storing.length} of ${expensive.length} expensive tiles store blocks`)
+    for (const e of storing) assert.equal(await sources(e), 'disk')
     for (const e of cheap) { assert.equal(await sources(e), 'computed'); assert.equal(await sources(e), 'computed') }
-    assert.equal(worker.tiles.map.size, expensive.length, 'no cheap tile stored')
-    console.log(`${target}: tile cache: ${expensive.length} expensive tiles computed, then read from IndexedDB; ${cheap.length} cheap ones computed each time`)
+    assert.equal(worker.tiles.map.size, stored, 'no cheap tile stored')
+    console.log(`${target}: block cache: ${expensive.length} expensive tiles planned from ${stored} stored blocks, then read from IndexedDB; ${cheap.length} cheap ones computed each time`)
   }
   // Stale requests: queued ones are dropped once every tile waiting has given
   // up (two are posted at a time; the third and fourth wait in the page's
@@ -131,11 +146,12 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
     controllers[2].abort()
     const results = await Promise.all(plans)
     assert.equal(results[2], 'AbortError')
-    assert.equal(remote.stats.dropped - before.dropped, 1, 'the abandoned queued request was dropped')
+    // (Aborted before the level asked the worker, so it was never queued; one aborted while queued is dropped.)
+    assert.equal(remote.stats.requested - before.requested - (remote.stats.dropped - before.dropped), 3, 'the abandoned request was not served')
     assert.equal(remote.stats.answered - before.answered, 3)
     assert.deepEqual(order, [0, 1, 3], 'the two first posted, then the most needed')
     for (const i of [0, 1, 3]) assert.deepEqual(results[i], bandSpans(spline, quarter(i, 1).extent, 64, 64, STEPS))
-    assert.equal(planner.cached('q2'), undefined)
+    assert.equal(planner.peek('q2'), undefined)
   }
   // The notch at ?loc=@-1.588738,-93.211250,10.27z (Triptychial, 2x screen):
   // in this tile band -9 (zoom 11) only clips the top-right corner (0.35% of
@@ -149,11 +165,11 @@ for (const [target, options] of [['FROST:TRIPTYCHIAL', {full: 3, per: 6}], ['EPS
       if (v !== null) assert.equal(spans[i + 3], Math.floor(STEPS * v), 'notch tile: the mask is the spline\'s')
     }
     const zoomOf = band => band <= -9 ? 11 : 10
-    const tile = new BandTile([34, 49, 10], {extent, resolution: (extent[2] - extent[0]) / size, width: size, height: size, spans, zoomOf}, {})
+    const tile = new BandLayers({extent, resolution: (extent[2] - extent[0]) / size, width: size, height: size, spans, zoomOf})
     const fine = tile.layers.find(layer => layer.zoom === 11)
     assert.ok(fine && fine.pixels > 0 && fine.pixels < .01 * size * size, `a small band at the tile's border keeps its own layer (${tile.layers.map(l => l.zoom + ':' + l.pixels)})`)
     // A small band inside the tile (no border pixel) still joins the coarser layer.
-    const inner = new BandTile([0, 0, 0], {extent, resolution: 1, width: 100, height: 100, zoomOf, spans: Int32Array.from(Array.from({length: 100}, (_, y) => y === 50 ? [[0, y, 50, -8], [50, y, 5, -9], [55, y, 45, -8]] : [[0, y, 100, -8]]).flat(2))}, {})
+    const inner = new BandLayers({extent, resolution: 1, width: 100, height: 100, zoomOf, spans: Int32Array.from(Array.from({length: 100}, (_, y) => y === 50 ? [[0, y, 50, -8], [50, y, 5, -9], [55, y, 45, -8]] : [[0, y, 100, -8]]).flat(2))})
     assert.deepEqual(inner.layers.map(layer => layer.zoom), [10], 'a small band inside the tile joins the coarser layer')
   }
   console.log(`${target}: ${masks} masks, ${valued} valued pixels exact; ${differing} of ${compared} differ from the field's bands, all within ${worst.toFixed(4)} of a level`)

@@ -5,7 +5,7 @@
 // (ctx.wait); jobs of neighbouring tiles share a worker (affinity), so its
 // caches serve the tiles they have in common.
 import {bandColors} from './slope.js?v=feature-smoothing-v1'
-import {smoothedField} from './terrain-field.js?v=terrain-field-v1'
+import {smoothedField} from './terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 
 export async function run({z,x,y,owner,terrain={}},ctx){
  const {grades}=await smoothedField(z,x,y,{ctx,owner,...terrain})

@@ -1,6 +1,6 @@
 import {equivalent} from 'ol/proj.js'
-import {reprojectionView} from './refreshable-tile-source.js?v=idle-cache-v3'
-import {setDemandView} from './tile-demand.js?v=responsive-v7'
+import {reprojectionView} from './refreshable-tile-source.js?v=warp-queue-v4'
+import {setDemandView} from './tile-demand.js?v=layer-demand-v2'
 
 // Reprojected tiles hold canvases at screen density (refreshable-tile-source.js),
 // several MB each, unlike source images. While tile layers are reprojected

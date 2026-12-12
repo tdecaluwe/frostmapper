@@ -1,6 +1,7 @@
 // Optional developer overlay, activated with ?debugBands=1: the distortion
 // spline's triangles (measured, uncertified patches in orange). The spline
 // lives in its worker (remote-spline.js): the overlay asks it for a copy.
+const KEEP_MS=20000
 export class SplineDebugOverlay{
  constructor(map,reprojection){
   this.map=map;this.reprojection=reprojection;this.canvas=document.createElement('canvas')
@@ -12,6 +13,7 @@ export class SplineDebugOverlay{
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,...size)
+  this.drawTiles(ctx,size)
   // Splines are in target coordinates: the view's.
   const remote=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
   if(!remote)return
@@ -31,6 +33,29 @@ export class SplineDebugOverlay{
     ctx.closePath()
    }
    ctx.stroke()
+  }
+ }
+ // Each tile's last label is kept for KEEP_MS after the tile is gone (released with its band tile, collected),
+ // so a label can be read before the next frame drops it; a stale one is marked with its age.
+ drawTiles(ctx,size){
+  const tiles=this.reprojection.debugTiles;if(!tiles)return
+  const names={0:'idle',1:'loading',2:'loaded',3:'error',4:'empty'},now=performance.now()
+  this.labels??=new Map()
+  for(const ref of [...tiles]){
+   const tile=ref.deref();if(!tile){tiles.delete(ref);continue}
+   if(tile.released_||!tile.passes)continue
+   const passes=tile.passes.map(pass=>`${pass.sourceZ}:${pass.sources.filter(s=>s.tile.getState()===2).length}/${pass.sources.length}${pass.mask?'m':''}`).join(' ')
+   const coord=tile.getTileCoord().join('/')
+   this.labels.set(coord,{extent:tile.targetExtent,text:`${coord} ${names[tile.getState()]??tile.getState()} ${passes||(tile.planning?'planning':'-')}`,at:now,coord})
+  }
+  ctx.lineWidth=1;ctx.font='10px sans-serif';ctx.textBaseline='top'
+  for(const [coord,label] of this.labels){
+   const age=now-label.at
+   if(age>KEEP_MS){this.labels.delete(coord);continue}
+   const [x0,y0,x1,y1]=label.extent,a=this.map.getPixelFromCoordinate([x0,y1]),b=this.map.getPixelFromCoordinate([x1,y0])
+   if(!a||!b||b[0]<0||a[0]>size[0]||b[1]<0||a[1]>size[1])continue
+   ctx.strokeStyle=age>500?'#999':'#c0c';ctx.strokeRect(a[0],a[1],b[0]-a[0],b[1]-a[1])
+   ctx.fillStyle='#000';ctx.fillText(age>500?`${label.text} (${Math.round(age/1000)}s ago)`:label.text,Math.max(2,a[0]+3),Math.max(2,a[1]+3))
   }
  }
 }

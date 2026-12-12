@@ -3,7 +3,7 @@ import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
-import {guardReprojection} from './reprojection-budget.js?v=responsive-v7'
+import {guardReprojection} from './reprojection-budget.js?v=footprint-v1'
 
 // BAS public raster service (OGL 3.0). Its cache uses Antarctic stereographic
 // metres, not Web Mercator XYZ resolutions. Native 3031 also covers the pole.

@@ -1,4 +1,4 @@
-import {SplinePreparer} from './spline-preparer.js?v=band-worker-v1'
+import {SplinePreparer} from './spline-preparer.js?v=band-floor-v2'
 
 // Owns the projection pairs' distortion splines (RemoteSplines, each held by
 // its own worker: remote-spline.js; one build or cache read each, then

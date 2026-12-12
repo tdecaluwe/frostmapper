@@ -1,12 +1,16 @@
 import TileState from 'ol/TileState.js'
 import XYZ from 'ol/source/XYZ.js'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=spline-v2'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
+import {loadBitmap} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 const PRIMARY='https://tile.opentopomap.org'
 const BACKUP='https://backup.opentopomap.org'
 const TILE_TIMEOUT=8000
 
-function loadImage(url){
+// Decoded in the worker when there is one (worker-tile-load.js), else by the browser as an image.
+// The worker's answer 'tile 502' is the server's: not asked again as an image (a failure to fetch is).
+const loadImage=url=>loadBitmap(url,'anonymous',TILE_TIMEOUT).catch(error=>/^tile \d/.test(error?.message)?Promise.reject(error):loadElement(url))
+function loadElement(url){
  return new Promise((resolve,reject)=>{
   const image=new Image()
   image.crossOrigin='anonymous'

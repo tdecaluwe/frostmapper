@@ -1,14 +1,16 @@
 import {StepTileGrid} from './step-tile-grid.js'
 import './step-preload.js?v=responsive-v7'
 import {equivalent} from 'ol/proj.js'
-import {BandPlanner} from './band-planner.js?v=band-worker-v1'
-import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
-import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=band-worker-v1'
-import {BandTile} from './band-tile.js?v=band-worker-v1'
+import {BandSpans} from './band-spans.js?v=band-spans-v1'
+import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'
+import {ZoomLevelSupervisor} from './zoom-level-supervisor.js?v=level-floor-v2'
+import {BandLayers,MIN_LAYER_SHARE} from './band-layers.js?v=band-layers-v1'
+import {WarpTile} from './warp-tile.js?v=warp-tile-v2'
+import {IN_VIEW} from './tile-demand.js?v=layer-demand-v2'
 import {toSize} from 'ol/size.js'
 
 // Band reprojection: each reprojected target tile is assembled band by
-// band in target space (band-tile.js), planned with the projection pair's
+// band in target space (band-layers.js, warp-tile.js), planned with the projection pair's
 // distortion spline in target coordinates: a band's pixels are reprojected at
 // the source zoom its distortion calls for.
 // Bands of the zoom lookup: distortions within ±MAX_LOOKUP_ZOOM zoom levels
@@ -31,10 +33,13 @@ function showSplineInfo(entry){
 // Owns the projection pairs' splines (each in its own worker:
 // remote-spline.js) and the band plans. addSource
 // adapts a tile source (OpenLayers integration).
+// The smallest layer, in units of the tile area of a 256-pixel tile at the tile's resolution: a share of a pixel
+// count, not of the tile at hand, so tiles of any size at a resolution plan alike (and share their cached blocks).
+const REFERENCE_TILE=256
 export class BandReprojection {
  constructor(map,{steps=4}={}){
   this.map=map;this.sources=new Set();this.signature='none'
-  this.planner=new BandPlanner()
+  this.spans=new BandSpans()
   // Refinements of loaded tiles (a source tile changing after the first
   // reprojection) share one main-thread budget across all band sources and
   // keep the current image visible until the redraw is ready.
@@ -92,24 +97,35 @@ export class BandReprojection {
   const coord=source.getTileCoordForTileUrlFunction([z,x,y],target);if(!coord)return null
   const srcCode=src.getCode(),code=target.getCode()
   const sourceGrid=source.getTileGridForProjection(src),targetGrid=source.getTileGridForProjection(target),size=toSize(targetGrid.getTileSize(z)),extent=targetGrid.getTileCoordExtent(coord),resolution=targetGrid.getResolution(z)
-  const steps=supervisor.steps,id=supervisor.splineId(code,srcCode)
+  const steps=supervisor.steps,id=supervisor.splineId(code,srcCode),minArea=MIN_LAYER_SHARE*REFERENCE_TILE**2*(extent[2]-extent[0])/size[0]*(extent[3]-extent[1])/size[1]
   // Masks are planned at the canvas's own density (exact band edges).
   const ratio=source.reprojectionPixelRatio?.(pixelRatio,z,targetGrid)??pixelRatio,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
-  // A known plan is used at once (no valued pixel: the tile is reprojected as
-  // a whole); otherwise the tile asks the spline's worker when it loads.
-  const key=`${id}|${width}x${height}/${extent.map(value=>Math.round(value*1000)).join(',')}`,spans=this.planner.cached(key)
-  if(spans===null)return null
-  const plan=spans?null:(signal,demand)=>this.planner.plan(spline,key,{extent,width,height,steps},{signal,demand})
+  // A known plan with no valued pixel: the source reprojects the tile as a whole.
+  const request={extent,width,height,steps,minArea},key=BandSpans.key(id,request)
+  if(this.spans.peek(key)===null)return null
   const reference=Math.log2(sourceGrid.getResolution(0)/resolution)+(targetGrid.phase?.(z)||0)
   const lookup=supervisor.sourceZoomLookup(code,srcCode,z,reference,sourceGrid.getMinZoom(),sourceGrid.getMaxZoom(),-MAX_LOOKUP_ZOOM*steps,MAX_LOOKUP_ZOOM*steps,steps)
   const zoomOf=band=>{const i=band-lookup.minBand;return i>=0&&i<lookup.zooms.length?lookup.zooms[i]:Math.max(sourceGrid.getMinZoom(),Math.min(sourceGrid.getMaxZoom(),Math.round(reference-band/steps)))}
-  const tile=new BandTile([z,x,y],{
-   extent,resolution:(extent[2]-extent[0])/width,width,height,spans,plan,zoomOf,
-   // An ordinary reprojection of this tile at a band's source zoom, of the
-   // band's box only (the whole tile for the base layer).
-   reprojected:(sourceZoom,box,keep)=>source.reprojectedTile(z,x,y,pixelRatio,target,{zoom:sourceZoom,box,keep}),
-   onRefresh:()=>this.map.render()
-  },source.tileOptions)
+  // The tile's passes, one per source zoom its pixels call for, each over the part of the
+  // tile it draws (the first the base: all that is planned; the others through masks); a
+  // tile with no valued pixel is one pass at OpenLayers' choice of zoom.
+  const planPasses=spans=>{
+   const pass=(zoom,keep)=>source.reprojectionPass(z,x,y,pixelRatio,target,{zoom,keep})
+   if(!spans)return pass(null,null)
+   const bands=new BandLayers({extent,resolution:(extent[2]-extent[0])/width,width,height,spans,zoomOf}),passes=[]
+   let common=null
+   bands.layers.forEach((layer,index)=>{
+    const plan=pass(layer.zoom,bands.keep(layer));if(!plan)return
+    common??=plan
+    Object.assign(plan.passes[0],{mask:index?bands.mask(index):null,wanted:()=>index===0||bands.layerDemand(layer)<IN_VIEW,demand:()=>bands.layerDemand(layer)})
+    passes.push(plan.passes[0])
+   })
+   return common&&{...common,passes}
+  }
+  const planner=async(signal,demand)=>planPasses(this.spans.peek(key)??await this.spans.plan(spline,key,request,{signal,demand}))
+  const tile=new WarpTile([z,x,y],{planner,extent},{...source.tileOptions,transition:0})
+  tile.attachRefreshQueue(source.reprojectionRefreshQueue)
+  this.debugTiles?.add(new WeakRef(tile))
   tile.key=source.getKey();return tile
  }
 

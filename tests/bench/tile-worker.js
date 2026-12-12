@@ -7,7 +7,9 @@ function draw(layer,z,x,y){
  ctx.fillStyle=`hsl(${hue},45%,${layer==='otm'?72:60}%)`;ctx.fillRect(0,0,256,256)
  for(let i=0;i<90;i++){ctx.fillStyle=`hsl(${(hue+rnd()*40)%360|0},${50+rnd()*30|0}%,${35+rnd()*35|0}%)`;ctx.fillRect(rnd()*256,rnd()*256,3+rnd()*36,3+rnd()*36)}
  ctx.strokeStyle='rgba(0,0,0,.35)';ctx.lineWidth=1;for(let i=0;i<=256;i+=64){ctx.beginPath();ctx.moveTo(i+.5,0);ctx.lineTo(i+.5,256);ctx.moveTo(0,i+.5);ctx.lineTo(256,i+.5);ctx.stroke()}
- ctx.fillStyle='#000';ctx.font='bold 22px sans-serif';ctx.fillText(`${z}/${x}/${y}`,8,30)
+ // The tile's border, coloured by zoom: warped onto the map, it shows which source tiles are on screen.
+ ctx.strokeStyle=`hsl(${(z*47)%360},90%,35%)`;ctx.lineWidth=6;ctx.strokeRect(3,3,250,250)
+ ctx.fillStyle='#000';ctx.font='bold 22px sans-serif';ctx.fillText(`${z}/${x}/${y}`,12,38)
  return canvas.convertToBlob({type:'image/png'})
 }
 // Synthetic elevation in place of Mapterhorn's 512 px Terrarium tiles

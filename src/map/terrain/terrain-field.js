@@ -19,8 +19,8 @@
 import {FEATURE_SMOOTHING} from './smoothing.js?v=feature-smoothing-v1'
 import {SLOPE_HALO,padHeights,slopeField} from './slope.js?v=feature-smoothing-v1'
 import {createSlopeGpu} from './slope-gpu.js?v=terrain-field-v1'
-import {elevation as workerElevation} from './elevation.js?v=mapterhorn-v2'
-import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=tile-owners-v1'
+import {elevation as workerElevation} from './elevation.js?v=dedup-tags-v1'
+import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=tile-owners-v2'
 
 // Stored tiles are valid for this smoothing and encoding only.
 export const TERRAIN_VERSION=`fps-${FEATURE_SMOOTHING.window}-${FEATURE_SMOOTHING.threshold}-${FEATURE_SMOOTHING.iterations}-${FEATURE_SMOOTHING.maxChange}/u16-1`

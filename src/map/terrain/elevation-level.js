@@ -7,8 +7,8 @@
 // request next time. Pool jobs get tiles through the 'elevation-tile'
 // request (elevation.js), and decode and cache heights on their worker.
 import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
-import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v1'
-import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=mapterhorn-v2'
+import {IndexedDBStore} from '../../tiles/stores.js?v=tile-owners-v2'
+import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=dedup-tags-v1'
 
 const MAX_DOWNLOADS=8
 const DATABASE='frostmapper-terrain'

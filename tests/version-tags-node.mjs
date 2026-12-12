@@ -38,4 +38,7 @@ const changed = new Set(git('diff', '--name-only', BASE, '--').split('\n').filte
 
 const stale = now.filter(({target, tag}) => changed.has(target) && baseTags.get(target)?.has(tag))
 assert.deepEqual(stale.map(({importer, target, tag}) => `${importer} imports changed ${target} with ${BASE}'s tag ?v=${tag}`), [])
+// One tag per module: two tags load it twice (two copies of its state), and the older one may be a stale cached copy.
+const tagsOf = new Map(); for (const {target, tag} of now) { if (!tagsOf.has(target)) tagsOf.set(target, new Set()); tagsOf.get(target).add(tag) }
+assert.deepEqual([...tagsOf].filter(([, tags]) => tags.size > 1).map(([target, tags]) => `${target} imported as ?v=${[...tags].join(', ?v=')}`), [])
 console.log(`version tags: ${now.length} versioned imports, ${now.filter(({target}) => changed.has(target)).length} of files changed since ${BASE}, none with an old tag`)

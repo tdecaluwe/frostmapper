@@ -3,12 +3,12 @@
 // usually land on the worker holding the cache. Elevation tiles come from the
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=mapterhorn-v2'
+import {elevation} from '../terrain/elevation.js?v=dedup-tags-v1'
 import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=route-speed-v1'
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
-import {smoothedField} from '../terrain/terrain-field.js?v=terrain-field-v1'
+import {smoothedField} from '../terrain/terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15

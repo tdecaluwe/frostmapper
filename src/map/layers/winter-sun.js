@@ -5,17 +5,18 @@ import {transform} from 'ol/proj.js'
 import {calculateSourceResolution} from 'ol/reproj.js'
 import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-inspect-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=spline-v2'
+import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
+import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=mapterhorn-v2'
-import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
-import {ELEVATION_ATTRIBUTION} from '../terrain/elevation.js?v=mapterhorn-v2'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=blob-worker-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+import {ELEVATION_ATTRIBUTION} from '../terrain/elevation.js?v=dedup-tags-v1'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
 
-const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=spline-v2',import.meta.url).href
+const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=dedup-tags-v1',import.meta.url).href
 import {SUN_BANDS} from '../terrain/winter-sun.js?v=spline-v2'
 import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=spline-v2'
-import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=spline-v2'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
@@ -172,15 +173,7 @@ function seasonalTiles(onUnavailable,onTerrainError){
    preview.getContext('2d').putImageData(new ImageData(paintSeasonalLoss(values),SEASONAL_TILE_SIZE,SEASONAL_TILE_SIZE),0,0)
    const output=new OffscreenCanvas(256,256),ctx=output.getContext('2d')
    ctx.drawImage(preview,0,0,256,256)
-   const image=tile.getImage(),url=URL.createObjectURL(await output.convertToBlob({type:'image/png'}))
-   const clean=()=>{
-    URL.revokeObjectURL(url)
-    image.removeEventListener('load',clean)
-    image.removeEventListener('error',clean)
-   }
-   image.addEventListener('load',clean)
-   image.addEventListener('error',clean)
-   image.src=url
+   setTileBlob(tile,await output.convertToBlob({type:'image/png'}))
   }catch(error){
    tile.setState(TileState.ERROR)
    if(!(error instanceof WebGpuUnavailable))onTerrainError(error.message)

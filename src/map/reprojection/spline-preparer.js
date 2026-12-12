@@ -11,13 +11,13 @@ import {precacheFiles} from '../../offline/register.js?v=band-worker-v1'
 import {DistortionField} from '../../../geo/distortion_field.js'
 import {RemoteSpline} from './remote-spline.js?v=band-worker-v1'
 
-const WORKER=new URL('./spline-worker.js?v=band-worker-v1',import.meta.url)
+const WORKER=new URL('./spline-worker.js?v=band-floor-v1',import.meta.url)
 const STORE={database:'frostmapper-reprojection',store:'splines',maximum:8}
 // The cache's revision: a change rebuilds every cached spline (and drops every cached tile).
-const CACHE_PREFIX='distortion-spline:v21'
-// Plans of expensive tiles (spline-host.js), in the splines' store under
-// their own prefix (with the splines' revision): the most recently used kept.
-const TILES={...STORE,prefix:`band-tile:v1:${CACHE_PREFIX}`,maximum:2048}
+const CACHE_PREFIX='distortion-spline:v22'
+// Plans of the expensive blocks of tiles (spline-host.js, band-lattice.js), in the splines' store under
+// their own prefix (with the splines' revision), the dearest to plan kept.
+const TILES={...STORE,prefix:`band-tile:v5:${CACHE_PREFIX}`,maximum:Infinity}
 // listed in the cached-data overview (the splines' store holds both)
 registerStorageOwner({id:'distortion-splines',label:'Distortion splines',stores:[{database:STORE.database,store:STORE.store}]})
 // The localStorage keys of an older cache (contour atlases), removed on first use.

@@ -79,8 +79,8 @@ function prepare(spline) {
   return {P, C, A, BOX, LO, HI, extent: E, G, gx, gy, start, list, hosts, holes: Float64Array.from(holes),
     stamp: new Int32Array(NE), epoch: 0, cand: new Int32Array(64), TLO: new Float64Array(64), THI: new Float64Array(64),
     segS: new Int32Array(1024), segE: new Int32Array(1024), segB: new Int32Array(1024), segN: new Int32Array(1024),
-    head: new Int32Array(64), hostHead: new Int32Array(64), rowFirst: new Int32Array(64), order: new Int32Array(64),
-    slot: new Int32Array(64), slotRow: new Int32Array(64), slotEpoch: 0, gapX: new Int32Array(64), gapB: new Int32Array(64), out: new Int32Array(4 * 512)}
+    hostHead: new Int32Array(64), rowFirst: new Int32Array(64), near: new Int32Array(64), segR: new Int32Array(1024),
+    ord: new Int32Array(64), tmp: new Int32Array(64), cnt: new Int32Array(64), rowOff: new Int32Array(65), gapX: new Int32Array(64), gapB: new Int32Array(64), out: new Int32Array(4 * 512)}
 }
 
 // Entries whose box meets the extent (each once), in S.cand[0..count).
@@ -148,8 +148,11 @@ export function candidateCount(spline, extent) {
 }
 
 /** Packed spans [x, y, width, band, …] of the tile `extent` (spline coordinates) at width × height pixels, or null
- * where no pixel has a value. */
-export function bandSpans(spline, extent, width, height, steps) {
+ * where no pixel has a value. minArea (the extent's units squared; 0: none): where the connected region of the surface
+ * at or below a pixel's value is smaller than minArea (spline.sublevelFloor, a LevelSpline), the pixel takes the band
+ * of the lowest level at which that region reaches minArea: a finer band there would be a few pixels' worth. The
+ * answer depends on the surface and minArea only, so tiles sharing a patch agree (no step at a tile's edge). */
+export function bandSpans(spline, extent, width, height, steps, minArea = 0) {
   let S = prepared.get(spline)
   if (!S) prepared.set(spline, S = prepare(spline))
   const [left, bottom, right, top] = extent, sx = width / (right - left), sy = height / (top - bottom)
@@ -159,11 +162,17 @@ export function bandSpans(spline, extent, width, height, steps) {
   // Per candidate, its range over the tile (TLO, THI). Uniform tile: every range in one band, and nothing without a
   // value or with a sliver meets the tile: one span per row.
   if (S.TLO.length < m) { S.TLO = new Float64Array(2 * m); S.THI = new Float64Array(2 * m) }
-  const TLO = S.TLO, THI = S.THI
+  if ((S.FB?.length ?? 0) < m) S.FB = new Float64Array(2 * m)
+  const TLO = S.TLO, THI = S.THI, FB = S.FB
+  // the lowest band an entry may take: the floor level of the region holding its centroid, as a band (−1e9: none)
+  const floors = minArea > 0 && typeof spline.sublevelFloor === 'function', NONE = -1e9
+  const levelAt = (x, y) => floors ? spline.sublevelFloor(x, y, minArea) ?? -Infinity : -Infinity
   let tileBand = NaN
   for (let q = 0; q < m; q++) { const i = cand[q]; let lo = LO[i], hi = HI[i]
     if (Math.floor(lo * steps) !== Math.floor(hi * steps) && (S.BOX[4 * i] < left || S.BOX[4 * i + 2] > right || S.BOX[4 * i + 1] < bottom || S.BOX[4 * i + 3] > top)) {
       tileHull(S, i, left, bottom, right, top); if (HULL[0] > lo) lo = HULL[0]; if (HULL[1] < hi) hi = HULL[1] }
+    if (floors) { const o = 6 * i, f = levelAt((P[o] + P[o + 2] + P[o + 4]) / 3, (P[o + 1] + P[o + 3] + P[o + 5]) / 3)
+      if (f > lo) lo = f; if (f > hi) hi = f; FB[q] = Number.isFinite(f) ? Math.floor(f * steps) : NONE } else FB[q] = NONE
     TLO[q] = lo; THI[q] = hi
     const b = Math.floor(lo * steps); tileBand = q === 0 || tileBand === b ? (b === Math.floor(hi * steps) ? b : NaN) : NaN }
   uniform: if (tileBand === tileBand) {
@@ -175,17 +184,20 @@ export function bandSpans(spline, extent, width, height, steps) {
     return out
   }
   extentEdges(S.extent, left, top, sx, sy, width, height)
-  if (S.head.length < height) { S.head = new Int32Array(height); S.hostHead = new Int32Array(height); S.rowFirst = new Int32Array(height) }
-  const head = S.head, hostHead = S.hostHead; head.fill(-1, 0, height)
-  // Runs per row: linked lists (head, segN) of [segS, segE) with band segB.
+  if (S.hostHead.length < height) { S.hostHead = new Int32Array(height); S.rowFirst = new Int32Array(height); S.rowOff = new Int32Array(height + 1) }
+  const hostHead = S.hostHead
+  // Runs [segS, segE) with band segB on row segR, sorted per row below.
   let nseg = 0
-  const grow = () => { for (const k of ['segS', 'segE', 'segB', 'segN']) { const g = new Int32Array(2 * nseg); g.set(S[k]); S[k] = g } }
+  const grow = () => { for (const k of ['segS', 'segE', 'segB', 'segN', 'segR']) { const g = new Int32Array(2 * nseg); g.set(S[k]); S[k] = g } }
   const push = (row, k0, k1, band) => {
     if (nseg === S.segS.length) grow()
-    S.segS[nseg] = k0; S.segE[nseg] = k1; S.segB[nseg] = band; S.segN[nseg] = head[row]; head[row] = nseg++
+    S.segS[nseg] = k0; S.segE[nseg] = k1; S.segB[nseg] = band; S.segR[nseg++] = row
   }
+  let fbq = NONE
+  const pushFloor = (row, k0, k1, band) => push(row, k0, k1, band < fbq ? fbq : band)
   for (let q = 0; q < m; q++) {
     const i = cand[q], o = 6 * i
+    fbq = FB[q]
     // corners in pixel coordinates (x right, y down)
     const x0 = (P[o] - left) * sx, y0 = (top - P[o + 1]) * sy, x1 = (P[o + 2] - left) * sx, y1 = (top - P[o + 3]) * sy, x2 = (P[o + 4] - left) * sx, y2 = (top - P[o + 5]) * sy
     const miny = Math.min(y0, y1, y2), maxy = Math.max(y0, y1, y2)
@@ -262,7 +274,7 @@ export function bandSpans(spline, extent, width, height, steps) {
         // shift to the run start k0 (h from the polynomials' own edge point)
         const h = k0 - (xS + u * ek), n = k1 - k0
         const g0 = D0 + h * (D1 + h * (D2 + h * g3)), G1 = (D1 + h * (2 * D2 + 3 * g3 * h)) * n, G2 = (D2 + 3 * g3 * h) * n * n, G3 = g3 * n * n * n
-        runBands(row, k0, k1, g0, G1, G2, G3, steps, push)
+        runBands(row, k0, k1, g0, G1, G2, G3, steps, pushFloor)
       }
     }
     // the extent's edge rows outside [n0, n1): on their own line, the Taylor coefficients at the run's start
@@ -272,13 +284,15 @@ export function bandSpans(spline, extent, width, height, steps) {
       const k0 = RUN[0], k1 = RUN[1]; if (k0 >= k1) continue
       const dy = lineY(row) - y0, ax = k0 - x0, s = a1x * ax + a1y * dy, t = a2x * ax + a2y * dy, n = k1 - k0
       const g0 = c300 + s * (m10 + s * (m20 + m30 * s + m21 * t) + t * (m11 + m12 * t)) + t * (m01 + t * (m02 + m03 * t))
-      runBands(row, k0, k1, g0, (n00 + s * (n10 + n20 * s + n11 * t) + t * (n01 + n02 * t)) * n, (r00 + r10 * s + r01 * t) * n * n, g3 * n * n * n, steps, push)
+      runBands(row, k0, k1, g0, (n00 + s * (n10 + n20 * s + n11 * t) + t * (n01 + n02 * t)) * n, (r00 + r10 * s + r01 * t) * n * n, g3 * n * n * n, steps, pushFloor)
     }
   }
   // Slivers: per clipped leaf meeting the tile and per row, the leaf's run (a second per-row list, band = host
   // index); the pixels of it no piece covers are evaluated in the row pass below.
   hostHead.fill(-1, 0, height)
-  const hosts = S.hosts
+  const nRuns = nseg
+  const hosts = S.hosts, hostFloors = new Map()
+  const hostFloor = h => { let b = hostFloors.get(h); if (b === undefined) { const p = hosts[h].P, f = levelAt((p[0] + p[2] + p[4]) / 3, (p[1] + p[3] + p[5]) / 3); b = Number.isFinite(f) ? Math.floor(f * steps) : NONE; hostFloors.set(h, b) } return b }
   for (let h = 0; h < hosts.length; h++) {
     const b = hosts[h].box
     if (b[0] > right || b[2] < left || b[1] > top || b[3] < bottom) continue
@@ -303,32 +317,29 @@ export function bandSpans(spline, extent, width, height, steps) {
   const gap = (row, g0, g1) => {
     for (let s = hostHead[row]; s >= 0; s = segN[s]) {
       const h0 = Math.max(g0, segS[s]), h1 = Math.min(g1, segE[s])
-      for (let k = h0; k < h1; k++) gapPixel(k, sliverBand(S, hosts[segB[s]].e, left + (k + .5) / sx, top - lineY(row) / sy, steps))
+      for (let k = h0; k < h1; k++) gapPixel(k, Math.max(sliverBand(S, hosts[segB[s]].e, left + (k + .5) / sx, top - lineY(row) / sy, steps), hostFloor(segB[s])))
     }
   }
-  let order = S.order
-  const rowFirst = S.rowFirst
+  const rowFirst = S.rowFirst, rowOff = S.rowOff
+  // The entries' runs by (row, start): counting sorts by start pixel then by row, each stable; equal starts keep the
+  // reverse of push order.
+  if (S.ord.length < nRuns) { S.ord = new Int32Array(2 * nRuns); S.tmp = new Int32Array(2 * nRuns) }
+  if (S.cnt.length < Math.max(width, height) + 1) S.cnt = new Int32Array(Math.max(width, height) + 1)
+  const ord = S.ord, tmp = S.tmp, cnt = S.cnt, segR = S.segR
+  cnt.fill(0, 0, width + 1)
+  for (let s = 0; s < nRuns; s++) cnt[segS[s] + 1]++
+  for (let x = 0; x < width; x++) cnt[x + 1] += cnt[x]
+  for (let s = nRuns - 1; s >= 0; s--) tmp[cnt[segS[s]]++] = s
+  cnt.fill(0, 0, height + 1)
+  for (let s = 0; s < nRuns; s++) cnt[segR[s] + 1]++
+  for (let r = 0; r < height; r++) cnt[r + 1] += cnt[r]
+  for (let r = 0; r <= height; r++) rowOff[r] = cnt[r]
+  for (let a = 0; a < nRuns; a++) { const s = tmp[a]; ord[cnt[segR[s]]++] = s }
   for (let row = 0; row < height; row++) {
-    let k = 0
-    for (let s = head[row]; s >= 0; s = segN[s]) { if (k === order.length) { const g = new Int32Array(2 * k); g.set(order); order = S.order = g } order[k++] = s }
-    if (k * k <= width) { // insertion sort by start
-      for (let a = 1; a < k; a++) { const v = order[a], key = segS[v]; let b = a - 1; while (b >= 0 && segS[order[b]] > key) { order[b + 1] = order[b]; b-- } order[b + 1] = v }
-    } else { // chains per start pixel, read back in x order (O(k + width))
-      if (S.slot.length < width) { S.slot = new Int32Array(width); S.slotRow = new Int32Array(width) }
-      const slot = S.slot, stamp = S.slotRow, ep = ++S.slotEpoch
-      for (let a = k - 1; a >= 0; a--) { const v = order[a], x0 = segS[v]; segN[v] = stamp[x0] === ep ? slot[x0] : -1; stamp[x0] = ep; slot[x0] = v }
-      // runs tile the row: jump from a start to the run's end (an overlap from rounding at a shared edge starts one
-      // pixel before it; a gap is walked pixel by pixel)
-      let a = 0, x0 = 0
-      while (a < k && x0 < width) {
-        if (x0 > 0 && stamp[x0 - 1] === ep) x0--
-        if (stamp[x0] === ep) { stamp[x0] = 0; let e = x0 + 1; for (let v = slot[x0]; v >= 0; v = segN[v]) { order[a++] = v; if (segE[v] > e) e = segE[v] } x0 = e } else x0++
-      }
-      k = a
-    }
+    const base = rowOff[row], k = rowOff[row + 1] - base
     ng = 0
     if (hostHead[row] >= 0) {
-      let x = 0; for (let a = 0; a < k; a++) { const s = order[a]; if (segS[s] > x) gap(row, x, segS[s]); x = Math.max(x, segE[s]) } if (x < width) gap(row, x, width)
+      let x = 0; for (let a = 0; a < k; a++) { const s = ord[base + a]; if (segS[s] > x) gap(row, x, segS[s]); x = Math.max(x, segE[s]) } if (x < width) gap(row, x, width)
       // by x (several clipped leaves on a row)
       for (let a = 1; a < ng; a++) { const gx = gapX[a], gb = gapB[a]; let b = a - 1; while (b >= 0 && gapX[b] > gx) { gapX[b + 1] = gapX[b]; gapB[b + 1] = gapB[b]; b-- } gapX[b + 1] = gx; gapB[b + 1] = gb }
     }
@@ -336,15 +347,14 @@ export function bandSpans(spline, extent, width, height, steps) {
     rowFirst[row] = len
     // runs and sliver pixels merged by position; uncovered pixels carry the band to their left (at the row start: right)
     let x = 0, a = 0, g = 0
-    const put = (s0, s1, band) => {
-      if (s1 <= x) return
-      s0 = Math.max(s0, x)
-      if (s0 > x) emit(x, row, s0 - x, len && out[len - 3] === row ? out[len - 1] : band)
-      emit(s0, row, s1 - s0, band); x = s1
-    }
     while (a < k || g < ng) {
-      if (g < ng && (a >= k || gapX[g] < segS[order[a]])) { put(gapX[g], gapX[g] + 1, gapB[g]); g++ }
-      else { const s = order[a++]; put(segS[s], segE[s], segB[s]) }
+      let s0, s1, band
+      if (g < ng && (a >= k || gapX[g] < segS[ord[base + a]])) { s0 = gapX[g]; s1 = s0 + 1; band = gapB[g]; g++ }
+      else { const s = ord[base + a++]; s0 = segS[s]; s1 = segE[s]; band = segB[s] }
+      if (s1 <= x) continue
+      if (s0 > x) emit(x, row, s0 - x, len && out[len - 3] === row ? out[len - 1] : band)
+      else s0 = x
+      emit(s0, row, s1 - s0, band); x = s1
     }
     if (x < width) emit(x, row, width - x, out[len - 1])
   }
@@ -353,11 +363,17 @@ export function bandSpans(spline, extent, width, height, steps) {
   for (let row = 0; row < height; row++) if (rowFirst[row] >= 0) { any = true; break }
   if (!any) return null
   let full = len
-  for (let row = 0; row < height; row++) if (rowFirst[row] < 0) {
-    let near = -1
-    for (let d = 1; d < height; d++) { if (row - d >= 0 && rowFirst[row - d] >= 0) { near = row - d; break } if (row + d < height && rowFirst[row + d] >= 0) { near = row + d; break } }
-    if (full + 4 > out.length) { const g = new Int32Array(2 * out.length); g.set(out); out = S.out = g }
-    out[full] = 0; out[full + 1] = row; out[full + 2] = width; out[full + 3] = out[rowFirst[near] + 3]; full += 4
+  { // a row with none: its nearest valued row (the upper one on a tie), by one sweep each way
+    if (S.near.length < height) S.near = new Int32Array(height)
+    const next = S.near; let nx = -1
+    for (let row = height - 1; row >= 0; row--) { if (rowFirst[row] >= 0) nx = row; next[row] = nx }
+    let pv = -1
+    for (let row = 0; row < height; row++) {
+      if (rowFirst[row] >= 0) { pv = row; continue }
+      const nv = next[row], near = pv < 0 ? nv : nv < 0 ? pv : row - pv <= nv - row ? pv : nv
+      if (full + 4 > out.length) { const g = new Int32Array(2 * out.length); g.set(out); out = S.out = g }
+      out[full] = 0; out[full + 1] = row; out[full + 2] = width; out[full + 3] = out[rowFirst[near] + 3]; full += 4
+    }
   }
   return out.slice(0, full)
 }
@@ -437,12 +453,12 @@ function monotone(row, k0, k1, d0, d1, d2, d3, up, steps, push) {
   const n = k1 - k0
   // power form in t = (x - k0) / n, times steps; centre k at t = (k - k0 + .5) / n
   const c0 = d0 * steps, c1 = 3 * (d1 - d0) * steps, c2 = 3 * (d2 - 2 * d1 + d0) * steps, c3 = (d3 - 3 * (d2 - d1) - d0) * steps
-  let x = k0, tc = .5 / n, cur = Math.floor(((c3 * tc + c2) * tc + c1) * tc + c0)
-  tc = (k1 - k0 - .5) / n; const last = Math.floor(((c3 * tc + c2) * tc + c1) * tc + c0)
+  let x = k0, tc = .5 / n, va = ((c3 * tc + c2) * tc + c1) * tc + c0, cur = Math.floor(va)
+  tc = (k1 - k0 - .5) / n; const vb = ((c3 * tc + c2) * tc + c1) * tc + c0, last = Math.floor(vb) // the values at the first and last centre
   while (cur !== last) {
     const L = up ? cur + 1 : cur
     let ta = (x - k0 + .5) / n, tb = (k1 - k0 - .5) / n
-    const fa = ((c3 * ta + c2) * ta + c1) * ta + c0 - L, fb = ((c3 * tb + c2) * tb + c1) * tb + c0 - L
+    const fa = va - L, fb = vb - L
     let tt = ta + (tb - ta) * fa / (fa - fb)
     if (!(tt > ta && tt < tb)) tt = (ta + tb) / 2
     for (;;) {
@@ -456,7 +472,7 @@ function monotone(row, k0, k1, d0, d1, d2, d3, up, steps, push) {
     let k = Math.min(k1 - 1, Math.max(x + 1, Math.ceil(tt * n + k0 - .5)))
     for (;;) { const t = (k - k0 + .5) / n; if (Math.floor(((c3 * t + c2) * t + c1) * t + c0) === cur) k++; else break } // past it
     for (; k - 1 > x;) { const t = (k - 1 - k0 + .5) / n; if (Math.floor(((c3 * t + c2) * t + c1) * t + c0) !== cur) k--; else break } // not before it
-    push(row, x, k, cur); x = k; tc = (k - k0 + .5) / n; cur = Math.floor(((c3 * tc + c2) * tc + c1) * tc + c0)
+    push(row, x, k, cur); x = k; tc = (k - k0 + .5) / n; va = ((c3 * tc + c2) * tc + c1) * tc + c0; cur = Math.floor(va)
   }
   push(row, x, k1, cur)
 }

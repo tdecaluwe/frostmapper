@@ -22,8 +22,8 @@ import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint,
 import {RouteList} from './route-list.js?v=route-speed-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {elevationTiles} from '../terrain/elevation-level.js?v=mapterhorn-v2'
-import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=terrain-field-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 
 // Route planning's storage: the smoothed terrain and elevation tiles its
@@ -38,7 +38,7 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=terrain-field-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

@@ -1,6 +1,7 @@
 import TileState from 'ol/TileState.js'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {elevationTiles} from './elevation-level.js?v=mapterhorn-v2'
+import {elevationTiles} from './elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 /** Terrain tiles (steepness, winter sun) computed by pool jobs from the
  * shared elevation level: `job` (a module returning a PNG blob for {z,x,y}),
@@ -25,9 +26,7 @@ export class TerrainTiles {
   const released=()=>{if(tile.getState()===TileState.EMPTY)job.cancel()}
   tile.addEventListener('change',released)
   job.promise.then(blob=>{
-   const image=tile.getImage(),url=URL.createObjectURL(blob)
-   const clean=()=>{URL.revokeObjectURL(url);image.removeEventListener('load',clean);image.removeEventListener('error',clean)}
-   image.addEventListener('load',clean);image.addEventListener('error',clean);image.src=url
+   setTileBlob(tile,blob)
   },error=>{
    if(error?.name==='AbortError')return
    tile.setState(TileState.ERROR);this.onError(error.message)

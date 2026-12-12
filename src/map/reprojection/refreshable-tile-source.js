@@ -1,34 +1,38 @@
 import {equivalent} from 'ol/proj.js'
 import TileState from 'ol/TileState.js'
-import {NOT_NEEDED} from './tile-demand.js?v=responsive-v7'
-import {reprojectTile} from '../layers/reprojection-budget.js?v=responsive-v7'
-import {RefreshableReprojTile} from './refreshable-reproj-tile.js?v=responsive-v7'
-import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v1'
+import {NOT_NEEDED} from './tile-demand.js?v=layer-demand-v2'
+import {planReprojection,reprojectTile} from '../layers/reprojection-budget.js?v=footprint-v1'
+import {TileRefreshQueue} from './tile-refresh-queue.js?v=queued-reprojection-v2'
 
 /** TileImage-family source adapter. Native tileClass remains configurable.
- * Only OL 10.6.1's ReprojTile construction is mirrored here; its triangulation,
- * source selection and initial loading are inherited without modification. */
+ * Reprojected tiles are WarpTiles (warp-tile.js), planned by reprojectTile
+ * (reprojection-budget.js) from OpenLayers' Triangulation. */
 // Reprojected tiles are rendered at the screen's pixel density (OpenLayers
 // uses the source's tile pixel ratio, 1, and the canvas is then upscaled:
 // blurry on high-density screens). A tile of a coarser grid level than the
 // view is rendered that much finer (up to √2, the largest gap), so drawing it
 // into the view never upscales. The source zoom does not depend on any of
-// this, and the stitch of source images stays at their own resolution
-// (layers/reprojection-budget.js), so only the output canvas grows.
+// this, and source images are warped at their own resolution, so only the
+// output canvas grows.
 export const MAX_REPROJECTION_PIXEL_RATIO=3
+export const REPROJECTION_RATIO_STEPS=4 // pixel ratios are multiples of 1/4
 /** The view resolution of the current frame (set by the map, see app.js). */
 export const reprojectionView={resolution:NaN}
 export function reprojectionPixelRatio(source,pixelRatio,z,targetGrid){
  const coarser=targetGrid&&reprojectionView.resolution>0?targetGrid.getResolution(z)/reprojectionView.resolution:1
  const density=Math.max(1,pixelRatio||1)*Math.min(Math.SQRT2,Math.max(1,coarser||1))
- return source.getTilePixelRatio(pixelRatio)*Math.min(density,MAX_REPROJECTION_PIXEL_RATIO)
+ const tileRatio=source.getTilePixelRatio(pixelRatio),ratio=tileRatio*Math.min(density,MAX_REPROJECTION_PIXEL_RATIO)
+ // Rounded up to a quarter: a tile's pixels (and the lattice blocks its band plan is cached in, band-lattice.js) then
+ // come in a few sizes per zoom, not one per view resolution; 256-pixel tiles get whole pixel counts. On a device
+ // pixel ratio of 3 the ratio is already at its cap and does not change.
+ return Math.min(Math.ceil(ratio*REPROJECTION_RATIO_STEPS-1e-9)/REPROJECTION_RATIO_STEPS,tileRatio*MAX_REPROJECTION_PIXEL_RATIO)
 }
 // Source tiles shared by the reprojected tiles of one source. OpenLayers gives
 // every reprojected tile its own source tiles, so neighbouring target tiles,
 // the band layers of one tile, preload and refreshes would each load (and,
 // for computed layers such as steepness, compute in a worker) the same source
 // tile again. Here one tile per z/x/y is shared by the reprojections holding
-// it (refreshable-reproj-tile.js retains and drops it). Its demand (how soon
+// it (warp-tile.js retains and drops it). Its demand (how soon
 // it is needed, tile-demand.js) is that of its most urgent holder; loaders
 // that queue work (terrain/tile-loader.js) order it by that. A tile nobody
 // holds any more is released at once if it is still loading (which cancels
@@ -76,7 +80,7 @@ class SharedSourceTiles{
  evict(key,entry){idleRemove(entry);if(this.idle.get(key)===entry){this.idle.delete(key);this.entries.delete(key);entry.tile.release()}}
  clear(){for(const entry of this.idle.values()){idleRemove(entry);entry.tile.release()}this.idle.clear();this.entries.clear()}
 }
-export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTile,refreshOptions={}}={}){
+export function RefreshableTileSource(Base,{refreshOptions={}}={}){
  return class extends Base{
   constructor(...args){
    super(...args)
@@ -96,13 +100,19 @@ export function RefreshableTileSource(Base,{ReprojectionTile=RefreshableReprojTi
    if(!sourceProjection||!projection||equivalent(sourceProjection,projection))return super.getTile(z,x,y,pixelRatio,projection)
    return this.reprojectedTile(z,x,y,pixelRatio,projection)
   }
-  /** A reprojection of target tile z/x/y (reprojection-budget.js): at source
-   * zoom `zoom` (else OpenLayers' choice), of `box` only (else the whole
-   * tile), from shared source tiles, refreshed when they change. */
-  reprojectedTile(z,x,y,pixelRatio,projection,{zoom=null,box=null,keep=null}={}){
-   const tile=reprojectTile(this,{z,x,y,pixelRatio,projection,zoom,box,keep,TileClass:ReprojectionTile,sourceTile:(tz,tx,ty,ratio,sourceProjection)=>this.getTileInternal(tz,tx,ty,ratio,sourceProjection,SHARED)})
+  /** A reprojection of target tile z/x/y (reprojection-budget.js), from
+   * shared source tiles, refreshed when they change. */
+  reprojectedTile(z,x,y,pixelRatio,projection){
+   const tile=reprojectTile(this,{z,x,y,pixelRatio,projection,sourceTile:this.sharedSourceTile})
    tile.attachRefreshQueue?.(this.reprojectionRefreshQueue);return tile
   }
+  /** The plan of one pass of a reprojection of target tile z/x/y (a band
+   * layer: at source zoom `zoom`, the triangles passing `keep`), or null where
+   * it is empty (see planReprojection). */
+  reprojectionPass(z,x,y,pixelRatio,projection,{zoom=null,keep=null}={}){
+   return planReprojection(this,{z,x,y,pixelRatio,projection,zoom,keep,sourceTile:this.sharedSourceTile})
+  }
+  sharedSourceTile=(tz,tx,ty,ratio,sourceProjection)=>this.getTileInternal(tz,tx,ty,ratio,sourceProjection,SHARED)
   // Reprojections ask for shared source tiles (the reprojection guard passes
   // the marker through when it culls). Keyed by the source's key, so tiles of
   // an earlier configuration are never reused.
