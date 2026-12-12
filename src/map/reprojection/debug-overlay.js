@@ -12,6 +12,7 @@ export class SplineDebugOverlay{
   const ratio=window.devicePixelRatio||1,width=Math.round(size[0]*ratio),height=Math.round(size[1]*ratio)
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
   const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,...size)
+  this.drawTiles(ctx,size)
   // Splines are in target coordinates: the view's.
   const remote=reprojection.zoomSupervisor.getSpline(reprojection.signature,'EPSG:3857')
   if(!remote)return
@@ -31,6 +32,20 @@ export class SplineDebugOverlay{
     ctx.closePath()
    }
    ctx.stroke()
+  }
+ }
+ drawTiles(ctx,size){
+  const tiles=this.reprojection.debugTiles;if(!tiles)return
+  const names={0:'idle',1:'loading',2:'loaded',3:'error',4:'empty'}
+  ctx.lineWidth=1;ctx.font='10px sans-serif';ctx.textBaseline='top'
+  for(const ref of [...tiles]){
+   const tile=ref.deref();if(!tile||tile.released_){tiles.delete(ref);continue}
+   const [x0,y0,x1,y1]=tile.targetExtent,a=this.map.getPixelFromCoordinate([x0,y1]),b=this.map.getPixelFromCoordinate([x1,y0])
+   if(!a||!b||b[0]<0||a[0]>size[0]||b[1]<0||a[1]>size[1])continue
+   ctx.strokeStyle='#c0c';ctx.strokeRect(a[0],a[1],b[0]-a[0],b[1]-a[1])
+   const passes=tile.passes.map(pass=>`${pass.sourceZ}:${pass.sources.filter(s=>s.tile.getState()===2).length}/${pass.sources.length}${pass.mask?'m':''}`).join(' ')
+   const label=`${tile.getTileCoord().join('/')} ${names[tile.getState()]??tile.getState()} ${passes||(tile.planning?'planning':'-')}`
+   ctx.fillStyle='#000';ctx.fillText(label,Math.max(2,a[0]+3),Math.max(2,a[1]+3))
   }
  }
 }

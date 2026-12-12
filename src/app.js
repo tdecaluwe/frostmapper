@@ -13,7 +13,7 @@ import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-car
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
 import {createOpenTopoMap} from './map/layers/topographic-base.js?v=warp-queue-v4'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v2'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v3'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'
@@ -32,7 +32,7 @@ trackReprojectedTiles(map)
 const contourReprojection=new BandReprojection(map,{steps:4})
 baseSource.configureZoomBands(contourReprojection)
 aerialSource.configureZoomBands(contourReprojection)
-if(new URL(location.href).searchParams.get('debugBands')==='1')import('./map/reprojection/debug-overlay.js?v=band-worker-v1').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
+if(new URL(location.href).searchParams.get('debugBands')==='1'){contourReprojection.debugTiles=new Set();import('./map/reprojection/debug-overlay.js?v=debug-tiles-v1').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))}
 import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)

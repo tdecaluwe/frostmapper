@@ -125,6 +125,7 @@ export class BandReprojection {
   const planner=async(signal,demand)=>planPasses(this.spans.peek(key)??await this.spans.plan(spline,key,request,{signal,demand}))
   const tile=new WarpTile([z,x,y],{planner,extent},{...source.tileOptions,transition:0})
   tile.attachRefreshQueue(source.reprojectionRefreshQueue)
+  this.debugTiles?.add(new WeakRef(tile))
   tile.key=source.getKey();return tile
  }
 
