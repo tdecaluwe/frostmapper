@@ -62,7 +62,7 @@ import {readState,syncUrl} from './map/state/url.js?v=app-state-v1'
 function applyState(s){const code=[...document.querySelectorAll('#projection option')].map(option=>option.value).includes(s.projection)?s.projection:'EPSG:3857';map.setView(CanonicalZoom.createView(code,s.center,s.zoom,s.rotation,map.getSize()));document.querySelector('#projection').value=code}
 const initial=readState(); if(initial) applyState(initial)
 syncUrl(map,applyState)
-import {attachScale} from './map/controls/scale.js?v=scale-bar-v2'
+import {attachScale} from './map/controls/scale.js?v=scale-bar-v4'
 attachScale(map)
 attachDebugMenu(applyDebug)
 const cards=attachMapLayerCards({
