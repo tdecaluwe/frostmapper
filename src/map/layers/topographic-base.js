@@ -38,6 +38,11 @@ function debugTile(tile){
  const label=`${z}/${x}/${y}`;ctx.strokeText(label,128,128);ctx.fillText(label,128,128)
  const image=new Image();image.onload=()=>{if(!tile.disposed)tile.setImage(image)};image.src=canvas.toDataURL()
 }
+// ?debugZoom=1 (app.js): the same tiles as an overlay at 30% opacity over the map, whatever the layer, to read each
+// pixel's source zoom off any device.
+export function createZoomTiles(){
+ return new (ZoomBandSource(XYZ))({url:'zoom-tiles/{z}/{x}/{y}',maxZoom:17,tileLoadFunction:debugTile})
+}
 export function createOpenTopoMap(){
  return new (ZoomBandSource(XYZ))({
   url:`${PRIMARY}/{z}/{x}/{y}.png`,
