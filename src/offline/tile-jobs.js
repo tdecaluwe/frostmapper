@@ -1,3 +1,4 @@
+import {downloadWakeLock} from './screen-wake-lock.js?v=download-wake-lock-v1'
 import {TileCompression} from './tile-compression.js?v=offline-avif-v1'
 import {supportsTileCompression} from './tile-providers.js?v=offline-avif-v1'
 import {TokenBucket} from './token-bucket.js?v=offline-v4'
@@ -32,8 +33,8 @@ export const offlineDownloadRegion=region=>({...region,maxZoom:Math.min(region.m
 const PROGRESS_MS=100
 
 export class TileJobs extends EventTarget{
- constructor({concurrency=4,timeoutMs=20000,fetchImpl=(...args)=>fetch(...args),recent=new RecentTiles(),compression=new TileCompression()}={}){
-  super();Object.assign(this,{concurrency,timeoutMs,fetchImpl,recent,compression});this.buckets=new Map();this.jobs=new Map();this.timers=new Map()
+ constructor({concurrency=4,timeoutMs=20000,fetchImpl=(...args)=>fetch(...args),recent=new RecentTiles(),compression=new TileCompression(),wakeLock=downloadWakeLock()}={}){
+  super();Object.assign(this,{concurrency,timeoutMs,fetchImpl,recent,compression,wakeLock});this.buckets=new Map();this.jobs=new Map();this.timers=new Map()
  }
  job(layerId){return this.jobs.get(layerId)??null}
  bucket(url,provider){
@@ -77,10 +78,16 @@ export class TileJobs extends EventTarget{
  async run(layerId,kind,total,store,body){
   if(this.job(layerId)?.active)return
   const controller=new AbortController(),job={kind,total:Math.max(0,total|0),done:0,failed:0,seen:0,active:true,cancelled:false,controller}
+  const release=kind==='download'?this.wakeLock.hold():null
+  if(release)controller.signal.addEventListener('abort',release,{once:true})
   this.jobs.set(layerId,job);this.progress(layerId,true)
   try{await body(job,controller.signal)}
   catch(error){if(!controller.signal.aborted)throw error}
   finally{
+   if(release){
+    controller.signal.removeEventListener('abort',release)
+    release()
+   }
    job.active=false;job.cancelled=controller.signal.aborted
    await store.flush().catch(()=>{})
    this.progress(layerId,true)
