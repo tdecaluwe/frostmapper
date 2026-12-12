@@ -17,4 +17,6 @@ export function debugFlag(name){
  if(new URL(globalThis.location?.href??'http://localhost/').searchParams.get(name)==='1')return true
  try{return debugActive()&&storage()?.getItem(KEY+name)==='1'}catch{return false}
 }
+/** The saved setting, whether or not debug mode is on. */
+export function debugSetting(name){try{return storage()?.getItem(KEY+name)==='1'}catch{return false}}
 export function setDebugFlag(name,on){try{on?storage()?.setItem(KEY+name,'1'):storage()?.removeItem(KEY+name)}catch{}}

@@ -4,7 +4,7 @@ import {get as getProjection,getPointResolution,getTransform} from 'ol/proj.js'
 import {getDistance} from 'ol/sphere.js'
 import {DistortionField} from '../../../geo/distortion_field.js'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {debugActive} from '../debug/debug-flags.js?v=debug-menu-v3'
+import {debugActive} from '../debug/debug-flags.js?v=debug-menu-v4'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 
 // Distortion of the current view against a source coordinate system, drawn
@@ -171,7 +171,8 @@ export function addDistortionLayer(map){
  const layer=new ImageLayer({source,visible:false,opacity:.65,zIndex:12})
  map.addLayer(layer)
  // Its saved on/off state is kept, but it only shows while debug mode is on.
- toggle.addEventListener('change',()=>{layer.setVisible(toggle.checked&&debugActive());panel.hidden=!toggle.checked})
+ const apply=()=>{layer.setVisible(toggle.checked&&debugActive());panel.hidden=!toggle.checked}
+ toggle.addEventListener('change',apply);globalThis.addEventListener('frostmapper:debug',apply)
  select.addEventListener('change',()=>{source.changed();save()})
  map.on('pointermove',event=>{if(!layer.getVisible()||event.dragging)return;pointer=event.coordinate;show()})
  map.getViewport().addEventListener('pointerleave',()=>{pointer=null;show()})
