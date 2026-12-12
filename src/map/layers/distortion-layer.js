@@ -4,7 +4,7 @@ import {get as getProjection,getPointResolution,getTransform} from 'ol/proj.js'
 import {getDistance} from 'ol/sphere.js'
 import {DistortionField} from '../../../geo/distortion_field.js'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
-import {debugActive} from '../debug/debug-flags.js?v=debug-menu-v5'
+import {debugActive} from '../debug/debug-flags.js?v=debug-menu-v6'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 
 // Distortion of the current view against a source coordinate system, drawn

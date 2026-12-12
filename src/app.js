@@ -1,6 +1,6 @@
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v2'
-import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v5'
-import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v5'
+import {debugFlag} from './map/debug/debug-flags.js?v=debug-menu-v6'
+import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v6'
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
 import {attachNavigation} from './map/controls/navigation.js?v=cost-evict-v1cost-evict-v1spline-v2'
@@ -14,8 +14,8 @@ import {CanonicalZoom} from './map/projections/canonical-zoom.js'
 import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-cards-v2'
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=warp-queue-v4'
-import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v5'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=warp-ring-v4'
+import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v6'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=toggle-fix-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'
@@ -36,17 +36,31 @@ baseSource.configureZoomBands(contourReprojection)
 aerialSource.configureZoomBands(contourReprojection)
 // The debug tools (debug-flags.js) follow their switches live: `applyDebug` runs at start and on every change of the
 // menu or of debug mode, and sets each tool to what debugFlag says.
+// One overlay canvas serves both of its parts (triangles, tile outlines) and goes when neither is on.
+let debugOverlay=null;const overlayParts=new Set()
+function useOverlay(part){
+ overlayParts.add(part)
+ debugOverlay??=import('./map/reprojection/debug-overlay.js?v=debug-live-v5').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
+ debugOverlay.then(overlay=>{
+  overlay.set(part,true)
+  // tiles are labelled as they are made: the sources make theirs again so that the ones on screen are
+  if(part==='tiles'){baseSource.refresh();aerialSource.refresh()}
+ })
+ return part
+}
+function releaseOverlay(part){
+ overlayParts.delete(part);const overlay=debugOverlay
+ if(overlayParts.size)overlay.then(o=>o.set(part,false))
+ else{debugOverlay=null;overlay.then(o=>o.dispose())}
+}
 const debugTools={
  debugCanvas:{start:()=>enableCanvasMemoryDiagnostic(),stop:off=>off()},
  debugZoom:{start:()=>{
   const source=createZoomTiles();source.configureZoomBands(contourReprojection)
   const layer=new TileLayer({opacity:.3,zIndex:1000,source});map.addLayer(layer);return layer
  },stop:layer=>map.removeLayer(layer)},
- debugBands:{start:()=>{
-  contourReprojection.debugTiles=new Set()
-  const overlay=import('./map/reprojection/debug-overlay.js?v=debug-live-v3').then(({SplineDebugOverlay})=>new SplineDebugOverlay(map,contourReprojection))
-  return overlay
- },stop:overlay=>overlay.then(o=>o.dispose())},
+ debugBands:{start:()=>useOverlay('triangles'),stop:part=>releaseOverlay(part)},
+ debugTargets:{start:()=>useOverlay('tiles'),stop:part=>releaseOverlay(part)},
  debugTiles:{start:()=>setDebugTiles(baseSource,true),stop:()=>setDebugTiles(baseSource,false)}
 }
 const debugRunning={} // (Map is OpenLayers' here)
@@ -107,7 +121,7 @@ import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
-import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v5'
+import {addDistortionLayer} from './map/layers/distortion-layer.js?v=debug-menu-v6'
 addDistortionLayer(map)
 
 import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'

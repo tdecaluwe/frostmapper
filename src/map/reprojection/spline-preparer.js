@@ -9,7 +9,7 @@ import {PROJECTION_STRINGS} from '../projections/index.js?v=arctic-imagery-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 import {precacheFiles} from '../../offline/register.js?v=band-worker-v1'
 import {DistortionField} from '../../../geo/distortion_field.js'
-import {RemoteSpline} from './remote-spline.js?v=band-worker-v1'
+import {RemoteSpline} from './remote-spline.js?v=band-worker-v2'
 
 const WORKER=new URL('./spline-worker.js?v=band-floor-v1',import.meta.url)
 const STORE={database:'frostmapper-reprojection',store:'splines',maximum:8}
