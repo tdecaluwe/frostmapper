@@ -40,6 +40,7 @@ int main() {
     assert(cells[i].relief == before[i].relief);
     assert(cells[i].pressure == before[i].pressure);
     assert(cells[i].sparse == before[i].sparse);
+    assert(cells[i].active == before[i].active);
   }
   // A larger palette should gradually reduce the shortcut weight.
   for (auto &plane : src)
@@ -64,9 +65,12 @@ int main() {
   const auto relief_primary = [](double strength) {
     PhotoFilters screen{}, result{};
     screen.primary = strength;
-    result.add(screen, {}, {0, 0, 0, 1, 0});
-    return result.primary;
+    result.add(screen, {}, {0, 0, 0, 1, 0, 0});
+    return result.primary / LocalContent{}.filter_weight();
   };
+  assert(LocalContent{}.filter_weight() > 0);
+  const LocalContent detailed{0, 0, 0, 0, 0, 1};
+  assert(detailed.filter_weight() > LocalContent{}.filter_weight());
   assert(relief_primary(10) == 0);
   assert(relief_primary(11.5) == .5);
   assert(relief_primary(12) == 1);

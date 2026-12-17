@@ -14,10 +14,11 @@ function cpu(){
   return user+system
 }
 if(speed==='maps'){
+  const qualities=Array.from({length:17},(_,i)=>62+i)
   for(const [i,tile] of tiles.entries()){
     for(const step of [20,35,50]){
       for(const [id,codec] of codecs.entries()){
-        for(const quality of id?[70]:[62,64,66,68,70,72,74,76,78]){
+        for(const quality of id?[70]:qualities){
           const bytes=await codec.encodeTile(tile,{quality,greyMono:false,speedTune:(100-step)/99})
           writeFileSync(join(directory,[i,step,quality,id,'avif'].join('.')),bytes)
         }

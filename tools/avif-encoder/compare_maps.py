@@ -27,17 +27,18 @@ def estimate(directory, index, speed, source):
 
     target, size = measure(70, 1)
     score, baseline = measure(70)
+    fixed = (size, baseline, target - score)
     if target == score:
-        return size, baseline
+        return fixed, baseline
     # Stay on the nearest segment. Do not extrapolate on a flat curve.
-    direction = 2 if target > score else -2
-    for step in range(1, 5):
+    direction = 1 if target > score else -1
+    for step in range(1, 9):
         other, amount = measure(70 + direction * step)
         if min(score, other) <= target <= max(score, other):
             fraction = (target - score) / (other - score)
-            return size, baseline * (amount / baseline) ** fraction
+            return fixed, baseline * (amount / baseline) ** fraction
         score, baseline = other, amount
-    return None
+    return fixed, None
 
 
 def compare(directory, args):
@@ -52,20 +53,27 @@ def compare(directory, args):
     subprocess.run(["node", Path(__file__).with_name("compare.mjs"), directory,
                     args.baseline, str(len(sources)), "maps"], check=True)
     results = []
+    dominated = 0
     for i, source in enumerate(sources):
         for speed in (20, 35, 50):
-            pair = estimate(directory, i, speed, source)
-            if pair is None:
-                print(args.images[i], speed, "outside baseline interval")
+            (size, baseline, gain), match = estimate(directory, i, speed, source)
+            dominated += size >= baseline and gain <= 0 and (size > baseline or gain < 0)
+            print(args.images[i], f"s{speed}  q70 {size - baseline:+d} bytes  {gain:+.4f} dB",
+                  end="  ")
+            if match is None:
+                print("outside baseline interval")
                 continue
-            results.append(pair)
-            print(args.images[i], speed, f"{100 * (pair[0] / pair[1] - 1):+.3f}%")
+            results.append((size, match))
+            print(f"matched {100 * (size / match - 1):+.3f}%")
     if not results:
         raise ValueError("No matching PSNR intervals")
     candidate, reference = np.asarray(results).T
+    print("Worse at fixed q70 in bytes or PSNR, with no gain in the other", dominated)
     print("Matched", len(results), "of", 3 * len(sources))
     print("Total change (%)", 100 * (candidate.sum() / reference.sum() - 1))
-    print("Largest change (%)", 100 * (max(candidate / reference) - 1))
+    changes = 100 * (candidate / reference - 1)
+    print("95th percentile change (%)", np.percentile(changes, 95))
+    print("Largest change (%)", max(changes))
 
 
 if __name__ == "__main__":

@@ -4440,9 +4440,13 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     // before quantizing any strength or damping field.
     const auto screen = tuning::screen_filters(E.qidx, feedback_strength, best_mix.tuned_share);
     tuning::PhotoFilters sum{};
-    for (const auto &cell : content)
+    // Flat regions contribute less evidence for the frame-wide filter.
+    double weight = 0;
+    for (const auto &cell : content) {
+      weight += cell.filter_weight();
       sum.add(screen, tuning::photo_filters(E.qidx, cell.texture), cell);
-    const auto level = [](double value) { return int(value / superblocks + .5); };
+    }
+    const auto level = [weight](double value) { return int(value / weight + .5); };
     f.lf0 = f.lf1 = level(sum.loop);
     f.lf_uv = level(sum.chroma_loop);
     f.cdef_y_pri = level(sum.primary);

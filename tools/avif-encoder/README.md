@@ -4,7 +4,7 @@ The tuned lossy colour encoder uses the input planes directly. It has no provide
 
 - **Superblocks** sample two neighbouring differences per 8×8 cell. Each 64×64 region estimates texture, gentle colour changes, flat runs, grey shading and colour repetition. A 3×3 superblock neighbourhood stabilizes these weights. Mixed regions adjust the rate penalty locally. A smoothstep curve reduces the impact of isolated high-contrast samples. Squaring the sparse-palette weight discounts uncertain estimates while keeping the endpoints unchanged.
 - **Blocks** use those weights to vary palette, prediction, transform and split trials. Smooth regions get more 32×32 predictions at coarse quantization. A short coefficient scan can stop subdivision at 16×16. An 8×8 prediction can still use four 4×4 transforms. Deterministic spatial rounding converts fractional effort into discrete trials. The extra prediction work fades near lossless and at high speed.
-- **AV1 headers** signal intra edge filtering and transform selection at sequence and frame scope. Only these flags use a threshold on the mean prediction weight. Filter targets interpolate in AV1 qindex space, with less luma smoothing on strong gradients. The encoder averages the local targets before rounding deblocking levels, CDEF strengths and damping. It uses one CDEF preset to avoid per-block index bits. AV1 also permits multiple presets.
+- **AV1 headers** signal intra edge filtering and transform selection at sequence and frame scope. Only these flags use a threshold on the mean prediction weight. Filter targets interpolate in AV1 qindex space, with less luma smoothing on strong gradients. The encoder weights local filter targets by sampled pixel variation before rounding deblocking levels, CDEF strengths and damping. Nearly flat superblocks contribute less to this frame average. It uses one CDEF preset to avoid per-block index bits. AV1 also permits multiple presets.
 
 The public API, lossless coding and auxiliary alpha coding are unchanged. The fixed-settings fallback retains its original classifier.
 
@@ -32,7 +32,9 @@ As a blocking diagnostic, subtract the mean absolute luma jump on the two immedi
 
 ## Offline map checks
 
-The map benchmark uses 256×256 RGBA tiles at q70 with greyMono disabled, at s20, s35 and s50. It composites both images over white and matches the new RGB PSNR against the baseline using log-byte interpolation between consecutive qualities two points apart. It starts at q70 and searches up or down to q78 or q62. Check unmatched counts and raw size changes when interpreting results. Nearly flat PSNR curves can make interpolation unreliable.
+The map benchmark uses 256×256 RGBA tiles at q70 with greyMono disabled, at s20, s35 and s50. It composites both images over white and reports the observed q70 byte and RGB PSNR changes. To estimate bytes at matched PSNR it interpolates log bytes between consecutive baseline qualities, stepping one quality point at a time from q70 toward q78 or q62. It reports unmatched counts and the 95th percentile of matched changes. Nearly flat PSNR curves can make interpolation unreliable.
+
+The following historical results used quality steps of two.
 
 The first 24 tiles informed tuning. The next 22 exposed a problem with changing the palette thresholds, so they also count as development data. The final 22 were evaluated after freezing the policy and excluding a duplicate. The table shows summed AVIF bytes at matched PSNR and the largest individual increase. Both revisions use a0b1df0 as the reference.
 
@@ -55,3 +57,13 @@ For the held-out sample, the coordinates below use zoom/row/column. The provider
 Across all 68 tiles at the three speeds, all 204 decisions to store AVIF or retain the original matched the baseline. Stored bytes including the fallback changed by −0.29% for Kartverket and +0.10% for BAS. Calling-thread CPU changed by −0.52% for Kartverket and −0.22% for BAS across six alternating rounds on the development machine. Small timing differences vary between runs.
 
 The original 24-tile check also covered every integer speed from s20 through s50. All 744 storage decisions matched. Stored bytes changed by −0.22% for Kartverket and +0.03% for BAS. The largest fixed-q70 increases were +1.97% and +1.06% respectively.
+
+### Follow-up on individual regressions
+
+One-point sampling reduced the historical +1.14% matched-size estimate on BAS 7/60/61 at s35 to +0.34%. The observed file still grew 35 bytes and gained 0.10 dB. Report fixed-q points alongside interpolation, particularly for very small files where a change of prediction mode can make the baseline curve uneven.
+
+The follow-up tested 26 additional tiles across both providers. At q70 and the three sampled speeds, the most significant remaining loss was grayscale terrain on BAS 7/63/62. At s20 the revised encoder produced 7,190 bytes versus 6,990 bytes for the baseline, and RGB PSNR fell by 0.96 dB. The estimated matched-size increase was 5.45%. The baseline uses zero primary luma CDEF there. A sweep over all 64 luma CDEF settings on a prototype bitstream with the updated weights recovered only 0.21 dB while preserving byte count. Most of the distortion was already present before CDEF. Disabling intra-edge filtering or removing the relief weight from local search made this case worse. Increasing palette search based on richer colour sketches or a small luma range fixed some sparse palettes while hurting other tiles.
+
+The follow-up retains weighting by local variation. The updated Kodak benchmark measured −5.68% luma BD-rate and −7.68% RGB BD-rate, with 17.21% lower CPU than a0b1df0. On the additional 26 tiles, summed matched-PSNR AVIF bytes changed by +0.54% for BAS and −1.79% for Kartverket versus a0b1df0. The preceding revision measured +0.56% and −1.79%, respectively. At q70, all 78 encodes on the additional tiles had the same byte count as the preceding revision. CPU measurements against that revision ranged from +2.25% to −6.25% for BAS and from +2.80% to −0.10% for Kartverket over two alternating runs. A separate prototype reduced the number of cases dominated by the baseline but added about 2% calling-thread CPU across the expanded map set, so its neighbourhood rate adjustment was dropped.
+
+A direct comparison of reconstructed error after filtering would let the encoder choose CDEF strengths based on their actual effect. The remaining rate-distortion gap also calls for comparing shortlisted prediction and split decisions on locally mixed terrain. Both changes should be evaluated against the current single-pass CPU budget.

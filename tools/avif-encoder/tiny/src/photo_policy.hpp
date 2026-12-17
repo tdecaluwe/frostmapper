@@ -8,7 +8,10 @@
 namespace tuning {
 
 struct LocalContent {
-  float texture, natural, sparse, relief, pressure;
+  float texture, natural, sparse, relief, pressure, active;
+
+  // Every region has a small vote so fully flat frames can be averaged.
+  double filter_weight() const { return active + 1.0 / 64; }
 
   float prediction_share() const { return natural + (1 - natural) * relief; }
 };
@@ -24,17 +27,18 @@ struct PhotoFilters {
       const double base = line + cell.relief * (shaded - line);
       return base + cell.natural * (picture - base);
     };
-    loop += blend(screen.loop, .75 * screen.loop, photo.loop);
-    chroma_loop += blend(screen.chroma_loop, .75 * screen.chroma_loop, photo.chroma_loop);
+    const double weight = cell.filter_weight();
+    loop += weight * blend(screen.loop, .75 * screen.loop, photo.loop);
+    chroma_loop += weight * blend(screen.chroma_loop, .75 * screen.chroma_loop, photo.chroma_loop);
     // Keep the fine-quality reduction in whole strength units. Scaling
     // it by 1/12 would round it away on smooth shaded surfaces.
     const double shaded_primary = screen.primary > 12 ? screen.primary / 12
                                   : Ramp{0, 1, {11, 12}}(screen.primary);
-    primary += blend(screen.primary, shaded_primary, photo.primary);
-    chroma_primary += blend(screen.chroma_primary, 0, photo.chroma_primary);
-    secondary += blend(screen.secondary, screen.secondary / 3, photo.secondary);
-    chroma_secondary += blend(screen.chroma_secondary, 0, photo.chroma_secondary);
-    damping_minus_3 += cell.natural * photo.damping_minus_3;
+    primary += weight * blend(screen.primary, shaded_primary, photo.primary);
+    chroma_primary += weight * blend(screen.chroma_primary, 0, photo.chroma_primary);
+    secondary += weight * blend(screen.secondary, screen.secondary / 3, photo.secondary);
+    chroma_secondary += weight * blend(screen.chroma_secondary, 0, photo.chroma_secondary);
+    damping_minus_3 += weight * cell.natural * photo.damping_minus_3;
   }
 };
 
@@ -125,6 +129,7 @@ inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
     // but neither benefits from additional large-block searches.
     diffuse[i] = float(Ramp{0,1,{40,50}}(distinct) *
                        (Ramp{1,0,{1,3}}(activity) + Ramp{0,1,{.18,.34}}(strong / 4096.0)));
+    out[i].active = (64 - flat) / 64.f;
     soft_steps[i] = steps / 128.f;
     relief[i] = float(neutral / 256.0);
     out[i].pressure = float(Ramp{0,1,{.025,.10}}(strong/4096.0) * Ramp{1,0,{.13,.30}}(color)
