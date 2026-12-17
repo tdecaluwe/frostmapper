@@ -2,7 +2,7 @@
 
 The tuned lossy colour encoder uses the input planes directly. It has no provider hint or frame-wide map/photo classification. The policy lives in [photo_policy.hpp](tiny/src/photo_policy.hpp).
 
-- **Superblocks** sample two neighbouring differences per 8×8 cell. Each 64×64 region estimates texture, gentle colour changes, flat runs, grey shading and colour repetition. A 3×3 superblock neighbourhood stabilizes these weights. Mixed regions adjust the rate penalty locally.
+- **Superblocks** sample two neighbouring differences per 8×8 cell. Each 64×64 region estimates texture, gentle colour changes, flat runs, grey shading and colour repetition. A 3×3 superblock neighbourhood stabilizes these weights. Mixed regions adjust the rate penalty locally. A smoothstep curve reduces the impact of isolated high-contrast samples. Squaring the sparse-palette weight discounts uncertain estimates while keeping the endpoints unchanged.
 - **Blocks** use those weights to vary palette, prediction, transform and split trials. Smooth regions get more 32×32 predictions at coarse quantization. A short coefficient scan can stop subdivision at 16×16. An 8×8 prediction can still use four 4×4 transforms. Deterministic spatial rounding converts fractional effort into discrete trials. The extra prediction work fades near lossless and at high speed.
 - **AV1 headers** signal intra edge filtering and transform selection at sequence and frame scope. Only these flags use a threshold on the mean prediction weight. Filter targets interpolate in AV1 qindex space, with less luma smoothing on strong gradients. The encoder averages the local targets before rounding deblocking levels, CDEF strengths and damping. It uses one CDEF preset to avoid per-block index bits. AV1 also permits multiple presets.
 
@@ -19,30 +19,39 @@ g++ -std=c++20 -DTINY_CPP_TUNING -Itools/avif-encoder/tiny/src tests/avif-local.
 /tmp/avif-local
 node --test tests/avif-photo-node.mjs
 python tools/avif-encoder/compare.py baseline.wasm kodak/*.png --rounds 2
+python tools/avif-encoder/compare_maps.py baseline.wasm provider/*.png
 ```
 
 The benchmark takes one opaque 256×256 centre crop per image and uses speedTune 50/99 (s50) by default. It runs both WASM modules in one Node process, warms them up, alternates order and measures calling-thread CPU for encoding only. Each module encodes qualities 10 through 90 in steps of ten. PyAV decodes each result. The source luma uses the encoder's full-range BT.601 conversion. For each crop, integrate the difference in log AVIF bytes over the common PSNR interval using shape-preserving cubic interpolation. Average BD-rate percentages across crops. Negative values mean fewer bytes at matched PSNR. The benchmark reports the largest size change at the same quality separately.
 
 ## Observations against a0b1df0
 
-| Corpus | Luma BD-rate | RGB BD-rate |
-| --- | ---: | ---: |
-| 24 Kodak centre crops | −5.68% | −7.69% |
-| 16 crops outside the initial parameter sweep | −5.57% | −7.39% |
-
-The initial sweep used images 1, 4, 7, 10, 13, 16, 19 and 22. The 16 other crops were also checked during integration. Calling-thread CPU fell 18.56% in two rounds. All 216 same-quality encodes were smaller. Savings concentrate at coarse quantization. At quality 70 the mean matched-luma saving was about 2% using local log-size interpolation against the baseline sampled every five quality points.
+Across 24 Kodak crops, mean BD-rate changed by −5.68% for luma and −7.68% for RGB. Calling-thread CPU changed by −16.16% in two rounds. All 216 same-quality encodes were smaller. These photos were used during development. The BD-rate is an average over the quality range. Savings concentrate at coarse quantization. At q70 the mean matched-luma estimate was about 2% smaller, using log bytes interpolated against baseline qualities five points apart.
 
 As a blocking diagnostic, subtract the mean absolute luma jump on the two immediately adjacent lines from the mean jump on 8px grid lines, average over both axes and subtract the source's value. Mean excess contrast at quality 10 fell from 4.98 to 0.75 luma levels. At quality 70 it moved from 0.18 to 0.24. This diagnostic can include real texture and does not measure overall visual quality.
 
 ## Offline map checks
 
-For each provider, compare 12 decoded 256×256 RGBA tiles at quality 70 with greyMono disabled and every integer speed from s20 through s50. Stored bytes include original files when the AVIF fails the half-size rule. CPU uses 12 warmed alternating rounds at s20, s35 and s50. Small timing differences vary between runs.
+The map benchmark uses 256×256 RGBA tiles at q70 with greyMono disabled, at s20, s35 and s50. It composites both images over white and matches the new RGB PSNR against the baseline using log-byte interpolation between consecutive qualities two points apart. It starts at q70 and searches up or down to q78 or q62. Check unmatched counts and raw size changes when interpreting results. Nearly flat PSNR curves can make interpolation unreliable.
 
-| Provider | Stored bytes | CPU | Byte-identical AVIFs | Largest AVIF increase |
-| --- | ---: | ---: | ---: | ---: |
-| Kartverket Topo, z8 and z11 | −0.275% | −0.38% | 118/372 | +1.91% |
-| BAS Antarctic basemap, z3–11 | +0.041% | −1.19% | 249/372 | +1.06% |
+The first 24 tiles informed tuning. The next 22 exposed a problem with changing the palette thresholds, so they also count as development data. The final 22 were evaluated after freezing the policy and excluding a duplicate. The table shows summed AVIF bytes at matched PSNR and the largest individual increase. Both revisions use a0b1df0 as the reference.
 
-All 744 storage decisions matched. Six AVIFs grew over 1%, all with higher RGB PSNR. The largest increase was 613 bytes at s42 on Kartverket z11 row 590 column 1054, with a gain of 0.11 dB. Some other encodes lost quality, including a 0.14 dB drop on BAS. These fixed-quality comparisons cover the sampled inputs and runtime only.
+| Sample | Tiles | e64d150 total | Revised total | e64d150 worst | Revised worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial Kartverket | 12 | −1.19% | −1.17% | +0.89% | +0.47% |
+| Initial BAS | 12 | +0.06% | +0.002% | +1.38% | +0.71% |
+| Additional Kartverket | 12 | +0.12% | +0.10% | +0.63% | +0.68% |
+| Additional BAS | 10 | −0.55% | −0.55% | +0.71% | +0.71% |
+| Held-out Kartverket | 11 | +0.01% | −0.04% | +0.58% | +0.30% |
+| Held-out BAS | 11 | −0.11% | −0.10% | +1.38% | +1.14% |
 
-For a local matched-quality estimate, composite the source and decoded tiles over white and match the new q70 RGB PSNR against the baseline at two-quality-point intervals around q70. Interpolate log bytes within the nearest bracketing pair. Across s20, s35 and s50, summed AVIF bytes changed by −1.19% for Kartverket and +0.06% for BAS. The largest estimated increases were +0.89% and +1.38% respectively. This estimate excludes the storage fallback and can be sensitive to nearly flat PSNR curves.
+On the held-out BAS tile with the largest increase, q70 grew from 1,046 to 1,081 bytes (+3.35%) and RGB PSNR rose 0.10 dB. The matched-quality estimate for that tile is +1.14%. Some individual results still regress.
+
+For the held-out sample, the coordinates below use zoom/row/column. The providers can update their imagery.
+
+- Kartverket Topo Web Mercator — 8/75/134, 11/603/1078, 8/75/136, 11/604/1088, 11/580/1064, 8/62/138, 11/500/1105, 8/69/133, 11/557/1067, 8/75/131, 11/601/1053.
+- BAS Antarctic basemap — 4/7/8, 5/13/16, 6/33/32, 7/67/65, 8/127/129, 8/118/122, 9/243/249, 10/487/491, 11/977/983, 7/60/61, 6/30/34.
+
+Across all 68 tiles at the three speeds, all 204 decisions to store AVIF or retain the original matched the baseline. Stored bytes including the fallback changed by −0.29% for Kartverket and +0.10% for BAS. Calling-thread CPU changed by −0.52% for Kartverket and −0.22% for BAS across six alternating rounds on the development machine. Small timing differences vary between runs.
+
+The original 24-tile check also covered every integer speed from s20 through s50. All 744 storage decisions matched. Stored bytes changed by −0.22% for Kartverket and +0.03% for BAS. The largest fixed-q70 increases were +1.97% and +1.06% respectively.

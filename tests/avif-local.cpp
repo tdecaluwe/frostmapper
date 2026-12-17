@@ -41,6 +41,36 @@ int main() {
     assert(cells[i].pressure == before[i].pressure);
     assert(cells[i].sparse == before[i].sparse);
   }
+  // A larger palette should gradually reduce the shortcut weight.
+  for (auto &plane : src)
+    for (auto &row : plane)
+      for (auto &sample : row) sample = 128;
+  float last = 1;
+  bool partial = false;
+  for (int colours = 2; colours <= 48; ++colours) {
+    for (int y = 0; y < 256; ++y)
+      for (int x = 0; x < 256; ++x)
+        src[0][y][x] = 4 * ((x / 8 + 8 * (y / 8)) % colours);
+    measure_content(src, cells);
+    const float weight = cells[5].sparse;
+    assert(weight <= last && weight >= 0);
+    if (colours <= 8) assert(weight == 1);
+    partial |= weight > 0 && weight < 1;
+    last = weight;
+  }
+  assert(partial && last == 0);
+
+  // The relief curve retains fractional strength up to syntax rounding.
+  const auto relief_primary = [](double strength) {
+    PhotoFilters screen{}, result{};
+    screen.primary = strength;
+    result.add(screen, {}, {0, 0, 0, 1, 0});
+    return result.primary;
+  };
+  assert(relief_primary(10) == 0);
+  assert(relief_primary(11.5) == .5);
+  assert(relief_primary(12) == 1);
+  assert(relief_primary(15) == 1.25);
   assert(photo_search(152, .5, .5, .375).share == .375);
   assert(photo_filters(152, 0).loop == 18);
   for (int q = 0; q <= 255; ++q) {

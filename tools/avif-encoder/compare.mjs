@@ -13,6 +13,19 @@ function cpu(){
   const {user,system}=process.threadCpuUsage()
   return user+system
 }
+if(speed==='maps'){
+  for(const [i,tile] of tiles.entries()){
+    for(const step of [20,35,50]){
+      for(const [id,codec] of codecs.entries()){
+        for(const quality of id?[70]:[62,64,66,68,70,72,74,76,78]){
+          const bytes=await codec.encodeTile(tile,{quality,greyMono:false,speedTune:(100-step)/99})
+          writeFileSync(join(directory,[i,step,quality,id,'avif'].join('.')),bytes)
+        }
+      }
+    }
+  }
+  process.exit(0)
+}
 for(let i=0;i<20;i++)for(const codec of codecs)
   await codec.encodeTile(tiles[i%tiles.length],{quality:50,speedTune:Number(speed)})
 for(let run=0;run<Number(rounds);run++){

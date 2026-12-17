@@ -26,7 +26,11 @@ struct PhotoFilters {
     };
     loop += blend(screen.loop, .75 * screen.loop, photo.loop);
     chroma_loop += blend(screen.chroma_loop, .75 * screen.chroma_loop, photo.chroma_loop);
-    primary += blend(screen.primary, screen.primary / 12, photo.primary);
+    // Keep the fine-quality reduction in whole strength units. Scaling
+    // it by 1/12 would round it away on smooth shaded surfaces.
+    const double shaded_primary = screen.primary > 12 ? screen.primary / 12
+                                  : Ramp{0, 1, {11, 12}}(screen.primary);
+    primary += blend(screen.primary, shaded_primary, photo.primary);
     chroma_primary += blend(screen.chroma_primary, 0, photo.chroma_primary);
     secondary += blend(screen.secondary, screen.secondary / 3, photo.secondary);
     chroma_secondary += blend(screen.chroma_secondary, 0, photo.chroma_secondary);
@@ -144,11 +148,17 @@ inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
       ++count;
     }
     for (auto mask : bins) count_colors += __builtin_popcountll(mask);
-    out[i].sparse = float(Ramp{1,0,{12,30}}(count_colors));
+    // A small colour sample can miss detail. Apply the full shortcut to
+    // very sparse palettes, but discount ambiguous evidence quadratically.
+    const float sparse = float(Ramp{1, 0, {12, 30}}(count_colors));
+    out[i].sparse = sparse * sparse;
     out[i].relief = float(Ramp{0,1,{.86,.93}}(shade/count) * Ramp{0,1,{.01,.07}}(slopes/count));
     diffuse[i] *= float(Ramp{0,1,{128,156}}(count_colors));
     out[i].relief += (1 - out[i].relief) * diffuse[i];
     out[i].pressure *= float(Ramp{0,1,{128,176}}(count_colors)) * (1 - diffuse[i]);
+    // Smoothstep suppresses weak evidence of dense high-contrast detail
+    // while preserving the full rate penalty in consistently busy regions.
+    out[i].pressure *= out[i].pressure * (3 - 2 * out[i].pressure);
     const double local = sum/count;
     out[i].natural = float(Ramp{0,1,{.28,.45}}(.3 * score[i] + .7 * local) * Ramp{0,1,{96,144}}(count_colors));
     // Limit expensive palette trials and residual bits at transitions

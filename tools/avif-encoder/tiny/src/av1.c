@@ -1484,7 +1484,9 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
 // ---------------------------------------------------------------- encoder side
 // Distinct (Y) or (U,V) values of the block with pixel counts; nu = 0 when too many to be worth a palette.
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
-static int16_t ptab[65536];
+// Index plus one leaves zero as the empty slot. Put luma in the low
+// byte so an entire luma lookup fits in 256 contiguous bytes.
+static uint8_t ptab[65536];
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
 #ifdef TINY_CPP_TUNING
@@ -1548,17 +1550,16 @@ static int pal_prep(int uv, int x, int y, int n) {
   }
 #endif
   WK(pal_prep_px, n * n);
-  static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
   int nu = 0, ok = 1;
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
-    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, key = a << 8 | b, t = ptab[key];
+    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, key = b << 8 | a, t = ptab[key] - 1;
     if (t < 0) {
       if (nu == 128) { ok = 0; break; }
-      t = ptab[key] = (int16_t)nu; pu[nu][0] = a; pu[nu][1] = b; pcnt[nu] = 0; nu++;
+      t = nu; ptab[key] = (uint8_t)(nu + 1); pu[nu][0] = a; pu[nu][1] = b; pcnt[nu] = 0; nu++;
     }
     pcnt[t]++; pidx[r * n + c] = (uint8_t)t;
   }
-  for (int i = 0; i < nu; i++) ptab[pu[i][0] << 8 | pu[i][1]] = -1;
+  for (int i = 0; i < nu; i++) ptab[pu[i][1] << 8 | pu[i][0]] = 0;
   pnu = ok ? nu : 0; pnu_cur = pnu;
   ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
   return pnu;
