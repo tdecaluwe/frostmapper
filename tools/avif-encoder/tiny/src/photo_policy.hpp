@@ -86,20 +86,22 @@ inline PhotoFilters photo_filters(int q, double texture) {
 // Sample two neighbouring differences per 8x8 cell. The 256-bin colour
 // sketch estimates repetition without building a full image histogram.
 template <class Planes, unsigned Count>
-inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
+[[gnu::noinline]] inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
   constexpr unsigned columns = sizeof(src[0][0]) / 64;
   static_assert(Count == columns * (sizeof(src[0]) / sizeof(src[0][0]) / 64));
-  float score[Count], relief[Count], soft_steps[Count], diffuse[Count];
+  float score[Count], relief[Count], soft_steps[Count], diffuse[Count], chroma_energy[Count];
   uint64_t occupied[Count][4]{};
   for (unsigned i = 0; i < Count; ++i) {
     const int x = (i % columns) * 64, y = (i / columns) * 64;
     unsigned distinct = 0, steps = 0, strong = 0;
     unsigned gradient = 0, soft = 0, flat = 0, neutral = 0, gray = 0;
+    unsigned chroma_sq_sum = 0;
     for (int r = y + 3; r < y + 64; r += 8) for (int c = x + 3; c < x + 64; c += 8) {
       const int l = src[0][r][c], u = src[1][r][c], v = src[2][r][c];
       const unsigned h = (l * 0x9E3779B1u ^ u * 0x85EBCA6Bu ^ v * 0xC2B2AE35u) >> 22;
       occupied[i][(h >> 6) & 3] |= uint64_t(1) << (h & 63);
       int chroma = abs(u-128) + abs(v-128);
+      chroma_sq_sum += chroma * chroma;
       neutral += chroma < 4 ? 4-chroma : 0;
       int variation = 0;
       for (int k = 0; k < 2; ++k) {
@@ -131,6 +133,7 @@ inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
                        (Ramp{1,0,{1,3}}(activity) + Ramp{0,1,{.18,.34}}(strong / 4096.0)));
     out[i].active = (64 - flat) / 64.f;
     soft_steps[i] = steps / 128.f;
+    chroma_energy[i] = chroma_sq_sum / 64.f;
     relief[i] = float(neutral / 256.0);
     out[i].pressure = float(Ramp{0,1,{.025,.10}}(strong/4096.0) * Ramp{1,0,{.13,.30}}(color)
                              * Ramp{0,1,{30,48}}(distinct));
@@ -140,13 +143,14 @@ inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
     // change cannot switch the other end of the image to another policy.
     double sum = 0, count_colors = 0, shade = 0;
     uint64_t bins[4]{};
-    double slopes = 0, contrast = 0;
+    double slopes = 0, contrast = 0, chroma_sq_sum = 0;
     int count = 0;
     for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
       const unsigned x = i % columns + dx, y = i / columns + dy;
       if (x >= columns || y >= Count / columns) continue;
       sum += score[y * columns + x];
       for (int j = 0; j < 4; ++j) bins[j] |= occupied[y*columns+x][j];
+      chroma_sq_sum += chroma_energy[y * columns + x];
       shade += relief[y*columns+x];
       slopes += soft_steps[y*columns+x];
       contrast += __builtin_fabsf(score[i] - score[y*columns+x]);
@@ -157,7 +161,15 @@ inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
     // very sparse palettes, but discount ambiguous evidence quadratically.
     const float sparse = float(Ramp{1, 0, {12, 30}}(count_colors));
     out[i].sparse = sparse * sparse;
-    out[i].relief = float(Ramp{0,1,{.86,.93}}(shade/count) * Ramp{0,1,{.01,.07}}(slopes/count));
+    const double neutral_weight = Ramp{0,1,{.86,.93}}(shade/count);
+    const double soft = slopes / count;
+    // A few coloured edges can coexist with continuous shading. A
+    // mean square of 16 to 25 corresponds to RMS chroma of 4 to 5.
+    // Fade their relief contribution as colour excursions get stronger.
+    const double chroma_weight = Ramp{1, 0, {16, 25}}(chroma_sq_sum / count);
+    const double shading = Ramp{0, 1, {.07, .16}}(soft) * chroma_weight;
+    out[i].relief = float(neutral_weight * Ramp{0,1,{.01,.07}}(soft) +
+                          (1 - neutral_weight) * shading);
     diffuse[i] *= float(Ramp{0,1,{128,156}}(count_colors));
     out[i].relief += (1 - out[i].relief) * diffuse[i];
     out[i].pressure *= float(Ramp{0,1,{128,176}}(count_colors)) * (1 - diffuse[i]);

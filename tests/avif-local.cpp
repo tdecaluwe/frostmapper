@@ -61,6 +61,26 @@ int main() {
   }
   assert(partial && last == 0);
 
+  // Sparse chroma excursions leave continuous shading intact until the
+  // neighbourhood's chroma energy points to coloured line work.
+  for (int y = 0; y < 256; ++y)
+    for (int x = 0; x < 256; ++x) {
+      src[0][y][x] = 100 + (x + y) % 48;
+      src[2][y][x] = 128;
+    }
+  float previous_relief = 1;
+  for (unsigned chroma = 8; chroma <= 18; ++chroma) {
+    for (int y = 0; y < 256; ++y)
+      for (int x = 0; x < 256; ++x)
+        src[1][y][x] = (x % 64 < 8) ? 128 + chroma : 128;
+    measure_content(src, cells);
+    const float weight = cells[5].relief;
+    if (chroma == 8) assert(weight > .99f);
+    assert(weight <= previous_relief);
+    previous_relief = weight;
+  }
+  assert(previous_relief < .3f);
+
   // The relief curve retains fractional strength up to syntax rounding.
   const auto relief_primary = [](double strength) {
     PhotoFilters screen{}, result{};
