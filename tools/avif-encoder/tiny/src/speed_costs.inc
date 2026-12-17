@@ -41,3 +41,21 @@ inline constexpr AxisWork<3> chroma_palette_work{
 inline constexpr AxisWork<3> luma_transform_work{
     {{2'149'000, 3'887'000, 8'444'000}}, {{120'000, 183'000, 503'000}}};
 inline constexpr AxisWork<2> lossless_work{{{40'000, 46'000}}, {{89'000, 170'000}}};
+
+
+// Spend only part of the measured photo CPU saving, with a work
+// estimate in the same units as the existing feedback deadline.
+inline constexpr double photo_reinvestment = 0.018;
+inline constexpr double photo_split_trial_work = operation_work(24 * 256, 4 * 256, tile_work_mix);
+constexpr double photo_chroma_refinement_work(unsigned pixels) {
+  return operation_work(16 * pixels, 0, tile_work_mix);
+}
+
+// Translate the marginal curve's normalized price into estimated bits
+// per modeled work unit. Keep a floor when the stock ladders saturate.
+constexpr double photo_marginal_price(double price, double speed) {
+  // The stock ladders saturate before the slow end of the public
+  // range. Additional work can buy smaller returns past s50.
+  const double floor = Ramp{1.5, 4, {0, 50.0 / 99}}(speed);
+  return (floor + 0.8 * price) / 1000;
+}

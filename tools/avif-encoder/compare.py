@@ -39,6 +39,17 @@ def bd_rate(scores, sizes):
     return 100 * np.expm1((areas[1] - areas[0]) / (high - low))
 
 
+def bd_psnr(scores, sizes):
+    # Compare PSNR at matched bytes over the common log-size interval.
+    x = np.log(sizes)
+    low, high = max(x[:, 0]), min(x[:, -1])
+    if high <= low or np.any(np.diff(x) <= 0):
+        return np.nan
+    areas = [PchipInterpolator(rate, score).integrate(low, high)
+             for rate, score in zip(x, scores)]
+    return (areas[1] - areas[0]) / (high - low)
+
+
 def compare(args, directory):
     sources = []
     for i, path in enumerate(args.images):
@@ -62,7 +73,7 @@ def compare(args, directory):
         quality, codec, micros = map(int, line.split())
         time[codec] += micros
 
-    rates, changes = [], []
+    rates, gains, changes = [], [], []
     for i, source in enumerate(sources):
         scores = np.empty((2, 2, 9))
         sizes = np.empty((2, 9))
@@ -73,9 +84,15 @@ def compare(args, directory):
                 for m, decoded in enumerate(decode(path)):
                     scores[m, codec, j] = psnr(source[m], decoded)
         rates.append([bd_rate(metric, sizes) for metric in scores])
+        gains.append([bd_psnr(metric, sizes) for metric in scores])
         changes.append(100 * (sizes[1] / sizes[0] - 1))
         print(f"{args.images[i]}  Y {rates[-1][0]:+.2f}%  RGB {rates[-1][1]:+.2f}%")
     print("Mean BD-rate [Y RGB] (%)", np.mean(rates, axis=0).round(3))
+    gains = np.asarray(gains)
+    valid = np.isfinite(gains)
+    count = valid.sum(axis=0)
+    mean = np.divide(np.nansum(gains, axis=0), count, out=np.full(2, np.nan), where=count > 0)
+    print("Mean BD-PSNR [Y RGB] (dB)", mean.round(4), "matched crops", count, "of", len(gains))
     print("Largest same-quality size change (%)", round(np.max(changes), 3))
     print("Thread CPU change (%)", round(100 * (time[1] / time[0] - 1), 2))
 

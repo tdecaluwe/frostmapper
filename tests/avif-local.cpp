@@ -1,9 +1,28 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #include <cassert>
 #include "photo_policy.hpp"
+#include "speed_policy.hpp"
+#include "work_feedback.hpp"
 
 int main() {
   using namespace tuning;
+  assert(photo_marginal_price(0, .35) < photo_marginal_price(0, 50.0 / 99));
+  assert(photo_marginal_price(2, .55) > photo_marginal_price(0, .55));
+  PhotoTrialBudget budget;
+  budget.next_superblock(100, .5, .01);
+  assert(!budget.offer(60, 2));   // Too expensive for the issued work.
+  assert(!budget.offer(40, .1));  // Poor return even when affordable.
+  assert(budget.offer(40, 2));
+  budget.spend(75);               // Measured work can exceed the estimate.
+  budget.next_superblock(100, .25, .01);
+  assert(!budget.available(1));
+  budget.next_superblock(100, 1, .01);
+  assert(budget.offer(50, 1));
+  budget.next_superblock(100, 0, .01);
+  assert(!budget.offer(50, 1));   // No optional trials on an inactive block.
+  for (int i = 0; i < 5; ++i) budget.next_superblock(100, 1, .01);
+  assert(budget.available(200) && !budget.available(201));
+
   static uint8_t src[3][256][256];
   LocalContent cells[16], before[16];
   // Mix flat colour and gentle variations in increasing proportions.

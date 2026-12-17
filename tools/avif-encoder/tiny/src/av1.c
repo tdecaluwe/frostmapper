@@ -278,6 +278,7 @@ typedef struct {
   float chroma_rate_increase;
   bool block_work_limited;
   tuning::PhotoSearch photo;
+  tuning::PhotoTrialBudget photo_budget;
   float natural, sparse, palette_skip;
 #endif
 #endif
@@ -2952,8 +2953,8 @@ static float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
       // Keep both chroma directions and the winning luma mode. A coarser
       // angle scan leaves more of the shared budget for other searches.
-      const bool coarse_angles =
-          sample_share(E.photo.share, x, y, lvl + 19) ||
+      const bool photo_coarse = sample_share(E.photo.share, x, y, lvl + 19);
+      const bool coarse_angles = photo_coarse ||
           (!E.block_work_limited && E.chroma_angle_share > 0 && dith(E.chroma_angle_share, x, y, lvl)) ||
           (E.reserve_candidates && !candidate_affordable(tuning::operation_work(32.0 * n * n, 0, tuning::tile_work_mix)));
       const int angle_step = coarse_angles ? 3 : 1;
@@ -2976,6 +2977,29 @@ static float eval_leaf(int x, int y, int lvl) {
           if (s2 < bs) { bs = s2; bm = m; ba = a; }
         }
       }
+#ifdef TINY_CPP_FEEDBACK
+      if (coarse_angles && (bm == V_PRED || bm == H_PRED) && abs(ba) == 3 &&
+          E.photo_budget.active && !E.block_work_limited && E.lambda > 0) {
+        const double work = tuning::photo_chroma_refinement_work(n * n);
+        const double bits = (bs_dc - bs) * 0.05 / E.lambda;
+        if (E.photo_budget.offer(work, bits) && candidate_affordable(work)) {
+          const double start = measured_work(tuning::tile_work_mix);
+          // The coarse winner is at an endpoint. Check the two omitted
+          // interior offsets nearest it, then use the normal RD trial.
+          const int endpoint = ba;
+          for (int step = 1; step <= 2; ++step) {
+            const int a = endpoint > 0 ? endpoint - step : endpoint + step;
+            long score = 0;
+            for (int p = 1; p < 3 && score < bs; ++p) {
+              predict_e(&edc[p - 1], n, bm, a, pred);
+              score += prediction_sse(p, x, y, n, pred);
+            }
+            if (score < bs) { bs = score; ba = a; }
+          }
+          E.photo_budget.spend(measured_work(tuning::tile_work_mix) - start);
+        }
+      }
+#endif
       if (bm >= 0) {
         float J = 0;
         g_ftx = uv_txtype(bm, lg);
@@ -3555,10 +3579,32 @@ static float decide_block(int x, int y, int lvl) {
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_CPP_FEEDBACK
   // An 8px prediction can still select four 4px luma transforms.
+  double photo_split_start = -1;
   if (photo_parent && (lvl == 1 || E.bl[lvl][idx].eob[0] <= dith(E.photo.stop_eob, x, y, lvl))) {
-    E.split[lvl][idx] = 0;
-    set_lvl(x, y, n, lvl);
-    return jn;
+    constexpr double split_work = tuning::photo_split_trial_work;
+    if (lvl == 2 && !E.block_work_limited && E.lambda > 0 &&
+        E.settings != E.cheap_budget_floor && E.photo_budget.available(split_work) &&
+        candidate_affordable(split_work)) {
+      // The variation between quadrant means estimates how much luma
+      // distortion separate child predictors could remove.
+      int sum = 0, squares = 0;
+      for (int dy = 0; dy < 16; dy += 8) for (int dx = 0; dx < 16; dx += 8) {
+        int error = 0;
+        for (int r = dy + 2; r < dy + 8; r += 4) for (int c = dx + 2; c < dx + 8; c += 4)
+          error += E.src[0][y + r][x + c] - E.rec[0][y + r][x + c];
+        sum += error;
+        squares += error * error;
+      }
+      WK(sad_px, 16);
+      const double bits = (4 * squares - sum * sum) / E.lambda;
+      if (E.photo_budget.offer(split_work, bits))
+        photo_split_start = measured_work(tuning::tile_work_mix);
+    }
+    if (photo_split_start < 0) {
+      E.split[lvl][idx] = 0;
+      set_lvl(x, y, n, lvl);
+      return jn;
+    }
   }
   if (minimum_eight && lvl == 1 && try_none) {
     const blk_t &parent = E.bl[lvl][idx];
@@ -3599,6 +3645,9 @@ static float decide_block(int x, int y, int lvl) {
     }
   }
 #endif
+#ifdef TINY_CPP_FEEDBACK
+  if (photo_split_start < 0)
+#endif
   if (lvl <= (E.lossless ? 0 : E.settings->ml)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
 #ifdef TINY_CPP_FEEDBACK
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
@@ -3614,7 +3663,7 @@ static float decide_block(int x, int y, int lvl) {
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
 #ifdef TINY_CPP_FEEDBACK
-  if (!floor_split_bought)
+  if (!floor_split_bought && photo_split_start < 0)
 #endif
   if (!E.lossless && try_none) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
@@ -3651,7 +3700,7 @@ static float decide_block(int x, int y, int lvl) {
   const int block_local_stop = E.settings->sm == 2;
   const int photo_stop = !block_local_stop && local_trial(PH(ph_part), x, y, lvl, 43);
 #ifdef TINY_CPP_FEEDBACK
-  if (!floor_split_bought)
+  if (!floor_split_bought && photo_split_start < 0)
 #endif
   if (!E.lossless && try_none && lvl == (photo_stop ? 1 : 2) &&
       (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
@@ -3681,7 +3730,7 @@ static float decide_block(int x, int y, int lvl) {
     ) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
 #ifdef TINY_CPP_FEEDBACK
-  if (!floor_split_bought)
+  if (!floor_split_bought && photo_split_start < 0)
 #endif
   if (!E.lossless && !photo_stop && try_none && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
@@ -3744,6 +3793,8 @@ static float decide_block(int x, int y, int lvl) {
 #endif
 #ifdef TINY_CPP_FEEDBACK
   const auto saved_transform_search = E.child_transform_search;
+  const bool photo_budget_active = E.photo_budget.active;
+  if (photo_split_start >= 0) E.photo_budget.active = false;
   if (child_search != ChildTransformSearch::Normal) E.child_transform_search = child_search;
 #endif
   for (int i = 0; i < 4; i++) {
@@ -3756,6 +3807,9 @@ static float decide_block(int x, int y, int lvl) {
   }
 #ifdef TINY_CPP_FEEDBACK
   E.child_transform_search = saved_transform_search;
+  E.photo_budget.active = photo_budget_active;
+  if (photo_split_start >= 0)
+    E.photo_budget.spend(measured_work(tuning::tile_work_mix) - photo_split_start);
 #endif
 #ifdef TINY_DEV
   if (E.settings->slog && try_none) {   // split-decision features vs outcome (dev only)
@@ -3880,7 +3934,7 @@ static float decide(int x, int y, int lvl) {
 // shipped modules, and the bitstream does not depend on it. Field names in order: tiny_stats_names() (comma-separated).
 #ifdef TINY_STATS
 #ifdef TINY_CPP_TUNING
-#define TS_QUOTA X(luma_quota_spent) X(luma_quota_trials)
+#define TS_QUOTA X(luma_quota_spent) X(luma_quota_trials) X(photo_trial_work) X(photo_trials)
 #else
 #define TS_QUOTA
 #endif
@@ -4052,6 +4106,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
   E.photo = {};
+  E.photo_budget = {};
   E.natural = -1; E.sparse = 0;
   E.budget_floor = nullptr;
   E.cheap_budget_floor = nullptr;
@@ -4313,6 +4368,15 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   }
   tuning::WorkFeedback feedback(superblocks, requested_speed);
   const auto color_budget = tuning::fast_color_budget(alpha_work, E.lossy_cutback, lossy_price);
+  // The stock search saturates at high effort. Cap the work transfer
+  // near that end so credit cannot grow without corresponding savings.
+  const double photo_trial_credit = speed && local_content
+      ? tuning::photo_reinvestment * color_budget.reference_work / superblocks *
+          tuning::work_multiplier(feedback_speed > .45 ? feedback_speed : .45)
+      : 0;
+  const double photo_trial_price = photo_trial_credit > 0
+      ? tuning::photo_marginal_price(tuning::lossy_search.at(feedback_speed).price, feedback_speed)
+      : 0;
   E.palette_search_share = color_budget.palette_search_share;
   E.split_work_price = color_budget.split_work_price;
   tuning::TileWorkFeedback tile_feedback(superblocks, budget_speed, color_budget.reference_work);
@@ -4562,6 +4626,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       available_budget = 1 + (change < minimum ? minimum : change > maximum ? maximum : change);
     }
 #endif
+    const double photo_confidence = local_content
+        ? tuning::Ramp{0, 1, {.50, .85}}(content[index].natural) : 0;
+    const double fast_photo = E.budget_floor ? photo_confidence *
+        feedback_strength : 0;
     double start_work = 0;
     if (use_feedback) {
       local_choices.count = 0;
@@ -4575,8 +4643,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       }
       if (feedback_strength < 1)
         local_speed = requested_speed + feedback_strength * (local_speed - requested_speed);
+      // Transfer some stock search work into local photo refinements.
+      // The requested deadline continues to price both kinds of work.
       local_choices.prepare(local_base, tuning::search_allocation(
-          false, local_speed + (best_mix.stock_speed - requested_speed)));
+          false, local_speed + (best_mix.stock_speed - requested_speed) + (.008 - .002 * E.lossy_cutback) * fast_photo));
       const double extra_coefficient_search = coefficient_search * (1 - transform_setup_share);
       if (extra_coefficient_search > 0) {
         for (unsigned i = 0; i <= local_choices.count; ++i) {
@@ -4671,11 +4741,14 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       // Charge more for residual bits where the photo search can use
       // larger predictions. Square the share to soften the adjustment on
       // mixed content and as the extra search fades at faster speeds.
-      const float photo_rate = .40f * E.photo.share * E.photo.share;
+      const float photo_rate = .40f * E.photo.share * E.photo.share + float((.20 - .15 * E.lossy_cutback) * fast_photo);
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * (1 + .55f * cell.pressure + photo_rate);
       E.sparse = cell.sparse;
       E.palette_skip = E.natural + (1 - E.natural) * .65f * cell.pressure;
+      const double trial_share = photo_confidence * E.photo.share + (1 - E.photo.share) * fast_photo;
+      if (trial_share > 0 || E.photo_budget.active)
+        E.photo_budget.next_superblock(photo_trial_credit, trial_share, photo_trial_price);
     }
 #endif
     if (E.settings->rq > 0) eob_tab_init();
@@ -4711,6 +4784,8 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
 #ifdef TINY_CPP_TUNING
   tiny_st[alpha][TS_luma_quota_spent] = E.luma_quota.spent;
   tiny_st[alpha][TS_luma_quota_trials] = E.luma_quota.trials;
+  tiny_st[alpha][TS_photo_trial_work] = int(E.photo_budget.spent);
+  tiny_st[alpha][TS_photo_trials] = E.photo_budget.trials;
 #endif
 #endif
 #ifdef TINY_CPP_FEEDBACK

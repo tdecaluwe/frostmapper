@@ -82,5 +82,39 @@ public:
   constexpr void observe(double work) { spent += work; }
 };
 
+// Permit a limited transfer from cheaper photo search to selective
+// trials. Balance carries between superblocks. Charge the real work
+// after each trial, even when it loses. An underestimated trial can
+// run the balance negative and suspend further purchases.
+struct PhotoTrialBudget {
+  double balance = 0, price = 0;
+  bool active = false;
+#ifdef TINY_STATS
+  unsigned trials = 0;
+  double spent = 0;
+#endif
+
+  constexpr void next_superblock(double credit, double share, double marginal_price) {
+    balance += credit * share;
+    if (balance > 2 * credit) balance = 2 * credit;
+    price = marginal_price;
+    active = share > 0;
+  }
+
+  constexpr bool available(double work) const { return active && balance >= work; }
+
+  constexpr bool offer(double work, double bits) const {
+    return available(work) && bits > price * work;
+  }
+
+  constexpr void spend(double work) {
+    balance -= work;
+#ifdef TINY_STATS
+    ++trials;
+    spent += work;
+#endif
+  }
+};
+
 } // namespace tuning
 #endif

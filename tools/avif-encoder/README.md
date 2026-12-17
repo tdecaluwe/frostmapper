@@ -83,3 +83,28 @@ At photographic superblocks, the encoder raises the price of residual bits in pr
 At speedTune 50/99 the 24 Kodak crops measured an additional 0.51% luma and 0.28% RGB BD-rate saving against a6dc63e, with 7.66% lower calling-thread CPU over three alternating rounds. Twelve additional JPEG photographs from Lorem Picsum measured 0.29% luma and 0.18% RGB BD-rate savings, with 8.78% lower CPU. Against a0b1df0, the revised Kodak run measured −6.20% luma BD-rate, −8.10% RGB BD-rate and −24.16% CPU. The JPEG validation images use the 480×400 renditions of image IDs 18, 25, 28, 29, 39, 42, 58, 64, 76, 82, 96 and 119. Some individual images still show slightly worse matched-PSNR results.
 
 At q70, 343 of 345 encodes from the 115 collected map tiles were byte-identical across s20, s35 and s50. All storage decisions matched a6dc63e. At s50 one Kartverket tile grew by 46 bytes and gained 0.008 dB RGB PSNR. One BAS tile shrank by 11 bytes and lost 0.016 dB. The previously documented coastline regression remains. Map CPU measurements against a6dc63e varied across two sample sets. Kartverket changed by +2.37% on the full sample and −0.13% in a five-round repeat on a subset. BAS changed by −2.28% and −3.11%, respectively.
+
+### Budgeted photo refinements
+
+The photo search sends two optional trials through a shared work balance. A coarse chroma angle winner can ask for its omitted neighbours, and a 16×16 prediction about to stop can ask for an 8×8 partition comparison. The former estimates the return from the reduction in chroma prediction error. The latter uses the variation between sampled reconstruction errors in the four quadrants. The encoder converts estimated distortion savings to bits with the same rate penalty used to compare completed candidates.
+
+At fast settings, superblocks with strong photo evidence transfer a small fraction of the existing stock search budget to these trials. They still have to fit under the existing candidate deadline. The transfer blends out with the existing feedback envelope while the local photo search funds refinements from its cheaper predictions and angle searches. The minimum return falls at slower speeds, where the base search ladders already saturate. The credit has a ceiling near s55 so it stays proportional to the savings that fund it. The encoder debits actual modeled work even when a trial loses. The stats build exposes `photo_trials` and `photo_trial_work`.
+
+Use `compare.py --speed` with `speedTune = (100 - s) / 99` to sample the speed curve. The benchmark reports BD-PSNR at matched bytes and BD-rate at matched PSNR. CPU is measured at the same requested setting for both builds.
+
+With the preceding encoder as the reference, eight Kodak crops produced these matched-size PSNR changes over two alternating runs per setting. The CPU column records calling-thread time.
+
+| Speed | Luma BD-PSNR | RGB BD-PSNR | CPU |
+| --- | ---: | ---: | ---: |
+| s1 | +0.0052 dB | +0.0020 dB | −1.95% |
+| s20 | +0.0327 dB | +0.0166 dB | −1.43% |
+| s35 | +0.0279 dB | +0.0118 dB | +3.94% |
+| s45 | +0.0238 dB | +0.0110 dB | −0.67% |
+| s50 | +0.0066 dB | +0.0045 dB | +5.33% |
+| s65 | +0.0090 dB | +0.0046 dB | +1.92% |
+| s90 | +0.0074 dB | +0.0051 dB | +6.40% |
+| s100 | +0.0082 dB | +0.0061 dB | +1.64% |
+
+All 345 q70 map encodes on 115 tiles at s20, s35 and s50 were byte-identical to the preceding encoder. Four alternating CPU rounds on a subset at those speeds measured −4.44% for Kartverket and −8.24% for BAS. A separate sweep over all 31 speeds from s20 through s50 on the original 24 tiles also matched all 744 encodes byte for byte.
+
+At s50 the full 24-crop Kodak set gained 0.0084 dB luma and 0.0064 dB RGB at matched bytes, using 2.64% more CPU. The 12 JPEG validation crops gained 0.0037 dB luma and 0.0031 dB RGB, using 7.78% more CPU in the two-round run. On that set at s1, luma rose by 0.0040 dB and RGB was effectively flat at −0.0002 dB. The JPEG set gained 0.0235 dB luma and 0.0147 dB RGB at s35 and 0.0051 dB luma and 0.0036 dB RGB at s100. The results are averages across crops at sampled speeds.
