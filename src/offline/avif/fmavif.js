@@ -17,7 +17,7 @@
 
 const BUILDS = new Map([
   ['libaom', new URL('../dist/fmavif.wasm', import.meta.url)],
-  ['tiny-cpp', new URL('./tiny-cpp.wasm?v=offline-avif-v1', import.meta.url)],
+  ['tiny-cpp', new URL('./tiny-cpp.wasm?v=photo-avif-v2', import.meta.url)],
   ['tiny', new URL('../dist/tiny.wasm', import.meta.url)],
   // one module; effort is a runtime option. The per-tier names are kept as aliases with that default effort.
   ['tiny-balanced', new URL('../dist/tiny.wasm', import.meta.url)],

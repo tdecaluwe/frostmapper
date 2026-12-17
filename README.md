@@ -64,7 +64,7 @@ Downloads include source zooms up to 16, or the layer's native maximum if lower.
 
 Kartverket Topo and the BAS Antarctic basemap are candidates for q70 AVIF. One background worker adjusts search effort between s20 and s50 based on download throughput and keeps an AVIF only when it is smaller than half the original. If encoding or decoding is unavailable, or the worker cannot keep pace, the original tile is saved. The estimates for those layers use the measured sizes after applying the same per-tile threshold. Mapterhorn stores the lossless WebP supplied by the provider.
 
-Rebuild the bundled encoder with `CPP=1 sh tools/avif-encoder/tiny/build_wasm.sh` using Clang and wasm-ld. The encoder source comes from Frostmapper commit `1b314b1`.
+Rebuild the bundled encoder with `CPP=1 sh tools/avif-encoder/tiny/build_wasm.sh` using Clang and wasm-ld. The encoder builds on Frostmapper commit `1b314b1`. See [photo tuning and benchmarks](tools/avif-encoder/README.md) for the current search and filter policy.
 
 Policies per provider (`src/offline/tile-providers.js`):
 

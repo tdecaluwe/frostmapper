@@ -1,6 +1,6 @@
 import {workerPool} from '../workers/pool.js?v=responsive-v7'
 
-const module=new URL('./tile-compression-worker.js?v=offline-avif-v1',import.meta.url).href
+const module=new URL('./tile-compression-worker.js?v=photo-avif-v2',import.meta.url).href
 const MIN_SPEED=20,MAX_SPEED=50,MAX_PENDING=4
 
 export function canCompressTiles(){

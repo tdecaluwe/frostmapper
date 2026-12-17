@@ -10,6 +10,7 @@
 #endif
 #ifdef TINY_CPP_TUNING
 #include "speed_policy.hpp"
+#include "photo_policy.hpp"
 #include "block_work.hpp"
 #define TINY_CPP_FEEDBACK
 #include "luma_trial_quota.hpp"
@@ -192,7 +193,7 @@ static void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3; } fhdr_t;
 
 static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   bits(b, 0, 1);                       // disable_cdf_update
@@ -216,7 +217,7 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, f->lf0, 6); bits(b, f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
-    bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
+    bits(b, f->damping_minus_3, 2); bits(b, 0, 2);  // single CDEF preset
     bits(b, f->cdef_y_pri, 4); bits(b, f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
@@ -276,6 +277,7 @@ typedef struct {
   unsigned tiny_transform_setup_cost;
   float chroma_rate_increase;
   bool block_work_limited;
+  tuning::PhotoSearch photo;
 #endif
 #endif
   int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
@@ -445,7 +447,7 @@ static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
-static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
+static int g_photo, g_lowcol;                           // photographic tile and low-colour flags
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
@@ -2485,6 +2487,12 @@ static float eval_leaf(int x, int y, int lvl) {
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;
   int16_t *qy = qcoef(0, x, y);
+  // Fund the larger prediction trials by dropping identity transforms.
+#ifdef TINY_CPP_FEEDBACK
+  const int try_identity = !E.photo.share || !dith(E.photo.share, x, y, lvl);
+#else
+  const int try_identity = 1;
+#endif
   // ---- luma: shortlist modes by SAD, evaluate the best few with the full RD loop
   struct { int sad, mode, ad; } cand[13]; int nc = 0;
   int dir_ok[13]; for (int m = 0; m < 13; m++) dir_ok[m] = 1;
@@ -2582,7 +2590,7 @@ static float eval_leaf(int x, int y, int lvl) {
     if (n == 64) {                                  // 64x64 blocks are prediction only
       J = (float)prediction_sse(0, x, y, n, pred);
     } else {
-      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
+      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : try_identity, 0); g_norec = 0;
     }
     blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.skip = n == 64;
     int mb = mode_bits(x, y, n, &tm);
@@ -2595,7 +2603,7 @@ static float eval_leaf(int x, int y, int lvl) {
     if (extra) break;
 #endif
   }
-  if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
+  if (try_identity && E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     memcpy(pred, bpred, (size_t)n * n);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
@@ -2675,7 +2683,7 @@ static float eval_leaf(int x, int y, int lvl) {
         int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
         uint8_t p4[16]; predict(0, sx, sy, 4, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
-        J += code_plane(0, sx, sy, 4, p4, lv4 + 16 * i, &e4[i], &t4[i], m, 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+        J += code_plane(0, sx, sy, 4, p4, lv4 + 16 * i, &e4[i], &t4[i], m, try_identity, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
         int s = 0; for (int j = 0; j < 16; j++) s += abs(lv4[16 * i + j]);
         cul[i] = s > 4 ? 4 : s;
       }
@@ -3510,9 +3518,18 @@ static float decide_block(int x, int y, int lvl) {
   }
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1) try_none = 1;
+  const bool photo_parent = E.photo.share > 0 && (lvl == 1 || lvl == 2) && dith(E.photo.share, x, y, lvl);
+  if (photo_parent || (lvl == 3 && E.photo.large > 0 && dith(E.photo.large, x, y, lvl)))
+    try_none = 1;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_CPP_FEEDBACK
+  // An 8px prediction can still select four 4px luma transforms.
+  if (photo_parent && (lvl == 1 || (lvl == 2 && E.bl[lvl][idx].eob[0] <= dith(E.photo.stop_eob, x, y, lvl)))) {
+    E.split[lvl][idx] = 0;
+    set_lvl(x, y, n, lvl);
+    return jn;
+  }
   if (minimum_eight && lvl == 1 && try_none) {
     const blk_t &parent = E.bl[lvl][idx];
     // When luma already has four separate transforms, preserve a
@@ -4004,6 +4021,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.speed_choices = NULL;
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
+  E.photo = {};
   E.budget_floor = nullptr;
   E.cheap_budget_floor = nullptr;
   E.alpha_budget_floor = nullptr;
@@ -4365,6 +4383,39 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     f.lf_uv = level(f.lf_uv);
   }
 #endif
+#ifdef TINY_CPP_FEEDBACK
+  const bool photo = speed && g_photo && !E.lossless && !alpha && !rgba_alpha;
+  double photo_share = 0;
+  float texture[superblocks];
+  if (photo) {
+    // One horizontal and vertical difference per 8x8 cell. Clipping
+    // limits the influence of a single outline or a saturated edge.
+    unsigned total = 0;
+    for (unsigned i = 0; i < superblocks; ++i) {
+      const int x = (i % (FW / 64)) * 64, y = (i / (FW / 64)) * 64;
+      unsigned sum = 0;
+      for (int r = y + 3; r < y + 64; r += 8) for (int c = x + 3; c < x + 64; c += 8) {
+        const int v = E.src[0][r][c];
+        sum += clampi(abs(v - E.src[0][r][c + 1]) + abs(v - E.src[0][r + 1][c]), 0, 64);
+      }
+      texture[i] = float(tuning::Ramp{0, 1, {4, 20}}(sum / 128.0));
+      total += sum;
+    }
+    const double gradient = total / (128.0 * superblocks);
+    // A continuous RGB ramp can exceed the colour threshold even when
+    // adjacent luma values differ by only one. Preserve its partitions.
+    photo_share = tuning::Ramp{0, 1, {1, 3}}(gradient);
+    const double detail = tuning::Ramp{0, 1, {4, 20}}(gradient);
+    const auto levels = tuning::photo_filters(E.qidx, detail);
+    // Enabling deblocking would add two chroma fields at fine quality.
+    if (f.lf0 || f.lf1) f.lf0 = f.lf1 = levels.loop;
+    f.lf_uv = levels.chroma_loop;
+    f.cdef_y_pri = levels.primary;
+    f.cdef_uv_pri = levels.chroma_primary;
+    f.cdef_y_sec = f.cdef_uv_sec = levels.secondary;
+    f.damping_minus_3 = levels.damping_minus_3;
+  }
+#endif
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -4571,6 +4622,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
       E.uv_acq = ac_q[clampi(qs + E.uv_ac_delta, 0, 255)];
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
+#ifdef TINY_CPP_FEEDBACK
+    if (photo_share > 0)
+      E.photo = tuning::photo_search(qs, feedback_speed, texture[index], photo_share);
+#endif
     if (E.settings->rq > 0) eob_tab_init();
     else rdoq_tables_ready = 0;
     decide(sx, sy, 4);

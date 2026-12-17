@@ -1,7 +1,7 @@
-import {createEncoder} from './avif/fmavif.js?v=offline-avif-v1'
+import {createEncoder} from './avif/fmavif.js?v=photo-avif-v2'
 
 let encoder,checkedDecoder=false
-const wasm=new URL('./avif/tiny-cpp.wasm?v=offline-avif-v1',import.meta.url)
+const wasm=new URL('./avif/tiny-cpp.wasm?v=photo-avif-v2',import.meta.url)
 let canvas
 
 export async function run({blob,speed},ctx){

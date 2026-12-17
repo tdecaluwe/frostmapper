@@ -1,5 +1,5 @@
 import {downloadWakeLock} from './screen-wake-lock.js?v=download-wake-status-v1'
-import {TileCompression} from './tile-compression.js?v=offline-avif-v1'
+import {TileCompression} from './tile-compression.js?v=photo-avif-v2'
 import {supportsTileCompression} from './tile-providers.js?v=offline-avif-v1'
 import {TokenBucket} from './token-bucket.js?v=offline-v4'
 import {regionTiles,storedTiles} from './tile-walk.js?v=tags-aligned-v1'
