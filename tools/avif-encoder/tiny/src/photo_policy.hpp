@@ -196,9 +196,9 @@ struct PhotoSearch {
 // child trials. In busy regions keep comparing 16px against 8px.
 inline PhotoSearch photo_search(int q, double speed, double texture, double confidence) {
   const double share = confidence * Ramp{1, 0, {.51, .56}}(speed) * Ramp{0, 1, {16, 40}}(q);
-  const double coarse = Ramp{0, 1, {112, 208}}(q);
-  return {float(share), float(share * coarse * (1 - .8 * texture)),
-          float((4 + 16 * coarse) * (1 - .75 * texture))};
+  const double coarse = Ramp{0, 1, {76, 182}}(q);
+  return {float(share), float(share * coarse * (1 - .55 * texture)),
+          float((5 + 22 * coarse) * (1 - .75 * texture))};
 }
 
 } // namespace tuning

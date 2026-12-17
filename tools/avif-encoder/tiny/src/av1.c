@@ -2953,6 +2953,7 @@ static float eval_leaf(int x, int y, int lvl) {
       // Keep both chroma directions and the winning luma mode. A coarser
       // angle scan leaves more of the shared budget for other searches.
       const bool coarse_angles =
+          sample_share(E.photo.share, x, y, lvl + 19) ||
           (!E.block_work_limited && E.chroma_angle_share > 0 && dith(E.chroma_angle_share, x, y, lvl)) ||
           (E.reserve_candidates && !candidate_affordable(tuning::operation_work(32.0 * n * n, 0, tuning::tile_work_mix)));
       const int angle_step = coarse_angles ? 3 : 1;
@@ -4666,12 +4667,15 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     if (local_content) {
       const auto &cell = content[index];
       E.natural = cell.prediction_share();
-      // Weight rate more at transitions. Start from the frame or AQ
-      // value on every superblock so the adjustment never accumulates.
-      E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * (1 + .55f * cell.pressure);
+      E.photo = tuning::photo_search(qs, feedback_speed, cell.texture, cell.natural);
+      // Charge more for residual bits where the photo search can use
+      // larger predictions. Square the share to soften the adjustment on
+      // mixed content and as the extra search fades at faster speeds.
+      const float photo_rate = .40f * E.photo.share * E.photo.share;
+      // Start from the frame or AQ value so the adjustment never accumulates.
+      E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * (1 + .55f * cell.pressure + photo_rate);
       E.sparse = cell.sparse;
       E.palette_skip = E.natural + (1 - E.natural) * .65f * cell.pressure;
-      E.photo = tuning::photo_search(qs, feedback_speed, cell.texture, cell.natural);
     }
 #endif
     if (E.settings->rq > 0) eob_tab_init();
