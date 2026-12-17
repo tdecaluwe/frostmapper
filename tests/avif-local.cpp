@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: BSD-2-Clause
+#include <cassert>
+#include "photo_policy.hpp"
+
+int main() {
+  using namespace tuning;
+  static uint8_t src[3][256][256];
+  LocalContent cells[16], before[16];
+  // Mix flat colour and gentle variations in increasing proportions.
+  unsigned intermediate = 0;
+  float previous = -1;
+  for (int width = 0; width <= 64; width += 8) {
+    unsigned seed = 12345;
+    for (auto &plane : src)
+      for (auto &row : plane)
+        for (int x = 0; x < 256; ++x) {
+          seed = seed * 1664525u + 1013904223u;
+          row[x] = x % 64 < width ? 117 + ((seed >> 24) % 10) : 128;
+        }
+    measure_content(src, cells);
+    for (auto cell : cells) {
+      assert(cell.prediction_share() >= 0 && cell.prediction_share() <= 1);
+      assert(cell.pressure >= 0 && cell.pressure <= 1);
+      assert(cell.sparse >= 0 && cell.sparse <= 1);
+      if (cell.natural > 0 && cell.natural < 1 && cell.natural != previous)
+        ++intermediate;
+      previous = cell.natural;
+    }
+  }
+  assert(intermediate >= 3 && cells[3].natural > .5);
+  measure_content(src, before);
+  for (auto &plane : src)
+    for (auto &row : plane)
+      for (int x = 192; x < 256; ++x) row[x] = 128;
+  measure_content(src, cells);
+  assert(cells[3].natural == 0);
+  for (int i = 0; i < 16; ++i) if (i % 4 < 2) {
+    assert(cells[i].natural == before[i].natural);
+    assert(cells[i].texture == before[i].texture);
+    assert(cells[i].relief == before[i].relief);
+    assert(cells[i].pressure == before[i].pressure);
+    assert(cells[i].sparse == before[i].sparse);
+  }
+  assert(photo_search(152, .5, .5, .375).share == .375);
+  assert(photo_filters(152, 0).loop == 18);
+  for (int q = 0; q <= 255; ++q) {
+    PhotoFilters f{};
+    f.add(screen_filters(q, .5, .5), photo_filters(q, .5), {.5, .5, 0, .25, 0});
+    assert(f.loop >= 0 && f.loop <= 63 && f.chroma_loop >= 0 && f.chroma_loop <= 63);
+    assert(f.primary >= 0 && f.primary <= 15 && f.chroma_primary >= 0 && f.chroma_primary <= 15);
+    assert(f.secondary >= 0 && f.secondary <= 3 && f.chroma_secondary >= 0 && f.chroma_secondary <= 3);
+    assert(f.damping_minus_3 >= 0 && f.damping_minus_3 <= 3);
+  }
+}

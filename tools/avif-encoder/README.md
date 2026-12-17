@@ -1,12 +1,12 @@
 # Photo tuning for the tiny C++ AVIF encoder
 
-The existing classifier selects the photo path. The path samples one horizontal and one vertical luma difference per 8×8 cell. Their clipped mean gives the tile and each 64×64 superblock a texture estimate.
+The tuned lossy colour encoder uses the input planes directly. It has no provider hint or frame-wide map/photo classification. The policy lives in [photo_policy.hpp](tiny/src/photo_policy.hpp).
 
-- **Frame filters.** Interpolate deblocking, CDEF strengths and damping in AV1 qindex space, rounding at the bitstream boundary. Stronger luma gradients reduce smoothing. One frame-wide CDEF preset avoids per-block indices. The map path keeps the old fields.
-- **Superblocks.** At coarse quantization, smooth regions get more 32×32 prediction trials. Very low gradient tiles such as synthetic colour ramps keep their existing search. Near lossless and at fast settings the extra search fades out. In particular, above speedTune 0.56 the photo policy only changes filters. The search trials cost too much at these budgets.
-- **Blocks.** Use the encoder's deterministic spatial sampling for fractional search settings. Try 16×16 prediction more often, stopping on short luma coefficient scans. Keep 8×8 predictions eligible for four separate 4×4 transforms. Save work by reducing identity transform trials and 4×4 prediction searches.
+- **Superblocks** sample two neighbouring differences per 8×8 cell. Each 64×64 region estimates texture, gentle colour changes, flat runs, grey shading and colour repetition. A 3×3 superblock neighbourhood stabilizes these weights. Mixed regions adjust the rate penalty locally.
+- **Blocks** use those weights to vary palette, prediction, transform and split trials. Smooth regions get more 32×32 predictions at coarse quantization. A short coefficient scan can stop subdivision at 16×16. An 8×8 prediction can still use four 4×4 transforms. Deterministic spatial rounding converts fractional effort into discrete trials. The extra prediction work fades near lossless and at high speed.
+- **AV1 headers** signal intra edge filtering and transform selection at sequence and frame scope. Only these flags use a threshold on the mean prediction weight. Filter targets interpolate in AV1 qindex space, with less luma smoothing on strong gradients. The encoder averages the local targets before rounding deblocking levels, CDEF strengths and damping. It uses one CDEF preset to avoid per-block index bits. AV1 also permits multiple presets.
 
-The settings live in [photo_policy.hpp](tiny/src/photo_policy.hpp). The public API, map settings, lossless coding and auxiliary alpha coding are unchanged.
+The public API, lossless coding and auxiliary alpha coding are unchanged. The fixed-settings fallback retains its original classifier.
 
 ## Reproduction
 
@@ -15,8 +15,10 @@ Run from the repository root with Clang and wasm-ld 19, Node 24.6 or later, and 
 ```sh
 git show a0b1df0:src/offline/avif/tiny-cpp.wasm > baseline.wasm
 CPP=1 sh tools/avif-encoder/tiny/build_wasm.sh
+g++ -std=c++20 -DTINY_CPP_TUNING -Itools/avif-encoder/tiny/src tests/avif-local.cpp -o /tmp/avif-local
+/tmp/avif-local
 node --test tests/avif-photo-node.mjs
-python tools/avif-encoder/compare.py baseline.wasm kodak/*.png
+python tools/avif-encoder/compare.py baseline.wasm kodak/*.png --rounds 2
 ```
 
 The benchmark takes one opaque 256×256 centre crop per image and uses speedTune 50/99 (s50) by default. It runs both WASM modules in one Node process, warms them up, alternates order and measures calling-thread CPU for encoding only. Each module encodes qualities 10 through 90 in steps of ten. PyAV decodes each result. The source luma uses the encoder's full-range BT.601 conversion. For each crop, integrate the difference in log AVIF bytes over the common PSNR interval using shape-preserving cubic interpolation. Average BD-rate percentages across crops. Negative values mean fewer bytes at matched PSNR. The benchmark reports the largest size change at the same quality separately.
@@ -25,11 +27,22 @@ The benchmark takes one opaque 256×256 centre crop per image and uses speedTune
 
 | Corpus | Luma BD-rate | RGB BD-rate |
 | --- | ---: | ---: |
-| 24 Kodak centre crops | −5.52% | −7.62% |
-| 16 crops outside the initial parameter sweep | −5.02% | −6.96% |
+| 24 Kodak centre crops | −5.68% | −7.69% |
+| 16 crops outside the initial parameter sweep | −5.57% | −7.39% |
 
-The initial sweep used images 1, 4, 7, 10, 13, 16, 19 and 22. The 16 other crops were also checked during integration. Images 9 and 20 stayed on the map path and count toward the average. CPU fell 14.5% in a two-round run and 15.8% in four rounds on the development machine. The largest same-quality increase was 0.23%. Benefits concentrate at coarse quantization. At quality 70 the mean matched-luma saving was about 1.7% using local log-size interpolation against the baseline sampled every five quality points.
+The initial sweep used images 1, 4, 7, 10, 13, 16, 19 and 22. The 16 other crops were also checked during integration. Calling-thread CPU fell 18.56% in two rounds. All 216 same-quality encodes were smaller. Savings concentrate at coarse quantization. At quality 70 the mean matched-luma saving was about 2% using local log-size interpolation against the baseline sampled every five quality points.
 
-As a blocking diagnostic, subtract the mean absolute luma jump on the two immediately adjacent lines from the mean jump on 8px grid lines, average over both axes and subtract the source's value. Mean excess contrast at quality 10 fell from 4.98 to 0.73 luma levels. At quality 70 it moved from 0.18 to 0.23. This diagnostic can include real texture and does not measure overall visual quality.
+As a blocking diagnostic, subtract the mean absolute luma jump on the two immediately adjacent lines from the mean jump on 8px grid lines, average over both axes and subtract the source's value. Mean excess contrast at quality 10 fell from 4.98 to 0.75 luma levels. At quality 70 it moved from 0.18 to 0.24. This diagnostic can include real texture and does not measure overall visual quality.
 
-A separate map check used four crops of the repository's reprojection screenshot, a resized centre crop and a synthetic palette tile at qualities 10, 30, 50, 70 and 90. All 60 speed/quality/input combinations at s20 and s50 were byte-identical. Over 24 alternating rounds CPU differed by +0.47% at s20 and +0.03% at s50. These small timing differences varied between runs. Additional checks included grayscale photographs, mixed images, transparency, synthetic gradients and noise. These results cover the measured inputs and runtime only.
+## Offline map checks
+
+For each provider, compare 12 decoded 256×256 RGBA tiles at quality 70 with greyMono disabled and every integer speed from s20 through s50. Stored bytes include original files when the AVIF fails the half-size rule. CPU uses 12 warmed alternating rounds at s20, s35 and s50. Small timing differences vary between runs.
+
+| Provider | Stored bytes | CPU | Byte-identical AVIFs | Largest AVIF increase |
+| --- | ---: | ---: | ---: | ---: |
+| Kartverket Topo, z8 and z11 | −0.275% | −0.38% | 118/372 | +1.91% |
+| BAS Antarctic basemap, z3–11 | +0.041% | −1.19% | 249/372 | +1.06% |
+
+All 744 storage decisions matched. Six AVIFs grew over 1%, all with higher RGB PSNR. The largest increase was 613 bytes at s42 on Kartverket z11 row 590 column 1054, with a gain of 0.11 dB. Some other encodes lost quality, including a 0.14 dB drop on BAS. These fixed-quality comparisons cover the sampled inputs and runtime only.
+
+For a local matched-quality estimate, composite the source and decoded tiles over white and match the new q70 RGB PSNR against the baseline at two-quality-point intervals around q70. Interpolate log bytes within the nearest bracketing pair. Across s20, s35 and s50, summed AVIF bytes changed by −1.19% for Kartverket and +0.06% for BAS. The largest estimated increases were +0.89% and +1.38% respectively. This estimate excludes the storage fallback and can be sensitive to nearly flat PSNR curves.

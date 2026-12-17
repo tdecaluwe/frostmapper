@@ -19,7 +19,7 @@ function fixtures(){
   return {map,photo}
 }
 
-test('photo search stays local to the frame and leaves maps and lossless coding unchanged',async()=>{
+test('photo search preserves the line-art and lossless fixtures across calls',async()=>{
   const {map,photo}=fixtures()
   const codec=await createEncoder(wasm,{variant:'tiny-cpp'})
   // Reference hashes and sizes from the module at a0b1df0.
