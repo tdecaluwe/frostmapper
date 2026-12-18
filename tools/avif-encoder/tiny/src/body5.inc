@@ -112,7 +112,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   int try_none;
   if (E.lossless) {
-    try_none = lvl == 0 || pal_prep(0, x, y, n) > 0;
+    try_none = lvl == 0 || (lvl <= E.settings->ll8m && E.settings->ll8) || pal_prep(0, x, y, n) > 0;
   } else {
     try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
     if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
@@ -203,6 +203,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     try_palette_split = explicit_lossless_search && !E.aux && !E.mono && !g_lowcol &&
         jn >= 120 && !parent->skip && (parent->pn[0] || parent->pn[1]);
 #endif
+    const blk_t *intra8 = &E.bl[lvl][idx];
+    if (E.settings->ll8s && !intra8->pn[0] && !intra8->pn[1]) try_palette_split = true;
     if (!try_palette_split && (jn < E.settings->lls || (stop_for_tile && !check_local_ramp))) {
       E.split[lvl][idx] = 0;
       set_lvl(x, y, n, lvl);
@@ -390,6 +392,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     for (int q = 0; q < 2; q++) if (parent->pn[q])
       copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
     set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? 4 : n);
+    set_uvmi(x, y, n, parent->uvmode);
     set_lvl(x, y, n, lvl);
     return jn;
   }
@@ -1026,7 +1029,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.uv_ac_delta = 0; E.uv_acq = E.acq;
   E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
-  memset(E.mi_tx, 0, sizeof E.mi_tx); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
+  memset(E.mi_tx, 0, sizeof E.mi_tx); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode); memset(E.mi_uvmode, 0, sizeof E.mi_uvmode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   reset_tree_writer(bucket);
   g_fion = 0;
@@ -1291,7 +1294,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   // unless the lower-quality split probe needs it enabled.
   if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
 #endif
-  g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
+  g_ief_on = E.lossless ? E.settings->llef : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono, identity);
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
   // 26 tiles, PSNR + glyph + ringing: primary strength helps up to ~q60 and hurts from ~q80, secondary up to ~q80).
