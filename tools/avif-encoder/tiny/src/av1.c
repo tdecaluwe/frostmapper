@@ -4277,6 +4277,35 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   // CfL predicts chroma from this block's reconstructed luma, which is exact.
   if (source != recon)
     for (int r = 0; r < 4; r++) memcpy(&recon[0][y + r][x], &source[0][y + r][x], 4 * sizeof(Sample));
+  const int joint = E.settings->lljc;
+  if (!E.mono && joint > 1) {
+    // The chroma mode symbol is coded in the luma mode's context: try the
+    // cheapest luma modes together with their best chroma modes.
+    int cm[18], cn = 0; float cj[18];
+    for (int m = 0; m < nc; m++) {
+      if (est[m] == (1 << 30)) continue;
+      const int eob = wht_eob(levs[m]), ym = m < 13 ? m : DC_PRED;
+      sink_t k = {0, 0};
+      code_txb(&k, 0, 2, levs[m], eob, TX_DCT, ym, 0, 0);
+      const float J = E.lambda * (k.cost + mb[m] + (eob ? 0 : skip_delta)) * (1.0f / 256);
+      int i = cn < joint ? cn++ : joint;
+      if (i == joint) { if (J >= cj[joint - 1]) continue; i = joint - 1; }
+      while (i > 0 && cj[i - 1] > J) { cj[i] = cj[i - 1]; cm[i] = cm[i - 1]; --i; }
+      cj[i] = J; cm[i] = m;
+    }
+    float best = 1e30f; int bmode = cm[0];
+    for (int i = 0; i < cn; i++) {
+      if (cj[i] >= best) break;
+      b->ymode = (uint8_t)(cm[i] < 13 ? cm[i] : DC_PRED);
+      const float J = cj[i] + E.lambda * ll_uv4(x, y, midpoint, b, source, recon) * (1.0f / 256);
+      if (J < best) { best = J; bmode = cm[i]; }
+    }
+    const int eob = wht_eob(levs[bmode]);
+    b->ymode = (uint8_t)(bmode < 13 ? bmode : DC_PRED); b->fi = (uint8_t)(bmode < 13 ? 0 : bmode - 12);
+    b->eob[0] = (int16_t)eob; memcpy(qcoef(0, x, y), levs[bmode], 32);
+    ll_uv4(x, y, midpoint, b, source, recon);
+    bestJ = best; b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0;
+  } else
   if (!E.mono) { bestJ += E.lambda * ll_uv4(x, y, midpoint, b, source, recon) * (1.0f / 256); b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0; }
   set_mi(x, y, 4, b->skip, b->ymode, 4);
   set_uvmi(x, y, 4, b->uvmode);
@@ -4350,13 +4379,24 @@ static int ll_uv_intra(int x, int y, int n, int midpoint, int ymode, const Sampl
   const size_t plane_bytes = (size_t)u * u * 16 * sizeof(int16_t);
   const cdf_t *uv_modes = E.mc.uv[n == 4][ymode];
   int cm[NC], ca[NC], est[NC], order[NC], un = 0;
-  for (int m = 0; m < 13; m++) for (int ad = -3; ad <= 3; ad++) {
-    if (ad && !is_directional(m)) continue;
-    cm[un] = m; ca[un] = ad;
-    est[un] = sym_cost(uv_modes, m) + (is_directional(m) ? sym_cost(E.mc.angle_delta[m - 1], ad + 3) : 0) +
-              ll8_levels(1, x, y, n, midpoint, m, ad, 0, source, cand[un][0]) +
-              ll8_levels(2, x, y, n, midpoint, m, ad, 0, source, cand[un][1]);
-    order[un] = un; un++;
+  for (int pass = 0; pass < 2; pass++) {
+    int dirs[8], nd = 0;
+    if (pass) {
+      int ord8[8], no = 0;
+      for (int c = 0; c < un; c++) if (is_directional(cm[c])) ord8[no++] = c;
+      for (int i = 0; i < no; i++) for (int j = i + 1; j < no; j++) if (est[ord8[j]] < est[ord8[i]]) { int t = ord8[i]; ord8[i] = ord8[j]; ord8[j] = t; }
+      nd = E.settings->ll8d < no ? E.settings->ll8d : no;
+      for (int i = 0; i < nd; i++) dirs[i] = cm[ord8[i]];
+    }
+    for (int m = 0; m < 13; m++) for (int ad = -3; ad <= 3; ad++) {
+      if (pass ? !ad : ad) continue;
+      if (ad) { int hit = 0; for (int i = 0; i < nd; i++) hit |= dirs[i] == m; if (!hit) continue; }
+      cm[un] = m; ca[un] = ad;
+      est[un] = sym_cost(uv_modes, m) + (is_directional(m) ? sym_cost(E.mc.angle_delta[m - 1], ad + 3) : 0) +
+                ll8_levels(1, x, y, n, midpoint, m, ad, 0, source, cand[un][0]) +
+                ll8_levels(2, x, y, n, midpoint, m, ad, 0, source, cand[un][1]);
+      order[un] = un; un++;
+    }
   }
   const int k = E.settings->ll8k < un ? E.settings->ll8k : un;
   for (int i = 0; i < k; i++) for (int j = i + 1; j < un; j++) if (est[order[j]] < est[order[i]]) { int t = order[i]; order[i] = order[j]; order[j] = t; }
@@ -4384,12 +4424,24 @@ static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const S
   const int am = y4 ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = x4 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
   const cdf_t *y_modes = E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]];
   const cdf_t *fi_use = E.fi_cdf[n == 8 ? 1 : n == 16 ? 2 : 3];
-  for (int m = 0; m < 13; m++) for (int ad = -3; ad <= 3; ad++) {
-    if (ad && !is_directional(m)) continue;
-    cm[nc] = m; ca[nc] = ad; cf[nc] = 0;
-    est[nc] = sym_cost(y_modes, m) + (is_directional(m) ? sym_cost(E.mc.angle_delta[m - 1], ad + 3) : 0) +
-              ll8_levels(0, x, y, n, midpoint, m, ad, 0, source, cand[nc].lev[0]);
-    nc++;
+  // base modes, then the angle deltas of the best few directional modes
+  for (int pass = 0; pass < 2; pass++) {
+    int dirs[8], nd = 0;
+    if (pass) {
+      int ord8[8], no = 0;
+      for (int c = 0; c < nc; c++) if (is_directional(cm[c])) ord8[no++] = c;
+      for (int i = 0; i < no; i++) for (int j = i + 1; j < no; j++) if (est[ord8[j]] < est[ord8[i]]) { int t = ord8[i]; ord8[i] = ord8[j]; ord8[j] = t; }
+      nd = E.settings->ll8d < no ? E.settings->ll8d : no;
+      for (int i = 0; i < nd; i++) dirs[i] = cm[ord8[i]];
+    }
+    for (int m = 0; m < 13; m++) for (int ad = -3; ad <= 3; ad++) {
+      if (pass ? !ad : ad) continue;
+      if (ad) { int hit = 0; for (int i = 0; i < nd; i++) hit |= dirs[i] == m; if (!hit) continue; }
+      cm[nc] = m; ca[nc] = ad; cf[nc] = 0;
+      est[nc] = sym_cost(y_modes, m) + (is_directional(m) ? sym_cost(E.mc.angle_delta[m - 1], ad + 3) : 0) +
+                ll8_levels(0, x, y, n, midpoint, m, ad, 0, source, cand[nc].lev[0]);
+      nc++;
+    }
   }
   if (g_fion && n <= 32) for (int f = 1; f <= 5; f++) {
     cm[nc] = DC_PRED; ca[nc] = 0; cf[nc] = f;
