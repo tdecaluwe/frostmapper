@@ -209,6 +209,25 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
   cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
+  if (!k->rc && E.lossless && n >= E.settings->llpa && E.settings->llpa) {
+    // Large lossless single-plane maps (alpha) are mostly one symbol: the coder's
+    // CDFs adapt within the block, so estimate with adapting copies.
+    cdf_t local[5][9];
+    memcpy(local, cdf, sizeof local);
+    int sum = 0;
+    for (int kk = 1; kk < 2 * n - 1; kk++)
+      for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - n + 1 > 0 ? kk - n + 1 : 0); j--) {
+        const int r = kk - j, c = x + j;
+        int code;
+        if (!r) code = pal_promote(rows[0][c], rows[0][c - 1]);
+        else if (!j) code = pal_promote(rows[r][c], rows[r - 1][c]);
+        else code = pal_contexts[rows[r][c - 1]][rows[r - 1][c]][rows[r - 1][c - 1]][rows[r][c]];
+        sum += sym_cost(local[code >> 3], code & 7);
+        adapt(local[code >> 3], code & 7, m);
+      }
+    k->cost += sum;
+    return;
+  }
   if (!k->rc) {
     // Decision-time CDFs are fixed. Row order keeps reads contiguous and
     // produces the same integer sum as the range coder's diagonal scan.

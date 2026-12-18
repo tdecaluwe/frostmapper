@@ -1614,6 +1614,25 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
   cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
+  if (!k->rc && E.lossless && n >= E.settings->llpa && E.settings->llpa) {
+    // Large lossless single-plane maps (alpha) are mostly one symbol: the coder's
+    // CDFs adapt within the block, so estimate with adapting copies.
+    cdf_t local[5][9];
+    memcpy(local, cdf, sizeof local);
+    int sum = 0;
+    for (int kk = 1; kk < 2 * n - 1; kk++)
+      for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - n + 1 > 0 ? kk - n + 1 : 0); j--) {
+        const int r = kk - j, c = x + j;
+        int code;
+        if (!r) code = pal_promote(rows[0][c], rows[0][c - 1]);
+        else if (!j) code = pal_promote(rows[r][c], rows[r - 1][c]);
+        else code = pal_contexts[rows[r][c - 1]][rows[r - 1][c]][rows[r - 1][c - 1]][rows[r][c]];
+        sum += sym_cost(local[code >> 3], code & 7);
+        adapt(local[code >> 3], code & 7, m);
+      }
+    k->cost += sum;
+    return;
+  }
   if (!k->rc) {
     // Decision-time CDFs are fixed. Row order keeps reads contiguous and
     // produces the same integer sum as the range coder's diagonal scan.
@@ -4782,6 +4801,7 @@ static int lossless_ramp_split(int x, int y) {
 }
 
 static float decide(int x, int y, int lvl);
+static void adapt_decided(int x, int y, int lvl);
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
@@ -4885,9 +4905,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const blk_t *intra8 = &E.bl[lvl][idx];
     if (E.settings->ll8s && !intra8->pn[0] && !intra8->pn[1]) try_palette_split = true;
     if (!try_palette_split && (jn < E.settings->lls || (stop_for_tile && !check_local_ramp))) {
+      // The leaf still codes PARTITION_NONE; the split comparison below adds it too.
+      sink_t none = {0, 0};
+      S(&none, E.mc.partition[part_ctx_dec(x, y, lvl)], 0, 4);
       E.split[lvl][idx] = 0;
       set_lvl(x, y, n, lvl);
-      return jn;
+      return jn + E.lambda * none.cost / 256.0f;
     }
   }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
@@ -5035,6 +5058,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
 #endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+    if (lvl == 4 && i < 3) adapt_decided(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
   }
 #ifdef TINY_CPP_FEEDBACK
   E.child_transform_search = saved_transform_search;
@@ -5566,6 +5590,42 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
   for (int i = 0; i < 4; i++) write_tree(rc, x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
 }
 
+// Lossless decisions within a superblock see the CDFs that the blocks already
+// decided in it leave behind: write them to a scratch coder, which adapts
+// E.mc and E.cc. The superblock's real write starts from the saved state.
+static struct {
+  bool active;
+  ModeCtx mc; CoefCtx cc; cdf_t fi[4][3], fim[6];
+  uint8_t skip[MI][MI], ymode[MI][MI], tx[MI][MI], lvl[MI][MI], aec[3][MI], lec[3][MI];
+} adapt_state;
+static void adapt_begin(void) {
+  adapt_state.active = E.lossless && E.settings->lladp;
+  if (!adapt_state.active) return;
+  memcpy(&adapt_state.mc, &E.mc, sizeof E.mc); memcpy(&adapt_state.cc, &E.cc, sizeof E.cc);
+  memcpy(adapt_state.fi, E.fi_cdf, sizeof E.fi_cdf); memcpy(adapt_state.fim, E.fim_cdf, sizeof E.fim_cdf);
+  memcpy(adapt_state.skip, w_skip, sizeof w_skip); memcpy(adapt_state.ymode, w_ymode, sizeof w_ymode);
+  memcpy(adapt_state.tx, w_tx, sizeof w_tx); memcpy(adapt_state.lvl, w_lvl, sizeof w_lvl);
+  memcpy(adapt_state.aec, w_aec, sizeof w_aec); memcpy(adapt_state.lec, w_lec, sizeof w_lec);
+}
+static void adapt_end(void) {
+  if (!adapt_state.active) return;
+  adapt_state.active = false;
+  memcpy(&E.mc, &adapt_state.mc, sizeof E.mc); memcpy(&E.cc, &adapt_state.cc, sizeof E.cc);
+  memcpy(E.fi_cdf, adapt_state.fi, sizeof E.fi_cdf); memcpy(E.fim_cdf, adapt_state.fim, sizeof E.fim_cdf);
+  memcpy(w_skip, adapt_state.skip, sizeof w_skip); memcpy(w_ymode, adapt_state.ymode, sizeof w_ymode);
+  memcpy(w_tx, adapt_state.tx, sizeof w_tx); memcpy(w_lvl, adapt_state.lvl, sizeof w_lvl);
+  memcpy(w_aec, adapt_state.aec, sizeof w_aec); memcpy(w_lec, adapt_state.lec, sizeof w_lec);
+  rdoq_tables_ready = 0; pal_map_rates_ready = 0;
+}
+static void adapt_decided(int x, int y, int lvl) {
+  if (!adapt_state.active) return;
+  rc_t scratch;
+  rc_init(&scratch);
+  write_tree(&scratch, x, y, lvl);
+  free(scratch.pre);
+  rdoq_tables_ready = 0; pal_map_rates_ready = 0;   // rate tables follow the adapted CDFs
+}
+
 static TINY_WASM_NARROW_SIZE void reset_tree_writer(int bucket) {
   memset(w_aec, 0, sizeof w_aec);
   memset(w_lec, 0, sizeof w_lec);
@@ -5645,17 +5705,12 @@ static double measured_work(tuning::WorkMix mix) {
 static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, uint8_t **out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
-                         const uint8_t *rgba_alpha, int frame_flags) {
+                         const uint8_t *rgba_alpha, int skip_luma_palette_residuals) {
   E.settings = &base_settings;
   tiny_settings frame_settings;
-  if (frame_flags) {
+  if (skip_luma_palette_residuals) {
     frame_settings = *E.settings;
-    if (frame_flags & 1) frame_settings.llr = 0;   // skip luma palette residuals
-    if (frame_flags & 2) {                          // the lossless search without 8x8 intra blocks and cache-aware palettes
-      frame_settings.ll8 = 0; frame_settings.llk = 2; frame_settings.llm = 2; frame_settings.llsf = 1;
-      frame_settings.llsn = 0; frame_settings.llcs = 0; frame_settings.llcsc = 0; frame_settings.lljc = 1;
-      frame_settings.ll8s = 0; frame_settings.llmix = 0;
-    }
+    frame_settings.llr = 0;
     E.settings = &frame_settings;
   }
   E.speed_choices = NULL;
@@ -6270,7 +6325,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     if (E.settings->rq > 0) eob_tab_init();
     else rdoq_tables_ready = 0;
     pal_map_rates_ready = 0;
+    adapt_begin();
     decide(sx, sy, 4);
+    adapt_end();
     write_tree(&rc, sx, sy, 4);
 #ifdef TINY_CPP_FEEDBACK
     if (use_feedback) {
@@ -6355,16 +6412,6 @@ long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *spe
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
     free(*out); *out = NULL;
     return -1;
-  }
-  if (n > 0 && alpha && E.lossless && base_settings.llalt) {
-    // The search's rate estimates miss some small alpha planes: keep the
-    // smaller of this frame and one coded without the 8x8 intra search.
-    uint8_t *other = NULL;
-    double other_work = 0;   // the search budget depends on whether work is measured
-    const long m = encode_frame(alpha, 0, quality, &other, speed, 0, 0, frame_work ? &other_work : NULL, NULL, 2);
-    if (frame_work) *frame_work += other_work;
-    if (m > 0 && m < n) { free(*out); *out = other; n = m; }
-    else free(other);
   }
   return n;
 }
