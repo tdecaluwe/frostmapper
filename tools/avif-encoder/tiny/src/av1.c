@@ -2038,6 +2038,18 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
       if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }
+  if (k && E.lossless && (E.settings->llsn & (uv ? 2 : 1))) {
+    // Lossless: a cluster mean that is no block colour leaves a residual on every pixel of its cluster.
+    // Use the nearest block colour (the more frequent one on ties) so that its pixels need none.
+    for (int q = 0; q < m; q++) {
+      int bp = 0, bd = 1 << 30;
+      for (int p = 0; p < nu; p++) {
+        const int d0 = pu[p][0] - cen[q][0], d1 = uv ? pu[p][1] - cen[q][1] : 0, d = d0 * d0 + d1 * d1;
+        if (d < bd || (d == bd && pcnt[p] > pcnt[bp])) { bd = d; bp = p; }
+      }
+      cen[q][0] = pu[bp][0]; cen[q][1] = pu[bp][1];
+    }
+  }
   for (int i = 1; i < m; i++) {                      // sort by first component
     int a0 = cen[i][0], a1 = cen[i][1], j = i - 1;
     while (j >= 0 && (cen[j][0] > a0 || (cen[j][0] == a0 && cen[j][1] > a1))) { cen[j + 1][0] = cen[j][0]; cen[j + 1][1] = cen[j][1]; j--; }
