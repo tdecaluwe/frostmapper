@@ -3925,13 +3925,34 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
   const int bctx = 2 * (ilog2(n) - 3);
   pal_sample_t cache[16];
   const int nc = pal_cache(mi_lvl, x, y, 1, cache);
-  static const uint8_t ks[5] = {0, 2, 4, 6, 8};
-  for (int ki = 0; ki < 5; ki++) {
+  static const uint8_t ks[8] = {0, 2, 3, 4, 5, 6, 7, 8};
+  for (int kv = 0; kv < 16; kv++) {
+    const int ki = kv >> 1, var = kv & 1;
+    if (var && (!E.settings->llcsc || !ks[ki] || !nc)) continue;
     if (nu == 1 && ki) break;
     if (nu > 1 && (ks[ki] == 0 ? nu > 8 : nu <= ks[ki])) continue;
     pal_sample_t cols[16] = {0};
-    const int m = pal_build(1, ks[ki], cols);
+    int m = pal_build(1, ks[ki], cols);
     if (!m) continue;
+    if (var) {
+      // swap U for a cached U nearby (V has no cache); keep pairs sorted by U and distinct
+      bool changed = false;
+      for (int q = 0; q < m; q++) {
+        int bd = E.settings->llcsc + 1, bc = -1;
+        for (int i = 0; i < nc; i++) { const int d = abs((int)cache[i] - (int)cols[q]); if (d < bd) { bd = d; bc = i; } }
+        if (bc >= 0 && cache[bc] != cols[q]) { cols[q] = cache[bc]; changed = true; }
+      }
+      if (!changed) continue;
+      for (int i = 1; i < m; i++) {
+        const pal_sample_t u0 = cols[i], v0 = cols[8 + i]; int j = i - 1;
+        while (j >= 0 && (cols[j] > u0 || (cols[j] == u0 && cols[8 + j] > v0))) { cols[j + 1] = cols[j]; cols[9 + j] = cols[8 + j]; j--; }
+        cols[j + 1] = u0; cols[9 + j] = v0;
+      }
+      int w = 1;
+      for (int i = 1; i < m; i++) if (cols[i] != cols[w - 1] || cols[8 + i] != cols[7 + w]) { cols[w] = cols[i]; cols[8 + w] = cols[8 + i]; w++; }
+      m = w;
+      if (m < 2) continue;
+    }
     pal_map_fill(1, x, y, n, cols, m);
     sink_t rate = {0, flag_delta};
     pal_uv_entries(&rate, bctx, cache, nc, cols, m);
@@ -4479,10 +4500,31 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
     static uint8_t best_map[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
-    for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
-      pal_sample_t cols[24] = {0};
-      const int m = pal_build(0, k, cols);
-      if (!m) continue;
+    pal_sample_t pcache[16];
+    const int npc = E.settings->llcs ? pal_cache(mi_lvl, x, y, 0, pcache) : 0;
+    bool stop = false;
+    for (int k = nu <= 8 ? 0 : 2; k <= kmax && !stop; k = k ? k + 1 : 2) {
+      pal_sample_t base[24] = {0};
+      const int m0 = pal_build(0, k, base);
+      if (!m0) continue;
+      for (int var = 0; var < (k && npc ? 2 : 1); var++) {
+      pal_sample_t cols[24];
+      memcpy(cols, base, sizeof cols);
+      int m = m0;
+      if (var) {
+        // A cached colour costs about a bit; a new one a literal. Swap nearby centres for cached colours.
+        bool changed = false;
+        for (int q = 0; q < m; q++) {
+          int bd = E.settings->llcs + 1, bc = -1;
+          for (int i = 0; i < npc; i++) { const int d = abs((int)pcache[i] - (int)cols[q]); if (d < bd) { bd = d; bc = i; } }
+          if (bc >= 0 && pcache[bc] != cols[q]) { cols[q] = pcache[bc]; changed = true; }
+        }
+        if (!changed) continue;
+        for (int i = 1; i < m; i++) { const pal_sample_t v = cols[i]; int j = i - 1; while (j >= 0 && cols[j] > v) { cols[j + 1] = cols[j]; j--; } cols[j + 1] = v; }
+        int w = 1; for (int i = 1; i < m; i++) if (cols[i] != cols[w - 1]) cols[w++] = cols[i];
+        m = w;
+        if (m < 2) continue;
+      }
       pal_map_fill(0, x, y, n, cols, m);
       // An exact palette contains all source values. Each k-means
       // candidate has fewer entries than distinct source values.
@@ -4502,12 +4544,13 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
         }
       }
       float J = mb + bits >= lim ? 1e30f : E.lambda * (bits + mb) * (1.0f / 256);
-      if (J >= bestJ) { if (k >= 2 && patience && ++worse >= patience) break; continue; }
+      if (J >= bestJ) { if (!var && k >= 2 && patience && ++worse >= patience) { stop = true; break; } continue; }
       worse = 0;
       {
         bestJ = J; best = t;
         copy_palette_map(best_map, n, &E.pm[0][y][x], FW, n);
         if (!t.skip) memcpy(best_lv, lv, (size_t)n * n * 2);
+      }
       }
     }
     if (bestJ >= 1e30f) return 1e30f;
