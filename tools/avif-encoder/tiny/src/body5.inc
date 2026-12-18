@@ -104,6 +104,9 @@ static int lossless_ramp_split(int x, int y) {
 
 static float decide(int x, int y, int lvl);
 static void adapt_decided(int x, int y, int lvl);
+static bool adapt_level(int lvl);
+static void adapt_save(int lvl);
+static void adapt_restore(int lvl);
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
@@ -353,6 +356,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   const auto saved_transform_search = E.child_transform_search;
   if (child_search != ChildTransformSearch::Normal) E.child_transform_search = child_search;
 #endif
+  const bool adapting = adapt_level(lvl);
+  if (adapting && lvl < 4) adapt_save(lvl);
   for (int i = 0; i < 4; i++) {
 #ifndef TINY_DEV
     // The undecided children can only add rate and distortion. The existing
@@ -360,8 +365,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
 #endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
-    if (lvl == 4 && i < 3) adapt_decided(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+    if (adapting && i < 3) adapt_decided(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
   }
+  if (adapting && lvl < 4) adapt_restore(lvl);
 #ifdef TINY_CPP_FEEDBACK
   E.child_transform_search = saved_transform_search;
 #endif
@@ -893,34 +899,45 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
 }
 
 // Lossless decisions within a superblock see the CDFs that the blocks already
-// decided in it leave behind: write them to a scratch coder, which adapts
-// E.mc and E.cc. The superblock's real write starts from the saved state.
-static struct {
-  bool active;
+// decided in it leave behind: each decided child of a split is written to a
+// scratch coder, which adapts E.mc and E.cc like the real write will. A split
+// node saves the coder state first and restores it after its children, so its
+// parent can write whichever of the node's choices wins. The superblock's real
+// write starts from the state saved at the superblock.
+struct adapt_snapshot {
   ModeCtx mc; CoefCtx cc; cdf_t fi[4][3], fim[6];
   uint8_t skip[MI][MI], ymode[MI][MI], tx[MI][MI], lvl[MI][MI], aec[3][MI], lec[3][MI];
-} adapt_state;
-static void adapt_begin(void) {
-  adapt_state.active = E.lossless && E.settings->lladp;
-  if (!adapt_state.active) return;
-  memcpy(&adapt_state.mc, &E.mc, sizeof E.mc); memcpy(&adapt_state.cc, &E.cc, sizeof E.cc);
-  memcpy(adapt_state.fi, E.fi_cdf, sizeof E.fi_cdf); memcpy(adapt_state.fim, E.fim_cdf, sizeof E.fim_cdf);
-  memcpy(adapt_state.skip, w_skip, sizeof w_skip); memcpy(adapt_state.ymode, w_ymode, sizeof w_ymode);
-  memcpy(adapt_state.tx, w_tx, sizeof w_tx); memcpy(adapt_state.lvl, w_lvl, sizeof w_lvl);
-  memcpy(adapt_state.aec, w_aec, sizeof w_aec); memcpy(adapt_state.lec, w_lec, sizeof w_lec);
+};
+static adapt_snapshot adapt_saved[5];
+static bool adapt_active;
+static bool adapt_level(int lvl) { return adapt_active && lvl >= 5 - E.settings->lladp; }
+static void adapt_save(int lvl) {
+  adapt_snapshot *a = &adapt_saved[lvl];
+  memcpy(&a->mc, &E.mc, sizeof E.mc); memcpy(&a->cc, &E.cc, sizeof E.cc);
+  memcpy(a->fi, E.fi_cdf, sizeof E.fi_cdf); memcpy(a->fim, E.fim_cdf, sizeof E.fim_cdf);
+  memcpy(a->skip, w_skip, sizeof w_skip); memcpy(a->ymode, w_ymode, sizeof w_ymode);
+  memcpy(a->tx, w_tx, sizeof w_tx); memcpy(a->lvl, w_lvl, sizeof w_lvl);
+  memcpy(a->aec, w_aec, sizeof w_aec); memcpy(a->lec, w_lec, sizeof w_lec);
 }
-static void adapt_end(void) {
-  if (!adapt_state.active) return;
-  adapt_state.active = false;
-  memcpy(&E.mc, &adapt_state.mc, sizeof E.mc); memcpy(&E.cc, &adapt_state.cc, sizeof E.cc);
-  memcpy(E.fi_cdf, adapt_state.fi, sizeof E.fi_cdf); memcpy(E.fim_cdf, adapt_state.fim, sizeof E.fim_cdf);
-  memcpy(w_skip, adapt_state.skip, sizeof w_skip); memcpy(w_ymode, adapt_state.ymode, sizeof w_ymode);
-  memcpy(w_tx, adapt_state.tx, sizeof w_tx); memcpy(w_lvl, adapt_state.lvl, sizeof w_lvl);
-  memcpy(w_aec, adapt_state.aec, sizeof w_aec); memcpy(w_lec, adapt_state.lec, sizeof w_lec);
+static void adapt_restore(int lvl) {
+  const adapt_snapshot *a = &adapt_saved[lvl];
+  memcpy(&E.mc, &a->mc, sizeof E.mc); memcpy(&E.cc, &a->cc, sizeof E.cc);
+  memcpy(E.fi_cdf, a->fi, sizeof E.fi_cdf); memcpy(E.fim_cdf, a->fim, sizeof E.fim_cdf);
+  memcpy(w_skip, a->skip, sizeof w_skip); memcpy(w_ymode, a->ymode, sizeof w_ymode);
+  memcpy(w_tx, a->tx, sizeof w_tx); memcpy(w_lvl, a->lvl, sizeof w_lvl);
+  memcpy(w_aec, a->aec, sizeof w_aec); memcpy(w_lec, a->lec, sizeof w_lec);
   rdoq_tables_ready = 0; pal_map_rates_ready = 0;
 }
+static void adapt_begin(void) {
+  adapt_active = E.lossless && E.settings->lladp;
+  if (adapt_active) adapt_save(4);
+}
+static void adapt_end(void) {
+  if (!adapt_active) return;
+  adapt_restore(4);
+  adapt_active = false;
+}
 static void adapt_decided(int x, int y, int lvl) {
-  if (!adapt_state.active) return;
   rc_t scratch;
   rc_init(&scratch);
   write_tree(&scratch, x, y, lvl);
