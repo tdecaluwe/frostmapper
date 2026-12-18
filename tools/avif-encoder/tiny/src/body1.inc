@@ -13,7 +13,8 @@ enum class ChildTransformSearch { Normal, BestMode, PolicyModes, CheapPartition 
 
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad, uad;   // uad: chroma angle delta (directional uv mode)
-  uint8_t pn[2], pc[24];                // palette sizes (Y, UV) and colours (Y[8], U[8], V[8])
+  uint8_t pn[2];                       // palette sizes (Y, UV)
+  pal_sample_t pc[24];                 // palette colours (Y[8], U[8], V[8])
   uint8_t txsp, tt4[4];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
   int16_t eob4[4];                     //   and eobs (raster = morton order)
   int16_t eob[3];
@@ -29,7 +30,6 @@ typedef struct {
   ModeCtx mc; CoefCtx cc;
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   const tiny_settings *settings;
-#ifdef TINY_CPP_TUNING
   const tuning::SearchSettings *speed_choices;
   float cfl_dc_trial_share;
 #ifdef TINY_CPP_FEEDBACK
@@ -51,7 +51,6 @@ typedef struct {
   float chroma_rate_increase;
   bool block_work_limited;
 #endif
-#endif
   int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
@@ -59,6 +58,10 @@ typedef struct {
   uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
+#ifdef TINY_WIDE_LOSSLESS
+static uint16_t wide_source[3][FH][FW];
+static int wide_chroma_re;
+#endif
 static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
 
 // Frame state derived from the active settings.
@@ -71,21 +74,15 @@ static cdf_t g_dq_cdf[5];
 #define PH(key) g_photo
 #endif
 
-#ifdef TINY_CPP_TUNING
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
                        {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
-#else
-#define BLOCK_COUNT(key, x, y, level) E.settings->key
-#endif
 
-// The legacy API configures the next encode. Tuned encodes use their own
-// resolved settings object, which is read-only for the duration of the frame.
+// Benchmark overrides update the base settings before the speed policy resolves each frame.
 static tiny_settings base_settings = {
 #include "settings_init.inc"
 };
 
-#ifdef TINY_CPP_TUNING
 void tiny_reset_search(void) {
   tuning::set_search_defaults(base_settings);
   tuning::set_partition(base_settings, 0);
@@ -98,19 +95,12 @@ static int transform_split_enabled(int txs, int photo) {
   return txs == 2 || (txs == 1 && photo) || (txs == 3 && !photo);
 }
 
-tiny_settings tiny_resolve_settings(const tiny_tune &tune) {
-  auto settings = base_settings;
-  tuning::apply(settings, tune);
-  return settings;
-}
-#endif
-
-#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+#if defined(TINY_STATS)
 static unsigned luma_trial_quota;
 static int block_rate_feedback = 2;
 static tuning::WorkFeedbackMode work_feedback_mode;
 #endif
-#if defined(TINY_CPP_TUNING) && !defined(TINY_STATS)
+#if !defined(TINY_STATS)
 static constexpr unsigned luma_trial_quota = 0;
 static constexpr int block_rate_feedback = 2;
 static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
@@ -126,7 +116,7 @@ void tiny_param(const char *name, double v) {
   if (!strcmp(name, "alpha_exchange_probe")) { alpha_exchange_probe = v < 0 ? 0 : v > 15 ? 15 : (int)v; return; }
   if (!strcmp(name, "alpha_bias16")) { alpha_bias16 = v < 0 ? 0 : v > 8 ? 8 : (int)v; return; }
   if (!strcmp(name, "alpha_endpoint_penalty")) { alpha_endpoint_penalty = v < 0 ? 0 : v > 65536 ? 65536 : (int)v; return; }
-#if defined(TINY_CPP_TUNING) && defined(TINY_STATS)
+#if defined(TINY_STATS)
   if (!strcmp(name, "work_feedback")) {
     using tuning::WorkFeedbackMode;
     work_feedback_mode = v == 2 ? WorkFeedbackMode::TileBudget :
@@ -136,12 +126,6 @@ void tiny_param(const char *name, double v) {
   if (!strcmp(name, "luma_trial_quota")) {
     const auto max = tuning::LumaTrialQuota::maximum;
     luma_trial_quota = !(v > 0) ? 0 : v >= max ? max : unsigned(v);
-    return;
-  }
-#endif
-#ifndef TINY_CPP_TUNING
-  if (!strcmp(name, "effort")) {
-    tiny_effort((int)v);
     return;
   }
 #endif

@@ -269,21 +269,7 @@ composed in a normal C++ build. AQ remains off at zero. The variance-based
 AQ reduced plateaus on Swiss relief more than the tested plane-fit
 gates. CDEF and deblock remain independently adjustable.
 
-## Explicit Best tune
-
-The explicit C++ API accepts `tuning::block_local_best_tune` from
-`tune.hpp`. Use it with the stock C++ settings. It applies a learned
-score cutoff of −2.95 on eligible 16×16 blocks and an MSE-to-quantizer-noise
-ratio of 0.66 on eligible 8×8 blocks. Both use block-local statistics
-and keep the smooth-area veto. The tune also uses three palette passes
-and deblocking level 4 before the usual quality scaling.
-
-```cpp
-tavif_encode_with_tune(rgba, width, height, quality, alpha_quality, &out,
-                       tuning::block_local_best_tune);
-```
-
-### Best tune on the speed curve
+## Best tune on the speed curve
 
 The lossy colour curve also has a high-work interval for the joint tune.
 The explicit profile supplies the partition and palette settings together
@@ -305,7 +291,7 @@ output directory to save AVIFs for decoded quality comparisons.
 
 ```sh
 cd tools/avif-encoder
-CPP=1 STATS=1 sh tiny/build_wasm.sh /tmp/tiny-speed-stats.wasm
+sh bench/build_tiny_stats_wasm.sh /tmp/tiny-speed-stats.wasm
 node bench/calibrate_speed_curve.mjs /tmp/tiny-speed-stats.wasm /path/to/tiles speed 75 /tmp/speed-avifs
 ```
 
@@ -315,9 +301,8 @@ To measure isolated search groups with the native C++ stats CLI:
 
 ```sh
 cd tools/avif-encoder
-cc -O2 -DTINY_CPP_TUNING -c tiny/gen/tiny_cli.c -o /tmp/fm-tiny-cli.o
-c++ -std=gnu++20 -O2 -ffp-contract=off -DTINY_CPP_TUNING -DTINY_STATS \
-  tiny/src/av1.c tiny/src/tavif.c /tmp/fm-tiny-cli.o -o /tmp/fm-tiny-cli
+c++ -std=gnu++20 -O2 -ffp-contract=off -DTINY_DEV \
+  tiny/src/av1.c tiny/src/tavif.c tiny/gen/tiny_cli.c -o /tmp/fm-tiny-cli
 python bench/calibrate_search_groups.py /tmp/fm-tiny-cli /path/to/rgba-tiles > /tmp/fm-search-groups.csv
 ```
 

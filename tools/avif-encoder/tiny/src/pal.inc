@@ -10,14 +10,12 @@ static blk_t *blk_at(const uint8_t (*L)[MI], int x4, int y4) {
   int lv = L[y4][x4], n4 = 1 << lv;
   return &E.bl[lv][(y4 / n4) * (MI / n4) + (x4 / n4)];
 }
-static void cache_add(uint8_t *c, int *n, int v) { if (*n > 0 && c[*n - 1] == v) return; c[(*n)++] = (uint8_t)v; }
-// merged, sorted colour cache of the above (not across a superblock row) and left neighbours
-static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, uint8_t *cache) {
-  int x4 = x >> 2, y4 = y >> 2;
-  const blk_t *a = (y4 & 15) ? blk_at(L, x4, y4 - 1) : 0, *l = x4 ? blk_at(L, x4 - 1, y4) : 0;
-  int pl = plane != 0, an = a ? a->pn[pl] : 0, ln = l ? l->pn[pl] : 0, n = 0;
-  if (!an && !ln) return 0;
-  const uint8_t *ac = a ? a->pc + plane * 8 : 0, *lc = l ? l->pc + plane * 8 : 0;
+template<typename Sample>
+static void cache_add(Sample *c, int *n, int v) { if (*n > 0 && c[*n - 1] == v) return; c[(*n)++] = v; }
+
+template<typename Sample>
+static int merge_palette_cache(const Sample *ac, int an, const Sample *lc, int ln, Sample *cache) {
+  int n = 0;
   int ai = 0, li = 0;
   while (an > 0 && ln > 0) {
     int va = ac[ai], vl = lc[li];
@@ -28,15 +26,26 @@ static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, uint8_t *c
   while (ln-- > 0) cache_add(cache, &n, lc[li++]);
   return n;
 }
-static void delta_colors(sink_t *k, const int *col, int num, int min_val) {
+// Merged, sorted cache of the left and above neighbors (within a superblock row).
+static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample_t *cache) {
+  const int x4 = x >> 2, y4 = y >> 2, pl = plane != 0;
+  const blk_t *above = (y4 & 15) ? blk_at(L, x4, y4 - 1) : NULL;
+  const blk_t *left = x4 ? blk_at(L, x4 - 1, y4) : NULL;
+  const pal_sample_t *ac = above ? above->pc + plane * 8 : NULL;
+  const pal_sample_t *lc = left ? left->pc + plane * 8 : NULL;
+  return merge_palette_cache(ac, above ? above->pn[pl] : 0, lc, left ? left->pn[pl] : 0, cache);
+}
+static void delta_colors(sink_t *k, const int *col, int num, int min_val, int depth) {
   if (num <= 0) return;
-  lit(k, col[0], 8);
+  lit(k, col[0], depth);
   if (num == 1) return;
   int d[8], maxd = 0;
   for (int i = 1; i < num; i++) { d[i - 1] = col[i] - col[i - 1]; if (d[i - 1] > maxd) maxd = d[i - 1]; }
-  int bits = ceil_log2i(maxd + 1 - min_val); if (bits < 5) bits = 5;
-  int range = 256 - col[0] - min_val;
-  lit(k, bits - 5, 2);
+  const int min_bits = depth - 3;
+  int bits = ceil_log2i(maxd + 1 - min_val);
+  if (bits < min_bits) bits = min_bits;
+  int range = (1 << depth) - col[0] - min_val;
+  lit(k, bits - min_bits, 2);
   for (int i = 0; i < num - 1; i++) {
     lit(k, d[i] - min_val, bits);
     range -= d[i];
@@ -44,31 +53,34 @@ static void delta_colors(sink_t *k, const int *col, int num, int min_val) {
   }
 }
 // cache flags + delta-coded remainder for a sorted colour list
-static void pal_colors(sink_t *k, const uint8_t *cache, int nc, const uint8_t *col, int n, int min_val) {
+template<typename Sample>
+static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col, int n, int min_val, int depth) {
   uint8_t found[16] = {0}; int in[8] = {0}, nin = 0, out[8], no = 0;
   for (int i = 0; i < nc && nin < n; i++)
     for (int j = 0; j < n; j++) if (col[j] == cache[i]) { in[j] = 1; found[i] = 1; nin++; break; }
   for (int i = 0; i < n; i++) if (!in[i]) out[no++] = col[i];
   nin = 0;
   for (int i = 0; i < nc && nin < n; i++) { BIT(k, found[i]); nin += found[i]; }
-  delta_colors(k, out, no, min_val);
+  delta_colors(k, out, no, min_val, depth);
 }
-static void pal_colors_v(sink_t *k, const uint8_t *v, int n) {
+template<typename Sample>
+static void pal_colors_v(sink_t *k, const Sample *v, int n, int depth) {
+  const int range = 1 << depth, min_bits = depth - 4;
   int maxd = 0, zero = 0;
   for (int i = 1; i < n; i++) {
-    int a = abs(v[i] - v[i - 1]), d = a < 256 - a ? a : 256 - a;
+    int a = abs(v[i] - v[i - 1]), d = a < range - a ? a : range - a;
     if (d > maxd) maxd = d;
     if (!d) zero++;
   }
-  int bits = ceil_log2i(maxd + 1); if (bits < 4) bits = 4;
-  if (2 + 8 + (bits + 1) * (n - 1) - zero < 8 * n) {
-    BIT(k, 1); lit(k, bits - 4, 2); lit(k, v[0], 8);
+  int bits = ceil_log2i(maxd + 1); if (bits < min_bits) bits = min_bits;
+  if (2 + depth + (bits + 1) * (n - 1) - zero < depth * n) {
+    BIT(k, 1); lit(k, bits - min_bits, 2); lit(k, v[0], depth);
     for (int i = 1; i < n; i++) {
       if (v[i] == v[i - 1]) { lit(k, 0, bits); continue; }
       int d = abs(v[i] - v[i - 1]), sg = v[i] < v[i - 1];
-      if (d <= 256 - d) { lit(k, d, bits); BIT(k, sg); } else { lit(k, 256 - d, bits); BIT(k, !sg); }
+      if (d <= range - d) { lit(k, d, bits); BIT(k, sg); } else { lit(k, range - d, bits); BIT(k, !sg); }
     }
-  } else { BIT(k, 0); for (int i = 0; i < n; i++) lit(k, v[i], 8); }
+  } else { BIT(k, 0); for (int i = 0; i < n; i++) lit(k, v[i], depth); }
 }
 static const int8_t pal_ctx_lut[9] = {-1, -1, 0, -1, -1, 4, 3, 2, 1};
 // context and (re-ordered) index of the colour at (r,c) of an n x n map
@@ -122,6 +134,75 @@ static inline int pal_promote(int current, int neighbor) {
   return current == neighbor ? 0 : current + (current < neighbor);
 }
 
+// Palette probabilities stay fixed while the current superblock is searched.
+static unsigned pal_map_rates_ready;
+static uint16_t pal_map_rates[2][7][5 * 8];
+
+#ifdef __wasm_simd128__
+static uint8_t binary_palette_rates[2][2][16];
+#endif
+
+static const uint16_t *pal_map_rate_table(int uv, int m, const cdf_t (*cdf)[9]) {
+  const unsigned bit = 1u << (uv * 7 + m - 2);
+  uint16_t *rates = pal_map_rates[uv][m - 2];
+  if (!(pal_map_rates_ready & bit)) {
+    for (int ctx = 0; ctx < 5; ctx++)
+      for (int i = 0; i < m; i++) rates[ctx * 8 + i] = (uint16_t)sym_cost(cdf[ctx], i);
+#ifdef __wasm_simd128__
+    if (m == 2) {
+      for (int i = 0; i < 16; i++) {
+        const int code = pal_contexts[i & 1][(i >> 1) & 1][(i >> 2) & 1][i >> 3];
+        const uint16_t rate = rates[code];
+        binary_palette_rates[uv][0][i] = (uint8_t)rate;
+        binary_palette_rates[uv][1][i] = (uint8_t)(rate >> 8);
+      }
+    }
+#endif
+    pal_map_rates_ready |= bit;
+  }
+  return rates;
+}
+
+#ifdef __wasm_simd128__
+static inline v128_t binary_palette_indices(v128_t current, v128_t left,
+                                            v128_t top, v128_t diagonal) {
+  const v128_t row = wasm_v128_or(left, wasm_i16x8_shl(current, 3));
+  const v128_t above = wasm_v128_or(wasm_i16x8_shl(top, 1), wasm_i16x8_shl(diagonal, 2));
+  return wasm_v128_or(row, above);
+}
+
+static inline v128_t binary_palette_cost(v128_t low, v128_t high, v128_t indices) {
+  const v128_t low_cost = wasm_u16x8_extadd_pairwise_u8x16(wasm_i8x16_swizzle(low, indices));
+  const v128_t high_cost = wasm_u16x8_extadd_pairwise_u8x16(wasm_i8x16_swizzle(high, indices));
+  return wasm_u32x4_extadd_pairwise_u16x8(wasm_i16x8_add(low_cost, wasm_i16x8_shl(high_cost, 8)));
+}
+
+static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n, int uv) {
+  const v128_t low = wasm_v128_load(binary_palette_rates[uv][0]);
+  const v128_t high = wasm_v128_load(binary_palette_rates[uv][1]);
+  // An out-of-range index makes the swizzle return zero. The first
+  // column is priced separately, as are the unused lanes for 8px maps.
+  const v128_t unused = wasm_i64x2_make(16, n == 8 ? 0x1010101010101010LL : 0);
+  v128_t sum = wasm_i32x4_splat(0);
+  for (int r = 1; r < n; r++) {
+    const uint8_t *row = rows[r] + x, *above = rows[r - 1] + x;
+    const v128_t current = n == 8 ? wasm_v128_load64_zero(row) : wasm_v128_load(row);
+    const v128_t top = n == 8 ? wasm_v128_load64_zero(above) : wasm_v128_load(above);
+    const v128_t left = wasm_i8x16_shuffle(current, current, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
+    const v128_t diagonal = wasm_i8x16_shuffle(top, top, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
+    const v128_t indices = wasm_v128_or(binary_palette_indices(current, left, top, diagonal), unused);
+    sum = wasm_i32x4_add(sum, binary_palette_cost(low, high, indices));
+    for (int c = 16; c < n; c += 16) {
+      const v128_t indices = binary_palette_indices(wasm_v128_load(row + c), wasm_v128_load(row + c - 1),
+                                                    wasm_v128_load(above + c), wasm_v128_load(above + c - 1));
+      sum = wasm_i32x4_add(sum, binary_palette_cost(low, high, indices));
+    }
+  }
+  return wasm_i32x4_extract_lane(sum, 0) + wasm_i32x4_extract_lane(sum, 1) +
+         wasm_i32x4_extract_lane(sum, 2) + wasm_i32x4_extract_lane(sum, 3);
+}
+#endif
+
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   WK(pal_map_px, n * n);
   init_pal_contexts();
@@ -131,18 +212,23 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   if (!k->rc) {
     // Decision-time CDFs are fixed. Row order keeps reads contiguous and
     // produces the same integer sum as the range coder's diagonal scan.
-    uint16_t costs[5][8];
-    for (int ctx = 0; ctx < 5; ctx++)
-      for (int i = 0; i < m; i++) costs[ctx][i] = (uint16_t)sym_cost(cdf[ctx], i);
+    const uint16_t *costs = pal_map_rate_table(uv, m, cdf);
     int sum = 0;
     for (int c = x + 1; c < x + n; c++)
-      sum += costs[0][pal_promote(rows[0][c], rows[0][c - 1])];
+      sum += costs[pal_promote(rows[0][c], rows[0][c - 1])];
+#ifdef __wasm_simd128__
+    if (m == 2) {
+      for (int r = 1; r < n; r++) sum += costs[pal_promote(rows[r][x], rows[r - 1][x])];
+      k->cost += sum + binary_palette_interior_rate(rows, x, n, uv);
+      return;
+    }
+#endif
     for (int r = 1; r < n; r++) {
       const uint8_t *row = rows[r], *above = rows[r - 1];
-      sum += costs[0][pal_promote(row[x], above[x])];
+      sum += costs[pal_promote(row[x], above[x])];
       for (int c = x + 1; c < x + n; c++) {
         int code = pal_contexts[row[c - 1]][above[c]][above[c - 1]][row[c]];
-        sum += costs[code >> 3][code & 7];
+        sum += costs[code];
       }
     }
     k->cost += sum;
@@ -158,6 +244,12 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       S(k, cdf[code >> 3], code & 7, m);
     }
 }
+static void pal_uv_entries(sink_t *k, int bctx, const pal_sample_t *cache, int nc,
+                           const pal_sample_t *colors, int m) {
+  S(k, E.mc.pal_uv_size[bctx], m - 2, 7);
+  pal_colors(k, cache, nc, colors, m, 0, g_sample_depth);
+  pal_colors_v(k, colors + 8, m, g_sample_depth);
+}
 // palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
 static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
   if (n < 8) return;
@@ -169,36 +261,63 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
     S(k, E.mc.pal_y_mode[bctx][ctx], b->pn[0] > 0, 2);
     if (b->pn[0]) {
       S(k, E.mc.pal_y_size[bctx], b->pn[0] - 2, 7);
-      uint8_t cache[16]; int nc = pal_cache(L, x, y, 0, cache);
-      pal_colors(k, cache, nc, b->pc, b->pn[0], 1);
+      pal_sample_t cache[16]; int nc = pal_cache(L, x, y, 0, cache);
+      pal_colors(k, cache, nc, b->pc, b->pn[0], 1, g_sample_depth);
     }
   }
   if (!E.mono && b->uvmode == DC_PRED) {
     S(k, E.mc.pal_uv_mode[b->pn[0] > 0], b->pn[1] > 0, 2);
     if (b->pn[1]) {
-      S(k, E.mc.pal_uv_size[bctx], b->pn[1] - 2, 7);
-      uint8_t cache[16]; int nc = pal_cache(L, x, y, 1, cache);
-      pal_colors(k, cache, nc, b->pc + 8, b->pn[1], 0);
-      pal_colors_v(k, b->pc + 16, b->pn[1]);
+      pal_sample_t cache[16];
+      const int nc = pal_cache(L, x, y, 1, cache);
+      pal_uv_entries(k, bctx, cache, nc, b->pc + 8, b->pn[1]);
     }
   }
 }
 static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2(m) in 1/256 bit
-// decision-time estimate of a colour map's bits (no context modelling)
-static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
+static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
   int ch = 0;
   for (int r = 1; r < n; r++) {                    // row 0 and column 0 never count
     const uint8_t *row = &E.pm[uv][y + r][x], *up = row - FW;
-    int s = 0;
-    for (int c = 1; c < n; c++) s += (row[c] != row[c - 1]) & (row[c] != up[c]);
-    ch += s;
+#ifdef __wasm_simd128__
+    // Count interior pixels that differ from both left and above.
+    const v128_t first = n == 8 ? wasm_v128_load64_zero(row) : wasm_v128_load(row);
+    const v128_t top = n == 8 ? wasm_v128_load64_zero(up) : wasm_v128_load(up);
+    const v128_t left = wasm_i8x16_shuffle(first, first, 0, 0, 1, 2, 3, 4, 5, 6,
+                                                         7, 8, 9, 10, 11, 12, 13, 14);
+    // Omit column zero and, for 8x8 blocks, the unused lanes.
+    const unsigned first_mask = n == 8 ? 0xfeu : 0xfffeu;
+    const v128_t first_changes = wasm_v128_and(wasm_i8x16_ne(first, left), wasm_i8x16_ne(first, top));
+    ch += __builtin_popcount(wasm_i8x16_bitmask(first_changes) & first_mask);
+    for (int c = 16; c < n; c += 16) {
+      const v128_t center = wasm_v128_load(row + c);
+      const v128_t changes = wasm_v128_and(wasm_i8x16_ne(center, wasm_v128_load(row + c - 1)),
+                                           wasm_i8x16_ne(center, wasm_v128_load(up + c)));
+      ch += __builtin_popcount(wasm_i8x16_bitmask(changes));
+    }
+#else
+    for (int c = 1; c < n; c++) ch += (row[c] != row[c - 1]) & (row[c] != up[c]);
+#endif
   }
+  return ch;
+}
+
+// decision-time estimate of a colour map
+static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
+  const int ch = palette_map_transitions(uv, x, y, n);
   k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * n - ch) * 58 + 17 * 256;
 }
-static void pal_map(sink_t *k, int uv, int x, int y, int n, int m) {
+static TINY_WASM_SIZE void pal_map(sink_t *k, int uv, int x, int y, int n, int m) {
   if (n < 8 || !m) return;
   if (E.settings->pf && !k->rc) pal_map_est(k, uv, x, y, n, m);
   else pal_map_code(k, uv, x, y, n, m);
+}
+
+// Save and restore palette maps between the frame stride and a packed block.
+static TINY_WASM_NOINLINE void copy_palette_map(uint8_t *dst, int dst_stride, const uint8_t *src,
+                                              int src_stride, int n) {
+  for (int row = 0; row < n; ++row)
+    memcpy(dst + row * dst_stride, src + row * src_stride, n);
 }
 
 static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
@@ -209,10 +328,15 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
 // ---------------------------------------------------------------- encoder side
 // Distinct (Y) or (U,V) values of the block with pixel counts; nu = 0 when too many to be worth a palette.
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
-static int16_t ptab[65536];
+#ifdef TINY_WIDE_LOSSLESS
+static uint8_t ptab[512 * 512];
+#else
+static uint8_t ptab[256 * 256];
+#endif
 static uint8_t pidx[64 * 64];             // unique-colour index of every pixel of the prepared block
-static int ptag_uv = -1, ptag_x, ptag_y, ptag_n;
-#ifdef TINY_CPP_TUNING
+static int ptag_uv = -1, ptag_x, ptag_y, ptag_n, ptag_limit;
+static int palette_seed_count, palette_seed_index[8];
+static int palette_seed_distance[128], palette_seed_weight[128];
 static int top_four_palette_count(const int *counts, unsigned distinct) {
   int top[4]{};
   for (unsigned i = 0; i < distinct; ++i) {
@@ -246,41 +370,71 @@ static bool concentrated_palette_sample(int uv, int x, int y, int n, float cover
   }
   return top_four_palette_count(counts, distinct) >= coverage * 16;
 }
+
+static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
+  if (!uv) return a;
+  // YCgCo-Re chroma occupies [257, 767]. GBR10 is 4 * byte plus
+  // at most 3, so shifting recovers the original byte without collisions.
+  return chroma_re ? (a - 256) * 512 + (b - 256) : ((a >> shift) << 8) | (b >> shift);
+}
+
+template<typename Sample>
+static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
+  WK(pal_prep_px, n * n);
+  const int shift = sizeof(Sample) > 1 ? 2 : 0;
+#ifdef TINY_WIDE_LOSSLESS
+  const int chroma_re = shift && uv && wide_chroma_re;
+#else
+  const int chroma_re = 0;
 #endif
+  int nu = 0, ok = 1;
+  for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
+    const int a = source[uv ? 1 : 0][y + r][x + c];
+    const int b = uv ? source[2][y + r][x + c] : 0;
+    uint8_t *entry = &ptab[palette_slot(uv, chroma_re, shift, a, b)];
+    int t = *entry - 1;
+    if (t < 0) {
+      if (nu == limit) { ok = 0; break; }
+      t = nu;
+      *entry = (uint8_t)(nu + 1);
+      pu[nu][0] = a;
+      pu[nu][1] = b;
+      pcnt[nu++] = 0;
+    }
+    pcnt[t]++;
+    pidx[r * n + c] = (uint8_t)t;
+  }
+  // Clear the occupied entries even when the palette exceeded its limit.
+  for (int i = 0; i < nu; i++) ptab[palette_slot(uv, chroma_re, shift, pu[i][0], pu[i][1])] = 0;
+  return ok ? nu : 0;
+}
 
 static int pal_prep(int uv, int x, int y, int n) {
   if (PH(ph_pal)) {
-#ifdef TINY_CPP_TUNING
 #ifdef TINY_STATS
     if (E.settings->ph_pal >= 0) return 0;
 #endif
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
-#else
-    return 0;
-#endif
   }
-  if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) { pnu_cur = pnu; return pnu; }   // same block again (partition check, then leaf): its state is still here
-#ifdef TINY_CPP_TUNING
+  // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
+  const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+  if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n && ptag_limit == limit) {
+    pnu_cur = pnu;
+    return pnu;
+  }
+  palette_seed_count = 0;
   if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
-    ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
+    ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n; ptag_limit = limit;
     pnu = pnu_cur = 0;
     return 0;
   }
+#ifdef TINY_WIDE_LOSSLESS
+  if (g_sample_depth == 10) pnu = pal_collect(wide_source, uv, x, y, n, limit);
+  else
 #endif
-  WK(pal_prep_px, n * n);
-  static int init; if (!init) { memset(ptab, -1, sizeof ptab); init = 1; }
-  int nu = 0, ok = 1;
-  for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
-    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0, key = a << 8 | b, t = ptab[key];
-    if (t < 0) {
-      if (nu == 128) { ok = 0; break; }
-      t = ptab[key] = (int16_t)nu; pu[nu][0] = a; pu[nu][1] = b; pcnt[nu] = 0; nu++;
-    }
-    pcnt[t]++; pidx[r * n + c] = (uint8_t)t;
-  }
-  for (int i = 0; i < nu; i++) ptab[pu[i][0] << 8 | pu[i][1]] = -1;
-  pnu = ok ? nu : 0; pnu_cur = pnu;
-  ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n;
+    pnu = pal_collect(E.src, uv, x, y, n, limit);
+  pnu_cur = pnu;
+  ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n; ptag_limit = limit;
   return pnu;
 }
 #ifdef __wasm_simd128__
@@ -294,7 +448,8 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
     while (i && sorted[i - 1] > key) { sorted[i] = sorted[i - 1]; i--; }
     sorted[i] = key;
   }
-  int16_t limits[8] = {255, 255, 255, 255, 255, 255, 255, 255};
+  int16_t limits[8];
+  for (int i = 0; i < 8; i++) limits[i] = (1 << g_sample_depth) - 1;
   int n = 0, previous = -1;
   for (int q = 0; q < count; q++) {
     int value = sorted[q] >> 3;
@@ -314,7 +469,7 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
 #ifdef TINY_CPP_FEEDBACK
 static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int cnt[8],
                                   int m, int plane, float saved_bits) {
-  uint8_t cache[16];
+  pal_sample_t cache[16];
   const int cached = pal_cache(mi_lvl, ptag_x, ptag_y, plane, cache);
   WK(pal_build_ops, cached * m);
   for (int q = 0; q < m && cached; ++q) {
@@ -335,11 +490,47 @@ static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int 
 }
 #endif
 
+#ifdef __wasm_simd128__
+typedef struct { v128_t low, high; } uv_palette_lanes;
+
+static inline uv_palette_lanes uv_lanes(const int16_t *pairs) {
+  const uv_palette_lanes result = {wasm_v128_load(pairs), wasm_v128_load(pairs + 8)};
+  return result;
+}
+
+static inline int nearest_uv_lanes(uv_palette_lanes centers, int u, int v) {
+  // Each dot product sums the squared U and V differences for one center.
+  const v128_t pair = wasm_i32x4_splat(u | (v << 16));
+  const v128_t lo = wasm_i16x8_sub(pair, centers.low);
+  const v128_t hi = wasm_i16x8_sub(pair, centers.high);
+  const v128_t dl = wasm_i32x4_dot_i16x8(lo, lo);
+  const v128_t dh = wasm_i32x4_dot_i16x8(hi, hi);
+  v128_t minimum = wasm_i32x4_min(dl, dh);
+  minimum = wasm_i32x4_min(minimum, wasm_i32x4_shuffle(minimum, minimum, 2, 3, 0, 1));
+  minimum = wasm_i32x4_min(minimum, wasm_i32x4_shuffle(minimum, minimum, 1, 0, 3, 2));
+  const unsigned ties = (unsigned)wasm_i32x4_bitmask(wasm_i32x4_eq(dl, minimum)) |
+                        (unsigned)wasm_i32x4_bitmask(wasm_i32x4_eq(dh, minimum)) << 4;
+  return __builtin_ctz(ties);
+}
+#endif
+
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
-static int pal_build(int uv, int k, uint8_t *cols) {
+static int pal_build(int uv, int k, pal_sample_t *cols) {
   int nu = pnu, cen[8][2], m;
-  if (nu < 2) return 0;
+  if (nu < 2) {
+    // AV1 palettes need at least two entries. An exact one-color
+    // lossless palette gets one adjacent, unused entry.
+    if (nu == 1 && !k && E.lossless) {
+      const int max_sample = (1 << g_sample_depth) - 1;
+      const int value = pu[0][0];
+      cols[0] = value < max_sample ? value : max_sample - 1;
+      cols[1] = cols[0] + 1;
+      if (uv) cols[8] = cols[9] = pu[0][1];
+      return 2;
+    }
+    return 0;
+  }
   WK(pal_build_ops, nu);
   if (k == 0) {
     if (nu > 8) return 0;
@@ -347,21 +538,36 @@ static int pal_build(int uv, int k, uint8_t *cols) {
   } else {
     if (nu <= k) return 0;
     m = k;
-    int c0 = 0; for (int i = 1; i < nu; i++) if (pcnt[i] > pcnt[c0]) c0 = i;
-    cen[0][0] = pu[c0][0]; cen[0][1] = pu[c0][1];
-    // Cache each colour's nearest-centre distance as centres are added.
+    // Each palette size uses a prefix of the same seed sequence.
+    // Keep work estimates comparable to the existing feedback calibration.
     WK(pal_build_ops, nu * m * (uv ? 2 : 1));
-    int dmin[128];
-    for (int p = 0; p < nu; p++) dmin[p] = 1 << 30;
-    for (int i = 1; i < m; i++) {
-      int best = 0, bd = -1, a = cen[i - 1][0], b = cen[i - 1][1];
-      for (int p = 0; p < nu; p++) {
-        int da = pu[p][0] - a, db = pu[p][1] - b;
-        int dist = da * da + db * db;
-        if (dist < dmin[p]) dmin[p] = dist;
-        if (dmin[p] > bd) { bd = dmin[p]; best = p; }
+    const int weighted = g_sample_depth > 8 && E.lossless;
+    if (!palette_seed_count) {
+      int first = 0;
+      for (int i = 0; i < nu; i++) {
+        if (pcnt[i] > pcnt[first]) first = i;
+        palette_seed_distance[i] = 1 << 30;
+        // Logarithmic weights favor frequent colors while still keeping distant colors.
+        if (weighted) palette_seed_weight[i] = 32 - __builtin_clz((unsigned)pcnt[i]);
       }
-      cen[i][0] = pu[best][0]; cen[i][1] = pu[best][1];
+      palette_seed_index[palette_seed_count++] = first;
+    }
+    while (palette_seed_count < m) {
+      const int *last = pu[palette_seed_index[palette_seed_count - 1]];
+      int best = 0, best_score = -1;
+      for (int p = 0; p < nu; p++) {
+        const int da = pu[p][0] - last[0], db = pu[p][1] - last[1];
+        const int dist = da * da + db * db;
+        if (dist < palette_seed_distance[p]) palette_seed_distance[p] = dist;
+        const int score = weighted ? palette_seed_distance[p] * palette_seed_weight[p] : palette_seed_distance[p];
+        if (score > best_score) { best_score = score; best = p; }
+      }
+      palette_seed_index[palette_seed_count++] = best;
+    }
+    for (int i = 0; i < m; i++) {
+      const int *seed = pu[palette_seed_index[i]];
+      cen[i][0] = seed[0];
+      cen[i][1] = seed[1];
     }
     const int iterations = BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
     for (int it = 0; it < iterations; it++) {
@@ -396,19 +602,16 @@ static int pal_build(int uv, int k, uint8_t *cols) {
         continue;
       }
 #ifdef __wasm_simd128__
-      // all centres at once; the lowest index among equal minima wins, as in the scalar loop
-      int ca[8], cb[8];
-      for (int q = 0; q < 8; q++) { ca[q] = q < m ? cen[q][0] : 16384; cb[q] = q < m ? cen[q][1] : 16384; }
-      v128_t a0 = wasm_v128_load(ca), a1 = wasm_v128_load(ca + 4), b0 = wasm_v128_load(cb), b1 = wasm_v128_load(cb + 4);
+      int16_t pairs[16];
+      for (int q = 0; q < 8; q++) {
+        pairs[2 * q] = (int16_t)(q < m ? cen[q][0] : 16384);
+        pairs[2 * q + 1] = (int16_t)(q < m ? cen[q][1] : 16384);
+      }
+      const uv_palette_lanes centers = uv_lanes(pairs);
       for (int p = 0; p < nu; p++) {
-        v128_t u = wasm_i32x4_splat(pu[p][0]), v = wasm_i32x4_splat(pu[p][1]);
-        v128_t e0 = wasm_i32x4_sub(u, a0), f0 = wasm_i32x4_sub(v, b0), e1 = wasm_i32x4_sub(u, a1), f1 = wasm_i32x4_sub(v, b1);
-        v128_t d0 = wasm_i32x4_add(wasm_i32x4_mul(e0, e0), wasm_i32x4_mul(f0, f0)), d1 = wasm_i32x4_add(wasm_i32x4_mul(e1, e1), wasm_i32x4_mul(f1, f1));
-        v128_t mn = wasm_i32x4_min(d0, d1);
-        mn = wasm_i32x4_min(mn, wasm_i32x4_shuffle(mn, mn, 2, 3, 0, 1));
-        mn = wasm_i32x4_min(mn, wasm_i32x4_shuffle(mn, mn, 1, 0, 3, 2));
-        int bi = __builtin_ctz((unsigned)(wasm_i32x4_bitmask(wasm_i32x4_eq(d0, mn)) | wasm_i32x4_bitmask(wasm_i32x4_eq(d1, mn)) << 4));
-        sum[bi][0] += pu[p][0] * pcnt[p]; sum[bi][1] += pu[p][1] * pcnt[p]; cnt[bi] += pcnt[p];
+        const int u = pu[p][0], v = pu[p][1];
+        const int bi = nearest_uv_lanes(centers, u, v);
+        sum[bi][0] += u * pcnt[p]; sum[bi][1] += v * pcnt[p]; cnt[bi] += pcnt[p];
       }
 #else
       for (int p = 0; p < nu; p++) {
@@ -436,35 +639,57 @@ static int pal_build(int uv, int k, uint8_t *cols) {
     cen[j + 1][0] = a0; cen[j + 1][1] = a1;
   }
   int m2 = 0;
+  // Lossless UV palettes can signal equal U values with different V values.
+  // Preserve the 8-bit approximate search and allow equal U for wide centers.
+  const int allow_equal_u = uv && E.lossless && (k == 0 || g_sample_depth > 8);
   for (int i = 0; i < m; i++) {
     int v0 = cen[i][0];
-    if (m2 && v0 <= cols[m2 - 1]) { v0 = cols[m2 - 1] + 1; if (v0 > 255) continue; }
-    cols[m2] = (uint8_t)v0; if (uv) cols[8 + m2] = (uint8_t)cen[i][1];
+    if (!allow_equal_u && m2 && v0 <= cols[m2 - 1]) {
+      v0 = cols[m2 - 1] + 1;
+      if (v0 >= (1 << g_sample_depth)) continue;
+    }
+    cols[m2] = v0; if (uv) cols[8 + m2] = cen[i][1];
     m2++;
   }
   return m2 >= 2 ? m2 : 0;
 }
-// nearest-colour map into E.pm; returns the squared error
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
-static void pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m) {
-  WK(pal_fill_px, n * n);
-  int ch = 0;
+
+static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
+  if (!E.lossless)
+    pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * n * 0.03f;
+}
+
+// The prepared colours and their byte-sized indices are independent of sample width.
+#ifndef TINY_WIDE_LOSSLESS
+// Keep one emitted fill routine in the 8-bit module.
+TINY_WASM_NOINLINE
+#endif
+static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
   uint8_t nb[128];
-  const int fast = pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n;
 #ifdef __wasm_simd128__
-  if (fast && !uv) {
+  if (!uv) {
     // Sorted luma centers meet at their integer midpoints. A value
     // exactly at a midpoint belongs to the lower palette index.
-    int16_t limit[8] = {255, 255, 255, 255, 255, 255, 255, 255};
+    int16_t limit[8];
+    for (int i = 0; i < 8; i++) limit[i] = (1 << g_sample_depth) - 1;
     for (int q = 1; q < m; ++q) limit[q - 1] = (cols[q - 1] + cols[q]) >> 1;
     const v128_t boundaries = wasm_v128_load(limit);
     for (int u = 0; u < pnu; ++u) {
       const v128_t color = wasm_i16x8_splat(pu[u][0]);
       nb[u] = (uint8_t)__builtin_popcount(wasm_i16x8_bitmask(wasm_i16x8_gt(color, boundaries)));
     }
-  } else
-#endif
-  if (fast) for (int u = 0; u < pnu; u++) {        // nearest colour once per distinct value
+  } else {
+    int16_t pairs[16];
+    for (int q = 0; q < 8; q++) {
+      pairs[2 * q] = (int16_t)(q < m ? cols[q] : 16384);
+      pairs[2 * q + 1] = (int16_t)(q < m ? cols[8 + q] : 16384);
+    }
+    const uv_palette_lanes centers = uv_lanes(pairs);
+    for (int u = 0; u < pnu; u++) nb[u] = (uint8_t)nearest_uv_lanes(centers, pu[u][0], pu[u][1]);
+  }
+#else
+  for (int u = 0; u < pnu; u++) {        // nearest colour once per distinct value
     int bi = 0, bd = 1 << 30;
     for (int q = 0; q < m; q++) {
       int d0 = pu[u][0] - cols[q], d1 = uv ? pu[u][1] - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
@@ -472,29 +697,74 @@ static void pal_map_fill(int uv, int x, int y, int n, const uint8_t *cols, int m
     }
     nb[u] = (uint8_t)bi;
   }
-  if (fast) {                                      // every pixel's colour was prepared by pal_prep: table lookups only
+#endif
+#ifdef __wasm_simd128__
+  if (pnu <= 32) {
+    const int use_high = pnu > 16;
+    const int padded = use_high ? 32 : 16;
+    memset(nb + pnu, 0, padded - pnu);
+    const v128_t low = wasm_v128_load(nb);
+    const v128_t high = use_high ? wasm_v128_load(nb + 16) : wasm_i8x16_splat(0);
     for (int r = 0; r < n; r++) {
-      uint8_t *row = &E.pm[uv][y + r][x]; const uint8_t *up = row - FW, *pi = pidx + r * n;
-      int bi = nb[pi[0]]; row[0] = (uint8_t)bi;
-      if (r) for (int c = 1; c < n; c++) { int v = nb[pi[c]]; row[c] = (uint8_t)v; ch += (v != bi) & (v != up[c]); bi = v; }
-      else for (int c = 1; c < n; c++) row[c] = nb[pi[c]];
+      uint8_t *dst = &E.pm[uv][y + r][x];
+      const uint8_t *src = pidx + r * n;
+      const int step = n == 8 ? 8 : 16;
+      for (int c = 0; c < n; c += step) {
+        const v128_t indices = n == 8 ? wasm_v128_load64_zero(src + c) : wasm_v128_load(src + c);
+        v128_t values = wasm_i8x16_swizzle(low, indices);
+        if (use_high) {
+          const v128_t next = wasm_i8x16_sub(indices, wasm_i8x16_splat(16));
+          values = wasm_v128_or(values, wasm_i8x16_swizzle(high, next));
+        }
+        if (n == 8) wasm_v128_store64_lane(dst + c, values, 0);
+        else wasm_v128_store(dst + c, values);
+      }
     }
-    pal_est = ch * 1.0f + n * n * 0.03f;
+    update_palette_map_estimate(uv, x, y, n);
     return;
   }
+#endif
+  for (int r = 0; r < n; r++) {
+    uint8_t *dst = &E.pm[uv][y + r][x];
+    const uint8_t *src = pidx + r * n;
+    for (int c = 0; c < n; c++) dst[c] = nb[src[c]];
+  }
+  update_palette_map_estimate(uv, x, y, n);
+}
+
+template<typename Sample>
+static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, int y, int n,
+                                 const pal_sample_t *cols, int m) {
+  int ch = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;
-    int a = E.src[uv ? 1 : 0][y + r][x + c], b = uv ? E.src[2][y + r][x + c] : 0;
+    int a = source[uv ? 1 : 0][y + r][x + c], b = uv ? source[2][y + r][x + c] : 0;
     for (int q = 0; q < m; q++) {
       int d0 = a - cols[q], d1 = uv ? b - cols[8 + q] : 0, d = d0 * d0 + d1 * d1;
       if (d < bd) { bd = d; bi = q; }
     }
     E.pm[uv][y + r][x + c] = (uint8_t)bi;
-    if ((c && bi != E.pm[uv][y + r][x + c - 1]) && (r && bi != E.pm[uv][y + r - 1][x + c])) ch++;
+    if (!E.lossless && c && r && bi != E.pm[uv][y + r][x + c - 1] && bi != E.pm[uv][y + r - 1][x + c]) ch++;
   }
-  pal_est = ch * 1.0f + n * n * 0.03f;
+  if (!E.lossless) pal_est = ch * 1.0f + n * n * 0.03f;
 }
-static void pal_pred(int plane, int x, int y, int n, const blk_t *b, uint8_t *pred) {
-  const uint8_t *col = b->pc + plane * 8;
+
+static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
+  WK(pal_fill_px, n * n);
+  if (pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) {
+    pal_map_fill_prepared(uv, x, y, n, cols, m);
+    return;
+  }
+#ifdef TINY_WIDE_LOSSLESS
+  if (g_sample_depth == 10) {
+    pal_map_fill_samples(wide_source, uv, x, y, n, cols, m);
+    return;
+  }
+#endif
+  pal_map_fill_samples(E.src, uv, x, y, n, cols, m);
+}
+template<typename Sample>
+static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
+  const pal_sample_t *col = b->pc + plane * 8;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
 }

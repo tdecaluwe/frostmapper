@@ -6,8 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
-#ifdef TINY_CPP_TUNING
-#include "tune.hpp"
+#include "wasm_codegen.h"
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
 #endif
 
 typedef struct { uint8_t *d; size_t n, cap; int err; } buf;
@@ -43,7 +44,7 @@ static void patch32(buf *b, size_t at, uint32_t v) {
 }
 
 
-typedef struct { buf data; int profile, level, tier; } av1_payload;
+typedef struct { buf data; int profile, level, tier, depth; } av1_payload;
 
 // Fill hidden pixels from the last visible pixel in their row (or the
 // first one for a leading run), then fill empty rows from the closest row.
@@ -77,13 +78,13 @@ static void fill_transparent(uint8_t *dst, const uint8_t *rgba, int w, int h) {
   }
 }
 
-static void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
+static TINY_WASM_NARROW_SIZE void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
   size_t at = box(b, "av1C");
   u8(b, 0x81); // marker + version 1
   u8(b, (a->profile << 5) | a->level);
   // tier, high_bitdepth, twelve_bit, monochrome, subsampling_x, subsampling_y, chroma_sample_position(2)
   int ss = mono ? 1 : subsample;
-  u8(b, (a->tier << 7) | (mono << 4) | (ss << 3) | (ss << 2));
+  u8(b, (a->tier << 7) | ((a->depth > 8) << 6) | (mono << 4) | (ss << 3) | (ss << 2));
   u8(b, 0); // no initial_presentation_delay
   // configOBUs left empty, as libavif does: the sequence header is in the item data.
   end(b, at);
@@ -92,14 +93,21 @@ static void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
 static void write_ispe(buf *b, int w, int h) {
   size_t at = fullbox(b, "ispe", 0, 0); u32(b, w); u32(b, h); end(b, at);
 }
-static void write_pixi(buf *b, int channels) {
+static void write_pixi(buf *b, int channels, int depth) {
   size_t at = fullbox(b, "pixi", 0, 0); u8(b, channels);
-  for (int i = 0; i < channels; i++) u8(b, 8);
+  for (int i = 0; i < channels; i++) u8(b, depth);
   end(b, at);
 }
 
-static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1_payload *alpha,
-                       int matrix, int subsample, int cmono) {
+static TINY_WASM_NARROW_SIZE long write_avif(buf *f, int w, int h, const av1_payload *color, const av1_payload *alpha,
+                       int matrix, int subsample, int cmono, int exact) {
+  // Monochrome color and alpha can share descriptions and, when their
+  // AV1 samples match, the same extent in mdat.
+  const int shared_format = exact && alpha && cmono && color->profile == alpha->profile &&
+      color->level == alpha->level && color->tier == alpha->tier && color->depth == alpha->depth;
+  int shared_sample = shared_format && color->data.n == alpha->data.n;
+  for (size_t i = 0; shared_sample && i < color->data.n; ++i)
+    shared_sample = color->data.d[i] == alpha->data.d[i];
   size_t at;
   // ftyp
   at = box(f, "ftyp");
@@ -145,16 +153,19 @@ static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1
 
   size_t iprp = box(f, "iprp");
   size_t ipco = box(f, "ipco");
-  // 1 ispe, 2 pixi(3), 3 av1C(color), 4 colr, [5 pixi(1), 6 av1C(alpha), 7 auxC]
+  // The alpha item always shares ispe and can also share pixi and av1C.
+  // auxC is property 5 with sharing and property 7 otherwise.
   write_ispe(f, w, h);
-  write_pixi(f, cmono ? 1 : 3);
+  write_pixi(f, cmono ? 1 : 3, color->depth);
   write_av1c(f, color, cmono, subsample);
   at = box(f, "colr"); cc(f, "nclx");
   u16(f, 1); u16(f, 13); u16(f, cmono ? 2 : matrix); u8(f, 0x80);
   end(f, at);
   if (alpha) {
-    write_pixi(f, 1);
-    write_av1c(f, alpha, 1, 1);
+    if (!shared_format) {
+      write_pixi(f, 1, alpha->depth);
+      write_av1c(f, alpha, 1, 1);
+    }
     at = fullbox(f, "auxC", 0, 0);
     static const char urn[] = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
     put(f, urn, sizeof urn); // including NUL
@@ -164,16 +175,23 @@ static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1
   at = fullbox(f, "ipma", 0, 0);
   u32(f, items);
   u16(f, 1); u8(f, 4); u8(f, 1); u8(f, 2); u8(f, 0x80 | 3); u8(f, 4);
-  if (alpha) { u16(f, 2); u8(f, 4); u8(f, 1); u8(f, 5); u8(f, 0x80 | 6); u8(f, 7); }
+  if (alpha) {
+    u16(f, 2); u8(f, 4); u8(f, 1);
+    u8(f, shared_format ? 2 : 5);
+    u8(f, 0x80 | (shared_format ? 3 : 6));
+    u8(f, shared_format ? 5 : 7);
+  }
   end(f, at);
   end(f, iprp);
   end(f, meta);
 
   at = box(f, "mdat");
-  for (int i = 0; i < items; i++) {
-    const av1_payload *a = i ? alpha : color;
-    patch32(f, offsets[i], (uint32_t)f->n);
-    put(f, a->data.d, a->data.n);
+  const uint32_t color_offset = (uint32_t)f->n;
+  patch32(f, offsets[0], color_offset);
+  put(f, color->data.d, color->data.n);
+  if (alpha) {
+    patch32(f, offsets[1], shared_sample ? color_offset : (uint32_t)f->n);
+    if (!shared_sample) put(f, alpha->data.d, alpha->data.n);
   }
   end(f, at);
   return f->err ? -1 : (long)f->n;
@@ -183,7 +201,6 @@ static long write_avif(buf *f, int w, int h, const av1_payload *color, const av1
 static uint8_t *g_out;
 void tavif_free(void) { free(g_out); g_out = NULL; }
 
-#ifdef TINY_CPP_TUNING
 static bool small_visible_palette(const uint8_t *rgba, size_t pixels) {
   uint32_t colors[5];
   unsigned count = 0;
@@ -234,37 +251,41 @@ static int color_deblock_adjustment(const uint8_t *rgba, int w, int h) {
   return level + (2 * remainder > denominator ||
                   (2 * remainder == denominator && level % 2 != 0));
 }
-#endif
 
 static long encode_alpha(const uint8_t *rgba, size_t pixels, int quality,
-                         uint8_t **out, const tiny_settings *settings, const double *speed,
+                         uint8_t **out, const double *speed,
                          double *work) {
   uint8_t *plane = tiny_plane(0);
   for (size_t i = 0; i < pixels; ++i) plane[i] = rgba[4 * i + 3];
-#ifdef TINY_CPP_TUNING
-  if (speed) return tiny_encode_search(1, quality, out, speed, work);
-#else
-  (void)speed;
-  (void)work;
-#endif
-  return tiny_encode_settings(1, quality, out, settings);
+  return tiny_encode_search(1, quality, out, speed, work);
 }
 
 // RGBA 256x256 -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
 // on the same scale. Returns size, < 0 on error.
-static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                   uint8_t **out, const tiny_settings *settings, const double *speed) {
-#ifndef TINY_CPP_TUNING
-  (void)speed;
+static TINY_WASM_SIZE long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+                   uint8_t **out, const double *speed, int lossless_color) {
+#ifdef TINY_WIDE_LOSSLESS
+  const int depth = lossless_color > TINY_LOSSLESS_GBR8 ? 10 : 8;
+#else
+  const int depth = 8;
+  (void)lossless_color;
 #endif
   tavif_free();
   if (w != 256 || h != 256 || !rgba) return -1;
   size_t np = (size_t)w * h;
   size_t first_alpha = 0;
+#ifdef __wasm_simd128__
+  // Each 32-bit lane represents one RGBA pixel. Skip fully opaque groups.
+  const v128_t alpha_mask = wasm_i32x4_splat(0xff000000);
+  for (; first_alpha + 4 <= np; first_alpha += 4) {
+    const v128_t pixels = wasm_v128_load(rgba + 4 * first_alpha);
+    if (wasm_v128_any_true(wasm_v128_andnot(alpha_mask, pixels))) break;
+  }
+#endif
   while (first_alpha < np && rgba[4 * first_alpha + 3] == 255) ++first_alpha;
   const int opaque = first_alpha == np;
   uint8_t *rgba2 = NULL;
-  for (size_t i = first_alpha; i < np; ++i) {
+  for (size_t i = first_alpha; quality < 100 && i < np; ++i) {
     if (rgba[4 * i + 3]) continue;
     rgba2 = (uint8_t *)malloc(np * 4);
     if (!rgba2) return -1;
@@ -272,38 +293,34 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
     break;
   }
   long result = -1;
-  int cmono;
+  int cmono, matrix;
   buf f = {0};
   av1_payload color = {0}, alpha = {0};
   uint8_t *obus = NULL;
   const uint8_t *color_pixels = rgba2 ? rgba2 : rgba;
   const int aq = alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality;
-#ifdef TINY_CPP_TUNING
   int color_filter_adjustment = 0;
   // A tiny visible palette can be coded exactly without lossy mode search.
-  const int color_quality = speed && !opaque && quality >= 65 &&
+  const int color_quality = !opaque && quality >= 65 &&
       small_visible_palette(rgba, np) ? 100 : quality;
   double alpha_work = 0;
-  if (speed && !opaque && color_quality < 100 && aq == 100 && tiny_share_alpha_budget(*speed)) {
+  if (!opaque && color_quality < 100 && aq == 100 && tiny_share_alpha_budget(*speed)) {
     // Price the auxiliary frame's actual work before allocating color search.
-    const long size = encode_alpha(rgba, np, aq, &obus, settings, speed, &alpha_work);
+    const long size = encode_alpha(rgba, np, aq, &obus, speed, &alpha_work);
     if (size <= 0) { free(rgba2); return -1; }
     alpha.data.d = obus;
     alpha.data.n = size;
   }
-  if (speed) {
-    if (quality >= 54 && quality <= 66)
-      color_filter_adjustment = color_deblock_adjustment(rgba, w, h);
-    else if (quality >= 76 && quality <= 86 && rgba2)
-      color_filter_adjustment = 3;
-  }
-#endif
+  if (quality >= 54 && quality <= 66)
+    color_filter_adjustment = color_deblock_adjustment(rgba, w, h);
+  else if (quality >= 76 && quality <= 86 && rgba2)
+    color_filter_adjustment = 3;
   long n =
-#ifdef TINY_CPP_TUNING
-      speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment, alpha_work,
-                                     alpha_work > 0 ? rgba : NULL) :
+#ifdef TINY_WIDE_LOSSLESS
+      depth == 10 ? tiny_encode_wide_lossless(rgba, 0, lossless_color, &obus, speed) :
 #endif
-      tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
+      tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment, alpha_work,
+                                     !opaque && (color_quality >= 100 || alpha_work > 0) ? rgba : NULL);
   free(rgba2);
   if (n <= 0) goto done;
   color.data.d = obus; color.data.n = n;
@@ -311,14 +328,23 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   color.profile = cmono ? 0 : 1; color.level = 0; color.tier = 0;
   if (!opaque) {
     if (!alpha.data.d) {
-      n = encode_alpha(rgba, np, aq, &obus, settings, speed, NULL);
+#ifdef TINY_WIDE_LOSSLESS
+      if (depth == 10) n = tiny_encode_wide_lossless(rgba, 1, lossless_color, &obus, speed);
+      else
+#endif
+        n = encode_alpha(rgba, np, aq, &obus, speed, NULL);
       if (n <= 0) goto done;
       alpha.data.d = obus;
       alpha.data.n = n;
     }
     alpha.profile = 0; alpha.level = 0; alpha.tier = 0;
   }
-  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, tiny_ident() ? 0 : 6, 0, cmono);   // 0: identity (lossless)
+  color.depth = alpha.depth = depth;
+  matrix = tiny_ident() ? 0 : 6;
+#ifdef TINY_WIDE_LOSSLESS
+  if (depth == 10) matrix = lossless_color == TINY_LOSSLESS_GBR10 ? 0 : 16;
+#endif
+  result = write_avif(&f, w, h, &color, opaque ? NULL : &alpha, matrix, 0, cmono, quality == 100);
   if (result < 0) { free(f.d); goto done; }
   g_out = f.d; *out = g_out;
 done:
@@ -326,19 +352,23 @@ done:
   return result;
 }
 
-long tavif_encode(const uint8_t *rgba, int w, int h, int quality, int alpha_quality, uint8_t **out) {
-  return encode(rgba, w, h, quality, alpha_quality, out, NULL, NULL);
-}
-
-#ifdef TINY_CPP_TUNING
-long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                            uint8_t **out, const tiny_tune &tune) {
-  const auto settings = tiny_resolve_settings(tune);
-  return encode(rgba, w, h, quality, alpha_quality, out, &settings, NULL);
-}
-
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed) {
-  return encode(rgba, w, h, quality, alpha_quality, out, NULL, &speed);
+#ifdef TINY_WIDE_LOSSLESS
+  if (quality == 100) return tavif_encode_lossless(rgba, w, h, out, speed, TINY_LOSSLESS_AUTO);
+#endif
+  return encode(rgba, w, h, quality, quality == 100 ? 100 : alpha_quality, out, &speed, 0);
+}
+
+#ifdef TINY_WIDE_LOSSLESS
+long tavif_encode_lossless(const uint8_t *rgba, int w, int h, uint8_t **out, double speed, int color) {
+  if (!rgba || w != 256 || h != 256 ||
+      !(speed >= 0 && speed <= 1) || color < TINY_LOSSLESS_AUTO || color > TINY_LOSSLESS_GBR10)
+    return -1;
+  if (color == TINY_LOSSLESS_AUTO) color = tiny_choose_lossless_color(rgba);
+  tiny_enable_lossless_search(1);
+  const long result = encode(rgba, w, h, 100, 100, out, &speed, color);
+  tiny_enable_lossless_search(0);
+  return result;
 }
 #endif

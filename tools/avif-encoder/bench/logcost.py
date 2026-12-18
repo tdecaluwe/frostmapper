@@ -26,11 +26,11 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import common as C
+import logdb as L
 
 TINY = os.path.join(HERE, '..', 'tiny')
 MODEL_PATH = os.path.join(HERE, 'cost_model.json')
-TIER_EFFORT = {'best': 0, 'bal': 1, 'fast': 2}
-DIST = {'best': 'tiny.wasm', 'bal': 'tiny-bal.wasm', 'fast': 'tiny-fast.wasm'}
+TIER_SPEEDS = L.TIER_SPEEDS
 BUSY = r'pareto.py|enc_batch|same.mjs|time.mjs|mixed|logrun'
 
 
@@ -73,7 +73,7 @@ def sample(per_layer, seed=1):
       lst += rest[::max(1, len(rest) // (per_layer - len(lst)))][:per_layer - len(lst)]
     for i, t in enumerate(sorted(lst, key=lambda t: hashlib.sha256(t['file'].encode()).hexdigest())):
       test = i % 5 in (1, 3)
-      for tier in TIER_EFFORT:
+      for tier in TIER_SPEEDS:
         r = random.Random(f'{seed}:{t["file"]}:{tier}')
         for q in sorted(r.sample(range(55, 86), 2)): out.append((t, tier, q, test))
   return out
@@ -84,16 +84,16 @@ def build_cli(d):
   subprocess.run(['sh', os.path.join(TINY, 'build_av1.sh')], check=True)
   exe = os.path.join(d, 'tiny_cli_cg')
   src = os.path.join(TINY, 'src')
-  subprocess.run(['gcc', '-O2', '-g', '-DTINY_DEV', '-DTINY_CG', '-I', src, '-o', exe, os.path.join(TINY, 'gen', 'tiny_cli.c'),
+  subprocess.run(['c++', '-O2', '-g', '-DTINY_DEV', '-DTINY_CG', '-I', src, '-o', exe, os.path.join(TINY, 'gen', 'tiny_cli.c'),
                   os.path.join(src, 'av1.c'), os.path.join(src, 'tavif.c'), '-lm'], check=True)
   return exe
 
 
-def run_cg(exe, rgba_path, effort, q, d):
+def run_cg(exe, rgba_path, speed, q, d):
   """Callgrind Ir of one encode (warm-up and set-up excluded) + the work counters + output hash."""
   fd, outf = tempfile.mkstemp(dir=d, suffix='.cg'); os.close(fd)
   av = outf + '.avif'
-  env = dict(os.environ, TINY=f'effort={effort}', TINY_AVIF='1', TINY_STATS='1', TINY_CG='1')
+  env = dict(os.environ, TINY_SPEED=str(speed), TINY_AVIF='1', TINY_STATS='1', TINY_CG='1')
   r = subprocess.run(['valgrind', '--tool=callgrind', '--collect-atstart=no', f'--callgrind-out-file={outf}', exe, rgba_path, str(q), av],
                      capture_output=True, text=True, env=env)
   if r.returncode: raise RuntimeError(r.stderr[-400:])
@@ -124,7 +124,7 @@ def cmd_calib(a):
   f = open(path, 'a'); t0 = time.time()
   def job(s):
     t, tier, q, test = s
-    r = run_cg(exe, rgba[t['file']], TIER_EFFORT[tier], q, tmp)
+    r = run_cg(exe, rgba[t['file']], TIER_SPEEDS[tier], q, tmp)
     return dict(file=t['file'], provider=t['provider'], terrain=t['terrain'], tier=tier, q=q, test=test, src=srch, **r)
   with ThreadPoolExecutor(a.jobs) as ex:
     for i, r in enumerate(ex.map(job, todo)):
@@ -223,7 +223,8 @@ def wait_quiet(per_core=1.5, poll=60):
 
 def stats_builds():
   import logdb as L
-  return {t: L.build_stats_wasm(t)[0] for t in TIER_EFFORT}
+  path, _ = L.build_stats_wasm()
+  return dict.fromkeys(TIER_SPEEDS, path)
 
 
 def run_wasm(cfg, out):
@@ -246,7 +247,7 @@ def wasm_tiles(per_layer):
 def cmd_wasm(a):
   tiles = wasm_tiles(a.tiles_per_layer)
   st = stats_builds(); dist = os.path.join(HERE, '..', 'dist')
-  mods = [dict(name=t, tier=t, wasm=os.path.join(dist, DIST[t])) for t in TIER_EFFORT] + [dict(name=t + '-stats', tier=t, wasm=st[t]) for t in TIER_EFFORT]
+  mods = [dict(name=t, tier=t, speed=TIER_SPEEDS[t], wasm=os.path.join(dist, "tiny-wide.wasm")) for t in TIER_SPEEDS] + [dict(name=t + '-stats', tier=t, speed=TIER_SPEEDS[t], wasm=st[t]) for t in TIER_SPEEDS]
   out = os.path.join(log_dir(), 'wasm_time.jsonl'); rows = []
   chunk = a.chunk
   open(out + '.part', 'w').close()
@@ -289,7 +290,7 @@ def analyse_wasm(path, write=True):
       print(f'   {key:8s} {v:12s} ms/Mi median {np.median(ratio[m]):.4f} ({(np.median(ratio[m]) / k - 1) * 100:+5.1f} %)  spread p95 {np.percentile(np.abs(ratio[m] / np.median(ratio[m]) - 1) * 100, 95):.1f} %')
   ov = np.array([r['cpu_st'] / r['cpu'] for r in recs])
   print(f'stats build (decision stats + counters) vs dist, cpu: median {np.median(ov) * 100 - 100:+.2f} %  (per tier: ' +
-        ', '.join(f'{t} {np.median(ov[[r["tier"] == t for r in recs]]) * 100 - 100:+.2f} %' for t in TIER_EFFORT) + ')')
+        ', '.join(f'{t} {np.median(ov[[r["tier"] == t for r in recs]]) * 100 - 100:+.2f} %' for t in TIER_SPEEDS) + ')')
   # second model: wasm cpu ms from the counters directly (split by tile)
   X = np.array([[r['work'][n] for n in names] for r in recs], float)
   tiles = sorted({r['tile'] for r in recs}); test_t = {t for i, t in enumerate(sorted(tiles, key=lambda t: hashlib.sha256(t.encode()).hexdigest())) if i % 5 in (1, 3)}
@@ -315,7 +316,7 @@ def cmd_overhead(a):
   """Best tier: dist vs the stats build without the counters (--old) vs the stats build with them, interleaved."""
   tiles = wasm_tiles(a.tiles_per_layer)
   st = stats_builds()
-  mods = [dict(name='dist', tier='best', wasm=os.path.join(HERE, '..', 'dist', 'tiny.wasm')), dict(name='stats-old', tier='best', wasm=a.old), dict(name='stats-new', tier='best', wasm=st['best'])]
+  mods = [dict(name='dist', tier='best', speed=TIER_SPEEDS['best'], wasm=os.path.join(HERE, '..', 'dist', 'tiny-wide.wasm')), dict(name='stats-old', tier='best', speed=TIER_SPEEDS['best'], wasm=a.old), dict(name='stats-new', tier='best', speed=TIER_SPEEDS['best'], wasm=st['best'])]
   wait_quiet(a.per_core)
   rows = run_wasm(dict(tiles=[p for _, p in tiles], qs=a.qs, rounds=a.rounds, modules=mods), os.path.join(log_dir(), 'overhead.jsonl'))
   by = {}

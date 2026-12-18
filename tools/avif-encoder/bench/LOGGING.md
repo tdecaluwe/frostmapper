@@ -14,7 +14,7 @@ experiment, and first of all for learning per-tile rules for the photo-mode tool
 | `logcost_wasm.mjs` | wasm timing worker for `logcost.py` (CPU + wall ms, interleaved, quiet machine only) |
 | `logsample.py` | the ~30k-tile sampling design (seeded) → `plan` table + `log_design.md` |
 | `logfetch.py` | polite streaming fetcher into a capped buffer (bytes deleted once logged) |
-| `test_logleak.py` | dist byte identity, stats build = plain build, config-leak test |
+| `test_logleak.py` | public ABI and benchmark config isolation |
 
 The database defaults to `.cache/avif-log/encodes.sqlite`, next to `.cache/avif-tiles`. From a worktree it is the
 parent checkout's `.cache`. It is gitignored; override the location with `AVIF_LOG_DIR`, or the cache root with
@@ -31,9 +31,9 @@ parent checkout's `.cache`. It is gitignored; override the location with `AVIF_L
     `chroma_dev` (encoder BT.601), `grey`, `alpha_any`, `transparent_share`, `alpha_partial_share`, `edge_density`,
     `uniform`, `luma_mean`, `luma_std`, `sharpness`, `acutance`, `text_frac`.
 * **builds**: one row per binary.
-  * `build_id` is the sha256 of the wasm or native binary;
-  * `name`, `kind`, `path`, `git_commit`, `git_dirty`, `compiler`, `flags` (e.g. `STATS=1 OPT="-O2 -flto" EXTRA="-DTINY_FAST"`), `tier`, `effort`, `bytes`, `gzip_bytes`.
-  * Builds with other flags have other ids: don't mix them when comparing times.
+  * `build_id` is the sha256 of the binary and the explicit benchmark speed, where applicable;
+  * `name`, `kind`, `path`, `git_commit`, `git_dirty`, `compiler`, `flags` (e.g. `OPT="-O2 -flto" on the fast benchmark target`), `tier`, `effort`, `bytes`, `gzip_bytes`.
+  * The `effort` column is retained for reading historical rows.
 * **runs**: `run_id`, `started`, `finished`, `host`, `nproc`, `load_start`, `load_end`, `node`, `rounds`, `phase`, `argv`, `note`, `encodes`.
 * **encodes**: one row per `(tile_id, build_id, settings, q, aq)`, which is the primary key and dedupe key.
   * Settings are stored as a canonical sorted `k=v,...` string (`''` = the build's defaults) plus `settings_json`.
@@ -66,11 +66,10 @@ parent checkout's `.cache`. It is gitignored; override the location with `AVIF_L
 * `TINY_STATS` (implied by `TINY_DEV`) compiles the decision counters (`body5.inc`, counted in the write pass) and the
   per-tool photo switches `ph_lf`, `ph_cdef`, `ph_pal`, `ph_part`, `ph_xm`. Each is 0 or 1 and forces that tool's
   map or photo behaviour; -1 (the default) follows the photo decision.
-* The shipped modules don't define it, so `dist/*.wasm` stay byte-identical (`test_logleak.py` [1]).
-* `STATS=1 sh tiny/build_wasm.sh out.wasm` adds the exports:
-  * `fm_config_buf` / `fm_config`: `k=v,...` tiny_param overrides, re-applied before each encode after the tier's `tiny_effort`;
+* The public module excludes the benchmark exports.
+* `sh bench/build_tiny_stats_wasm.sh out.wasm` adds the exports:
+  * `fm_config_buf` / `fm_config`: `k=v,...` tiny_param overrides, re-applied before each encode after resetting the search settings;
   * `fm_stats`, `fm_stats_count`, `fm_stats_names`.
-  * Its output equals the plain build's ([2], for `-O2` and `-O2 -flto`).
   * `fm_work`, `fm_work_count`, `fm_work_names`: the work counters (uint64) of the last encode.
 * **Work counters** (`WK_FIELDS` in `av1_head.inc`; `WK()` compiles to nothing without `TINY_STATS`): calls, pixels
   and operations of the hot kernels, summed over the frames of one encode. One-time table set-up is not counted, so the
@@ -87,11 +86,10 @@ parent checkout's `.cache`. It is gitignored; override the location with `AVIF_L
   `-DTINY_CG` + `TINY_CG=1`: callgrind measurement of the encode alone (warm-up encode first, collection toggled around
   the real one; `valgrind --tool=callgrind --collect-atstart=no`).
 
-**Settings and leaks.** `tiny_effort()` does not reset `photo`, `ief` and `iefc`. The worker therefore lets configs share
-a wasm instance only when they set exactly the same parameter names, so each reconfiguration overwrites all of them.
-Every phase-b/c config sets the full tool vector. `test_logleak.py` [3] checks that interleaved runs (A, B0..B3, A, B3..B0, A)
-equal fresh processes, at the best tier (no per-encode `tiny_effort`) and the balanced tier. [4] shows that
-reconfiguring one instance A → B → A does leak.
+**Settings and leaks.** The worker shares an instance only between configs
+that set exactly the same parameter names. The test compares interleaved configs
+against fresh instances for both builds. The benchmark labels `best`, `bal`,
+and `fast` sample `speedTune` at 0, 0.8, and 1 on one binary.
 
 ## Running
 

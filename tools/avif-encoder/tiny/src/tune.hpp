@@ -7,6 +7,14 @@
 #include <stddef.h>
 #include "settings.h"
 
+// Share setup routines across WASM call sites. Native builds keep their normal
+// inlining decisions, and constant evaluation still uses the same helpers.
+#if defined(__wasm__)
+#define TINY_WASM_OUTLINE [[gnu::noinline]]
+#else
+#define TINY_WASM_OUTLINE
+#endif
+
 namespace tuning {
 
 enum class Knob : uint32_t {
@@ -92,7 +100,7 @@ struct Ramp {
   double from, to;
   Interval interval;
 
-  constexpr double operator()(double x) const {
+  TINY_WASM_OUTLINE constexpr double operator()(double x) const {
     if (x <= interval.start) return from;
     if (x >= interval.end) return to;
     return from + (to - from) * ((x - interval.start) / (interval.end - interval.start));
@@ -362,8 +370,5 @@ inline constexpr auto block_local_best_tune =
 
 } // namespace tuning
 
-tiny_settings tiny_resolve_settings(const tiny_tune &tune);
-long tavif_encode_with_tune(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
-                            uint8_t **out, const tiny_tune &tune);
 
 #endif

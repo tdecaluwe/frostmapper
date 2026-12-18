@@ -87,34 +87,53 @@ static void ramp_prep(void) {
     }
   }
 }
+// Fine luma steps can favor four intra leaves over one palette.
+static int lossless_ramp_split(int x, int y) {
+  int fine = 0, sharp = 0;
+  for (int r = 0; r < 7; r += 2) {
+    for (int c = 0; c < 7; c += 2) {
+      const int value = E.src[0][y + r][x + c];
+      const int down = abs(value - E.src[0][y + r + 1][x + c]);
+      const int right = abs(value - E.src[0][y + r][x + c + 1]);
+      fine += (down > 0 && down <= 8) + (right > 0 && right <= 8);
+      sharp += (down > 24) + (right > 24);
+    }
+  }
+  return fine >= 12 && sharp <= 4;
+}
+
 static float decide(int x, int y, int lvl);
-static float decide_block(int x, int y, int lvl) {
+static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
   bool floor_split_bought = false;
   const bool minimum_eight = E.budget_floor &&
       E.quality >= 54 && E.quality <= 66;
 #endif
-  int try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
-  if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
+  int try_none;
+  if (E.lossless) {
+    try_none = lvl == 0 || pal_prep(0, x, y, n) > 0;
+  } else {
+    try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
+    if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
 #ifdef TINY_CPP_FEEDBACK
-  if (!try_none && lvl == 3 && E.spare_parent_trials && !E.block_work_limited &&
-      activity(x, y, n) <= 2 * E.acq) {
-    const double area = n * n;
-    const double trial_work = tuning::operation_work(24 * area, 3 * area, tuning::tile_work_mix);
-    if (candidate_affordable(trial_work)) {
-      --E.spare_parent_trials;
-      try_none = 1;
+    if (!try_none && lvl == 3 && E.spare_parent_trials && !E.block_work_limited &&
+        activity(x, y, n) <= 2 * E.acq) {
+      const double area = n * n;
+      const double trial_work = tuning::operation_work(24 * area, 3 * area, tuning::tile_work_mix);
+      if (candidate_affordable(trial_work)) {
+        --E.spare_parent_trials;
+        try_none = 1;
+      }
     }
-  }
 #endif
-  if (E.lossless) try_none = lvl == 0 || (pal_prep(0, x, y, n) >= 1 && (pnu <= 8 || (E.settings->llr && lvl <= E.settings->llm)));
-  if (!E.lossless && try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
-  if (E.settings->rpk > 0 && lvl == 2 && !E.lossless && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
-    int rc = 0, lo = 255, hi = 0;
-    for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { int cy = (y >> 3) + i, cx = (x >> 3) + j; rc += g_rc8[cy][cx]; lo = g_mn8[cy][cx] < lo ? g_mn8[cy][cx] : lo; hi = g_mx8[cy][cx] > hi ? g_mx8[cy][cx] : hi; }
-    rc = rc * 256 / (n * n);
-    if (rc >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq) try_none = 0;
+    if (try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
+    if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
+      int rc = 0, lo = 255, hi = 0;
+      for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { int cy = (y >> 3) + i, cx = (x >> 3) + j; rc += g_rc8[cy][cx]; lo = g_mn8[cy][cx] < lo ? g_mn8[cy][cx] : lo; hi = g_mx8[cy][cx] > hi ? g_mx8[cy][cx] : hi; }
+      rc = rc * 256 / (n * n);
+      if (rc >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq) try_none = 0;
+    }
   }
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1) try_none = 1;
@@ -172,8 +191,24 @@ static float decide_block(int x, int y, int lvl) {
     return jn;
   }
 #endif
-  // lossless: an 8x8 palette below g_lls bits, or any 8x8 palette when g_llsf and the frame has no smooth ramps (g_llsm), is almost never beaten by four 4x4 blocks: skip the split
-  if (E.lossless && lvl == 1 && jn < 1e29f && (jn < E.settings->lls || (E.settings->llsf && !g_llsm))) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (E.lossless && lvl == 1 && jn < 1e29f) {
+    const int stop_for_tile = E.settings->llsf && !g_llsm;
+    const int check_local_ramp = stop_for_tile && g_sample_depth > 8 && !E.aux &&
+        jn >= 120 && !E.bl[lvl][idx].skip && lossless_ramp_split(x, y);
+    bool try_palette_split = false;
+#ifdef TINY_WIDE_LOSSLESS
+    const blk_t *parent = &E.bl[lvl][idx];
+    // A costly 8x8 palette can lose to four intra blocks, including 4x4 CfL.
+    // Tiles with a small source palette rarely repay the extra search.
+    try_palette_split = explicit_lossless_search && !E.aux && !E.mono && !g_lowcol &&
+        jn >= 120 && !parent->skip && (parent->pn[0] || parent->pn[1]);
+#endif
+    if (!try_palette_split && (jn < E.settings->lls || (stop_for_tile && !check_local_ramp))) {
+      E.split[lvl][idx] = 0;
+      set_lvl(x, y, n, lvl);
+      return jn;
+    }
+  }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
 #ifdef TINY_CPP_FEEDBACK
@@ -289,13 +324,16 @@ static float decide_block(int x, int y, int lvl) {
   const int planes = E.mono ? 1 : 3;
 #endif
   const blk_t *parent = &E.bl[lvl][idx];
+  // Wide lossless prediction uses the exact source as its reconstruction.
+  const int save_recon = g_sample_depth == 8;
   if (try_none) {
     for (int p = 0; p < planes; p++) {
-      for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
+      if (save_recon)
+        for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
       memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
-      for (int r = 0; r < n; r++) memcpy(&spm[lvl][q][r * n], &E.pm[q][y + r][x], n);
+      copy_palette_map(spm[lvl][q], n, &E.pm[q][y][x], FW, n);
   }
   sink_t k2 = {0, 0};
   S(&k2, E.mc.partition[pc], 3, nsym);
@@ -345,11 +383,12 @@ static float decide_block(int x, int y, int lvl) {
   if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[lvl][idx] = 0;
     for (int p = 0; p < planes; p++) {
-      for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
+      if (save_recon)
+        for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
       memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2);
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
-      for (int r = 0; r < n; r++) memcpy(&E.pm[q][y + r][x], &spm[lvl][q][r * n], n);
+      copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
     set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? 4 : n);
     set_lvl(x, y, n, lvl);
     return jn;
@@ -358,7 +397,6 @@ static float decide_block(int x, int y, int lvl) {
   return js;
 }
 
-#ifdef TINY_CPP_TUNING
 static uint32_t search_draw(int x, int y, int lvl) {
   const tuning::BlockKey key{uint32_t(x), uint32_t(y), uint32_t(lvl)};
   return tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
@@ -372,14 +410,12 @@ static unsigned block_work_score(int x, int y, int size) {
                           tuning::local_edge_score(E.src[2], x, y, size);
   return block_work_bias.luma_edge * luma + block_work_bias.chroma_edge * chroma;
 }
-#endif
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix);
 #endif
 
 static float decide(int x, int y, int lvl) {
-#ifdef TINY_CPP_TUNING
 #ifdef TINY_CPP_FEEDBACK
   if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
       dith(E.alpha_cutback, x, y, lvl)) {
@@ -434,7 +470,6 @@ static float decide(int x, int y, int lvl) {
 #endif
     return cost;
   }
-#endif
   return decide_block(x, y, lvl);
 }
 
@@ -442,11 +477,7 @@ static float decide(int x, int y, int lvl) {
 // Counts what the write pass actually coded, per frame kind (0 = colour, 1 = alpha). Pure bookkeeping: compiled out of the
 // shipped modules, and the bitstream does not depend on it. Field names in order: tiny_stats_names() (comma-separated).
 #ifdef TINY_STATS
-#ifdef TINY_CPP_TUNING
 #define TS_QUOTA X(luma_quota_spent) X(luma_quota_trials)
-#else
-#define TS_QUOTA
-#endif
 #define TS_FIELDS X(bytes) X(qidx) X(photo) X(gphoto) X(lowcol) X(ncolours) X(ief) X(txsel) X(lf0) X(lf1) \
   X(cdef_y_pri) X(cdef_y_sec) X(cdef_uv_pri) X(cdef_uv_sec) X(blk4) X(blk8) X(blk16) X(blk32) X(blk64) X(skip) \
   X(pal_y) X(pal_uv) X(cfl) X(uv_dir) X(uv_dc) X(uv_smooth) X(uv_paeth) X(y_dc) X(y_dir) X(y_smooth) X(y_paeth) X(angle_delta) \
@@ -493,12 +524,265 @@ static void ts_block(const blk_t *b, int lvl) {
 static uint8_t w_skip[MI][MI], w_ymode[MI][MI], w_tx[MI][MI];
 static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
 
-static void write_block(rc_t *rc, int x, int y, int lvl) {
+#ifdef TINY_WIDE_LOSSLESS
+static bool writing_endpoint_trial;
+
+template<typename Sample>
+static bool enough_lossless_endpoints(const Sample (*source)[FH][FW], int planes, int max_sample) {
+  // Sparse endpoints rarely repay a second entropy pass. Count only coded planes.
+  constexpr unsigned minimum_endpoints = 256;
+  unsigned endpoints = 0;
+  for (int p = 0; p < planes; ++p) for (int r = 0; r < FH; ++r) {
+    const Sample *row = source[p][r];
+#ifdef __wasm_simd128__
+    if constexpr (sizeof(Sample) == 1) {
+      const v128_t zero = wasm_i8x16_splat(0), maximum = wasm_i8x16_splat(max_sample);
+      for (int x = 0; x < FW; x += 16) {
+        const v128_t values = wasm_v128_load(row + x);
+        const v128_t match = wasm_v128_or(wasm_i8x16_eq(values, zero), wasm_i8x16_eq(values, maximum));
+        endpoints += __builtin_popcount(wasm_i8x16_bitmask(match));
+      }
+    } else {
+      const v128_t zero = wasm_i16x8_splat(0), maximum = wasm_i16x8_splat(max_sample);
+      for (int x = 0; x < FW; x += 8) {
+        const v128_t values = wasm_v128_load(row + x);
+        const v128_t match = wasm_v128_or(wasm_i16x8_eq(values, zero), wasm_i16x8_eq(values, maximum));
+        endpoints += __builtin_popcount(wasm_i16x8_bitmask(match));
+      }
+    }
+#else
+    for (int x = 0; x < FW; ++x) endpoints += row[x] == 0 || row[x] == max_sample;
+#endif
+    if (endpoints >= minimum_endpoints) return true;
+  }
+  return false;
+}
+
+static void inverse_wht_lift(int a, int c, int d, int b, int *out, int stride) {
+  a += c;
+  d -= b;
+  const int e = (a - d) >> 1;
+  b = e - b;
+  c = e - c;
+  out[0] = a - b;
+  out[stride] = b;
+  out[2 * stride] = c;
+  out[3 * stride] = d + c;
+}
+
+static void inverse_wht4(const int16_t *levels, int *residual) {
+  int columns[16];
+  for (int i = 0; i < 4; ++i)
+    inverse_wht_lift(levels[i], levels[4 + i], levels[8 + i], levels[12 + i], columns + i, 4);
+  for (int i = 0; i < 4; ++i) {
+    const int *column = columns + 4 * i;
+    inverse_wht_lift(column[0], column[1], column[2], column[3], residual + i, 4);
+  }
+}
+
+static void forward_endpoint_wht(const int *residual, int16_t *levels) {
+#ifdef __wasm_simd128__
+  v128_t rows[4];
+  for (int r = 0; r < 4; ++r) {
+    const int *row = residual + 4 * r;
+    rows[r] = wasm_i16x8_make(row[0], row[1], row[2], row[3], 0, 0, 0, 0);
+  }
+  fwht4_vectors(rows[0], rows[1], rows[2], rows[3], levels);
+#else
+  fwht4(residual, levels);
+#endif
+}
+
+static TINY_WASM_NOINLINE int write_clipped_txb(sink_t *writer, int plane, unsigned lower, unsigned upper,
+                                              const int16_t *levels, int eob, int mode, int skip_ctx, int sign_ctx) {
+  const unsigned endpoints = lower | upper;
+
+  int original[16], current[16];
+  inverse_wht4(levels, original);
+  memcpy(current, original, sizeof current);
+  int16_t best[16], trial[16];
+  memcpy(best, levels, sizeof best);
+  sink_t initial = {nullptr, 0};
+  code_txb(&initial, plane, 2, levels, eob, TX_DCT, mode, skip_ctx, sign_ctx);
+  int best_cost = initial.cost, best_eob = eob;
+
+  // The decoder clips the prediction plus residual to the sample range.
+  // At an endpoint the residual can move outward without changing the sample.
+  const auto evaluate = [&]() {
+    int decoded[16];
+    inverse_wht4(trial, decoded);
+    for (unsigned i = 0; i < 16; ++i) {
+      const unsigned bit = 1u << i;
+      const int change = decoded[i] - original[i];
+      if ((change < 0 && !(lower & bit)) || (change > 0 && !(upper & bit))) return;
+    }
+    const int last = wht_eob(trial);
+    sink_t rate = {nullptr, 0};
+    code_txb(&rate, plane, 2, trial, last, TX_DCT, mode, skip_ctx, sign_ctx);
+    if (rate.cost >= best_cost) return;
+    best_cost = rate.cost;
+    best_eob = last;
+    memcpy(best, trial, sizeof best);
+    memcpy(current, decoded, sizeof current);
+  };
+
+  memcpy(trial, best, sizeof trial);
+  for (int i = 1; i < 16; ++i) if (abs(trial[i]) <= 2) trial[i] = 0;
+  evaluate();
+  for (int i = 15; i >= 0; --i) {
+    if (!best[i] || abs(best[i]) > 8) continue;
+    memcpy(trial, best, sizeof trial);
+    trial[i] = 0;
+    evaluate();
+  }
+
+  for (int step = 1; step <= 2; ++step) {
+    for (unsigned bits = endpoints; bits; bits &= bits - 1) {
+      const unsigned pixel = __builtin_ctz(bits);
+      int residual[16];
+      memcpy(residual, current, sizeof residual);
+      residual[pixel] += (upper >> pixel & 1u) ? step : -step;
+      forward_endpoint_wht(residual, trial);
+      evaluate();
+    }
+  }
+  return code_txb(writer, plane, 2, best, best_eob, TX_DCT, mode, skip_ctx, sign_ctx);
+}
+
+template<typename Sample>
+static int write_endpoint_txb(sink_t *writer, int plane, const Sample (*source)[FW], int x, int y,
+                              const int16_t *levels, int eob, int mode, int skip_ctx, int sign_ctx) {
+  const int max_sample = (1 << g_sample_depth) - 1;
+  unsigned lower = 0, upper = 0;
+#ifdef __wasm_simd128__
+  const v128_t zero = wasm_i16x8_splat(0), maximum = wasm_i16x8_splat(max_sample);
+  for (unsigned r = 0; r < 4; ++r) {
+    const v128_t row = load_lossless_row4(source[y + r] + x);
+    lower |= (wasm_i16x8_bitmask(wasm_i16x8_eq(row, zero)) & 15u) << (4 * r);
+    upper |= (wasm_i16x8_bitmask(wasm_i16x8_eq(row, maximum)) & 15u) << (4 * r);
+  }
+#else
+  for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+    const int value = source[y + r][x + c];
+    lower |= unsigned(value == 0) << (4 * r + c);
+    upper |= unsigned(value == max_sample) << (4 * r + c);
+  }
+#endif
+  if (!(lower | upper)) return code_txb(writer, plane, 2, levels, eob, TX_DCT, mode, skip_ctx, sign_ctx);
+  return write_clipped_txb(writer, plane, lower, upper, levels, eob, mode, skip_ctx, sign_ctx);
+}
+
+#endif
+
+static int write_lossless_txb(sink_t *writer, int plane, int x, int y, const int16_t *levels,
+                              int eob, int mode, int skip_ctx, int sign_ctx) {
+#ifdef TINY_WIDE_LOSSLESS
+  if (writing_endpoint_trial && eob) {
+    if (g_sample_depth == 10)
+      return write_endpoint_txb(writer, plane, wide_source[plane], x, y, levels, eob, mode, skip_ctx, sign_ctx);
+    return write_endpoint_txb(writer, plane, E.src[plane], x, y, levels, eob, mode, skip_ctx, sign_ctx);
+  }
+#else
+  (void)x;
+  (void)y;
+#endif
+  return code_txb(writer, plane, 2, levels, eob, TX_DCT, mode, skip_ctx, sign_ctx);
+}
+
+#ifdef TINY_WIDE_LOSSLESS
+static const cdf_t lossless_segment_defaults[3][9] = {
+  {27146, 24875, 16675, 14535, 4959, 4395, 235, 0, 0},
+  {18494, 14538, 10211, 7833, 2788, 1917, 424, 0, 0},
+  {5241, 4281, 4045, 3878, 371, 121, 89, 0, 0},
+};
+static cdf_t lossless_segment_cdf[3][9];
+static uint8_t lossless_segments[MI][MI];
+static uint32_t identity_baseline_bits[MI][MI];
+static bool record_identity_baseline;
+
+static int lossless_rate_position(const rc_t *rc) {
+  return int(rc->n * 2048) + rc->cnt * 256 - int(256 * flog2((float)rc->rng));
+}
+
+static int lossless_identity_direction(const blk_t *block) {
+  // Filter intra selects its own direction for the transform type CDF.
+  static const uint8_t directions[] = {DC_PRED, V_PRED, H_PRED, D157_PRED, DC_PRED};
+  return block->fi ? directions[block->fi - 1] : block->ymode;
+}
+
+static int lossless_dc_sign(int above, int left) {
+  return ((above >> 3) == 2) - ((above >> 3) == 1) +
+         ((left >> 3) == 2) - ((left >> 3) == 1);
+}
+
+static int lossless_identity_candidate(int x, int y, int n, const blk_t *block,
+                                        const cdf_t *segment, int predicted, int16_t *levels, int &sign) {
+  if (block->skip || n > 16 || (n != 4 && !block->pn[0])) return 0;
+  const int x4 = x / 4, y4 = y / 4, units = n / 4, lg = ilog2(n);
+  const int baseline = identity_baseline_bits[y4][x4] + sym_cost(segment, predicted != 0);
+  sink_t candidate = {nullptr, sym_cost(segment, predicted != 1)};
+
+  int dc = 0;
+  for (int i = 0; i < units; ++i) dc += lossless_dc_sign(w_aec[0][x4 + i], w_lec[0][y4 + i]);
+  sign = dc < 0 ? 1 : dc > 0 ? 2 : 0;
+
+  // At qindex 1 the 8-bit dequantizers are both 8. IDTX at sizes 4,
+  // 8, and 16 reconstructs the supplied integer residuals exactly.
+  if (n == 4) {
+    const int16_t *wht = qcoef(0, x, y);
+    int residual[16];
+    inverse_wht4(wht, residual);
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c) levels[c * 4 + r] = (int16_t)residual[r * 4 + c];
+  } else {
+    for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c)
+      levels[c * n + r] = (int16_t)(E.src[0][y + r][x + c] - block->pc[E.pm[0][y + r][x + c]]);
+  }
+
+  int eob = n * n;
+  const auto *scan = scan_tab[lg - 2];
+  while (eob && !levels[scan[eob - 1]]) --eob;
+  if (!eob) return 0;
+  E.lossless = false;
+  const int direction = lossless_identity_direction(block);
+  int bound = candidate.cost + txb_head(0, lg, TX_IDTX, direction, 0) + eob_cost(lg, 0, eob);
+  // AC signs and Golomb escapes are literal bits. Exclude a candidate
+  // once those bits alone cost more than the available WHT estimate.
+  for (int i = 0; i < eob && bound < baseline; ++i) {
+    const int value = abs(levels[scan[i]]);
+    if (value && i != 0) bound += 256;
+    if (value > 14) bound += 256 * (2 * ilog2(value - 14) + 1);
+  }
+  if (bound < baseline)
+    code_txb(&candidate, 0, lg, levels, eob, TX_IDTX, direction, 0, sign);
+  E.lossless = true;
+  return bound < baseline && candidate.cost < baseline ? eob : 0;
+}
+#endif
+
+static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2, idx = (y / n) * (FW / n) + (x / n), x4 = x >> 2, y4 = y >> 2, u = n >> 2;
   blk_t *b = &E.bl[lvl][idx];
   sink_t k = {rc, 0};
   int sc = (y > 0 ? w_skip[y4 - 1][x4] : 0) + (x > 0 ? w_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], b->skip, 2);
+#ifdef TINY_WIDE_LOSSLESS
+  int16_t identity_levels[16 * 16];
+  int identity_eob = 0, identity_sign = 0;
+  if (writing_identity_trial) {
+    const int above = y4 ? lossless_segments[y4 - 1][x4] : -1;
+    const int left = x4 ? lossless_segments[y4][x4 - 1] : -1;
+    const int corner = x4 && y4 ? lossless_segments[y4 - 1][x4 - 1] : -1;
+    const int context = corner < 0 ? 0 : left == above && left == corner ? 2 : 1;
+    const int predicted = above < 0 ? (left < 0 ? 0 : left) : (left < 0 || corner == above) ? above : left;
+    cdf_t *segment = lossless_segment_cdf[context];
+    identity_eob = lossless_identity_candidate(x, y, n, b, segment, predicted, identity_levels, identity_sign);
+    // AV1 infers the segment for skipped blocks from their neighbours.
+    const int chosen = b->skip ? predicted : identity_eob != 0;
+    if (!b->skip) S(&k, segment, chosen != predicted, 8);
+    for (int r = 0; r < u; ++r) memset(&lossless_segments[y4 + r][x4], chosen, u);
+  }
+#endif
   if (g_dq_pending) {   // delta_qindex: the first block of a superblock (none when that block is a skipped 64x64)
     g_dq_pending = 0;
     if (!(lvl == 4 && b->skip)) {
@@ -513,17 +797,24 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
   int cfl_ok = E.lossless ? n == 4 : n <= 32;   // lossless 4:4:4: CfL only where the chroma residual is 4x4
   if (!E.mono) S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
-  if (!E.mono && b->uvmode == UV_CFL) {
-    int js = b->cfl_js, su = (js + 1) / 3, sv = (js + 1) % 3;
-    S(&k, E.mc.cfl_sign, js, 8);
-    if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], b->cfl_idx >> 4, 16);
-    if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], b->cfl_idx & 15, 16);
-  }
+  if (!E.mono && b->uvmode == UV_CFL) cfl_alpha_symbols(&k, b->cfl_js, b->cfl_idx);
   if (!E.mono && n >= 8 && is_directional(b->uvmode)) S(&k, E.mc.angle_delta[b->uvmode - 1], b->uad + 3, 7);
   pal_info(&k, w_lvl, x, y, n, b);
   fi_syntax(&k, n, b);
   pal_maps(&k, x, y, n, b);
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
+#ifdef TINY_WIDE_LOSSLESS
+  const bool record_rate = record_identity_baseline && !b->skip && n <= 16 && (n == 4 || b->pn[0]);
+  const int start_rate = record_rate ? lossless_rate_position(rc) : 0;
+  if (identity_eob) {
+    E.lossless = false;
+    const int state = code_txb(&k, 0, lg, identity_levels, identity_eob, TX_IDTX,
+                               lossless_identity_direction(b), 0, identity_sign);
+    E.lossless = true;
+    memset(w_aec[0] + x4, state, u);
+    memset(w_lec[0] + y4, state, u);
+  } else
+#endif
   if (!b->skip) {
     for (int p = 0; p < (E.mono ? 1 : 3); p++) {
       if (E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
@@ -535,7 +826,8 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
           int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
           int top = *a & 7, left = *l & 7;
           int sctx = p ? 10 + (*a != 0) + (*l != 0) : txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left];   // chroma: block larger than its transform
-          int cul = code_txb(&k, p, 2, lev, eob, TX_DCT, b->ymode, sctx, dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          int cul = write_lossless_txb(&k, p, cx * 4, cy * 4, lev, eob, b->ymode, sctx,
+                                      dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
           *a = cul; *l = cul;
         }
         continue;
@@ -558,19 +850,27 @@ static void write_block(rc_t *rc, int x, int y, int lvl) {
       int dctx = dcs < 0 ? 1 : dcs == 0 ? 0 : 2;
       int sctx = 0;
       if (p > 0) { int aa = 0, ll = 0; for (int i = 0; i < u; i++) { aa |= a[i] != 0; ll |= l[i] != 0; } sctx = 7 + aa + ll; }
-      int cul = code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : E.lossless ? TX_DCT : uv_txtype(b->uvmode, lg), b->ymode, sctx, dctx);
+      int cul = E.lossless ? write_lossless_txb(&k, p, x, y, lev, b->eob[p], b->ymode, sctx, dctx)
+                           : code_txb(&k, p, lg, lev, b->eob[p], p == 0 ? b->txtype : uv_txtype(b->uvmode, lg),
+                                      b->ymode, sctx, dctx);
       for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
     }
   } else {
     for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
   }
+#ifdef TINY_WIDE_LOSSLESS
+  if (record_rate) identity_baseline_bits[y4][x4] = lossless_rate_position(rc) - start_rate;
+#endif
 #ifdef TINY_STATS
+#ifdef TINY_WIDE_LOSSLESS
+  if (!writing_endpoint_trial && !writing_identity_trial)
+#endif
   ts_block(b, lvl);
 #endif
   for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
 }
 
-static void write_tree(rc_t *rc, int x, int y, int lvl) {
+static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   if (lvl == 0) { write_block(rc, x, y, 0); return; }
   int x4 = x >> 2, y4 = y >> 2;
@@ -583,6 +883,60 @@ static void write_tree(rc_t *rc, int x, int y, int lvl) {
   int h = n >> 1;
   for (int i = 0; i < 4; i++) write_tree(rc, x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
 }
+
+static TINY_WASM_NARROW_SIZE void reset_tree_writer(int bucket) {
+  memset(w_aec, 0, sizeof w_aec);
+  memset(w_lec, 0, sizeof w_lec);
+  memset(w_skip, 0, sizeof w_skip);
+  memset(w_ymode, 0, sizeof w_ymode);
+  memset(w_tx, 0, sizeof w_tx);
+  memset(w_lvl, 0, sizeof w_lvl);
+  memcpy(&E.mc, &def_mc, sizeof E.mc);
+  memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);
+  static const cdf_t filter_defaults[] = {28147, 24902, 20360, 10425};
+  static const cdf_t mode_defaults[] = {23819, 19992, 15557, 3210, 0, 0};
+  memset(E.fi_cdf, 0, sizeof E.fi_cdf);
+  for (int i = 0; i < 4; ++i) E.fi_cdf[i][0] = filter_defaults[i];
+  memcpy(E.fim_cdf, mode_defaults, sizeof E.fim_cdf);
+}
+
+#ifdef TINY_WIDE_LOSSLESS
+static void try_lossless_frame(bytes_t *frame, size_t sequence_size, const bytes_t *header,
+                               const rc_t *original, bool use_identity) {
+  // The original frame is already packed. Reuse its range-coder buffer
+  // and keep a replay only if the complete frame is smaller.
+  rc_t trial;
+  rc_init(&trial);
+  trial.pre = original->pre;
+  trial.cap = original->n;
+  trial.bounded = true;
+  reset_tree_writer(0);
+  writing_identity_trial = use_identity;
+  writing_endpoint_trial = !use_identity;
+  if (use_identity) {
+    memset(lossless_segments, 0, sizeof lossless_segments);
+    memcpy(lossless_segment_cdf, lossless_segment_defaults, sizeof lossless_segment_cdf);
+    rdoq_tables_ready = 0;
+  }
+  for (int y = 0; y < FH && trial.n < trial.cap; y += 64) {
+    memset(w_lec, 0, sizeof w_lec);
+    for (int x = 0; x < FW && trial.n < trial.cap; x += 64) write_tree(&trial, x, y, 4);
+  }
+  writing_identity_trial = writing_endpoint_trial = false;
+  rc_finish(&trial);
+  if (trial.n >= original->n) return;
+
+  const size_t payload = header->n + trial.n;
+  size_t obu_size = payload + 2;  // one byte OBU type and at least one byte of length
+  for (size_t length = payload >> 7; length != 0; length >>= 7) ++obu_size;
+  if (sequence_size + obu_size >= frame->n) return;
+  frame->n = sequence_size;
+  obu_header(frame, 6, payload);
+  memcpy(frame->buf + frame->n, header->buf, header->n);
+  rc_copy(&trial, frame->buf + frame->n + header->n);
+  frame->n += payload;
+}
+#endif
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix) {
@@ -606,11 +960,17 @@ static double measured_work(tuning::WorkMix mix) {
 // ================================================================ frame driver
 
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
-                         const tiny_settings *settings, const double *speed,
-                         int color_filter_adjustment, double alpha_work, double *frame_work, const uint8_t *rgba_alpha) {
-  E.settings = settings ? settings : &base_settings;
-#ifdef TINY_CPP_TUNING
+static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, uint8_t **out,
+                         const double *speed,
+                         int color_filter_adjustment, double alpha_work, double *frame_work,
+                         const uint8_t *rgba_alpha, int skip_luma_palette_residuals) {
+  E.settings = &base_settings;
+  tiny_settings frame_settings;
+  if (skip_luma_palette_residuals) {
+    frame_settings = *E.settings;
+    frame_settings.llr = 0;
+    E.settings = &frame_settings;
+  }
   E.speed_choices = NULL;
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
@@ -623,9 +983,6 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.reserve_candidates = false;
   E.chroma_rate_increase = 0;
   E.block_work_limited = false;
-#endif
-#else
-  (void)speed;
 #endif
   ptag_uv = -1;   // new frame: no prepared palette block
   static int tables_ready;
@@ -661,7 +1018,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.aux = alpha; E.lossless = quality >= 100; E.quality = quality;   // colour: lossless needs the identity matrix (tiny_encode_rgba)
   E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
   if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
-  E.mono = alpha || (!identity && E.settings->gmono && E.grey);
+  E.mono = alpha || (g_sample_depth == 8 && !identity && E.settings->gmono && E.grey);
   if (alpha && !E.lossless && alpha_even_work >= 2) alpha_endpoint_prep();
   if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
@@ -669,10 +1026,9 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.uv_ac_delta = 0; E.uv_acq = E.acq;
   E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
-  memset(w_aec, 0, sizeof w_aec); memset(w_lec, 0, sizeof w_lec); memset(w_skip, 0, sizeof w_skip); memset(w_ymode, 0, sizeof w_ymode); memset(w_tx, 0, sizeof w_tx); memset(E.mi_tx, 0, sizeof E.mi_tx);
-  memset(w_lvl, 0, sizeof w_lvl); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
+  memset(E.mi_tx, 0, sizeof E.mi_tx); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
-  memcpy(&E.mc, &def_mc, sizeof E.mc);
+  reset_tree_writer(bucket);
   g_fion = 0;
   g_llsm = 0;
   if (E.lossless) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
@@ -688,9 +1044,6 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     }
     g_llsm = ns * 1000 >= nb * E.settings->fif; g_fion = E.settings->fi && g_llsm;
   }
-  { static const cdf_t fi0[4] = {28147, 24902, 20360, 10425}, fim0[6] = {23819, 19992, 15557, 3210, 0, 0};   // libaom defaults
-    for (int i = 0; i < 4; i++) { E.fi_cdf[i][0] = fi0[i]; E.fi_cdf[i][1] = E.fi_cdf[i][2] = 0; } memcpy(E.fim_cdf, fim0, sizeof fim0); }
-  memcpy(&E.cc, &def_cc[bucket], sizeof E.cc);
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;
 #ifdef TINY_STATS
@@ -745,7 +1098,6 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     }
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
-#ifdef TINY_CPP_TUNING
   tuning::SearchSettings choices;
   // Measure unstructured, non-endpoint alpha texture. For white noise the
   // mean absolute second difference is close to twice the first; ramps
@@ -808,7 +1160,6 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
   }
-#endif
 #ifdef TINY_CPP_FEEDBACK
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
   const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(feedback_speed) : 0;
@@ -932,11 +1283,9 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
-#ifdef TINY_CPP_TUNING
   if (!E.lossless)
     for (unsigned i = 1; i <= choices.count; ++i)
       if (transform_split_enabled(choices.values[i].txs, g_photo)) g_txsel = 1;
-#endif
 #ifdef TINY_CPP_FEEDBACK
   // With the full coefficient adjustment, keep the original frame syntax
   // unless the lower-quality split probe needs it enabled.
@@ -1009,7 +1358,6 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     }
   }
 #endif
-#ifdef TINY_CPP_TUNING
   if (best_mix.tuned_share > 0) {
     const int target = 4 * lf_s / 6;
     const auto level = [&](int stock) {
@@ -1019,7 +1367,6 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     f.lf1 = level(f.lf1);
     f.lf_uv = level(f.lf_uv);
   }
-#endif
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -1035,6 +1382,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   frame_header(&b, &f, E.mono);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
+#ifdef TINY_WIDE_LOSSLESS
+  record_identity_baseline = explicit_lossless_search && E.lossless && E.mono &&
+      g_sample_depth == 8 && (!E.aux || !g_llsm);
+#endif
 #ifdef TINY_TRACE
   trace_f = fopen("/tmp/enc_trace.txt", "w");
 #endif
@@ -1042,12 +1393,10 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   int use_ramp = E.settings->rpk > 0;
-#ifdef TINY_CPP_TUNING
   if (speed) {
     for (unsigned i = 1; i <= choices.count; ++i) use_ramp |= choices.values[i].rpk > 0;
     use_ramp = !E.lossless && use_ramp;
   }
-#endif
 #ifdef TINY_CPP_FEEDBACK
   if (use_feedback) use_ramp = 1;
 #endif
@@ -1233,6 +1582,7 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     }
     if (E.settings->rq > 0) eob_tab_init();
     else rdoq_tables_ready = 0;
+    pal_map_rates_ready = 0;
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
 #ifdef TINY_CPP_FEEDBACK
@@ -1244,6 +1594,11 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
 #endif
   }
   rc_finish(&rc);
+#ifdef TINY_WIDE_LOSSLESS
+  const bool identity_allowed = record_identity_baseline;
+  record_identity_baseline = false;
+  const size_t sequence_size = o.n;
+#endif
   const size_t payload_size = b.b.n + rc.n;
   obu_header(&o, 6, payload_size);
   const size_t frame_size = o.n + payload_size;
@@ -1253,6 +1608,26 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
     // Resolve the range-coder carry into the final frame payload.
     rc_copy(&rc, frame + o.n + b.b.n);
     o.n = frame_size;
+#ifdef TINY_WIDE_LOSSLESS
+    if (explicit_lossless_search && E.lossless && rc.n != 0) {
+      // YCgCo-Re chroma never reaches the 10-bit endpoints.
+      const int planes = E.mono || (g_sample_depth == 10 && !identity) ? 1 : 3;
+      const bool enough = g_sample_depth == 10 ? enough_lossless_endpoints(wide_source, planes, 1023)
+                                               : enough_lossless_endpoints(E.src, planes, 255);
+      bytes_t candidate = {frame, frame_size, frame_size};
+      if (enough) try_lossless_frame(&candidate, sequence_size, &b.b, &rc, false);
+      if (identity_allowed && rc.n >= 256) {
+        bitw_t segmented = {0};
+        writing_identity_trial = true;
+        frame_header(&segmented, &f, E.mono);
+        bits_align(&segmented);
+        writing_identity_trial = false;
+        try_lossless_frame(&candidate, sequence_size, &segmented.b, &rc, true);
+        free(segmented.b.buf);
+      }
+      o.n = candidate.n;
+    }
+#endif
   } else {
     free(o.buf);
     o.n = 0;
@@ -1261,19 +1636,15 @@ static long encode_frame(int alpha, int identity, int quality, uint8_t **out,
   free(rc.pre);
 #ifdef TINY_STATS
   tiny_st[alpha][TS_bytes] = (int)o.n;
-#ifdef TINY_CPP_TUNING
   tiny_st[alpha][TS_luma_quota_spent] = E.luma_quota.spent;
   tiny_st[alpha][TS_luma_quota_trials] = E.luma_quota.trials;
-#endif
 #endif
 #ifdef TINY_CPP_FEEDBACK
   if (frame_work) *frame_work = measured_work(tuning::tile_work_mix) - initial_work;
 #endif
   *out = frame;
   E.settings = NULL;
-#ifdef TINY_CPP_TUNING
   E.speed_choices = NULL;
-#endif
   return frame ? (long)o.n : -1;
 }
 
@@ -1286,16 +1657,6 @@ static int alpha_endpoints_exact(void) {
   return 1;
 }
 
-long tiny_encode_settings(int alpha, int quality, uint8_t **out, const tiny_settings *settings) {
-  long n = encode_frame(alpha, 0, quality, out, settings, NULL, 0, 0, NULL, NULL);
-  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
-    free(*out); *out = NULL;
-    return -1;
-  }
-  return n;
-}
-
-#ifdef TINY_CPP_TUNING
 int tiny_share_alpha_budget(double speed) {
   return work_feedback_mode == tuning::WorkFeedbackMode::TileBudget &&
          block_rate_feedback && tuning::search_cutback_share(false, speed) > 0;
@@ -1303,51 +1664,13 @@ int tiny_share_alpha_budget(double speed) {
 
 long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
                         double *frame_work) {
-  long n = encode_frame(alpha, 0, quality, out, NULL, speed, 0, 0, frame_work, NULL);
+  long n = encode_frame(alpha, 0, quality, out, speed, 0, 0, frame_work, NULL, 0);
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
     free(*out); *out = NULL;
     return -1;
   }
   return n;
 }
-#endif
 
-long tiny_encode(int alpha, int quality, uint8_t **out) {
-  return tiny_encode_settings(alpha, quality, out, NULL);
-}
-
-long tiny_encode_planes(int quality, uint8_t **out) { return tiny_encode(0, quality, out); }
 int tiny_mono(void) { return E.mono; }
 void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
-
-#ifndef TINY_CPP_TUNING
-// Effort presets (native sweep, equal-PSNR size vs 0 = old best; see RESULTS.md).
-//  0 = best: full partition search (defaults; a32 = 0 skips the forced 32x32 try, dr = 3 keeps more directional modes).
-//  1 = balanced: stop splitting blocks that are already good enough (sp 20) and, from 16x16 up, cheap (spr 0.75 bits/pixel), one SAD-ranked mode, no identity/exact-rate refinement.
-//  16x16 blocks (tiers 1-2) stop by a learned score (g_sm): predicted split gain per search time from error, rate, activity, error imbalance and quadrant structure.
-//  2 = fast: same with a looser stop (sp 40). 3 = ultra (see tiny_effort). Photo tiles are barely affected (the early stop is for palette-style maps only).
-//  The 4x4-transform split of 8x8 blocks tries the winning mode plus 2 (effort 0) / 1 (effort >= 1) open-loop ranked modes.
-//  All tiers: rdoq (rq = lambda scale, 0 = off; qr 0.55 rounding before it, 0.42 without), eob trim over up to rqe = 8 non-zero levels,
-//  whole-block drop at <= rqz = 2 (BD-rate -1..-2.2 %, +15..40 % time).
-//  All tiers: exact colour-map rate for palette candidates (pf 0; the estimate was off 2-3x on large sparse / busy maps) and
-//  coarse blocks tried up to pnu = 16 distinct luma values (anti-aliased lines on palette-quantised maps). Directional chroma
-//  (uvd) in all tiers; the fast tier screens it per block (uvr 0.2, uve 4: from 475k logged candidates and a 72-tile
-//  interleaved sweep it keeps the whole size gain, -0.95%, at +5.4% time instead of +8.6%; in tiers 0-1 the screen saved
-//  ~1% time for +0.3% size, so they keep the loose 0.5 screen). Gating pnu to low-colour tiles: no measurable time saving.
-static void set_effort(tiny_settings *settings, int e) {
-  settings->llt = e >= 2 ? 2 : e >= 1 ? 3 : 4;   // lossless 4x4: exactly costed intra modes (279 alpha tiles: +0.15 / +0.05 / +0.02 % bytes, -21 / -19 / -16 % time)
-  settings->uvp = 0; settings->pscr = 0; settings->ucs = 0; settings->cfr = 1; settings->pit = 5;
-  settings->pld = e >= 1 ? 1 : 0;   // palette ladder {exact, 4, 8} (26 profile tiles: fast -4.4 % time +0.08 % bytes, balanced -4.3 % / +0.12 %, best -2.9 % / +0.10 %: below best's own time/size slope)
-  settings->fi = 1; settings->fik = e >= 2 ? 1 : 3 - e;   // filter intra modes tried on smooth lossless 4x4 (fi_ord); hillshade alpha k 1/2/3: -1.5/-2.0/-2.3 % bytes, +6..9/+11..12/+13..17 % time
-  settings->gdr = e >= 2 ? 12 : e >= 1 ? 15 : 20;   // lossless 4x4: skip the H / V mode family when one gradient is > g_gdr/10 x the other (hillshade alpha: -3 / -5 / -7 % time, +0.00 / +0.03 / +0.12 % bytes)
-  settings->rq = 0.8f; settings->qr = 0.55f; settings->rqe = 8; settings->rqz = 2; settings->pf = 0; settings->pnu = 16; settings->uvd = 1; settings->uvr = e >= 2 ? 0.2f : 0.5f; settings->uve = e >= 2 ? 4 : 0; settings->pnl = 0;
-  settings->dr = 3; settings->a32 = 0; settings->sp = 0; settings->sp8 = 40; settings->k = 2; settings->ts = 1; settings->txk = 3; settings->px = 1; settings->cs = 1; settings->et = 1; settings->rng = 8; settings->adst = 1; settings->txs = 2; settings->spr = 0; settings->sm = 0; settings->smp = -99;   // effort 0: no learned stop on photo tiles either (= the static defaults the best build always shipped with)
-  if (e >= 1) { settings->dr = 2; settings->k = 1; settings->txk = 2; settings->ts = 0; settings->px = 0; settings->cs = 0; settings->et = 2; settings->rng = 24; settings->adst = 0; settings->sp8 = 100; settings->sp = e >= 2 ? 40 : 20; settings->sm = 1; settings->smt = e >= 2 ? -1.55f : -3.1f; settings->sml = e >= 2 ? -2.3f : -3.1f; settings->smp = e >= 2 ? -1.1f : -1.5f; /* thresholds chosen with the full metric set (ringing, text, stray) at equal size */ if (e >= 2) settings->txs = 3; else settings->spr = 0.75f; }
-  // 3 = ultra (fast plus: chroma palette only on luma-palette blocks, no 4x4 transform split, no directional chroma, loosest
-  // learned stop, palette and DC-chroma screens). 26 profile tiles vs fast: -32 % time (cost model), +4.0 % bytes at equal PSNR.
-  settings->rpk = e >= 3 ? 102 : 0; settings->rpq = 2.0f;
-  if (e >= 3) { settings->uvp = 1; settings->txs = 0; settings->uvd = 0; settings->smt = settings->sml = settings->smp = 0; settings->pscr = 1; settings->ucs = 90; settings->cfr = 0; settings->pit = 2; }   // cfr 0 + pit 2: -3.1 % time, +0.0 % bytes
-}
-
-void tiny_effort(int e) { set_effort(&base_settings, e); }
-#endif

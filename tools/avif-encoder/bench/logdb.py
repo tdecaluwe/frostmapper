@@ -207,8 +207,12 @@ def git_info():
   return commit, dirty
 
 
-def register_build(db, path, name, kind='wasm', tier=None, effort=None, flags='', stats=None, config=None):
-  data = open(path, 'rb').read(); bid = hashlib.sha256(data).hexdigest()
+def register_build(db, path, name, kind='wasm', tier=None, effort=None, flags='', stats=None, config=None, speed_tune=None):
+  data = open(path, 'rb').read()
+  identity = hashlib.sha256(data)
+  if speed_tune is not None:
+    identity.update(f'\0speedTune={speed_tune}'.encode())
+  bid = identity.hexdigest()
   if not db.execute('SELECT 1 FROM builds WHERE build_id=?', (bid,)).fetchone():
     commit, dirty = git_info()
     db.execute('INSERT INTO builds VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -218,28 +222,32 @@ def register_build(db, path, name, kind='wasm', tier=None, effort=None, flags=''
   return bid
 
 
-TIERS = {'best': (0, ''), 'bal': (1, '-DTINY_EFFORT=1'), 'fast': (2, '-DTINY_FAST')}
+TIER_SPEEDS = {'best': 0.0, 'bal': 0.8, 'fast': 1.0}
 OPT = os.environ.get('TINY_OPT', '-O2 -flto')
 
 
-def build_stats_wasm(tier, out_dir=None, opt=OPT):
-  """Stats/settings build (STATS=1) of a tier from the current source; cached by source hash. Returns (path, flags)."""
+def build_stats_wasm(out_dir=None, opt=OPT):
+  """Standalone stats/settings program for the current source; cached by source hash. Returns (path, flags)."""
   tiny = os.path.join(HERE, '..', 'tiny'); src = os.path.join(tiny, 'src')
   h = hashlib.sha256()
   for f in sorted(os.listdir(src)):
-    if f.endswith(('.c', '.h', '.inc')) and f != 'av1.c': h.update(f.encode()); h.update(open(os.path.join(src, f), 'rb').read())
+    if f.endswith(('.c', '.h', '.hpp', '.inc')) and f != 'av1.c': h.update(f.encode()); h.update(open(os.path.join(src, f), 'rb').read())
   for f in sorted(os.listdir(os.path.join(src, 'fs'))) if os.path.isdir(os.path.join(src, 'fs')) else []:
     fp = os.path.join(src, 'fs', f)
     if os.path.isfile(fp): h.update(open(fp, 'rb').read())
-  h.update(open(os.path.join(tiny, 'build_wasm.sh'), 'rb').read()); h.update(opt.encode())
+  for filename in (os.path.join(tiny, 'wasm_build.sh'), os.path.join(HERE, 'build_tiny_stats_wasm.sh'),
+                   os.path.join(HERE, 'tiny_stats_wasm.c')):
+    h.update(open(filename, 'rb').read())
+  wide = os.environ.get("WIDE", "1")
+  h.update(repr((opt, wide)).encode())
   out_dir = out_dir or os.path.join(LOG_DIR, 'builds'); os.makedirs(out_dir, exist_ok=True)
-  extra = TIERS[tier][1]
-  out = os.path.join(out_dir, f'tiny-{tier}-stats-{h.hexdigest()[:10]}.wasm')
-  flags = f'STATS=1 OPT="{opt}" EXTRA="{extra}"'
+  out = os.path.join(out_dir, f'tiny-stats-{h.hexdigest()[:10]}.wasm')
+  flags = f"bench/build_tiny_stats_wasm.sh WIDE={wide} OPT={opt}"
   if not os.path.exists(out):
     subprocess.run(['sh', os.path.join(tiny, 'build_av1.sh')], check=True)
-    env = dict(os.environ, STATS='1', OPT=opt, EXTRA=extra)
-    subprocess.run(['sh', os.path.join(tiny, 'build_wasm.sh'), out], check=True, env=env, capture_output=True)
+    env = dict(os.environ, OPT=opt)
+    subprocess.run(['sh', os.path.join(HERE, 'build_tiny_stats_wasm.sh'), os.path.abspath(out)],
+                   check=True, env=env, capture_output=True)
   return out, flags
 
 

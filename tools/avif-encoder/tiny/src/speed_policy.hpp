@@ -162,7 +162,7 @@ constexpr double best_search_budget_speed(double speed, int quality) {
   return speed - cost_log2(1 + credit) / speed_log_span;
 }
 
-inline tiny_settings resolve_block_local_best(tiny_settings best) {
+TINY_WASM_OUTLINE inline tiny_settings resolve_block_local_best(tiny_settings best) {
   set_search_defaults(best);
   set_partition(best, partition_work.samples.segments);
   set_chroma_palette(best, chroma_palette_work.samples.segments);
@@ -183,7 +183,7 @@ struct SearchSettings {
     return &values[index];
   }
 
-  void mix_local_best(const tiny_settings &best, double share) {
+  TINY_WASM_OUTLINE void mix_local_best(const tiny_settings &best, double share) {
     const uint32_t limit = uint32_t(share * full_activation + 0.5);
     if (!limit) return;
     if (limit == full_activation) {

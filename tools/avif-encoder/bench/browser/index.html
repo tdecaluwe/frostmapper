@@ -57,7 +57,7 @@
   <div id="chartbox">
     <h2>Trade-off <span class="note">median encode ms at q75 (log) vs size at equal PSNR relative to libaom s7 (log) · lower left is better</span></h2>
     <div class="controls" style="margin-bottom:8px"><label>Layer<select id="chartsel"></select></label></div>
-    <div class="chart"><div class="legend"><span><i style="background:var(--s1)"></i>libaom (speed presets)</span><span><i style="background:var(--s2)"></i>tiny (efforts)</span></div><div id="chart"></div></div>
+    <div class="chart"><div class="legend"><span><i style="background:var(--s1)"></i>libaom (speed presets)</span><span><i style="background:var(--s2)"></i>Tiny (speedTune)</span></div><div id="chart"></div></div>
   </div>
   <div id="tip"></div>
   <div id="out"></div>
@@ -72,9 +72,9 @@
 const WASM_DIR = document.querySelector('meta[name=wasm-dir]')?.content ?? '../../dist/'   // the artifact build bundles wasm and tiles beside the page
 const ENCODERS = [
   {name: 'libaom-s7', wasm: WASM_DIR + 'fmavif.wasm'},
-  {name: 'tiny', wasm: WASM_DIR + 'tiny.wasm'},
-  {name: 'tiny-bal', wasm: WASM_DIR + 'tiny-bal.wasm'},
-  {name: 'tiny-fast', wasm: WASM_DIR + 'tiny-fast.wasm'},
+  {name: 'tiny', wasm: WASM_DIR + 'tiny-wide.wasm', speedTune: 0},
+  {name: 'tiny-bal', wasm: WASM_DIR + 'tiny-wide.wasm', speedTune: 0.8},
+  {name: 'tiny-fast', wasm: WASM_DIR + 'tiny-wide.wasm', speedTune: 1},
   // faster libaom presets for speed-matched comparisons: only in the bundled build (full libaom modules, ~2.6 MB each), off by default
   ...(document.querySelector('meta[name=wasm-dir]') ? [{name: 'libaom-s8', wasm: WASM_DIR + 'fmavif-s8.wasm', optional: true}, {name: 'libaom-s9', wasm: WASM_DIR + 'fmavif-s9.wasm', optional: true}] : []),
 ]
@@ -269,7 +269,7 @@ async function run() {
   state = {names: sel.map(e => e.name), qs, rounds, tiles: [], fetchFail: {}, started: new Date().toISOString(), ua: navigator.userAgent, cores: navigator.hardwareConcurrency}
   $('status').textContent = 'Loading encoders…'
   const enc = rpc(new Worker('encode-worker.js', {type: 'module'})), score = rpc(new Worker('score-worker.js', {type: 'module'}))
-  const init = await enc({type: 'init', encoders: sel.map(e => ({name: e.name, wasm: e.wasm}))})
+  const init = await enc({type: 'init', encoders: sel.map(e => ({name: e.name, wasm: e.wasm, speedTune: e.speedTune}))})
   if (init.type === 'error') { $('status').textContent = 'Encoder load failed: ' + init.error; $('start').disabled = false; return }
   const t0 = performance.now()
   // fetch + decode the next tile while the current one encodes (one request at a time)

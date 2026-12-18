@@ -173,27 +173,21 @@ full module, plus native: all identical).
 libaom: BSD-2-Clause (+ AOM patent grant). `fmavif.*`, worker and loader: BSD-2-Clause. Emscripten's
 runtime pieces linked in (libc) are MIT/BSD-style. No GPL anywhere. Provider tiles are never committed.
 
-## Experimental cost-based search tuning
+## Tiny speed and build options
 
-Build Tiny as C++ with `CPP=1 sh tiny/build_wasm.sh`. In the JavaScript loader, opt in
-with `createEncoder(undefined, {variant: 'tiny-cpp'})` and pass
-`{quality: 75, speedTune: 0.9}` to `encodeTile`.
+Run `sh tiny/build_wasm.sh` from this directory to build `dist/tiny-wide.wasm`.
+Use `WIDE=0 sh tiny/build_wasm.sh` to build `dist/tiny-cpp.wasm` with 8-bit storage only.
+The compiler switch for native Tiny builds is `-DTINY_NO_WIDE_LOSSLESS`.
+
+In JavaScript, choose `createEncoder(undefined, {variant: 'tiny'})` for wide Tiny
+or `variant: 'tiny-cpp'` for the 8-bit-only module. Both accept
+`{quality: 75, speedTune: 0.9}` in `encodeTile`.
 `speedTune` has a fixed logarithmic budget from 1× Ultra's work at 1 to 100×
-at 0. The encoder holds at full activation once it runs out of search to add.
-The quantizer uses `quality`. The C++ build defaults to s50 (`speedTune: 50 / 99`). The C build uses `effort`.
-See [the cost model and validation](tiny/SPEED_CURVE.md) for stage definitions,
-hand-supplied costs, and optional benchmarking.
+at 0. It defaults to s50 (`50 / 99`). The quantizer uses `quality`.
+See [the cost model and validation](tiny/SPEED_CURVE.md) for stage definitions
+and benchmarking.
 
-### Composing explicit parameter settings
-
-Native C++ callers can still define a tune in physical units and call
-`tavif_encode_with_tune`. This interface can choose individual knobs independently
-of the built-in speed curve.
-
-```cpp
-constexpr auto tune = Bind{linear_work_param, scale(10000000)}
-                    + Bind{directional_chroma_error_ratio, scale(0.5)};
-```
+### Search parameters
 
 [`tiny/src/tuning.def`](tiny/src/tuning.def) is the complete list of Tiny
 overrides. It records their defaults, units, bounds and composition rules.
@@ -220,8 +214,7 @@ makes an explicit choice and works alongside additive contributions. Log deltas
 scale the physical value, so +1 on `lossless_directional_gradient_ratio`
 doubles the gradient ratio regardless of its legacy fixed-point representation.
 
-The schema covers the existing `TINY` and stats keys. The old absolute overrides
-and the effort presets still work. Debug and stats-only keys retain their build
+The schema covers the `TINY` and stats keys. The dev CLI and stats driver accept absolute overrides. Debug and stats-only keys retain their build
 scope. The three legacy no-op keys `q1`, `pxl`, and `mw` remain accepted by
 the legacy interface for existing experiment configs.
 
@@ -254,6 +247,21 @@ scales. An external calibration can use `InstructionBudget{knob, instructions_pe
 for any block-local count. The sweep can be rerun with
 `node bench/calibrate_tune_work.mjs /path/to/tiny-stats.wasm`.
 
-Explicit C++ compositions can call `tavif_encode_with_tune` with their resolved
-tune. The encoder uses the resulting settings for the colour and alpha frames
-of that encode.
+## Wide lossless Tiny
+
+The default Tiny module uses the same palette, partition, prediction, and
+transform search for both sample widths.
+
+```js
+const encoder = await createEncoder(undefined, {variant: 'tiny'})
+const avif = await encoder.encodeTile(rgba, {
+  quality: 100,
+})
+```
+
+Quality 100 preserves all RGBA samples, including RGB under zero alpha.
+Wide Tiny selects a lossless color space automatically. It compares the entropy of sampled vertical
+differences in GBR and reversible YCgCo. It uses GBR8 when the sample contains
+at most 32 colors and for grayscale, where Tiny can code a monochrome item. The optional
+`losslessColor` override accepts `gbr8`, `ycgco-re10`, and `gbr10`. YCgCo-Re playback needs AVIF
+decoder support for CICP matrix 16.

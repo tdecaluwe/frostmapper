@@ -26,7 +26,7 @@ function encode(m, tile, q) {
   const t0 = performance.now(), c0 = cpuMs()
   const input = x.fm_alloc(tile.length)
   new Uint8Array(x.memory.buffer, input, tile.length).set(tile)
-  const n = x.fm_encode(input, 256, 256, q, 100, -1)
+  const n = x.fm_encode_tuned(input, 256, 256, q, 100, m.speed ?? 49 / 99)
   x.fm_dealloc(input)
   const r = x.fm_result()
   if (n <= 0 || !r) throw new Error('encode failed')

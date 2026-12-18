@@ -7,10 +7,10 @@ into the SQLite log (logdb.py). See LOGGING.md.
     # streamed sample (logsample.py + logfetch.py): every phase the tile belongs to, then the fetched bytes are deleted
     python3 logrun.py --stream --phases a,b,c
 
-Builds: --tiers best,bal,fast = stats/settings wasm builds (STATS=1, OPT -O2 -flto) of the current source; their output is
+Builds: --tiers best,bal,fast = standalone stats/settings WASM programs (-O2 -flto) of the current source; their output is
 byte-identical to the dist build of the same flags (test_logleak.py). --wasm name=path adds any wasm (a dist module
 takes no settings). --native name=path adds the dev CLI (tiny/gen/tiny_cli.c, TINY env params, one process per encode).
-Settings: configs share a wasm instance only if they set exactly the same parameter names (tiny_effort does not reset photo / ief /
+Settings: configs share a wasm instance only if they set exactly the same parameter names (some overrides preserve photo / ief /
 iefc, so a config leaving one at its default must not follow one that set it; test_logleak.py). Timed encodes run one at a time in one Node process, interleaved
 across configs per tile and quality (order rotating each round); only decoding and scoring run in parallel.
 Re-running an identical (tile, build, settings, q, aq) is skipped unless --force.
@@ -38,7 +38,7 @@ def tool_settings(v):
 
 
 def baselines(tier):
-  e = L.TIERS[tier][0]
+  e = list(L.TIER_SPEEDS).index(tier)
   tx = 1 if e == 0 else 0                       # ADST / identity transform search: best tier only
   return {'map': (0, 0, 0, 0, 0, 0, tx, 1), 'photo': (1, 1, 1, 1, 1, 1, tx, 0 if e == 2 else 1)}
 
@@ -78,13 +78,14 @@ class NodeWorker:
 
 class Job:
   """One (build, settings) pair. key is unique per run."""
-  def __init__(self, key, build_id, kind, path, settings, sjson, phase, rounds):
+  def __init__(self, key, build_id, kind, path, settings, sjson, phase, rounds, speed):
     self.key, self.build_id, self.kind, self.path, self.settings, self.sjson, self.phase, self.rounds = key, build_id, kind, path, settings, sjson, phase, rounds
     self.stat_names = None
+    self.speed = speed
 
 
 def native_encode(job, rgba_path, q, aq, out):
-  env = dict(os.environ, TINY=job.settings, TINY_AVIF=str(aq if aq < 100 else 1), TINY_STATS='1')
+  env = dict(os.environ, TINY=job.settings, TINY_SPEED=str(job.speed), TINY_AVIF=str(aq if aq < 100 else 1), TINY_STATS='1')
   r = subprocess.run([job.path, rgba_path, str(q), out], capture_output=True, text=True, env=env)
   if r.returncode: raise RuntimeError(f'native rc {r.returncode}: {r.stderr[-200:]}')
   st = json.loads(r.stderr.strip().split('\n')[-1])
@@ -184,12 +185,12 @@ def main():
   # ---- builds
   builds = []   # (name, build_id, kind, path, tier)
   for t in [x for x in a.tiers.split(',') if x]:
-    p, flags = L.build_stats_wasm(t, opt=a.opt)
-    builds.append((t, L.register_build(db, p, f'tiny-{t}-stats', 'wasm', t, L.TIERS[t][0], flags, 1, 1), 'wasm', p, t))
+    p, flags = L.build_stats_wasm(opt=a.opt)
+    builds.append((t, L.register_build(db, p, f'tiny-{t}-stats', 'wasm', t, None, flags + f' speedTune={L.TIER_SPEEDS[t]}', 1, 1, speed_tune=L.TIER_SPEEDS[t]), 'wasm', p, t))
   for x in a.wasm:
     n, p = x.split('=', 1); tier = None
     if '@' in p: p, tier = p.rsplit('@', 1)
-    builds.append((n, L.register_build(db, p, n, 'wasm', tier, L.TIERS[tier][0] if tier else None, 'external'), 'wasm', p, tier))
+    builds.append((n, L.register_build(db, p, n, 'wasm', tier, None, f'external speedTune={L.TIER_SPEEDS[tier]}' if tier else 'external', speed_tune=L.TIER_SPEEDS.get(tier)), 'wasm', p, tier))
   for x in a.native:
     n, p = x.split('=', 1)
     builds.append((n, L.register_build(db, p, n, 'native', None, None, 'native dev CLI (-DTINY_DEV)', 1, 1), 'native', p, None))
@@ -210,7 +211,7 @@ def main():
         canon, sj = L.canon_settings(s)
         k = (bid, canon)
         if k in out: continue
-        out[k] = Job(f'{name}|{canon}', bid, kind, path, canon, json.dumps(sj), ph, a.rounds if ph in ('a', 'set') else a.rounds_bc)
+        out[k] = Job(f'{name}|{canon}', bid, kind, path, canon, json.dumps(sj), ph, a.rounds if ph in ('a', 'set') else a.rounds_bc, L.TIER_SPEEDS.get(tier, 49 / 99))
     return out
 
   # ---- run record
@@ -227,7 +228,7 @@ def main():
 
   def ensure_instance(j):
     if j.kind != 'wasm' or j.key in added: return
-    r = node.call(cmd='add', key=j.key, wasm=j.path, settings=j.settings)
+    r = node.call(cmd='add', key=j.key, wasm=j.path, settings=j.settings, speed=j.speed)
     stat_names[j.key] = r['stats']; work_names[j.key] = r.get('work')
     if r['stats']: L.ensure_stat_columns(db, r['stats'])
     if r.get('work'): L.ensure_work_columns(db, r['work'])

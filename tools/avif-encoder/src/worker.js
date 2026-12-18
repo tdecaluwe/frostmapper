@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
 //   const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'})
-//   worker.postMessage({type: 'init', variant: 'tiny-balanced', wasm: urlOrModuleOrBytes})  // optional, async
+//   worker.postMessage({type: 'init', variant: 'tiny', wasm: urlOrModuleOrBytes})  // optional, async
 //   worker.postMessage({id, type: 'encode', rgba /* ArrayBuffer */, preset: 'kartverket',
 //                       originalBytes: 37000}, [rgba])
 //   -> {id, avif: ArrayBuffer | null, ms}        null = "keep the original file"

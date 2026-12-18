@@ -1,20 +1,20 @@
 // Tiny single-purpose AV1 intra-frame encoder (still pictures, 8-bit, 4:4:4 / monochrome).
 // SPDX-License-Identifier: BSD-2-Clause
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
+#include "wasm_codegen.h"
 #include "settings.h"
 #if defined(TINY_DEV) && !defined(TINY_STATS)
 #define TINY_STATS                         // dev builds carry the decision stats and per-tool switches
 #endif
-#ifdef TINY_CPP_TUNING
 #include "speed_policy.hpp"
 #include "block_work.hpp"
 #define TINY_CPP_FEEDBACK
 #include "luma_trial_quota.hpp"
 #include "work_feedback.hpp"
-#endif
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
 // deterministic search budgeting without consulting a clock.
@@ -89,10 +89,24 @@ static void bits(bitw_t *w, unsigned v, int n) {
 static void bits_align(bitw_t *w) { while (w->nacc) bits(w, 0, 1); }
 static void bits_trailing(bitw_t *w) { bits(w, 1, 1); bits_align(w); }
 
-typedef struct { uint16_t *pre; size_t n, cap; uint32_t low; uint32_t rng; int cnt; } rc_t;
+typedef struct {
+  uint16_t *pre;
+  size_t n, cap;
+  uint32_t low, rng;
+  int cnt;
+#ifdef TINY_WIDE_LOSSLESS
+  bool bounded;
+#endif
+} rc_t;
 static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->rng = 0x8000; r->cnt = -9; }
 static void rc_out(rc_t *r, unsigned v) {
-  if (r->n == r->cap) { r->cap = r->cap ? r->cap * 2 : 4096; r->pre = (uint16_t *)realloc(r->pre, r->cap * 2); }
+  if (r->n == r->cap) {
+#ifdef TINY_WIDE_LOSSLESS
+    if (r->bounded) return;
+#endif
+    r->cap = r->cap ? r->cap * 2 : 4096;
+    r->pre = (uint16_t *)realloc(r->pre, r->cap * 2);
+  }
   r->pre[r->n++] = (uint16_t)v;
 }
 static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
@@ -160,7 +174,7 @@ static void adapt(cdf_t *cdf, int val, int nsyms) {
 static void put(rc_t *r, cdf_t *cdf, int val, int nsyms) { rc_sym(r, val, cdf, nsyms); adapt(cdf, val, nsyms); }
 
 // ---------------------------------------------------------------- frame
-static void obu_header(bytes_t *out, int type, size_t size) {
+static TINY_WASM_NARROW_SIZE void obu_header(bytes_t *out, int type, size_t size) {
   bput(out, type << 3 | 2);
   do { int b = size & 0x7f; size >>= 7; bput(out, b | (size ? 0x80 : 0)); } while (size);
 }
@@ -174,16 +188,28 @@ static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
 // bytes on line-art maps, whose sharp edges the smoothing blurs). g_ief_on is the per-stream decision (sequence header
 // bit + the matching edge filter / upsampling in prediction).
 static int g_ief_on, g_fion, g_llsm;
+#ifdef TINY_WIDE_LOSSLESS
+static bool explicit_lossless_search;
+
+void tiny_enable_lossless_search(int enabled) { explicit_lossless_search = enabled != 0; }
+#endif
+#ifdef TINY_WIDE_LOSSLESS
+static int g_sample_depth = 8;
+typedef uint16_t pal_sample_t;
+#else
+enum { g_sample_depth = 8 };
+typedef uint8_t pal_sample_t;
+#endif
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
-static void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
+static TINY_WASM_NARROW_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
   bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
   bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
   bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
-  bits(&b, 0, 1);                                           // high_bitdepth
+  bits(&b, g_sample_depth > 8, 1);                          // high_bitdepth
   if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
-  bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : 6, 8);  // colour description
+  bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : g_sample_depth == 10 ? 16 : 6, 8);  // colour description
   if (!identity) bits(&b, 1, 1);                            // identity RGB implies full range
   if (!mono) bits(&b, 0, 1);                                // separate_uv_delta_q
   bits(&b, 0, 1);                                           // film grain
@@ -194,14 +220,23 @@ static void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
 
 typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta; } fhdr_t;
 
-static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
+#ifdef TINY_WIDE_LOSSLESS
+static bool writing_identity_trial;
+#endif
+
+static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
+#ifdef TINY_WIDE_LOSSLESS
+  const bool identity_segment = writing_identity_trial;
+#else
+  const bool identity_segment = false;
+#endif
   bits(b, 0, 1);                       // disable_cdf_update
   bits(b, f->sct, 1);                  // allow_screen_content_tools
   if (f->sct) bits(b, 0, 1);           // force_integer_mv
   bits(b, 0, 1);                       // render_and_frame_size_different
   if (f->sct) bits(b, 0, 1);           // allow_intrabc
   bits(b, 1, 1); bits(b, 0, 1); bits(b, 0, 1);  // uniform tiles, no col / row split
-  bits(b, f->qidx, 8);
+  bits(b, identity_segment ? 1 : f->qidx, 8);
   bits(b, 0, 1);                       // DeltaQYDc
   if (!mono) {
     bits(b, 0, 1);  // DeltaQUDc
@@ -209,15 +244,24 @@ static void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     if (f->uv_ac_delta) bits(b, (unsigned)f->uv_ac_delta & 127, 7);
   }
   bits(b, 0, 1);                       // using_qmatrix
-  bits(b, 0, 1);                       // segmentation
+  bits(b, identity_segment, 1);        // segmentation
+  if (identity_segment) {
+    // Segment 0 keeps qindex 0 and WHT. Segment 1 permits IDTX at qindex 1.
+    for (int segment = 0; segment < 8; ++segment) {
+      bits(b, segment < 2, 1);          // ALT_Q
+      if (segment < 2) bits(b, segment == 0 ? 511 : 0, 9);  // -1 or 0
+      bits(b, 0, 7);                   // remaining segment features disabled
+    }
+    bits(b, 0, 1);                     // no delta_q
+  }
   if (f->qidx > 0) bits(b, f->dq, 1);  // delta_q_present
   if (f->qidx > 0 && f->dq) { bits(b, 0, 2); bits(b, 0, 1); }   // delta_q_res 0 (steps of 1), delta_lf_present 0
-  if (f->qidx > 0) {                   // not coded-lossless
-    bits(b, f->lf0, 6); bits(b, f->lf1, 6);
+  if (f->qidx > 0 || identity_segment) {  // not coded-lossless
+    bits(b, identity_segment ? 0 : f->lf0, 6); bits(b, identity_segment ? 0 : f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
     bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
-    bits(b, f->cdef_y_pri, 4); bits(b, f->cdef_y_sec, 2);
+    bits(b, identity_segment ? 0 : f->cdef_y_pri, 4); bits(b, identity_segment ? 0 : f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }

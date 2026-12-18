@@ -1,9 +1,9 @@
 // Encode worker for bench/logrun.py: one Node process, line-delimited JSON on stdin/stdout.
 // Settings never leak between configs: configs share a wasm instance only when they set exactly the same parameter
-// names (then each reconfiguration overwrites every parameter the previous config set; tiny_effort does not reset
+// names (then each reconfiguration overwrites every parameter the previous config set; the encoder can retain
 // photo / ief / iefc, so a config that leaves a parameter at its default never shares an instance with one that sets
 // it). The pool instance is reconfigured (fm_config) before an encode when needed, outside the timed span.
-// Timed: input copy + fm_encode + output copy (as encodeTile, without its uniform-tile cache): wall ms (performance.now)
+// Timed: input copy + fm_encode_tuned + output copy (as encodeTile, without its uniform-tile cache): wall ms (performance.now)
 // and CPU ms (process.cpuUsage, user + system: the process's own CPU time, less sensitive to other load). Commands:
 //   {"cmd":"add","key":K,"wasm":path,"settings":"k=v,..."}  -> {"ok":true,"config":bool,"stats":[names]|null,"work":[names]|null}
 //   {"cmd":"tile","rgba":path}                              -> {"ok":true}     (the tile used by following encodes)
@@ -34,7 +34,7 @@ function instantiate(wasm) {
 
 function configure(pool, settings) {
   if (pool.current === settings) return
-  if (!pool.config) { if (settings) throw new Error(`${pool.wasm}: no fm_config export (build with STATS=1) but settings "${settings}" given`); pool.current = settings; return }
+  if (!pool.config) { if (settings) throw new Error(`${pool.wasm}: no fm_config export (build with bench/build_tiny_stats_wasm.sh) but settings "${settings}" given`); pool.current = settings; return }
   const s = new TextEncoder().encode((settings || '') + '\0')
   if (s.length > 1024) throw new Error('settings too long')
   new Uint8Array(pool.x.memory.buffer, pool.x.fm_config_buf(), s.length).set(s)
@@ -42,12 +42,12 @@ function configure(pool, settings) {
   pool.current = settings
 }
 
-function encode(pool, q, aq) {
+function encode(pool, q, aq, speed = 49 / 99) {
   const x = pool.x
   const t0 = performance.now(), u0 = process.cpuUsage()
   const input = x.fm_alloc(tile.length)
   new Uint8Array(x.memory.buffer, input, tile.length).set(tile)
-  const n = x.fm_encode(input, 256, 256, q, aq, -1)   // -1: the module's built-in tier (one module per tier here)
+  const n = x.fm_encode_tuned ? x.fm_encode_tuned(input, 256, 256, q, aq, speed) : x.fm_encode(input, 256, 256, q, aq)
   x.fm_dealloc(input)
   const r = x.fm_result()
   if (n <= 0 || !r) throw new Error('encode failed')
@@ -74,7 +74,7 @@ for await (const line of rl) {
       if (!pools.has(pk)) pools.set(pk, instantiate(c.wasm))
       const pool = pools.get(pk)
       configure(pool, c.settings || '')            // validates the settings now
-      jobs.set(c.key, {pool, settings: c.settings || ''})
+      jobs.set(c.key, {pool, settings: c.settings || '', speed: c.speed})
       res = {ok: true, config: pool.config, stats: pool.names, work: pool.work}
     } else if (c.cmd === 'tile') {
       const b = fs.readFileSync(c.rgba)
@@ -87,7 +87,7 @@ for await (const line of rl) {
       const j = jobs.get(c.key)
       configure(j.pool, j.settings)
       let r
-      try { r = encode(j.pool, c.q, c.aq ?? 100) }
+      try { r = encode(j.pool, c.q, c.aq ?? 100, j.speed) }
       catch (e) { Object.assign(j.pool, instantiate(j.pool.wasm)); throw e }   // a trap leaves the instance unusable
       if (c.out) fs.writeFileSync(c.out, r.out)
       res = {ms: r.ms, cpu_ms: r.cpu_ms, bytes: r.out.length, sha: crypto.createHash('sha256').update(r.out).digest('hex').slice(0, 16), stats: r.stats, work: r.work}

@@ -1,7 +1,7 @@
 // ================================================================ coefficient coding
 static uint16_t scan_tab[4][1024];  // default (zig-zag) scan of each square transform size, filled by init_iscan
 #ifdef __wasm_simd128__
-static uint8_t scan4_bytes[16];
+static uint8_t scan4_bytes[16], coeff4_base_offsets[16], coeff4_br_offsets[16];
 #endif
 static uint16_t iscan_tab[4][1024];
 // The scan position, padded level index and two context offsets fit
@@ -42,6 +42,12 @@ static void init_iscan(void) {
       const unsigned base = off[col < 4 ? col : 4][row < 4 ? row : 4];
       const unsigned br = pos == 0 ? 0 : (row < 2 && col < 2) ? 7 : 14;
       coeff_scan[t][c] = (unsigned)pos | index << 10 | base << 21 | br << 26;
+#ifdef __wasm_simd128__
+      if (!t) {
+        coeff4_base_offsets[pos] = (uint8_t)base;
+        coeff4_br_offsets[pos] = (uint8_t)br;
+      }
+#endif
     }
   }
 }
@@ -59,8 +65,8 @@ static void unpack_cdfs(void) {
   const uint16_t *p = unpack_rows(def_cdfs, (cdf_t *)&def_mc, mode_shape, sizeof mode_shape / sizeof *mode_shape);
   for (int b = 0; b < 4; b++) p = unpack_rows(p, (cdf_t *)&def_cc[b], coef_shape, sizeof coef_shape / sizeof *coef_shape);
 }
-static const int eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
-static const int eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+static const uint16_t eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
+static const uint8_t eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 
 static void write_golomb(sink_t *k, int level) {
   int x = level + 1, len = 0;
@@ -71,7 +77,7 @@ static void write_golomb(sink_t *k, int level) {
 
 // Codes one transform block's coefficients (tx class 2D). `lev` holds signed levels in libaom layout.
 // Returns the entropy-context byte (cul_level | dc_sign << 3) for the neighbours.
-static int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
+static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                        int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
   int n = 1 << lg;
@@ -228,8 +234,65 @@ static inline int rdoq_br_cost(const uint16_t *table, int level) {
   return table[12] + 256 * (2 * (32 - __builtin_clz(level - 14)) - 1);
 }
 
+#ifdef __wasm_simd128__
+// Lossless WHT trials supply all 16 coefficients, with zeros beyond eob.
+// Each context uses only neighbours later in the scan, so compute all contexts
+// together without filling or clearing the scalar level buffer.
+static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int16_t *lev, int eob, int skip_ctx, int dcs_ctx) {
+  static const uint8_t right[16] = {1, 2, 3, 16, 5, 6, 7, 16, 9, 10, 11, 16, 13, 14, 15, 16};
+  static const uint8_t below[16] = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16};
+  static const uint8_t diagonal[16] = {5, 6, 7, 16, 9, 10, 11, 16, 13, 14, 15, 16, 16, 16, 16, 16};
+  static const uint8_t right2[16] = {2, 3, 16, 16, 6, 7, 16, 16, 10, 11, 16, 16, 14, 15, 16, 16};
+  static const uint8_t below2[16] = {8, 9, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16};
+  const v128_t a = wasm_i16x8_abs(wasm_v128_load(lev));
+  const v128_t b = wasm_i16x8_abs(wasm_v128_load(lev + 8));
+  const v128_t three = wasm_i16x8_splat(3), cap = wasm_i16x8_splat(63), one = wasm_i8x16_splat(1);
+  const v128_t base = wasm_u8x16_narrow_i16x8(wasm_i16x8_min(a, three), wasm_i16x8_min(b, three));
+  const v128_t br = wasm_u8x16_narrow_i16x8(wasm_i16x8_min(a, cap), wasm_i16x8_min(b, cap));
+  const v128_t r = wasm_v128_load(right), d = wasm_v128_load(below), rd = wasm_v128_load(diagonal);
+  v128_t base_mag = wasm_i8x16_add(wasm_i8x16_swizzle(base, r), wasm_i8x16_swizzle(base, d));
+  base_mag = wasm_i8x16_add(base_mag, wasm_i8x16_swizzle(base, rd));
+  base_mag = wasm_i8x16_add(base_mag, wasm_i8x16_swizzle(base, wasm_v128_load(right2)));
+  base_mag = wasm_i8x16_add(base_mag, wasm_i8x16_swizzle(base, wasm_v128_load(below2)));
+  base_mag = wasm_u8x16_min(wasm_u8x16_shr(wasm_i8x16_add(base_mag, one), 1), wasm_i8x16_splat(4));
+  v128_t br_mag = wasm_i8x16_add(wasm_i8x16_swizzle(br, r), wasm_i8x16_swizzle(br, d));
+  br_mag = wasm_i8x16_add(br_mag, wasm_i8x16_swizzle(br, rd));
+  br_mag = wasm_u8x16_min(wasm_u8x16_shr(wasm_i8x16_add(br_mag, one), 1), wasm_i8x16_splat(6));
+  uint8_t base_ctx[16], br_ctx[16];
+  wasm_v128_store(base_ctx, wasm_i8x16_add(base_mag, wasm_v128_load(coeff4_base_offsets)));
+  wasm_v128_store(br_ctx, wasm_i8x16_add(br_mag, wasm_v128_load(coeff4_br_offsets)));
+  base_ctx[0] = 0;
+
+  WK(txb_cost, 1); WK(txb_coef, eob);
+  const int pt = plane > 0;
+  rdoq_costs *costs = rdoq_cost_table(0, pt);
+  cdf_t (*br_cdf)[5] = E.cc.br[0][pt];
+  int cul = 0, nnz = 0;
+  int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
+  for (int c = eob - 1; c >= 0; c--) {
+    const int pos = scan4_bytes[c];
+    const int level = abs(lev[pos]), capped = level > 3 ? 3 : level;
+    if (c == eob - 1) {
+      const int ctx = c == 0 ? 0 : c <= 2 ? 1 : c <= 4 ? 2 : 3;
+      cost += costs->last[ctx][capped - 1];
+    } else cost += costs->base[base_ctx[pos]][capped];
+    cul += level;
+    nnz += level != 0;
+    if (level > 2) {
+      const int ctx = br_ctx[pos];
+      cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), level);
+    }
+  }
+  const int dc = lev[0];
+  cost += 256 * nnz;
+  if (dc) cost += sym_cost(E.cc.dc_sign[pt][dcs_ctx], dc < 0) - 256;
+  k->cost += cost;
+  return (cul > 7 ? 7 : cul) | ((dc < 0 ? 1 : dc > 0 ? 2 : 0) << 3);
+}
+#endif
+
 // Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
-static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
+static TINY_WASM_NOINLINE int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                          int skip_ctx, int dcs_ctx) {
   int t = lg - 2, pt = plane > 0, txs = t;
   int n = 1 << lg;
@@ -278,7 +341,11 @@ static int code_txb_cost(sink_t *k, int plane, int lg, const int16_t *lev, int e
   cul |= (dc < 0 ? 1 : dc > 0 ? 2 : 0) << 3;
   return cul;
 }
-static int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
+static TINY_WASM_SIZE int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                     int skip_ctx, int dcs_ctx) {
-  return k->rc ? code_txb_wr(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx) : code_txb_cost(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+  if (k->rc) return code_txb_wr(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+#ifdef __wasm_simd128__
+  if (E.lossless && lg == 2 && eob >= 8) return lossless_txb4_cost(k, plane, lev, eob, skip_ctx, dcs_ctx);
+#endif
+  return code_txb_cost(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
 }

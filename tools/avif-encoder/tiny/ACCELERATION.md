@@ -52,14 +52,8 @@ project's `-O2 -flto` defaults.
 
 ```sh
 sh tiny/build_av1.sh
-sh tiny/build_wasm.sh ../dist/tiny.wasm
-EXTRA=-DTINY_EFFORT=1 sh tiny/build_wasm.sh ../dist/tiny-bal.wasm
-EXTRA=-DTINY_EFFORT=2 sh tiny/build_wasm.sh ../dist/tiny-fast.wasm
-node bench/time_interleaved.mjs 75 5 tiles.txt \
-  old=/absolute/path/to/export/dist/tiny-bal.wasm new=dist/tiny-bal.wasm
-node bench/enc_batch.mjs /absolute/path/to/export/dist/tiny-bal.wasm 75 tiles.txt /tmp/old-avifs
-node bench/enc_batch.mjs dist/tiny-bal.wasm 75 tiles.txt /tmp/new-avifs
-diff -qr /tmp/old-avifs /tmp/new-avifs
+sh tiny/build_wasm.sh
+WIDE=0 sh tiny/build_wasm.sh
 ```
 
 Use a list of raw 256×256 RGBA files with unique basenames. The timed sample

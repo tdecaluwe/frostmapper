@@ -37,7 +37,7 @@ def tile_list():
 json.dump(tile_list(), open(os.path.join(HERE, 'tiles.json'), 'w'), separators=(',', ':'))
 for f in ('score-worker.js', 'metrics.js', 'tiles.json'): shutil.copy(os.path.join(HERE, f), out)
 shutil.copy(os.path.join(HERE, '..', '..', 'src', 'fmavif.js'), out)
-for f in ('tiny.wasm', 'tiny-bal.wasm', 'tiny-fast.wasm'): shutil.copy(os.path.join(HERE, '..', '..', 'dist', f), os.path.join(out, 'wasm'))
+shutil.copy(os.path.join(HERE, '..', '..', 'dist', 'tiny-wide.wasm'), os.path.join(out, 'wasm'))
 # libaom is the reference only: the unstripped build (LIBAOM_WASM, default the build.sh output) runs every quality
 full = os.environ.get('LIBAOM_WASM', '/opt/build/fmavif-full.wasm')
 shutil.copy(full if os.path.exists(full) else os.path.join(HERE, '..', '..', 'dist', 'fmavif.wasm'), os.path.join(out, 'wasm', 'fmavif.wasm'))

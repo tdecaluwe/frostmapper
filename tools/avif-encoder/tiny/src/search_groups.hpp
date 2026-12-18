@@ -49,25 +49,25 @@ namespace tuning {
 #define APPLY_LEVEL(key, ...) \
   { constexpr decltype(settings.key) values[] = {__VA_ARGS__}; settings.key = values[level]; }
 
-inline void set_partition(tiny_settings &settings, unsigned level) {
+TINY_WASM_OUTLINE inline void set_partition(tiny_settings &settings, unsigned level) {
   PARTITION_LEVELS(APPLY_LEVEL)
 }
 
-inline void set_chroma_palette(tiny_settings &settings, unsigned level) {
+TINY_WASM_OUTLINE inline void set_chroma_palette(tiny_settings &settings, unsigned level) {
   CHROMA_PALETTE_LEVELS(APPLY_LEVEL)
 }
 
-inline void set_luma_transform(tiny_settings &settings, unsigned level) {
+TINY_WASM_OUTLINE inline void set_luma_transform(tiny_settings &settings, unsigned level) {
   LUMA_TRANSFORM_LEVELS(APPLY_LEVEL)
 }
 
-inline void set_lossless(tiny_settings &settings, unsigned level) {
+TINY_WASM_OUTLINE inline void set_lossless(tiny_settings &settings, unsigned level) {
   LOSSLESS_LEVELS(APPLY_LEVEL)
 }
 
 #undef APPLY_LEVEL
 
-inline void set_search_defaults(tiny_settings &settings) {
+TINY_WASM_OUTLINE inline void set_search_defaults(tiny_settings &settings) {
   settings.rq = 0.8f;
   settings.qr = 0.55f;
   settings.rqe = 8;

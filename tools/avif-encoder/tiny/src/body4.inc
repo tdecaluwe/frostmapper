@@ -586,11 +586,37 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 static int round_signed6(int v) { return v >= 0 ? (v + 32) >> 6 : -((-v + 32) >> 6); }
 
 // CfL: chroma prediction from the reconstructed luma of this block (4:4:4).
-static void cfl_ac(int x, int y, int n, int16_t *ac) {
+template<typename Sample>
+static void cfl_ac_samples(const Sample (*luma)[FW], int x, int y, int n, int16_t *ac) {
+#ifdef __wasm_simd128__
+  if (n == 4) {
+    v128_t row[4];
+    for (int r = 0; r < 4; ++r) {
+      const Sample *samples = luma[y + r] + x;
+      row[r] = sizeof(Sample) == 1
+          ? wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(samples))
+          : wasm_v128_load64_zero(samples);
+    }
+    const v128_t first = wasm_i64x2_shuffle(row[0], row[1], 0, 2);
+    const v128_t second = wasm_i64x2_shuffle(row[2], row[3], 0, 2);
+    const v128_t pair = wasm_i16x8_add(first, second);
+    const v128_t sums = wasm_u32x4_extadd_pairwise_u16x8(pair);
+    const int sum = wasm_i32x4_extract_lane(sums, 0) + wasm_i32x4_extract_lane(sums, 1) +
+                    wasm_i32x4_extract_lane(sums, 2) + wasm_i32x4_extract_lane(sums, 3);
+    // The Q3 average of sixteen samples is (8 * sum + 8) / 16.
+    const v128_t mean = wasm_i16x8_splat((sum + 1) >> 1);
+    wasm_v128_store(ac, wasm_i16x8_sub(wasm_i16x8_shl(first, 3), mean));
+    wasm_v128_store(ac + 8, wasm_i16x8_sub(wasm_i16x8_shl(second, 3), mean));
+    return;
+  }
+#endif
   int sum = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) sum += E.rec[0][y + r][x + c] << 3;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) sum += luma[y + r][x + c] << 3;
   int avg = (sum + (n * n >> 1)) >> (2 * ilog2(n));
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) ac[r * n + c] = (int16_t)((E.rec[0][y + r][x + c] << 3) - avg);
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) ac[r * n + c] = (int16_t)((luma[y + r][x + c] << 3) - avg);
+}
+static void cfl_ac(int x, int y, int n, int16_t *ac) {
+  cfl_ac_samples(E.rec[0], x, y, n, ac);
 }
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
@@ -620,30 +646,52 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
 #endif
 }
 
-static void cfl_pred(const uint8_t *dc, const int16_t *ac, int n, int alpha, uint8_t *dst) {
+template<typename Sample>
+static void cfl_predict_samples(const Sample *dc, const int16_t *ac, int n, int alpha, int max_sample, Sample *dst) {
   WK(cfl_px, n * n);
 #ifdef __wasm_simd128__
-  // Luma AC is in [-2040, 2040] and alpha is in [-16, 16].
-  // Products and the rounding bias fit in signed 16-bit lanes.
-  const v128_t va = wasm_i16x8_splat(alpha), bias = wasm_i16x8_splat(32);
-  for (int i = 0; i < n * n; i += 16) {
-    const v128_t d = wasm_v128_load(dc + i);
-    v128_t lo = wasm_i16x8_mul(va, wasm_v128_load(ac + i));
-    v128_t hi = wasm_i16x8_mul(va, wasm_v128_load(ac + i + 8));
-    // round_signed6 is (v + 32 - (v < 0)) >> 6.
-    lo = wasm_i16x8_shr(wasm_i16x8_add(lo, wasm_i16x8_add(bias, wasm_i16x8_shr(lo, 15))), 6);
-    hi = wasm_i16x8_shr(wasm_i16x8_add(hi, wasm_i16x8_add(bias, wasm_i16x8_shr(hi, 15))), 6);
-    const v128_t p0 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d), lo);
-    const v128_t p1 = wasm_i16x8_add(wasm_u16x8_extend_high_u8x16(d), hi);
-    wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(p0, p1));
+  if (sizeof *dst == 1) {
+    // Luma AC is in [-2040, 2040] and alpha is in [-16, 16].
+    // Products and the rounding bias fit in signed 16-bit lanes.
+    const v128_t va = wasm_i16x8_splat(alpha), bias = wasm_i16x8_splat(32);
+    for (int i = 0; i < n * n; i += 16) {
+      const v128_t d = wasm_v128_load(dc + i);
+      v128_t lo = wasm_i16x8_mul(va, wasm_v128_load(ac + i));
+      v128_t hi = wasm_i16x8_mul(va, wasm_v128_load(ac + i + 8));
+      // round_signed6 is (v + 32 - (v < 0)) >> 6.
+      lo = wasm_i16x8_shr(wasm_i16x8_add(lo, wasm_i16x8_add(bias, wasm_i16x8_shr(lo, 15))), 6);
+      hi = wasm_i16x8_shr(wasm_i16x8_add(hi, wasm_i16x8_add(bias, wasm_i16x8_shr(hi, 15))), 6);
+      const v128_t p0 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d), lo);
+      const v128_t p1 = wasm_i16x8_add(wasm_u16x8_extend_high_u8x16(d), hi);
+      wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(p0, p1));
+    }
+  } else {
+    // Q15 multiplication by alpha * 512 is division by 64.
+    // Round the magnitude and restore its sign to match round_signed6.
+    const v128_t scaled_alpha = wasm_i16x8_splat(alpha * 512);
+    const v128_t magnitude = wasm_i16x8_abs(scaled_alpha);
+    const v128_t zero = wasm_i16x8_splat(0), upper = wasm_i16x8_splat(max_sample);
+    for (int i = 0; i < n * n; i += 8) {
+      const v128_t luma = wasm_v128_load(ac + i);
+      const v128_t base = wasm_v128_load(dc + i);
+      const v128_t sign = wasm_i16x8_shr(wasm_v128_xor(luma, scaled_alpha), 15);
+      const v128_t rounded = wasm_i16x8_q15mulr_sat(wasm_i16x8_abs(luma), magnitude);
+      const v128_t offset = wasm_i16x8_sub(wasm_v128_xor(rounded, sign), sign);
+      const v128_t prediction = wasm_i16x8_add(base, offset);
+      wasm_v128_store(dst + i, wasm_i16x8_min(wasm_i16x8_max(prediction, zero), upper));
+    }
   }
 #else
-  for (int i = 0; i < n * n; i++) dst[i] = (uint8_t)clampi(dc[i] + round_signed6(alpha * ac[i]), 0, 255);
+  for (int i = 0; i < n * n; i++) dst[i] = clampi(dc[i] + round_signed6(alpha * ac[i]), 0, max_sample);
 #endif
 }
 
+static void cfl_pred(const uint8_t *dc, const int16_t *ac, int n, int alpha, uint8_t *dst) {
+  cfl_predict_samples(dc, ac, n, alpha, 255, dst);
+}
+
 #ifdef __wasm_simd128__
-static inline int cfl_sum(v128_t v) {
+static inline int sum_i32x4(v128_t v) {
   return wasm_i32x4_extract_lane(v, 0) + wasm_i32x4_extract_lane(v, 1) +
          wasm_i32x4_extract_lane(v, 2) + wasm_i32x4_extract_lane(v, 3);
 }
@@ -669,9 +717,9 @@ static void cfl_moments(int p, int x, int y, int n, const uint8_t *dc, const int
       ee = wasm_i32x4_add(ee, wasm_i32x4_dot_i16x8(diff, diff));
     }
   }
-  *cross = cfl_sum(xy);
-  if (p == 1) *variance = cfl_sum(xx);
-  *error = cfl_sum(ee);
+  *cross = sum_i32x4(xy);
+  if (p == 1) *variance = sum_i32x4(xx);
+  *error = sum_i32x4(ee);
 #else
   long xy = 0, xx = 0, ee = 0;
   for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
@@ -715,7 +763,7 @@ static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
       sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(delta, delta));
     }
   }
-  return cfl_sum(sum);
+  return sum_i32x4(sum);
 #else
   int sum = 0;
   for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
@@ -797,8 +845,14 @@ static void fi_syntax(sink_t *k, int n, const blk_t *t) {
   S(k, E.fi_cdf[n == 4 ? 0 : n == 8 ? 1 : n == 16 ? 2 : 3], t->fi ? 1 : 0, 2);
   if (t->fi) S(k, E.fim_cdf, t->fi - 1, 5);
 }
+static void cfl_alpha_symbols(sink_t *k, int js, int idx) {
+  const int su = (js + 1) / 3, sv = (js + 1) % 3;
+  S(k, E.mc.cfl_sign, js, 8);
+  if (su) S(k, E.mc.cfl_alpha[js - 2], idx >> 4, 16);
+  if (sv) S(k, E.mc.cfl_alpha[sv * 3 + su - 3], idx & 15, 16);
+}
 // Mode-info bits for a leaf (decision pass, uses the CDF state at superblock start and neighbour modes).
-static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
+static TINY_WASM_SIZE int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
   sink_t k = {0, 0};
   int x4 = x >> 2, y4 = y >> 2, ymode = t->ymode;
   int am = y > 0 ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
@@ -808,12 +862,7 @@ static int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_co
   if (n >= 8 && is_directional(ymode)) S(&k, E.mc.angle_delta[ymode - 1], t->ad + 3, 7);
   int cfl_ok = E.lossless ? n == 4 : n <= 32;
   if (!E.mono) S(&k, E.mc.uv[cfl_ok][ymode], t->uvmode, cfl_ok ? 14 : 13);
-  if (!E.mono && t->uvmode == UV_CFL) {
-    int js = t->cfl_js, su = (js + 1) / 3, sv = (js + 1) % 3;
-    S(&k, E.mc.cfl_sign, js, 8);
-    if (su) S(&k, E.mc.cfl_alpha[js + 1 - 3], t->cfl_idx >> 4, 16);
-    if (sv) S(&k, E.mc.cfl_alpha[sv * 3 + su - 3], t->cfl_idx & 15, 16);
-  }
+  if (!E.mono && t->uvmode == UV_CFL) cfl_alpha_symbols(&k, t->cfl_js, t->cfl_idx);
   if (!E.mono && n >= 8 && is_directional(t->uvmode)) S(&k, E.mc.angle_delta[t->uvmode - 1], t->uad + 3, 7);
   pal_info(&k, mi_lvl, x, y, n, t);
   fi_syntax(&k, n, t);
@@ -895,14 +944,12 @@ static float eval_leaf(int x, int y, int lvl) {
   const bool cheap_partition = E.child_transform_search == ChildTransformSearch::CheapPartition;
   if (cheap_partition) K = 1;
 #endif
-#ifdef TINY_CPP_TUNING
   if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
     const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
     const double trials = K + (double)E.settings->k_fraction +
                           E.settings->linear_work / tuning::luma_trial_cost;
     K = tuning::round_trials(trials, block);
   }
-#endif
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
 #ifdef TINY_CPP_FEEDBACK
   const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
@@ -991,7 +1038,6 @@ static float eval_leaf(int x, int y, int lvl) {
       candidate_affordable(1500);
 #endif
   if (g_txsel && n == 8 && bestY < 1e29f
-#ifdef TINY_CPP_TUNING
 #ifdef TINY_CPP_FEEDBACK
       && !cheap_partition
 #endif
@@ -1000,7 +1046,6 @@ static float eval_leaf(int x, int y, int lvl) {
           || split_probe || E.child_transform_search != ChildTransformSearch::Normal
 #endif
       )
-#endif
   ) {
     g_eox = x; g_eoy = y;
     int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
@@ -1065,9 +1110,9 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   // ---- luma palette candidates (DC_PRED only)
   static uint8_t best_pm[2][64 * 64];
-  int best_pn0 = 0; uint8_t best_pc[24] = {0};
+  int best_pn0 = 0; pal_sample_t best_pc[24] = {0};
   if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
-    static const int ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
+    static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
                      ksC[] = {0, 4, 8}, ksD[] = {0, 5};
     int palette_cap = E.settings->pa, kvm = E.settings->kv;
 #ifdef TINY_CPP_FEEDBACK
@@ -1082,28 +1127,40 @@ static float eval_leaf(int x, int y, int lvl) {
       if (g_lowcol && level < 1) level = 1;
       kvm = level >= 2 ? 3 : level == 1 ? 2 : 0;
     }
-    const int *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
+    const uint8_t *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
     int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
-    int sw_m = 0; float sw_est = 0; uint8_t sw_cols[8]; static uint8_t sw_map[32 * 32];   // the screen winner, reused below
+    int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8]; static uint8_t sw_map[32 * 32];   // the screen winner, reused below
     if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
       float bs = 1e30f; int sn = 0;
       for (int ki = 0; ki < nks; ki++) {
         if (ks[ki] && pnu_cur > palette_cap) break;
-        uint8_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
+        pal_sample_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
         if (!m || (sn >> m & 1)) continue;
         sn |= 1 << m;
         pal_map_fill(0, x, y, n, cols, m);
-        blk_t t = {0}; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8); pal_pred(0, x, y, n, &t, pred);
+        blk_t t = {0}; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8 * sizeof(pal_sample_t)); pal_pred(0, x, y, n, &t, pred);
         float sc = (float)prediction_sse(0, x, y, n, pred) + E.lambda * (3 * pal_est + 8 * m);
-        if (sc < bs) { bs = sc; only = ki; sw_m = m; sw_est = pal_est; memcpy(sw_cols, cols, 8); for (int r = 0; r < n; r++) memcpy(&sw_map[r * n], &E.pm[0][y + r][x], n); }
+        if (sc < bs) {
+          bs = sc;
+          only = ki;
+          sw_m = m;
+          sw_est = pal_est;
+          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
+          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
+        }
       }
     }
     for (int ki = 0; ki < nks; ki++) {
       if (ks[ki] && pnu_cur > palette_cap) break;
       if (only >= 0 && ki != only) continue;
-      uint8_t cols[24] = {0}; int m;
-      if (only >= 0) { m = sw_m; memcpy(cols, sw_cols, 8); pal_est = sw_est; for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &sw_map[r * n], n); }
+      pal_sample_t cols[24] = {0}; int m;
+      if (only >= 0) {
+        m = sw_m;
+        memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
+        pal_est = sw_est;
+        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
+      }
       else {
         m = pal_build(0, ks[ki], cols);
         if (!m || (seen >> m & 1)) continue;
@@ -1111,7 +1168,7 @@ static float eval_leaf(int x, int y, int lvl) {
         pal_map_fill(0, x, y, n, cols, m);
       }
       if (E.settings->pg && E.lambda * pal_est > bestY) continue;
-      blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8);
+      blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8 * sizeof(pal_sample_t));
       t.skip = n == 64;
       const float mode_cost = E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
       // With nonnegative rates, signaling alone is a lower bound on the
@@ -1123,13 +1180,13 @@ static float eval_leaf(int x, int y, int lvl) {
       else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0); g_nowr = 0; }
       J += mode_cost;
       if (J < bestY) {
-        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8); best_txsp = 0;
+        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8 * sizeof(pal_sample_t)); best_txsp = 0;
         memcpy(bpred, pred, n * n);
-        for (int r = 0; r < n; r++) memcpy(&best_pm[0][r * n], &E.pm[0][y + r][x], n);
+        copy_palette_map(best_pm[0], n, &E.pm[0][y][x], FW, n);
         if (n < 64) memcpy(q_y, lev, n * n * 2);
       }
     }
-    if (best_pn0) for (int r = 0; r < n; r++) memcpy(&E.pm[0][y + r][x], &best_pm[0][r * n], n);
+    if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
   }
   // An unsplit candidate does not feed another prediction until it wins.
   if (n == 64) put_pred(0, x, y, n, bpred);
@@ -1138,7 +1195,7 @@ static float eval_leaf(int x, int y, int lvl) {
     put_pred(0, x, y, n, rec_y);
   }
   if (n < 64) memcpy(qy, q_y, n * n * 2);
-  b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8);
+  b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8 * sizeof(pal_sample_t));
   b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
   b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
   // ---- chroma: DC or CfL
@@ -1175,12 +1232,10 @@ static float eval_leaf(int x, int y, int lvl) {
     uint8_t predictors[3][32 * 32];
     uint8_t *ppx[2], *scratch = predictors[2];
     int skip_cfl = E.settings->cs && eob_dc[0] == 0 && eob_dc[1] == 0;
-#ifdef TINY_CPP_TUNING
     // At coarse quantization DC can round both chroma residuals to zero
     // even when reconstructed luma predicts their gradients well.
     if (skip_cfl && E.speed_choices && E.cfl_dc_trial_share > 0)
       skip_cfl = !dith(E.cfl_dc_trial_share, x, y, lvl);
-#endif
     if (n <= 32 && !E.grey && !skip_cfl) {
       int16_t ac[32 * 32]; cfl_ac(x, y, n, ac);
       J_cfl = 0;
@@ -1257,7 +1312,7 @@ static float eval_leaf(int x, int y, int lvl) {
         g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       }
     }
-    blk_t tb = {0}; tb.ymode = b->ymode; tb.ad = b->ad; tb.pn[0] = b->pn[0]; memcpy(tb.pc, b->pc, 8);
+    blk_t tb = {0}; tb.ymode = b->ymode; tb.ad = b->ad; tb.pn[0] = b->pn[0]; memcpy(tb.pc, b->pc, 8 * sizeof(pal_sample_t));
     tb.uvmode = DC_PRED;
     // Chroma candidates leave the selected luma palette map and CDFs unchanged.
     sink_t luma_map = {0, 0};
@@ -1329,17 +1384,17 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
     // ---- chroma palette candidates
-    float c_pal = 1e30f; int best_pn1 = 0; uint8_t best_upc[16] = {0};
+    float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
     int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
-      static const int ks[4] = {0, 3, 5, 8}; int seen = 0;
+      static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
       for (int ki = 0; ki < 4; ki++) {
-        uint8_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
+        pal_sample_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
         if (!m || (seen >> m & 1)) continue;
         seen |= 1 << m;
         pal_map_fill(1, x, y, n, cols, m);
         if (E.settings->pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
-        blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16);
+        blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16 * sizeof(pal_sample_t));
         const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
         if (E.lambda >= 0 &&
             (mode_cost >= c_pal || mode_cost >= c_dc || mode_cost >= c_cfl || mode_cost >= c_dir))
@@ -1352,13 +1407,13 @@ static float eval_leaf(int x, int y, int lvl) {
         }
         J += mode_cost;
         if (J < c_pal) {
-          c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16);
+          c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16 * sizeof(pal_sample_t));
           for (int p = 1; p < 3; p++) {
             eob_pal[p - 1] = eob[p - 1];
             if (n < 64) { memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); memcpy(best_pal_pixels[p - 1], pp2[p - 1], n * n); tx_pal[p - 1] = tx[p - 1]; }
             else for (int r = 0; r < n; r++) memcpy(&best_pal_pixels[p - 1][r * n], &E.rec[p][y + r][x], n);
           }
-          for (int r = 0; r < n; r++) memcpy(&best_pm[1][r * n], &E.pm[1][y + r][x], n);
+          copy_palette_map(best_pm[1], n, &E.pm[1][y][x], FW, n);
         }
       }
     }
@@ -1372,8 +1427,8 @@ static float eval_leaf(int x, int y, int lvl) {
         } else put_pred(p, x, y, n, best_pal_pixels[p - 1]);
         b->eob[p] = (int16_t)(n < 64 ? eob_pal[p - 1] : 0);
       }
-      b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16);
-      for (int r = 0; r < n; r++) memcpy(&E.pm[1][y + r][x], &best_pm[1][r * n], n);
+      b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16 * sizeof(pal_sample_t));
+      copy_palette_map(&E.pm[1][y][x], FW, best_pm[1], n, n);
     } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
       uvmode = dir_m; Jc = c_dir - mb_dc;
       for (int p = 1; p < 3; p++) {
