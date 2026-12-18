@@ -5645,12 +5645,17 @@ static double measured_work(tuning::WorkMix mix) {
 static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, uint8_t **out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
-                         const uint8_t *rgba_alpha, int skip_luma_palette_residuals) {
+                         const uint8_t *rgba_alpha, int frame_flags) {
   E.settings = &base_settings;
   tiny_settings frame_settings;
-  if (skip_luma_palette_residuals) {
+  if (frame_flags) {
     frame_settings = *E.settings;
-    frame_settings.llr = 0;
+    if (frame_flags & 1) frame_settings.llr = 0;   // skip luma palette residuals
+    if (frame_flags & 2) {                          // the lossless search without 8x8 intra blocks and cache-aware palettes
+      frame_settings.ll8 = 0; frame_settings.llk = 2; frame_settings.llm = 2; frame_settings.llsf = 1;
+      frame_settings.llsn = 0; frame_settings.llcs = 0; frame_settings.llcsc = 0; frame_settings.lljc = 1;
+      frame_settings.ll8s = 0; frame_settings.llmix = 0;
+    }
     E.settings = &frame_settings;
   }
   E.speed_choices = NULL;
@@ -6350,6 +6355,16 @@ long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *spe
   if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
     free(*out); *out = NULL;
     return -1;
+  }
+  if (n > 0 && alpha && E.lossless && base_settings.llalt) {
+    // The search's rate estimates miss some small alpha planes: keep the
+    // smaller of this frame and one coded without the 8x8 intra search.
+    uint8_t *other = NULL;
+    double other_work = 0;   // the search budget depends on whether work is measured
+    const long m = encode_frame(alpha, 0, quality, &other, speed, 0, 0, frame_work ? &other_work : NULL, NULL, 2);
+    if (frame_work) *frame_work += other_work;
+    if (m > 0 && m < n) { free(*out); *out = other; n = m; }
+    else free(other);
   }
   return n;
 }

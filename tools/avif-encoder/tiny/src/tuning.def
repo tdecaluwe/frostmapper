@@ -113,6 +113,7 @@ TINY_KNOB(int, llcs, 16, Add, Core, 0, 1023, lossless_palette_cache_snap, Native
 TINY_KNOB(int, llcsc, 4, Add, Core, 0, 1023, lossless_uv_palette_cache_snap, Native, "0 = off; max U distance to swap a chroma palette U for a cached U")
 TINY_KNOB(int, ll8d, 2, Add, Core, 0, 8, lossless_angle_modes, Native, "directional modes whose angle deltas are searched")
 TINY_KNOB(int, lljc, 3, Add, Core, 1, 18, lossless_joint_chroma_modes, Native, "4x4 luma modes tried with their chroma search")
+TINY_KNOB(int, llalt, 1, Select, Core, 0, 1, lossless_alpha_second_trial, Native, "0 = off, 1 = keep the smaller of two lossless alpha searches")
 TINY_KNOB(int, ll8k, 6, Add, Core, 1, 61, lossless_intra_8px_candidates, Native, "candidates")
 TINY_KNOB(int, ll8s, 1, Select, Core, 0, 1, lossless_intra_8px_split, Native, "0 = keep stop rule, 1 = always try 4x4 below")
 TINY_KNOB(int, llef, 0, Select, Core, 0, 1, lossless_edge_filter, Native, "0 = off, 1 = on")
