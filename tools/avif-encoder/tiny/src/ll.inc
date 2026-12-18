@@ -981,7 +981,17 @@ template<typename Sample>
 static float eval_ll_samples(int x, int y, int lvl, int midpoint,
                              const Sample (*source)[FH][FW], Sample (*recon)[FH][FW]) {
   float J = eval_ll_palette(x, y, lvl, midpoint, source, recon);
-  if (lvl >= 1 && lvl <= E.settings->ll8m && E.settings->ll8) {
+  // A palette needs two colours: single-colour blocks up to 32x32 use intra prediction at any octave.
+  bool flat = false;
+  if (lvl > E.settings->ll8m && lvl <= 3 && E.settings->ll8) {
+    const int n = 4 << lvl;
+    flat = true;
+    for (int p = 0; p < (E.mono ? 1 : 3) && flat; p++) {
+      const Sample v = source[p][y][x];
+      for (int r = 0; r < n && flat; r++) for (int c = 0; c < n; c++) if (source[p][y + r][x + c] != v) { flat = false; break; }
+    }
+  }
+  if (lvl >= 1 && (lvl <= E.settings->ll8m || flat) && E.settings->ll8) {
     const float ji = ll_intra8(x, y, lvl, midpoint, J, source, recon);
     if (ji < J) J = ji;
   }
