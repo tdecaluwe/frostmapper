@@ -1,5 +1,5 @@
 import {StoredTileIndex} from './tile-index.js?v=offline-v4'
-import {tileCacheName} from './tile-store.js?v=offline-v4'
+import {tileCacheName} from './tile-store.js?v=offline-idb-v1'
 
 // Offline tiles of a layer kept in a tile level (src/tiles/graph.js), with
 // the interface of TileStore (tile-store.js) for downloads (tile-jobs.js)
@@ -34,7 +34,7 @@ export class LevelTileStore extends EventTarget{
  load(){
   this.loading??=(async()=>{
    this.index=new StoredTileIndex()
-   await this.migrate()
+   this.migrate()
    for(const {key} of await this.level.graph.store?.owned?.(this.owner)??[])for(const coord of this.coordsOf(key))this.index.add(...coord)
    this.changed();return this
   })()
@@ -45,7 +45,7 @@ export class LevelTileStore extends EventTarget{
   * then uses the nearest stored ancestor. */
  get acceptsMissing(){return true}
  /** Only tiles are stored (no extra files). */
- async cache(){return {match:async()=>true}}
+ async hasFile(){return true}
  async put(url,blob,contentType,coord){
   const key=this.keyOf(url);if(!key)return
   await this.level.putTile(key,{png:blob?await blob.arrayBuffer():null},undefined,{owner:this.owner})
@@ -78,9 +78,10 @@ export class LevelTileStore extends EventTarget{
  }
  /** Writes pending claims. */
  async flush(){await this.level.graph.store?.flush?.()}
- // Tiles of this layer downloaded into Cache Storage by earlier versions.
- async migrate(){
+ // Tiles of this layer downloaded into Cache Storage by earlier versions:
+ // deleted, not waited for (Cache Storage may not answer, see tile-store.js).
+ migrate(){
   const name=tileCacheName(this.layerId)
-  if(globalThis.caches&&(await caches.has(name)))await caches.delete(name)
+  globalThis.caches?.has(name).then(found=>found&&caches.delete(name)).catch(()=>{})
  }
 }

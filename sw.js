@@ -3,9 +3,12 @@
 // starts without a network. Live data is not handled here.
 //
 // Map tiles: requests to the tile hosts below are answered from the offline
-// tile caches ('frostmapper-tiles:<layer>', filled by explicit downloads from
-// the storage overview) and otherwise go to the network. Viewing alone does
-// not store tiles.
+// tiles in IndexedDB ('frostmapper-offline', filled by explicit downloads from
+// the storage overview, src/offline/tile-store.js) and otherwise go to the
+// network. Viewing alone does not store tiles. Tiles of earlier versions in
+// Cache Storage ('frostmapper-tiles:<layer>') are still looked up, within
+// LOOKUP_LIMIT, until the page has copied them (Cache Storage stopped
+// answering on an iPhone with ~1 GB of them).
 //
 // Versioned files (a ?v= query, pinned CDN URLs) never change: cache first.
 // Everything else (index, data, unversioned modules): the cached copy at
@@ -165,6 +168,23 @@ async function cacheFirst(event,request){
  catch(error){const older=await inTime(lookup('app',()=>cached(request)));if(older&&older!==SLOW)return older;throw error}
 }
 
+// The offline tile database (as src/offline/tile-store.js creates it).
+let offlineDatabase=null
+function openOffline(){
+ offlineDatabase??=new Promise((resolve,reject)=>{
+  const request=indexedDB.open('frostmapper-offline',1)
+  request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('tiles'))db.createObjectStore('tiles',{keyPath:'id'});if(!db.objectStoreNames.contains('bodies'))db.createObjectStore('bodies',{keyPath:'url'})}
+  request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>{db.close();offlineDatabase=null};resolve(db)}
+  request.onerror=()=>{offlineDatabase=null;reject(request.error)}
+ })
+ return offlineDatabase
+}
+async function offlineTile(url){
+ const db=await openOffline()
+ const stored=await new Promise((resolve,reject)=>{const request=db.transaction('bodies').objectStore('bodies').get(url);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
+ return stored?.body?new Response(stored.body,{headers:{'Content-Type':stored.type||'application/octet-stream'}}):null
+}
+
 async function storedTile(request){
  for(const name of await caches.keys()){
   if(!name.startsWith('frostmapper-tiles:'))continue
@@ -173,8 +193,11 @@ async function storedTile(request){
  }
  return null
 }
-// A stored tile, or the network; a slow lookup does not hold the tile (lookup()).
+// An offline tile, a tile from the legacy caches, or the network; a slow
+// legacy lookup does not hold the tile (lookup()).
 async function tile(request){
+ const offline=await offlineTile(request.url).catch(()=>null)
+ if(offline)return offline
  const found=lookup('tiles',()=>storedTile(request)),first=await inTime(found)
  return first===SLOW?firstOf(found,fetch(request)):first??fetch(request)
 }

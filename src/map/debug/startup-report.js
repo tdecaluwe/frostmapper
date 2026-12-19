@@ -70,6 +70,7 @@ export function recordStartup(map){
    // Worker instances of this start (from 2 min before it), with their steps: also those Safari stopped.
    workerLog:workerLog&&workerLog.filter(w=>w.boot>=performance.timeOrigin-120000).map(w=>w.steps.map(([name,at])=>`${name} ${since(at)}`).join(' · ')),
    databaseTimer:!!marks.idbTimer,
+   tileMigration:(()=>{try{return JSON.parse(localStorage.getItem('frostmapper.tileMigration'))}catch{return null}})(),
    versions:versions&&versions.map(({name,version})=>`${name} v${version}`),
    databases:(marks.idb??[]).map(({name,version,start,end,upgrade,blocked,error})=>({name,version,start,end:end??null,...upgrade?{upgrade}:{},...blocked?{blocked}:{},...error?{error}:{}}))
   }
@@ -90,6 +91,7 @@ export function formatStartupReport(r){
   `tiles: ${r.tiles.loaded} loaded, ${r.tiles.failed} failed, ${r.tiles.pending} pending · first ${r.tiles.firstEnd} · median ${r.tiles.median} · ${Object.entries(r.tiles.byLayer).map(([k,v])=>`${k} ${v}`).join(', ')||'-'} · slowest ${list(r.tiles.slowest)}`,
   `databases${r.databaseTimer===false?' (timer not installed)':''}: ${r.databases.map(d=>`${d.name} v${d.version??'-'} ${d.start}–${d.end??'open'}${d.upgrade?' upgrade':''}${d.blocked?' blocked':''}${d.error?' error':''}`).join('; ')||'-'}`,
   `worker log: ${r.workerLog?r.workerLog.length?r.workerLog.map((w,i)=>`#${i+1} ${w}`).join(' | '):'none this start':'unavailable'}`,
+  `offline tile copy: ${r.tileMigration?Object.entries(r.tileMigration).map(([key,value])=>typeof value==='object'?`${key} ${value.copied} copied`:`${key} ${String(value).slice(11,19)}`).join(' · '):'not started'}`,
   `database versions: ${r.versions?r.versions.join(', ')||'none':'unavailable'}`,
   r.device.agent
  ].join('\n')

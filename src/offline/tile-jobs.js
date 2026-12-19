@@ -47,7 +47,7 @@ export class TileJobs extends EventTarget{
  download(layerId,{tiles,region,store,total}){
   return this.run(layerId,'download',total,store,async(job,signal)=>{
    await store.load()
-   for(const url of tiles.extraUrls)if(!(await (await store.cache()).match(url)))await this.fetchInto(store,url,null,tiles.provider,signal)
+   for(const url of tiles.extraUrls)if(!(await store.hasFile(url)))await this.fetchInto(store,url,null,tiles.provider,signal)
    const entries=regionTiles(offlineDownloadRegion(region),{signal})
    const worker=async()=>{
     for(;;){
