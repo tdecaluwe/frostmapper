@@ -25,10 +25,23 @@ function manualNetwork(){
 }
 const answering=(map)=>({read:async key=>map[key]?new Response(map[key]):null,write:async(key,response)=>{map[key]=await response.text()}})
 
-test('a versioned file in storage makes no network request',async()=>{
- const network=manualNetwork(),loader=createLoader({stores:{app:answering({'a.js?v=1':'stored'})},fetch:network.fetch})
+test('a versioned file in a proven storage makes no network request; before, both are asked',async()=>{
+ const network=manualNetwork(),loader=createLoader({stores:{app:answering({'a.js?v=1':'stored','b.js?v=1':'stored'})},fetch:network.fetch})
+ // The first read: storage has not answered yet in this worker, so the network is asked too.
  assert.equal(await text(await loader.load({key:'a.js?v=1',versioned:true})),'stored')
- await settle();assert.equal(network.calls.length,0)
+ assert.equal(network.calls.length,1)
+ assert.equal(await text(await loader.load({key:'b.js?v=1',versioned:true})),'stored')
+ await settle();assert.equal(network.calls.length,1)
+})
+
+test('a storage that does not answer its first read: the start goes on from the network',async()=>{
+ // Modules load one after another: nothing queues behind the first read, and nothing overtakes it.
+ const network=manualNetwork(),loader=createLoader({stores:{app:{read:()=>new Promise(()=>{})}},fetch:network.fetch})
+ const first=loader.load({key:'app.js?v=1',versioned:true});await settle()
+ assert.equal(network.calls.length,1);network.calls[0].resolve(new Response('app'))
+ assert.equal(await text(await first),'app')
+ const next=loader.load({key:'next.js?v=1',versioned:true});await settle()
+ network.calls[1].resolve(new Response('next'));assert.equal(await text(await next),'next')
 })
 
 test('a versioned file missing from storage comes from the network and is stored',async()=>{
@@ -51,20 +64,32 @@ test('an unversioned file asks both; the first answer wins and the network one i
  assert.equal(await text(await second),'network')
 })
 
-test('a storage that never answers: once its slots are full, requests go to the network',async()=>{
- const stuck={reads:3,read:()=>new Promise(()=>{})},network=manualNetwork()
+test('a proven storage that stops answering: once its slots are full, requests go to the network',async()=>{
+ let answer=true
+ const stuck={reads:3,read:()=>answer?Promise.resolve(null):new Promise(()=>{}),write:async()=>{}},network=manualNetwork()
  const loader=createLoader({stores:{app:stuck},fetch:network.fetch})
+ const warm=loader.load({key:'warm',versioned:true});await settle();network.calls.shift().resolve(new Response('w'));await warm;await settle()
+ answer=false
  const answers=Array.from({length:8},(_,i)=>loader.load({key:`m${i}.js?v=1`,versioned:true}))
  await settle()
  // The fourth request queued: storage is congested, so all eight went to the network, the three in slots included.
- assert.equal(network.calls.length,8)
+ assert.deepEqual(network.calls.map(call=>call.request),Array.from({length:8},(_,i)=>`m${i}.js?v=1`))
  network.calls.forEach((call,i)=>call.resolve(new Response(`n${i}`)))
  assert.deepEqual(await Promise.all(answers.map(async answer=>text(await answer))),Array.from({length:8},(_,i)=>`n${i}`))
- assert.equal(loader.state().fromNetwork,8)
+ assert.equal(loader.state().fromNetwork,9,"the warm-up and the eight")
 })
+
+// A storage that has answered once (proven), with no network request left over.
+async function proven(storage,network,loader){
+ const warm=loader.load({key:'warm',versioned:true,awaited:false});await settle()
+ storage.calls.shift().resolve(new Response('warm'));await warm
+ // Its network request (asked before storage was proven) only refreshes: answer it.
+ network.calls.shift()?.resolve(new Response('warm'));await settle()
+}
 
 test('a read overtaken by later reads also goes to the network',async()=>{
  const storage=manualStore(),network=manualNetwork(),loader=createLoader({stores:{app:storage.store},fetch:network.fetch})
+ await proven(storage,network,loader)
  const slow=loader.load({key:'slow.js?v=1',versioned:true})
  const others=Array.from({length:OVERTAKE},(_,i)=>loader.load({key:`o${i}.js?v=1`,versioned:true}))
  await settle()
@@ -99,6 +124,7 @@ test('a failed network request leaves the answer to storage',async()=>{
 test('network budget: a request someone waits for takes the slot of a refresh',async()=>{
  const storage=manualStore(),network=manualNetwork()
  const loader=createLoader({stores:{app:storage.store},fetch:network.fetch,network:1})
+ await proven(storage,network,loader)
  const refreshed=loader.load({key:'index'});await settle()
  storage.calls[0].resolve(new Response('stored'));await refreshed
  // The index's network request now only refreshes; a waiting request takes its slot.
@@ -128,8 +154,34 @@ test('writes to a storage that never finishes them are dropped, oldest first, ho
 })
 
 test('requests nobody waits for (precaching) do not go to the network on congestion',async()=>{
- const stuck={reads:1,read:()=>new Promise(()=>{})},network=manualNetwork()
+ let answer=true
+ const stuck={reads:1,read:()=>answer?Promise.resolve(new Response('s')):new Promise(()=>{})},network=manualNetwork()
  const loader=createLoader({stores:{app:stuck},fetch:network.fetch})
+ const warm=loader.load({key:'warm',versioned:true});await settle();network.calls.shift()?.resolve(new Response('w'));await warm;await settle();answer=false
  for(let i=0;i<4;i++)loader.load({key:`p${i}`,versioned:true,awaited:false,priority:PRIORITY.BACKGROUND})
  await settle();assert.equal(network.calls.length,0)
+})
+
+test('precaching a missing file keeps its network slot: it is how the file gets stored',async()=>{
+ const stored={},network=manualNetwork()
+ const loader=createLoader({stores:{app:answering(stored)},fetch:network.fetch,network:1})
+ loader.load({key:'pre.js?v=1',versioned:true,awaited:false,priority:PRIORITY.BACKGROUND});await settle()
+ const waiting=loader.load({key:'now.js?v=1',versioned:true});await settle()
+ assert.equal(network.calls[0].signal.aborted,false)
+ network.calls[0].resolve(new Response('pre'));await settle()
+ network.calls[1].resolve(new Response('now'))
+ assert.equal(await text(await waiting),'now');await settle()
+ assert.equal(stored['pre.js?v=1'],'pre')
+})
+
+test('an opaque answer (a stylesheet link without CORS) counts as an answer',async()=>{
+ const opaque=Object.assign(new Response(null,{status:200}),{}),stuck={read:()=>new Promise(()=>{})}
+ Object.defineProperty(opaque,'ok',{value:false});Object.defineProperty(opaque,'type',{value:'opaque'})
+ const loader=createLoader({stores:{app:stuck},fetch:async()=>opaque})
+ assert.equal((await loader.load({key:'https://cdn/ol.css',versioned:true})).type,'opaque')
+})
+
+test('a 404 while storage has not answered anything yet is delivered at once',async()=>{
+ const loader=createLoader({stores:{app:{read:()=>new Promise(()=>{})}},fetch:async()=>new Response('gone',{status:404})})
+ assert.equal((await loader.load({key:'x.json'})).status,404)
 })

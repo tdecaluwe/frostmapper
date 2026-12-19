@@ -4,8 +4,12 @@
 // - Unversioned files (the index page, data): storage and network at once; the
 //   first good answer is used, and the network's is stored even when it comes
 //   later (the next start has it).
-// - Versioned files (a ?v= tag, pinned CDN URLs) never change: storage first.
-//   The network is asked only when storage does not have the file, when
+// - Versioned files (a ?v= tag, pinned CDN URLs) never change: storage first,
+//   once that storage has proven to answer (a read of it finished, in this
+//   worker); until then they ask both, as unversioned files do. Modules load
+//   one after another, so a store that stops answering at its first read
+//   would otherwise hold the start with nothing to show it. After that, the
+//   network is asked only when storage does not have the file, when
 //   storage is congested (requests are queuing for its slots: every versioned
 //   request still waiting on it then also goes to the network), or when the
 //   read is overtaken (OVERTAKE later reads of the same storage have finished
@@ -47,7 +51,7 @@
   * @param {()=>boolean} [options.online]
   */
  function createLoader({stores,fetch,online=()=>true,network:networkSlots=24,writes:writeSlots=4,writeQueue:writeLimit=500,log=()=>{}}){
-  const backends=new Map(Object.entries(stores).map(([name,store])=>[name,{name,store,limit:store.reads??24,active:new Set(),queue:new Queue(),completed:0}]))
+  const backends=new Map(Object.entries(stores).map(([name,store])=>[name,{name,store,limit:store.reads??24,active:new Set(),queue:new Queue(),completed:0,proven:false}]))
   const net={active:new Set(),queue:new Queue()}
   const write={active:0,queue:[]}
   let sequence=0
@@ -64,7 +68,7 @@
     read:'queued',readStart:0,missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,fallback:false}
    const answer=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject})
    queueRead(entry)
-   if(!versioned&&online())startNetwork(entry)
+   if((!versioned||!storage.proven)&&online())startNetwork(entry)
    return answer
   }
 
@@ -87,7 +91,7 @@
   }
   function readDone(entry,hit){
    const storage=entry.storage
-   storage.active.delete(entry);storage.completed++
+   storage.active.delete(entry);storage.completed++;storage.proven=true
    entry.read='done'
    if(hit){
     if(!entry.settled){stats.fromStorage++;settle(entry,hit)}
@@ -124,10 +128,12 @@
   // Requests someone waits for go before refreshes, each by priority.
   const networkRank=entry=>(entry.awaited&&!entry.settled?0:PRIORITY.BACKGROUND+1)+entry.priority
   function pumpNetwork(){
-   // A waiting request may take the slot of one that only refreshes storage.
+   // A waiting request may take the slot of one that only refreshes storage
+   // (its answer was already given). Precaching is not a refresh: it is how
+   // a missing file gets stored.
    const head=net.queue.items[0]?.item
    if(net.active.size>=networkSlots&&head?.awaited&&!head.settled){
-    const refresh=[...net.active].reverse().find(entry=>!entry.awaited||entry.settled)
+    const refresh=[...net.active].reverse().find(entry=>entry.settled)
     if(refresh){refresh.controller.abort();stats.aborted++}
    }
    while(net.active.size<networkSlots&&net.queue.length){
@@ -142,13 +148,20 @@
   }
   function networkDone(entry,response,error){
    net.active.delete(entry);entry.net='done'
-   if(response?.ok){
+   // A cross-origin answer without CORS (a stylesheet link) is opaque: not
+   // `ok` to look at, but a real answer.
+   if(response?.ok||response?.type==='opaque'){
     if(entry.store&&entry.storage.store.write)queueWrite(entry.storage,entry.key,response.clone())
     if(!entry.settled){stats.fromNetwork++;settle(entry,response)}
    }else{
     entry.networkFailed=error??response
-    // An answer that is not a file (404, 500): used if storage has nothing either.
-    if(response)entry.networkAnswer=response
+    // An answer that is not a file (404, 500): used if storage has nothing
+    // either, or at once if this storage has not answered anything yet
+    // (waiting for it could be waiting for good).
+    if(response){
+     entry.networkAnswer=response
+     if(!entry.settled&&!entry.storage.proven){settle(entry,response);return void pumpNetwork()}
+    }
     finish(entry)
    }
    pumpNetwork()
@@ -190,7 +203,7 @@
   }
 
   const state=()=>({...stats,
-   reading:Object.fromEntries([...backends.values()].map(storage=>[storage.name,{active:storage.active.size,queued:storage.queue.length}])),
+   reading:Object.fromEntries([...backends.values()].map(storage=>[storage.name,{active:storage.active.size,queued:storage.queue.length,proven:storage.proven}])),
    network:{active:net.active.size,queued:net.queue.length},writes:{active:write.active,queued:write.queue.length}})
   return {load,state}
  }
