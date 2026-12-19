@@ -46,6 +46,7 @@ export function recordStartup(map){
   })
   // Each database's version now (stores.js upgrades the tile databases to version 2 once).
   const versions=await Promise.race([indexedDB.databases?.().catch(()=>null)??null,new Promise(resolve=>setTimeout(()=>resolve(null),3000))])
+  const workerLog=await Promise.race([readWorkerLog(),new Promise(resolve=>setTimeout(()=>resolve(null),3000))])
   const since=epoch=>Number.isFinite(epoch)?ms(epoch-performance.timeOrigin):null
   const navigation=sw?.navigations?.find(n=>n.fetch>=performance.timeOrigin-1000)??sw?.navigations?.[0]
   const report={
@@ -66,6 +67,8 @@ export function recordStartup(map){
    })(),
    worker:sw&&{boot:since(sw.boot),install:since(sw.install),activate:sw.activate&&{start:since(sw.activate.start),keys:since(sw.activate.keys),caches:sw.activate.caches,end:since(sw.activate.end)},
     navigation:navigation&&{fetch:since(navigation.fetch),cached:since(navigation.cached),hit:navigation.hit}},
+   // Worker instances of this start (from 2 min before it), with their steps: also those Safari stopped.
+   workerLog:workerLog&&workerLog.filter(w=>w.boot>=performance.timeOrigin-120000).map(w=>w.steps.map(([name,at])=>`${name} ${since(at)}`).join(' · ')),
    databaseTimer:!!marks.idbTimer,
    versions:versions&&versions.map(({name,version})=>`${name} v${version}`),
    databases:(marks.idb??[]).map(({name,version,start,end,upgrade,blocked,error})=>({name,version,start,end:end??null,...upgrade?{upgrade}:{},...blocked?{blocked}:{},...error?{error}:{}}))
@@ -81,11 +84,12 @@ export function formatStartupReport(r){
  return [
   `${r.at} · ${r.device.standalone?'home screen':'browser'} · ${r.device.controlled?'service worker':'no service worker'} · ${r.device.connection??'?'} · ${r.device.storedMB??'?'} MB stored · ${r.device.cores??'?'} cores`,
   `page: worker ${r.page.workerStart} · fetch ${r.page.fetchStart} · response ${r.page.responseStart}–${r.page.responseEnd} · DOM ${r.page.domContentLoaded} · load ${r.page.load}`,
-  r.worker?`service worker: script ran ${r.worker.boot}${r.worker.install!=null?` · installed ${r.worker.install}`:''}${r.worker.activate?` · activation ${r.worker.activate.start}–${r.worker.activate.end} (cache list ${r.worker.activate.keys}, ${r.worker.activate.caches} caches)`:''} · page request ${r.worker.navigation?.fetch??'?'} · cache lookup done ${r.worker.navigation?.cached??'?'}${r.worker.navigation?(r.worker.navigation.hit?' (hit)':' (miss)'):''}`:'service worker: no timings',
+  r.worker?`service worker: script ran ${r.worker.boot}${r.worker.install!=null?` · installed ${r.worker.install}`:''}${r.worker.activate?` · activation ${r.worker.activate.start}–${r.worker.activate.end} (cache list ${r.worker.activate.keys}, ${r.worker.activate.caches} caches)`:''} · page request ${r.worker.navigation?.fetch??'?'} · cache lookup done ${r.worker.navigation?.cached??'?'}${r.worker.navigation?.hit==null?'':r.worker.navigation.hit?' (hit)':' (miss)'}`:'service worker: no timings',
   `app: code loaded ${r.app.graph} · set up ${r.app.setup} · tiles drawn ${r.app.firstRender??'not in 60 s'}`,
   `scripts: ${r.scripts.count} (${r.scripts.viaWorker} via worker) · last ${r.scripts.lastEnd} · median ${r.scripts.median} · slowest ${list(r.scripts.slowest)}`,
   `tiles: ${r.tiles.loaded} loaded, ${r.tiles.failed} failed, ${r.tiles.pending} pending · first ${r.tiles.firstEnd} · median ${r.tiles.median} · ${Object.entries(r.tiles.byLayer).map(([k,v])=>`${k} ${v}`).join(', ')||'-'} · slowest ${list(r.tiles.slowest)}`,
   `databases${r.databaseTimer===false?' (timer not installed)':''}: ${r.databases.map(d=>`${d.name} v${d.version??'-'} ${d.start}–${d.end??'open'}${d.upgrade?' upgrade':''}${d.blocked?' blocked':''}${d.error?' error':''}`).join('; ')||'-'}`,
+  `worker log: ${r.workerLog?r.workerLog.length?r.workerLog.map((w,i)=>`#${i+1} ${w}`).join(' | '):'none this start':'unavailable'}`,
   `database versions: ${r.versions?r.versions.join(', ')||'none':'unavailable'}`,
   r.device.agent
  ].join('\n')
@@ -100,4 +104,17 @@ export function attachStartupReadout(after){
  copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(all());copy.textContent='Copied'}catch{const range=document.createRange();range.selectNodeContents(text);getSelection().removeAllRanges();getSelection().addRange(range);copy.textContent='Selected: copy it'}setTimeout(()=>{copy.textContent='Copy startup reports'},2000)})
  show();globalThis.addEventListener('frostmapper:startup-report',show)
  return ()=>{globalThis.removeEventListener('frostmapper:startup-report',show);box.remove()}
+}
+
+// The service worker's step log (sw.js, IndexedDB 'frostmapper-startup'), oldest instance first.
+function readWorkerLog(){
+ return new Promise(resolve=>{
+  const request=indexedDB.open('frostmapper-startup',1)
+  request.onupgradeneeded=()=>request.result.createObjectStore('workers',{keyPath:'id'})
+  request.onerror=()=>resolve(null)
+  request.onsuccess=()=>{
+   const db=request.result,get=db.transaction('workers').objectStore('workers').getAll()
+   get.onsuccess=()=>{db.close();resolve(get.result.sort((a,b)=>a.boot-b.boot))};get.onerror=()=>{db.close();resolve(null)}
+  }
+ })
 }
