@@ -60,6 +60,16 @@ function step(name){
 }
 step('script')
 
+// Probe: does Cache Storage answer at all in this worker? The list of caches,
+// a new empty cache, and the app cache (whose lookups were seen not to answer
+// on an iPhone), each logged when it answers.
+;(async()=>{
+ const probe=async(name,work)=>{try{const result=await work();step(`probe ${name} ${result??''}`.trim())}catch(error){step(`probe ${name} failed ${error?.name??''}`.trim())}}
+ probe('cache list',async()=>`${(await caches.keys()).length} caches`)
+ probe('new cache',async()=>{const cache=await caches.open('frostmapper-probe');await cache.match(scope.href);return 'opened'})
+ probe('app cache',async()=>{const cache=await caches.open(CACHE);return `opened ${(await cache.keys()).length} files`})
+})()
+
 self.addEventListener('install',()=>{timings.install=Date.now();step('install');self.skipWaiting()})
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
  timings.activate={start:Date.now()};step('activate')
