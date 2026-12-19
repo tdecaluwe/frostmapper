@@ -22,7 +22,7 @@
 //
 // The loader is imported with a version tag: change the tag when it changes,
 // so this file changes too and browsers install the new worker.
-importScripts('./src/offline/loader-core.js?v=loader-v1')
+importScripts('./src/offline/loader-core.js?v=loader-v2')
 const {createLoader,PRIORITY}=self.FrostLoader
 
 const APP_CACHE='frostmapper-app-v2',TILE_DB='frostmapper-offline'
@@ -112,7 +112,11 @@ const tileStore={
  }
 }
 // A navigation request cannot be fetched again with options: its URL is.
-const fetchSource=(request,{signal})=>typeof request==='string'||request.mode==='navigate'?fetch(typeof request==='string'?request:request.url,{credentials:'same-origin',signal}):fetch(request,{signal})
+// `cache` is the loader's cache mode ('force-cache': the HTTP cache answers if it can).
+const fetchSource=(request,{signal,cache})=>{
+ const options=cache?{signal,cache}:{signal}
+ return typeof request==='string'||request.mode==='navigate'?fetch(typeof request==='string'?request:request.url,{credentials:'same-origin',...options}):fetch(request,options)
+}
 const loader=createLoader({stores:{app:appStore,tiles:tileStore},fetch:fetchSource,online:()=>self.navigator.onLine!==false,log:(...args)=>console.warn(...args)})
 
 // Priorities: what the next frame needs first, then tiles, then the rest.
@@ -131,12 +135,16 @@ self.addEventListener('fetch',event=>{
  if(!cacheable(url))return
  if(request.mode==='navigate'){
   const navigation={fetch:Date.now()};timings.navigations=[navigation,...timings.navigations].slice(0,5);step('navigation')
-  const answer=loader.load({key:scope.href,request,priority:PRIORITY.FRAME})
+  const answer=loader.load({key:scope.href,request,priority:PRIORITY.FRAME,race:true})
   answer.then(()=>{navigation.cached=Date.now();step('answered')},()=>step('failed'))
   event.respondWith(answer)
   return
  }
- event.respondWith(loader.load({key:keyOf(url),request,versioned:versioned(url),priority:priorityOf(request)}))
+ // App files: Cache Storage races the network from the start. A versioned file
+ // races the HTTP cache instead ('force-cache'): two local copies, and the
+ // network behind the second only when the browser has evicted it.
+ const fixed=versioned(url)
+ event.respondWith(loader.load({key:keyOf(url),request,versioned:fixed,priority:priorityOf(request),race:true,networkCache:fixed?'force-cache':null}))
 })
 
 // The page reports the files it loaded before this worker controlled it:

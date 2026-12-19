@@ -60,15 +60,18 @@
   /**
    * One request. `versioned`: the file never changes. `awaited`: someone waits
    * for the answer (precaching does not). `store`: the network answer is kept.
+   * `race`: the network starts at once, whatever storage does. `networkCache`:
+   * the fetch's cache mode; with 'force-cache' the browser's HTTP cache answers
+   * without a connection, so that request starts even offline.
    */
-  function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true}){
+  function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true,race=false,networkCache=null}){
    stats.requests++
    const storage=backends.get(backend)
-   const entry={id:++sequence,key,request,storage,versioned,priority,awaited,store,settled:false,
+   const entry={id:++sequence,key,request,storage,versioned,priority,awaited,store,race,networkCache,settled:false,hit:false,
     read:'queued',readStart:0,missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,fallback:false}
    const answer=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject})
    queueRead(entry)
-   if((!versioned||!storage.proven)&&online())startNetwork(entry)
+   if(race?networkCache==='force-cache'||online():(!versioned||!storage.proven)&&online())startNetwork(entry)
    return answer
   }
 
@@ -94,13 +97,14 @@
    storage.active.delete(entry);storage.completed++;storage.proven=true
    entry.read='done'
    if(hit){
+    entry.hit=true
     if(!entry.settled){stats.fromStorage++;settle(entry,hit)}
     // The network only refreshes now.
     entry.awaited=false
    }else{
     entry.missed=true
     if(entry.fallback)finish(entry)
-    else if(entry.net==='none'&&online())startNetwork(entry)
+    else if(entry.net==='none'&&(online()||entry.networkCache==='force-cache'))startNetwork(entry)
     else finish(entry)
    }
    overtaken(storage)
@@ -142,7 +146,8 @@
     if(entry.settled&&entry.versioned){entry.net='done';continue}
     entry.net='fetching';entry.controller=new AbortController();net.active.add(entry)
     let response
-    try{response=fetch(entry.request,{signal:entry.controller.signal})}catch(error){response=Promise.reject(error)}
+    const options={signal:entry.controller.signal};if(entry.networkCache)options.cache=entry.networkCache
+    try{response=fetch(entry.request,options)}catch(error){response=Promise.reject(error)}
     Promise.resolve(response).then(answer=>networkDone(entry,answer,null),error=>networkDone(entry,null,error))
    }
   }
@@ -151,7 +156,8 @@
    // A cross-origin answer without CORS (a stylesheet link) is opaque: not
    // `ok` to look at, but a real answer.
    if(response?.ok||response?.type==='opaque'){
-    if(entry.store&&entry.storage.store.write)queueWrite(entry.storage,entry.key,response.clone())
+    // A versioned file storage already has needs no new copy.
+    if(entry.store&&entry.storage.store.write&&!(entry.versioned&&entry.hit))queueWrite(entry.storage,entry.key,response.clone())
     if(!entry.settled){stats.fromNetwork++;settle(entry,response)}
    }else{
     entry.networkFailed=error??response

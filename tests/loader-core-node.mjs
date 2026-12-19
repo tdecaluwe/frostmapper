@@ -21,7 +21,7 @@ function manualStore({reads=24}={}){
 }
 function manualNetwork(){
  const calls=[]
- return {calls,fetch:(request,{signal})=>{const call={request,signal,...deferred()};signal.addEventListener('abort',()=>call.reject(new DOMException('aborted','AbortError')));calls.push(call);return call.promise}}
+ return {calls,fetch:(request,{signal,cache})=>{const call={request,signal,cache,...deferred()};signal.addEventListener('abort',()=>call.reject(new DOMException('aborted','AbortError')));calls.push(call);return call.promise}}
 }
 const answering=(map)=>({read:async key=>map[key]?new Response(map[key]):null,write:async(key,response)=>{map[key]=await response.text()}})
 
@@ -184,4 +184,42 @@ test('an opaque answer (a stylesheet link without CORS) counts as an answer',asy
 test('a 404 while storage has not answered anything yet is delivered at once',async()=>{
  const loader=createLoader({stores:{app:{read:()=>new Promise(()=>{})}},fetch:async()=>new Response('gone',{status:404})})
  assert.equal((await loader.load({key:'x.json'})).status,404)
+})
+
+test('racing: a proven storage hanging on one lone read cannot hold up a versioned file',async()=>{
+ let hang=false
+ const store={read:key=>hang?new Promise(()=>{}):Promise.resolve(new Response('stored')),write:async()=>{}},network=manualNetwork()
+ const loader=createLoader({stores:{app:store},fetch:network.fetch})
+ // Proven: the storage answered.
+ const warm=loader.load({key:'warm.js?v=1',versioned:true,race:true,networkCache:'force-cache'})
+ assert.equal(await text(await warm),'stored')
+ hang=true
+ const lone=loader.load({key:'app.js?v=1',versioned:true,race:true,networkCache:'force-cache'});await settle()
+ const call=network.calls.find(call=>call.request==='app.js?v=1')
+ assert.equal(call.cache,'force-cache','the HTTP cache is the second local copy')
+ call.resolve(new Response('http cache'))
+ assert.equal(await text(await lone),'http cache')
+})
+
+test('racing offline: the force-cache request still starts; a normal one does not',async()=>{
+ const storage=manualStore(),network=manualNetwork()
+ const loader=createLoader({stores:{app:storage.store},fetch:network.fetch,online:()=>false})
+ const fixed=loader.load({key:'a.js?v=1',versioned:true,race:true,networkCache:'force-cache'})
+ loader.load({key:'index',race:true}).catch(()=>{})
+ await settle()
+ assert.deepEqual(network.calls.map(call=>call.request),['a.js?v=1'])
+ network.calls[0].resolve(new Response('cached'))
+ assert.equal(await text(await fixed),'cached')
+ // Storage did not have it yet (or had not said): the copy is stored.
+ storage.calls[0].resolve(null);await settle()
+ assert.deepEqual(storage.writes,[['a.js?v=1','cached']])
+})
+
+test('racing: a versioned file storage already has is not written again',async()=>{
+ const storage=manualStore(),network=manualNetwork(),loader=createLoader({stores:{app:storage.store},fetch:network.fetch})
+ const answer=loader.load({key:'a.js?v=1',versioned:true,race:true,networkCache:'force-cache'});await settle()
+ storage.calls[0].resolve(new Response('stored'))
+ assert.equal(await text(await answer),'stored')
+ network.calls[0].resolve(new Response('http cache'));await settle()
+ assert.deepEqual(storage.writes,[])
 })
