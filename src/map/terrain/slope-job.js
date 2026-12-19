@@ -7,6 +7,11 @@
 import {bandColors} from './slope.js?v=feature-smoothing-v1'
 import {smoothedField} from './terrain-field.js?v=tile-meta-v1'
 
+// Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
+// it in running workers only with the same protocol. Raise it whenever the
+// payload, the result, the requests or notifications to the page, or a
+// storage format the page also reads or writes changes.
+export const protocol=1
 export async function run({z,x,y,owner,terrain={}},ctx){
  const {grades}=await smoothedField(z,x,y,{ctx,owner,...terrain})
  const canvas=new OffscreenCanvas(256,256)

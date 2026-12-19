@@ -6,6 +6,11 @@ import {paintWinterSun,SUN_TILE_SIZE,winterSunTile} from './winter-sun.js?v=spli
 
 const elevation=createElevationLoader({cacheSize:64,maxConcurrent:8})
 
+// Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
+// it in running workers only with the same protocol. Raise it whenever the
+// payload, the result, the requests or notifications to the page, or a
+// storage format the page also reads or writes changes.
+export const protocol=1
 export async function run({z,x,y,owner},ctx){
  const values=await winterSunTile(z,x,y,(level,column,row)=>elevation(level,column,row,ctx,owner))
  const samples=new OffscreenCanvas(SUN_TILE_SIZE,SUN_TILE_SIZE)

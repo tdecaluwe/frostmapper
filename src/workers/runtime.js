@@ -3,15 +3,37 @@
 // gives the worker back to the pool; when the I/O settles the job asks to
 // continue and the pool decides when (its priority among queued work).
 //
-// Messages in:  run {id,module,payload} · resume {id} · cancel {id} · reply {rid,result|error}
+// Hot swap: a run may name a `candidate`, a newer version of its module
+// (hot-swap.js). The worker uses it when it loads and states the same
+// `protocol` as the module (an exported number: the job's payload, result,
+// requests to the page and the storage formats it shares with the page);
+// otherwise, or if it fails to load, the module itself. Jobs already running
+// keep their code.
+//
+// Messages in:  run {id,module,candidate,payload} · resume {id} · cancel {id} · reply {rid,result|error}
 // Messages out: suspend {id} · resumable {id} · request {id,rid,topic,data}
 //               notify {id,topic,data} · priority {id,priority}
-//               done {id,result} · error {id,error,cancelled}
+//               done {id,result} · error {id,error,cancelled} · swapped {module,candidate}
 export function createRuntime(post,{load=url=>import(url)}={}){
  const modules=new Map(),jobs=new Map(),replies=new Map();let nextRequest=0
  const cancelledError=()=>Object.assign(new Error('Job cancelled'),{name:'AbortError'})
  const handler=url=>{if(!modules.has(url))modules.set(url,load(url));return modules.get(url)}
- async function run({id,module,payload}){
+ // The handler of a run: its module, or the candidate replacing it (once per pair).
+ const choices=new Map()
+ const choose=(module,candidate)=>{
+  if(!candidate||candidate===module)return handler(module)
+  const key=`${module}\n${candidate}`
+  if(!choices.has(key))choices.set(key,(async()=>{
+   const current=await handler(module)
+   try{
+    const next=await handler(candidate)
+    if(next.protocol!==undefined&&next.protocol===current.protocol){post({type:'swapped',module,candidate});return next}
+   }catch{modules.delete(candidate)}
+   return current
+  })())
+  return choices.get(key)
+ }
+ async function run({id,module,candidate,payload}){
   const controller=new AbortController()
   // A job may wait on several things at once (Promise.all). It counts as
   // suspended once it is idle with waits outstanding (checked a macrotask
@@ -51,7 +73,7 @@ export function createRuntime(post,{load=url=>import(url)}={}){
    // This job's priority from now on (e.g. after its urgent part).
    setPriority:priority=>post({type:'priority',id,priority})}
   try{
-   const {run:execute}=await handler(module)
+   const {run:execute}=await choose(module,candidate)
    const output=await execute(payload,ctx)
    post({type:'done',id,result:output?.result},output?.transfer||[])
   }catch(error){

@@ -16,13 +16,27 @@
 //   the I/O settles, its continuation is queued like a new job, at the same
 //   priority but bound to that worker (its stack lives there).
 // - A worker runs at most one job's computation at a time.
+// - Hot swap: useVersions() names the newest version of job modules (by path,
+//   hot-swap.js); a job whose module has a newer one offers it to the worker
+//   as a candidate, which the worker takes if its protocol is unchanged
+//   (runtime.js). `swapped` maps each module to the version that replaced it.
 const PRIORITY={interactive:0,background:1},STEAL_MS=40,MAX_KEYS=1024
 
 export class WorkerPool{
- constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=tile-owners-v1',import.meta.url),{type:'module'}),providers={}}={}){
+ constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=hot-swap-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0}
+  this.versions=new Map();this.swapped=new Map()
+ }
+ /** The newest URL of modules, by path: Map(pathname → href). */
+ useVersions(versions){this.versions=new Map(versions)}
+ // A newer version of `module`, if one is known.
+ candidateFor(module){
+  if(!this.versions.size)return null
+  let path;try{path=new URL(module).pathname}catch{return null}
+  const newest=this.versions.get(path)
+  return newest&&newest!==module?newest:null
  }
  /** Answers jobs' ctx.request(topic,data) (and receives ctx.notify) on the main thread. */
  provide(topic,provider){this.providers[topic]=provider}
@@ -100,7 +114,7 @@ export class WorkerPool{
     if(owner&&owner!==worker)this.stats.stolen++
     this.bind(job.affinity,worker)
     job.worker=worker;job.state='running';worker.active=job;worker.jobs.set(job.id,job);this.stats.started++
-    worker.instance.postMessage({type:'run',id:job.id,module:job.module,payload:job.payload},job.transfer)
+    worker.instance.postMessage({type:'run',id:job.id,module:job.module,candidate:this.candidateFor(job.module),payload:job.payload},job.transfer)
    }
    if(!progressed)break
   }
@@ -126,6 +140,7 @@ export class WorkerPool{
    Promise.resolve().then(()=>provider(message.data,{rank})).then(result=>reply({result}),error=>reply({error:String(error?.message||error)}))
    return
   }
+  if(message.type==='swapped'){if(this.swapped.get(message.module)!==message.candidate){this.swapped.set(message.module,message.candidate);console.info(`Hot swap: ${message.module} → ${message.candidate}`)}return}
   if(message.type==='notify'){try{this.providers[message.topic]?.(message.data)}catch(error){console.error(`Pool notification ${message.topic} failed:`,error)}return}
   if(!job){if(worker.active?.id===message.id)worker.active=null;this.dispatch();return}
   if(message.type==='priority'){if(message.priority in PRIORITY)job.priority=PRIORITY[message.priority];return}

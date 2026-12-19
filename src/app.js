@@ -3,7 +3,11 @@ import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
 enableOfflineStart()
-import {attachNavigation} from './map/controls/navigation.js?v=tile-meta-v1'
+// A newer deployed version's pool jobs replace the running ones; the page itself changes at its next start.
+import {workerPool} from './workers/pool.js?v=hot-swap-v1'
+import {enableJobHotSwap} from './workers/hot-swap.js?v=hot-swap-v1'
+enableJobHotSwap(workerPool())
+import {attachNavigation} from './map/controls/navigation.js?v=hot-swap-v1'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'
@@ -116,12 +120,12 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=tile-meta-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=hot-swap-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=tile-meta-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=hot-swap-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=tile-meta-v1'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=hot-swap-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
@@ -132,7 +136,7 @@ import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'
 addAntarcticaLayer(map,cards)
 attachArcticImagery(map,aerial,cards)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=tile-meta-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=hot-swap-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=footprint-v1'

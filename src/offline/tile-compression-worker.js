@@ -4,6 +4,11 @@ let encoder,checkedDecoder=false
 const wasm=new URL('./avif/tiny-cpp.wasm?v=offline-avif-v1',import.meta.url)
 let canvas
 
+// Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
+// it in running workers only with the same protocol. Raise it whenever the
+// payload, the result, the requests or notifications to the page, or a
+// storage format the page also reads or writes changes.
+export const protocol=1
 export async function run({blob,speed},ctx){
  let image,codec
  try{

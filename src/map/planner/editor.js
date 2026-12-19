@@ -21,7 +21,7 @@ import {directLeg, groundDistance} from './routing.js?v=route-speed-v1'
 import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-speed-v1'
 import {RouteList} from './route-list.js?v=route-speed-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
-import {workerPool} from '../../workers/pool.js?v=responsive-v7'
+import {workerPool} from '../../workers/pool.js?v=hot-swap-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=tile-meta-v1'
 import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=tile-meta-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
@@ -38,7 +38,7 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=tile-meta-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=hot-swap-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

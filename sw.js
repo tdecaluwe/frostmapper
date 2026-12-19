@@ -15,7 +15,9 @@
 // file, one after another along the import chain (16 s on a stalled one).
 // A deploy reaches a device one start late: that start's stale index loads
 // the matching versioned files, and the refreshed copies serve the next one.
-// Only the latest version of each same-origin file is kept.
+// Of each same-origin file the latest two versions are kept: a page still
+// running the previous version (pool jobs are swapped in it, not the page,
+// src/workers/hot-swap.js) can load its files while the next one is stored.
 const CACHE='frostmapper-app-v1'
 const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
 const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','tiles.mapterhorn.com','tiles.arcgis.com'])
@@ -63,7 +65,11 @@ async function precache(urls){
 async function store(key,response){
  if(!response.ok&&response.type!=='opaque')return
  const cache=await caches.open(CACHE),request=typeof key==='string'?new Request(key):key,url=new URL(request.url)
- if(own(url))for(const old of await cache.keys(request,{ignoreSearch:true}))if(old.url!==request.url&&new URL(old.url).pathname===url.pathname)await cache.delete(old)
+ if(own(url)){
+  // Other versions of the file, oldest first (keys are in storage order): all but the newest go.
+  const others=(await cache.keys(request,{ignoreSearch:true})).filter(old=>old.url!==request.url&&new URL(old.url).pathname===url.pathname)
+  for(const old of others.slice(0,-1))await cache.delete(old)
+ }
  await cache.put(request,response)
 }
 
