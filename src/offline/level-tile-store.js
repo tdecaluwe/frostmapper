@@ -1,5 +1,4 @@
 import {StoredTileIndex} from './tile-index.js?v=offline-v4'
-import {tileCacheName} from './tile-store.js?v=cache-reset-v1'
 
 // Offline tiles of a layer kept in a tile level (src/tiles/graph.js), with
 // the interface of TileStore (tile-store.js) for downloads (tile-jobs.js)
@@ -13,8 +12,7 @@ import {tileCacheName} from './tile-store.js?v=cache-reset-v1'
 // the shared elevation level. A level may key its tiles differently from the
 // layer's grid: `level.keyOfUrl(url)` gives a tile's key and
 // `level.coordsOf(key)` the grid tiles it serves (elevation: one source tile
-// serves four). Tiles downloaded into Cache Storage by earlier versions were
-// Terrarium elevation, no longer used: that cache is deleted.
+// serves four).
 const keyOfPath=url=>{const match=/(\d+)\/(\d+)\/(\d+)\.(?:png|webp)(?:$|\?)/.exec(url);return match?`${match[1]}/${match[2]}/${match[3]}`:null}
 
 export class LevelTileStore extends EventTarget{
@@ -34,7 +32,6 @@ export class LevelTileStore extends EventTarget{
  load(){
   this.loading??=(async()=>{
    this.index=new StoredTileIndex()
-   this.migrate()
    for(const {key} of await this.level.graph.store?.owned?.(this.owner)??[])for(const coord of this.coordsOf(key))this.index.add(...coord)
    this.changed();return this
   })()
@@ -78,10 +75,4 @@ export class LevelTileStore extends EventTarget{
  }
  /** Writes pending claims. */
  async flush(){await this.level.graph.store?.flush?.()}
- // Tiles of this layer downloaded into Cache Storage by earlier versions:
- // deleted, not waited for (Cache Storage may not answer, see tile-store.js).
- migrate(){
-  const name=tileCacheName(this.layerId)
-  globalThis.caches?.has(name).then(found=>found&&caches.delete(name)).catch(()=>{})
- }
 }

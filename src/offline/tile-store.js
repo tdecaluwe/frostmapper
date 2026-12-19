@@ -12,14 +12,10 @@ import {StoredTileIndex} from './tile-index.js?v=offline-v4'
 // - 'bodies': the file, by URL, {url, body (ArrayBuffer), type, layers}; the
 //   layers that store it (one, unless layers share a URL).
 //
-// Earlier versions kept offline tiles in Cache Storage
-// ('frostmapper-tiles:<layer>'). WebKit reads every record file of a cache
-// when it is first opened, and on an iPhone with ~1 GB of tiles there Cache
-// Storage stopped answering at all: the service worker's lookups never
-// returned, and Safari loaded the page from the network after its 70 s limit.
-// Those caches are deleted once (cache-reset.js), not copied.
+// Not Cache Storage: WebKit reads every record file of a cache when it is
+// first opened, and on an iPhone with ~1 GB of tiles there Cache Storage
+// stopped answering at all.
 export const OFFLINE_DB='frostmapper-offline',OFFLINE_DB_VERSION=1
-export const tileCacheName=layerId=>`frostmapper-tiles:${layerId}`
 const idOf=(layerId,url)=>`${layerId}\n${url}`
 
 /** Creates the object stores (also done by sw.js, which may open the database first). */
@@ -46,8 +42,8 @@ export class TileStore extends EventTarget{
  static stores=new Map()
  /** The store of a layer (one per page). */
  static of(layerId){if(!this.stores.has(layerId))this.stores.set(layerId,new TileStore(layerId));return this.stores.get(layerId)}
- constructor(layerId,{implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,legacy=globalThis.caches}={}){
-  super();Object.assign(this,{layerId,implementation,keyRange,legacy})
+ constructor(layerId,{implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange}={}){
+  super();Object.assign(this,{layerId,implementation,keyRange})
   this.index=null;this.bytes=0;this.loading=null;this.pending=false
  }
  get supported(){return !!this.implementation}
@@ -108,7 +104,7 @@ export class TileStore extends EventTarget{
   if(coord)this.index.remove(...coord)
   this.changed()
  }
- /** Removes every stored file of the layer (and its legacy cache). */
+ /** Removes every stored file of the layer. */
  async clear(){
   if(this.supported){
    const db=await this.database(),urls=[]
@@ -125,8 +121,6 @@ export class TileStore extends EventTarget{
    }
    const tx=db.transaction('tiles','readwrite'),done=completion(tx);tx.objectStore('tiles').delete(this.range());await done
   }
-  // Best effort, not waited for: Cache Storage may not answer.
-  this.legacy?.delete(tileCacheName(this.layerId)).catch(()=>{})
   this.index=new StoredTileIndex();this.bytes=0;this.loading=Promise.resolve(this);this.changed()
  }
  changed(){

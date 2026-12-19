@@ -1,12 +1,12 @@
 // Offline tiles in IndexedDB (src/offline/tile-store.js): index, bytes,
-// shared URLs, clearing; Cache Storage is not waited for. Run: node tests/offline-tile-store-node.mjs
+// shared URLs, clearing. Run: node tests/offline-tile-store-node.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 import {TileStore} from '../src/offline/tile-store.js'
 
 const blob=(size,type='image/png')=>new Blob([new Uint8Array(size).fill(7)],{type})
-const store=(layer,factory,legacy=null)=>new TileStore(layer,{implementation:factory,keyRange:MemoryKeyRange,legacy})
+const store=(layer,factory)=>new TileStore(layer,{implementation:factory,keyRange:MemoryKeyRange})
 
 test('tiles are indexed and counted, and found again in a new session',async()=>{
  const factory=memoryIndexedDB(),first=await store('Topo',factory).load()
@@ -40,30 +40,4 @@ test('deleting and clearing keep a URL another layer stores',async()=>{
  assert.equal((await store('A',factory).load()).count,1)
  const db=await a.database(),body=url=>new Promise(resolve=>{const request=db.transaction('bodies').objectStore('bodies').get(url);request.onsuccess=()=>resolve(request.result)})
  assert.equal(await body('https://t/shared.png'),undefined);assert.ok(await body('https://t/a.png'))
-})
-
-test('a Cache Storage that never answers holds nothing else up',async()=>{
- const factory=memoryIndexedDB(),stuck={has:()=>new Promise(()=>{}),keys:()=>new Promise(()=>{}),open:()=>new Promise(()=>{}),delete:()=>new Promise(()=>{})}
- const tiles=store('Topo',factory,stuck)
- await tiles.load();await tiles.put('https://t/1/0/0.png',blob(5),'image/png',[1,0,0])
- assert.equal(tiles.count,1)
- await tiles.clear()
- assert.equal(tiles.count,0)
-})
-
-test('Cache Storage is emptied once, each step recorded',async()=>{
- const {emptyCachesOnce,CACHE_RESET_KEY}=await import('../src/offline/cache-reset.js')
- const names=new Set(['frostmapper-app-v1','frostmapper-tiles:Topo','other-app']),values=new Map()
- const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)}
- const legacy={keys:async()=>[...names],delete:async name=>names.delete(name)}
- const first=await emptyCachesOnce({legacy,storage})
- assert.equal(first.justDone,true);assert.deepEqual([...names],['other-app'])
- names.add('frostmapper-app-v1')
- const second=await emptyCachesOnce({legacy,storage})
- assert.equal(second.justDone,undefined);assert.ok(names.has('frostmapper-app-v1'),'only once')
- // A Cache Storage that never answers: the attempt records where it stopped, and the next start tries again.
- const values2=new Map(),storage2={getItem:key=>values2.get(key)??null,setItem:(key,value)=>values2.set(key,value)}
- emptyCachesOnce({legacy:{keys:()=>new Promise(()=>{})},storage:storage2})
- const stuck=JSON.parse(values2.get(CACHE_RESET_KEY))
- assert.equal(stuck.attempts,1);assert.equal(stuck.listed,undefined);assert.equal(stuck.done,undefined)
 })

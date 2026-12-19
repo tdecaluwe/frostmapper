@@ -1,7 +1,7 @@
 // Startup report (map/debug/startup-report.js): this runs once every static import has loaded.
 if(globalThis.__startup)globalThis.__startup.graph=performance.now()
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v4'
-import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=cache-reset-v1'
+import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=loader-v1'
 import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
@@ -11,7 +11,7 @@ enableOfflineStart()
 import {workerPool} from './workers/pool.js?v=hot-swap-v1'
 import {enableJobHotSwap} from './workers/hot-swap.js?v=hot-swap-v1'
 enableJobHotSwap(workerPool())
-import {attachNavigation} from './map/controls/navigation.js?v=cache-reset-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=loader-v1'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'
@@ -132,7 +132,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=hot-swap-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=cache-reset-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=loader-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=hot-swap-v1'
 addWinterSunLayer(map,contourReprojection)
@@ -157,8 +157,3 @@ addPropertyListings(map,{snowLayer:snowSeasons,cadastre})
 if(globalThis.__startup)globalThis.__startup.setup=performance.now()
 recordStartup(map)
 
-// Cache Storage is emptied once, 5 s after startup (src/offline/cache-reset.js);
-// the service worker is then handed the loaded files again, for offline start.
-import {emptyCachesOnce} from './offline/cache-reset.js?v=cache-reset-v1'
-import {precacheLoaded} from './offline/register.js?v=cache-reset-v1'
-setTimeout(()=>emptyCachesOnce().then(record=>{if(record?.justDone)precacheLoaded()}),5000)
