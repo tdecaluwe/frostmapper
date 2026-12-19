@@ -1,5 +1,5 @@
 import {StoredTileIndex} from './tile-index.js?v=offline-v4'
-import {tileCacheName} from './tile-store.js?v=offline-idb-v1'
+import {tileCacheName} from './tile-store.js?v=cache-reset-v1'
 
 // Offline tiles of a layer kept in a tile level (src/tiles/graph.js), with
 // the interface of TileStore (tile-store.js) for downloads (tile-jobs.js)

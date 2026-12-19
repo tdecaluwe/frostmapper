@@ -7,7 +7,7 @@
 import {get,getTransform} from 'ol/proj.js'
 import {PROJECTION_STRINGS} from '../projections/index.js?v=arctic-imagery-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
-import {precacheFiles} from '../../offline/register.js?v=band-worker-v1'
+import {precacheFiles} from '../../offline/register.js?v=cache-reset-v1'
 import {DistortionField} from '../../../geo/distortion_field.js'
 import {RemoteSpline} from './remote-spline.js?v=band-worker-v2'
 

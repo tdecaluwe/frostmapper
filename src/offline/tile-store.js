@@ -17,12 +17,9 @@ import {StoredTileIndex} from './tile-index.js?v=offline-v4'
 // when it is first opened, and on an iPhone with ~1 GB of tiles there Cache
 // Storage stopped answering at all: the service worker's lookups never
 // returned, and Safari loaded the page from the network after its 70 s limit.
-// Those caches are copied here in the background (migrateLegacyTiles(), a
-// tile at a time, resumable: copied tiles are skipped) and deleted once
-// copied. Nothing waits for Cache Storage.
+// Those caches are deleted once (cache-reset.js), not copied.
 export const OFFLINE_DB='frostmapper-offline',OFFLINE_DB_VERSION=1
-const LEGACY_PREFIX='frostmapper-tiles:',LEGACY_INDEX='https://frostmapper.invalid/',LEGACY_TILE_HEADER='X-Frostmapper-Tile'
-export const tileCacheName=layerId=>LEGACY_PREFIX+layerId
+export const tileCacheName=layerId=>`frostmapper-tiles:${layerId}`
 const idOf=(layerId,url)=>`${layerId}\n${url}`
 
 /** Creates the object stores (also done by sw.js, which may open the database first). */
@@ -33,7 +30,6 @@ export function upgradeOfflineDatabase(db){
 
 const result=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
 const completion=tx=>new Promise((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(tx.error??new DOMException('Transaction aborted','AbortError'))})
-const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 
 const databases=new WeakMap()
 function openDatabase(factory){
@@ -52,7 +48,7 @@ export class TileStore extends EventTarget{
  static of(layerId){if(!this.stores.has(layerId))this.stores.set(layerId,new TileStore(layerId));return this.stores.get(layerId)}
  constructor(layerId,{implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,legacy=globalThis.caches}={}){
   super();Object.assign(this,{layerId,implementation,keyRange,legacy})
-  this.index=null;this.bytes=0;this.loading=null;this.pending=false;this.migration=null
+  this.index=null;this.bytes=0;this.loading=null;this.pending=false
  }
  get supported(){return !!this.implementation}
  get count(){return this.index?.count??0}
@@ -114,7 +110,6 @@ export class TileStore extends EventTarget{
  }
  /** Removes every stored file of the layer (and its legacy cache). */
  async clear(){
-  this.migration?.cancel()
   if(this.supported){
    const db=await this.database(),urls=[]
    {
@@ -140,52 +135,4 @@ export class TileStore extends EventTarget{
  }
  /** Writes are complete when they resolve: nothing to flush. */
  async flush(){}
-
- /** Copies the layer's tiles from its legacy Cache Storage cache, then
-  * deletes the cache. Resumable: copied files are skipped. Paced, a few files
-  * per transaction, to leave storage to the app. Resolves to the number
-  * copied; never settles while Cache Storage does not answer. */
- migrateLegacy({batch=20,pauseMs=30}={}){
-  if(this.migration)return this.migration.done
-  let cancelled=false
-  const run=async()=>{
-   const legacy=this.legacy,name=tileCacheName(this.layerId)
-   if(!legacy||!this.supported||!(await legacy.has(name)))return 0
-   await this.load()
-   const cache=await legacy.open(name),requests=await cache.keys()
-   let copied=0
-   for(let i=0;i<requests.length&&!cancelled;i+=batch){
-    for(const request of requests.slice(i,i+batch)){
-     if(cancelled)break
-     const url=request.url
-     if(url.startsWith(LEGACY_INDEX)||(await this.hasFile(url)))continue
-     const response=await cache.match(request);if(!response)continue
-     const coord=response.headers.get(LEGACY_TILE_HEADER)?.split('/').map(Number)
-     const tile=coord?.length===3&&coord.every(Number.isInteger)?coord:null
-     await this.put(url,await response.blob(),response.headers.get('Content-Type'),tile)
-     copied++
-    }
-    await pause(pauseMs)
-   }
-   if(!cancelled)await legacy.delete(name)
-   return copied
-  }
-  this.migration={cancel:()=>{cancelled=true},done:run().finally(()=>{this.migration=null})}
-  return this.migration.done
- }
-}
-
-/** Copies every layer's legacy Cache Storage tiles to IndexedDB, one layer
- * after the other, skipping layers `skip(layerId)` (layers with their own
- * offline store delete theirs). Started after startup; does not settle while
- * Cache Storage does not answer, and holds nothing else up. */
-export async function migrateLegacyTiles({legacy=globalThis.caches,skip=()=>false,onLayer=()=>{}}={}){
- if(!legacy)return
- const names=(await legacy.keys()).filter(name=>name.startsWith(LEGACY_PREFIX))
- for(const name of names){
-  const layerId=name.slice(LEGACY_PREFIX.length)
-  if(skip(layerId))continue
-  const copied=await TileStore.of(layerId).migrateLegacy()
-  onLayer(layerId,copied)
- }
 }

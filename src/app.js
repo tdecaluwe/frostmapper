@@ -1,17 +1,17 @@
 // Startup report (map/debug/startup-report.js): this runs once every static import has loaded.
 if(globalThis.__startup)globalThis.__startup.graph=performance.now()
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v4'
-import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=offline-idb-v1'
+import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=cache-reset-v1'
 import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
-import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
+import {enableOfflineStart} from './offline/register.js?v=cache-reset-v1'
 enableOfflineStart()
 // A newer deployed version's pool jobs replace the running ones; the page itself changes at its next start.
 import {workerPool} from './workers/pool.js?v=hot-swap-v1'
 import {enableJobHotSwap} from './workers/hot-swap.js?v=hot-swap-v1'
 enableJobHotSwap(workerPool())
-import {attachNavigation} from './map/controls/navigation.js?v=sw-log-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=cache-reset-v1'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'
@@ -23,7 +23,7 @@ import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-car
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=aerial-overzoom-v1'
 import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v8'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=tile-meta-v1'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=offline-idb-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'
@@ -132,7 +132,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=hot-swap-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=sw-log-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=cache-reset-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=hot-swap-v1'
 addWinterSunLayer(map,contourReprojection)
@@ -157,14 +157,8 @@ addPropertyListings(map,{snowLayer:snowSeasons,cadastre})
 if(globalThis.__startup)globalThis.__startup.setup=performance.now()
 recordStartup(map)
 
-// Offline tiles of earlier versions, in Cache Storage, are copied to IndexedDB
-// in the background once the app is running (src/offline/tile-store.js); the
-// startup report shows the progress ('frostmapper.tileMigration').
-import {migrateLegacyTiles} from './offline/tile-store.js?v=offline-idb-v1'
-import {storageLayers} from './map/storage/layers.js?v=spline-v2'
-setTimeout(()=>{
- const progress=JSON.parse(localStorage.getItem('frostmapper.tileMigration')||'{}'),save=()=>localStorage.setItem('frostmapper.tileMigration',JSON.stringify(progress))
- progress.started=new Date().toISOString();save()
- migrateLegacyTiles({skip:id=>!!storageLayers(map).get(id)?.get('offlineStore'),onLayer:(layerId,copied)=>{progress[layerId]={copied,at:new Date().toISOString()};save()}})
-  .then(()=>{progress.finished=new Date().toISOString();save()},error=>{progress.error=String(error?.message??error);save()})
-},20000)
+// Cache Storage is emptied once, 5 s after startup (src/offline/cache-reset.js);
+// the service worker is then handed the loaded files again, for offline start.
+import {emptyCachesOnce} from './offline/cache-reset.js?v=cache-reset-v1'
+import {precacheLoaded} from './offline/register.js?v=cache-reset-v1'
+setTimeout(()=>emptyCachesOnce().then(record=>{if(record?.justDone)precacheLoaded()}),5000)

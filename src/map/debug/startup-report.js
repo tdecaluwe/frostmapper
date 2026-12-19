@@ -70,8 +70,7 @@ export function recordStartup(map){
    // Worker instances of this start (from 2 min before it), with their steps: also those Safari stopped.
    workerLog:workerLog&&workerLog.filter(w=>w.boot>=performance.timeOrigin-120000).map(w=>w.steps.map(([name,at])=>`${name} ${since(at)}`).join(' · ')),
    databaseTimer:!!marks.idbTimer,
-   workerReset:(()=>{try{return JSON.parse(localStorage.getItem('frostmapper.workerReset'))}catch{return null}})(),
-   tileMigration:(()=>{try{return JSON.parse(localStorage.getItem('frostmapper.tileMigration'))}catch{return null}})(),
+   cacheReset:(()=>{try{return JSON.parse(localStorage.getItem('frostmapper.cacheReset'))}catch{return null}})(),
    versions:versions&&versions.map(({name,version})=>`${name} v${version}`),
    databases:(marks.idb??[]).map(({name,version,start,end,upgrade,blocked,error})=>({name,version,start,end:end??null,...upgrade?{upgrade}:{},...blocked?{blocked}:{},...error?{error}:{}}))
   }
@@ -92,8 +91,7 @@ export function formatStartupReport(r){
   `tiles: ${r.tiles.loaded} loaded, ${r.tiles.failed} failed, ${r.tiles.pending} pending · first ${r.tiles.firstEnd} · median ${r.tiles.median} · ${Object.entries(r.tiles.byLayer).map(([k,v])=>`${k} ${v}`).join(', ')||'-'} · slowest ${list(r.tiles.slowest)}`,
   `databases${r.databaseTimer===false?' (timer not installed)':''}: ${r.databases.map(d=>`${d.name} v${d.version??'-'} ${d.start}–${d.end??'open'}${d.upgrade?' upgrade':''}${d.blocked?' blocked':''}${d.error?' error':''}`).join('; ')||'-'}`,
   `worker log: ${r.workerLog?r.workerLog.length?r.workerLog.map((w,i)=>`#${i+1} ${w}`).join(' | '):'none this start':'unavailable'}`,
-  `worker reset: ${r.workerReset?`${r.workerReset.at.slice(11,19)} ${r.workerReset.unregistered?'unregistered':r.workerReset.error??'not unregistered'}`:'none'}`,
-  `offline tile copy: ${r.tileMigration?Object.entries(r.tileMigration).map(([key,value])=>typeof value==='object'?`${key} ${value.copied} copied`:`${key} ${String(value).slice(11,19)}`).join(' · '):'not started'}`,
+  `cache reset: ${formatCacheReset(r.cacheReset)}`,
   `database versions: ${r.versions?r.versions.join(', ')||'none':'unavailable'}`,
   r.device.agent
  ].join('\n')
@@ -121,4 +119,14 @@ function readWorkerLog(){
    get.onsuccess=()=>{db.close();resolve(get.result.sort((a,b)=>a.boot-b.boot))};get.onerror=()=>{db.close();resolve(null)}
   }
  })
+}
+
+// The one-time emptying of Cache Storage (src/offline/cache-reset.js): how far each attempt got.
+function formatCacheReset(record){
+ if(!record)return 'not started'
+ const time=at=>at?.slice(11,19)??'?',deleted=Object.keys(record.deleted??{}).length
+ if(record.done)return `done ${time(record.done)} · ${deleted} caches deleted · ${record.attempts} attempts`
+ if(record.error)return `failed ${time(record.started)}: ${record.error}`
+ if(!record.listed)return `attempt ${record.attempts} at ${time(record.started)}: the list of caches did not answer`
+ return `attempt ${record.attempts} at ${time(record.started)}: ${deleted} of ${record.listed.caches} caches deleted, a delete did not answer`
 }
