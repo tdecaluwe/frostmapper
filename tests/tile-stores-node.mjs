@@ -1,8 +1,9 @@
 // IndexedDBStore (src/tiles/stores.js) over an in-memory IndexedDB
 // (helpers/memory-indexeddb.mjs): records, reopening, levels sharing one
-// object store by prefix, usage, clearing, pruning; and the tile graph on it.
+// object store by prefix, usage, clearing, pruning, the meta store (pruning and
+// usage never read values) and the upgrade from version 1; and the tile graph on it.
 import assert from 'node:assert/strict'
-import {IndexedDBStore,MemoryStore} from '../src/tiles/stores.js'
+import {IndexedDBStore,MemoryStore,metaStoreName} from '../src/tiles/stores.js'
 import {TileGraph} from '../src/tiles/graph.js'
 import {memoryIndexedDB,MemoryKeyRange} from './helpers/memory-indexeddb.mjs'
 
@@ -83,5 +84,48 @@ await test('the tile graph reuses IndexedDB records across sessions and recomput
  const second=session();assert.equal(await second.sum.fetchTile('a'),6);assert.equal(second.sum.computed,0)
  await second.root.putTile('a/1',10)
  const third=session();assert.equal(await third.sum.fetchTile('a'),14);assert.equal(third.sum.computed,1)
+})
+await test('pruning, usage and ownership read only the meta store, never the values',async()=>{
+ const factory=memoryIndexedDB(),levels=store(factory,'big',{maximum:20})
+ for(let i=0;i<20;i++)await levels.put(`${i}`,{version:'v',value:new Uint8Array(1000),bytes:1000},{owner:'offline:x'})
+ // Count every value-store cursor step from here on: there must be none.
+ const db=factory.databases.get('tiles-test'),values=db.stores.get('tiles'),meta=db.stores.get(metaStoreName('tiles'))
+ assert.ok(meta,'meta store exists');let read=0
+ const records=values.records;values.records=new Proxy(records,{get(target,name){const value=Reflect.get(target,name,target);if(name==='get')return key=>{read++;return value.call(target,key)};return typeof value==='function'?value.bind(target):value}})
+ for(let i=20;i<32;i++)await levels.put(`${i}`,{version:'v',value:null,bytes:1},{owner:'offline:x'}) // the 32nd write prunes the 12 oldest
+ assert.equal(read,0,'prune read no values')
+ assert.equal((await levels.usage()).entries,20);assert.equal(read,0,'usage read no values')
+ assert.equal((await levels.owned('offline:x')).length,20);assert.equal(read,0,'owned read no values')
+ values.records=records
+ // What pruning dropped is gone from both stores.
+ assert.equal(values.records.size,meta.records.size)
+ assert.equal(await levels.get('0'),undefined);assert.equal((await levels.get('31'))?.bytes,1)
+})
+await test('a version 1 database is upgraded: every record gets its meta record, owners kept',async()=>{
+ const factory=memoryIndexedDB()
+ // Version 1 layout: one store, owners inside the records.
+ await new Promise(resolve=>{const request=factory.open('tiles-test',1);request.onupgradeneeded=()=>request.result.createObjectStore('tiles',{keyPath:'id'});request.onsuccess=()=>{
+  const tx=request.result.transaction('tiles','readwrite'),s=tx.objectStore('tiles')
+  s.put({id:'old/a',version:'v1',value:new Uint8Array(4),bytes:4,owners:{'offline:x':5}})
+  s.put({id:'old/b',version:'v1',value:[1],bytes:8}) // no owners: anonymous
+  s.put({id:'other/c',version:'v1',value:null,bytes:2,cost:3,owners:{y:1}})
+  tx.oncomplete=resolve}})
+ const old=store(factory,'old'),other=store(factory,'other')
+ assert.deepEqual(plain(await old.get('a')),{version:'v1',value:new Uint8Array(4),bytes:4})
+ assert.deepEqual((await old.get('a')).owners,{'offline:x':5})
+ assert.deepEqual(await old.owned('offline:x'),[{key:'a',bytes:4}])
+ assert.deepEqual(total(await old.usage()),{bytes:12,entries:2});assert.deepEqual(total(await other.usage()),{bytes:2,entries:1})
+ assert.deepEqual(Object.keys((await old.usage()).owners).sort(),['','x']) // families: offline:x counts as x
+ // Releasing the only owner deletes the record from both stores.
+ assert.equal(await old.release('a','offline:x'),true);assert.equal(await old.get('a'),undefined)
+ const db=factory.databases.get('tiles-test');assert.equal(db.stores.get('tiles').records.has('old/a'),false);assert.equal(db.stores.get(metaStoreName('tiles')).records.has('old/a'),false)
+ assert.equal(db.version,2)
+})
+await test('clearing an owner removes records without other owners from both stores',async()=>{
+ const factory=memoryIndexedDB(),levels=store(factory,'claims')
+ await levels.put('a',{version:'v',value:1,bytes:1},{owner:'p'});await levels.put('b',{version:'v',value:2,bytes:1},{owner:['p','q']})
+ assert.deepEqual(await levels.clearOwner('p'),['a'])
+ assert.equal(await levels.get('a'),undefined);assert.deepEqual((await levels.get('b')).owners.q!==undefined,true)
+ const db=factory.databases.get('tiles-test');assert.equal(db.stores.get('tiles').records.size,1);assert.equal(db.stores.get(metaStoreName('tiles')).records.size,1)
 })
 console.log(JSON.stringify({passed:tests},null,1))

@@ -118,12 +118,22 @@ export function usageOf(records){
 }
 
 // One object store per database holds several levels, told apart by a key
-// prefix. Records are {id, version, value, bytes, owners}.
+// prefix. Records are split in two object stores with the same keys: the
+// store itself holds {id, version, value, bytes}, and its meta store
+// (metaStoreName) the bookkeeping {id, version, bytes, cost, owners}. Pruning,
+// usage and ownership read only the meta store, so their cost does not grow
+// with the size of the values (tiles of 50 KB and more: a gigabyte of offline
+// tiles used to be read in full on every prune).
+// Version 1 databases kept everything in one record; the upgrade to version 2
+// writes the meta records once (the old records keep their stale `owners`,
+// which nothing reads any more).
+export const DATABASE_VERSION=2
+export const metaStoreName=store=>`${store}-meta`
 export class IndexedDBStore{
  // implementation, keyRange and now can be replaced (tests use an in-memory
  // IndexedDB and a controlled clock).
  constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now(),touchMs}){
-  Object.assign(this,{database,store,prefix,implementation,keyRange});this.opening=null
+  Object.assign(this,{database,store,prefix,implementation,keyRange});this.meta=metaStoreName(store);this.opening=null
   this.ownership=new Ownership({maximum,now,touchMs,flush:()=>this.flush()})
   this.name=`${database}/${store}/${prefix}`
  }
@@ -134,31 +144,43 @@ export class IndexedDBStore{
  open(){
   return this.opening??=new Promise((resolve,reject)=>{
    if(!this.implementation){resolve(null);return}
-   const request=this.implementation.open(this.database,1)
-   request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains(this.store))db.createObjectStore(this.store,{keyPath:'id'})}
+   const request=this.implementation.open(this.database,DATABASE_VERSION)
+   request.onupgradeneeded=event=>{
+    const db=request.result,tx=request.transaction
+    for(const name of [...db.objectStoreNames])if(!name.endsWith('-meta')&&!db.objectStoreNames.contains(metaStoreName(name))){db.createObjectStore(metaStoreName(name),{keyPath:'id'});migrate(tx.objectStore(name),tx.objectStore(metaStoreName(name)))}
+    if(!db.objectStoreNames.contains(this.store))db.createObjectStore(this.store,{keyPath:'id'})
+    if(!db.objectStoreNames.contains(this.meta))db.createObjectStore(this.meta,{keyPath:'id'})
+   }
    request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>{db.close();this.opening=null};resolve(db)}
    request.onerror=()=>{this.opening=null;reject(request.error)}
    request.onblocked=()=>{this.opening=null;reject(new Error('IndexedDB blocked'))}
   })
  }
+ // work(store, done, meta): the object store and its meta store, in one transaction.
  async transaction(mode,work){
   const db=await this.open();if(!db)return undefined
   return new Promise((resolve,reject)=>{
-   const tx=db.transaction(this.store,mode);let result
-   work(tx.objectStore(this.store),value=>{result=value})
+   const tx=db.transaction([this.store,this.meta],mode);let result
+   work(tx.objectStore(this.store),value=>{result=value},tx.objectStore(this.meta))
    tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error??new Error('Transaction aborted'))
   })
  }
  async get(key){
-  const record=await this.transaction('readonly',(store,done)=>{const request=store.get(this.id(key));request.onsuccess=()=>done(request.result)})
-  return record&&{version:record.version,value:record.value,bytes:record.bytes,owners:record.owners}
+  const found={}
+  await this.transaction('readonly',(store,done,meta)=>{
+   const record=store.get(this.id(key)),info=meta.get(this.id(key))
+   record.onsuccess=()=>{found.record=record.result};info.onsuccess=()=>{found.info=info.result}
+  })
+  const {record,info}=found
+  return record&&{version:info?.version??record.version,value:record.value,bytes:info?.bytes??record.bytes,owners:info?.owners}
  }
  /** Stores a record; `owner` (one or several) are added to its owners. */
  async put(key,{version,value,bytes,cost},{owner}={}){
-  const time=this.ownership.now(),list=ownerList(owner)
-  await this.transaction('readwrite',store=>{
-   const request=store.get(this.id(key))
-   request.onsuccess=()=>store.put({id:this.id(key),version,value,bytes,...cost===undefined?{}:{cost},owners:withOwners(request.result?.owners,list,this.ownership.stamp(cost,time))})
+  const time=this.ownership.now(),list=ownerList(owner),id=this.id(key)
+  await this.transaction('readwrite',(store,done,meta)=>{
+   store.put({id,version,value,bytes})
+   const request=meta.get(id)
+   request.onsuccess=()=>meta.put({id,version,bytes,...cost===undefined?{}:{cost},owners:withOwners(request.result?.owners,list,this.ownership.stamp(cost,time))})
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
@@ -167,15 +189,15 @@ export class IndexedDBStore{
  async flush(){
   const touches=this.ownership.takeTouches();if(!touches.size)return
   const time=this.ownership.now()
-  await this.transaction('readwrite',store=>{
-   for(const [key,owners] of touches){const request=store.get(this.id(key));request.onsuccess=()=>{const record=request.result;if(record){record.owners=withOwners(record.owners,owners,this.ownership.stamp(record.cost,time));store.put(record)}}}
+  await this.transaction('readwrite',(store,done,meta)=>{
+   for(const [key,owners] of touches){const request=meta.get(this.id(key));request.onsuccess=()=>{const record=request.result;if(record){record.owners=withOwners(record.owners,owners,this.ownership.stamp(record.cost,time));meta.put(record)}}}
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
  setPolicy(owner,policy){this.ownership.setPolicy(owner,policy)}
- async delete(key){await this.transaction('readwrite',store=>store.delete(this.id(key)))}
+ async delete(key){await this.transaction('readwrite',(store,done,meta)=>{store.delete(this.id(key));meta.delete(this.id(key))})}
  range(start=''){const from=this.id(start);return this.keyRange.bound(from,from+'￿')}
- async clear(){this.ownership.takeTouches();await this.transaction('readwrite',store=>store.delete(this.range()))}
+ async clear(){this.ownership.takeTouches();await this.transaction('readwrite',(store,done,meta)=>{store.delete(this.range());meta.delete(this.range())})}
  /** This level's keys starting with `start`, in order (without loading values). */
  async keys(start=''){
   const keys=await this.transaction('readonly',(store,done)=>{
@@ -184,10 +206,10 @@ export class IndexedDBStore{
   })
   return keys??[]
  }
- // Every record of this level: [{id, owners, bytes}] (values not kept).
+ // Every record of this level: [{id, owners, bytes, cost}], from the meta store (values are not read).
  async records(){
-  return await this.transaction('readonly',(store,done)=>{
-   const found=[],request=store.openCursor(this.range())
+  return await this.transaction('readonly',(store,done,meta)=>{
+   const found=[],request=meta.openCursor(this.range())
    request.onsuccess=()=>{const cursor=request.result;if(!cursor){done(found);return}const {id,owners,bytes,cost}=cursor.value;found.push({id,owners,bytes,cost});cursor.continue()}
   })??[]
  }
@@ -205,40 +227,52 @@ export class IndexedDBStore{
  /** Removes `owner` from one record (deleted if no owner is left); true when deleted. */
  async release(key,owner){
   await this.flush()
-  return await this.transaction('readwrite',(store,done)=>{
-   const request=store.get(this.id(key))
+  return await this.transaction('readwrite',(store,done,meta)=>{
+   const request=meta.get(this.id(key))
    request.onsuccess=()=>{
     const record=request.result;if(!record?.owners||!(owner in record.owners)){done(false);return}
     delete record.owners[owner]
-    if(Object.keys(record.owners).length){store.put(record);done(false)}else{store.delete(record.id);done(true)}
+    if(Object.keys(record.owners).length){meta.put(record);done(false)}else{meta.delete(record.id);store.delete(record.id);done(true)}
    }
   })??false
  }
  // Removes owners beyond their limits from their least recently used records.
  async prune(){
   const changes=this.ownership.pruning(await this.records());if(!changes.length)return
-  await this.transaction('readwrite',store=>{
+  await this.transaction('readwrite',(store,done,meta)=>{
    for(const {id,owners} of changes){
-    if(!owners){store.delete(id);continue}
-    const request=store.get(id);request.onsuccess=()=>{const record=request.result;if(record){record.owners=owners;store.put(record)}}
+    if(!owners){store.delete(id);meta.delete(id);continue}
+    const request=meta.get(id);request.onsuccess=()=>{const record=request.result;if(record){record.owners=owners;meta.put(record)}}
    }
   })
  }
  /** Removes `owner` from every record; returns the keys deleted (no owner left). */
  async clearOwner(owner){
   await this.flush()
-  const removed=await this.transaction('readwrite',(store,done)=>{
-   const keys=[],request=store.openCursor(this.range())
+  const removed=await this.transaction('readwrite',(store,done,meta)=>{
+   const keys=[],request=meta.openCursor(this.range())
    request.onsuccess=()=>{
     const cursor=request.result;if(!cursor){done(keys);return}
     const record=cursor.value
     if(record.owners&&owner in record.owners){
      delete record.owners[owner]
-     if(Object.keys(record.owners).length)cursor.update(record);else{cursor.delete();keys.push(record.id.slice(this.prefix.length+1))}
+     if(Object.keys(record.owners).length)cursor.update(record);else{cursor.delete();store.delete(record.id);keys.push(record.id.slice(this.prefix.length+1))}
     }
     cursor.continue()
    }
   })
   return removed??[]
+ }
+}
+
+// Upgrade from version 1: a meta record for every record of `store`. Values
+// are read this once; records without owners stay so (they belong to '').
+function migrate(store,meta){
+ const request=store.openCursor()
+ request.onsuccess=()=>{
+  const cursor=request.result;if(!cursor)return
+  const {id,version,bytes,cost,owners}=cursor.value
+  meta.put({id,version,bytes,...cost===undefined?{}:{cost},...owners===undefined?{}:{owners}})
+  cursor.continue()
  }
 }

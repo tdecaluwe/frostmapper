@@ -1,4 +1,4 @@
-import {usageOf} from '../../tiles/stores.js?v=tile-owners-v2'
+import {usageOf,metaStoreName} from '../../tiles/stores.js?v=tile-meta-v1'
 /** Saved payload sizes, not the browser's private database/index allocation. */
 export function savedDataBytes(entry){
  const data=entry?.payload?.data
@@ -61,7 +61,8 @@ export async function inspectLayerStorage(layers,{implementation=globalThis.inde
 /** Usage (stores.js usageOf: in total and by owner) of tile-level records in
  * IndexedDB, per location
  * {database, store, prefix} (src/tiles/stores.js: records {id: prefix/key,
- * bytes}); null where unreadable. */
+ * bytes}, read from the store's meta store where there is one); null where
+ * unreadable. */
 export async function inspectLevelStores(locations,{implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange}={}){
  if(!implementation)return locations.map(()=>null)
  const byDatabase=new Map()
@@ -76,7 +77,9 @@ export async function inspectLevelStores(locations,{implementation=globalThis.in
    await Promise.all(indices.map(i=>new Promise(resolve=>{
     const {store,prefix}=locations[i]
     if(!db.objectStoreNames.contains(store)){result[i]={bytes:0,entries:0,owners:{}};resolve();return}
-    const records=[],tx=db.transaction(store,'readonly'),request=tx.objectStore(store).openCursor(keyRange.bound(`${prefix}/`,`${prefix}/\uffff`))
+    // The meta store (stores.js) where the database has it: bookkeeping only, not the values.
+    const source=db.objectStoreNames.contains(metaStoreName(store))?metaStoreName(store):store
+    const records=[],tx=db.transaction(source,'readonly'),request=tx.objectStore(source).openCursor(keyRange.bound(`${prefix}/`,`${prefix}/\uffff`))
     request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;records.push({bytes:cursor.value?.bytes,owners:cursor.value?.owners});cursor.continue()}
     tx.oncomplete=()=>{result[i]=usageOf(records);resolve()};tx.onerror=tx.onabort=()=>resolve()
    })))

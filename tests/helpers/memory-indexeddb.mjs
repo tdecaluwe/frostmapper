@@ -1,6 +1,7 @@
 // A minimal in-memory IndexedDB for Node tests: open (with upgrades), object
 // stores with a key path, readonly/readwrite transactions, get, put, delete
-// (by key or range), cursors over key ranges. Requests and transactions
+// (by key or range), cursors over key ranges. An upgrade gets `oldVersion`
+// and an upgrade transaction over every store; success follows its requests. Requests and transactions
 // complete asynchronously, in order, as in a browser. Values are cloned.
 // Indexes are accepted but not queried.
 const later=callback=>setTimeout(callback,0)
@@ -24,7 +25,7 @@ class Transaction{
   this.check()
  }
  objectStore(name){
-  if(!this.names.includes(name))throw new DOMException(`${name} is not in this transaction`,'NotFoundError')
+  if(this.names&&!this.names.includes(name))throw new DOMException(`${name} is not in this transaction`,'NotFoundError')
   return new ObjectStore(this,this.database.stores.get(name))
  }
  // Run an operation as a request, after the current task (like a browser).
@@ -43,7 +44,7 @@ class Transaction{
 
 class ObjectStore{
  constructor(transaction,store){this.transaction=transaction;this.store=store}
- writable(){if(this.transaction.mode!=='readwrite')throw new DOMException('Read-only transaction','ReadOnlyError')}
+ writable(){if(this.transaction.mode==='readonly')throw new DOMException('Read-only transaction','ReadOnlyError')}
  get(key){return this.transaction.request(()=>structuredClone(this.store.records.get(key)))}
  put(value){this.writable();return this.transaction.request(()=>{const key=value[this.store.keyPath];this.store.records.set(key,structuredClone(value));return key})}
  delete(query){
@@ -99,7 +100,17 @@ export function memoryIndexedDB(){
     // Each connection shares the stored data but has its own closed state.
     const connection=Object.create(stored);connection.closed=false
     request.result=connection
-    if(version>stored.version){stored.version=version;request.transaction={abort(){}};request.onupgradeneeded?.({target:request})}
+    if(version>stored.version){
+     const oldVersion=stored.version;stored.version=version
+     // The upgrade transaction (names null: every store, created ones too); success once it completes.
+     // abort() keeps the earlier behaviour of this fake: the request still succeeds.
+     const upgrade=new Transaction(stored,null,'versionchange')
+     upgrade.oncomplete=()=>request.onsuccess?.({target:request})
+     upgrade.abort=()=>{if(upgrade.done)return;upgrade.done=true;later(()=>request.onsuccess?.({target:request}))}
+     request.transaction=upgrade
+     request.onupgradeneeded?.({target:request,oldVersion,newVersion:version})
+     return
+    }
     request.onsuccess?.({target:request})
    })
    return request

@@ -1,6 +1,6 @@
 import TileState from 'ol/TileState.js'
 import {workerPool} from '../../workers/pool.js?v=responsive-v7'
-import {elevationTiles} from './elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+import {elevationTiles} from './elevation-level.js?v=tile-meta-v1'
 import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 /** Terrain tiles (steepness, winter sun) computed by pool jobs from the

@@ -24,6 +24,13 @@ allocation overhead, which browsers do not expose per database. The separate
 on the origin**, including other caches and possibly other GitHub Pages projects.
 It is not attributed to layers.
 
+Tile levels (`src/tiles/stores.js`, IndexedDBStore) keep each record's
+bookkeeping (`version`, `bytes`, `cost`, `owners`) in a meta store next to the
+values (`<store>-meta`, database version 2). Pruning, ownership and the level
+usage in this overview read only the meta store, so they take about as long
+for a gigabyte of offline tiles as for a few megabytes. Opening a version 1
+database writes the meta records once, reading every value that one time.
+
 The scan runs in `storage/usage-worker.js`, outside map rendering, on open and
 manual refresh. The worker and database handles close after each scan. Missing
 databases/stores count as zero; opening the overview does not create databases
