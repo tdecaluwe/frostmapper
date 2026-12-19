@@ -14,6 +14,7 @@
 // Messages out: suspend {id} · resumable {id} · request {id,rid,topic,data}
 //               notify {id,topic,data} · priority {id,priority}
 //               done {id,result} · error {id,error,cancelled} · swapped {module,candidate}
+//               using {id,url} (the module a run executes: its own or the candidate)
 export function createRuntime(post,{load=url=>import(url)}={}){
  const modules=new Map(),jobs=new Map(),replies=new Map();let nextRequest=0
  const cancelledError=()=>Object.assign(new Error('Job cancelled'),{name:'AbortError'})
@@ -21,15 +22,15 @@ export function createRuntime(post,{load=url=>import(url)}={}){
  // The handler of a run: its module, or the candidate replacing it (once per pair).
  const choices=new Map()
  const choose=(module,candidate)=>{
-  if(!candidate||candidate===module)return handler(module)
+  if(!candidate||candidate===module)return handler(module).then(handler=>({handler,url:module}))
   const key=`${module}\n${candidate}`
   if(!choices.has(key))choices.set(key,(async()=>{
    const current=await handler(module)
    try{
     const next=await handler(candidate)
-    if(next.protocol!==undefined&&next.protocol===current.protocol){post({type:'swapped',module,candidate});return next}
+    if(next.protocol!==undefined&&next.protocol===current.protocol){post({type:'swapped',module,candidate});return {handler:next,url:candidate}}
    }catch{modules.delete(candidate)}
-   return current
+   return {handler:current,url:module}
   })())
   return choices.get(key)
  }
@@ -73,7 +74,8 @@ export function createRuntime(post,{load=url=>import(url)}={}){
    // This job's priority from now on (e.g. after its urgent part).
    setPriority:priority=>post({type:'priority',id,priority})}
   try{
-   const {run:execute}=await choose(module,candidate)
+   const {handler:{run:execute},url}=await choose(module,candidate)
+   post({type:'using',id,url})
    const output=await execute(payload,ctx)
    post({type:'done',id,result:output?.result},output?.transfer||[])
   }catch(error){

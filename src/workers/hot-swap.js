@@ -38,7 +38,7 @@ const appTag=html=>/src\/app\.js\?v=([\w.-]+)/.exec(html)?.[1]??null
 
 /** Checks for a newer deployed version now and then, and hands its job
  * modules to `pool`. Returns {check(), stop()}. */
-export function enableJobHotSwap(pool,{root=new URL('../../',import.meta.url).href,running=document.querySelector('script[type="module"][src*="src/app.js"]')?.src,fetchImpl=(...args)=>fetch(...args)}={}){
+export function enableJobHotSwap(pool,{root=new URL('../../',import.meta.url).href,running=globalThis.document?.querySelector('script[type="module"][src*="src/app.js"]')?.src,fetchImpl=(...args)=>fetch(...args),schedule=true}={}){
  const runningTag=running?new URL(running,root).searchParams.get('v'):null
  let applied=runningTag,checking=null,timer=0
  const fetchText=async url=>{const response=await fetchImpl(url,{credentials:'same-origin'});return response.ok?response.text():null}
@@ -52,6 +52,8 @@ export function enableJobHotSwap(pool,{root=new URL('../../',import.meta.url).hr
   })().finally(()=>{checking=null})
   return checking
  }
+ // schedule: false checks only when asked (tests).
+ if(!schedule||!globalThis.document)return {check,stop(){}}
  const visible=()=>{if(document.visibilityState==='visible')check().catch(()=>{})}
  document.addEventListener('visibilitychange',visible)
  const first=setTimeout(visible,FIRST_CHECK_MS);timer=setInterval(visible,CHECK_MS)

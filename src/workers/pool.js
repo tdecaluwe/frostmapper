@@ -20,14 +20,21 @@
 //   hot-swap.js); a job whose module has a newer one offers it to the worker
 //   as a candidate, which the worker takes if its protocol is unchanged
 //   (runtime.js). `swapped` maps each module to the version that replaced it.
+// - Module usage: each worker reports the module each job runs (its own or
+//   the candidate); usage() lists, per worker, the modules it has loaded with
+//   their running jobs. A worker that has loaded a replaced module keeps that
+//   copy, and its caches, in memory: it drains (takes no new jobs; jobs bound
+//   to it by affinity go to other workers, which may briefly exceed the size
+//   by the draining ones) and, once it has no jobs (none running or
+//   suspended), is retired. Fresh workers load only current modules.
 const PRIORITY={interactive:0,background:1},STEAL_MS=40,MAX_KEYS=1024
 
 export class WorkerPool{
  constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=hot-swap-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
-  this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0}
-  this.versions=new Map();this.swapped=new Map()
+  this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0}
+  this.versions=new Map();this.swapped=new Map();this.workerIds=0
  }
  /** The newest URL of modules, by path: Map(pathname → href). */
  useVersions(versions){this.versions=new Map(versions)}
@@ -60,7 +67,10 @@ export class WorkerPool{
  finish(job,state,result,error){
   if(!this.jobs.has(job.id))return
   this.jobs.delete(job.id);job.state=state
-  if(job.worker){job.worker.jobs.delete(job.id);if(job.worker.active===job)job.worker.active=null}
+  if(job.worker){
+   job.worker.jobs.delete(job.id);if(job.worker.active===job)job.worker.active=null
+   const loaded=job.using&&job.worker.modules.get(job.using);if(loaded){loaded.running--;loaded.lastUsed=Date.now()}
+  }
   if(state==='done'){this.stats.completed++;job.resolve(result)}
   else{this.stats[state==='cancelled'?'cancelled':'failed']++;job.reject(error)}
  }
@@ -68,7 +78,7 @@ export class WorkerPool{
  bound(key){
   if(key===null)return null
   const worker=this.keys.get(key);if(!worker)return null
-  if(!this.workers.includes(worker)){this.keys.delete(key);return null}
+  if(!this.workers.includes(worker)||this.draining(worker)){this.keys.delete(key);return null}
   this.keys.delete(key);this.keys.set(key,worker);return worker
  }
  bind(key,worker){
@@ -91,9 +101,10 @@ export class WorkerPool{
   return ra!==rb?ra<rb:a.order<b.order
  }
  pick(worker,now){
-  let own=null,steal=null
+  let own=null,steal=null;const draining=this.draining(worker)
   for(const item of this.queue){
    if(item.type==='resume'){if(item.worker===worker&&this.better(item,own))own=item;continue}
+   if(draining)continue
    const owner=this.bound(item.job.affinity)
    if(!owner||owner===worker){if(this.better(item,own))own=item;continue}
    if(!item.job.pinned&&owner.active&&now-item.since>=STEAL_MS&&this.better(item,steal))steal=item
@@ -114,19 +125,22 @@ export class WorkerPool{
     if(owner&&owner!==worker)this.stats.stolen++
     this.bind(job.affinity,worker)
     job.worker=worker;job.state='running';worker.active=job;worker.jobs.set(job.id,job);this.stats.started++
-    worker.instance.postMessage({type:'run',id:job.id,module:job.module,candidate:this.candidateFor(job.module),payload:job.payload},job.transfer)
+    // A candidate a worker has already taken is sent as the module itself: fresh workers never load the replaced one.
+    const candidate=this.candidateFor(job.module),module=candidate&&this.swapped.get(job.module)===candidate?candidate:job.module
+    worker.instance.postMessage({type:'run',id:job.id,module,candidate:module===candidate?null:candidate,payload:job.payload},job.transfer)
    }
    if(!progressed)break
   }
   // Another worker when every worker is busy and work is waiting that a new
   // one may take: unbound, or bound to a busy worker for STEAL_MS.
   const takeable=item=>item.type==='run'&&(!this.bound(item.job.affinity)||!item.job.pinned&&now-item.since>=STEAL_MS)
-  if(this.workers.length<this.size&&this.workers.every(worker=>worker.active)&&this.queue.some(takeable)){this.spawn();return this.dispatch()}
+  const taking=this.workers.filter(worker=>!this.draining(worker))
+  if(taking.length<this.size&&taking.every(worker=>worker.active)&&this.queue.some(takeable)){this.spawn();return this.dispatch()}
   // Work bound to busy workers becomes stealable after STEAL_MS.
   if(this.queue.some(item=>item.type==='run'&&!item.job.pinned))this.timer=setTimeout(()=>this.dispatch(),STEAL_MS)
  }
  spawn(){
-  const worker={instance:this.createWorker(),active:null,jobs:new Map()}
+  const worker={id:++this.workerIds,instance:this.createWorker(),active:null,jobs:new Map(),modules:new Map()}
   worker.instance.addEventListener('message',event=>this.receive(worker,event.data))
   worker.instance.addEventListener('error',event=>this.fail(worker,event.message||'Pool worker failed'))
   this.workers.push(worker)
@@ -140,7 +154,13 @@ export class WorkerPool{
    Promise.resolve().then(()=>provider(message.data,{rank})).then(result=>reply({result}),error=>reply({error:String(error?.message||error)}))
    return
   }
-  if(message.type==='swapped'){if(this.swapped.get(message.module)!==message.candidate){this.swapped.set(message.module,message.candidate);console.info(`Hot swap: ${message.module} → ${message.candidate}`)}return}
+  if(message.type==='swapped'){
+   // The worker loaded the replaced module too (to compare protocols): it counts as holding it.
+   if(!worker.modules.has(message.module))worker.modules.set(message.module,{running:0,lastUsed:Date.now()})
+   if(this.swapped.get(message.module)!==message.candidate){this.swapped.set(message.module,message.candidate);console.info(`Hot swap: ${message.module} → ${message.candidate}`)}
+   this.retireIdle();return
+  }
+  if(message.type==='using'){this.using(worker,job,message.url);return}
   if(message.type==='notify'){try{this.providers[message.topic]?.(message.data)}catch(error){console.error(`Pool notification ${message.topic} failed:`,error)}return}
   if(!job){if(worker.active?.id===message.id)worker.active=null;this.dispatch();return}
   if(message.type==='priority'){if(message.priority in PRIORITY)job.priority=PRIORITY[message.priority];return}
@@ -148,7 +168,32 @@ export class WorkerPool{
   else if(message.type==='resumable'){job.state='resumable';this.enqueue({type:'resume',job,worker,since:performance.now()})}
   else if(message.type==='done')this.finish(job,'done',message.result)
   else if(message.type==='error')this.finish(job,message.cancelled?'cancelled':'failed',null,Object.assign(new Error(message.error),{name:message.cancelled?'AbortError':'Error'}))
+  this.retireIdle()
   this.dispatch()
+ }
+ // Holding a replaced module: takes no new jobs, retired once idle.
+ draining(worker){return this.swapped.size>0&&[...worker.modules.keys()].some(url=>this.swapped.has(url))}
+ // A worker's module, as it reports running it for `job` (if still known).
+ using(worker,job,url){
+  if(!worker.modules.has(url))worker.modules.set(url,{running:0,lastUsed:Date.now()})
+  if(job&&!job.using){job.using=url;worker.modules.get(url).running++}
+ }
+ /** Modules loaded per worker: [{id, active, jobs, modules:[{url, path, running, lastUsed, replaced}]}]. */
+ usage(){
+  return this.workers.map(worker=>({id:worker.id,active:!!worker.active,jobs:worker.jobs.size,modules:[...worker.modules].map(([url,{running,lastUsed}])=>{
+   let path=url;try{path=new URL(url).pathname}catch{}
+   return {url,path,running,lastUsed,replaced:this.swapped.has(url)}
+  })}))
+ }
+ // Retires workers without jobs that hold a replaced module (see above).
+ retireIdle(){
+  if(!this.swapped.size)return
+  for(const worker of [...this.workers]){
+   if(worker.active||worker.jobs.size||!this.draining(worker))continue
+   this.workers=this.workers.filter(other=>other!==worker)
+   try{worker.instance.terminate()}catch{}
+   this.stats.retired++
+  }
  }
  // A failed worker's jobs fail; its keys move on with the next job.
  fail(worker,reason){

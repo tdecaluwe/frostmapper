@@ -1,4 +1,5 @@
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v4'
+import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
 import {enableOfflineStart} from './offline/register.js?v=band-worker-v1'
@@ -66,13 +67,16 @@ const debugTools={
  debugTargets:{start:()=>useOverlay('tiles'),stop:part=>releaseOverlay(part)},
  debugTiles:{start:()=>setDebugTiles(baseSource,true),stop:()=>setDebugTiles(baseSource,false)}
 }
-// The canvas memory numbers need no switch: they run, in the menu's readout, while debug mode is on.
+// The canvas memory and worker pool numbers need no switch: they run, in the menu's readouts, while debug mode is on.
 const canvasReadout=Object.assign(document.createElement('pre'),{id:'debug-canvas',className:'debug-readout'});document.querySelector('#layers-debug')?.after(canvasReadout)
-let canvasMemoryOff=null
+const poolReadout=Object.assign(document.createElement('pre'),{id:'debug-pool',className:'debug-readout'});canvasReadout.after(poolReadout)
+let canvasMemoryOff=null,poolUsageOff=null
 const debugRunning={} // (Map is OpenLayers' here)
 function applyDebug(){
  if(debugActive()&&!canvasMemoryOff)canvasMemoryOff=enableCanvasMemoryDiagnostic(canvasReadout)
  else if(!debugActive()&&canvasMemoryOff){canvasMemoryOff();canvasMemoryOff=null}
+ if(debugActive()&&!poolUsageOff)poolUsageOff=enablePoolUsageReadout(workerPool(),poolReadout)
+ else if(!debugActive()&&poolUsageOff){poolUsageOff();poolUsageOff=null}
  for(const [name,tool] of Object.entries(debugTools)){
   const on=debugFlag(name)
   if(on&&!(name in debugRunning))debugRunning[name]={handle:tool.start()}
