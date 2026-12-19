@@ -37,6 +37,15 @@ export function recordStartup(map){
   const viaWorker=list=>list.filter(e=>e.workerStart>0).length
   const median=list=>{if(!list.length)return null;const sorted=list.map(e=>e.duration).sort((a,b)=>a-b);return ms(sorted[sorted.length>>1])}
   const estimate=await navigator.storage?.estimate?.().catch(()=>null)
+  // The service worker's own timings (sw.js), as times from this navigation's start.
+  const sw=await new Promise(resolve=>{
+   const controller=navigator.serviceWorker?.controller;if(!controller){resolve(null);return}
+   const channel=new MessageChannel(),timer=setTimeout(()=>resolve(null),3000)
+   channel.port1.onmessage=({data})=>{clearTimeout(timer);resolve(data)}
+   controller.postMessage({type:'startup-timings'},[channel.port2])
+  })
+  const since=epoch=>Number.isFinite(epoch)?ms(epoch-performance.timeOrigin):null
+  const navigation=sw?.navigations?.find(n=>n.fetch>=performance.timeOrigin-1000)??sw?.navigations?.[0]
   const report={
    at:started,
    device:{standalone:matchMedia?.('(display-mode: standalone)').matches||navigator.standalone===true,cores:navigator.hardwareConcurrency??null,
@@ -53,6 +62,9 @@ export function recordStartup(map){
     return {loaded:loaded.length,failed:tiles.failed,pending:tiles.starts.size,firstEnd:ms(tiles.firstEnd),median:median(loaded),byLayer,
      slowest:[...loaded].sort((a,b)=>b.duration-a.duration).slice(0,3).map(t=>({url:t.layer,start:ms(t.start),duration:ms(t.duration)}))}
    })(),
+   worker:sw&&{boot:since(sw.boot),install:since(sw.install),activate:sw.activate&&{start:since(sw.activate.start),keys:since(sw.activate.keys),caches:sw.activate.caches,end:since(sw.activate.end)},
+    navigation:navigation&&{fetch:since(navigation.fetch),cached:since(navigation.cached),hit:navigation.hit}},
+   databaseTimer:!!marks.idbTimer,
    databases:(marks.idb??[]).map(({name,version,start,end,upgrade,blocked,error})=>({name,version,start,end:end??null,...upgrade?{upgrade}:{},...blocked?{blocked}:{},...error?{error}:{}}))
   }
   try{localStorage.setItem(KEY,JSON.stringify([report,...readStartupReports()].slice(0,KEEP)))}catch{}
@@ -66,10 +78,11 @@ export function formatStartupReport(r){
  return [
   `${r.at} · ${r.device.standalone?'home screen':'browser'} · ${r.device.controlled?'service worker':'no service worker'} · ${r.device.connection??'?'} · ${r.device.storedMB??'?'} MB stored · ${r.device.cores??'?'} cores`,
   `page: worker ${r.page.workerStart} · fetch ${r.page.fetchStart} · response ${r.page.responseStart}–${r.page.responseEnd} · DOM ${r.page.domContentLoaded} · load ${r.page.load}`,
+  r.worker?`service worker: script ran ${r.worker.boot}${r.worker.install!=null?` · installed ${r.worker.install}`:''}${r.worker.activate?` · activation ${r.worker.activate.start}–${r.worker.activate.end} (cache list ${r.worker.activate.keys}, ${r.worker.activate.caches} caches)`:''} · page request ${r.worker.navigation?.fetch??'?'} · cache lookup done ${r.worker.navigation?.cached??'?'}${r.worker.navigation?(r.worker.navigation.hit?' (hit)':' (miss)'):''}`:'service worker: no timings',
   `app: code loaded ${r.app.graph} · set up ${r.app.setup} · tiles drawn ${r.app.firstRender??'not in 60 s'}`,
   `scripts: ${r.scripts.count} (${r.scripts.viaWorker} via worker) · last ${r.scripts.lastEnd} · median ${r.scripts.median} · slowest ${list(r.scripts.slowest)}`,
   `tiles: ${r.tiles.loaded} loaded, ${r.tiles.failed} failed, ${r.tiles.pending} pending · first ${r.tiles.firstEnd} · median ${r.tiles.median} · ${Object.entries(r.tiles.byLayer).map(([k,v])=>`${k} ${v}`).join(', ')||'-'} · slowest ${list(r.tiles.slowest)}`,
-  `databases: ${r.databases.map(d=>`${d.name} v${d.version??'-'} ${d.start}–${d.end??'open'}${d.upgrade?' upgrade':''}${d.blocked?' blocked':''}${d.error?' error':''}`).join('; ')||'-'}`,
+  `databases${r.databaseTimer===false?' (timer not installed)':''}: ${r.databases.map(d=>`${d.name} v${d.version??'-'} ${d.start}–${d.end??'open'}${d.upgrade?' upgrade':''}${d.blocked?' blocked':''}${d.error?' error':''}`).join('; ')||'-'}`,
   r.device.agent
  ].join('\n')
 }

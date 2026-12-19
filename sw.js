@@ -23,10 +23,15 @@ const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
 const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','tiles.mapterhorn.com','tiles.arcgis.com'])
 const scope=new URL(self.registration.scope)
 
-self.addEventListener('install',()=>self.skipWaiting())
+// Startup timings (epoch ms) for the page's startup report (src/map/debug/startup-report.js): when this worker's
+// script ran, its install and activation, and the last few navigations (arrival, cache lookup, response).
+const timings={boot:Date.now(),navigations:[]}
+self.addEventListener('install',()=>{timings.install=Date.now();self.skipWaiting()})
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
- for(const key of await caches.keys())if(key.startsWith('frostmapper-app-')&&key!==CACHE)await caches.delete(key)
- await self.clients.claim()
+ timings.activate={start:Date.now()}
+ const keys=await caches.keys();timings.activate.keys=Date.now();timings.activate.caches=keys.length
+ for(const key of keys)if(key.startsWith('frostmapper-app-')&&key!==CACHE)await caches.delete(key)
+ await self.clients.claim();timings.activate.end=Date.now()
 })()))
 
 const own=url=>url.origin===scope.origin&&url.pathname.startsWith(scope.pathname)
@@ -41,12 +46,16 @@ self.addEventListener('fetch',event=>{
  if(TILE_HOSTS.has(url.host)||url.host.endsWith('.geo.admin.ch')){event.respondWith(tile(request));return}
  if(!cacheable(url))return
  // All navigations within the app share one cached index page.
- if(request.mode==='navigate'){event.respondWith(staleWhileRevalidate(event,request,scope.href));return}
+ if(request.mode==='navigate'){
+  const navigation={fetch:Date.now()};timings.navigations=[navigation,...timings.navigations].slice(0,5)
+  event.respondWith(staleWhileRevalidate(event,request,scope.href,navigation));return
+ }
  event.respondWith(immutable(url)?cacheFirst(request):staleWhileRevalidate(event,request,request))
 })
 
 // The page reports the files it loaded before this worker controlled it.
 self.addEventListener('message',event=>{
+ if(event.data?.type==='startup-timings'){event.ports[0]?.postMessage(timings);return}
  if(event.data?.type!=='precache'||!Array.isArray(event.data.urls))return
  event.waitUntil(precache(event.data.urls))
 })
@@ -96,8 +105,10 @@ async function tile(request){
 
 // The cached copy if there is one, while the network refreshes it (the
 // worker is kept alive for that); else the network.
-async function staleWhileRevalidate(event,request,key){
+async function staleWhileRevalidate(event,request,key,timing=null){
  const network=fetch(request).then(async response=>{if(response.ok)await store(key,response.clone());return response})
  event.waitUntil(network.catch(()=>{}))
- return (await cached(key))??network
+ const hit=await cached(key)
+ if(timing){timing.cached=Date.now();timing.hit=!!hit}
+ return hit??network
 }
