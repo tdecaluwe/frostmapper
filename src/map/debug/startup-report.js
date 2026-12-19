@@ -44,6 +44,8 @@ export function recordStartup(map){
    channel.port1.onmessage=({data})=>{clearTimeout(timer);resolve(data)}
    controller.postMessage({type:'startup-timings'},[channel.port2])
   })
+  // Each database's version now (stores.js upgrades the tile databases to version 2 once).
+  const versions=await Promise.race([indexedDB.databases?.().catch(()=>null)??null,new Promise(resolve=>setTimeout(()=>resolve(null),3000))])
   const since=epoch=>Number.isFinite(epoch)?ms(epoch-performance.timeOrigin):null
   const navigation=sw?.navigations?.find(n=>n.fetch>=performance.timeOrigin-1000)??sw?.navigations?.[0]
   const report={
@@ -65,6 +67,7 @@ export function recordStartup(map){
    worker:sw&&{boot:since(sw.boot),install:since(sw.install),activate:sw.activate&&{start:since(sw.activate.start),keys:since(sw.activate.keys),caches:sw.activate.caches,end:since(sw.activate.end)},
     navigation:navigation&&{fetch:since(navigation.fetch),cached:since(navigation.cached),hit:navigation.hit}},
    databaseTimer:!!marks.idbTimer,
+   versions:versions&&versions.map(({name,version})=>`${name} v${version}`),
    databases:(marks.idb??[]).map(({name,version,start,end,upgrade,blocked,error})=>({name,version,start,end:end??null,...upgrade?{upgrade}:{},...blocked?{blocked}:{},...error?{error}:{}}))
   }
   try{localStorage.setItem(KEY,JSON.stringify([report,...readStartupReports()].slice(0,KEEP)))}catch{}
@@ -83,6 +86,7 @@ export function formatStartupReport(r){
   `scripts: ${r.scripts.count} (${r.scripts.viaWorker} via worker) · last ${r.scripts.lastEnd} · median ${r.scripts.median} · slowest ${list(r.scripts.slowest)}`,
   `tiles: ${r.tiles.loaded} loaded, ${r.tiles.failed} failed, ${r.tiles.pending} pending · first ${r.tiles.firstEnd} · median ${r.tiles.median} · ${Object.entries(r.tiles.byLayer).map(([k,v])=>`${k} ${v}`).join(', ')||'-'} · slowest ${list(r.tiles.slowest)}`,
   `databases${r.databaseTimer===false?' (timer not installed)':''}: ${r.databases.map(d=>`${d.name} v${d.version??'-'} ${d.start}–${d.end??'open'}${d.upgrade?' upgrade':''}${d.blocked?' blocked':''}${d.error?' error':''}`).join('; ')||'-'}`,
+  `database versions: ${r.versions?r.versions.join(', ')||'none':'unavailable'}`,
   r.device.agent
  ].join('\n')
 }
