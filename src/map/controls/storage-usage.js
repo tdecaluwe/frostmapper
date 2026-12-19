@@ -1,9 +1,9 @@
 import './storage-panel.js?v=tile-meta-v1'
-import {workerPool} from '../../workers/pool.js?v=hot-swap-v1'
+import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
 const USAGE_JOB=new URL('../storage/usage-job.js?v=hot-swap-v1',import.meta.url).href
 import {levelLocations,withLevelStorage,clearLayerStorage} from '../storage/level-usage.js?v=tile-meta-v1'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
-import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=loader-v1'
+import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=scheduler-v1'
 export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=spline-v2'
 
 // The cache overview: a toggle in the navigation bar and the panel view
@@ -46,7 +46,7 @@ export class StorageUsageControl{
   const combine=({stores,levels})=>{const usage=new Map(located.map((item,i)=>[item.level,levels[i]]));return withLevelStorage(stores,layers,level=>usage.has(level)?usage.get(level):level.storageUsage())}
   if(!globalThis.Worker){const {run}=await import('../storage/usage-job.js?v=hot-swap-v1');return combine((await run(payload)).result)}
   this.scan?.cancel()
-  const scan=this.scan=workerPool().submit({module:USAGE_JOB,payload,priority:'interactive'})
+  const scan=this.scan=workerPool().submit({module:USAGE_JOB,payload,priority:'responsive'})
   try{return await combine(await scan.promise)}
   // A scan cancelled by closing (or a newer scan) reports nothing.
   catch(error){if(error?.name==='AbortError')return new Promise(()=>{});throw new Error('Cached data could not be read.')}

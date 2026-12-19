@@ -59,12 +59,12 @@ await test('a job may wait on several things at once',async()=>{
  // Every suspension was followed by a resumption.
  assert.ok(p.stats.resumed>=1&&p.stats.suspended===p.stats.resumed)
 })
-await test('a resumed background job waits behind interactive work',async()=>{
+await test('a resumed background job waits behind more urgent work',async()=>{
  const p=pool(1)
  const a=p.submit({module:'io',payload:{label:'A',delay:10},priority:'background'})
  await sleep(5)
  // Queued while A is suspended: a slow interactive job, then another.
- const c=p.submit({module:'hold',payload:{label:'C',ms:25},priority:'interactive'}),d=p.submit({module:'compute',payload:{label:'D'},priority:'interactive'})
+ const c=p.submit({module:'hold',payload:{label:'C',ms:25},priority:'frame-visual'}),d=p.submit({module:'compute',payload:{label:'D'},priority:'frame-visual'})
  await Promise.all([a.promise,c.promise,d.promise])
  assert.deepEqual(log,['A:start@1','C@1','D@1','A:end@1'])
 })
@@ -97,14 +97,14 @@ await test('cancelling queued and suspended jobs',async()=>{
 })
 await test('within a priority, lower rank first; a rank function is asked again at each pick',async()=>{
  const p=pool(1)
- const first=p.submit({module:'hold',payload:{label:'busy',ms:15},priority:'interactive'})
+ const first=p.submit({module:'hold',payload:{label:'busy',ms:15},priority:'frame-visual'})
  await sleep(2)
  // Queued in this order; ranks reorder them. B's rank changes while it waits
  // (as a tile's demand does when the view moves): it then runs before C.
  let rankB=5
- const a=p.submit({module:'compute',payload:{label:'A'},priority:'interactive',rank:3})
- const b=p.submit({module:'compute',payload:{label:'B'},priority:'interactive',rank:()=>rankB})
- const c=p.submit({module:'compute',payload:{label:'C'},priority:'interactive',rank:1})
+ const a=p.submit({module:'compute',payload:{label:'A'},priority:'frame-visual',rank:3})
+ const b=p.submit({module:'compute',payload:{label:'B'},priority:'frame-visual',rank:()=>rankB})
+ const c=p.submit({module:'compute',payload:{label:'C'},priority:'frame-visual',rank:1})
  const d=p.submit({module:'compute',payload:{label:'D'},priority:'background',rank:-10})
  rankB=0
  await Promise.all([first,a,b,c,d].map(job=>job.promise))
@@ -134,6 +134,61 @@ await test('workers are started on demand, up to the pool size',async()=>{
  await Promise.all(Array.from({length:8},(_,i)=>p.submit({module:'hold',payload:{label:`J${i}`,ms:10}}).promise))
  assert.equal(p.workers.length,3)
  const q=pool(3);await q.submit({module:'compute',payload:{label:'one'}}).promise;assert.equal(q.workers.length,1)
+})
+// Kills: 'hold' keeps its worker in one step without blocking this thread.
+// Each submit after a sleep is a new demand turn.
+const count=(label)=>log.filter(entry=>entry.startsWith(label+'@')).length
+await test('a stalled step less urgent than waiting work is killed under demand and starts again',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'hold',payload:{label:'A',ms:60},priority:'background'});await sleep(5)
+ // Turn 2: pressure 2 allows a kill, but A's step started only a turn ago.
+ const b=p.submit({module:'compute',payload:{label:'B'},priority:'frame-visual'});await sleep(5)
+ assert.equal(p.stats.killed,0)
+ // Turn 3: A's step is two turns old.
+ const c=p.submit({module:'compute',payload:{label:'C'},priority:'frame-visual'});await sleep(10)
+ assert.equal(p.stats.killed,1);assert.equal(await b.promise,'B');assert.equal(await c.promise,'C')
+ // A starts again behind B and C, and finishes.
+ assert.equal(await a.promise,'A');assert.equal(count('A'),2)
+ assert.deepEqual([p.stats.killed,p.stats.restarted,p.stats.stalled],[1,1,0])
+})
+await test('a stalled step as urgent as the waiting work is not killed',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'hold',payload:{label:'A',ms:80}});await sleep(5)
+ const rest=[]
+ for(let i=0;i<4;i++){rest.push(p.submit({module:'compute',payload:{label:`X${i}`}}));await sleep(5)}
+ assert.equal(await a.promise,'A');await Promise.all(rest.map(job=>job.promise))
+ assert.equal(p.stats.killed,0)
+})
+await test('no kills while steps end often enough, however long one step runs',async()=>{
+ const p=pool(2)
+ const long=p.submit({module:'hold',payload:{label:'long',ms:150}});await sleep(5)
+ // Every turn queues two jobs for the one free worker: saturated, with a
+ // queue, but the previous turn's jobs ended (progress).
+ for(let round=0;round<6;round++){
+  const jobs=[0,1].map(i=>p.submit({module:'compute',payload:{label:`R${round}.${i}`}}))
+  await Promise.all(jobs.map(job=>job.promise));await sleep(2)
+ }
+ assert.equal(await long.promise,'long');assert.equal(p.stats.killed,0)
+})
+await test('the less urgent stalled step is killed first, then the older one',async()=>{
+ const p=pool(2)
+ const urgent=p.submit({module:'hold',payload:{label:'U',ms:200},priority:'frame-visual'})
+ await sleep(5)
+ const lazy=p.submit({module:'hold',payload:{label:'L',ms:200},priority:'background'})
+ await sleep(5)
+ // Pressure 2 then 3: one kill allowed. U is older, but L is less urgent than the waiting work.
+ const waiting=[1,2].map(i=>p.submit({module:'compute',payload:{label:`W${i}`},priority:'frame-visual'}))
+ await sleep(5);p.submit({module:'compute',payload:{label:'W3'},priority:'frame-visual'});await sleep(5)
+ assert.equal(p.stats.killed,1);assert.equal(count('L'),1);assert.equal(count('U'),1)
+ await Promise.all(waiting.map(job=>job.promise))
+ assert.equal(await urgent.promise,'U');assert.equal(await lazy.promise,'L')
+ assert.equal(count('L'),2,'L started again');assert.equal(count('U'),1)
+})
+await test('a killed job whose payload was transferred fails instead of starting again',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'hold',payload:{label:'A',ms:300},transfer:[new ArrayBuffer(8)],priority:'background'}),aFails=assert.rejects(a.promise,{name:'StallError'});await sleep(5)
+ for(let i=0;i<2;i++){p.submit({module:'compute',payload:{label:`X${i}`},priority:'frame-visual'});await sleep(5)}
+ await aFails;assert.equal(p.stats.restarted,0)
 })
 console.log(JSON.stringify({passed:tests},null,1))
 process.exit(0)

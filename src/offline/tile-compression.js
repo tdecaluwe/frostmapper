@@ -1,4 +1,4 @@
-import {workerPool} from '../workers/pool.js?v=hot-swap-v1'
+import {workerPool} from '../workers/pool.js?v=scheduler-v1'
 
 const module=new URL('./tile-compression-worker.js?v=hot-swap-v1',import.meta.url).href
 const MIN_SPEED=20,MAX_SPEED=50,MAX_PENDING=4

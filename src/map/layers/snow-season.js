@@ -14,9 +14,9 @@ import {chunksForExtent,displayTileExtent,chunkCell,SNOW_RESOLUTIONS} from '../s
 import {CHUNK_SIZE} from '../snow-season/chunk-grid.js?v=chunk-grid-v1'
 import {applySnowOpacityBands} from '../snow-season/opacity-bands.js?v=snow-incremental-v1'
 import {snowLevels} from '../snow-season/levels.js?v=winter-bytes-v1'
-import {SnowCollection} from '../snow-season/collection.js?v=hot-swap-v1'
+import {SnowCollection} from '../snow-season/collection.js?v=scheduler-v1'
 import {IndexedDBStore} from '../../tiles/stores.js?v=tile-meta-v1'
-import {workerPool} from '../../workers/pool.js?v=hot-swap-v1'
+import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
 
 const SUMMARY_JOB=new URL('../snow-season/summary-job.js?v=hot-swap-v1',import.meta.url).href
 // Snow data before the tile levels; discarded.
@@ -38,7 +38,7 @@ export class SnowSeasonLayer{
   if(globalThis.indexedDB)for(const prefix of OLD_PREFIXES)store(prefix).clear().catch(()=>{})
   this.levels=snowLevels({owner:'snow-season',stores:{years:store('winter-bytes'),summaries:store('summaries',4096),pyramid:store('pyramid',2048)},window:cohort.years,lastEndYear:cohort.lastEndYear,
    computeSummary:(cx,cy,depth,key,winters,{signal}={})=>{
-    const job=workerPool().submit({module:SUMMARY_JOB,payload:{cx,cy,depth,key,winters:winters.map(({year,ranges,packed})=>({year,ranges,packed}))},priority:'interactive',affinity:`snow-summary/${cx}/${cy}`})
+    const job=workerPool().submit({module:SUMMARY_JOB,payload:{cx,cy,depth,key,winters:winters.map(({year,ranges,packed})=>({year,ranges,packed}))},priority:'frame-visual',affinity:`snow-summary/${cx}/${cy}`})
     signal?.addEventListener('abort',()=>job.cancel(),{once:true})
     return job.promise
    }})

@@ -2,8 +2,12 @@
 // runtime.js). Jobs name a handler module, a priority and optionally an
 // affinity key:
 //
-// - Priorities: 'interactive' (what the user is looking at) runs before
-//   'background' (refinement). Within each, a job's optional rank (a number,
+// - Priorities, most urgent first (the loader's scale, sw.js):
+//   'frame' (the next frame cannot be drawn without it), 'frame-visual' (the
+//   next frame is drawn worse without it), 'responsive' (an answer the user
+//   waits for), 'visual-soon' (what will be seen shortly, refinement),
+//   'prefetch' (functionality not in use yet), 'background' (everything
+//   else). Within each, a job's optional rank (a number,
 //   or a function asked whenever the pool picks the next job, so it can follow
 //   the view; lower first) comes before arrival order.
 //   Requests a job makes to the page (ctx.request) get the job's rank, so
@@ -16,6 +20,25 @@
 //   the I/O settles, its continuation is queued like a new job, at the same
 //   priority but bound to that worker (its stack lives there).
 // - A worker runs at most one job's computation at a time.
+// - Steps: a job runs as steps, each the synchronous stretch from its start
+//   (or a resumption) to its next wait or its end. A step started when the
+//   worker reports the module it runs (loading the module is not part of it)
+//   or when the pool resumes the job.
+// - No stalls (kills), without timers. Time is counted in demand turns: a
+//   main-thread task that queues work (a job, a resumption) is one turn.
+//   Progress is a step ending anywhere in the pool. The pool is under
+//   pressure when every worker it may have is running a step and work waits
+//   that a worker could take; pressure is the number of turns since the last
+//   progress or since it was last not under pressure, whichever is later,
+//   else 0. Since the last progress, pressure P allows P-1 kills,
+//   at most the pool size. Only a step that started at least two turns ago
+//   may be killed, first one less urgent than the most urgent waiting work,
+//   then the oldest, then the lowest worker id. The killed worker is
+//   terminated and replaced; its job starts again from its payload (jobs are
+//   functions of their payload), as do the jobs suspended on it, which lose
+//   their stack. A job killed twice fails (StallError); a job whose payload
+//   was transferred cannot start again and fails at once. No new demand, no
+//   turns: a pool nobody asks anything of is never killed.
 // - Hot swap: useVersions() names the newest version of job modules (by path,
 //   hot-swap.js); a job whose module has a newer one offers it to the worker
 //   as a candidate, which the worker takes if its protocol is unchanged
@@ -27,13 +50,16 @@
 //   to it by affinity go to other workers, which may briefly exceed the size
 //   by the draining ones) and, once it has no jobs (none running or
 //   suspended), is retired. Fresh workers load only current modules.
-const PRIORITY={interactive:0,background:1},STEAL_MS=40,MAX_KEYS=1024
+export const PRIORITY={frame:0,'frame-visual':1,responsive:2,'visual-soon':3,prefetch:4,background:5}
+const STEAL_MS=40,MAX_KEYS=1024,KILLS_PER_JOB=2
 
 export class WorkerPool{
  constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=hot-swap-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
-  this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0}
+  this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0,killed:0,restarted:0,stalled:0,steps:0,longSteps:0,longestStep:0}
+  // Demand turns and progress (see above).
+  this.turn=0;this.turnOpen=false;this.lastProgress=0;this.calm=0;this.killsSinceProgress=0
   this.versions=new Map();this.swapped=new Map();this.workerIds=0
  }
  /** The newest URL of modules, by path: Map(pathname → href). */
@@ -51,9 +77,9 @@ export class WorkerPool{
  submit({module,payload,transfer=[],priority='background',rank=0,affinity=null,pinned=false}){
   if(!(priority in PRIORITY))throw Error(`Unknown job priority: ${priority}`)
   const id=++this.sequence
-  const job={id,module,payload,transfer,priority:PRIORITY[priority],rank,affinity,pinned,state:'queued',worker:null}
+  const job={id,module,payload,transfer,priority:PRIORITY[priority],rank,affinity,pinned,state:'queued',worker:null,kills:0}
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject})
-  this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});this.dispatch()
+  this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});this.dispatch();this.relieve()
   return {id,promise:job.promise,cancel:()=>this.cancel(id)}
  }
  cancel(id){
@@ -63,12 +89,61 @@ export class WorkerPool{
   this.finish(job,'cancelled',null,Object.assign(new Error('Job cancelled'),{name:'AbortError'}))
   this.dispatch()
  }
- enqueue(item){item.order=++this.sequence;this.queue.push(item);this.stats.peakQueue=Math.max(this.stats.peakQueue,this.queue.length)}
+ enqueue(item){
+  item.order=++this.sequence;this.queue.push(item);this.stats.peakQueue=Math.max(this.stats.peakQueue,this.queue.length)
+  // One turn per main-thread task that queues work.
+  if(!this.turnOpen){this.turn++;this.turnOpen=true;queueMicrotask(()=>{this.turnOpen=false})}
+ }
+ // A step ended somewhere: progress.
+ progress(worker){
+  // Step lengths, for the readout only: no decision uses time.
+  if(worker.step){const ms=performance.now()-worker.step.at;this.stats.steps++;if(ms>50)this.stats.longSteps++;this.stats.longestStep=Math.max(this.stats.longestStep,Math.round(ms))}
+  worker.step=null;this.lastProgress=this.turn;this.killsSinceProgress=0}
+ // Under pressure, kills stalled steps (see above).
+ relieve(){
+  const taking=this.workers.filter(worker=>!this.draining(worker))
+  // Not under pressure: remembered, pressure counts from here.
+  if(taking.length<this.size||!taking.every(worker=>worker.active)||!this.queue.length){this.calm=this.turn;return}
+  // Would killing `worker` let waiting work run? Work any worker may take, or work tied to it.
+  const free=this.queue.some(item=>item.type==='run'&&!(item.job.pinned&&this.keys.get(item.job.affinity)?.active))
+  const useful=worker=>free||this.queue.some(item=>item.type==='resume'?item.worker===worker:this.keys.get(item.job.affinity)===worker)
+  const pressure=this.turn-Math.max(this.lastProgress,this.calm)
+  const allowed=Math.min(pressure-1,this.size)-this.killsSinceProgress
+  if(allowed<=0)return
+  const urgent=Math.min(...this.queue.map(item=>item.job.priority))
+  // Only a step less urgent than the waiting work: killing one as urgent
+  // trades a long step for another and loses its work.
+  const candidates=taking.filter(worker=>worker.step&&worker.step.turn<=this.turn-2&&worker.step.job.priority>urgent&&useful(worker))
+   .sort((a,b)=>b.step.job.priority-a.step.job.priority||a.jobs.size-b.jobs.size||a.step.turn-b.step.turn||a.id-b.id)
+  for(const worker of candidates.slice(0,allowed))this.kill(worker)
+  if(candidates.length)this.dispatch()
+ }
+ // Whether a kill counts against the job (KILLS_PER_JOB): not while kills only
+ // preempt (see relieve).
+ charges(job){return false}
+ kill(worker){
+  this.killsSinceProgress++;this.stats.killed++
+  const stalled=worker.step.job
+  this.workers=this.workers.filter(other=>other!==worker)
+  this.queue=this.queue.filter(item=>!(item.type==='resume'&&item.worker===worker))
+  try{worker.instance.terminate()}catch{}
+  console.warn(`Worker pool: killed worker ${worker.id}, stalled on ${stalled.module} for ${this.turn-worker.step.turn} turns`)
+  for(const job of [...worker.jobs.values()]){
+   worker.jobs.delete(job.id)
+   const loaded=job.using&&worker.modules.get(job.using);if(loaded)loaded.running--
+   job.using=null;job.worker=null
+   if(job===stalled&&this.charges(job)&&++job.kills>=KILLS_PER_JOB){this.stats.stalled++;this.finish(job,'failed',null,Object.assign(new Error(`Job stalled its worker ${job.kills} times: ${job.module}`),{name:'StallError'}));continue}
+   if(job.transfer.length){this.finish(job,'failed',null,Object.assign(new Error(`Job killed and cannot start again (transferred payload): ${job.module}`),{name:'StallError'}));continue}
+   // From its payload, behind the work already waiting.
+   job.state='queued';this.stats.restarted++
+   this.enqueue({type:'run',job,since:performance.now()})
+  }
+ }
  finish(job,state,result,error){
   if(!this.jobs.has(job.id))return
   this.jobs.delete(job.id);job.state=state
   if(job.worker){
-   job.worker.jobs.delete(job.id);if(job.worker.active===job)job.worker.active=null
+   job.worker.jobs.delete(job.id);if(job.worker.active===job)job.worker.active=null;if(job.worker.step?.job===job)job.worker.step=null
    const loaded=job.using&&job.worker.modules.get(job.using);if(loaded){loaded.running--;loaded.lastUsed=Date.now()}
   }
   if(state==='done'){this.stats.completed++;job.resolve(result)}
@@ -120,11 +195,11 @@ export class WorkerPool{
     if(worker.active||!this.queue.length)continue
     const item=this.pick(worker,now);if(!item)continue
     this.queue.splice(this.queue.indexOf(item),1);progressed=true
-    if(item.type==='resume'){worker.active=item.job;item.job.state='running';this.stats.resumed++;worker.instance.postMessage({type:'resume',id:item.job.id});continue}
+    if(item.type==='resume'){worker.active=item.job;item.job.state='running';worker.step={job:item.job,turn:this.turn,at:performance.now()};this.stats.resumed++;worker.instance.postMessage({type:'resume',id:item.job.id});continue}
     const job=item.job,owner=this.bound(job.affinity)
     if(owner&&owner!==worker)this.stats.stolen++
     this.bind(job.affinity,worker)
-    job.worker=worker;job.state='running';worker.active=job;worker.jobs.set(job.id,job);this.stats.started++
+    job.worker=worker;job.state='running';worker.active=job;worker.step=null;worker.jobs.set(job.id,job);this.stats.started++
     // A candidate a worker has already taken is sent as the module itself: fresh workers never load the replaced one.
     const candidate=this.candidateFor(job.module),module=candidate&&this.swapped.get(job.module)===candidate?candidate:job.module
     worker.instance.postMessage({type:'run',id:job.id,module,candidate:module===candidate?null:candidate,payload:job.payload},job.transfer)
@@ -140,7 +215,7 @@ export class WorkerPool{
   if(this.queue.some(item=>item.type==='run'&&!item.job.pinned))this.timer=setTimeout(()=>this.dispatch(),STEAL_MS)
  }
  spawn(){
-  const worker={id:++this.workerIds,instance:this.createWorker(),active:null,jobs:new Map(),modules:new Map()}
+  const worker={id:++this.workerIds,instance:this.createWorker(),active:null,step:null,jobs:new Map(),modules:new Map()}
   worker.instance.addEventListener('message',event=>this.receive(worker,event.data))
   worker.instance.addEventListener('error',event=>this.fail(worker,event.message||'Pool worker failed'))
   this.workers.push(worker)
@@ -160,16 +235,17 @@ export class WorkerPool{
    if(this.swapped.get(message.module)!==message.candidate){this.swapped.set(message.module,message.candidate);console.info(`Hot swap: ${message.module} → ${message.candidate}`)}
    this.retireIdle();return
   }
-  if(message.type==='using'){this.using(worker,job,message.url);return}
+  if(message.type==='using'){this.using(worker,job,message.url);if(job&&worker.active===job)worker.step={job,turn:this.turn,at:performance.now()};return}
   if(message.type==='notify'){try{this.providers[message.topic]?.(message.data)}catch(error){console.error(`Pool notification ${message.topic} failed:`,error)}return}
-  if(!job){if(worker.active?.id===message.id)worker.active=null;this.dispatch();return}
+  if(!job){if(worker.active?.id===message.id){worker.active=null;this.progress(worker)}this.dispatch();return}
   if(message.type==='priority'){if(message.priority in PRIORITY)job.priority=PRIORITY[message.priority];return}
-  if(message.type==='suspend'){job.state='suspended';if(worker.active===job)worker.active=null;this.stats.suspended++}
+  if(message.type==='suspend'){job.state='suspended';if(worker.active===job)worker.active=null;this.progress(worker);this.stats.suspended++}
   else if(message.type==='resumable'){job.state='resumable';this.enqueue({type:'resume',job,worker,since:performance.now()})}
-  else if(message.type==='done')this.finish(job,'done',message.result)
-  else if(message.type==='error')this.finish(job,message.cancelled?'cancelled':'failed',null,Object.assign(new Error(message.error),{name:message.cancelled?'AbortError':'Error'}))
+  else if(message.type==='done'){this.progress(worker);this.finish(job,'done',message.result)}
+  else if(message.type==='error')this.progress(worker),this.finish(job,message.cancelled?'cancelled':'failed',null,Object.assign(new Error(message.error),{name:message.cancelled?'AbortError':'Error'}))
   this.retireIdle()
   this.dispatch()
+  this.relieve()
  }
  // Holding a replaced module: takes no new jobs, retired once idle.
  draining(worker){return this.swapped.size>0&&[...worker.modules.keys()].some(url=>this.swapped.has(url))}

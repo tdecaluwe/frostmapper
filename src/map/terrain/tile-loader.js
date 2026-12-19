@@ -1,5 +1,5 @@
 import TileState from 'ol/TileState.js'
-import {workerPool} from '../../workers/pool.js?v=hot-swap-v1'
+import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
 import {elevationTiles} from './elevation-level.js?v=tile-meta-v1'
 import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
@@ -22,7 +22,7 @@ export class TerrainTiles {
   const [z,x,y]=tile.getTileCoord()
   // Ordered by how soon the tile is needed: a reprojected layer's source
   // tiles know it from the tiles holding them (reprojection/tile-demand.js).
-  const job=pool.submit({module:this.job,payload:{...this.payload,z,x,y,owner:this.owner},priority:'interactive',rank:()=>tile.demand?.()??0,affinity:this.affinity(z,x,y)})
+  const job=pool.submit({module:this.job,payload:{...this.payload,z,x,y,owner:this.owner},priority:'frame-visual',rank:()=>tile.demand?.()??0,affinity:this.affinity(z,x,y)})
   const released=()=>{if(tile.getState()===TileState.EMPTY)job.cancel()}
   tile.addEventListener('change',released)
   job.promise.then(blob=>{

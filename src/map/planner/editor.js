@@ -21,7 +21,7 @@ import {directLeg, groundDistance} from './routing.js?v=route-speed-v1'
 import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-speed-v1'
 import {RouteList} from './route-list.js?v=route-speed-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
-import {workerPool} from '../../workers/pool.js?v=hot-swap-v1'
+import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=tile-meta-v1'
 import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=tile-meta-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
@@ -271,7 +271,7 @@ export class RoutePlanner {
   entry.timer = setTimeout(() => {
    routingStorage()
    const job = entry.job = workerPool().submit({
-    module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions()}, priority: interactive ? 'interactive' : 'background', affinity: 'route',
+    module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions()}, priority: interactive ? 'responsive' : 'visual-soon', affinity: 'route',
    })
    job.promise.then(({paths, heights, failed}) => {
     if (this.jobs.get(route.id) !== entry) return
