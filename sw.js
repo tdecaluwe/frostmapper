@@ -8,12 +8,16 @@
 // not store tiles.
 //
 // Versioned files (a ?v= query, pinned CDN URLs) never change: cache first.
-// Everything else (index, data, unversioned modules): network first with a
-// short timeout, so a weak connection falls back to the cached copy quickly.
+// Everything else (index, data, unversioned modules): the cached copy at
+// once, refreshed from the network in the background for the next start
+// (stale-while-revalidate); the network only for files not cached yet. Waiting
+// for the network first held a start on a weak connection for a timeout per
+// file, one after another along the import chain (16 s on a stalled one).
+// A deploy reaches a device one start late: that start's stale index loads
+// the matching versioned files, and the refreshed copies serve the next one.
 // Only the latest version of each same-origin file is kept.
 const CACHE='frostmapper-app-v1'
 const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
-const NETWORK_TIMEOUT=4000
 const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','tiles.mapterhorn.com','tiles.arcgis.com'])
 const scope=new URL(self.registration.scope)
 
@@ -35,8 +39,8 @@ self.addEventListener('fetch',event=>{
  if(TILE_HOSTS.has(url.host)||url.host.endsWith('.geo.admin.ch')){event.respondWith(tile(request));return}
  if(!cacheable(url))return
  // All navigations within the app share one cached index page.
- if(request.mode==='navigate'){event.respondWith(networkFirst(request,scope.href));return}
- event.respondWith(immutable(url)?cacheFirst(request):networkFirst(request,request))
+ if(request.mode==='navigate'){event.respondWith(staleWhileRevalidate(event,request,scope.href));return}
+ event.respondWith(immutable(url)?cacheFirst(request):staleWhileRevalidate(event,request,request))
 })
 
 // The page reports the files it loaded before this worker controlled it.
@@ -84,14 +88,10 @@ async function tile(request){
  return fetch(request)
 }
 
-async function networkFirst(request,key){
+// The cached copy if there is one, while the network refreshes it (the
+// worker is kept alive for that); else the network.
+async function staleWhileRevalidate(event,request,key){
  const network=fetch(request).then(async response=>{if(response.ok)await store(key,response.clone());return response})
- network.catch(()=>{})
- const timeout=new Promise((_,reject)=>setTimeout(()=>reject(new Error('timeout')),NETWORK_TIMEOUT))
- try{return await Promise.race([network,timeout])}
- catch{
-  const hit=await cached(key)
-  if(hit)return hit
-  return network
- }
+ event.waitUntil(network.catch(()=>{}))
+ return (await cached(key))??network
 }
