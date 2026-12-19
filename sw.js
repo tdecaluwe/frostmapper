@@ -2,6 +2,16 @@
 // pinned library modules from esm.sh and the OpenLayers stylesheet, so the app
 // starts without a network. Live data is not handled here.
 //
+// The files are kept in IndexedDB ('frostmapper-app'), not Cache Storage. On
+// an iPhone, Cache Storage stopped answering at all (with ~1 GB of offline
+// tiles in it): lookups never returned, so Safari loaded the page from the
+// network only after its 70 s limit, and saving a response never finished,
+// which kept every update of this worker waiting (a waiting worker activates
+// only once the active one has no unfinished work). Nothing here waits for
+// Cache Storage: the files of earlier versions there are only looked up within
+// LOOKUP_LIMIT until this worker has its own, and are deleted in the
+// background. Work kept alive with waitUntil is capped at KEEP_ALIVE_MS.
+//
 // Map tiles: requests to the tile hosts below are answered from the offline
 // tiles in IndexedDB ('frostmapper-offline', filled by explicit downloads from
 // the storage overview, src/offline/tile-store.js) and otherwise go to the
@@ -23,7 +33,7 @@
 // Of each same-origin file the latest two versions are kept: a page still
 // running the previous version (pool jobs are swapped in it, not the page,
 // src/workers/hot-swap.js) can load its files while the next one is stored.
-const CACHE='frostmapper-app-v1'
+const CACHE='frostmapper-app-v1',APP_DB='frostmapper-app',KEEP_ALIVE_MS=30000
 const CDNS=new Set(['https://esm.sh','https://cdn.jsdelivr.net'])
 const TILE_HOSTS=new Set(['tile.opentopomap.org','backup.opentopomap.org','cache.kartverket.no','data.geopf.fr','wmts.geo.admin.ch','tiles.mapterhorn.com','tiles.arcgis.com'])
 const scope=new URL(self.registration.scope)
@@ -76,10 +86,37 @@ step('script')
 self.addEventListener('install',()=>{timings.install=Date.now();step('install');self.skipWaiting()})
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
  timings.activate={start:Date.now()};step('activate')
- const keys=await caches.keys();timings.activate.keys=Date.now();timings.activate.caches=keys.length
- for(const key of keys)if(key.startsWith('frostmapper-app-')&&key!==CACHE)await caches.delete(key)
  await self.clients.claim();timings.activate.end=Date.now()
 })()))
+
+// Keeps the worker alive for `promise`, but not past KEEP_ALIVE_MS: work that
+// never settles would keep the next version of this worker waiting.
+const keepAlive=(event,promise)=>event.waitUntil(Promise.race([promise.catch(()=>{}),new Promise(resolve=>setTimeout(resolve,KEEP_ALIVE_MS))]))
+
+// The app's files in IndexedDB: {key (URL; the index page under the scope
+// URL), path (same-origin files, to keep the latest versions of each), body,
+// status, headers, stored (time)}.
+let appDatabase=null
+function openApp(){
+ appDatabase??=new Promise((resolve,reject)=>{
+  const request=indexedDB.open(APP_DB,1)
+  request.onupgradeneeded=()=>{const files=request.result.createObjectStore('files',{keyPath:'key'});files.createIndex('path','path')}
+  request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>{db.close();appDatabase=null};resolve(db)}
+  request.onerror=()=>{appDatabase=null;reject(request.error)}
+ })
+ return appDatabase
+}
+const settle=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
+const pathOf=key=>{const url=new URL(key);return own(url)?url.pathname:null}
+const toResponse=file=>file&&new Response(file.body,{status:file.status,headers:file.headers})
+/** A stored file: this URL, or with `anyVersion` the newest stored version of its path. */
+async function storedFile(key,anyVersion=false){
+ const db=await openApp(),files=db.transaction('files').objectStore('files'),exact=await settle(files.get(key))
+ if(exact||!anyVersion)return toResponse(exact)
+ const path=pathOf(key);if(!path)return null
+ const versions=await settle(files.index('path').getAll(path))
+ return toResponse(versions.sort((a,b)=>b.stored-a.stored)[0])
+}
 
 const own=url=>url.origin===scope.origin&&url.pathname.startsWith(scope.pathname)
 const cacheable=url=>(own(url)&&url.pathname!==new URL('sw.js',scope).pathname)||CDNS.has(url.origin)
@@ -104,35 +141,51 @@ self.addEventListener('fetch',event=>{
 self.addEventListener('message',event=>{
  if(event.data?.type==='startup-timings'){event.ports[0]?.postMessage(timings);return}
  if(event.data?.type!=='precache'||!Array.isArray(event.data.urls))return
- event.waitUntil(precache(event.data.urls))
+ keepAlive(event,precache(event.data.urls))
 })
 
 async function precache(urls){
- const cache=await caches.open(CACHE)
+ const db=await openApp();let complete=true
  for(const href of urls){
   let url;try{url=new URL(href)}catch{continue}
   if(!cacheable(url))continue
   const key=url.href===scope.href||url.pathname===scope.pathname?scope.href:url.href
-  if(await cache.match(key))continue
-  try{const response=await fetch(url.href,{credentials:'same-origin'});await store(key,response)}catch{}
+  if(await settle(db.transaction('files').objectStore('files').getKey(key)))continue
+  try{const response=await fetchFile(url.href);if(!response.ok)complete=false;await store(key,response)}catch{complete=false}
  }
+ // Once this worker has all the app's files, the copies of earlier versions in
+ // Cache Storage go, in the background (Cache Storage may not answer).
+ if(complete)caches.delete(CACHE).then(deleted=>deleted&&step('legacy app cache deleted'),()=>{})
 }
+
+// CDN files are fetched with CORS (the stylesheet link asks without), so the body can be kept.
+const fetchFile=(request,url=new URL(typeof request==='string'?request:request.url))=>CDNS.has(url.origin)?fetch(url.href,{mode:'cors',credentials:'omit'}):fetch(request,typeof request==='string'?{credentials:'same-origin'}:undefined)
 
 async function store(key,response){
- if(!response.ok&&response.type!=='opaque')return
- const cache=await caches.open(CACHE),request=typeof key==='string'?new Request(key):key,url=new URL(request.url)
- if(own(url)){
-  // Other versions of the file, oldest first (keys are in storage order): all but the newest go.
-  const others=(await cache.keys(request,{ignoreSearch:true})).filter(old=>old.url!==request.url&&new URL(old.url).pathname===url.pathname)
-  for(const old of others.slice(0,-1))await cache.delete(old)
+ if(!response.ok)return
+ const url=typeof key==='string'?key:key.url,path=pathOf(url),body=await response.arrayBuffer()
+ const db=await openApp(),tx=db.transaction('files','readwrite'),files=tx.objectStore('files'),done=new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error)})
+ if(path){
+  // Other versions of the file: all but the newest go (the newest stays for a page still running it).
+  const others=(await settle(files.index('path').getAll(path))).filter(file=>file.key!==url).sort((a,b)=>b.stored-a.stored)
+  for(const old of others.slice(1))files.delete(old.key)
  }
- await cache.put(request,response)
+ files.put({key:url,path,body,status:response.status,headers:[...response.headers],stored:Date.now()})
+ await done
 }
 
-async function cached(key,log=false){
- const cache=await caches.open(CACHE)
- if(log)step('cache opened')
- return await cache.match(key)??await cache.match(key,{ignoreSearch:true})
+// A file of an earlier version in Cache Storage, within LOOKUP_LIMIT (lookup()).
+const legacyFile=(key,anyVersion)=>lookup('legacy',async()=>{const cache=await caches.open(CACHE);return await cache.match(key)??(anyVersion?await cache.match(key,{ignoreSearch:true}):undefined)??null})
+
+// A stored file, else one of an earlier version, else the network (`network()`).
+// While Cache Storage is slow: whichever comes first of it and a good network response.
+async function answer(key,network,{anyVersion=false,log=null}={}){
+ const hit=await storedFile(key,anyVersion).catch(()=>null)
+ log?.(hit?'stored':'not stored')
+ if(hit)return hit
+ const found=legacyFile(key,anyVersion),first=await inTime(found)
+ if(first&&first!==SLOW)return first
+ return first===SLOW?firstOf(found,network()):network()
 }
 
 // Cache Storage on an iPhone with ~2 GB stored was seen not to answer a
@@ -141,7 +194,7 @@ async function cached(key,log=false){
 // copy or a good network response. After one slow lookup the next requests
 // of the same kind (app files, offline tiles) do not wait for the cache at
 // all, until a lookup of that kind answers again.
-const LOOKUP_LIMIT=3000,SLOW=Symbol('slow'),stalled={app:false,tiles:false}
+const LOOKUP_LIMIT=3000,SLOW=Symbol('slow'),stalled={legacy:false,tiles:false}
 function lookup(kind,find){
  const found=find()
  found.then(()=>{if(stalled[kind]){stalled[kind]=false;step(`${kind} cache answered`)}},()=>{})
@@ -159,13 +212,10 @@ async function inTime(found){
 const firstOf=(found,network)=>Promise.any([found.then(hit=>hit??Promise.reject()),network.then(response=>response.ok||response.type==='opaque'?response:Promise.reject())]).catch(()=>network)
 
 async function cacheFirst(event,request){
- const found=lookup('app',async()=>(await caches.open(CACHE)).match(request)),first=await inTime(found)
- if(first&&first!==SLOW)return first
- const network=fetch(request)
- event.waitUntil(network.then(response=>store(request,response.clone())).catch(()=>{}))
- if(first===SLOW)return firstOf(found,network)
- try{return await network}
- catch(error){const older=await inTime(lookup('app',()=>cached(request)));if(older&&older!==SLOW)return older;throw error}
+ return answer(request.url,async()=>{
+  try{const response=await fetchFile(request);keepAlive(event,store(request.url,response.clone()));return response}
+  catch(error){const older=await storedFile(request.url,true).catch(()=>null);if(older)return older;throw error}
+ })
 }
 
 // The offline tile database (as src/offline/tile-store.js creates it).
@@ -206,22 +256,20 @@ async function tile(request){
 // worker is kept alive for that). Storing is not waited for: the response
 // must not depend on Cache Storage answering.
 function refresh(event,request,key){
- const network=fetch(request)
- event.waitUntil(network.then(response=>response.ok?store(key,response.clone()):null).catch(()=>{}))
+ const network=fetchFile(request)
+ keepAlive(event,network.then(response=>response.ok?store(key,response.clone()):null))
  return network
 }
 
 // The cached copy if there is one, while the network refreshes it; else the network.
 async function staleWhileRevalidate(event,request,key){
- const network=refresh(event,request,key),found=lookup('app',()=>cached(key)),first=await inTime(found)
- return first===SLOW?firstOf(found,network):first??network
+ const network=refresh(event,request,key)
+ return answer(typeof key==='string'?key:key.url,()=>network,{anyVersion:true})
 }
 
 // The app's page, as staleWhileRevalidate, with its steps logged.
 async function navigate(event,request,timing){
- const network=refresh(event,request,scope.href),found=lookup('app',()=>cached(scope.href,true))
- found.then(hit=>{timing.cached=Date.now();timing.hit=!!hit;step(hit?'cache hit':'cache miss')},()=>step('cache failed'))
+ const network=refresh(event,request,scope.href)
  network.then(response=>step(`network ${response.status}`),()=>step('network failed'))
- const first=await inTime(found)
- return first===SLOW?firstOf(found,network):first??network
+ return answer(scope.href,()=>network,{anyVersion:true,log:found=>{timing.cached=Date.now();timing.hit=found==='stored';step(found)}})
 }
