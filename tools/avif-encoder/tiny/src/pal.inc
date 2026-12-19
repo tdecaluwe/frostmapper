@@ -210,8 +210,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   write_uniform(k, m, rows[0][x]);
   cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
   if (!k->rc && E.lossless && n >= E.settings->llpa && E.settings->llpa) {
-    // Large lossless single-plane maps (alpha) are mostly one symbol: the coder's
-    // CDFs adapt within the block, so estimate with adapting copies.
+    // Large lossless maps are often mostly one symbol, and the coder's CDFs adapt
+    // within the block: estimate with adapting copies in the coder's diagonal order.
     cdf_t local[5][9];
     memcpy(local, cdf, sizeof local);
     int sum = 0;

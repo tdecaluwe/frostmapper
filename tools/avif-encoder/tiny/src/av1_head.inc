@@ -94,16 +94,12 @@ typedef struct {
   size_t n, cap;
   uint32_t low, rng;
   int cnt;
-#ifdef TINY_WIDE_LOSSLESS
-  bool bounded;
-#endif
+  bool bounded;   // output past cap is dropped (trial and scratch writes)
 } rc_t;
 static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->rng = 0x8000; r->cnt = -9; }
 static void rc_out(rc_t *r, unsigned v) {
   if (r->n == r->cap) {
-#ifdef TINY_WIDE_LOSSLESS
     if (r->bounded) return;
-#endif
     r->cap = r->cap ? r->cap * 2 : 4096;
     r->pre = (uint16_t *)realloc(r->pre, r->cap * 2);
   }

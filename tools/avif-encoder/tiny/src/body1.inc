@@ -55,7 +55,7 @@ typedef struct {
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
-  uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI], mi_uvmode[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
+  uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
 #ifdef TINY_WIDE_LOSSLESS

@@ -877,14 +877,6 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
   return mode_bits_cached(x, y, n, t, -1);
 }
 
-static void set_uvmi(int x, int y, int n, int uvmode) {
-  for (int r = 0; r < n >> 2; r++) memset(&E.mi_uvmode[(y >> 2) + r][x >> 2], uvmode, n >> 2);
-}
-// Intra edge filter type (spec get_filter_type): a SMOOTH* mode above or left in this plane's mode map.
-static int edge_filter_type(const uint8_t (*modes)[MI], int x, int y) {
-  const int x4 = x >> 2, y4 = y >> 2;
-  return (y4 && is_smooth_mode(modes[y4 - 1][x4])) || (x4 && is_smooth_mode(modes[y4][x4 - 1]));
-}
 static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = txw; }
 }
