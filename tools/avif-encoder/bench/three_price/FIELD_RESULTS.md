@@ -272,6 +272,27 @@ remaining losses:
     misordered pair of options isn't corrected within one tile. It is corrected only through the pooled
     σ, which moves every option's rate weight together.
 
+## 5b. Better offline fits that did not transfer
+
+Two calibrations improved the offline decision regret but made the encoder worse. Both were measured on
+the full instruction-count benchmark against the installed tables (mean −0.17 %, 99 cells > 1 %).
+
+| tables | offline held-out regret | encoder mean | cells > 1 % |
+|---|---|---|---|
+| decision-regret refinement (`TP_REGRET=1e-3`) | tile level, mean over prices and qualities ≈ 1.0 % → 0.65 % | −0.05 % | 135 |
+| superblock-fitted option changes (`TP_SB_DATA`, regenerated for the current options, Kodak included) | superblock level, e.g. q45 at the fastest price 8.7 % → 2.7 % | +0.04 % | 128 |
+
+- **Decision-regret refinement.** After the ridge fit, the per-option rate coefficients are moved to
+  minimise a smoothed (softmin) realised cost over the per-tile oracle. This is done at six prices,
+  with a penalty on the distance from the ridge solution.
+- **Why neither carried over.** The offline check scores one decision per tile or per superblock at a
+  fixed price. The encoder decides per block at every depth. Those decisions are coupled to their parent
+  and priced by a controller that re-solves μ for the budget. A fit that sharpens rankings on averaged
+  features extrapolates worse on single blocks.
+- **What closing criterion 1 would need.** An offline evaluator that replays the encoder's own block
+  decisions (per-block features from `TINY_TP_SB_STATS`-style dumps at every depth, the controller and
+  the coupling), so that calibration targets what the encoder actually does. This isn't built.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

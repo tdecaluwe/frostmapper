@@ -119,6 +119,50 @@ def fit(F, R, W):
     if o == 0: m['dr'].append(np.zeros(len(FEATURES))); m['dw'].append(np.zeros(len(FEATURES))); continue
     m['dr'].append(relative(F, R[:, j] / r_ref - 1, REL_RIDGE))
     m['dw'].append(relative(F, W[:, j] / w_ref - 1, REL_RIDGE))
+  return refine(m, F, R, W) if REGRET > 0 else m
+
+REGRET = float(os.environ.get("TP_REGRET", "0"))            # strength of the decision-regret refinement (0: off)
+REGRET_PRICES = np.array([3, 1, 0.3, 0.1, 0.03, 0.01])
+
+def refine(m, F, R, W, tau=0.003, iters=300):
+  """Decision-regret refinement of the option rate changes. The ridge fit minimises each option's own
+  prediction error, but a block only needs the options ranked right at its price: a 1 % error that
+  swaps two neighbouring options costs more than a 5 % error shared by all. With softmin choices over
+  the model's Lagrangian at prices spanning fast to slow, minimise the expected realised R_eq + price W
+  over each tile's oracle, plus REGRET-weighted distance from the ridge coefficients (in units of each
+  feature's spread). Only dr moves; the fitted work changes and reference rate stay as they are."""
+  from scipy.optimize import minimize
+  P = F / F[:, :1]                                     # per-pixel features, n x k
+  r = np.maximum(F @ m['r0'], 1); w = np.maximum(F @ m['w0'], 1)
+  O = len(col); n, kf = P.shape
+  D0 = np.array(m['dr']); DW = np.array(m['dw'])
+  sd = P.std(0); sd[0] = 1; sd[sd == 0] = 1
+  scale = np.median(R[:, col[0]] / W[:, col[0]])
+  Rc, Wc = R[:, col], W[:, col]
+  dwp = P @ DW.T                                       # n x O modelled relative work changes
+  def loss(x):
+    D = D0.copy(); D[1:] = x.reshape(O - 1, kf) / sd
+    drp = P @ D.T                                      # n x O
+    total = 0.0; grad = np.zeros_like(D)
+    for mu in scale * REGRET_PRICES:
+      C = Rc + mu * Wc
+      oracle = C.min(1, keepdims=True)
+      Cn = C / oracle
+      model = (r[:, None] * drp + mu * w[:, None] * dwp) / oracle
+      s = -model / tau; s -= s.max(1, keepdims=True)
+      pi = np.exp(s); pi /= pi.sum(1, keepdims=True)
+      E = (pi * Cn).sum(1)
+      total += (E - 1).sum()
+      g = -pi * (Cn - E[:, None]) / tau                # dE/dmodel
+      grad += (g * (r[:, None] / oracle)).T @ P        # O x k
+    X = (D[1:] - D0[1:]) * sd
+    total = total / n + REGRET * (X ** 2).sum()
+    gx = grad[1:] / n / sd + 2 * REGRET * X            # chain rule through D = x / sd
+    return total, gx.ravel()
+  x0 = (D0[1:] * sd).ravel()
+  res = minimize(loss, x0, jac=True, method='L-BFGS-B', options={'maxiter': iters})
+  D = D0.copy(); D[1:] = res.x.reshape(O - 1, kf) / sd
+  m['dr'] = list(D)
   return m
 
 def choose(m, f, price):
