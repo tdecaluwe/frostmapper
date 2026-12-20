@@ -47,7 +47,7 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 
 // ---- Content features of an 8x8 unit (all additive, so a block's features are sums) ----
 //   area      pixels (64 per unit): the intercept per pixel
-//   grad_y    sum |dx| + |dy| of luma
+//   grad_y    sum |dx| + |dy| of luma (gradient terms are sampled on even rows and columns, x 4)
 //   grad_c    the same for both chroma planes
 //   edges     luma steps >= 48 (line art, labels)
 //   flat      pixels equal to their left and upper neighbour in all planes (palette / flat areas)
@@ -262,24 +262,31 @@ struct Features {
       uint32_t seen[16];
       int count[16] = {};
       int k = 0, last = 0;
-      for (int y = uy * unit; y < uy * unit + unit; ++y) for (int x = ux * unit; x < ux * unit + unit; ++x) {
-        const int yy = src[0][y][x];
-        const int dx = x + 1 < W ? src[0][y][x + 1] - yy : 0, dy = y + 1 < H ? src[0][y + 1][x] - yy : 0;
-        const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-        v[grad_y] += ax + ay;
-        v[edges] += (ax >= 48) + (ay >= 48);
-        for (int p = 1; p < 3; ++p) {
-          const int c = src[p][y][x];
-          const int cx = x + 1 < W ? src[p][y][x + 1] - c : 0, cy = y + 1 < H ? src[p][y + 1][x] - c : 0;
-          v[grad_c] += (cx < 0 ? -cx : cx) + (cy < 0 ? -cy : cy);
+      // Gradients, edges and flat pixels on the even rows and columns (a quarter of the pixels, scaled by 4
+      // back to per-pixel sums): content statistics, not coding decisions, so subsampling loses nothing the
+      // model can use. The neighbour index is clamped at the tile's right and bottom edges (difference 0).
+      int32_t gy = 0, gc = 0, ed = 0, fl = 0;
+      for (int y = uy * unit; y < uy * unit + unit; y += 2) {
+        const int yn = y + 1 < H ? y + 1 : y, yp = y ? y - 1 : y;
+        for (int x = ux * unit; x < ux * unit + unit; x += 2) {
+          const int xn = x + 1 < W ? x + 1 : x, xp = x ? x - 1 : x;
+          const int l = src[0][y][x], dx = src[0][y][xn] - l, dy = src[0][yn][x] - l;
+          const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+          gy += ax + ay;
+          ed += (ax >= 48) + (ay >= 48);
+          const int u = src[1][y][x], v = src[2][y][x];
+          const int ux1 = src[1][y][xn] - u, uy1 = src[1][yn][x] - u, vx1 = src[2][y][xn] - v, vy1 = src[2][yn][x] - v;
+          gc += (ux1 < 0 ? -ux1 : ux1) + (uy1 < 0 ? -uy1 : uy1) + (vx1 < 0 ? -vx1 : vx1) + (vy1 < 0 ? -vy1 : vy1);
+          fl += (x != 0) & (y != 0) & (src[0][y][xp] == l) & (src[0][yp][x] == l) & (src[1][y][xp] == u) &
+                (src[1][yp][x] == u) & (src[2][y][xp] == v) & (src[2][yp][x] == v);
         }
-        if (x && y && src[0][y][x - 1] == yy && src[0][y - 1][x] == yy && src[1][y][x - 1] == src[1][y][x] &&
-            src[1][y - 1][x] == src[1][y][x] && src[2][y][x - 1] == src[2][y][x] && src[2][y - 1][x] == src[2][y][x])
-          ++v[flat];
-        // Colours in raster order until the 17th distinct one: a unit that many colours fits no small
-        // palette, so its later pixels are not looked up (bounded work for photographic units).
-        if (k <= 16) {
-          const uint32_t c = uint32_t(yy) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
+      }
+      v[grad_y] = 4 * gy; v[grad_c] = 4 * gc; v[edges] = 4 * ed; v[flat] = 4 * fl;
+      // Colours in raster order until the 17th distinct one: a unit that many colours fits no small
+      // palette, so its later pixels are not looked up (bounded work for photographic units).
+      for (int y = uy * unit; y < uy * unit + unit && k <= 16; ++y)
+        for (int x = ux * unit; x < ux * unit + unit && k <= 16; ++x) {
+          const uint32_t c = uint32_t(src[0][y][x]) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
           if (!k || seen[last] != c) {
             int i = 0;
             while (i < k && seen[i] != c) ++i;
@@ -291,7 +298,6 @@ struct Features {
           }
           ++count[last];
         }
-      }
       if (k > 16) k = 16;
       v[colours] = 4 * k;
       v[context] = context_per_unit;
