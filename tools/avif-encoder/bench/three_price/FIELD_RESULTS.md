@@ -1028,6 +1028,14 @@ remaining Kodak gap is the ranking regret of a 9-feature linear model with 12 ph
 images. Measuring the ranking at runtime would mean trying the options, and §5k, §5s and §5t show that
 costs more than it returns.
 
+**Nonparametric correction, offline.** The tile-level option errors are not predictable from content even
+without a parametric form. For each held-out tile, the mean per-option residual of its k nearest training
+tiles (standardised log per-pixel features) was added to every option's modelled change, at a runtime
+cost of one lookup per tile (`model_analysis/knn_regret.py`). Mean held-out regret over five prices and
+seven qualities: k = 0 (the shipped model) 1.284 %, k = 3 1.357 %, 5 1.379 %, 10 1.291 %, 20 1.259 %,
+40 1.300 %. Neighbours in feature space do not share option errors, so no content model of this kind can
+remove them. Not taken to the encoder.
+
 ### 5v. The fast end: TP's floor against the baseline's s1, and the minimal search as an option (not kept)
 
 **Effort at matched mean effort.** The same speed label is not the same effort: TP at s1 spends 114.9 M
