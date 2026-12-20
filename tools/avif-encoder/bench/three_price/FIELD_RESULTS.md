@@ -523,6 +523,35 @@ against 1,665 leaf evaluations: at s1 the baseline stops 16x16 -> 8x8 split tria
   cells > 1 % (ign-slopes 5 -> 3, s1 CV 0.53 -> 0.51; kartverket 6 -> 8, Kodak +0.11 -> +0.26 %). Not
   kept; worth retrying after refitting the work weights on encodes that include it.
 
+## 5j. Work weights fitted on instruction counts
+
+The CfL experiment showed the work counters overstating a saving 1.5-2x. Measured directly (callgrind
+instruction counts and counters for the 16 live options, 52 calibration tiles, none held out, q40/60/80;
+`results/wkir_raw.jsonl.gz`), the CPU-time weights were biased by configuration and by layer:
+
+- full searches (options 102, 126, 127, 130) over-counted about 10 % against the cheap reference, the
+  c0 ladder under-counted 4-6 %;
+- instructions per work unit from 113 (ign-slopes) to 140 (bas), so equal work budgets were unequal
+  effort.
+
+`TP_FIT_TARGET=ir fit_work.py` refits the weights on instruction counts. On tiles outside the fit:
+error per encode 9.6 % -> 2.8 % rms (p95 17.3 % -> 5.4 %), worst/best configuration bias 1.175 ->
+1.031x. Tables refitted; budgets converted to the new units (the previous speed axis). Held out against
+1b314b1:
+
+| | 799f932 | IR weights |
+|---|---|---|
+| mean over all cells | -0.33 % | **-0.37 %** |
+| cells > 1 % / > 2 % / > 3 % | 73 | **71** / 18 / 4 |
+| tiles no worse | 75.9 % | 76.2 % |
+| s0.81 / s0.9 / s1 | +0.05 / -0.11 / -0.64 | +0.02 / -0.19 / **-0.87** |
+
+Best layers: otm 2 -> 0 cells, ch-relief 10 -> 7, bas 11 -> 8; kv-grey 12 -> 14. Effort at s0.5 is
+4 % lower in instructions (285 against 297 ms-IR) for the same budget, since the units changed; s1 CV
+0.54. The weights now follow instruction counts rather than CPU time: still deterministic and
+machine-independent, and the yardstick of this benchmark; the wall-clock column (section 1) predates
+them.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
