@@ -23,8 +23,8 @@ const dayNumber=date=>Date.parse(`${date}T00:00:00Z`)/DAY
 /** One chunk-winter: {endpoints: start0, end0, ... per chunk cell, quality:
  * known depths per chunk cell}; cells outside the model stay zero.
  * download(url) → ArrayBuffer of an archive response. `pause` (a pool
- * job's ctx.yield) ends a step between chunks of the work. */
-const DAYS_PER_STEP=8,ROWS_PER_STEP=256
+ * job's ctx.yield) ends a step between the archive windows and before the
+ * estimate. */
 export async function collectWinter(cx,cy,year,{download,pause=async()=>{}}){
  const block=snowFetchBlock(cx,cy),startDate=`${year-1}-09-01`,endDate=`${year}-08-31`,start=dayNumber(startDate)
  const windows=fourMonthWindows(startDate,endDate),days=dayNumber(endDate)-start+1
@@ -33,7 +33,6 @@ export async function collectWinter(cx,cy,year,{download,pause=async()=>{}}){
   await pause()
   const array=parseArchiveArray(buffer,{days:window.days,width:block.width,height:block.height},theme==='sd'?'snow_depth':'snow_water_equivalent')
   for(let t=0;t<window.days;t++){
-   if(t&&t%DAYS_PER_STEP===0)await pause()
    const day=window.offset+t
    // Archive rows run south to north; cells here are north first.
    for(let south=0;south<block.height;south++)for(let col=0;col<block.width;col++){
@@ -48,11 +47,7 @@ export async function collectWinter(cx,cy,year,{download,pause=async()=>{}}){
  // As the archive source: snow water equivalent for cells with 1-8 unknown
  // days, fetched in runs of consecutive dates within a calendar year.
  const dates=new Set()
- await pause()
- for(let row=0;row<block.cells;row++){
-  if(row&&row%ROWS_PER_STEP===0)await pause()
-  if(history.unknown[row]>0&&history.unknown[row]<=8)for(let d=0;d<days;d++)if(history.get(row,d)===7)dates.add(d)
- }
+ for(let row=0;row<block.cells;row++)if(history.unknown[row]>0&&history.unknown[row]<=8)for(let d=0;d<days;d++)if(history.get(row,d)===7)dates.add(d)
  const groups=[]
  for(const offset of [...dates].sort((a,b)=>a-b)){
   const first=start+offset,calendarYear=new Date(first*DAY).getUTCFullYear(),last=groups.at(-1)
@@ -61,8 +56,8 @@ export async function collectWinter(cx,cy,year,{download,pause=async()=>{}}){
  }
  for(const window of groups)await consume(await download(archiveUrl('swe',window,block)),window,'swe')
  const endpoints=new Uint16Array(CHUNK_CELLS*2*SNOW_RANGES),quality=new Uint8Array(CHUNK_CELLS)
+ await pause()
  for(let row=0;row<block.cells;row++){
-  if(row%ROWS_PER_STEP===0)await pause()
   const index=Math.floor(row/block.width)*CHUNK_SIZE+row%block.width
   quality[index]=estimateWinterIntervals(history.bands(row),0,year,endpoints,index*2*SNOW_RANGES)
  }
@@ -123,6 +118,4 @@ export function collectionJob({fetchImpl=(...args)=>fetch(...args),locks=globalT
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
 export const protocol=1
-// Short steps: the work yields between chunks of days and of cells.
-export const steps='short'
 export const run=collectionJob()
