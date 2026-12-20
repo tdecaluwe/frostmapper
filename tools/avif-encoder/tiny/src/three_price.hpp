@@ -371,6 +371,8 @@ inline constexpr Dither dither = make_dither();
 // ratios of measured to modelled work and bytes of the superblocks done so far (Q16), each with a prior
 // worth one superblock, so a tile whose content the features misjudge corrects its prices before the next
 // superblock. The cells' option dot products are computed once per tile.
+inline constexpr int ceiling_octaves = 1;   // the dearest work a tile buys: 0.5 % of its bytes per 1 % of work
+
 class Controller {
 public:
   static constexpr int cell = 32, cells = 256 / cell, cell_count = cells * cells;
@@ -380,7 +382,7 @@ public:
   int64_t beta, rho;                  // Q16
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
-  int e_max;                          // the dearest work the tile buys: 1 % of its bytes per 1 % of its work
+  int e_max;                          // the dearest work the tile buys (ceiling_octaves)
   bool saturated;
 
   void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
@@ -399,10 +401,13 @@ public:
         dw[c][o] = o ? delta(m.dw[o], f, w0[c], 10) : 0;
       }
     }
-    // Price ceiling: past mu = R / W (one per cent of the tile's modelled bytes for one per cent of its
-    // work) a cheaper search no longer pays, so an unreachable budget stops there instead of trading
-    // any number of bytes for a work difference inside the model's error.
-    const int64_t ceiling = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
+    // Price ceiling: past mu = R / (2^ceiling_octaves W) a cheaper search no longer pays, so an unreachable
+    // budget stops there instead of trading any number of bytes for a work difference inside the model's
+    // error. One octave below the 1 %-for-1 % point: the linear model under-predicts the large savings of
+    // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
+    // neighbouring blocks, which a per-block prediction cannot see.
+    const int64_t ceiling = prior_work > 0 ? ((prior_bytes << 32) / prior_work) >> ceiling_octaves
+                                           : price_q32(price_max);
     int lo = price_min, hi = price_max;
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;
