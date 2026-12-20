@@ -963,6 +963,15 @@ With the knob off (`TP_SB_PROBE=0`), the output is byte-identical to the current
 
 Cost model: the probe re-codes a superblock, and that work is charged at matched effort. A single superblock's measurement is too noisy to steer the rest of the tile, so the correction does not repay its own work, not even on Kodak, where §5s found the 2–3 % gap. The diff is parked in the scratchpad and is not committed.
 
+**Why every common-mode savings loop has failed.** The same probe with the correction disabled (prior
+×1024, σ ≈ 1) screens +0.166 % (Kodak +0.36 %); with it, +0.165 % (Kodak +0.38 %). The correction is
+worth nothing, even measured without confounding. This is structural: scaling every option's saving by
+one σ is the same as scaling μ by 1/σ, and μ is re-solved each superblock to meet the budget. While the
+budget binds, a common-mode σ cannot change which options are chosen. It matters only where the price
+ceiling or the work premium binds. That explains §5k, the leaf probe, the split-loop steering and this
+probe. What can move selection is the error *between* options, such as configuration 8 on kodim14
+(saves 4.6 %, modelled 0.5–1.1 %).
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
