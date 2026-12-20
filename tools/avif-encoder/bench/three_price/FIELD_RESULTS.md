@@ -26,13 +26,16 @@ Full per-cell tables: `results/instructions_vs_1b314b1.txt` and `results/wallclo
 
 ## 1. Bytes at matched cost
 
-| | instructions | wall clock |
+| | instructions (e13eb50) | wall clock (ac9f92b) |
 |---|---|---|
-| mean over all cells | **−0.17 %** | **+0.06 %** |
-| cells where TP is > 1 % larger | 99 / 702 | 93 / 756 |
-| … > 2 % | 28 | 17 |
-| … > 3 % | 9 | 8 |
-| tiles where TP is no worse | 74.9 % | 70.2 % |
+| mean over all cells | **−0.25 %** | **+0.06 %** |
+| cells where TP is > 1 % larger | 84 / 702 | 93 / 756 |
+| … > 2 % | 20 | 17 |
+| … > 3 % | 8 | 8 |
+| tiles where TP is no worse | 74.5 % | 70.2 % |
+
+The instruction column is the current encoder (fast end one octave lower, sparse gradient features,
+section 5g); the wall-clock run predates those and has not been repeated.
 
 The wall-clock run has 756 cells because it adds the `kodak-calimg` row.
 
@@ -40,27 +43,27 @@ Per baseline speed (mean over layers and qualities):
 
 | speed | 0.3 | 0.5 | 0.56 | 0.6 | 0.65 | 0.75 | 0.81 | 0.9 | 1 |
 |---|---|---|---|---|---|---|---|---|---|
-| instructions | −0.34 | −0.34 | −0.14 | −0.29 | −0.32 | −0.08 | +0.17 | +0.10 | −0.31 |
+| instructions | −0.40 | −0.40 | −0.15 | −0.29 | −0.35 | −0.12 | +0.13 | −0.07 | −0.62 |
 | wall clock | +0.15 | +0.15 | +0.09 | −0.02 | −0.18 | +0.18 | +0.37 | +0.24 | −0.49 |
 
 Per layer (mean / best cell / worst cell / cells > 1 %, out of 54):
 
 | layer | instructions | wall clock |
 |---|---|---|
-| bas | −2.15 / −15.8 / +15.1 / 14 | +0.03 / −9.2 / +2.0 / 14 |
-| ch-relief | +0.06 / −1.8 / +2.2 / 12 | −0.03 / −1.8 / +2.7 / 6 |
-| ch-winter | −0.02 / −5.6 / +2.3 / 6 | +0.30 / −3.7 / +12.8 / 9 |
-| ign | +0.11 / −3.8 / +5.6 / 11 | −0.50 / −4.3 / +3.7 / 7 |
+| bas | −2.59 / −15.5 / +4.6 / 11 | +0.03 / −9.2 / +2.0 / 14 |
+| ch-relief | +0.03 / −2.0 / +2.2 / 11 | −0.03 / −1.8 / +2.7 / 6 |
+| ch-winter | −0.03 / −6.1 / +2.2 / 8 | +0.30 / −3.7 / +12.8 / 9 |
+| ign | −0.41 / −4.1 / +4.8 / 8 | −0.50 / −4.3 / +3.7 / 7 |
 | ign-ortho | −0.28 / −1.5 / +1.1 / 1 | −0.18 / −1.2 / +0.5 / 0 |
-| ign-slopes | −0.31 / −5.3 / +2.1 / 6 | +0.88 / −3.1 / +33.2 / 10 |
-| kartverket | +0.09 / −2.7 / +2.6 / 12 | −0.16 / −3.5 / +1.3 / 3 |
-| **kodak (held out)** | +0.10 / −2.0 / +1.8 / 5 | +0.65 / −2.5 / +2.9 / 17 |
+| ign-slopes | −0.16 / −5.3 / +2.0 / 6 | +0.88 / −3.1 / +33.2 / 10 |
+| kartverket | −0.09 / −2.8 / +1.8 / 9 | −0.16 / −3.5 / +1.3 / 3 |
+| **kodak (held out)** | +0.10 / −2.0 / +2.0 / 4 | +0.65 / −2.5 / +2.9 / 17 |
 | kodak-calimg | | −0.18 / −4.3 / +1.3 / 3 |
-| kv-grey | +0.56 / −2.2 / +3.0 / 17 | −0.44 / −7.8 / +1.3 / 2 |
-| ngi | −0.25 / −1.6 / +1.2 / 1 | +0.57 / −2.0 / +34.5 / 3 |
-| nve-steep | −0.18 / −0.9 / +0.1 / 0 | +0.10 / −0.2 / +0.8 / 0 |
-| otm | −0.24 / −2.8 / +1.2 / 1 | −0.49 / −4.4 / +1.3 / 3 |
-| swisstopo | +0.23 / −3.6 / +2.5 / 9 | +0.19 / −5.3 / +1.8 / 8 |
+| kv-grey | +0.57 / −1.0 / +2.9 / 14 | −0.44 / −7.8 / +1.3 / 2 |
+| ngi | −0.27 / −1.5 / +1.1 / 1 | +0.57 / −2.0 / +34.5 / 3 |
+| nve-steep | −0.17 / −0.9 / +0.1 / 0 | +0.10 / −0.2 / +0.8 / 0 |
+| otm | −0.20 / −2.9 / +1.1 / 1 | −0.49 / −4.4 / +1.3 / 3 |
+| swisstopo | +0.24 / −3.5 / +2.6 / 6 | +0.19 / −5.3 / +1.8 / 8 |
 
 Three wall-clock worst cells are artefacts: ngi +34.5 %, ign-slopes +33.2 % and ch-winter +12.8 %.
 - All three are `<` cells at s = 0.9 or 1, where TP is extrapolated beyond its fastest point.
@@ -426,6 +429,28 @@ information this encoder does not have at a cost it can pay.
 What is left: savings and work that only the search itself knows. The work of a rung is the trials it
 enables, and its saving is the cost gap to the best candidate the lower rung would have kept. Both are
 exact by-products of a search instrumented per knob, where the ladders enable nested trials.
+
+## 5g. Fixed overhead and the fast end
+
+The per-tile oracle (5f) showed that in 40 cells 1b314b1's s1 is faster than any lattice configuration,
+and that TP's s1 spends 1.3-1.44x the baseline's instructions on bas, ign, kv-grey and ign-slopes. Two
+causes, both fixed without touching the decision model:
+
+- **The fast budget.** A fixed work budget at s1 buys more search than easy tiles need. Above s = 13/16
+  (the app's fastest setting) the budget now falls one further octave by s = 1, linearly in octaves;
+  the app's range is unchanged. The price ceiling keeps a budget below the cheapest search that pays
+  from buying the cheap search where it costs more than it saves (it costs +23-52 % on map layers).
+  Half an octave: 95 cells > 1 %; one octave: 96 (screened), 95 in the full run, s1 -0.31 -> -0.47 %.
+  The price: s1 effort CV 0.49 -> 0.52 (baseline 0.46), as more tiles sit at that floor.
+- **TP's own instructions.** Profiled on fast encodes, the feature pass was 3-7 % of an encode (more on
+  near-flat 300-byte tiles), the price planner 1.2 %, block decisions 0.5 %. Exact rewrites (byte-
+  identical encodes): the planner gallops from the previous superblock's price (2.7M -> 2.0M per two
+  encodes), and the feature pass runs as row loops and settles one-colour units with 24 row compares
+  (7.1M -> 4.3M on kv-grey, 7.0M -> 3.8M on bas). Then the gradient features were sampled on every
+  4th row and column instead of every 2nd and the tables refitted: held-out decision regret 1.016
+  against 1.000, screened neutral on bytes at equal work (+0.03 %), and in the IR benchmark mean
+  -0.21 -> -0.25 %, cells > 1 % 95 -> 84, instructions -0.3 % at s <= 0.5 and -0.9 % at s1. Sampling
+  the colours sparsely as well cost kv-grey 0.8 % (thin lines fall between samples): colours stay dense.
 
 ## 6. Developer workflow
 
