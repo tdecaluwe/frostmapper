@@ -293,6 +293,27 @@ the full instruction-count benchmark against the installed tables (mean −0.17 
   decisions (per-block features from `TINY_TP_SB_STATS`-style dumps at every depth, the controller and
   the coupling), so that calibration targets what the encoder actually does. This isn't built.
 
+## 5c. Per-option savings measured over the whole corpus
+
+- **Idea.** Per tile there are too few marginal leaves per option, so pool the savings loop's estimator
+  over all 156 calibration tiles. That is 5,460 encodes at the seven grid qualities and five speeds,
+  with a 4× wider exploration dither in the measuring build only. The measured per-option scale would
+  then go into a compile-time table.
+- **Result.** The estimator is ill-conditioned.
+  - The realised saving is φ × modelled reference − actual cost: a 1–5 % difference of two large terms.
+  - φ, the marginal reference leaves' cost per modelled byte, is itself 1.2–1.6 in bits and 2.0–3.1 in
+    J = bits + SSE/λ. Those leaves are badly under-modelled, and the tile-level ρ isn't a valid stand-in
+    for them, because they are a selected subset.
+  - With φ per tile, every option's scale hit the ½ bound. With φ pooled per quality, the scales swung
+    between ½ and 2, with tile-bootstrap spreads of ±0.5 to ±1.
+- **Consequence for criterion 5.** Correcting one option against another needs *paired* measurements:
+  the same block coded both ways, not two groups of blocks.
+  - Inside an encode that means coding each marginal block twice, a runtime cost the goal rules out.
+  - Offline, the paired superblock data (section 5b) is exactly that, and it didn't carry over to the
+    encoder's block-level decisions.
+  - The closed loop therefore stays on cost, rate and the pooled saving σ. The tooling was removed again,
+    so the runtime holds only what is used.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
