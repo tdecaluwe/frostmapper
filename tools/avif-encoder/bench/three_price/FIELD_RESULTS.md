@@ -896,6 +896,24 @@ match, budgets unchanged:
 The screen counts work, not the per-block decision loop, which grows with the option count; on real
 instructions the gain is gone (ch-winter 9 -> 13 cells, kv-grey 13 -> 15).
 
+**A minimal search below the cheapest option, not kept.** At s1 both encoders spend over 40 % of their
+instructions in `code_plane`, called from the leaf evaluation for every luma and chroma trial (Kodak,
+two tiles: 153 M of 351 M in TP, 155 M of 365 M in the baseline), so a cheaper search has to cut trials.
+Configuration 131 was the cheap search with one SAD-ranked luma trial and no forced modes, encoded
+forced on the 275 calibration tiles at the seven quality grid points and compared with the cheap reference
+(configuration 128):
+
+| layers | work | equivalent bytes |
+|---|---|---|
+| ch-relief, ch-winter, swisstopo | −16 to −19 % | +2.4 to +4.6 % |
+| ign-ortho | −14 % | +10.5 % |
+| bas, kartverket, kv-grey, nve-steep, ign-slopes | +15 to +74 % | +3.3 to −17 % |
+| ign, ngi, otm | unchanged | unchanged |
+
+On photographs that is 0.2–0.7 % bytes per 1 % work, no better than the trades the fast end's price
+ceiling already refuses. On maps, dropping the forced modes sends the search down longer paths. Not
+calibrated further.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
