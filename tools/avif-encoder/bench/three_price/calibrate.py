@@ -43,6 +43,11 @@ out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(src, 'three_price_table
 weights = np.array([int(v) for v in re.findall(r'WKW\(\w+, (\d+)\)', open(os.path.join(src, 'three_price_work.inc')).read())], dtype=np.int64)
 
 feat = {r['id']: np.array(r['f'], float) for r in map(json.loads, open(feat_path))}
+# Feature rows: the 10 additive features, then the nonlinear terms of three_price.hpp (per-pixel value x area).
+# The reference rate and work are fitted on the additive features only (a tile's total is their linear
+# function); the options' relative changes use all of them.
+NB = len(FEATURES); NF = len(next(iter(feat.values())))
+assert all(len(v) == NF for v in feat.values()), 'feature rows of different lengths'
 by = collections.defaultdict(dict)   # (id, q) -> c -> (R, psnr, W)
 for r in map(json.loads, open(cal_path)):
   if r.get('mask') or r['id'] not in feat: continue
@@ -114,9 +119,10 @@ def relative(F, y, lam):
 
 def fit(F, R, W):
   r_ref, w_ref = R[:, col[0]], W[:, col[0]]
-  m = {'r0': ridge(F, r_ref, 1 / r_ref), 'w0': ridge(F, w_ref, 1 / w_ref), 'dr': [], 'dw': []}
+  pad = lambda v: np.concatenate([v, np.zeros(NF - NB)])
+  m = {'r0': pad(ridge(F[:, :NB], r_ref, 1 / r_ref)), 'w0': pad(ridge(F[:, :NB], w_ref, 1 / w_ref)), 'dr': [], 'dw': []}
   for o, j in enumerate(col):
-    if o == 0: m['dr'].append(np.zeros(len(FEATURES))); m['dw'].append(np.zeros(len(FEATURES))); continue
+    if o == 0: m['dr'].append(np.zeros(NF)); m['dw'].append(np.zeros(NF)); continue
     m['dr'].append(relative(F, R[:, j] / r_ref - 1, REL_RIDGE))
     m['dw'].append(relative(F, W[:, j] / w_ref - 1, REL_RIDGE))
   return refine(m, F, R, W) if REGRET > 0 else m
@@ -234,7 +240,7 @@ if SB_PATH:
     if r.get('mask') or 'sb' not in r: continue
     sb_by[r['q']].setdefault(r['id'], {})[r['c']] = r
   def fit_sb(Fs, Rs, Ws, wt):
-    dr, dw = [np.zeros(len(FEATURES))], [np.zeros(len(FEATURES))]
+    dr, dw = [np.zeros(NF)], [np.zeros(NF)]
     for o in range(1, len(options)):
       dr.append(relative_w(Fs, Rs[:, o] / Rs[:, 0] - 1, wt, REL_RIDGE))
       dw.append(relative_w(Fs, Ws[:, o] / Ws[:, 0] - 1, wt, REL_RIDGE))
