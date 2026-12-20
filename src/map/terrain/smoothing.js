@@ -21,12 +21,21 @@ export const FEATURE_SMOOTHING=Object.freeze({window:7,threshold:15,iterations:3
 /** Pixels next to the grid's edge whose smoothed heights are incomplete. */
 export const smoothingMargin=({window,iterations}=FEATURE_SMOOTHING)=>(window>>1)+iterations+1
 
-export function smoothHeights(heights,n,spacing,{window,threshold,iterations,maxChange}=FEATURE_SMOOTHING){
+/** Runs a generator of synchronous chunks to its end; returns its value. */
+export function drain(steps){for(;;){const {done,value}=steps.next();if(done)return value}}
+/** The smoothed heights (see above). */
+export const smoothHeights=(heights,n,spacing,options)=>drain(smoothingSteps(heights,n,spacing,options))
+// Rows per chunk: about 64×n pixels of 3×3 work, or a quarter of that of the window's.
+const ROWS=64
+/** smoothHeights in synchronous chunks: yields between bands of rows, so a
+ * pool job can end its step there (ctx.yield); returns the heights. */
+export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,maxChange}=FEATURE_SMOOTHING){
  const N=n*n,r=window>>1,T=Math.cos(threshold*Math.PI/180)
  // 1. Unit normals (−∂z/∂x, −∂z/∂y, 1)/‖…‖, interleaved.
  const normal=new Float32Array(3*N).fill(NaN)
  for(let y=1;y<n-1;y++){
   const scale=1/(8*spacing[y])
+  if(y%ROWS===0)yield
   for(let x=1;x<n-1;x++){
    const c=y*n+x,a=heights[c-n-1],b=heights[c-n],d=heights[c-n+1],l=heights[c-1],rt=heights[c+1],e=heights[c+n-1],f=heights[c+n],g=heights[c+n+1]
    const gx=((d+2*rt+g)-(a+2*l+e))*scale,gy=((e+2*f+g)-(a+2*b+d))*scale,k=1/Math.sqrt(gx*gx+gy*gy+1)
@@ -36,7 +45,7 @@ export function smoothHeights(heights,n,spacing,{window,threshold,iterations,max
  // 2. Thresholded, weighted average over the window; the normal itself
  // always counts (n·n = 1 > cos T). NaN normals fail `dot>T`.
  const smooth=new Float32Array(3*N).fill(NaN)
- for(let y=r+1;y<n-r-1;y++)for(let x=r+1;x<n-r-1;x++){
+ for(let y=r+1;y<n-r-1;y++){if(y%(ROWS>>2)===0)yield;for(let x=r+1;x<n-r-1;x++){
   const c=y*n+x,ax=normal[3*c],ay=normal[3*c+1],az=normal[3*c+2]
   if(!(az>0))continue
   let wx=0,wy=0,wz=0
@@ -49,7 +58,7 @@ export function smoothHeights(heights,n,spacing,{window,threshold,iterations,max
   }
   const k=1/Math.sqrt(wx*wx+wy*wy+wz*wz)
   smooth[3*c]=wx*k;smooth[3*c+1]=wy*k;smooth[3*c+2]=wz*k
- }
+ }}
  // Rise per pixel along x and y of each smoothed plane.
  const rise=new Float32Array(2*N).fill(NaN)
  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
@@ -59,7 +68,7 @@ export function smoothHeights(heights,n,spacing,{window,threshold,iterations,max
  // 3. Neighbour d's plane predicts z at c as z_d + rise_d·(c − d).
  let z=Float32Array.from(heights),next=Float32Array.from(heights)
  for(let it=0;it<iterations;it++){
-  for(let y=r+2;y<n-r-2;y++)for(let x=r+2;x<n-r-2;x++){
+  for(let y=r+2;y<n-r-2;y++){if(y%ROWS===0)yield;for(let x=r+2;x<n-r-2;x++){
    const c=y*n+x,ax=smooth[3*c],ay=smooth[3*c+1],az=smooth[3*c+2]
    let sum=0,count=0
    for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
@@ -71,7 +80,7 @@ export function smoothHeights(heights,n,spacing,{window,threshold,iterations,max
    }
    const h=heights[c]
    next[c]=count&&h===h?Math.max(h-maxChange,Math.min(h+maxChange,sum/count)):z[c]
-  }
+  }}
   const swap=z;z=next;next=swap
  }
  return z

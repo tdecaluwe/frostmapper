@@ -5,17 +5,17 @@ import XYZ from 'ol/source/XYZ.js'
 import {TerrainTiles} from '../terrain/tile-loader.js?v=scheduler-v1'
 import {LevelTileStore} from '../../offline/level-tile-store.js?v=loader-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
-import {SLOPE_BANDS} from '../terrain/slope.js?v=feature-smoothing-v1'
+import {SLOPE_BANDS} from '../terrain/slope.js?v=scheduler-v1'
 import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=tile-meta-v1'
-import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=dedup-tags-v1'
-import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=tile-meta-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=scheduler-v1'
+import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=scheduler-v1'
+import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=scheduler-v1'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
 // worker and its decoded elevation. The storage overview counts the
 // elevation level under this layer.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=hot-swap-v1',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=scheduler-v1',import.meta.url).href
 
 export function addSteepnessLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')
@@ -28,7 +28,9 @@ export function addSteepnessLayer(map,contourReprojection){
  const note=document.createElement('small');note.textContent='Terrain estimate · below 15° transparent';legend.append(note)
  const status=document.createElement('small');status.className='slope-status';status.setAttribute('role','status');legend.append(status)
  container.append(legend);layerMenu('data').append(container)
- const tiles=new TerrainTiles({job:SLOPE_JOB,owner:'Steepness',payload:{terrain:terrainOptions()},affinity:(z,x,y)=>`slope/${z}/${x>>3}/${y>>3}`,onError:error=>{status.textContent=`Terrain unavailable: ${error}`}})
+ const tiles=new TerrainTiles({job:SLOPE_JOB,owner:'Steepness',payload:{terrain:terrainOptions()},affinity:(z,x,y)=>`slope/${z}/${x>>3}/${y>>3}`,onError:error=>{status.textContent=`Terrain unavailable: ${error}`},
+  // Failed state: no tiles at all in this browser.
+  onUnavailable:reason=>{container.classList.add('layer-failed');status.textContent=`Steepness needs WebGPU, which this browser does not offer (${reason.replace(/^WebGPU unavailable: /,'')}).`}})
  const source=new (ZoomBandSource(XYZ))({
   projection:'EPSG:3857',url:'slope://{z}/{x}/{y}',maxZoom:15,wrapX:true,transition:0,interpolate:false,
   tileLoadFunction:tile=>tiles.load(tile),

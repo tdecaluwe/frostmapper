@@ -8,8 +8,8 @@
 // padHeights(…, SLOPE_HALO); tiles with missing heights (NaN) are left to the
 // CPU (field() rejects with SlopeGpuUnavailable). Several calls may be in
 // flight: each takes a set of buffers from a free list.
-import {FEATURE_SMOOTHING} from './smoothing.js?v=feature-smoothing-v1'
-import {SLOPE_HALO,bandColors,groundSpacing} from './slope.js?v=feature-smoothing-v1'
+import {FEATURE_SMOOTHING} from './smoothing.js?v=scheduler-v1'
+import {SLOPE_HALO,bandColors,groundSpacing} from './slope.js?v=scheduler-v1'
 
 export class SlopeGpuUnavailable extends Error {}
 

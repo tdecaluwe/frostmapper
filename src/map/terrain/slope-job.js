@@ -4,17 +4,23 @@
 // `terrain` {device, context} in the payload). Waits release the worker
 // (ctx.wait); jobs of neighbouring tiles share a worker (affinity), so its
 // caches serve the tiles they have in common.
-import {bandColors} from './slope.js?v=feature-smoothing-v1'
-import {smoothedField} from './terrain-field.js?v=tile-meta-v1'
+import {bandColors} from './slope.js?v=scheduler-v1'
+import {isTerrainUnavailable,smoothedField} from './terrain-field.js?v=scheduler-v1'
 
 // Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=1
+export const protocol=2
+// Every step is short (the smoothing yields between bands of rows): a long one is a stall.
+export const steps='short'
 export async function run({z,x,y,owner,terrain={}},ctx){
- const {grades}=await smoothedField(z,x,y,{ctx,owner,...terrain})
+ let grades
+ // No hardware WebGPU here: {unavailable}, the layer's failed state (tile-loader.js).
+ try{({grades}=await smoothedField(z,x,y,{ctx,owner,...terrain}))}
+ catch(error){if(isTerrainUnavailable(error))return {result:{unavailable:error.message}};throw error}
  const canvas=new OffscreenCanvas(256,256)
  canvas.getContext('2d').putImageData(new ImageData(bandColors(grades),256,256),0,0)
- return {result:await canvas.convertToBlob({type:'image/png'})}
+ // Encoding is a wait, not a step.
+ return {result:await ctx.wait(canvas.convertToBlob({type:'image/png'}))}
 }

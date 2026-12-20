@@ -14,7 +14,9 @@
 // Messages out: suspend {id} · resumable {id} · request {id,rid,topic,data}
 //               notify {id,topic,data} · priority {id,priority}
 //               done {id,result} · error {id,error,cancelled} · swapped {module,candidate}
-//               using {id,url} (the module a run executes: its own or the candidate)
+//               using {id,url,short} (the module a run executes: its own or the
+//               candidate; short: it declares short steps, `export const steps='short'`)
+//               suspend {id,yielded} (yielded: by ctx.yield, and resumable at once)
 export function createRuntime(post,{load=url=>import(url)}={}){
  const modules=new Map(),jobs=new Map(),replies=new Map();let nextRequest=0
  const cancelledError=()=>Object.assign(new Error('Job cancelled'),{name:'AbortError'})
@@ -68,15 +70,25 @@ export function createRuntime(post,{load=url=>import(url)}={}){
   // wait on it themselves.
   const send=(topic,data)=>new Promise((resolve,reject)=>{const rid=++nextRequest;replies.set(rid,{resolve,reject});post({type:'request',id,rid,topic,data})})
   const request=(topic,data)=>wait(send(topic,data))
-  const ctx={signal:controller.signal,wait,request,send,fetch:(input,init={})=>wait(fetch(input,{...init,signal:controller.signal})),
+  // Ends this step: the job continues when the pool resumes it, after more
+  // urgent work, before work of its priority queued after it. Between the
+  // synchronous chunks of a long computation.
+  const pause=async()=>{
+   if(controller.signal.aborted)throw cancelledError()
+   // One message: suspended and resumable at once (the pool queues it in the same turn).
+   job.active=false;post({type:'suspend',id,yielded:true})
+   await new Promise((resolve,reject)=>job.settled.push({resolve,reject}))
+   if(controller.signal.aborted)throw cancelledError()
+  }
+  const ctx={signal:controller.signal,wait,request,send,yield:pause,fetch:(input,init={})=>wait(fetch(input,{...init,signal:controller.signal})),
    // To the page without waiting for an answer.
    notify:(topic,data,transfer=[])=>post({type:'notify',id,topic,data},transfer),
    // This job's priority from now on (e.g. after its urgent part).
    setPriority:priority=>post({type:'priority',id,priority})}
   try{
-   const {handler:{run:execute},url}=await choose(module,candidate)
-   post({type:'using',id,url})
-   const output=await execute(payload,ctx)
+   const {handler:chosen,url}=await choose(module,candidate)
+   post(chosen.steps==='short'?{type:'using',id,url,short:true}:{type:'using',id,url})
+   const output=await chosen.run(payload,ctx)
    post({type:'done',id,result:output?.result},output?.transfer||[])
   }catch(error){
    post({type:'error',id,error:String(error?.stack||error),cancelled:controller.signal.aborted||error?.name==='AbortError'})

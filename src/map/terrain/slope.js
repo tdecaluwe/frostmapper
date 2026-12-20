@@ -1,4 +1,4 @@
-import {smoothHeights,smoothingMargin} from './smoothing.js?v=feature-smoothing-v1'
+import {drain,smoothingMargin,smoothingSteps} from './smoothing.js?v=scheduler-v1'
 // HSV: blue-green (165°) to purple (285°), decreasing hue via green/yellow/red.
 export const SLOPE_BANDS=Array.from({length:7},(_,i)=>{
  const hue=(165-i*40+360)%360,saturation=.9,value=.9,c=value*saturation
@@ -43,9 +43,11 @@ export const SLOPE_HALO=smoothingMargin()+1
 const rowSpacing=(z,tileY,size,halo)=>Float32Array.from({length:size},(_,y)=>groundSpacing(z,tileY*256+y-halo))
 /** Smoothed heights and slope (tangent, rise over run) of a 256×256
  * elevation tile row `tileY` at zoom z, from padHeights(…, SLOPE_HALO). */
-export function slopeField(padded,z,tileY){
+export const slopeField=(padded,z,tileY)=>drain(slopeFieldSteps(padded,z,tileY))
+/** slopeField in synchronous chunks (smoothingSteps); returns {heights, grades}. */
+export function* slopeFieldSteps(padded,z,tileY){
  const halo=SLOPE_HALO,n=256+2*halo,spacing=rowSpacing(z,tileY,n,halo)
- const smoothed=smoothHeights(padded,n,spacing),heights=new Float32Array(65536),grades=new Float32Array(65536)
+ const smoothed=yield* smoothingSteps(padded,n,spacing),heights=new Float32Array(65536),grades=new Float32Array(65536)
  for(let y=0;y<256;y++){
   const scale=1/(8*spacing[y+halo])
   for(let x=0;x<256;x++){

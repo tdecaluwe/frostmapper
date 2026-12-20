@@ -1,6 +1,6 @@
 import TileState from 'ol/TileState.js'
 import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
-import {elevationTiles} from './elevation-level.js?v=tile-meta-v1'
+import {elevationTiles} from './elevation-level.js?v=scheduler-v1'
 import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 
 /** Terrain tiles (steepness, winter sun) computed by pool jobs from the
@@ -12,10 +12,12 @@ import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25
  * every job's {z,x,y,owner}. A tile OpenLayers releases
  * before it is done has its job cancelled. */
 export class TerrainTiles {
- constructor({job,owner,affinity=()=>null,concurrency=Infinity,payload={},onError=()=>{}}){
-  Object.assign(this,{job,owner,affinity,concurrency,payload,onError});this.active=0;this.queue=[]
+ constructor({job,owner,affinity=()=>null,concurrency=Infinity,payload={},onError=()=>{},onUnavailable=onError}){
+  Object.assign(this,{job,owner,affinity,concurrency,payload,onError,onUnavailable});this.active=0;this.queue=[];this.unavailable=null
  }
  load(tile){
+  // A job answered {unavailable}: this layer cannot be computed here; no more jobs.
+  if(this.unavailable){tile.setState(TileState.ERROR);return}
   const pool=workerPool();elevationTiles(pool)
   if(this.active>=this.concurrency){this.queue.push(tile);return}
   this.active++
@@ -25,8 +27,13 @@ export class TerrainTiles {
   const job=pool.submit({module:this.job,payload:{...this.payload,z,x,y,owner:this.owner},priority:'frame-visual',rank:()=>tile.demand?.()??0,affinity:this.affinity(z,x,y)})
   const released=()=>{if(tile.getState()===TileState.EMPTY)job.cancel()}
   tile.addEventListener('change',released)
-  job.promise.then(blob=>{
-   setTileBlob(tile,blob)
+  job.promise.then(result=>{
+   if(result?.unavailable){
+    tile.setState(TileState.ERROR)
+    if(!this.unavailable){this.unavailable=result.unavailable;this.onUnavailable(result.unavailable)}
+    return
+   }
+   setTileBlob(tile,result)
   },error=>{
    if(error?.name==='AbortError')return
    tile.setState(TileState.ERROR);this.onError(error.message)

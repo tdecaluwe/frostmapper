@@ -28,13 +28,17 @@ const handlers={
  many:{run:async({label,delays},ctx)=>{segment(ctx,label+':start');const values=await Promise.all(delays.map(d=>ctx.wait(sleep(d).then(()=>d))));segment(ctx,label+':end');return {result:values}}},
  crash:{run:async()=>{throw Error('boom')}},
  never:{run:async(payload,ctx)=>{await ctx.wait(new Promise(()=>{}));return {result:'unreachable'}}},
+ // Synchronous chunks, a step each (ctx.yield between them).
+ chunks:{steps:'short',run:async({label,count},ctx)=>{for(let i=0;i<count;i++){if(i)await ctx.yield();segment(ctx,`${label}${i}`)}return {result:label}}},
+ // A job that declares short steps and then holds its worker: a stall.
+ stall:{steps:'short',run:async({label,ms},ctx)=>{segment(ctx,label);await sleep(ms);return {result:label}}},
 }
 let workerIds=0
 class FakeWorker{
  constructor(){
   this.id=++workerIds;this.listeners={message:[],error:[]};this.terminated=false
   const id=this.id
-  this.receive=createRuntime(message=>setTimeout(()=>{if(!this.terminated)for(const f of this.listeners.message)f({data:message})}),{load:async name=>({run:(payload,ctx)=>handlers[name].run(payload,Object.assign(ctx,{worker:id}))})})
+  this.receive=createRuntime(message=>setTimeout(()=>{if(!this.terminated)for(const f of this.listeners.message)f({data:message})}),{load:async name=>({steps:handlers[name].steps,run:(payload,ctx)=>handlers[name].run(payload,Object.assign(ctx,{worker:id}))})})
  }
  addEventListener(type,f){this.listeners[type].push(f)}
  postMessage(message){setTimeout(()=>{if(!this.terminated)this.receive(message)})}
@@ -187,8 +191,26 @@ await test('the less urgent stalled step is killed first, then the older one',as
 await test('a killed job whose payload was transferred fails instead of starting again',async()=>{
  const p=pool(1)
  const a=p.submit({module:'hold',payload:{label:'A',ms:300},transfer:[new ArrayBuffer(8)],priority:'background'}),aFails=assert.rejects(a.promise,{name:'StallError'});await sleep(5)
- for(let i=0;i<2;i++){p.submit({module:'compute',payload:{label:`X${i}`},priority:'frame-visual'});await sleep(5)}
- await aFails;assert.equal(p.stats.restarted,0)
+ const rest=[]
+ for(let i=0;i<2;i++){rest.push(p.submit({module:'compute',payload:{label:`X${i}`},priority:'frame-visual'}));await sleep(5)}
+ await aFails;assert.equal(p.stats.restarted,0);await Promise.all(rest.map(job=>job.promise))
+})
+await test('ctx.yield ends a step: more urgent work goes first, work of its priority queued later does not',async()=>{
+ const p=pool(1)
+ const a=p.submit({module:'chunks',payload:{label:'A',count:3}}),b=p.submit({module:'compute',payload:{label:'B'},priority:'frame-visual'}),c=p.submit({module:'compute',payload:{label:'C'}})
+ await Promise.all([a,b,c].map(job=>job.promise))
+ assert.deepEqual(log,['A0@1','B@1','A1@1','A2@1','C@1'])
+})
+await test('a job that declares short steps and runs a long one stalls: killed even for work as urgent, twice fails',async()=>{
+ const p=pool(1)
+ const s=p.submit({module:'stall',payload:{label:'S',ms:300}}),sFails=assert.rejects(s.promise,{name:'StallError'});await sleep(5)
+ const rest=[]
+ for(let i=0;i<2;i++){rest.push(p.submit({module:'compute',payload:{label:`X${i}`}}));await sleep(5)}
+ await Promise.all(rest.map(job=>job.promise));await sleep(5)
+ assert.equal(p.stats.killed,1);assert.equal(count('S'),2)
+ for(let i=2;i<4;i++){rest.push(p.submit({module:'compute',payload:{label:`X${i}`}}));await sleep(5)}
+ await sFails;await Promise.all(rest.map(job=>job.promise))
+ assert.deepEqual([p.stats.killed,p.stats.preempted,p.stats.stalled],[2,0,1])
 })
 console.log(JSON.stringify({passed:tests},null,1))
 process.exit(0)

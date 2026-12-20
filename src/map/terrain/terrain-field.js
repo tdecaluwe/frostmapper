@@ -3,12 +3,16 @@
 // computed once and kept in IndexedDB, which pool workers and the page can
 // all read. Two independent choices decide how a missing tile is computed:
 //
-// - device: 'gpu' (slope-gpu.js), 'cpu' (slope.js), or 'auto': the GPU where
-//   this context has a hardware WebGPU adapter, else the CPU. A tile the GPU
-//   cannot do (missing heights, a lost device) is done on the CPU.
+// - device: 'gpu' or 'auto' (the same: slope-gpu.js, a hardware WebGPU
+//   adapter), or 'cpu' (slope.js), only when asked for explicitly (tests,
+//   ?terrainDevice=cpu): JavaScript cannot smooth tiles fast enough for the
+//   map. Without a hardware adapter smoothedField fails with
+//   TerrainUnavailable (isTerrainUnavailable), and the steepness layer
+//   shows it as failed; a tile the GPU cannot do (missing heights, a lost
+//   device) fails on its own.
 // - context: 'worker' (where the asking job runs) or 'page' (the job asks
-//   the page, terrainFields() below). A worker without WebGPU stays a worker:
-//   'auto' then means the CPU there, never a silent move to the page.
+//   the page, terrainFields() below). A worker without WebGPU stays a worker,
+//   never a silent move to the page.
 //
 // smoothedField(z, x, y, {ctx, owner, device, context}) → {heights, grades}
 // (Float32Arrays, 256²; grades as rise over run): from memory (per context),
@@ -16,10 +20,10 @@
 // workers wanting the same tile compute it once) and stored. Values are
 // always the stored (16-bit) ones, so a tile reads the same however it was
 // obtained. A neighbour tile that cannot be loaded repeats the tile's edge.
-import {FEATURE_SMOOTHING} from './smoothing.js?v=feature-smoothing-v1'
-import {SLOPE_HALO,padHeights,slopeField} from './slope.js?v=feature-smoothing-v1'
-import {createSlopeGpu} from './slope-gpu.js?v=terrain-field-v1'
-import {elevation as workerElevation} from './elevation.js?v=dedup-tags-v1'
+import {FEATURE_SMOOTHING} from './smoothing.js?v=scheduler-v1'
+import {SLOPE_HALO,padHeights,slopeFieldSteps} from './slope.js?v=scheduler-v1'
+import {createSlopeGpu} from './slope-gpu.js?v=scheduler-v1'
+import {elevation as workerElevation} from './elevation.js?v=scheduler-v1'
 import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=tile-meta-v1'
 
 // Stored tiles are valid for this smoothing and encoding only.
@@ -54,17 +58,25 @@ export function decodeField({base,step,heights,angles}){
 
 // ── Device: one per context (this worker, or the page).
 const devices=new Map()
-const cpuDevice={kind:'cpu',field:async(padded,z,y)=>slopeField(padded,z,y)}
+// Only when asked for (see above). It computes in chunks; `pause` (a job's
+// ctx.yield) between them ends the job's step.
+const cpuDevice={kind:'cpu',field:async(padded,z,y,pause)=>{
+ const steps=slopeFieldSteps(padded,z,y)
+ for(;;){const {done,value}=steps.next();if(done)return value;if(pause)await pause()}
+}}
 /** {kind, field(padded, z, tileY) → Promise<{heights, grades}>} for `kind`. */
+const UNAVAILABLE='WebGPU unavailable: '
+/** Whether `error` says this context cannot smooth terrain at all (no
+ * hardware WebGPU), also as the message of an error passed on from a worker or the page. */
+export const isTerrainUnavailable=error=>error?.name==='TerrainUnavailable'||String(error?.message??'').startsWith(UNAVAILABLE)
 export function terrainDevice(kind='auto',{allowSoftware=false}={}){
  if(kind==='cpu')return Promise.resolve(cpuDevice)
  const key=`${kind}${allowSoftware?'+software':''}`
  const cached=devices.get(key)
  if(cached)return cached.then(device=>device.lost?(devices.delete(key),terrainDevice(kind,{allowSoftware})):device)
  const starting=createSlopeGpu({allowFallbackAdapter:allowSoftware}).then(gpu=>{
-  const device={kind:'gpu',get lost(){return gpu.lost},field:(padded,z,y)=>gpu.field(padded,z,y).catch(()=>cpuDevice.field(padded,z,y))}
-  return device
- },error=>{if(kind==='gpu')console.warn('Smoothed terrain on the CPU:',error.message);return cpuDevice})
+  return {kind:'gpu',get lost(){return gpu.lost},field:(padded,z,y)=>gpu.field(padded,z,y)}
+ },error=>{throw Object.assign(new Error(UNAVAILABLE+error.message),{name:'TerrainUnavailable'})})
  devices.set(key,starting)
  return starting
 }
@@ -81,7 +93,11 @@ function remember(key,field){
  if(memory.size>MEMORY_TILES)memory.delete(memory.keys().next().value)
  return field
 }
-const locked=(name,work)=>globalThis.navigator?.locks?navigator.locks.request(name,work):work()
+// A Web Lock, held until release() (the promise's value). Acquiring it is
+// the wait; the work done holding it runs in the job's own steps.
+const acquire=name=>globalThis.navigator?.locks
+ ?new Promise((granted,failed)=>navigator.locks.request(name,()=>new Promise(release=>granted(release))).catch(failed))
+ :Promise.resolve(()=>{})
 
 /** The smoothed terrain of elevation tile z/x/y (see above). `ctx`: the
  * asking pool job's (waits release its worker; 'page' context goes through
@@ -101,7 +117,10 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
  }
  const stored=await fromStore()
  if(stored)return stored
- return wait(locked(`frostmapper-terrain/${key}`,async()=>{
+ const lock=acquire(`frostmapper-terrain/${key}`)
+ let release
+ try{release=await wait(lock)}catch(error){lock.then(release=>release(),()=>{});throw error}
+ try{
   // Another worker may have stored it while this one waited.
   const done=await fromStore()
   if(done)return done
@@ -110,10 +129,13 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
   const centre=await elevation(z,x,y,ctx,owner)
   const tiles=await Promise.all(NEIGHBOURS.map(([dx,dy])=>dx||dy?neighbour(dx,dy):centre))
   const engine=await wait(terrainDevice(device,{allowSoftware}))
-  const encoded=encodeField(await wait(engine.field(padHeights(tiles,SLOPE_HALO),z,y)))
+  // The CPU's chunks are this job's steps; the GPU's work is a wait.
+  const padded=padHeights(tiles,SLOPE_HALO)
+  const field=engine.kind==='cpu'?await engine.field(padded,z,y,ctx?.yield):await wait(engine.field(padded,z,y,ctx?.yield))
+  const encoded=encodeField(field)
   await wait(store.put(key,{version:TERRAIN_VERSION,value:encoded,bytes:4*65536},{owner}))
   return remember(key,decodeField(encoded))
- }))
+ }finally{release()}
 }
 
 // ── Page side: the 'terrain-field' request ('page' context) and the level

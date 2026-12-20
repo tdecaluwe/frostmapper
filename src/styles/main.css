@@ -125,6 +125,7 @@ body.route-details-open #map-controls{bottom:var(--route-panel-height,310px);pad
 .slope-legend i{display:inline-block;width:.8rem;height:.6rem;border-radius:1px}
 .slope-legend small{flex-basis:100%;font-size:10px;color:#56646b}
 .slope-legend .slope-status{color:#8a2600}
+.layer-failed>label{opacity:.6}
 @media(pointer:coarse){.layer-list label{min-height:36px}}
 
 .layer-list details>summary{font-size:11px;padding:.3rem 0;cursor:pointer;}
