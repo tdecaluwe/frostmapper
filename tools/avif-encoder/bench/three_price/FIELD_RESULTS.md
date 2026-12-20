@@ -867,6 +867,23 @@ on every block, but in the encoder the options mix, blocks interact through cont
 partition, and the controller's loops already absorb a tile's common-mode error. Not adopted.
 The encoder diff and calibrate_pairs.py are kept out of the tree.
 
+**All-leaf option savings loop, not kept.** The per-option correction σ_o from §5k, fed by every coded
+leaf instead of the dither-marginal ones: more evidence, but the leaves that run option o are the
+content the model sends to o, so the comparison against the reference leaves is confounded by
+content. Screened against the current build on 119 tiles at matched work:
+
+| prior | mean | cells worse / better > 1 % | worst layer |
+|---|---|---|---|
+| an eighth of a superblock's bytes | +0.26 % | 253 / 115 | ign-slopes +1.29 |
+| a whole superblock's bytes | +0.19 % | 197 / 116 | ign-slopes +1.14 |
+
+So the option level now has four failed estimators: marginal leaves (idle), marginal subtrees (+0.03 to
++0.06 %), randomised exploration (+0.26 % or worse) and all leaves (+0.19 % or worse). The savings
+loops that do pay are the tile's pooled rate and work loops (ρ, β), the split savings loop (§5o, on
+every tried split, where the stop and split outcomes are both measured on the same block) and the
+closed-loop ceiling (§5p). For options there is no counterfactual within a tile: a block codes one
+option, and any group comparison is either too small or confounded.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
