@@ -330,6 +330,26 @@ the full instruction-count benchmark against the installed tables (mean −0.17 
   option, beyond what the ten features resolve, so closing criterion 1 needs new information in the
   features rather than a different correction.
 
+## 5e. New content features, screened in the encoder
+
+- **Candidates.** Two features, aimed at the remaining losses:
+  - `lines`: luma second differences ≥ 48, horizontally or vertically. These are thin strokes and
+    antialiased line art, which the step-edge count misses (kv-grey, kartverket).
+  - `smooth`: pixels with a small non-zero gradient, as in shaded relief and soft photo areas.
+- **Method.** Refit on the same calibration encodes (only the feature dump changes). Then a paired
+  screen against the installed tables on the 26 held-out benchmark tiles: q40/60/80 × s 0.2–1, 390
+  cells, objective ln(equivalent bytes) + 0.1 × ln(work).
+
+| candidate | offline held-out regret | screen vs installed | cells worse / better by > 1 % | kv-grey |
+|---|---|---|---|---|
+| `lines` + `smooth` | about unchanged | +0.065 % | 22 / 17 | +0.28 % |
+| `lines` only | | +0.051 % | 13 / 11 | +0.13 % |
+| `smooth` only | | +0.036 % | 19 / 15 | +0.24 % |
+
+- **Not kept.** Neither moves the targeted layers the right way. The features describe the content
+  well enough, but a linear tile-level fit of more features adds variance faster than it removes
+  misranking.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
