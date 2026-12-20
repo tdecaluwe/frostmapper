@@ -3,6 +3,7 @@
 #define TINY_MARGINAL_CURVE_HPP
 
 #include "cost_curve.hpp"
+#include "wasm_codegen.h"
 
 namespace tuning {
 
@@ -64,17 +65,32 @@ struct MarginalCurve {
     double work, price;
     Allocation<N> allocation;
   };
+  // Shares follow from the price, so breakpoints store only work and price
+  // (with the activation of tied returns) and the bids' returns.
+  struct Knot {
+    double work, price, tied_activation;
+  };
 
-  Point points[Capacity]{};
+  Knot points[Capacity]{};
+  MarginalReturn returns[N]{};
+  bool enabled[N]{};
   unsigned count = 0;
   double base;
   bool valid = false;
 
-  constexpr Point at(double speed) const {
+  constexpr Allocation<N> shares(const Knot &knot) const {
+    Allocation<N> result{};
+    for (unsigned i = 0; i < N; ++i)
+      result.shares[i] = enabled[i] ? returns[i].activation(knot.price, knot.tied_activation) : 0;
+    return result;
+  }
+
+  // Runs once per frame: compiled for size.
+  TINY_WASM_SIZE constexpr Point at(double speed) const {
     if (!valid) return {};
     if (!(speed < 1)) return {base, points[0].price, {}};
     const auto &end = points[count - 1];
-    const Point saturated{end.work, 0, end.allocation};
+    const Point saturated{end.work, 0, shares(end)};
     double work = base;
     double exponent = (1 - speed) * speed_log_span;
     // exp2_delta handles up to 24 octaves. Continue beyond the public
@@ -97,9 +113,10 @@ struct MarginalCurve {
     }
     const auto &lo = points[left], &hi = points[right];
     const double fraction = (work - lo.work) / (hi.work - lo.work);
+    const Allocation<N> low = shares(lo), high = shares(hi);
     Allocation<N> result{};
     for (unsigned i = 0; i < N; ++i) {
-      const double a = lo.allocation.shares[i], b = hi.allocation.shares[i];
+      const double a = low.shares[i], b = high.shares[i];
       result.shares[i] = a + (b - a) * fraction;
     }
     return {work, lo.price + (hi.price - lo.price) * fraction, result};
@@ -112,7 +129,7 @@ template<size_t... Knots>
 constexpr auto allocate_work(double base, Bid<Knots>... bids) {
   constexpr unsigned n = sizeof...(Knots);
   constexpr unsigned events = ((Knots + 1) + ...);
-  MarginalCurve<n, events> result{{}, 0, base};
+  MarginalCurve<n, events> result{{}, {bids.returns...}, {bids.enabled()...}, 0, base};
   if (!(base > 0 && base <= DBL_MAX) || !(bids.valid() && ...)) return result;
 
   // Break at each return endpoint and each change of slope in a work curve.
@@ -145,10 +162,10 @@ constexpr auto allocate_work(double base, Bid<Knots>... bids) {
     const auto event = ordered[i];
     if (i && event.price == ordered[i - 1].price &&
         event.tied_activation == ordered[i - 1].tied_activation) continue;
-    typename decltype(result)::Point point{
-        base, event.price, {{(bids.enabled() ? bids.returns.activation(event.price, event.tied_activation) : 0)...}}};
+    typename decltype(result)::Knot point{base, event.price, event.tied_activation};
+    const auto allocation = result.shares(point);
     unsigned group = 0;
-    ((point.work += bids.cost(point.allocation.shares[group++])), ...);
+    ((point.work += bids.cost(allocation.shares[group++])), ...);
     result.points[result.count++] = point;
   }
   if (!result.count) return result;

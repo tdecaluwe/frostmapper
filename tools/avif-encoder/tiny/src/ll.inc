@@ -601,19 +601,19 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
       while (i > 0 && cj[i - 1] > J) { cj[i] = cj[i - 1]; cm[i] = cm[i - 1]; --i; }
       cj[i] = J; cm[i] = m;
     }
-    float best = 1e30f; int bmode = cm[0];
+    float best = 1e30f; int bi = 0;
     for (int i = 0; i < cn; i++) {
       if (cj[i] >= best) break;
       b->ymode = (uint8_t)(cm[i] < 13 ? cm[i] : DC_PRED);
       const float J = cj[i] + E.lambda * ll_uv4(x, y, midpoint, b, source, recon) * (1.0f / 256);
-      if (J < best) { best = J; bmode = cm[i]; }
+      if (J < best) { best = J; bi = i; }
     }
-    const int eob = wht_eob(levs[bmode]);
+    // ll_uv4 reads only the luma mode: the chroma pass below repeats the winner's.
+    const int bmode = cm[bi], eob = wht_eob(levs[bmode]);
     b->ymode = (uint8_t)(bmode < 13 ? bmode : DC_PRED); b->fi = (uint8_t)(bmode < 13 ? 0 : bmode - 12);
     b->eob[0] = (int16_t)eob; memcpy(qcoef(0, x, y), levs[bmode], 32);
-    ll_uv4(x, y, midpoint, b, source, recon);
-    bestJ = best; b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0;
-  } else
+    bestJ = cj[bi];
+  }
   if (!E.mono) { bestJ += E.lambda * ll_uv4(x, y, midpoint, b, source, recon) * (1.0f / 256); b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0; }
   set_mi(x, y, 4, b->skip, b->ymode, 4);
   return bestJ;
@@ -726,7 +726,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE int ll8_search(int p0, int np, int x, i
 }
 // Chroma intra for a block of 4x4 WHT blocks: one UV mode (and angle delta) for both planes. Returns the UV mode symbol,
 // angle delta and coefficient bits; levels go to lev[1], lev[2].
-static int ll_uv_intra(int x, int y, int n, int midpoint, int ymode, ll8_levels_fn levels, const void *source,
+static TINY_WASM_SIZE int ll_uv_intra(int x, int y, int n, int midpoint, int ymode, ll8_levels_fn levels, const void *source,
                        uint8_t *uvmode, int8_t *uad, int16_t (*lev)[64][16]) {
   int cm[61], ca[61], bits;
   int16_t (*const cand)[64][16] = ll8_uv_cand[0];
@@ -738,8 +738,31 @@ static int ll_uv_intra(int x, int y, int n, int midpoint, int ymode, ll8_levels_
   memcpy(lev[2], cand[2 * bu + 1], plane_bytes);
   return ll8_exact(1, n, cm[bu], lev[1]) + ll8_exact(2, n, cm[bu], lev[2]);
 }
+// The 8- and 10-bit planes behind one interface, so the searches below are compiled once.
+struct ll_planes {
+  ll8_levels_fn levels;
+  int (*uv_pal)(int x, int y, int n, int midpoint, blk_t *t, int *exact, const void *source, void *recon);
+  const void *source;
+  void *recon;
+  int sample_bytes;
+};
 template<typename Sample>
-static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const Sample (*source)[FH][FW], Sample (*recon)[FH][FW]) {
+static int ll_uv_pal_erased(int x, int y, int n, int midpoint, blk_t *t, int *exact, const void *source, void *recon) {
+  return ll_uv_pal(x, y, n, midpoint, t, exact, (const Sample (*)[FH][FW])source, (Sample (*)[FH][FW])recon);
+}
+template<typename Sample>
+static ll_planes ll_planes_of(const Sample (*source)[FH][FW], Sample (*recon)[FH][FW]) {
+  return {ll8_levels_erased<Sample>, ll_uv_pal_erased<Sample>, source, recon, (int)sizeof(Sample)};
+}
+// Lossless reconstruction equals the source: copy planes p0..p1-1 of an n x n block.
+static void ll_copy_recon(const ll_planes *s, int p0, int p1, int x, int y, int n) {
+  if (s->source == s->recon) return;
+  for (int p = p0; p < p1; p++) for (int r = 0; r < n; r++) {
+    const size_t at = (((size_t)p * FH + y + r) * FW + x) * s->sample_bytes;
+    memcpy((char *)s->recon + at, (const char *)s->source + at, (size_t)n * s->sample_bytes);
+  }
+}
+static TINY_WASM_NOINLINE TINY_WASM_SIZE float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const ll_planes *s) {
   enum { NC = 61 };
   int16_t (*const cand)[64][16] = ll8_luma_cand;
   static int16_t best_lev[3][64][16];
@@ -750,7 +773,7 @@ static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const S
   const int am = y4 ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = x4 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
   const cdf_t *y_modes = E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]];
   int bybits;
-  const int by = ll8_search(0, 1, x, y, n, midpoint, y_modes, ll8_levels_erased<Sample>, source, cand, cm, ca, &bybits);
+  const int by = ll8_search(0, 1, x, y, n, midpoint, y_modes, s->levels, s->source, cand, cm, ca, &bybits);
   if (E.lambda * bybits * (1.0f / 256) >= bound) return 1e30f;
   blk_t t = {0};
   t.lvl = (uint8_t)lvl; t.ymode = (uint8_t)cm[by]; t.ad = (int8_t)ca[by]; t.uvmode = DC_PRED;
@@ -758,14 +781,14 @@ static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const S
   int uvbits = 0;
   bool pal_restore_needed = false;
   if (!E.mono) {
-    uvbits = ll_uv_intra(x, y, n, midpoint, t.ymode, ll8_levels_erased<Sample>, source, &t.uvmode, &t.uad, best_lev);
+    uvbits = ll_uv_intra(x, y, n, midpoint, t.ymode, s->levels, s->source, &t.uvmode, &t.uad, best_lev);
     if (SB(ll8) >= 2) {
       // a chroma palette under the luma mode: ll_uv_pal commits maps and levels, so keep the committed block's state
       uint8_t *saved_map = pal_saved_map; int16_t (*saved_lev)[64 * 64] = pal_saved_lev;
       copy_palette_map(saved_map, n, &E.pm[1][y][x], FW, n);
       for (int p = 1; p < 3; p++) memcpy(saved_lev[p - 1], qcoef(p, x, y), (size_t)n * n * sizeof(int16_t));
       blk_t tp = t; int ex = 0;
-      const int cb = ll_uv_pal(x, y, n, midpoint, &tp, &ex, source, recon);
+      const int cb = s->uv_pal(x, y, n, midpoint, &tp, &ex, s->source, s->recon);
       bool use_palette = false;
       if (cb >= 0) {
         blk_t ti = t;
@@ -806,11 +829,30 @@ static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const S
   *b = t;
   for (int p = 0; p < (E.mono ? 1 : 3); p++) {
     for (int i = 0; i < units; i++) memcpy(qcoef(p, x + (i % u) * 4, y + (i / u) * 4), best_lev[p][i], 32);
-    if ((const void *)source != (const void *)recon)
-      for (int r = 0; r < n; r++) memcpy(&recon[p][y + r][x], &source[p][y + r][x], n * sizeof(Sample));
   }
+  ll_copy_recon(s, 0, E.mono ? 1 : 3, x, y, n);
   set_mi(x, y, n, t.skip, t.ymode, n);
   return J;
+}
+
+// Chroma intra (any UV mode, no UV palette) under a luma palette, kept when cheaper than the chroma palette's cb bits.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE void ll_mix_uv(int x, int y, int n, int midpoint, const blk_t *luma_only, blk_t *best, int *cb, int *ex,
+                                         const ll_planes *s) {
+  static int16_t uv_lev[3][64][16];
+  blk_t ti = *luma_only;
+  const int uv_coef = ll_uv_intra(x, y, n, midpoint, DC_PRED, s->levels, s->source, &ti.uvmode, &ti.uad, uv_lev);
+  const int base = mode_bits(x, y, n, luma_only);
+  const int intra_extra = mode_bits(x, y, n, &ti) - base + uv_coef;
+  if (*cb >= 0 && intra_extra >= *cb) return;
+  const int u = n >> 2;
+  int eobs = 0;
+  for (int p = 1; p < 3; p++) for (int i = 0; i < u * u; i++) {
+    memcpy(qcoef(p, x + (i % u) * 4, y + (i / u) * 4), uv_lev[p][i], 32);
+    eobs |= wht_eob(uv_lev[p][i]);
+  }
+  ll_copy_recon(s, 1, 3, x, y, n);
+  *best = ti; best->pn[1] = 0;
+  *cb = intra_extra; *ex = !eobs;
 }
 
 // Lossless leaves use intra prediction at 4x4 and palettes at larger sizes.
@@ -902,26 +944,8 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
       const blk_t luma_only = best;
       int ex = 0, cb = ll_uv_pal(x, y, n, midpoint, &best, &ex, source, recon);
       if (SB(llmix) && n <= 32) {
-        // chroma intra (any UV mode, no UV palette) under the luma palette
-        static int16_t uv_lev[3][64][16];
-        blk_t ti = luma_only;
-        const int uv_coef = ll_uv_intra(x, y, n, midpoint, DC_PRED, ll8_levels_erased<Sample>, source, &ti.uvmode, &ti.uad, uv_lev);
-        const int base = mode_bits(x, y, n, &luma_only);
-        const int intra_extra = mode_bits(x, y, n, &ti) - base + uv_coef;
-        if (cb < 0 || intra_extra < cb) {
-          const int u = n >> 2;
-          int eobs = 0;
-          for (int p = 1; p < 3; p++) {
-            for (int i = 0; i < u * u; i++) {
-              memcpy(qcoef(p, x + (i % u) * 4, y + (i / u) * 4), uv_lev[p][i], 32);
-              eobs |= wht_eob(uv_lev[p][i]);
-            }
-            if ((const void *)source != (const void *)recon)
-              for (int r = 0; r < n; r++) memcpy(&recon[p][y + r][x], &source[p][y + r][x], n * sizeof(Sample));
-          }
-          best = ti; best.pn[1] = 0;
-          cb = intra_extra; ex = !eobs;
-        }
+        const ll_planes planes = ll_planes_of(source, recon);
+        ll_mix_uv(x, y, n, midpoint, &luma_only, &best, &cb, &ex, &planes);
       }
       if (cb < 0) return 1e30f;
       bestJ += E.lambda * cb * (1.0f / 256); best.skip = lskip && ex;
@@ -952,7 +976,8 @@ static float eval_ll_samples(int x, int y, int lvl, int midpoint,
     }
   }
   if (lvl >= 1 && (lvl <= SB(ll8m) || flat) && SB(ll8)) {
-    const float ji = ll_intra8(x, y, lvl, midpoint, J, source, recon);
+    const ll_planes planes = ll_planes_of(source, recon);
+    const float ji = ll_intra8(x, y, lvl, midpoint, J, &planes);
     if (ji < J) J = ji;
   }
   return J;

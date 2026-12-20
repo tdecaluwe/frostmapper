@@ -907,23 +907,18 @@ static bool adapt_active;
 static bool adapt_level(int lvl) {
   return adapt_active && (lvl == 4 ? SB(lladp) != 0 : lvl >= 4 - SB(lladd));
 }
-static void adapt_save(int lvl) {
+static void adapt_copy(int lvl, bool save) {
   adapt_snapshot *a = &adapt_saved[lvl];
-  memcpy(&a->mc, &E.mc, sizeof E.mc); memcpy(&a->cc, &E.cc, sizeof E.cc);
-  memcpy(a->fi, E.fi_cdf, sizeof E.fi_cdf); memcpy(a->fim, E.fim_cdf, sizeof E.fim_cdf);
-  memcpy(a->skip, w_skip, sizeof w_skip); memcpy(a->ymode, w_ymode, sizeof w_ymode);
-  memcpy(a->tx, w_tx, sizeof w_tx); memcpy(a->lvl, w_lvl, sizeof w_lvl);
-  memcpy(a->aec, w_aec, sizeof w_aec); memcpy(a->lec, w_lec, sizeof w_lec);
+  const struct { void *live, *saved; size_t bytes; } parts[] = {
+    {&E.mc, &a->mc, sizeof E.mc}, {&E.cc, &a->cc, sizeof E.cc}, {E.fi_cdf, a->fi, sizeof E.fi_cdf},
+    {E.fim_cdf, a->fim, sizeof E.fim_cdf}, {w_skip, a->skip, sizeof w_skip}, {w_ymode, a->ymode, sizeof w_ymode},
+    {w_tx, a->tx, sizeof w_tx}, {w_lvl, a->lvl, sizeof w_lvl}, {w_aec, a->aec, sizeof w_aec}, {w_lec, a->lec, sizeof w_lec}};
+  for (const auto &part : parts)
+    save ? memcpy(part.saved, part.live, part.bytes) : memcpy(part.live, part.saved, part.bytes);
+  if (!save) { rdoq_tables_ready = 0; pal_map_rates_ready = 0; }
 }
-static void adapt_restore(int lvl) {
-  const adapt_snapshot *a = &adapt_saved[lvl];
-  memcpy(&E.mc, &a->mc, sizeof E.mc); memcpy(&E.cc, &a->cc, sizeof E.cc);
-  memcpy(E.fi_cdf, a->fi, sizeof E.fi_cdf); memcpy(E.fim_cdf, a->fim, sizeof E.fim_cdf);
-  memcpy(w_skip, a->skip, sizeof w_skip); memcpy(w_ymode, a->ymode, sizeof w_ymode);
-  memcpy(w_tx, a->tx, sizeof w_tx); memcpy(w_lvl, a->lvl, sizeof w_lvl);
-  memcpy(w_aec, a->aec, sizeof w_aec); memcpy(w_lec, a->lec, sizeof w_lec);
-  rdoq_tables_ready = 0; pal_map_rates_ready = 0;
-}
+static void adapt_save(int lvl) { adapt_copy(lvl, true); }
+static void adapt_restore(int lvl) { adapt_copy(lvl, false); }
 static void adapt_begin(void) {
   adapt_active = E.lossless && (E.frame_tunes->lladp || E.frame_tunes->lladd);
   if (adapt_active) adapt_save(4);
@@ -1017,7 +1012,7 @@ static double measured_work(tuning::WorkMix mix) {
 // ================================================================ frame driver
 
 // Deterministic per-frame draw for the lossless proposals: a hash of sampled source values, uniform across tiles.
-static uint32_t frame_draw(void) {
+static TINY_WASM_NOINLINE TINY_WASM_SIZE uint32_t frame_draw(void) {
   uint32_t h = 2166136261u;
   for (int p = 0; p < (E.mono ? 1 : 3); p++)
     for (int y = 3; y < FH; y += 16) for (int x = 5; x < FW; x += 16) {
