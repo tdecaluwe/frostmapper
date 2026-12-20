@@ -114,6 +114,20 @@ remaining losses:
 | s = 1, 139 M | s = 1, 126 M | 0.49 | 0.46 |
 | s = 0.2, 449 M | s = 0.3, 438 M | 0.29 | 0.46 |
 
+- **How constant effort is**, at matched mean cost (instructions; p95 / mean and the ratio of the
+  dearest to the cheapest layer mean):
+
+| TP setting | p95 / mean | layer spread | baseline setting | p95 / mean | layer spread |
+|---|---|---|---|---|---|
+| s = 0.2, 449 M | 1.27 | 2.9× | s = 0.3, 438 M | 1.82 | 6.1× |
+| s = 0.5, 298 M | 1.16 | 2.1× | s = 0.65, 311 M | 1.48 | 3.0× |
+| s = 0.6, 234 M | 1.41 | 2.3× | s = 0.75, 215 M | 1.74 | 3.1× |
+| s = 1, 139 M | 2.13 | 4.3× | s = 1, 126 M | 1.82 | 3.8× |
+
+  - From s = 0 to 0.6, 95 % of encodes stay within 1.16–1.41× the mean.
+  - The fast end isn't constant for either encoder. There TP's cost follows the cheapest search, which
+    is the floor of what any tile can cost.
+
 - TP's effort varies less than the baseline's from s = 0 to about 0.85, which covers the app's range of
   roughly 0.5–0.81. The wall-clock run agrees: TP s = 0.5 has CV 0.25 against 0.35 for baseline s = 0.65.
 - At the fast end the two are level. There s = 1 is by design the cheapest search of 90 % of tiles, so
@@ -173,6 +187,8 @@ remaining losses:
   - With the ceiling at 1 % per 1 %, line and text maps fell back to the cheap search wherever their
     budget was out of reach. That cost +12 to +46 % at the fast end, on kartverket and kv-grey.
   - Halving it: mean +0.28 % → +0.06 %, s = 1 +0.40 % → −0.52 %.
+  - Halving it once more (`TP_CEILING_OCTAVES=2`) on top of the coupling and the work premium: neutral
+    (mean −0.17 %, 99 cells > 1 %, either way). The default stays at one octave.
 - **Runtime cost per block** is a feature read plus 15 dot-product comparisons. Measured overhead in
   instructions:
   - features: 1.6 %;
@@ -232,14 +248,29 @@ remaining losses:
     were under-modelled about twice as much as the rest, because the decision picks them by content.
   - Traces: on kv-grey tiles σ rises to about 1.2 within the tile. On the kartverket city tile traced,
     it stays near 1.
-- **Tried and not kept.**
-  - A per-option σ, measured in rate-distortion cost (bits + SSE/λ) and tallied over leaves the dither
-    moved between any two options.
-  - The aim was to let a misordered pair of options correct itself within the tile. On the
-    instruction-count benchmark it was slightly worse: cells > 1 % 102 against 95, mean −0.08 % against
-    −0.16 %.
-  - One per-option correction sees too few marginal leaves per tile. Where the price is at its floor,
-    no leaf is marginal and the loop has no signal; the work premium covers that case instead.
+- **Tried and not kept: per-option savings corrections.** These aim to let a misordered pair of options
+  correct itself within the tile. On kv-grey city at q50, for example, the model sees no extra saving
+  for option 8 over option 0 (−20.7 % against −20.3 % relative to the cheap search). Measured, option 8
+  saves a further 1.6 % for 15 % more work, so it is the best next step from option 0.
+  - Variants: a leaf counts as marginal when the dither moved it between *any* two options. Each option
+    has its own σ, pooled towards the global one. The realised saving is measured in bits or in
+    rate–distortion cost J = bits + SSE/λ.
+  - Results, instruction counts at q40/60/80 (351 cells):
+
+| variant | mean | cells > 1 % |
+|---|---|---|
+| committed loop (pooled σ, reference vs other) | −0.17 % | 50 |
+| marginal between any two options, pooled σ | −0.15 % | 53 |
+| per-option σ, prior one superblock's bytes | −0.14 % | 52 |
+| per-option σ, prior four superblocks' bytes | −0.14 % | 53 |
+| per-option σ in J, prior one superblock | −0.10 % | 57 |
+
+  - A 256×256 tile has too few marginal leaves per option to separate savings of 1–2 %.
+  - Where the price is at its floor, no leaf is marginal at all. The work premium (section 4) covers
+    that case instead.
+  - **Criterion 5 therefore holds for cost, rate and the pooled saving, but not per option.** A
+    misordered pair of options isn't corrected within one tile. It is corrected only through the pooled
+    σ, which moves every option's rate weight together.
 
 ## 6. Developer workflow
 

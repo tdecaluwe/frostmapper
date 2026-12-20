@@ -376,7 +376,10 @@ inline constexpr Dither dither = make_dither();
 #endif
 // A block coded with another option than its parent pays this share of its priced reference rate.
 inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
-inline constexpr int ceiling_octaves = 1;   // the dearest work a tile buys: 0.5 % of its bytes per 1 % of work
+#ifndef TP_CEILING_OCTAVES
+#define TP_CEILING_OCTAVES 1
+#endif
+inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.5 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5
 #endif
