@@ -26,16 +26,17 @@ Full per-cell tables: `results/instructions_vs_1b314b1.txt` and `results/wallclo
 
 ## 1. Bytes at matched cost
 
-| | instructions (e13eb50) | wall clock (ac9f92b) |
+| | instructions (c6257fb, current) | wall clock (ac9f92b) |
 |---|---|---|
-| mean over all cells | **−0.25 %** | **+0.06 %** |
-| cells where TP is > 1 % larger | 84 / 702 | 93 / 756 |
-| … > 2 % | 20 | 17 |
-| … > 3 % | 8 | 8 |
-| tiles where TP is no worse | 74.5 % | 70.2 % |
+| mean over all cells | **−0.60 %** | **+0.06 %** |
+| cells where TP is > 1 % larger | 75 / 702 | 93 / 756 |
+| … > 2 % | 26 | 17 |
+| … > 3 % | 4 | 8 |
+| tiles where TP is no worse | 73.6 % | 70.2 % |
 
-The instruction column is the current encoder (fast end one octave lower, sparse gradient features,
-section 5g); the wall-clock run predates those and has not been repeated.
+The instruction column is the current encoder: the fitted split rule and its savings loop (§5n, §5o),
+the closed-loop ceiling (§5p) and the heavy-tile tilt (§5q). The wall-clock run is from ac9f92b and has
+not been repeated; on instruction counts that build stood at −0.17 % / 99 cells.
 
 The wall-clock run has 756 cells because it adds the `kodak-calimg` row.
 
@@ -43,27 +44,27 @@ Per baseline speed (mean over layers and qualities):
 
 | speed | 0.3 | 0.5 | 0.56 | 0.6 | 0.65 | 0.75 | 0.81 | 0.9 | 1 |
 |---|---|---|---|---|---|---|---|---|---|
-| instructions | −0.40 | −0.40 | −0.15 | −0.29 | −0.35 | −0.12 | +0.13 | −0.07 | −0.62 |
+| instructions | −0.82 | −0.82 | −0.54 | −0.71 | −0.74 | −0.47 | −0.25 | −0.50 | −0.61 |
 | wall clock | +0.15 | +0.15 | +0.09 | −0.02 | −0.18 | +0.18 | +0.37 | +0.24 | −0.49 |
 
 Per layer (mean / best cell / worst cell / cells > 1 %, out of 54):
 
 | layer | instructions | wall clock |
 |---|---|---|
-| bas | −2.59 / −15.5 / +4.6 / 11 | +0.03 / −9.2 / +2.0 / 14 |
-| ch-relief | +0.03 / −2.0 / +2.2 / 11 | −0.03 / −1.8 / +2.7 / 6 |
-| ch-winter | −0.03 / −6.1 / +2.2 / 8 | +0.30 / −3.7 / +12.8 / 9 |
-| ign | −0.41 / −4.1 / +4.8 / 8 | −0.50 / −4.3 / +3.7 / 7 |
-| ign-ortho | −0.28 / −1.5 / +1.1 / 1 | −0.18 / −1.2 / +0.5 / 0 |
-| ign-slopes | −0.16 / −5.3 / +2.0 / 6 | +0.88 / −3.1 / +33.2 / 10 |
-| kartverket | −0.09 / −2.8 / +1.8 / 9 | −0.16 / −3.5 / +1.3 / 3 |
-| **kodak (held out)** | +0.10 / −2.0 / +2.0 / 4 | +0.65 / −2.5 / +2.9 / 17 |
+| bas | −2.96 / −16.2 / +5.0 / 8 | +0.03 / −9.2 / +2.0 / 14 |
+| ch-relief | −0.24 / −2.3 / +1.7 / 7 | −0.03 / −1.8 / +2.7 / 6 |
+| ch-winter | +0.30 / −4.1 / +5.6 / 9 | +0.30 / −3.7 / +12.8 / 9 |
+| ign | −0.63 / −4.6 / +2.8 / 9 | −0.50 / −4.3 / +3.7 / 7 |
+| ign-ortho | −0.29 / −1.5 / +1.0 / 0 | −0.18 / −1.2 / +0.5 / 0 |
+| ign-slopes | −0.02 / −2.4 / +3.4 / 6 | +0.88 / −3.1 / +33.2 / 10 |
+| kartverket | −0.49 / −3.2 / +1.3 / 2 | −0.16 / −3.5 / +1.3 / 3 |
+| **kodak (held out)** | +0.07 / −2.1 / +2.2 / 6 | +0.65 / −2.5 / +2.9 / 17 |
 | kodak-calimg | | −0.18 / −4.3 / +1.3 / 3 |
-| kv-grey | +0.57 / −1.0 / +2.9 / 14 | −0.44 / −7.8 / +1.3 / 2 |
-| ngi | −0.27 / −1.5 / +1.1 / 1 | +0.57 / −2.0 / +34.5 / 3 |
-| nve-steep | −0.17 / −0.9 / +0.1 / 0 | +0.10 / −0.2 / +0.8 / 0 |
-| otm | −0.20 / −2.9 / +1.1 / 1 | −0.49 / −4.4 / +1.3 / 3 |
-| swisstopo | +0.24 / −3.5 / +2.6 / 6 | +0.19 / −5.3 / +1.8 / 8 |
+| kv-grey | +0.48 / −1.7 / +2.8 / 13 | −0.44 / −7.8 / +1.3 / 2 |
+| ngi | −0.56 / −1.7 / +0.5 / 0 | +0.57 / −2.0 / +34.5 / 3 |
+| nve-steep | −3.66 / −6.2 / −2.6 / 0 | +0.10 / −0.2 / +0.8 / 0 |
+| otm | −0.13 / −2.9 / +1.1 / 2 | −0.49 / −4.4 / +1.3 / 3 |
+| swisstopo | +0.28 / −3.6 / +3.4 / 7 | +0.19 / −5.3 / +1.8 / 8 |
 
 Three wall-clock worst cells are artefacts: ngi +34.5 %, ign-slopes +33.2 % and ch-winter +12.8 %.
 - All three are `<` cells at s = 0.9 or 1, where TP is extrapolated beyond its fastest point.
@@ -86,18 +87,17 @@ Progress on the instruction-count benchmark during this work:
 
 The same progress on wall clock: +0.11 % and 148 / 756 cells at c3a9c39, now +0.06 % and 93 / 756.
 
-**Not fully met.** "Almost every encode" isn't reached yet. About one cell in seven is more than 1 %
-larger. Only 9 of 702 are more than 3 % larger, and the mean is within ±0.35 % at every speed. The
-remaining losses:
+**Not fully met.** About one cell in ten is more than 1 % larger (75 / 702), 4 are more than 3 %
+larger, and TP is smaller on average at every speed from 0.3 to 1. The remaining losses, by cause:
 
-- **kv-grey and kartverket (line and text maps) at s = 0.75–0.9.** +1 to +3 %. The linear model
-  under-predicts the full search's saving on antialiased line art.
-- **ign at s ≤ 0.5.** +4.5 to +5.6 % at q40–50.
-  - At these speeds the baseline switches to a cheaper search than at s = 0.56: 195 M instructions
-    against 333 M on ign-forest.
-  - That search lands on a different rate–distortion point: 2,708 B at 36.28 dB.
-  - TP's hull doesn't reach that trade-off at that cost.
-- **Photo-like layers (Kodak, swisstopo, ch-relief) at q40–60 and s = 0.56–0.81.** +1 to +2 %.
+- **kv-grey (13 cells).** Every option saves about 5 points more than modelled against the cheap
+  search on this layer. The offset is shared by all options, and neither content features nor the
+  reference encode's measured bytes explain it (§5q).
+- **Photo-like layers (Kodak, swisstopo, ch-winter, ign; 19 cells) at q40–60 and s = 0.6–0.9.** The
+  per-option errors here differ by option and by layer. Interaction terms fix them offline but not in
+  the encoder (§5r). TP's fast end also saturates on these layers: Kodak s0.85–1 all take about 85 ms.
+- **bas at s = 0.81–1 (10 cells).** The baseline's efficient s0.9 point on tiles of a few hundred bytes.
+- **s = 0.3 and 0.5 (11 cells).** These are the same baseline encode, so each loss there is counted twice.
 
 ## 2. Effort
 
@@ -910,7 +910,20 @@ option, and any group comparison is either too small or confounded.
   4. Features (`TP_FEATURES=1`).
   5. `calibrate.py`, which selects 16 hull options and writes `three_price_tables.inc` with budgets and
      held-out regret.
-  6. `tiny/build_av1.sh`.
+  6. The split rule: encode the calibration tiles with a `-DTP_SPLIT_LOG` build (every split tried, one
+     `TPS` line per decision), then `fit_split.py` writes `three_price_split.inc`.
+  7. `tiny/build_av1.sh`.
+- **Check a change before the long run.**
+  - Offline gates for model changes: `logmodel_gate.py`, `pairs_gate.py`. These are necessary, not
+    sufficient: three model changes that won offline did not carry over (§5h, §5l, §5r).
+  - Screen: `screen.py` on the 119 extension tiles at matched work, about 10–25 min against the current
+    build.
+  - Held-out run against 1b314b1 on instruction counts:
+    `ir_bench.sh`, then `score.py`, then `evaluate.py` (about 45 min). The per-layer table and the
+    effort block come out of `evaluate.py`.
+- **Knobs** are compile-time `-D` defines with the measured value and its alternatives noted beside each
+  one in `three_price.hpp`, e.g. `TP_SPLIT_BIAS_SIXTEENTHS`, `TP_CEILING_OCTAVES`, `TP_HEAVY_TILT_Q16`.
+  A knob that does not pay is removed, not left at a neutral value.
 
 ## 7. Size and speed
 
