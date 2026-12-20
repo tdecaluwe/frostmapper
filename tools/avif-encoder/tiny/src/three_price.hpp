@@ -323,17 +323,22 @@ struct Features {
         if (uniform) { k = 1; count[0] = unit * unit; }
         // Colours in raster order until the 17th distinct one: a unit that many colours fits no small
         // palette, so its later pixels are not looked up (bounded work for photographic units).
+        // Colours are found through a 64-slot hash of their first-seen index (open addressing, cleared per
+        // unit): the same indices in the same order as a linear search, without its up to 16 compares.
+        uint8_t slot[64];
+        if (!uniform) __builtin_memset(slot, 0, sizeof slot);
         for (int y = uy * unit; y < uy * unit + unit && k <= 16 && !uniform; ++y)
           for (int x = ux * unit; x < ux * unit + unit && k <= 16; ++x) {
             const uint32_t c = uint32_t(src[0][y][x]) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
             if (!k || seen[last] != c) {
-              int i = 0;
-              while (i < k && seen[i] != c) ++i;
-              if (i == k) {
+              unsigned h = (c * 0x9E3779B1u) >> 26;
+              while (slot[h] && seen[slot[h] - 1] != c) h = (h + 1) & 63;
+              if (!slot[h]) {
                 if (k == 16) { k = 17; continue; }
-                seen[k++] = c;
+                seen[k] = c;
+                slot[h] = uint8_t(++k);
               }
-              last = i;
+              last = slot[h] - 1;
             }
             ++count[last];
           }
