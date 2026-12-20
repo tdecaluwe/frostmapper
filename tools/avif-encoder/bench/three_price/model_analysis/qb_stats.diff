@@ -1,0 +1,106 @@
+diff -u -x av1.c /home/user/fm/tools/avif-encoder/tiny/src/body5.inc qb-src/body5.inc
+--- /home/user/fm/tools/avif-encoder/tiny/src/body5.inc	2026-12-20 23:09:12.406526049 +0000
++++ qb-src/body5.inc	2026-12-20 23:32:19.027446287 +0000
+@@ -487,7 +487,17 @@
+ static double measured_work(tuning::WorkMix mix);
+ #endif
+ 
++static int64_t tp_qb[64][3 + tuning::three_price::feature_count];
++extern "C" const int64_t *tiny_tp_qb_stats(void) { return &tp_qb[0][0]; }
++static float decide_impl(int x, int y, int lvl);
+ static float decide(int x, int y, int lvl) {
++  if (lvl != 3 || E.aux) return decide_impl(x, y, lvl);
++  const uint64_t w0 = tp_work;
++  const float c = decide_impl(x, y, lvl);
++  tp_qb[(y >> 5) * 8 + (x >> 5)][0] += int64_t((tp_work - w0) >> 12);
++  return c;
++}
++static float decide_impl(int x, int y, int lvl) {
+ #ifdef TINY_CPP_FEEDBACK
+   if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
+       dith(E.alpha_cutback, x, y, lvl)) {
+@@ -1023,8 +1033,15 @@
+   for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
+ }
+ 
++static bool tp_qb_inner;
+ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
+   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
++  if (lvl == 3 && !E.aux && !tp_qb_inner) {
++    const int64_t b0 = int64_t(rc->n) * 8 + rc->cnt;
++    tp_qb_inner = true; write_tree(rc, x, y, lvl); tp_qb_inner = false;
++    tp_qb[(y >> 5) * 8 + (x >> 5)][1] += int64_t(rc->n) * 8 + rc->cnt - b0;
++    return;
++  }
+   if (lvl == 0) { write_block(rc, x, y, 0); return; }
+ #ifdef TINY_THREE_PRICE
+   // Savings loop: a coded leaf (an 8x8 block's 4x4 split counts as the 8x8) reports its bits against
+@@ -1890,11 +1907,34 @@
+ #endif
+     else rdoq_tables_ready = 0;
+     pal_map_rates_ready = 0;
++    if (!E.aux && sx == 0 && sy == 0) memset(tp_qb, 0, sizeof tp_qb);
++    int64_t qb_w[4], qb_b[4];
++    const auto qid = [&](int k) { return ((sy >> 5) + (k >> 1)) * 8 + (sx >> 5) + (k & 1); };
++    for (int k = 0; k < 4; ++k) { qb_w[k] = tp_qb[qid(k)][0]; qb_b[k] = tp_qb[qid(k)][1]; }
++    const uint64_t qb_w0 = tp_work;
++    const int64_t qb_b0 = int64_t(rc.n) * 8 + rc.cnt;
+     decide(sx, sy, 4);
+ #ifdef TINY_THREE_PRICE
+     tp_blocks.writing = tp_blocks.active;
+ #endif
+     write_tree(&rc, sx, sy, 4);
++    if (!E.aux) {
++      int64_t dw = int64_t((tp_work - qb_w0) >> 12), db = int64_t(rc.n) * 8 + rc.cnt - qb_b0;
++      for (int k = 0; k < 4; ++k) { dw -= tp_qb[qid(k)][0] - qb_w[k]; db -= tp_qb[qid(k)][1] - qb_b[k]; }
++      for (int k = 0; k < 4; ++k) {
++        int64_t *st = tp_qb[qid(k)];
++        st[0] += dw / 4; st[1] += db / 4;
++        const int bx = sx + (k & 1) * 32, by = sy + (k >> 1) * 32;
++        int64_t sse = 0;
++        for (int p = 0; p < 3; ++p) for (int y = by; y < by + 32; ++y) for (int x = bx; x < bx + 32; ++x) {
++          const int d = E.src[p][y][x] - E.rec[p][y][x]; sse += d * d;
++        }
++        st[2] = sse;
++        int32_t f[tuning::three_price::feature_count];
++        tp_features.block(bx, by, 32, f);
++        for (unsigned j = 0; j < tuning::three_price::feature_count; ++j) st[3 + j] = f[j];
++      }
++    }
+ #ifdef TINY_THREE_PRICE
+     tp_blocks.writing = false;
+ #endif
+Common subdirectories: /home/user/fm/tools/avif-encoder/tiny/src/fs and qb-src/fs
+--- /home/user/fm/tools/avif-encoder/bench/three_price/bench_driver.cpp	2026-12-20 11:31:45.994149847 +0000
++++ qb_driver.cpp	2026-12-20 23:32:37.882859544 +0000
+@@ -19,6 +19,7 @@
+ extern "C" int tiny_tp_feature_count(void);
+ extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out);
+ extern "C" const int64_t *tiny_tp_sb_stats(void);
++extern "C" const int64_t *tiny_tp_qb_stats(void);
+ #ifdef TINY_WK_PROFILE
+ extern "C" uint64_t *tiny_wk_profile(void);
+ extern "C" int tiny_wk_profile_count(void);
+@@ -114,7 +115,7 @@
+       if (n <= 0) return 3;
+       char name[1024];
+       snprintf(name, sizeof name, "%s/%s_%d_c%d_m%u.avif", out.c_str(), t.id.c_str(), int(q), c, mask);
+-      FILE *f = fopen(name, "wb"); fwrite(o, 1, n, f); fclose(f);
++      if (!getenv("TP_NOFILES")) { FILE *f = fopen(name, "wb"); fwrite(o, 1, n, f); fclose(f); }
+       printf("{\"id\":\"%s\",\"q\":%d,\"c\":%d,\"mask\":%u,\"bytes\":%ld,\"ms\":%.4f,\"work\":%.1f,\"cls\":%d,\"file\":\"%s\"",
+              t.id.c_str(), int(q), c, mask, n, ms, tiny_tp_last_work(), tiny_tp_last_class(), name);
+ #ifdef TINY_WK_PROFILE
+@@ -122,6 +123,13 @@
+       for (int i = 0; i < tiny_wk_profile_count(); ++i) printf("%s%llu", i ? "," : "", (unsigned long long)tiny_wk_profile()[i]);
+       printf("]");
+ #endif
++      printf(",\"qb\":[");
++      for (int b = 0; b < 64; ++b) {
++        printf("%s[", b ? "," : "");
++        for (int k = 0; k < (c == 0 ? 3 + tiny_tp_feature_count() : 3); ++k) printf("%s%lld", k ? "," : "", (long long)tiny_tp_qb_stats()[b * (3 + tiny_tp_feature_count()) + k]);
++        printf("]");
++      }
++      printf("]");
+ #ifdef TINY_TP_SB_STATS
+       printf(",\"sb\":[");
+       for (int b = 0; b < 16; ++b) {
