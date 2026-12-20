@@ -271,61 +271,79 @@ struct Features {
     const int32_t context_per_unit = 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
     for (unsigned f = 0; f < feature_count; ++f)
       for (int i = 0; i <= units; ++i) sat[f][0][i] = sat[f][i][0] = 0;
-    for (int uy = 0; uy < units; ++uy) for (int ux = 0; ux < units; ++ux) {
-      int32_t v[feature_count] = {};
-      v[area] = unit * unit;
-      uint32_t seen[16];
-      int count[16] = {};
-      int k = 0, last = 0;
+    for (int uy = 0; uy < units; ++uy) {
       // Gradients, edges and flat pixels on the even rows and columns (a quarter of the pixels, scaled by 4
       // back to per-pixel sums): content statistics, not coding decisions, so subsampling loses nothing the
-      // model can use. The neighbour index is clamped at the tile's right and bottom edges (difference 0).
-      int32_t gy = 0, gc = 0, ed = 0, fl = 0;
+      // model can use. On even coordinates the right and lower neighbours are always inside the tile; the
+      // left and upper ones are missing only in the first column and row, where no pixel counts as flat.
+      int32_t row_gy[units] = {}, row_gc[units] = {}, row_ed[units] = {}, row_fl[units] = {};
       for (int y = uy * unit; y < uy * unit + unit; y += 2) {
-        const int yn = y + 1 < H ? y + 1 : y, yp = y ? y - 1 : y;
-        for (int x = ux * unit; x < ux * unit + unit; x += 2) {
-          const int xn = x + 1 < W ? x + 1 : x, xp = x ? x - 1 : x;
-          const int l = src[0][y][x], dx = src[0][y][xn] - l, dy = src[0][yn][x] - l;
+        const uint8_t *l0 = src[0][y], *l1 = src[1][y], *l2 = src[2][y];
+        const uint8_t *d0 = src[0][y + 1], *d1 = src[1][y + 1], *d2 = src[2][y + 1];
+        const uint8_t *u0 = src[0][y ? y - 1 : y], *u1 = src[1][y ? y - 1 : y], *u2 = src[2][y ? y - 1 : y];
+        for (int x = 0; x < W; x += 2) {
+          const int l = l0[x], dx = l0[x + 1] - l, dy = d0[x] - l;
           const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-          gy += ax + ay;
-          ed += (ax >= 48) + (ay >= 48);
-          const int u = src[1][y][x], v = src[2][y][x];
-          const int ux1 = src[1][y][xn] - u, uy1 = src[1][yn][x] - u, vx1 = src[2][y][xn] - v, vy1 = src[2][yn][x] - v;
-          gc += (ux1 < 0 ? -ux1 : ux1) + (uy1 < 0 ? -uy1 : uy1) + (vx1 < 0 ? -vx1 : vx1) + (vy1 < 0 ? -vy1 : vy1);
-          fl += (x != 0) & (y != 0) & (src[0][y][xp] == l) & (src[0][yp][x] == l) & (src[1][y][xp] == u) &
-                (src[1][yp][x] == u) & (src[2][y][xp] == v) & (src[2][yp][x] == v);
+          const int u = l1[x], v = l2[x];
+          const int ux1 = l1[x + 1] - u, uy1 = d1[x] - u, vx1 = l2[x + 1] - v, vy1 = d2[x] - v;
+          const int xp = x ? x - 1 : x;
+          row_gy[x / unit] += ax + ay;
+          row_ed[x / unit] += (ax >= 48) + (ay >= 48);
+          row_gc[x / unit] += (ux1 < 0 ? -ux1 : ux1) + (uy1 < 0 ? -uy1 : uy1) + (vx1 < 0 ? -vx1 : vx1) + (vy1 < 0 ? -vy1 : vy1);
+          row_fl[x / unit] += (x != 0) & (y != 0) & (l0[xp] == l) & (u0[x] == l) & (l1[xp] == u) &
+                              (u1[x] == u) & (l2[xp] == v) & (u2[x] == v);
         }
       }
-      v[grad_y] = 4 * gy; v[grad_c] = 4 * gc; v[edges] = 4 * ed; v[flat] = 4 * fl;
-      // Colours in raster order until the 17th distinct one: a unit that many colours fits no small
-      // palette, so its later pixels are not looked up (bounded work for photographic units).
-      for (int y = uy * unit; y < uy * unit + unit && k <= 16; ++y)
-        for (int x = ux * unit; x < ux * unit + unit && k <= 16; ++x) {
-          const uint32_t c = uint32_t(src[0][y][x]) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
-          if (!k || seen[last] != c) {
-            int i = 0;
-            while (i < k && seen[i] != c) ++i;
-            if (i == k) {
-              if (k == 16) { k = 17; continue; }
-              seen[k++] = c;
-            }
-            last = i;
+      for (int ux = 0; ux < units; ++ux) {
+        int32_t v[feature_count] = {};
+        v[area] = unit * unit;
+        uint32_t seen[16];
+        int count[16] = {};
+        int k = 0, last = 0;
+        const int32_t gy = row_gy[ux], gc = row_gc[ux], ed = row_ed[ux], fl = row_fl[ux];
+        v[grad_y] = 4 * gy; v[grad_c] = 4 * gc; v[edges] = 4 * ed; v[flat] = 4 * fl;
+        // A unit of one colour (flat areas, the bulk of map tiles) in 24 row compares; the same result as
+        // the scan below.
+        bool uniform = true;
+        for (int p = 0; p < 3 && uniform; ++p) {
+          const uint64_t fill = uint64_t(src[p][uy * unit][ux * unit]) * 0x0101010101010101ull;
+          for (int y = uy * unit; y < uy * unit + unit; ++y) {
+            uint64_t row;
+            __builtin_memcpy(&row, &src[p][y][ux * unit], 8);
+            if (row != fill) { uniform = false; break; }
           }
-          ++count[last];
         }
-      if (k > 16) k = 16;
-      v[colours] = 4 * k;
-      v[context] = context_per_unit;
-      v[mono] = grey ? unit * unit : 0;
-      for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
-        int best = 0;
-        for (int i = 1; i < 16; ++i) if (count[i] > count[best]) best = i;
-        v[palette] += count[best];
-        count[best] = 0;
+        if (uniform) { k = 1; count[0] = unit * unit; }
+        // Colours in raster order until the 17th distinct one: a unit that many colours fits no small
+        // palette, so its later pixels are not looked up (bounded work for photographic units).
+        for (int y = uy * unit; y < uy * unit + unit && k <= 16 && !uniform; ++y)
+          for (int x = ux * unit; x < ux * unit + unit && k <= 16; ++x) {
+            const uint32_t c = uint32_t(src[0][y][x]) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
+            if (!k || seen[last] != c) {
+              int i = 0;
+              while (i < k && seen[i] != c) ++i;
+              if (i == k) {
+                if (k == 16) { k = 17; continue; }
+                seen[k++] = c;
+              }
+              last = i;
+            }
+            ++count[last];
+          }
+        if (k > 16) k = 16;
+        v[colours] = 4 * k;
+        v[context] = context_per_unit;
+        v[mono] = grey ? unit * unit : 0;
+        for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
+          int best = 0;
+          for (int i = 1; i < k; ++i) if (count[i] > count[best]) best = i;   // counts past k are zero
+          v[palette] += count[best];
+          count[best] = 0;
+        }
+        v[mixed] = v[palette] * k / 16;
+        for (unsigned f = 0; f < feature_count; ++f)
+          sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
       }
-      v[mixed] = v[palette] * k / 16;
-      for (unsigned f = 0; f < feature_count; ++f)
-        sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
     }
   }
 
