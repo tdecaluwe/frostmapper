@@ -1,8 +1,8 @@
 import {createElevationLoader} from './elevation.js?v=scheduler-v1'
 import {elevationTiles} from './elevation-level.js?v=scheduler-v1'
 import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
-import {EARTH_RADIUS} from './winter-sun.js?v=spline-v2'
-import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=spline-v2'
+import {EARTH_RADIUS} from './winter-sun.js?v=scheduler-v1'
+import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=scheduler-v1'
 
 export const SEASONAL_TILE_SIZE = 128
 const ROWS_PER_PASS = 64

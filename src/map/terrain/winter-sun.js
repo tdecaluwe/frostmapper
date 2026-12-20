@@ -42,7 +42,8 @@ export function winterSun(latitude) {
 const wrap = (x, period) => ((x % period) + period) % period
 const terrainHeight = height => Math.max(0, height)
 
-export async function terrainRayTile(z, x, y, elevation, sunlight) {
+// `pause` (a pool job's ctx.yield) ends a step between bands of rows.
+export async function terrainRayTile(z, x, y, elevation, sunlight, pause = async () => {}) {
  const tiles = new Map(), world = TILE_SIZE * 2 ** z
  const firstPixel = wrap(x, 2 ** z) * TILE_SIZE + 2.5
  function tile(level, column, row) {
@@ -51,7 +52,9 @@ export async function terrainRayTile(z, x, y, elevation, sunlight) {
   return tiles.get(key)
  }
 
- const rows = Array.from({length:SUN_TILE_SIZE}, (_, row) => {
+ const rows = []
+ for (let row = 0; row < SUN_TILE_SIZE; row++) {
+  if (row % SETUP_ROWS_PER_STEP === 0) await pause()
   const pixelY = y * TILE_SIZE + row * OUTPUT_STEP + 2.5
   const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * pixelY / world)))
   const sinLat = Math.sin(latitude), cosLat = Math.cos(latitude)
@@ -87,8 +90,8 @@ export async function terrainRayTile(z, x, y, elevation, sunlight) {
    }
    return steps
   })
-  return {...sun, rays}
- })
+  rows.push({...sun, rays})
+ }
 
  const center = rows.some(row => row.rays.length) ? tile(z, x, y) : null
  // The worker shares a bounded elevation loader across its tile jobs.
@@ -105,13 +108,15 @@ export function receiverHeight(center, row, col) {
  return terrainHeight(center[(row * OUTPUT_STEP + 2) * TILE_SIZE + col * OUTPUT_STEP + 2])
 }
 
-export async function winterSunTile(z, x, y, elevation) {
- const {rows, center} = await terrainRayTile(z, x, y, elevation, winterSun)
+const ROWS_PER_STEP = 2, SETUP_ROWS_PER_STEP = 4
+export async function winterSunTile(z, x, y, elevation, pause = async () => {}) {
+ const {rows, center} = await terrainRayTile(z, x, y, elevation, winterSun, pause)
  const result = new Float32Array(SUN_TILE_SIZE ** 2)
  const heights = new Float32Array(SUN_TILE_SIZE)
  const lit = new Uint8Array(SUN_TILE_SIZE), unknown = new Uint8Array(SUN_TILE_SIZE)
  const visibility = new Uint8Array(SUN_TILE_SIZE)
  for (let row = 0; row < SUN_TILE_SIZE; row++) {
+  if (row % ROWS_PER_STEP === 0) await pause()
   const {minutes, rays} = rows[row]
   if (!rays.length) continue
   lit.fill(0)

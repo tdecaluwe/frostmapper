@@ -1,4 +1,4 @@
-import {EARTH_RADIUS, SOLSTICE, SUN_TILE_SIZE, receiverHeight, terrainRayTile} from './winter-sun.js?v=spline-v2'
+import {EARTH_RADIUS, SOLSTICE, SUN_TILE_SIZE, receiverHeight, terrainRayTile} from './winter-sun.js?v=scheduler-v1'
 
 export const ALTITUDE_STEPS = 180
 const SEASON_STEPS = 64

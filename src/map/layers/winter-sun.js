@@ -14,8 +14,8 @@ import {ELEVATION_ATTRIBUTION} from '../terrain/elevation.js?v=scheduler-v1'
 import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
 
 const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=scheduler-v1',import.meta.url).href
-import {SUN_BANDS} from '../terrain/winter-sun.js?v=spline-v2'
-import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=spline-v2'
+import {SUN_BANDS} from '../terrain/winter-sun.js?v=scheduler-v1'
+import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=scheduler-v1'
 import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=scheduler-v1'
 
 export function addWinterSunLayer(map,contourReprojection){

@@ -22,14 +22,18 @@ const dayNumber=date=>Date.parse(`${date}T00:00:00Z`)/DAY
 
 /** One chunk-winter: {endpoints: start0, end0, ... per chunk cell, quality:
  * known depths per chunk cell}; cells outside the model stay zero.
- * download(url) → ArrayBuffer of an archive response. */
-export async function collectWinter(cx,cy,year,{download}){
+ * download(url) → ArrayBuffer of an archive response. `pause` (a pool
+ * job's ctx.yield) ends a step between chunks of the work. */
+const DAYS_PER_STEP=8,ROWS_PER_STEP=256
+export async function collectWinter(cx,cy,year,{download,pause=async()=>{}}){
  const block=snowFetchBlock(cx,cy),startDate=`${year-1}-09-01`,endDate=`${year}-08-31`,start=dayNumber(startDate)
  const windows=fourMonthWindows(startDate,endDate),days=dayNumber(endDate)-start+1
  const history=new PackedSnowDepthHistory({cells:block.cells,days,indices:Array.from({length:block.cells},(_,i)=>i)})
- const consume=(buffer,window,theme)=>{
+ const consume=async(buffer,window,theme)=>{
+  await pause()
   const array=parseArchiveArray(buffer,{days:window.days,width:block.width,height:block.height},theme==='sd'?'snow_depth':'snow_water_equivalent')
   for(let t=0;t<window.days;t++){
+   if(t&&t%DAYS_PER_STEP===0)await pause()
    const day=window.offset+t
    // Archive rows run south to north; cells here are north first.
    for(let south=0;south<block.height;south++)for(let col=0;col<block.width;col++){
@@ -40,20 +44,25 @@ export async function collectWinter(cx,cy,year,{download}){
    }
   }
  }
- for(const window of windows)consume(await download(archiveUrl('sd',window,block)),window,'sd')
+ for(const window of windows)await consume(await download(archiveUrl('sd',window,block)),window,'sd')
  // As the archive source: snow water equivalent for cells with 1-8 unknown
  // days, fetched in runs of consecutive dates within a calendar year.
  const dates=new Set()
- for(let row=0;row<block.cells;row++)if(history.unknown[row]>0&&history.unknown[row]<=8)for(let d=0;d<days;d++)if(history.get(row,d)===7)dates.add(d)
+ await pause()
+ for(let row=0;row<block.cells;row++){
+  if(row&&row%ROWS_PER_STEP===0)await pause()
+  if(history.unknown[row]>0&&history.unknown[row]<=8)for(let d=0;d<days;d++)if(history.get(row,d)===7)dates.add(d)
+ }
  const groups=[]
  for(const offset of [...dates].sort((a,b)=>a-b)){
   const first=start+offset,calendarYear=new Date(first*DAY).getUTCFullYear(),last=groups.at(-1)
   if(last&&last.last+1===first&&last.year===calendarYear&&last.days<123){last.last=first;last.lastIndex++;last.days++}
   else groups.push({year:calendarYear,first,last:first,offset,days:1,firstIndex:first-Date.UTC(calendarYear,0,1)/DAY,lastIndex:first-Date.UTC(calendarYear,0,1)/DAY})
  }
- for(const window of groups)consume(await download(archiveUrl('swe',window,block)),window,'swe')
+ for(const window of groups)await consume(await download(archiveUrl('swe',window,block)),window,'swe')
  const endpoints=new Uint16Array(CHUNK_CELLS*2*SNOW_RANGES),quality=new Uint8Array(CHUNK_CELLS)
  for(let row=0;row<block.cells;row++){
+  if(row%ROWS_PER_STEP===0)await pause()
   const index=Math.floor(row/block.width)*CHUNK_SIZE+row%block.width
   quality[index]=estimateWinterIntervals(history.bands(row),0,year,endpoints,index*2*SNOW_RANGES)
  }
@@ -99,7 +108,7 @@ export function collectionJob({fetchImpl=(...args)=>fetch(...args),locks=globalT
   const release=await ctx.wait(acquire(locks,`frostmapper:senorge:winter:${cx}/${cy}/${year}`,ctx.signal))
   try{
    if(await ctx.request('snow-winter-stored',{cx,cy,year}))return {result:{stored:true}}
-   const winter=await collectWinter(cx,cy,year,{download})
+   const winter=await collectWinter(cx,cy,year,{download,pause:ctx.yield})
    return {result:winter,transfer:[winter.endpoints.buffer,winter.quality.buffer]}
   }catch(error){
    if(ctx.signal.aborted)throw error
@@ -114,4 +123,6 @@ export function collectionJob({fetchImpl=(...args)=>fetch(...args),locks=globalT
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
 export const protocol=1
+// Short steps: the work yields between chunks of days and of cells.
+export const steps='short'
 export const run=collectionJob()
