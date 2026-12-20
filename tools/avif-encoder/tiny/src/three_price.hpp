@@ -228,7 +228,7 @@ inline constexpr int slow_span_sixteenths = budget_span(calibration.budget_mid, 
 // where a fixed budget would otherwise buy more search than the content needs. The price ceiling keeps
 // a budget below that from buying the cheap search where it costs more bytes than it saves.
 #ifndef TP_FAST_EXTRA_OCTAVES
-#define TP_FAST_EXTRA_OCTAVES 0
+#define TP_FAST_EXTRA_OCTAVES 1
 #endif
 inline constexpr int fast_extra_sixteenths = int(TP_FAST_EXTRA_OCTAVES * 16 + 0.5);
 constexpr int64_t budget(double speed) {
