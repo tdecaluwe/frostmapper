@@ -58,32 +58,7 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 //             appears: the complement of the residual a 4-colour palette leaves (maps fit, photos do not)
 //   mixed     palette x distinct colours / 16: dominant colours plus many minor ones (antialiased lines and
 //             text), where finer partitions and full trials pay most; a product per unit, so still additive
-enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, mixed, base_feature_count };
-
-// Nonlinear terms of a block's per-pixel means m = f / area, for the options' relative changes only (the
-// reference rate and work stay linear in the additive features above). Each is L(a) x L(b) / 16, or L(a)
-// alone when b is area, with L(x) = log2(1 + 16 m_x) in sixteenths of an octave, linear between powers of
-// two: continuous in the content, integer, and the same at every block size. A block carries a term as
-// its per-pixel value times its area, so the tables treat it like any other feature. Option savings are
-// not linear in the features (how much a deeper search pays depends on gradients and palette fit
-// jointly); held out, these eight cut the decision regret about a quarter against the linear features
-// alone (greedy selection over all logs and log products, validated on tiles the selection never saw).
-// A term is one line here; calibrate.py fits whatever is listed.
-struct Term { Feature a, b; };
-inline constexpr Term terms[] = {
-    {context, palette}, {grad_y, grad_c}, {flat, mono}, {edges, mixed},
-    {grad_c, edges}, {grad_c, area}, {grad_c, flat}, {mono, mixed},
-};
-inline constexpr unsigned term_count = sizeof(terms) / sizeof(terms[0]);
-inline constexpr unsigned feature_count = base_feature_count + term_count;
-inline constexpr int64_t term_max = 4096;   // per pixel: L <= 16 x 15 for every feature, so a product <= 3600
-
-// log2(1 + v) in sixteenths of an octave, linear between powers of two (v >= 0).
-constexpr int32_t log2_sixteenths(int64_t v) {
-  const int64_t x = 1 + v;
-  const int lg = 63 - __builtin_clzll(uint64_t(x));
-  return 16 * lg + int32_t(((x - (int64_t(1) << lg)) << 4) >> lg);
-}
+enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, mixed, feature_count };
 inline constexpr int unit = 8, units = 256 / unit;
 
 inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
@@ -119,10 +94,7 @@ struct Calibration {
 
 // Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time.
 inline constexpr int64_t feature_max[feature_count] = {
-    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536, 65536, 65536,
-    term_max * 65536, term_max * 65536, term_max * 65536, term_max * 65536,
-    term_max * 65536, term_max * 65536, term_max * 65536, term_max * 65536};
-static_assert(term_count == 8, "feature_max lists one bound per term");
+    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536, 65536, 65536};
 
 #include "three_price_tables.inc"
 
@@ -199,11 +171,9 @@ constexpr bool valid(const Calibration &c) {
   // every dot product of a coefficient vector with tile features fits in int64 with margin
   constexpr int64_t limit = int64_t(1) << 62;   // worst-case |coefficient| x feature, summed over features
   const auto fits = [&](const int32_t *v) {
-    int64_t total = 0;
     for (unsigned k = 0; k < feature_count; ++k) {
       const int64_t m = (v[k] < 0 ? -int64_t(v[k]) : int64_t(v[k])) << stored_shift;
-      if (m > (limit - total) / feature_max[k]) return false;
-      total += m * feature_max[k];
+      if (m > limit / feature_max[k] / int64_t(feature_count)) return false;
     }
     return true;
   };
@@ -294,7 +264,7 @@ inline constexpr int gradient_step = 4;   // divides the 8-pixel unit; < 256 kee
 static_assert(unit % gradient_step == 0);
 
 struct Features {
-  int32_t sat[base_feature_count][units + 1][units + 1];
+  int32_t sat[feature_count][units + 1][units + 1];
 
   template<int H, int W>
   void compute(const uint8_t (&src)[3][H][W], bool grey, int tile_colours) {
@@ -302,7 +272,7 @@ struct Features {
     int lg = 0;   // log2(1 + colours) in sixteenths, linear between powers of two
     while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
     const int32_t context_per_unit = 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
-    for (unsigned f = 0; f < base_feature_count; ++f)
+    for (unsigned f = 0; f < feature_count; ++f)
       for (int i = 0; i <= units; ++i) sat[f][0][i] = sat[f][i][0] = 0;
     for (int uy = 0; uy < units; ++uy) {
       // Gradients, edges and flat pixels on every gradient_step-th row and column (scaled back to per-pixel
@@ -331,7 +301,7 @@ struct Features {
         }
       }
       for (int ux = 0; ux < units; ++ux) {
-        int32_t v[base_feature_count] = {};
+        int32_t v[feature_count] = {};
         v[area] = unit * unit;
         uint32_t seen[16];
         int count[16] = {};
@@ -378,7 +348,7 @@ struct Features {
           count[best] = 0;
         }
         v[mixed] = v[palette] * k / 16;
-        for (unsigned f = 0; f < base_feature_count; ++f)
+        for (unsigned f = 0; f < feature_count; ++f)
           sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
       }
     }
@@ -387,16 +357,8 @@ struct Features {
   // Features of the aligned block at pixel (x, y) of side n >= 8.
   void block(int x, int y, int n, int32_t out[feature_count]) const {
     const int s = n / unit, ux = x / unit, uy = y / unit;
-    for (unsigned f = 0; f < base_feature_count; ++f)
+    for (unsigned f = 0; f < feature_count; ++f)
       out[f] = sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux];
-    const int area_log2 = 2 * __builtin_ctz(unsigned(n));
-    int32_t L[base_feature_count];
-    for (unsigned f = 1; f < base_feature_count; ++f) L[f] = log2_sixteenths((int64_t(out[f]) << 4) >> area_log2);
-    for (unsigned t = 0; t < term_count; ++t) {
-      int64_t v = terms[t].b == area ? L[terms[t].a] : (int64_t(L[terms[t].a]) * L[terms[t].b]) >> 4;
-      if (v > term_max) v = term_max;
-      out[base_feature_count + t] = int32_t(v << area_log2);
-    }
   }
 };
 
