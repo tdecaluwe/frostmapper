@@ -439,8 +439,11 @@ static float decide(int x, int y, int lvl) {
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     unsigned best = 0;
     int64_t best_cost = 0, best_r = 0, best_w = 0;
+    int64_t r_ref = tp::dot(m.r0, f), w_ref = tp::dot(m.w0, f);
+    if (r_ref < 0) r_ref = 0;
+    if (w_ref < 0) w_ref = 0;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
-      const int64_t r = tp::dot(m.dr[o], f), w = tp::dot(m.dw[o], f);
+      const int64_t r = tp::delta(m.dr[o], f, r_ref), w = tp::delta(m.dw[o], f, w_ref);
       const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
     }
@@ -450,7 +453,7 @@ static float decide(int x, int y, int lvl) {
     E.settings = &tp_blocks.option[best];
     if constexpr (tp::proposal_prices.live != 0) {
       // priced saving rho x saving x rate against priced work price x work fraction x work, both Q32 bytes
-      const int64_t rate = tp::dot(m.r0, f) + best_r, work = tp::dot(m.w0, f) + best_w;
+      const int64_t rate = r_ref + best_r, work = w_ref + best_w;
       const int64_t priced_rate = (tp_blocks.rho * (rate >> 16)) >> 16, priced_work = (at * (work >> 32)) >> 16;
       bool copied = false;
       for (uint32_t live = tp::proposal_prices.live; live; live &= live - 1) {

@@ -59,8 +59,10 @@ inline constexpr unsigned quality_count = sizeof(quality_grid) / sizeof(quality_
 inline constexpr unsigned max_options = 16;
 
 // Per quality grid point: rate (equivalent bytes) and work (units) of the reference option (option 0,
-// the cheapest search) and every option's change against it, each linear in the features. Q32 integers:
-// a coefficient is 2^32 x (bytes or work units) per feature count.
+// the cheapest search), linear in the block features, and every option's relative change against it,
+// linear in the per-pixel features (fractions are far more stable across content than absolute deltas):
+//   R_o = R_0 (1 + dr_o.f / area),   W_o = W_0 (1 + dw_o.f / area).
+// Q32 integers: r0 and w0 are 2^32 x (bytes or work units) per feature count, dr and dw 2^32 x fraction.
 struct Model {
   int64_t r0[feature_count], w0[feature_count];
   int64_t dr[max_options][feature_count], dw[max_options][feature_count];
@@ -150,7 +152,7 @@ constexpr bool valid(const Calibration &c) {
   for (unsigned i = 0; i < c.option_count; ++i)
     if (c.option[i] >= config_count || config(c.option[i]).kind == 1) return false;   // no cheap preset option
   // every dot product of a coefficient vector with tile features fits in int64 with margin
-  constexpr int64_t limit = int64_t(1) << 59;
+  constexpr int64_t limit = int64_t(1) << 62;   // worst-case |coefficient| x feature, summed over features
   const auto fits = [&](const int64_t *v) {
     for (unsigned k = 0; k < feature_count; ++k) {
       const int64_t m = v[k] < 0 ? -v[k] : v[k];
@@ -280,6 +282,13 @@ inline int64_t dot(const int64_t *c, const int32_t *f) {
   return s;
 }
 
+// An option's change in Q32 (bytes or work units) from the reference value (Q32) and its relative
+// coefficients: reference x dot / area. Bounded: |fraction| < 2^15, reference < 2^47 in Q32.
+inline int64_t delta(const int64_t *rel, const int32_t *f, int64_t reference_q32) {
+  const int64_t fraction_q32 = dot(rel, f) / f[area];
+  return (reference_q32 >> 16) * (fraction_q32 >> 16);
+}
+
 // Price grid: mu = 2^(e/16) bytes per work unit, e in [price_min, price_max]; returned in Q32.
 inline constexpr int price_min = -40 * 16, price_max = 4 * 16;
 constexpr int64_t price_q32(int e) { return scale_exp2(int64_t(1) << 32, e); }
@@ -327,8 +336,13 @@ public:
       const int sb = c / 4, j = c % 4;
       features.block((sb % 4) * 64 + (j % 2) * cell, (sb / 4) * 64 + (j / 2) * cell, cell, f);
       w0[c] = dot(m.w0, f); r0[c] = dot(m.r0, f);
+      if (w0[c] < 0) w0[c] = 0;
+      if (r0[c] < 0) r0[c] = 0;
       prior_work += w0[c] >> 32; prior_bytes += r0[c] >> 32;
-      for (unsigned o = 0; o < count; ++o) { dr[c][o] = o ? dot(m.dr[o], f) : 0; dw[c][o] = o ? dot(m.dw[o], f) : 0; }
+      for (unsigned o = 0; o < count; ++o) {
+        dr[c][o] = o ? delta(m.dr[o], f, r0[c]) : 0;
+        dw[c][o] = o ? delta(m.dw[o], f, w0[c]) : 0;
+      }
     }
     prior_work /= 16; prior_bytes /= 16;   // one superblock
     if (prior_work < 1) prior_work = 1;
