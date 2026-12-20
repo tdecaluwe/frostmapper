@@ -1054,6 +1054,8 @@ mean effort, with TP interpolated between its speeds (held out, kept build):
 | 1 | 126.2 | 0.46 / 0.50 |
 
 At equal mean effort, TP's effort is more uniform than the baseline's at every speed except the fastest.
+The interleaved wall-clock run (bm7) shows the same pattern in CPU ms, baseline / TP CV at matched mean:
+0.52/0.32 (s0.3–0.5), 0.38/0.29, 0.36/0.28, 0.36/0.27, 0.45/0.33, 0.52/0.40, 0.63/0.51, and 0.54/0.62 at s1.
 
 Closing the fastest point (0.50 against 0.46) means cutting the heavy tiles' work further. A stronger
 heavy-tile tilt does that at a price. Screened against the kept build: 1.5 octaves per octave of excess
