@@ -410,9 +410,17 @@ inline constexpr Dither dither = make_dither();
 #endif
 // A block coded with another option than its parent pays this share of its priced reference rate.
 inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
+// Measured split stop: before a block tries its split, the saving the split can still buy is taken as a
+// share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
+// trial as a multiple of the work the block's own evaluation just took. Their ratio is the one knob:
+// split_return_q16 = saving share / work multiple. The split is tried when rho x saving > mu x work.
+#ifndef TP_SPLIT_RETURN_Q16
+#define TP_SPLIT_RETURN_Q16 4096   // 1/16: held out -0.43 % / 67 cells vs -0.40 % / 70 at 1/8 and -0.36 % / 72 without
+#endif
 #ifndef TP_CEILING_OCTAVES
 #define TP_CEILING_OCTAVES 2
 #endif
+inline constexpr int64_t split_return_q16 = TP_SPLIT_RETURN_Q16;
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5

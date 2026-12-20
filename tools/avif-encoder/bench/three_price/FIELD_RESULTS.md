@@ -613,6 +613,32 @@ those did not carry over to the encoder. Even fitted to the test tiles themselve
 leave 0.93 % regret. So most of the regret is information the features do not carry, not a
 wrong functional form. Not wired into the encoder.
 
+## 5m. Measured split stop
+
+The baseline's fast end has a rule TP lacked. A block skips its split trial when its own coded cost,
+known once it has been evaluated unsplit, is too small to repay the trial. That is the measured,
+per-block signal §5l found missing. TP now prices the rule with its own μ, at every depth from 64×64
+down to 8×8. The saving a split can still buy is taken as a share of the block's coded cost
+jn/(8λ) bytes. The trial's work is taken as a multiple of the work counted while the block was
+evaluated. The split is tried only when ρ × share × jn/(8λ) > μ × multiple × own work. The only knob
+is share/multiple (`TP_SPLIT_RETURN_Q16`). Everything else is measured on the block, and the
+comparison is integer.
+
+| share / multiple | screen vs 66c3e7e (119 tiles) | held out vs 1b314b1 | cells >1 % |
+|---|---|---|---|
+| none (66c3e7e) | 0 | −0.36 % | 72 |
+| 1 | −0.01 % | | |
+| 1/4 | −0.03 % | | |
+| 1/8 | | −0.40 % | 70 |
+| 1/16 (kept) | −0.39 % | −0.43 % | 67 |
+
+Per baseline speed, at 1/16: s0.3 −0.62, s0.5 −0.62, s0.56 −0.32, s0.6 −0.46, s0.65 −0.51,
+s0.75 −0.24, s0.81 +0.03, s0.9 −0.22, s1 −0.89 %. Per layer (mean, cells >1 % of 54): bas −2.69/11,
+ch-relief −0.25/7, ch-winter −0.13/6, ign −0.67/4, ign-ortho −0.30/0, ign-slopes −0.45/2,
+kartverket −0.19/6, kodak +0.06/4, kv-grey +0.47/14, ngi −0.29/0, nve-steep −1.28/0, otm +0.01/4,
+swisstopo +0.16/4. Effort at s1 is 122 M instructions with a CV of 0.54, against the baseline's 126 M
+and 0.46. The full report is in `results/instructions_vs_1b314b1.txt`.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

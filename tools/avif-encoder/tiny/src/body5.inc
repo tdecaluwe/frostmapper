@@ -103,6 +103,7 @@ static int lossless_ramp_split(int x, int y) {
 }
 
 static float decide(int x, int y, int lvl);
+static uint32_t search_draw(int x, int y, int lvl);
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
@@ -138,7 +139,25 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1) try_none = 1;
 #endif
+#ifdef TINY_THREE_PRICE
+  const uint64_t tp_eval_start = tp_work;
+#endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+#ifdef TINY_THREE_PRICE
+  if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0) {
+    namespace tp = tuning::three_price;
+    // saving in Q16 bytes: share x jn / (8 lambda); work in units; both priced as in the option choice
+    const int64_t own_work = int64_t((tp_work - tp_eval_start) >> 12);
+    const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
+    const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
+    const int64_t priced_saving = tp_blocks.rho * ((cost_q16 * tp::split_return_q16) >> 16);   // Q32 bytes
+    if (own_work > 0 && priced_saving < at * own_work) {
+      E.split[lvl][idx] = 0;
+      set_lvl(x, y, n, lvl);
+      return jn;
+    }
+  }
+#endif
   const int bad_alpha_parent = try_none && alpha_constrained(0) &&
       alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
 #ifdef TINY_CPP_FEEDBACK
