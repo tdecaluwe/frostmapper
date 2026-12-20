@@ -350,6 +350,51 @@ the full instruction-count benchmark against the installed tables (mean −0.17 
   well enough, but a linear tile-level fit of more features adds variance faster than it removes
   misranking.
 
+## 5f. Is the model or the search the limit? (offline, option 3)
+
+Scripts in `model_analysis/` (TP_SCRATCH points at the forced-encode data). All regrets are held out:
+fit on half the calibration tiles, chosen per tile at five prices from fast (3x the tile's bytes per
+work) to slow (0.03x), and measured as realised R_eq + price x W over the per-tile oracle.
+
+**The search space is sufficient.** `oracle.py`: all 129 lattice configurations forced on the 26 IR
+tiles at q40/60/80 (instruction counts from a per-tile IR-on-work fit of the TP encodes). Picking the
+best *single* configuration per tile, with no per-block mixing, beats 1b314b1 at matched instructions
+in 307 of the 311 cells it can reach: mean -1.40 %, 4 cells > 1 %, 2 > 2 %. (40 cells are n/a: the
+baseline there is faster than the cheapest lattice configuration.) TP itself is at -0.17 % with 99 cells > 1 %.
+So the loss is in the decision, not in the options.
+
+**The decision error is the whole gap.** The model's choices lose 1.0-1.2 % against the per-tile
+oracle (`heldout.py`, `measure.py`), the same size as the distance between TP and the oracle. The error
+splits in two (`measure.py`):
+
+| decision uses | fast 3 | 1 | 0.3 | 0.1 | slow 0.03 | mean |
+|---|---|---|---|---|---|---|
+| features for rate and work (as shipped) | 1.16 | 0.88 | 0.93 | 1.35 | 1.62 | 1.19 |
+| the tile's own per-knob rate effects | 1.29 | 0.81 | 0.61 | 0.78 | 0.49 | 0.80 |
+| the tile's true rate | 1.22 | 0.79 | 0.67 | 0.73 | 0.27 | 0.74 |
+| the tile's true work | 0.10 | 0.29 | 0.70 | 1.02 | 1.62 | 0.75 |
+
+At the fast end the work ratios between options are the error: the features explain about half their
+spread across tiles (`workerr.py`; for example option 98's work ratio at q75 has a 65 % spread and a 55 %
+residual). At the slow end it is the rate savings: a 7-11 % spread with a 5 % residual.
+
+**Factored per-knob ladders** (`additive.py`, `heldout.py`). The four knobs' rung effects plus pairwise
+interactions reproduce all 128 configurations per tile with a 0.2-0.6 % residual on a 3-5 % spread
+(decisions from that fit lose 0.01-0.14 %). Fitted from features, they match the 16 joint fits held
+out (1.07 against 1.00 with the same option set; better at the fast prices, worse at the slow ones). The
+form is more readable and makes a per-knob savings loop well-posed, but such a loop has little to win:
+even each tile's own least-squares knob scales take the regret only 0.91 -> 0.89 against the pooled scale
+(`loopbound.py`).
+
+**Paired probes** (`probe.py`, superblock data). Searching the runner-up option as well on a sample of
+superblocks and keeping the better gives exact paired savings and work. As information it is worth
+little (1.01 -> 0.84 even if the second search were free), and at superblock granularity it costs
++25 % work for one superblock in four. Not pursued.
+
+What is left: savings and work that only the search itself knows. The work of a rung is the trials it
+enables, and its saving is the cost gap to the best candidate the lower rung would have kept. Both are
+exact by-products of a search instrumented per knob, where the ladders enable nested trials.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
