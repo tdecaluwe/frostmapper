@@ -132,8 +132,19 @@ struct ThreePriceBlocks {
   int64_t price, rho;                               // shared mu (Q32 bytes per work unit), rate correction (Q16)
   int32_t proposal_work[tuning::three_price::proposal_count + 1], proposal_saving[tuning::three_price::proposal_count + 1];   // Q16
   float probe_share, angle_share;                   // extras at full strength
+  // Closed loop on savings: each decided block's option, modelled reference rate and modelled change
+  // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
+  uint8_t chosen[5][1024];
+  bool marginal[5][1024];
+  int32_t r_ref[5][1024], r_delta[5][1024];
+  bool writing;
 };
 static ThreePriceBlocks tp_blocks;
+static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
+static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
+  if (!tp_blocks.marginal[lvl][idx]) return;
+  tp_ctl.tally(tp_blocks.chosen[lvl][idx] == 0, bits, tp_blocks.r_ref[lvl][idx], tp_blocks.r_delta[lvl][idx]);
+}
 static tuning::three_price::Features tp_features;
 static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).

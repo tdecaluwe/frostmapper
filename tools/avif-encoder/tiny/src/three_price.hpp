@@ -379,14 +379,16 @@ public:
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
   int e;                              // price exponent (sixteenths of an octave)
-  int64_t beta, rho;                  // Q16
+  int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
+  int64_t ref_bytes, ref_model, alt_bytes, alt_model, alt_delta;   // Q16 bytes, leaves coded so far
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
   bool saturated;
 
   void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
-    count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = 65536; saturated = false;
+    count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
+    ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
     spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
     for (int c = 0; c < cell_count; ++c) {   // superblock c / 4, quadrant c % 4
       int32_t f[feature_count];
@@ -423,7 +425,7 @@ public:
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
-      const int64_t cost = lagrangian(rho, at, dr[c][o], dw[c][o]);
+      const int64_t cost = lagrangian(saving_rho(), at, dr[c][o], dw[c][o]);
       if (cost < best_cost) { best_cost = cost; best = o; }
     }
     return best;
@@ -449,7 +451,16 @@ public:
       const int mid = (lo + hi) / 2;
       (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
     }
+    // Between the two grid prices that bracket the target, interpolate linearly on the modelled work, so
+    // the price (and with the dither, every option's share) moves continuously with content, quality and
+    // budget instead of in 1/16-octave steps.
     e = hi; price = price_q32(hi);
+    if (lo >= price_min && hi - lo == 1) {
+      const int64_t p_lo = price_q32(lo), w_lo = work_at(first, p_lo), w_hi = work_at(first, price);
+      if (w_lo > w_hi && w_lo > target && target >= w_hi)
+        price = p_lo + (price - p_lo) / (w_lo - w_hi) * (w_lo - target) +
+                ((price - p_lo) % (w_lo - w_hi)) * (w_lo - target) / (w_lo - w_hi);
+    }
   }
 
   // Modelled work and bytes of superblock sb (its four cells) at the current price.
@@ -460,6 +471,29 @@ public:
       work += (w0[c] + dw[c][o]) >> 32;
       rate += (r0[c] + dr[c][o]) >> 32;
     }
+  }
+
+  // The rate weight of an option's change: rho, times the savings correction.
+  int64_t saving_rho() const { return rho * sigma >> 16; }
+
+  // A coded leaf: its bits, and the modelled reference rate and change (Q16 bytes) of the option it ran.
+  void tally(bool reference, int64_t bits, int64_t model, int64_t delta) {
+    if (reference) { ref_bytes += bits << 13; ref_model += model; }
+    else { alt_bytes += bits << 13; alt_model += model; alt_delta += delta; }
+  }
+
+  // Savings correction from the marginal leaves coded so far (those the price dither assigned, so both
+  // groups hold the same kind of content). The reference leaves measure how far the modelled reference
+  // rate is off (phi, prior rho over a quarter superblock); a leaf that ran a costlier option would then have
+  // cost phi x its modelled reference, so phi x model - bytes is its realised saving, against the
+  // modelled -phi x delta (prior: an eighth of a superblock's bytes saved as modelled). sigma stays
+  // within one octave either way.
+  void correct_savings() {
+    const int64_t quarter = (prior_bytes << 16) / 4 + 1, eighth = quarter / 2 + 1;
+    const int64_t phi = ((ref_bytes << 16) + rho * quarter) / (ref_model + quarter);
+    const int64_t realised = (phi * alt_model >> 16) - alt_bytes, modelled = -(phi * alt_delta >> 16);
+    const int64_t s = ((realised + eighth) << 16) / (modelled > 0 ? modelled + eighth : eighth);
+    sigma = s < 32768 ? 32768 : s > 131072 ? 131072 : s;
   }
 
   void observe(int64_t work, int64_t work_model, int64_t rate, int64_t rate_model) {

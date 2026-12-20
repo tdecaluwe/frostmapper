@@ -442,10 +442,17 @@ static float decide(int x, int y, int lvl) {
     int64_t r_ref = tp::dot(m.r0, f), w_ref = tp::dot(m.w0, f);
     if (r_ref < 0) r_ref = 0;
     if (w_ref < 0) w_ref = 0;
+    // The block is marginal when the dither decides it: some option beats the reference at the cheapest
+    // dithered price and none does at the dearest. Its group is then set by position alone, so marginal
+    // blocks compare like with like in the savings loop.
+    const int64_t at_lo = tp_blocks.price * tp::dither.q16[0] >> 16, at_hi = tp_blocks.price * tp::dither.q16[63] >> 16;
+    bool alt_lo = false, alt_hi = false;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
       const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
+      alt_lo |= tp::lagrangian(tp_blocks.rho, at_lo, r, w) < 0;
+      alt_hi |= tp::lagrangian(tp_blocks.rho, at_hi, r, w) < 0;
     }
     const auto *previous = E.settings;
     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
@@ -463,6 +470,13 @@ static float decide(int x, int y, int lvl) {
           tuning::apply(tuned, tp::proposals[p].tune);
         }
       }
+    }
+    {   // the prediction the savings loop checks once this block's leaves are coded
+      const int n = 4 << lvl, at_idx = (y / n) * (256 / n) + (x / n);
+      tp_blocks.chosen[lvl][at_idx] = uint8_t(best);
+      tp_blocks.marginal[lvl][at_idx] = alt_lo && !alt_hi;
+      tp_blocks.r_ref[lvl][at_idx] = int32_t(r_ref >> 16);
+      tp_blocks.r_delta[lvl][at_idx] = int32_t(best_r >> 16);
     }
     const tp::Config chosen = tp::config(tp::calibration.option[best]);
     const double extras = chosen.extras;
@@ -929,6 +943,19 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
 static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
   if (lvl == 0) { write_block(rc, x, y, 0); return; }
+#ifdef TINY_THREE_PRICE
+  // Savings loop: a coded leaf (an 8x8 block's 4x4 split counts as the 8x8) reports its bits against
+  // the prediction of the option it ran.
+  if (tp_blocks.writing && (lvl == 1 || !E.split[lvl][idx])) {
+    const auto tell = [](const rc_t *r) { return int64_t(r->n) * 8 + r->cnt; };
+    const int64_t start = tell(rc);
+    tp_blocks.writing = false;
+    write_tree(rc, x, y, lvl);
+    tp_blocks.writing = true;
+    tp_ctl_tally(lvl, idx, tell(rc) - start);
+    return;
+  }
+#endif
   int x4 = x >> 2, y4 = y >> 2;
   int ab = y > 0 && w_lvl[y4 - 1][x4] < lvl, lf = x > 0 && w_lvl[y4][x4 - 1] < lvl;
   int pc = (lvl - 1) * 4 + lf * 2 + ab;
@@ -1604,7 +1631,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
 #endif
 #ifdef TINY_THREE_PRICE
-  static tp::Controller tp_ctl;
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
   if (three_price) tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
 #endif
@@ -1660,7 +1686,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tp_ctl.modelled(index, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
-        tp_blocks.rho = tp_ctl.rho;
+        tp_blocks.rho = tp_ctl.saving_rho();
         E.settings = &tp_option[0];
         // Spare parent trials are work-gated: only blocks whose option is not limited take them.
         E.spare_parent_trials = parent_trial_limit;
@@ -1776,12 +1802,21 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     else rdoq_tables_ready = 0;
     pal_map_rates_ready = 0;
     decide(sx, sy, 4);
+#ifdef TINY_THREE_PRICE
+    tp_blocks.writing = tp_blocks.active;
+#endif
     write_tree(&rc, sx, sy, 4);
+#ifdef TINY_THREE_PRICE
+    tp_blocks.writing = false;
+#endif
 #ifdef TINY_CPP_FEEDBACK
 #ifdef TINY_THREE_PRICE
     if (three_price) {
       if (tp_force < 0)
+      {
         tp_ctl.observe(int64_t(tp_work >> 12) - tp_sb_start, tp_sb_work, int64_t(rc.n - tp_sb_bytes), tp_sb_rate);
+        tp_ctl.correct_savings();
+      }
 #ifdef TINY_TP_SB_STATS
       if (!E.aux) {
         int64_t *st = tp_sb_stats[index], sse = 0;
