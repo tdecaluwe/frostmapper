@@ -56,12 +56,18 @@ for L in layers:
     for p in pts:
       if not front or p[2] < front[-1][2]: front.append(p)
     def at(t):
-      if t <= front[0][1]: return front[0][2], False
-      if t >= front[-1][1]: return front[-1][2], True
+      # Faster than TP's fastest point: TP cannot match the time, so extrapolate its first hull segment
+      # (linear in log time) and never credit TP with a point it reaches only by taking longer.
+      if t < front[0][1]:
+        if len(front) < 2: return front[0][2], '<'
+        a, b = front[0], front[1]
+        f = (math.log(t) - math.log(a[1])) / (math.log(b[1]) - math.log(a[1]))
+        return a[2] + f * (b[2] - a[2]), '<'
+      if t >= front[-1][1]: return front[-1][2], '*'
       for a, b in zip(front, front[1:]):
         if a[1] <= t <= b[1]:
           f = (math.log(t) - math.log(a[1])) / (math.log(b[1]) - math.log(a[1]))
-          return a[2] + f * (b[2] - a[2]), False
+          return a[2] + f * (b[2] - a[2]), ''
     for s, t, total, per in bc:
       v, beyond = at(t)
       near = min(tc, key=lambda p: abs(math.log(p[1] / t)))
@@ -75,13 +81,14 @@ agg = collections.defaultdict(list)
 for L in layers:
   for q in qualities:
     rr = [r for r in rows if r['layer'] == L and r['q'] == q]
-    print(f"{L:11s} {q:3d} | " + ' '.join(f"{r['delta']:+5.1f}{'*' if r['beyond'] else ' '}" for r in rr) +
+    print(f"{L:11s} {q:3d} | " + ' '.join(f"{r['delta']:+5.1f}{r['beyond'] or ' '}" for r in rr) +
           f"   wins {sum(r['tile_wins'] for r in rr)}/{sum(r['tiles'] for r in rr)}")
     for r in rr: agg[r['s']].append(r['delta'])
 print('mean over layers and qualities per baseline speed: ' + '  '.join(f"s{s:g}: {statistics.mean(v):+.2f}%" for s, v in sorted(agg.items())))
 print(f'all cells: mean {statistics.mean(r["delta"] for r in rows):+.2f}%, cells where TP is >1% larger: '
       f'{sum(r["delta"] > 1 for r in rows)}/{len(rows)}; per-tile no-worse share {100 * wins_total / n_total:.1f}%')
 print('* = baseline slower than the slowest TP setting: TP value at its slowest (fewer ms) point')
+print('< = baseline faster than the fastest TP setting: TP extrapolated along its first hull segment')
 # effort constancy
 def cv(D, speeds):
   outr = []

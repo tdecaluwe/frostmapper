@@ -5,7 +5,7 @@ Input: bench_driver calibration lines from a -DTINY_WK_PROFILE build: ms (min CP
 (every kernel counter of WK_ALL_FIELDS for that encode, alpha plane included).
 
 Model: ms = sum_f w_f * count_f with w_f >= 0 (non-negative least squares on relative error, each row divided
-by its ms). The 'frames' counter carries the fixed cost per coded plane. Time is only the yardstick of this
+by its ms, plus paired rows: an option's time over the reference option's on the same tile; see fit()). The 'frames' counter carries the fixed cost per coded plane. Time is only the yardstick of this
 offline fit: the encoder adds w_f * count_f as it goes and never reads a clock, so its work, budgets and
 decisions stay deterministic and identical on every machine and under any load. The weights are rescaled so
 that the mean work of the calibration encodes equals the mean of the previous hand mix (tile_work_mix), which
@@ -27,14 +27,33 @@ old = np.array([r['work'] for r in rows])
 half = np.array([zlib.crc32(r['id'].encode()) & 1 for r in rows])
 cfg = np.array([r['c'] for r in rows])
 
+PAIR_WEIGHT = float(os.environ.get('TP_PAIR_WEIGHT', '0.5'))
+REF = 128   # the block model's reference option: decisions depend on work relative to it
+cell = collections.defaultdict(dict)
+for i, r in enumerate(rows): cell[(r['id'], r['q'])][r['c']] = i
+
 def fit(mask):
-  """NNLS on relative error, robust to load: time on a shared machine is the encode's own cost plus
-  interference, which only ever adds. Rows measured well above the fit (actual / predicted past the
-  median by three robust spreads) are dropped and the fit repeated, so bursts of load do not bias it."""
+  """NNLS on relative error, robust to load. Two kinds of rows:
+    absolute:  sum_f w_f x_f / t = 1                         (the scale of work, for budgets and beta)
+    paired:    sum_f w_f (x_f - x_f,ref) / t_ref = (t - t_ref) / t_ref   (PAIR_WEIGHT; same tile and quality)
+  The paired rows fit what the block decisions use, the work of an option relative to the reference on
+  the same content, and they cancel what the tile alone explains. Time on a shared machine is the encode's
+  own cost plus interference, which only adds: rows measured well above the fit (actual / predicted past
+  the median by three robust spreads) are dropped and the fit repeated."""
   keep = mask.copy()
   for _ in range(4):
-    scale = X[keep].max(axis=0); scale[scale == 0] = 1
-    w, _ = nnls(X[keep] / scale / y[keep, None], np.ones(keep.sum()), maxiter=50 * X.shape[1])
+    A, b = [X[keep] / y[keep, None]], [np.ones(keep.sum())]
+    if PAIR_WEIGHT > 0:
+      P, Q = [], []
+      for cs in cell.values():
+        j = cs.get(REF)
+        if j is None or not keep[j]: continue
+        for c, i in cs.items():
+          if c != REF and keep[i]: P.append((X[i] - X[j]) / y[j]); Q.append((y[i] - y[j]) / y[j])
+      if P: A.append(PAIR_WEIGHT * np.array(P)); b.append(PAIR_WEIGHT * np.array(Q))
+    A, b = np.vstack(A), np.concatenate(b)
+    scale = np.abs(A).max(axis=0); scale[scale == 0] = 1
+    w, _ = nnls(A / scale, b, maxiter=50 * X.shape[1])
     w = w / scale
     r = y / np.maximum(X @ w, 1e-9)
     med = np.median(r[mask]); spread = np.median(abs(r[mask] - med))
@@ -62,6 +81,13 @@ for i in np.nonzero(held)[0]:
 worst = sorted(ratio, key=lambda c: -abs(np.mean(ratio[c][1]) - 1))[:8]
 for c in sorted(set(worst) | {0, 128}):
   print(f'  config {c:3d}: fitted {np.mean(ratio[c][0]):.3f}   old {np.mean(ratio[c][1]):.3f}')
+pair = []
+for cs in cell.values():
+  j = cs.get(REF)
+  if j is None or not held[j]: continue
+  pair += [np.log((X[i] @ w_half) / (X[j] @ w_half) * y[j] / y[i]) for c, i in cs.items() if c != REF]
+print(f'held-out work of an option relative to configuration {REF}, predicted / actual time ratio: '
+      f'median {100 * (np.exp(np.median(pair)) - 1):+.1f}%  (paired weight {PAIR_WEIGHT})')
 spread = lambda k: max(np.mean(v[k]) for v in ratio.values()) / min(np.mean(v[k]) for v in ratio.values())
 print(f'max/min config bias: fitted {spread(0):.3f}  old {spread(1):.3f}')
 

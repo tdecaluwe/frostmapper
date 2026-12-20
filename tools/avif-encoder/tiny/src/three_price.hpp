@@ -188,10 +188,16 @@ inline constexpr int64_t exp2_sixteenth[16] = {
     1518500250, 1585730000, 1655936265, 1729250827, 1805811301, 1885761398, 1969251188, 2056437387};
 
 // x * 2^(e / 16), e in sixteenths of an octave (x >= 0, result fits int64).
+// The 93-bit product is formed from two 62-bit halves, so no 128-bit arithmetic (and no runtime helper in
+// freestanding WebAssembly) is needed; the result is exactly floor(x * 2^(e/16) in Q30 / 2^30).
 constexpr int64_t scale_exp2(int64_t x, int e) {
   const int whole = e >= 0 ? e / 16 : -((15 - e) / 16), frac = e - 16 * whole;
-  const __int128 v = (__int128)x * exp2_sixteenth[frac];
-  return whole >= 30 ? int64_t(v << (whole - 30)) : int64_t(v >> (30 - whole));
+  const int64_t m = exp2_sixteenth[frac];                 // < 2^31
+  const int64_t hi = (x >> 31) * m, lo = (x & 0x7fffffff) * m;   // x * m = hi * 2^31 + lo, each < 2^62
+  if (whole >= 30) return (hi << (31 + whole - 30)) + (lo << (whole - 30));
+  const int shift = 30 - whole;
+  if (shift <= 31) return (hi << (31 - shift)) + (lo >> shift);
+  return shift - 31 >= 63 ? 0 : (hi + (lo >> 31)) >> (shift - 31);
 }
 
 // Octaves (in sixteenths) of the budget span, computed at compile time.
