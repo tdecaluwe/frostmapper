@@ -391,6 +391,38 @@ superblocks and keeping the better gives exact paired savings and work. As infor
 little (1.01 -> 0.84 even if the second search were free), and at superblock granularity it costs
 +25 % work for one superblock in four. Not pursued.
 
+**The useful error is not low-rank** (`workpca.py`, `twofactor.py`). Per tile, one factor carries
+70-82 % of the work residual and 78-90 % of the rate residual across options. But even knowing each tile's
+dominant factor exactly takes the regret only 0.90 -> 0.69, and rescaling the predicted savings alone
+does nothing (0.99). The variance-dominant error moves all options together; the decisions turn on the
+small option-specific part. That is why every savings-loop variant in 5-5d was neutral: no tile-level
+loop with a few parameters can reach it.
+
+**Fewer or more options** (`optcount.py`, against the oracle over all 129): 2 options 1.17, 4 1.09,
+8 0.96, 16 1.00, 32 1.02. Fewer options help the fast end (less winner's curse) and hurt the slow end;
+nothing is gained overall. The option set is not the limit either: the per-tile oracle restricted to the
+16 shipped options still beats 1b314b1 by 1.16 % (`oracle_set.py`; 4 cells > 1 %).
+
+**Per-block mixing against tile-uniform options** (`mixeff_lin.py`). Each TP encode on the IR tiles sits
++0.69 % (median +0.32, p90 +2.2) above the time-sharing hull of the 16 options forced uniformly on the
+same tile and quality, at the same work counter, and +0.99 % above that of all 129. That is the decision
+regret above, seen in the encoder, not an extra loss from mixing options within a tile. Blending each
+block's relative-change features toward the tile's (a compile-time share alpha; the reference rate and
+work stay per block) was screened at alpha 0.5 and 1 on the 26 IR tiles: -0.02 % and -0.03 % (13 and 20
+of 390 cells worse > 1 %), within noise. Not kept.
+
+**Measuring instead of predicting is bounded too.** The paired-probe simulation counted free is exactly
+what a search instrumented per knob could learn from the blocks already coded: the realised outcomes of
+the top options on earlier superblocks. It reaches 0.84-0.93 from 1.01, because blocks within a tile
+differ in which option pays. Nested, instrumented ladders would cost a redesign of the search for
+about 0.1-0.2 points of regret. Not pursued.
+
+Where this leaves criterion 1: the cells TP loses by > 1 % are those where the lattice's own margin
+over 1b314b1 is thin (their per-tile oracle averages -1.03 %, against -1.40 % overall) and TP's
+decision regret (mean 1.3 %, p90 3.1 % in the encoder) exceeds it. Closing them needs either a larger
+margin there (search options that beat the baseline by more on those tiles: proposals) or decision
+information this encoder does not have at a cost it can pay.
+
 What is left: savings and work that only the search itself knows. The work of a rung is the trials it
 enables, and its saving is the cost gap to the best candidate the lower rung would have kept. Both are
 exact by-products of a search instrumented per knob, where the ladders enable nested trials.
