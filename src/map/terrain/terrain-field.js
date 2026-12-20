@@ -129,9 +129,13 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
   const centre=await elevation(z,x,y,ctx,owner)
   const tiles=await Promise.all(NEIGHBOURS.map(([dx,dy])=>dx||dy?neighbour(dx,dy):centre))
   const engine=await wait(terrainDevice(device,{allowSoftware}))
-  // The CPU's chunks are this job's steps; the GPU's work is a wait.
+  // The CPU's chunks are this job's steps; the GPU's work is a wait. In a
+  // pool job, encoding and decoding are steps of their own (ctx.yield).
+  const pause=ctx?.yield??(async()=>{})
+  await pause()
   const padded=padHeights(tiles,SLOPE_HALO)
   const field=engine.kind==='cpu'?await engine.field(padded,z,y,ctx?.yield):await wait(engine.field(padded,z,y,ctx?.yield))
+  await pause()
   const encoded=encodeField(field)
   await wait(store.put(key,{version:TERRAIN_VERSION,value:encoded,bytes:4*65536},{owner}))
   return remember(key,decodeField(encoded))

@@ -25,7 +25,14 @@
 //   worker reports the module it runs (loading the module is not part of it)
 //   or when the pool resumes the job.
 // - No stalls (kills), without timers. Time is counted in demand turns: a
-//   main-thread task that queues work (a job, a resumption) is one turn.
+//   main-thread task that submits work (new demand: a job continuing after
+//   a wait or a yield is not) is one turn,
+//   once the previous turn is confirmed: at each turn the pool posts a
+//   message to itself, and the next turn counts only after it came back.
+//   Workers' messages wait in the same queue, so a step's end, reported
+//   before, has normally been handled by then; while the page is too busy to
+//   handle messages (input and rendering go first), turns stop counting,
+//   rather than piling up for steps that have already ended.
 //   Progress is a step ending anywhere in the pool. The pool is under
 //   pressure when every worker it may have is running a step and work waits
 //   that a worker could take; pressure is the number of turns since the last
@@ -60,12 +67,14 @@ export const PRIORITY={frame:0,'frame-visual':1,responsive:2,'visual-soon':3,pre
 const STEAL_MS=40,MAX_KEYS=1024,KILLS_PER_JOB=2
 
 export class WorkerPool{
- constructor({size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=scheduler-v1',import.meta.url),{type:'module'}),providers={}}={}){
+ constructor({echo=new MessageChannel(),size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=scheduler-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0,killed:0,preempted:0,restarted:0,stalled:0,steps:0,longSteps:0,longestStep:0}
   // Demand turns and progress (see above).
-  this.turn=0;this.turnOpen=false;this.lastProgress=0;this.calm=0;this.killsSinceProgress=0
+  this.turn=0;this.turnOpen=false;this.confirming=false
+  this.echo=echo;this.echo.port2.onmessage=()=>{this.confirming=false};this.echo.port2.unref?.()
+  this.lastProgress=0;this.calm=0;this.killsSinceProgress=0
   this.versions=new Map();this.swapped=new Map();this.workerIds=0
  }
  /** The newest URL of modules, by path: Map(pathname → href). */
@@ -85,7 +94,7 @@ export class WorkerPool{
   const id=++this.sequence
   const job={id,module,payload,transfer,priority:PRIORITY[priority],rank,affinity,pinned,state:'queued',worker:null,kills:0}
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject})
-  this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});job.order=this.queue.at(-1).order;this.dispatch();this.relieve()
+  this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});job.order=this.queue.at(-1).order;this.demand();this.dispatch();this.relieve()
   return {id,promise:job.promise,cancel:()=>this.cancel(id)}
  }
  cancel(id){
@@ -97,8 +106,14 @@ export class WorkerPool{
  }
  enqueue(item,order=++this.sequence){
   item.order=order;this.queue.push(item);this.stats.peakQueue=Math.max(this.stats.peakQueue,this.queue.length)
-  // One turn per main-thread task that queues work.
-  if(!this.turnOpen){this.turn++;this.turnOpen=true;queueMicrotask(()=>{this.turnOpen=false})}
+ }
+ // One turn per main-thread task that submits work (new demand; a job
+ // continuing is not), once the previous turn is confirmed.
+ demand(){
+  if(!this.turnOpen&&!this.confirming){
+   this.turn++;this.turnOpen=true;queueMicrotask(()=>{this.turnOpen=false})
+   this.confirming=true;this.echo.port1.postMessage(0)
+  }
  }
  // A step ended somewhere: progress.
  progress(worker){
@@ -290,7 +305,7 @@ export class WorkerPool{
   this.dispatch()
  }
  dispose(){
-  clearTimeout(this.timer)
+  clearTimeout(this.timer);this.echo.port1.close();this.echo.port2.close()
   for(const job of [...this.jobs.values()])this.finish(job,'cancelled',null,Object.assign(new Error('Pool disposed'),{name:'AbortError'}))
   for(const worker of this.workers)worker.instance.terminate()
   this.workers=[];this.queue=[]

@@ -30,6 +30,8 @@ const handlers={
  never:{run:async(payload,ctx)=>{await ctx.wait(new Promise(()=>{}));return {result:'unreachable'}}},
  // Synchronous chunks, a step each (ctx.yield between them).
  chunks:{steps:'short',run:async({label,count},ctx)=>{for(let i=0;i<count;i++){if(i)await ctx.yield();segment(ctx,`${label}${i}`)}return {result:label}}},
+ // Branches yielding together (Promise.all): each continues in a step of its own.
+ fan:{steps:'short',run:async({label,count},ctx)=>{await Promise.all(Array.from({length:count},async(_,i)=>{await ctx.yield();segment(ctx,`${label}${i}`)}));return {result:label}}},
  // A job that declares short steps and then holds its worker: a stall.
  stall:{steps:'short',run:async({label,ms},ctx)=>{segment(ctx,label);await sleep(ms);return {result:label}}},
 }
@@ -201,6 +203,13 @@ await test('ctx.yield ends a step: more urgent work goes first, work of its prio
  await Promise.all([a,b,c].map(job=>job.promise))
  assert.deepEqual(log,['A0@1','B@1','A1@1','A2@1','C@1'])
 })
+await test('branches that yield together continue one per step',async()=>{
+ const p=pool(1)
+ assert.equal(await p.submit({module:'fan',payload:{label:'F',count:3}}).promise,'F')
+ assert.deepEqual(log,['F0@1','F1@1','F2@1'])
+ // Three steps after the first: one per branch.
+ assert.deepEqual([p.stats.suspended,p.stats.resumed],[3,3])
+})
 await test('a job that declares short steps and runs a long one stalls: killed even for work as urgent, twice fails',async()=>{
  const p=pool(1)
  const s=p.submit({module:'stall',payload:{label:'S',ms:300}}),sFails=assert.rejects(s.promise,{name:'StallError'});await sleep(5)
@@ -211,6 +220,20 @@ await test('a job that declares short steps and runs a long one stalls: killed e
  for(let i=2;i<4;i++){rest.push(p.submit({module:'compute',payload:{label:`X${i}`}}));await sleep(5)}
  await sFails;await Promise.all(rest.map(job=>job.promise))
  assert.deepEqual([p.stats.killed,p.stats.preempted,p.stats.stalled],[2,0,1])
+})
+await test('turns count only once the previous one is confirmed (worker messages are being handled)',async()=>{
+ // An echo the test delivers: until then, the page is as if too busy to handle messages.
+ const held=[],echo={port1:{postMessage:()=>held.push(1),close(){}},port2:{close(){}}}
+ const p=pool(1,{echo})
+ const s=p.submit({module:'stall',payload:{label:'S',ms:150}});await sleep(5)
+ const rest=[]
+ for(let i=0;i<4;i++){rest.push(p.submit({module:'compute',payload:{label:`X${i}`}}));await sleep(5)}
+ assert.equal(p.turn,1);assert.equal(p.stats.killed,0)
+ // Messages flow again: turns count, and the stall is killed.
+ for(let i=4;i<7;i++){echo.port2.onmessage();rest.push(p.submit({module:'compute',payload:{label:`X${i}`}}));await sleep(5)}
+ assert.equal(p.stats.killed,1)
+ echo.port2.onmessage()
+ await Promise.all([s,...rest].map(job=>job.promise))
 })
 console.log(JSON.stringify({passed:tests},null,1))
 process.exit(0)

@@ -42,9 +42,10 @@ async function fetchSourceDirect(z,x,y){
  throw Error('Elevation tile: no data')
 }
 
-/** Heights of a Terrarium-encoded tile (Blob or bytes, any square size). */
-export async function decodeTerrarium(png){
- const bitmap=await createImageBitmap(png instanceof Blob?png:new Blob([png]),{colorSpaceConversion:'none',premultiplyAlpha:'none'})
+/** Heights of a Terrarium-encoded tile (Blob or bytes, any square size).
+ * `wait`: a pool job's ctx.wait, for the image decoding. */
+export async function decodeTerrarium(png,{wait=promise=>promise}={}){
+ const bitmap=await wait(createImageBitmap(png instanceof Blob?png:new Blob([png]),{colorSpaceConversion:'none',premultiplyAlpha:'none'}))
  try{
   const size=bitmap.width
   if(bitmap.height!==size)throw Error('Unexpected elevation tile dimensions')
@@ -95,6 +96,9 @@ export function elevationFromSource({heights,size},key,z,x,y){
  * → {png, key} if given (e.g. the level itself, on the page), or is fetched
  * directly. A load is shared and belongs to no single caller, so one
  * caller's cancellation never fails another waiting for the same tile.
+ * Only the loading is shared: decoding and resampling run in the step of a
+ * job that waits for the tile (the first to continue), never on a worker
+ * between jobs, where the pool could not see them.
  * `owner` (a layer) is passed to the level, and use of a tile already decoded
  * here is reported to it once per owner ('elevation-used'), so the level
  * records every owner that used it. */
@@ -107,38 +111,49 @@ export function createElevationLoader({cacheSize=32,sourceCacheSize=8,maxConcurr
   claimed.add(`${owner}|${source}`)
   ctx?.notify?.('elevation-used',{key:source,owner})
  }
- // Decoded source tiles, shared by the elevation tiles they serve.
- function decoded(key,png){
-  if(sources.has(key)){const value=sources.get(key);sources.delete(key);sources.set(key,value);return Promise.resolve(value)}
-  if(!decoding.has(key)){
-   const work=decodeTerrarium(png).then(value=>{
-    sources.set(key,value)
-    if(sources.size>sourceCacheSize)sources.delete(sources.keys().next().value)
-    return value
-   }).finally(()=>decoding.delete(key))
-   decoding.set(key,work)
-  }
-  return decoding.get(key)
+ // Decoded source tiles, shared by the elevation tiles they serve; decoded
+ // in the caller's step (its image decoding is a wait).
+ async function decoded(key,png,wait){
+  const cached=sources.get(key)
+  if(cached){sources.delete(key);sources.set(key,cached);return cached}
+  const value=await decodeTerrarium(png,{wait})
+  // Another job may have decoded it meanwhile: one copy is kept.
+  const kept=sources.get(key)??value
+  sources.delete(key);sources.set(key,kept)
+  if(sources.size>sourceCacheSize)sources.delete(sources.keys().next().value)
+  return kept
  }
-
+ // The source tile of elevation tile `key` (shared I/O).
  async function load(z,x,y,send,owner){
-  const key=`${z}/${x}/${y}`
   if(active<maxConcurrent)active++
   else await new Promise(resolve=>waiting.push(resolve))
   try{
    const source=send?await send('elevation-tile',{z,x,y,owner}):fetchSource?await fetchSource(z,x,y,owner):await fetchSourceDirect(z,x,y)
    if(owner!==undefined)claimed.add(`${owner}|${source.key}`)
-   const heights=elevationFromSource(await decoded(source.key,source.png),source.key,z,x,y)
-   cache.set(key,{heights,source:source.key})
-   if(cache.size>cacheSize)cache.delete(cache.keys().next().value)
-   return heights
+   return source
   }finally{
-   pending.delete(key)
    // Hand the released slot straight to the next queued request.
    const next=waiting.shift()
    if(next)next()
    else active--
   }
+ }
+ // A caller's heights: its wait for the shared source, then decoding and
+ // resampling in its own step, unless another caller has done them.
+ // In a pool job each of decoding and resampling is a step of its own
+ // (ctx.yield): a job waiting for nine tiles does not do all nine in one.
+ async function heights(key,z,x,y,loading,first,wait,ctx,owner){
+  const source=await wait(loading)
+  if(!first)claim(source.key,owner,ctx)
+  const pause=typeof ctx?.yield==='function'?ctx.yield:null
+  let done=cache.get(key);if(done)return done.heights
+  if(pause&&!sources.has(source.key)){await pause();done=cache.get(key);if(done)return done.heights}
+  const pixels=await decoded(source.key,source.png,wait)
+  if(pause){await pause();done=cache.get(key);if(done)return done.heights}
+  const values=elevationFromSource(pixels,source.key,z,x,y)
+  cache.set(key,{heights:values,source:source.key});pending.delete(key)
+  if(cache.size>cacheSize)cache.delete(cache.keys().next().value)
+  return values
  }
 
  return function elevation(z,x,y,ctx,owner){
@@ -151,10 +166,9 @@ export function createElevationLoader({cacheSize=32,sourceCacheSize=8,maxConcurr
    claim(entry.source,owner,ctx)
    return wait(Promise.resolve(entry.heights))
   }
-  if(!pending.has(key)){const loading=load(z,x,y,send,owner);loading.catch(()=>{});pending.set(key,loading)}
-  // Its source is known once loaded.
-  else pending.get(key).then(()=>{const entry=cache.get(key);if(entry)claim(entry.source,owner,ctx)},()=>{})
-  return wait(pending.get(key))
+  const first=!pending.has(key)
+  if(first){const loading=load(z,x,y,send,owner);loading.catch(()=>pending.delete(key));pending.set(key,loading)}
+  return heights(key,z,x,y,pending.get(key),first,wait,ctx,owner)
  }
 }
 
