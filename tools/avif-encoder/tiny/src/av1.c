@@ -437,6 +437,11 @@ struct ThreePriceBlocks {
   unsigned parent_choice[5];                       // the option of the enclosing block at each depth
   int32_t r_ref[5][1024], r_delta[5][1024];
   bool writing;
+  // Parent cost: each depth's modelled reference rate (Q16 bytes) and the rate scale its children take
+  // from the parent's coded cost (Q16); the tile's sums of coded and modelled parent cost.
+  int64_t r_model[5];
+  int64_t rate_scale[5];
+  double real_sum, model_sum;
 };
 static ThreePriceBlocks tp_blocks;
 static tuning::three_price::SplitLoop tp_split_loop;
@@ -4814,6 +4819,23 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
 #ifdef TINY_THREE_PRICE
   const uint64_t tp_split_start = tp_work;
+#if TP_PARENT_RATE
+  if (tp_blocks.active && lvl >= 2) {
+    // Parent cost: the block's coded cost against its modelled reference rate, relative to the tile's
+    // mean ratio so far, scales the reference rate (and so every option's saving) of its children.
+    // A block not tried whole passes its own scale on.
+    int64_t scale = lvl < 4 ? tp_blocks.rate_scale[lvl] : 65536;
+    const double model = double(tp_blocks.r_model[lvl]) / 65536;
+    if (try_none && jn < 1e29f && E.lambda > 0 && model > 1) {
+      const double real = jn / (8.0 * E.lambda);
+      tp_blocks.real_sum += real; tp_blocks.model_sum += model;
+      const double rel = (real / model) / (tp_blocks.real_sum / tp_blocks.model_sum);
+      const double k = rel < 0.5 ? 0.5 : rel > 2 ? 2 : rel;
+      scale = int64_t(k * 65536);
+    }
+    tp_blocks.rate_scale[lvl - 1] = scale;
+  }
+#endif
 #endif
   for (int i = 0; i < 4; i++) {
 #ifndef TINY_DEV
@@ -4925,6 +4947,10 @@ static float decide(int x, int y, int lvl) {
     int64_t r_ref = tp::dot(m.r0, f), w_ref = tp::dot(m.w0, f);
     if (r_ref < 0) r_ref = 0;
     if (w_ref < 0) w_ref = 0;
+#if TP_PARENT_RATE
+    tp_blocks.r_model[lvl] = r_ref;
+    if (lvl < 4) r_ref = r_ref * tp_blocks.rate_scale[lvl] >> 16;
+#endif
     // Coupling: an option other than the parent block's costs kappa x the block's priced reference rate,
     // the neighbour spillover a per-block saving does not see (a block coded unlike its surroundings also
     // degrades their prediction and contexts). The superblock has no parent.
@@ -5899,6 +5925,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   const float tp_probe_share = E.split_probe_share, tp_angle_share = E.chroma_angle_share;
   int64_t tp_frame_budget = 0;
   tp_blocks.active = false;
+  tp_blocks.real_sum = tp_blocks.model_sum = 0;
   if (three_price) {
     tp_last_class = E.mono;
     tp_features.compute(E.src, E.mono, tp_tile_colours);

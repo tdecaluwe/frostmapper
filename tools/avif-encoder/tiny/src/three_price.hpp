@@ -410,6 +410,9 @@ inline constexpr Dither dither = make_dither();
 // ratios of measured to modelled work and bytes of the superblocks done so far (Q16), each with a prior
 // worth one superblock, so a tile whose content the features misjudge corrects its prices before the next
 // superblock. The cells' option dot products are computed once per tile.
+#ifndef TP_PARENT_RATE
+#define TP_PARENT_RATE 1      // children scale their modelled reference rate by the parent's coded cost
+#endif
 #ifndef TP_COUPLING
 #define TP_COUPLING 0.5
 #endif

@@ -140,6 +140,11 @@ struct ThreePriceBlocks {
   unsigned parent_choice[5];                       // the option of the enclosing block at each depth
   int32_t r_ref[5][1024], r_delta[5][1024];
   bool writing;
+  // Parent cost: each depth's modelled reference rate (Q16 bytes) and the rate scale its children take
+  // from the parent's coded cost (Q16); the tile's sums of coded and modelled parent cost.
+  int64_t r_model[5];
+  int64_t rate_scale[5];
+  double real_sum, model_sum;
 };
 static ThreePriceBlocks tp_blocks;
 static tuning::three_price::SplitLoop tp_split_loop;

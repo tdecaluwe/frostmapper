@@ -215,6 +215,20 @@ larger, and TP is smaller on average at every speed from 0.3 to 1. The remaining
     and s = 1, 0.6 and 0.4. Total work stays within 1 %. Relative to κ = 0: 0.02 +0.0 %, 0.04 −0.5 %,
     0.25 −0.8 %, 0.5 −1.3 %, 1 −1.3 %.
   - Instruction-count benchmark: cells > 1 % from 139 to 95, mean −0.05 % → −0.16 %.
+- **Parent cost** (`TP_PARENT_RATE`, on).
+  - Every block tried whole at 16×16 or larger has its coded cost J/(8λ) before its children are
+    decided. The ratio of that cost to the block's modelled reference rate, divided by the tile's running
+    mean ratio and clamped to [½, 2], scales the modelled reference rate of its children. That rate scales
+    each option's saving and the coupling. A block not tried whole passes its own scale on.
+  - The tile's mean is divided out, because a common factor only moves μ (§5t). What remains moves work
+    between blocks: toward children of parents that cost more than modelled.
+  - Runtime cost is one division and one comparison per parent. Native and WASM output are identical
+    (72/72). WASM 253,546 B (106,988 B gzip).
+  - Screen: γ = ½ (square root of the ratio, not kept: it needs `pow`) +0.003 %; γ = 1 −0.001 %, Kodak
+    −0.04 %. Held out against 1b314b1: −0.61 % (from −0.60 %), 74 cells >1 % (from 75), per-tile
+    no-worse share 74.1 % (from 73.6 %). Per layer (mean / cells): bas −2.97/8, ch-relief −0.27/7,
+    ch-winter +0.26/9, ign −0.57/10, ign-ortho −0.30/0, ign-slopes +0.01/9, kartverket −0.52/2,
+    kodak +0.06/5, kv-grey +0.46/13, ngi −0.56/0, nve-steep −3.66/0, otm −0.17/2, swisstopo +0.25/6.
 - **Work premium** (`TP_PREMIUM_OCTAVES`, 5).
   - When the remaining budget exceeds the modelled work at μ = 0, μ is solved below zero by the same
     bisection, capped at R / (2^6 W). Where predicted savings are within the cap of each other, the
