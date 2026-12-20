@@ -452,6 +452,37 @@ causes, both fixed without touching the decision model:
   -0.21 -> -0.25 %, cells > 1 % 95 -> 84, instructions -0.3 % at s <= 0.5 and -0.9 % at s1. Sampling
   the colours sparsely as well cost kv-grey 0.8 % (thin lines fall between samples): colours stay dense.
 
+## 5h. Larger calibration and nonlinear terms (fd5a3ef)
+
+Section 5f found that decision regret is the whole gap and that the model, not the search, is the
+limit. Two changes followed:
+
+- **More calibration data** (30ad62d): 78 → 275 tiles, adding 119 tiles from the wall-clock set (so the
+  wall-clock benchmark is no longer held out; the 26 instruction-count tiles still are). Offline held-
+  out regret 0.958 → 0.793 at 197 tiles. Budgets were kept at their previous values so the speed axis
+  does not move.
+- **Eight nonlinear terms** (fd5a3ef): log-features `log2(1 + f/area)` in Q4 and products of two of
+  them, chosen greedily on one third of the tiles and validated on an untouched third (regret 0.709 →
+  0.522). In the encoder a term is one integer log per feature and one multiply per block; no clock,
+  no floats, still additive over children before the log is taken. Cost about 0.4 M instructions per
+  encode; TP WASM 249,987 → 259,302 B (105,558 → 111,304 gzip).
+
+The paired screen at equal work was slightly positive (−0.05 %, 11 worse / 19 better), but the
+held-out instruction-count benchmark against 1b314b1 does not confirm it:
+
+| | e13eb50 | fd5a3ef |
+|---|---|---|
+| mean over all cells | −0.25 % | −0.26 % |
+| cells > 1 % / > 2 % / > 3 % | 84 / 20 / 8 | 92 / 23 / 12 |
+| tiles no worse | 74.5 % | 74.8 % |
+| per speed s0.3 … s1 | −0.40 −0.40 −0.15 −0.29 −0.35 −0.12 +0.13 −0.07 −0.62 | −0.47 −0.47 −0.24 −0.35 −0.40 −0.04 +0.22 −0.07 −0.56 |
+
+Per layer (mean, cells > 1 %): line maps improve (kv-grey +0.57 → +0.42, kartverket 9 → 4 cells,
+ngi −0.27 → −0.63 %), relief and photo-like layers lose (ch-relief +0.03 → +0.18 %, ch-winter −0.03
+→ +0.12 %, 8 → 12 cells, Kodak +0.10 → +0.15 %, bas 11 → 14 cells). The offline regret gain is real
+on the calibration distribution but transfers only as a reshuffle between layers. A run of 30ad62d
+(calibration only) separates the two changes.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
