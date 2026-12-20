@@ -436,6 +436,12 @@ static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
 extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
 extern "C" int tiny_tp_feature_count(void) { return tuning::three_price::feature_count; }
+// Calibration at the granularity the decisions use: the last colour tile's per-superblock work (units),
+// bytes, colour SSE and features, recorded as each superblock is written (bookkeeping only).
+#ifdef TINY_TP_SB_STATS
+static int64_t tp_sb_stats[16][3 + tuning::three_price::feature_count];
+extern "C" const int64_t *tiny_tp_sb_stats(void) { return &tp_sb_stats[0][0]; }
+#endif
 #endif
 // Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
 static int alpha_bias16 = 2;
@@ -6045,6 +6051,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     size_t tp_sb_bytes = 0;
     if (three_price) {
       start_work = measured_work(tuning::tile_work_mix);
+      tp_sb_start = int64_t(tp_work >> 12);
       E.block_work_deadline = 1e300;   // no deadline and no fallback: an overrun only raises mu for what follows
       // A speed policy is in force (the block gates read E.settings, not "no policy = full search");
       // decide() takes the three-price branch before it would consult these choices.
@@ -6063,7 +6070,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         E.budget_floor = &tp_forced;   // the stock path's limited-block floor is the forced option itself
         E.spare_parent_trials = E.block_work_limited ? 0 : parent_trial_limit;
       } else {
-        tp_sb_start = int64_t(tp_work >> 12);
         tp_ctl.plan(4 * index, tp_sb_start - tp_frame_start);
         tp_ctl.modelled(index, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
@@ -6190,6 +6196,19 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     if (three_price) {
       if (tp_force < 0)
         tp_ctl.observe(int64_t(tp_work >> 12) - tp_sb_start, tp_sb_work, int64_t(rc.n - tp_sb_bytes), tp_sb_rate);
+#ifdef TINY_TP_SB_STATS
+      if (!E.aux) {
+        int64_t *st = tp_sb_stats[index], sse = 0;
+        st[0] = int64_t(tp_work >> 12) - tp_sb_start; st[1] = int64_t(rc.n - tp_sb_bytes);
+        for (int p = 0; p < 3; ++p) for (int y = sy; y < sy + 64; ++y) for (int x = sx; x < sx + 64; ++x) {
+          const int d = E.src[p][y][x] - E.rec[p][y][x]; sse += d * d;
+        }
+        st[2] = sse;
+        int32_t f[tp::feature_count];
+        tp_features.block(sx, sy, 64, f);
+        for (unsigned k = 0; k < tp::feature_count; ++k) st[3 + k] = f[k];
+      }
+#endif
       tp_blocks.active = false;
     } else
 #endif
