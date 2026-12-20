@@ -515,8 +515,15 @@ against 1,665 leaf evaluations: at s1 the baseline stops 16x16 -> 8x8 split tria
 - **Kept: the price ceiling two octaves below the 1 %-for-1 % point** (1 % of bytes for 4 % of work).
   On the current options it is a small gain everywhere: s0.75 -0.15 -> -0.19 %, s0.81 +0.10 -> +0.05 %,
   ch-winter 8 -> 6 cells, ign-slopes 6 -> 5, ign-ortho 1 -> 0. Effort at s1 +1.7 % (CV 0.53).
+- **Tried: CfL residual reuse** (`ucs = 85`, as in 1b314b1's cheap floor) as two more options, the cheap
+  search and ladder c0 with reuse. Forced on the cheap search it is nearly free where effort is high
+  (ign-slopes -0.15 % bytes at -19 % counted work, nve-steep 0 % at -23 %) and poor on photos (+1 % at
+  -2 %). The counters overstate its saving 1.5-2x against instructions (ign-slopes glacier q60: -17 %
+  counted, -12 % instructions), so the model buys it where it does not pay. Held out: mean -0.30 %, 82
+  cells > 1 % (ign-slopes 5 -> 3, s1 CV 0.53 -> 0.51; kartverket 6 -> 8, Kodak +0.11 -> +0.26 %). Not
+  kept; worth retrying after refitting the work weights on encodes that include it.
 
-
+## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
 
