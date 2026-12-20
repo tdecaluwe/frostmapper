@@ -1,0 +1,84 @@
+diff --git a/tools/avif-encoder/tiny/src/av1.c b/tools/avif-encoder/tiny/src/av1.c
+index 81ee780..03beede 100644
+--- a/tools/avif-encoder/tiny/src/av1.c
++++ b/tools/avif-encoder/tiny/src/av1.c
+@@ -5805,8 +5805,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
+ #ifdef TINY_THREE_PRICE
+   // Frame-level shares at their full values; each path vertex switches its extras on or off.
+   const double requested_speed = use_feedback ? 0.5 : 1;
++#ifdef TP_FRAME_RAMP_FOLLOWS_SPEED
++  const double ramp_speed = use_feedback ? *speed : 1;  // experiment: baseline's speed-following frame ramps
++#else
++  const double ramp_speed = requested_speed;
++#endif
+ #else
+   const double requested_speed = use_feedback ? *speed : 1;
++  const double ramp_speed = requested_speed;
+ #endif
+   const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
+   const double transform_setup_share = use_feedback && tile_budget
+@@ -5832,7 +5838,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
+   E.chroma_rate_increase = float(0.1 * feedback_strength * high_quality_parent_share);
+   const double coefficient_rate_weight = 0.86 - 0.05 * lower_quality;
+   const double coefficient_search = use_feedback && tile_budget
+-      ? tuning::Ramp{1, 0, {0.78 + 0.02 * lower_quality, 0.86}}(requested_speed) *
++      ? tuning::Ramp{1, 0, {0.78 + 0.02 * lower_quality, 0.86}}(ramp_speed) *
+         tuning::Ramp{0, 1, {20, 40}}(E.quality) * feedback_strength
+       : 0;
+   E.child_transform_search = ChildTransformSearch::Normal;
+@@ -5840,11 +5846,11 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
+       ? float(feedback_strength * tuning::Ramp{0, 1.1f, {48, 80}}(E.quality))
+       : 0;
+   E.split_probe_share = use_feedback && tile_budget
+-      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(requested_speed) *
++      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(ramp_speed) *
+               lower_quality * feedback_strength)
+       : 0;
+   E.chroma_angle_share = use_feedback && tile_budget
+-      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(requested_speed) *
++      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(ramp_speed) *
+               tuning::Ramp{0, 1, {50, 60}}(E.quality) * feedback_strength)
+       : 0;
+   double budget_speed = requested_speed;
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index 61c28ec..93aa871 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -1370,8 +1370,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
+ #ifdef TINY_THREE_PRICE
+   // Frame-level shares at their full values; each path vertex switches its extras on or off.
+   const double requested_speed = use_feedback ? 0.5 : 1;
++#ifdef TP_FRAME_RAMP_FOLLOWS_SPEED
++  const double ramp_speed = use_feedback ? *speed : 1;  // experiment: baseline's speed-following frame ramps
++#else
++  const double ramp_speed = requested_speed;
++#endif
+ #else
+   const double requested_speed = use_feedback ? *speed : 1;
++  const double ramp_speed = requested_speed;
+ #endif
+   const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
+   const double transform_setup_share = use_feedback && tile_budget
+@@ -1397,7 +1403,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
+   E.chroma_rate_increase = float(0.1 * feedback_strength * high_quality_parent_share);
+   const double coefficient_rate_weight = 0.86 - 0.05 * lower_quality;
+   const double coefficient_search = use_feedback && tile_budget
+-      ? tuning::Ramp{1, 0, {0.78 + 0.02 * lower_quality, 0.86}}(requested_speed) *
++      ? tuning::Ramp{1, 0, {0.78 + 0.02 * lower_quality, 0.86}}(ramp_speed) *
+         tuning::Ramp{0, 1, {20, 40}}(E.quality) * feedback_strength
+       : 0;
+   E.child_transform_search = ChildTransformSearch::Normal;
+@@ -1405,11 +1411,11 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
+       ? float(feedback_strength * tuning::Ramp{0, 1.1f, {48, 80}}(E.quality))
+       : 0;
+   E.split_probe_share = use_feedback && tile_budget
+-      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(requested_speed) *
++      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(ramp_speed) *
+               lower_quality * feedback_strength)
+       : 0;
+   E.chroma_angle_share = use_feedback && tile_budget
+-      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(requested_speed) *
++      ? float(tuning::Ramp{1, 0, {0.82, 0.88}}(ramp_speed) *
+               tuning::Ramp{0, 1, {50, 60}}(E.quality) * feedback_strength)
+       : 0;
+   double budget_speed = requested_speed;

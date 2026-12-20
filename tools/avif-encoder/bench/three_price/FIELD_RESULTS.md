@@ -1107,6 +1107,46 @@ Screened against the kept build, budgets unchanged: maps +0.028 % (70 worse / 70
 two Kodak screen tiles −0.05 %; all six kodim01 crops at six qualities +0.011 % (2 of 180 cells worse).
 The Kodak ranking regret of §5u does not come from too few photographs in calibration.
 
+### 5x. Preset mix against frame-level ramps: the swap test (not kept)
+
+**Question.** The baseline beats TP on kv-grey city at q50 by 0.7 to 1.3 % at s0.81 to s0.75. The baseline
+differs in two places:
+- **Frame-level ramps.** Coefficient search, split probes and chroma angle trials follow `*speed` in the
+  baseline. TP pins them at their full values.
+- **Per-block search.** The baseline mixes presets per block; TP takes the per-block argmin.
+
+**Variants.**
+- **A:** the baseline with its three frame-level ramps pinned at TP's value (`ABL_FRAME_FIXED`).
+- **B:** TP with the ramps following the speed (`TP_FRAME_RAMP_FOLLOWS_SPEED`, diff in
+  `model_analysis/frame_ramp_swap.diff`).
+
+**Setup.** Both kv-grey tiles, q50, 3 reps, interleaved by variant. Each column gives % equivalent bytes
+(k = 0.08) at the baseline's CPU time; negative means smaller than the baseline. Script:
+`model_analysis/frame_ramp_swap.py`.
+
+| tile | variant | s0.9 | s0.81 | s0.75 | s0.65 | s0.6 | s0.56 | s0.5 |
+|---|---|---|---|---|---|---|---|---|
+| city | A | +2.0 | +0.1 | +0.1 | +0.0 | −0.0 | −0.1 | −0.6 |
+| city | TP | +2.5 | +0.7 | +1.3 | +0.6 | +0.3 | −0.0 | +0.0 |
+| city | B | +2.6 | +0.7 | +1.3 | +0.5 | +0.2 | −0.1 | −0.0 |
+| coast | A | +0.1 | −0.0 | −0.0 | −0.0 | −0.7 | +0.0 | −1.2 |
+| coast | TP | −1.7 | −1.5 | −1.3 | −0.9 | −0.9 | −0.3 | −2.7 |
+| coast | B | −1.5 | −1.3 | −1.1 | −0.8 | −0.8 | −0.1 | −2.5 |
+
+**Reading.**
+- **Inert below 0.78.** The ramps only vary between speed 0.78 and 0.88. Below 0.78 they are fully on in
+  both encoders. At s0.81 to s0.5, A gives the same bytes as the baseline at the same speed.
+- **TP unchanged.** Letting TP's ramps follow the speed changes it by at most 0.2 points.
+- **Above 0.78.** Pinning the ramps on costs the baseline time at s0.9 (9.2 ms to 10.3 ms on city) and
+  buys only 0.8 % bytes. Taken together, this is +2.0 % at matched time on city.
+
+**Conclusion.** The baseline's mid-speed edge on city does not come from frame-level settings. It comes
+from which work the per-block search buys: the preset group mix and its allocation. Section 5 showed that
+mix beats every forced uniform configuration at s0.75 to s0.81 on this tile, and the ablations (allocation
+feedback, tilt, screening, local best, banking) left it intact on city. What remains is how the hash-drawn
+group mix spreads options over blocks. TP's per-block argmin picks a different set, so the ranking of
+options on this content remains the gap.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
