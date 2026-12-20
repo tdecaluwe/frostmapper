@@ -28,50 +28,73 @@ Full per-cell tables: `results/instructions_vs_1b314b1.txt` and `results/wallclo
 
 | | instructions | wall clock |
 |---|---|---|
-| mean over all cells | **−0.07 %** | **+0.10 %** |
-| cells where TP is > 1 % larger | 134 / 702 | 134 / 702 |
-| tiles where TP is no worse | 67.4 % | 64.5 % |
+| mean over all cells | **−0.17 %** | **+0.06 %** |
+| cells where TP is > 1 % larger | 99 / 702 | 93 / 756 |
+| … > 2 % | 28 | 17 |
+| … > 3 % | 9 | 8 |
+| tiles where TP is no worse | 74.9 % | 70.2 % |
+
+The wall-clock run has 756 cells because it adds the `kodak-calimg` row.
 
 Per baseline speed (mean over layers and qualities):
 
 | speed | 0.3 | 0.5 | 0.56 | 0.6 | 0.65 | 0.75 | 0.81 | 0.9 | 1 |
 |---|---|---|---|---|---|---|---|---|---|
-| instructions | −0.21 | −0.21 | +0.11 | −0.05 | −0.15 | −0.06 | +0.25 | +0.11 | −0.38 |
-| wall clock | +0.34 | +0.33 | +0.35 | +0.19 | +0.02 | +0.32 | +0.52 | +0.00 | −1.09 |
+| instructions | −0.34 | −0.34 | −0.14 | −0.29 | −0.32 | −0.08 | +0.17 | +0.10 | −0.31 |
+| wall clock | +0.15 | +0.15 | +0.09 | −0.02 | −0.18 | +0.18 | +0.37 | +0.24 | −0.49 |
 
 Per layer (mean / best cell / worst cell / cells > 1 %, out of 54):
 
 | layer | instructions | wall clock |
 |---|---|---|
-| bas | −3.16 / −15.6 / +10.0 / 9 | −0.21 / −7.7 / +1.9 / 8 |
-| ch-relief | +0.41 / −2.4 / +4.1 / 14 | +0.12 / −2.4 / +2.2 / 10 |
-| ch-winter | +0.28 / −5.3 / +2.6 / 15 | +0.27 / −3.5 / +2.1 / 10 |
-| ign | +0.01 / −3.4 / +3.7 / 15 | −0.01 / −4.3 / +3.5 / 10 |
-| ign-ortho | −0.28 / −1.5 / +0.9 / 0 | −0.17 / −1.1 / +0.3 / 0 |
-| ign-slopes | +0.98 / −3.0 / +3.4 / 22 | +1.44 / −1.0 / +4.8 / 30 |
-| kartverket | +0.13 / −2.4 / +1.9 / 10 | +0.24 / −3.2 / +1.7 / 13 |
-| **kodak (held out)** | +0.55 / −1.8 / +2.9 / 12 | +0.40 / −2.7 / +2.5 / 17 |
-| kodak-calimg | | +0.18 / −4.2 / +3.4 / 9 |
-| kv-grey | +0.53 / −1.1 / +3.5 / 13 | −0.48 / −6.6 / +1.5 / 1 |
-| ngi | −0.30 / −1.7 / +1.0 / 0 | −0.41 / −2.1 / +1.6 / 3 |
-| nve-steep | −0.19 / −0.9 / +0.1 / 0 | +0.02 / −0.5 / +0.7 / 0 |
-| otm | −0.14 / −2.8 / +1.5 / 9 | −0.32 / −4.5 / +1.7 / 3 |
-| swisstopo | +0.33 / −3.8 / +2.2 / 8 | +0.47 / −3.5 / +2.3 / 20 |
+| bas | −2.15 / −15.8 / +15.1 / 14 | +0.03 / −9.2 / +2.0 / 14 |
+| ch-relief | +0.06 / −1.8 / +2.2 / 12 | −0.03 / −1.8 / +2.7 / 6 |
+| ch-winter | −0.02 / −5.6 / +2.3 / 6 | +0.30 / −3.7 / +12.8 / 9 |
+| ign | +0.11 / −3.8 / +5.6 / 11 | −0.50 / −4.3 / +3.7 / 7 |
+| ign-ortho | −0.28 / −1.5 / +1.1 / 1 | −0.18 / −1.2 / +0.5 / 0 |
+| ign-slopes | −0.31 / −5.3 / +2.1 / 6 | +0.88 / −3.1 / +33.2 / 10 |
+| kartverket | +0.09 / −2.7 / +2.6 / 12 | −0.16 / −3.5 / +1.3 / 3 |
+| **kodak (held out)** | +0.10 / −2.0 / +1.8 / 5 | +0.65 / −2.5 / +2.9 / 17 |
+| kodak-calimg | | −0.18 / −4.3 / +1.3 / 3 |
+| kv-grey | +0.56 / −2.2 / +3.0 / 17 | −0.44 / −7.8 / +1.3 / 2 |
+| ngi | −0.25 / −1.6 / +1.2 / 1 | +0.57 / −2.0 / +34.5 / 3 |
+| nve-steep | −0.18 / −0.9 / +0.1 / 0 | +0.10 / −0.2 / +0.8 / 0 |
+| otm | −0.24 / −2.8 / +1.2 / 1 | −0.49 / −4.4 / +1.3 / 3 |
+| swisstopo | +0.23 / −3.6 / +2.5 / 9 | +0.19 / −5.3 / +1.8 / 8 |
 
-Progress on the same wall-clock benchmark during this work:
+Three wall-clock worst cells are artefacts: ngi +34.5 %, ign-slopes +33.2 % and ch-winter +12.8 %.
+- All three are `<` cells at s = 0.9 or 1, where TP is extrapolated beyond its fastest point.
+- One slow TP timing then sets the extrapolation slope, and per-encode timing noise is about ±15 %.
+- The same cells on deterministic instruction counts: ngi q60 s0.9 −0.2 %, ign-slopes q80 s1 −0.2 %,
+  ch-winter q50 s1 −4.5 %.
 
-| candidate | mean | cells > 1 % | worst layer cell |
+The bas extremes (−15.8 % and +15.1 %) are tiles of 300–600 B, so a few bytes change the percentage.
+
+Progress on the instruction-count benchmark during this work:
+
+| candidate | mean | cells > 1 % | tiles no worse |
 |---|---|---|---|
-| first field candidate | +2.52 % | 263 | +44.5 % (kartverket) |
-| limited options, palette feature, price ceiling | +0.40 % | 165 | +16.3 % (kartverket) |
-| this branch | +0.10 % | 134 | +4.8 % (ign-slopes) |
+| speed curve through three budgets (356e7a5) | +0.29 % | 190 | |
+| price ceiling one octave lower (e97f358) | +0.06 % | 175 | |
+| Kodak in the calibration (c3a9c39) | −0.07 % | 134 | 67.4 % |
+| savings loop (5d0cda3) | −0.05 % | 139 | 66.7 % |
+| parent coupling (53b71f4) | −0.16 % | 95 | 74.4 % |
+| work premium (ac9f92b, this report) | −0.17 % | 99 | 74.9 % |
 
-**Not yet met.** The goal says "keeps up on almost every encode". TP is level on average and has no large
-losses left. Still, about one cell in five is more than 1 % larger. The remaining losses:
+The same progress on wall clock: +0.11 % and 148 / 756 cells at c3a9c39, now +0.06 % and 93 / 756.
 
-- ign-slopes q70–90 in the middle speeds: +1 to +3 %.
-- Photo-like layers (Kodak, swisstopo, ch-winter, ch-relief) at q50–80 and speeds 0.56–0.81: +1 to +2.5 %.
-- One extrapolated instruction-count cell: bas q40 at s = 1, +10 %.
+**Not fully met.** "Almost every encode" isn't reached yet. About one cell in seven is more than 1 %
+larger. Only 9 of 702 are more than 3 % larger, and the mean is within ±0.35 % at every speed. The
+remaining losses:
+
+- **kv-grey and kartverket (line and text maps) at s = 0.75–0.9.** +1 to +3 %. The linear model
+  under-predicts the full search's saving on antialiased line art.
+- **ign at s ≤ 0.5.** +4.5 to +5.6 % at q40–50.
+  - At these speeds the baseline switches to a cheaper search than at s = 0.56: 195 M instructions
+    against 333 M on ign-forest.
+  - That search lands on a different rate–distortion point: 2,708 B at 36.28 dB.
+  - TP's hull doesn't reach that trade-off at that cost.
+- **Photo-like layers (Kodak, swisstopo, ch-relief) at q40–60 and s = 0.56–0.81.** +1 to +2 %.
 
 ## 2. Effort
 
@@ -84,22 +107,29 @@ losses left. Still, about one cell in five is more than 1 % larger. The remainin
 
 | TP setting (instructions) | baseline setting | TP CV | baseline CV |
 |---|---|---|---|
-| s = 0.5, 290 M | s = 0.65, 311 M | 0.23 | 0.28 |
-| s = 0.6, 229 M | s = 0.75, 215 M | 0.22 | 0.31 |
-| s = 0.7, 185 M | s = 0.81, 180 M | 0.29 | 0.37 |
-| s = 0.85, 150 M | s = 0.9, 153 M | 0.45 | 0.47 |
-| s = 1, 139 M | s = 1, 126 M | 0.48 | 0.46 |
+| s = 0.5, 298 M | s = 0.65, 311 M | 0.21 | 0.28 |
+| s = 0.6, 234 M | s = 0.75, 215 M | 0.22 | 0.31 |
+| s = 0.7, 188 M | s = 0.81, 180 M | 0.29 | 0.37 |
+| s = 0.85, 151 M | s = 0.9, 153 M | 0.45 | 0.47 |
+| s = 1, 139 M | s = 1, 126 M | 0.49 | 0.46 |
+| s = 0.2, 449 M | s = 0.3, 438 M | 0.29 | 0.46 |
 
 - TP's effort varies less than the baseline's from s = 0 to about 0.85, which covers the app's range of
-  roughly 0.5–0.81. The wall-clock run agrees: TP s = 0.5 has CV 0.25 against 0.32 for baseline s = 0.65.
+  roughly 0.5–0.81. The wall-clock run agrees: TP s = 0.5 has CV 0.25 against 0.35 for baseline s = 0.65.
 - At the fast end the two are level. There s = 1 is by design the cheapest search of 90 % of tiles, so
   cost there follows the content, as it does for the baseline.
   - This is a trade-off. A fixed fast budget (the previous design) gave lower variation. But easy tiles
     then overspent by about 45 % at s = 1, and TP lost the fast end at matched cost.
 - **Speed curve.** Budgets are fixed at compile time at three points: s = 0, ½ and 1. The curve is
   logarithmic between them (`calibration.budget_*`).
-  - Speed sweep, 26 tiles × 2 qualities in 0.05 steps: work never rises with speed (0 of 1,040 steps).
-  - Work change per step: median 6.2 %, p95 20 %, max 30 %.
+  - Speed sweep, 26 tiles × 2 qualities in 0.05 steps: work rises with speed in 1 of 1,040 steps, by
+    0.04 %.
+  - Work change per step: median 8.4 %, p95 21 %, max 32 %.
+  - Flat steps: on many tiles the price reaches zero in the slow half, and slower settings then buy
+    nothing more. The work premium (section 4) reduced the share of slow-half steps (s ≤ 0.5) that change
+    work by less than 0.1 % from 44 % to 37.5 %.
+  - Those still flat are tiles where even the premium's cap, or the costliest option everywhere, stays
+    below the budget.
   - Bytes change per step: median 0.05 %, p95 1.7 %.
 
 ## 3. Continuous content model
@@ -121,9 +151,13 @@ losses left. Still, about one cell in five is more than 1 % larger. The remainin
 - **Quality sweep** (q30–95 in steps of 1, s = 0.6, 26 tiles):
   - The largest step is about the same for both: 24.9 % TP, 22.5 % baseline. That size comes from the
     quantiser mapping.
-  - TP shows more small byte reversals than the baseline: 277 of 1,690 steps against 202, the worst
-    −3.9 % against −2.4 %. These come from option choices shifting between quality grid points. This is
-    weaker than the goal's "no jumps".
+  - TP shows more byte reversals than the baseline, where a higher quality gives a smaller file: 245 of
+    1,690 steps against 202. Above 0.5 %: 47 against 31. Above 1 %: 18 against 8. Above 2 %: 5 against 1.
+  - The largest are on tiles of 300–600 B. For example, bas-coast q85→86 drops from 469 B to 442 B, and
+    TP is still smaller than the baseline there.
+  - They come from option choices shifting between neighbouring qualities. They're smaller than before
+    the coupling: 277 / 44 / 15 / 6 at c3a9c39, and the quality interpolation of the price did not
+    change the count. This is still weaker than the goal's "no jumps".
 
 ## 4. Per-block adaptation
 
@@ -150,17 +184,62 @@ losses left. Still, about one cell in five is more than 1 % larger. The remainin
   - The opt-in per-superblock calibration path (`TINY_TP_SB_STATS`, `TP_SB_DATA`) halves held-out
     per-superblock decision regret. It did not improve those tiles' real encodes for this reason.
   - The installed tables are therefore tile-fitted.
+- **Parent coupling** (`TP_COUPLING`, κ = 0.5).
+  - A block that takes an option other than its parent's pays κ · ρ · its modelled reference rate in
+    the Lagrangian. This prices the spillover above: a block coded unlike its surroundings degrades
+    their prediction and contexts.
+  - A free per-block mix was measurably worse than a uniform choice. On ign-slopes at q90 and s = 0.4,
+    TP spent 3,306 k work for 43,427 B. Forcing one option (configuration 0) everywhere spent 3,301 k for 41,243 B.
+  - The coupling is continuous: a block still deviates when its own priced gain exceeds the coupling.
+    Hard inheritance (16×16 and below copy the parent) was tried first. It gained less (−0.8 % on four
+    test tiles, against −1.3 % for κ = 0.5) and would remove per-block choice below 32×32.
+  - κ sweep: total bytes on four test tiles (ign-slopes, kv-grey, Kodak, kartverket city) at q50 and 90
+    and s = 1, 0.6 and 0.4. Total work stays within 1 %. Relative to κ = 0: 0.02 +0.0 %, 0.04 −0.5 %,
+    0.25 −0.8 %, 0.5 −1.3 %, 1 −1.3 %.
+  - Instruction-count benchmark: cells > 1 % from 139 to 95, mean −0.05 % → −0.16 %.
+- **Work premium** (`TP_PREMIUM_OCTAVES`, 5).
+  - When the remaining budget exceeds the modelled work at μ = 0, μ is solved below zero by the same
+    bisection, capped at R / (2^6 W). Where predicted savings are within the cap of each other, the
+    deeper search is taken, up to the budget.
+  - Before this, slow settings stopped where the model saw no further saving. On ch-relief glacier at
+    q50, every speed from 0 to 0.5 gave the same encode: 12,452 B at 32.44 dB for 1.58 M work.
+  - The model there ranks the 5-level partition ladder (option 127) below the shallow one (31). Forced
+    encodes show the opposite: +0.4 dB at +1.4 % bytes.
+  - Now s = 0 spends 4.85 M work for 12,629 B at 32.87 dB. The baseline's slowest setting gives
+    12,632 B at 32.83 dB.
+  - On the instruction-count benchmark, the `*` cells (baseline slower than TP's slowest point) drop
+    from 123 to 64, and ch-relief q50 at s = 0.3 improves from +3.4 % to +1.5 %.
 
 ## 5. Closed loop
 
-- **What exists.** After every superblock, β (measured / modelled work) and ρ (measured / modelled bytes)
-  are updated as Q16 ratios. Each has a prior worth one superblock. The blocks still to come are priced
-  with them, and μ is re-solved against the corrected remaining budget.
-- **What is missing.** ρ scales the whole rate term. There is no separate correction of the predicted
-  savings: of a costlier option over the reference, with the reference-rate error removed.
-  - The data above shows why one would help. Savings on line and text maps are under-predicted about 1.6×.
-  - Per-superblock averaging hides the within-tile contrast the dither creates. A per-block saving
-    estimate needs per-block byte attribution, which isn't built.
+- **Cost and rate.** After every superblock, β (measured / modelled work) and ρ (measured / modelled
+  bytes) are updated as Q16 ratios. Each has a prior worth one superblock. The blocks still to come are
+  priced with them, and μ is re-solved against the corrected remaining budget.
+- **Savings** (σ).
+  - As the write pass codes each leaf, its bits are attributed to the option it ran. An 8×8 leaf counts
+    with its 4×4 split.
+  - Only *marginal* leaves are tallied: those whose option the ±½-octave price dither decided. Within
+    that set, whether a leaf ran the reference or a costlier option depends on dither position alone,
+    so the two groups hold the same kind of content.
+  - The reference group measures how far the modelled reference rate is off (φ).
+  - A leaf that ran a costlier option would have cost φ × its modelled reference. So φ × model − bits is
+    its realised saving, compared with its modelled saving φ × (−ΔR).
+  - σ = realised / modelled, with a prior of an eighth of a superblock's bytes saved as modelled,
+    clamped to one octave either way. It multiplies the rate weight of every option change, in the
+    planning cells and in the per-block decision. A tile whose savings are over-predicted therefore
+    buys less search for its remaining blocks, and one that is under-predicted buys more.
+  - Tallying every leaf instead of marginal ones only was tried first. It biased σ: reference blocks
+    were under-modelled about twice as much as the rest, because the decision picks them by content.
+  - Traces: on kv-grey tiles σ rises to about 1.2 within the tile. On the kartverket city tile traced,
+    it stays near 1.
+- **Tried and not kept.**
+  - A per-option σ, measured in rate-distortion cost (bits + SSE/λ) and tallied over leaves the dither
+    moved between any two options.
+  - The aim was to let a misordered pair of options correct itself within the tile. On the
+    instruction-count benchmark it was slightly worse: cells > 1 % 102 against 95, mean −0.08 % against
+    −0.16 %.
+  - One per-option correction sees too few marginal leaves per tile. Where the price is at its floor,
+    no leaf is marginal and the loop has no signal; the work premium covers that case instead.
 
 ## 6. Developer workflow
 
@@ -194,9 +273,12 @@ losses left. Still, about one cell in five is more than 1 % larger. The remainin
 
 | | baseline | TP |
 |---|---|---|
-| native `.text` (av1.c, -O2) | 270.7 KB (same source, TP off) | 292.5 KB (+8.0 %) |
-| WASM | 222,752 B / 92,037 B gzip | 244,778 B (+9.9 %) / 103,792 B gzip (+12.8 %) |
-| WASM vs native output | identical | identical (572/572 encodes checked) |
+| native `.text` (av1.c, clang -O2, x86-64, all `.text` sections) | 229.5 KB (same source, TP off) | 240.8 KB (+5.0 %) |
+| WASM | 222,752 B / 92,041 B gzip | 248,170 B (+11.4 %) / 105,024 B gzip (+14.1 %) |
+| WASM vs native output | identical | identical (72/72 encodes at this commit, 572/572 at c3a9c39) |
+
+The earlier figures of 270.7 / 292.5 KB counted a different set of sections. The method above is stated
+so that it can be repeated.
 
 WASM CPU time per encode (Node, 26 tiles × q50/80, best of 2):
 
@@ -220,3 +302,7 @@ WASM CPU time per encode (Node, 26 tiles × q50/80, best of 2):
 | 8a200a3 | per-superblock calibration tooling (compiled out of shipped builds) |
 | e97f358 | price ceiling one octave lower |
 | c3a9c39 | Kodak photographs in the calibration set (kodim13–24) |
+| 51dbeb7 | this report, raw results and `ir_bench.sh` |
+| 5d0cda3 | savings loop (σ from marginal leaves); price interpolated between grid points |
+| 53b71f4 | parent coupling cost in the per-block decision |
+| ac9f92b | work premium when the budget is not spent at zero price |
