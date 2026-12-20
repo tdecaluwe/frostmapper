@@ -4848,7 +4848,7 @@ static float decide(int x, int y, int lvl) {
     if (r_ref < 0) r_ref = 0;
     if (w_ref < 0) w_ref = 0;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
-      const int64_t r = tp::delta(m.dr[o], f, r_ref), w = tp::delta(m.dw[o], f, w_ref);
+      const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
       const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
     }
@@ -5794,7 +5794,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tuning::set_luma_transform(s, c.luma);
         tuning::set_lossless(s, tuning::lossless_work.samples.segments);
       }
-      if (c.kind == 1) {   // the cheap preset: calibration reference only, never an option
+      if (c.kind == 1) {   // the cheap search: an ordinary option, priced by mu like every other
         s.ml = 1; s.rqe = 2; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
       }
       if (c.extras && extra_coefficients > 0) {
@@ -6036,7 +6036,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     if (three_price) {
       start_work = measured_work(tuning::tile_work_mix);
       E.block_work_deadline = 1e300;   // no deadline and no fallback: an overrun only raises mu for what follows
-      E.speed_choices = nullptr;
+      // A speed policy is in force (the block gates read E.settings, not "no policy = full search");
+      // decide() takes the three-price branch before it would consult these choices.
+      static tuning::SearchSettings tp_policy;
+      tp_policy.count = 0;
+      tp_policy.values[0] = tp_force >= 0 ? tp_forced : tp_option[0];
+      E.speed_choices = &tp_policy;
       E.superblock_work_allowance = 0;
       E.block_work_limited = false;
       if (tp_force >= 0) {

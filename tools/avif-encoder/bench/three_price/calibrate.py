@@ -20,9 +20,9 @@ changes are fitted on per-pixel features: held-out, they order the options bette
 Each vector is a ridge fit on standardised features (TP_RIDGE, chosen by the held-out regret below);
 at tile level the area feature is constant, so it carries the intercept.
 
-Options. Up to 16 joint configurations: the reference (configuration 0, the cheapest search) plus those
+Options. Up to 16 joint configurations: the reference (configuration 128, the cheapest search) plus those
 that most often lie on a tile's own lower convex hull of (work, R_eq), over all tiles and qualities.
-The whole-tile cheap preset (128) is never an option.
+Every option, the cheap search included, is priced per block by the same mu: there is no fallback.
 
 Validation (printed): fit on half the tiles, then on the other half choose one option per tile by the
 model at a sweep of prices and compare the realised R_eq + price * W with the per-tile oracle.
@@ -31,7 +31,7 @@ import sys, json, math, os, re, zlib, collections, statistics
 import numpy as np
 
 QUALITIES = [35, 45, 55, 65, 75, 85, 95]
-REF, CHEAP_PRESET, MAX_OPTIONS = 0, 128, 16
+REF, MAX_OPTIONS = 128, 16   # the reference is the cheapest search (configuration 128)
 FEATURES = ['area', 'grad_y', 'grad_c', 'edges', 'flat', 'colours', 'context', 'mono']
 RIDGE = float(os.environ.get("TP_RIDGE", "1e-3"))          # reference rate and work
 REL_RIDGE = float(os.environ.get("TP_REL_RIDGE", "0.1"))   # relative option changes
@@ -45,7 +45,7 @@ weights = np.array([int(v) for v in re.findall(r'WKW\(\w+, (\d+)\)', open(os.pat
 feat = {r['id']: np.array(r['f'], float) for r in map(json.loads, open(feat_path))}
 by = collections.defaultdict(dict)   # (id, q) -> c -> (R, psnr, W)
 for r in map(json.loads, open(cal_path)):
-  if r.get('mask') or r['c'] == CHEAP_PRESET or r['id'] not in feat: continue
+  if r.get('mask') or r['id'] not in feat: continue
   assert len(r['wk']) == len(weights), 'three_price_work.inc does not match the profiled counters'
   # exactly the encoder's integer sum (Q12), alpha plane included
   by[(r['id'], r['q'])][r['c']] = (r['bytes'], r['psnr'], int(sum(int(w) * int(x) for w, x in zip(weights, r['wk']))) / 4096)

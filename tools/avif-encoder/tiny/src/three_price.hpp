@@ -24,7 +24,7 @@ namespace tuning::three_price {
 // One joint search configuration. Coupled groups are enumerated jointly, so the fit sees every
 // interaction between them (a nested search multiplies work; it is not added).
 struct Config {
-  uint8_t kind;          // 0: ladder levels, 1: cheap preset (calibration reference only), 2: block-local best
+  uint8_t kind;          // 0: ladder levels, 1: cheap search (8x8 minimum, short trials), 2: block-local best
   uint8_t partition, chroma, luma;
   uint8_t extras;        // full coefficient search, lower-quality split probe and chroma angle trials
 };
@@ -150,7 +150,7 @@ constexpr bool valid(const Calibration &c) {
   if (!(c.budget_min > 0 && c.budget_max > c.budget_min)) return false;
   if (c.option_count < 1 || c.option_count > max_options) return false;
   for (unsigned i = 0; i < c.option_count; ++i)
-    if (c.option[i] >= config_count || config(c.option[i]).kind == 1) return false;   // no cheap preset option
+    if (c.option[i] >= config_count) return false;
   // every dot product of a coefficient vector with tile features fits in int64 with margin
   constexpr int64_t limit = int64_t(1) << 62;   // worst-case |coefficient| x feature, summed over features
   const auto fits = [&](const int64_t *v) {
@@ -284,8 +284,9 @@ inline int64_t dot(const int64_t *c, const int32_t *f) {
 
 // An option's change in Q32 (bytes or work units) from the reference value (Q32) and its relative
 // coefficients: reference x dot / area. Bounded: |fraction| < 2^15, reference < 2^47 in Q32.
-inline int64_t delta(const int64_t *rel, const int32_t *f, int64_t reference_q32) {
-  const int64_t fraction_q32 = dot(rel, f) / f[area];
+// Blocks are squares of side 2^k >= 8, so dividing by the area is a shift (2k).
+inline int64_t delta(const int64_t *rel, const int32_t *f, int64_t reference_q32, int area_log2) {
+  const int64_t fraction_q32 = dot(rel, f) >> area_log2;
   return (reference_q32 >> 16) * (fraction_q32 >> 16);
 }
 
@@ -340,8 +341,8 @@ public:
       if (r0[c] < 0) r0[c] = 0;
       prior_work += w0[c] >> 32; prior_bytes += r0[c] >> 32;
       for (unsigned o = 0; o < count; ++o) {
-        dr[c][o] = o ? delta(m.dr[o], f, r0[c]) : 0;
-        dw[c][o] = o ? delta(m.dw[o], f, w0[c]) : 0;
+        dr[c][o] = o ? delta(m.dr[o], f, r0[c], 10) : 0;   // 32x32 cells
+        dw[c][o] = o ? delta(m.dw[o], f, w0[c], 10) : 0;
       }
     }
     prior_work /= 16; prior_bytes /= 16;   // one superblock
