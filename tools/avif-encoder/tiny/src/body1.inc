@@ -152,6 +152,8 @@ static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
 extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
 extern "C" int tiny_tp_feature_count(void) { return tuning::three_price::feature_count; }
+// Calibration: the features of any block of the last encoded tile (n a power of two, 8 to 256).
+extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out) { tp_features.block(x, y, n, out); }
 // Calibration at the granularity the decisions use: the last colour tile's per-superblock work (units),
 // bytes, colour SSE and features, recorded as each superblock is written (bookkeeping only).
 #ifdef TINY_TP_SB_STATS

@@ -17,6 +17,7 @@ extern "C" double tiny_tp_last_work(void);
 extern "C" int tiny_tp_last_class(void);
 extern "C" const int32_t *tiny_tp_features(void);
 extern "C" int tiny_tp_feature_count(void);
+extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out);
 extern "C" const int64_t *tiny_tp_sb_stats(void);
 #ifdef TINY_WK_PROFILE
 extern "C" uint64_t *tiny_wk_profile(void);
@@ -75,6 +76,18 @@ int main(int argc, char **argv) {
       printf("{\"id\":\"%s\",\"f\":[", t.id.c_str());
       for (int i = 0; i < tiny_tp_feature_count(); ++i) printf("%s%d", i ? "," : "", tiny_tp_features()[i]);
       printf("]}\n");
+      // TP_FEATURES=2: also each 32x32 cell's features, row by row ("cells": 64 lists).
+      if (atoi(getenv("TP_FEATURES")) == 2) {
+        int32_t f[64];
+        printf("{\"id\":\"%s\",\"cells\":[", t.id.c_str());
+        for (int c = 0; c < 64; ++c) {
+          tiny_tp_block_features((c % 8) * 32, (c / 8) * 32, 32, f);
+          printf("%s[", c ? "," : "");
+          for (int i = 0; i < tiny_tp_feature_count(); ++i) printf("%s%d", i ? "," : "", f[i]);
+          printf("]");
+        }
+        printf("]}\n");
+      }
     }
     tiny_tp_force(-1);
     return 0;
