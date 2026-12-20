@@ -434,15 +434,14 @@ static float decide(int x, int y, int lvl) {
   if (tp_blocks.active && lvl >= 1) {
     namespace tp = tuning::three_price;
     const tp::Model &m = *tp_blocks.model;
-    double f[tp::feature_count];
+    int32_t f[tp::feature_count];
     tp_features.block(x, y, 4 << lvl, f);
-    const double dither = double(search_draw(x, y, lvl)) / double(tuning::full_activation) - 0.5;
-    const double at = tp_blocks.price * tuning::exp2_delta(dither);
+    const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     unsigned best = 0;
-    double best_cost = 0, best_r = 0, best_w = 0;
+    int64_t best_cost = 0, best_r = 0, best_w = 0;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
-      const double r = tp::dot(m.dr[o], f), w = tp::dot(m.dw[o], f);
-      const double cost = tp_blocks.rho * r + at * w;
+      const int64_t r = tp::dot(m.dr[o], f), w = tp::dot(m.dw[o], f);
+      const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
     }
     const auto *previous = E.settings;
@@ -450,11 +449,13 @@ static float decide(int x, int y, int lvl) {
     tiny_settings tuned;
     E.settings = &tp_blocks.option[best];
     if constexpr (tp::proposal_prices.live != 0) {
-      const double rate = tp::dot(m.r0, f) + best_r, work = tp::dot(m.w0, f) + best_w;
+      // priced saving rho x saving x rate against priced work price x work fraction x work, both Q32 bytes
+      const int64_t rate = tp::dot(m.r0, f) + best_r, work = tp::dot(m.w0, f) + best_w;
+      const int64_t priced_rate = (tp_blocks.rho * (rate >> 16)) >> 16, priced_work = (at * (work >> 32)) >> 16;
       bool copied = false;
       for (uint32_t live = tp::proposal_prices.live; live; live &= live - 1) {
         const unsigned p = __builtin_ctz(live);
-        if (tp_blocks.rho * tp_blocks.proposal_saving[p] * rate > at * tp_blocks.proposal_work[p] * work) {
+        if (priced_rate * tp_blocks.proposal_saving[p] > priced_work * tp_blocks.proposal_work[p]) {
           if (!copied) { tuned = *E.settings; copied = true; E.settings = &tuned; }
           tuning::apply(tuned, tp::proposals[p].tune);
         }
@@ -996,7 +997,7 @@ static double measured_work(tuning::WorkMix mix) {
   return tuning::operation_work(samples, coding, mix);
 #elif defined(TINY_THREE_PRICE)
   (void)mix;
-  return tp_work;
+  return double(tp_work) / 4096;   // exact: the counter sum is an integer in Q12
 #else
   return tuning::operation_work(sample_work + uint64_t(E.transform_setup_cost) * transform_calls +
                                 uint64_t(E.tiny_transform_setup_cost) * tiny_transform_calls,
@@ -1367,7 +1368,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   static tiny_settings tp_option[tp::max_options];
   tiny_settings tp_forced;
   const float tp_probe_share = E.split_probe_share, tp_angle_share = E.chroma_angle_share;
-  double tp_frame_budget = 0;
+  int64_t tp_frame_budget = 0;
   tp_blocks.active = false;
   if (three_price) {
     tp_last_class = E.mono;
@@ -1412,7 +1413,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     E.palette_search_share = 0;
     E.split_work_price = 0;
     // The tile budget less the alpha frame's measured work. Required coding still runs below it.
-    tp_frame_budget = tp::budget(feedback_speed) - alpha_work;
+    tp_frame_budget = tp::budget(feedback_speed) - int64_t(alpha_work);
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
@@ -1594,6 +1595,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
 #ifdef TINY_THREE_PRICE
   static tp::Controller tp_ctl;
+  const int64_t tp_frame_start = int64_t(tp_work >> 12);
   if (three_price) tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
 #endif
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
@@ -1621,7 +1623,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
     double start_work = 0;
 #ifdef TINY_THREE_PRICE
-    double tp_sb_work = 0, tp_sb_rate = 0;
+    int64_t tp_sb_work = 0, tp_sb_rate = 0, tp_sb_start = 0;
     size_t tp_sb_bytes = 0;
     if (three_price) {
       start_work = measured_work(tuning::tile_work_mix);
@@ -1636,7 +1638,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         E.chroma_angle_share = float(tp_angle_share * extras);
         E.spare_parent_trials = 0;
       } else {
-        tp_ctl.plan(4 * index, start_work - frame_work_start);
+        tp_sb_start = int64_t(tp_work >> 12);
+        tp_ctl.plan(4 * index, tp_sb_start - tp_frame_start);
         tp_ctl.modelled(index, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
@@ -1761,8 +1764,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_THREE_PRICE
     if (three_price) {
       if (tp_force < 0)
-        tp_ctl.observe(measured_work(tuning::tile_work_mix) - start_work, tp_sb_work,
-                       double(rc.n - tp_sb_bytes), tp_sb_rate);
+        tp_ctl.observe(int64_t(tp_work >> 12) - tp_sb_start, tp_sb_work, int64_t(rc.n - tp_sb_bytes), tp_sb_rate);
       tp_blocks.active = false;
     } else
 #endif

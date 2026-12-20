@@ -11,15 +11,13 @@
 // linearly in quality. A block picks the option with the least  rho * dR(f) + mu * beta * dW(f);
 // rho and beta are the tile's measured rate and work over the model's prediction (closed loop), and mu is
 // re-solved after every superblock so the remaining blocks spend the remaining budget.
+// Every quantity a decision depends on is an integer (features, Q32 coefficients, Q12 work, Q16 ratios,
+// prices on a 1/16-octave grid), so native and WebAssembly builds decide identically whatever the
+// compiler does with floating point.
 #ifndef TINY_THREE_PRICE_HPP
 #define TINY_THREE_PRICE_HPP
 
 #include "speed_policy.hpp"
-
-// The decisions must be bit-identical in native and WebAssembly builds: no fused multiply-adds here.
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
 
 namespace tuning::three_price {
 
@@ -60,19 +58,24 @@ inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
 inline constexpr unsigned quality_count = sizeof(quality_grid) / sizeof(quality_grid[0]);
 inline constexpr unsigned max_options = 16;
 
-// Per quality grid point: rate (equivalent bytes) and work of the reference option (option 0, the
-// cheapest search) and every option's change against it, each linear in the features.
+// Per quality grid point: rate (equivalent bytes) and work (units) of the reference option (option 0,
+// the cheapest search) and every option's change against it, each linear in the features. Q32 integers:
+// a coefficient is 2^32 x (bytes or work units) per feature count.
 struct Model {
-  double r0[feature_count], w0[feature_count];
-  double dr[max_options][feature_count], dw[max_options][feature_count];
+  int64_t r0[feature_count], w0[feature_count];
+  int64_t dr[max_options][feature_count], dw[max_options][feature_count];
 };
 
 struct Calibration {
-  double budget_min, budget_max;   // tile work at speedTune 1 and 0: fixed, so tools never move the speed curve
+  int64_t budget_min, budget_max;  // tile work units at speedTune 1 and 0: fixed, so tools never move the speed curve
   unsigned option_count;
   uint8_t option[max_options];     // joint configuration of each option; option[0] is the reference
   Model model[quality_count];
 };
+
+// Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time.
+inline constexpr int64_t feature_max[feature_count] = {
+    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536};
 
 #include "three_price_tables.inc"
 
@@ -124,15 +127,17 @@ constexpr Estimate price(unsigned p, unsigned quality) {
 // Compile time: the price of every proposal at every grid point, and the proposals that can ever pay
 // (positive saving for positive work at some quality). The rest are compiled out of the block loop.
 struct Prices {
-  Estimate at[quality_count][proposal_count + 1];
+  int32_t work[quality_count][proposal_count + 1], saving[quality_count][proposal_count + 1];   // Q16 fractions
   uint32_t live = 0;
 };
+constexpr int32_t q16(double x) { return int32_t(x * 65536 + (x < 0 ? -0.5 : 0.5)); }
 constexpr Prices prices() {
   Prices p{};
   for (unsigned q = 0; q < quality_count; ++q)
     for (unsigned i = 0; i < proposal_count; ++i) {
-      p.at[q][i] = price(i, q);
-      if (p.at[q][i].work > 0 && p.at[q][i].saving > 0 && p.at[q][i].saving < 1) p.live |= uint32_t(1) << i;
+      const Estimate e = price(i, q);
+      p.work[q][i] = q16(e.work); p.saving[q][i] = q16(e.saving);
+      if (p.work[q][i] > 0 && p.saving[q][i] > 0 && e.saving < 1) p.live |= uint32_t(1) << i;
     }
   return p;
 }
@@ -144,6 +149,19 @@ constexpr bool valid(const Calibration &c) {
   if (c.option_count < 1 || c.option_count > max_options) return false;
   for (unsigned i = 0; i < c.option_count; ++i)
     if (c.option[i] >= config_count || config(c.option[i]).kind == 1) return false;   // no cheap preset option
+  // every dot product of a coefficient vector with tile features fits in int64 with margin
+  constexpr int64_t limit = int64_t(1) << 59;
+  const auto fits = [&](const int64_t *v) {
+    for (unsigned k = 0; k < feature_count; ++k) {
+      const int64_t m = v[k] < 0 ? -v[k] : v[k];
+      if (m > limit / feature_max[k] / int64_t(feature_count)) return false;
+    }
+    return true;
+  };
+  for (const auto &m : c.model) {
+    if (!fits(m.r0) || !fits(m.w0)) return false;
+    for (unsigned o = 0; o < max_options; ++o) if (!fits(m.dr[o]) || !fits(m.dw[o])) return false;
+  }
   return true;
 }
 static_assert(valid(calibration), "three_price_tables.inc: run bench/three_price/calibrate.py");
@@ -157,25 +175,47 @@ constexpr bool valid_proposals() {
 }
 static_assert(valid_proposals(), "three_price_proposals.def: a proposal tunes block-search knobs and saves < 100 %");
 
-// speedTune -> absolute budget, logarithmic between the measured ends: s = 0 is the full search.
-constexpr double budget(double speed) {
-  const double span = cost_log2(calibration.budget_max / calibration.budget_min);
-  return calibration.budget_min * exp2_delta((1 - speed) * span);
+// 2^(k/16) in Q30: prices and budgets live on a 1/16-octave grid.
+inline constexpr int64_t exp2_sixteenth[16] = {
+    1073741824, 1121280436, 1170923762, 1222764986, 1276901417, 1333434672, 1392470869, 1454120821,
+    1518500250, 1585730000, 1655936265, 1729250827, 1805811301, 1885761398, 1969251188, 2056437387};
+
+// x * 2^(e / 16), e in sixteenths of an octave (x >= 0, result fits int64).
+constexpr int64_t scale_exp2(int64_t x, int e) {
+  const int whole = e >= 0 ? e / 16 : -((15 - e) / 16), frac = e - 16 * whole;
+  const __int128 v = (__int128)x * exp2_sixteenth[frac];
+  return whole >= 30 ? int64_t(v << (whole - 30)) : int64_t(v >> (30 - whole));
+}
+
+// Octaves (in sixteenths) of the budget span, computed at compile time.
+constexpr int budget_span() {
+  int e = 0;
+  while (scale_exp2(calibration.budget_min, e + 1) <= calibration.budget_max) ++e;
+  return e;
+}
+inline constexpr int budget_span_sixteenths = budget_span();
+
+// speedTune -> absolute budget in work units, logarithmic between the measured ends: s = 0 is the full
+// search. The speed is read in 1/1024 steps; the rest is integer.
+constexpr int64_t budget(double speed) {
+  const int s1024 = speed <= 0 ? 0 : speed >= 1 ? 1024 : int(speed * 1024 + 0.5);
+  return scale_exp2(calibration.budget_min, (1024 - s1024) * budget_span_sixteenths / 1024);
 }
 
 // The model at any quality: linear interpolation between the neighbouring grid points (continuous).
-inline void interpolate(Model &out, int quality, double proposal_work[], double proposal_saving[]) {
+inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_t proposal_saving[]) {
   unsigned i = 0;
   while (i + 2 < quality_count && quality > quality_grid[i + 1]) ++i;
-  double t = double(quality - quality_grid[i]) / (quality_grid[i + 1] - quality_grid[i]);
-  t = t < 0 ? 0 : t > 1 ? 1 : t;
-  const double *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
-  double *o = &out.r0[0];
-  for (unsigned k = 0; k < sizeof(Model) / sizeof(double); ++k) o[k] = a[k] + t * (b[k] - a[k]);
+  const int span = quality_grid[i + 1] - quality_grid[i];
+  const int t = quality < quality_grid[i] ? 0 : quality > quality_grid[i + 1] ? span : quality - quality_grid[i];
+  const int64_t *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
+  int64_t *o = &out.r0[0];
+  for (unsigned k = 0; k < sizeof(Model) / sizeof(int64_t); ++k) o[k] = a[k] + (b[k] - a[k]) * t / span;
   for (unsigned p = 0; p < proposal_count; ++p) {
-    const Estimate x = proposal_prices.at[i][p], y = proposal_prices.at[i + 1][p];
-    proposal_work[p] = x.work + t * (y.work - x.work);
-    proposal_saving[p] = x.saving + t * (y.saving - x.saving);
+    const int32_t *w = proposal_prices.work[0], *v = proposal_prices.saving[0];
+    const int stride = proposal_count + 1;
+    proposal_work[p] = w[i * stride + p] + (w[(i + 1) * stride + p] - w[i * stride + p]) * t / span;
+    proposal_saving[p] = v[i * stride + p] + (v[(i + 1) * stride + p] - v[i * stride + p]) * t / span;
   }
 }
 
@@ -186,10 +226,9 @@ struct Features {
   template<int H, int W>
   void compute(const uint8_t (&src)[3][H][W], bool grey, int tile_colours) {
     static_assert(H == 256 && W == 256);
-    int lg = 0;
-    while ((2 << lg) <= 1 + tile_colours && lg < 30) ++lg;   // floor(log2(1 + colours)), continuous enough below
-    const double frac = double(1 + tile_colours) / double(1 << lg) - 1;   // linear between powers of two
-    const int32_t context_per_unit = int32_t((lg + frac) * 16);         // area 64 x log2 / 4
+    int lg = 0;   // log2(1 + colours) in sixteenths, linear between powers of two
+    while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
+    const int32_t context_per_unit = 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
     for (unsigned f = 0; f < feature_count; ++f)
       for (int i = 0; i <= units; ++i) sat[f][0][i] = sat[f][i][0] = 0;
     for (int uy = 0; uy < units; ++uy) for (int ux = 0; ux < units; ++ux) {
@@ -226,94 +265,123 @@ struct Features {
     }
   }
 
-  // Features of the block at pixel (x, y) of side n. A block smaller than a unit takes its share.
-  void block(int x, int y, int n, double out[feature_count]) const {
-    const int s = n < unit ? 1 : n / unit, ux = x / unit, uy = y / unit;
-    const double share = n < unit ? double(n * n) / (unit * unit) : 1;
+  // Features of the aligned block at pixel (x, y) of side n >= 8.
+  void block(int x, int y, int n, int32_t out[feature_count]) const {
+    const int s = n / unit, ux = x / unit, uy = y / unit;
     for (unsigned f = 0; f < feature_count; ++f)
-      out[f] = share * double(sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux]);
+      out[f] = sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux];
   }
 };
 
-inline double dot(const double *c, const double *f) {
-  double s = 0;
+// Q32 dot product of a coefficient vector with block features (bounded by valid()).
+inline int64_t dot(const int64_t *c, const int32_t *f) {
+  int64_t s = 0;
   for (unsigned k = 0; k < feature_count; ++k) s += c[k] * f[k];
   return s;
 }
 
-// The tile controller. Planning cells are 32x32 blocks. price is mu * beta: bytes per unit of modelled work.
-// It is set so that the modelled work of the remaining cells, scaled by beta, equals the remaining budget.
-// beta and rho are the ratios of measured to modelled work and bytes of the superblocks done so far, each
-// with a prior worth one superblock, so a tile whose content the features misjudge corrects its prices
-// before the next superblock. The cells' option dot products are computed once per tile.
+// Price grid: mu = 2^(e/16) bytes per work unit, e in [price_min, price_max]; returned in Q32.
+inline constexpr int price_min = -40 * 16, price_max = 4 * 16;
+constexpr int64_t price_q32(int e) { return scale_exp2(int64_t(1) << 32, e); }
+
+// The Lagrangian of an option, in Q32 bytes: rho (Q16) x dR + price (Q32 bytes per unit) x dW.
+// dR and dW are Q32 model outputs; the shifts keep every product inside int64 for the bounded ranges.
+constexpr int64_t lagrangian(int64_t rho_q16, int64_t price, int64_t dr_q32, int64_t dw_q32) {
+  return rho_q16 * (dr_q32 >> 16) + price * (dw_q32 >> 32);
+}
+
+// Per-block price dither: half an octave either way in 64 steps, 2^((i - 32) / 64) in Q16 (compile time).
+struct Dither { int32_t q16[64]; };
+constexpr Dither make_dither() {
+  Dither d{};
+  for (int i = 0; i < 64; ++i) {   // interpolate the 1/16-octave grid in quarters
+    const int e = i - 32, whole = e >= 0 ? e / 4 : -((3 - e) / 4), r = e - 4 * whole;
+    const int64_t lo = scale_exp2(65536, whole), hi = scale_exp2(65536, whole + 1);
+    d.q16[i] = int32_t(lo + (hi - lo) * r / 4);
+  }
+  return d;
+}
+inline constexpr Dither dither = make_dither();
+
+// The tile controller. Planning cells are 32x32 blocks in superblock order. The price is set so that the
+// modelled work of the remaining cells, scaled by beta, equals the remaining budget. beta and rho are the
+// ratios of measured to modelled work and bytes of the superblocks done so far (Q16), each with a prior
+// worth one superblock, so a tile whose content the features misjudge corrects its prices before the next
+// superblock. The cells' option dot products are computed once per tile.
 class Controller {
 public:
   static constexpr int cell = 32, cells = 256 / cell, cell_count = cells * cells;
   unsigned count;
-  double budget, price, beta, rho;
-  double spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;
-  double w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];
-  bool saturated = false;
+  int64_t budget, price;              // work units; Q32 bytes per work unit
+  int e;                              // price exponent (sixteenths of an octave)
+  int64_t beta, rho;                  // Q16
+  int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
+  int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
+  bool saturated;
 
-  void start(const Model &m, unsigned option_count, const Features &features, double frame_budget) {
-    count = option_count; budget = frame_budget; price = 0; beta = rho = 1;
+  void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
+    count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = 65536; saturated = false;
     spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
-    for (int c = 0; c < cell_count; ++c) {   // cells in superblock order: superblock c / 4, quadrant c % 4
-      double f[feature_count];
+    for (int c = 0; c < cell_count; ++c) {   // superblock c / 4, quadrant c % 4
+      int32_t f[feature_count];
       const int sb = c / 4, j = c % 4;
       features.block((sb % 4) * 64 + (j % 2) * cell, (sb / 4) * 64 + (j / 2) * cell, cell, f);
       w0[c] = dot(m.w0, f); r0[c] = dot(m.r0, f);
-      prior_work += w0[c]; prior_bytes += r0[c];
+      prior_work += w0[c] >> 32; prior_bytes += r0[c] >> 32;
       for (unsigned o = 0; o < count; ++o) { dr[c][o] = o ? dot(m.dr[o], f) : 0; dw[c][o] = o ? dot(m.dw[o], f) : 0; }
     }
     prior_work /= 16; prior_bytes /= 16;   // one superblock
+    if (prior_work < 1) prior_work = 1;
+    if (prior_bytes < 1) prior_bytes = 1;
   }
 
-  unsigned option(unsigned c, double at) const {
+  unsigned option(unsigned c, int64_t at) const {
     unsigned best = 0;
-    double best_cost = 0;
+    int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
-      const double cost = rho * dr[c][o] + at * dw[c][o];
+      const int64_t cost = lagrangian(rho, at, dr[c][o], dw[c][o]);
       if (cost < best_cost) { best_cost = cost; best = o; }
     }
     return best;
   }
 
-  // Modelled work (uncorrected) of cells [first, end) at a price.
-  double work_at(unsigned first, double at) const {
-    double w = 0;
-    for (unsigned c = first; c < cell_count; ++c) w += w0[c] + dw[c][option(c, at)];
+  // Modelled work (uncorrected, work units) of cells [first, end) at a price.
+  int64_t work_at(unsigned first, int64_t at) const {
+    int64_t w = 0;
+    for (unsigned c = first; c < cell_count; ++c) w += (w0[c] + dw[c][option(c, at)]) >> 32;
     return w;
   }
 
-  // Re-solve the price for the cells from `first` (4 x the next superblock) on, given the work already used: bisection on log price.
-  void plan(unsigned first, double used) {
-    const double target = (budget - used) / beta;
+  // Re-solve the price for the cells from `first` (4 x the next superblock) on, given the work already
+  // used: bisection over the 1/16-octave grid.
+  void plan(unsigned first, int64_t used) {
+    const int64_t left = budget - used;
+    const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
-    if (work_at(first, 0) <= target) { price = 0; saturated = true; return; }
-    double lo = 1e-12, hi = 1e6;
-    if (work_at(first, hi) > target) { price = hi; return; }
-    for (int i = 0; i < 36; ++i) {
-      const double mid = __builtin_sqrt(lo * hi);
-      (work_at(first, mid) > target ? lo : hi) = mid;
+    if (work_at(first, 0) <= target) { price = 0; e = price_min; saturated = true; return; }
+    int lo = price_min, hi = price_max;
+    if (work_at(first, price_q32(hi)) > target) { e = hi; price = price_q32(hi); return; }
+    while (hi - lo > 1) {
+      const int mid = (lo + hi) / 2;
+      (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
     }
-    price = hi;
+    e = hi; price = price_q32(hi);
   }
 
   // Modelled work and bytes of superblock sb (its four cells) at the current price.
-  void modelled(unsigned sb, double &work, double &rate) const {
+  void modelled(unsigned sb, int64_t &work, int64_t &rate) const {
     work = rate = 0;
     for (unsigned c = 4 * sb; c < 4 * sb + 4; ++c) {
       const unsigned o = option(c, price);
-      work += w0[c] + dw[c][o];
-      rate += r0[c] + dr[c][o];
+      work += (w0[c] + dw[c][o]) >> 32;
+      rate += (r0[c] + dr[c][o]) >> 32;
     }
   }
 
-  void observe(double work, double work_model, double rate, double rate_model) {
+  void observe(int64_t work, int64_t work_model, int64_t rate, int64_t rate_model) {
     spent += work; spent_model += work_model; bytes += rate; bytes_model += rate_model;
-    beta = (spent + prior_work) / (spent_model + prior_work);
-    rho = (bytes + prior_bytes) / (bytes_model + prior_bytes);
+    beta = ((spent + prior_work) << 16) / (spent_model > 0 ? spent_model + prior_work : prior_work);
+    rho = ((bytes + prior_bytes) << 16) / (bytes_model > 0 ? bytes_model + prior_bytes : prior_bytes);
   }
 };
 

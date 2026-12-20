@@ -37,14 +37,15 @@ here = os.path.dirname(os.path.abspath(__file__))
 src = os.path.join(here, '..', '..', 'tiny', 'src')
 cal_path, feat_path = sys.argv[1], sys.argv[2]
 out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(src, 'three_price_tables.inc')
-weights = np.array([float(v) for v in re.findall(r'WKW\(\w+, ([-+0-9.e]+)\)', open(os.path.join(src, 'three_price_work.inc')).read())])
+weights = np.array([int(v) for v in re.findall(r'WKW\(\w+, (\d+)\)', open(os.path.join(src, 'three_price_work.inc')).read())], dtype=np.int64)
 
 feat = {r['id']: np.array(r['f'], float) for r in map(json.loads, open(feat_path))}
 by = collections.defaultdict(dict)   # (id, q) -> c -> (R, psnr, W)
 for r in map(json.loads, open(cal_path)):
   if r.get('mask') or r['c'] == CHEAP_PRESET or r['id'] not in feat: continue
   assert len(r['wk']) == len(weights), 'three_price_work.inc does not match the profiled counters'
-  by[(r['id'], r['q'])][r['c']] = (r['bytes'], r['psnr'], float(np.dot(weights, r['wk'])))
+  # exactly the encoder's integer sum (Q12), alpha plane included
+  by[(r['id'], r['q'])][r['c']] = (r['bytes'], r['psnr'], int(sum(int(w) * int(x) for w, x in zip(weights, r['wk']))) / 4096)
 configs = sorted({c for cs in by.values() for c in cs})
 complete = {k: cs for k, cs in by.items() if len(cs) == len(configs)}
 print(f'{len(complete)} complete (tile, quality) cells, {len(configs)} configurations')

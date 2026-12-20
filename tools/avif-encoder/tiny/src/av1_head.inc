@@ -63,12 +63,13 @@ static uint32_t transform_calls, tiny_transform_calls;
   X(tx_px) X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) \
   X(pal_map_px) X(txb_cost) X(txb_coef) X(rc_sym) X(br) X(cp4)
 #ifdef TINY_THREE_PRICE
-// Three-price work: one weighted sum of every kernel counter. The weights (three_price_work.inc) are fitted
-// offline by bench/three_price/fit_work.py: least squares of reference CPU time on the counters, so a unit
-// means the same everywhere and the encoder itself never reads a clock. A zero weight folds away.
+// Three-price work: one weighted sum of every kernel counter, in integers (Q12: 4096 per work unit), so it
+// is exactly the same on every machine and in every build. The weights (three_price_work.inc) are fitted
+// offline by bench/three_price/fit_work.py: least squares of reference CPU time on the counters; the
+// encoder itself never reads a clock. A zero weight folds away.
 #include "three_price_work.inc"
-static double tp_work;
-#define TP_WK(f, v) (wkw_##f != 0 ? (void)(tp_work += wkw_##f * (double)(v)) : (void)0)
+static uint64_t tp_work;
+#define TP_WK(f, v) (wkw_##f != 0 ? (void)(tp_work += uint64_t(wkw_##f) * (uint64_t)(v)) : (void)0)
 #else
 #define TP_WK(f, v) ((void)0)
 #endif
