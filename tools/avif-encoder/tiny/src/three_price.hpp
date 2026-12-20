@@ -82,7 +82,9 @@ struct StoredModel {
 inline constexpr int stored_shift = 8;   // Q24 -> Q32
 
 struct Calibration {
-  int64_t budget_min, budget_max;  // tile work units at speedTune 1 and 0: fixed, so tools never move the speed curve
+  // Tile work units at speedTune 1, 1/2 and 0: fixed, so tools never move the speed curve. s = 1 is the reference
+  // (cheapest) search of all but the cheapest tenth of tiles; s = 0 the least-bytes option of 90 % of tiles.
+  int64_t budget_min, budget_mid, budget_max;
   unsigned option_count;
   uint8_t option[max_options];     // joint configuration of each option; option[0] is the reference
   StoredModel model[quality_count];
@@ -160,7 +162,7 @@ inline constexpr Prices proposal_prices = prices();
 static_assert(proposal_count <= 32);
 
 constexpr bool valid(const Calibration &c) {
-  if (!(c.budget_min > 0 && c.budget_max > c.budget_min)) return false;
+  if (!(c.budget_min > 0 && c.budget_mid > c.budget_min && c.budget_max > c.budget_mid)) return false;
   if (c.option_count < 1 || c.option_count > max_options) return false;
   for (unsigned i = 0; i < c.option_count; ++i)
     if (c.option[i] >= config_count) return false;
@@ -208,19 +210,21 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
   return shift - 31 >= 63 ? 0 : (hi + (lo >> 31)) >> (shift - 31);
 }
 
-// Octaves (in sixteenths) of the budget span, computed at compile time.
-constexpr int budget_span() {
+// Octaves (in sixteenths) from one budget to a larger one, computed at compile time.
+constexpr int budget_span(int64_t from, int64_t to) {
   int e = 0;
-  while (scale_exp2(calibration.budget_min, e + 1) <= calibration.budget_max) ++e;
+  while (scale_exp2(from, e + 1) <= to) ++e;
   return e;
 }
-inline constexpr int budget_span_sixteenths = budget_span();
+inline constexpr int fast_span_sixteenths = budget_span(calibration.budget_min, calibration.budget_mid);
+inline constexpr int slow_span_sixteenths = budget_span(calibration.budget_mid, calibration.budget_max);
 
-// speedTune -> absolute budget in work units, logarithmic between the measured ends: s = 0 is the full
-// search. The speed is read in 1/1024 steps; the rest is integer.
+// speedTune -> absolute budget in work units: logarithmic on each half, through the three measured
+// budgets (continuous at s = 1/2). The speed is read in 1/1024 steps; the rest is integer.
 constexpr int64_t budget(double speed) {
   const int s1024 = speed <= 0 ? 0 : speed >= 1 ? 1024 : int(speed * 1024 + 0.5);
-  return scale_exp2(calibration.budget_min, (1024 - s1024) * budget_span_sixteenths / 1024);
+  return s1024 >= 512 ? scale_exp2(calibration.budget_min, (1024 - s1024) * fast_span_sixteenths / 512)
+                      : scale_exp2(calibration.budget_mid, (512 - s1024) * slow_span_sixteenths / 512);
 }
 
 // The model at any quality: linear interpolation between the neighbouring grid points (continuous).
