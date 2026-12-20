@@ -71,6 +71,8 @@ export class WorkerPool{
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0,killed:0,preempted:0,restarted:0,stalled:0,steps:0,longSteps:0,longestStep:0}
+  // Per job module: steps, steps over 50 ms, longest, kills (readout only).
+  this.byModule=new Map()
   // Demand turns and progress (see above).
   this.turn=0;this.turnOpen=false;this.confirming=false
   this.echo=echo;this.echo.port2.onmessage=()=>{this.confirming=false};this.echo.port2.unref?.()
@@ -115,10 +117,26 @@ export class WorkerPool{
    this.confirming=true;this.echo.port1.postMessage(0)
   }
  }
+ moduleStats(module){
+  let name=module;try{name=new URL(module).pathname.split('/').pop()}catch{}
+  if(!this.byModule.has(name))this.byModule.set(name,{steps:0,long:0,longest:0,preempted:0,stalled:0})
+  return this.byModule.get(name)
+ }
+ /** One line on the pool so far: jobs, kills, and step lengths per job module (as the page saw them). */
+ summary(){
+  const s=this.stats,modules=[...this.byModule].sort((a,b)=>b[1].longest-a[1].longest)
+   .map(([name,m])=>`${name.replace(/\.js$/,'')} ${m.steps} steps, ${m.long} over 50 ms, longest ${m.longest}${m.preempted||m.stalled?`, kills: ${m.preempted} preempted, ${m.stalled} stalled`:''}`)
+  return `worker pool now: ${this.workers.length}/${this.size} workers · ${s.completed} done · ${s.failed} failed · ${s.killed} killed (${s.preempted} preempted, ${s.stalled} jobs failed as stalled) · ${s.restarted} restarted · ${modules.join(' · ')||'no steps yet'}`
+ }
  // A step ended somewhere: progress.
  progress(worker){
   // Step lengths, for the readout only: no decision uses time.
-  if(worker.step){const ms=performance.now()-worker.step.at;this.stats.steps++;if(ms>50)this.stats.longSteps++;this.stats.longestStep=Math.max(this.stats.longestStep,Math.round(ms))}
+  if(worker.step){
+   const ms=Math.round(performance.now()-worker.step.at),entry=this.moduleStats(worker.step.job.module)
+   this.stats.steps++;entry.steps++
+   if(ms>50){this.stats.longSteps++;entry.long++}
+   this.stats.longestStep=Math.max(this.stats.longestStep,ms);entry.longest=Math.max(entry.longest,ms)
+  }
   worker.step=null;this.lastProgress=this.turn;this.killsSinceProgress=0}
  // Under pressure, kills stalled steps (see above).
  relieve(){
@@ -144,6 +162,7 @@ export class WorkerPool{
  // work; only that counts against the job (KILLS_PER_JOB).
  kill(worker,stalled){
   this.killsSinceProgress++;this.stats.killed++;if(!stalled)this.stats.preempted++
+  this.moduleStats(worker.step.job.module)[stalled?'stalled':'preempted']++
   const running=worker.step.job
   this.workers=this.workers.filter(other=>other!==worker)
   this.queue=this.queue.filter(item=>!(item.type==='resume'&&item.worker===worker))
