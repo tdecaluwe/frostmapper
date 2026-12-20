@@ -233,6 +233,11 @@ larger, and TP is smaller on average at every speed from 0.3 to 1. The remaining
     scale (its left neighbour in raster order). Screen against the kept build: +0.094 %, 102 worse and 37
     better of 1785 cells; Kodak +0.03 %. Superblocks are too different from their neighbours for one
     superblock's model error to predict the next.
+  - Among siblings, not kept: as each child finishes, its coded cost over its modelled rate (relative to
+    the tile's mean) updates the scale of the siblings still to be coded, with the parent's scale as one
+    prior child. Screen against the kept build: weight 1 +0.017 % (18 worse / 12 better), weight ½
+    +0.023 %; Kodak +0.03 % and +0.00 %. Once the parent's cost is used, a coded sibling adds no
+    information about the next.
 - **Work premium** (`TP_PREMIUM_OCTAVES`, 5).
   - When the remaining budget exceeds the modelled work at μ = 0, μ is solved below zero by the same
     bisection, capped at R / (2^6 W). Where predicted savings are within the cap of each other, the
