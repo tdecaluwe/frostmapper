@@ -138,6 +138,9 @@ int main(int argc, char **argv) {
     fwrite(bytes.data(), 1, bytes.size(), f);
     fclose(f);
     printf("{\"id\":\"%s\",\"q\":%d,\"s\":%.4f,\"ms\":%.4f,\"bytes\":%ld,\"file\":\"%s\"", t.id.c_str(), int(q), s, best, n, name);
+#ifdef TINY_THREE_PRICE
+    printf(",\"work\":%.1f", tiny_tp_last_work());   // deterministic work units of the last encode
+#endif
 #ifdef TINY_STATS
     const uint64_t *w = tiny_work();
     printf(",\"work\":[");

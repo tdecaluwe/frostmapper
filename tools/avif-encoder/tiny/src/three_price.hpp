@@ -73,11 +73,19 @@ struct Model {
   int64_t dr[max_options][feature_count], dw[max_options][feature_count];
 };
 
+// Stored per quality grid point in Q24 int32 (half the size of Q32 int64; the coefficients carry far
+// fewer significant bits than 24 fractional ones), widened to the Q32 Model when the quality is interpolated.
+struct StoredModel {
+  int32_t r0[feature_count], w0[feature_count];
+  int32_t dr[max_options][feature_count], dw[max_options][feature_count];
+};
+inline constexpr int stored_shift = 8;   // Q24 -> Q32
+
 struct Calibration {
   int64_t budget_min, budget_max;  // tile work units at speedTune 1 and 0: fixed, so tools never move the speed curve
   unsigned option_count;
   uint8_t option[max_options];     // joint configuration of each option; option[0] is the reference
-  Model model[quality_count];
+  StoredModel model[quality_count];
 };
 
 // Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time.
@@ -158,9 +166,9 @@ constexpr bool valid(const Calibration &c) {
     if (c.option[i] >= config_count) return false;
   // every dot product of a coefficient vector with tile features fits in int64 with margin
   constexpr int64_t limit = int64_t(1) << 62;   // worst-case |coefficient| x feature, summed over features
-  const auto fits = [&](const int64_t *v) {
+  const auto fits = [&](const int32_t *v) {
     for (unsigned k = 0; k < feature_count; ++k) {
-      const int64_t m = v[k] < 0 ? -v[k] : v[k];
+      const int64_t m = (v[k] < 0 ? -int64_t(v[k]) : int64_t(v[k])) << stored_shift;
       if (m > limit / feature_max[k] / int64_t(feature_count)) return false;
     }
     return true;
@@ -221,9 +229,13 @@ inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_
   while (i + 2 < quality_count && quality > quality_grid[i + 1]) ++i;
   const int span = quality_grid[i + 1] - quality_grid[i];
   const int t = quality < quality_grid[i] ? 0 : quality > quality_grid[i + 1] ? span : quality - quality_grid[i];
-  const int64_t *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
+  static_assert(sizeof(Model) / sizeof(int64_t) == sizeof(StoredModel) / sizeof(int32_t));
+  const int32_t *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
   int64_t *o = &out.r0[0];
-  for (unsigned k = 0; k < sizeof(Model) / sizeof(int64_t); ++k) o[k] = a[k] + (b[k] - a[k]) * t / span;
+  for (unsigned k = 0; k < sizeof(Model) / sizeof(int64_t); ++k) {
+    const int64_t lo = int64_t(a[k]) << stored_shift, hi = int64_t(b[k]) << stored_shift;
+    o[k] = lo + (hi - lo) * t / span;
+  }
   for (unsigned p = 0; p < proposal_count; ++p) {
     const int32_t *w = proposal_prices.work[0], *v = proposal_prices.saving[0];
     const int stride = proposal_count + 1;
