@@ -590,6 +590,29 @@ measure a 1-2 % misorder, so a live correction mostly adds noise. **Criterion 5 
 cost and rate (beta, rho), but not for savings: the savings loop exists, and works when made active,
 but an active one is worse than none on these tiles.**
 
+## 5l. Offline gate for a log-space, per-block curve model
+
+Question: would a nonlinear model, fitted the way the encoder applies it, choose better options?
+The candidate puts each option's log rate ratio and log work ratio, relative to the cheap search,
+as a sum of monotone piecewise-linear curves in log2(1 + 16·x) over the nine per-pixel features
+(knots at 1, 2, 4, 6). The tile prediction is the rate-weighted sum of the 64 32×32 cell
+predictions, the same aggregation the encoder would use. Script: `logmodel_gate.py`, data from
+471 calibration tiles: 325 to train, 146 held out by hash. Layers are weighted equally. The
+measure is regret: the realised cost of the chosen option over the best of the 16 options, at
+relative work prices 1/32 to 1/4.
+
+| model | held out | in-sample |
+|---|---|---|
+| A: linear on tile means (current form) | 1.23 % | 1.08 % |
+| D: curves on tile means | 1.11–1.17 % | 0.94 % |
+| C: curves per cell, summed | 1.12–1.15 % | 0.93 % |
+
+The ranges cover ridge strengths 1e-3 to 3e-2. On held-out tiles the curves remove about 0.1
+point of the 1.23 % regret, less than the earlier nonlinear terms gained offline (§5h), and
+those did not carry over to the encoder. Even fitted to the test tiles themselves, the curves
+leave 0.93 % regret. So most of the regret is information the features do not carry, not a
+wrong functional form. Not wired into the encoder.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
