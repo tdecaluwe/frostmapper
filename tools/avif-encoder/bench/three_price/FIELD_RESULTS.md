@@ -950,6 +950,19 @@ Kodak 0.46 and kv-grey 0.71 (options save more than modelled), bas 1.61, swissto
 ign-slopes +0.91 %, kv-grey −0.06 %, ch-winter −0.05 %). The relation holds between layers but is too noisy
 within one tile to steer its options.
 
+### 5t. Superblock savings probe (not kept)
+
+The probe measures the per-tile common-mode savings error from §5s without the confounding in the leaf probe. On one probed superblock per tile (or two: indices 0 and 5), the encoder codes the whole partition tree twice. The first pass forces the reference on every block. The second uses the model's own choices, and the encoder keeps that pass. The realised saving is the difference in final RD cost, (J_ref − J_own)/(8λ). The modelled saving at the planned price is −Σ dr[c][option(c, μ)]. Their ratio, shrunk toward 1 with a prior of prior_bytes/1024 and clamped to [0.5, 2], becomes σ for every option.
+
+With the knob off (`TP_SB_PROBE=0`), the output is byte-identical to the current encoder (four.txt). Screen results at matched work, against the current encoder:
+
+| variant | screen mean | cells >1 % worse / better | Kodak (2 tiles) |
+|---|---|---|---|
+| 1 probe/tile | +0.165 % | 188 / 143 of 1785 | +0.38 % |
+| 2 probes/tile | +0.426 % | 404 / 131 of 1785 | – |
+
+Cost model: the probe re-codes a superblock, and that work is charged at matched effort. A single superblock's measurement is too noisy to steer the rest of the tile, so the correction does not repay its own work, not even on Kodak, where §5s found the 2–3 % gap. The diff is parked in the scratchpad and is not committed.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
