@@ -146,6 +146,79 @@ for q, (tiles, F, R, W, k) in data.items():
 
 # ---- final fit on every tile, budgets ----
 models = {q: fit(F, R, W) for q, (tiles, F, R, W, k) in data.items()}
+
+# ---- optional: option changes fitted on superblocks, the granularity the encoder decides at ----
+# TP_SB_DATA: forced encodes from a TINY_TP_SB_STATS build (per-superblock work, bytes, colour SSE and
+# features). A superblock's change counts against its share of the tile's reference (so frame-level work
+# outside the superblocks does not dilute it), rows weighted by their reference bytes; distortion enters
+# as for tiles, R_eq = bytes x exp(-k x (PSNR - PSNR_ref)). r0, w0, the options and budgets stay tile-level.
+SB_PATH = os.environ.get("TP_SB_DATA")
+
+def relative_w(F, y, wts, lam):
+  X = (F / F[:, :1])[:, 1:]
+  w = wts / wts.sum()
+  mu = w @ X; sd = np.sqrt(w @ (X - mu) ** 2); sd[sd == 0] = 1
+  Z = (X - mu) / sd; ym = w @ y
+  b = np.linalg.solve((Z * w[:, None]).T @ Z + lam * np.eye(Z.shape[1]), (Z * w[:, None]).T @ (y - ym)) / sd
+  return np.concatenate([[ym - mu @ b], b])
+
+def sb_units(rows_by, tiles, k):
+  """(features, R_eq, W) per superblock and option column, R and W relative to the tile reference share."""
+  Fs, Rs, Ws, wt, owner = [], [], [], [], []
+  for t in tiles:
+    cs = rows_by.get(t)
+    if not cs or any(c not in cs for c in options): continue
+    ref = cs[REF]
+    tile_r, tile_w = ref['bytes'], ref['work']
+    sr = sum(b[1] for b in ref['sb']) or 1; sw = sum(b[0] for b in ref['sb']) or 1
+    for b in range(16):
+      rb = ref['sb'][b]
+      if rb[1] <= 0 or rb[0] <= 0: continue
+      psnr_ref = 10 * math.log10(255 ** 2 * 3 * 4096 / max(rb[2], 1))
+      Rrow, Wrow = [], []
+      for c in options:
+        x = cs[c]['sb'][b]
+        psnr = 10 * math.log10(255 ** 2 * 3 * 4096 / max(x[2], 1))
+        Rrow.append(x[1] * math.exp(-k * (psnr - psnr_ref)) * tile_r / sr)
+        Wrow.append(x[0] * tile_w / sw)
+      Fs.append(rb[3:]); Rs.append(Rrow); Ws.append(Wrow); wt.append(rb[1]); owner.append(t)
+  return np.array(Fs, float), np.array(Rs), np.array(Ws), np.array(wt, float), owner
+
+if SB_PATH:
+  sb_by = collections.defaultdict(dict)   # q -> id -> c -> row
+  for r in map(json.loads, open(SB_PATH)):
+    if r.get('mask') or 'sb' not in r: continue
+    sb_by[r['q']].setdefault(r['id'], {})[r['c']] = r
+  def fit_sb(Fs, Rs, Ws, wt):
+    dr, dw = [np.zeros(len(FEATURES))], [np.zeros(len(FEATURES))]
+    for o in range(1, len(options)):
+      dr.append(relative_w(Fs, Rs[:, o] / Rs[:, 0] - 1, wt, REL_RIDGE))
+      dw.append(relative_w(Fs, Ws[:, o] / Ws[:, 0] - 1, wt, REL_RIDGE))
+    return dr, dw
+  print('superblock-level option changes; held-out superblock decision regret % (tile fit / superblock fit) over the oracle:')
+  for q, (tiles, F, R, W, k) in data.items():
+    Fs, Rs, Ws, wt, owner = sb_units(sb_by[q], tiles, k)
+    half = np.array([zlib.crc32(t.encode()) & 1 for t in owner])
+    tr, te = half == 0, half == 1
+    m_tile = fit(*(lambda idx: (F[idx], R[idx], W[idx]))(np.array([zlib.crc32(t.encode()) & 1 == 0 for t in tiles])))
+    dr, dw = fit_sb(Fs[tr], Rs[tr], Ws[tr], wt[tr])
+    row = []
+    for price in (4.0, 1.0, 0.25):   # x the tile's bytes per work: fast to slow
+      def cost_sb(i, o, mu): return Rs[i, o] + mu * Ws[i, o]
+      res = []
+      for (pdr, pdw) in ((m_tile['dr'], m_tile['dw']), (dr, dw)):
+        tot = orc = 0
+        for i in np.nonzero(te)[0]:
+          mu = price * Rs[i, 0] / Ws[i, 0]
+          p = Fs[i] / Fs[i, 0]
+          o = int(np.argmin([Rs[i, 0] * (pdr[j] @ p) + mu * Ws[i, 0] * (pdw[j] @ p) for j in range(len(options))]))
+          tot += cost_sb(i, o, mu); orc += min(cost_sb(i, j, mu) for j in range(len(options)))
+        res.append(100 * (tot / orc - 1))
+      row.append('%5.2f/%5.2f' % tuple(res))
+    print(f'  q{q} ({len(Fs)} superblocks): ' + '  '.join(row))
+  for q, (tiles, F, R, W, k) in data.items():
+    Fs, Rs, Ws, wt, owner = sb_units(sb_by[q], tiles, k)
+    models[q]['dr'], models[q]['dw'] = fit_sb(Fs, Rs, Ws, wt)
 floor = sorted(W[i, col[0]] for (tiles, F, R, W, k) in data.values() for i in range(len(tiles)))
 top = sorted(W[i, col[int(np.argmin(R[i, col]))]] for (tiles, F, R, W, k) in data.values() for i in range(len(tiles)))
 # s = 1: all but the cheapest 10 % of tiles run no more than their reference search, so the fastest setting is the

@@ -139,6 +139,12 @@ static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
 extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
 extern "C" int tiny_tp_feature_count(void) { return tuning::three_price::feature_count; }
+// Calibration at the granularity the decisions use: the last colour tile's per-superblock work (units),
+// bytes, colour SSE and features, recorded as each superblock is written (bookkeeping only).
+#ifdef TINY_TP_SB_STATS
+static int64_t tp_sb_stats[16][3 + tuning::three_price::feature_count];
+extern "C" const int64_t *tiny_tp_sb_stats(void) { return &tp_sb_stats[0][0]; }
+#endif
 #endif
 // Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
 static int alpha_bias16 = 2;

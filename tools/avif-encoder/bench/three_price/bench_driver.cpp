@@ -17,6 +17,7 @@ extern "C" double tiny_tp_last_work(void);
 extern "C" int tiny_tp_last_class(void);
 extern "C" const int32_t *tiny_tp_features(void);
 extern "C" int tiny_tp_feature_count(void);
+extern "C" const int64_t *tiny_tp_sb_stats(void);
 #ifdef TINY_WK_PROFILE
 extern "C" uint64_t *tiny_wk_profile(void);
 extern "C" int tiny_wk_profile_count(void);
@@ -106,6 +107,15 @@ int main(int argc, char **argv) {
 #ifdef TINY_WK_PROFILE
       printf(",\"wk\":[");
       for (int i = 0; i < tiny_wk_profile_count(); ++i) printf("%s%llu", i ? "," : "", (unsigned long long)tiny_wk_profile()[i]);
+      printf("]");
+#endif
+#ifdef TINY_TP_SB_STATS
+      printf(",\"sb\":[");
+      for (int b = 0; b < 16; ++b) {
+        printf("%s[", b ? "," : "");
+        for (int k = 0; k < 3 + tiny_tp_feature_count(); ++k) printf("%s%lld", k ? "," : "", (long long)tiny_tp_sb_stats()[b * (3 + tiny_tp_feature_count()) + k]);
+        printf("]");
+      }
       printf("]");
 #endif
       printf("}\n");
