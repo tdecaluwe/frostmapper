@@ -136,6 +136,7 @@ struct ThreePriceBlocks {
   // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
   uint8_t chosen[5][1024];
   bool marginal[5][1024];
+  unsigned parent_choice[5];                       // the option of the enclosing block at each depth
   int32_t r_ref[5][1024], r_delta[5][1024];
   bool writing;
 };

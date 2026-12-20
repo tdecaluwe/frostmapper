@@ -433,6 +433,7 @@ struct ThreePriceBlocks {
   // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
   uint8_t chosen[5][1024];
   bool marginal[5][1024];
+  unsigned parent_choice[5];                       // the option of the enclosing block at each depth
   int32_t r_ref[5][1024], r_delta[5][1024];
   bool writing;
 };
@@ -4862,11 +4863,16 @@ static float decide(int x, int y, int lvl) {
     int32_t f[tp::feature_count];
     tp_features.block(x, y, 4 << lvl, f);
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
-    unsigned best = 0;
-    int64_t best_cost = 0, best_r = 0, best_w = 0;
     int64_t r_ref = tp::dot(m.r0, f), w_ref = tp::dot(m.w0, f);
     if (r_ref < 0) r_ref = 0;
     if (w_ref < 0) w_ref = 0;
+    // Coupling: an option other than the parent block's costs kappa x the block's priced reference rate,
+    // the neighbour spillover a per-block saving does not see (a block coded unlike its surroundings also
+    // degrades their prediction and contexts). The superblock has no parent.
+    const unsigned parent = lvl < 4 ? tp_blocks.parent_choice[lvl + 1] : ~0u;
+    const int64_t coupling = lvl < 4 ? (tp_blocks.rho * (r_ref >> 16)) * tp::coupling_q16 >> 16 : 0;
+    unsigned best = 0;
+    int64_t best_cost = parent != 0 ? coupling : 0, best_r = 0, best_w = 0;
     // The block is marginal when the dither decides it: some option beats the reference at the cheapest
     // dithered price and none does at the dearest. Its group is then set by position alone, so marginal
     // blocks compare like with like in the savings loop.
@@ -4874,10 +4880,11 @@ static float decide(int x, int y, int lvl) {
     bool alt_lo = false, alt_hi = false;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
-      const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w);
+      const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w) + (o != parent ? coupling : 0);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
-      alt_lo |= tp::lagrangian(tp_blocks.rho, at_lo, r, w) < 0;
-      alt_hi |= tp::lagrangian(tp_blocks.rho, at_hi, r, w) < 0;
+      const int64_t ref_cost = parent != 0 ? coupling : 0, own = o != parent ? coupling : 0;
+      alt_lo |= tp::lagrangian(tp_blocks.rho, at_lo, r, w) + own < ref_cost;
+      alt_hi |= tp::lagrangian(tp_blocks.rho, at_hi, r, w) + own < ref_cost;
     }
     const auto *previous = E.settings;
     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
@@ -4899,6 +4906,7 @@ static float decide(int x, int y, int lvl) {
     {   // the prediction the savings loop checks once this block's leaves are coded
       const int n = 4 << lvl, at_idx = (y / n) * (256 / n) + (x / n);
       tp_blocks.chosen[lvl][at_idx] = uint8_t(best);
+      tp_blocks.parent_choice[lvl] = best;
       tp_blocks.marginal[lvl][at_idx] = alt_lo && !alt_hi;
       tp_blocks.r_ref[lvl][at_idx] = int32_t(r_ref >> 16);
       tp_blocks.r_delta[lvl][at_idx] = int32_t(best_r >> 16);

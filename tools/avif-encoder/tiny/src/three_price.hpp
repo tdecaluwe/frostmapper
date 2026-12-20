@@ -371,6 +371,11 @@ inline constexpr Dither dither = make_dither();
 // ratios of measured to modelled work and bytes of the superblocks done so far (Q16), each with a prior
 // worth one superblock, so a tile whose content the features misjudge corrects its prices before the next
 // superblock. The cells' option dot products are computed once per tile.
+#ifndef TP_COUPLING
+#define TP_COUPLING 0.5
+#endif
+// A block coded with another option than its parent pays this share of its priced reference rate.
+inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 inline constexpr int ceiling_octaves = 1;   // the dearest work a tile buys: 0.5 % of its bytes per 1 % of work
 
 class Controller {
