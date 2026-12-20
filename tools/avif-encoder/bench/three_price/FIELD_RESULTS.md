@@ -16,8 +16,10 @@ Branch `claude/three-price-tuning`, started from 9679f41. The baseline is the sh
 - **Two cost measures.**
   1. *Instructions* (callgrind Ir, `ir_bench.sh`): deterministic and load-free. 26 tiles, 2 per layer.
      These tiles appear in no calibration set.
-  2. *Wall-clock CPU time*: 206 tiles. Baseline and TP run side by side under the same load, best of 2.
-     The VM's timing noise is about ±15% per encode.
+  2. *Wall-clock CPU time*: 206 tiles, best of 2. Baseline and TP alternate tile by tile in two streams
+     (`wallclock_interleaved.sh`), so both see the same machine conditions. The VM's timing noise is about
+     ±15 % per encode. Earlier runs put each encoder in its own processes, four at once; with the lists
+     sorted by layer, contention then biased whole layers by up to ±10 % in time.
 - **Grid.** Qualities 40–90, baseline speeds 0.3–1: 702 cells in each comparison.
 - **Kodak.** TP is calibrated on central crops of kodim13–24. The Kodak row covers kodim01–12 only (held
   out); kodim13–24 appear separately as `kodak-calimg`.
@@ -26,17 +28,17 @@ Full per-cell tables: `results/instructions_vs_1b314b1.txt` and `results/wallclo
 
 ## 1. Bytes at matched cost
 
-| | instructions (c6257fb, current) | wall clock (ac9f92b) |
+| | instructions (c6257fb, current) | wall clock (c6257fb, interleaved) |
 |---|---|---|
-| mean over all cells | **−0.60 %** | **+0.06 %** |
-| cells where TP is > 1 % larger | 75 / 702 | 93 / 756 |
-| … > 2 % | 26 | 17 |
-| … > 3 % | 4 | 8 |
-| tiles where TP is no worse | 73.6 % | 70.2 % |
+| mean over all cells | **−0.60 %** | **−0.18 %** |
+| cells where TP is > 1 % larger | 75 / 702 | 95 / 756 |
+| tiles where TP is no worse | 73.6 % | 68.8 % |
 
 The instruction column is the current encoder: the fitted split rule and its savings loop (§5n, §5o),
-the closed-loop ceiling (§5p) and the heavy-tile tilt (§5q). The wall-clock run is from ac9f92b and has
-not been repeated; on instruction counts that build stood at −0.17 % / 99 cells.
+the closed-loop ceiling (§5p) and the heavy-tile tilt (§5q). Both columns are this build. On wall clock the
+photo layers lose more than on instructions (swisstopo +0.84 %, 23 cells; Kodak +0.39 %, 13; ign-slopes
++0.72 %, 17), and the map layers gain less. Effort in time: s0.5 25.3 ms, CV 0.27 (baseline 39.3 ms, CV
+0.52); s1 9.8 ms, CV 0.56 (baseline 10.2 ms, CV 0.54).
 
 The wall-clock run has 756 cells because it adds the `kodak-calimg` row.
 
@@ -45,34 +47,31 @@ Per baseline speed (mean over layers and qualities):
 | speed | 0.3 | 0.5 | 0.56 | 0.6 | 0.65 | 0.75 | 0.81 | 0.9 | 1 |
 |---|---|---|---|---|---|---|---|---|---|
 | instructions | −0.82 | −0.82 | −0.54 | −0.71 | −0.74 | −0.47 | −0.25 | −0.50 | −0.61 |
-| wall clock | +0.15 | +0.15 | +0.09 | −0.02 | −0.18 | +0.18 | +0.37 | +0.24 | −0.49 |
+| wall clock | −0.07 | −0.06 | −0.02 | −0.14 | −0.28 | +0.08 | +0.26 | −0.24 | −1.15 |
 
 Per layer (mean / best cell / worst cell / cells > 1 %, out of 54):
 
 | layer | instructions | wall clock |
 |---|---|---|
-| bas | −2.96 / −16.2 / +5.0 / 8 | +0.03 / −9.2 / +2.0 / 14 |
-| ch-relief | −0.24 / −2.3 / +1.7 / 7 | −0.03 / −1.8 / +2.7 / 6 |
-| ch-winter | +0.30 / −4.1 / +5.6 / 9 | +0.30 / −3.7 / +12.8 / 9 |
-| ign | −0.63 / −4.6 / +2.8 / 9 | −0.50 / −4.3 / +3.7 / 7 |
-| ign-ortho | −0.29 / −1.5 / +1.0 / 0 | −0.18 / −1.2 / +0.5 / 0 |
-| ign-slopes | −0.02 / −2.4 / +3.4 / 6 | +0.88 / −3.1 / +33.2 / 10 |
-| kartverket | −0.49 / −3.2 / +1.3 / 2 | −0.16 / −3.5 / +1.3 / 3 |
-| **kodak (held out)** | +0.07 / −2.1 / +2.2 / 6 | +0.65 / −2.5 / +2.9 / 17 |
-| kodak-calimg | | −0.18 / −4.3 / +1.3 / 3 |
-| kv-grey | +0.48 / −1.7 / +2.8 / 13 | −0.44 / −7.8 / +1.3 / 2 |
-| ngi | −0.56 / −1.7 / +0.5 / 0 | +0.57 / −2.0 / +34.5 / 3 |
-| nve-steep | −3.66 / −6.2 / −2.6 / 0 | +0.10 / −0.2 / +0.8 / 0 |
-| otm | −0.13 / −2.9 / +1.1 / 2 | −0.49 / −4.4 / +1.3 / 3 |
-| swisstopo | +0.28 / −3.6 / +3.4 / 7 | +0.19 / −5.3 / +1.8 / 8 |
+| bas | −2.96 / −16.2 / +5.0 / 8 | −0.82 / −9.1 / +0.8 / 0 |
+| ch-relief | −0.24 / −2.3 / +1.7 / 7 | −0.18 / −2.3 / +1.1 / 3 |
+| ch-winter | +0.30 / −4.1 / +5.6 / 9 | +0.26 / −4.1 / +6.3 / 12 |
+| ign | −0.63 / −4.6 / +2.8 / 9 | −0.92 / −5.1 / +3.7 / 5 |
+| ign-ortho | −0.29 / −1.5 / +1.0 / 0 | −0.17 / −1.1 / +0.4 / 0 |
+| ign-slopes | −0.02 / −2.4 / +3.4 / 6 | +0.72 / −1.8 / +3.9 / 17 |
+| kartverket | −0.49 / −3.2 / +1.3 / 2 | −0.19 / −3.0 / +1.5 / 6 |
+| **kodak (held out)** | +0.07 / −2.1 / +2.2 / 6 | +0.39 / −2.5 / +2.5 / 13 |
+| kodak-calimg |  | −0.23 / −4.3 / +1.5 / 2 |
+| kv-grey | +0.48 / −1.7 / +2.8 / 13 | −0.67 / −8.3 / +1.4 / 2 |
+| ngi | −0.56 / −1.7 / +0.5 / 0 | −0.55 / −2.0 / +0.9 / 0 |
+| nve-steep | −3.66 / −6.2 / −2.6 / 0 | −0.93 / −1.9 / −0.2 / 0 |
+| otm | −0.13 / −2.9 / +1.1 / 2 | −0.08 / −4.0 / +1.4 / 4 |
+| swisstopo | +0.28 / −3.6 / +3.4 / 7 | +0.84 / −4.3 / +7.0 / 23 |
 
-Three wall-clock worst cells are artefacts: ngi +34.5 %, ign-slopes +33.2 % and ch-winter +12.8 %.
-- All three are `<` cells at s = 0.9 or 1, where TP is extrapolated beyond its fastest point.
-- One slow TP timing then sets the extrapolation slope, and per-encode timing noise is about ±15 %.
-- The same cells on deterministic instruction counts: ngi q60 s0.9 −0.2 %, ign-slopes q80 s1 −0.2 %,
-  ch-winter q50 s1 −4.5 %.
-
-The bas extremes (−15.8 % and +15.1 %) are tiles of 300–600 B, so a few bytes change the percentage.
+The previous wall-clock run (ac9f92b, encoders in separate concurrent processes) had three artefact
+cells of +12.8 to +34.5 % at s0.9–1; with interleaving the worst wall-clock cell is +7.0 % (swisstopo).
+The bas extremes on instructions (−16.2 % and +5.0 %) are tiles of 300–600 B, so a few bytes change the
+percentage.
 
 Progress on the instruction-count benchmark during this work:
 
