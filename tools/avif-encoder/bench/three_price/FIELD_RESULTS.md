@@ -883,6 +883,19 @@ every tried split, where the stop and split outcomes are both measured on the sa
 closed-loop ceiling (§5p). For options there is no counterfactual within a tile: a block codes one
 option, and any group comparison is either too small or confounded.
 
+**More options, not kept.** `calibrate.py` with `TP_OPTIONS=24` or `32` (next configurations by hull
+frequency; on the photo tiles no single missing configuration stands out) and `max_options` raised to
+match, budgets unchanged:
+
+| options | screen, 119 tiles | instructions per work unit, s1 / s0.5 | held out vs 1b314b1 |
+|---|---|---|---|
+| 16 (current) | reference | reference | −0.60 %, 75 cells |
+| 24 | −0.06 %, 32 worse / 61 better | +1.4 % / +0.9 % | −0.55 %, 85 cells |
+| 32 | −0.08 %, 47 / 88 | +2.5 % / +1.6 % | not run |
+
+The screen counts work, not the per-block decision loop, which grows with the option count; on real
+instructions the gain is gone (ch-winter 9 -> 13 cells, kv-grey 13 -> 15).
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
