@@ -1147,6 +1147,70 @@ feedback, tilt, screening, local best, banking) left it intact on city. What rem
 group mix spreads options over blocks. TP's per-block argmin picks a different set, so the ranking of
 options on this content remains the gap.
 
+### 5y. The baseline's per-block choices against TP's model on kv-grey city (option set test not kept)
+
+**Setup.** Both encoders log every block decision on kv-grey city at q50:
+- **Baseline:** each block's policy is mapped onto TP's lattice. Hash-drawn policies get
+  partition·32 + chroma·8 + luma·2 + 1 (with extras). The budget floor gets extras 0, the cheap floor is
+  128 and block-local best is 130 (`model_analysis/baseline_block_log.diff`).
+- **TP:** a dev build that logs its choices and can replay a table of (x, y, level) → configuration, with
+  TP's split gate optionally off (`model_analysis/tp_replay.diff`, `TP_REPLAY`, `TP_NOSPLITGATE`).
+- The bench driver's warm-up encode (q70) is filtered out of the logs.
+
+**What the baseline runs (s0.75).** Balanced mid-level configurations on nearly every block:
+
+| configuration (partition, chroma, luma) | blocks |
+|---|---|
+| 2,2,1 + extras (83) | 499 |
+| 1,2,1 + (51) | 257 |
+| 2,3,2 + (93) | 206 |
+| 2,2,2 + (85) | 110 |
+| 3,3,3 + (127) | 68 |
+
+Of these, only 127 is in TP's option set. TP gives 225 of 497 blocks the bare reference plus extras
+(000+), and the rest single-axis options (301−, 003−, 030+, 033+). The mid configurations are almost never
+on a tile's own (work, R_eq) hull as uniform encodes: 83 on 36 tiles, 93 on 25, 51 on 16, 85 on 2,
+against 1,346 for configuration 0. Hull-frequency selection therefore never picks them.
+
+**Replay decomposition.** % equivalent bytes against the baseline at the baseline's CPU time
+(`model_analysis/replay_decomp.py`):
+
+| variant | s0.9 | s0.81 | s0.75 | s0.65 | s0.6 | s0.56 | s0.5 |
+|---|---|---|---|---|---|---|---|
+| TP | +2.5 | +0.7 | +1.3 | +0.6 | +0.3 | 0.0 | 0.0 |
+| TP's choices, no split gate | +2.3 | +1.7 | +1.7 | +1.2 | +0.7 | +0.3 | +0.6 |
+| baseline's choices, TP split gate | +0.6 | −0.3 | 0.0 | −0.3 | −0.4 | −0.6 | −0.8 |
+| baseline's choices, no split gate | – | −0.4 | −0.1 | −0.2 | −0.3 | −0.4 | −0.8 |
+
+- Given the baseline's per-block configurations, TP matches or beats the baseline.
+- TP's priced split gate is not the cause: at matched time it helps.
+- The whole gap is which configuration each block runs.
+
+**Mid configurations as options.** `calibrate.py` gained `TP_OPTION_LIST`, which forces options ahead of
+hull order. Budgets were kept as committed.
+- **mid16:** 83, 93, 51, 85 and 125 replace the five least frequent hull options.
+- **mid21:** the 16 current options plus those five, with `max_options` raised to 21.
+
+| build | city s0.9 / 0.81 / 0.75 / 0.65 / 0.6 / 0.56 / 0.5 | coast | screen, 119 tiles |
+|---|---|---|---|
+| TP | +2.5 / +0.7 / +1.3 / +0.6 / +0.3 / 0.0 / 0.0 | unchanged | reference |
+| mid16 | +1.6 / +0.7 / +0.6 / +0.1 / −0.4 / −0.8 / −0.4 | unchanged | +0.038 % (99 worse / 78 better; ch-relief, nve-steep +0.27) |
+| mid21 | +2.3 / +0.9 / +0.8 / +0.1 / −0.4 / −0.8 / −0.4 | unchanged | −0.005 % (41 / 55), plus per-block decision cost |
+
+- **Which options mid16 uses on city.** It takes 232+ (136 blocks) and 222+ (63), but still 000+ on 193
+  blocks and never 221+ (83).
+- **Partial replay.** Only the 94 blocks where the baseline ran 221+ and mid16 ran 000+ were switched to
+  221+. This is worse: 8,211 against 8,172 equivalent bytes, at +2 % work. On those blocks the model's call
+  is right in isolation.
+
+**Conclusion.** The baseline makes the right call on city by running a uniform middle of the search ladder,
+partition 2 and chroma 2 to 3 with extras, on almost every block. TP's option set lacks that middle because
+options are chosen by hull frequency of uniform whole-tile encodes. Adding it halves the city gap and turns
+TP's slower speeds ahead of the baseline there. It is neutral elsewhere and does not generalise, so it is
+not kept. What is left after mid16, about 0.4 points at the same time, is not a per-block misranking: it
+does not reproduce when the baseline's choice is replayed on the blocks where the two encoders differ. It
+comes from the baseline's pattern as a whole.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

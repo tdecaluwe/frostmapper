@@ -94,6 +94,10 @@ for q, (tiles, F, R, W, k) in data.items():
   for i in range(len(tiles)):
     for c in lower_hull([(c, W[i, j], R[i, j]) for j, c in enumerate(configs)]): freq[c] += 1
 options = [REF] + [c for c, _ in freq.most_common() if c != REF][:MAX_OPTIONS - 1]
+if os.environ.get("TP_OPTION_LIST"):   # explicit options after the reference, then hull order to fill MAX_OPTIONS
+  forced = [int(c) for c in os.environ["TP_OPTION_LIST"].split(",")]
+  options = [REF] + forced + [c for c, _ in freq.most_common() if c != REF and c not in forced]
+  options = options[:MAX_OPTIONS]
 col = [configs.index(c) for c in options]
 print('options (configuration: hull frequency):', ', '.join(f'{c}:{freq[c]}' for c in options))
 

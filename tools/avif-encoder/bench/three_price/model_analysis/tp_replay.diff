@@ -1,0 +1,68 @@
+diff -u -x av1.c /home/user/fm/tools/avif-encoder/tiny/src/body5.inc tp-log/body5.inc
+--- /home/user/fm/tools/avif-encoder/tiny/src/body5.inc	2026-12-20 23:09:12.406526049 +0000
++++ tp-log/body5.inc	2026-12-20 23:14:43.337841889 +0000
+@@ -1,3 +1,5 @@
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ // ================================================================ partition decision
+ 
+@@ -307,7 +309,8 @@
+   bool tp_split_tally = false;
+   // Measured split tiers (three_price.hpp): stop when rho x saving < mu x work; search the children with
+   // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
+-  if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
++  static const bool tp_nogate = getenv("TP_NOSPLITGATE") != NULL;
++  if (tp_blocks.active && !tp_nogate && try_none && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
+     namespace tp = tuning::three_price;
+     const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
+     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
+@@ -487,6 +490,24 @@
+ static double measured_work(tuning::WorkMix mix);
+ #endif
+ 
++#include <stdio.h>
++#include <stdlib.h>
++static tiny_settings tp_all[tuning::three_price::config_count];
++static FILE *tlog() { static FILE *f = getenv("TLOG") ? fopen(getenv("TLOG"), "w") : NULL; return f; }
++static int16_t tp_rep[5][4096];
++static bool tp_rep_on() {
++  static int state = -1;
++  if (state < 0) {
++    memset(tp_rep, 0xff, sizeof tp_rep);
++    state = 0;
++    if (const char *fn = getenv("TP_REPLAY")) if (FILE *f = fopen(fn, "r")) {
++      int x, y, l, c;
++      while (fscanf(f, "%d %d %d %d", &x, &y, &l, &c) == 4) tp_rep[l][(y >> 2) * 64 + (x >> 2)] = int16_t(c);
++      fclose(f); state = 1;
++    }
++  }
++  return state == 1;
++}
+ static float decide(int x, int y, int lvl) {
+ #ifdef TINY_CPP_FEEDBACK
+   if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
+@@ -561,7 +582,13 @@
+       tp_blocks.r_ref[lvl][at_idx] = int32_t(r_ref >> 16);
+       tp_blocks.r_delta[lvl][at_idx] = int32_t(best_r >> 16);
+     }
+-    const tp::Config chosen = tp::config(tp::calibration.option[best]);
++    unsigned cfg_idx = tp::calibration.option[best];
++    if (tp_rep_on() && !E.aux && !E.lossless && tp_rep[lvl][(y >> 2) * 64 + (x >> 2)] >= 0) {
++      cfg_idx = unsigned(tp_rep[lvl][(y >> 2) * 64 + (x >> 2)]);
++      E.settings = &tp_all[cfg_idx];
++    }
++    if (tlog() && !E.aux && !E.lossless) fprintf(tlog(), "%d %d %d %d T %u\n", E.quality, x, y, lvl, cfg_idx);
++    const tp::Config chosen = tp::config(cfg_idx);
+     const double extras = chosen.extras;
+     E.split_probe_share = float(tp_blocks.probe_share * extras);
+     E.chroma_angle_share = float(tp_blocks.angle_share * extras);
+@@ -1518,6 +1545,7 @@
+       s.tp_cheap = c.kind == 1;
+     };
+     for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::calibration.option[i]));
++    for (unsigned i = 0; i < tp::config_count; ++i) resolve(tp_all[i], tp::config(i));
+     if (tp_force >= 0) {
+       resolve(tp_forced, tp::config(unsigned(tp_force)));
+       for (uint32_t m = tp_force_mask; m; m &= m - 1) tuning::apply(tp_forced, tp::proposals[__builtin_ctz(m)].tune);
+Common subdirectories: /home/user/fm/tools/avif-encoder/tiny/src/fs and tp-log/fs
