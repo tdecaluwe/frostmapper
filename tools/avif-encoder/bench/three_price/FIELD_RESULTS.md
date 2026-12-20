@@ -567,8 +567,28 @@ an option the model over-sells on a tile loses its share within that tile while 
 
 Held out against 1b314b1: mean -0.36 % (105eb87: -0.37 %), cells > 1 % 72 (71), > 2 % 17 (18), > 3 % 4
 (4), tiles no worse 76.4 % (76.2 %). Neutral: few leaves are marginal per option within one tile, so
-most sigma_o stay near the pooled value. Kept, as the structure criterion 5 asks for, at no measurable
-cost.
+most sigma_o stay near the pooled value. Kept, at no measurable cost.
+
+**Correction: in the current build the savings loop is nearly inactive.** A trace of kv-grey city (q50,
+s0.7) shows no leaf tallied at all: 11 of about 500 block decisions are marginal under the definition
+above (reference wins at the dearest dithered price), and those are blocks that are then split, while
+only leaves are tallied. sigma and every sigma_o stay at 1, so both "neutral" results above measure an
+idle loop. (Section 5's traces, sigma about 1.2 on kv-grey, date from builds with fewer options taking
+over from the reference.) Made active, by counting a block as marginal when the dither decides between
+any two options and tallying the bits of the outermost marginal block's whole subtree (a partition
+option's saving lies in its children), sigma moves (0.5 at s0.7, 1.66 at s0.9 on that tile) but does not
+pay:
+
+| variant | screen, 119 tiles | held out vs 1b314b1 |
+|---|---|---|
+| committed (idle loop) | reference | -0.36 %, 72 cells > 1 % |
+| active, prior an eighth of a superblock | +0.064 %, 88 worse / 44 better | |
+| active, prior half a superblock, clamp half an octave | +0.026 %, 52 / 29 | -0.33 %, 80 cells |
+
+The model's mean savings are about right, and per-tile groups (a few thousand bytes) are too small to
+measure a 1-2 % misorder, so a live correction mostly adds noise. **Criterion 5 is therefore met for
+cost and rate (beta, rho), but not for savings: the savings loop exists, and works when made active,
+but an active one is worse than none on these tiles.**
 
 ## 6. Developer workflow
 
