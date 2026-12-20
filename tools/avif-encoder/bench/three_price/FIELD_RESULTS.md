@@ -1005,6 +1005,39 @@ remaining Kodak gap is the ranking regret of a 9-feature linear model with 12 ph
 images. Measuring the ranking at runtime would mean trying the options, and §5k, §5s and §5t show that
 costs more than it returns.
 
+### 5v. The fast end: TP's floor against the baseline's s1, and the minimal search as an option (not kept)
+
+**Effort at matched mean effort.** The same speed label is not the same effort: TP at s1 spends 114.9 M
+instructions on average, the baseline 126.2 M. `evaluate.py` now also prints the CV across tiles at matched
+mean effort, with TP interpolated between its speeds (held out, kept build):
+
+| baseline speed | mean M instr. | CV baseline / TP |
+|---|---|---|
+| 0.3, 0.5 | 437.6 | 0.46 / 0.29 |
+| 0.56 | 393.4 | 0.34 / 0.26 |
+| 0.6 | 358.4 | 0.30 / 0.24 |
+| 0.65 | 311.4 | 0.28 / 0.22 |
+| 0.75 | 215.1 | 0.31 / 0.22 |
+| 0.81 | 180.4 | 0.37 / 0.29 |
+| 0.9 | 152.5 | 0.47 / 0.38 |
+| 1 | 126.2 | 0.46 / 0.50 |
+
+At equal mean effort, TP's effort is more uniform than the baseline's at every speed except the fastest.
+
+**The floor.** TP's per-layer losses at s1 are mostly `<` cells: on ch-winter, ign-slopes, swisstopo and
+part of Kodak, the baseline's s1 is faster than TP's fastest point. At q60 on 17 such tiles, forced
+configuration 128 (TP's cheapest option) matches the baseline's s1 in bytes and CPU time. TP's own s1
+encode is 5–10 % slower than 128 for small byte gains. The minimal search (configuration 131) is 16–22 %
+cheaper in CPU time and work on ch-winter, swisstopo and Kodak, for +1–2 % bytes. The work counters agree
+with CPU time to within 4 points. On ign-slopes it is the same encode as 128.
+
+**131 as a per-block option.** 131 forced on all 275 calibration tiles and 7 qualities (re-scored), then
+recalibrated: it enters the 16 options as the third most frequent hull vertex, displacing 130. Screened
+at matched work against the kept build: mean +0.36 %, 202 cells worse and 26 better of 1785, s1 +0.84 %;
+Kodak −0.08 %. The model ranks 131 badly because its work change depends on content in a way the linear
+relative-change model does not capture: −20 % on photographs and coloured maps, +15 to +74 % on line maps
+(§5r). Not kept; the diff is parked in the scratchpad.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

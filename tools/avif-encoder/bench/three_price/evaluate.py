@@ -102,4 +102,14 @@ print('\neffort: speed, mean ms, CV across tiles x qualities, max/min layer mean
 for name, D, sp in (('baseline', B, bs), ('three-price', T, ts)):
   for s, m, c, r, p95 in cv(D, sp):
     print(f"  {name:11s} s={s:<6g} {m:6.1f} ms  CV {c:4.2f}  layer spread {r:4.1f}x  p95 {p95:6.1f}")
+# The same speed label is not the same effort: compare the CV at matched mean effort, TP interpolated
+# linearly in log mean between its neighbouring speeds.
+tcv = sorted((m, c) for _, m, c, _, _ in cv(T, ts))
+print('\neffort constancy at matched mean effort: baseline CV / three-price CV at the same mean')
+for s, m, c, _, _ in cv(B, bs):
+  lo = [p for p in tcv if p[0] <= m]; hi = [p for p in tcv if p[0] >= m]
+  if not lo or not hi: print(f"  s={s:<6g} {m:6.1f} ms  {c:4.2f} / outside TP's range"); continue
+  (m0, c0), (m1, c1) = lo[-1], hi[0]
+  t = 0 if m1 == m0 else (math.log(m) - math.log(m0)) / (math.log(m1) - math.log(m0))
+  print(f"  s={s:<6g} {m:6.1f} ms  {c:4.2f} / {c0 + t * (c1 - c0):4.2f}")
 if out_json: json.dump(dict(rows=rows), open(out_json, 'w'))
