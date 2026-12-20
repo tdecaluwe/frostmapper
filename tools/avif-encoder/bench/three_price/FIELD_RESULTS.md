@@ -1068,6 +1068,18 @@ Kodak −0.08 %. The model ranks 131 badly because its work change depends on co
 relative-change model does not capture: −20 % on photographs and coloured maps, +15 to +74 % on line maps
 (§5r). Not kept; the diff is parked in the scratchpad.
 
+### 5w. More photographic calibration data (not kept)
+
+The calibration set held 12 Kodak tiles (the centre crop of kodim13–24); the held-out Kodak tiles are
+kodim01. 22 more crops (0_0 and 256_256 of kodim02–12) were encoded with all 131 configurations forced at
+the seven quality grid points (2 min 22 s on 4 cores) and added. Forced encodes reproduce the existing
+calibration bytes exactly. The option set barely moves (130 and 64 swap places) and held-out regret is
+unchanged within ±0.2 points.
+
+Screened against the kept build, budgets unchanged: maps +0.028 % (70 worse / 70 better of 1785); the
+two Kodak screen tiles −0.05 %; all six kodim01 crops at six qualities +0.011 % (2 of 180 cells worse).
+The Kodak ranking regret of §5u does not come from too few photographs in calibration.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
