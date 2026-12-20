@@ -1,3 +1,4 @@
+import os
 # Upper bound of an online savings loop: per test tile, rescale the predicted savings by the tile's own
 # least-squares scale(s) (pooled: 1 scale; per knob: 4 scales on main effects), then decide; vs no loop.
 import sys

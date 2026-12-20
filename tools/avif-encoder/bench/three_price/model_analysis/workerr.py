@@ -1,3 +1,4 @@
+import os
 import sys
 exec(open(os.path.dirname(os.path.abspath(__file__))+'/heldout.py').read().split('summ=collections')[0])
 for q,(tiles,F,R,W) in datas.items():
