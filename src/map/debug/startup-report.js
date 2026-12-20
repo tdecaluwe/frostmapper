@@ -4,6 +4,7 @@
 // index.html's inline script times IndexedDB opens from the very start (window.__startup.idb); app.js marks when
 // its module graph has loaded (graph) and when its setup has run (setup).
 import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
+import {panningSummary} from './pan-report.js?v=pan-report-v1'
 
 const KEY='frostmapper.startupReports',KEEP=5,SETTLE_MS=60000,QUIET_MS=3000
 const ms=value=>Number.isFinite(value)?Math.round(value):null
@@ -103,9 +104,10 @@ export function formatStartupReport(r){
 export function attachStartupReadout(after){
  const box=document.createElement('div'),text=Object.assign(document.createElement('pre'),{className:'debug-readout'}),copy=Object.assign(document.createElement('button'),{type:'button',textContent:'Copy startup reports'})
  box.id='debug-startup';box.append(copy,text);after.after(box)
- // The worker pool's line is live (as the readout is shown or copied), the reports are per start.
- const all=()=>[workerPool().summary(),...readStartupReports().map(formatStartupReport)].join('\n\n')
- const show=()=>{text.textContent=readStartupReports().length?all():`${workerPool().summary()}\n\nNo startup report yet (one is written once the map has drawn).`}
+ // The worker pool's and panning lines are live (as the readout is shown or copied), the reports are per start.
+ const live=()=>`${panningSummary()}\n\n${workerPool().summary()}`
+ const all=()=>[live(),...readStartupReports().map(formatStartupReport)].join('\n\n')
+ const show=()=>{text.textContent=readStartupReports().length?all():`${live()}\n\nNo startup report yet (one is written once the map has drawn).`}
  copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(all());copy.textContent='Copied'}catch{const range=document.createRange();range.selectNodeContents(text);getSelection().removeAllRanges();getSelection().addRange(range);copy.textContent='Selected: copy it'}setTimeout(()=>{copy.textContent='Copy startup reports'},2000)})
  show();globalThis.addEventListener('frostmapper:startup-report',show)
  return ()=>{globalThis.removeEventListener('frostmapper:startup-report',show);box.remove()}

@@ -1,7 +1,8 @@
 // Startup report (map/debug/startup-report.js): this runs once every static import has loaded.
 if(globalThis.__startup)globalThis.__startup.graph=performance.now()
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v4'
-import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=scheduler-v1'
+import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=pan-report-v1'
+import {recordPanning} from './map/debug/pan-report.js?v=pan-report-v1'
 import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
@@ -156,4 +157,5 @@ addPropertyListings(map,{snowLayer:snowSeasons,cadastre})
 
 if(globalThis.__startup)globalThis.__startup.setup=performance.now()
 recordStartup(map)
+recordPanning(map)
 
