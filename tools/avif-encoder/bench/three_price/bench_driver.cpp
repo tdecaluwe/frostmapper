@@ -1,0 +1,136 @@
+// In-process encode benchmark: bench_driver LIST QUALITIES SPEEDS REPS OUTDIR [ALPHA_Q]
+//   LIST: one "id path.rgba" per line (256x256 RGBA). QUALITIES/SPEEDS: comma-separated.
+//   Encodes every tile x quality x speed REPS times (interleaved by rep), keeps the minimum CPU time, and writes
+//   OUTDIR/<id>_<q>_<speed>.avif plus one JSON line per encode on stdout.
+//   Link against the encoder built with or without -DTINY_STATS (work counters only in the stats build).
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <vector>
+#include "av1.h"
+#ifdef TINY_THREE_PRICE
+extern "C" void tiny_tp_force(int config);
+extern "C" void tiny_tp_force_mask(uint32_t mask);
+extern "C" double tiny_tp_last_work(void);
+extern "C" int tiny_tp_last_class(void);
+#ifdef TINY_WK_PROFILE
+extern "C" uint64_t *tiny_wk_profile(void);
+extern "C" int tiny_wk_profile_count(void);
+#endif
+#endif
+
+static double cpu_ms() {
+  timespec t;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+}
+
+static std::vector<double> split(const char *s) {
+  std::vector<double> v;
+  for (const char *p = s; *p;) {
+    char *end;
+    v.push_back(strtod(p, &end));
+    p = *end ? end + 1 : end;
+  }
+  return v;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 6) return 1;
+  struct Tile { std::string id; std::vector<uint8_t> rgba; };
+  std::vector<Tile> tiles;
+  {
+    FILE *list = fopen(argv[1], "r");
+    char id[512], path[1024];
+    while (list && fscanf(list, "%511s %1023s", id, path) == 2) {
+      Tile t{id, std::vector<uint8_t>(256 * 256 * 4)};
+      FILE *f = fopen(path, "rb");
+      if (!f || fread(t.rgba.data(), 1, t.rgba.size(), f) != t.rgba.size()) return 2;
+      fclose(f);
+      tiles.push_back(std::move(t));
+    }
+  }
+  const auto qualities = split(argv[2]), speeds = split(argv[3]);
+  const int reps = atoi(argv[4]);
+  const std::string out = argv[5];
+  const int alpha_q = argc > 6 ? atoi(argv[6]) : 0;   // 0: alpha quality follows colour quality
+  // Warm the one-time tables so the first measured encode is not charged for them.
+  { uint8_t *o; tavif_encode_tuned(tiles[0].rgba.data(), 256, 256, 70, 100, &o, 0.75); }
+#ifdef TINY_THREE_PRICE
+  // Calibration: TP_CONFIGS=N encodes configs 0..N-1 forced on every superblock (speeds then lists one speed).
+  // TP_LIST="c:mask,c:mask,..." instead encodes exactly those (configuration, proposal mask) pairs.
+  std::vector<std::pair<int, unsigned>> pairs;
+  if (getenv("TP_CONFIGS")) for (int c = 0; c < atoi(getenv("TP_CONFIGS")); ++c) pairs.push_back({c, 0});
+  if (getenv("TP_LIST")) for (const char *p = getenv("TP_LIST"); *p;) {
+    char *end; const int c = strtol(p, &end, 10); unsigned m = 0;
+    if (*end == ':') m = strtoul(end + 1, &end, 10);
+    pairs.push_back({c, m}); p = *end ? end + 1 : end;
+  }
+  if (!pairs.empty()) {
+    for (const auto &t : tiles) for (double q : qualities) for (const auto &[c, mask] : pairs) {
+      uint8_t *o = nullptr;
+      tiny_tp_force(c);
+      tiny_tp_force_mask(mask);
+      long n = 0; double ms = 1e30;
+      for (int r = 0; r < (reps > 0 ? reps : 1); ++r) {
+#ifdef TINY_WK_PROFILE
+        memset(tiny_wk_profile(), 0, sizeof(uint64_t) * tiny_wk_profile_count());
+#endif
+        const double t0 = cpu_ms();
+        n = tavif_encode_tuned(t.rgba.data(), 256, 256, int(q), alpha_q ? alpha_q : int(q), &o, speeds[0]);
+        if (cpu_ms() - t0 < ms) ms = cpu_ms() - t0;
+      }
+      if (n <= 0) return 3;
+      char name[1024];
+      snprintf(name, sizeof name, "%s/%s_%d_c%d_m%u.avif", out.c_str(), t.id.c_str(), int(q), c, mask);
+      FILE *f = fopen(name, "wb"); fwrite(o, 1, n, f); fclose(f);
+      printf("{\"id\":\"%s\",\"q\":%d,\"c\":%d,\"mask\":%u,\"bytes\":%ld,\"ms\":%.4f,\"work\":%.1f,\"cls\":%d,\"file\":\"%s\"",
+             t.id.c_str(), int(q), c, mask, n, ms, tiny_tp_last_work(), tiny_tp_last_class(), name);
+#ifdef TINY_WK_PROFILE
+      printf(",\"wk\":[");
+      for (int i = 0; i < tiny_wk_profile_count(); ++i) printf("%s%llu", i ? "," : "", (unsigned long long)tiny_wk_profile()[i]);
+      printf("]");
+#endif
+      printf("}\n");
+      fflush(stdout);
+    }
+    tiny_tp_force(-1);
+    tiny_tp_force_mask(0);
+    return 0;
+  }
+#endif
+  for (const auto &t : tiles) for (double q : qualities) for (double s : speeds) {
+    double best = 1e30;
+    long n = 0;
+    std::vector<uint8_t> bytes;
+    for (int r = 0; r < reps; ++r) {
+      uint8_t *o = nullptr;
+#ifdef TINY_STATS
+      tiny_stats_reset();
+#endif
+      const double t0 = cpu_ms();
+      n = tavif_encode_tuned(t.rgba.data(), 256, 256, int(q), alpha_q ? alpha_q : int(q), &o, s);
+      const double dt = cpu_ms() - t0;
+      if (n <= 0) { fprintf(stderr, "encode failed %s q%g s%g\n", t.id.c_str(), q, s); return 3; }
+      if (dt < best) best = dt;
+      if (!r) bytes.assign(o, o + n);
+    }
+    char name[1024];
+    snprintf(name, sizeof name, "%s/%s_%d_%.4f.avif", out.c_str(), t.id.c_str(), int(q), s);
+    FILE *f = fopen(name, "wb");
+    fwrite(bytes.data(), 1, bytes.size(), f);
+    fclose(f);
+    printf("{\"id\":\"%s\",\"q\":%d,\"s\":%.4f,\"ms\":%.4f,\"bytes\":%ld,\"file\":\"%s\"", t.id.c_str(), int(q), s, best, n, name);
+#ifdef TINY_STATS
+    const uint64_t *w = tiny_work();
+    printf(",\"work\":[");
+    for (int i = 0; i < tiny_work_count(); ++i) printf("%s%llu", i ? "," : "", (unsigned long long)w[i]);
+    printf("]");
+#endif
+    printf("}\n");
+    fflush(stdout);
+  }
+  return 0;
+}

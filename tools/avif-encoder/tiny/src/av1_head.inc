@@ -15,6 +15,9 @@
 #define TINY_CPP_FEEDBACK
 #include "luma_trial_quota.hpp"
 #include "work_feedback.hpp"
+#ifdef TINY_THREE_PRICE
+#include "three_price.hpp"
+#endif
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
 // deterministic search budgeting without consulting a clock.
@@ -56,11 +59,34 @@ WK_IGNORED_FIELDS
 static uint64_t sample_work, coding_work;
 static uint32_t prefix_rdoq_work;
 static uint32_t transform_calls, tiny_transform_calls;
+#define WK_ALL_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) \
+  X(tx_px) X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) \
+  X(pal_map_px) X(txb_cost) X(txb_coef) X(rc_sym) X(br) X(cp4)
+#ifdef TINY_THREE_PRICE
+// Three-price work: one weighted sum of every kernel counter. The weights (three_price_work.inc) are fitted
+// offline by bench/three_price/fit_work.py: least squares of reference CPU time on the counters, so a unit
+// means the same everywhere and the encoder itself never reads a clock. A zero weight folds away.
+#include "three_price_work.inc"
+static double tp_work;
+#define TP_WK(f, v) (wkw_##f != 0 ? (void)(tp_work += wkw_##f * (double)(v)) : (void)0)
+#else
+#define TP_WK(f, v) ((void)0)
+#endif
+#ifdef TINY_WK_PROFILE
+#define X(n) WKP_##n,
+enum { WK_ALL_FIELDS WKP_N };
+#undef X
+static uint64_t tiny_wk_prof[WKP_N];
+#define WKP(f, v) ((void)(tiny_wk_prof[WKP_##f] += (uint64_t)(v)))
+#else
+#define WKP(f, v) ((void)0)
+#endif
 #define WK(f, v) ((void)(wk_##f == WorkCounter::Samples ? sample_work += (uint64_t)(v) : \
                          wk_##f == WorkCounter::Coding ? coding_work += (uint64_t)(v) : \
                          wk_##f == WorkCounter::LeafSetup ? sample_work += 768 * (uint64_t)(v) : \
                          wk_##f == WorkCounter::Transform ? transform_calls += (uint32_t)(v) : \
-                         wk_##f == WorkCounter::TinyTransform ? tiny_transform_calls += (uint32_t)(v) : 0))
+                         wk_##f == WorkCounter::TinyTransform ? tiny_transform_calls += (uint32_t)(v) : 0), \
+                  TP_WK(f, v), WKP(f, v))
 #else
 #define WK(f, v) ((void)0)
 #endif

@@ -539,7 +539,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #ifdef TINY_CPP_FEEDBACK
       // At low effort the shortlist leaves fewer alternatives. Keep the
       // exact skip comparison even when the chosen residual has more levels.
+#ifdef TINY_THREE_PRICE
+      if (cheap_policy())
+#else
       if (E.lossy_cutback > 0 && dith(E.lossy_cutback, x, y, lg - 2))
+#endif
         max_nonzero = n * n;
 #endif
       int nonzero = 0;
@@ -989,7 +993,7 @@ static float eval_leaf(int x, int y, int lvl) {
     int m = cand[pick].mode, ad = 0;
     if (n >= 8 && is_directional(m)
 #ifdef TINY_CPP_FEEDBACK
-        && E.settings != E.cheap_budget_floor
+        && !cheap_policy()
 #endif
     ) {
       int bs = cand[pick].sad;
@@ -1116,7 +1120,7 @@ static float eval_leaf(int x, int y, int lvl) {
                      ksC[] = {0, 4, 8}, ksD[] = {0, 5};
     int palette_cap = E.settings->pa, kvm = E.settings->kv;
 #ifdef TINY_CPP_FEEDBACK
-    if (E.settings == E.cheap_budget_floor && dith(E.palette_search_share, x, y, lvl)) {
+    if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
       kvm = E.budget_floor->kv;
       if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
         palette_cap = E.budget_floor->pa;

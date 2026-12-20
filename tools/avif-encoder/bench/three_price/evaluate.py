@@ -1,0 +1,98 @@
+"""Compare two encoders (baseline = shipped controller, tp = three-price) on scored test runs.
+usage: evaluate.py BASE_SCORED.jsonl TP_SCORED.jsonl TILES.json [--json OUT]
+
+Cost of one encode = equivalent bytes at a common PSNR per tile and quality:
+    R_eq = R * exp(-k (PSNR - PSNR_ref)),  PSNR_ref = the baseline's PSNR at its middle speed,
+    k = d ln R / d PSNR, layer median of the baseline's local slope between neighbouring qualities.
+Matched-time comparison: per layer and quality, each encoder gives a curve (mean CPU ms, sum R_eq) over its
+speeds; the TP curve is interpolated (linear in log time, along its lower hull) at every baseline speed's mean time.
+Per-tile: at the TP speed whose layer mean time is closest to the baseline's, the share of tiles that are no
+larger (within 0.5 %) in R_eq.
+Effort constancy: coefficient of variation of CPU ms across all tiles at each speed (lower = more predictable)."""
+import sys, json, math, collections, statistics
+base = [json.loads(l) for l in open(sys.argv[1])]
+tp = [json.loads(l) for l in open(sys.argv[2])]
+info = json.load(open(sys.argv[3]))
+out_json = sys.argv[sys.argv.index('--json') + 1] if '--json' in sys.argv else None
+qualities = sorted({r['q'] for r in base})
+bs = sorted({r['s'] for r in base}); ts = sorted({r['s'] for r in tp})
+mid = bs[len(bs) // 2]
+B = {(r['id'], r['q'], r['s']): r for r in base}
+T = {(r['id'], r['q'], r['s']): r for r in tp}
+ids = sorted({r['id'] for r in base} & {r['id'] for r in tp})
+layers = sorted({info[i]['layer'] for i in ids})
+# slope per layer and quality from the baseline middle speed
+k = {}
+for L in layers:
+  for qi, q in enumerate(qualities):
+    lo, hi = qualities[max(qi - 1, 0)], qualities[min(qi + 1, len(qualities) - 1)]
+    ks = []
+    for i in ids:
+      if info[i]['layer'] != L: continue
+      a, b = B.get((i, lo, mid)), B.get((i, hi, mid))
+      if a and b and abs(b['psnr'] - a['psnr']) > 0.05:
+        v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b['psnr'] - a['psnr'])
+        if v > 0: ks.append(v)
+    k[(L, q)] = statistics.median(ks) if ks else 0.1
+def req(r, ref, kk): return r['bytes'] * math.exp(-kk * (r['psnr'] - ref))
+summary, rows = [], []
+wins_total = n_total = 0
+for L in layers:
+  tiles = [i for i in ids if info[i]['layer'] == L]
+  for q in qualities:
+    kk = k[(L, q)]
+    ref = {i: B[(i, q, mid)]['psnr'] for i in tiles}
+    def curve(D, speeds):
+      pts = []
+      for s in speeds:
+        rs = [D[(i, q, s)] for i in tiles]
+        pts.append((s, statistics.mean(r['ms'] for r in rs), sum(req(r, ref[r['id']], kk) for r in rs),
+                    {r['id']: req(r, ref[r['id']], kk) for r in rs}))
+      return pts
+    bc, tc = curve(B, bs), curve(T, ts)
+    # TP lower hull in (log time, bytes): the operating points a caller would pick
+    pts = sorted(tc, key=lambda p: p[1])
+    front = []
+    for p in pts:
+      if not front or p[2] < front[-1][2]: front.append(p)
+    def at(t):
+      if t <= front[0][1]: return front[0][2], False
+      if t >= front[-1][1]: return front[-1][2], True
+      for a, b in zip(front, front[1:]):
+        if a[1] <= t <= b[1]:
+          f = (math.log(t) - math.log(a[1])) / (math.log(b[1]) - math.log(a[1]))
+          return a[2] + f * (b[2] - a[2]), False
+    for s, t, total, per in bc:
+      v, beyond = at(t)
+      near = min(tc, key=lambda p: abs(math.log(p[1] / t)))
+      wins = sum(near[3][i] <= per[i] * 1.005 for i in tiles)
+      wins_total += wins; n_total += len(tiles)
+      rows.append(dict(layer=L, q=q, s=s, base_ms=t, base_bytes=total, tp_bytes=v, delta=100 * (v / total - 1),
+                       tp_near_s=near[0], tp_near_ms=near[1], tile_wins=wins, tiles=len(tiles), beyond=beyond))
+# report
+print(f"{'layer':11s} {'q':>3s} | " + ' '.join(f"s{s:<5g}" for s in bs) + "   (equivalent bytes, TP vs baseline at the baseline's time; tile wins)")
+agg = collections.defaultdict(list)
+for L in layers:
+  for q in qualities:
+    rr = [r for r in rows if r['layer'] == L and r['q'] == q]
+    print(f"{L:11s} {q:3d} | " + ' '.join(f"{r['delta']:+5.1f}{'*' if r['beyond'] else ' '}" for r in rr) +
+          f"   wins {sum(r['tile_wins'] for r in rr)}/{sum(r['tiles'] for r in rr)}")
+    for r in rr: agg[r['s']].append(r['delta'])
+print('mean over layers and qualities per baseline speed: ' + '  '.join(f"s{s:g}: {statistics.mean(v):+.2f}%" for s, v in sorted(agg.items())))
+print(f'all cells: mean {statistics.mean(r["delta"] for r in rows):+.2f}%, cells where TP is >1% larger: '
+      f'{sum(r["delta"] > 1 for r in rows)}/{len(rows)}; per-tile no-worse share {100 * wins_total / n_total:.1f}%')
+print('* = baseline slower than the slowest TP setting: TP value at its slowest (fewer ms) point')
+# effort constancy
+def cv(D, speeds):
+  outr = []
+  for s in speeds:
+    ms = [D[(i, q, s)]['ms'] for i in ids for q in qualities]
+    lay = [statistics.mean(D[(i, q, s)]['ms'] for i in ids if info[i]['layer'] == L for q in qualities) for L in layers]
+    outr.append((s, statistics.mean(ms), statistics.pstdev(ms) / statistics.mean(ms), max(lay) / min(lay),
+                 statistics.quantiles(ms, n=20)[18]))
+  return outr
+print('\neffort: speed, mean ms, CV across tiles x qualities, max/min layer mean, p95 ms')
+for name, D, sp in (('baseline', B, bs), ('three-price', T, ts)):
+  for s, m, c, r, p95 in cv(D, sp):
+    print(f"  {name:11s} s={s:<6g} {m:6.1f} ms  CV {c:4.2f}  layer spread {r:4.1f}x  p95 {p95:6.1f}")
+if out_json: json.dump(dict(rows=rows), open(out_json, 'w'))

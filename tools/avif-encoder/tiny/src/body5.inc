@@ -298,7 +298,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   // Search a cheaper set of 8x8 children when a full split trial is
   // too expensive but the parent's cost can still repay a reduced trial.
-  if (lvl == 2 && try_none && E.settings == E.cheap_budget_floor &&
+  if (lvl == 2 && try_none && cheap_policy() &&
       E.split_work_price > 0 && E.lambda > 0) {
     const float full_trial_price = E.split_work_price * E.lambda * (n * n);
     if (jn < full_trial_price) {
@@ -949,6 +949,9 @@ static double measured_work(tuning::WorkMix mix) {
   const auto coding = tiny_wk[WK_rdoq_coef] + tiny_wk[WK_pal_map_px] + tiny_wk[WK_txb_coef] +
     tiny_wk[WK_rc_sym] + tiny_wk[WK_br];
   return tuning::operation_work(samples, coding, mix);
+#elif defined(TINY_THREE_PRICE)
+  (void)mix;
+  return tp_work;
 #else
   return tuning::operation_work(sample_work + uint64_t(E.transform_setup_cost) * transform_calls +
                                 uint64_t(E.tiny_transform_setup_cost) * tiny_transform_calls,
@@ -1004,6 +1007,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   sample_work = coding_work = 0;
   prefix_rdoq_work = 0;
   transform_calls = tiny_transform_calls = 0;
+#ifdef TINY_THREE_PRICE
+  tp_work = 0;
+#endif
 #endif
 #ifdef TINY_CPP_FEEDBACK
   const double initial_work = frame_work ? measured_work(tuning::tile_work_mix) : 0;
@@ -1137,8 +1143,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     best_budget_speed = tuning::best_search_budget_speed(*speed, E.quality);
     speed = &best_budget_speed;
   }
+#ifdef TINY_THREE_PRICE
+  // Lossy colour search is placed by the three-price path; the block-local best policy is one of its vertices.
+  const bool three_price = speed && !E.lossless && !E.aux;
+  const auto best_mix = three_price ? tuning::BestSearchMix{1, 0}
+      : speed && !E.lossless && !E.aux ? tuning::best_search_mix(*speed) : tuning::BestSearchMix{speed ? *speed : 1, 0};
+#else
   const auto best_mix = speed && !E.lossless && !E.aux
       ? tuning::best_search_mix(*speed) : tuning::BestSearchMix{speed ? *speed : 1, 0};
+#endif
   tiny_settings tuned_best;
   if (best_mix.tuned_share > 0) tuned_best = tuning::resolve_block_local_best(*E.settings);
   if (speed) {
@@ -1162,6 +1175,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   }
 #ifdef TINY_CPP_FEEDBACK
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
+#ifdef TINY_THREE_PRICE
+  // Quality-dependent coding choices keep their full-strength form at every budget; only the
+  // search placement depends on speed.
+  const double feedback_strength = three_price ? 1 : speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(feedback_speed) : 0;
+  const double lossy_price = !three_price && speed && tile_budget && !E.lossless && !E.aux
+      ? tuning::lossy_search.at(*speed).price : 0;
+  E.lossy_cutback = float(tuning::lossy_cutback_share(lossy_price));
+  const bool use_feedback = three_price;
+#else
   const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(feedback_speed) : 0;
   const double lossy_price = speed && tile_budget && !E.lossless && !E.aux
       ? tuning::lossy_search.at(*speed).price : 0;
@@ -1169,10 +1191,16 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   const bool use_feedback = work_feedback_mode != tuning::WorkFeedbackMode::Off &&
                             !E.lossless && !E.aux && feedback_strength > 0 &&
                             (*speed < 1 || E.lossy_cutback > 0);
+#endif
   const auto feedback_work_mix = tile_budget ? tuning::tile_work_mix : tuning::portable_work_mix;
   constexpr unsigned superblocks = (FW / 64) * (FH / 64);
   static_assert(superblocks >= 4);
+#ifdef TINY_THREE_PRICE
+  // Frame-level shares at their full values; each path vertex switches its extras on or off.
+  const double requested_speed = use_feedback ? 0.5 : 1;
+#else
   const double requested_speed = use_feedback ? *speed : 1;
+#endif
   const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
   const double transform_setup_share = use_feedback && tile_budget
       ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality)
@@ -1282,6 +1310,58 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     }
   }
 #endif
+#ifdef TINY_THREE_PRICE
+  namespace tp = tuning::three_price;
+  const tp::Path *tp_path = nullptr;
+  tiny_settings tp_vertex[2 * tp::max_vertices];
+  tiny_settings tp_forced;
+  tuning::SearchSettings tp_choices;
+  const double tp_probe_share = E.split_probe_share, tp_angle_share = E.chroma_angle_share;
+  double tp_frame_budget = 0;
+  if (three_price) {
+    const tp::Class cls = E.mono ? tp::Class::Mono : g_photo ? tp::Class::Photo
+                        : g_lowcol ? tp::Class::LowColour : tp::Class::Map;
+    tp_last_class = int(cls);
+    tp_path = &tp::merged.paths[unsigned(cls)][tp::quality_index(E.quality)];
+    const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
+    const auto resolve = [&](tiny_settings &s, tp::Config c) {
+      s = local_base;
+      if (c.kind == 2) s = tuning::resolve_block_local_best(local_base);
+      else {
+        tuning::set_search_defaults(s);
+        tuning::set_partition(s, c.partition);
+        tuning::set_chroma_palette(s, c.chroma);
+        tuning::set_luma_transform(s, c.luma);
+        tuning::set_lossless(s, tuning::lossless_work.samples.segments);
+      }
+      if (c.kind == 1) {   // the cheap floor: 8x8 minimum, short coefficient and angle search, coarse palettes
+        s.ml = 1; s.rqe = 2; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
+      }
+      if (c.extras && extra_coefficients > 0) {
+        s.rq = float(0.80 + (coefficient_rate_weight - 0.80) * extra_coefficients);
+        s.qr = float(0.55 + (0.58 - 0.55) * extra_coefficients);
+        s.rqe = 8 + int(8 * extra_coefficients + 0.5);
+      }
+      s.tp_cheap = c.kind == 1;
+    };
+    for (unsigned i = 0; i < tp_path->count; ++i) {
+      resolve(tp_vertex[i], tp::config(tp_path->vertex[i]));
+      for (uint32_t m = tp_path->mask[i]; m; m &= m - 1)   // proposals active at this vertex
+        tuning::apply(tp_vertex[i], tp::proposals[__builtin_ctz(m)].tune);
+    }
+    if (tp_force >= 0) {
+      resolve(tp_forced, tp::config(unsigned(tp_force)));
+      for (uint32_t m = tp_force_mask; m; m &= m - 1) tuning::apply(tp_forced, tp::proposals[__builtin_ctz(m)].tune);
+    }
+    E.budget_floor = &tp_vertex[0];
+    E.cheap_budget_floor = nullptr;
+    E.lossy_cutback = 0;
+    E.palette_search_share = 0;
+    E.split_work_price = 0;
+    // The tile budget less the alpha frame's measured work. Required coding still runs below it.
+    tp_frame_budget = tp::budget(feedback_speed) - alpha_work;
+  }
+#endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
   if (!E.lossless)
     for (unsigned i = 1; i <= choices.count; ++i)
@@ -1290,6 +1370,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   // With the full coefficient adjustment, keep the original frame syntax
   // unless the lower-quality split probe needs it enabled.
   if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
+#ifdef TINY_THREE_PRICE
+  if (three_price) g_txsel = 1;   // vertices with and without transform-size search share the frame syntax
+#endif
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono, identity);
@@ -1456,6 +1539,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   const bool mid_quality_probe = E.budget_floor && E.quality >= 54 && E.quality <= 66;
 #endif
 #endif
+#ifdef TINY_THREE_PRICE
+  tp::Controller tp_ctl(three_price ? *tp_path : tp::merged.paths[0][0], tp_frame_budget);
+#endif
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
 #ifdef TINY_CPP_FEEDBACK
     if (E.luma_quota.budget) E.luma_quota.next_superblock((FW / 64) * (FH / 64));
@@ -1480,6 +1566,46 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     }
 #endif
     double start_work = 0;
+#ifdef TINY_THREE_PRICE
+    tp::Position tp_pos{};
+    double tp_weight = 0;
+    if (three_price) {
+      // Equal mu: one relative work for every remaining superblock, scaled by its predicted base work.
+      double remaining = 0;
+      for (unsigned j = index; j < superblocks; ++j) remaining += extra_work_shares[j] / superblocks;
+      tp_weight = extra_work_shares[index] / superblocks;
+      start_work = measured_work(tuning::tile_work_mix);
+      tp_choices.count = 0;
+      double extras;
+      if (tp_force >= 0) {
+        tp_choices.values[0] = tp_forced;
+        extras = tp::config(unsigned(tp_force)).extras;
+        E.block_work_deadline = 1e300;
+      } else {
+        tp_pos = tp_ctl.place(start_work - frame_work_start, remaining);
+        tp_choices.values[0] = tp_vertex[tp_pos.lower];
+        const double a = double(tp_pos.share) / tuning::full_activation;
+        if (tp_pos.share) {
+          tp_choices.values[1] = tp_vertex[tp_pos.upper];
+          tp_choices.limits[0] = tp_pos.share;
+          tp_choices.count = 1;
+        }
+        extras = (1 - a) * tp::config(tp_path->vertex[tp_pos.lower]).extras +
+                 a * tp::config(tp_path->vertex[tp_pos.upper]).extras;
+        // No deadline and no fallback preset: an overrun only lowers the plan of the remaining superblocks.
+        E.block_work_deadline = 1e300;
+      }
+      E.split_probe_share = float(tp_probe_share * extras);
+      E.chroma_angle_share = float(tp_angle_share * extras);
+      E.settings = &tp_choices.values[0];
+      E.speed_choices = &tp_choices;
+      E.superblock_work_allowance = tp_frame_budget * tp_weight;
+      E.block_work_limited = false;
+      // At the top of the path, spend an undershoot on low-gradient parent trials.
+      E.spare_parent_trials = tp_force < 0 && tp_pos.saturated && tp_pos.lower == tp_path->count - 1u
+          ? parent_trial_limit : 0;
+    } else
+#endif
     if (use_feedback) {
       local_choices.count = 0;
       double local_speed;
@@ -1586,6 +1712,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     decide(sx, sy, 4);
     write_tree(&rc, sx, sy, 4);
 #ifdef TINY_CPP_FEEDBACK
+#ifdef TINY_THREE_PRICE
+    if (three_price) {
+      if (tp_force < 0)
+        tp_ctl.observe(measured_work(tuning::tile_work_mix) - start_work, tp_ctl.modelled(tp_pos), tp_weight);
+    } else
+#endif
     if (use_feedback) {
       const double work = measured_work(feedback_work_mix) - start_work;
       if (tile_budget) tile_feedback.observe(work);
@@ -1594,6 +1726,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
   }
   rc_finish(&rc);
+#ifdef TINY_THREE_PRICE
+  if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   const bool identity_allowed = record_identity_baseline;
   record_identity_baseline = false;
@@ -1658,6 +1793,10 @@ static int alpha_endpoints_exact(void) {
 }
 
 int tiny_share_alpha_budget(double speed) {
+#ifdef TINY_THREE_PRICE
+  (void)speed;
+  return 1;   // alpha is searched first and charged to the tile budget
+#endif
   return work_feedback_mode == tuning::WorkFeedbackMode::TileBudget &&
          block_rate_feedback && tuning::search_cutback_share(false, speed) > 0;
 }

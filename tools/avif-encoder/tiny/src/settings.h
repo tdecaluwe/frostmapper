@@ -14,6 +14,9 @@ typedef struct tiny_settings {
 #undef TINY_FRACTION_Select
 #undef TINY_FRACTION_LogDelta
 #undef TINY_FRACTION_Add
+#ifdef TINY_THREE_PRICE
+  unsigned char tp_cheap;   // the cheap-floor search policy (three-price path vertex)
+#endif
 } tiny_settings;
 
 #endif

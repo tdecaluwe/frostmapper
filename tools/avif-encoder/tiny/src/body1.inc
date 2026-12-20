@@ -106,6 +106,23 @@ static constexpr int block_rate_feedback = 2;
 static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
 #endif
 
+#ifdef TINY_THREE_PRICE
+// Calibration hooks: force one joint configuration for every superblock (-1: controller), and
+// report the last tile's measured work in budget units.
+static int tp_force = -1;
+static double tp_last_work;
+static int tp_last_class = -1;
+extern "C" int tiny_tp_last_class(void) { return tp_last_class; }
+static uint32_t tp_force_mask;
+extern "C" void tiny_tp_force(int config) { tp_force = config; }
+extern "C" void tiny_tp_force_mask(uint32_t mask) { tp_force_mask = mask; }
+extern "C" double tiny_tp_last_work(void) { return tp_last_work; }
+#ifdef TINY_WK_PROFILE
+extern "C" uint64_t *tiny_wk_profile(void) { return tiny_wk_prof; }
+extern "C" int tiny_wk_profile_count(void) { return WKP_N; }
+#endif
+extern "C" double tiny_tp_budget(double speed) { return tuning::three_price::budget(speed); }
+#endif
 // Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
 static int alpha_bias16 = 2;
 static int alpha_even_work = 1;
@@ -168,6 +185,17 @@ static inline int dith(float v, int x, int y, int lvl) {
   uint32_t h = ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)lvl * 83492791u) * 2654435761u;
   return b + ((float)(h >> 16) < f * 65536.0f);
 }
+#ifdef TINY_CPP_FEEDBACK
+// The cheap-floor search policy. The three-price path carries it as a flagged vertex; the legacy
+// controller identifies its single floor copy by address.
+static inline bool cheap_policy(void) {
+#ifdef TINY_THREE_PRICE
+  return E.settings->tp_cheap;
+#else
+  return E.settings == E.cheap_budget_floor;
+#endif
+}
+#endif
 static inline int ilog2(int v) { return 31 - __builtin_clz(v); }
 
 // ================================================================ bit cost
