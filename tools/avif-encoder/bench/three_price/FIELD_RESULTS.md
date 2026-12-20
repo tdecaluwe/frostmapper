@@ -740,6 +740,48 @@ At matched mean time, bytes are minimised by a common price, not by equal effort
 the heavy tiles to the baseline's spread costs far more in bytes than it gains, so none of these was
 kept.
 
+## 5p. The price ceiling from realised rate and work
+
+The ceiling μ ≤ R/(4W) used the model's prior R and W for the tile. On ign-slopes the ratio of predicted
+to actual bytes is 7–10, against about 16 on every other layer, so the model under-predicts the rate
+and sets the ceiling too low. Those tiles then buy work at a relative price no other tile pays: at s1
+they spend 2.6× the mean.
+
+The ceiling is now re-solved after every superblock as ceiling₀ · ρ/β. Here ρ is the realised over the
+modelled bytes and β the realised over the modelled work, both from the existing loops
+(`TP_CEILING_LOOP`). The cost is one bisection per superblock.
+
+On the work-counter proxy at q80, s1, ign-slopes tiles spend 12–16 % less work for 3.7–3.9 % more bytes
+(about the 1-to-4 trade the ceiling stands for), and nve-steep 12–17 % less work for 0–0.8 % fewer
+bytes. Other tiles change little.
+
+Held out against 1b314b1:
+
+| | 0cd36bb | closed-loop ceiling (kept) |
+|---|---|---|
+| mean | −0.61 % | −0.61 % |
+| cells >1 % (57 distinct: in 1b314b1, s0.3 and s0.5 are the same encode) | 68 | 68 |
+| s1: mean M instructions, CV | 125.0, 0.58 | 121.9, 0.56 |
+| s0.9: mean M instructions, CV | 129.6, 0.59 | 126.6, 0.57 |
+| s0.5: mean M instructions, CV | 285.3, 0.21 | 284.0, 0.21 |
+
+At s1 and s0.5, 1b314b1 has a CV of 0.46 at 126 and 438 M instructions.
+
+Per baseline speed: s0.3/0.5 −0.77, s0.56 −0.49, s0.6 −0.66, s0.65 −0.69, s0.75 −0.42, s0.81 −0.21,
+s0.9 −0.45, s1 −1.05 %. Per layer (mean, cells >1 % of 54): bas −2.82/9, ch-relief −0.23/7,
+ch-winter −0.15/5, ign −0.66/8, ign-ortho −0.29/0, ign-slopes −0.27/4, kartverket −0.49/2,
+kodak +0.05/5, kv-grey +0.47/13, ngi −0.56/0, nve-steep −3.07/0, otm −0.13/2, swisstopo +0.16/6.
+
+**Regressed cells and their causes.**
+
+| group | cells | cause |
+|---|---|---|
+| kv-grey, s0.75–0.9 | 13 | Decision regret on line art: deeper partition search is under-priced. |
+| bas, s0.81–1 | 10 | 1b314b1's s0.9 is an unusually efficient point on bas. |
+| 1b314b1's slowest setting (s0.3 = s0.5) | 11 | Counted twice. On ign-slopes the baseline runs past TP's slowest setting. |
+| photo-like layers at q40–60, s0.6–0.9 | 19 | Not diagnosed. |
+| singletons | 4 | Barely over 1 %. |
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
@@ -770,27 +812,25 @@ kept.
 
 ## 7. Size and speed
 
+Measured at the commit of §5p, against 1b314b1's source with TP off:
+
 | | baseline | TP |
 |---|---|---|
-| native `.text` (av1.c, clang -O2, x86-64, all `.text` sections) | 229.5 KB (same source, TP off) | 240.8 KB (+5.0 %) |
-| WASM | 222,752 B / 92,041 B gzip | 248,170 B (+11.4 %) / 105,024 B gzip (+14.1 %) |
-| WASM vs native output | identical | identical (72/72 encodes at this commit, 572/572 at c3a9c39) |
-
-The earlier figures of 270.7 / 292.5 KB counted a different set of sections. The method above is stated
-so that it can be repeated.
+| native `.text` (av1.c, clang -O2, x86-64, all `.text` sections) | 229.5 KB | 245.9 KB (+7.2 %) |
+| WASM | 222,752 B / 92,040 B gzip | 251,543 B (+12.9 %) / 106,552 B gzip (+15.8 %) |
+| WASM vs native output | identical | identical (72/72 encodes) |
 
 WASM CPU time per encode (Node, 26 tiles × q50/80, best of 2):
 
 | speed | 1 | 0.9 | 0.81 | 0.75 | 0.65 | 0.5 | 0.3 | 0 |
 |---|---|---|---|---|---|---|---|---|
-| baseline ms | 11.6 | 13.6 | 16.2 | 19.8 | 28.5 | 39.8 | 39.9 | 39.8 |
-| TP ms | 13.8 | 14.0 | 15.1 | 16.2 | 19.6 | 28.1 | 36.7 | 45.5 |
+| baseline ms | 12.1 | 14.2 | 17.0 | 20.3 | 30.4 | 42.1 | 42.0 | 42.0 |
+| TP ms | 12.7 | 13.2 | 14.2 | 15.6 | 18.9 | 28.3 | 38.1 | 52.7 |
 
-- The two speed axes differ. TP's curve is flatter in the middle and spans more at the slow end.
-- Speed numbers are not comparable across encoders. Section 1 compares at matched cost instead.
-- WASM time per native instruction: 0.092 ms per million (baseline) and 0.099 (TP). The log–log
-  correlation for encodes ≥ 10 ms is 0.92 for the baseline and 0.96 for TP, so the instruction-count
-  results carry over to WASM, give or take ~7 %.
+- The speed axes differ, so speed numbers are not comparable across encoders. §1 and §5 compare at
+  matched cost instead.
+- WASM time per native instruction (TP) is 0.101 ms per million, with a log–log correlation of 0.94
+  over encodes of at least 10 ms. So the instruction-count results carry over to WASM.
 
 ## Commits on this branch since the previous evidence
 

@@ -465,6 +465,10 @@ struct SplitLoop {
 #define TP_SPLIT_CHEAP_OCTAVES 2
 #endif
 inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-mode child trial band above the stop
+#ifndef TP_CEILING_LOOP
+#define TP_CEILING_LOOP 1
+#endif
+inline constexpr bool ceiling_loop = TP_CEILING_LOOP;
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5
@@ -484,6 +488,7 @@ public:
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
+  int64_t ceiling0;                   // the ceiling from the model's priors (Q32)
   int e_premium;                      // the largest premium on work an unspent budget pays (premium_octaves)
   bool saturated;
 
@@ -513,6 +518,15 @@ public:
     // neighbouring blocks, which a per-block prediction cannot see.
     const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
     const int64_t ceiling = ceiling_octaves >= 0 ? ratio >> ceiling_octaves : ratio << -ceiling_octaves;
+    ceiling0 = ceiling;
+    set_ceiling(ceiling);
+    prior_work /= 16; prior_bytes /= 16;   // one superblock
+    if (prior_work < 1) prior_work = 1;
+    if (prior_bytes < 1) prior_bytes = 1;
+  }
+
+  // The ceiling and the premium cap on the 1/16-octave grid.
+  void set_ceiling(int64_t ceiling) {
     int lo = price_min, hi = price_max;
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;
@@ -524,9 +538,6 @@ public:
       (price_q32(mid) >= (ceiling >> premium_octaves) ? hi : lo) = mid;
     }
     e_premium = hi;
-    prior_work /= 16; prior_bytes /= 16;   // one superblock
-    if (prior_work < 1) prior_work = 1;
-    if (prior_bytes < 1) prior_bytes = 1;
   }
 
   unsigned option(unsigned c, int64_t at) const {
@@ -649,6 +660,10 @@ public:
     spent += work; spent_model += work_model; bytes += rate; bytes_model += rate_model;
     beta = ((spent + prior_work) << 16) / (spent_model > 0 ? spent_model + prior_work : prior_work);
     rho = ((bytes + prior_bytes) << 16) / (bytes_model > 0 ? bytes_model + prior_bytes : prior_bytes);
+    // The ceiling is R / (2^ceiling_octaves W) of the tile: with the realised rate and work so far in place
+    // of the model's (rho / beta), so a tile whose rate the model under-predicts stops buying work at
+    // the same relative price as the others.
+    if (ceiling_loop) set_ceiling(ceiling0 < (int64_t(1) << 44) ? ceiling0 * rho / beta : ceiling0 / beta * rho);
   }
 };
 
