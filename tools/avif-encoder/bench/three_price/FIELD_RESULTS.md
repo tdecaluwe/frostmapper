@@ -1071,6 +1071,16 @@ heavy-tile tilt does that at a price. Screened against the kept build: 1.5 octav
 Matched-time compression comes first and effort constancy is pursued only where it is cheap, so the tilt
 stays at 1.
 
+**Where the fastest point's spread comes from.** In wall-clock ms at s1, the layer explains 60 % of TP's
+variance across encodes (baseline 44 %) and quality about 10 %. The baseline's s1 also runs from 4.5 to
+45 ms. At matched mean (10.2 ms) the standard deviation is 5.5 ms for the baseline and 6.4 ms for TP. The
+tile budget at s1 is 0.24 M work units, below every tile's floor: ign-slopes tiles spend 1.8–3.1 M at q60–90.
+Their lossless alpha frame alone takes 0.4–0.7 M (0.4–1.25 M at s0.5), and the colour frame's cheapest
+search the rest. Cutting the alpha frame's search allowance (`alpha_search_budget`) to half or to nothing
+saves 3 % of ign-slopes work at s1 for +0.3 to +0.4 % bytes, and changes nothing at s0.8 or s0.5. The alpha
+cost is the lossless alpha search's floor, not optional work. (The benchmarks code alpha losslessly. Lossy
+alpha frames are outside the three-price path, so they do not explain this spread.)
+
 **The floor.** TP's per-layer losses at s1 are mostly `<` cells: on ch-winter, ign-slopes, swisstopo and
 part of Kodak, the baseline's s1 is faster than TP's fastest point. At q60 on 17 such tiles, forced
 configuration 128 (TP's cheapest option) matches the baseline's s1 in bytes and CPU time. TP's own s1
