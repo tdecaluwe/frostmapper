@@ -260,6 +260,9 @@ inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_
 }
 
 // Summed-area tables of the unit features: any aligned block's feature vector in four reads.
+inline constexpr int gradient_step = 4;   // divides the 8-pixel unit; < 256 keeps right/lower neighbours inside
+static_assert(unit % gradient_step == 0);
+
 struct Features {
   int32_t sat[feature_count][units + 1][units + 1];
 
@@ -272,16 +275,19 @@ struct Features {
     for (unsigned f = 0; f < feature_count; ++f)
       for (int i = 0; i <= units; ++i) sat[f][0][i] = sat[f][i][0] = 0;
     for (int uy = 0; uy < units; ++uy) {
-      // Gradients, edges and flat pixels on the even rows and columns (a quarter of the pixels, scaled by 4
-      // back to per-pixel sums): content statistics, not coding decisions, so subsampling loses nothing the
-      // model can use. On even coordinates the right and lower neighbours are always inside the tile; the
-      // left and upper ones are missing only in the first column and row, where no pixel counts as flat.
+      // Gradients, edges and flat pixels on every gradient_step-th row and column (scaled back to per-pixel
+      // sums): content statistics, not coding decisions. Sampling a sixteenth of the pixels instead of a
+      // quarter ordered options as well held out (decision regret 1.016 against 1.000, within noise) and
+      // makes the feature pass about half as costly. Colours stay dense: thin lines fall between sparse
+      // samples (kv-grey +0.8 % with colours on every other pixel). On sampled coordinates the right and
+      // lower neighbours are always inside the tile; the left and upper ones are missing only in the first
+      // column and row, where no pixel counts as flat.
       int32_t row_gy[units] = {}, row_gc[units] = {}, row_ed[units] = {}, row_fl[units] = {};
-      for (int y = uy * unit; y < uy * unit + unit; y += 2) {
+      for (int y = uy * unit; y < uy * unit + unit; y += gradient_step) {
         const uint8_t *l0 = src[0][y], *l1 = src[1][y], *l2 = src[2][y];
         const uint8_t *d0 = src[0][y + 1], *d1 = src[1][y + 1], *d2 = src[2][y + 1];
         const uint8_t *u0 = src[0][y ? y - 1 : y], *u1 = src[1][y ? y - 1 : y], *u2 = src[2][y ? y - 1 : y];
-        for (int x = 0; x < W; x += 2) {
+        for (int x = 0; x < W; x += gradient_step) {
           const int l = l0[x], dx = l0[x + 1] - l, dy = d0[x] - l;
           const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
           const int u = l1[x], v = l2[x];
@@ -301,7 +307,8 @@ struct Features {
         int count[16] = {};
         int k = 0, last = 0;
         const int32_t gy = row_gy[ux], gc = row_gc[ux], ed = row_ed[ux], fl = row_fl[ux];
-        v[grad_y] = 4 * gy; v[grad_c] = 4 * gc; v[edges] = 4 * ed; v[flat] = 4 * fl;
+        constexpr int32_t scale = gradient_step * gradient_step;
+        v[grad_y] = scale * gy; v[grad_c] = scale * gc; v[edges] = scale * ed; v[flat] = scale * fl;
         // A unit of one colour (flat areas, the bulk of map tiles) in 24 row compares; the same result as
         // the scan below.
         bool uniform = true;
