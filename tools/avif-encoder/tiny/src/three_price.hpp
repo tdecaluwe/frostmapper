@@ -414,13 +414,42 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
 // trial as a multiple of the work the block's own evaluation just took. Their ratio is the one knob:
 // split_return_q16 = saving share / work multiple. The split is tried when rho x saving > mu x work.
+#ifndef TP_SPLIT_BIAS_SIXTEENTHS
+#define TP_SPLIT_BIAS_SIXTEENTHS 16   // +1 octave: screen -0.33 % (0: -0.31, +2: -0.29, -1: +0.08)
+#endif
 #ifndef TP_SPLIT_RETURN_Q16
 #define TP_SPLIT_RETURN_Q16 4096   // 1/16: held out -0.43 % / 67 cells vs -0.40 % / 70 at 1/8 and -0.36 % / 72 without
 #endif
 #ifndef TP_CEILING_OCTAVES
 #define TP_CEILING_OCTAVES 2
 #endif
+// The split's saving share over its work multiple, log-linear in the block's content and measured cost:
+// log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q quality + c_d log2(cost per pixel),
+// x_i the per-pixel features. Fitted as two Poisson regressions with the block's cost and own work as
+// exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t level_q16, quality_q16, density_q16; };
+#include "three_price_split.inc"
+constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
+  int e = 63 - __builtin_clzll(v);
+  return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
+}
+// Q16 share / multiple for one block: f its summed features (f[0] the area), cost_q16 its coded cost in Q16 bytes.
+inline int64_t split_share_q16(const int32_t *f, int lvl, int quality, int64_t cost_q16) {
+  const SplitReturn &m = split_return_model;
+  const int area = log2_16(uint64_t(f[0]));
+  int64_t e = m.constant + ((int64_t(m.level_q16) * lvl + int64_t(m.quality_q16) * quality) >> 16);
+  for (unsigned i = 1; i < feature_count; ++i)
+    e += (int64_t(m.feature_q16[i - 1]) * (log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area)) >> 16;
+  e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
+  e += TP_SPLIT_BIAS_SIXTEENTHS;
+  e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
+  return scale_exp2(65536, int(e));
+}
+#ifndef TP_SPLIT_CHEAP_OCTAVES
+#define TP_SPLIT_CHEAP_OCTAVES 0
+#endif
 inline constexpr int64_t split_return_q16 = TP_SPLIT_RETURN_Q16;
+inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-mode child trial band above the stop
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5
@@ -467,8 +496,8 @@ public:
     // 73, held out against 1b314b1): the linear model under-predicts the large savings of
     // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
     // neighbouring blocks, which a per-block prediction cannot see.
-    const int64_t ceiling = prior_work > 0 ? ((prior_bytes << 32) / prior_work) >> ceiling_octaves
-                                           : price_q32(price_max);
+    const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
+    const int64_t ceiling = ceiling_octaves >= 0 ? ratio >> ceiling_octaves : ratio << -ceiling_octaves;
     int lo = price_min, hi = price_max;
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;

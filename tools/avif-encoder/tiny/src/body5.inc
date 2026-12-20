@@ -144,19 +144,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
-  if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0) {
-    namespace tp = tuning::three_price;
-    // saving in Q16 bytes: share x jn / (8 lambda); work in units; both priced as in the option choice
-    const int64_t own_work = int64_t((tp_work - tp_eval_start) >> 12);
-    const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
-    const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
-    const int64_t priced_saving = tp_blocks.rho * ((cost_q16 * tp::split_return_q16) >> 16);   // Q32 bytes
-    if (own_work > 0 && priced_saving < at * own_work) {
-      E.split[lvl][idx] = 0;
-      set_lvl(x, y, n, lvl);
-      return jn;
-    }
-  }
+  const int64_t tp_own_work = int64_t((tp_work - tp_eval_start) >> 12);
 #endif
   const int bad_alpha_parent = try_none && alpha_constrained(0) &&
       alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
@@ -314,6 +302,29 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   sink_t k = {0, 0};
   S(&k, E.mc.partition[pc], 0, nsym);
   jn += E.lambda * k.cost / 256.0f;
+#ifdef TINY_THREE_PRICE
+  // Measured split tiers (three_price.hpp): stop when rho x saving < mu x work; search the children with
+  // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
+  if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
+    namespace tp = tuning::three_price;
+    const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
+    const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
+#ifdef TP_SPLIT_CONSTANT
+    const int64_t share = tp::split_return_q16;
+#else
+    int32_t f[tp::feature_count];
+    tp_features.block(x, y, n, f);
+    const int64_t share = tp::split_share_q16(f, lvl, int(E.quality), cost_q16);
+#endif
+    const int64_t priced_saving = tp_blocks.rho * ((cost_q16 * share) >> 16), priced_work = at * tp_own_work;
+    if (priced_saving < priced_work) {
+      E.split[lvl][idx] = 0;
+      set_lvl(x, y, n, lvl);
+      return jn;
+    }
+    if (priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
+  }
+#endif
 #ifdef TINY_CPP_FEEDBACK
   // Search a cheaper set of 8x8 children when a full split trial is
   // too expensive but the parent's cost can still repay a reduced trial.
@@ -366,6 +377,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   const auto saved_transform_search = E.child_transform_search;
   if (child_search != ChildTransformSearch::Normal) E.child_transform_search = child_search;
 #endif
+#ifdef TP_SPLIT_LOG
+  const uint64_t tp_split_start = tp_work;
+#endif
   for (int i = 0; i < 4; i++) {
 #ifndef TINY_DEV
     // The undecided children can only add rate and distortion. The existing
@@ -376,6 +390,16 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #ifdef TINY_CPP_FEEDBACK
   E.child_transform_search = saved_transform_search;
+#endif
+#ifdef TP_SPLIT_LOG
+  if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0) {   // calibration: features, cost, outcome
+    int32_t f[tuning::three_price::feature_count];
+    tp_features.block(x, y, n, f);
+    fprintf(stderr, "TPS %d %d %d %d %.3f %.3f %lld %lld", int(E.quality), lvl, x, y, jn / (8 * E.lambda), js >= 1e29f ? -1.0f : js / (8 * E.lambda),
+            (long long)tp_own_work, (long long)((tp_work - tp_split_start) >> 12));
+    for (unsigned i = 0; i < tuning::three_price::feature_count; ++i) fprintf(stderr, " %d", f[i]);
+    fprintf(stderr, "\n");
+  }
 #endif
 #ifdef TINY_DEV
   if (E.settings->slog && try_none) {   // split-decision features vs outcome (dev only)

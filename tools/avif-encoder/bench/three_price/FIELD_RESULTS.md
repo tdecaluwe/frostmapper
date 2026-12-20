@@ -639,6 +639,55 @@ kartverket −0.19/6, kodak +0.06/4, kv-grey +0.47/14, ngi −0.29/0, nve-steep 
 swisstopo +0.16/4. Effort at s1 is 122 M instructions with a CV of 0.54, against the baseline's 126 M
 and 0.46. The full report is in `results/instructions_vs_1b314b1.txt`.
 
+## 5n. Fitted split rule
+
+§5m used one saving share for every block. The per-layer screens disagreed sharply on it: nve-steep
+wanted far more stops, while bas, ngi and otm wanted fewer. So the share is now fitted per block.
+
+**Data.** A `TP_SPLIT_LOG` build runs the full split search (no stop) on the 471 calibration tiles at
+q40/60/80 and s0.5/0.9. For every split decision it logs the block's features, its coded cost C, its
+own work W, the realised saving G = max(0, C − cost split) and the split trial's work Ws: 319,000
+decisions in all.
+
+**Fit.** `fit_split.py` fits two Poisson regressions with log link, E[G] = C·exp(a·x) and
+E[Ws] = W·exp(b·x). The exposures are the block's measured cost and work. x holds log2(1 + 16·feature
+per pixel) for the nine features, the depth, the quality and log2 of the cost per pixel. The runtime
+rule is one integer dot product in sixteenths of an octave (`three_price_split.inc`), followed by the
+existing exp2:
+
+    try the split  iff  ρ · C · 2^(a−b)·x  >  μ · W
+
+**Offline, tiles held out by quarter.** The measure is the realised Σ(G − λ·Ws) over the splits
+tried, against an oracle that tries exactly the splits that pay. In thousands:
+
+| λ (relative) | best constant share | fitted | oracle |
+|---|---|---|---|
+| ×0.5 | 306 | 354 | 444 |
+| ×1 | 205 | 275 | 353 |
+| ×2 | 112 | 186 | 254 |
+| ×4 | 58 | 90 | 158 |
+
+The fit closes about half the gap from the best constant to the oracle. The largest coefficients
+(per sd, on the log ratio) are palette +0.59, cost per pixel +0.63, context +0.39, mixed −0.23,
+luma gradient −0.22 and flat −0.19.
+
+**Overall level, screened against §5m (119 tiles).** At +1 octave the mean is −0.33 %, with 30 cells
+worse and 153 better. At 0 it is −0.31 %, at +2 −0.29 % and at −1 +0.08 %. +1 is kept
+(`TP_SPLIT_BIAS_SIXTEENTHS`). Adding a one-mode child trial band above the stop
+(`TP_SPLIT_CHEAP_OCTAVES`, as in the baseline) gives −0.02 % at one octave and −0.06 % at two; that
+is not held-out tested yet, and the default stays 0.
+
+**Held out against 1b314b1.** The mean is −0.60 % (§5m: −0.43 %), with 70/702 cells more than 1 %
+larger (67). Per baseline speed: s0.3/0.5 −0.76, s0.56 −0.49, s0.6 −0.63, s0.65 −0.66, s0.75 −0.41,
+s0.81 −0.21, s0.9 −0.44, s1 −1.05 %. Per layer (mean, cells >1 % of 54): bas −2.79/9,
+ch-relief −0.26/7, ch-winter −0.13/6, ign −0.52/7, ign-ortho −0.30/0, ign-slopes −0.51/3,
+kartverket −0.25/6, kodak +0.07/4, kv-grey +0.48/14, ngi −0.36/0, nve-steep −3.35/0, otm −0.08/3,
+swisstopo +0.18/4.
+
+**Effort.** At s1 the effort CV is 0.58 (baseline 0.46). Without the ign-slopes tiles it is 0.443
+against the baseline's 0.459. There TP spends 305 M instructions against 207 M, because μ sits at
+the price ceiling: even TP's cheapest search costs more than the s1 budget on those tiles.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

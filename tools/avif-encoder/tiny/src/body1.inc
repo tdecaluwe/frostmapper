@@ -259,7 +259,7 @@ static inline int sym_cost(const cdf_t *icdf, int s) {   // 1/256 bit
 
 // A sink either writes symbols (adapting the CDFs) or accumulates their cost.
 typedef struct { rc_t *rc; int cost; } sink_t;
-#if defined(TINY_TRACE) || defined(TINY_DEV)
+#if defined(TINY_TRACE) || defined(TINY_DEV) || defined(TP_SPLIT_LOG)
 #include <stdio.h>
 #endif
 #ifdef TINY_TRACE
