@@ -229,6 +229,10 @@ larger, and TP is smaller on average at every speed from 0.3 to 1. The remaining
     no-worse share 74.1 % (from 73.6 %). Per layer (mean / cells): bas −2.97/8, ch-relief −0.27/7,
     ch-winter +0.26/9, ign −0.57/10, ign-ortho −0.30/0, ign-slopes +0.01/9, kartverket −0.52/2,
     kodak +0.06/5, kv-grey +0.46/13, ngi −0.56/0, nve-steep −3.66/0, otm −0.17/2, swisstopo +0.25/6.
+  - Carried across superblocks, not kept: each superblock's coded cost ratio set the next superblock's
+    scale (its left neighbour in raster order). Screen against the kept build: +0.094 %, 102 worse and 37
+    better of 1785 cells; Kodak +0.03 %. Superblocks are too different from their neighbours for one
+    superblock's model error to predict the next.
 - **Work premium** (`TP_PREMIUM_OCTAVES`, 5).
   - When the remaining budget exceeds the modelled work at μ = 0, μ is solved below zero by the same
     bisection, capped at R / (2^6 W). Where predicted savings are within the cap of each other, the
