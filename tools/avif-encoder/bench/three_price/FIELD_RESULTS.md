@@ -914,6 +914,33 @@ On photographs that is 0.2–0.7 % bytes per 1 % work, no better than the trades
 ceiling already refuses. On maps, dropping the forced modes sends the search down longer paths. Not
 calibrated further.
 
+## 5s. Where the photo losses come from: selection, not search
+
+Two Kodak calibration tiles (kodim14, kodim19) at q50, all 131 configurations forced on the whole tile and
+the baseline at its speeds, all on instruction counts (startup and warm-up subtracted per binary):
+
+| baseline speed | best forced configuration, time-shared, at the baseline's instructions | TP as encoded |
+|---|---|---|
+| 0.9 | −0.86 % / −0.52 % | +0.75 % / +1.28 % |
+| 0.81 | +0.03 % / −1.00 % | +2.78 % / +0.93 % |
+| 0.75 | −0.41 % / −1.19 % | +1.88 % / +0.75 % |
+| 0.65 | −1.67 % / −3.15 % | −1.05 % / −1.38 % |
+| 0.56 | −0.94 % / −2.12 % | −0.47 % / −0.93 % |
+
+TP's own search space beats the baseline at every speed it reaches; TP's encodes trail that by 2-3 % at
+s0.75-0.9. The cause is the model: on kodim14 configuration 8 (chroma level 1, one of the 16 options)
+saves 4.6 % for +42 % work, the model predicts −0.5 to −1.1 % at the same work. Across the calibration set
+the error is shared by all options of a layer, in-sample: every richer option saves 2.4-4.6 points more
+than modelled on Kodak and 4.4-6.5 on kv-grey, 2-6.5 points less on bas. The features do not carry it (§5q).
+
+**A measured savings probe, not kept.** On a hashed share of the 32x32 blocks that run an option other than
+the reference, the block was first evaluated with the reference, then with its own option (whose result
+it keeps); the leaf's realised saving (J_ref − J_own)/(8λ) against the model's prediction set one σ for
+all options. Unlike the leaf tallies of §5k this compares the same block both ways. It still fails: the
+32x32 leaf's saving is not the option's saving once the block is partitioned and coded. On ign and kv-grey
+leaf savings are 3-7x the prediction, on Kodak they scatter around it (σ 0.5-1.5 between tiles), so σ
+moves the wrong way as often as the right one. Screen at 1 in 4 blocks: +0.24 %, 215 worse / 58 better.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
