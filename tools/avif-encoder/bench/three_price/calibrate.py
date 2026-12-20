@@ -32,7 +32,7 @@ import numpy as np
 
 QUALITIES = [35, 45, 55, 65, 75, 85, 95]
 REF, MAX_OPTIONS = 128, 16   # the reference is the cheapest search (configuration 128)
-FEATURES = ['area', 'grad_y', 'grad_c', 'edges', 'flat', 'colours', 'context', 'mono', 'palette']
+FEATURES = ['area', 'grad_y', 'grad_c', 'edges', 'flat', 'colours', 'context', 'mono', 'palette', 'mixed']
 RIDGE = float(os.environ.get("TP_RIDGE", "1e-3"))          # reference rate and work
 REL_RIDGE = float(os.environ.get("TP_REL_RIDGE", "0.1"))   # relative option changes
 

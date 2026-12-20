@@ -56,7 +56,9 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 //   mono      area of a greyscale tile
 //   palette   pixels covered by the unit's four most frequent colours, counted until a 17th distinct colour
 //             appears: the complement of the residual a 4-colour palette leaves (maps fit, photos do not)
-enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, feature_count };
+//   mixed     palette x distinct colours / 16: dominant colours plus many minor ones (antialiased lines and
+//             text), where finer partitions and full trials pay most; a product per unit, so still additive
+enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, mixed, feature_count };
 inline constexpr int unit = 8, units = 256 / unit;
 
 inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
@@ -92,7 +94,7 @@ struct Calibration {
 
 // Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time.
 inline constexpr int64_t feature_max[feature_count] = {
-    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536, 65536};
+    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536, 65536, 65536};
 
 #include "three_price_tables.inc"
 
@@ -312,6 +314,7 @@ struct Features {
         v[palette] += count[best];
         count[best] = 0;
       }
+      v[mixed] = v[palette] * k / 16;
       for (unsigned f = 0; f < feature_count; ++f)
         sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
     }
