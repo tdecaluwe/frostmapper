@@ -427,6 +427,8 @@ public:
   int e;                              // price exponent (sixteenths of an octave)
   int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
   int64_t ref_bytes, ref_model, alt_bytes, alt_model, alt_delta;   // Q16 bytes, leaves coded so far
+  int64_t opt_bytes[max_options], opt_model[max_options], opt_delta[max_options];   // the same, per option
+  int64_t sigma_o[max_options];       // Q16: per-option savings correction, shrunk toward sigma
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
@@ -436,6 +438,7 @@ public:
   void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
     count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
     ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
+    for (unsigned o = 0; o < max_options; ++o) { opt_bytes[o] = opt_model[o] = opt_delta[o] = 0; sigma_o[o] = 65536; }
     spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
     for (int c = 0; c < cell_count; ++c) {   // superblock c / 4, quadrant c % 4
       int32_t f[feature_count];
@@ -478,7 +481,7 @@ public:
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
-      const int64_t cost = lagrangian(saving_rho(), at, dr[c][o], dw[c][o]);
+      const int64_t cost = lagrangian(saving_rho(o), at, dr[c][o], dw[c][o]);
       if (cost < best_cost) { best_cost = cost; best = o; }
     }
     return best;
@@ -557,11 +560,14 @@ public:
 
   // The rate weight of an option's change: rho, times the savings correction.
   int64_t saving_rho() const { return rho * sigma >> 16; }
+  // Option o's rate weight: rho times its own savings correction.
+  int64_t saving_rho(unsigned o) const { return rho * sigma_o[o] >> 16; }
 
   // A coded leaf: its bits, and the modelled reference rate and change (Q16 bytes) of the option it ran.
-  void tally(bool reference, int64_t bits, int64_t model, int64_t delta) {
-    if (reference) { ref_bytes += bits << 13; ref_model += model; }
-    else { alt_bytes += bits << 13; alt_model += model; alt_delta += delta; }
+  void tally(unsigned option, int64_t bits, int64_t model, int64_t delta) {
+    if (option == 0) { ref_bytes += bits << 13; ref_model += model; return; }
+    alt_bytes += bits << 13; alt_model += model; alt_delta += delta;
+    opt_bytes[option] += bits << 13; opt_model[option] += model; opt_delta[option] += delta;
   }
 
   // Savings correction from the marginal leaves coded so far (those the price dither assigned, so both
@@ -576,6 +582,15 @@ public:
     const int64_t realised = (phi * alt_model >> 16) - alt_bytes, modelled = -(phi * alt_delta >> 16);
     const int64_t s = ((realised + eighth) << 16) / (modelled > 0 ? modelled + eighth : eighth);
     sigma = s < 32768 ? 32768 : s > 131072 ? 131072 : s;
+    // Per option: its realised over modelled saving, with the pooled sigma as the prior worth an eighth of
+    // a superblock's bytes. An option the model over-sells on this tile loses its share within the tile;
+    // one with little evidence keeps the pooled correction.
+    for (unsigned o = 1; o < count; ++o) {
+      const int64_t real_o = (phi * opt_model[o] >> 16) - opt_bytes[o], model_o = -(phi * opt_delta[o] >> 16);
+      const int64_t m = model_o > 0 ? model_o : 0;
+      const int64_t so = ((real_o + (sigma * eighth >> 16)) << 16) / (m + eighth);
+      sigma_o[o] = so < 32768 ? 32768 : so > 131072 ? 131072 : so;
+    }
   }
 
   void observe(int64_t work, int64_t work_model, int64_t rate, int64_t rate_model) {

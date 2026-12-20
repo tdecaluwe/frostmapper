@@ -426,6 +426,7 @@ struct ThreePriceBlocks {
   const tuning::three_price::Model *model;
   const tuning::three_price::Features *features;
   const tiny_settings *option;                      // resolved settings of each option
+  int64_t rho_o[tuning::three_price::max_options];  // per-option rate weight (Q16), rho x sigma_o
   int64_t price, rho;                               // shared mu (Q32 bytes per work unit), rate correction (Q16)
   int32_t proposal_work[tuning::three_price::proposal_count + 1], proposal_saving[tuning::three_price::proposal_count + 1];   // Q16
   float probe_share, angle_share;                   // extras at full strength
@@ -441,7 +442,7 @@ static ThreePriceBlocks tp_blocks;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
 static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
   if (!tp_blocks.marginal[lvl][idx]) return;
-  tp_ctl.tally(tp_blocks.chosen[lvl][idx] == 0, bits, tp_blocks.r_ref[lvl][idx], tp_blocks.r_delta[lvl][idx]);
+  tp_ctl.tally(tp_blocks.chosen[lvl][idx], bits, tp_blocks.r_ref[lvl][idx], tp_blocks.r_delta[lvl][idx]);
 }
 static tuning::three_price::Features tp_features;
 static int32_t tp_last_features[tuning::three_price::feature_count];
@@ -4880,11 +4881,11 @@ static float decide(int x, int y, int lvl) {
     bool alt_lo = false, alt_hi = false;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
-      const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w) + (o != parent ? coupling : 0);
+      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at, r, w) + (o != parent ? coupling : 0);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
       const int64_t ref_cost = parent != 0 ? coupling : 0, own = o != parent ? coupling : 0;
-      alt_lo |= tp::lagrangian(tp_blocks.rho, at_lo, r, w) + own < ref_cost;
-      alt_hi |= tp::lagrangian(tp_blocks.rho, at_hi, r, w) + own < ref_cost;
+      alt_lo |= tp::lagrangian(tp_blocks.rho_o[o], at_lo, r, w) + own < ref_cost;
+      alt_hi |= tp::lagrangian(tp_blocks.rho_o[o], at_hi, r, w) + own < ref_cost;
     }
     const auto *previous = E.settings;
     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
@@ -6120,6 +6121,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
         tp_blocks.rho = tp_ctl.saving_rho();
+        for (unsigned o = 0; o < tp::max_options; ++o) tp_blocks.rho_o[o] = tp_ctl.saving_rho(o);
         E.settings = &tp_option[0];
         // Spare parent trials are work-gated: only blocks whose option is not limited take them.
         E.spare_parent_trials = parent_trial_limit;

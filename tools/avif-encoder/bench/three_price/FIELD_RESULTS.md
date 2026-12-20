@@ -557,6 +557,19 @@ CV 0.51. It still helps where effort is high (ign-slopes 5 -> 3 cells, s1 -0.89 
 photographs (Kodak +0.08 -> +0.64 %, ch-winter 6 -> 16 cells): the linear content model does not separate
 the blocks where skipping the DC trial is free. Not kept.
 
+## 5k. Per-option savings loop
+
+The savings correction sigma was pooled over all options. Now each option o has its own sigma_o: its
+realised over modelled saving on the marginal leaves that ran it (phi from the reference leaves as
+before), with the pooled sigma as a prior worth an eighth of a superblock's bytes, clamped to an octave
+either way. Block decisions and the controller's plan weight option o's rate change by rho x sigma_o, so
+an option the model over-sells on a tile loses its share within that tile while the others keep theirs.
+
+Held out against 1b314b1: mean -0.36 % (105eb87: -0.37 %), cells > 1 % 72 (71), > 2 % 17 (18), > 3 % 4
+(4), tiles no worse 76.4 % (76.2 %). Neutral: few leaves are marginal per option within one tile, so
+most sigma_o stay near the pooled value. Kept, as the structure criterion 5 asks for, at no measurable
+cost.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

@@ -454,11 +454,11 @@ static float decide(int x, int y, int lvl) {
     bool alt_lo = false, alt_hi = false;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
-      const int64_t cost = tp::lagrangian(tp_blocks.rho, at, r, w) + (o != parent ? coupling : 0);
+      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at, r, w) + (o != parent ? coupling : 0);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
       const int64_t ref_cost = parent != 0 ? coupling : 0, own = o != parent ? coupling : 0;
-      alt_lo |= tp::lagrangian(tp_blocks.rho, at_lo, r, w) + own < ref_cost;
-      alt_hi |= tp::lagrangian(tp_blocks.rho, at_hi, r, w) + own < ref_cost;
+      alt_lo |= tp::lagrangian(tp_blocks.rho_o[o], at_lo, r, w) + own < ref_cost;
+      alt_hi |= tp::lagrangian(tp_blocks.rho_o[o], at_hi, r, w) + own < ref_cost;
     }
     const auto *previous = E.settings;
     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
@@ -1694,6 +1694,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
         tp_blocks.rho = tp_ctl.saving_rho();
+        for (unsigned o = 0; o < tp::max_options; ++o) tp_blocks.rho_o[o] = tp_ctl.saving_rho(o);
         E.settings = &tp_option[0];
         // Spare parent trials are work-gated: only blocks whose option is not limited take them.
         E.spare_parent_trials = parent_trial_limit;
