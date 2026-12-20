@@ -28,9 +28,19 @@ half = np.array([zlib.crc32(r['id'].encode()) & 1 for r in rows])
 cfg = np.array([r['c'] for r in rows])
 
 def fit(mask):
-  scale = X[mask].max(axis=0); scale[scale == 0] = 1
-  w, _ = nnls(X[mask] / scale / y[mask, None], np.ones(mask.sum()), maxiter=50 * X.shape[1])
-  return w / scale
+  """NNLS on relative error, robust to load: time on a shared machine is the encode's own cost plus
+  interference, which only ever adds. Rows measured well above the fit (actual / predicted past the
+  median by three robust spreads) are dropped and the fit repeated, so bursts of load do not bias it."""
+  keep = mask.copy()
+  for _ in range(4):
+    scale = X[keep].max(axis=0); scale[scale == 0] = 1
+    w, _ = nnls(X[keep] / scale / y[keep, None], np.ones(keep.sum()), maxiter=50 * X.shape[1])
+    w = w / scale
+    r = y / np.maximum(X @ w, 1e-9)
+    med = np.median(r[mask]); spread = np.median(abs(r[mask] - med))
+    keep = mask & (r <= med + 3 * 1.4826 * spread)
+  fit.dropped = 1 - keep.sum() / mask.sum()
+  return w
 
 def report(name, pred, mask):
   r = pred[mask] / y[mask]
@@ -40,7 +50,10 @@ w_half = fit(half == 0)
 held = half == 1
 # The old mix, given its best single scale (it has no notion of ns), for comparison.
 k_old = np.sum(old[half == 0] / y[half == 0]) / np.sum((old[half == 0] / y[half == 0]) ** 2)
+print(f'robust fit dropped {100 * fit.dropped:.1f}% of the training rows as load-inflated')
 print(report('fitted weights, held-out tiles', X @ w_half, held))
+clean = held & (y / (X @ w_half) <= np.median(y[held] / (X @ w_half)[held]) * 1.25)
+print(report('fitted weights, held-out tiles without load bursts (actual <= 1.25 x median ratio)', X @ w_half, clean))
 print(report('old hand mix,   held-out tiles', k_old * old, held))
 print('per configuration (held-out): mean predicted/actual time, fitted vs old mix')
 ratio = collections.defaultdict(lambda: [[], []])
