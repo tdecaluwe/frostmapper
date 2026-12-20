@@ -467,21 +467,26 @@ limit. Two changes followed:
   no floats, still additive over children before the log is taken. Cost about 0.4 M instructions per
   encode; TP WASM 249,987 → 259,302 B (105,558 → 111,304 gzip).
 
-The paired screen at equal work was slightly positive (−0.05 %, 11 worse / 19 better), but the
-held-out instruction-count benchmark against 1b314b1 does not confirm it:
+The paired screen at equal work was slightly positive for the terms (−0.05 %, 11 worse / 19 better), but
+the held-out instruction-count benchmark against 1b314b1 separates the two changes:
 
-| | e13eb50 | fd5a3ef |
-|---|---|---|
-| mean over all cells | −0.25 % | −0.26 % |
-| cells > 1 % / > 2 % / > 3 % | 84 / 20 / 8 | 92 / 23 / 12 |
-| tiles no worse | 74.5 % | 74.8 % |
-| per speed s0.3 … s1 | −0.40 −0.40 −0.15 −0.29 −0.35 −0.12 +0.13 −0.07 −0.62 | −0.47 −0.47 −0.24 −0.35 −0.40 −0.04 +0.22 −0.07 −0.56 |
+| | e13eb50 | 30ad62d (275 tiles) | fd5a3ef (+ terms) |
+|---|---|---|---|
+| mean over all cells | −0.25 % | **−0.31 %** | −0.26 % |
+| cells > 1 % / > 2 % / > 3 % | 84 / 20 / 8 | **78** | 92 / 23 / 12 |
+| tiles no worse | 74.5 % | **75.4 %** | 74.8 % |
+| s0.3 | −0.40 | −0.52 | −0.47 |
+| s0.56 | −0.15 | −0.25 | −0.24 |
+| s0.75 | −0.12 | −0.15 | −0.04 |
+| s0.81 | +0.13 | +0.10 | +0.22 |
+| s1 | −0.62 | −0.64 | −0.56 |
 
-Per layer (mean, cells > 1 %): line maps improve (kv-grey +0.57 → +0.42, kartverket 9 → 4 cells,
-ngi −0.27 → −0.63 %), relief and photo-like layers lose (ch-relief +0.03 → +0.18 %, ch-winter −0.03
-→ +0.12 %, 8 → 12 cells, Kodak +0.10 → +0.15 %, bas 11 → 14 cells). The offline regret gain is real
-on the calibration distribution but transfers only as a reshuffle between layers. A run of 30ad62d
-(calibration only) separates the two changes.
+- **More data helps everywhere**: 30ad62d is the best model so far on every speed but s1 (where it ties).
+- **The terms reshuffle**: on top of it they improve line maps (kartverket 6 → 4 cells, ngi −0.42 →
+  −0.63 %) and lose on relief and photo layers (ch-relief −0.10 → +0.18 %, ch-winter 8 → 12 cells, bas
+  9 → 14). The offline regret gain holds on the calibration distribution and does not transfer.
+- **Dropped** (d23a232). `calibrate.py` keeps support for extra feature columns, so a term can be tried
+  again as one line once the calibration set covers relief and photo content better.
 
 ## 6. Developer workflow
 
