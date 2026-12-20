@@ -314,6 +314,22 @@ the full instruction-count benchmark against the installed tables (mean −0.17 
   - The closed loop therefore stays on cost, rate and the pooled saving σ. The tooling was removed again,
     so the runtime holds only what is used.
 
+## 5d. Per-option scales searched on the encoder's own encodes
+
+- **Idea.** Use the encoder itself as the objective instead of an offline proxy. Each option's modelled
+  saving was given a compile-time scale. The 15 scales were searched by coordinate descent (steps ×1.5,
+  then ×1.2).
+  - Objective: mean ln(equivalent bytes) + 0.1 × ln(work), over 52 calibration tiles × q40/60/80 ×
+    speeds 0.2–1. The speed budgets fix the work wherever a tile spends its budget.
+  - The encodes are paired by construction: the same tiles in every evaluation.
+- **Result.** The installed tables are a local optimum.
+  - No single-option step gained more than 0.017 %. Larger trust in any option cost +0.02 to +0.42 %.
+  - Scaling all options together by 0.9, 0.8 or 0.67 cost +0.03 %, +0.07 % and +0.17 %.
+- **Reading.** The remaining losses against 1b314b1 are not a bias of any option as a whole, which a
+  compile-time scale or an in-tile per-option loop could remove. They depend on content within an
+  option, beyond what the ten features resolve, so closing criterion 1 needs new information in the
+  features rather than a different correction.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
