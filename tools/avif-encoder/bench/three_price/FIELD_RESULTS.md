@@ -552,6 +552,11 @@ Best layers: otm 2 -> 0 cells, ch-relief 10 -> 7, bas 11 -> 8; kv-grey 12 -> 14.
 machine-independent, and the yardstick of this benchmark; the wall-clock column (section 1) predates
 them.
 
+CfL reuse retried with these weights (same two options, refitted): mean -0.27 %, 94 cells > 1 %, s1
+CV 0.51. It still helps where effort is high (ign-slopes 5 -> 3 cells, s1 -0.89 %) and still loses on
+photographs (Kodak +0.08 -> +0.64 %, ch-winter 6 -> 16 cells): the linear content model does not separate
+the blocks where skipping the DC trial is free. Not kept.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
