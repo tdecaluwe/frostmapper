@@ -488,7 +488,35 @@ the held-out instruction-count benchmark against 1b314b1 separates the two chang
 - **Dropped** (d23a232). `calibrate.py` keeps support for extra feature columns, so a term can be tried
   again as one line once the calibration set covers relief and photo content better.
 
-## 6. Developer workflow
+## 5i. A cheaper fast end, and the price ceiling
+
+At s1, 1b314b1 is cheaper than any TP option on heavy tiles (ign-slopes glacier q60: 211 M instructions
+against 245 M for TP's cheap search). Instrumenting both encoders shows the same search settings but 998
+against 1,665 leaf evaluations: at s1 the baseline stops 16x16 -> 8x8 split trials by a work price
+(`split_work_price` 10.8, `lossy_cutback` 1), which TP had turned off.
+
+- **Tried: cheap search with a 16x16 / 32x32 minimum partition** as two more options, calibrated like
+  the others (forced encodes on all 275 tiles) and priced by mu per block. 16x16: 188 M on that tile,
+  below the baseline. Offline they are on the per-tile hull in 821 and 1,879 of 1,925 cells, but their
+  rate change ranges from -1.5 % (nve-steep, 32x32, at -33 % work) to +74 % (kv-grey). Held out:
+
+  | variant | mean | cells > 1 % | s1 |
+  |---|---|---|---|
+  | both options | +0.21 % | 157 | +1.36 % |
+  | 16x16 only | -0.22 % | 89 | -0.30 % |
+  | both + loss loop + ceiling 2 octaves | -0.13 % | 117 | -0.16 % |
+  | ceiling 2 octaves alone (kept) | **-0.33 %** | **73** | -0.64 % |
+
+  At s >= 0.9 TP sits at its price ceiling, which under one octave accepts 1 % of bytes for 2 % of work.
+  With the new options that trade is available, and it is too generous against a baseline whose curve is
+  flat there (otm-city: +4.7 % bytes for -9.5 % work). A loss loop (sigma for options that cost bytes,
+  measured on the leaves the dither places between them and the reference) did not change it: no block
+  was marginal, and the model was right about the trade; the exchange rate was wrong. Not kept.
+- **Kept: the price ceiling two octaves below the 1 %-for-1 % point** (1 % of bytes for 4 % of work).
+  On the current options it is a small gain everywhere: s0.75 -0.15 -> -0.19 %, s0.81 +0.10 -> +0.05 %,
+  ch-winter 8 -> 6 cells, ign-slopes 6 -> 5, ign-ortho 1 -> 0. Effort at s1 +1.7 % (CV 0.53).
+
+
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
 

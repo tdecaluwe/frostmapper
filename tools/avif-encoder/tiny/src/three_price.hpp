@@ -411,9 +411,9 @@ inline constexpr Dither dither = make_dither();
 // A block coded with another option than its parent pays this share of its priced reference rate.
 inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 #ifndef TP_CEILING_OCTAVES
-#define TP_CEILING_OCTAVES 1
+#define TP_CEILING_OCTAVES 2
 #endif
-inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.5 % of its bytes per 1 % of work
+inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5
 #endif
@@ -452,7 +452,8 @@ public:
     }
     // Price ceiling: past mu = R / (2^ceiling_octaves W) a cheaper search no longer pays, so an unreachable
     // budget stops there instead of trading any number of bytes for a work difference inside the model's
-    // error. One octave below the 1 %-for-1 % point: the linear model under-predicts the large savings of
+    // error. Two octaves below the 1 %-for-1 % point (one octave: -0.31 %, 78/702 cells > 1 %; two: -0.33 %,
+    // 73, held out against 1b314b1): the linear model under-predicts the large savings of
     // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
     // neighbouring blocks, which a per-block prediction cannot see.
     const int64_t ceiling = prior_work > 0 ? ((prior_bytes << 32) / prior_work) >> ceiling_octaves
