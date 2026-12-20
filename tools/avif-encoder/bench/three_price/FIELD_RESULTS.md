@@ -829,6 +829,44 @@ of it held out. Adding the reference encode's realised bytes per pixel explains 
 correlation with the error is −0.07. So a parent-cost option model would not close kv-grey, and it was
 not built.
 
+## 5r. Interaction terms in the option model (offline gain, not carried over)
+
+Question: do the photo-layer and low-quality option mis-predictions come from the linear form? Per-option
+residuals at q35-55 are option- and layer-specific (Kodak options 0/1 under-predicted by 4-5 points,
+option 98 over-predicted by about 5; ign-ortho over-predicted by 5-8). Pairwise products of the log
+features u_i = log2(1 + 16 x_i) explain 30-45 % of their held-out variance, linear terms 2-18 %.
+
+Offline gate (`pairs_gate.py`, 471 calibration tiles, 146 held out, regret over the per-tile oracle at
+relative work prices 1/32-1/4). The model is the encoder's form: option fractions linear in (1, x, u, pairs)
+per 32x32 cell, summed by each cell's modelled reference share, so the fit is one ridge per option.
+
+| basis | held out |
+|---|---|
+| linear in x (current form) | 1.24 % |
+| + u | 1.14 % |
+| + u + squares | 1.16 % |
+| + u + 8 pairs | 0.96 % |
+| + u + 16 pairs | 0.92 % |
+| + u + all 45 pairs | 0.87 % |
+
+With 16 pairs: Kodak 1.33 -> 0.51, bas 1.04 -> 0.46, otm 2.01 -> 0.95, ch-winter 1.10 -> 0.65.
+
+In the encoder (25 extra terms per block, Q32 integer, log2_16 logs, quality interpolated), screened
+against the current build on 119 extension tiles at matched work:
+
+| variant | mean | worst layers |
+|---|---|---|
+| rate and work refit, z per block | +0.25 % | ign-slopes +1.75, nve-steep +1.15 |
+| z from the enclosing 32x32 block | +0.22 % | ign-slopes +1.61, nve-steep +1.11 |
+| rate refit only, linear work model kept | +0.04 % | nve-steep +0.66, ign-slopes +0.35; otm -0.39 |
+
+Most of the loss is in the work refit: it moves the effort the controller buys on grey and slope
+layers. The rate side is neutral in the encoder despite the offline gain. This is the third time a
+regret gain from tile-level forced encodes (§5h, §5l) has not carried over. Those encodes force one option
+on every block, but in the encoder the options mix, blocks interact through contexts and the
+partition, and the controller's loops already absorb a tile's common-mode error. Not adopted.
+The encoder diff and calibrate_pairs.py are kept out of the tree.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
