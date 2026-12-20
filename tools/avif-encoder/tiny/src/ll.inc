@@ -258,6 +258,7 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
   for (int ki = 0; ki < 8; ki++) {
     if (nu == 1 && ki) break;
     if (nu > 1 && (ks[ki] == 0 ? nu > 8 : nu <= ks[ki])) continue;
+    if ((ks[ki] & 1) && !SB(lluvk)) continue;   // odd sizes: a finer chroma palette ladder
     pal_sample_t cols[16] = {0};
     const int m = pal_build(1, ks[ki], cols);
     if (!m) continue;
@@ -584,7 +585,7 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   // CfL predicts chroma from this block's reconstructed luma, which is exact.
   if (source != recon)
     for (int r = 0; r < 4; r++) memcpy(&recon[0][y + r][x], &source[0][y + r][x], 4 * sizeof(Sample));
-  const int joint = E.settings->lljc;
+  const int joint = SB(lljc);
   if (!E.mono && joint > 1) {
     // The chroma mode symbol is coded in the luma mode's context: try the
     // cheapest luma modes together with their best chroma modes.
@@ -699,7 +700,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE int ll8_search(int p0, int np, int x, i
       int ord8[8], no = 0;
       for (int c = 0; c < nc; c++) if (is_directional(cm[c])) ord8[no++] = c;
       for (int i = 0; i < no; i++) for (int j = i + 1; j < no; j++) if (est[ord8[j]] < est[ord8[i]]) { int t = ord8[i]; ord8[i] = ord8[j]; ord8[j] = t; }
-      nd = E.settings->ll8d < no ? E.settings->ll8d : no;
+      nd = SB(ll8d) < no ? SB(ll8d) : no;
       for (int i = 0; i < nd; i++) dirs[i] = cm[ord8[i]];
     }
     for (int m = 0; m < 13; m++) for (int ad = -3; ad <= 3; ad++) {
@@ -711,7 +712,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE int ll8_search(int p0, int np, int x, i
       order[nc] = nc; nc++;
     }
   }
-  const int k = E.settings->ll8k < nc ? E.settings->ll8k : nc;
+  const int k = SB(ll8k) < nc ? SB(ll8k) : nc;
   for (int i = 0; i < k; i++) for (int j = i + 1; j < nc; j++) if (est[order[j]] < est[order[i]]) { int t = order[i]; order[i] = order[j]; order[j] = t; }
   int best = -1, best_bits = 1 << 30;
   for (int i = 0; i < k; i++) {
@@ -758,7 +759,7 @@ static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const S
   bool pal_restore_needed = false;
   if (!E.mono) {
     uvbits = ll_uv_intra(x, y, n, midpoint, t.ymode, ll8_levels_erased<Sample>, source, &t.uvmode, &t.uad, best_lev);
-    if (E.settings->llmix & 2) {
+    if (SB(ll8) >= 2) {
       // a chroma palette under the luma mode: ll_uv_pal commits maps and levels, so keep the committed block's state
       uint8_t *saved_map = pal_saved_map; int16_t (*saved_lev)[64 * 64] = pal_saved_lev;
       copy_palette_map(saved_map, n, &E.pm[1][y][x], FW, n);
@@ -823,12 +824,12 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
   memset(b, 0, sizeof *b);
   b->lvl = (uint8_t)lvl;
   if (lvl > 0) {
-    const int patience = BLOCK_COUNT(llk, x, y, lvl);
+    const int patience = SB_BLOCK_COUNT(llk, x, y, lvl);
     // Palette blocks: the palette is the prediction and exact 4x4 WHT residuals (raster order) fix the pixels it misses,
     // so antialiased alpha (a few dominant levels plus edge ramps) costs a 2..8 entry palette and small residuals.
     // Candidates: the exact palette (<= 8 distinct values, no residual) and k-means palettes of k = 2..min(8, nu - 1) on
     // blocks up to 16x16 (g_llm; larger ones gain 0.2%), stopping after g_llk sizes that do not improve the best.
-    int nu = pal_prep(0, x, y, n), km = E.settings->llr && lvl <= E.settings->llm;
+    int nu = pal_prep(0, x, y, n), km = E.settings->llr && lvl <= SB(llm);
     if (km && E.settings->lld) {      // smooth ramps (no step between neighbours, e.g. hillshade): intra prediction wins, skip k-means
       int mx = 0;
       for (int r = 0; r < n && mx < E.settings->lld; r++) for (int c = 0; c < n; c++) {
@@ -842,7 +843,7 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
     pal_sample_t pcache[16];
-    const int npc = E.settings->llcs ? pal_cache(mi_lvl, x, y, 0, pcache) : 0;
+    const int npc = SB(llcs) ? pal_cache(mi_lvl, x, y, 0, pcache) : 0;
     bool stop = false;
     for (int k = nu <= 8 ? 0 : 2; k <= kmax && !stop; k = k ? k + 1 : 2) {
       pal_sample_t base[24] = {0};
@@ -856,7 +857,7 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
         // A cached colour costs about a bit; a new one a literal. Swap nearby centres for cached colours.
         bool changed = false;
         for (int q = 0; q < m; q++) {
-          int bd = E.settings->llcs + 1, bc = -1;
+          int bd = SB(llcs) + 1, bc = -1;
           for (int i = 0; i < npc; i++) { const int d = abs((int)pcache[i] - (int)cols[q]); if (d < bd) { bd = d; bc = i; } }
           if (bc >= 0 && pcache[bc] != cols[q]) { cols[q] = pcache[bc]; changed = true; }
         }
@@ -900,7 +901,7 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
     if (!E.mono) {   // lossless colour: chroma palette + residual (the luma palette map in E.pm[0] is not touched)
       const blk_t luma_only = best;
       int ex = 0, cb = ll_uv_pal(x, y, n, midpoint, &best, &ex, source, recon);
-      if ((E.settings->llmix & 1) && n <= 32) {
+      if (SB(llmix) && n <= 32) {
         // chroma intra (any UV mode, no UV palette) under the luma palette
         static int16_t uv_lev[3][64][16];
         blk_t ti = luma_only;
@@ -942,7 +943,7 @@ static float eval_ll_samples(int x, int y, int lvl, int midpoint,
   float J = eval_ll_palette(x, y, lvl, midpoint, source, recon);
   // A palette needs two colours: single-colour blocks up to 32x32 use intra prediction at any octave.
   bool flat = false;
-  if (lvl > E.settings->ll8m && lvl <= 3 && E.settings->ll8) {
+  if (lvl > SB(ll8m) && lvl <= 3 && SB(ll8)) {
     const int n = 4 << lvl;
     flat = true;
     for (int p = 0; p < (E.mono ? 1 : 3) && flat; p++) {
@@ -950,7 +951,7 @@ static float eval_ll_samples(int x, int y, int lvl, int midpoint,
       for (int r = 0; r < n && flat; r++) for (int c = 0; c < n; c++) if (source[p][y + r][x + c] != v) { flat = false; break; }
     }
   }
-  if (lvl >= 1 && (lvl <= E.settings->ll8m || flat) && E.settings->ll8) {
+  if (lvl >= 1 && (lvl <= SB(ll8m) || flat) && SB(ll8)) {
     const float ji = ll_intra8(x, y, lvl, midpoint, J, source, recon);
     if (ji < J) J = ji;
   }

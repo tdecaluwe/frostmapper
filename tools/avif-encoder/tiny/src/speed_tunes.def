@@ -1,3 +1,40 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Independent proposals. Arguments are name, Bid, and full-strength tune.
 // Place coupled knobs in the same proposal. Declaration order does not price them.
+
+// Lossless search beyond the Lossless group. Work is the measured added time
+// with every proposal of higher return active, as a fraction of the frame's
+// s1 time in units of lossless_ultra_work: colour map tiles (37 ms at s1) and
+// single planes (measured on alpha planes, 2.1 ms at s1) are priced
+// separately. Returns are the measured saving of the frame's bytes per unit
+// of that work, scaled by the ratio of the Lossless group's nominal return to
+// its measured one on the same frames (about 0.3 on colour tiles and 0.1 on
+// alpha planes). Lossy frames do not bid, and single planes do not bid for
+// chroma search or for proposals that do not reduce their size.
+#define LOSSLESS_BID(colour_work, colour_return, mono_work, mono_return) \
+  (!lossless ? Bid{Work<1>{}, MarginalReturn{0, 0}} \
+   : mono ? Bid{Work<1>{{mono_work}}, MarginalReturn{mono_return, mono_return}} \
+   : Bid{Work<1>{{colour_work}}, MarginalReturn{colour_return, colour_return}})
+SPEED_TUNE(LosslessPaletteColours, LOSSLESS_BID(259'000, 0.732, 0, 0),
+    Bind{lossless_palette_patience, scale(5)} + Bind{lossless_palette_cache_snap, scale(16)}
+  + Bind{lossless_palette_snap, scale(1)})
+SPEED_TUNE(LosslessIntra8, LOSSLESS_BID(1'630'000, 0.36, 10'240'000, 0.04),
+    Bind{lossless_intra_8px, scale(2)} + Bind{lossless_fast_palette_stop, scale(0)})
+SPEED_TUNE(LosslessAdaptiveDecisions, LOSSLESS_BID(146'000, 0.162, 0, 0),
+    Bind{lossless_adaptive_decisions, scale(1)})
+SPEED_TUNE(LosslessChromaIntra, LOSSLESS_BID(1'130'000, 0.135, 0, 0),
+    Bind{lossless_chroma_intra_under_palette, scale(1)})
+SPEED_TUNE(LosslessAdaptiveMaps, LOSSLESS_BID(318'000, 0.081, 551'000, 0.334),
+    Bind{lossless_adaptive_map_rate, scale(16)})
+SPEED_TUNE(LosslessChromaPaletteSizes, LOSSLESS_BID(237'000, 0.066, 0, 0),
+    Bind{lossless_chroma_palette_all_sizes, scale(1)})
+SPEED_TUNE(LosslessJointChroma, LOSSLESS_BID(715'000, 0.054, 0, 0),
+    Bind{lossless_joint_chroma_modes, scale(1)})
+SPEED_TUNE(LosslessIntra16, LOSSLESS_BID(1'220'000, 0.021, 518'000, 0.0192),
+    Bind{lossless_intra_max_octave, scale(1)})
+SPEED_TUNE(LosslessPaletteOctave, LOSSLESS_BID(803'000, 0.0192, 648'000, 0.0154),
+    Bind{lossless_palette_max_octave, scale(1)})
+SPEED_TUNE(LosslessDeepAdaptation, LOSSLESS_BID(595'000, 0.0192, 1'040'000, 0.0042),
+    Bind{lossless_adaptive_decision_depth, scale(3)})
+SPEED_TUNE(LosslessDeepIntra, LOSSLESS_BID(6'080'000, 0.0033, 0, 0),
+    Bind{lossless_intra_8px_candidates, scale(14)} + Bind{lossless_angle_modes, scale(6)})

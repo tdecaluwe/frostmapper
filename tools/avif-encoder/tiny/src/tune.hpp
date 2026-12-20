@@ -287,34 +287,58 @@ inline double physical_value(const tiny_settings &settings, Knob knob) {
   return from_storage(spec.mapping, value);
 }
 
-inline void apply(tiny_settings &settings, const tiny_tune &tune) {
+inline void apply_knob(tiny_settings &settings, uint32_t i, double value) {
   auto *storage = reinterpret_cast<unsigned char *>(&settings);
+  const auto &spec = knobs[i];
+  if (!spec.available || (spec.composition != Composition::Select && value == 0)) return;
+  auto *field = storage + spec.offset;
+  if (spec.composition != Composition::Select) {
+    const double preset = physical_value(settings, Knob(i));
+    value = spec.composition == Composition::LogDelta ? preset * exp2_delta(value) : preset + value;
+  }
+  value = to_storage(spec.mapping, value);
+  if (!(value >= spec.min)) value = spec.min;
+  if (value > spec.max) value = spec.max;
+  if (spec.composition == Composition::BlockAdd) {
+    const int base = int(value);
+    *reinterpret_cast<int *>(field) = base;
+    *reinterpret_cast<float *>(storage + spec.fraction_offset) = float(value - base);
+  } else if (spec.integer) {
+    int rounded = int(value + (value < 0 ? -0.5 : 0.5));
+    if (i == uint32_t(Knob::sgb)) {
+      // Smoothness cells must tile the 8x8 and 16x16 tests.
+      rounded = value > 6 ? 8 : value > 3 ? 4 : value > 1.5 ? 2 : 1;
+    }
+    *reinterpret_cast<int *>(field) = rounded;
+  } else {
+    *reinterpret_cast<float *>(field) = float(value);
+  }
+}
+
+inline void apply(tiny_settings &settings, const tiny_tune &tune) {
+  tune.each([&](uint32_t i, double value) { apply_knob(settings, i, value); });
+}
+
+// A tune's present knobs only: tables of tunes need not store every knob.
+template<size_t M>
+struct PackedTune {
+  uint32_t count = 0, knobs[M]{};
+  double values[M]{};
+};
+
+template<size_t M>
+constexpr PackedTune<M> pack(const tiny_tune &tune) {
+  PackedTune<M> packed;
   tune.each([&](uint32_t i, double value) {
-    const auto &spec = knobs[i];
-    if (!spec.available || (spec.composition != Composition::Select && value == 0)) return;
-    auto *field = storage + spec.offset;
-    if (spec.composition != Composition::Select) {
-      const double preset = physical_value(settings, Knob(i));
-      value = spec.composition == Composition::LogDelta ? preset * exp2_delta(value) : preset + value;
-    }
-    value = to_storage(spec.mapping, value);
-    if (!(value >= spec.min)) value = spec.min;
-    if (value > spec.max) value = spec.max;
-    if (spec.composition == Composition::BlockAdd) {
-      const int base = int(value);
-      *reinterpret_cast<int *>(field) = base;
-      *reinterpret_cast<float *>(storage + spec.fraction_offset) = float(value - base);
-    } else if (spec.integer) {
-      int rounded = int(value + (value < 0 ? -0.5 : 0.5));
-      if (i == uint32_t(Knob::sgb)) {
-        // Smoothness cells must tile the 8x8 and 16x16 tests.
-        rounded = value > 6 ? 8 : value > 3 ? 4 : value > 1.5 ? 2 : 1;
-      }
-      *reinterpret_cast<int *>(field) = rounded;
-    } else {
-      *reinterpret_cast<float *>(field) = float(value);
-    }
+    if (packed.count < M) { packed.knobs[packed.count] = i; packed.values[packed.count] = value; }
+    ++packed.count;
   });
+  return packed;
+}
+
+template<size_t M>
+inline void apply(tiny_settings &settings, const PackedTune<M> &tune) {
+  for (uint32_t i = 0; i < tune.count; ++i) apply_knob(settings, tune.knobs[i], tune.values[i]);
 }
 
 template<class Target, class = void>

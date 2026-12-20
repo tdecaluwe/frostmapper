@@ -116,7 +116,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   int try_none;
   if (E.lossless) {
-    try_none = lvl == 0 || (lvl <= E.settings->ll8m && E.settings->ll8) || pal_prep(0, x, y, n) > 0;
+    try_none = lvl == 0 || (lvl <= SB(ll8m) && SB(ll8)) || pal_prep(0, x, y, n) > 0;
   } else {
     try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
     if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
@@ -196,7 +196,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
   if (E.lossless && lvl == 1 && jn < 1e29f) {
-    const int stop_for_tile = E.settings->llsf && !g_llsm;
+    const int stop_for_tile = SB(llsf) && !g_llsm;
     const int check_local_ramp = stop_for_tile && g_sample_depth > 8 && !E.aux &&
         jn >= 120 && !E.bl[lvl][idx].skip && lossless_ramp_split(x, y);
     bool try_palette_split = false;
@@ -208,12 +208,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
         jn >= 120 && !parent->skip && (parent->pn[0] || parent->pn[1]);
 #endif
     if (!try_palette_split && (jn < E.settings->lls || (stop_for_tile && !check_local_ramp))) {
-      // The leaf still codes PARTITION_NONE; the split comparison below adds it too.
-      sink_t none = {0, 0};
-      S(&none, E.mc.partition[part_ctx_dec(x, y, lvl)], 0, 4);
       E.split[lvl][idx] = 0;
       set_lvl(x, y, n, lvl);
-      return jn + E.lambda * none.cost / 256.0f;
+      return jn;
     }
   }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
@@ -907,7 +904,9 @@ struct adapt_snapshot {
 };
 static adapt_snapshot adapt_saved[5];
 static bool adapt_active;
-static bool adapt_level(int lvl) { return adapt_active && lvl >= 5 - E.settings->lladp; }
+static bool adapt_level(int lvl) {
+  return adapt_active && (lvl == 4 ? SB(lladp) != 0 : lvl >= 4 - SB(lladd));
+}
 static void adapt_save(int lvl) {
   adapt_snapshot *a = &adapt_saved[lvl];
   memcpy(&a->mc, &E.mc, sizeof E.mc); memcpy(&a->cc, &E.cc, sizeof E.cc);
@@ -926,7 +925,7 @@ static void adapt_restore(int lvl) {
   rdoq_tables_ready = 0; pal_map_rates_ready = 0;
 }
 static void adapt_begin(void) {
-  adapt_active = E.lossless && E.settings->lladp;
+  adapt_active = E.lossless && (E.frame_tunes->lladp || E.frame_tunes->lladd);
   if (adapt_active) adapt_save(4);
 }
 static void adapt_end(void) {
@@ -1017,12 +1016,29 @@ static double measured_work(tuning::WorkMix mix) {
 
 // ================================================================ frame driver
 
+// Deterministic per-frame draw for the lossless proposals: a hash of sampled source values, uniform across tiles.
+static uint32_t frame_draw(void) {
+  uint32_t h = 2166136261u;
+  for (int p = 0; p < (E.mono ? 1 : 3); p++)
+    for (int y = 3; y < FH; y += 16) for (int x = 5; x < FW; x += 16) {
+#ifdef TINY_WIDE_LOSSLESS
+      const uint32_t v = g_sample_depth == 10 ? wide_source[p][y][x] : E.src[p][y][x];
+#else
+      const uint32_t v = E.src[p][y][x];
+#endif
+      h = (h ^ v) * 16777619u;
+    }
+  const tuning::BlockKey key{h, h >> 16, 5};
+  return tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
+}
+
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, uint8_t **out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
                          const uint8_t *rgba_alpha, int skip_luma_palette_residuals) {
   E.settings = &base_settings;
+  E.frame_tunes = E.settings;
   tiny_settings frame_settings;
   if (skip_luma_palette_residuals) {
     frame_settings = *E.settings;
@@ -1200,7 +1216,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   tiny_settings tuned_best;
   if (best_mix.tuned_share > 0) tuned_best = tuning::resolve_block_local_best(*E.settings);
   if (speed) {
-    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed));
+    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed, E.mono));
     if (best_mix.tuned_share > 0) choices.mix_local_best(tuned_best, best_mix.tuned_share);
     // Development-only measurements: isolate donor and recipient costs at
     // the original public speed. No noise remapping in kernel-only mode 5.
@@ -1217,6 +1233,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     }
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
+    // The lossless proposals are priced on the frame's own time. Alpha work charged to the colour
+    // budget would take that time from colour search instead, so such alpha frames keep the earlier search.
+    if (!(E.aux && frame_work))
+      E.frame_tunes = E.lossless && choices.count ? choices.select(frame_draw()) : E.settings;
   }
 #ifdef TINY_CPP_FEEDBACK
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;

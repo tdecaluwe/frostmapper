@@ -209,7 +209,7 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
   cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
-  if (!k->rc && E.lossless && n >= E.settings->llpa && E.settings->llpa) {
+  if (!k->rc && E.lossless && SB(llpa) && n >= SB(llpa)) {
     // Large lossless maps are often mostly one symbol, and the coder's CDFs adapt
     // within the block: estimate with adapting copies in the coder's diagonal order.
     cdf_t local[5][9];
@@ -436,7 +436,7 @@ static int pal_prep(int uv, int x, int y, int n) {
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
-  const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+  const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << SB(llm))) ? 8 : 128;
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n && ptag_limit == limit) {
     pnu_cur = pnu;
     return pnu;
@@ -652,7 +652,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
       if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }
-  if (k && E.lossless && (E.settings->llsn & (uv ? 2 : 1))) {
+  if (k && E.lossless && (SB(llsn) & (uv ? 2 : 1))) {
     // Lossless: a cluster mean that is no block colour leaves a residual on every pixel of its cluster.
     // Use the nearest block colour (the more frequent one on ties) so that its pixels need none.
     for (int q = 0; q < m; q++) {

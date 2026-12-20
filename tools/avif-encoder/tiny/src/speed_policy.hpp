@@ -16,6 +16,7 @@ constexpr bool block_search_knob(Knob knob) {
   return knob <= Knob::cg || (knob >= Knob::qr && knob <= Knob::pxm && knob != Knob::rq) ||
          (knob >= Knob::llr && knob <= Knob::llt) ||
          knob == Knob::fik || knob == Knob::gdr || knob == Knob::llcfl ||
+         (knob >= Knob::ll8 && knob < Knob::Count) ||
          knob == Knob::linear_work;
 }
 
@@ -59,7 +60,24 @@ constexpr bool valid_search_tunes() {
 }
 static_assert(valid_search_tunes(), "Use one proposal for coupled or shared block-search knobs");
 
-template<bool lossless>
+// Runtime copies keep only each proposal's knobs.
+inline constexpr unsigned packed_tune_knobs = 4;
+struct PackedSearchTunes {
+  PackedTune<packed_tune_knobs> tunes[sizeof(search_tunes) / sizeof(search_tunes[0])];
+  bool fit = true;
+};
+constexpr PackedSearchTunes pack_search_tunes() {
+  PackedSearchTunes packed{};
+  for (unsigned i = 0; i < sizeof(search_tunes) / sizeof(search_tunes[0]); ++i) {
+    packed.tunes[i] = pack<packed_tune_knobs>(search_tunes[i]);
+    packed.fit = packed.fit && packed.tunes[i].count <= packed_tune_knobs;
+  }
+  return packed;
+}
+inline constexpr PackedSearchTunes packed_search_tunes = pack_search_tunes();
+static_assert(packed_search_tunes.fit, "Raise packed_tune_knobs");
+
+template<bool lossless, bool mono = false>
 constexpr auto compile_search_allocation() {
   // Estimated marginal compression returns in common units. These can be
   // refined independently without imposing a global preset order.
@@ -78,7 +96,10 @@ using SearchAllocation = Allocation<search_tune_count>;
 
 inline constexpr auto lossy_search = compile_search_allocation<false>();
 inline constexpr auto lossless_search = compile_search_allocation<true>();
-static_assert(lossy_search.valid && lossless_search.valid,
+// Single-plane frames (alpha planes, grey tiles): the same Lossless group, with proposals priced on
+// single planes.
+inline constexpr auto mono_search = compile_search_allocation<true, true>();
+static_assert(lossy_search.valid && lossless_search.valid && mono_search.valid,
               "Supply finite nondecreasing work and nonincreasing marginal returns");
 
 // The cheapest search fallback gives up relatively high-return trials. Use
@@ -128,8 +149,8 @@ constexpr double alpha_search_budget(float cutback, bool shared) {
   return shared ? budget * (1 - 0.35 * cutback) : budget;
 }
 
-inline SearchAllocation search_allocation(bool lossless, double speed) {
-  return (lossless ? lossless_search : lossy_search)(speed);
+inline SearchAllocation search_allocation(bool lossless, double speed, bool mono = false) {
+  return (lossless ? mono ? mono_search : lossless_search : lossy_search)(speed);
 }
 
 struct BestSearchMix {
@@ -230,7 +251,7 @@ struct SearchSettings {
       set_luma_transform(settings, level(unsigned(SearchTune::LumaTransform)));
       set_lossless(settings, level(unsigned(SearchTune::Lossless)));
       for (unsigned group = built_in_tune_count; group < search_tune_count; ++group)
-        if (level(group)) apply(settings, search_tunes[group - built_in_tune_count + 1]);
+        if (level(group)) apply(settings, packed_search_tunes.tunes[group - built_in_tune_count + 1]);
     }
   }
 };

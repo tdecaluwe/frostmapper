@@ -31,6 +31,10 @@ typedef struct {
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   const tiny_settings *settings;
   const tuning::SearchSettings *speed_choices;
+  // Settings for the lossless proposals in speed_tunes.def, drawn once per frame. Within a frame they change the
+  // coding style (modes, palettes, rate model): mixing styles dilutes the adapted CDFs and makes compared
+  // decisions inconsistent, so a proposal's activation is the share of frames, not of blocks, that use it.
+  const tiny_settings *frame_tunes;
   float cfl_dc_trial_share;
 #ifdef TINY_CPP_FEEDBACK
   tuning::LumaTrialQuota luma_quota;
@@ -58,6 +62,13 @@ typedef struct {
   uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
+// Blocks on the alpha budget floor keep the floor's search; other blocks use the frame's proposals.
+static inline const tiny_settings *lossless_tunes() {
+#ifdef TINY_CPP_FEEDBACK
+  if (E.settings == E.alpha_budget_floor) return E.settings;
+#endif
+  return E.frame_tunes;
+}
 #ifdef TINY_WIDE_LOSSLESS
 static uint16_t wide_source[3][FH][FW];
 static int wide_chroma_re;
@@ -74,6 +85,10 @@ static cdf_t g_dq_cdf[5];
 #define PH(key) g_photo
 #endif
 
+#define SB(key) (lossless_tunes()->key)
+#define SB_BLOCK_COUNT(key, x, y, level) \
+  tuning::sample_count(SB(key), SB(key##_fraction), tuning::Knob::key, \
+                       {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
                        {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})

@@ -297,6 +297,10 @@ typedef struct {
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   const tiny_settings *settings;
   const tuning::SearchSettings *speed_choices;
+  // Settings for the lossless proposals in speed_tunes.def, drawn once per frame. Within a frame they change the
+  // coding style (modes, palettes, rate model): mixing styles dilutes the adapted CDFs and makes compared
+  // decisions inconsistent, so a proposal's activation is the share of frames, not of blocks, that use it.
+  const tiny_settings *frame_tunes;
   float cfl_dc_trial_share;
 #ifdef TINY_CPP_FEEDBACK
   tuning::LumaTrialQuota luma_quota;
@@ -324,6 +328,13 @@ typedef struct {
   uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
+// Blocks on the alpha budget floor keep the floor's search; other blocks use the frame's proposals.
+static inline const tiny_settings *lossless_tunes() {
+#ifdef TINY_CPP_FEEDBACK
+  if (E.settings == E.alpha_budget_floor) return E.settings;
+#endif
+  return E.frame_tunes;
+}
 #ifdef TINY_WIDE_LOSSLESS
 static uint16_t wide_source[3][FH][FW];
 static int wide_chroma_re;
@@ -340,6 +351,10 @@ static cdf_t g_dq_cdf[5];
 #define PH(key) g_photo
 #endif
 
+#define SB(key) (lossless_tunes()->key)
+#define SB_BLOCK_COUNT(key, x, y, level) \
+  tuning::sample_count(SB(key), SB(key##_fraction), tuning::Knob::key, \
+                       {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
                        {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
@@ -1610,7 +1625,7 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
   cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
-  if (!k->rc && E.lossless && n >= E.settings->llpa && E.settings->llpa) {
+  if (!k->rc && E.lossless && SB(llpa) && n >= SB(llpa)) {
     // Large lossless maps are often mostly one symbol, and the coder's CDFs adapt
     // within the block: estimate with adapting copies in the coder's diagonal order.
     cdf_t local[5][9];
@@ -1837,7 +1852,7 @@ static int pal_prep(int uv, int x, int y, int n) {
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
-  const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+  const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << SB(llm))) ? 8 : 128;
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n && ptag_limit == limit) {
     pnu_cur = pnu;
     return pnu;
@@ -2053,7 +2068,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
       if (same) break;                               // centres fixed: every further iteration repeats this one
     }
   }
-  if (k && E.lossless && (E.settings->llsn & (uv ? 2 : 1))) {
+  if (k && E.lossless && (SB(llsn) & (uv ? 2 : 1))) {
     // Lossless: a cluster mean that is no block colour leaves a residual on every pixel of its cluster.
     // Use the nearest block colour (the more frequent one on ties) so that its pixels need none.
     for (int q = 0; q < m; q++) {
@@ -3936,6 +3951,7 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
   for (int ki = 0; ki < 8; ki++) {
     if (nu == 1 && ki) break;
     if (nu > 1 && (ks[ki] == 0 ? nu > 8 : nu <= ks[ki])) continue;
+    if ((ks[ki] & 1) && !SB(lluvk)) continue;   // odd sizes: a finer chroma palette ladder
     pal_sample_t cols[16] = {0};
     const int m = pal_build(1, ks[ki], cols);
     if (!m) continue;
@@ -4262,7 +4278,7 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   // CfL predicts chroma from this block's reconstructed luma, which is exact.
   if (source != recon)
     for (int r = 0; r < 4; r++) memcpy(&recon[0][y + r][x], &source[0][y + r][x], 4 * sizeof(Sample));
-  const int joint = E.settings->lljc;
+  const int joint = SB(lljc);
   if (!E.mono && joint > 1) {
     // The chroma mode symbol is coded in the luma mode's context: try the
     // cheapest luma modes together with their best chroma modes.
@@ -4377,7 +4393,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE int ll8_search(int p0, int np, int x, i
       int ord8[8], no = 0;
       for (int c = 0; c < nc; c++) if (is_directional(cm[c])) ord8[no++] = c;
       for (int i = 0; i < no; i++) for (int j = i + 1; j < no; j++) if (est[ord8[j]] < est[ord8[i]]) { int t = ord8[i]; ord8[i] = ord8[j]; ord8[j] = t; }
-      nd = E.settings->ll8d < no ? E.settings->ll8d : no;
+      nd = SB(ll8d) < no ? SB(ll8d) : no;
       for (int i = 0; i < nd; i++) dirs[i] = cm[ord8[i]];
     }
     for (int m = 0; m < 13; m++) for (int ad = -3; ad <= 3; ad++) {
@@ -4389,7 +4405,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE int ll8_search(int p0, int np, int x, i
       order[nc] = nc; nc++;
     }
   }
-  const int k = E.settings->ll8k < nc ? E.settings->ll8k : nc;
+  const int k = SB(ll8k) < nc ? SB(ll8k) : nc;
   for (int i = 0; i < k; i++) for (int j = i + 1; j < nc; j++) if (est[order[j]] < est[order[i]]) { int t = order[i]; order[i] = order[j]; order[j] = t; }
   int best = -1, best_bits = 1 << 30;
   for (int i = 0; i < k; i++) {
@@ -4436,7 +4452,7 @@ static float ll_intra8(int x, int y, int lvl, int midpoint, float bound, const S
   bool pal_restore_needed = false;
   if (!E.mono) {
     uvbits = ll_uv_intra(x, y, n, midpoint, t.ymode, ll8_levels_erased<Sample>, source, &t.uvmode, &t.uad, best_lev);
-    if (E.settings->llmix & 2) {
+    if (SB(ll8) >= 2) {
       // a chroma palette under the luma mode: ll_uv_pal commits maps and levels, so keep the committed block's state
       uint8_t *saved_map = pal_saved_map; int16_t (*saved_lev)[64 * 64] = pal_saved_lev;
       copy_palette_map(saved_map, n, &E.pm[1][y][x], FW, n);
@@ -4501,12 +4517,12 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
   memset(b, 0, sizeof *b);
   b->lvl = (uint8_t)lvl;
   if (lvl > 0) {
-    const int patience = BLOCK_COUNT(llk, x, y, lvl);
+    const int patience = SB_BLOCK_COUNT(llk, x, y, lvl);
     // Palette blocks: the palette is the prediction and exact 4x4 WHT residuals (raster order) fix the pixels it misses,
     // so antialiased alpha (a few dominant levels plus edge ramps) costs a 2..8 entry palette and small residuals.
     // Candidates: the exact palette (<= 8 distinct values, no residual) and k-means palettes of k = 2..min(8, nu - 1) on
     // blocks up to 16x16 (g_llm; larger ones gain 0.2%), stopping after g_llk sizes that do not improve the best.
-    int nu = pal_prep(0, x, y, n), km = E.settings->llr && lvl <= E.settings->llm;
+    int nu = pal_prep(0, x, y, n), km = E.settings->llr && lvl <= SB(llm);
     if (km && E.settings->lld) {      // smooth ramps (no step between neighbours, e.g. hillshade): intra prediction wins, skip k-means
       int mx = 0;
       for (int r = 0; r < n && mx < E.settings->lld; r++) for (int c = 0; c < n; c++) {
@@ -4520,7 +4536,7 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
     pal_sample_t pcache[16];
-    const int npc = E.settings->llcs ? pal_cache(mi_lvl, x, y, 0, pcache) : 0;
+    const int npc = SB(llcs) ? pal_cache(mi_lvl, x, y, 0, pcache) : 0;
     bool stop = false;
     for (int k = nu <= 8 ? 0 : 2; k <= kmax && !stop; k = k ? k + 1 : 2) {
       pal_sample_t base[24] = {0};
@@ -4534,7 +4550,7 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
         // A cached colour costs about a bit; a new one a literal. Swap nearby centres for cached colours.
         bool changed = false;
         for (int q = 0; q < m; q++) {
-          int bd = E.settings->llcs + 1, bc = -1;
+          int bd = SB(llcs) + 1, bc = -1;
           for (int i = 0; i < npc; i++) { const int d = abs((int)pcache[i] - (int)cols[q]); if (d < bd) { bd = d; bc = i; } }
           if (bc >= 0 && pcache[bc] != cols[q]) { cols[q] = pcache[bc]; changed = true; }
         }
@@ -4578,7 +4594,7 @@ static TINY_WASM_SIZE float eval_ll_palette(int x, int y, int lvl, int midpoint,
     if (!E.mono) {   // lossless colour: chroma palette + residual (the luma palette map in E.pm[0] is not touched)
       const blk_t luma_only = best;
       int ex = 0, cb = ll_uv_pal(x, y, n, midpoint, &best, &ex, source, recon);
-      if ((E.settings->llmix & 1) && n <= 32) {
+      if (SB(llmix) && n <= 32) {
         // chroma intra (any UV mode, no UV palette) under the luma palette
         static int16_t uv_lev[3][64][16];
         blk_t ti = luma_only;
@@ -4620,7 +4636,7 @@ static float eval_ll_samples(int x, int y, int lvl, int midpoint,
   float J = eval_ll_palette(x, y, lvl, midpoint, source, recon);
   // A palette needs two colours: single-colour blocks up to 32x32 use intra prediction at any octave.
   bool flat = false;
-  if (lvl > E.settings->ll8m && lvl <= 3 && E.settings->ll8) {
+  if (lvl > SB(ll8m) && lvl <= 3 && SB(ll8)) {
     const int n = 4 << lvl;
     flat = true;
     for (int p = 0; p < (E.mono ? 1 : 3) && flat; p++) {
@@ -4628,7 +4644,7 @@ static float eval_ll_samples(int x, int y, int lvl, int midpoint,
       for (int r = 0; r < n && flat; r++) for (int c = 0; c < n; c++) if (source[p][y + r][x + c] != v) { flat = false; break; }
     }
   }
-  if (lvl >= 1 && (lvl <= E.settings->ll8m || flat) && E.settings->ll8) {
+  if (lvl >= 1 && (lvl <= SB(ll8m) || flat) && SB(ll8)) {
     const float ji = ll_intra8(x, y, lvl, midpoint, J, source, recon);
     if (ji < J) J = ji;
   }
@@ -4761,7 +4777,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   int try_none;
   if (E.lossless) {
-    try_none = lvl == 0 || (lvl <= E.settings->ll8m && E.settings->ll8) || pal_prep(0, x, y, n) > 0;
+    try_none = lvl == 0 || (lvl <= SB(ll8m) && SB(ll8)) || pal_prep(0, x, y, n) > 0;
   } else {
     try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
     if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
@@ -4841,7 +4857,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
   if (E.lossless && lvl == 1 && jn < 1e29f) {
-    const int stop_for_tile = E.settings->llsf && !g_llsm;
+    const int stop_for_tile = SB(llsf) && !g_llsm;
     const int check_local_ramp = stop_for_tile && g_sample_depth > 8 && !E.aux &&
         jn >= 120 && !E.bl[lvl][idx].skip && lossless_ramp_split(x, y);
     bool try_palette_split = false;
@@ -4853,12 +4869,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
         jn >= 120 && !parent->skip && (parent->pn[0] || parent->pn[1]);
 #endif
     if (!try_palette_split && (jn < E.settings->lls || (stop_for_tile && !check_local_ramp))) {
-      // The leaf still codes PARTITION_NONE; the split comparison below adds it too.
-      sink_t none = {0, 0};
-      S(&none, E.mc.partition[part_ctx_dec(x, y, lvl)], 0, 4);
       E.split[lvl][idx] = 0;
       set_lvl(x, y, n, lvl);
-      return jn + E.lambda * none.cost / 256.0f;
+      return jn;
     }
   }
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
@@ -5552,7 +5565,9 @@ struct adapt_snapshot {
 };
 static adapt_snapshot adapt_saved[5];
 static bool adapt_active;
-static bool adapt_level(int lvl) { return adapt_active && lvl >= 5 - E.settings->lladp; }
+static bool adapt_level(int lvl) {
+  return adapt_active && (lvl == 4 ? SB(lladp) != 0 : lvl >= 4 - SB(lladd));
+}
 static void adapt_save(int lvl) {
   adapt_snapshot *a = &adapt_saved[lvl];
   memcpy(&a->mc, &E.mc, sizeof E.mc); memcpy(&a->cc, &E.cc, sizeof E.cc);
@@ -5571,7 +5586,7 @@ static void adapt_restore(int lvl) {
   rdoq_tables_ready = 0; pal_map_rates_ready = 0;
 }
 static void adapt_begin(void) {
-  adapt_active = E.lossless && E.settings->lladp;
+  adapt_active = E.lossless && (E.frame_tunes->lladp || E.frame_tunes->lladd);
   if (adapt_active) adapt_save(4);
 }
 static void adapt_end(void) {
@@ -5662,12 +5677,29 @@ static double measured_work(tuning::WorkMix mix) {
 
 // ================================================================ frame driver
 
+// Deterministic per-frame draw for the lossless proposals: a hash of sampled source values, uniform across tiles.
+static uint32_t frame_draw(void) {
+  uint32_t h = 2166136261u;
+  for (int p = 0; p < (E.mono ? 1 : 3); p++)
+    for (int y = 3; y < FH; y += 16) for (int x = 5; x < FW; x += 16) {
+#ifdef TINY_WIDE_LOSSLESS
+      const uint32_t v = g_sample_depth == 10 ? wide_source[p][y][x] : E.src[p][y][x];
+#else
+      const uint32_t v = E.src[p][y][x];
+#endif
+      h = (h ^ v) * 16777619u;
+    }
+  const tuning::BlockKey key{h, h >> 16, 5};
+  return tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
+}
+
 // Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
 static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, uint8_t **out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
                          const uint8_t *rgba_alpha, int skip_luma_palette_residuals) {
   E.settings = &base_settings;
+  E.frame_tunes = E.settings;
   tiny_settings frame_settings;
   if (skip_luma_palette_residuals) {
     frame_settings = *E.settings;
@@ -5845,7 +5877,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   tiny_settings tuned_best;
   if (best_mix.tuned_share > 0) tuned_best = tuning::resolve_block_local_best(*E.settings);
   if (speed) {
-    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed));
+    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed, E.mono));
     if (best_mix.tuned_share > 0) choices.mix_local_best(tuned_best, best_mix.tuned_share);
     // Development-only measurements: isolate donor and recipient costs at
     // the original public speed. No noise remapping in kernel-only mode 5.
@@ -5862,6 +5894,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     }
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
+    // The lossless proposals are priced on the frame's own time. Alpha work charged to the colour
+    // budget would take that time from colour search instead, so such alpha frames keep the earlier search.
+    if (!(E.aux && frame_work))
+      E.frame_tunes = E.lossless && choices.count ? choices.select(frame_draw()) : E.settings;
   }
 #ifdef TINY_CPP_FEEDBACK
   const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;

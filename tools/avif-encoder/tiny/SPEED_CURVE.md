@@ -254,6 +254,33 @@ Colour and auxiliary alpha frames resolve separately. Frame-syntax changes
 still need to be applied at frame scope. For example, if any selected
 settings enable transform split, the frame permits signaling it.
 
+## Lossless proposals
+
+[speed_tunes.def](src/speed_tunes.def) adds lossless search beyond the
+Lossless group: palette colour choice, 8×8 to 16×16 intra blocks, chroma
+intra under luma palettes, decisions with adapted CDFs, adaptive palette map
+rates and wider chroma, palette and intra searches. Each proposal's work is
+its measured added time with every higher-return proposal active, as a
+fraction of the frame's s1 time in units of the lossless Ultra work. Its
+return is the measured size saving per unit of that work, scaled by the
+Lossless group's ratio of nominal to measured return on the same frames.
+Colour tiles and single-plane frames (alpha planes and grey tiles, priced
+on alpha planes) resolve separate allocations. Single planes do not bid for
+chroma search or for proposals that do not reduce their size. An alpha plane
+whose work is charged to the colour budget keeps the earlier search, since
+the proposals are priced on the plane's own time.
+
+All returns are below the Lossless group's, so up to s2 the encoder matches
+the earlier ladder exactly. Lossless time then follows the Ultra work curve
+until the proposals are fully active near s52; single planes stay below it.
+
+These proposals change the coding style of a frame: its mode and palette
+mix and its rate model. Mixing styles within one frame dilutes the adapted
+CDFs and makes the decisions a partition search compares inconsistent. A
+hash of the frame's samples therefore draws one setting for the whole frame,
+and a proposal's activation is the share of frames that use it. Blocks on
+the alpha budget floor keep the floor's search.
+
 ## Content controls
 
 `photo_palette_min_top4_share` (`p4`) can admit a palette trial inside a
