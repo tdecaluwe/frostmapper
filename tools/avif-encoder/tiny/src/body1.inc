@@ -122,6 +122,23 @@ extern "C" uint64_t *tiny_wk_profile(void) { return tiny_wk_prof; }
 extern "C" int tiny_wk_profile_count(void) { return WKP_N; }
 #endif
 extern "C" double tiny_tp_budget(double speed) { return tuning::three_price::budget(speed); }
+// Per-block state of the colour frame being coded: decide() reads it at every partition depth.
+struct ThreePriceBlocks {
+  bool active;
+  unsigned count;                                   // options
+  const tuning::three_price::Model *model;
+  const tuning::three_price::Features *features;
+  const tiny_settings *option;                      // resolved settings of each option
+  double price, rho;                                // shared mu (per modelled work unit) and rate correction
+  double proposal_work[tuning::three_price::proposal_count + 1], proposal_saving[tuning::three_price::proposal_count + 1];
+  float probe_share, angle_share;                   // extras at full strength
+};
+static ThreePriceBlocks tp_blocks;
+static tuning::three_price::Features tp_features;
+static double tp_last_features[tuning::three_price::feature_count];
+// The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
+extern "C" const double *tiny_tp_features(void) { return tp_last_features; }
+extern "C" int tiny_tp_feature_count(void) { return tuning::three_price::feature_count; }
 #endif
 // Bias measured in sixteenths of the AC quantizer; dev CLI can sweep it.
 static int alpha_bias16 = 2;

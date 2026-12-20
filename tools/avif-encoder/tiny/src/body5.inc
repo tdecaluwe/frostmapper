@@ -426,6 +426,51 @@ static float decide(int x, int y, int lvl) {
     return cost;
   }
 #endif
+#ifdef TINY_THREE_PRICE
+  // Three-price block decision, at every partition depth: the option with the least rho dR + mu dW for
+  // this block's own features, and every live proposal whose priced saving beats its priced work.
+  // 4x4 leaves keep their parent's choice. mu is dithered per block by half an octave either way, so
+  // the share of blocks taking each option moves continuously with mu (time sharing between options).
+  if (tp_blocks.active && lvl >= 1) {
+    namespace tp = tuning::three_price;
+    const tp::Model &m = *tp_blocks.model;
+    double f[tp::feature_count];
+    tp_features.block(x, y, 4 << lvl, f);
+    const double dither = double(search_draw(x, y, lvl)) / double(tuning::full_activation) - 0.5;
+    const double at = tp_blocks.price * tuning::exp2_delta(dither);
+    unsigned best = 0;
+    double best_cost = 0, best_r = 0, best_w = 0;
+    for (unsigned o = 1; o < tp_blocks.count; ++o) {
+      const double r = tp::dot(m.dr[o], f), w = tp::dot(m.dw[o], f);
+      const double cost = tp_blocks.rho * r + at * w;
+      if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
+    }
+    const auto *previous = E.settings;
+    const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
+    tiny_settings tuned;
+    E.settings = &tp_blocks.option[best];
+    if constexpr (tp::proposal_prices.live != 0) {
+      const double rate = tp::dot(m.r0, f) + best_r, work = tp::dot(m.w0, f) + best_w;
+      bool copied = false;
+      for (uint32_t live = tp::proposal_prices.live; live; live &= live - 1) {
+        const unsigned p = __builtin_ctz(live);
+        if (tp_blocks.rho * tp_blocks.proposal_saving[p] * rate > at * tp_blocks.proposal_work[p] * work) {
+          if (!copied) { tuned = *E.settings; copied = true; E.settings = &tuned; }
+          tuning::apply(tuned, tp::proposals[p].tune);
+        }
+      }
+    }
+    const double extras = tp::config(tp::calibration.option[best]).extras;
+    E.split_probe_share = float(tp_blocks.probe_share * extras);
+    E.chroma_angle_share = float(tp_blocks.angle_share * extras);
+    const float cost = decide_block(x, y, lvl);
+    E.settings = previous;
+    E.split_probe_share = previous_probe;
+    E.chroma_angle_share = previous_angle;
+    return cost;
+  }
+  if (tp_blocks.active) return decide_block(x, y, lvl);
+#endif
   if (E.speed_choices) {
     const auto *previous = E.settings;
 #ifdef TINY_CPP_FEEDBACK
@@ -1056,6 +1101,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   memset(tiny_st[alpha], 0, sizeof tiny_st[alpha]);
 #endif
   int nu = 0;
+#ifdef TINY_THREE_PRICE
+  int tp_tile_colours = 0;
+#endif
   if (!alpha && (E.settings->photo || E.settings->ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
     for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
@@ -1102,6 +1150,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       g_photo = nu > E.settings->photo || gphoto || aphoto;
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
     }
+#ifdef TINY_THREE_PRICE
+    tp_tile_colours = nu;
+#endif
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
   tuning::SearchSettings choices;
@@ -1312,17 +1363,17 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
 #ifdef TINY_THREE_PRICE
   namespace tp = tuning::three_price;
-  const tp::Path *tp_path = nullptr;
-  tiny_settings tp_vertex[2 * tp::max_vertices];
+  static tp::Model tp_model;
+  static tiny_settings tp_option[tp::max_options];
   tiny_settings tp_forced;
-  tuning::SearchSettings tp_choices;
-  const double tp_probe_share = E.split_probe_share, tp_angle_share = E.chroma_angle_share;
+  const float tp_probe_share = E.split_probe_share, tp_angle_share = E.chroma_angle_share;
   double tp_frame_budget = 0;
+  tp_blocks.active = false;
   if (three_price) {
-    const tp::Class cls = E.mono ? tp::Class::Mono : g_photo ? tp::Class::Photo
-                        : g_lowcol ? tp::Class::LowColour : tp::Class::Map;
-    tp_last_class = int(cls);
-    tp_path = &tp::merged.paths[unsigned(cls)][tp::quality_index(E.quality)];
+    tp_last_class = E.mono;
+    tp_features.compute(E.src, E.mono, tp_tile_colours);
+    tp_features.block(0, 0, 256, tp_last_features);
+    tp::interpolate(tp_model, E.quality, tp_blocks.proposal_work, tp_blocks.proposal_saving);
     const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
     const auto resolve = [&](tiny_settings &s, tp::Config c) {
       s = local_base;
@@ -1334,7 +1385,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tuning::set_luma_transform(s, c.luma);
         tuning::set_lossless(s, tuning::lossless_work.samples.segments);
       }
-      if (c.kind == 1) {   // the cheap floor: 8x8 minimum, short coefficient and angle search, coarse palettes
+      if (c.kind == 1) {   // the cheap preset: calibration reference only, never an option
         s.ml = 1; s.rqe = 2; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
       }
       if (c.extras && extra_coefficients > 0) {
@@ -1344,16 +1395,18 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       }
       s.tp_cheap = c.kind == 1;
     };
-    for (unsigned i = 0; i < tp_path->count; ++i) {
-      resolve(tp_vertex[i], tp::config(tp_path->vertex[i]));
-      for (uint32_t m = tp_path->mask[i]; m; m &= m - 1)   // proposals active at this vertex
-        tuning::apply(tp_vertex[i], tp::proposals[__builtin_ctz(m)].tune);
-    }
+    for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::calibration.option[i]));
     if (tp_force >= 0) {
       resolve(tp_forced, tp::config(unsigned(tp_force)));
       for (uint32_t m = tp_force_mask; m; m &= m - 1) tuning::apply(tp_forced, tp::proposals[__builtin_ctz(m)].tune);
     }
-    E.budget_floor = &tp_vertex[0];
+    tp_blocks.count = tp::calibration.option_count;
+    tp_blocks.model = &tp_model;
+    tp_blocks.features = &tp_features;
+    tp_blocks.option = tp_option;
+    tp_blocks.probe_share = tp_probe_share;
+    tp_blocks.angle_share = tp_angle_share;
+    E.budget_floor = &tp_option[0];
     E.cheap_budget_floor = nullptr;
     E.lossy_cutback = 0;
     E.palette_search_share = 0;
@@ -1540,7 +1593,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
 #endif
 #ifdef TINY_THREE_PRICE
-  tp::Controller tp_ctl(three_price ? *tp_path : tp::merged.paths[0][0], tp_frame_budget);
+  static tp::Controller tp_ctl;
+  if (three_price) tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
 #endif
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
 #ifdef TINY_CPP_FEEDBACK
@@ -1567,43 +1621,31 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
     double start_work = 0;
 #ifdef TINY_THREE_PRICE
-    tp::Position tp_pos{};
-    double tp_weight = 0;
+    double tp_sb_work = 0, tp_sb_rate = 0;
+    size_t tp_sb_bytes = 0;
     if (three_price) {
-      // Equal mu: one relative work for every remaining superblock, scaled by its predicted base work.
-      double remaining = 0;
-      for (unsigned j = index; j < superblocks; ++j) remaining += extra_work_shares[j] / superblocks;
-      tp_weight = extra_work_shares[index] / superblocks;
       start_work = measured_work(tuning::tile_work_mix);
-      tp_choices.count = 0;
-      double extras;
-      if (tp_force >= 0) {
-        tp_choices.values[0] = tp_forced;
-        extras = tp::config(unsigned(tp_force)).extras;
-        E.block_work_deadline = 1e300;
-      } else {
-        tp_pos = tp_ctl.place(start_work - frame_work_start, remaining);
-        tp_choices.values[0] = tp_vertex[tp_pos.lower];
-        const double a = double(tp_pos.share) / tuning::full_activation;
-        if (tp_pos.share) {
-          tp_choices.values[1] = tp_vertex[tp_pos.upper];
-          tp_choices.limits[0] = tp_pos.share;
-          tp_choices.count = 1;
-        }
-        extras = (1 - a) * tp::config(tp_path->vertex[tp_pos.lower]).extras +
-                 a * tp::config(tp_path->vertex[tp_pos.upper]).extras;
-        // No deadline and no fallback preset: an overrun only lowers the plan of the remaining superblocks.
-        E.block_work_deadline = 1e300;
-      }
-      E.split_probe_share = float(tp_probe_share * extras);
-      E.chroma_angle_share = float(tp_angle_share * extras);
-      E.settings = &tp_choices.values[0];
-      E.speed_choices = &tp_choices;
-      E.superblock_work_allowance = tp_frame_budget * tp_weight;
+      E.block_work_deadline = 1e300;   // no deadline and no fallback: an overrun only raises mu for what follows
+      E.speed_choices = nullptr;
+      E.superblock_work_allowance = 0;
       E.block_work_limited = false;
-      // At the top of the path, spend an undershoot on low-gradient parent trials.
-      E.spare_parent_trials = tp_force < 0 && tp_pos.saturated && tp_pos.lower == tp_path->count - 1u
-          ? parent_trial_limit : 0;
+      if (tp_force >= 0) {
+        const double extras = tp::config(unsigned(tp_force)).extras;
+        E.settings = &tp_forced;
+        E.split_probe_share = float(tp_probe_share * extras);
+        E.chroma_angle_share = float(tp_angle_share * extras);
+        E.spare_parent_trials = 0;
+      } else {
+        tp_ctl.plan(4 * index, start_work - frame_work_start);
+        tp_ctl.modelled(index, tp_sb_work, tp_sb_rate);
+        tp_blocks.active = true;
+        tp_blocks.price = tp_ctl.price;
+        tp_blocks.rho = tp_ctl.rho;
+        E.settings = &tp_option[0];
+        // With the whole remaining plan affordable at mu = 0, spend the undershoot on low-gradient parent trials.
+        E.spare_parent_trials = tp_ctl.saturated ? parent_trial_limit : 0;
+      }
+      tp_sb_bytes = rc.n;
     } else
 #endif
     if (use_feedback) {
@@ -1706,7 +1748,11 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       E.uv_acq = ac_q[clampi(qs + E.uv_ac_delta, 0, 255)];
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
+#ifdef TINY_THREE_PRICE
+    if (E.settings->rq > 0 || tp_blocks.active) eob_tab_init();
+#else
     if (E.settings->rq > 0) eob_tab_init();
+#endif
     else rdoq_tables_ready = 0;
     pal_map_rates_ready = 0;
     decide(sx, sy, 4);
@@ -1715,7 +1761,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_THREE_PRICE
     if (three_price) {
       if (tp_force < 0)
-        tp_ctl.observe(measured_work(tuning::tile_work_mix) - start_work, tp_ctl.modelled(tp_pos), tp_weight);
+        tp_ctl.observe(measured_work(tuning::tile_work_mix) - start_work, tp_sb_work,
+                       double(rc.n - tp_sb_bytes), tp_sb_rate);
+      tp_blocks.active = false;
     } else
 #endif
     if (use_feedback) {

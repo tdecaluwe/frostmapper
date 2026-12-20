@@ -1,23 +1,32 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Three-price speed control: the encoder minimises D + lambda R + mu W.
+// Three-price speed control: every block minimises D + lambda R + mu W.
 //   lambda (price of bits) comes from quality, as before.
-//   speedTune sets an absolute tile work budget B, in the tile_work_mix units of measured_work().
-//   mu (price of work) is internal: the controller walks the lower convex hull of measured
-//   (work, equivalent bytes) points of joint search configurations, so every operating point
-//   is RD-optimal for the work it spends (Everett), and work and bytes are monotone in B.
-// The hulls are measured offline (bench/three_price/calibrate.py) per content class and quality
-// and compiled in through three_price_tables.inc; nothing here is a hand-tuned gain.
+//   speedTune sets an absolute tile work budget B in work units: the fitted sum of the kernel counters
+//     (three_price_work.inc), so effort never depends on a clock, a machine or its load.
+//   mu (price of work) is internal and shared by every block of the tile, so every block makes the same
+//     marginal trade-off and the blocks' choices add up to the tile's optimal allocation (Everett).
+// Content enters through continuous, additive features of 8x8 units (summed-area tables give any block's
+// features in O(1)). Each search option's rate change and work change are linear in those features, with
+// coefficients fitted offline (bench/three_price/calibrate.py) per quality grid point and interpolated
+// linearly in quality. A block picks the option with the least  rho * dR(f) + mu * beta * dW(f);
+// rho and beta are the tile's measured rate and work over the model's prediction (closed loop), and mu is
+// re-solved after every superblock so the remaining blocks spend the remaining budget.
 #ifndef TINY_THREE_PRICE_HPP
 #define TINY_THREE_PRICE_HPP
 
 #include "speed_policy.hpp"
 
+// The decisions must be bit-identical in native and WebAssembly builds: no fused multiply-adds here.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+
 namespace tuning::three_price {
 
-// One joint search configuration. Coupled groups are enumerated jointly, so the hull
-// sees every interaction between them (a nested search multiplies work; it is not added).
+// One joint search configuration. Coupled groups are enumerated jointly, so the fit sees every
+// interaction between them (a nested search multiplies work; it is not added).
 struct Config {
-  uint8_t kind;          // 0: ladder levels, 1: cheap floor, 2: block-local best policy
+  uint8_t kind;          // 0: ladder levels, 1: cheap preset (calibration reference only), 2: block-local best
   uint8_t partition, chroma, luma;
   uint8_t extras;        // full coefficient search, lower-quality split probe and chroma angle trials
 };
@@ -35,35 +44,44 @@ constexpr Config config(unsigned index) {
 }
 static_assert(config(ladder_count - 1).partition == 3 && config(ladder_count - 1).extras == 1);
 
-enum class Class : uint8_t { Map, LowColour, Photo, Mono, Count };
-inline constexpr unsigned class_count = unsigned(Class::Count);
+// ---- Content features of an 8x8 unit (all additive, so a block's features are sums) ----
+//   area      pixels (64 per unit): the intercept per pixel
+//   grad_y    sum |dx| + |dy| of luma
+//   grad_c    the same for both chroma planes
+//   edges     luma steps >= 48 (line art, labels)
+//   flat      pixels equal to their left and upper neighbour in all planes (palette / flat areas)
+//   colours   distinct colours in the unit (up to 16) x 4
+//   context   area x log2(1 + distinct colours of the tile) / 4: the tile's palette size, continuous
+//   mono      area of a greyscale tile
+enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, feature_count };
+inline constexpr int unit = 8, units = 256 / unit;
+
 inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
 inline constexpr unsigned quality_count = sizeof(quality_grid) / sizeof(quality_grid[0]);
-inline constexpr unsigned max_vertices = 16;
+inline constexpr unsigned max_options = 16;
 
-// The measured core path: vertices in increasing work. work[i] and bytes[i] are the class's mean
-// tile work and total equivalent bytes at vertex i relative to vertex 0; base is vertex 0's mean
-// tile work in budget units.
-struct CorePath {
-  uint8_t count;
-  uint8_t vertex[max_vertices];
-  float work[max_vertices];
-  float bytes[max_vertices];
-  float base;
+// Per quality grid point: rate (equivalent bytes) and work of the reference option (option 0, the
+// cheapest search) and every option's change against it, each linear in the features.
+struct Model {
+  double r0[feature_count], w0[feature_count];
+  double dr[max_options][feature_count], dw[max_options][feature_count];
 };
 
 struct Calibration {
   double budget_min, budget_max;   // tile work at speedTune 1 and 0: fixed, so tools never move the speed curve
-  CorePath paths[class_count][quality_count];
+  unsigned option_count;
+  uint8_t option[max_options];     // joint configuration of each option; option[0] is the reference
+  Model model[quality_count];
 };
 
 #include "three_price_tables.inc"
 
 // ---- Developer proposals (three_price_proposals.def) ----
-// A proposal is a tune applied on top of whatever core configuration is active. Its price is an
-// Estimate: relative work added (0.2 = +20 % of the current search, because a nested search scales
-// with it) and the fraction of equivalent bytes saved. calibrate.py can replace the estimate per
-// class and quality with measurements (three_price_measured.def).
+// A proposal is a tune applied on top of whatever option a block runs. Its price is an Estimate:
+// relative work added (0.2 = +20 % of the block's search, because a nested search scales with it) and
+// the fraction of equivalent bytes saved. calibrate_proposals.py replaces the estimate per quality grid
+// point with measurements (three_price_measured.def). A block enables it when its saving, priced at rho,
+// beats its work priced at mu: one comparison per block, nothing else at runtime.
 struct Estimate {
   double work, saving;
 };
@@ -75,7 +93,6 @@ enum class ProposalId : uint8_t {
   Count
 };
 inline constexpr unsigned proposal_count = unsigned(ProposalId::Count);
-static_assert(proposal_count <= 24, "a path vertex records active proposals in a 24-bit mask");
 
 struct Proposal {
   tiny_tune tune;
@@ -89,104 +106,44 @@ inline constexpr Proposal proposals[proposal_count + 1] = {
 
 struct Measured {
   ProposalId id;
-  uint8_t cls, quality;
+  uint8_t quality;   // index into quality_grid
   Estimate value;
 };
 inline constexpr Measured measured[] = {
-#define TP_MEASURED(name, cls, quality, work, saving) {ProposalId::name, cls, quality, {work, saving}},
+#define TP_MEASURED(name, quality, work, saving) {ProposalId::name, quality, {work, saving}},
 #include "three_price_measured.def"
 #undef TP_MEASURED
-    {ProposalId::Count, 0, 0, {0, 0}}};
+    {ProposalId::Count, 0, {0, 0}}};
 
-constexpr Estimate price(unsigned p, unsigned cls, unsigned quality) {
+constexpr Estimate price(unsigned p, unsigned quality) {
   for (const auto &m : measured)
-    if (unsigned(m.id) == p && m.cls == cls && m.quality == quality) return m.value;
+    if (unsigned(m.id) == p && m.quality == quality) return m.value;
   return proposals[p].estimate;
 }
 
-// A merged path: core vertex plus the mask of active proposals.
-struct Path {
-  uint8_t count;
-  uint8_t vertex[2 * max_vertices];
-  uint32_t mask[2 * max_vertices];
-  float work[2 * max_vertices];
-  float base;
+// Compile time: the price of every proposal at every grid point, and the proposals that can ever pay
+// (positive saving for positive work at some quality). The rest are compiled out of the block loop.
+struct Prices {
+  Estimate at[quality_count][proposal_count + 1];
+  uint32_t live = 0;
 };
-
-// Merge the proposals into one core path, steepest marginal saving per unit of work first, then keep
-// the lower convex hull so every placement is a mixture of two optimal neighbours.
-constexpr Path merge(const CorePath &core, unsigned cls, unsigned quality) {
-  struct Point { uint8_t vertex; uint32_t mask; double work, bytes; };
-  Point seq[2 * max_vertices]{};
-  unsigned n = 0;
-  Point at{0, 0, 1.0, 1.0};
-  seq[n++] = at;
-  double work_factor = 1, byte_factor = 1;
-  while (n < 2 * max_vertices) {
-    double best = 0;
-    Point next{};
-    double next_wf = 0, next_bf = 0;
-    if (at.vertex + 1u < core.count) {
-      const double w = core.work[at.vertex + 1] * work_factor, b = core.bytes[at.vertex + 1] * byte_factor;
-      if (w > at.work && b < at.bytes) {
-        best = (at.bytes - b) / (w - at.work);
-        next = {uint8_t(at.vertex + 1), at.mask, w, b};
-        next_wf = work_factor; next_bf = byte_factor;
-      }
+constexpr Prices prices() {
+  Prices p{};
+  for (unsigned q = 0; q < quality_count; ++q)
+    for (unsigned i = 0; i < proposal_count; ++i) {
+      p.at[q][i] = price(i, q);
+      if (p.at[q][i].work > 0 && p.at[q][i].saving > 0 && p.at[q][i].saving < 1) p.live |= uint32_t(1) << i;
     }
-    for (unsigned p = 0; p < proposal_count; ++p) {
-      if (at.mask >> p & 1) continue;
-      const Estimate e = price(p, cls, quality);
-      if (!(e.work > 0 && e.saving > 0 && e.saving < 1)) continue;
-      const double w = at.work * (1 + e.work), b = at.bytes * (1 - e.saving);
-      const double slope = (at.bytes - b) / (w - at.work);
-      if (slope > best) {
-        best = slope;
-        next = {at.vertex, at.mask | uint32_t(1) << p, w, b};
-        next_wf = work_factor * (1 + e.work); next_bf = byte_factor * (1 - e.saving);
-      }
-    }
-    if (!(best > 0)) break;
-    at = next; work_factor = next_wf; byte_factor = next_bf;
-    // keep the sequence convex: a point above the chord of its neighbours is never optimal
-    while (n >= 2) {
-      const Point &a = seq[n - 2], &b = seq[n - 1];
-      if ((b.bytes - a.bytes) * (at.work - a.work) >= (at.bytes - a.bytes) * (b.work - a.work)) --n;
-      else break;
-    }
-    seq[n++] = at;
-  }
-  Path out{};
-  out.count = uint8_t(n);
-  out.base = core.base;
-  for (unsigned i = 0; i < n; ++i) {
-    out.vertex[i] = core.vertex[seq[i].vertex];
-    out.mask[i] = seq[i].mask;
-    out.work[i] = float(seq[i].work);
-  }
-  return out;
-}
-
-struct Paths {
-  Path paths[class_count][quality_count];
-};
-constexpr Paths merge_all() {
-  Paths p{};
-  for (unsigned c = 0; c < class_count; ++c)
-    for (unsigned q = 0; q < quality_count; ++q) p.paths[c][q] = merge(calibration.paths[c][q], c, q);
   return p;
 }
-inline constexpr Paths merged = merge_all();
+inline constexpr Prices proposal_prices = prices();
+static_assert(proposal_count <= 32);
 
 constexpr bool valid(const Calibration &c) {
   if (!(c.budget_min > 0 && c.budget_max > c.budget_min)) return false;
-  for (const auto &row : c.paths) for (const auto &p : row) {
-    if (p.count < 1 || p.count > max_vertices || !(p.base > 0) || p.work[0] != 1 || p.bytes[0] != 1) return false;
-    for (unsigned i = 0; i < p.count; ++i) {
-      if (p.vertex[i] >= config_count) return false;
-      if (i && !(p.work[i] > p.work[i - 1] && p.bytes[i] < p.bytes[i - 1])) return false;
-    }
-  }
+  if (c.option_count < 1 || c.option_count > max_options) return false;
+  for (unsigned i = 0; i < c.option_count; ++i)
+    if (c.option[i] >= config_count || config(c.option[i]).kind == 1) return false;   // no cheap preset option
   return true;
 }
 static_assert(valid(calibration), "three_price_tables.inc: run bench/three_price/calibrate.py");
@@ -206,58 +163,157 @@ constexpr double budget(double speed) {
   return calibration.budget_min * exp2_delta((1 - speed) * span);
 }
 
-constexpr unsigned quality_index(int quality) {
-  unsigned best = 0;
-  for (unsigned i = 1; i < quality_count; ++i) {
-    const int d = quality_grid[i] - quality, b = quality_grid[best] - quality;
-    if ((d < 0 ? -d : d) < (b < 0 ? -b : b)) best = i;
+// The model at any quality: linear interpolation between the neighbouring grid points (continuous).
+inline void interpolate(Model &out, int quality, double proposal_work[], double proposal_saving[]) {
+  unsigned i = 0;
+  while (i + 2 < quality_count && quality > quality_grid[i + 1]) ++i;
+  double t = double(quality - quality_grid[i]) / (quality_grid[i + 1] - quality_grid[i]);
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const double *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
+  double *o = &out.r0[0];
+  for (unsigned k = 0; k < sizeof(Model) / sizeof(double); ++k) o[k] = a[k] + t * (b[k] - a[k]);
+  for (unsigned p = 0; p < proposal_count; ++p) {
+    const Estimate x = proposal_prices.at[i][p], y = proposal_prices.at[i + 1][p];
+    proposal_work[p] = x.work + t * (y.work - x.work);
+    proposal_saving[p] = x.saving + t * (y.saving - x.saving);
   }
-  return best;
 }
 
-// Position on the path: lower vertex and the 24-bit share of blocks that use the upper one.
-struct Position {
-  unsigned lower, upper;
-  uint32_t share;
-  bool saturated;
+// Summed-area tables of the unit features: any aligned block's feature vector in four reads.
+struct Features {
+  int32_t sat[feature_count][units + 1][units + 1];
+
+  template<int H, int W>
+  void compute(const uint8_t (&src)[3][H][W], bool grey, int tile_colours) {
+    static_assert(H == 256 && W == 256);
+    int lg = 0;
+    while ((2 << lg) <= 1 + tile_colours && lg < 30) ++lg;   // floor(log2(1 + colours)), continuous enough below
+    const double frac = double(1 + tile_colours) / double(1 << lg) - 1;   // linear between powers of two
+    const int32_t context_per_unit = int32_t((lg + frac) * 16);         // area 64 x log2 / 4
+    for (unsigned f = 0; f < feature_count; ++f)
+      for (int i = 0; i <= units; ++i) sat[f][0][i] = sat[f][i][0] = 0;
+    for (int uy = 0; uy < units; ++uy) for (int ux = 0; ux < units; ++ux) {
+      int32_t v[feature_count] = {};
+      v[area] = unit * unit;
+      uint32_t seen[16];
+      int k = 0;
+      for (int y = uy * unit; y < uy * unit + unit; ++y) for (int x = ux * unit; x < ux * unit + unit; ++x) {
+        const int yy = src[0][y][x];
+        const int dx = x + 1 < W ? src[0][y][x + 1] - yy : 0, dy = y + 1 < H ? src[0][y + 1][x] - yy : 0;
+        const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+        v[grad_y] += ax + ay;
+        v[edges] += (ax >= 48) + (ay >= 48);
+        for (int p = 1; p < 3; ++p) {
+          const int c = src[p][y][x];
+          const int cx = x + 1 < W ? src[p][y][x + 1] - c : 0, cy = y + 1 < H ? src[p][y + 1][x] - c : 0;
+          v[grad_c] += (cx < 0 ? -cx : cx) + (cy < 0 ? -cy : cy);
+        }
+        if (x && y && src[0][y][x - 1] == yy && src[0][y - 1][x] == yy && src[1][y][x - 1] == src[1][y][x] &&
+            src[1][y - 1][x] == src[1][y][x] && src[2][y][x - 1] == src[2][y][x] && src[2][y - 1][x] == src[2][y][x])
+          ++v[flat];
+        if (k < 16) {
+          const uint32_t c = uint32_t(yy) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
+          int i = 0;
+          while (i < k && seen[i] != c) ++i;
+          if (i == k) seen[k++] = c;
+        }
+      }
+      v[colours] = 4 * k;
+      v[context] = context_per_unit;
+      v[mono] = grey ? unit * unit : 0;
+      for (unsigned f = 0; f < feature_count; ++f)
+        sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
+    }
+  }
+
+  // Features of the block at pixel (x, y) of side n. A block smaller than a unit takes its share.
+  void block(int x, int y, int n, double out[feature_count]) const {
+    const int s = n < unit ? 1 : n / unit, ux = x / unit, uy = y / unit;
+    const double share = n < unit ? double(n * n) / (unit * unit) : 1;
+    for (unsigned f = 0; f < feature_count; ++f)
+      out[f] = share * double(sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux]);
+  }
 };
 
-// Work-domain form of the mu update. The path is a convex piecewise-linear (work, cost) curve,
-// so choosing mu is choosing the relative work f on it. The tile's own scale beta (its work at
-// vertex 0) is estimated by the ratio of measured to modelled work so far; this is the deadbeat
-// update of log mu with the elasticity read off the hull, so no gain needs tuning.
+inline double dot(const double *c, const double *f) {
+  double s = 0;
+  for (unsigned k = 0; k < feature_count; ++k) s += c[k] * f[k];
+  return s;
+}
+
+// The tile controller. Planning cells are 32x32 blocks. price is mu * beta: bytes per unit of modelled work.
+// It is set so that the modelled work of the remaining cells, scaled by beta, equals the remaining budget.
+// beta and rho are the ratios of measured to modelled work and bytes of the superblocks done so far, each
+// with a prior worth one superblock, so a tile whose content the features misjudge corrects its prices
+// before the next superblock. The cells' option dot products are computed once per tile.
 class Controller {
-  const Path &path;
-  double budget, beta, spent_model = 0, spent = 0;
-
 public:
-  constexpr Controller(const Path &p, double frame_budget) : path(p), budget(frame_budget), beta(p.base / 16) {}
+  static constexpr int cell = 32, cells = 256 / cell, cell_count = cells * cells;
+  unsigned count;
+  double budget, price, beta, rho;
+  double spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;
+  double w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];
+  bool saturated = false;
 
-  // remaining_weight: predicted share of the frame's base work still to come (this superblock
-  // included). One relative work f for all remaining superblocks is the equal-mu condition:
-  // every superblock then sits at the same slope of the same hull.
-  constexpr Position place(double used, double remaining_weight) const {
-    const double left = budget - used;
-    const double target = left > 0 ? left / (remaining_weight * 16 * beta) : 0;
-    if (target <= path.work[0]) return {0, 0, 0, target < path.work[0]};
-    const unsigned last = path.count - 1;
-    if (target >= path.work[last]) return {last, last, 0, true};
-    unsigned i = 0;
-    while (path.work[i + 1] < target) ++i;
-    const double alpha = (target - path.work[i]) / (path.work[i + 1] - path.work[i]);
-    return {i, i + 1, uint32_t(alpha * full_activation + 0.5), false};
+  void start(const Model &m, unsigned option_count, const Features &features, double frame_budget) {
+    count = option_count; budget = frame_budget; price = 0; beta = rho = 1;
+    spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
+    for (int c = 0; c < cell_count; ++c) {   // cells in superblock order: superblock c / 4, quadrant c % 4
+      double f[feature_count];
+      const int sb = c / 4, j = c % 4;
+      features.block((sb % 4) * 64 + (j % 2) * cell, (sb / 4) * 64 + (j / 2) * cell, cell, f);
+      w0[c] = dot(m.w0, f); r0[c] = dot(m.r0, f);
+      prior_work += w0[c]; prior_bytes += r0[c];
+      for (unsigned o = 0; o < count; ++o) { dr[c][o] = o ? dot(m.dr[o], f) : 0; dw[c][o] = o ? dot(m.dw[o], f) : 0; }
+    }
+    prior_work /= 16; prior_bytes /= 16;   // one superblock
   }
 
-  // Expected relative work of a placed superblock, for the ratio estimate.
-  constexpr double modelled(Position p) const {
-    const double a = double(p.share) / full_activation;
-    return path.work[p.lower] + a * (path.work[p.upper] - path.work[p.lower]);
+  unsigned option(unsigned c, double at) const {
+    unsigned best = 0;
+    double best_cost = 0;
+    for (unsigned o = 1; o < count; ++o) {
+      const double cost = rho * dr[c][o] + at * dw[c][o];
+      if (cost < best_cost) { best_cost = cost; best = o; }
+    }
+    return best;
   }
 
-  constexpr void observe(double work, double relative, double weight) {
-    spent += work;
-    spent_model += relative * weight * 16;
-    if (spent_model > 0) beta = spent / spent_model;
+  // Modelled work (uncorrected) of cells [first, end) at a price.
+  double work_at(unsigned first, double at) const {
+    double w = 0;
+    for (unsigned c = first; c < cell_count; ++c) w += w0[c] + dw[c][option(c, at)];
+    return w;
+  }
+
+  // Re-solve the price for the cells from `first` (4 x the next superblock) on, given the work already used: bisection on log price.
+  void plan(unsigned first, double used) {
+    const double target = (budget - used) / beta;
+    saturated = false;
+    if (work_at(first, 0) <= target) { price = 0; saturated = true; return; }
+    double lo = 1e-12, hi = 1e6;
+    if (work_at(first, hi) > target) { price = hi; return; }
+    for (int i = 0; i < 36; ++i) {
+      const double mid = __builtin_sqrt(lo * hi);
+      (work_at(first, mid) > target ? lo : hi) = mid;
+    }
+    price = hi;
+  }
+
+  // Modelled work and bytes of superblock sb (its four cells) at the current price.
+  void modelled(unsigned sb, double &work, double &rate) const {
+    work = rate = 0;
+    for (unsigned c = 4 * sb; c < 4 * sb + 4; ++c) {
+      const unsigned o = option(c, price);
+      work += w0[c] + dw[c][o];
+      rate += r0[c] + dr[c][o];
+    }
+  }
+
+  void observe(double work, double work_model, double rate, double rate_model) {
+    spent += work; spent_model += work_model; bytes += rate; bytes_model += rate_model;
+    beta = (spent + prior_work) / (spent_model + prior_work);
+    rho = (bytes + prior_bytes) / (bytes_model + prior_bytes);
   }
 };
 

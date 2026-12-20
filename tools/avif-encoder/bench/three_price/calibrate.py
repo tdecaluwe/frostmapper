@@ -1,139 +1,153 @@
-"""Fit the three-price hull paths and write tiny/src/three_price_tables.inc.
-usage: calibrate.py SCORED_CALIBRATION.jsonl [OUT.inc]
+"""Fit the three-price block model and write tiny/src/three_price_tables.inc.
+usage: calibrate.py SCORED_CALIBRATION.jsonl FEATURES.jsonl [OUT.inc]
 
-Input: bench_driver calibration lines (TP_CONFIGS) scored by score.py: id, q, c (joint configuration), bytes,
-work (measured tile work in budget units), cls (content class the encoder chose), psnr.
+Inputs
+  calibration rows (bench_driver TP_CONFIGS from a -DTINY_WK_PROFILE build, scored by score.py):
+    id, q, c (joint configuration forced on every block), bytes, psnr, wk (kernel counters)
+  feature rows (bench_driver TP_FEATURES): id, f (the tile's sums of the encoder's unit features)
 
-Cost of a configuration on one tile = equivalent bytes at the PSNR of the reference configuration:
-    R_eq = R * exp(-k (PSNR - PSNR_ref)),  k = d ln R / d PSNR
-with k the class median of the local slope of configuration 0 between neighbouring quality-grid points.
-This is the per-encode form of BD-rate. Per (class, quality) the configurations are aggregated over the
-training tiles (sum of work, sum of equivalent bytes: the same quantities a download of those tiles costs)
-and the lower convex hull of (work, bytes) from the cheapest point to the smallest is the path.
-Work is the fitted counter sum (fit_work.py), so the calibration must come from a build with the current
-three_price_work.inc. Only real search configurations are candidates: the whole-tile cheap preset (kind 1,
-index 128) is not a path vertex, so no speed setting falls back to it; the path's floor is the cheapest
-search configuration and the controller adapts between vertices. Dithering
-between two adjacent vertices interpolates both sums linearly, so every point of the hull is reachable.
+Rate of a configuration on a tile is in equivalent bytes at the reference configuration's PSNR,
+    R_eq = R * exp(-k (PSNR - PSNR_ref)),  k = d ln R / d PSNR   (per-encode BD-rate)
+with k the median local slope of the reference between neighbouring quality-grid points. Work is the
+fitted counter sum (three_price_work.inc), exactly what the encoder counts.
+
+Model. The encoder prices every block with features f (sums over its 8x8 units) by
+    R_o(f) = r0.f + dr_o.f,   W_o(f) = w0.f + dw_o.f
+Linear in additive features, so a tile's total is the same linear function of the tile's feature sums:
+the forced whole-tile encodes identify the block coefficients directly. Each coefficient vector is a
+ridge fit on standardised features with rows weighted by the inverse reference size (relative error).
+At tile level the area feature is constant, so it carries the intercept.
+
+Options. Up to 16 joint configurations: the reference (configuration 0, the cheapest search) plus those
+that most often lie on a tile's own lower convex hull of (work, R_eq), over all tiles and qualities.
+The whole-tile cheap preset (128) is never an option.
+
+Validation (printed): fit on half the tiles, then on the other half choose one option per tile by the
+model at a sweep of prices and compare the realised R_eq + price * W with the per-tile oracle.
 """
-import sys, json, math, os, collections, statistics
+import sys, json, math, os, re, zlib, collections, statistics
+import numpy as np
 
 QUALITIES = [35, 45, 55, 65, 75, 85, 95]
-CLASSES = ['Map', 'LowColour', 'Photo', 'Mono']
-MAX_VERTICES = 16
-REF = 0   # configuration 0: every ladder at its cheapest level, no extras
+REF, CHEAP_PRESET, MAX_OPTIONS = 0, 128, 16
+FEATURES = ['area', 'grad_y', 'grad_c', 'edges', 'flat', 'colours', 'context', 'mono']
+RIDGE = 1e-3
 
-CHEAP_PRESET = 128
-rows = [r for r in map(json.loads, open(sys.argv[1])) if not r.get('mask') and r['c'] != CHEAP_PRESET]
-src = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tiny', 'src')
-out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(src, 'three_price_tables.inc')
-# Rows from a -DTINY_WK_PROFILE build carry the raw counters: price them with the current weights, so the
-# hull and budgets are in exactly the units the encoder will count, whatever weights the calibration ran with.
-import re
-weights = [float(v) for v in re.findall(r'WKW\(\w+, ([-+0-9.e]+)\)', open(os.path.join(src, 'three_price_work.inc')).read())]
-for r in rows:
-  if 'wk' in r:
-    assert len(weights) == len(r['wk']), 'three_price_work.inc does not match the profiled counters'
-    r['work'] = sum(w * x for w, x in zip(weights, r['wk']))
-by = collections.defaultdict(dict)          # (id, q) -> c -> row
-cls_of = {}
-for r in rows:
-  by[(r['id'], r['q'])][r['c']] = r
-  cls_of[(r['id'], r['q'])] = r['cls']
-configs = sorted({r['c'] for r in rows})
+here = os.path.dirname(os.path.abspath(__file__))
+src = os.path.join(here, '..', '..', 'tiny', 'src')
+cal_path, feat_path = sys.argv[1], sys.argv[2]
+out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(src, 'three_price_tables.inc')
+weights = np.array([float(v) for v in re.findall(r'WKW\(\w+, ([-+0-9.e]+)\)', open(os.path.join(src, 'three_price_work.inc')).read())])
 
-# Local slope k per tile and quality from configuration 0 at the neighbouring grid qualities.
+feat = {r['id']: np.array(r['f'], float) for r in map(json.loads, open(feat_path))}
+by = collections.defaultdict(dict)   # (id, q) -> c -> (R, psnr, W)
+for r in map(json.loads, open(cal_path)):
+  if r.get('mask') or r['c'] == CHEAP_PRESET or r['id'] not in feat: continue
+  assert len(r['wk']) == len(weights), 'three_price_work.inc does not match the profiled counters'
+  by[(r['id'], r['q'])][r['c']] = (r['bytes'], r['psnr'], float(np.dot(weights, r['wk'])))
+configs = sorted({c for cs in by.values() for c in cs})
+complete = {k: cs for k, cs in by.items() if len(cs) == len(configs)}
+print(f'{len(complete)} complete (tile, quality) cells, {len(configs)} configurations')
+
 def slope(tid, qi):
   lo, hi = QUALITIES[max(qi - 1, 0)], QUALITIES[min(qi + 1, len(QUALITIES) - 1)]
-  a, b = by.get((tid, lo), {}).get(REF), by.get((tid, hi), {}).get(REF)
-  if not a or not b or abs(b['psnr'] - a['psnr']) < 0.05: return None
-  return (math.log(b['bytes']) - math.log(a['bytes'])) / (b['psnr'] - a['psnr'])
-k_cls = collections.defaultdict(list)
-for (tid, q), cs in by.items():
-  k = slope(tid, QUALITIES.index(q))
-  if k is not None and k > 0: k_cls[(cls_of[(tid, q)], q)].append(k)
-k_all = collections.defaultdict(list)
-for (c, q), ks in k_cls.items(): k_all[q] += ks
+  a, b = complete.get((tid, lo), {}).get(REF), complete.get((tid, hi), {}).get(REF)
+  if not a or not b or abs(b[1] - a[1]) < 0.05: return None
+  return (math.log(b[0]) - math.log(a[0])) / (b[1] - a[1])
 
-def hull(points):
-  """points: {config: (work, bytes)} -> lower convex hull from the least work to the least bytes."""
-  pts = sorted(points.items(), key=lambda kv: (kv[1][0], kv[1][1]))
-  # Pareto front: strictly decreasing bytes with increasing work
+data = {}   # q -> tiles, F[t], R[t, c], W[t, c]
+for qi, q in enumerate(QUALITIES):
+  tiles = sorted(t for (t, qq) in complete if qq == q)
+  ks = [k for k in (slope(t, qi) for t in tiles) if k is not None and k > 0]
+  k = statistics.median(ks)
+  R = np.zeros((len(tiles), len(configs))); W = np.zeros_like(R)
+  for i, t in enumerate(tiles):
+    cs = complete[(t, q)]
+    ref = cs[REF][1]
+    for j, c in enumerate(configs):
+      b, p, w = cs[c]
+      R[i, j] = b * math.exp(-k * (p - ref)); W[i, j] = w
+  data[q] = (tiles, np.array([feat[t] for t in tiles]), R, W, k)
+
+def lower_hull(points):
+  pts = sorted(points, key=lambda p: (p[1], p[2]))
   front = []
-  for c, (w, b) in pts:
-    if not front or b < front[-1][1][1]: front.append((c, (w, b)))
+  for p in pts:
+    if not front or p[2] < front[-1][2]: front.append(p)
   h = []
   for p in front:
-    while len(h) >= 2:
-      (_, (w1, b1)), (_, (w2, b2)) = h[-2], h[-1]
-      w3, b3 = p[1]
-      # drop the middle point if it lies on or above the chord
-      if (b2 - b1) * (w3 - w1) >= (b3 - b1) * (w2 - w1): h.pop()
-      else: break
+    while len(h) >= 2 and (h[-1][2] - h[-2][2]) * (p[1] - h[-2][1]) >= (p[2] - h[-2][2]) * (h[-1][1] - h[-2][1]): h.pop()
     h.append(p)
-  return h
+  return [c for c, _, _ in h]
 
-def thin(h):
-  """Keep at most MAX_VERTICES, dropping the vertex whose removal costs least area."""
-  h = list(h)
-  while len(h) > MAX_VERTICES:
-    best, bi = None, None
-    for i in range(1, len(h) - 1):
-      (_, (w1, b1)), (_, (w2, b2)), (_, (w3, b3)) = h[i - 1], h[i], h[i + 1]
-      area = abs((w2 - w1) * (b3 - b1) - (w3 - w1) * (b2 - b1))
-      if best is None or area < best: best, bi = area, i
-    h.pop(bi)
-  return h
+freq = collections.Counter()
+for q, (tiles, F, R, W, k) in data.items():
+  for i in range(len(tiles)):
+    for c in lower_hull([(c, W[i, j], R[i, j]) for j, c in enumerate(configs)]): freq[c] += 1
+options = [REF] + [c for c, _ in freq.most_common() if c != REF][:MAX_OPTIONS - 1]
+col = [configs.index(c) for c in options]
+print('options (configuration: hull frequency):', ', '.join(f'{c}:{freq[c]}' for c in options))
 
-paths, report = {}, []
-top_work, floor_work = [], []
-for ci, cname in enumerate(CLASSES):
-  for q in QUALITIES:
-    tiles = [tid for (tid, qq), cs in by.items() if qq == q and cls_of[(tid, qq)] == ci and len(cs) == len(configs)]
-    pooled = len(tiles) < 3
-    if pooled:   # too few training tiles of this class: use every class at this quality
-      tiles = [tid for (tid, qq), cs in by.items() if qq == q and len(cs) == len(configs)]
-    ks = k_cls.get((ci, q)) if not pooled and len(k_cls.get((ci, q), [])) >= 3 else k_all[q]
-    k = statistics.median(ks)
-    agg = {c: [0.0, 0.0] for c in configs}
-    for tid in tiles:
-      cs = by[(tid, q)]
-      ref = cs[REF]['psnr']
-      for c in configs:
-        r = cs[c]
-        agg[c][0] += r['work']
-        agg[c][1] += r['bytes'] * math.exp(-k * (r['psnr'] - ref))
-    h = thin(hull({c: tuple(v) for c, v in agg.items()}))
-    v0 = h[0][0]
-    base = statistics.mean(by[(tid, q)][v0]['work'] for tid in tiles)
-    w0 = h[0][1][0]
-    b0 = h[0][1][1]
-    paths[(ci, q)] = dict(vertex=[c for c, _ in h], work=[w / w0 for _, (w, _) in h], bytes=[b / b0 for _, (_, b) in h], base=base)
-    ref_bytes = agg[REF][1]
-    report.append(f"{cname:9s} q{q} tiles={len(tiles):3d}{' pooled' if pooled else ''} k={k:.3f} vertices={len(h):2d} "
-                  f"work x{h[-1][1][0] / w0:4.2f} bytes {100 * (h[0][1][1] / ref_bytes - 1):+5.1f}% .. {100 * (h[-1][1][1] / ref_bytes - 1):+5.1f}% path={[c for c, _ in h]}")
-    if not pooled:
-      for tid in tiles:
-        floor_work.append(by[(tid, q)][v0]['work'])
-        top_work.append(by[(tid, q)][h[-1][0]]['work'])
+def ridge(F, y, wts):
+  """Weighted ridge on standardised non-area features; the area column (constant per tile) is the intercept."""
+  w2 = wts ** 2
+  X = F[:, 1:]
+  mu = np.average(X, axis=0, weights=w2)
+  sd = np.sqrt(np.average((X - mu) ** 2, axis=0, weights=w2)); sd[sd == 0] = 1
+  Z = (X - mu) / sd
+  ym = np.average(y, weights=w2)
+  A = (Z * w2[:, None]).T @ Z + RIDGE * w2.sum() * np.eye(Z.shape[1])
+  b = np.linalg.solve(A, (Z * w2[:, None]).T @ (y - ym)) / sd
+  return np.concatenate([[(ym - mu @ b) / F[:, 0].mean()], b])
 
-floor_work.sort(); top_work.sort()
-budget_min = floor_work[len(floor_work) // 2]          # s = 1: the median tile runs at its class floor
-budget_max = top_work[int(0.9 * (len(top_work) - 1))]  # s = 0: 90 % of tiles can afford their full path
-lines = ['// Generated by bench/three_price/calibrate.py from ' + os.path.basename(sys.argv[1]) + ': do not edit.',
-         '// Per content class and quality grid point: hull vertices (joint configuration indices), their mean',
-         '// work relative to the first vertex, and the first vertex\'s mean tile work in budget units.',
-         f'inline constexpr Calibration calibration{{{budget_min:.1f}, {budget_max:.1f}, {{']
-rows_out = []
-for ci in range(len(CLASSES)):
-  cells = []
-  for q in QUALITIES:
-    p = paths[(ci, q)]
-    cells.append('{%d, {%s}, {%s}, {%s}, %.1ff}' % (len(p['vertex']), ', '.join(map(str, p['vertex'])),
-                 ', '.join('%.4ff' % w for w in p['work']), ', '.join('%.5ff' % b for b in p['bytes']), p['base']))
-  rows_out.append('  {  // ' + CLASSES[ci] + '\n    ' + ',\n    '.join(cells) + '}')
-lines.append(',\n'.join(rows_out))
+def fit(F, R, W):
+  r_ref, w_ref = R[:, col[0]], W[:, col[0]]
+  m = {'r0': ridge(F, r_ref, 1 / r_ref), 'w0': ridge(F, w_ref, 1 / w_ref), 'dr': [], 'dw': []}
+  for o, j in enumerate(col):
+    if o == 0: m['dr'].append(np.zeros(len(FEATURES))); m['dw'].append(np.zeros(len(FEATURES))); continue
+    m['dr'].append(ridge(F, R[:, j] - r_ref, 1 / r_ref))
+    m['dw'].append(ridge(F, W[:, j] - w_ref, 1 / w_ref))
+  return m
+
+def choose(m, f, price):
+  return int(np.argmin([np.dot(m['dr'][o], f) + price * np.dot(m['dw'][o], f) for o in range(len(col))]))
+
+# ---- validation: held-out decision regret ----
+print('held-out regret % (model / best fixed option) of realised R_eq + price W over the per-tile oracle,'
+      ' at prices from fast to slow')
+for q, (tiles, F, R, W, k) in data.items():
+  half = np.array([zlib.crc32(t.encode()) & 1 for t in tiles])
+  m = fit(F[half == 0], R[half == 0], W[half == 0])
+  test = np.nonzero(half == 1)[0]
+  scale = np.median(R[:, col[0]] / W[:, col[0]])
+  row = []
+  for price in scale * np.array([3, 1, 0.3, 0.1, 0.03]):
+    cost = lambda i, j: R[i, j] + price * W[i, j]
+    model = sum(cost(i, col[choose(m, F[i], price)]) for i in test)
+    oracle = sum(min(cost(i, j) for j in col) for i in test)
+    fixed = min(sum(cost(i, j) for i in test) for j in col)
+    row.append(f'{100 * (model / oracle - 1):5.2f}/{100 * (fixed / oracle - 1):5.2f}')
+  r_err = np.median(abs(F[test] @ m['r0'] / R[test, col[0]] - 1))
+  print(f'  q{q} (k={k:.3f}, ref rate median err {100 * r_err:.1f}%): ' + '  '.join(row))
+
+# ---- final fit on every tile, budgets ----
+models = {q: fit(F, R, W) for q, (tiles, F, R, W, k) in data.items()}
+floor = sorted(W[i, col[0]] for (tiles, F, R, W, k) in data.values() for i in range(len(tiles)))
+top = sorted(W[i, col[int(np.argmin(R[i, col]))]] for (tiles, F, R, W, k) in data.values() for i in range(len(tiles)))
+budget_min = floor[len(floor) // 2]             # s = 1: the median tile runs its reference search
+budget_max = top[int(0.9 * (len(top) - 1))]     # s = 0: 90 % of tiles can afford their least-bytes option
+
+fmt = lambda v: '{' + ', '.join(f'{x:.6g}' for x in v) + '}'
+lines = ['// Generated by bench/three_price/calibrate.py from ' + os.path.basename(cal_path) + ': do not edit.',
+         '// Options (joint configurations) and, per quality grid point, the rate and work of the reference option',
+         '// and every option\'s change, linear in the block features (see Feature in three_price.hpp).',
+         f'inline constexpr Calibration calibration{{{budget_min:.1f}, {budget_max:.1f}, {len(options)}, {fmt(options)}, {{']
+cells = []
+for q in QUALITIES:
+  m = models[q]
+  dr = ', '.join(fmt(v) for v in m['dr']); dw = ', '.join(fmt(v) for v in m['dw'])
+  cells.append(f'  {{  // q{q}\n    {fmt(m["r0"])},\n    {fmt(m["w0"])},\n    {{{dr}}},\n    {{{dw}}}}}')
+lines.append(',\n'.join(cells))
 lines.append('}};')
 open(out, 'w').write('\n'.join(lines) + '\n')
-print('\n'.join(report))
-print(f'budget_min {budget_min:.0f}  budget_max {budget_max:.0f}  ratio {budget_max / budget_min:.2f}')
+print(f'budget_min {budget_min:.0f}  budget_max {budget_max:.0f}  ratio {budget_max / budget_min:.2f}  -> {out}')

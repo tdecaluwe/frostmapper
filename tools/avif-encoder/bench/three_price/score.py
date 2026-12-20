@@ -20,5 +20,5 @@ def score(line):
   return json.dumps(r)
 if __name__ == '__main__':
   lines = [l for l in open(sys.argv[1]) if l.startswith('{')]
-  with Pool(4) as p:
+  with Pool(int(__import__("os").environ.get("SCORE_PROCS", "4"))) as p:
     for s in p.imap(score, lines, chunksize=16): print(s)

@@ -15,6 +15,8 @@ extern "C" void tiny_tp_force(int config);
 extern "C" void tiny_tp_force_mask(uint32_t mask);
 extern "C" double tiny_tp_last_work(void);
 extern "C" int tiny_tp_last_class(void);
+extern "C" const double *tiny_tp_features(void);
+extern "C" int tiny_tp_feature_count(void);
 #ifdef TINY_WK_PROFILE
 extern "C" uint64_t *tiny_wk_profile(void);
 extern "C" int tiny_wk_profile_count(void);
@@ -63,6 +65,19 @@ int main(int argc, char **argv) {
   // TP_LIST="c:mask,c:mask,..." instead encodes exactly those (configuration, proposal mask) pairs.
   std::vector<std::pair<int, unsigned>> pairs;
   if (getenv("TP_CONFIGS")) for (int c = 0; c < atoi(getenv("TP_CONFIGS")); ++c) pairs.push_back({c, 0});
+  // TP_FEATURES=1: one forced reference encode per tile at the first quality, printing the tile's feature sums.
+  if (getenv("TP_FEATURES")) {
+    for (const auto &t : tiles) {
+      uint8_t *o = nullptr;
+      tiny_tp_force(0);
+      tavif_encode_tuned(t.rgba.data(), 256, 256, int(qualities[0]), alpha_q ? alpha_q : int(qualities[0]), &o, speeds[0]);
+      printf("{\"id\":\"%s\",\"f\":[", t.id.c_str());
+      for (int i = 0; i < tiny_tp_feature_count(); ++i) printf("%s%.1f", i ? "," : "", tiny_tp_features()[i]);
+      printf("]}\n");
+    }
+    tiny_tp_force(-1);
+    return 0;
+  }
   if (getenv("TP_LIST")) for (const char *p = getenv("TP_LIST"); *p;) {
     char *end; const int c = strtol(p, &end, 10); unsigned m = 0;
     if (*end == ':') m = strtoul(end + 1, &end, 10);

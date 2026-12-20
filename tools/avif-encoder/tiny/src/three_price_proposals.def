@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Three-price search proposals. One line adds a search extension to every speed curve:
 //   TP_PROPOSAL(Name, relative work, byte saving, tune expression)
-// The tune is applied on top of the active core configuration. The estimate prices it: relative
-// work is the fraction of the current search it adds (nested searches scale with it), byte saving
-// the fraction of equivalent bytes (bytes at equal PSNR) it removes. The compiler merges every
-// proposal into every class/quality hull by marginal saving per unit of work, so it is used exactly
-// where its price beats the alternatives. The budget per speed is fixed: a proposal never makes a
-// speed setting slower, it only competes for the same work.
-// bench/three_price/calibrate.py --proposals measures each one and writes three_price_measured.def.
+// The tune is applied on top of whatever option a block runs. The estimate prices it: relative
+// work is the fraction of the block's search it adds (nested searches scale with it), byte saving
+// the fraction of equivalent bytes (bytes at equal PSNR) it removes. Every block enables it when its
+// saving, priced at the tile's rate correction, beats its work priced at the shared mu, so it runs
+// exactly where it pays. Proposals that can never pay are compiled out. The budget per speed is
+// fixed: a proposal never makes a speed setting slower, it only competes for the same work.
+// bench/three_price/calibrate_proposals.py measures each one and writes three_price_measured.def.
 TP_PROPOSAL(ExtraLumaMode, 0.15, 0.004,
     Bind{luma_mode_candidates, scale(1)})
 TP_PROPOSAL(ExtraTransformSplit, 0.10, 0.002,
