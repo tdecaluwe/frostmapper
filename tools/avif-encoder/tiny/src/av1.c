@@ -439,6 +439,7 @@ struct ThreePriceBlocks {
   bool writing;
 };
 static ThreePriceBlocks tp_blocks;
+static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
 static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
   if (!tp_blocks.marginal[lvl][idx]) return;
@@ -4732,19 +4733,24 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   S(&k, E.mc.partition[pc], 0, nsym);
   jn += E.lambda * k.cost / 256.0f;
 #ifdef TINY_THREE_PRICE
+  int64_t tp_split_model_saving = 0, tp_split_model_work = 0;
+  bool tp_split_tally = false;
   // Measured split tiers (three_price.hpp): stop when rho x saving < mu x work; search the children with
   // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
   if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
     namespace tp = tuning::three_price;
     const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
-#ifdef TP_SPLIT_CONSTANT
-    const int64_t share = tp::split_return_q16;
-#else
     int32_t f[tp::feature_count];
     tp_features.block(x, y, n, f);
-    const int64_t share = tp::split_share_q16(f, lvl, int(E.quality), cost_q16);
-#endif
+    const int es = tp::split_log2(tp::split_saving_model, f, lvl, int(E.quality), cost_q16);
+    const int ew = tp::split_log2(tp::split_work_model, f, lvl, int(E.quality), cost_q16);
+    int e = es - ew + TP_SPLIT_BIAS_SIXTEENTHS + tp_split_loop.correction();
+    e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
+    const int64_t share = tp::scale_exp2(65536, e);
+    tp_split_model_saving = tp::scale_exp2(cost_q16, es);
+    tp_split_model_work = tp::scale_exp2(tp_own_work, ew);
+    tp_split_tally = cost_q16 < (int64_t(f[0]) << 17);   // a penalised unsplit (beyond 2 bytes per pixel) teaches nothing
     const int64_t priced_saving = tp_blocks.rho * ((cost_q16 * share) >> 16), priced_work = at * tp_own_work;
     if (priced_saving < priced_work) {
       E.split[lvl][idx] = 0;
@@ -4806,7 +4812,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   const auto saved_transform_search = E.child_transform_search;
   if (child_search != ChildTransformSearch::Normal) E.child_transform_search = child_search;
 #endif
-#ifdef TP_SPLIT_LOG
+#ifdef TINY_THREE_PRICE
   const uint64_t tp_split_start = tp_work;
 #endif
   for (int i = 0; i < 4; i++) {
@@ -4819,6 +4825,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #ifdef TINY_CPP_FEEDBACK
   E.child_transform_search = saved_transform_search;
+#endif
+#ifdef TINY_THREE_PRICE
+  if (tp_split_tally) {
+    const float gain = jn - js;
+    tp_split_loop.tally(gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
+                        int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
+  }
 #endif
 #ifdef TP_SPLIT_LOG
   if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0) {   // calibration: features, cost, outcome
@@ -6111,6 +6124,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
 #ifdef TINY_THREE_PRICE
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
+  tp_split_loop.reset();
   if (three_price) tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
 #endif
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {

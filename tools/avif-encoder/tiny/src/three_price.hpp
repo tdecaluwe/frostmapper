@@ -412,13 +412,11 @@ inline constexpr Dither dither = make_dither();
 inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // Measured split stop: before a block tries its split, the saving the split can still buy is taken as a
 // share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
-// trial as a multiple of the work the block's own evaluation just took. Their ratio is the one knob:
-// split_return_q16 = saving share / work multiple. The split is tried when rho x saving > mu x work.
+// trial as a multiple of the work the block's own evaluation just took. The split is tried when
+// rho x saving > mu x work. Share and multiple are fitted per block (split_log2 below); the bias is an
+// overall level in sixteenths of an octave on their ratio.
 #ifndef TP_SPLIT_BIAS_SIXTEENTHS
 #define TP_SPLIT_BIAS_SIXTEENTHS 16   // +1 octave: screen -0.33 % (0: -0.31, +2: -0.29, -1: +0.08)
-#endif
-#ifndef TP_SPLIT_RETURN_Q16
-#define TP_SPLIT_RETURN_Q16 4096   // 1/16: held out -0.43 % / 67 cells vs -0.40 % / 70 at 1/8 and -0.36 % / 72 without
 #endif
 #ifndef TP_CEILING_OCTAVES
 #define TP_CEILING_OCTAVES 2
@@ -433,22 +431,39 @@ constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between p
   int e = 63 - __builtin_clzll(v);
   return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
 }
-// Q16 share / multiple for one block: f its summed features (f[0] the area), cost_q16 its coded cost in Q16 bytes.
-inline int64_t split_share_q16(const int32_t *f, int lvl, int quality, int64_t cost_q16) {
-  const SplitReturn &m = split_return_model;
+// log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
+// cost_q16 its coded cost in Q16 bytes.
+inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int quality, int64_t cost_q16) {
   const int area = log2_16(uint64_t(f[0]));
   int64_t e = m.constant + ((int64_t(m.level_q16) * lvl + int64_t(m.quality_q16) * quality) >> 16);
   for (unsigned i = 1; i < feature_count; ++i)
     e += (int64_t(m.feature_q16[i - 1]) * (log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area)) >> 16;
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
-  e += TP_SPLIT_BIAS_SIXTEENTHS;
-  e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
-  return scale_exp2(65536, int(e));
+  return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
-#ifndef TP_SPLIT_CHEAP_OCTAVES
-#define TP_SPLIT_CHEAP_OCTAVES 0
+// Savings loop for the split rule: within the tile, the realised saving and work of every split tried
+// against the two models' predictions. The log ratio (saving over work), damped by the number of
+// observations n as n / (n + split_loop_prior), corrects the share for the blocks still to come.
+#ifndef TP_SPLIT_LOOP_PRIOR
+#define TP_SPLIT_LOOP_PRIOR 16   // held out with the band: -0.61 % / 68 cells (no loop: -0.60 / 70); screen 16: -0.07 %, 64: -0.05, 256: -0.01
 #endif
-inline constexpr int64_t split_return_q16 = TP_SPLIT_RETURN_Q16;
+inline constexpr int64_t split_loop_prior = TP_SPLIT_LOOP_PRIOR;
+struct SplitLoop {
+  int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
+  void reset() { real_saving = model_saving = real_work = model_work = n = 0; }
+  int correction() const {   // sixteenths
+    if (n == 0 || split_loop_prior < 0) return 0;
+    const int lr = (log2_16(uint64_t(real_saving + 65536)) - log2_16(uint64_t(model_saving + 65536))) -
+                   (log2_16(uint64_t(real_work + 64)) - log2_16(uint64_t(model_work + 64)));
+    return int(int64_t(lr) * n / (n + split_loop_prior));
+  }
+  void tally(int64_t saving_q16, int64_t model_saving_q16, int64_t work, int64_t model_work_units) {
+    real_saving += saving_q16; model_saving += model_saving_q16; real_work += work; model_work += model_work_units; ++n;
+  }
+};
+#ifndef TP_SPLIT_CHEAP_OCTAVES
+#define TP_SPLIT_CHEAP_OCTAVES 2
+#endif
 inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-mode child trial band above the stop
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES

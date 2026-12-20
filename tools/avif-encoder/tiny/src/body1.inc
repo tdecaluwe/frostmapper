@@ -142,6 +142,7 @@ struct ThreePriceBlocks {
   bool writing;
 };
 static ThreePriceBlocks tp_blocks;
+static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
 static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
   if (!tp_blocks.marginal[lvl][idx]) return;

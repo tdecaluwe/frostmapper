@@ -688,6 +688,58 @@ swisstopo +0.18/4.
 against the baseline's 0.459. There TP spends 305 M instructions against 207 M, because μ sits at
 the price ceiling: even TP's cheapest search costs more than the s1 budget on those tiles.
 
+## 5o. Savings loop on the split rule, cheap child trials, and the fast-end effort
+
+**Savings loop.** The fit now gives the saving model (share of C) and the work model (multiple of W)
+separately (`three_price_split.inc`). Every split that is tried is tallied straight away: its realised
+saving max(0, C − cost split) and its realised work, against the two models' predictions. The tile's
+running log ratio (realised over predicted saving, less the same for work), damped by n/(n + 16)
+over n tallies, corrects the share for the blocks still to come (`SplitLoop`, `TP_SPLIT_LOOP_PRIOR`).
+Unlike the option-level σ loop of §5k, this one runs on every tried split, not only on rare marginal
+blocks.
+
+Screened against §5n (119 tiles): prior 16 gives −0.07 %, with 50 cells better and 27 worse; 64 gives
+−0.05 %, 256 −0.01 %. The loop moves nve-steep −0.5 %, and bas and ngi −0.2 %.
+
+**Cheap child trials.** When the priced saving falls within two octaves above the stop, the children
+are searched with one transform mode (the baseline's CheapPartition tier, now priced with μ;
+`TP_SPLIT_CHEAP_OCTAVES`).
+
+Held out against 1b314b1:
+
+| build | mean | cells >1 % |
+|---|---|---|
+| §5n | −0.60 % | 70 |
+| + loop | −0.58 % | 66 |
+| + loop + cheap band (kept) | −0.61 % | 68 |
+
+For the kept build, per baseline speed: s0.3/0.5 −0.77, s0.56 −0.48, s0.6 −0.64, s0.65 −0.69,
+s0.75 −0.44, s0.81 −0.23, s0.9 −0.45, s1 −1.04 %. Per layer (mean, cells >1 % of 54): bas −2.73/9,
+ch-relief −0.23/7, ch-winter −0.18/5, ign −0.64/8, ign-ortho −0.29/0, ign-slopes −0.51/3,
+kartverket −0.46/2, kodak +0.05/5, kv-grey +0.46/13, ngi −0.47/1, nve-steep −2.95/0, otm −0.14/2,
+swisstopo +0.16/6.
+
+**Fast-end effort, not kept.** At s ≥ 0.8 the budget is out of reach on almost every tile: 236 k units
+at s1, against a median spend of 835 k. So μ sits at the price ceiling R/(4W), and effort follows
+content. That raises the s1 CV to 0.58 against the baseline's 0.46. Without the ign-slopes tiles the
+CV is 0.443 against 0.459: those tiles alone cause the excess, spending 2.5 M units at the ceiling,
+2.6× the mean.
+
+Three ways of making the budget bind were tried, measured as the work-counter CV at s1 on the
+held-out tiles:
+
+- **No ceiling.** The CV falls to 0.48 (from 0.63), but held out the result is +2.2 % with 183 cells
+  over 1 %: kartverket +12.7 %, kv-grey +7.5 %, s1 +11.6 %.
+- **The ceiling kept until the tile's modelled work passes k × its budget, then μ raised just far
+  enough.** At k = 5 the CV is 0.44, but kartverket costs +39 % bytes for −18 % work, otm +18 % and
+  ngi +17 %. Above the ceiling the split rule stops nearly every split on line art.
+- **The same, with the split rule held at the ceiling price.** kartverket is still +17.5 % bytes, now
+  with +9 % work: the option model does not price trades above the ceiling well either.
+
+At matched mean time, bytes are minimised by a common price, not by equal effort per tile. Squeezing
+the heavy tiles to the baseline's spread costs far more in bytes than it gains, so none of these was
+kept.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
