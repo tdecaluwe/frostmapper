@@ -1695,7 +1695,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_THREE_PRICE
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
   tp_split_loop.reset();
-  if (three_price) tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
+  if (three_price) {
+    tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
+    tp_ctl.speed_budget = tp::budget(feedback_speed);
+  }
 #endif
   for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
 #ifdef TINY_CPP_FEEDBACK

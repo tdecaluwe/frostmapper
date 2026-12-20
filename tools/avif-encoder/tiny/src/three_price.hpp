@@ -469,6 +469,14 @@ inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-
 #define TP_CEILING_LOOP 1
 #endif
 inline constexpr bool ceiling_loop = TP_CEILING_LOOP;
+#ifndef TP_HEAVY_TILT_Q16
+#define TP_HEAVY_TILT_Q16 65536   // 1 octave per octave of excess: held out -0.60 % / 75 cells, s1 effort CV 0.49 (none: -0.61 % / 68, 0.56)
+#endif
+#ifndef TP_HEAVY_REFERENCE
+#define TP_HEAVY_REFERENCE 2
+#endif
+inline constexpr int64_t heavy_tilt_q16 = TP_HEAVY_TILT_Q16;   // octaves of ceiling per octave of excess work (Q16)
+inline constexpr uint64_t heavy_reference = TP_HEAVY_REFERENCE;   // the excess counts from this multiple of the budget
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5
@@ -480,6 +488,7 @@ public:
   static constexpr int cell = 32, cells = 256 / cell, cell_count = cells * cells;
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
+  int64_t speed_budget = 0;           // the speed's budget before the alpha frame's work (heavy-tile tilt)
   int e;                              // price exponent (sixteenths of an octave)
   int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
   int64_t ref_bytes, ref_model, alt_bytes, alt_model, alt_delta;   // Q16 bytes, leaves coded so far
@@ -580,7 +589,27 @@ public:
       return;
     }
     int lo = price_min, hi = e_max;
-    if (work_at(first, price_q32(hi)) > target) { e = hi; price = price_q32(hi); return; }
+    if (work_at(first, price_q32(hi)) > target) {
+      // Heavy-tile tilt: a tile whose projected work at the ceiling runs past heavy_reference x its budget
+      // pays a ceiling raised by heavy_tilt octaves per octave of excess, so the dearest tiles give up
+      // their least productive search first and effort spreads less across tiles. Continuous, and nil
+      // for tiles within the reference.
+      if (heavy_tilt_q16 > 0 && speed_budget > 0) {
+        const int64_t projected = used + (work_at(first, price_q32(hi)) * beta >> 16);
+        const int excess = log2_16(uint64_t(projected > 1 ? projected : 1)) - log2_16(uint64_t(speed_budget) * heavy_reference);
+        if (excess > 0) {
+          hi += int(int64_t(excess) * heavy_tilt_q16 >> 16);
+          if (hi > price_max) hi = price_max;
+          if (work_at(first, price_q32(hi)) <= target) {   // the raised ceiling reaches the budget: solve below it
+            while (hi - lo > 1) {
+              const int mid = (lo + hi) / 2;
+              (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
+            }
+          }
+        }
+      }
+      e = hi; price = price_q32(hi); return;
+    }
     // The modelled work falls as the price rises, so the grid price is bracketed by galloping out from the
     // previous superblock's (prices move little between superblocks), then bisected: the same price as a
     // bisection over the whole grid, in a few evaluations instead of ten.

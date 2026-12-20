@@ -782,6 +782,53 @@ kodak +0.05/5, kv-grey +0.47/13, ngi −0.56/0, nve-steep −3.07/0, otm −0.13
 | photo-like layers at q40–60, s0.6–0.9 | 19 | Not diagnosed. |
 | singletons | 4 | Barely over 1 %. |
 
+## 5q. Fast-end effort: the heavy-tile tilt, and what did not work
+
+The goal is fast-end effort spread roughly level with 1b314b1 at little compression cost.
+
+**Uniform tightening, not kept.** One octave less ceiling (TP_CEILING_OCTAVES 1), held out: s1 CV 0.51,
+−0.57 %, 75 cells. It costs kv-grey +0.2 points and ign-slopes +0.4 for a CV gain spread across every
+tile.
+
+**Heavy-tile tilt, kept.** Once the budget is out of reach, the tile's projected work is used + β × the
+modelled work at the ceiling. For every octave that projection runs past 2 × the speed's budget, the
+ceiling rises by one octave (`TP_HEAVY_TILT_Q16`, `TP_HEAVY_REFERENCE`). The reference is the speed's
+whole budget, before the alpha frame: on ign-slopes the tile budget left after alpha is negative. The
+tilt is continuous and nil for tiles within the reference.
+
+On the work-counter proxy at s ≥ 0.9, only ign-slopes (+2.6 % bytes for −12 % work), kartverket (+1.9 %)
+and ngi (+0.8 %) pay noticeably. A tilt of 2 cuts the CV further but costs kartverket +5.6 to +13.7 %.
+
+Held out against 1b314b1:
+
+| | §5p | tilt 1, reference 3 | tilt 1, reference 2 (kept) |
+|---|---|---|---|
+| mean | −0.61 % | −0.58 % | −0.60 % |
+| cells >1 % | 68 | 76 | 75 |
+| s1: M instructions, CV | 121.9, 0.56 | 116.9, 0.49 | 114.9, 0.49 |
+| s0.9: CV | 0.57 | 0.54 | 0.51 |
+| s0.85: CV | | 0.50 | 0.48 |
+
+1b314b1 has a CV of 0.46 at s1 and 0.47 at s0.9. For the kept build, per baseline speed: s0.3/0.5
+−0.82, s0.56 −0.54, s0.6 −0.70, s0.65 −0.74, s0.75 −0.46, s0.81 −0.25, s0.9 −0.50, s1 −0.60 %. Per
+layer (mean, cells >1 % of 54): bas −2.96/8, ch-relief −0.24/7, ch-winter +0.30/9, ign −0.63/9,
+ign-ortho −0.29/0, ign-slopes −0.02/6, kartverket −0.49/2, kodak +0.07/6, kv-grey +0.48/13,
+ngi −0.56/0, nve-steep −3.66/0, otm −0.13/2, swisstopo +0.28/7. WASM is 253,079 B (106,812 gzip),
+identical to native on 72/72 encodes.
+
+**Randomised exploration for the option-level savings loop, not kept.** A hashed 1/2^k of the blocks
+took the reference or its best alternative by coin flip, so that the σ loop could compare unbiased
+groups. Screened against §5p: k = 5 gives +0.26 %, k = 4 +0.62 % and k = 3 +2.2 %. A forced reference
+on a block where the alternative saves 20 % (kv-grey) costs far more than the better estimate returns.
+
+**The kv-grey offset is not in the features, measured or not.** Across the calibration tiles, the error
+shared by every option against the reference has a standard deviation of 0.056, a quarter of it
+between layers. kv-grey sits at −0.050 (every option saves about 5 points more than modelled against
+the cheap search), bas at +0.068 and nve-steep at +0.071. Log and linear content features explain 30 %
+of it held out. Adding the reference encode's realised bytes per pixel explains 34 %, and its
+correlation with the error is −0.07. So a parent-cost option model would not close kv-grey, and it was
+not built.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
@@ -817,7 +864,7 @@ Measured at the commit of §5p, against 1b314b1's source with TP off:
 | | baseline | TP |
 |---|---|---|
 | native `.text` (av1.c, clang -O2, x86-64, all `.text` sections) | 229.5 KB | 245.9 KB (+7.2 %) |
-| WASM | 222,752 B / 92,040 B gzip | 251,543 B (+12.9 %) / 106,552 B gzip (+15.8 %) |
+| WASM | 222,752 B / 92,040 B gzip | 253,079 B (+13.6 %) / 106,812 B gzip (+16.0 %) (§5q) |
 | WASM vs native output | identical | identical (72/72 encodes) |
 
 WASM CPU time per encode (Node, 26 tiles × q50/80, best of 2):
