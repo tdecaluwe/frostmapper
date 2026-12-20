@@ -941,6 +941,15 @@ all options. Unlike the leaf tallies of §5k this compares the same block both w
 leaf savings are 3-7x the prediction, on Kodak they scatter around it (σ 0.5-1.5 between tiles), so σ
 moves the wrong way as often as the right one. Screen at 1 in 4 blocks: +0.24 %, 215 worse / 58 better.
 
+**Option savings steered by the split loop, not kept.** The split savings loop measures, on the same
+blocks and on final coded results, how far a split's saving departs from its model. Its realised over
+modelled split saving (q45/65, s0.7, six calibration tiles per layer) runs against the option error:
+Kodak 0.46 and kv-grey 0.71 (options save more than modelled), bas 1.61, swisstopo 1.82, ch-winter 2.21
+(options save less); nve-steep 0.56 is the exception. Used as the option savings correction,
+σ = (split ratio)^−γ damped by the number of split trials: γ = 1 screens +0.085 % (81 worse / 31 better;
+ign-slopes +0.91 %, kv-grey −0.06 %, ch-winter −0.05 %). The relation holds between layers but is too noisy
+within one tile to steer its options.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
