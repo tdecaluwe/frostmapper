@@ -3144,6 +3144,9 @@ static void dc64(int x, int y) {
 static double measured_work(tuning::WorkMix mix);
 
 static bool candidate_affordable(double work) {
+#ifdef TINY_THREE_PRICE
+  if (tp_blocks.active) return !E.block_work_limited;   // the block's option, priced by mu, decides
+#endif
   return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
       (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
 }
@@ -4869,13 +4872,20 @@ static float decide(int x, int y, int lvl) {
         }
       }
     }
-    const double extras = tp::config(tp::calibration.option[best]).extras;
+    const tp::Config chosen = tp::config(tp::calibration.option[best]);
+    const double extras = chosen.extras;
     E.split_probe_share = float(tp_blocks.probe_share * extras);
     E.chroma_angle_share = float(tp_blocks.angle_share * extras);
+    // The work-gated trials (spare parent trials, bought 8x8 floor splits, reserved candidates) belong to
+    // the option, not to a deadline: options without extras run limited, as the stock search does once
+    // its allowance is spent; mu decides which blocks buy them.
+    const bool previous_limited = E.block_work_limited;
+    E.block_work_limited = tp::limited(chosen);
     const float cost = decide_block(x, y, lvl);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
+    E.block_work_limited = previous_limited;
     return cost;
   }
   if (tp_blocks.active) return decide_block(x, y, lvl);
@@ -6049,7 +6059,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         E.settings = &tp_forced;
         E.split_probe_share = float(tp_probe_share * extras);
         E.chroma_angle_share = float(tp_angle_share * extras);
-        E.spare_parent_trials = 0;
+        E.block_work_limited = tp::limited(tp::config(unsigned(tp_force)));
+        E.budget_floor = &tp_forced;   // the stock path's limited-block floor is the forced option itself
+        E.spare_parent_trials = E.block_work_limited ? 0 : parent_trial_limit;
       } else {
         tp_sb_start = int64_t(tp_work >> 12);
         tp_ctl.plan(4 * index, tp_sb_start - tp_frame_start);
@@ -6058,8 +6070,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tp_blocks.price = tp_ctl.price;
         tp_blocks.rho = tp_ctl.rho;
         E.settings = &tp_option[0];
-        // With the whole remaining plan affordable at mu = 0, spend the undershoot on low-gradient parent trials.
-        E.spare_parent_trials = tp_ctl.saturated ? parent_trial_limit : 0;
+        // Spare parent trials are work-gated: only blocks whose option is not limited take them.
+        E.spare_parent_trials = parent_trial_limit;
       }
       tp_sb_bytes = rc.n;
     } else

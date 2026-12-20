@@ -41,6 +41,9 @@ constexpr Config config(unsigned index) {
   return {2, 3, 3, 3, uint8_t(index - ladder_count - 1)};
 }
 static_assert(config(ladder_count - 1).partition == 3 && config(ladder_count - 1).extras == 1);
+// Whether an option runs without the work-gated trials (spare parent trials, bought 8x8 floor splits,
+// reserved candidates): the cheap search and ladder options without extras; their extras twins buy them.
+constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extras); }
 
 // ---- Content features of an 8x8 unit (all additive, so a block's features are sums) ----
 //   area      pixels (64 per unit): the intercept per pixel
@@ -51,7 +54,9 @@ static_assert(config(ladder_count - 1).partition == 3 && config(ladder_count - 1
 //   colours   distinct colours in the unit (up to 16) x 4
 //   context   area x log2(1 + distinct colours of the tile) / 4: the tile's palette size, continuous
 //   mono      area of a greyscale tile
-enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, feature_count };
+//   palette   pixels covered by the unit's four most frequent colours, counted until a 17th distinct colour
+//             appears: the complement of the residual a 4-colour palette leaves (maps fit, photos do not)
+enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, feature_count };
 inline constexpr int unit = 8, units = 256 / unit;
 
 inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
@@ -77,7 +82,7 @@ struct Calibration {
 
 // Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time.
 inline constexpr int64_t feature_max[feature_count] = {
-    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536};
+    65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536, 65536};
 
 #include "three_price_tables.inc"
 
@@ -237,7 +242,8 @@ struct Features {
       int32_t v[feature_count] = {};
       v[area] = unit * unit;
       uint32_t seen[16];
-      int k = 0;
+      int count[16] = {};
+      int k = 0, last = 0;
       for (int y = uy * unit; y < uy * unit + unit; ++y) for (int x = ux * unit; x < ux * unit + unit; ++x) {
         const int yy = src[0][y][x];
         const int dx = x + 1 < W ? src[0][y][x + 1] - yy : 0, dy = y + 1 < H ? src[0][y + 1][x] - yy : 0;
@@ -252,16 +258,32 @@ struct Features {
         if (x && y && src[0][y][x - 1] == yy && src[0][y - 1][x] == yy && src[1][y][x - 1] == src[1][y][x] &&
             src[1][y - 1][x] == src[1][y][x] && src[2][y][x - 1] == src[2][y][x] && src[2][y - 1][x] == src[2][y][x])
           ++v[flat];
-        if (k < 16) {
+        // Colours in raster order until the 17th distinct one: a unit that many colours fits no small
+        // palette, so its later pixels are not looked up (bounded work for photographic units).
+        if (k <= 16) {
           const uint32_t c = uint32_t(yy) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
-          int i = 0;
-          while (i < k && seen[i] != c) ++i;
-          if (i == k) seen[k++] = c;
+          if (!k || seen[last] != c) {
+            int i = 0;
+            while (i < k && seen[i] != c) ++i;
+            if (i == k) {
+              if (k == 16) { k = 17; continue; }
+              seen[k++] = c;
+            }
+            last = i;
+          }
+          ++count[last];
         }
       }
+      if (k > 16) k = 16;
       v[colours] = 4 * k;
       v[context] = context_per_unit;
       v[mono] = grey ? unit * unit : 0;
+      for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
+        int best = 0;
+        for (int i = 1; i < 16; ++i) if (count[i] > count[best]) best = i;
+        v[palette] += count[best];
+        count[best] = 0;
+      }
       for (unsigned f = 0; f < feature_count; ++f)
         sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
     }
@@ -327,6 +349,7 @@ public:
   int64_t beta, rho;                  // Q16
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
+  int e_max;                          // the dearest work the tile buys: 1 % of its bytes per 1 % of its work
   bool saturated;
 
   void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
@@ -345,6 +368,16 @@ public:
         dw[c][o] = o ? delta(m.dw[o], f, w0[c], 10) : 0;
       }
     }
+    // Price ceiling: past mu = R / W (one per cent of the tile's modelled bytes for one per cent of its
+    // work) a cheaper search no longer pays, so an unreachable budget stops there instead of trading
+    // any number of bytes for a work difference inside the model's error.
+    const int64_t ceiling = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
+    int lo = price_min, hi = price_max;
+    while (hi - lo > 1) {
+      const int mid = (lo + hi) / 2;
+      (price_q32(mid) >= ceiling ? hi : lo) = mid;
+    }
+    e_max = hi;
     prior_work /= 16; prior_bytes /= 16;   // one superblock
     if (prior_work < 1) prior_work = 1;
     if (prior_bytes < 1) prior_bytes = 1;
@@ -374,7 +407,7 @@ public:
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
     if (work_at(first, 0) <= target) { price = 0; e = price_min; saturated = true; return; }
-    int lo = price_min, hi = price_max;
+    int lo = price_min, hi = e_max;
     if (work_at(first, price_q32(hi)) > target) { e = hi; price = price_q32(hi); return; }
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;

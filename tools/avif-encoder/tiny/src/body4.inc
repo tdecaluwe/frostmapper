@@ -897,6 +897,9 @@ static void dc64(int x, int y) {
 static double measured_work(tuning::WorkMix mix);
 
 static bool candidate_affordable(double work) {
+#ifdef TINY_THREE_PRICE
+  if (tp_blocks.active) return !E.block_work_limited;   // the block's option, priced by mu, decides
+#endif
   return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
       (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
 }
