@@ -1047,6 +1047,13 @@ mean effort, with TP interpolated between its speeds (held out, kept build):
 
 At equal mean effort, TP's effort is more uniform than the baseline's at every speed except the fastest.
 
+Closing the fastest point (0.50 against 0.46) means cutting the heavy tiles' work further. A stronger
+heavy-tile tilt does that at a price. Screened against the kept build: 1.5 octaves per octave of excess
+(`TP_HEAVY_TILT_Q16=98304`) gives +0.22 % overall and +1.00 % at s1 (ign-slopes +1.24 %, kartverket
++0.65 %), 91 cells worse, none better. 2 octaves gives +0.56 % overall and +2.52 % at s1, 145 cells worse.
+Matched-time compression comes first and effort constancy is pursued only where it is cheap, so the tilt
+stays at 1.
+
 **The floor.** TP's per-layer losses at s1 are mostly `<` cells: on ch-winter, ign-slopes, swisstopo and
 part of Kodak, the baseline's s1 is faster than TP's fastest point. At q60 on 17 such tiles, forced
 configuration 128 (TP's cheapest option) matches the baseline's s1 in bytes and CPU time. TP's own s1
