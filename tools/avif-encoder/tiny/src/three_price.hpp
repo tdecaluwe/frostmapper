@@ -377,6 +377,10 @@ inline constexpr Dither dither = make_dither();
 // A block coded with another option than its parent pays this share of its priced reference rate.
 inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 inline constexpr int ceiling_octaves = 1;   // the dearest work a tile buys: 0.5 % of its bytes per 1 % of work
+#ifndef TP_PREMIUM_OCTAVES
+#define TP_PREMIUM_OCTAVES 5
+#endif
+inline constexpr int premium_octaves = TP_PREMIUM_OCTAVES;   // below the ceiling: the premium's cap
 
 class Controller {
 public:
@@ -389,6 +393,7 @@ public:
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
+  int e_premium;                      // the largest premium on work an unspent budget pays (premium_octaves)
   bool saturated;
 
   void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
@@ -421,6 +426,11 @@ public:
       (price_q32(mid) >= ceiling ? hi : lo) = mid;
     }
     e_max = hi;
+    for (lo = price_min, hi = price_max; hi - lo > 1;) {
+      const int mid = (lo + hi) / 2;
+      (price_q32(mid) >= (ceiling >> premium_octaves) ? hi : lo) = mid;
+    }
+    e_premium = hi;
     prior_work /= 16; prior_bytes /= 16;   // one superblock
     if (prior_work < 1) prior_work = 1;
     if (prior_bytes < 1) prior_bytes = 1;
@@ -449,7 +459,22 @@ public:
     const int64_t left = budget - used;
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
-    if (work_at(first, 0) <= target) { price = 0; e = price_min; saturated = true; return; }
+    if (work_at(first, 0) <= target) {
+      // The budget is not spent at zero price: the price turns into a premium on work (mu < 0), solved
+      // the same way, up to R / (2^(ceiling + premium octaves) W). Where predicted savings are within that
+      // of each other, the deeper search is taken: unspent budget is worth the search the model cannot
+      // tell apart, and the cap keeps any option predicted to cost more than that in bytes out.
+      saturated = true; e = price_min;
+      const int64_t cap = price_q32(e_premium);
+      if (work_at(first, -cap) <= target) { price = -cap; return; }
+      int lo = price_min, hi = e_premium;
+      while (hi - lo > 1) {
+        const int mid = (lo + hi) / 2;
+        (work_at(first, -price_q32(mid)) > target ? hi : lo) = mid;
+      }
+      price = -price_q32(lo);
+      return;
+    }
     int lo = price_min, hi = e_max;
     if (work_at(first, price_q32(hi)) > target) { e = hi; price = price_q32(hi); return; }
     while (hi - lo > 1) {
