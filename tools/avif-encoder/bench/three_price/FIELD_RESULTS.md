@@ -995,6 +995,13 @@ ceiling or the work premium binds. That explains §5k, the leaf probe, the split
 probe. What can move selection is the error *between* options, such as configuration 8 on kodim14
 (saves 4.6 %, modelled 0.5–1.1 %).
 
+**A free savings measurement is not available.** A loop on the errors between options needs each option's
+realised saving. A block running a richer option would give the saving of a cheaper one for free if the
+cheaper option's candidates were a subset of the richer one's (track the best J within the subset). The
+ladder is not nested that way: levels turn some trials off as others turn on (`uvp` 1→0, `ucs` 90→0,
+`pscr` 1→0 with `uvd`, `cfr` 0→1), and `txs` runs 0, 3, 2, 2 (`search_groups.hpp`). The cheaper option's
+result needs a re-run, which is the probe of §5s/§5t.
+
 ### 5u. What remains of the Kodak gap: tile-level option ranking
 
 Two checks locate the 2–3 % gap from §5s.
