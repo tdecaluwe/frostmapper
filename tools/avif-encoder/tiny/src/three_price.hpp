@@ -223,9 +223,18 @@ inline constexpr int slow_span_sixteenths = budget_span(calibration.budget_mid, 
 
 // speedTune -> absolute budget in work units: logarithmic on each half, through the three measured
 // budgets (continuous at s = 1/2). The speed is read in 1/1024 steps; the rest is integer.
+// Above s = 13/16 (the app's fastest setting) the budget falls a further fast_extra_sixteenths by s = 1,
+// linearly in octaves: the fastest settings reach the cheapest search that still pays on easy tiles,
+// where a fixed budget would otherwise buy more search than the content needs. The price ceiling keeps
+// a budget below that from buying the cheap search where it costs more bytes than it saves.
+#ifndef TP_FAST_EXTRA_OCTAVES
+#define TP_FAST_EXTRA_OCTAVES 0
+#endif
+inline constexpr int fast_extra_sixteenths = int(TP_FAST_EXTRA_OCTAVES * 16 + 0.5);
 constexpr int64_t budget(double speed) {
   const int s1024 = speed <= 0 ? 0 : speed >= 1 ? 1024 : int(speed * 1024 + 0.5);
-  return s1024 >= 512 ? scale_exp2(calibration.budget_min, (1024 - s1024) * fast_span_sixteenths / 512)
+  const int extra = s1024 > 832 ? (s1024 - 832) * fast_extra_sixteenths / 192 : 0;
+  return s1024 >= 512 ? scale_exp2(calibration.budget_min, (1024 - s1024) * fast_span_sixteenths / 512 - extra)
                       : scale_exp2(calibration.budget_mid, (512 - s1024) * slow_span_sixteenths / 512);
 }
 
@@ -480,6 +489,20 @@ public:
     }
     int lo = price_min, hi = e_max;
     if (work_at(first, price_q32(hi)) > target) { e = hi; price = price_q32(hi); return; }
+    // The modelled work falls as the price rises, so the grid price is bracketed by galloping out from the
+    // previous superblock's (prices move little between superblocks), then bisected: the same price as a
+    // bisection over the whole grid, in a few evaluations instead of ten.
+    if (e > lo && e < hi) {
+      const bool over = work_at(first, price_q32(e)) > target;
+      int near = e, step = 1;
+      for (;;) {
+        const int next = over ? near + step : near - step;
+        if (over ? next >= hi : next <= lo) break;
+        if ((work_at(first, price_q32(next)) > target) != over) { (over ? hi : lo) = next; break; }
+        near = next; step *= 2;
+      }
+      (over ? lo : hi) = near;
+    }
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;
       (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
