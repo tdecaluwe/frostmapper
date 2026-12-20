@@ -972,6 +972,39 @@ ceiling or the work premium binds. That explains §5k, the leaf probe, the split
 probe. What can move selection is the error *between* options, such as configuration 8 on kodim14
 (saves 4.6 %, modelled 0.5–1.1 %).
 
+### 5u. What remains of the Kodak gap: tile-level option ranking
+
+Two checks locate the 2–3 % gap from §5s.
+
+- **Not mixing or spillover.** Coupling κ = 2 and κ = 8 (from 0.5) change the two screen Kodak tiles by
+  +0.00 % at every speed. At κ = 0.5 the blocks of a Kodak tile already take one option.
+- **Ranking at tile level.** Held out (two-fold by tile hash), the shipped model's tile choice costs this
+  much over the per-tile best of the 16 options, in R_eq + μW, at prices 1, 0.3, 0.1 and 0.03 × the
+  median R/W (`model_analysis/layer_regret.py`):
+
+| layer | regret % | rms of option errors after the common mode (pts) |
+|---|---|---|
+| bas | 2.07 1.49 1.44 2.55 | 3.87 |
+| ch-relief | 0.00 0.56 0.59 0.77 | 1.34 |
+| ch-winter | 0.63 0.82 0.95 1.21 | 2.05 |
+| ign | 1.91 0.64 0.47 2.30 | 2.26 |
+| ign-ortho | 0.00 0.24 0.68 1.42 | 2.82 |
+| ign-slopes | 0.31 0.83 1.59 0.91 | 0.94 |
+| kartverket | 1.98 1.21 0.90 2.63 | 2.35 |
+| kodak (calibration images) | 0.87 0.72 1.19 1.82 | 2.43 |
+| kv-grey | 0.96 0.25 1.31 2.20 | 2.66 |
+| ngi | 1.37 0.09 0.30 1.51 | 1.52 |
+| nve-steep | 4.03 2.18 1.21 2.94 | 3.09 |
+| otm | 1.09 0.76 1.21 1.92 | 1.97 |
+| swisstopo | 1.55 0.65 1.07 1.53 | 2.06 |
+
+The relative errors between options are 2–4 points per tile, and their layer means are within ±1.6
+points. They are tile-specific, not a layer bias that a feature or a layer-wide correction could remove.
+§5r's interaction terms cut this regret offline (1.24 → 0.92 %) but did not carry over to encodes. The
+remaining Kodak gap is the ranking regret of a 9-feature linear model with 12 photographic calibration
+images. Measuring the ranking at runtime would mean trying the options, and §5k, §5s and §5t show that
+costs more than it returns.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
