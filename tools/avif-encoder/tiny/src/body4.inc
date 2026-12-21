@@ -960,6 +960,7 @@ static float eval_leaf(int x, int y, int lvl) {
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
 #ifdef TINY_CPP_FEEDBACK
   const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
+  int forced_early = 0;
   for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
     bool extra = false;
     if (pick >= 2 && E.reserve_candidates && E.budget_floor) {
@@ -969,10 +970,20 @@ static float eval_leaf(int x, int y, int lvl) {
       if (!candidate_affordable(work)) break;
     }
 #else
+  int forced_early = 0;
   for (int pick = 0; pick < K + 3 && pick < nc; pick++) {
 #endif
     int bi = pick;
-    if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
+    // The first forced mode is tried second, ahead of further SAD-ranked modes: a trial cap (an unaffordable
+    // third candidate) then drops a marginal SAD pick, not the forced mode the SAD ranking undervalues. The
+    // counts are unchanged: K SAD-ranked trials, at most three forced ones.
+    bool forced_now = false;
+    if (pick == 1 && K >= 2) {
+      for (int i = 1; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; forced_now = true; break; }
+      forced_early = forced_now;
+    }
+    if (forced_now) {}
+    else if (pick < K + forced_early) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
     else {                                                     // extra candidates: forced modes the SAD ranking left out
       bi = -1;
 #ifdef TINY_CPP_FEEDBACK
