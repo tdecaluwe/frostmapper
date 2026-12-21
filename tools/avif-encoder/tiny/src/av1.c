@@ -1713,6 +1713,77 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
   cdf_t (*cdf)[9] = uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2];
+  if (!k->rc && n == 64) {
+    // A 64x64 block is priced by prediction and mode bits alone, and its map is most of those bits. Over 4095
+    // symbols the range coder's per-symbol CDF adaptation makes a flat map far cheaper than its first symbols'
+    // probabilities say (frozen CDFs overcharged such maps by about a third and split them needlessly), so these
+    // maps are priced as the coder codes them: same scan, same adaptation on a local copy. Smaller maps keep the
+    // frozen price, which is within a few percent there. Identical maps recur (the same block priced again, flat
+    // maps anywhere), so prices are cached by the map's content and the CDFs it starts from.
+    uint64_t h = 0x9e3779b97f4a7c15ull * (uint64_t)(n * 16 + m * 2 + uv + 1);
+    for (int i = 0; i < 5; i++)
+      for (int s = 0; s <= m; s++) h = (h ^ cdf[i][s]) * 0xff51afd7ed558ccdull;   // entries and counter
+    for (int r = 0; r < n; r++)
+      for (int c = 0; c < n; c += 8) { uint64_t w; memcpy(&w, rows[r] + x + c, 8); h = (h ^ w) * 0xc4ceb9fe1a85ec53ull; h ^= h >> 29; }
+    static uint64_t cache_key[512];
+    static int cache_cost[512];
+    const int slot = (int)(h >> 55);
+    if (cache_key[slot] == h) { k->cost += cache_cost[slot]; return; }
+    // Each context adapts only on its own symbols, so the map splits into five streams in scan order; each
+    // stream is then replayed with its CDF in a register. lane 0 of the CDF holds the implicit 32768, lane
+    // i + 1 entry i, lanes past m stay zero; adapt() moves lanes 1..s up and the rest down.
+    static uint8_t codes[64 * 64], stream[5][64 * 64];
+    for (int c = 1; c < n; c++) codes[c] = (uint8_t)pal_promote(rows[0][x + c], rows[0][x + c - 1]);
+    for (int r = 1; r < n; r++) {
+      const uint8_t *row = rows[r] + x, *above = rows[r - 1] + x;
+      uint8_t *out = codes + r * 64;
+      out[0] = (uint8_t)pal_promote(row[0], above[0]);
+      for (int c = 1; c < n; c++) out[c] = pal_contexts[row[c - 1]][above[c]][above[c - 1]][row[c]];
+    }
+    int len[5] = {0, 0, 0, 0, 0};
+    for (int kk = 1; kk < 2 * n - 1; kk++) {
+      const int j0 = kk < n - 1 ? kk : n - 1, j1 = kk - n + 1 > 0 ? kk - n + 1 : 0;
+      const uint8_t *code = codes + (kk - j0) * 64 + j0;
+      for (int j = j0; j >= j1; j--, code += 63) stream[*code >> 3][len[*code >> 3]++] = *code & 7;
+    }
+    typedef int16_t v8 __attribute__((vector_size(16)));
+    typedef uint16_t v8u __attribute__((vector_size(16)));
+    const v8 lane = {0, 1, 2, 3, 4, 5, 6, 7};
+    const int base = 4 + (m > 3);
+    int sum = 0;
+    for (int ctx = 0; ctx < 5; ctx++) {
+      const uint8_t *sym = stream[ctx];
+      const int total = len[ctx];
+      if (!total) continue;
+      uint16_t w[16] __attribute__((aligned(16)));
+      for (int s = 0; s < 16; s++) w[s] = !s ? 32768 : s < m ? cdf[ctx][s - 1] : 0;
+      v8u v = *(v8u *)w;
+      int cnt = cdf[ctx][m], i = 0;
+      for (; i < total && cnt < 32; i++, cnt++) {   // the adaptation rate still changes with the count
+        *(v8u *)w = v;
+        const int s = sym[i], rate = base + (cnt >> 4);
+        sum += cost_tab[(w[s] - w[s + 1] + 16) >> 5];
+        const v8u up = (v8u)(lane <= (int16_t)s);
+        v += (((32768 - v) >> rate) & up) - ((v >> rate) & ~up);
+      }
+      const int rate = base + 2;
+      while (i < total) {   // a run of one symbol: its two bounding entries priced as scalars
+        const int s = sym[i];
+        *(v8u *)w = v;
+        int hi = w[s], lo = w[s + 1];
+        const v8u up = (v8u)(lane <= (int16_t)s);
+        do {
+          sum += cost_tab[(hi - lo + 16) >> 5];
+          hi += (32768 - hi) >> rate; lo -= lo >> rate;
+          v += (((32768 - v) >> rate) & up) - ((v >> rate) & ~up);
+        } while (++i < total && sym[i] == s);
+      }
+    }
+    cache_key[slot] = h;
+    cache_cost[slot] = sum;
+    k->cost += sum;
+    return;
+  }
   if (!k->rc) {
     // Decision-time CDFs are fixed. Row order keeps reads contiguous and
     // produces the same integer sum as the range coder's diagonal scan.

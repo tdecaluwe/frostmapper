@@ -1289,6 +1289,66 @@ scored quality at matched work:
 - Further general gains have to come from new search options (proposals) or tile-level choice, not from
   per-block ranking among the existing 131.
 
+### 5aa. nve-steep: slower speeds were worse; root cause in the palette map price (kept)
+
+**Symptom.** On nve-steep, TP got larger at equal PSNR as it spent more effort: R_eq at s0.5 was +7.4 % over
+s1 on the 119-tile screen. The worst tile (`nve-steep_coast_15_18222_7438`, q40) gave 2565 B / 56.74 dB at
+s1 and 2587 B / 51.31 dB at s0.
+
+**Ruled out** (no effect): opacity AQ forced on, other transparent fills (constant, pull-push), deblocking and
+CDEF off, encoder/decoder mismatch (the encoder's own reconstruction shows the same chroma error).
+
+**Cause.** With splitting disabled, s0 reproduces s1. A per-superblock dump showed the decision-time price of
+an unsplit 64x64 palette block far above what the range coder spent (393.9 vs 272.8, 65.1 vs 13.9, 136.1
+vs 55.4 bits), while the split children were priced closely. The colour-map price used the CDFs frozen at
+decision time, but the coder adapts each context's CDF after every symbol. Over a 64x64 map (4095
+symbols, mostly "same as neighbours") the adapted CDFs make the map far cheaper, so the unsplit palette
+lost to splits it should have beaten. More effort tried more splits, so it lost more often.
+
+Frozen minus adaptive cost, on 83.5k maps from 40 screen tiles (decision-time pricing calls):
+
+| map size | 8x8 | 16x16 | 32x32 | 64x64 |
+|---|---|---|---|---|
+| mean of abs(frozen − exact) / exact | 4.4 % | 8.1 % | 16.0 % | 27.8 % |
+
+**Fix.** 64x64 maps are priced as the coder codes them: same scan, same per-symbol adaptation on a local
+copy of the CDFs. The map is split into its five per-context streams, each replayed with its CDF in a
+register; runs of one symbol update two scalars. Prices are cached by map content and starting CDFs
+(identical maps recur: the same block repriced, flat maps anywhere). Integer only: WASM output equals
+native byte for byte (44/44 nve-steep encodes). Smaller maps keep the frozen price.
+
+**Why 64x64 only.** On the 119-tile screen at matched work, TP HEAD as reference (instruction ratios from
+cachegrind on 2 tiles per layer, q40/80 × s0.5/1):
+
+| exact pricing for | mean | nve-steep | kartverket | kv-grey | ngi | ign | instructions |
+|---|---|---|---|---|---|---|---|
+| all sizes, plain replay | −0.43 % | −4.35 | −0.62 | −0.67 | +0.34 | +0.21 | about +20 % CPU ms |
+| all sizes, streams + cache | −0.43 % | −4.35 | −0.62 | −0.67 | +0.34 | +0.21 | +4.5 % |
+| maps ≥ 32x32 | −0.33 % | −4.39 | −0.41 | −0.21 | +0.42 | +0.23 | +0.4 % |
+| **64x64 only (kept)** | **−0.39 %** | **−5.13** | −0.09 | −0.11 | +0.16 | +0.05 | **−0.3 %** |
+
+- All-size exact pricing costs about 4.5 % more instructions after optimisation. At TP's own size-per-time
+  slope (about 0.07 % size per 1 % time), that cancels its gain outside nve-steep.
+- A count-based approximation (warm-up at the frozen price, then each context's empirical entropy) cost
+  +9 % CPU and kept only −0.10 %; its per-map error was 9–14 %.
+- 64x64 only is where the error is largest and where the frozen price decided the outcome alone: 64x64
+  blocks are priced by prediction SSE plus mode bits, with no transform trial. It also costs nothing:
+  fewer needless splits pay for the pricing.
+- The plain scalar replay at 64x64 costs +0.75 % instructions (+7.8 % on nve-steep). The stream and cache
+  form is −0.3 % (−4.7 % on nve-steep).
+
+**nve-steep's speed curve after the fix** (R_eq vs the old s1, screen tiles q40/60/80):
+
+| | s0.5 | s0.7 | s0.8 | s0.9 | s1 |
+|---|---|---|---|---|---|
+| before | +7.35 % | +5.86 % | +2.36 % | +0.26 % | 0 |
+| after | −2.18 % | −1.86 % | −1.71 % | −1.48 % | −1.46 % |
+
+More effort now gives smaller files on nve-steep, as on every other layer. No option prices or tables were
+changed.
+
+Size: WASM 260,848 → 262,786 B (+1.9 KB), 105,453 → 106,169 B gzip (+0.7 KB).
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
