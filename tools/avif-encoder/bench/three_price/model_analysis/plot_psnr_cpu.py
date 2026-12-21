@@ -1,7 +1,8 @@
 """PSNR at equal size against CPU time across the speed range, both encoders, per layer.
 usage: plot_psnr_cpu.py BASE_SCORED.jsonl TP_SCORED.jsonl OUT.png [--before TP_BEFORE_SCORED.jsonl LABEL]
-                        [--label TP_LABEL] [--title TITLE] [--xlabel XLABEL]
+                        [--label TP_LABEL] [--title TITLE] [--xlabel XLABEL] [--aom AOM_SCORED.jsonl LABEL]
 --before adds an earlier TP run as a grey dashed curve (what a change moved).
+--aom adds libaom (fmavif-cli, s = cpu-used, labelled cpuN) on the same axes.
 Every encode is moved to a common size per (tile, quality) along its local rate slope:
     PSNR_eq = PSNR - ln(bytes / bytes_ref) / k,   bytes_ref = geometric mean of the baseline's sizes,
 so a point's height is the PSNR it would have at that size. Per speed: mean CPU ms (x, log) and mean
@@ -12,7 +13,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 K = {40: 0.085, 50: 0.080, 60: 0.078, 70: 0.073, 80: 0.073, 90: 0.078}
-BLUE, ORANGE = '#257de0', '#f47230'          # categorical slots 1 and 2 (light)
+BLUE, ORANGE, AQUA = '#257de0', '#f47230', '#00b894'   # categorical slots 1-3 (light)
 INK, INK2, GRID = '#191919', '#666666', '#e6e6e6'
 
 def load(p): return [json.loads(l) for l in open(p)]
@@ -21,6 +22,8 @@ def opt(name, n=1, default=None):
   i = sys.argv.index(name); return sys.argv[i + 1:i + 1 + n] if n > 1 else sys.argv[i + 1]
 base, tp = load(sys.argv[1]), load(sys.argv[2])
 before = opt('--before', 2)
+aom = opt('--aom', 2)
+aom_rows = load(aom[0]) if aom else None
 tp_label = opt('--label', 1, 'three-price')
 title = opt('--title', 1, 'PSNR at equal size against CPU time, across each encoder\'s speed range (bm7, qualities 40-90)')
 xlabel = opt('--xlabel', 1, 'CPU ms per encode (mean, log)')
@@ -50,11 +53,13 @@ for ax, layer in zip(axes.flat, layers):
     c = curve(load(before[0]) if isinstance(before[0], str) else before[0], layer)
     ax.plot([p[1] for p in c], [p[2] - y0 for p in c], '--', color='#9c9c9c', lw=1.4, marker='o', ms=3.5,
             mec='white', mew=0.8, label=before[1], zorder=2)
-  for c, col, lab in ((b, BLUE, '1b314b1'), (t, ORANGE, tp_label)):
+  series = [(b, BLUE, '1b314b1', 's'), (t, ORANGE, tp_label, 's')]
+  if aom_rows: series.append((curve(aom_rows, layer), AQUA, aom[1], 'cpu'))
+  for c, col, lab, pre in series:
     xs = [p[1] for p in c]; ys = [p[2] - y0 for p in c]
     ax.plot(xs, ys, '-', color=col, lw=2, marker='o', ms=5, mec='white', mew=1.2, label=lab, zorder=3)
     for s, x, y in ((c[0][0], xs[0], ys[0]), (c[-1][0], xs[-1], ys[-1])):   # label the speed range ends
-      ax.annotate(f's{s:g}', (x, y), textcoords='offset points', xytext=(4, -10 if col == ORANGE else 5),
+      ax.annotate(f'{pre}{s:g}', (x, y), textcoords='offset points', xytext=(4, -10 if col == ORANGE else 5),
                   fontsize=7.5, color=INK2)
   ax.set_xscale('log')
   ax.set_title(layer + (' (12 map layers)' if layer == 'all layers' else ''), fontsize=10, color=INK, loc='left')
