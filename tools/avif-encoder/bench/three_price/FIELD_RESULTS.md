@@ -1349,6 +1349,12 @@ changed.
 
 Size: WASM 260,848 → 262,786 B (+1.9 KB), 105,453 → 106,169 B gzip (+0.7 KB).
 
+**Held-out against 1b314b1** (instruction counts, 26 tiles × 6 qualities, `ir_bench.sh` + `evaluate.py`,
+`results/instructions_a8bfb18_vs_1b314b1.txt`): all cells −0.61 % → **−0.64 %**, cells > 1 % worse 74 → 71
+of 702, per-tile no-worse share 74.1 → 76.2 %. Per layer, only kartverket (−0.21 points), kv-grey (−0.12)
+and ign (−0.04) move, all in TP's favour. The two held-out nve-steep tiles had no oversized flat palette
+blocks, so nve-steep stays at −3.66 % there; the gain on that layer shows on the 11 screen tiles above.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
