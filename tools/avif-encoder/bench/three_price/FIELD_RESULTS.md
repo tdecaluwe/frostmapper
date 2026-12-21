@@ -1358,6 +1358,30 @@ and ign (−0.04) move, all in TP's favour. nve-steep stays at −3.66 % in that
 s1 to about 0 dB at s0. After the fix they sit at +1.22 dB at every speed. Their output is now the same at
 every speed, so on these tiles the slow speeds spend effort (50 → 450 M instructions) that buys nothing.
 
+### 5ab. ign-ortho: q80/q90 lost quality at slower speeds; a proposal displaced a forced trial (kept)
+
+**Symptom.** On ign-ortho, s0.8 and slower lost up to 1.2 dB against s1 at q80/q90 (worst: forest_16_34041_22780,
+q90 s0.8 −1.18 dB at equal size), although they spent more work.
+
+**Root cause.** From q76 up (`E.reserve_candidates`), an option without extras runs *limited*, and the
+luma candidate loop then stops after two trials. With the ExtraLumaMode proposal (K = 2 SAD-ranked modes)
+the forced DC trial is third, so the cap dropped it. The proposal replaced work the block would otherwise
+have run (a probe it always gets) with a SAD-ranked mode that rarely wins. Slower speeds buy the proposal
+on more blocks, so they lose the forced DC trial on more blocks.
+
+**Fix.** The cap now counts the block's own trials: it applies from trial K + 1 on, so the K SAD-ranked
+trials and the first forced mode always run, and a larger K extends the search instead of displacing a trial.
+The first attempt (7f2ae00) moved the forced mode to the second slot. It screened about the same, but the
+cap could still drop the proposal's own trial, so it is reverted. Principle: a work tier only
+adds work to the tiers below it. It never swaps their work for something else, unless the replacement is a
+better version of the same work.
+
+**Forest tile** (dB at equal size vs s1, work): q90 s0.8 −1.18 → −0.00, s0.2 +0.02 (822 k → 3,979 k work,
+monotone); q80 within −0.01 at every speed; q60 gains up to +0.20.
+
+**Screen** (119 tiles × q40/60/80 × s0.5–1, against a8bfb18): −0.049 %, no cell > 1 % worse, 29 cells
+> 1 % better; ign-ortho −0.52 %, every other layer within ±0.03 %.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
