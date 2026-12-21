@@ -1,0 +1,103 @@
+diff --git a/tools/avif-encoder/tiny/src/av1.c b/tools/avif-encoder/tiny/src/av1.c
+index e8212d5..b65b006 100644
+--- a/tools/avif-encoder/tiny/src/av1.c
++++ b/tools/avif-encoder/tiny/src/av1.c
+@@ -5038,12 +5038,20 @@ static float decide(int x, int y, int lvl) {
+     bool alt_lo = false, alt_hi = false;
+     for (unsigned o = 1; o < tp_blocks.count; ++o) {
+       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
+-      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at, r, w) + (o != parent ? coupling : 0);
++      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at < 0 ? 0 : at, r, w) + (o != parent ? coupling : 0);
+       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
+       const int64_t ref_cost = parent != 0 ? coupling : 0, own = o != parent ? coupling : 0;
+       alt_lo |= tp::lagrangian(tp_blocks.rho_o[o], at_lo, r, w) + own < ref_cost;
+       alt_hi |= tp::lagrangian(tp_blocks.rho_o[o], at_hi, r, w) + own < ref_cost;
+     }
++    // Under the work premium the zero-price choice is only extended: its extras twin, if the premium buys it.
++    if (const unsigned twin = tp::twins.of[best]; at < 0 && twin < tp_blocks.count) {
++      const int64_t r = tp::delta(m.dr[twin], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[twin], f, w_ref, 2 * lvl + 4);
++      const int64_t own = (best != parent ? coupling : 0) - (twin != parent ? coupling : 0);
++      if (tp::lagrangian(tp_blocks.rho_o[twin], at, r, w) < tp::lagrangian(tp_blocks.rho_o[best], at, best_r, best_w) + own) {
++        best = twin; best_r = r; best_w = w;
++      }
++    }
+     const auto *previous = E.settings;
+     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
+     tiny_settings tuned;
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index 61c28ec..5de7860 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -530,12 +530,20 @@ static float decide(int x, int y, int lvl) {
+     bool alt_lo = false, alt_hi = false;
+     for (unsigned o = 1; o < tp_blocks.count; ++o) {
+       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
+-      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at, r, w) + (o != parent ? coupling : 0);
++      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at < 0 ? 0 : at, r, w) + (o != parent ? coupling : 0);
+       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
+       const int64_t ref_cost = parent != 0 ? coupling : 0, own = o != parent ? coupling : 0;
+       alt_lo |= tp::lagrangian(tp_blocks.rho_o[o], at_lo, r, w) + own < ref_cost;
+       alt_hi |= tp::lagrangian(tp_blocks.rho_o[o], at_hi, r, w) + own < ref_cost;
+     }
++    // Under the work premium the zero-price choice is only extended: its extras twin, if the premium buys it.
++    if (const unsigned twin = tp::twins.of[best]; at < 0 && twin < tp_blocks.count) {
++      const int64_t r = tp::delta(m.dr[twin], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[twin], f, w_ref, 2 * lvl + 4);
++      const int64_t own = (best != parent ? coupling : 0) - (twin != parent ? coupling : 0);
++      if (tp::lagrangian(tp_blocks.rho_o[twin], at, r, w) < tp::lagrangian(tp_blocks.rho_o[best], at, best_r, best_w) + own) {
++        best = twin; best_r = r; best_w = w;
++      }
++    }
+     const auto *previous = E.settings;
+     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
+     tiny_settings tuned;
+diff --git a/tools/avif-encoder/tiny/src/three_price.hpp b/tools/avif-encoder/tiny/src/three_price.hpp
+index 76810e9..413df92 100644
+--- a/tools/avif-encoder/tiny/src/three_price.hpp
++++ b/tools/avif-encoder/tiny/src/three_price.hpp
+@@ -392,6 +392,29 @@ constexpr int64_t lagrangian(int64_t rho_q16, int64_t price, int64_t dr_q32, int
+   return rho_q16 * (dr_q32 >> 16) + price * (dw_q32 >> 32);
+ }
+ 
++// Under the work premium (price < 0) an option may only be extended, never replaced: a block keeps the
++// option it takes at zero price and may buy that option's extras twin (the same search plus the work-gated
++// trials). Other options are not supersets of one another (the ladder levels reset some of each other's
++// settings, and the block-local best is a different search), so a premium that swapped them would trade a
++// predicted saving for work that does not contain the search it displaces. 0xff: the option has no twin.
++struct Twins { uint8_t of[max_options]; };
++constexpr Twins make_twins() {
++  Twins t{};
++  for (unsigned o = 0; o < max_options; ++o) {
++    t.of[o] = 0xff;
++    if (o >= calibration.option_count) continue;
++    const Config c = config(calibration.option[o]);
++    if (c.extras) continue;
++    for (unsigned p = 0; p < calibration.option_count; ++p) {
++      const Config d = config(calibration.option[p]);
++      if (d.kind == c.kind && d.partition == c.partition && d.chroma == c.chroma && d.luma == c.luma && d.extras)
++        t.of[o] = uint8_t(p);
++    }
++  }
++  return t;
++}
++inline constexpr Twins twins = make_twins();
++
+ // Per-block price dither: half an octave either way in 64 steps, 2^((i - 32) / 64) in Q16 (compile time).
+ struct Dither { int32_t q16[64]; };
+ constexpr Dither make_dither() {
+@@ -560,10 +583,15 @@ public:
+   unsigned option(unsigned c, int64_t at) const {
+     unsigned best = 0;
+     int64_t best_cost = 0;
++    const int64_t choose_at = at < 0 ? 0 : at;   // a premium extends the zero-price choice (twins)
+     for (unsigned o = 1; o < count; ++o) {
+-      const int64_t cost = lagrangian(saving_rho(o), at, dr[c][o], dw[c][o]);
++      const int64_t cost = lagrangian(saving_rho(o), choose_at, dr[c][o], dw[c][o]);
+       if (cost < best_cost) { best_cost = cost; best = o; }
+     }
++    const unsigned twin = twins.of[best];
++    if (at < 0 && twin < count &&
++        lagrangian(saving_rho(twin), at, dr[c][twin], dw[c][twin]) < lagrangian(saving_rho(best), at, dr[c][best], dw[c][best]))
++      best = twin;
+     return best;
+   }
+ 

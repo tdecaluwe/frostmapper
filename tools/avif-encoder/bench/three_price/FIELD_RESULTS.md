@@ -1382,6 +1382,35 @@ monotone); q80 within −0.01 at every speed; q60 gains up to +0.20.
 **Screen** (119 tiles × q40/60/80 × s0.5–1, against a8bfb18): −0.049 %, no cell > 1 % worse, 29 cells
 > 1 % better; ign-ortho −0.52 %, every other layer within ±0.03 %.
 
+### 5ac. Does more effort ever lose? Monotonicity audit of the speed curve (427296c)
+
+For each of the 119 screen tiles × q40/60/80, the worst drop of a slower speed below any faster one, in dB at
+equal size, using each tile's own RD slope (dB per log byte between its s1 points at neighbouring
+qualities). A fixed slope flags moves *along* the RD curve as losses: kv-grey at 52 dB trades 3.4 % bytes
+for 1.1 dB, which is on its curve. **9 of 357** tile × q drop by more than 0.1 dB. Two drop by more than 0.5 dB:
+
+| tile | q | dB at equal size vs s1: s1 … s0 (work, M) |
+|---|---|---|
+| otm glacier 34041_18395 | 60 | 0 / +0.20 / +0.71 / **+1.55** (0.87) / +1.27 / +1.04 / +0.96 / +0.78 (1.57) … flat |
+| kartverket glacier 33919_19019 | 40 | 0 / +0.07 / +0.02 / **−0.69** (0.90) / −0.33 / +0.46 / … / +1.72 (2.61) |
+
+**otm glacier.** As the price falls, blocks move from options 96 and 130 to 127. That isn't the work
+premium: 127 is already the zero-price choice there, and an extend-only premium (below) changes nothing.
+Forcing one option on the whole tile shows what it costs:
+option 1 (cheapest ladder + extras) +4.57 dB, 0 / 96 / 32 +3.31, 98 (luma level 1) +2.89, 102 (luma 3)
++3.11, 127 / 130 +2.90. The loss comes with luma level 1 (`txs` 0 → 3: the four-4×4 split trial on every
+8×8 block). That is a real extension of level 0, so on this tile a trial that wins its own RD comparison
+leaves the tile worse. Its cost estimate misleads here. Corpus-wide, the same step (options 0 → 2 and 96 → 98,
+forced) is a gain: −0.57 / −0.53 / −0.51 % at q40/60/80, worse than 1 % on 6 / 3 / 0 of 238 cells. Not fixed:
+the cause is the split trial's estimate on a few line-art tiles, not the choice model.
+
+**Extend-only premium** (`model_analysis/premium_extends_only.diff`, parked). Under the work premium (μ < 0)
+a block keeps its zero-price option and may buy only that option's extras twin (0 → 1, 8 → 9; no other
+pair exists in the calibrated set). The ladder levels and the block-local best are not supersets of one
+another, so a premium that swaps them trades a predicted saving for work that need not contain the
+displaced search. Effect: nil on the audited tiles, and nve-steep s0 work 3.71 → 3.43 M at q60, the same
+bytes. nve's overspend is split exploration, not option swaps (see the parked split floor).
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
