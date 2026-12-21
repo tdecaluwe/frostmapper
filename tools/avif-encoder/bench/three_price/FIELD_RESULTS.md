@@ -1211,6 +1211,84 @@ not kept. What is left after mid16, about 0.4 points at the same time, is not a 
 does not reproduce when the baseline's choice is replayed on the blocks where the two encoders differ. It
 comes from the baseline's pattern as a whole.
 
+### 5z. Option selection at block level, ranking regret, and where the headroom is (not kept)
+
+**Data.** All 131 configurations were forced on the 275 calibration tiles at the seven grid qualities,
+with per-32x32 stats: work, bits from the range coder's bit position, colour SSE and features
+(`model_analysis/qb_stats.diff`). The quadrant stats sum exactly to the superblock stats.
+
+**1. Option selection by the oracle criterion** (`select_options.py`, greedy plus a 1-exchange swap pass).
+Each unit takes its best member of the set; scores are % over the 131-configuration oracle:
+
+| set | tile | 64x64 | 32x32 |
+|---|---|---|---|
+| current (hull frequency) | 0.092 | 0.044 | 0.122 |
+| best selected at 32x32 | 0.066 | 0.031 | 0.076 |
+
+- Under oracle ranking the choice of option set is worth at most about 0.05 points.
+- No selection picks the baseline's mid configurations.
+
+**2. Ranking regret.** The installed model's picks cost 2.4–3.9 % (64x64) and 3.7–5.3 % (32x32) against
+the best member of its own set, at fixed prices (`rank_regret.py`). That is 20–100 times the set regret.
+Choosing the set by the model's realised picks (`select_options_model.py`) favours tiny sets: cheap, 000−
+and 130+ score 3.80 % at 32x32 against 4.52 % for the current set.
+
+**3. Encoder screen of the model-selected sets** (119 tiles against the current build):
+
+| set | screen | worse / better > 1 % | s0.5 | s0.8 |
+|---|---|---|---|---|
+| o3q (3 options) | −0.18 % | 229 / 305 | −1.26 | +0.33 |
+| o3s (3 options) | −0.07 % | 234 / 270 | −0.99 | +0.48 |
+| s16 | −0.08 % | 159 / 238 | −0.70 | +0.29 |
+
+- Per-layer swings exceed ±1 %. On kv-grey all three are worse (o3q on city +1.2 % at slow speeds).
+- **Fixed-price offline scoring misleads.** The encoder solves μ for the budget. Scored at matched measured
+  work (`rank_budget.py`), the current set (7.57 % over the per-unit oracle) beats o3q (9.08) and s16
+  (8.16), in line with the encoder results.
+
+**4. Winner's-curse margins** (`rank_margin.py`): each option's bias plus κ × its spread, held out by tile
+halves. This is worse at every κ (4.52 % without a margin, 4.59 % with bias only, 5.45 % at κ = 1).
+
+**5. Per-block picks against one configuration per tile** (matched work, 32x32 units):
+
+| policy | % over the per-unit oracle |
+|---|---|
+| the model's per-block picks | 7.57 |
+| the model's pick of one configuration per tile | 7.68 |
+| the hindsight-best single configuration per tile | 5.18 |
+
+**6. Real encoders against the hindsight-best single configuration per tile.** All 275 calibration tiles,
+seven qualities, lower convex hull of the forced encodes, matched CPU time (`tp_vs_uniform.py`):
+
+| encoder | mean | median | better | worse |
+|---|---|---|---|---|
+| TP | −0.06 % | +0.04 % | ign-slopes −2.2, kv-grey −0.8, kartverket −0.7 | kodak +0.8, ign-ortho +0.8, nve-steep +0.6 |
+| baseline | −0.08 % | +0.09 % | ign-slopes −3.9, kv-grey −1.5, swisstopo −0.6 | kodak +1.2, bas +1.2, ch-relief +0.8 |
+
+In TP's own work units TP is +0.08 % (median +0.12): ahead at s0.8–1, behind by 0.4–0.7 % at s0.4–0.6.
+
+**7. Is the per-block headroom real?** (`cross_oracle.py`). Each block's configuration was chosen from its
+measured outcomes at the neighbouring grid quality, a near-perfect per-block predictor, and applied at the
+scored quality at matched work:
+
+| % over the per-unit oracle | ×1 | ×1.25 | ×1.5 | ×2 | ×3 | ×5 |
+|---|---|---|---|---|---|---|
+| 32x32, transferred choices | 4.20 | 3.94 | 4.10 | 4.37 | 4.40 | 4.29 |
+| 32x32, best single configuration per tile | 7.29 | 4.36 | 4.54 | 4.66 | 4.12 | 3.31 |
+| 64x64, transferred choices | 2.31 | 2.46 | 2.73 | 2.95 | 2.98 | 2.87 |
+| 64x64, best single configuration per tile | 3.97 | 2.15 | 2.18 | 2.27 | 1.98 | 1.47 |
+
+**Conclusion.**
+- Most of the per-unit oracle's headroom is measurement noise. With this configuration space, per-block
+  choice beats a well-chosen single configuration per tile only at the cheapest budgets, and then by about
+  0.4 points.
+- Both encoders already sit at that ceiling on average.
+- TP and the baseline differ by layer (each wins on different content), not by one ranking better per
+  block.
+- The baseline's edge on kv-grey city (§5x, §5y) is real but specific to that content.
+- Further general gains have to come from new search options (proposals) or tile-level choice, not from
+  per-block ranking among the existing 131.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
