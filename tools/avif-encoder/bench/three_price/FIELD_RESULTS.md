@@ -1411,6 +1411,31 @@ another, so a premium that swaps them trades a predicted saving for work that ne
 displaced search. Effect: nil on the audited tiles, and nve-steep s0 work 3.71 → 3.43 M at q60, the same
 bytes. nve's overspend is split exploration, not option swaps (see the parked split floor).
 
+### 5ad. nve-steep overspend: a dithered split floor (kept)
+
+**Symptom.** On nve-steep, every speed gives the same output while work rises from 0.53 M (s1) to 3.7 M (s0):
+the held-out tiles spend 50 → 450 M instructions for nothing.
+
+**Cause.** At the slow speeds the budget is not spent at zero price, so μ ≤ 0. The split gate
+`priced_saving < priced_work` then passes every split with any positive predicted saving, including
+those the savings loop has already corrected down to a fraction of a byte. So the work goes on exploring
+splits that never pay. Option swaps under the premium are not the cause (5ac).
+
+**Fix.** A split is tried with probability min(1, predicted saving / 2 bytes), whatever the price. The decision
+comes from a per-block hash draw (independent of the price dither), so the expected work stays continuous
+in the saving instead of stepping at a threshold, the way the parked one-byte floor did.
+
+**nve tile** (op/nve51): same bytes at every speed; s0 work 3.41 / 3.71 / 3.72 M → 2.15 / 1.35 / 1.47 M at q40/60/80.
+
+**Screen** (119 tiles, against 427296c): objective −0.148 %, made up of work −2.0 % and size at equal PSNR
++0.05 %. Per layer (size, work): nve-steep +0.01 / −10.0 %, bas +0.53 / −8.7 %, ign +0.22 / −4.2 %, every
+other layer within ±0.07 % size.
+
+**Held-out against 1b314b1** at matched instructions (`results/instructions_dfloor_vs_1b314b1.txt`): all cells
+−0.65 % → **−0.70 %**, cells > 1 % worse 70 → 62 of 702, per-tile no-worse share 77.9 → 76.1 %. Per layer:
+bas −2.99 → −3.11, ch-relief −0.27 → −0.49, ign −0.61 → −0.79, ngi −0.55 → −0.74, no layer worse by more than
+0.03 points. On bas and ign, the work freed buys more elsewhere than the splits it drops.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
