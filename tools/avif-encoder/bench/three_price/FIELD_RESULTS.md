@@ -1411,7 +1411,7 @@ another, so a premium that swaps them trades a predicted saving for work that ne
 displaced search. Effect: nil on the audited tiles, and nve-steep s0 work 3.71 → 3.43 M at q60, the same
 bytes. nve's overspend is split exploration, not option swaps (see the parked split floor).
 
-### 5ad. nve-steep overspend: a dithered split floor (kept)
+### 5ad. nve-steep overspend: a dithered split floor (byte floor superseded by 5ae)
 
 **Symptom.** On nve-steep, every speed gives the same output while work rises from 0.53 M (s1) to 3.7 M (s0):
 the held-out tiles spend 50 → 450 M instructions for nothing.
@@ -1435,6 +1435,34 @@ other layer within ±0.07 % size.
 −0.65 % → **−0.70 %**, cells > 1 % worse 70 → 62 of 702, per-tile no-worse share 77.9 → 76.1 %. Per layer:
 bas −2.99 → −3.11, ch-relief −0.27 → −0.49, ign −0.61 → −0.79, ngi −0.55 → −0.74, no layer worse by more than
 0.03 points. On bas and ign, the work freed buys more elsewhere than the splits it drops.
+
+### 5ae. The split floor relative to the block's cost (replaces the byte floor of 5ad)
+
+**Symptom.** With the byte floor, bas lost at slow speeds (plot: bas s0 below 427296c). Nearly all of it
+came from one tile: bas_coast 257_266 (309 bytes), +5.5 % size at equal PSNR over the screen. The held-out
+matched-instruction metric hid this, because dropping splits that paid also freed instructions.
+
+**Cause.** A floor in bytes is not scale-invariant. On a 300-byte tile, every split saves well under
+2 bytes, yet some save several percent of their block. Per-split log (floor off, q40/60/80, s0.5): on bas
+coast the gate value relative to the unsplit block's cost is 1–10 % for 103 of 104 splits, and those
+splits win 9 times for +54 B. On the nve tile, 392 of 473 gated splits are under 1 %. In bytes the two
+tiles overlap completely, because bas coast blocks cost 2–40 B and nve blocks 20–300 B.
+
+**Fix.** A split is tried with probability min(1, share / 2 %). `share` is the gate's predicted saving as a
+fraction of the block's own cost (per unit of work), so the floor is dimensionless. The per-block draw
+is as in 5ad.
+
+**Two-tile check** (size at equal PSNR vs 427296c, work): bas coast +4.42 % with the byte floor, **+0.00 %**
+with the relative floor; nve s0 work 3.61 M → 1.66 M (byte floor) → **1.16 M**, same bytes.
+
+**Screen** (119 tiles, against 427296c): objective −0.147 %, size at equal PSNR −0.00 %, work −1.5 %. Cells
+worse than 1 % in size: 33 → 4 of 1785. nve-steep work −17.3 % (size +0.09 %), bas −0.06 %, every other
+layer within ±0.03 %.
+
+**Held-out against 1b314b1** (`results/instructions_rfloor_vs_1b314b1.txt`): −0.65 % (427296c) → **−0.67 %**,
+cells > 1 % worse 70 → 69, per-tile no-worse share 77.9 → **78.3 %**. Per layer, ngi −0.55 → −0.81. Every
+other layer is within 0.04 points of 427296c. The byte floor scored −0.70 % only by trading away
+the bas / ign / ch-relief splits that paid at slow speeds.
 
 ## 6. Developer workflow
 

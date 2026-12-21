@@ -322,12 +322,14 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tp_split_model_work = tp::scale_exp2(tp_own_work, ew);
     tp_split_tally = cost_q16 < (int64_t(f[0]) << 17);   // a penalised unsplit (beyond 2 bytes per pixel) teaches nothing
     const int64_t priced_saving = tp_blocks.rho * ((cost_q16 * share) >> 16), priced_work = at * tp_own_work;
-    // A split is tried with probability min(1, predicted saving / 2 bytes), whatever the price of work: when
-    // work is free (mu <= 0) a positive price no longer screens out the splits the savings loop has learnt
-    // not to pay, and a deterministic per-block draw keeps the expected work continuous in the saving.
-    const uint32_t floor_draw = tuning::hash(tuning::BlockKey{uint32_t(x), uint32_t(y), uint32_t(lvl) + 16},
-                                             tuning::Knob::linear_work) >> 15;   // Q16 bytes, uniform in [0, 2)
-    if (priced_saving < priced_work || ((cost_q16 * share) >> 16) < int64_t(floor_draw)) {
+    // A split is tried with probability min(1, share / 2 %), whatever the price of work: when work is free
+    // (mu <= 0) a positive price no longer screens out the splits the savings loop has learnt not to pay.
+    // Relative to the block's own cost, so it holds for a 300-byte tile as for a 30 KB one (an absolute
+    // byte floor dropped every split of the smallest tiles), and drawn per block (independent of the price
+    // dither) so the expected work stays continuous in the saving.
+    const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(x), uint32_t(y), uint32_t(lvl) + 16},
+                                                                tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
+    if (priced_saving < priced_work || share < int64_t(floor_draw)) {
       E.split[lvl][idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
