@@ -1,0 +1,64 @@
+"""PSNR at equal size against CPU time across the speed range, both encoders, per layer.
+usage: plot_psnr_cpu.py BASE_SCORED.jsonl TP_SCORED.jsonl OUT.png
+Every encode is moved to a common size per (tile, quality) along its local rate slope:
+    PSNR_eq = PSNR - ln(bytes / bytes_ref) / k,   bytes_ref = geometric mean of the baseline's sizes,
+so a point's height is the PSNR it would have at that size. Per speed: mean CPU ms (x, log) and mean
+PSNR_eq relative to the baseline at speed 1 (y), over the layer's tiles and qualities."""
+import json, math, sys, collections
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+
+K = {40: 0.085, 50: 0.080, 60: 0.078, 70: 0.073, 80: 0.073, 90: 0.078}
+BLUE, ORANGE = '#257de0', '#f47230'          # categorical slots 1 and 2 (light)
+INK, INK2, GRID = '#191919', '#666666', '#e6e6e6'
+
+def load(p): return [json.loads(l) for l in open(p)]
+base, tp = load(sys.argv[1]), load(sys.argv[2])
+base = [r for r in base if r['s'] != 0.3]      # the baseline clamps below 0.5: 0.3 repeats 0.5
+ref = collections.defaultdict(list)
+for r in base: ref[(r['id'], r['q'])].append(math.log(r['bytes']))
+ref = {k: sum(v) / len(v) for k, v in ref.items()}
+
+def curve(rows, layer):
+  acc = collections.defaultdict(lambda: [0.0, 0.0, 0])
+  for r in rows:
+    if layer != 'all layers' and r['id'].split('__')[0] != layer: continue
+    if layer == 'all layers' and r['id'].startswith('kodak'): continue
+    k = (r['id'], r['q'])
+    if k not in ref: continue
+    eq = r['psnr'] - (math.log(r['bytes']) - ref[k]) / K[r['q']]
+    a = acc[r['s']]; a[0] += r['ms']; a[1] += eq; a[2] += 1
+  return sorted(((s, a[0] / a[2], a[1] / a[2]) for s, a in acc.items()), key=lambda t: -t[0])
+
+layers = ['all layers'] + sorted({r['id'].split('__')[0] for r in base} - {'kodak'}) + ['kodak']
+fig, axes = plt.subplots(4, 4, figsize=(15, 12.5))
+plt.rcParams.update({'font.size': 9})
+for ax, layer in zip(axes.flat, layers):
+  b, t = curve(base, layer), curve(tp, layer)
+  y0 = b[0][2]                                   # baseline, speed 1
+  for c, col, lab in ((b, BLUE, '1b314b1'), (t, ORANGE, 'three-price')):
+    xs = [p[1] for p in c]; ys = [p[2] - y0 for p in c]
+    ax.plot(xs, ys, '-', color=col, lw=2, marker='o', ms=5, mec='white', mew=1.2, label=lab, zorder=3)
+    for s, x, y in ((c[0][0], xs[0], ys[0]), (c[-1][0], xs[-1], ys[-1])):   # label the speed range ends
+      ax.annotate(f's{s:g}', (x, y), textcoords='offset points', xytext=(4, -10 if col == ORANGE else 5),
+                  fontsize=7.5, color=INK2)
+  ax.set_xscale('log')
+  ax.set_title(layer + (' (12 map layers)' if layer == 'all layers' else ''), fontsize=10, color=INK, loc='left')
+  ax.grid(True, which='both', color=GRID, lw=0.6); ax.set_axisbelow(True)
+  for sp in ('top', 'right'): ax.spines[sp].set_visible(False)
+  for sp in ('left', 'bottom'): ax.spines[sp].set_color('#bbbbbb')
+  ax.tick_params(colors=INK2, labelsize=8)
+  ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:g}'))
+  ax.xaxis.set_minor_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:g}' if str(int(v))[0] in '25' and v == int(v) else ''))
+for ax in axes.flat[len(layers):]: ax.axis('off')
+for ax in axes[-1]: ax.set_xlabel('CPU ms per encode (mean, log)', color=INK2)
+for ax in axes[:, 0]: ax.set_ylabel('dB at equal size vs 1b314b1 s1', color=INK2)
+axes.flat[0].legend(frameon=False, loc='lower right', fontsize=9)
+fig.suptitle('PSNR at equal size against CPU time, across each encoder\'s speed range (bm7, qualities 40-90)',
+             x=0.01, ha='left', fontsize=12, color=INK)
+fig.text(0.01, 0.955, 'Each encode moved to a common size per tile and quality: PSNR - ln(bytes/ref)/k, '
+         'ref = geometric mean of the baseline\'s sizes. Higher and further left is better.', fontsize=9, color=INK2)
+fig.tight_layout(rect=(0, 0, 1, 0.95))
+fig.savefig(sys.argv[3], dpi=160)
+print('wrote', sys.argv[3])
