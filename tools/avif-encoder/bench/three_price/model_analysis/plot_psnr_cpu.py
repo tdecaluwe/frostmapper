@@ -1,5 +1,7 @@
 """PSNR at equal size against CPU time across the speed range, both encoders, per layer.
-usage: plot_psnr_cpu.py BASE_SCORED.jsonl TP_SCORED.jsonl OUT.png
+usage: plot_psnr_cpu.py BASE_SCORED.jsonl TP_SCORED.jsonl OUT.png [--before TP_BEFORE_SCORED.jsonl LABEL]
+                        [--label TP_LABEL] [--title TITLE] [--xlabel XLABEL]
+--before adds an earlier TP run as a grey dashed curve (what a change moved).
 Every encode is moved to a common size per (tile, quality) along its local rate slope:
     PSNR_eq = PSNR - ln(bytes / bytes_ref) / k,   bytes_ref = geometric mean of the baseline's sizes,
 so a point's height is the PSNR it would have at that size. Per speed: mean CPU ms (x, log) and mean
@@ -14,7 +16,14 @@ BLUE, ORANGE = '#257de0', '#f47230'          # categorical slots 1 and 2 (light)
 INK, INK2, GRID = '#191919', '#666666', '#e6e6e6'
 
 def load(p): return [json.loads(l) for l in open(p)]
+def opt(name, n=1, default=None):
+  if name not in sys.argv: return default
+  i = sys.argv.index(name); return sys.argv[i + 1:i + 1 + n] if n > 1 else sys.argv[i + 1]
 base, tp = load(sys.argv[1]), load(sys.argv[2])
+before = opt('--before', 2)
+tp_label = opt('--label', 1, 'three-price')
+title = opt('--title', 1, 'PSNR at equal size against CPU time, across each encoder\'s speed range (bm7, qualities 40-90)')
+xlabel = opt('--xlabel', 1, 'CPU ms per encode (mean, log)')
 base = [r for r in base if r['s'] != 0.3]      # the baseline clamps below 0.5: 0.3 repeats 0.5
 ref = collections.defaultdict(list)
 for r in base: ref[(r['id'], r['q'])].append(math.log(r['bytes']))
@@ -37,7 +46,11 @@ plt.rcParams.update({'font.size': 9})
 for ax, layer in zip(axes.flat, layers):
   b, t = curve(base, layer), curve(tp, layer)
   y0 = b[0][2]                                   # baseline, speed 1
-  for c, col, lab in ((b, BLUE, '1b314b1'), (t, ORANGE, 'three-price')):
+  if before:
+    c = curve(load(before[0]) if isinstance(before[0], str) else before[0], layer)
+    ax.plot([p[1] for p in c], [p[2] - y0 for p in c], '--', color='#9c9c9c', lw=1.4, marker='o', ms=3.5,
+            mec='white', mew=0.8, label=before[1], zorder=2)
+  for c, col, lab in ((b, BLUE, '1b314b1'), (t, ORANGE, tp_label)):
     xs = [p[1] for p in c]; ys = [p[2] - y0 for p in c]
     ax.plot(xs, ys, '-', color=col, lw=2, marker='o', ms=5, mec='white', mew=1.2, label=lab, zorder=3)
     for s, x, y in ((c[0][0], xs[0], ys[0]), (c[-1][0], xs[-1], ys[-1])):   # label the speed range ends
@@ -52,11 +65,10 @@ for ax, layer in zip(axes.flat, layers):
   ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:g}'))
   ax.xaxis.set_minor_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:g}' if str(int(v))[0] in '25' and v == int(v) else ''))
 for ax in axes.flat[len(layers):]: ax.axis('off')
-for ax in axes[-1]: ax.set_xlabel('CPU ms per encode (mean, log)', color=INK2)
+for ax in axes[-1]: ax.set_xlabel(xlabel, color=INK2)
 for ax in axes[:, 0]: ax.set_ylabel('dB at equal size vs 1b314b1 s1', color=INK2)
 axes.flat[0].legend(frameon=False, loc='lower right', fontsize=9)
-fig.suptitle('PSNR at equal size against CPU time, across each encoder\'s speed range (bm7, qualities 40-90)',
-             x=0.01, ha='left', fontsize=12, color=INK)
+fig.suptitle(title, x=0.01, ha='left', fontsize=12, color=INK)
 fig.text(0.01, 0.955, 'Each encode moved to a common size per tile and quality: PSNR - ln(bytes/ref)/k, '
          'ref = geometric mean of the baseline\'s sizes. Higher and further left is better.', fontsize=9, color=INK2)
 fig.tight_layout(rect=(0, 0, 1, 0.95))

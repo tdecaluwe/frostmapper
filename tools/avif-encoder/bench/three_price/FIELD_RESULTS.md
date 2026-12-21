@@ -1352,8 +1352,11 @@ Size: WASM 260,848 → 262,786 B (+1.9 KB), 105,453 → 106,169 B gzip (+0.7 KB)
 **Held-out against 1b314b1** (instruction counts, 26 tiles × 6 qualities, `ir_bench.sh` + `evaluate.py`,
 `results/instructions_a8bfb18_vs_1b314b1.txt`): all cells −0.61 % → **−0.64 %**, cells > 1 % worse 74 → 71
 of 702, per-tile no-worse share 74.1 → 76.2 %. Per layer, only kartverket (−0.21 points), kv-grey (−0.12)
-and ign (−0.04) move, all in TP's favour. The two held-out nve-steep tiles had no oversized flat palette
-blocks, so nve-steep stays at −3.66 % there; the gain on that layer shows on the 11 screen tiles above.
+and ign (−0.04) move, all in TP's favour. nve-steep stays at −3.66 % in that table only because
+`evaluate.py` compares against TP's lower hull, which already used the good s1 point. Per speed
+(`results/psnr_instr_equal_size.png`, grey = before), the two held-out nve-steep tiles fell from +1.2 dB at
+s1 to about 0 dB at s0. After the fix they sit at +1.22 dB at every speed. Their output is now the same at
+every speed, so on these tiles the slow speeds spend effort (50 → 450 M instructions) that buys nothing.
 
 ## 6. Developer workflow
 
