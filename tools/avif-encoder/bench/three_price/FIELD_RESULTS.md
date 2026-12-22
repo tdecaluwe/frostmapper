@@ -1691,3 +1691,30 @@ WASM CPU time per encode (Node, 26 tiles × q50/80, best of 2):
 | 5d0cda3 | savings loop (σ from marginal leaves); price interpolated between grid points |
 | 53b71f4 | parent coupling cost in the per-block decision |
 | ac9f92b | work premium when the budget is not spent at zero price |
+
+## Follow-up from `40743e3`
+
+The WebAssembly CfL fit shares reconstructed luma across both chroma planes. Slope fitting and the DC
+comparison use wide arithmetic across the whole speed range. The selected slopes, candidate order,
+and charged work agree with the reference implementation where the original arithmetic was in range.
+Run `sh tools/avif-encoder/bench/test_cfl.sh` for the native and WebAssembly regression checks.
+
+| Corpus | Narrow WebAssembly encodes | Byte-identical to `40743e3` | Mean instruction change |
+|---|---:|---:|---:|
+| 24 Kodak center crops | 720 | 720 | −0.75% |
+| 52 BAS tiles | 2,080 | 2,080 | −0.41% |
+| 63 Kartverket tiles | 2,520 | 2,520 | −0.41% |
+
+The sweep spans speeds 1, 8, 20, 32, 42, 46, 50, 68, 99, and 100. Photo qualities were 25, 45, and 70.
+Map qualities were 12, 40, 70, and 95, with lossless alpha. Wasmtime instruction counts were flat or
+lower in every comparison. The wide build reproduced 564 additional lossy files and 48 lossless
+elevation fixtures. All 48 fixtures decoded to exact RGBA. The native build reproduced both the files
+and modeled work of 108 comparisons.
+
+On six Kodak center crops, the baseline trails native libaom 3.12.1 by 0.03–0.19 dB at 0.35 bpp when
+matched on calling-thread CPU time and AVIF size. At 1 bpp the gap ranges from −0.10 to +0.04 dB over
+the ten checkpoints. The CfL change preserves the rate-distortion curve. An alternative ranking that
+projected the residual onto coarse DCT/ADST basis functions used the existing priced transform trial.
+It lost 0.006–0.039 dB at 1 bpp and produced 24 of 174 map files that grew and lost PSNR at the same
+quality setting. Pricing the outgoing reconstructed edge in the same trial reduced that count to 21.
+Both transform experiments remain outside the encoder source.
