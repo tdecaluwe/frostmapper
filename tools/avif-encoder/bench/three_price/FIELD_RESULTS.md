@@ -1718,3 +1718,30 @@ projected the residual onto coarse DCT/ADST basis functions used the existing pr
 It lost 0.006–0.039 dB at 1 bpp and produced 24 of 174 map files that grew and lost PSNR at the same
 quality setting. Pricing the outgoing reconstructed edge in the same trial reduced that count to 21.
 Both transform experiments remain outside the encoder source.
+
+## Merge rollback and transform coverage
+
+The 16×16 merge now backs up its children after the existing price check buys the trial. A merge that
+reuses luma backs up only chroma. The same 5,320 Kodak, BAS, and Kartverket files are byte-identical to
+`a46201a`. Mean metered WASM instructions fell 0.24% on Kodak, 0.06% on BAS, and 0.15% on Kartverket.
+No input used more metered instructions. Interleaved V8 timings averaged −0.06%, −0.35%, and −0.56%
+respectively, with individual readings varying across repeats and duplicate controls.
+
+The independent decoder audit matched all 360 baseline Kodak bracket files by hash. At 0.35 bpp,
+active 16×16 luma transforms cover 2–6% of the crop area at s1, s8, s32, and s99, compared with
+26–31% for libaom on the matched CPU and file-size frontier. At s99, 32×32 or larger square
+luma transforms cover 51.1% versus 12.9%. These are shares of the whole crop, including pixels where
+either encoder might spend no coefficient bits.
+
+Allowing the existing priced split trial to code four 16×16 luma transforms with one 32×32 predictor
+gained 0.061 dB at s99 and 0.35 bpp on the six-crop pilot at equal size. In a separate interleaved CPU
+run, the matched gap to libaom moved from −0.193 to −0.120 dB at that point. The independent decoder
+matched visible pre-filter reconstruction and alpha on 87 changed files. At fixed quality, 10 of 174
+sampled map encodes grew and lost visible RGB PSNR. The largest joint growth was 1.62% on BAS. Scoring
+the smaller transforms with decoded distortion retained +0.064 dB at equal size and reduced the worst
+joint growth to 0.19% on BAS and 0.24% on Kartverket. It still lost mean photo PSNR at s32 and increased
+metered work on both map layers. The 32×32 split remains experimental.
+
+Zero-delta horizontal or vertical luma reuse in a 16×16 merge improved the s1 low-rate pilot by 0.006 dB
+and lost up to 0.004 dB in the mean at 1 bpp. Repricing merged transform skip symbols and including
+unsuccessful transform offers in the existing trial estimates yielded mixed photo results.
