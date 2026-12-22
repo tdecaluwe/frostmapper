@@ -14,6 +14,14 @@ if sys.argv[1]=='run':
   subprocess.run(['rm','-rf',w]); print('ok',n)
 else:
   K={40:.085,60:.078,80:.075}
+  import bisect
+  OK={}
+  def kk(i,q):
+    if not os.environ.get('VSK'): return K[q]
+    if (i,q) not in OK:
+      lo,hi=[next((x for x in B[(i,z)] if x['s']==.65),None) for z in (q-10 if q>40 else 40,q+10)]
+      d=hi['psnr']-lo['psnr']; s=math.log(hi['bytes']/lo['bytes'])/d if abs(d)>.05 else 0; OK[(i,q)]=min(max(s,K[q]/3),K[q]*3) if s>0 else K[q]
+    return OK[(i,q)]
   D=lambda n:{(r['id'],r['q'],r['s']):r for r in map(json.loads,open(f'{S}/vs/{n}.jsonl'))}
   B=collections.defaultdict(list)
   for r in map(json.loads,open(S+'/ire_base/base_s.jsonl')): B[(r['id'],r['q'])].append(r)
@@ -24,7 +32,7 @@ else:
     lose=n=0; tot=[]; bl=collections.defaultdict(list)
     for k,b in B.items():
       if k not in c: continue
-      ref=[x for x in b if x['s']==1.0][0]; eq=lambda r:math.log(r['bytes'])-K[k[1]]*(r['psnr']-ref['psnr'])
+      ref=[x for x in b if x['s']==1.0][0]; eq=lambda r:math.log(r['bytes'])-kk(*k[:2])*(r['psnr']-ref['psnr'])
       p=sorted((math.log(r['work']),eq(r)) for r in c[k]); h=[]
       for q in p:
         if h and q[1]>=h[-1][1]: continue
@@ -43,7 +51,7 @@ else:
   for n in sys.argv[3:]:
     b=D(n); per=collections.defaultdict(list); sz=[];wk=[];ob=[]
     for k in a:
-      s=100*(math.log(b[k]['bytes']/a[k]['bytes'])-K[k[1]]*(b[k]['psnr']-a[k]['psnr'])); w=100*math.log(b[k]['work']/a[k]['work'])
+      s=100*(math.log(b[k]['bytes']/a[k]['bytes'])-kk(*k[:2])*(b[k]['psnr']-a[k]['psnr'])); w=100*math.log(b[k]['work']/a[k]['work'])
       sz.append(s);wk.append(w);ob.append(s+.1*w); per[k[0].split('__')[0]].append((s,w)); per['s%g'%k[2]].append((s,w))
     print('%s vs %s: size %+.2f%% work %+.1f%% objective %+.3f%%  worse>1%% %d better %d of %d'%(n,sys.argv[2],st.mean(sz),st.mean(wk),st.mean(ob),sum(x>1 for x in ob),sum(x<-1 for x in ob),len(ob)))
     print('   ',' '.join('%s %+.1f/%+.0f'%(L,st.mean(x[0] for x in v),st.mean(x[1] for x in v)) for L,v in sorted(per.items())))

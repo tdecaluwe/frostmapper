@@ -1526,6 +1526,20 @@ Tried and left out:
 
 ign-slopes is still the weakest screen layer (49 % of cells worse at equal work, was 63 %); of the held-out layers, kv-grey.
 
+### 5ah. bas, kv-grey and the refit: what the remaining losses are
+
+- **Two tiles each.** bas and kv-grey have two held-out tiles, so one tile decides a layer's figure. kv-grey's mid-speed
+  losses are mostly allocation (0.86-0.92 of the baseline's work); at the tile's own work about half remains.
+- **The fixed rate slope invents losses at low quality.** Luma palettes on many-coloured blocks looked 3.2 % worse at
+  q35-45 with k = 0.08 per dB and 0.2 % at each tile's own slope (0.03-0.2). `evaluate.py --tile-slope` uses the tile's
+  slope: held out 27eb02e -0.33 % / 60 cells / 78.3 %, cf24d1c -0.72 % / 45 cells / 83.2 %. The verdict does not change.
+- **Extra directions** (`dr` 2 against 1) lose about 2.4 % on the worst bas cells at q75-95, but over the 119 tiles dropping them
+  costs 0.3 %. Not general; left.
+- **Chroma DC guard at twice the detail**: forced option 0 -0.07 % / +0.9 % (ch-winter -0.9 % at q90), nothing in the
+  full encoder (+0.05 % objective). Left.
+- **Refit with each tile's own slope**: no better than the plain refit (+0.22 against +0.13 % objective, against the tables in
+  use). Both lose on ign-slopes (+2 to +3 % size), where they buy 4-7 % less work. Why is still open.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

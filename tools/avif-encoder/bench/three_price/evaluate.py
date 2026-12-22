@@ -1,5 +1,5 @@
 """Compare two encoders (baseline = shipped controller, tp = three-price) on scored test runs.
-usage: evaluate.py BASE_SCORED.jsonl TP_SCORED.jsonl TILES.json [--json OUT]
+usage: evaluate.py BASE_SCORED.jsonl TP_SCORED.jsonl TILES.json [--json OUT] [--tile-slope]
 
 Cost of one encode = equivalent bytes at a common PSNR per tile and quality:
     R_eq = R * exp(-k (PSNR - PSNR_ref)),  PSNR_ref = the baseline's PSNR at its middle speed,
@@ -34,6 +34,15 @@ for L in layers:
         v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b['psnr'] - a['psnr'])
         if v > 0: ks.append(v)
     k[(L, q)] = statistics.median(ks) if ks else 0.1
+own = {}   # --tile-slope: each tile's own rate slope, in place of its layer's median
+if '--tile-slope' in sys.argv:
+  for L in layers:
+    for qi, q in enumerate(qualities):
+      lo, hi = qualities[max(qi - 1, 0)], qualities[min(qi + 1, len(qualities) - 1)]
+      for i in ids:
+        a, b = B.get((i, lo, mid)), B.get((i, hi, mid))
+        v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b['psnr'] - a['psnr']) if a and b and abs(b['psnr'] - a['psnr']) > 0.05 else 0
+        if info[i]['layer'] == L: own[(i, q)] = min(max(v, k[(L, q)] / 3), k[(L, q)] * 3) if v > 0 else k[(L, q)]
 def req(r, ref, kk): return r['bytes'] * math.exp(-kk * (r['psnr'] - ref))
 summary, rows = [], []
 wins_total = n_total = 0
@@ -46,8 +55,8 @@ for L in layers:
       pts = []
       for s in speeds:
         rs = [D[(i, q, s)] for i in tiles]
-        pts.append((s, statistics.mean(r['ms'] for r in rs), sum(req(r, ref[r['id']], kk) for r in rs),
-                    {r['id']: req(r, ref[r['id']], kk) for r in rs}))
+        pts.append((s, statistics.mean(r['ms'] for r in rs), sum(req(r, ref[r['id']], own.get((r['id'], q), kk)) for r in rs),
+                    {r['id']: req(r, ref[r['id']], own.get((r['id'], q), kk)) for r in rs}))
       return pts
     bc, tc = curve(B, bs), curve(T, ts)
     # Lower front in (log time, bytes) for BOTH encoders: the operating points a caller would pick.
