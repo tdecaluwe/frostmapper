@@ -2006,15 +2006,31 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   if (three_price) {
     // The frame's filter strengths, measured: the finished reconstruction runs through the decoder's own filters,
     // without and with deblocking, and the strengths with the least squared error on a sample of cells go in the header.
-    // CDEF leaves cells without coefficients alone, so the sample is a fixed number of the others, evenly spread;
-    // one in eight of the untouched ones tells what deblocking does there.
+    // CDEF leaves cells without coefficients alone, so the sample is a fixed number of the others, those with the
+    // smallest position hash; one in eight of the untouched ones tells what deblocking does there.
+    // Only cells inside their superblock count: an edge changes six samples at most, so the outer edges of the
+    // superblock do not reach such a cell or the two samples around it, and it can be measured without the neighbours.
     const int planes = E.mono ? 1 : 3;
     const auto uncoded = [](int x, int y) {
       const int r = y / 4, c = x / 4;
       return w_skip[r][c] & w_skip[r + 1][c] & w_skip[r][c + 1] & w_skip[r + 1][c + 1];
     };
+    const auto inside = [](int v) { return (v & 63) >= 8 && (v & 63) < 56; };
     int coded = 0;
-    for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) coded += !uncoded(x, y);
+    uint64_t sample[tuning::cdef_sample_cells];   // position hash, then position, so the choice has no ties and no order
+    for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) {
+      if (!inside(x) || !inside(y) || uncoded(x, y)) continue;
+      uint32_t hash = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u;
+      hash = (hash ^ hash >> 15) * 0x2c1b3c6du; hash = (hash ^ hash >> 12) * 0x297a2d39u; hash ^= hash >> 15;
+      const uint64_t key = uint64_t(hash) << 32 | uint32_t(y) << 16 | uint32_t(x);
+      int slot = coded++;
+      if (slot >= tuning::cdef_sample_cells) {
+        slot = 0;
+        for (int i = 1; i < tuning::cdef_sample_cells; ++i) if (sample[i] > sample[slot]) slot = i;
+        if (key >= sample[slot]) continue;
+      }
+      sample[slot] = key;
+    }
     const int taken = coded < tuning::cdef_sample_cells ? coded : tuning::cdef_sample_cells;
     tuning::FilterErrors errors[2][2]{};   // [deblocked][chroma]
     int64_t still[2][2]{};
@@ -2026,13 +2042,11 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
           edges += tuning::deblock_plane(E.rec[p], f.lf_uv, true, [](int r, int c) { return 4 << (w_lvl[r][c] < 3 ? w_lvl[r][c] : 3); });
         WK(sad_px, 56 * edges);   // instructions per edge as samples of a squared error
       }
-      int seen = 0;
-      for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) {
-        if (uncoded(x, y)) {
-          if (!(((x >> 3) + 3 * (y >> 3)) & 7)) for (int p = 0; p < planes; ++p) still[on][p > 0] += 8 * sse_block(p, x, y, 8);
-          continue;
-        }
-        if (seen++ * taken % coded >= taken) continue;
+      for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8)
+        if (inside(x) && inside(y) && uncoded(x, y) && !(((x >> 3) + 3 * (y >> 3)) & 7))
+          for (int p = 0; p < planes; ++p) still[on][p > 0] += 8 * sse_block(p, x, y, 8);
+      for (int i = 0; i < taken; ++i) {
+        const int y = uint32_t(sample[i]) >> 16, x = sample[i] & 0xffff;
         int contrast;
         const int direction = tuning::cdef_direction(&E.rec[0][y][x], FW, contrast);
         for (int p = 0; p < planes; ++p)

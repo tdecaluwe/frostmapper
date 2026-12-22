@@ -1588,7 +1588,9 @@ Two causes of the kinks on bas (`model_analysis/kinks/REPORT.md`):
 
 The measurement costs about 6 M instructions per tile at every speed. At s1 it pays for itself and no more (-1.87 % before and after at equal instructions); it gains from there down.
 The kv-grey kinks are mostly the fixed bytes-per-dB slope (own slopes 0.037-0.064); one dip on a coast tile at q70 (1.4 %) is unexplained.
-Open: the sampled cells are spaced by the final count of coded cells, which a one-pass, constant-memory encoder does not know.
+The sampled cells are chosen in one pass, for an encoder that does not keep the image: only cells no superblock border can influence are candidates (36 of 64), and the 112 coded
+ones with the smallest position hash are kept. Against the first version, spaced by the final count of coded cells: +0.01 % on 119 map tiles and on 69 Kodak crops, same work,
+0.3 % of cells > 1 % worse. The held-out table above was measured with the first version. Edges at superblock borders no longer count when deblocking is judged.
 
 ## 6. Developer workflow
 
