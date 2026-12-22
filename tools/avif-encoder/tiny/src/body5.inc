@@ -107,6 +107,58 @@ static int lossless_ramp_split(int x, int y) {
 
 static float decide(int x, int y, int lvl);
 static uint32_t search_draw(int x, int y, int lvl);
+#ifdef TINY_THREE_PRICE
+// A block already coded as four 8x8 leaves, tried as one 16x16 block with four 8x8 luma transforms: chroma gets
+// one 16x16 transform and the modes are sent once. This is the shape of a chroma-subsampled JPEG macroblock,
+// whose chroma an 8x8 transform cannot follow. Leaves that share a non-directional mode predict the same way
+// inside the larger block, so their luma stays as it is; otherwise it is coded again with the commonest such
+// mode. Returns the cost. Luma and chroma reconstruction and coefficients, and the block, may be overwritten.
+static float eval_merged(int x, int y, int lvl, float limit) {
+  const int n = 4 << lvl, h = n >> 1;
+  const blk_t *leaf[4];
+  int votes[13] = {0};
+  float luma = 0;
+  for (int i = 0; i < 4; ++i) {
+    const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h, at = (cy / h) * (FW / h) + cx / h;
+    leaf[i] = &E.bl[lvl - 1][at];
+    if (E.split[lvl - 1][at] || leaf[i]->pn[0]) return 1e30f;
+    luma += leaf[i]->luma_cost;
+    if (!is_directional(leaf[i]->ymode)) ++votes[leaf[i]->ymode];
+  }
+  int mode = DC_PRED;
+  for (int m = 9; m < 13; ++m) if (votes[m] > votes[mode]) mode = m;
+  if (!votes[mode]) return 1e30f;
+  blk_t merged = {0};
+  merged.ymode = mode; merged.txsp = 1; merged.uvmode = DC_PRED;
+  float cost = E.lambda * mode_bits(x, y, n, &merged) * (1.0f / 256);
+  const float offered = (limit - cost - luma) / (8 * E.lambda);
+  if (offered <= 0) return 1e30f;
+  bool same = true;
+  for (int i = 0; i < 4; ++i) same = same && !leaf[i]->txsp && leaf[i]->ymode == mode;
+  PricedTrial &trial = tp_merge_trial[!same];
+  if (!trial.pays(offered, x, y, lvl)) return 1e30f;
+  const uint64_t start = tp_work;
+  for (int i = 0; i < 4; ++i) {
+    const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
+    if (same) { cost += leaf[i]->luma_cost; merged.eob4[i] = leaf[i]->eob[0]; merged.tt4[i] = leaf[i]->txtype; }
+    else if (cost < limit) {
+      uint8_t pr[64]; int eob, type;
+      predict(0, cx, cy, h, mode, 0, pr);
+      cost += code_plane(0, cx, cy, h, pr, qcoef(0, cx, cy), &eob, &type, mode, 0, 0);
+      merged.eob4[i] = eob; merged.tt4[i] = type;
+    }
+    merged.eob[0] |= merged.eob4[i];
+  }
+  if (cost < limit) {
+    blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+    *b = merged;
+    cost += eval_chroma(x, y, lvl, b);
+    b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0;
+  }
+  trial.learn(offered, (limit - cost) / (8 * E.lambda), start);
+  return cost;
+}
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
@@ -469,6 +521,34 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
             (t1d.tv_sec - t0d.tv_sec) * 1e6 + (t1d.tv_nsec - t0d.tv_nsec) * 1e-3);
   }
 #endif
+#ifdef TINY_THREE_PRICE
+  if (lvl == 2 && tp_blocks.active && g_txsel && !E.mono && js < 1e29f && js < jn) {
+    static uint8_t chroma[3][16 * 16];
+    static int16_t levels[3][16 * 16];
+    static uint8_t map[16 * 16];   // the leaves' chroma palette indices
+    copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
+    for (int p = 0; p < 3; ++p) {
+      for (int r = 0; r < n; ++r) memcpy(&chroma[p][r * n], &E.rec[p][y + r][x], n);
+      memcpy(levels[p], qcoef(p, x, y), sizeof levels[0]);
+    }
+    const blk_t own = E.bl[lvl][idx];
+    const float none_cost = E.lambda * k.cost / 256.0f;
+    const float jm = eval_merged(x, y, lvl, js - none_cost) + none_cost;
+    if (jm < js) {
+      E.split[lvl][idx] = 0;
+      const blk_t &b = E.bl[lvl][idx];
+      set_mi(x, y, n, b.skip, b.ymode, h);
+      set_lvl(x, y, n, lvl);
+      return jm;
+    }
+    E.bl[lvl][idx] = own;
+    copy_palette_map(&E.pm[1][y][x], FW, map, n, n);
+    for (int p = 0; p < 3; ++p) {
+      for (int r = 0; r < n; ++r) memcpy(&E.rec[p][y + r][x], &chroma[p][r * n], n);
+      memcpy(qcoef(p, x, y), levels[p], sizeof levels[0]);
+    }
+  }
+#endif
   if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[lvl][idx] = 0;
     for (int p = 0; p < planes; p++) {
@@ -478,13 +558,14 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
       copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
-    set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? 4 : n);
+    set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? n >> 1 : n);
     set_lvl(x, y, n, lvl);
     return jn;
   }
   E.split[lvl][idx] = 1;
   return js;
 }
+
 
 static uint32_t search_draw(int x, int y, int lvl) {
   const tuning::BlockKey key{uint32_t(x), uint32_t(y), uint32_t(lvl)};
@@ -1004,12 +1085,17 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
       }
       if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
         for (int i = 0; i < 4; i++) {
-          int cx = x4 + (i & 1), cy = y4 + (i >> 1);
+          const int h4 = u >> 1;
+          int cx = x4 + (i & 1) * h4, cy = y4 + (i >> 1) * h4;
           uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
-          int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
-          int top = *a & 7, left = *l & 7;
-          int cul = code_txb(&k, 0, 2, qcoef(0, cx * 4, cy * 4), b->eob4[i], b->tt4[i], b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
-          *a = cul; *l = cul;
+          int dcs = 0, top = 0, left = 0;
+          for (int j = 0; j < h4; ++j) {
+            int sa = a[j] >> 3, sl = l[j] >> 3;
+            dcs += (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
+            top |= a[j] & 7; left |= l[j] & 7;
+          }
+          int cul = code_txb(&k, 0, lg - 1, qcoef(0, cx * 4, cy * 4), b->eob4[i], b->tt4[i], b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          for (int j = 0; j < h4; ++j) a[j] = l[j] = cul;
         }
         continue;
       }
@@ -1037,7 +1123,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
 #endif
   ts_block(b, lvl);
 #endif
-  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
+  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? n >> 1 : n; }
 }
 
 static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
@@ -1512,6 +1598,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   int64_t tp_frame_budget = 0;
   tp_blocks.active = false;
   tp_blocks.real_sum = tp_blocks.model_sum = 0;
+  // Priors (measured on map tiles and photos): share of the offered bytes saved, work units per trial.
+  tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
+  tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
+  tp_split_trial.reset(0.01f, 400);
   if (three_price) {
     tp_last_class = E.mono;
     tp_features.compute(E.src, E.mono, tp_tile_colours);

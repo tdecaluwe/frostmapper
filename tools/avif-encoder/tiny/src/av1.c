@@ -321,6 +321,9 @@ typedef struct {
   int16_t eob4[4];                     //   and eobs (raster = morton order)
   int16_t eob[3];
   uint8_t fi;                          // filter intra mode + 1 (lossless 4x4 DC blocks), 0 = none
+#ifdef TINY_THREE_PRICE
+  float luma_cost;                     // luma distortion + lambda x coefficient bits (no mode bits)
+#endif
 } blk_t;
 
 typedef struct {
@@ -452,6 +455,23 @@ struct ThreePriceBlocks {
   double real_sum, model_sum;
 };
 static ThreePriceBlocks tp_blocks;
+static uint32_t search_draw(int x, int y, int lvl);
+// An optional trial, bought where it is expected to pay. What a trial saved per byte it could have saved and
+// what it cost are measured on the tile as it is coded, starting from a prior; a block runs the trial when the
+// expected saving beats the expected work at the block's dithered mu, like every option and split. Trials inside
+// a leaf count half of it: two thirds of what they save belongs to leaves that are still in the final partition.
+struct PricedTrial {
+  float saved, offered, work, count;
+  void reset(float yield, float units) { offered = 32; saved = yield * offered; count = 8; work = units * count; }   // as much weight as 8 trials, 32 bytes
+  bool pays(float bytes, int x, int y, int lvl) const {
+    const int64_t at = tp_blocks.price * tuning::three_price::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
+    return bytes > 0 && bytes * saved * count * 4294967296.0f > float(at) * work * offered;
+  }
+  void learn(float bytes, float gain, uint64_t start) { offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1; }
+};
+static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
+static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
+static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
 static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
@@ -3938,377 +3958,13 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
 
 
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
-static float eval_leaf(int x, int y, int lvl) {
-  int n = 4 << lvl, lg = lvl + 2;
-  WK(leaf, 1); WK(leaf_px, n * n);
-  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+static uint8_t best_pm[2][64 * 64];   // the winning luma and chroma palette maps of the block being searched
+
+// Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
+// coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
+static float eval_chroma(int x, int y, int lvl, blk_t *b) {
+  const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
-  float bestJ = 1e30f;
-  int16_t *qy = qcoef(0, x, y);
-  // ---- luma: shortlist modes by SAD, evaluate the best few with the full RD loop
-  struct { int sad, mode, ad; } cand[13]; int nc = 0;
-  int dir_ok[13]; for (int m = 0; m < 13; m++) dir_ok[m] = 1;
-  const int dr = BLOCK_COUNT(dr, x, y, lvl);
-  if (dr && n >= 8) {                               // keep only the directional modes closest to the dominant edge
-    float gxx = 0, gyy = 0, gxy = 0;
-#ifdef __wasm_simd128__
-    const auto energy = gradient_sums<true>(x, y, n);
-    if (energy.exact()) { gxx = energy.xx; gyy = energy.yy; gxy = energy.xy; }
-    else   // Preserve the original accumulation order if a prefix can round.
-#endif
-    for (int r = 0; r < n - 1; r++) for (int c = 0; c < n - 1; c++) {
-      float dx = (float)(E.src[0][y + r][x + c + 1] - E.src[0][y + r][x + c]), dy = (float)(E.src[0][y + r + 1][x + c] - E.src[0][y + r][x + c]);
-      gxx += dx * dx; gyy += dy * dy; gxy += dx * dy;
-    }
-    float d = gxx - gyy, s = fsqrt(d * d + 4 * gxy * gxy), vx = d + s, vy = 2 * gxy;
-    if (vx == 0 && vy == 0) vx = 1;
-    float ex = -vy, ey = vx;                           // edge direction (perpendicular to the gradient)
-    static const float dv[13][2] = {{0,0},{0,1},{1,0},{-1,1},{1,1},{.42f,1},{1,.42f},{1,-.42f},{-.42f,1},{0,0},{0,0},{0,0},{0,0}};
-    // Lengths of the fixed direction vectors, rounded exactly as fsqrt.
-    static const float lengths[] = {
-      1.0f, 1.0f, 0x1.6a09e6p+0f, 0x1.6a09e6p+0f,
-      0x1.15a9a4p+0f, 0x1.15a9a4p+0f, 0x1.15a9a4p+0f, 0x1.15a9a4p+0f,
-    };
-    float sc[13];
-    for (int m = 1; m < 9; m++) {
-      const float score = (ex * dv[m][0] + ey * dv[m][1]) / lengths[m - 1];
-      sc[m] = score < 0 ? -score : score;
-    }
-    for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < dr; }
-  }
-  edges_t edy; get_edges(0, x, y, n, &edy);
-  static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
-  const bool flat = constant_edges(&edy, n);
-  if (flat) {
-    // Every mode produces the corner value, including filtered directions.
-    memset(pred, edy.above[0], n * n);
-    const int sad = sad_pred(x, y, n, pred);
-    for (int m = 0; m < 13; ++m) {
-      if (!dir_ok[m]) continue;
-      count_constant_prediction(&edy, n, m, 0);
-      cand[nc].sad = sad; cand[nc].mode = m; cand[nc].ad = 0; ++nc;
-    }
-    WK(sad_px, (nc - 1) * n * n);
-  } else for (int m = 0; m < 13; m++) {
-    if (!dir_ok[m]) continue;
-#ifdef __wasm_simd128__
-    if (m == SMOOTH_PRED && n >= 8) {
-      int scores[4] = {};
-      score_smooth_paeth(&edy, x, y, n, cpred + m, scores);
-      for (int i = 0; i < 4; ++i) { cand[nc].sad = scores[i]; cand[nc].mode = m + i; cand[nc].ad = 0; ++nc; }
-      break;
-    }
-#endif
-    predict_e(&edy, n, m, 0, cpred[m]);
-    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
-  }
-  int K = E.settings->k;
-#ifdef TINY_CPP_FEEDBACK
-  const bool cheap_partition = E.child_transform_search == ChildTransformSearch::CheapPartition;
-  if (cheap_partition) K = 1;
-#endif
-  if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
-    const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
-    const double trials = K + (double)E.settings->k_fraction +
-                          E.settings->linear_work / tuning::luma_trial_cost;
-    K = tuning::round_trials(trials, block);
-  }
-  blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
-#ifdef TINY_CPP_FEEDBACK
-  const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
-  for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
-    bool extra = false;
-    // The cap applies past the block's own trials (K SAD-ranked and the first forced mode): a larger K
-    // extends the search, it never displaces a trial the block would otherwise run.
-    if (pick >= K + 1 && E.reserve_candidates && E.budget_floor) {
-      const double area = n * n;
-      const double work = tuning::operation_work(12 * area + E.transform_setup_cost,
-                                                 area, tuning::tile_work_mix);
-      if (!candidate_affordable(work)) break;
-    }
-#else
-  for (int pick = 0; pick < K + 3 && pick < nc; pick++) {
-#endif
-    int bi = pick;
-    if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
-    else {                                                     // extra candidates: forced modes the SAD ranking left out
-      bi = -1;
-#ifdef TINY_CPP_FEEDBACK
-      if (cheap_partition) break;
-      if (pick < K + 3)
-#endif
-      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
-#ifdef TINY_CPP_FEEDBACK
-      // Keep the normal shortlist and forced trials. Spend on one mode
-      // that would otherwise go untested, using the best ranked SAD as reference.
-      if (bi < 0 && allow_extra && K > 0) {
-        int next = pick;
-        for (int i = pick + 1; i < nc; ++i) if (cand[i].sad < cand[next].sad) next = i;
-        extra = E.luma_quota.offer(n * n, cand[0].sad, cand[next].sad, E.dcq);
-        if (extra) bi = next;
-      }
-#endif
-      if (bi < 0) break;
-    }
-    if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
-    int m = cand[pick].mode, ad = 0;
-    if (n >= 8 && is_directional(m)
-#ifdef TINY_CPP_FEEDBACK
-        && !cheap_policy()
-#endif
-    ) {
-      if (flat) {
-        for (int a = -3; a <= 3; ++a) if (a) count_constant_prediction(&edy, n, m, a);
-        WK(sad_px, 6 * n * n);
-      }
-      int bs = cand[pick].sad;
-      if (!flat) for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, apred); int s = sad_pred(x, y, n, apred); if (s < bs) { bs = s; ad = a; memcpy(pred, apred, (size_t)n * n); } }
-    }
-    if (!flat && !ad) memcpy(pred, cpred[m], (size_t)n * n);
-    float J;
-    int16_t lev[32 * 32]; int eob = 0, tx = 0;
-    if (n == 64) {                                  // 64x64 blocks are prediction only
-      J = (float)prediction_sse(0, x, y, n, pred);
-    } else {
-      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
-    }
-    blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.skip = n == 64;
-    int mb = mode_bits(x, y, n, &tm);
-    J += E.lambda * mb * (1.0f / 256);
-    if (J < bestY) {
-      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, pred, (size_t)n * n);
-      if (n < 64) memcpy(q_y, lev, n * n * 2);
-    }
-#ifdef TINY_CPP_FEEDBACK
-    if (extra) break;
-#endif
-  }
-  if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
-    memcpy(pred, bpred, (size_t)n * n);
-    int16_t lev[32 * 32]; int eob = 0, tx = 0;
-    g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
-    blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
-    J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
-    if (J < bestY) {
-      bestY = J; eob_y = eob; ytx = tx;
-      memcpy(q_y, lev, n * n * 2);
-    }
-  }
-  // ---- 8x8 luma as four 4x4 transform blocks (tx_depth 1): each predicted from the reconstruction of the previous ones
-  int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
-#ifdef TINY_CPP_FEEDBACK
-  // A long unsplit coefficient scan can justify trying the same luma mode
-  // with smaller transforms even when feedback cut the ordinary split search.
-  const bool split_probe = !E.block_work_limited && g_txsel && n == 8 && E.split_probe_share > 0 &&
-      E.speed_choices && E.child_transform_search == ChildTransformSearch::Normal &&
-      !transform_split_enabled(E.settings->txs, g_photo) &&
-      eob_y >= 12 && dith(E.split_probe_share, x, y, lvl) &&
-      // Four small transforms and their coefficient decisions must fit.
-      candidate_affordable(1500);
-#endif
-  if (g_txsel && n == 8 && bestY < 1e29f
-#ifdef TINY_CPP_FEEDBACK
-      && !cheap_partition
-#endif
-      && (!E.speed_choices || transform_split_enabled(E.settings->txs, g_photo)
-#ifdef TINY_CPP_FEEDBACK
-          || split_probe || E.child_transform_search != ChildTransformSearch::Normal
-#endif
-      )
-  ) {
-    g_eox = x; g_eoy = y;
-    int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
-    // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the
-    // source as the not yet reconstructed neighbours), directional ones with their best angle delta
-    int sm[16], sa[16], ns = 1;
-    sm[0] = bestb.ymode; sa[0] = bestb.ad;
-    const int txk =
-#ifdef TINY_CPP_FEEDBACK
-        (split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
-#endif
-        BLOCK_COUNT(txk, x, y, lvl);
-    if (txk > 1
-#ifdef TINY_CPP_FEEDBACK
-        && (!E.reserve_candidates || candidate_affordable(2200))
-#endif
-    ) {
-      for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
-      edges_t e4[4];
-      for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
-      int os[13], om[13];
-      for (int m = 0; m < 13; m++) { os[m] = sad4x4s(e4, x, y, m, 0); om[m] = m; }
-      for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
-        int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
-        int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
-        int m = om[k2], ad = 0;
-        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
-        if (m == sm[0] && ad == sa[0]) continue;
-        sm[ns] = m; sa[ns++] = ad;
-      }
-    }
-    for (int ci = 0; ci < ns; ci++) {
-#ifdef TINY_CPP_FEEDBACK
-      if (ci && E.reserve_candidates && !candidate_affordable(2200)) break;
-#endif
-      int m = sm[ci], ad = sa[ci];
-      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
-      const float mode_cost = E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
-      float J = 0; int16_t lv4[64]; int e4[4], t4[4], cul[4];
-      int i = 0;
-      for (; i < 4; i++) {
-        // The remaining transforms cannot reduce a candidate's cost.
-        if (E.lambda >= 0 && J + mode_cost >= bestY) break;
-        int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
-        uint8_t p4[16]; predict(0, sx, sy, 4, m, ad, p4);
-        int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
-        J += code_plane(0, sx, sy, 4, p4, lv4 + 16 * i, &e4[i], &t4[i], m, 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
-        int s = 0; for (int j = 0; j < 16; j++) s += abs(lv4[16 * i + j]);
-        cul[i] = s > 4 ? 4 : s;
-      }
-      if (i != 4) continue;
-      J += mode_cost;
-      if (J < bestY) {
-        bestY = J; bestb.ymode = m; bestb.ad = ad; best_txsp = 1;
-        eob_y = e4[0] | e4[1] | e4[2] | e4[3]; ytx = TX_DCT;
-        for (int i = 0; i < 4; i++) { eob4_b[i] = e4[i]; tt4_b[i] = t4[i]; }
-        memcpy(q_y, lv4, sizeof lv4);
-        for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
-      }
-    }
-    g_eox = -1;
-  }
-  // ---- luma palette candidates (DC_PRED only)
-  static uint8_t best_pm[2][64 * 64];
-  int best_pn0 = 0; pal_sample_t best_pc[24] = {0};
-  if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
-    static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
-                     ksC[] = {0, 4, 8}, ksD[] = {0, 5};
-    int palette_cap = E.settings->pa, kvm = E.settings->kv;
-#ifdef TINY_CPP_FEEDBACK
-    if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
-      kvm = E.budget_floor->kv;
-      if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
-        palette_cap = E.budget_floor->pa;
-    }
-#endif
-    if (!kvm) {
-      int level = dith(E.settings->pld, x, y, lvl);
-      if (g_lowcol && level < 1) level = 1;
-      kvm = level >= 2 ? 3 : level == 1 ? 2 : 0;
-    }
-    const uint8_t *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
-    int seen = 0;
-    int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
-    int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8];   // the screen winner, reused below
-#ifndef TINY_THREE_PRICE
-    static uint8_t sw_map[32 * 32];
-#else
-    static uint8_t sw_map[64 * 64];
-    static PaletteSizes sizes; pal_sample_t cache[16]; int cached = 0; bool sw_exact = false;
-    if (E.settings->tp_palettes && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
-      // Every size, ranked by squared error and exact map bits: the residual only moves cost from one to the
-      // other, so the order holds and the transform trial is needed for the best alone.
-      sizes.prepare();
-      cached = pal_cache(mi_lvl, x, y, 0, cache);
-      float best = 1e30f;
-      nks = 0;
-      const auto rank = [&](int m) {                  // false when no larger size can win
-        pal_sample_t cols[24] = {0};
-        const int error = sizes.build(x, y, n, m, best, E.settings->pit, cache, m == pnu ? 0 : cached, cols);
-        if ((float)error >= best) return true;
-        const float bits = E.lambda * (palette_map_bits(0, x, y, n, m) + 4 * m), cost = (float)error + bits;
-        // More colours cost more map bits: once those alone lose, so does every larger size.
-        if (bits >= best || bits >= bestY) return false;
-        if (cost < best) {
-          best = cost; sw_m = m; sw_est = 0; only = 0; nks = 1;
-          sw_exact = !error;
-          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
-          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
-        }
-        return true;
-      };
-      float limit = 4 * bestY;
-      if (pnu <= 8) {                                 // the exact palette bounds what fewer colours may cost
-        rank(pnu);
-        if (limit > 2 * best) limit = 2 * best;
-      }
-      const int most = pnu <= 8 ? pnu - 1 : 8;
-      for (int m = sizes.merge(limit); m <= most && rank(m); ++m) {}
-    } else
-#endif
-    if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
-      float bs = 1e30f; int sn = 0;
-      for (int ki = 0; ki < nks; ki++) {
-        if (ks[ki] && pnu_cur > palette_cap) break;
-        pal_sample_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
-        if (!m || (sn >> m & 1)) continue;
-        sn |= 1 << m;
-        pal_map_fill(0, x, y, n, cols, m);
-        blk_t t = {0}; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8 * sizeof(pal_sample_t)); pal_pred(0, x, y, n, &t, pred);
-        float sc = (float)prediction_sse(0, x, y, n, pred) + E.lambda * (3 * pal_est + 8 * m);
-        if (sc < bs) {
-          bs = sc;
-          only = ki;
-          sw_m = m;
-          sw_est = pal_est;
-          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
-          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
-        }
-      }
-    }
-    for (int ki = 0; ki < nks; ki++) {
-      if (ks[ki] && pnu_cur > palette_cap) break;
-      if (only >= 0 && ki != only) continue;
-      pal_sample_t cols[24] = {0}; int m;
-      if (only >= 0) {
-        m = sw_m;
-        memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
-        pal_est = sw_est;
-        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
-#ifdef TINY_THREE_PRICE
-        if (E.settings->tp_palettes) {
-          const bool moved = smooth_palette_map(0, x, y, n, cols, m, sw_exact);
-          if (moved || !sw_exact) recentre_palette(0, x, y, n, cols, m, cache, cached);
-        }
-#endif
-      }
-      else {
-        m = pal_build(0, ks[ki], cols);
-        if (!m || (seen >> m & 1)) continue;
-        seen |= 1 << m;
-        pal_map_fill(0, x, y, n, cols, m);
-      }
-      if (E.settings->pg && E.lambda * pal_est > bestY) continue;
-      blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8 * sizeof(pal_sample_t));
-      t.skip = n == 64;
-      const float mode_cost = E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
-      // With nonnegative rates, signaling alone is a lower bound on the
-      // total cost. A candidate that cannot win needs no transform trial.
-      if (E.lambda >= 0 && mode_cost >= bestY) continue;
-      pal_pred(0, x, y, n, &t, pred);
-      float J; int16_t lev[32 * 32]; int eob = 0, tx = 0;
-      if (n == 64) { J = (float)prediction_sse(0, x, y, n, pred); }
-      else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0); g_nowr = 0; }
-      J += mode_cost;
-      if (J < bestY) {
-        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8 * sizeof(pal_sample_t)); best_txsp = 0;
-        memcpy(bpred, pred, n * n);
-        copy_palette_map(best_pm[0], n, &E.pm[0][y][x], FW, n);
-        if (n < 64) memcpy(q_y, lev, n * n * 2);
-      }
-    }
-    if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
-  }
-  // An unsplit candidate does not feed another prediction until it wins.
-  if (n == 64) put_pred(0, x, y, n, bpred);
-  else {
-    if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
-    put_pred(0, x, y, n, rec_y);
-  }
-  if (n < 64) memcpy(qy, q_y, n * n * 2);
-  b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8 * sizeof(pal_sample_t));
-  b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
-  b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
@@ -4629,6 +4285,427 @@ static float eval_leaf(int x, int y, int lvl) {
     }
   }
   b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
+  return Jc;
+}
+
+static float eval_leaf(int x, int y, int lvl) {
+  int n = 4 << lvl, lg = lvl + 2;
+  WK(leaf, 1); WK(leaf_px, n * n);
+  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  uint8_t pred[64 * 64];
+  float bestJ = 1e30f;
+  int16_t *qy = qcoef(0, x, y);
+  // ---- luma: shortlist modes by SAD, evaluate the best few with the full RD loop
+  struct { int sad, mode, ad; } cand[13]; int nc = 0;
+  int dir_ok[13]; for (int m = 0; m < 13; m++) dir_ok[m] = 1;
+  const int dr = BLOCK_COUNT(dr, x, y, lvl);
+  if (dr && n >= 8) {                               // keep only the directional modes closest to the dominant edge
+    float gxx = 0, gyy = 0, gxy = 0;
+#ifdef __wasm_simd128__
+    const auto energy = gradient_sums<true>(x, y, n);
+    if (energy.exact()) { gxx = energy.xx; gyy = energy.yy; gxy = energy.xy; }
+    else   // Preserve the original accumulation order if a prefix can round.
+#endif
+    for (int r = 0; r < n - 1; r++) for (int c = 0; c < n - 1; c++) {
+      float dx = (float)(E.src[0][y + r][x + c + 1] - E.src[0][y + r][x + c]), dy = (float)(E.src[0][y + r + 1][x + c] - E.src[0][y + r][x + c]);
+      gxx += dx * dx; gyy += dy * dy; gxy += dx * dy;
+    }
+    float d = gxx - gyy, s = fsqrt(d * d + 4 * gxy * gxy), vx = d + s, vy = 2 * gxy;
+    if (vx == 0 && vy == 0) vx = 1;
+    float ex = -vy, ey = vx;                           // edge direction (perpendicular to the gradient)
+    static const float dv[13][2] = {{0,0},{0,1},{1,0},{-1,1},{1,1},{.42f,1},{1,.42f},{1,-.42f},{-.42f,1},{0,0},{0,0},{0,0},{0,0}};
+    // Lengths of the fixed direction vectors, rounded exactly as fsqrt.
+    static const float lengths[] = {
+      1.0f, 1.0f, 0x1.6a09e6p+0f, 0x1.6a09e6p+0f,
+      0x1.15a9a4p+0f, 0x1.15a9a4p+0f, 0x1.15a9a4p+0f, 0x1.15a9a4p+0f,
+    };
+    float sc[13];
+    for (int m = 1; m < 9; m++) {
+      const float score = (ex * dv[m][0] + ey * dv[m][1]) / lengths[m - 1];
+      sc[m] = score < 0 ? -score : score;
+    }
+    for (int m = 1; m < 9; m++) { int better = 0; for (int q = 1; q < 9; q++) if (sc[q] > sc[m]) better++; dir_ok[m] = better < dr; }
+  }
+  edges_t edy; get_edges(0, x, y, n, &edy);
+  static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
+  const bool flat = constant_edges(&edy, n);
+  if (flat) {
+    // Every mode produces the corner value, including filtered directions.
+    memset(pred, edy.above[0], n * n);
+    const int sad = sad_pred(x, y, n, pred);
+    for (int m = 0; m < 13; ++m) {
+      if (!dir_ok[m]) continue;
+      count_constant_prediction(&edy, n, m, 0);
+      cand[nc].sad = sad; cand[nc].mode = m; cand[nc].ad = 0; ++nc;
+    }
+    WK(sad_px, (nc - 1) * n * n);
+  } else for (int m = 0; m < 13; m++) {
+    if (!dir_ok[m]) continue;
+#ifdef __wasm_simd128__
+    if (m == SMOOTH_PRED && n >= 8) {
+      int scores[4] = {};
+      score_smooth_paeth(&edy, x, y, n, cpred + m, scores);
+      for (int i = 0; i < 4; ++i) { cand[nc].sad = scores[i]; cand[nc].mode = m + i; cand[nc].ad = 0; ++nc; }
+      break;
+    }
+#endif
+    predict_e(&edy, n, m, 0, cpred[m]);
+    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
+  }
+  int K = E.settings->k;
+#ifdef TINY_CPP_FEEDBACK
+  const bool cheap_partition = E.child_transform_search == ChildTransformSearch::CheapPartition;
+  if (cheap_partition) K = 1;
+#endif
+  if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
+    const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
+    const double trials = K + (double)E.settings->k_fraction +
+                          E.settings->linear_work / tuning::luma_trial_cost;
+    K = tuning::round_trials(trials, block);
+  }
+  blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
+#ifdef TINY_CPP_FEEDBACK
+  const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
+  for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
+    bool extra = false;
+    // The cap applies past the block's own trials (K SAD-ranked and the first forced mode): a larger K
+    // extends the search, it never displaces a trial the block would otherwise run.
+    if (pick >= K + 1 && E.reserve_candidates && E.budget_floor) {
+      const double area = n * n;
+      const double work = tuning::operation_work(12 * area + E.transform_setup_cost,
+                                                 area, tuning::tile_work_mix);
+      if (!candidate_affordable(work)) break;
+    }
+#else
+  for (int pick = 0; pick < K + 3 && pick < nc; pick++) {
+#endif
+    int bi = pick;
+    if (pick < K) { for (int i = pick + 1; i < nc; i++) if (cand[i].sad < cand[bi].sad) bi = i; }
+    else {                                                     // extra candidates: forced modes the SAD ranking left out
+      bi = -1;
+#ifdef TINY_CPP_FEEDBACK
+      if (cheap_partition) break;
+      if (pick < K + 3)
+#endif
+      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
+#ifdef TINY_CPP_FEEDBACK
+      // Keep the normal shortlist and forced trials. Spend on one mode
+      // that would otherwise go untested, using the best ranked SAD as reference.
+      if (bi < 0 && allow_extra && K > 0) {
+        int next = pick;
+        for (int i = pick + 1; i < nc; ++i) if (cand[i].sad < cand[next].sad) next = i;
+        extra = E.luma_quota.offer(n * n, cand[0].sad, cand[next].sad, E.dcq);
+        if (extra) bi = next;
+      }
+#endif
+      if (bi < 0) break;
+    }
+    if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
+    int m = cand[pick].mode, ad = 0;
+    if (n >= 8 && is_directional(m)
+#ifdef TINY_CPP_FEEDBACK
+        && !cheap_policy()
+#endif
+    ) {
+      if (flat) {
+        for (int a = -3; a <= 3; ++a) if (a) count_constant_prediction(&edy, n, m, a);
+        WK(sad_px, 6 * n * n);
+      }
+      int bs = cand[pick].sad;
+      if (!flat) for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, apred); int s = sad_pred(x, y, n, apred); if (s < bs) { bs = s; ad = a; memcpy(pred, apred, (size_t)n * n); } }
+    }
+    if (!flat && !ad) memcpy(pred, cpred[m], (size_t)n * n);
+    float J;
+    int16_t lev[32 * 32]; int eob = 0, tx = 0;
+    if (n == 64) {                                  // 64x64 blocks are prediction only
+      J = (float)prediction_sse(0, x, y, n, pred);
+    } else {
+      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
+    }
+    blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.skip = n == 64;
+    int mb = mode_bits(x, y, n, &tm);
+    J += E.lambda * mb * (1.0f / 256);
+    if (J < bestY) {
+      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, pred, (size_t)n * n);
+      if (n < 64) memcpy(q_y, lev, n * n * 2);
+    }
+#ifdef TINY_CPP_FEEDBACK
+    if (extra) break;
+#endif
+  }
+  if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
+    memcpy(pred, bpred, (size_t)n * n);
+    int16_t lev[32 * 32]; int eob = 0, tx = 0;
+    g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
+    blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
+    J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+    if (J < bestY) {
+      bestY = J; eob_y = eob; ytx = tx;
+      memcpy(q_y, lev, n * n * 2);
+    }
+  }
+#ifdef TINY_THREE_PRICE
+  // The winner's transform type. An intra residual grows away from the edge it was predicted from, which an
+  // ADST along that axis follows and a DCT does not. The mode search tries the DCT (or the mode's own type);
+  // here the residual's energy in the halves near and far from the edges picks one alternative.
+  if (tp_blocks.active && (n == 8 || n == 16) && bestY < 1e29f && eob_y) {
+    PricedTrial &trial = tp_type_trial[n == 16];
+    const float offered = bestY / (8 * E.lambda);
+    if (trial.pays(offered / 2, x, y, lvl)) {
+      const uint64_t start = tp_work;
+      const float before = bestY;
+      const int h2 = n >> 1; int e[2][2] = {{0, 0}, {0, 0}};
+      WK(sad_px, n * n);
+      for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+        const int d = E.src[0][y + r][x + c] - bpred[r * n + c];
+        e[r >= h2][c >= h2] += d * d;
+      }
+      const int top = e[0][0] + e[0][1], bottom = e[1][0] + e[1][1], left = e[0][0] + e[1][0], right = e[0][1] + e[1][1];
+      const bool v = bottom > top, hz = right > left;
+      const int type = v && hz ? TX_ADST_ADST : v ? TX_ADST_DCT : hz ? TX_DCT_ADST : TX_DCT;
+      if (type != ytx) {
+        memcpy(pred, bpred, (size_t)n * n);
+        int16_t lev[32 * 32]; int eob = 0, tx = 0;
+        g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
+        blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
+        J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+        if (J < bestY) { bestY = J; eob_y = eob; ytx = tx; memcpy(q_y, lev, n * n * 2); }
+        trial.learn(offered, (before - bestY) / (8 * E.lambda), start);
+      }
+    }
+  }
+#endif
+  // ---- 8x8 luma as four 4x4 transform blocks (tx_depth 1): each predicted from the reconstruction of the previous ones
+  int best_txsp = 0, eob4_b[4] = {0}, tt4_b[4] = {0};
+  const int sub = n >> 1;
+#ifdef TINY_CPP_FEEDBACK
+  // A long unsplit coefficient scan can justify trying the same luma mode
+  // with smaller transforms even when feedback cut the ordinary split search.
+  const bool split_probe = !E.block_work_limited && g_txsel && n == 8 && E.split_probe_share > 0 &&
+      E.speed_choices && E.child_transform_search == ChildTransformSearch::Normal &&
+      !transform_split_enabled(E.settings->txs, g_photo) &&
+      eob_y >= 12 && dith(E.split_probe_share, x, y, lvl) &&
+      // Four small transforms and their coefficient decisions must fit.
+      candidate_affordable(1500);
+#endif
+#ifdef TINY_THREE_PRICE
+  const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl);
+  const float unsplit = bestY; const uint64_t split_start = tp_work;
+#else
+  constexpr bool split16 = false;
+#endif
+  if (g_txsel && (n == 8 || split16) && bestY < 1e29f
+#ifdef TINY_CPP_FEEDBACK
+      && !cheap_partition
+#endif
+      && (split16 || !E.speed_choices || transform_split_enabled(E.settings->txs, g_photo)
+#ifdef TINY_CPP_FEEDBACK
+          || split_probe || E.child_transform_search != ChildTransformSearch::Normal
+#endif
+      )
+  ) {
+    g_eox = x; g_eoy = y;
+    int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
+    // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the
+    // source as the not yet reconstructed neighbours), directional ones with their best angle delta
+    int sm[16], sa[16], ns = 1;
+    sm[0] = bestb.ymode; sa[0] = bestb.ad;
+    const int txk =
+#ifdef TINY_CPP_FEEDBACK
+        (split16 || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
+#endif
+        BLOCK_COUNT(txk, x, y, lvl);
+    if (txk > 1
+#ifdef TINY_CPP_FEEDBACK
+        && (!E.reserve_candidates || candidate_affordable(2200))
+#endif
+    ) {
+      for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
+      edges_t e4[4];
+      for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
+      int os[13], om[13];
+      for (int m = 0; m < 13; m++) { os[m] = sad4x4s(e4, x, y, m, 0); om[m] = m; }
+      for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
+        int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
+        int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
+        int m = om[k2], ad = 0;
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (m == sm[0] && ad == sa[0]) continue;
+        sm[ns] = m; sa[ns++] = ad;
+      }
+    }
+    for (int ci = 0; ci < ns; ci++) {
+#ifdef TINY_CPP_FEEDBACK
+      if (ci && E.reserve_candidates && !candidate_affordable(2200)) break;
+#endif
+      int m = sm[ci], ad = sa[ci];
+      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
+      const float mode_cost = E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+      float J = 0; int16_t lv4[256]; int e4[4], t4[4], cul[4];
+      int i = 0;
+      for (; i < 4; i++) {
+        // The remaining transforms cannot reduce a candidate's cost.
+        if (E.lambda >= 0 && J + mode_cost >= bestY) break;
+        int sx = x + (i & 1) * sub, sy = y + (i >> 1) * sub;
+        uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
+        int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
+        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+        int s = 0; for (int j = 0; j < sub * sub; j++) s += abs(lv4[sub * sub * i + j]);
+        cul[i] = s > 4 ? 4 : s;
+      }
+      if (i != 4) continue;
+      J += mode_cost;
+      if (J < bestY) {
+        bestY = J; bestb.ymode = m; bestb.ad = ad; best_txsp = 1;
+        eob_y = e4[0] | e4[1] | e4[2] | e4[3]; ytx = TX_DCT;
+        for (int i = 0; i < 4; i++) { eob4_b[i] = e4[i]; tt4_b[i] = t4[i]; }
+        memcpy(q_y, lv4, n * n * 2);
+        for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
+      }
+    }
+    g_eox = -1;
+#ifdef TINY_THREE_PRICE
+    if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
+#endif
+  }
+  // ---- luma palette candidates (DC_PRED only)
+  int best_pn0 = 0; pal_sample_t best_pc[24] = {0};
+  if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
+    static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
+                     ksC[] = {0, 4, 8}, ksD[] = {0, 5};
+    int palette_cap = E.settings->pa, kvm = E.settings->kv;
+#ifdef TINY_CPP_FEEDBACK
+    if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
+      kvm = E.budget_floor->kv;
+      if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
+        palette_cap = E.budget_floor->pa;
+    }
+#endif
+    if (!kvm) {
+      int level = dith(E.settings->pld, x, y, lvl);
+      if (g_lowcol && level < 1) level = 1;
+      kvm = level >= 2 ? 3 : level == 1 ? 2 : 0;
+    }
+    const uint8_t *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
+    int seen = 0;
+    int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
+    int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8];   // the screen winner, reused below
+#ifndef TINY_THREE_PRICE
+    static uint8_t sw_map[32 * 32];
+#else
+    static uint8_t sw_map[64 * 64];
+    static PaletteSizes sizes; pal_sample_t cache[16]; int cached = 0; bool sw_exact = false;
+    if (E.settings->tp_palettes && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
+      // Every size, ranked by squared error and exact map bits: the residual only moves cost from one to the
+      // other, so the order holds and the transform trial is needed for the best alone.
+      sizes.prepare();
+      cached = pal_cache(mi_lvl, x, y, 0, cache);
+      float best = 1e30f;
+      nks = 0;
+      const auto rank = [&](int m) {                  // false when no larger size can win
+        pal_sample_t cols[24] = {0};
+        const int error = sizes.build(x, y, n, m, best, E.settings->pit, cache, m == pnu ? 0 : cached, cols);
+        if ((float)error >= best) return true;
+        const float bits = E.lambda * (palette_map_bits(0, x, y, n, m) + 4 * m), cost = (float)error + bits;
+        // More colours cost more map bits: once those alone lose, so does every larger size.
+        if (bits >= best || bits >= bestY) return false;
+        if (cost < best) {
+          best = cost; sw_m = m; sw_est = 0; only = 0; nks = 1;
+          sw_exact = !error;
+          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
+          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
+        }
+        return true;
+      };
+      float limit = 4 * bestY;
+      if (pnu <= 8) {                                 // the exact palette bounds what fewer colours may cost
+        rank(pnu);
+        if (limit > 2 * best) limit = 2 * best;
+      }
+      const int most = pnu <= 8 ? pnu - 1 : 8;
+      for (int m = sizes.merge(limit); m <= most && rank(m); ++m) {}
+    } else
+#endif
+    if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
+      float bs = 1e30f; int sn = 0;
+      for (int ki = 0; ki < nks; ki++) {
+        if (ks[ki] && pnu_cur > palette_cap) break;
+        pal_sample_t cols[24] = {0}; int m = pal_build(0, ks[ki], cols);
+        if (!m || (sn >> m & 1)) continue;
+        sn |= 1 << m;
+        pal_map_fill(0, x, y, n, cols, m);
+        blk_t t = {0}; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8 * sizeof(pal_sample_t)); pal_pred(0, x, y, n, &t, pred);
+        float sc = (float)prediction_sse(0, x, y, n, pred) + E.lambda * (3 * pal_est + 8 * m);
+        if (sc < bs) {
+          bs = sc;
+          only = ki;
+          sw_m = m;
+          sw_est = pal_est;
+          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
+          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
+        }
+      }
+    }
+    for (int ki = 0; ki < nks; ki++) {
+      if (ks[ki] && pnu_cur > palette_cap) break;
+      if (only >= 0 && ki != only) continue;
+      pal_sample_t cols[24] = {0}; int m;
+      if (only >= 0) {
+        m = sw_m;
+        memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
+        pal_est = sw_est;
+        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
+#ifdef TINY_THREE_PRICE
+        if (E.settings->tp_palettes) {
+          const bool moved = smooth_palette_map(0, x, y, n, cols, m, sw_exact);
+          if (moved || !sw_exact) recentre_palette(0, x, y, n, cols, m, cache, cached);
+        }
+#endif
+      }
+      else {
+        m = pal_build(0, ks[ki], cols);
+        if (!m || (seen >> m & 1)) continue;
+        seen |= 1 << m;
+        pal_map_fill(0, x, y, n, cols, m);
+      }
+      if (E.settings->pg && E.lambda * pal_est > bestY) continue;
+      blk_t t = {0}; t.ymode = DC_PRED; t.uvmode = DC_PRED; t.pn[0] = (uint8_t)m; memcpy(t.pc, cols, 8 * sizeof(pal_sample_t));
+      t.skip = n == 64;
+      const float mode_cost = E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
+      // With nonnegative rates, signaling alone is a lower bound on the
+      // total cost. A candidate that cannot win needs no transform trial.
+      if (E.lambda >= 0 && mode_cost >= bestY) continue;
+      pal_pred(0, x, y, n, &t, pred);
+      float J; int16_t lev[32 * 32]; int eob = 0, tx = 0;
+      if (n == 64) { J = (float)prediction_sse(0, x, y, n, pred); }
+      else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0); g_nowr = 0; }
+      J += mode_cost;
+      if (J < bestY) {
+        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8 * sizeof(pal_sample_t)); best_txsp = 0;
+        memcpy(bpred, pred, n * n);
+        copy_palette_map(best_pm[0], n, &E.pm[0][y][x], FW, n);
+        if (n < 64) memcpy(q_y, lev, n * n * 2);
+      }
+    }
+    if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
+  }
+  // An unsplit candidate does not feed another prediction until it wins.
+  if (n == 64) put_pred(0, x, y, n, bpred);
+  else {
+    if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
+    put_pred(0, x, y, n, rec_y);
+  }
+  if (n < 64) memcpy(qy, q_y, n * n * 2);
+  b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8 * sizeof(pal_sample_t));
+  b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
+  b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
+#ifdef TINY_THREE_PRICE
+  {
+    blk_t own = {0}; own.ymode = b->ymode; own.ad = b->ad; own.uvmode = DC_PRED; own.txsp = b->txsp;
+    b->luma_cost = b->pn[0] ? 1e30f : bestY - E.lambda * mode_bits(x, y, n, &own) * (1.0f / 256);
+  }
+#endif
+  const float Jc = eval_chroma(x, y, lvl, b);
   b->skip = (b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0);
   if (n == 64) b->skip = 1;
   bestJ = bestY + Jc;
@@ -4643,7 +4720,7 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     E.last_sse = (float)max_error;
   }
-  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? 4 : n);
+  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? n >> 1 : n);
   return bestJ;
 }
 // ================================================================ lossless (alpha) coding
@@ -5433,6 +5510,58 @@ static int lossless_ramp_split(int x, int y) {
 
 static float decide(int x, int y, int lvl);
 static uint32_t search_draw(int x, int y, int lvl);
+#ifdef TINY_THREE_PRICE
+// A block already coded as four 8x8 leaves, tried as one 16x16 block with four 8x8 luma transforms: chroma gets
+// one 16x16 transform and the modes are sent once. This is the shape of a chroma-subsampled JPEG macroblock,
+// whose chroma an 8x8 transform cannot follow. Leaves that share a non-directional mode predict the same way
+// inside the larger block, so their luma stays as it is; otherwise it is coded again with the commonest such
+// mode. Returns the cost. Luma and chroma reconstruction and coefficients, and the block, may be overwritten.
+static float eval_merged(int x, int y, int lvl, float limit) {
+  const int n = 4 << lvl, h = n >> 1;
+  const blk_t *leaf[4];
+  int votes[13] = {0};
+  float luma = 0;
+  for (int i = 0; i < 4; ++i) {
+    const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h, at = (cy / h) * (FW / h) + cx / h;
+    leaf[i] = &E.bl[lvl - 1][at];
+    if (E.split[lvl - 1][at] || leaf[i]->pn[0]) return 1e30f;
+    luma += leaf[i]->luma_cost;
+    if (!is_directional(leaf[i]->ymode)) ++votes[leaf[i]->ymode];
+  }
+  int mode = DC_PRED;
+  for (int m = 9; m < 13; ++m) if (votes[m] > votes[mode]) mode = m;
+  if (!votes[mode]) return 1e30f;
+  blk_t merged = {0};
+  merged.ymode = mode; merged.txsp = 1; merged.uvmode = DC_PRED;
+  float cost = E.lambda * mode_bits(x, y, n, &merged) * (1.0f / 256);
+  const float offered = (limit - cost - luma) / (8 * E.lambda);
+  if (offered <= 0) return 1e30f;
+  bool same = true;
+  for (int i = 0; i < 4; ++i) same = same && !leaf[i]->txsp && leaf[i]->ymode == mode;
+  PricedTrial &trial = tp_merge_trial[!same];
+  if (!trial.pays(offered, x, y, lvl)) return 1e30f;
+  const uint64_t start = tp_work;
+  for (int i = 0; i < 4; ++i) {
+    const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
+    if (same) { cost += leaf[i]->luma_cost; merged.eob4[i] = leaf[i]->eob[0]; merged.tt4[i] = leaf[i]->txtype; }
+    else if (cost < limit) {
+      uint8_t pr[64]; int eob, type;
+      predict(0, cx, cy, h, mode, 0, pr);
+      cost += code_plane(0, cx, cy, h, pr, qcoef(0, cx, cy), &eob, &type, mode, 0, 0);
+      merged.eob4[i] = eob; merged.tt4[i] = type;
+    }
+    merged.eob[0] |= merged.eob4[i];
+  }
+  if (cost < limit) {
+    blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+    *b = merged;
+    cost += eval_chroma(x, y, lvl, b);
+    b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0;
+  }
+  trial.learn(offered, (limit - cost) / (8 * E.lambda), start);
+  return cost;
+}
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
@@ -5795,6 +5924,34 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
             (t1d.tv_sec - t0d.tv_sec) * 1e6 + (t1d.tv_nsec - t0d.tv_nsec) * 1e-3);
   }
 #endif
+#ifdef TINY_THREE_PRICE
+  if (lvl == 2 && tp_blocks.active && g_txsel && !E.mono && js < 1e29f && js < jn) {
+    static uint8_t chroma[3][16 * 16];
+    static int16_t levels[3][16 * 16];
+    static uint8_t map[16 * 16];   // the leaves' chroma palette indices
+    copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
+    for (int p = 0; p < 3; ++p) {
+      for (int r = 0; r < n; ++r) memcpy(&chroma[p][r * n], &E.rec[p][y + r][x], n);
+      memcpy(levels[p], qcoef(p, x, y), sizeof levels[0]);
+    }
+    const blk_t own = E.bl[lvl][idx];
+    const float none_cost = E.lambda * k.cost / 256.0f;
+    const float jm = eval_merged(x, y, lvl, js - none_cost) + none_cost;
+    if (jm < js) {
+      E.split[lvl][idx] = 0;
+      const blk_t &b = E.bl[lvl][idx];
+      set_mi(x, y, n, b.skip, b.ymode, h);
+      set_lvl(x, y, n, lvl);
+      return jm;
+    }
+    E.bl[lvl][idx] = own;
+    copy_palette_map(&E.pm[1][y][x], FW, map, n, n);
+    for (int p = 0; p < 3; ++p) {
+      for (int r = 0; r < n; ++r) memcpy(&E.rec[p][y + r][x], &chroma[p][r * n], n);
+      memcpy(qcoef(p, x, y), levels[p], sizeof levels[0]);
+    }
+  }
+#endif
   if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[lvl][idx] = 0;
     for (int p = 0; p < planes; p++) {
@@ -5804,13 +5961,14 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
       copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
-    set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? 4 : n);
+    set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? n >> 1 : n);
     set_lvl(x, y, n, lvl);
     return jn;
   }
   E.split[lvl][idx] = 1;
   return js;
 }
+
 
 static uint32_t search_draw(int x, int y, int lvl) {
   const tuning::BlockKey key{uint32_t(x), uint32_t(y), uint32_t(lvl)};
@@ -6330,12 +6488,17 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
       }
       if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
         for (int i = 0; i < 4; i++) {
-          int cx = x4 + (i & 1), cy = y4 + (i >> 1);
+          const int h4 = u >> 1;
+          int cx = x4 + (i & 1) * h4, cy = y4 + (i >> 1) * h4;
           uint8_t *a = &w_aec[0][cx], *l = &w_lec[0][cy];
-          int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
-          int top = *a & 7, left = *l & 7;
-          int cul = code_txb(&k, 0, 2, qcoef(0, cx * 4, cy * 4), b->eob4[i], b->tt4[i], b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
-          *a = cul; *l = cul;
+          int dcs = 0, top = 0, left = 0;
+          for (int j = 0; j < h4; ++j) {
+            int sa = a[j] >> 3, sl = l[j] >> 3;
+            dcs += (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
+            top |= a[j] & 7; left |= l[j] & 7;
+          }
+          int cul = code_txb(&k, 0, lg - 1, qcoef(0, cx * 4, cy * 4), b->eob4[i], b->tt4[i], b->ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          for (int j = 0; j < h4; ++j) a[j] = l[j] = cul;
         }
         continue;
       }
@@ -6363,7 +6526,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
 #endif
   ts_block(b, lvl);
 #endif
-  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? 4 : n; }
+  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? n >> 1 : n; }
 }
 
 static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
@@ -6838,6 +7001,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   int64_t tp_frame_budget = 0;
   tp_blocks.active = false;
   tp_blocks.real_sum = tp_blocks.model_sum = 0;
+  // Priors (measured on map tiles and photos): share of the offered bytes saved, work units per trial.
+  tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
+  tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
+  tp_split_trial.reset(0.01f, 400);
   if (three_price) {
     tp_last_class = E.mono;
     tp_features.compute(E.src, E.mono, tp_tile_colours);

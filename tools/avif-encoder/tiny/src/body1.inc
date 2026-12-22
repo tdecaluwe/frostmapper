@@ -19,6 +19,9 @@ typedef struct {
   int16_t eob4[4];                     //   and eobs (raster = morton order)
   int16_t eob[3];
   uint8_t fi;                          // filter intra mode + 1 (lossless 4x4 DC blocks), 0 = none
+#ifdef TINY_THREE_PRICE
+  float luma_cost;                     // luma distortion + lambda x coefficient bits (no mode bits)
+#endif
 } blk_t;
 
 typedef struct {
@@ -150,6 +153,23 @@ struct ThreePriceBlocks {
   double real_sum, model_sum;
 };
 static ThreePriceBlocks tp_blocks;
+static uint32_t search_draw(int x, int y, int lvl);
+// An optional trial, bought where it is expected to pay. What a trial saved per byte it could have saved and
+// what it cost are measured on the tile as it is coded, starting from a prior; a block runs the trial when the
+// expected saving beats the expected work at the block's dithered mu, like every option and split. Trials inside
+// a leaf count half of it: two thirds of what they save belongs to leaves that are still in the final partition.
+struct PricedTrial {
+  float saved, offered, work, count;
+  void reset(float yield, float units) { offered = 32; saved = yield * offered; count = 8; work = units * count; }   // as much weight as 8 trials, 32 bytes
+  bool pays(float bytes, int x, int y, int lvl) const {
+    const int64_t at = tp_blocks.price * tuning::three_price::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
+    return bytes > 0 && bytes * saved * count * 4294967296.0f > float(at) * work * offered;
+  }
+  void learn(float bytes, float gain, uint64_t start) { offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1; }
+};
+static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
+static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
+static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
 static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
