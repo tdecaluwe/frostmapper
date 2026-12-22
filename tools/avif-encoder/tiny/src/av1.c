@@ -5648,7 +5648,8 @@ static uint32_t search_draw(int x, int y, int lvl);
 // whose chroma an 8x8 transform cannot follow. Leaves that share a non-directional mode predict the same way
 // inside the larger block, so their luma stays as it is; otherwise it is coded again with the commonest such
 // mode. Returns the cost. Luma and chroma reconstruction and coefficients, and the block, may be overwritten.
-static float eval_merged(int x, int y, int lvl, float limit) {
+static float eval_merged(int x, int y, int lvl, float split_cost, float none_cost) {
+  const float limit = split_cost - none_cost;
   const int n = 4 << lvl, h = n >> 1;
   const blk_t *leaf[4];
   int votes[13] = {0};
@@ -5673,6 +5674,19 @@ static float eval_merged(int x, int y, int lvl, float limit) {
   PricedTrial &trial = tp_merge_trial[!same];
   if (!trial.pays(offered, x, y, lvl)) return 1e30f;
   const uint64_t start = tp_work;
+  // Rejected offers leave the children untouched. Once a trial is bought,
+  // preserve only the planes whose reconstruction or levels it may change.
+  static uint8_t recon[3][16 * 16];
+  static int16_t levels[3][16 * 16];
+  static uint8_t map[16 * 16];   // the leaves' chroma palette indices
+  const int first_plane = same ? 1 : 0;
+  for (int p = first_plane; p < 3; ++p) {
+    for (int r = 0; r < n; ++r) memcpy(&recon[p][r * n], &E.rec[p][y + r][x], n);
+    memcpy(levels[p], qcoef(p, x, y), sizeof levels[p]);
+  }
+  copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
+  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  const blk_t own = *b;
   for (int i = 0; i < 4; ++i) {
     const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
     if (same) { cost += leaf[i]->luma_cost; merged.eob4[i] = leaf[i]->eob[0]; merged.tt4[i] = leaf[i]->txtype; }
@@ -5685,12 +5699,19 @@ static float eval_merged(int x, int y, int lvl, float limit) {
     merged.eob[0] |= merged.eob4[i];
   }
   if (cost < limit) {
-    blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
     *b = merged;
     cost += eval_chroma(x, y, lvl, b);
     b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0;
   }
   trial.learn(offered, (limit - cost) / (8 * E.lambda), start);
+  if (cost + none_cost >= split_cost) {
+    *b = own;
+    copy_palette_map(&E.pm[1][y][x], FW, map, n, n);
+    for (int p = first_plane; p < 3; ++p) {
+      for (int r = 0; r < n; ++r) memcpy(&E.rec[p][y + r][x], &recon[p][r * n], n);
+      memcpy(qcoef(p, x, y), levels[p], sizeof levels[p]);
+    }
+  }
   return cost;
 }
 #endif
@@ -6058,29 +6079,14 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
 #ifdef TINY_THREE_PRICE
   if (lvl == 2 && tp_blocks.active && g_txsel && !E.mono && js < 1e29f && js < jn) {
-    static uint8_t chroma[3][16 * 16];
-    static int16_t levels[3][16 * 16];
-    static uint8_t map[16 * 16];   // the leaves' chroma palette indices
-    copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
-    for (int p = 0; p < 3; ++p) {
-      for (int r = 0; r < n; ++r) memcpy(&chroma[p][r * n], &E.rec[p][y + r][x], n);
-      memcpy(levels[p], qcoef(p, x, y), sizeof levels[0]);
-    }
-    const blk_t own = E.bl[lvl][idx];
     const float none_cost = E.lambda * k.cost / 256.0f;
-    const float jm = eval_merged(x, y, lvl, js - none_cost) + none_cost;
+    const float jm = eval_merged(x, y, lvl, js, none_cost) + none_cost;
     if (jm < js) {
       E.split[lvl][idx] = 0;
       const blk_t &b = E.bl[lvl][idx];
       set_mi(x, y, n, b.skip, b.ymode, h);
       set_lvl(x, y, n, lvl);
       return jm;
-    }
-    E.bl[lvl][idx] = own;
-    copy_palette_map(&E.pm[1][y][x], FW, map, n, n);
-    for (int p = 0; p < 3; ++p) {
-      for (int r = 0; r < n; ++r) memcpy(&E.rec[p][y + r][x], &chroma[p][r * n], n);
-      memcpy(qcoef(p, x, y), levels[p], sizeof levels[0]);
     }
   }
 #endif
