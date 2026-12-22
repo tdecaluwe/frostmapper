@@ -2115,27 +2115,37 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       return w_skip[r][c] & w_skip[r + 1][c] & w_skip[r][c + 1] & w_skip[r + 1][c + 1];
     };
     const auto inside = [](int v) { return (v & 63) >= 8 && (v & 63) < 56; };
+    // The completely hidden tail is written as skipped DC blocks without
+    // storing reconstruction. It has no samples to score or deblock here.
+    const int filter_superblocks = superblocks - tp_hidden_tail;
+    const auto filter_width = [&](int y) {
+      const int end = 64 * (filter_superblocks - (y / 64) * (FW / 64));
+      return end < FW - 8 ? end : FW - 8;
+    };
     int coded = 0;
     int largest_sample = -1;
     uint64_t sample[tuning::cdef_sample_cells];   // position hash, then position, so the choice has no ties and no order
-    for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) {
-      if (!inside(x) || !inside(y) || uncoded(x, y)) continue;
-      uint32_t hash = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u;
-      hash = (hash ^ hash >> 15) * 0x2c1b3c6du; hash = (hash ^ hash >> 12) * 0x297a2d39u; hash ^= hash >> 15;
-      const uint64_t key = uint64_t(hash) << 32 | uint32_t(y) << 16 | uint32_t(x);
-      int slot = coded++;
-      if (slot >= tuning::cdef_sample_cells) {
-        // A rejected key leaves the maximum unchanged.
-        if (largest_sample < 0) {
-          largest_sample = 0;
-          for (int i = 1; i < tuning::cdef_sample_cells; ++i)
-            if (sample[i] > sample[largest_sample]) largest_sample = i;
+    for (int y = 8; y < FH - 8; y += 8) {
+      if (!inside(y)) continue;
+      for (int x = 8, end = filter_width(y); x < end; x += 8) {
+        if (!inside(x) || uncoded(x, y)) continue;
+        uint32_t hash = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u;
+        hash = (hash ^ hash >> 15) * 0x2c1b3c6du; hash = (hash ^ hash >> 12) * 0x297a2d39u; hash ^= hash >> 15;
+        const uint64_t key = uint64_t(hash) << 32 | uint32_t(y) << 16 | uint32_t(x);
+        int slot = coded++;
+        if (slot >= tuning::cdef_sample_cells) {
+          // A rejected key leaves the maximum unchanged.
+          if (largest_sample < 0) {
+            largest_sample = 0;
+            for (int i = 1; i < tuning::cdef_sample_cells; ++i)
+              if (sample[i] > sample[largest_sample]) largest_sample = i;
+          }
+          if (key >= sample[largest_sample]) continue;
+          slot = largest_sample;
+          largest_sample = -1;
         }
-        if (key >= sample[largest_sample]) continue;
-        slot = largest_sample;
-        largest_sample = -1;
+        sample[slot] = key;
       }
-      sample[slot] = key;
     }
     const int taken = coded < tuning::cdef_sample_cells ? coded : tuning::cdef_sample_cells;
     tuning::FilterErrors errors[2][2]{};   // [deblocked][chroma]
@@ -2143,14 +2153,20 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     const int deblocked = f.lf0 > 0;
     for (int on = 0; on <= deblocked; ++on) {
       if (on) {
-        int edges = tuning::deblock_plane(E.rec[0], f.lf0, false, [](int r, int c) { return int(w_tx[r][c]); });
+        int edges = tuning::deblock_plane(E.rec[0], f.lf0, false, filter_superblocks, [](int r, int c) { return int(w_tx[r][c]); });
         if (f.lf_uv) for (int p = 1; p < planes; ++p)
-          edges += tuning::deblock_plane(E.rec[p], f.lf_uv, true, [](int r, int c) { return 4 << (w_lvl[r][c] < 3 ? w_lvl[r][c] : 3); });
+          edges += tuning::deblock_plane(E.rec[p], f.lf_uv, true, filter_superblocks, [](int r, int c) { return 4 << (w_lvl[r][c] < 3 ? w_lvl[r][c] : 3); });
         WK(sad_px, 56 * edges);   // instructions per edge as samples of a squared error
       }
-      for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8)
-        if (inside(x) && inside(y) && uncoded(x, y) && !(((x >> 3) + 3 * (y >> 3)) & 7))
-          for (int p = 0; p < planes; ++p) still[on][p > 0] += 8 * sse_block(p, x, y, 8);
+      for (int y = 8; y < FH - 8; y += 8) {
+        if (!inside(y)) continue;
+        // Only columns satisfying (x / 8 + 3 * (y / 8)) mod 8 == 0 are sampled.
+        const int first = ((-3 * (y / 8)) & 7) * 8;
+        if (!inside(first)) continue;
+        for (int x = first, end = filter_width(y); x < end; x += 64)
+          if (uncoded(x, y))
+            for (int p = 0; p < planes; ++p) still[on][p > 0] += 8 * sse_block(p, x, y, 8);
+      }
       for (int i = 0; i < taken; ++i) {
         const int y = uint32_t(sample[i]) >> 16, x = sample[i] & 0xffff;
         int contrast;

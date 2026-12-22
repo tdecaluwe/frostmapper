@@ -111,21 +111,31 @@ inline void transpose_plane(const uint8_t (&from)[Size][Size], uint8_t (&to)[Siz
   }
 }
 
-// The whole plane, in place: vertical edges (as horizontal ones of the transposed plane), then horizontal ones.
+// Deblock a raster prefix of superblocks in place, first vertically, then horizontally.
 // width(row, column) is the transform width at a 4x4 cell. Returns the number of 4-sample edges.
 template<int Size, class TransformWidth>
-inline int deblock_plane(uint8_t (&plane)[Size][Size], int level, bool chroma, const TransformWidth &width) {
+inline int deblock_plane(uint8_t (&plane)[Size][Size], int level, bool chroma,
+                         int superblocks, const TransformWidth &width) {
+  static_assert(Size % 64 == 0);
   static uint8_t turned[Size][Size];
+  if (!superblocks) return 0;
+  const int full_rows = 16 * (superblocks / (Size / 64));
+  const int partial_columns = 16 * (superblocks % (Size / 64));
   int edges = 0;
   for (int pass = 0; pass < 2; ++pass) {
     if (!pass) transpose_plane(plane, turned); else transpose_plane(turned, plane);
     auto &at = pass ? plane : turned;
-    for (int r = 1; r < Size / 4; ++r) for (int c = 0; c < Size / 4; ++c) {
-      const int size = pass ? width(r, c) : width(c, r);
-      if (r * 4 % size) continue;
-      const int before = pass ? width(r - 1, c) : width(c, r - 1);
-      deblock_edge(&at[r * 4][c * 4], Size, before < size ? before : size, level, chroma);
-      ++edges;
+    for (int r = 1; r < Size / 4; ++r) {
+      // Keep both sides of the edge inside the materialized superblock prefix.
+      const int end = pass ? (r < full_rows ? Size / 4 : r < full_rows + 16 ? partial_columns : 0)
+                           : full_rows + (r < partial_columns ? 16 : 0);
+      for (int c = 0; c < end; ++c) {
+        const int size = pass ? width(r, c) : width(c, r);
+        if (r * 4 % size) continue;
+        const int before = pass ? width(r - 1, c) : width(c, r - 1);
+        deblock_edge(&at[r * 4][c * 4], Size, before < size ? before : size, level, chroma);
+        ++edges;
+      }
     }
   }
   return edges;

@@ -1840,3 +1840,29 @@ bits, the normalized midpoint estimate reduced mean absolute error from 0.120 to
 use of that estimate gained 0.015 dB at s1 and lost 0.014 dB at s8 at equal size and 0.35 bpp.
 It grew and lost visible PSNR in 15 of 174 fixed-quality map comparisons. The local quantization,
 zero-residual, and range-price adjustments remain experimental.
+
+## Filter sampling after a transparent tail
+
+The encoder writes trailing, fully transparent superblocks as skipped DC blocks without
+materializing their reconstructed samples. The filter search now scores only the materialized
+superblock prefix and avoids deblocking across its boundary. For uncoded cells it visits the
+same one-in-eight sample directly inside that prefix.
+
+Before the fix, encoding `fresh_bas4` or `kodak-24` before `layers_bas0` changed two chroma
+deblocking header bytes on `layers_bas0` at q40, with identical coefficient payload and alpha.
+The preceding frame supplied stale chroma values in the six skipped superblocks. The fix
+reproduced the cold encode after each of four preceding inputs at s1 and s99, improving visible
+RGB PSNR by 0.017 and 0.018 dB over the affected runs at the same file size. Independent decoding
+confirmed identical pre-filter color and alpha payloads across the affected files. All 96
+history comparisons over 24 map settings were deterministic with the fix.
+
+Under the original benchmark order, the combined filter and coefficient-price changes reproduced
+all 5,320 narrow and 564 wide files from `7d80ffe`, as well as the 232 encodes across 18 styles and
+12 lossless elevation encodes. Metered instructions fell on every narrow Kodak, BAS, and Kartverket
+comparison, by 0.058%, 0.170%, and 0.083% on average respectively. The 108 native comparison files
+also matched. The independent filter check covered all 17 possible materialized superblock counts
+with five transform widths and both plane types.
+
+Retesting the 32×32 trial with the corrected filter coverage still measured up to 1.06% more
+BAS bytes and 0.82% more Kartverket bytes at matched PSNR for the partition-stage variant. The
+filter issue does not account for those regressions.
