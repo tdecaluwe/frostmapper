@@ -1722,3 +1722,38 @@ metered work on both map layers. The 32×32 split remains experimental.
 Zero-delta horizontal or vertical luma reuse in a 16×16 merge improved the s1 low-rate pilot by 0.006 dB
 and lost up to 0.004 dB in the mean at 1 bpp. Repricing merged transform skip symbols and including
 unsuccessful transform offers in the existing trial estimates yielded mixed photo results.
+
+## Diagnosing 32×32 split regressions from `5ea4933`
+
+Fourteen affected BAS and Kartverket inputs were swept over 25 adjacent quality values. At matched
+visible RGB PSNR, the decoded-distortion variant still increased size by up to 0.90% on BAS and 0.31%
+on Kartverket. In a separate superblock isolation run, five map trials both increased bytes and lost PSNR.
+Three emitted no 32×32 transform split. Replaying the original search prices and CDFs independently
+showed that the BAS losses in `fresh_bas8` began inside the modified superblock. In `layers_nor4z11`,
+replaying coefficient and mode CDFs removed most of the later bitrate increase but increased final error.
+The isolated controls reproduce the uninstrumented files by hash.
+
+Replaying the original frame filter fields removed nearly all the PSNR loss on `layers_bas0`,
+`hold_bas10`, and `hold_nor3z10`. In the first two cases the chosen luma CDEF strengths changed.
+In `hold_nor3z10` the trial also enabled luma deblocking, although visible pre-filter pixels matched.
+Sampling up to seven coded cells per superblock stabilized which cells were examined elsewhere in
+the tile. This changed filter decisions and did not consistently improve the affected map encodes.
+
+A later trial refined only a 32×32 block that won its partition search. It reused chroma when its
+predictor did not depend on luma, and repriced CfL when it did. Independent decoding verified visible
+pre-filter reconstruction and alpha on 52 changed files. At s99 and 0.35 bpp, the six-crop pilot gained
+0.055 dB at equal size and 0.046 dB at matched CPU and size. Gains did not hold across the speed curve.
+The 920-input map screen found eight cases that grew and lost visible RGB PSNR. A 25-quality follow-up
+measured up to 1.06% extra BAS bytes and 0.32% extra Kartverket bytes at matched PSNR. Screening repeats
+of the same luma reconstruction and penalizing uncertain changes did not remove the individual losses.
+The 32×32 refinement and sampling alternatives remain experimental.
+
+## Reuse the CDEF sample cutoff
+
+The CDEF sampler retains its largest sampled key until a new key replaces it. This preserves the
+sample positions and order while avoiding a full scan for rejected keys. All 5,320 narrow and 564
+wide Kodak, BAS, and Kartverket files are byte-identical to `5ea4933`. The 108 native files and
+their modeled work are identical. In the narrow build, mean WASM instructions fell 0.23% on Kodak,
+0.07% on BAS, and 0.09% on Kartverket. The largest individual increase was 0.00123%, and the largest
+reduction was 0.61%. Interleaved V8 timings averaged 0.55%, 0.17%, and 0.43% less CPU respectively.
+The timing differences are small relative to duplicate-control variation.

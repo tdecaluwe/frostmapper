@@ -2116,6 +2116,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     };
     const auto inside = [](int v) { return (v & 63) >= 8 && (v & 63) < 56; };
     int coded = 0;
+    int largest_sample = -1;
     uint64_t sample[tuning::cdef_sample_cells];   // position hash, then position, so the choice has no ties and no order
     for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) {
       if (!inside(x) || !inside(y) || uncoded(x, y)) continue;
@@ -2124,9 +2125,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       const uint64_t key = uint64_t(hash) << 32 | uint32_t(y) << 16 | uint32_t(x);
       int slot = coded++;
       if (slot >= tuning::cdef_sample_cells) {
-        slot = 0;
-        for (int i = 1; i < tuning::cdef_sample_cells; ++i) if (sample[i] > sample[slot]) slot = i;
-        if (key >= sample[slot]) continue;
+        // A rejected key leaves the maximum unchanged.
+        if (largest_sample < 0) {
+          largest_sample = 0;
+          for (int i = 1; i < tuning::cdef_sample_cells; ++i)
+            if (sample[i] > sample[largest_sample]) largest_sample = i;
+        }
+        if (key >= sample[largest_sample]) continue;
+        slot = largest_sample;
+        largest_sample = -1;
       }
       sample[slot] = key;
     }
