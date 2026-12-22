@@ -1952,3 +1952,54 @@ Kartverket. The V8 timing pilot showed small mean CPU increases. On the warmed r
 ten largest map timing outliers, `layers_nor0z11` at s99 and q70 took 2.09% more median CPU
 over 31 interleaved rounds, with a 0.38% difference between duplicate controls. The rollback
 and residual changes remain experimental.
+
+## Wiener loop restoration after CDEF
+
+An experimental encoder wrote AV1 Wiener restoration for a 256×256 unit, with a separate
+tap fit per plane. The fit used measurements of reconstructed pixels and RGB error. It
+scored the integer tap candidates after CDEF and allowed for the cost of signaling them.
+The independent decoder confirmed identical prediction, deblocking, and CDEF stages in
+all 384 Kodak bracket pairs. The restoration model reproduced the decoder's final
+pixels in all 384 files after using deblocked samples at internal stripe boundaries.
+
+| Speed | Equal-size RGB PSNR gain near 0.35 bpp | Equal-size gain at 1 bpp |
+|---:|---:|---:|
+| 1 | +0.074 dB | +0.041 dB |
+| 8 | +0.070 dB | +0.038 dB |
+| 32 | +0.059 dB | +0.038 dB |
+| 99 | +0.051 dB | +0.034 dB |
+
+The comparison interpolates decoded PSNR in log AVIF size, including the actual
+restoration symbols. Both arms bracketed the same size in 191 of 192 comparisons
+across 24 Kodak crops. In two of those 191, the nearest common measured size was used.
+The prototype used offline fits and a second range coder to keep the original rate
+feedback during the encode. Interleaved V8 measurements with the taps already supplied
+averaged 1.22% more CPU on Kodak, 1.27% on BAS, and 2.45% on Kartverket. These gains
+therefore measure the equal-size potential before charging for the fit and its CPU.
+
+Among 174 BAS and Kartverket pilot encodes, the offline fit changed the visible color
+in 127 cases and improved PSNR in each changed case at the same quality setting. The
+files grew by up to 1.09% on BAS and 0.28% on Kartverket. A 13-quality sweep of 16
+selected cases bracketed equal visible PSNR for 15, with up to 0.20% extra bytes.
+All decoded alpha samples matched the source.
+
+Fitting only the first reconstructed 64×64 superblock caused losses even when its
+post-CDEF samples were available. Fitting all pre-filter superblocks gained
+0.010 dB near 0.35 bpp after the signaling allowance and still produced individual
+map losses.
+
+Fitting from one in 64 post-CDEF samples and scoring on an independent one-in-16 grid
+recovered 0.026–0.043 dB near 0.35 bpp after a local rate-slope adjustment. The scoring
+price included an uncertainty estimate across sixteen regions of each restoration
+unit and the exact filtering of stripe boundaries. None of the 174 fixed-quality map
+cases lost visible PSNR. The largest growth was 0.88% on a BAS tile. A 13-quality
+sweep around 12 map settings measured up to 0.23% extra BAS bytes and 0.02% extra
+Kartverket bytes at equal visible PSNR. At 1 bpp one Kodak crop lost 0.013 dB at the
+same quality setting. Restoring a unit from measurements available after CDEF
+remains experimental.
+
+Skipping the residual peak calculation when an identity transform is unavailable
+reproduced all 520 pilot files. Metered WASM instructions fell by about 0.05–0.12%
+on average across the four speeds and three corpora. A warm V8 recheck still measured
+2.50% more median CPU on `noveltiles_bas3` at s8 and q40, with a 0.27% difference
+between the two controls. The peak optimization remains experimental.
