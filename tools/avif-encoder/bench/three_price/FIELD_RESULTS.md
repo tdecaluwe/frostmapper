@@ -1801,3 +1801,42 @@ covering 58 tiles from 18 styles were byte-identical at speeds 1 and 99 and qual
 They include topographic maps, relief, slope, orthophotos, and a derived steepness layer. Three
 Mapterhorn elevation tiles at speeds 1, 8, 32, and 99 produced identical lossless files with
 identical instruction counts and decoded to exact RGBA.
+
+## Coefficient prices and local quantization
+
+The coefficient cost cache initializes the base contexts reachable by the square scan and shares
+the prefix price between the two extra-bit cases of each end-of-block token. A direct comparison
+against symbol pricing checked 5,471,232 entries using all four default CDFs and adapted CDFs.
+
+| Corpus | Narrow WebAssembly encodes | Byte-identical to `7d80ffe` | Mean instruction change |
+|---|---:|---:|---:|
+| 24 Kodak center crops | 720 | 720 | −0.106% |
+| 52 BAS tiles | 2,080 | 2,080 | −0.240% |
+| 63 Kartverket tiles | 2,520 | 2,520 | −0.106% |
+| 58 tiles across 18 additional style samples | 232 | 232 | −0.112% |
+
+Every comparison in the table used fewer metered instructions. The 564 wide files also matched,
+and the 108 native files matched in both bytes and modeled work. Three Mapterhorn tiles at four
+speeds reproduced the lossless files and decoded to exact RGBA. The ordinary build without
+Three-price reproduced another 564 files. On a warmed V8 recheck of the eight largest map timing
+outliers, median CPU change ranged from −3.27% to +0.09%, with identical output.
+
+Moving the existing coefficient rate weight according to the error left by scalar quantization
+gained 0.033 dB on the six-crop pilot at s1 and 0.35 bpp when it favored preserving coefficients.
+The same arm lost 0.011 dB at s32 and 1 bpp. The opposite adjustment gained 0.028 dB at s99 and
+0.35 bpp, with up to 0.89% more Kartverket bytes at matched PSNR. A fixed lower rate weight also
+improved the s1 pilot but had individual growth of up to 1.12% at matched PSNR.
+
+Allowing the existing zero-residual comparison to override the nonzero count limit gained 0.013 dB
+at s1 and 0.35 bpp. On `fresh_bas8` at s99 and q70, both allowing this option and increasing the
+error-dependent coefficient rate weight produced the same two-byte increase and 0.041 dB loss.
+Restricting either change to superblock 2 reproduced the whole changed file. In the zero-residual
+arm, one additional skip candidate changed the block, adding 6.27 arithmetic bits locally and
+9.96 in the suffix. The tile needed 0.55% more bytes at matched PSNR.
+
+A separate audit measured actual range widths for 3.12 million coded coefficient symbols, including
+EOB, base levels, extensions, and context-coded DC signs. For Kodak symbols costing at least four
+bits, the normalized midpoint estimate reduced mean absolute error from 0.120 to 0.058 bits. Live
+use of that estimate gained 0.015 dB at s1 and lost 0.014 dB at s8 at equal size and 0.35 bpp.
+It grew and lost visible PSNR in 15 of 174 fixed-quality map comparisons. The local quantization,
+zero-residual, and range-price adjustments remain experimental.

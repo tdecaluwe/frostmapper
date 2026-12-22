@@ -1375,11 +1375,16 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   return cul;
 }
 
+static const cdf_t *eob_cdf(int lg, int pt) {
+  const CoefCtx *cc = &E.cc;
+  return lg == 2 ? cc->eob16[pt][0] : lg == 3 ? cc->eob64[pt][0] : lg == 4 ? cc->eob256[pt][0] : cc->eob1024[pt][0];
+}
+
 // Cost (1/256 bit) of the end-of-block position (eob >= 1).
 static int eob_cost(int lg, int pt, int eob) {
-  CoefCtx *cc = &E.cc;
+  const CoefCtx *cc = &E.cc;
   int pt_tok = eob < 3 ? eob : 33 - __builtin_clz(eob - 1), nb = eob_bits[pt_tok];
-  const cdf_t *cd = lg == 2 ? cc->eob16[pt][0] : lg == 3 ? cc->eob64[pt][0] : lg == 4 ? cc->eob256[pt][0] : cc->eob1024[pt][0];
+  const cdf_t *cd = eob_cdf(lg, pt);
   int c = sym_cost(cd, pt_tok - 1);
   if (nb > 0) c += sym_cost(cc->eob_extra[lg - 2][pt][pt_tok - 3], ((eob - eob_start[pt_tok]) >> (nb - 1)) & 1) + 256 * (nb - 1);
   return c;
@@ -1419,7 +1424,8 @@ static rdoq_costs *rdoq_cost_table(int t, int pt) {
   rdoq_costs *costs = &rdoq_tables[t][pt];
   unsigned bit = 1u << (2 * t + pt);
   if (!(rdoq_tables_ready & bit)) {
-    for (int ctx = 0; ctx < 42; ctx++)
+    // The square scan uses offsets 0/1/6/21 with at most four added to a non-DC offset.
+    for (int ctx = 0; ctx < 26; ctx = ctx == 10 ? 21 : ctx + 1)
       for (int i = 0; i < 4; i++) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
     for (int ctx = 0; ctx < 4; ctx++)
       for (int i = 0; i < 3; i++) costs->last[ctx][i] = (uint16_t)sym_cost(E.cc.base_eob[t][pt][ctx], i);
@@ -2781,8 +2787,19 @@ static void init_eob_index(void) {
 }
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
-  for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
-    eob_tab[t][pt][2 * k + b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
+  for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
+    const cdf_t *cdf = eob_cdf(t + 2, pt);
+    int *table = eob_tab[t][pt];
+    // The first two tokens have no extra bit and use only their even slots.
+    table[2] = sym_cost(cdf, 0);
+    table[4] = sym_cost(cdf, 1);
+    for (int token = 3; token <= 2 * t + 5; ++token) {
+      const cdf_t *extra = E.cc.eob_extra[t][pt][token - 3];
+      const int prefix = sym_cost(cdf, token - 1) + 256 * (eob_bits[token] - 1);
+      table[2 * token] = prefix + sym_cost(extra, 0);
+      table[2 * token + 1] = prefix + sym_cost(extra, 1);
+    }
+  }
 }
 static inline int eob_c(int t, int pt, int e) {
   return eob_tab[t][pt][eob_index[e]];

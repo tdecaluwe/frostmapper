@@ -122,8 +122,19 @@ static void init_eob_index(void) {
 }
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
-  for (int t = 0; t < 4; t++) for (int pt = 0; pt < 2; pt++) for (int k = 1; k <= 2 * t + 5; k++) for (int b = 0; b < 2; b++)
-    eob_tab[t][pt][2 * k + b] = eob_cost(t + 2, pt, eob_start[k] + (eob_bits[k] ? b << (eob_bits[k] - 1) : 0));
+  for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
+    const cdf_t *cdf = eob_cdf(t + 2, pt);
+    int *table = eob_tab[t][pt];
+    // The first two tokens have no extra bit and use only their even slots.
+    table[2] = sym_cost(cdf, 0);
+    table[4] = sym_cost(cdf, 1);
+    for (int token = 3; token <= 2 * t + 5; ++token) {
+      const cdf_t *extra = E.cc.eob_extra[t][pt][token - 3];
+      const int prefix = sym_cost(cdf, token - 1) + 256 * (eob_bits[token] - 1);
+      table[2 * token] = prefix + sym_cost(extra, 0);
+      table[2 * token + 1] = prefix + sym_cost(extra, 1);
+    }
+  }
 }
 static inline int eob_c(int t, int pt, int e) {
   return eob_tab[t][pt][eob_index[e]];
