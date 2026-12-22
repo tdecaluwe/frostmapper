@@ -38,6 +38,9 @@ static int stop_gate(int x, int y, int n) {
 }
 
 static float activity(int x, int y, int n) {
+#ifdef __wasm_simd128__
+  if (n >= 8) return gradient_sums<false>(x, y, n) * 16 / (n * n);
+#endif
   int s = 0;
   for (int r = 0; r < n - 1; r++) for (int c = 0; c < n - 1; c++) {
     int v = E.src[0][y + r][x + c];
@@ -1148,6 +1151,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     E.settings = &frame_settings;
   }
   E.speed_choices = NULL;
+#ifdef TINY_THREE_PRICE
+  E.source_rgba = nullptr;
+  target.weight = 0;
+#endif
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
   E.budget_floor = nullptr;
@@ -1560,6 +1567,16 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   if (three_price) g_txsel = 1;   // vertices with and without transform-size search share the frame syntax
 #endif
 #endif
+#ifdef TINY_THREE_PRICE
+  // What each superblock looks like: how much is continuous tone, how busy it is, which small differences
+  // quantization will erase. It sets the in-loop filters, the rate multiplier and the transform target.
+  tuning::LocalContent content[(FW / 64) * (FH / 64)];
+  const float frame_lambda = E.lambda;
+  if (three_price) {
+    tuning::measure_content(E.src, content);
+    E.source_rgba = tp_source_rgba;
+  }
+#endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, FW, FH, E.mono, identity);
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
@@ -1636,6 +1653,26 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     f.lf1 = level(f.lf1);
     f.lf_uv = level(f.lf_uv);
   }
+#ifdef TINY_THREE_PRICE
+  if (three_price) {
+    const tuning::FilterTargets frame = {double(f.lf0), double(f.lf_uv), double(f.cdef_y_pri), double(f.cdef_uv_pri),
+                                         double(f.cdef_y_sec), double(f.cdef_uv_sec), 0};
+    tuning::FilterTargets sum{};
+    double weight = 0;
+    for (const auto &cell : content) {
+      weight += cell.filter_weight();
+      sum.add(frame, tuning::gradient_filters(E.qidx, cell.texture), cell);
+    }
+    const auto level = [weight](double value) { return int(value / weight + .5); };
+    f.lf0 = f.lf1 = level(sum.loop);
+    f.lf_uv = level(sum.chroma_loop);
+    f.cdef_y_pri = level(sum.primary);
+    f.cdef_uv_pri = level(sum.chroma_primary);
+    f.cdef_y_sec = level(sum.secondary);
+    f.cdef_uv_sec = level(sum.chroma_secondary);
+    f.damping_minus_3 = level(sum.damping_minus_3);
+  }
+#endif
 #ifdef TINY_STATS
   { int *st = tiny_st[alpha]; st[TS_qidx] = E.qidx; st[TS_photo] = g_photo; st[TS_lowcol] = g_lowcol; st[TS_ief] = g_ief_on; st[TS_txsel] = g_txsel;
     int w = E.qidx > 0, wc = w && !E.mono;   // the loop filter / CDEF levels the frame header actually carries
@@ -1737,6 +1774,16 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_CPP_FEEDBACK
     if (E.luma_quota.budget) E.luma_quota.next_superblock((FW / 64) * (FH / 64));
     const unsigned index = (sy / 64) * (FW / 64) + sx / 64;
+#ifdef TINY_THREE_PRICE
+    if (three_price && index >= superblocks - tp_hidden_tail) {
+      E.split[4][index] = 0;
+      blk_t &block = E.bl[4][index];
+      block = {};
+      block.skip = 1;
+      write_tree(&rc, sx, sy, 4);
+      continue;
+    }
+#endif
     if (E.alpha_budget_floor)
       E.alpha_work_deadline = alpha_work_start + alpha_work_budget * (index + 1) / superblocks;
 #if !defined(TINY_STATS)
@@ -1895,6 +1942,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       E.dcq = dc_q[qs]; E.acq = ac_q[qs]; E.lambda = 0.0286f * E.dcq * E.dcq * E.settings->lam; g_dq_sb = qs; g_dq_pending = 1;
     }
 #ifdef TINY_THREE_PRICE
+    if (three_price) {
+      const auto &cell = content[index];
+      // Start from the frame or AQ value so the adjustment never accumulates.
+      E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
+      // Skip the RGB reads when even 64 supporting samples give zero weight.
+      const float share = !E.grey && cell.precision_share(qs, 64) > 0
+          ? cell.precision_share(qs, TransformTarget::fine_chroma(sx, sy)) : 0;
+      target.prepare(sx, sy, share);
+    }
     if (E.settings->rq > 0 || tp_blocks.active) eob_tab_init();
 #else
     if (E.settings->rq > 0) eob_tab_init();

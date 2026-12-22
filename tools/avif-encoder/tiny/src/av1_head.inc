@@ -17,6 +17,7 @@
 #include "work_feedback.hpp"
 #ifdef TINY_THREE_PRICE
 #include "three_price.hpp"
+#include "local_content.hpp"
 #endif
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
@@ -245,7 +246,7 @@ static TINY_WASM_NARROW_SIZE void seq_header(bytes_t *out, int w, int h, int mon
   free(b.b.buf);
 }
 
-typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta; } fhdr_t;
+typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3; } fhdr_t;
 
 #ifdef TINY_WIDE_LOSSLESS
 static bool writing_identity_trial;
@@ -287,7 +288,7 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, identity_segment ? 0 : f->lf0, 6); bits(b, identity_segment ? 0 : f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
-    bits(b, 0, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
+    bits(b, f->damping_minus_3, 2); bits(b, 0, 2);      // cdef damping-3, cdef_bits
     bits(b, identity_segment ? 0 : f->cdef_y_pri, 4); bits(b, identity_segment ? 0 : f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)

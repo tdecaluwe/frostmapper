@@ -20,6 +20,8 @@ static inline void clear_coeff_contexts(const uint32_t *scan, int n, int eob) {
   else for (int c = 0; c < eob; ++c) lvq[coeff_level_index(scan[c])] = 0;
 }
 
+// Zero coefficients per context offset (0 / 1 / 6; the rest is 21) before each scan position, 16x16 and 32x32.
+static uint16_t zero_run_base[2][1025][3];
 static void init_iscan(void) {
   // The default scans zig-zag over anti-diagonals; the context offset depends on min(row, 4) and min(col, 4) only.
   static const int8_t off[5][5] = {{0, 1, 6, 6, 21}, {1, 6, 6, 21, 21}, {6, 6, 21, 21, 21}, {6, 21, 21, 21, 21}, {21, 21, 21, 21, 21}};
@@ -42,6 +44,12 @@ static void init_iscan(void) {
       const unsigned base = off[col < 4 ? col : 4][row < 4 ? row : 4];
       const unsigned br = pos == 0 ? 0 : (row < 2 && col < 2) ? 7 : 14;
       coeff_scan[t][c] = (unsigned)pos | index << 10 | base << 21 | br << 26;
+      if (t >= 2) {
+        uint16_t (*counts)[3] = zero_run_base[t - 2];
+        counts[c + 1][0] = counts[c][0] + (base == 0);
+        counts[c + 1][1] = counts[c][1] + (base == 1);
+        counts[c + 1][2] = counts[c][2] + (base == 6);
+      }
 #ifdef __wasm_simd128__
       if (!t) {
         coeff4_base_offsets[pos] = (uint8_t)base;

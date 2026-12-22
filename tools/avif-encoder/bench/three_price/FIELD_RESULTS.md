@@ -1540,6 +1540,36 @@ ign-slopes is still the weakest screen layer (49 % of cells worse at equal work,
 - **Refit with each tile's own slope**: no better than the plain refit (+0.22 against +0.13 % objective, against the tables in
   use). Both lose on ign-slopes (+2 to +3 % size), where they buy 4-7 % less work. Why is still open.
 
+### 5ai. Photo work of cb69661 folded in
+
+Ported from `codex/adaptive-photo-avif` (starts from 1b314b1's encoder); inventory and per-idea numbers in `model_analysis/photo/REPORT.md`.
+
+- **Transform target**: the forward transform sees the RGB->YUV conversion before 8-bit rounding, where fine chroma survives quantisation.
+- **Filters**: deblock and CDEF move from the frame's strengths to a photographic curve with the measured share of continuous tone. Shaded
+  relief keeps the frame's strengths (the original blend weakened them twice there).
+- **Lambda** x (1 + 0.55 pressure + 0.40 tone^2) per superblock.
+- **Trailing superblocks no visible pixel depends on** are coded as skips. **Byte-identical speedups**: -3.8 % instructions at s1, -5.1 % at s0.5 (8 tiles).
+
+| against 1b314b1, held out | cf24d1c | now |
+|---|---|---|
+| mean / cells > 1 % / no worse | -0.71 % / 62 of 702 / 82.5 % | **-1.17 % / 43 / 87.1 %** |
+| same, each tile's own slope | -0.72 % / 45 / 83.2 % | -1.20 % / 30 / 88.2 % |
+| kodak | -0.21 % | **-2.19 %** |
+| s1, M instructions (baseline 126.2) | 127.9 | 125.1 |
+
+Against cf24d1c: 69 Kodak crops not used for any choice -3.3 % size, -0.1 % work, 0.4 % of cells > 1 % worse. 119 map tiles -0.26 % / -0.2 %: ch-winter -1.2,
+swisstopo -1.1, ch-relief -0.9, the other nine within 0.11 %.
+
+**Known cost:** aerial photos at q60-70. ign-ortho is about 0.5 % worse there (more at a fixed slope: 26 % of its cells > 1 %) and better at q40 (-1.4 %). Mostly the luma CDEF
+primary strength and damping, which are also what Kodak gains from.
+
+Not ported: local palette skip (kv-grey +13 %), local forced modes (ign-ortho +3.6 %), local coarse/stop rule, intra-edge bit, CfL syntax price. Open: 32x32 parents, identity skipping.
+At the same q photos come out smaller and slightly lower in PSNR; compare at equal quality.
+
+**Refit, not adopted** (`model_analysis/refit/`, patch against cf24d1c). The refit loses because its option work is right: the heavy-tile tilt and the ceiling were tuned with
+tables that under-state it. Options are also priced at mu dW where the header says mu beta dW. Fixing both and refitting gains 0.05 % on the 119 tiles on top of the photo work but nothing held out
+(-1.16 %, 43 cells), with s1 at 129.6 M instructions.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

@@ -1,6 +1,7 @@
 """PSNR at equal size against CPU time across the speed range, both encoders, per layer.
 usage: plot_psnr_cpu.py BASE_SCORED.jsonl TP_SCORED.jsonl OUT.png [--before TP_BEFORE_SCORED.jsonl LABEL]
-                        [--label TP_LABEL] [--title TITLE] [--xlabel XLABEL] [--aom AOM_SCORED.jsonl LABEL]
+                        [--label TP_LABEL] [--title TITLE] [--xlabel XLABEL] [--aom AOM_SCORED.jsonl LABEL] [--focus]
+--focus fits each panel's y axis to our encoders and the top of libaom; libaom below it is cut off and said so.
 --before adds an earlier TP run as a grey dashed curve (what a change moved).
 --aom adds libaom (fmavif-cli, s = cpu-used, labelled cpuN) on the same axes.
 Every encode is moved to a common size per (tile, quality) along its local rate slope:
@@ -59,9 +60,17 @@ for ax, layer in zip(axes.flat, layers):
     xs = [p[1] for p in c]; ys = [p[2] - y0 for p in c]
     ax.plot(xs, ys, '-', color=col, lw=2, marker='o', ms=5, mec='white', mew=1.2, label=lab, zorder=3)
     for s, x, y in ((c[0][0], xs[0], ys[0]), (c[-1][0], xs[-1], ys[-1])):   # label the speed range ends
-      ax.annotate(f'{pre}{s:g}', (x, y), textcoords='offset points', xytext=(4, -10 if col == ORANGE else 5),
-                  fontsize=7.5, color=INK2)
+      ax.annotate(f'{pre}{s:g}', (x, y), textcoords='offset points', xytext=(4, -11 if col == ORANGE else 6),
+                  fontsize=7.5, color=INK2, annotation_clip=True)
   ax.set_xscale('log')
+  if '--focus' in sys.argv:
+    own = [p[2] - y0 for c in ([b, t] + ([curve(load(before[0]), layer)] if before else [])) for p in c]
+    ao = [p[2] - y0 for p in series[-1][0]] if aom_rows else []
+    span = max(max(own) - min(own), 0.3)
+    lo, hi = min(own) - 0.45 * span, max(own + ao) + 0.12 * span
+    ax.set_ylim(lo, hi)
+    below = [f"cpu{p[0]:g}" for p, y in zip(series[-1][0], ao) if y < lo] if aom_rows else []
+    if below: ax.text(0.98, 0.02, 'libaom ' + (f'{below[0]}-{below[-1][3:]}' if len(below) > 1 else below[0]) + ' below view', transform=ax.transAxes, ha='right', va='bottom', fontsize=7.5, color=INK2)
   ax.set_title(layer + (' (12 map layers)' if layer == 'all layers' else ''), fontsize=10, color=INK, loc='left')
   ax.grid(True, which='both', color=GRID, lw=0.6); ax.set_axisbelow(True)
   for sp in ('top', 'right'): ax.spines[sp].set_visible(False)
@@ -72,7 +81,8 @@ for ax, layer in zip(axes.flat, layers):
 for ax in axes.flat[len(layers):]: ax.axis('off')
 for ax in axes[-1]: ax.set_xlabel(xlabel, color=INK2)
 for ax in axes[:, 0]: ax.set_ylabel('dB at equal size vs 1b314b1 s1', color=INK2)
-axes.flat[0].legend(frameon=False, loc='lower right', fontsize=9)
+h, l = axes.flat[0].get_legend_handles_labels()
+axes.flat[len(layers)].legend(h, l, frameon=False, loc='center left', fontsize=11)
 fig.suptitle(title, x=0.01, ha='left', fontsize=12, color=INK)
 fig.text(0.01, 0.955, 'Each encode moved to a common size per tile and quality: PSNR - ln(bytes/ref)/k, '
          'ref = geometric mean of the baseline\'s sizes. Higher and further left is better.', fontsize=9, color=INK2)

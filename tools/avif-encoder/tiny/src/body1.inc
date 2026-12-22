@@ -49,6 +49,9 @@ typedef struct {
   unsigned transform_setup_cost;
   unsigned tiny_transform_setup_cost;
   float chroma_rate_increase;
+#ifdef TINY_THREE_PRICE
+  const uint8_t *source_rgba;   // the tile before the 8-bit colour transform, for the transform target
+#endif
   bool block_work_limited;
 #endif
   int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
@@ -240,6 +243,11 @@ static inline bool cheap_policy(void) {
 #endif
 }
 #endif
+#ifdef TINY_THREE_PRICE
+static const uint8_t *tp_source_rgba;
+static unsigned tp_hidden_tail;   // trailing superblocks no visible pixel can depend on
+void tiny_tp_hidden_tail(unsigned n) { tp_hidden_tail = n; }
+#endif
 static inline int ilog2(int v) { return 31 - __builtin_clz(v); }
 
 // ================================================================ bit cost
@@ -326,6 +334,22 @@ static inline v4i vclamp(v4i v, int lo, int hi) {
   m = v > h; return (h & m) | (v & ~m);
 }
 
+// Adds four rounded residuals to one row of four pixels.
+static inline void add_row4(uint8_t *row, v4i residual) {
+#ifdef __wasm_simd128__
+  v128_t px = wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(row)));
+  v128_t values = wasm_i32x4_add(px, (residual + 8) >> 4);
+  v128_t narrow = wasm_i16x8_narrow_i32x4(values, values);
+  wasm_v128_store32_lane(row, wasm_u8x16_narrow_i16x8(narrow, narrow), 0);
+#else
+  v4b px;
+  memcpy(&px, row, 4);
+  v4i values = vclamp(__builtin_convertvector(px, v4i) + ((residual + 8) >> 4), 0, 255);
+  px = __builtin_convertvector(values, v4b);
+  memcpy(row, &px, 4);
+#endif
+}
+
 // The common 4x4 DCT uses a single four-lane group in each pass and
 // has no intermediate shift. Keep it out of the generic transform loops.
 static void inv_dct4_add(const int32_t *coef, uint8_t *dst, int stride) {
@@ -341,19 +365,7 @@ static void inv_dct4_add(const int32_t *coef, uint8_t *dst, int stride) {
   input[3] = vclamp(__builtin_shufflevector(ab1, cd1, 2, 3, 6, 7), -32768, 32767);
   v_idct4(input, vertical);
   for (int r = 0; r < 4; r++) {
-    uint8_t *row = dst + r * stride;
-#ifdef __wasm_simd128__
-    v128_t px = wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(wasm_v128_load32_zero(row)));
-    v128_t values = wasm_i32x4_add(px, (vertical[r] + 8) >> 4);
-    v128_t narrow = wasm_i16x8_narrow_i32x4(values, values);
-    wasm_v128_store32_lane(row, wasm_u8x16_narrow_i16x8(narrow, narrow), 0);
-#else
-    v4b px;
-    memcpy(&px, row, 4);
-    v4i values = vclamp(__builtin_convertvector(px, v4i) + ((vertical[r] + 8) >> 4), 0, 255);
-    px = __builtin_convertvector(values, v4b);
-    memcpy(row, &px, 4);
-#endif
+    add_row4(dst + r * stride, vertical[r]);
   }
 }
 

@@ -73,15 +73,24 @@ static int edge_strength(int n, int delta, int type) {    // square blocks: blk_
   return s;
 }
 static int edge_upsample(int n, int delta, int type) { int d = abs(delta); return d && d < 40 && 2 * n <= (type ? 8 : 16); }
-static void edge_filter(int *p, int sz, int strength) {   // p[0..sz-1]; p[0] is kept
-  static const uint8_t ker[3][5] = {{0, 4, 8, 4, 0}, {0, 5, 6, 5, 0}, {2, 4, 4, 4, 2}};
-  if (!strength) return;
+// p[0] (the adjusted corner) pads the left end and is kept; the other samples come straight from src.
+static void edge_filter(int *p, const int *src, int sz, int strength) {
   WK(edge_px, sz);
-  const uint8_t *k = ker[strength - 1];
   int e[136];
-  memcpy(e + 2, p, sz * sizeof(int));
-  e[0] = e[1] = p[0]; e[sz + 2] = e[sz + 3] = p[sz - 1];
-  for (int i = 1; i < sz; i++) p[i] = (k[0] * e[i] + k[1] * e[i + 1] + k[2] * e[i + 2] + k[3] * e[i + 3] + k[4] * e[i + 4] + 8) >> 4;
+  e[1] = e[2] = p[0];
+  memcpy(e + 3, src + 1, (sz - 1) * sizeof(int));
+  e[sz + 2] = e[sz + 3] = src[sz - 1];
+  // sz - 1 is one or two block widths, always a multiple of four.
+  typedef int edge4 __attribute__((vector_size(16), aligned(4)));
+  for (int i = 1; i < sz; i += 4) {
+    const edge4 pair = *(const edge4 *)(e + i + 1) + *(const edge4 *)(e + i + 3);
+    const edge4 center = *(const edge4 *)(e + i + 2);
+    edge4 value;
+    if (strength == 3) value = (*(const edge4 *)(e + i) + *(const edge4 *)(e + i + 4) + 2 * (pair + center) + 4) >> 3;
+    else if (strength == 2) value = (5 * pair + 6 * center + 8) >> 4;
+    else value = (pair + 2 * center + 2) >> 2;
+    *(edge4 *)(p + i) = value;
+  }
 }
 static void edge_up(int *p, int sz, int max_sample) {                      // p[-1..sz-1] -> p[-2..2sz-2]
   WK(edge_px, sz);
@@ -115,10 +124,11 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
   int *buf = g_ec[side][key] + 2;                          // buf[-2..]
   if (!(g_ec_valid[side] >> key & 1)) {
     g_ec_valid[side] |= 1u << key;
-    memcpy(buf - 1, src, (2 * n + 1) * sizeof(int));
-    if (corner) buf[-1] = (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4;
-    edge_filter(buf - 1, n + 1 + (z2 ? 0 : n), st);
-    if (up) edge_up(buf, z2 ? n : 2 * n, max_sample);
+    const int count = z2 ? n : 2 * n;
+    buf[-1] = corner ? (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4 : src[0];
+    if (st) edge_filter(buf - 1, src, count + 1, st);
+    else memcpy(buf, src + 1, count * sizeof(int));
+    if (up) edge_up(buf, count, max_sample);
   }
   return buf;
 }
@@ -141,6 +151,17 @@ static inline void fill_prediction(Sample *dst, int count, int value) {
 // common no-upsampling case keeps plain shifts.
 template<typename Sample>
 static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, Sample *dst) {
+  if (angle == 45 || angle == 135) {   // zero fractional shift and never upsampled
+    Sample line[129];
+    if (angle == 45) for (int i = 0; i < 2 * n; ++i) line[i] = (Sample)a[i];
+    else {
+      for (int i = 0; i < n; ++i) { line[n - 1 - i] = (Sample)l[i]; line[n + 1 + i] = (Sample)a[i]; }
+      line[n] = (Sample)a[-1];
+    }
+    if (angle == 45) line[2 * n] = line[2 * n - 1];
+    for (int r = 0; r < n; ++r) memcpy(dst + r * n, line + (angle == 45 ? r + 1 : n - r), n * sizeof *dst);
+    return;
+  }
   if (angle < 90) {                     // z1: above row, going right
     const int maxbx = (2 * n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
     for (int r = 0; r < n; r++) {
