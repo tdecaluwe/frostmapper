@@ -4832,9 +4832,10 @@ static float eval_leaf(int x, int y, int lvl) {
   b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
   b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }
 #ifdef TINY_THREE_PRICE
-  {
+  // The 16x16 merge reads this cost only for palette-free 8x8 luma leaves.
+  if (n == 8 && tp_blocks.active && g_txsel && !E.mono && !b->pn[0]) {
     blk_t own = {0}; own.ymode = b->ymode; own.ad = b->ad; own.uvmode = DC_PRED; own.txsp = b->txsp;
-    b->luma_cost = b->pn[0] ? 1e30f : bestY - E.lambda * mode_bits(x, y, n, &own) * (1.0f / 256);
+    b->luma_cost = bestY - E.lambda * mode_bits(x, y, n, &own) * (1.0f / 256);
   }
 #endif
   const float Jc = eval_chroma(x, y, lvl, b);

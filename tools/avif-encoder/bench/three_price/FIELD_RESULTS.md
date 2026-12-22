@@ -1757,3 +1757,47 @@ their modeled work are identical. In the narrow build, mean WASM instructions fe
 0.07% on BAS, and 0.09% on Kartverket. The largest individual increase was 0.00123%, and the largest
 reduction was 0.61%. Interleaved V8 timings averaged 0.55%, 0.17%, and 0.43% less CPU respectively.
 The timing differences are small relative to duplicate-control variation.
+
+## Matched Kodak comparison and map coverage
+
+All 24 Kodak center crops were measured at 0.35 and 1 bpp against native libaom 3.12.1, using
+`cpu-used` 5–9 and the narrow Frostmapper build at `78a65ee`. Each measurement used the median of
+three interleaved calling-thread CPU measurements. Decoded RGB PSNR was interpolated in log AVIF
+size and log CPU time. Both axes were bracketed by measured points for all 480 comparisons.
+
+| Frostmapper speed | RGB PSNR lead at 0.35 bpp | RGB PSNR lead at 1 bpp |
+|---:|---:|---:|
+| 1 | −0.182 dB | −0.082 dB |
+| 8 | −0.156 dB | −0.052 dB |
+| 20 | −0.119 dB | −0.059 dB |
+| 32 | −0.046 dB | −0.086 dB |
+| 42 | −0.062 dB | −0.085 dB |
+| 46 | −0.079 dB | −0.065 dB |
+| 50 | −0.095 dB | −0.025 dB |
+| 68 | −0.114 dB | +0.039 dB |
+| 99 | −0.134 dB | +0.037 dB |
+| 100 | −0.131 dB | +0.038 dB |
+
+A 32×32 luma trial restricted to the last leaf in a superblock can replay the current range coder
+to measure its actual local bit cost. Independent decoding verified the visible pre-filter
+reconstruction and alpha on 24 changed files. On six Kodak crops this gained 0.011 dB at equal
+size at s99 and 0.35 bpp. On one BAS tile, the trial emitted no split, its superblock's payload
+was unchanged, and charging the trial's work shifted later search decisions by about 162 bits.
+The tile needed 1.23% more bytes at matched visible RGB PSNR.
+
+Limiting the price estimate to the planes affected by the luma change preserved the earlier
+partition-stage gain of 0.055 dB at s99 and 0.35 bpp in the six-crop equal-size pilot. A 25-quality
+sweep of 13 map cases still found up to 1.06% more bytes on BAS and 0.82% on Kartverket at matched
+visible RGB PSNR. One BAS tile used 6.65% more metered work at matched PSNR. Ranking directions by
+sampled prediction error with the existing shortlist size gained 0.017 dB at s1 and 0.35 bpp on
+the pilot, but made some BAS files grow nearly 5% while lowering PSNR at the same quality setting.
+These changes remain experimental.
+
+Computing the luma-only cost only for leaves eligible for a 16×16 merge reproduced all 5,320
+narrow and 564 wide Kodak, BAS, and Kartverket files. The 108 native files and their modeled work
+also matched. Mean narrow WebAssembly instruction counts fell 0.043% on Kodak, 0.058% on BAS, and
+0.047% on Kartverket. The largest increase was 0.0039% in that sweep. Another 232 narrow encodes
+covering 58 tiles from 18 styles were byte-identical at speeds 1 and 99 and qualities 40 and 70.
+They include topographic maps, relief, slope, orthophotos, and a derived steepness layer. Three
+Mapterhorn elevation tiles at speeds 1, 8, 32, and 99 produced identical lossless files with
+identical instruction counts and decoded to exact RGBA.
