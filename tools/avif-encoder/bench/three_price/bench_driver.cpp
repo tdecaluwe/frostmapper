@@ -163,6 +163,14 @@ int main(int argc, char **argv) {
     printf("{\"id\":\"%s\",\"q\":%d,\"s\":%.4f,\"ms\":%.4f,\"bytes\":%ld,\"file\":\"%s\"", t.id.c_str(), int(q), s, best, n, name);
 #ifdef TINY_THREE_PRICE
     printf(",\"work\":%.1f", tiny_tp_last_work());   // deterministic work units of the last encode
+#ifdef TINY_TP_SB_STATS
+    printf(",\"sb\":[");   // per superblock: work, bytes, squared error
+    for (int b = 0; b < 16; ++b) {
+      const auto *v = tiny_tp_sb_stats() + b * (3 + tiny_tp_feature_count());
+      printf("%s[%lld,%lld,%lld]", b ? "," : "", (long long)v[0], (long long)v[1], (long long)v[2]);
+    }
+    printf("]");
+#endif
 #endif
 #ifdef TINY_STATS
     const uint64_t *w = tiny_work();
