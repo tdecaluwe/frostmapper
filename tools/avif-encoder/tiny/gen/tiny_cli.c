@@ -1,5 +1,6 @@
-// Dev CLI: tiny_cli in.rgba quality out.obu [recon.yuv]   (256x256 RGBA; opaque, BT.601 full-range 4:4:4)
+// Dev CLI: tiny_cli in.rgba quality out.obu [recon.yuv]   (RGBA; opaque, BT.601 full-range 4:4:4)
 //   build: c++ -O2 -DTINY_DEV -I tiny/src tiny/gen/tiny_cli.c tiny/src/av1.c tiny/src/tavif.c -lm -o tiny_cli
+//   env TINY_SIZE=WIDTHxHEIGHT (default 256x256)
 //   env TINY_SPEED=0..1: use the continuous speed policy
 //   env TINY="key=val,..."  tiny_param overrides (fresh process per encode: nothing leaks between configs)
 //   env TINY_AVIF=1 (or =alpha quality 2..100): write a complete AVIF file (alpha item if any) instead of OBUs
@@ -11,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "../src/av1.h"
+#include "../src/output.hpp"
 void tiny_print_gains(void);
 int *tiny_stats(void); int tiny_stats_count(void); const char *tiny_stats_names(void); void tiny_stats_reset(void);
 uint64_t *tiny_work(void); int tiny_work_count(void); const char *tiny_work_names(void);
@@ -22,10 +23,19 @@ uint64_t *tiny_work(void); int tiny_work_count(void); const char *tiny_work_name
 #define CG_TOGGLE() ((void)0)
 #endif
 static void json_names(const char *c) { for (; *c; c++) { if (*c == ',') fputs(c[1] ? "\", \"" : "", stderr); else fputc(*c, stderr); } }
+typedef struct { const uint8_t *rgba; int width; } Pixels;
+static void read_pixels(void *context, int x, int y, int w, int h, uint8_t *rgba, int stride) {
+  const Pixels *p = (const Pixels *)context;
+  for (int r = 0; r < h; ++r) memcpy(rgba + (size_t)r * stride, p->rgba + ((size_t)(y + r) * p->width + x) * 4, (size_t)w * 4);
+}
 int main(int argc, char **argv) {
   if (argc < 4) return 1;
-  uint8_t *rgba = (uint8_t *)malloc(256 * 256 * 4);
-  FILE *f = fopen(argv[1], "rb"); if (!f || fread(rgba, 1, 256 * 256 * 4, f) != 256 * 256 * 4) return 2; fclose(f);
+  int width = 256, height = 256;
+  const char *size = getenv("TINY_SIZE");
+  if (size && (sscanf(size, "%dx%d", &width, &height) != 2 || !tavif_size_supported(width, height))) { fprintf(stderr, "unsupported size %s\n", size); return 1; }
+  const size_t input_bytes = (size_t)width * height * 4;
+  uint8_t *rgba = (uint8_t *)malloc(input_bytes);
+  FILE *f = fopen(argv[1], "rb"); if (!f || fread(rgba, 1, input_bytes, f) != input_bytes) return 2; fclose(f);
   const char *speed_text = getenv("TINY_SPEED");
   double speed = 49.0 / 99;
   if (speed_text) {
@@ -35,7 +45,10 @@ int main(int argc, char **argv) {
   }
   tiny_reset_search();
   { const char *e = getenv("TINY"); if (e) { char b[1024]; strncpy(b, e, 1023); b[1023] = 0; for (char *t = strtok(b, ","); t; t = strtok(0, ",")) { char *eq = strchr(t, '='); if (eq) { *eq = 0; tiny_param(t, atof(eq + 1)); } } } }
-  uint8_t *out; long n;
+  const Pixels pixels = {rgba, width};
+  const tiny_source source = {width, height, read_pixels, (void *)&pixels};
+  uint8_t *out = nullptr; long n;
+  tiny_frame frame = {};
   const char *avif = getenv("TINY_AVIF");
   struct timespec t0, t1, c0, c1;
   int cg = getenv("TINY_CG") != 0;
@@ -46,15 +59,16 @@ int main(int argc, char **argv) {
   const int quality = atoi(argv[2]);
   if (avif) {
     const int aq = atoi(avif);
-    n = tavif_encode_tuned(rgba, 256, 256, quality, aq > 1 ? aq : 100, &out, speed);
+    n = tavif_encode_tuned(rgba, width, height, quality, aq > 1 ? aq : 100, &out, speed);
+  } else if (!tiny_output_begin(tiny_output_limit(width, height, quality >= 100 ? TINY_OUTPUT_LOSSLESS : TINY_OUTPUT_LOSSY, 0))) {
+    return 3;
   } else if (getenv("TINY_ALPHA")) {
-    uint8_t *plane = tiny_plane(0);
-    for (int i = 0; i < 256 * 256; ++i) plane[i] = rgba[4 * i + 3];
     const int aq = atoi(getenv("TINY_ALPHA"));
-    n = tiny_encode_search(1, aq > 1 ? aq : 100, &out, &speed, NULL);
+    n = tiny_encode_alpha(&source, aq > 1 ? aq : 100, &frame, &speed, NULL);
   } else {
-    n = tiny_encode_rgba_search(rgba, quality, &out, &speed, 0, 0, NULL);
+    n = tiny_encode_rgba_search(&source, 0, 0, quality, &frame, &speed, 0, 0);
   }
+  if (!avif && n > 0) { const tiny_frame *const frames[1] = {&frame}; size_t size; out = tiny_output_finish(NULL, 0, frames, 1, &size); n = (long)size; }
   clock_gettime(CLOCK_MONOTONIC, &t1); clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
   if (cg) CG_TOGGLE();
   if (n <= 0) return 3;

@@ -7,9 +7,10 @@ case "$1" in
   *) exit 2 ;;
 esac
 wide_flags=
+# The fixed part of the memory limit in src/av1.h, and the limit of a 4096x2304 image (checked in wasm_runtime.inc).
 case "${WIDE:-1}" in
-  1) output=${2:-../dist/tiny-wide.wasm}; initial_memory=9437184 ;;
-  0) output=${2:-../dist/tiny-cpp.wasm}; initial_memory=8388608; wide_flags=-DTINY_NO_WIDE_LOSSLESS ;;
+  1) output=${2:-../dist/tiny-wide.wasm}; initial_memory=5767168; max_memory=122552320 ;;
+  0) output=${2:-../dist/tiny-cpp.wasm}; initial_memory=4194304; max_memory=104464384; wide_flags=-DTINY_NO_WIDE_LOSSLESS ;;
   *) echo "WIDE must be 0 or 1" >&2; exit 2 ;;
 esac
 object_dir=$(mktemp -d)
@@ -23,9 +24,9 @@ for unit in av1 tavif; do
   compile -x c++ -fno-exceptions -fno-rtti "src/$unit.c" -o "$object_dir/$unit.o"
 done
 "${LLVM_AR:-llvm-ar}" rcs "$object_dir/encoder.a" "$object_dir/av1.o" "$object_dir/tavif.o"
-compile "$driver" -o "$object_dir/driver.o"
+compile "-DTINY_MAX_MEMORY=$max_memory" "$driver" -o "$object_dir/driver.o"
 set -- --no-entry --export=fm_encode_tuned --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release --export=fm_grey_mono \
-  --initial-memory="$initial_memory" --max-memory=67108864 -z stack-size=1048576 --stack-first --gc-sections --strip-all
+  --initial-memory="$initial_memory" --max-memory="$max_memory" -z stack-size=1048576 --stack-first --gc-sections --strip-all
 if [ "${WIDE:-1}" = 1 ]; then
   set -- "$@" --export=fm_encode_lossless
 fi

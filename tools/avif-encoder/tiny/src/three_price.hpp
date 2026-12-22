@@ -18,6 +18,7 @@
 #define TINY_THREE_PRICE_HPP
 
 #include "speed_policy.hpp"
+#include "wasm_codegen.h"
 
 namespace tuning::three_price {
 
@@ -59,7 +60,7 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 //   mixed     palette x distinct colours / 16: dominant colours plus many minor ones (antialiased lines and
 //             text), where finer partitions and full trials pay most; a product per unit, so still additive
 enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, mixed, feature_count };
-inline constexpr int unit = 8, units = 256 / unit;
+inline constexpr int unit = 8, units = 64 / unit;
 
 inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
 inline constexpr unsigned quality_count = sizeof(quality_grid) / sizeof(quality_grid[0]);
@@ -92,7 +93,8 @@ struct Calibration {
   StoredModel model[quality_count];
 };
 
-// Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time.
+// Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time. Blocks and planning cells
+// are smaller, and larger frames only add up products.
 inline constexpr int64_t feature_max[feature_count] = {
     65536, 2 * 255 * 65536, 4 * 255 * 65536, 2 * 65536, 65536, 4 * 16 * 1024, 31 * 16 * 1024, 65536, 65536, 65536};
 
@@ -259,19 +261,28 @@ inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_
   }
 }
 
-// Summed-area tables of the unit features: any aligned block's feature vector in four reads.
-inline constexpr int gradient_step = 4;   // divides the 8-pixel unit; < 256 keeps right/lower neighbours inside
+// Summed-area tables of a superblock's unit features: any aligned block's feature vector in four reads.
+inline constexpr int gradient_step = 4;   // divides the 8-pixel unit
 static_assert(unit % gradient_step == 0);
+
+// log2(1 + colours) in sixteenths, linear between powers of two: the context feature of 64 pixels.
+inline int32_t colour_context(int tile_colours) {
+  int lg = 0;
+  while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
+  return 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
+}
 
 struct Features {
   int32_t sat[feature_count][units + 1][units + 1];
+  // Frame-wide: monochrome, and the colour context, known once the whole frame has been seen.
+  static inline bool grey;
+  static inline int32_t context_per_unit;
 
-  template<int H, int W>
-  void compute(const uint8_t (&src)[3][H][W], bool grey, int tile_colours) {
-    static_assert(H == 256 && W == 256);
-    int lg = 0;   // log2(1 + colours) in sixteenths, linear between powers of two
-    while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
-    const int32_t context_per_unit = 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
+  // `p0`..`p2`: the superblock's planes, of which `width` x `height` pixels are inside the frame. The planes are readable
+  // one pixel further on every side. `has_left` / `has_above`: whether those neighbours belong to the frame.
+  TINY_WASM_SIZE void compute(const uint8_t *p0, const uint8_t *p1, const uint8_t *p2, int stride, int width, int height,
+               bool has_left, bool has_above) {
+    const uint8_t *const src[3] = {p0, p1, p2};
     for (unsigned f = 0; f < feature_count; ++f)
       for (int i = 0; i <= units; ++i) sat[f][0][i] = sat[f][i][0] = 0;
     for (int uy = 0; uy < units; ++uy) {
@@ -279,30 +290,33 @@ struct Features {
       // sums): content statistics, not coding decisions. Sampling a sixteenth of the pixels instead of a
       // quarter ordered options as well held out (decision regret 1.016 against 1.000, within noise) and
       // makes the feature pass about half as costly. Colours stay dense: thin lines fall between sparse
-      // samples (kv-grey +0.8 % with colours on every other pixel). On sampled coordinates the right and
-      // lower neighbours are always inside the tile; the left and upper ones are missing only in the first
-      // column and row, where no pixel counts as flat.
+      // samples (kv-grey +0.8 % with colours on every other pixel). In the frame's first column and row no
+      // pixel counts as flat.
       int32_t row_gy[units] = {}, row_gc[units] = {}, row_ed[units] = {}, row_fl[units] = {};
-      for (int y = uy * unit; y < uy * unit + unit; y += gradient_step) {
-        const uint8_t *l0 = src[0][y], *l1 = src[1][y], *l2 = src[2][y];
-        const uint8_t *d0 = src[0][y + 1], *d1 = src[1][y + 1], *d2 = src[2][y + 1];
-        const uint8_t *u0 = src[0][y ? y - 1 : y], *u1 = src[1][y ? y - 1 : y], *u2 = src[2][y ? y - 1 : y];
-        for (int x = 0; x < W; x += gradient_step) {
+      const int y0 = uy * unit, y1 = y0 + unit < height ? y0 + unit : height;
+      for (int y = y0; y < y1; y += gradient_step) {
+        const uint8_t *l0 = src[0] + y * stride, *l1 = src[1] + y * stride, *l2 = src[2] + y * stride;
+        const uint8_t *d0 = l0 + stride, *d1 = l1 + stride, *d2 = l2 + stride;
+        const uint8_t *u0 = l0 - stride, *u1 = l1 - stride, *u2 = l2 - stride;
+        const bool row_above = y || has_above;
+        for (int x = 0; x < width; x += gradient_step) {
           const int l = l0[x], dx = l0[x + 1] - l, dy = d0[x] - l;
           const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
           const int u = l1[x], v = l2[x];
           const int ux1 = l1[x + 1] - u, uy1 = d1[x] - u, vx1 = l2[x + 1] - v, vy1 = d2[x] - v;
-          const int xp = x ? x - 1 : x;
+          const int xp = x - 1;
           row_gy[x / unit] += ax + ay;
           row_ed[x / unit] += (ax >= 48) + (ay >= 48);
           row_gc[x / unit] += (ux1 < 0 ? -ux1 : ux1) + (uy1 < 0 ? -uy1 : uy1) + (vx1 < 0 ? -vx1 : vx1) + (vy1 < 0 ? -vy1 : vy1);
-          row_fl[x / unit] += (x != 0) & (y != 0) & (l0[xp] == l) & (u0[x] == l) & (l1[xp] == u) &
+          row_fl[x / unit] += (x || has_left) & row_above & (l0[xp] == l) & (u0[x] == l) & (l1[xp] == u) &
                               (u1[x] == u) & (l2[xp] == v) & (u2[x] == v);
         }
       }
       for (int ux = 0; ux < units; ++ux) {
         int32_t v[feature_count] = {};
-        v[area] = unit * unit;
+        const int x0 = ux * unit, x1 = x0 + unit < width ? x0 + unit : width;
+        const int pixels = x1 > x0 && y1 > y0 ? (x1 - x0) * (y1 - y0) : 0;
+        v[area] = pixels;
         uint32_t seen[16];
         int count[16] = {};
         int k = 0, last = 0;
@@ -311,12 +325,12 @@ struct Features {
         v[grad_y] = scale * gy; v[grad_c] = scale * gc; v[edges] = scale * ed; v[flat] = scale * fl;
         // A unit of one colour (flat areas, the bulk of map tiles) in 24 row compares; the same result as
         // the scan below.
-        bool uniform = true;
+        bool uniform = pixels == unit * unit;
         for (int p = 0; p < 3 && uniform; ++p) {
-          const uint64_t fill = uint64_t(src[p][uy * unit][ux * unit]) * 0x0101010101010101ull;
-          for (int y = uy * unit; y < uy * unit + unit; ++y) {
+          const uint64_t fill = uint64_t(src[p][y0 * stride + x0]) * 0x0101010101010101ull;
+          for (int y = y0; y < y1; ++y) {
             uint64_t row;
-            __builtin_memcpy(&row, &src[p][y][ux * unit], 8);
+            __builtin_memcpy(&row, &src[p][y * stride + x0], 8);
             if (row != fill) { uniform = false; break; }
           }
         }
@@ -327,9 +341,10 @@ struct Features {
         // unit): the same indices in the same order as a linear search, without its up to 16 compares.
         uint8_t slot[64];
         if (!uniform) __builtin_memset(slot, 0, sizeof slot);
-        for (int y = uy * unit; y < uy * unit + unit && k <= 16 && !uniform; ++y)
-          for (int x = ux * unit; x < ux * unit + unit && k <= 16; ++x) {
-            const uint32_t c = uint32_t(src[0][y][x]) << 16 | uint32_t(src[1][y][x]) << 8 | src[2][y][x];
+        for (int y = y0; y < y1 && k <= 16 && !uniform; ++y)
+          for (int x = x0; x < x1 && k <= 16; ++x) {
+            const int at = y * stride + x;
+            const uint32_t c = uint32_t(src[0][at]) << 16 | uint32_t(src[1][at]) << 8 | src[2][at];
             if (!k || seen[last] != c) {
               unsigned h = (c * 0x9E3779B1u) >> 26;
               while (slot[h] && seen[slot[h] - 1] != c) h = (h + 1) & 63;
@@ -343,9 +358,7 @@ struct Features {
             ++count[last];
           }
         if (k > 16) k = 16;
-        v[colours] = 4 * k;
-        v[context] = context_per_unit;
-        v[mono] = grey ? unit * unit : 0;
+        v[colours] = 4 * k * pixels / (unit * unit);
         for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
           int best = 0;
           for (int i = 1; i < k; ++i) if (count[i] > count[best]) best = i;   // counts past k are zero
@@ -359,11 +372,18 @@ struct Features {
     }
   }
 
-  // Features of the aligned block at pixel (x, y) of side n >= 8.
+  // The two frame-wide features follow from the area.
+  static void add_frame_features(int32_t out[feature_count]) {
+    out[context] = context_per_unit * out[area] / (unit * unit);
+    out[mono] = grey ? out[area] : 0;
+  }
+
+  // Features of the aligned block at pixel (x, y) of the superblock, of side n >= 8.
   void block(int x, int y, int n, int32_t out[feature_count]) const {
     const int s = n / unit, ux = x / unit, uy = y / unit;
     for (unsigned f = 0; f < feature_count; ++f)
       out[f] = sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux];
+    add_frame_features(out);
   }
 };
 
@@ -410,6 +430,8 @@ inline constexpr Dither dither = make_dither();
 // ratios of measured to modelled work and bytes of the superblocks done so far (Q16), each with a prior
 // worth one superblock, so a tile whose content the features misjudge corrects its prices before the next
 // superblock. The cells' option dot products are computed once per tile.
+// Frames above 16 superblocks plan with 16 groups of consecutive ones: a planning cell is then the mean of its group's
+// quadrants and stands for the pixels of the group still to code, so time and memory do not grow with the frame.
 #ifndef TP_PARENT_RATE
 #define TP_PARENT_RATE 1      // children scale their modelled reference rate by the parent's coded cost
 #endif
@@ -507,7 +529,7 @@ inline constexpr int premium_octaves = TP_PREMIUM_OCTAVES;   // below the ceilin
 
 class Controller {
 public:
-  static constexpr int cell = 32, cells = 256 / cell, cell_count = cells * cells;
+  static constexpr int cell = 32, groups = 16, cell_count = 4 * groups;
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
   int64_t speed_budget = 0;           // the speed's budget before the alpha frame's work (heavy-tile tilt)
@@ -518,29 +540,72 @@ public:
   int64_t sigma_o[max_options];       // Q16: per-option savings correction, shrunk toward sigma
   int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
+  int64_t sum[cell_count][feature_count];   // features of the group's quadrants
+  int64_t remaining[cell_count];      // pixels still to code
+  unsigned superblocks;
+  const Model *model;
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
   int64_t ceiling0;                   // the ceiling from the model's priors (Q32)
   int64_t floor_work;                 // modelled work of the whole tile at its (tilted) price ceiling
   int e_premium;                      // the largest premium on work an unspent budget pays (premium_octaves)
   bool saturated;
 
-  void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
+  unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
+
+  // First pass: reset, then add every superblock.
+  void gather(unsigned superblock_count) {
+    superblocks = superblock_count;
+    for (auto &s : sum) for (auto &v : s) v = 0;
+  }
+  void add(unsigned sb, const Features &features) {
+    for (int j = 0; j < 4; ++j) {
+      int32_t f[feature_count];
+      features.block(j % 2 * cell, j / 2 * cell, cell, f);
+      for (unsigned k = 0; k < feature_count; ++k) sum[4 * group(sb) + j][k] += f[k];
+    }
+  }
+
+  // The frame's feature sums at the scale of a 256x256 tile.
+  void totals(int32_t out[feature_count]) const {
+    for (unsigned k = 0; k < feature_count; ++k) {
+      int64_t v = 0, pixels = 0;
+      for (const auto &s : sum) { v += s[k]; pixels += s[area]; }
+      out[k] = int32_t(v * 65536 / pixels);
+    }
+    Features::add_frame_features(out);
+  }
+
+  struct CellModel { int64_t w0, r0, dr[max_options], dw[max_options]; };   // Q32, for 1024 pixels
+  // `pixels` of content like `f` (summed over them): the model of a full cell of it.
+  TINY_WASM_SIZE TINY_WASM_NOINLINE CellModel cell_model(const int64_t *total, int64_t pixels) const {
+    CellModel c = {};
+    if (!pixels) return c;
+    int32_t f[feature_count];
+    for (unsigned k = 0; k < feature_count; ++k) f[k] = int32_t(total[k] * (cell * cell) / pixels);
+    Features::add_frame_features(f);
+    c.w0 = dot(model->w0, f); c.r0 = dot(model->r0, f);
+    if (c.w0 < 0) c.w0 = 0;
+    if (c.r0 < 0) c.r0 = 0;
+    for (unsigned o = 1; o < count; ++o) {
+      c.dr[o] = delta(model->dr[o], f, c.r0, 10);   // 32x32 cells
+      c.dw[o] = delta(model->dw[o], f, c.w0, 10);
+    }
+    return c;
+  }
+
+  void start(const Model &m, unsigned option_count, int64_t frame_budget) {
+    model = &m;
     count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
     ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
     for (unsigned o = 0; o < max_options; ++o) { opt_bytes[o] = opt_model[o] = opt_delta[o] = 0; sigma_o[o] = 65536; }
     spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
-    for (int c = 0; c < cell_count; ++c) {   // superblock c / 4, quadrant c % 4
-      int32_t f[feature_count];
-      const int sb = c / 4, j = c % 4;
-      features.block((sb % 4) * 64 + (j % 2) * cell, (sb / 4) * 64 + (j / 2) * cell, cell, f);
-      w0[c] = dot(m.w0, f); r0[c] = dot(m.r0, f);
-      if (w0[c] < 0) w0[c] = 0;
-      if (r0[c] < 0) r0[c] = 0;
-      prior_work += w0[c] >> 32; prior_bytes += r0[c] >> 32;
-      for (unsigned o = 0; o < count; ++o) {
-        dr[c][o] = o ? delta(m.dr[o], f, r0[c], 10) : 0;   // 32x32 cells
-        dw[c][o] = o ? delta(m.dw[o], f, w0[c], 10) : 0;
-      }
+    for (int c = 0; c < cell_count; ++c) {   // group c / 4, quadrant c % 4
+      remaining[c] = sum[c][area];
+      const CellModel v = cell_model(sum[c], remaining[c]);
+      w0[c] = v.w0; r0[c] = v.r0;
+      for (unsigned o = 0; o < count; ++o) { dr[c][o] = v.dr[o]; dw[c][o] = v.dw[o]; }
+      prior_work += (w0[c] >> 32) * remaining[c] / (cell * cell);
+      prior_bytes += (r0[c] >> 32) * remaining[c] / (cell * cell);
     }
     // Price ceiling: past mu = R / (2^ceiling_octaves W) a cheaper search no longer pays, so an unreachable
     // budget stops there instead of trading any number of bytes for a work difference inside the model's
@@ -552,7 +617,7 @@ public:
     const int64_t ceiling = ceiling_octaves >= 0 ? ratio >> ceiling_octaves : ratio << -ceiling_octaves;
     ceiling0 = ceiling;
     set_ceiling(ceiling);
-    prior_work /= 16; prior_bytes /= 16;   // one superblock
+    prior_work /= superblocks; prior_bytes /= superblocks;   // one superblock
     if (prior_work < 1) prior_work = 1;
     if (prior_bytes < 1) prior_bytes = 1;
   }
@@ -572,23 +637,32 @@ public:
     e_premium = hi;
   }
 
-  unsigned option(unsigned c, int64_t at) const {
+  unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }
+  unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
-      const int64_t cost = lagrangian(saving_rho(o), at, dr[c][o], dw[c][o]);
+      const int64_t cost = lagrangian(saving_rho(o), at, dr[o], dw[o]);
       if (cost < best_cost) { best_cost = cost; best = o; }
     }
     return best;
   }
 
-  // Modelled work (uncorrected, work units) of cells [first, end) at a price.
+  // Modelled work (uncorrected, work units) of what is left to code in cells [first, end) at a price.
   int64_t work_at(unsigned first, int64_t at) const {
     int64_t w = 0;
-    for (unsigned c = first; c < cell_count; ++c) w += (w0[c] + dw[c][option(c, at)]) >> 32;
+    for (unsigned c = first; c < cell_count; ++c)
+      if (remaining[c]) w += ((w0[c] + dw[c][option(c, at)]) >> 32) * remaining[c] / (cell * cell);
     return w;
   }
 
+  // floor(sqrt(a^2 + b^2)); beyond 2^31 in steps of a power of two.
+  static int64_t hypotenuse(int64_t a, int64_t b) {
+    int shift = 0;
+    while (((a | b) >> shift) >= int64_t(1) << 31) ++shift;
+    a >>= shift; b >>= shift;
+    return int64_t(root(uint64_t(a * a) + uint64_t(b * b))) << shift;
+  }
   static uint64_t root(uint64_t v) {   // floor(sqrt(v))
     uint64_t r = 0;
     for (uint64_t bit = uint64_t(1) << 62; bit; bit >>= 2) {
@@ -609,15 +683,16 @@ public:
     return excess <= 0 ? e_max : raised > price_max ? price_max : raised;
   }
 
-  // Re-solve the price for the cells from `first` (4 x the next superblock) on, given the work already
-  // used: bisection over the 1/16-octave grid.
-  void plan(unsigned first, int64_t used) {
+  // Re-solve the price for the superblocks from `sb` on, given the work already used: bisection over the
+  // 1/16-octave grid.
+  void plan(unsigned sb, int64_t used) {
+    const unsigned first = 4 * group(sb);
     // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
     // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
     // buy cheaper work; the root of the sum of squares stays above both and rises with the budget throughout.
-    if (first == 0) floor_work = work_at(0, price_q32(tilted_ceiling(0, 0)));
+    if (sb == 0) floor_work = work_at(0, price_q32(tilted_ceiling(0, 0)));
     const int64_t floor = floor_work * beta >> 16;
-    const int64_t left = int64_t(root(uint64_t(budget > 0 ? budget * budget : 0) + uint64_t(floor * floor))) - used;
+    const int64_t left = hypotenuse(budget > 0 ? budget : 0, floor) - used;
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
     if (work_at(first, 0) <= target) {
@@ -677,13 +752,21 @@ public:
     }
   }
 
-  // Modelled work and bytes of superblock sb (its four cells) at the current price.
-  void modelled(unsigned sb, int64_t &work, int64_t &rate) const {
+  // Modelled work and bytes of the next superblock at the current price; it leaves the plan.
+  void modelled(unsigned sb, const Features &features, int64_t &work, int64_t &rate) {
     work = rate = 0;
-    for (unsigned c = 4 * sb; c < 4 * sb + 4; ++c) {
-      const unsigned o = option(c, price);
-      work += (w0[c] + dw[c][o]) >> 32;
-      rate += (r0[c] + dr[c][o]) >> 32;
+    for (unsigned j = 0; j < 4; ++j) {
+      int32_t f[feature_count];
+      features.block(j % 2 * cell, j / 2 * cell, cell, f);
+      const int64_t pixels = f[area];
+      if (!pixels) continue;
+      int64_t own[feature_count];
+      for (unsigned k = 0; k < feature_count; ++k) own[k] = f[k];
+      const CellModel c = cell_model(own, pixels);
+      const unsigned o = option(c.dr, c.dw, price);
+      work += ((c.w0 + c.dw[o]) >> 32) * pixels / (cell * cell);
+      rate += ((c.r0 + c.dr[o]) >> 32) * pixels / (cell * cell);
+      remaining[4 * group(sb) + j] -= pixels;
     }
   }
 

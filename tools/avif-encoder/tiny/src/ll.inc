@@ -204,10 +204,10 @@ template<typename Sample>
 static int ll_flat_uv_dc(int x, int y, int n, int midpoint, const Sample (*recon)[FH][FW]) {
   for (int p = 1; p < 3; p++) {
     const int value = pu[0][p - 1];
-    if (!x && !y && value != midpoint) return 0;
-    if (y) for (int c = 0; c < n; c++)
+    if (!has_left(x) && !has_above(y) && value != midpoint) return 0;
+    if (has_above(y)) for (int c = 0; c < n; c++)
       if (recon[p][y - 1][x + c] != value) return 0;
-    if (x) for (int r = 0; r < n; r++)
+    if (has_left(x)) for (int r = 0; r < n; r++)
       if (recon[p][y + r][x - 1] != value) return 0;
   }
   return 1;
@@ -536,9 +536,9 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   // The 4x4 lossless header has no palette, angle delta or transform split.
   // Its neighboring modes and skip context are shared by every trial.
   const int x4 = x >> 2, y4 = y >> 2;
-  const int am = y4 ? E.mi_ymode[y4 - 1][x4] : DC_PRED;
-  const int lm = x4 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
-  const int sc = (y4 ? E.mi_skip[y4 - 1][x4] : 0) + (x4 ? E.mi_skip[y4][x4 - 1] : 0);
+  const int am = has_above(y) ? E.mi_ymode[y4 - 1][x4] : DC_PRED;
+  const int lm = has_left(x) ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
+  const int sc = (has_above(y) ? E.mi_skip[y4 - 1][x4] : 0) + (has_left(x) ? E.mi_skip[y4][x4 - 1] : 0);
   const cdf_t *y_modes = E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]];
   const int skip_cost = sym_cost(E.mc.skip[sc], 0);
   const int skip_delta = sym_cost(E.mc.skip[sc], 1) - skip_cost;
@@ -596,7 +596,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
                              const Sample (*source)[FH][FW], Sample (*recon)[FH][FW]) {
   WK(ll_px, (4 << lvl) * (4 << lvl));
   int n = 4 << lvl;
-  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  blk_t *b = &E.bl[bl_index(lvl, x, y)];
   memset(b, 0, sizeof *b);
   b->lvl = (uint8_t)lvl;
   if (lvl > 0) {

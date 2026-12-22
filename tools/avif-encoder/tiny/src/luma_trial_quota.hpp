@@ -2,6 +2,8 @@
 #ifndef TINY_LUMA_TRIAL_QUOTA_HPP
 #define TINY_LUMA_TRIAL_QUOTA_HPP
 
+#include <stdint.h>
+
 namespace tuning {
 
 // One unit is the sample area of a 4x4 RD candidate. Track attempts even
@@ -18,7 +20,7 @@ struct LumaTrialQuota {
     if (!completed) threshold = 8;
     else if (spent < issued && threshold < 32) threshold += 2;
     else if (spent == issued && threshold > 2) threshold -= 2;
-    issued = budget * ++completed / count;
+    issued = unsigned(uint64_t(budget) * ++completed / count);
   }
 
   constexpr bool offer(unsigned pixels, unsigned best_sad, unsigned next_sad, unsigned quantizer) {

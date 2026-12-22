@@ -345,16 +345,16 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
 
 static inline int alpha_constrained(int p) { return E.aux && !E.lossless && p == 0; }
 // Integral image in 4x4 cells: exact endpoint occupancy, no per-trial scan.
-static unsigned alpha_endpoints[(FH/4+1)*(FW/4+1)];
+static unsigned alpha_endpoints[(SB4+1)*(SB4+1)];   // of the superblock in the window
 static void alpha_endpoint_prep(void) {
-  const int stride=FW/4+1;
+  const int stride=SB4+1;
   memset(alpha_endpoints,0,sizeof alpha_endpoints);
-  for (int y=0;y<FH/4;++y) {
+  for (int y=0;y<SB4;++y) {
     unsigned row=0;
-    for (int x=0;x<FW/4;++x) {
+    for (int x=0;x<SB4;++x) {
       unsigned count=0;
       for (int r=0;r<4;++r) for (int c=0;c<4;++c) {
-        const int a=E.src[0][4*y+r][4*x+c];
+        const int a=E.src[0][SBY+4*y+r][SBX+4*x+c];
         count += a==0 || a==255;
       }
       row+=count;
@@ -363,7 +363,7 @@ static void alpha_endpoint_prep(void) {
   }
 }
 static inline int alpha_has_endpoints(int x,int y,int n) {
-  const int stride=FW/4+1, a=x/4, b=y/4, h=n/4;
+  const int stride=SB4+1, a=sb_x(x)/4, b=sb_y(y)/4, h=n/4;
   return alpha_endpoints[(b+h)*stride+a+h] + alpha_endpoints[b*stride+a] !=
          alpha_endpoints[(b+h)*stride+a] + alpha_endpoints[b*stride+a+h];
 }
@@ -440,8 +440,8 @@ struct TransformTarget {
   static unsigned fine_chroma(int x, int y) {
     unsigned count = 0;
     for (int r = y + 3; r < y + 64; r += 8) for (int c = x + 3; c < x + 64; c += 8) {
-      const uint8_t *a = E.source_rgba + 4 * (r * FW + c);
-      const uint8_t *b = a + 8 * FW;
+      const uint8_t *a = rgba_at(c, r);
+      const uint8_t *b = a + 2 * sizeof window_rgba[0];
       const auto diff = [&](int k) { return a[k] - a[k+8] - b[k] + b[k+8]; };
       const int g = diff(1), rg = diff(0) - g, bg = diff(2) - g;
       const int uv = abs(32768*bg - 11059*rg) + abs(32768*rg - 5329*bg);
@@ -458,7 +458,7 @@ struct TransformTarget {
     for (int r = 0; r < 64; ++r) for (int c = 0; c < 64; c += 4) {
       typedef unsigned words __attribute__((vector_size(16)));
       words rgba;
-      __builtin_memcpy(&rgba, E.source_rgba + 4 * ((y + r) * FW + x + c), sizeof(rgba));
+      __builtin_memcpy(&rgba, rgba_at(x + c, y + r), sizeof(rgba));
       const v4 red = __builtin_convertvector(rgba & 255u, v4);
       const v4 green = __builtin_convertvector((rgba >> 8) & 255u, v4);
       const v4 blue = __builtin_convertvector((rgba >> 16) & 255u, v4);
@@ -485,7 +485,7 @@ struct TransformTarget {
     v4 energy = {};
     lanes maximum = {};
     for (int r = 0; r < n; ++r) for (int c = 0; c < n; c += 4) {
-      v4 target = samples[p][(y & 63) + r][((x & 63) + c) / 4];
+      v4 target = samples[p][sb_y(y) + r][(sb_x(x) + c) / 4];
       if (p) target -= slope * pixels(&E.rec[0][y+r][x+c]);
       const v4 d = target - pixels(pred + r*n + c);
       energy += d * d;
@@ -1118,7 +1118,7 @@ typedef struct { float J; int bits; } cost_t;
 static void tx_depth_sym(sink_t *k, uint8_t (*txw)[MI], int x, int y, int n, int depth) {
   if (!g_txsel || n == 4) return;
   int cat = ilog2(n) - 3;
-  int ctx = (y > 0 && txw[(y >> 2) - 1][x >> 2] >= n) + (x > 0 && txw[y >> 2][(x >> 2) - 1] >= n);
+  int ctx = (has_above(y) && txw[(y >> 2) - 1][x >> 2] >= n) + (has_left(x) && txw[y >> 2][(x >> 2) - 1] >= n);
   S(k, E.mc.tx_size[cat][ctx], depth, cat ? 3 : 2);
 }
 #ifdef __wasm_simd128__
@@ -1189,8 +1189,8 @@ static void cfl_alpha_symbols(sink_t *k, int js, int idx) {
 static TINY_WASM_SIZE int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
   sink_t k = {0, 0};
   int x4 = x >> 2, y4 = y >> 2, ymode = t->ymode;
-  int am = y > 0 ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
-  int sc = (y > 0 ? E.mi_skip[y4 - 1][x4] : 0) + (x > 0 ? E.mi_skip[y4][x4 - 1] : 0);
+  int am = has_above(y) ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = has_left(x) ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
+  int sc = (has_above(y) ? E.mi_skip[y4 - 1][x4] : 0) + (has_left(x) ? E.mi_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], t->skip, 2);
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], ymode, 13);
   if (n >= 8 && is_directional(ymode)) S(&k, E.mc.angle_delta[ymode - 1], t->ad + 3, 7);
@@ -1331,10 +1331,10 @@ static void score_smooth_paeth(const edges_t *ed, int x, int y, int n,
 // reference arrays and directional filters for an actual angle search.
 static void chroma_dc(int p, int x, int y, int n, uint8_t *dst) {
   int sum = 0;
-  if (x) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
-  if (y) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
-  const int shift = ilog2(n) + (x && y);
-  const int value = x || y ? (sum + (1 << (shift - 1))) >> shift : 128;
+  if (has_left(x)) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
+  if (has_above(y)) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
+  const int shift = ilog2(n) + (has_left(x) && has_above(y));
+  const int value = has_left(x) || has_above(y) ? (sum + (1 << (shift - 1))) >> shift : 128;
   WK(pred, 1); WK(pred_px, n * n);
   memset(dst, value, n * n);
 }
@@ -1345,10 +1345,10 @@ static void chroma_dc(int p, int x, int y, int n, uint8_t *dst) {
 static int chroma_dc32(int p, int x, int y, int sub, uint8_t dc[4]) {
   int sum = 0;
   if (sub & 1) sum += 32 * dc[sub - 1];
-  else if (x) for (int r = y; r < y + 32; ++r) sum += E.rec[p][r][x - 1];
+  else if (has_left(x)) for (int r = y; r < y + 32; ++r) sum += E.rec[p][r][x - 1];
   if (sub & 2) sum += 32 * dc[sub - 2];
-  else if (y) for (int c = x; c < x + 32; ++c) sum += E.rec[p][y - 1][c];
-  const int value = x && y ? (sum + 32) >> 6 : x || y ? (sum + 16) >> 5 : 128;
+  else if (has_above(y)) for (int c = x; c < x + 32; ++c) sum += E.rec[p][y - 1][c];
+  const int value = has_left(x) && has_above(y) ? (sum + 32) >> 6 : has_left(x) || has_above(y) ? (sum + 16) >> 5 : 128;
   dc[sub] = (uint8_t)value;
   WK(pred, 1); WK(pred_px, 32 * 32); WK(sad_px, 32 * 32);
 #ifdef __wasm_simd128__
@@ -1764,7 +1764,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
-  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  blk_t *b = &E.bl[bl_index(lvl, x, y)];
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;
   int16_t *qy = qcoef(0, x, y);
@@ -1831,7 +1831,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (cheap_partition) K = 1;
 #endif
   if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
-    const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
+    const tuning::BlockKey block = {(uint32_t)frame_x(x), (uint32_t)frame_y(y), (uint32_t)lvl};
     const double trials = K + (double)E.settings->k_fraction +
                           E.settings->linear_work / tuning::luma_trial_cost;
     K = tuning::round_trials(trials, block);
@@ -1978,7 +1978,7 @@ static float eval_leaf(int x, int y, int lvl) {
       )
   ) {
     g_eox = x; g_eoy = y;
-    int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
+    int ext_a = has_above(y) && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = has_left(x) && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
     // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the
     // source as the not yet reconstructed neighbours), directional ones with their best angle delta
     int sm[16], sa[16], ns = 1;

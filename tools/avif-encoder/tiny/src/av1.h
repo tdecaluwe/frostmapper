@@ -1,5 +1,6 @@
 #ifndef TINY_AV1_H
 #define TINY_AV1_H
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef TINY_NO_WIDE_LOSSLESS
@@ -9,16 +10,30 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-uint8_t *tiny_plane(int p);
+// Where the encoder gets its pixels. read() copies the rectangle (x, y, w, h), at most 66x66 pixels and always inside the
+// image, as RGBA with straight alpha to `rgba`, whose rows are `stride` bytes apart. The encoder makes several passes
+// over the image, each from top to bottom, so a rectangle can be asked for more than once and must stay the same.
+typedef struct tiny_source {
+  int width, height;
+  void (*read)(void *context, int x, int y, int w, int h, uint8_t *rgba, int stride);
+  void *context;
+} tiny_source;
 int tiny_share_alpha_budget(double speed);
-long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
-                        double *frame_work);
-long tiny_encode_rgba_search(const uint8_t *rgba, int quality, uint8_t **out,
-                             const double *speed, int color_filter_adjustment, double alpha_work,
-                             const uint8_t *rgba_alpha);
+// The compressed frame stays in the encoder's output block (output.hpp).
+struct tiny_frame;
+long tiny_encode_alpha(const tiny_source *source, int quality, struct tiny_frame *out, const double *speed, double *frame_work);
+// fill_hidden: colours under fully transparent pixels may be replaced.
+long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fill_hidden, int quality, struct tiny_frame *out,
+                             const double *speed, int color_filter_adjustment, double alpha_work);
+int tiny_level(int w, int h);   // seq_level_idx of a frame
 int tiny_ident(void);                      // last colour encode used the identity matrix (lossless colour, quality 100)
 int tiny_mono(void);                       // last encode was monochrome (alpha frame, or grey colour frame with gmono=1)
 void tiny_dump_recon(const char *path);
+#if defined(TINY_DEV) || defined(TINY_RECON)
+extern int tiny_recon_superblocks;         // tiny_recon() holds this many superblocks
+extern int tiny_no_filters;                // checks: signal no in-loop filters
+const uint8_t *tiny_recon(int alpha);      // the last lossy frame before the in-loop filters
+#endif
 void tiny_param(const char *name, double v);
 void tiny_reset_search(void);
 void tiny_grey_mono(int on);
@@ -34,6 +49,36 @@ void tiny_print_gains(void);
 
 long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                        uint8_t **out, double speed);
+// The frame is one AV1 tile: at most 4096 pixels wide, 65536 high and 2304 superblocks of 64x64 (4096x2304, 256x36864).
+// Other sizes return TAVIF_BAD_SIZE. An encode that would need more than its memory limit returns TAVIF_OVER_LIMIT.
+enum { TAVIF_BAD_SIZE = -2, TAVIF_OVER_LIMIT = -3 };
+// Memory of one encode: a fixed part plus a part per pixel. The parts for the compressed output hold for the worst input,
+// noise at the finest quantizer or without loss, with a tenth to spare (bench/memory_check.cpp).
+enum {
+#ifdef TINY_WIDE_LOSSLESS
+  TINY_FIXED_MEMORY = 11 << 19,              // WASM: code data, stack, working state and TINY_OUTPUT_FIXED
+#else
+  TINY_FIXED_MEMORY = 4 << 20,
+#endif
+  TINY_OUTPUT_FIXED = 5 << 18,               // side by side: three codings of 16 superblocks and what the next 16 can take
+  // Sixteenths of a byte per pixel.
+  TINY_INPUT_RATE = 64,                      // the RGBA buffer; none with a pull source
+  TINY_LOSSY_RATE = 52, TINY_LOSSY_ALPHA_RATE = 22,           // alpha: on top, for images that are not opaque
+  TINY_LOSSLESS_RATE = 76, TINY_LOSSLESS_ALPHA_RATE = 30,
+  TINY_LOSSLESS_GBR10_RATE = 104,                             // only where the caller asks for this representation
+};
+enum tiny_output_mode { TINY_OUTPUT_LOSSY, TINY_OUTPUT_LOSSLESS, TINY_OUTPUT_LOSSLESS_GBR10 };
+static inline size_t tiny_output_limit(int w, int h, enum tiny_output_mode mode, int opaque) {
+  const int rate = mode == TINY_OUTPUT_LOSSY ? TINY_LOSSY_RATE : mode == TINY_OUTPUT_LOSSLESS ? TINY_LOSSLESS_RATE : TINY_LOSSLESS_GBR10_RATE;
+  const int alpha = opaque ? 0 : mode == TINY_OUTPUT_LOSSY ? TINY_LOSSY_ALPHA_RATE : TINY_LOSSLESS_ALPHA_RATE;
+  return TINY_OUTPUT_FIXED + (size_t)w * h * (rate + alpha) / 16;
+}
+// What a WASM instance needs in all, input included.
+static inline size_t tiny_memory_limit(int w, int h, enum tiny_output_mode mode, int opaque) {
+  return TINY_FIXED_MEMORY - TINY_OUTPUT_FIXED + (size_t)w * h * TINY_INPUT_RATE / 16 + tiny_output_limit(w, h, mode, opaque);
+}
+int tavif_size_supported(int w, int h);
+long tavif_encode_source(const tiny_source *source, int quality, int alpha_quality, uint8_t **out, double speed);
 #ifdef TINY_WIDE_LOSSLESS
 enum tiny_lossless_color {
   TINY_LOSSLESS_AUTO,
@@ -41,10 +86,11 @@ enum tiny_lossless_color {
   TINY_LOSSLESS_YCGCO_RE10,
   TINY_LOSSLESS_GBR10,
 };
-int tiny_choose_lossless_color(const uint8_t *rgba);
+int tiny_choose_lossless_color(const tiny_source *source);
 void tiny_enable_lossless_search(int enabled);
-long tiny_encode_wide_lossless(const uint8_t *rgba, int alpha, int color, uint8_t **out, const double *speed);
+long tiny_encode_wide_lossless(const tiny_source *source, int alpha, int color, struct tiny_frame *out, const double *speed);
 long tavif_encode_lossless(const uint8_t *rgba, int w, int h, uint8_t **out, double speed, int color);
+long tavif_encode_lossless_source(const tiny_source *source, uint8_t **out, double speed, int color);
 #endif
 void tavif_free(void);
 #ifdef __cplusplus

@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
+#include "source.hpp"
+#include "output_space.hpp"
 #include "wasm_codegen.h"
 #include "settings.h"
 #if defined(TINY_DEV) && !defined(TINY_STATS)
@@ -104,14 +106,11 @@ static uint64_t tiny_wk_prof[WKP_N];
 #endif
 
 // ---------------------------------------------------------------- bit writer / range coder
-typedef struct { uint8_t *buf; size_t n, cap; } bytes_t;
-static void bput(bytes_t *b, int v) {
-  if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 4096; b->buf = (uint8_t *)realloc(b->buf, b->cap); }
-  b->buf[b->n++] = (uint8_t)v;
-}
+typedef struct { uint8_t buf[160]; size_t n; } bytes_t;   // a header
+static void bput(bytes_t *b, int v) { b->buf[b->n++] = (uint8_t)v; }
 
 typedef struct { bytes_t b; int acc, nacc; } bitw_t;
-static void bits(bitw_t *w, unsigned v, int n) {
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void bits(bitw_t *w, unsigned v, int n) {
   for (int i = n - 1; i >= 0; i--) {
     w->acc = w->acc << 1 | (v >> i & 1);
     if (++w->nacc == 8) { bput(&w->b, w->acc); w->acc = w->nacc = 0; }
@@ -120,25 +119,16 @@ static void bits(bitw_t *w, unsigned v, int n) {
 static void bits_align(bitw_t *w) { while (w->nacc) bits(w, 0, 1); }
 static void bits_trailing(bitw_t *w) { bits(w, 1, 1); bits_align(w); }
 
-typedef struct {
-  uint16_t *pre;
-  size_t n, cap;
+struct rc_t : ByteStream {
   uint32_t low, rng;
   int cnt;
-#ifdef TINY_WIDE_LOSSLESS
-  bool bounded;
-#endif
-} rc_t;
-static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->rng = 0x8000; r->cnt = -9; }
-static void rc_out(rc_t *r, unsigned v) {
-  if (r->n == r->cap) {
-#ifdef TINY_WIDE_LOSSLESS
-    if (r->bounded) return;
-#endif
-    r->cap = r->cap ? r->cap * 2 : 4096;
-    r->pre = (uint16_t *)realloc(r->pre, r->cap * 2);
-  }
-  r->pre[r->n++] = (uint16_t)v;
+};
+static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->first = r->last = NO_CHUNK; r->rng = 0x8000; r->cnt = -9; }
+static void rc_out(rc_t *r, unsigned v) {   // nine bits: the ninth is a carry into the bytes before
+  if (r->at == r->end && !stream_grow(*r)) { ++r->n; return; }
+  if (v >> 8) stream_carry(*r);
+  *r->at++ = (uint8_t)v;
+  ++r->n;
 }
 static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
   int c = r->cnt;
@@ -175,22 +165,13 @@ static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   const uint32_t lower = r->rng - upper;
   rc_norm(r, r->low + (bit ? lower : 0), bit ? upper : lower);
 }
-static void rc_finish(rc_t *r) {
+static TINY_WASM_SIZE void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
   uint32_t e = ((l + m) & ~m) | (m + 1);
   int c = r->cnt, s = c + 10;
   if (s > 0) {
     uint32_t n = ((uint32_t)1 << (c + 16)) - 1;
     do { rc_out(r, e >> (c + 16)); e &= n; s -= 8; c -= 8; n >>= 8; } while (s > 0);
-  }
-}
-
-static void rc_copy(const rc_t *r, uint8_t *out) {
-  unsigned carry = 0;
-  for (size_t i = r->n; i-- > 0;) {
-    carry += r->pre[i];
-    out[i] = (uint8_t)carry;
-    carry >>= 8;
   }
 }
 
@@ -205,12 +186,12 @@ static void adapt(cdf_t *cdf, int val, int nsyms) {
 static void put(rc_t *r, cdf_t *cdf, int val, int nsyms) { rc_sym(r, val, cdf, nsyms); adapt(cdf, val, nsyms); }
 
 // ---------------------------------------------------------------- frame
-static TINY_WASM_NARROW_SIZE void obu_header(bytes_t *out, int type, size_t size) {
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void obu_header(bytes_t *out, int type, size_t size) {
   bput(out, type << 3 | 2);
   do { int b = size & 0x7f; size >>= 7; bput(out, b | (size ? 0x80 : 0)); } while (size);
 }
 
-static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
+static TINY_WASM_SIZE void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
   obu_header(out, type, n);
   for (size_t i = 0; i < n; i++) bput(out, p[i]);
 }
@@ -232,10 +213,24 @@ enum { g_sample_depth = 8 };
 typedef uint8_t pal_sample_t;
 #endif
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
-static TINY_WASM_NARROW_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
+// The lowest level whose picture size limits hold the frame (seq_level_idx; 31: beyond all levels).
+TINY_WASM_SIZE int tiny_level(int w, int h) {
+  static const struct { int index, pixels, width, height; } levels[] = {
+    {0, 147456, 2048, 1152}, {1, 278784, 2816, 1584}, {4, 665856, 4352, 2448}, {5, 1065024, 5504, 3096},
+    {8, 2359296, 6144, 3456}, {12, 8912896, 8192, 4352}, {16, 35651584, 16384, 8704}};
+  for (const auto &level : levels)
+    if (int64_t(w) * h <= level.pixels && w <= level.width && h <= level.height) return level.index;
+  return 31;
+}
+static int bit_count(unsigned v) { return v ? 32 - __builtin_clz(v) : 1; }   // at least one
+static inline int sb_columns(void);
+static inline int sb_rows(void);
+
+static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
-  bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
-  bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
+  bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, tiny_level(w, h), 5);   // profile, still, reduced, level
+  const int w_bits = bit_count(w - 1), h_bits = bit_count(h - 1);
+  bits(&b, w_bits - 1, 4); bits(&b, h_bits - 1, 4); bits(&b, w - 1, w_bits); bits(&b, h - 1, h_bits);
   bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, g_sample_depth > 8, 1);                          // high_bitdepth
@@ -246,7 +241,6 @@ static TINY_WASM_NARROW_SIZE void seq_header(bytes_t *out, int w, int h, int mon
   bits(&b, 0, 1);                                           // film grain
   bits_trailing(&b);
   obu(out, 1, b.b.buf, b.b.n);
-  free(b.b.buf);
 }
 
 typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3; } fhdr_t;
@@ -266,7 +260,9 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   if (f->sct) bits(b, 0, 1);           // force_integer_mv
   bits(b, 0, 1);                       // render_and_frame_size_different
   if (f->sct) bits(b, 0, 1);           // allow_intrabc
-  bits(b, 1, 1); bits(b, 0, 1); bits(b, 0, 1);  // uniform tiles, no col / row split
+  bits(b, 1, 1);                       // uniform tiles; no split in either direction, coded where one is possible
+  if (sb_columns() > 1) bits(b, 0, 1);
+  if (sb_rows() > 1) bits(b, 0, 1);
   bits(b, identity_segment ? 1 : f->qidx, 8);
   bits(b, 0, 1);                       // DeltaQYDc
   if (!mono) {
@@ -301,9 +297,42 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
 
 
 // ================================================================ frame constants / state
-#define FW 256
-#define FH 256
-#define MI 64                       // 4x4 cells per side
+// The search and the writer see a window of the frame: the current 64x64 superblock with the row above it (64 pixels further
+// to the right for prediction) and the column left of it. Block coordinates (x, y) are window coordinates, with the
+// superblock at (SBX, SBY), so strides and addresses are compile-time constants and the state does not grow with the frame.
+#define FW 256                      // window stride and height in pixels
+#define FH 80
+#define MI (FW / 4)                 // the same in 4x4 cells
+#define MIH (FH / 4)
+enum { SBX = 16, SBY = 8, SB4 = 16 /* cells per superblock side */ };
+enum { MAX_FRAME_WIDTH = 4096 };    // of one tile: per-column state is sized for it
+static int frame_w = 256, frame_h = 256;
+static int sb_left, sb_top;         // frame position of the superblock in the window
+static inline int sb_columns(void) { return (frame_w + 63) >> 6; }
+static inline int sb_rows(void) { return (frame_h + 63) >> 6; }
+// Blocks cover the frame rounded up to 8 pixels; the source's last row and column fill the remainder.
+static inline int coded_w(void) { return (frame_w + 7) & ~7; }
+static inline int coded_h(void) { return (frame_h + 7) & ~7; }
+#if defined(TINY_DEV) || defined(TINY_RECON)
+#define TINY_KEEP_RECON
+int tiny_recon_superblocks;         // how many of the last frame have one: hidden superblocks at the end do not
+static uint8_t *kept_recon[2];      // [alpha]: the last frame's planes before the in-loop filters, for checks
+int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon()
+#endif
+static inline int superblock_index(void) { return (sb_top >> 6) * sb_columns() + (sb_left >> 6); }
+// frame_x / frame_y give the position in the frame, sb_x / sb_y the one inside the superblock.
+static inline int frame_x(int x) { return x - SBX + sb_left; }
+static inline int frame_y(int y) { return y - SBY + sb_top; }
+static inline int sb_x(int x) { return x - SBX; }
+static inline int sb_y(int y) { return y - SBY; }
+static inline bool has_left(int x) { return frame_x(x) > 0; }
+static inline bool has_above(int y) { return frame_y(y) > 0; }
+// Block record of the aligned block of 4 << lvl pixels at (x, y): 256 + 64 + 16 + 4 + 1 records, large blocks first.
+enum { BL_COUNT = 341 };
+static inline int bl_index(int lvl, int x, int y) {
+  static const uint8_t first[5] = {85, 21, 5, 1, 0};
+  return first[lvl] + ((sb_y(y) >> (lvl + 2)) << (4 - lvl)) + (sb_x(x) >> (lvl + 2));
+}
 enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
        SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED, UV_CFL = 13 };
 enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
@@ -328,9 +357,9 @@ typedef struct {
 typedef struct {
   uint8_t src[3][FH][FW], rec[3][FH][FW];
   uint8_t pm[2][FH][FW];                // palette colour-index maps (Y, UV)
-  int16_t qc[3][MI * MI * 16];          // quantised levels, libaom layout (pos = col * n + row), morton-addressed
-  blk_t bl[5][MI * MI];                 // block record per level (4<<lvl pixels), index (y/s)*(FW/s)+(x/s)
-  uint8_t split[5][MI * MI];            // partition decision at level
+  int16_t qc[3][64 * 64];               // quantised levels, libaom layout (pos = col * n + row), morton-addressed
+  blk_t bl[BL_COUNT];                   // block record per level (4<<lvl pixels), see bl_index
+  uint8_t split[BL_COUNT];              // partition decision at level
   ModeCtx mc; CoefCtx cc;
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   const tiny_settings *settings;
@@ -354,7 +383,6 @@ typedef struct {
   unsigned tiny_transform_setup_cost;
   float chroma_rate_increase;
 #ifdef TINY_THREE_PRICE
-  const uint8_t *source_rgba;   // the tile before the 8-bit colour transform, for the transform target
 #endif
   bool block_work_limited;
 #endif
@@ -362,14 +390,18 @@ typedef struct {
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
-  uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
+  uint8_t mi_skip[MIH][MI], mi_ymode[MIH][MI], mi_tx[MIH][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
+alignas(16) static uint8_t window_rgba[66][4 * 68];   // the source pixels of the superblock, with one more on every side
+static inline const uint8_t *rgba_at(int x, int y) { return window_rgba[sb_y(y) + 1] + 4 * (sb_x(x) + 1); }
 #ifdef TINY_WIDE_LOSSLESS
-static uint16_t wide_source[3][FH][FW];
+static uint16_t wide_source[3][FH][FW];   // window
 static int wide_chroma_re;
 #endif
-static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
+static uint8_t mi_lvl[MIH][MI], w_lvl[MIH][MI];   // block level per 4x4 cell (decision / write pass)
+static blk_t left_blocks[MIH];                    // block records along the left edge of the superblock, per 4x4 row
+static uint8_t above_palette[MI];                 // whether the 4x4 cell above the superblock has a luma palette
 
 // Frame state derived from the active settings.
 static int g_txsel;
@@ -383,7 +415,7 @@ static cdf_t g_dq_cdf[5];
 
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
-                       {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
+                       {(uint32_t)frame_x(x), (uint32_t)frame_y(y), (uint32_t)(level)})
 
 // Benchmark overrides update the base settings before the speed policy resolves each frame.
 static tiny_settings base_settings = {
@@ -442,10 +474,10 @@ struct ThreePriceBlocks {
   float probe_share, angle_share;                   // extras at full strength
   // Closed loop on savings: each decided block's option, modelled reference rate and modelled change
   // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
-  uint8_t chosen[5][1024];
-  bool marginal[5][1024];
+  uint8_t chosen[BL_COUNT];
+  bool marginal[BL_COUNT];
   unsigned parent_choice[5];                       // the option of the enclosing block at each depth
-  int32_t r_ref[5][1024], r_delta[5][1024];
+  int32_t r_ref[BL_COUNT], r_delta[BL_COUNT];
   bool writing;
   // Parent cost: each depth's modelled reference rate (Q16 bytes) and the rate scale its children take
   // from the parent's coded cost (Q16); the tile's sums of coded and modelled parent cost.
@@ -473,17 +505,15 @@ static PricedTrial tp_type_trial[2];    // the winning mode's other transform ty
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
-static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
-  if (!tp_blocks.marginal[lvl][idx]) return;
-  tp_ctl.tally(tp_blocks.chosen[lvl][idx], bits, tp_blocks.r_ref[lvl][idx], tp_blocks.r_delta[lvl][idx]);
+static void tp_ctl_tally(int idx, int64_t bits) {
+  if (!tp_blocks.marginal[idx]) return;
+  tp_ctl.tally(tp_blocks.chosen[idx], bits, tp_blocks.r_ref[idx], tp_blocks.r_delta[idx]);
 }
-static tuning::three_price::Features tp_features;
+static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
 extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
 extern "C" int tiny_tp_feature_count(void) { return tuning::three_price::feature_count; }
-// Calibration: the features of any block of the last encoded tile (n a power of two, 8 to 256).
-extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out) { tp_features.block(x, y, n, out); }
 // Calibration at the granularity the decisions use: the last colour tile's per-superblock work (units),
 // bytes, colour SSE and features, recorded as each superblock is written (bookkeeping only).
 #ifdef TINY_TP_SB_STATS
@@ -544,13 +574,13 @@ static inline unsigned spread_cell(unsigned cell) {
 static inline int morton(int x4, int y4) {
   return spread_cell(x4) | (spread_cell(y4) << 1);
 }
-static inline int16_t *qcoef(int p, int x, int y) { return E.qc[p] + morton(x >> 2, y >> 2) * 16; }
+static inline int16_t *qcoef(int p, int x, int y) { return E.qc[p] + morton(sb_x(x) >> 2, sb_y(y) >> 2) * 16; }
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 // Continuous knobs over discrete settings: v = 1.3 gives step 1 on 70 % and step 2 on 30 % of the blocks, chosen by a hash of
 // the block position (deterministic, spatially uncorrelated), so size and time move smoothly with v.
 static inline int dith(float v, int x, int y, int lvl) {
   int b = (int)v; float f = v - (float)b;
-  uint32_t h = ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)lvl * 83492791u) * 2654435761u;
+  uint32_t h = ((uint32_t)frame_x(x) * 73856093u ^ (uint32_t)frame_y(y) * 19349663u ^ (uint32_t)lvl * 83492791u) * 2654435761u;
   return b + ((float)(h >> 16) < f * 65536.0f);
 }
 #ifdef TINY_CPP_FEEDBACK
@@ -565,7 +595,6 @@ static inline bool cheap_policy(void) {
 }
 #endif
 #ifdef TINY_THREE_PRICE
-static const uint8_t *tp_source_rgba;
 static unsigned tp_hidden_tail;   // trailing superblocks no visible pixel can depend on
 void tiny_tp_hidden_tail(unsigned n) { tp_hidden_tail = n; }
 #endif
@@ -833,11 +862,12 @@ static void init_transforms(void) {
   for (int t = 0; t < 4; t++) {
     int n = 4 << t;
     int32_t coef[32 * 32] = {0};
-    uint8_t d[FH * FW];
+    constexpr int stride = 32;
+    uint8_t d[stride * stride];
     for (int type = 0; type < 2; type++) {
       memset(d, 128, sizeof d);
       coef[0] = type ? 128 : 2048;
-      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d, FW);   // t + 2 = log2(n)
+      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d, stride);   // t + 2 = log2(n)
       // DC impulse: dct -> flat n*n block of value v = V / (G * n);  identity -> single pixel V / G'
       float v = (float)(d[0] - 128);
       if (type == 0) gain_dct[t] = 2048.0f / (v * n);
@@ -857,12 +887,11 @@ static const uint8_t sm_w[] = {  // smooth weights: bs 4 | 8 | 16 | 32 | 64 at o
 
 // Is the pixel at (px,py) already decoded when the block at (bx,by) of size s starts? (z-order, 64x64 superblocks)
 static int decoded(int px, int py, int bx, int by) {
-  if (px < 0 || py < 0 || px >= FW || py >= FH) return 0;
-  int sbr = py >> 6, cbr = by >> 6;
-  if (sbr != cbr) return sbr < cbr;
-  int sbc = px >> 6, cbc = bx >> 6;
-  if (sbc != cbc) return sbc < cbc;
-  return morton((px & 63) >> 2, (py & 63) >> 2) < morton((bx & 63) >> 2, (by & 63) >> 2);
+  if (frame_x(px) < 0 || frame_y(py) < 0 || frame_x(px) >= coded_w() || frame_y(py) >= coded_h()) return 0;
+  px = sb_x(px); py = sb_y(py);
+  if (py < 0 || py >= 64) return py < 0;
+  if (px < 0 || px >= 64) return px < 0;
+  return morton(px >> 2, py >> 2) < morton(sb_x(bx) >> 2, sb_y(by) >> 2);
 }
 
 // edge samples: above[-1..2n-1], left[-1..2n-1] (index +1); ft = intra edge filter type (above / left block uses a SMOOTH mode)
@@ -873,7 +902,7 @@ static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed) {
-  const int ha = y > 0, hl = x > 0;
+  const int ha = has_above(y), hl = has_left(x);
   const int fallback_above = hl ? plane[y][x - 1] : midpoint - 1;
   const int fallback_left = ha ? plane[y - 1][x] : midpoint + 1;
   ed->ha = ha;
@@ -889,17 +918,19 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   const int hbl = ed->hl && decoded(x - 1, y + n, x, y);
   ed->gen = ++g_egen;
   ed->ft = filter_type;
+  // Past the coded frame the last sample repeats.
+  const int right = coded_w() - frame_x(x) - 1, down = coded_h() - frame_y(y) - 1;
   for (int i = n; i < 2 * n; i++) {
-    ed->above[1 + i] = har ? plane[y - 1][x + i] : ed->above[n];
-    ed->left[1 + i] = hbl ? plane[y + i][x - 1] : ed->left[n];
+    ed->above[1 + i] = har ? plane[y - 1][x + (i < right ? i : right)] : ed->above[n];
+    ed->left[1 + i] = hbl ? plane[y + (i < down ? i : down)][x - 1] : ed->left[n];
   }
 }
 
 static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
   const int filter_type = !p &&
-      ((oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
-       (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
+      ((has_above(oy) && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
+       (has_left(ox) && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
   get_prediction_edges(E.rec[p], x, y, n, 128, filter_type, ed);
 }
 
@@ -1576,8 +1607,8 @@ static void write_uniform(sink_t *k, int n, int v) {
   if (v < m) lit(k, v, l - 1); else { lit(k, m + ((v - m) >> 1), l - 1); lit(k, (v - m) & 1, 1); }
 }
 static blk_t *blk_at(const uint8_t (*L)[MI], int x4, int y4) {
-  int lv = L[y4][x4], n4 = 1 << lv;
-  return &E.bl[lv][(y4 / n4) * (MI / n4) + (x4 / n4)];
+  if (x4 < SBX / 4) return &left_blocks[y4];
+  return &E.bl[bl_index(L[y4][x4], x4 * 4, y4 * 4)];
 }
 template<typename Sample>
 static void cache_add(Sample *c, int *n, int v) { if (*n > 0 && c[*n - 1] == v) return; c[(*n)++] = v; }
@@ -1598,8 +1629,8 @@ static int merge_palette_cache(const Sample *ac, int an, const Sample *lc, int l
 // Merged, sorted cache of the left and above neighbors (within a superblock row).
 static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample_t *cache) {
   const int x4 = x >> 2, y4 = y >> 2, pl = plane != 0;
-  const blk_t *above = (y4 & 15) ? blk_at(L, x4, y4 - 1) : NULL;
-  const blk_t *left = x4 ? blk_at(L, x4 - 1, y4) : NULL;
+  const blk_t *above = sb_y(y) ? blk_at(L, x4, y4 - 1) : NULL;
+  const blk_t *left = has_left(x) ? blk_at(L, x4 - 1, y4) : NULL;
   const pal_sample_t *ac = above ? above->pc + plane * 8 : NULL;
   const pal_sample_t *lc = left ? left->pc + plane * 8 : NULL;
   return merge_palette_cache(ac, above ? above->pn[pl] : 0, lc, left ? left->pn[pl] : 0, cache);
@@ -1896,8 +1927,8 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
   int x4 = x >> 2, y4 = y >> 2, bctx = 2 * (ilog2(n) - 3);
   if (b->ymode == DC_PRED) {
     int ctx = 0;
-    if (y4) ctx += blk_at(L, x4, y4 - 1)->pn[0] > 0;
-    if (x4) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
+    if (has_above(y)) ctx += sb_y(y) ? blk_at(L, x4, y4 - 1)->pn[0] > 0 : above_palette[x4];
+    if (has_left(x)) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
     S(k, E.mc.pal_y_mode[bctx][ctx], b->pn[0] > 0, 2);
     if (b->pn[0]) {
       S(k, E.mc.pal_y_size[bctx], b->pn[0] - 2, 7);
@@ -3003,16 +3034,16 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
 
 static inline int alpha_constrained(int p) { return E.aux && !E.lossless && p == 0; }
 // Integral image in 4x4 cells: exact endpoint occupancy, no per-trial scan.
-static unsigned alpha_endpoints[(FH/4+1)*(FW/4+1)];
+static unsigned alpha_endpoints[(SB4+1)*(SB4+1)];   // of the superblock in the window
 static void alpha_endpoint_prep(void) {
-  const int stride=FW/4+1;
+  const int stride=SB4+1;
   memset(alpha_endpoints,0,sizeof alpha_endpoints);
-  for (int y=0;y<FH/4;++y) {
+  for (int y=0;y<SB4;++y) {
     unsigned row=0;
-    for (int x=0;x<FW/4;++x) {
+    for (int x=0;x<SB4;++x) {
       unsigned count=0;
       for (int r=0;r<4;++r) for (int c=0;c<4;++c) {
-        const int a=E.src[0][4*y+r][4*x+c];
+        const int a=E.src[0][SBY+4*y+r][SBX+4*x+c];
         count += a==0 || a==255;
       }
       row+=count;
@@ -3021,7 +3052,7 @@ static void alpha_endpoint_prep(void) {
   }
 }
 static inline int alpha_has_endpoints(int x,int y,int n) {
-  const int stride=FW/4+1, a=x/4, b=y/4, h=n/4;
+  const int stride=SB4+1, a=sb_x(x)/4, b=sb_y(y)/4, h=n/4;
   return alpha_endpoints[(b+h)*stride+a+h] + alpha_endpoints[b*stride+a] !=
          alpha_endpoints[(b+h)*stride+a] + alpha_endpoints[b*stride+a+h];
 }
@@ -3098,8 +3129,8 @@ struct TransformTarget {
   static unsigned fine_chroma(int x, int y) {
     unsigned count = 0;
     for (int r = y + 3; r < y + 64; r += 8) for (int c = x + 3; c < x + 64; c += 8) {
-      const uint8_t *a = E.source_rgba + 4 * (r * FW + c);
-      const uint8_t *b = a + 8 * FW;
+      const uint8_t *a = rgba_at(c, r);
+      const uint8_t *b = a + 2 * sizeof window_rgba[0];
       const auto diff = [&](int k) { return a[k] - a[k+8] - b[k] + b[k+8]; };
       const int g = diff(1), rg = diff(0) - g, bg = diff(2) - g;
       const int uv = abs(32768*bg - 11059*rg) + abs(32768*rg - 5329*bg);
@@ -3116,7 +3147,7 @@ struct TransformTarget {
     for (int r = 0; r < 64; ++r) for (int c = 0; c < 64; c += 4) {
       typedef unsigned words __attribute__((vector_size(16)));
       words rgba;
-      __builtin_memcpy(&rgba, E.source_rgba + 4 * ((y + r) * FW + x + c), sizeof(rgba));
+      __builtin_memcpy(&rgba, rgba_at(x + c, y + r), sizeof(rgba));
       const v4 red = __builtin_convertvector(rgba & 255u, v4);
       const v4 green = __builtin_convertvector((rgba >> 8) & 255u, v4);
       const v4 blue = __builtin_convertvector((rgba >> 16) & 255u, v4);
@@ -3143,7 +3174,7 @@ struct TransformTarget {
     v4 energy = {};
     lanes maximum = {};
     for (int r = 0; r < n; ++r) for (int c = 0; c < n; c += 4) {
-      v4 target = samples[p][(y & 63) + r][((x & 63) + c) / 4];
+      v4 target = samples[p][sb_y(y) + r][(sb_x(x) + c) / 4];
       if (p) target -= slope * pixels(&E.rec[0][y+r][x+c]);
       const v4 d = target - pixels(pred + r*n + c);
       energy += d * d;
@@ -3776,7 +3807,7 @@ typedef struct { float J; int bits; } cost_t;
 static void tx_depth_sym(sink_t *k, uint8_t (*txw)[MI], int x, int y, int n, int depth) {
   if (!g_txsel || n == 4) return;
   int cat = ilog2(n) - 3;
-  int ctx = (y > 0 && txw[(y >> 2) - 1][x >> 2] >= n) + (x > 0 && txw[y >> 2][(x >> 2) - 1] >= n);
+  int ctx = (has_above(y) && txw[(y >> 2) - 1][x >> 2] >= n) + (has_left(x) && txw[y >> 2][(x >> 2) - 1] >= n);
   S(k, E.mc.tx_size[cat][ctx], depth, cat ? 3 : 2);
 }
 #ifdef __wasm_simd128__
@@ -3847,8 +3878,8 @@ static void cfl_alpha_symbols(sink_t *k, int js, int idx) {
 static TINY_WASM_SIZE int mode_bits_cached(int x, int y, int n, const blk_t *t, int luma_map_cost) {
   sink_t k = {0, 0};
   int x4 = x >> 2, y4 = y >> 2, ymode = t->ymode;
-  int am = y > 0 ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
-  int sc = (y > 0 ? E.mi_skip[y4 - 1][x4] : 0) + (x > 0 ? E.mi_skip[y4][x4 - 1] : 0);
+  int am = has_above(y) ? E.mi_ymode[y4 - 1][x4] : DC_PRED, lm = has_left(x) ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
+  int sc = (has_above(y) ? E.mi_skip[y4 - 1][x4] : 0) + (has_left(x) ? E.mi_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], t->skip, 2);
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], ymode, 13);
   if (n >= 8 && is_directional(ymode)) S(&k, E.mc.angle_delta[ymode - 1], t->ad + 3, 7);
@@ -3989,10 +4020,10 @@ static void score_smooth_paeth(const edges_t *ed, int x, int y, int n,
 // reference arrays and directional filters for an actual angle search.
 static void chroma_dc(int p, int x, int y, int n, uint8_t *dst) {
   int sum = 0;
-  if (x) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
-  if (y) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
-  const int shift = ilog2(n) + (x && y);
-  const int value = x || y ? (sum + (1 << (shift - 1))) >> shift : 128;
+  if (has_left(x)) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
+  if (has_above(y)) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
+  const int shift = ilog2(n) + (has_left(x) && has_above(y));
+  const int value = has_left(x) || has_above(y) ? (sum + (1 << (shift - 1))) >> shift : 128;
   WK(pred, 1); WK(pred_px, n * n);
   memset(dst, value, n * n);
 }
@@ -4003,10 +4034,10 @@ static void chroma_dc(int p, int x, int y, int n, uint8_t *dst) {
 static int chroma_dc32(int p, int x, int y, int sub, uint8_t dc[4]) {
   int sum = 0;
   if (sub & 1) sum += 32 * dc[sub - 1];
-  else if (x) for (int r = y; r < y + 32; ++r) sum += E.rec[p][r][x - 1];
+  else if (has_left(x)) for (int r = y; r < y + 32; ++r) sum += E.rec[p][r][x - 1];
   if (sub & 2) sum += 32 * dc[sub - 2];
-  else if (y) for (int c = x; c < x + 32; ++c) sum += E.rec[p][y - 1][c];
-  const int value = x && y ? (sum + 32) >> 6 : x || y ? (sum + 16) >> 5 : 128;
+  else if (has_above(y)) for (int c = x; c < x + 32; ++c) sum += E.rec[p][y - 1][c];
+  const int value = has_left(x) && has_above(y) ? (sum + 32) >> 6 : has_left(x) || has_above(y) ? (sum + 16) >> 5 : 128;
   dc[sub] = (uint8_t)value;
   WK(pred, 1); WK(pred_px, 32 * 32); WK(sad_px, 32 * 32);
 #ifdef __wasm_simd128__
@@ -4422,7 +4453,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
-  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  blk_t *b = &E.bl[bl_index(lvl, x, y)];
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;
   int16_t *qy = qcoef(0, x, y);
@@ -4489,7 +4520,7 @@ static float eval_leaf(int x, int y, int lvl) {
   if (cheap_partition) K = 1;
 #endif
   if (E.settings->linear_work != 0 || E.settings->k_fraction != 0) {
-    const tuning::BlockKey block = {(uint32_t)x, (uint32_t)y, (uint32_t)lvl};
+    const tuning::BlockKey block = {(uint32_t)frame_x(x), (uint32_t)frame_y(y), (uint32_t)lvl};
     const double trials = K + (double)E.settings->k_fraction +
                           E.settings->linear_work / tuning::luma_trial_cost;
     K = tuning::round_trials(trials, block);
@@ -4636,7 +4667,7 @@ static float eval_leaf(int x, int y, int lvl) {
       )
   ) {
     g_eox = x; g_eoy = y;
-    int ext_a = y > 0 && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = x > 0 && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
+    int ext_a = has_above(y) && !E.mi_skip[(y >> 2) - 1][x >> 2], ext_l = has_left(x) && !E.mi_skip[y >> 2][(x >> 2) - 1];   // neighbour coefficient context (approximation)
     // candidates: the winning 8x8 mode, then the best g_txk - 1 others of an open-loop ranking (the 4x4 predictions use the
     // source as the not yet reconstructed neighbours), directional ones with their best angle delta
     int sm[16], sa[16], ns = 1;
@@ -5060,10 +5091,10 @@ template<typename Sample>
 static int ll_flat_uv_dc(int x, int y, int n, int midpoint, const Sample (*recon)[FH][FW]) {
   for (int p = 1; p < 3; p++) {
     const int value = pu[0][p - 1];
-    if (!x && !y && value != midpoint) return 0;
-    if (y) for (int c = 0; c < n; c++)
+    if (!has_left(x) && !has_above(y) && value != midpoint) return 0;
+    if (has_above(y)) for (int c = 0; c < n; c++)
       if (recon[p][y - 1][x + c] != value) return 0;
-    if (x) for (int r = 0; r < n; r++)
+    if (has_left(x)) for (int r = 0; r < n; r++)
       if (recon[p][y + r][x - 1] != value) return 0;
   }
   return 1;
@@ -5392,9 +5423,9 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   // The 4x4 lossless header has no palette, angle delta or transform split.
   // Its neighboring modes and skip context are shared by every trial.
   const int x4 = x >> 2, y4 = y >> 2;
-  const int am = y4 ? E.mi_ymode[y4 - 1][x4] : DC_PRED;
-  const int lm = x4 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
-  const int sc = (y4 ? E.mi_skip[y4 - 1][x4] : 0) + (x4 ? E.mi_skip[y4][x4 - 1] : 0);
+  const int am = has_above(y) ? E.mi_ymode[y4 - 1][x4] : DC_PRED;
+  const int lm = has_left(x) ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
+  const int sc = (has_above(y) ? E.mi_skip[y4 - 1][x4] : 0) + (has_left(x) ? E.mi_skip[y4][x4 - 1] : 0);
   const cdf_t *y_modes = E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]];
   const int skip_cost = sym_cost(E.mc.skip[sc], 0);
   const int skip_delta = sym_cost(E.mc.skip[sc], 1) - skip_cost;
@@ -5452,7 +5483,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
                              const Sample (*source)[FH][FW], Sample (*recon)[FH][FW]) {
   WK(ll_px, (4 << lvl) * (4 << lvl));
   int n = 4 << lvl;
-  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  blk_t *b = &E.bl[bl_index(lvl, x, y)];
   memset(b, 0, sizeof *b);
   b->lvl = (uint8_t)lvl;
   if (lvl > 0) {
@@ -5532,12 +5563,446 @@ static float eval_ll(int x, int y, int lvl) {
 #endif
   return eval_ll_samples(x, y, lvl, 128, E.src, E.rec);
 }
+// ================================================================ frame source and statistics
+// The frame is read one superblock at a time through the caller's tiny_source, in raster order, once per pass: a first
+// pass gathers the statistics that decide frame-wide settings in fixed-size aggregates, the second one encodes.
+// Neither the reader nor the statistics keep anything that grows with the frame.
+enum FrameSamples { SamplesYcc, SamplesGbr, SamplesGrey, SamplesAlpha, SamplesWideGbr, SamplesWideYcgco, SamplesWideAlpha };
+struct FrameInput {
+  const tiny_source *source;
+  FrameSamples samples;
+  bool fill_hidden;        // colour under fully transparent pixels is free: continue the visible colour beside it
+  bool translucent;        // the source has transparency
+};
+static FrameInput frame_input;
+static unsigned window_opacity;   // sum of squared alpha over every fourth pixel and row of the superblock, before filling
+
+static inline int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+static inline int visible_width(void) { return frame_w - sb_left < 64 ? frame_w - sb_left : 64; }
+static inline int visible_height(void) { return frame_h - sb_top < 64 ? frame_h - sb_top : 64; }
+
+// Reads superblocks in raster order into window_rgba with one pixel more on every side; the frame's edges are repeated.
+// Hidden pixels take the last visible pixel of their row (a leading run the first one), rows without any the nearest
+// row that has some. Rows are looked up as the bands advance, so this needs state for one band of superblocks only.
+struct SuperblockReader {
+  struct Search { int previous, from, next; };   // last visible row so far; the first one at or after `from` is `next`
+  Search search, band_search;
+  int rows[66];              // the frame row that supplies each row of the window; frame_h: no visible pixel at all
+  uint8_t carry[66][4];      // the pixel left of the window's superblock, after filling
+
+  static TINY_WASM_SIZE bool first_visible(int y, uint8_t *pixel) {
+    uint8_t chunk[64][4];
+    for (int x = 0; x < frame_w; x += 64) {
+      const int n = frame_w - x < 64 ? frame_w - x : 64;
+      frame_input.source->read(frame_input.source->context, x, y, n, 1, chunk[0], sizeof chunk);
+      for (int i = 0; i < n; ++i) if (chunk[i][3]) { memcpy(pixel, chunk[i], 4); return true; }
+    }
+    return false;
+  }
+  TINY_WASM_SIZE int next_visible(int y) {
+    uint8_t pixel[4];
+    if (y < search.from || y > search.next) {
+      search.from = search.next = y;
+      while (search.next < frame_h && !first_visible(search.next, pixel)) ++search.next;
+    }
+    return search.next;
+  }
+  TINY_WASM_SIZE void start_band(void) {
+    if (sb_top == 0) band_search = {-1, 0, -1};
+    search = band_search;
+    for (int r = 0; r < 66; ++r) {
+      const int y = sb_top - 1 + r;
+      if (r == 64) band_search = search;   // the next band starts with this row
+      if (y < 0 || y >= frame_h) { rows[r] = -1; continue; }
+      const int next = next_visible(y);
+      if (next == y) search.previous = y;
+      const int previous = search.previous;
+      rows[r] = previous >= 0 && (next == frame_h || y - previous <= next - y) ? previous : next;
+      if (r && rows[r] == rows[r - 1]) memcpy(carry[r], carry[r - 1], 4);
+      else if (rows[r] == frame_h) memset(carry[r], 255, 4);
+      else first_visible(rows[r], carry[r]);
+    }
+  }
+  TINY_WASM_SIZE void load(void) {
+    window_opacity = 0;
+    const auto *source = frame_input.source;
+    const int height = visible_height(), width = visible_width();
+    const int top = sb_top ? -1 : 0, bottom = sb_top + height < frame_h ? height + 1 : height;
+    const int left = sb_left ? -1 : 0, right = sb_left + width < frame_w ? width + 1 : width;
+    if (!frame_input.fill_hidden) {
+      source->read(source->context, sb_left + left, sb_top + top, right - left, bottom - top,
+                   window_rgba[1 + top] + 4 * (1 + left), sizeof window_rgba[0]);
+    } else {
+      if (sb_left == 0) start_band();
+      for (int r = top; r < bottom; ++r) {
+        uint8_t *row = window_rgba[1 + r] + 4;
+        uint8_t last[4];
+        memcpy(last, carry[1 + r], 4);
+        if (left) memcpy(row - 4, last, 4);
+        if (rows[1 + r] == frame_h) memset(row, 255, 4 * right);
+        else {
+          source->read(source->context, sb_left, rows[1 + r], right, 1, row, sizeof window_rgba[0]);
+          if (rows[1 + r] == sb_top + r && r >= 0 && r < height && !(r & 3)) add_opacity(row, width);
+          for (int c = 0; c < right; ++c) {
+            if (row[4 * c + 3]) memcpy(last, row + 4 * c, 4); else memcpy(row + 4 * c, last, 4);
+            if (c == 63) memcpy(carry[1 + r], last, 4);
+          }
+        }
+      }
+    }
+    if (!frame_input.fill_hidden && frame_input.translucent)
+      for (int r = 0; r < height; r += 4) add_opacity(window_rgba[1 + r] + 4, width);
+    // Repeat the frame's edges.
+    for (int r = top; r < bottom; ++r) {
+      uint8_t *row = window_rgba[1 + r] + 4;
+      if (!left) memcpy(row - 4, row, 4);
+      for (int c = right; c < 65; ++c) memcpy(row + 4 * c, row + 4 * (right - 1), 4);
+    }
+    if (!top) memcpy(window_rgba[0], window_rgba[1], sizeof window_rgba[0]);
+    for (int r = bottom; r < 65; ++r) memcpy(window_rgba[1 + r], window_rgba[bottom], sizeof window_rgba[0]);
+  }
+  static TINY_WASM_SIZE void add_opacity(const uint8_t *row, int width) {
+    for (int c = 0; c < width; c += 4) window_opacity += unsigned(row[4 * c + 3]) * row[4 * c + 3];
+  }
+};
+
+#ifdef TINY_WIDE_LOSSLESS
+struct LosslessColorSample { int y, u, v; };
+static LosslessColorSample ycgco_re(const uint8_t *pixel) {
+  const int co = int(pixel[0]) - pixel[2], t = pixel[2] + (co >> 1);
+  const int cg = int(pixel[1]) - t;
+  return {t + (cg >> 1), cg + 512, co + 512};
+}
+static inline int expand_10bit(int value) { return 4 * value + (value > 42) + (value > 127) + (value > 212); }   // round(value * 1023 / 255)
+
+static TINY_WASM_SIZE void convert_wide(const uint8_t *__restrict rgba, uint16_t *const wide[3], uint8_t *const sample[3], int count) {
+  uint16_t *const __restrict a = wide[0], *const __restrict b = wide[1], *const __restrict c = wide[2];
+  uint8_t *const __restrict sa = sample[0], *const __restrict sb = sample[1], *const __restrict sc = sample[2];
+  // The 8-bit samples keep the scale of the frame-level content heuristics.
+  if (frame_input.samples == SamplesWideAlpha) {
+    for (int i = 0; i < count; ++i) { sa[i] = rgba[4 * i + 3]; a[i] = expand_10bit(sa[i]); }
+  } else if (frame_input.samples == SamplesWideGbr) {
+    for (int i = 0; i < count; ++i) {
+      sa[i] = rgba[4 * i + 1];
+      a[i] = expand_10bit(rgba[4 * i + 1]); b[i] = expand_10bit(rgba[4 * i + 2]); c[i] = expand_10bit(rgba[4 * i]);
+    }
+    for (int i = 0; i < count; ++i) { sb[i] = b[i] >> 2; sc[i] = c[i] >> 2; }
+  } else {
+    for (int i = 0; i < count; ++i) {
+      const int16_t red = rgba[4 * i], green = rgba[4 * i + 1], blue = rgba[4 * i + 2];
+      const int16_t co = red - blue, t = blue + int16_t(co >> 1), cg = green - t;   // ycgco_re()
+      a[i] = t + int16_t(cg >> 1); b[i] = cg + 512; c[i] = co + 512;
+    }
+    for (int i = 0; i < count; ++i) { sa[i] = a[i]; sb[i] = b[i] >> 2; sc[i] = c[i] >> 2; }
+  }
+}
+#endif
+
+// A row of 4 * groups RGBA pixels -> the coded planes. Colour is BT.601 full range, in 16.16 fixed point.
+static void convert_row(const uint8_t *rgba, uint8_t *const plane[3], int groups) {
+  uint8_t *const __restrict luma = plane[0], *const __restrict cb = plane[1], *const __restrict cr = plane[2];
+  switch (frame_input.samples) {
+    case SamplesGbr:
+      for (int i = 0; i < 4 * groups; ++i) { luma[i] = rgba[4 * i + 1]; cb[i] = rgba[4 * i + 2]; cr[i] = rgba[4 * i]; }
+      return;
+    case SamplesGrey:
+      for (int i = 0; i < 4 * groups; ++i) luma[i] = rgba[4 * i + 1];
+      memset(cb, 128, 4 * groups); memset(cr, 128, 4 * groups);
+      return;
+    case SamplesAlpha:
+      for (int i = 0; i < 4 * groups; ++i) luma[i] = rgba[4 * i + 3];
+      return;
+    default: break;
+  }
+#ifdef __wasm_simd128__
+  const v128_t byte_mask = wasm_i32x4_splat(255);
+  const v128_t rounding = wasm_i32x4_splat(32768);
+  const v128_t chroma_center = wasm_i32x4_splat(128);
+  // Each lane holds one RGBA pixel. Keep the scalar BT.601 coefficients,
+  // rounding and clipping in the same integer domains.
+  for (int i = 0; i < 4 * groups; i += 4) {
+    const v128_t pixels = wasm_v128_load(rgba + 4 * i);
+    const v128_t red = wasm_v128_and(pixels, byte_mask);
+    const v128_t green = wasm_v128_and(wasm_u32x4_shr(pixels, 8), byte_mask);
+    const v128_t blue = wasm_v128_and(wasm_u32x4_shr(pixels, 16), byte_mask);
+    const v128_t red_green_y = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(19595)),
+                                             wasm_i32x4_mul(green, wasm_i32x4_splat(38470)));
+    const v128_t red_green_u = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(-11059)),
+                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-21709)));
+    const v128_t red_green_v = wasm_i32x4_add(wasm_i32x4_shl(red, 15),
+                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-27439)));
+    const v128_t y = wasm_i32x4_shr(wasm_i32x4_add(red_green_y,
+        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(7471)), rounding)), 16);
+    const v128_t u = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_u,
+        wasm_i32x4_add(wasm_i32x4_shl(blue, 15), rounding)), 16));
+    const v128_t v = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_v,
+        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(-5329)), rounding)), 16));
+    const v128_t yu = wasm_i16x8_narrow_i32x4(y, u);
+    const v128_t vv = wasm_i16x8_narrow_i32x4(v, v);
+    const v128_t samples = wasm_u8x16_narrow_i16x8(yu, vv);
+    wasm_v128_store32_lane(plane[0] + i, samples, 0);
+    wasm_v128_store32_lane(plane[1] + i, samples, 1);
+    wasm_v128_store32_lane(plane[2] + i, samples, 2);
+  }
+#else
+  for (int i = 0; i < 4 * groups; ++i) {
+    const int r = rgba[4 * i], g = rgba[4 * i + 1], b = rgba[4 * i + 2];
+    luma[i] = clamp8((19595 * r + 38470 * g + 7471 * b + 32768) >> 16);
+    cb[i] = clamp8(((-11059 * r - 21709 * g + 32768 * b + 32768) >> 16) + 128);
+    cr[i] = clamp8(((32768 * r - 27439 * g - 5329 * b + 32768) >> 16) + 128);
+  }
+#endif
+}
+
+// Loads the superblock at (sb_left, sb_top) into E.src (and wide_source).
+static TINY_WASM_SIZE void load_source(SuperblockReader &reader) {
+  reader.load();
+  for (int r = 0; r < 66; ++r) {
+    uint8_t *const plane[3] = {&E.src[0][SBY - 1 + r][SBX - 1], &E.src[1][SBY - 1 + r][SBX - 1], &E.src[2][SBY - 1 + r][SBX - 1]};
+#ifdef TINY_WIDE_LOSSLESS
+    if (g_sample_depth == 10) {
+      uint16_t *const wide[3] = {&wide_source[0][SBY - 1 + r][SBX - 1], &wide_source[1][SBY - 1 + r][SBX - 1], &wide_source[2][SBY - 1 + r][SBX - 1]};
+      convert_wide(window_rgba[r], wide, plane, 66);
+      continue;
+    }
+#endif
+    convert_row(window_rgba[r], plane, 17);
+  }
+#ifdef TINY_WIDE_LOSSLESS
+  if (g_sample_depth == 10 && sb_top && sb_left + 64 < frame_w) {
+    // The source also serves as the reconstruction: prediction reaches 64 pixels past the superblock in the row above.
+    uint8_t above[64 * 4], unused[3][64];
+    const int x = sb_left + 64, n = frame_w - x < 64 ? frame_w - x : 64;
+    frame_input.source->read(frame_input.source->context, x, sb_top - 1, n, 1, above, sizeof above);
+    for (int c = n; c < 64; ++c) memcpy(above + 4 * c, above + 4 * (n - 1), 4);
+    uint16_t *const wide[3] = {&wide_source[0][SBY - 1][SBX + 64], &wide_source[1][SBY - 1][SBX + 64], &wide_source[2][SBY - 1][SBX + 64]};
+    uint8_t *const sample[3] = {unused[0], unused[1], unused[2]};
+    convert_wide(above, wide, sample, 64);
+  }
+#endif
+}
+
+// ---- Statistics of the first pass
+// Positions first, first + stride, ... below `end`.
+static inline int64_t positions(int first, int stride, int end) { return end <= first ? 0 : (end - first + stride - 1) / stride; }
+
+struct FrameStats {
+  bool grey;
+  int64_t smooth_blocks, blocks;                  // lossless: 4x4 blocks with small but not zero steps
+  int64_t chroma, soft, flat, hard;               // |U - 128| + |V - 128|; neighbour steps of 1..3, 0, 48+
+  double colours;                                 // distinct colours per 65536 pixels
+  int64_t noise_triples, noise_first, noise_second;   // alpha
+  int64_t strong_chroma, flat_samples, small_edges, strong_edges, luma_edges;
+  int64_t endpoints[3];                           // samples at the ends of their range
+  unsigned score_low, score_high; int64_t score_sum;
+  float visibility_mean;
+};
+struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, content, visibility; unsigned range_cap; };
+
+// The number of distinct colours grows with the area, near the photo threshold by its 3/4 power (measured on crops of
+// 63 map and photo tiles). Counts are taken per 16 superblocks, the area the thresholds were fitted on, and averaged.
+struct ColourCounter {
+  uint8_t seen[1 << 17];
+  unsigned superblocks, distinct; int64_t pixels; double sum, weight;
+  void reset() { sum = weight = 0; clear(); }
+  void clear() { memset(seen, 0, sizeof seen); superblocks = distinct = 0; pixels = 0; }
+  void close() {
+    if (!pixels) return;
+    const double area = double(pixels) / 65536, quarter = __builtin_sqrt(__builtin_sqrt(area));
+    sum += area == 1 ? distinct : distinct * quarter;   // area x (distinct / area^(3/4))
+    weight += area;
+  }
+  void add(int w, int h) {
+    if (superblocks == 16) { close(); clear(); }
+    for (int r = SBY; r < SBY + h; ++r) for (int c = SBX; c < SBX + w; ++c) {
+      const unsigned v = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
+      distinct += !seen[v]; seen[v] = 1;
+    }
+    ++superblocks; pixels += w * h;
+  }
+  double mean() { close(); return weight ? sum / weight : 0; }
+};
+static ColourCounter colour_counter;
+
+// How much an 8x8 cell's luma range counts for a superblock's share of the search, each capped so a few extreme ranges
+// cannot dominate the allocation.
+static TINY_WASM_SIZE unsigned superblock_score(unsigned range_cap) {
+  unsigned score = 0, cells = 0;
+  for (int y = 0; y < visible_height(); y += 8) for (int x = 0; x < visible_width(); x += 8, ++cells) {
+    uint8_t lo = 255, hi = 0;
+    for (int r = 0; r < 8; ++r) for (int c = 0; c < 8; ++c) {
+      const uint8_t v = E.src[0][SBY + y + r][SBX + x + c];
+      lo = v < lo ? v : lo; hi = v > hi ? v : hi;
+    }
+    const unsigned range = hi - lo;
+    score += range < range_cap ? range : range_cap;
+  }
+  return score * 64 / cells;
+}
+// Lossless samples at the ends of their range, per plane.
+static TINY_WASM_SIZE void count_endpoints(int64_t (&count)[3], int w, int h) {
+  const auto add = [&](const auto &planes, int maximum) {
+    for (int p = 0; p < (E.aux ? 1 : 3); ++p) {
+      int n = 0;
+      for (int r = SBY; r < SBY + h; ++r) {
+        const auto *row = &planes[p][r][SBX];
+        for (int c = 0; c < w; ++c) n += (row[c] == 0) | (row[c] == maximum);
+      }
+      count[p] += n;
+    }
+  };
+#ifdef TINY_WIDE_LOSSLESS
+  if (g_sample_depth == 10) { add(wide_source, 1023); return; }
+#endif
+  add(E.src, 255);
+}
+static TINY_WASM_SIZE float superblock_visibility(void) {
+  const int samples = ((visible_width() + 3) / 4) * ((visible_height() + 3) / 4);
+  return window_opacity * (1.0f / (samples * 255 * 255));
+}
+
+#ifdef TINY_THREE_PRICE
+// Features and content of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
+// it; in a larger frame it measures them again. The results are the same.
+enum { MEASURED = 16 };
+static struct { int key; tuning::three_price::Features table; } feature_cache[MEASURED];
+static const tuning::three_price::Features &superblock_features(void) {
+  const int index = superblock_index();
+  auto &slot = feature_cache[index % MEASURED];
+  if (slot.key != index) {
+    slot.key = index;
+    slot.table.compute(&E.src[0][SBY][SBX], &E.src[1][SBY][SBX], &E.src[2][SBY][SBX], FW,
+                       visible_width(), visible_height(), sb_left > 0, sb_top > 0);
+  }
+  return slot.table;
+}
+
+// Calibration: the features of an aligned block of the last encoded 256x256 tile (n a power of two, 8 to 64).
+extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out) {
+  feature_cache[(y >> 6) * 4 + (x >> 6)].table.block(x & 63, y & 63, n, out);
+}
+
+// Local content looks at the 3x3 superblocks around each one. Raw measurements are kept for four rows: all of a frame up to
+// 256 pixels high from the first pass; in a higher one the second pass measures again, one row ahead.
+enum { CONTENT_ROWS = 4 };
+static tuning::RawContent raw_content[CONTENT_ROWS][MAX_FRAME_WIDTH / 64];
+static void measure_content(void) {
+  const uint8_t *const plane[3] = {&E.src[0][SBY][SBX], &E.src[1][SBY][SBX], &E.src[2][SBY][SBX]};
+  tuning::measure_superblock(plane, FW, visible_width(), visible_height(), raw_content[sb_top / 64 % CONTENT_ROWS][sb_left / 64]);
+}
+static SuperblockReader ahead_reader;
+// Content of the superblock about to be coded; call before loading it.
+static TINY_WASM_SIZE tuning::LocalContent superblock_content(void) {
+  const int left = sb_left, top = sb_top, column = left / 64, row = top / 64;
+  if (left == 0 && sb_rows() > CONTENT_ROWS) {
+    for (sb_top = top ? top + 64 : 0; sb_top <= top + 64 && sb_top < frame_h; sb_top += 64)
+      for (sb_left = 0; sb_left < frame_w; sb_left += 64) { load_source(ahead_reader); measure_content(); }
+    sb_left = left; sb_top = top;
+  }
+  const tuning::RawContent *near[9];
+  int count = 0;
+  for (int y = row - 1; y <= row + 1; ++y) for (int x = column - 1; x <= column + 1; ++x)
+    if (x >= 0 && y >= 0 && x < sb_columns() && y < sb_rows()) near[count++] = &raw_content[y % CONTENT_ROWS][x];
+  return tuning::local_content(raw_content[row % CONTENT_ROWS][column], near, count);
+}
+#endif
+
+static SuperblockReader frame_reader;
+
+// The first pass. Calls each(stats) for every superblock while it is loaded.
+template<class Each>
+static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want, const Each &each) {
+  s = {};
+  s.grey = true;
+  if (want.colours) colour_counter.reset();
+#ifdef TINY_THREE_PRICE
+  for (auto &slot : feature_cache) slot.key = -1;
+#endif
+  for (sb_top = 0; sb_top < frame_h; sb_top += 64) for (sb_left = 0; sb_left < frame_w; sb_left += 64) {
+    load_source(frame_reader);
+    const int w = visible_width(), h = visible_height();
+    const auto &src = E.src;
+    // Neighbours one step right and down exist inside the frame only.
+    const int across = sb_left + w < frame_w ? w : w - 1, down = sb_top + h < frame_h ? h : h - 1;
+    if (!E.aux) {
+      unsigned colour = 0;
+      int chroma = 0;
+      for (int r = SBY; r < SBY + h; ++r) {
+        const uint8_t *u = &src[1][r][SBX], *v = &src[2][r][SBX];
+        for (int c = 0; c < w; ++c) { colour |= (u[c] ^ 128) | (v[c] ^ 128); chroma += abs(u[c] - 128) + abs(v[c] - 128); }
+      }
+      s.grey &= !colour;
+      s.chroma += chroma;
+    }
+    if (want.blocks) for (int y = sb_top ? 0 : 4; y < h; y += 4) for (int x = sb_left ? 0 : 4; x < w; x += 4) {
+      int mx = 0;
+      for (int r = -1; r < 4; r++) for (int c = -1; c < 4; c++) {
+        const int v = src[0][SBY + y + r][SBX + x + c];
+        if (c < 3) { int d = abs(src[0][SBY + y + r][SBX + x + c + 1] - v); if (d > mx) mx = d; }
+        if (r < 3) { int d = abs(src[0][SBY + y + r + 1][SBX + x + c] - v); if (d > mx) mx = d; }
+      }
+      s.smooth_blocks += mx > 0 && mx < E.settings->fis;
+      ++s.blocks;
+    }
+    if (want.colours) {
+      colour_counter.add(w, h);
+      int soft = 0, flat = 0, hard = 0;
+      const auto count = [&](const uint8_t *a, const uint8_t *b, int n) {
+        unsigned char so[64], fl[64], ha[64];
+        for (int c = 0; c < n; ++c) {
+          const uint8_t d = a[c] > b[c] ? a[c] - b[c] : b[c] - a[c];
+          so[c] = uint8_t(d - 1) < 3; fl[c] = d == 0; ha[c] = d >= 48;
+        }
+        for (int c = 0; c < n; ++c) { soft += so[c]; flat += fl[c]; hard += ha[c]; }
+      };
+      for (int r = 0; r < h; ++r) count(&src[0][SBY + r][SBX], &src[0][SBY + r][SBX + 1], across);
+      for (int r = 0; r < down; ++r) count(&src[0][SBY + r][SBX], &src[0][SBY + r + 1][SBX], w);
+      s.soft += soft; s.flat += flat; s.hard += hard;
+    }
+    if (want.noise) for (int y = 1; y < down; y += 2) for (int x = 1; x < across; x += 2) {
+      const uint8_t *p = &src[0][SBY + y][SBX + x];
+      const int a = *p;
+      if (a == 0 || a == 255) continue;
+      for (int axis = 0; axis < 2; ++axis) {
+        const int b = p[axis ? -FW : -1], c = p[axis ? FW : 1];
+        if (b == 0 || b == 255 || c == 0 || c == 255) continue;
+        ++s.noise_triples;
+        s.noise_first += abs(a - b) + abs(a - c);
+        s.noise_second += abs(b + c - 2 * a);
+      }
+    }
+    if (want.edges) for (int y = SBY + 1; y < SBY + h; y += 4) for (int x = SBX + 1; x < SBX + w; x += 4) {
+      const int u = src[1][y][x], v = src[2][y][x], l = src[0][y][x];
+      s.strong_chroma += abs(src[1][y][x + 1] - u) + abs(src[2][y][x + 1] - v) > 24;
+      s.strong_chroma += abs(src[1][y + 1][x] - u) + abs(src[2][y + 1][x] - v) > 24;
+      const int dx = abs(l - src[0][y][x - 1]), dy = abs(l - src[0][y - 1][x]), edge = dx > dy ? dx : dy;
+      s.flat_samples += edge == 0;
+      s.small_edges += edge > 3 && edge < 20;
+      s.strong_edges += edge >= 28;
+      s.luma_edges += (dx >= 16) + (dy >= 16);
+    }
+    if (want.endpoints) count_endpoints(s.endpoints, w, h);
+    if (want.scores) {
+      const unsigned score = superblock_score(want.range_cap);
+      if (superblock_index() == 0 || score < s.score_low) s.score_low = score;
+      if (score > s.score_high) s.score_high = score;
+      s.score_sum += score;
+    }
+    if (want.visibility) s.visibility_mean += superblock_visibility();
+#ifdef TINY_THREE_PRICE
+    if (want.content) measure_content();
+#endif
+    each();
+  }
+  if (want.colours) s.colours = colour_counter.mean();
+  s.visibility_mean /= sb_columns() * sb_rows();
+}
 
 // ================================================================ partition decision
 
 static int part_ctx_dec(int x, int y, int lvl) {
   int x4 = x >> 2, y4 = y >> 2;
-  int ab = y > 0 && mi_lvl[y4 - 1][x4] < lvl, lf = x > 0 && mi_lvl[y4][x4 - 1] < lvl;
+  int ab = has_above(y) && mi_lvl[y4 - 1][x4] < lvl, lf = has_left(x) && mi_lvl[y4][x4 - 1] < lvl;
   return (lvl - 1) * 4 + lf * 2 + ab;
 }
 static void set_lvl(int x, int y, int n, int lvl) {
@@ -5599,29 +6064,34 @@ static int ncol(int x, int y, int n) {   // distinct RGB colours in a block (n <
 #endif
 // ramp skip (ultra): a 16 px block whose source is mostly a gentle ramp (quiet 3x3 range <= 14 and 1 <= |dx| + |dy| <= 8) with enough range would band as one
 // block, so its whole-block try is skipped and only its children are searched. g_rpk = ramp share per 256 px (0 = off), g_rpq = minimum range x 8 / quantiser step.
-static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell: ramp pixels, source luma min / max
-static void ramp_prep(void) {
-  static uint8_t mn[FH][FW], mx[FH][FW], rp[FH][FW];
-  for (int r = 0; r < FH; r++) {                   // separable 3x3 min / max: rows (edges clamped)
-    const uint8_t *s = E.src[0][r];
-    mn[r][0] = s[0] < s[1] ? s[0] : s[1]; mx[r][0] = s[0] > s[1] ? s[0] : s[1];
-    for (int c = 1; c < FW - 1; c++) { int a = s[c - 1], b = s[c], d = s[c + 1], lo = a < b ? a : b, hi = a > b ? a : b; mn[r][c] = (uint8_t)(lo < d ? lo : d); mx[r][c] = (uint8_t)(hi > d ? hi : d); }
-    mn[r][FW - 1] = s[FW - 2] < s[FW - 1] ? s[FW - 2] : s[FW - 1]; mx[r][FW - 1] = s[FW - 2] > s[FW - 1] ? s[FW - 2] : s[FW - 1];
+static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell of the superblock: ramp pixels, source luma min / max
+static TINY_WASM_SIZE void summarize_cells(uint8_t *ramp, uint8_t *least, uint8_t *most, const uint8_t *count, const uint8_t *low, const uint8_t *high) {
+  for (int j = 0; j < 8; j++) {
+    int sum = 0, lo = 255, hi = 0;
+    for (int c = 8 * j; c < 8 * j + 8; c++) { sum += count[c]; lo = low[c] < lo ? low[c] : lo; hi = high[c] > hi ? high[c] : hi; }
+    ramp[j] = (uint8_t)sum; least[j] = (uint8_t)lo; most[j] = (uint8_t)hi;
   }
-  for (int r = 0; r < FH; r++) {
-    const uint8_t *n0 = mn[r > 0 ? r - 1 : 0], *n1 = mn[r], *n2 = mn[r < FH - 1 ? r + 1 : FH - 1], *x0 = mx[r > 0 ? r - 1 : 0], *x1 = mx[r], *x2 = mx[r < FH - 1 ? r + 1 : FH - 1];
-    const uint8_t *s = E.src[0][r], *u = E.src[0][r > 0 ? r - 1 : 0], *d = E.src[0][r < FH - 1 ? r + 1 : FH - 1];
-    for (int c = 0; c < FW; c++) {
+}
+static void ramp_prep(void) {
+  // Rows and columns -1..64 of the superblock; outside the frame the window repeats the edge pixels.
+  static uint8_t mn[66][64], mx[66][64], rp[64];
+  for (int r = 0; r < 66; r++) {                   // separable 3x3 min / max: rows
+    const uint8_t *s = &E.src[0][SBY - 1 + r][SBX];
+    for (int c = 0; c < 64; c++) { int a = s[c - 1], b = s[c], d = s[c + 1], lo = a < b ? a : b, hi = a > b ? a : b; mn[r][c] = (uint8_t)(lo < d ? lo : d); mx[r][c] = (uint8_t)(hi > d ? hi : d); }
+  }
+  for (int r = 0; r < 64; r++) {
+    const uint8_t *n0 = mn[r], *n1 = mn[r + 1], *n2 = mn[r + 2], *x0 = mx[r], *x1 = mx[r + 1], *x2 = mx[r + 2];
+    const uint8_t *s = &E.src[0][SBY + r][SBX], *u = s - FW, *d = s + FW;
+    for (int c = 0; c < 64; c++) {
       int lo = n0[c] < n1[c] ? n0[c] : n1[c], hi = x0[c] > x1[c] ? x0[c] : x1[c]; lo = lo < n2[c] ? lo : n2[c]; hi = hi > x2[c] ? hi : x2[c];
-      int c0 = c > 0 ? c - 1 : 0, c1 = c < FW - 1 ? c + 1 : FW - 1, g = abs(s[c1] - s[c0]) + abs(d[c] - u[c]);
-      rp[r][c] = (uint8_t)((hi - lo <= 14) & (g >= 1) & (g <= 8));
+      int g = abs(s[c + 1] - s[c - 1]) + abs(d[c] - u[c]);
+      rp[c] = (uint8_t)((hi - lo <= 14) & (g >= 1) & (g <= 8));
     }
-    if (!(r & 7)) for (int j = 0; j < FW / 8; j++) { g_rc8[r >> 3][j] = 0; g_mn8[r >> 3][j] = 255; g_mx8[r >> 3][j] = 0; }
-    for (int j = 0; j < FW / 8; j++) {
-      int a = 0, lo = g_mn8[r >> 3][j], hi = g_mx8[r >> 3][j];
-      for (int c = 8 * j; c < 8 * j + 8; c++) { a += rp[r][c]; lo = s[c] < lo ? s[c] : lo; hi = s[c] > hi ? s[c] : hi; }
-      g_rc8[r >> 3][j] += (uint8_t)a; g_mn8[r >> 3][j] = (uint8_t)lo; g_mx8[r >> 3][j] = (uint8_t)hi;
-    }
+    // Down the columns of a row of cells first, then across each cell.
+    static uint8_t count[64], low[64], high[64];
+    if (!(r & 7)) { memset(count, 0, 64); memset(low, 255, 64); memset(high, 0, 64); }
+    for (int c = 0; c < 64; c++) { count[c] += rp[c]; low[c] = s[c] < low[c] ? s[c] : low[c]; high[c] = s[c] > high[c] ? s[c] : high[c]; }
+    if ((r & 7) == 7) summarize_cells(&g_rc8[(SBY + r) >> 3][SBX / 8], &g_mn8[(SBY + r) >> 3][SBX / 8], &g_mx8[(SBY + r) >> 3][SBX / 8], count, low, high);
   }
 }
 // Fine luma steps can favor four intra leaves over one palette.
@@ -5654,9 +6124,9 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
   int votes[13] = {0};
   float luma = 0;
   for (int i = 0; i < 4; ++i) {
-    const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h, at = (cy / h) * (FW / h) + cx / h;
-    leaf[i] = &E.bl[lvl - 1][at];
-    if (E.split[lvl - 1][at] || leaf[i]->pn[0]) return 1e30f;
+    const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h, at = bl_index(lvl - 1, cx, cy);
+    leaf[i] = &E.bl[at];
+    if (E.split[at] || leaf[i]->pn[0]) return 1e30f;
     luma += leaf[i]->luma_cost;
     if (!is_directional(leaf[i]->ymode)) ++votes[leaf[i]->ymode];
   }
@@ -5684,7 +6154,7 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
     memcpy(levels[p], qcoef(p, x, y), sizeof levels[p]);
   }
   copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
-  blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
+  blk_t *b = &E.bl[bl_index(lvl, x, y)];
   const blk_t own = *b;
   for (int i = 0; i < 4; ++i) {
     const int cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
@@ -5715,7 +6185,7 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
 }
 #endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
-  int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
+  int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
   bool floor_split_bought = false;
   const bool minimum_eight = E.budget_floor &&
@@ -5760,13 +6230,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1 && try_none) {
-    const blk_t &parent = E.bl[lvl][idx];
+    const blk_t &parent = E.bl[idx];
     // When luma already has four separate transforms, preserve a
     // joint chroma palette or CfL predictor over the 8x8 block.
     if (!E.block_work_limited && (parent.pn[0] || parent.pn[1])) {
       // Reserve the scheduled share for the unvisited 8x8 cells in the
       // superblock. Only already-available work can buy the four children.
-      const unsigned bx = (x & 63) / 8, by = (y & 63) / 8;
+      const unsigned bx = sb_x(x) / 8, by = sb_y(y) / 8;
       unsigned order = 0;
       for (unsigned bit = 0; bit < 3; ++bit)
         order |= (((bx >> bit) & 1) | (((by >> bit) & 1) << 1)) << (2 * bit);
@@ -5792,18 +6262,18 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
           }
     }
     if (!neutral_chroma && !floor_split_bought) {
-      E.split[lvl][idx] = 0;
+      E.split[idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
     }
   }
 #endif
-  if (lvl == 0 || (lvl <= (E.lossless ? 0 : E.settings->ml) && !bad_alpha_parent)) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+  if (lvl == 0 || (lvl <= (E.lossless ? 0 : E.settings->ml) && !bad_alpha_parent)) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
 #ifdef TINY_CPP_FEEDBACK
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
     // After using the allocation, keep the 8x8 parent while preserving
     // its independently selected split transform.
-    E.split[lvl][idx] = 0;
+    E.split[idx] = 0;
     set_lvl(x, y, n, lvl);
     return jn;
   }
@@ -5811,17 +6281,17 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   if (E.lossless && lvl == 1 && jn < 1e29f) {
     const int stop_for_tile = E.settings->llsf && !g_llsm;
     const int check_local_ramp = stop_for_tile && g_sample_depth > 8 && !E.aux &&
-        jn >= 120 && !E.bl[lvl][idx].skip && lossless_ramp_split(x, y);
+        jn >= 120 && !E.bl[idx].skip && lossless_ramp_split(x, y);
     bool try_palette_split = false;
 #ifdef TINY_WIDE_LOSSLESS
-    const blk_t *parent = &E.bl[lvl][idx];
+    const blk_t *parent = &E.bl[idx];
     // A costly 8x8 palette can lose to four intra blocks, including 4x4 CfL.
     // Tiles with a small source palette rarely repay the extra search.
     try_palette_split = explicit_lossless_search && !E.aux && !E.mono && !g_lowcol &&
         jn >= 120 && !parent->skip && (parent->pn[0] || parent->pn[1]);
 #endif
     if (!try_palette_split && (jn < E.settings->lls || (stop_for_tile && !check_local_ramp))) {
-      E.split[lvl][idx] = 0;
+      E.split[idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
     }
@@ -5831,10 +6301,10 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[lvl][idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
   const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
-      (E.bl[lvl][idx].pn[0] || E.bl[lvl][idx].pn[1]) &&
+      (E.bl[idx].pn[0] || E.bl[idx].pn[1]) &&
       dith(E.split_probe_share, x, y, lvl);
   auto child_search = ChildTransformSearch::Normal;
   const auto can_stop = [&](long sse, float cutoff_distance = 0, float unsplit_bpp = 0) {
@@ -5898,7 +6368,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
         && can_stop(se, cutoff - sc, f[1])
 #endif
-    ) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    ) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
@@ -5911,7 +6381,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
         && can_stop(se)
 #endif
-    ) { E.split[lvl][idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    ) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
@@ -5928,7 +6398,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     int32_t f[tp::feature_count];
-    tp_features.block(x, y, n, f);
+    tp_features->block(sb_x(x), sb_y(y), n, f);
     const int es = tp::split_log2(tp::split_saving_model, f, lvl, int(E.quality), cost_q16);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, int(E.quality), cost_q16);
     tp::SplitLoop::kind(f, tp_kind);
@@ -5944,10 +6414,10 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // Relative to the block's own cost, so it holds for a 300-byte tile as for a 30 KB one (an absolute
     // byte floor dropped every split of the smallest tiles), and drawn per block (independent of the price
     // dither) so the expected work stays continuous in the saving.
-    const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(x), uint32_t(y), uint32_t(lvl) + 16},
+    const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
                                                                 tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
     if (priced_saving < priced_work || share < int64_t(floor_draw)) {
-      E.split[lvl][idx] = 0;
+      E.split[idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
     }
@@ -5965,7 +6435,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       if (E.split_work_price > tuning::fast_color_trial_price && jn >= cheap_trial_share * full_trial_price) {
         child_search = ChildTransformSearch::CheapPartition;
       } else {
-        E.split[lvl][idx] = 0;
+        E.split[idx] = 0;
         set_lvl(x, y, n, lvl);
         return jn;
       }
@@ -5982,7 +6452,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #else
   const int planes = E.mono ? 1 : 3;
 #endif
-  const blk_t *parent = &E.bl[lvl][idx];
+  const blk_t *parent = &E.bl[idx];
   // Wide lossless prediction uses the exact source as its reconstruction.
   const int save_recon = g_sample_depth == 8;
   if (try_none) {
@@ -6047,7 +6517,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TP_SPLIT_LOG
   if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0) {   // calibration: features, cost, outcome
     int32_t f[tuning::three_price::feature_count];
-    tp_features.block(x, y, n, f);
+    tp_features->block(sb_x(x), sb_y(y), n, f);
     fprintf(stderr, "TPS %d %d %d %d %.3f %.3f %lld %lld", int(E.quality), lvl, x, y, jn / (8 * E.lambda), js >= 1e29f ? -1.0f : js / (8 * E.lambda),
             (long long)tp_own_work, (long long)((tp_work - tp_split_start) >> 12));
     for (unsigned i = 0; i < tuning::three_price::feature_count; ++i) fprintf(stderr, " %d", f[i]);
@@ -6081,8 +6551,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const float none_cost = E.lambda * k.cost / 256.0f;
     const float jm = eval_merged(x, y, lvl, js, none_cost) + none_cost;
     if (jm < js) {
-      E.split[lvl][idx] = 0;
-      const blk_t &b = E.bl[lvl][idx];
+      E.split[idx] = 0;
+      const blk_t &b = E.bl[idx];
       set_mi(x, y, n, b.skip, b.ymode, h);
       set_lvl(x, y, n, lvl);
       return jm;
@@ -6090,7 +6560,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
   if (try_none && !bad_alpha_parent && jn <= js) {
-    E.split[lvl][idx] = 0;
+    E.split[idx] = 0;
     for (int p = 0; p < planes; p++) {
       if (save_recon)
         for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
@@ -6102,13 +6572,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     set_lvl(x, y, n, lvl);
     return jn;
   }
-  E.split[lvl][idx] = 1;
+  E.split[idx] = 1;
   return js;
 }
 
 
 static uint32_t search_draw(int x, int y, int lvl) {
-  const tuning::BlockKey key{uint32_t(x), uint32_t(y), uint32_t(lvl)};
+  const tuning::BlockKey key{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl)};
   return tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
 }
 
@@ -6125,7 +6595,44 @@ static unsigned block_work_score(int x, int y, int size) {
 static double measured_work(tuning::WorkMix mix);
 #endif
 
+// Blocks at the right and bottom edge: one that crosses the coded frame is always split, and quarters beyond it do not exist.
+static inline bool outside_frame(int x, int y) { return frame_x(x) >= coded_w() || frame_y(y) >= coded_h(); }
+static inline bool crosses_frame(int x, int y, int lvl) {
+  const int n = 4 << lvl;
+  return frame_x(x) + n > coded_w() || frame_y(y) + n > coded_h();
+}
+// The split of a crossing block. Where the lower or the right half lies outside, AV1 codes one bit with the summed
+// probability of the partitions that divide the block that way, without adaptation; where both do, nothing.
+static TINY_WASM_SIZE void edge_split(sink_t *k, cdf_t *partition, int x, int y, int lvl) {
+  const int h = 2 << lvl;
+  const bool rows = !outside_frame(x, y + h), columns = !outside_frame(x + h, y);
+  if (rows && columns) { S(k, partition, 3, 10); return; }
+  if (!rows && !columns) return;
+  static const uint8_t vertical[6] = {2, 3, 4, 6, 7, 9}, horizontal[6] = {1, 3, 4, 5, 6, 8};
+  cdf_t split[2] = {0, 0};   // inverse CDF of (no split, split)
+  for (const int v : columns ? vertical : horizontal) split[0] += partition[v - 1] - partition[v];
+  if (k->rc) rc_sym(k->rc, 1, split, 2); else k->cost += sym_cost(split, 1);
+}
+static TINY_WASM_SIZE TINY_WASM_NOINLINE float decide_crossing(int x, int y, int lvl) {
+  sink_t k = {0, 0};
+  edge_split(&k, E.mc.partition[part_ctx_dec(x, y, lvl)], x, y, lvl);
+  float cost = E.lambda * k.cost / 256.0f;
+#ifdef TINY_THREE_PRICE
+  // Its quarters have no parent block to follow.
+  tp_blocks.rate_scale[lvl - 1] = lvl < 4 ? tp_blocks.rate_scale[lvl] : 65536;
+  tp_blocks.parent_choice[lvl] = ~0u;
+#endif
+  const int h = 2 << lvl;
+  for (int i = 0; i < 4; i++) {
+    const int bx = x + (i & 1) * h, by = y + (i >> 1) * h;
+    if (!outside_frame(bx, by)) cost += decide(bx, by, lvl - 1);
+  }
+  E.split[bl_index(lvl, x, y)] = 1;
+  return cost;
+}
+
 static float decide(int x, int y, int lvl) {
+  if (crosses_frame(x, y, lvl)) return decide_crossing(x, y, lvl);
 #ifdef TINY_CPP_FEEDBACK
   if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
       dith(E.alpha_cutback, x, y, lvl)) {
@@ -6145,7 +6652,7 @@ static float decide(int x, int y, int lvl) {
     namespace tp = tuning::three_price;
     const tp::Model &m = *tp_blocks.model;
     int32_t f[tp::feature_count];
-    tp_features.block(x, y, 4 << lvl, f);
+    tp_features->block(sb_x(x), sb_y(y), 4 << lvl, f);
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     int64_t r_ref = tp::dot(m.r0, f), w_ref = tp::dot(m.w0, f);
     if (r_ref < 0) r_ref = 0;
@@ -6192,12 +6699,12 @@ static float decide(int x, int y, int lvl) {
       }
     }
     {   // the prediction the savings loop checks once this block's leaves are coded
-      const int n = 4 << lvl, at_idx = (y / n) * (256 / n) + (x / n);
-      tp_blocks.chosen[lvl][at_idx] = uint8_t(best);
+      const int at_idx = bl_index(lvl, x, y);
+      tp_blocks.chosen[at_idx] = uint8_t(best);
       tp_blocks.parent_choice[lvl] = best;
-      tp_blocks.marginal[lvl][at_idx] = alt_lo && !alt_hi;
-      tp_blocks.r_ref[lvl][at_idx] = int32_t(r_ref >> 16);
-      tp_blocks.r_delta[lvl][at_idx] = int32_t(best_r >> 16);
+      tp_blocks.marginal[at_idx] = alt_lo && !alt_hi;
+      tp_blocks.r_ref[at_idx] = int32_t(r_ref >> 16);
+      tp_blocks.r_delta[at_idx] = int32_t(best_r >> 16);
     }
     const tp::Config chosen = tp::config(tp::calibration.option[best]);
     const double extras = chosen.extras;
@@ -6222,7 +6729,7 @@ static float decide(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
     const bool previous_limit = E.block_work_limited;
     if (E.budget_floor && E.reserve_candidates) {
-      const int end_cell = morton((x & 63) >> 2, (y & 63) >> 2) + (1 << (2 * lvl));
+      const int end_cell = morton(sb_x(x) >> 2, sb_y(y) >> 2) + (1 << (2 * lvl));
       const double unvisited = (256 - end_cell) / 256.0;
       E.candidate_work_deadline = E.block_work_deadline - 0.38 * E.superblock_work_allowance * unvisited;
       E.block_work_limited = measured_work(tuning::tile_work_mix) >= E.block_work_deadline;
@@ -6312,42 +6819,11 @@ static void ts_block(const blk_t *b, int lvl) {
 #endif
 
 // ================================================================ write pass
-static uint8_t w_skip[MI][MI], w_ymode[MI][MI], w_tx[MI][MI];
-static uint8_t w_aec[3][MI], w_lec[3][MI];       // above / left entropy contexts per 4-px cell
+static uint8_t w_skip[MIH][MI], w_ymode[MIH][MI], w_tx[MIH][MI];
+static uint8_t w_aec[3][MI], w_lec[3][MIH];      // above / left entropy contexts per 4-px cell
 
 #ifdef TINY_WIDE_LOSSLESS
 static bool writing_endpoint_trial;
-
-template<typename Sample>
-static bool enough_lossless_endpoints(const Sample (*source)[FH][FW], int planes, int max_sample) {
-  // Sparse endpoints rarely repay a second entropy pass. Count only coded planes.
-  constexpr unsigned minimum_endpoints = 256;
-  unsigned endpoints = 0;
-  for (int p = 0; p < planes; ++p) for (int r = 0; r < FH; ++r) {
-    const Sample *row = source[p][r];
-#ifdef __wasm_simd128__
-    if constexpr (sizeof(Sample) == 1) {
-      const v128_t zero = wasm_i8x16_splat(0), maximum = wasm_i8x16_splat(max_sample);
-      for (int x = 0; x < FW; x += 16) {
-        const v128_t values = wasm_v128_load(row + x);
-        const v128_t match = wasm_v128_or(wasm_i8x16_eq(values, zero), wasm_i8x16_eq(values, maximum));
-        endpoints += __builtin_popcount(wasm_i8x16_bitmask(match));
-      }
-    } else {
-      const v128_t zero = wasm_i16x8_splat(0), maximum = wasm_i16x8_splat(max_sample);
-      for (int x = 0; x < FW; x += 8) {
-        const v128_t values = wasm_v128_load(row + x);
-        const v128_t match = wasm_v128_or(wasm_i16x8_eq(values, zero), wasm_i16x8_eq(values, maximum));
-        endpoints += __builtin_popcount(wasm_i16x8_bitmask(match));
-      }
-    }
-#else
-    for (int x = 0; x < FW; ++x) endpoints += row[x] == 0 || row[x] == max_sample;
-#endif
-    if (endpoints >= minimum_endpoints) return true;
-  }
-  return false;
-}
 
 static void inverse_wht_lift(int a, int c, int d, int b, int *out, int stride) {
   a += c;
@@ -6487,12 +6963,12 @@ static const cdf_t lossless_segment_defaults[3][9] = {
   {5241, 4281, 4045, 3878, 371, 121, 89, 0, 0},
 };
 static cdf_t lossless_segment_cdf[3][9];
-static uint8_t lossless_segments[MI][MI];
-static uint32_t identity_baseline_bits[MI][MI];
+static uint8_t lossless_segments[MIH][MI];
+static uint32_t identity_baseline_bits[MIH][MI];
 static bool record_identity_baseline;
 
-static int lossless_rate_position(const rc_t *rc) {
-  return int(rc->n * 2048) + rc->cnt * 256 - int(256 * flog2((float)rc->rng));
+static uint32_t lossless_rate_position(const rc_t *rc) {
+  return uint32_t(rc->n) * 2048 + rc->cnt * 256 - int(256 * flog2((float)rc->rng));
 }
 
 static int lossless_identity_direction(const blk_t *block) {
@@ -6552,18 +7028,18 @@ static int lossless_identity_candidate(int x, int y, int n, const blk_t *block,
 #endif
 
 static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
-  int n = 4 << lvl, lg = lvl + 2, idx = (y / n) * (FW / n) + (x / n), x4 = x >> 2, y4 = y >> 2, u = n >> 2;
-  blk_t *b = &E.bl[lvl][idx];
+  int n = 4 << lvl, lg = lvl + 2, idx = bl_index(lvl, x, y), x4 = x >> 2, y4 = y >> 2, u = n >> 2;
+  blk_t *b = &E.bl[idx];
   sink_t k = {rc, 0};
-  int sc = (y > 0 ? w_skip[y4 - 1][x4] : 0) + (x > 0 ? w_skip[y4][x4 - 1] : 0);
+  int sc = (has_above(y) ? w_skip[y4 - 1][x4] : 0) + (has_left(x) ? w_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], b->skip, 2);
 #ifdef TINY_WIDE_LOSSLESS
   int16_t identity_levels[16 * 16];
   int identity_eob = 0, identity_sign = 0;
   if (writing_identity_trial) {
-    const int above = y4 ? lossless_segments[y4 - 1][x4] : -1;
-    const int left = x4 ? lossless_segments[y4][x4 - 1] : -1;
-    const int corner = x4 && y4 ? lossless_segments[y4 - 1][x4 - 1] : -1;
+    const int above = has_above(y) ? lossless_segments[y4 - 1][x4] : -1;
+    const int left = has_left(x) ? lossless_segments[y4][x4 - 1] : -1;
+    const int corner = has_left(x) && has_above(y) ? lossless_segments[y4 - 1][x4 - 1] : -1;
     const int context = corner < 0 ? 0 : left == above && left == corner ? 2 : 1;
     const int predicted = above < 0 ? (left < 0 ? 0 : left) : (left < 0 || corner == above) ? above : left;
     cdf_t *segment = lossless_segment_cdf[context];
@@ -6583,7 +7059,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
       if (a) BIT(&k, d < 0);
     }
   }
-  int am = y > 0 ? w_ymode[y4 - 1][x4] : DC_PRED, lm = x > 0 ? w_ymode[y4][x4 - 1] : DC_PRED;
+  int am = has_above(y) ? w_ymode[y4 - 1][x4] : DC_PRED, lm = has_left(x) ? w_ymode[y4][x4 - 1] : DC_PRED;
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
   int cfl_ok = E.lossless ? n == 4 : n <= 32;   // lossless 4:4:4: CfL only where the chroma residual is 4x4
@@ -6596,7 +7072,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
 #ifdef TINY_WIDE_LOSSLESS
   const bool record_rate = record_identity_baseline && !b->skip && n <= 16 && (n == 4 || b->pn[0]);
-  const int start_rate = record_rate ? lossless_rate_position(rc) : 0;
+  const uint32_t start_rate = record_rate ? lossless_rate_position(rc) : 0;
   if (identity_eob) {
     E.lossless = false;
     const int state = code_txb(&k, 0, lg, identity_levels, identity_eob, TX_IDTX,
@@ -6667,30 +7143,35 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
 }
 
 static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
-  int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
+  int n = 4 << lvl, idx = bl_index(lvl, x, y);
   if (lvl == 0) { write_block(rc, x, y, 0); return; }
+  const bool crossing = crosses_frame(x, y, lvl);
 #ifdef TINY_THREE_PRICE
   // Savings loop: a coded leaf (an 8x8 block's 4x4 split counts as the 8x8) reports its bits against
   // the prediction of the option it ran.
-  if (tp_blocks.writing && (lvl == 1 || !E.split[lvl][idx])) {
+  if (tp_blocks.writing && !crossing && (lvl == 1 || !E.split[idx])) {
     const auto tell = [](const rc_t *r) { return int64_t(r->n) * 8 + r->cnt; };
     const int64_t start = tell(rc);
     tp_blocks.writing = false;
     write_tree(rc, x, y, lvl);
     tp_blocks.writing = true;
-    tp_ctl_tally(lvl, idx, tell(rc) - start);
+    tp_ctl_tally(idx, tell(rc) - start);
     return;
   }
 #endif
   int x4 = x >> 2, y4 = y >> 2;
-  int ab = y > 0 && w_lvl[y4 - 1][x4] < lvl, lf = x > 0 && w_lvl[y4][x4 - 1] < lvl;
+  int ab = has_above(y) && w_lvl[y4 - 1][x4] < lvl, lf = has_left(x) && w_lvl[y4][x4 - 1] < lvl;
   int pc = (lvl - 1) * 4 + lf * 2 + ab;
-  int sp = E.split[lvl][idx];
+  int sp = crossing || E.split[idx];
   sink_t k = {rc, 0};
-  S(&k, E.mc.partition[pc], sp ? 3 : 0, lvl == 1 ? 4 : 10);
+  if (crossing) edge_split(&k, E.mc.partition[pc], x, y, lvl);
+  else S(&k, E.mc.partition[pc], sp ? 3 : 0, lvl == 1 ? 4 : 10);
   if (!sp) { write_block(rc, x, y, lvl); return; }
   int h = n >> 1;
-  for (int i = 0; i < 4; i++) write_tree(rc, x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+  for (int i = 0; i < 4; i++) {
+    const int bx = x + (i & 1) * h, by = y + (i >> 1) * h;
+    if (!crossing || !outside_frame(bx, by)) write_tree(rc, bx, by, lvl - 1);
+  }
 }
 
 static TINY_WASM_NARROW_SIZE void reset_tree_writer(int bucket) {
@@ -6709,41 +7190,188 @@ static TINY_WASM_NARROW_SIZE void reset_tree_writer(int bucket) {
   memcpy(E.fim_cdf, mode_defaults, sizeof E.fim_cdf);
 }
 
-#ifdef TINY_WIDE_LOSSLESS
-static void try_lossless_frame(bytes_t *frame, size_t sequence_size, const bytes_t *header,
-                               const rc_t *original, bool use_identity) {
-  // The original frame is already packed. Reuse its range-coder buffer
-  // and keep a replay only if the complete frame is smaller.
-  rc_t trial;
-  rc_init(&trial);
-  trial.pre = original->pre;
-  trial.cap = original->n;
-  trial.bounded = true;
-  reset_tree_writer(0);
-  writing_identity_trial = use_identity;
-  writing_endpoint_trial = !use_identity;
-  if (use_identity) {
-    memset(lossless_segments, 0, sizeof lossless_segments);
-    memcpy(lossless_segment_cdf, lossless_segment_defaults, sizeof lossless_segment_cdf);
-    rdoq_tables_ready = 0;
-  }
-  for (int y = 0; y < FH && trial.n < trial.cap; y += 64) {
-    memset(w_lec, 0, sizeof w_lec);
-    for (int x = 0; x < FW && trial.n < trial.cap; x += 64) write_tree(&trial, x, y, 4);
-  }
-  writing_identity_trial = writing_endpoint_trial = false;
-  rc_finish(&trial);
-  if (trial.n >= original->n) return;
+// ================================================================ rolling window
+// What the row of superblocks above leaves behind, per frame column: the reconstruction's bottom row, and per 4x4 cell
+// the block state the next row reads as context. The left neighbours stay in the window.
+static uint8_t line_rec[3][MAX_FRAME_WIDTH + 128];
+enum { MAX_CELLS = MAX_FRAME_WIDTH / 4 };
+struct WriterLine { uint8_t skip[MAX_CELLS], ymode[MAX_CELLS], tx[MAX_CELLS], lvl[MAX_CELLS], aec[3][MAX_CELLS], palette[MAX_CELLS], segment[MAX_CELLS]; };
+static WriterLine main_line;
+static WriterLine *writer_line = &main_line;
 
-  const size_t payload = header->n + trial.n;
-  size_t obu_size = payload + 2;  // one byte OBU type and at least one byte of length
-  for (size_t length = payload >> 7; length != 0; length >>= 7) ++obu_size;
-  if (sequence_size + obu_size >= frame->n) return;
-  frame->n = sequence_size;
-  obu_header(frame, 6, payload);
-  memcpy(frame->buf + frame->n, header->buf, header->n);
-  rc_copy(&trial, frame->buf + frame->n + header->n);
-  frame->n += payload;
+template<typename T>
+static void shift_columns(T (*plane)[FW]) {   // the last superblock's right column and top corner become the left neighbours
+  for (int r = SBY - 1; r < SBY + 64; ++r) plane[r][SBX - 1] = plane[r][SBX + 63];
+}
+static TINY_WASM_SIZE void enter_cells(uint8_t (*cells)[MI], const uint8_t *line) {
+  for (int r = SBY / 4 - 1; r < SBY / 4 + SB4; ++r) cells[r][SBX / 4 - 1] = cells[r][SBX / 4 + SB4 - 1];
+  memcpy(&cells[SBY / 4 - 1][SBX / 4], line + sb_left / 4, SB4);
+}
+static TINY_WASM_SIZE void leave_cells(const uint8_t (*cells)[MI], uint8_t *line) {
+  memcpy(line + sb_left / 4, &cells[SBY / 4 + SB4 - 1][SBX / 4], SB4);
+}
+// Contexts of the entropy coder at the superblock (sb_left, sb_top), for the frame or for a trial stream.
+static TINY_WASM_SIZE void enter_writer(void) {
+  WriterLine &line = *writer_line;
+  enter_cells(w_skip, line.skip); enter_cells(w_ymode, line.ymode); enter_cells(w_tx, line.tx); enter_cells(w_lvl, line.lvl);
+#ifdef TINY_WIDE_LOSSLESS
+  if (writing_identity_trial) enter_cells(lossless_segments, line.segment);
+#endif
+  for (int p = 0; p < 3; ++p) memcpy(w_aec[p] + SBX / 4, line.aec[p] + sb_left / 4, SB4);
+  memcpy(above_palette + SBX / 4, line.palette + sb_left / 4, SB4);
+  if (sb_left == 0) memset(w_lec, 0, sizeof w_lec);
+}
+static TINY_WASM_SIZE void leave_writer(void) {
+  WriterLine &line = *writer_line;
+  leave_cells(w_skip, line.skip); leave_cells(w_ymode, line.ymode); leave_cells(w_tx, line.tx); leave_cells(w_lvl, line.lvl);
+#ifdef TINY_WIDE_LOSSLESS
+  if (writing_identity_trial) leave_cells(lossless_segments, line.segment);
+#endif
+  for (int p = 0; p < 3; ++p) memcpy(line.aec[p] + sb_left / 4, w_aec[p] + SBX / 4, SB4);
+  for (int c = SBX / 4; c < SBX / 4 + SB4; ++c)
+    line.palette[c - SBX / 4 + sb_left / 4] = blk_at(w_lvl, c, SBY / 4 + SB4 - 1)->pn[0] > 0;
+  // Read all records first: blk_at takes the left ones from left_blocks.
+  for (int r = SBY / 4; r < SBY / 4 + SB4; ++r) left_blocks[r] = *blk_at(w_lvl, SBX / 4 + SB4 - 1, r);
+}
+static TINY_WASM_SIZE void enter_superblock(int x, int y) {
+  sb_left = x;
+  sb_top = y;
+  ptag_uv = -1;   // the prepared palette block belongs to the last superblock's coordinates
+  for (int p = 0; p < (E.mono ? 1 : 3); ++p) {
+    shift_columns(E.rec[p]);
+    memcpy(&E.rec[p][SBY - 1][SBX], line_rec[p] + x, 128);
+  }
+  enter_cells(E.mi_skip, main_line.skip); enter_cells(E.mi_ymode, main_line.ymode); enter_cells(E.mi_tx, main_line.tx);
+  enter_cells(mi_lvl, main_line.lvl);
+  enter_writer();
+  load_source(frame_reader);
+}
+static TINY_WASM_SIZE void leave_superblock(void) {
+  for (int p = 0; p < (E.mono ? 1 : 3); ++p) memcpy(line_rec[p] + sb_left, &E.rec[p][SBY + 63][SBX], 64);
+  leave_writer();
+#ifdef TINY_KEEP_RECON
+  if (g_sample_depth == 8) for (int p = 0; p < (E.mono ? 1 : 3); ++p) for (int r = 0; r < visible_height(); ++r)
+    memcpy(kept_recon[E.aux] + ((size_t)p * frame_h + sb_top + r) * frame_w + sb_left, &E.rec[p][SBY + r][SBX], visible_width());
+#endif
+}
+
+#ifdef TINY_WIDE_LOSSLESS
+// Alternative codings of a lossless frame: the same decisions written again, with residuals moved outward at the sample
+// range's ends or with identity transforms. The decisions of the last superblocks are kept until the group is full, then
+// every trial writes the group with its own coder, contexts and line state, so memory does not depend on the frame.
+struct ReplayBlock {
+  int x, y;
+  int16_t qc[3][64 * 64];
+  uint8_t pm[2][64 * 64];
+  blk_t bl[BL_COUNT];
+  uint8_t split[BL_COUNT];
+  uint32_t baseline[SB4][SB4];
+};
+enum { REPLAY_GROUP = 16 };
+static ReplayBlock replay_group[REPLAY_GROUP];
+static unsigned replay_count;
+struct LosslessTrial {
+  bool active, identity;
+  rc_t rc;
+  WriterLine line;
+  ModeCtx mc; CoefCtx cc;
+  cdf_t fi_cdf[4][3], fim_cdf[6], segment_cdf[3][9];
+  uint8_t skip[MIH][MI], ymode[MIH][MI], tx[MIH][MI], lvl[MIH][MI], segments[MIH][MI], lec[3][MIH];
+  blk_t left[MIH];
+  rdoq_costs tables[4][2];
+  unsigned tables_ready;
+};
+static LosslessTrial lossless_trials[2];
+
+static TINY_WASM_SIZE void swap_writer(LosslessTrial &t) {
+  swap_state(E.mc, t.mc); swap_state(E.cc, t.cc); swap_state(E.fi_cdf, t.fi_cdf); swap_state(E.fim_cdf, t.fim_cdf);
+  swap_state(w_skip, t.skip); swap_state(w_ymode, t.ymode); swap_state(w_tx, t.tx); swap_state(w_lvl, t.lvl);
+  swap_state(w_lec, t.lec); swap_state(left_blocks, t.left);
+  if (t.identity) {
+    swap_state(lossless_segments, t.segments); swap_state(lossless_segment_cdf, t.segment_cdf);
+    // The identity trial prices its candidates with tables of its own coder; the endpoint trial uses the frame's.
+    swap_state(rdoq_tables, t.tables); swap_state(rdoq_tables_ready, t.tables_ready);
+  }
+}
+// Expects the frame's writer state freshly reset.
+static TINY_WASM_SIZE void start_lossless_trial(LosslessTrial &t, bool identity) {
+  const auto keep = [](auto &to, const auto &from) { memcpy(&to, &from, sizeof to); };
+  memset(&t.line, 0, sizeof t.line);
+  t.active = true;
+  t.identity = identity;
+  rc_init(&t.rc);
+  keep(t.mc, E.mc); keep(t.cc, E.cc); keep(t.fi_cdf, E.fi_cdf); keep(t.fim_cdf, E.fim_cdf);
+  keep(t.skip, w_skip); keep(t.ymode, w_ymode); keep(t.tx, w_tx); keep(t.lvl, w_lvl); keep(t.lec, w_lec);
+  memset(t.segments, 0, sizeof t.segments);
+  keep(t.segment_cdf, lossless_segment_defaults);
+  t.tables_ready = 0;
+}
+static TINY_WASM_SIZE void record_replay(void) {
+  ReplayBlock &r = replay_group[replay_count++];
+  r.x = sb_left; r.y = sb_top;
+  memcpy(r.qc, E.qc, sizeof r.qc);
+  for (int p = 0; p < 2; ++p) copy_palette_map(r.pm[p], 64, &E.pm[p][SBY][SBX], FW, 64);
+  memcpy(r.bl, E.bl, sizeof r.bl);
+  memcpy(r.split, E.split, sizeof r.split);
+  for (int i = 0; i < SB4; ++i) memcpy(r.baseline[i], &identity_baseline_bits[SBY / 4 + i][SBX / 4], sizeof r.baseline[i]);
+}
+// Writes the kept superblocks into every trial. A trial that reaches `limit` bytes cannot win any more.
+static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
+  const bool recording = record_identity_baseline;
+  record_identity_baseline = false;
+  const int left = sb_left, top = sb_top;
+#ifndef TINY_STATS
+  const auto samples = sample_work, coding = coding_work;   // the search's work limits do not see the trials
+#ifdef TINY_THREE_PRICE
+  const auto units = tp_work;
+#endif
+#endif
+  for (LosslessTrial &t : lossless_trials) {
+    if (!t.active) continue;
+    writing_identity_trial = t.identity;
+    writing_endpoint_trial = !t.identity;
+    swap_writer(t);
+    writer_line = &t.line;
+    for (unsigned i = 0; i < replay_count && t.rc.n < limit; ++i) {
+      const ReplayBlock &r = replay_group[i];
+      sb_left = r.x; sb_top = r.y;
+      memcpy(E.qc, r.qc, sizeof r.qc);
+      for (int p = 0; p < 2; ++p) copy_palette_map(&E.pm[p][SBY][SBX], FW, r.pm[p], 64, 64);
+      memcpy(E.bl, r.bl, sizeof r.bl);
+      memcpy(E.split, r.split, sizeof r.split);
+      for (int k = 0; k < SB4; ++k) memcpy(&identity_baseline_bits[SBY / 4 + k][SBX / 4], r.baseline[k], sizeof r.baseline[k]);
+      load_source(frame_reader);
+      enter_writer();
+      write_tree(&t.rc, SBX, SBY, 4);
+      leave_writer();
+    }
+    if (t.rc.n >= limit) { t.active = false; tiny_output_drop(t.rc); }
+    swap_writer(t);
+  }
+  writer_line = &main_line;
+  writing_identity_trial = writing_endpoint_trial = false;
+  record_identity_baseline = recording;
+  replay_count = 0;
+  sb_left = left; sb_top = top;
+#ifndef TINY_STATS
+  sample_work = samples; coding_work = coding;
+#ifdef TINY_THREE_PRICE
+  tp_work = units;
+#endif
+#endif
+}
+// Only the smallest coding goes on when the space left could run out before the next group is written: another
+// coding of 16 superblocks takes at most 25 chunks. The frame's own coder keeps counting, its contexts steer the search.
+static void thin_lossless_trials(rc_t &rc) {
+  ByteStream *all[3] = {&rc, &lossless_trials[0].rc, &lossless_trials[1].rc}, *best = nullptr;
+  bool alive[3] = {!rc.lost, lossless_trials[0].active, lossless_trials[1].active};
+  unsigned count = 0;
+  for (int i = 0; i < 3; ++i) if (alive[i]) { ++count; if (!best || all[i]->n < best->n) best = all[i]; }
+  if (count < 2 || tiny_output.count - tiny_output.used >= 25 * count) return;
+  for (int i = 0; i < 3; ++i) if (alive[i] && all[i] != best) {
+    tiny_output_drop(*all[i]);
+    if (i) lossless_trials[i - 1].active = false;
+  }
 }
 #endif
 
@@ -6771,21 +7399,18 @@ static double measured_work(tuning::WorkMix mix) {
 
 // ================================================================ frame driver
 
-// Encodes E.src[0..2] (4:4:4, 256x256) into an OBU stream. Returns size.
-static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, uint8_t **out,
+// Defensive invariant check: never emit an invalid alpha frame (fully transparent and opaque samples are exact).
+static bool alpha_exact;
+
+// Encodes frame_input (4:4:4) into an OBU stream. Returns size.
+static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, tiny_frame *out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
-                         const uint8_t *rgba_alpha, int skip_luma_palette_residuals) {
+                         bool check_palette_edges) {
   E.settings = &base_settings;
   tiny_settings frame_settings;
-  if (skip_luma_palette_residuals) {
-    frame_settings = *E.settings;
-    frame_settings.llr = 0;
-    E.settings = &frame_settings;
-  }
   E.speed_choices = NULL;
 #ifdef TINY_THREE_PRICE
-  E.source_rgba = nullptr;
   target.weight = 0;
 #endif
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
@@ -6829,39 +7454,66 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #else
   (void)alpha_work;
   (void)frame_work;
-  (void)rgba_alpha;
 #endif
   WK(frames, 1);
+  alpha_exact = true;
   // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
   E.aux = alpha; E.lossless = quality >= 100; E.quality = quality;   // colour: lossless needs the identity matrix (tiny_encode_rgba)
-  E.grey = 1;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
-  if (!alpha) for (int p = 1; p < 3 && E.grey; p++) for (int r = 0; r < FH && E.grey; r++) for (int c = 0; c < FW; c++) if (E.src[p][r][c] != 128) { E.grey = 0; break; }
-  E.mono = alpha || (g_sample_depth == 8 && !identity && E.settings->gmono && E.grey);
-  if (alpha && !E.lossless && alpha_even_work >= 2) alpha_endpoint_prep();
-  if (E.mono && !E.lossless) for (int p = 1; p < 3; p++) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.uv_ac_delta = 0; E.uv_acq = E.acq;
   E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
-  memset(E.mi_tx, 0, sizeof E.mi_tx); memset(E.mi_skip, 0, sizeof E.mi_skip); memset(E.mi_ymode, 0, sizeof E.mi_ymode);
+  // First pass: what the whole frame looks like.
+  FrameStats stats;
+  StatsWanted want = {};
+  want.blocks = E.lossless;
+  want.colours = !alpha && (E.settings->photo || E.settings->ief == 2);
+  want.noise = alpha && !E.lossless;
+  want.edges = !alpha;
+#ifdef TINY_WIDE_LOSSLESS
+  want.endpoints = explicit_lossless_search && E.lossless;
+#endif
+#ifdef TINY_CPP_FEEDBACK
+  want.scores = !alpha && !E.lossless;
+  want.range_cap = 4 * (E.acq / 8 + 1);
+  want.visibility = frame_input.translucent && !alpha;
+#endif
+  for (int p = 0; p < 3; ++p) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
+#ifdef TINY_THREE_PRICE
+  want.content = speed && !E.lossless && !alpha;
+  if (want.content) tp_ctl.gather(sb_columns() * sb_rows());
+#endif
+  measure_frame(stats, want, [&] {
+#ifdef TINY_THREE_PRICE
+    if (!want.content) return;
+    tp_ctl.add(superblock_index(), superblock_features());
+#endif
+  });
+  const int64_t frame_pixels = int64_t(frame_w) * frame_h;
+  // Work budgets and counts fitted on 256x256 tiles scale with the pixels.
+  const double frame_area = double(frame_pixels) / 65536;
+  const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
+  const int64_t edge_samples = positions(1, 4, frame_w) * positions(1, 4, frame_h);
+  // Broad luma steps favor the exact palette or a split into smaller
+  // blocks. Keep approximate palettes for smooth tiles and alpha layers.
+  // Require at least one strong step in eight sampled directions.
+  if (check_palette_edges && stats.luma_edges * 8 >= 2 * edge_samples) {
+    frame_settings = *E.settings;
+    frame_settings.llr = 0;
+    E.settings = &frame_settings;
+  }
+  E.grey = stats.grey;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
+  E.mono = alpha || (g_sample_depth == 8 && !identity && E.settings->gmono && E.grey);
+  memset(&main_line, 0, sizeof main_line);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   reset_tree_writer(bucket);
   g_fion = 0;
   g_llsm = 0;
   if (E.lossless) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
-    int ns = 0, nb = 0;       // elsewhere its per-block flag costs time and saves nothing
-    for (int y = 4; y < FH; y += 4) for (int x = 4; x < FW; x += 4, nb++) {
-      int mx = 0;
-      for (int r = -1; r < 4; r++) for (int c = -1; c < 4; c++) {
-        int v = E.src[0][y + r][x + c];
-        if (c < 3) { int d = abs(E.src[0][y + r][x + c + 1] - v); if (d > mx) mx = d; }
-        if (r < 3) { int d = abs(E.src[0][y + r + 1][x + c] - v); if (d > mx) mx = d; }
-      }
-      ns += mx > 0 && mx < E.settings->fis;
-    }
-    g_llsm = ns * 1000 >= nb * E.settings->fif; g_fion = E.settings->fi && g_llsm;
+    // elsewhere its per-block flag costs time and saves nothing
+    g_llsm = stats.blocks && stats.smooth_blocks * 1000 >= stats.blocks * E.settings->fif; g_fion = E.settings->fi && g_llsm;
   }
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;
@@ -6873,26 +7525,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   int tp_tile_colours = 0;
 #endif
   if (!alpha && (E.settings->photo || E.settings->ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
-    static uint8_t seen[1 << 17]; memset(seen, 0, sizeof seen);
-    for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
-      unsigned h = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
-      if (!seen[h]) { seen[h] = 1; nu++; }
-    }
+    nu = int(stats.colours);
     // Greyscale tiles have at most 256 colours, so the colour count cannot tell a scanned / shaded relief from a flat map:
     // there, photo coding when the luma has many soft steps (1..3 levels) between neighbours. Fitted on forced photo / map
     // encodes of 1016 tiles (cartography decides): chroma deviation < g_gcd, soft-step share > g_gsoft.
-    int gphoto = 0; long cd = 0;
-    for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) cd += abs(E.src[1][r][c] - 128) + abs(E.src[2][r][c] - 128);
-    if (E.settings->gsoft > 0) {
-      long soft = 0;
-      if (cd < (long)(E.settings->gcd * FW * FH)) {
-        for (int r = 0; r < FH; r++) for (int c = 0; c < FW; c++) {
-          if (c + 1 < FW) { int d = abs(E.src[0][r][c + 1] - E.src[0][r][c]); soft += d >= 1 && d <= 3; }
-          if (r + 1 < FH) { int d = abs(E.src[0][r + 1][c] - E.src[0][r][c]); soft += d >= 1 && d <= 3; }
-        }
-        gphoto = soft > (long)(E.settings->gsoft * 2 * FW * (FH - 1));
-      }
-    }
+    int gphoto = 0;
+    const float neutral_chroma = E.settings->gcd * frame_w * frame_h;
+    if (E.settings->gsoft > 0 && stats.chroma < (int64_t)neutral_chroma)
+      gphoto = stats.soft > (int64_t)(E.settings->gsoft * steps);
     // Aerial photographs of forest, fields, snow or water can have fewer colours than the photo threshold, yet code far
     // better as photos (-11 % at equal PSNR at effort 0, -37 % at effort 2). Unlike maps of the same colour count they have
     // almost no exactly equal neighbours (maps: flat fills; aerial: sensor and JPEG noise) and almost no steps of 48+ luma
@@ -6900,15 +7540,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     // scanned maps few flat runs but many hard steps. Fitted on 1016 tiles: no map tile has both shares below 1.38x the thresholds (nearest: shaded glacier on IGN Plan,
     // 0.21 flat), aerial tiles are at <= 0.11 flat (one at 0.16), <= 0.04 hard steps.
     int aphoto = 0;
-    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && cd >= (long)(E.settings->gcd * FW * FH)) {
-      long flat = 0, big = 0, np = 2L * FW * (FH - 1), fl = (long)(E.settings->afl * np), bg = (long)(E.settings->abg * np);
-      for (int r = 0; r < FH && flat < fl && big < bg; r++) for (int c = 0; c < FW; c++) {   // stops as soon as either share is too high (maps: within a few rows)
-        if (c + 1 < FW) { int d = abs(E.src[0][r][c + 1] - E.src[0][r][c]); flat += d == 0; big += d >= 48; }
-        if (r + 1 < FH) { int d = abs(E.src[0][r + 1][c] - E.src[0][r][c]); flat += d == 0; big += d >= 48; }
-      }
-      aphoto = flat < fl && big < bg;
+    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && stats.chroma >= (int64_t)neutral_chroma) {
+      aphoto = stats.flat < (int64_t)(E.settings->afl * steps) && stats.hard < (int64_t)(E.settings->abg * steps);
 #ifdef TINY_DEV
-      if (E.settings->slog == 2) fprintf(stderr, "AER %d %.4f %.4f %.3f %d\n", nu, (float)flat / np, (float)big / np, (float)cd / (FW * FH), aphoto);
+      if (E.settings->slog == 2) fprintf(stderr, "AER %d %.4f %.4f %.3f %d\n", nu, (float)stats.flat / steps, (float)stats.hard / steps, (float)stats.chroma / frame_pixels, aphoto);
 #endif
     }
 #ifdef TINY_STATS
@@ -6930,22 +7565,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   // antialiased masks retain their normal search allocation.
   double alpha_search_speed;
   if (speed && alpha && !E.lossless && alpha_even_work && alpha_even_work < 5 && *speed < 1) {
-    unsigned triples = 0, first = 0, second = 0;
-    for (int y = 1; y < FH-1; y += 2) for (int x = 1; x < FW-1; x += 2) {
-      const int a = E.src[0][y][x];
-      if (a == 0 || a == 255) continue;
-      for (int axis = 0; axis < 2; ++axis) {
-        const int b = E.src[0][y-axis][x-(1-axis)];
-        const int c = E.src[0][y+axis][x+(1-axis)];
-        if (b == 0 || b == 255 || c == 0 || c == 255) continue;
-        ++triples;
-        first += abs(a-b)+abs(a-c);
-        second += abs(b+c-2*a);
-      }
-    }
-    const double rough = first ? double(second)/first : 0;
-    const double activity = triples ? double(first)/ (2*triples) : 0;
-    const double coverage = double(triples)/(2*(FW/2-1)*(FH/2-1));
+    const double rough = stats.noise_first ? double(stats.noise_second)/stats.noise_first : 0;
+    const double activity = stats.noise_triples ? double(stats.noise_first)/ (2*stats.noise_triples) : 0;
+    const int64_t sampled = positions(1, 2, frame_w - 1) * positions(1, 2, frame_h - 1);
+    const double coverage = sampled ? double(stats.noise_triples)/(2*sampled) : 0;
     const double noise = tuning::Ramp{0,1,{0.55,0.82}}(rough) *
                          tuning::Ramp{0,1,{1.5,4.0}}(activity) *
                          tuning::Ramp{0,1,{0.50,0.90}}(coverage);
@@ -7012,8 +7635,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
                             (*speed < 1 || E.lossy_cutback > 0);
 #endif
   const auto feedback_work_mix = tile_budget ? tuning::tile_work_mix : tuning::portable_work_mix;
-  constexpr unsigned superblocks = (FW / 64) * (FH / 64);
-  static_assert(superblocks >= 4);
+  const unsigned superblocks = sb_columns() * sb_rows();
 #ifdef TINY_THREE_PRICE
   // Frame-level shares at their full values; each path vertex switches its extras on or off.
   const double requested_speed = use_feedback ? 0.5 : 1;
@@ -7061,35 +7683,20 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       : 0;
   double budget_speed = requested_speed;
   double coherent_filter_strength = 0;
-  if (use_feedback && tile_budget && !E.mono && transform_setup_share > 0) {
-    unsigned strong_chroma = 0;
-    for (int y = 1; y < FH; y += 4) for (int x = 1; x < FW; x += 4) {
-      const int u = E.src[1][y][x], v = E.src[2][y][x];
-      strong_chroma += abs(E.src[1][y][x + 1] - u) + abs(E.src[2][y][x + 1] - v) > 24;
-      strong_chroma += abs(E.src[1][y + 1][x] - u) + abs(E.src[2][y + 1][x] - v) > 24;
-    }
+  if (use_feedback && tile_budget && !E.mono && transform_setup_share > 0 && edge_samples) {
     // Transfer optional work around a fixed chroma-edge density.
     // This uses source samples and the existing logarithmic work scale.
-    const double share = double(strong_chroma) / (2 * (FW / 4) * (FH / 4));
+    const double share = double(stats.strong_chroma) / (2 * edge_samples);
     const double transfer = (share - 1.0 / 24) * 12 * transform_setup_share;
     const double bounded = transfer < -0.20 ? -0.20 : transfer > 0.25 ? 0.25 : transfer;
     const double extra = tuning::exp2_delta((1 - requested_speed) * tuning::speed_log_span) - 1;
     budget_speed = 1 - tuning::cost_log2(1 + extra * (1 + feedback_strength * bounded)) / tuning::speed_log_span;
   }
-  if (use_feedback && tile_budget && E.quality > 66) {
+  if (use_feedback && tile_budget && E.quality > 66 && edge_samples) {
     // Reserve additional search for coherent fills and edges, where
     // another partition or predictor may replace substantial residual.
-    unsigned flat = 0, small_edges = 0, strong_edges = 0;
-    for (int y = 1; y < FH; y += 4) for (int x = 1; x < FW; x += 4) {
-      const int v = E.src[0][y][x];
-      const int dx = abs(v - E.src[0][y][x - 1]);
-      const int dy = abs(v - E.src[0][y - 1][x]);
-      const int edge = dx > dy ? dx : dy;
-      flat += edge == 0;
-      small_edges += edge > 3 && edge < 20;
-      strong_edges += edge >= 28;
-    }
-    constexpr double sample_count = (FW / 4) * (FH / 4);
+    const double sample_count = double(edge_samples);
+    const auto flat = stats.flat_samples, small_edges = stats.small_edges, strong_edges = stats.strong_edges;
     if (E.quality >= 76 && E.quality <= 86 && !color_filter_adjustment)
       coherent_filter_strength = tuning::Ramp{0, 1, {0.030, 0.055}}(
           (flat / sample_count) * (strong_edges / sample_count));
@@ -7103,10 +7710,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         tuning::speed_log_span;
   }
   tuning::WorkFeedback feedback(superblocks, requested_speed);
-  const auto color_budget = tuning::fast_color_budget(alpha_work, E.lossy_cutback, lossy_price);
+  const auto color_budget = tuning::fast_color_budget(alpha_work / frame_area, E.lossy_cutback, lossy_price);
   E.palette_search_share = color_budget.palette_search_share;
   E.split_work_price = color_budget.split_work_price;
-  tuning::TileWorkFeedback tile_feedback(superblocks, budget_speed, color_budget.reference_work);
+  tuning::TileWorkFeedback tile_feedback(superblocks, budget_speed, color_budget.reference_work * frame_area);
   const auto &local_base = *E.settings;
   tuning::SearchSettings local_choices;
   tuning::SearchSettings budget_floor;
@@ -7144,8 +7751,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   tp_split_trial.reset(0.01f, 400);
   if (three_price) {
     tp_last_class = E.mono;
-    tp_features.compute(E.src, E.mono, tp_tile_colours);
-    tp_features.block(0, 0, 256, tp_last_features);
+    tp::Features::grey = E.mono;
+    tp::Features::context_per_unit = tp::colour_context(tp_tile_colours);
+    tp_ctl.totals(tp_last_features);
     tp::interpolate(tp_model, E.quality, tp_blocks.proposal_work, tp_blocks.proposal_saving);
     const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
     const auto resolve = [&](tiny_settings &s, tp::Config c) {
@@ -7180,7 +7788,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     }
     tp_blocks.count = tp::calibration.option_count;
     tp_blocks.model = &tp_model;
-    tp_blocks.features = &tp_features;
     tp_blocks.option = tp_option;
     tp_blocks.probe_share = tp_probe_share;
     tp_blocks.angle_share = tp_angle_share;
@@ -7190,7 +7797,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     E.palette_search_share = 0;
     E.split_work_price = 0;
     // The tile budget less the alpha frame's measured work. Required coding still runs below it.
-    tp_frame_budget = tp::budget(feedback_speed) - int64_t(alpha_work);
+    tp_frame_budget = tp::budget(feedback_speed) * frame_pixels / 65536 - int64_t(alpha_work);
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
@@ -7206,17 +7813,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
 #endif
 #ifdef TINY_THREE_PRICE
-  // What each superblock looks like: how much is continuous tone, how busy it is, which small differences
-  // quantization will erase. It sets the in-loop filters, the rate multiplier and the transform target.
-  tuning::LocalContent content[(FW / 64) * (FH / 64)];
   const float frame_lambda = E.lambda;
-  if (three_price) {
-    tuning::measure_content(E.src, content);
-    E.source_rgba = tp_source_rgba;
-  }
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
-  seq_header(&o, FW, FH, E.mono, identity);
+  seq_header(&o, frame_w, frame_h, E.mono, identity);
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
   // 26 tiles, PSNR + glyph + ringing: primary strength helps up to ~q60 and hurts from ~q80, secondary up to ~q80).
   int fq = E.settings->fq ? E.quality : 0;
@@ -7225,27 +7825,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .lf1 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(ph_cdef) ? E.settings->pyp : E.settings->ypri) * pri_s / 6, .cdef_y_sec = ((PH(ph_cdef) ? E.settings->pys : E.settings->ysec) < sec_m ? (PH(ph_cdef) ? E.settings->pys : E.settings->ysec) : sec_m), .cdef_uv_pri = (PH(ph_cdef) ? E.settings->puvp : E.settings->uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) < sec_m ? (PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) : sec_m), .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
   f.lf_uv = f.lf0;
 #ifdef TINY_CPP_FEEDBACK
-  int visibility_qdelta[superblocks]{};
-  const bool opacity_aq = rgba_alpha && E.split_work_price > tuning::fast_color_trial_price && E.qidx > 0;
+  const bool opacity_aq = frame_input.translucent && E.split_work_price > tuning::fast_color_trial_price && E.qidx > 0;
   if (opacity_aq) {
-    // Compositing onto a fixed background scales color squared error by
-    // alpha squared. Sample that weight per superblock to allocate bits.
-    float visibility[superblocks], mean = 0;
-    unsigned sb = 0;
-    for (int y = 0; y < FH; y += 64) for (int x = 0; x < FW; x += 64) {
-      unsigned sum = 0;
-      for (int r = y; r < y + 64; r += 4) for (int c = x; c < x + 64; c += 4) {
-        const unsigned alpha = rgba_alpha[4 * (r * FW + c) + 3];
-        sum += alpha * alpha;
-      }
-      visibility[sb] = sum * (1.0f / (256 * 255 * 255));
-      mean += visibility[sb++];
-    }
-    mean /= superblocks;
-    for (unsigned i = 0; i < superblocks; ++i) {
-      const float delta = 15 * flog2((mean + .15f) / (visibility[i] + .15f));
-      visibility_qdelta[i] = clampi((int)(delta + (delta >= 0 ? .5f : -.5f)), -14, 24);
-    }
     f.dq = true;
   }
   if (E.budget_floor) {
@@ -7313,6 +7894,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   }
   bitw_t b = {0};
   f.uv_ac_delta = E.uv_ac_delta;
+#ifdef TINY_KEEP_RECON
+  if (tiny_no_filters) f.lf0 = f.lf1 = f.lf_uv = f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = 0;
+#endif
   frame_header(&b, &f, E.mono);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
@@ -7323,7 +7907,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_TRACE
   trace_f = fopen("/tmp/enc_trace.txt", "w");
 #endif
-  memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
   int use_ramp = E.settings->rpk > 0;
@@ -7334,34 +7917,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_CPP_FEEDBACK
   if (use_feedback) use_ramp = 1;
 #endif
-  if (use_ramp) ramp_prep();
 #ifdef TINY_CPP_FEEDBACK
-  double extra_work_shares[superblocks];
+  // A superblock's part in the optional search follows its luma ranges against the frame's mean.
   double allotted_extra_shares = 0;
-  if (use_feedback && tile_budget) {
-    // Reuse the ramp prepass's per-cell luma ranges. Cap each cell's
-    // contribution so a few extreme ranges cannot dominate the allocation.
-    const unsigned range_cap = 4 * (E.acq / 8 + 1);
-    unsigned scores[superblocks], low = 0, high = 0, sum = 0;
-    for (unsigned i = 0; i < superblocks; ++i) {
-      const unsigned bx = (i % (FW / 64)) * 8, by = (i / (FW / 64)) * 8;
-      unsigned score = 0;
-      for (unsigned r = by; r < by + 8; ++r) for (unsigned c = bx; c < bx + 8; ++c) {
-        const unsigned range = g_mx8[r][c] - g_mn8[r][c];
-        score += range < range_cap ? range : range_cap;
-      }
-      if (i == 0 || score < low) low = score;
-      if (score > high) high = score;
-      scores[i] = score;
-      sum += score;
-    }
-    const double mean = double(sum) / superblocks;
-    const double tilt = 0.3 / (high - low + 64);
-    for (unsigned i = 0; i < superblocks; ++i)
-      extra_work_shares[i] = 1 + tilt * (scores[i] - mean);
-  }
+  const double mean_superblock = double(frame_pixels) / superblocks;
+  int64_t coded_pixels = 0;
+  const double score_mean = double(stats.score_sum) / superblocks;
+  const double score_tilt = 0.3 / (stats.score_high - stats.score_low + 64);
   E.luma_quota = {};
-  if (speed && !E.lossless && !E.aux) E.luma_quota.budget = luma_trial_quota;
+  if (speed && !E.lossless && !E.aux) E.luma_quota.budget = unsigned(luma_trial_quota * frame_area);
 #endif
 #ifdef TINY_CPP_FEEDBACK
   tiny_settings alpha_budget_floor;
@@ -7375,9 +7939,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     E.alpha_budget_floor = &alpha_budget_floor;
   }
   const double alpha_work_start = E.alpha_budget_floor ? measured_work(tuning::tile_work_mix) : 0;
-  const double alpha_work_budget = tuning::alpha_search_budget(E.alpha_cutback, frame_work != NULL);
+  const double alpha_work_budget = tuning::alpha_search_budget(E.alpha_cutback, frame_work != NULL) * frame_area;
   const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
-  const double base_block_work = color_budget.reference_work / superblocks;
+  const double base_block_work = color_budget.reference_work * frame_area / superblocks;
   const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);
   // Retain the tile's measured work redistribution at the requested deadline.
   const double deadline_extra = feedback_speed > requested_speed && best_mix.tuned_share > 0
@@ -7394,29 +7958,58 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
   tp_split_loop.reset();
   if (three_price) {
-    tp_ctl.start(tp_model, tp::calibration.option_count, tp_features, tp_frame_budget);
-    tp_ctl.speed_budget = tp::budget(feedback_speed);
+    tp_ctl.start(tp_model, tp::calibration.option_count, tp_frame_budget);
+    tp_ctl.speed_budget = tp::budget(feedback_speed) * frame_pixels / 65536;
   }
 #endif
-  for (int sy = 0; sy < FH; sy += 64) for (int sx = 0; sx < FW; sx += 64) {
+#ifdef TINY_WIDE_LOSSLESS
+  const bool identity_allowed = record_identity_baseline;
+  replay_count = 0;
+  lossless_trials[0].active = lossless_trials[1].active = false;
+  if (explicit_lossless_search && E.lossless) {
+    // Sparse endpoints rarely repay a second entropy pass.
+    const int64_t endpoints = stats.endpoints[0] + (E.mono || (g_sample_depth == 10 && !identity) ? 0 : stats.endpoints[1] + stats.endpoints[2]);
+    if (endpoints * 256 >= frame_pixels) start_lossless_trial(lossless_trials[0], false);
+    if (identity_allowed) start_lossless_trial(lossless_trials[1], true);
+  }
+  const bool replaying = lossless_trials[0].active || lossless_trials[1].active;
+#endif
+  for (int sy = 0; sy < frame_h; sy += 64) for (int sx = 0; sx < frame_w; sx += 64) {
+#ifdef TINY_WIDE_LOSSLESS
+    if (replaying && replay_count == REPLAY_GROUP) { replay_superblocks(~size_t(0)); thin_lossless_trials(rc); }
+#endif
+#ifdef TINY_THREE_PRICE
+    tuning::LocalContent content;
+    if (three_price) { sb_left = sx; sb_top = sy; content = superblock_content(); }
+#endif
+    enter_superblock(sx, sy);
 #ifdef TINY_CPP_FEEDBACK
-    if (E.luma_quota.budget) E.luma_quota.next_superblock((FW / 64) * (FH / 64));
-    const unsigned index = (sy / 64) * (FW / 64) + sx / 64;
+    if (E.luma_quota.budget) E.luma_quota.next_superblock(superblocks);
+    const unsigned index = superblock_index();
+    // Superblocks in units of the mean one: the budgets follow the visible pixels.
+    const double part = visible_width() * visible_height() / mean_superblock, done = double(coded_pixels) / mean_superblock;
+    coded_pixels += visible_width() * visible_height();
+    double extra_work_share = 1;
+    if (use_feedback && tile_budget)
+      extra_work_share = 1 + score_tilt * (superblock_score(want.range_cap) - score_mean);
 #ifdef TINY_THREE_PRICE
     if (three_price && index >= superblocks - tp_hidden_tail) {
-      E.split[4][index] = 0;
-      blk_t &block = E.bl[4][index];
-      block = {};
-      block.skip = 1;
-      write_tree(&rc, sx, sy, 4);
+      const int whole = bl_index(4, SBX, SBY);
+      const int last = crosses_frame(SBX, SBY, 4) ? BL_COUNT - 1 : whole;
+      for (int i = whole; i <= last; ++i) { E.split[i] = 0; E.bl[i] = {}; E.bl[i].skip = 1; }
+      write_tree(&rc, SBX, SBY, 4);
+      leave_superblock();
+#ifdef TINY_KEEP_RECON
+      if (index < unsigned(tiny_recon_superblocks)) tiny_recon_superblocks = index;
+#endif
       continue;
     }
 #endif
     if (E.alpha_budget_floor)
-      E.alpha_work_deadline = alpha_work_start + alpha_work_budget * (index + 1) / superblocks;
+      E.alpha_work_deadline = alpha_work_start + alpha_work_budget * (done + part) / superblocks;
 #if !defined(TINY_STATS)
     if ((low_quality_probe || mid_quality_probe) && index == 2) {
-      const double planned = base_block_work * (index + target_extra * allotted_extra_shares);
+      const double planned = base_block_work * (done + target_extra * allotted_extra_shares);
       const double coding_fraction = tuning::operation_work(0, coding_work, tuning::tile_work_mix) / planned;
       const double residual_fraction = tuning::operation_work(0, prefix_rdoq_work, tuning::tile_work_mix) / planned;
       const double tiny_setup_fraction = tuning::operation_work(
@@ -7436,6 +8029,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     int64_t tp_sb_work = 0, tp_sb_rate = 0, tp_sb_start = 0;
     size_t tp_sb_bytes = 0;
     if (three_price) {
+      tp_features = &superblock_features();
       start_work = measured_work(tuning::tile_work_mix);
       tp_sb_start = int64_t(tp_work >> 12);
       E.block_work_deadline = 1e300;   // no deadline and no fallback: an overrun only raises mu for what follows
@@ -7456,8 +8050,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         E.budget_floor = &tp_forced;   // the stock path's limited-block floor is the forced option itself
         E.spare_parent_trials = E.block_work_limited ? 0 : parent_trial_limit;
       } else {
-        tp_ctl.plan(4 * index, tp_sb_start - tp_frame_start);
-        tp_ctl.modelled(index, tp_sb_work, tp_sb_rate);
+        tp_ctl.plan(index, tp_sb_start - tp_frame_start);
+        tp_ctl.modelled(index, *tp_features, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
         tp_blocks.rho = tp_ctl.saving_rho();
@@ -7473,9 +8067,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       local_choices.count = 0;
       double local_speed;
       if (tile_budget) {
-        const double share = extra_work_shares[index] * available_budget;
-        local_speed = tile_feedback.speed(index, share, allotted_extra_shares - index);
-        allotted_extra_shares += share;
+        const double share = extra_work_share * available_budget;
+        local_speed = tile_feedback.speed(done, share, allotted_extra_shares - done);
+        allotted_extra_shares += share * part;
       } else {
         local_speed = feedback.speed(index);
       }
@@ -7508,9 +8102,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       if (E.budget_floor && index >= 2) {
         // Banked work can buy additional full RD trials. The ordinary
         // candidate deadline still reserves work for unvisited blocks.
-        const double last_share = extra_work_shares[index] * available_budget;
+        const double last_share = extra_work_share * available_budget;
         const double planned = base_block_work *
-            (index + target_extra * (allotted_extra_shares - last_share));
+            (done + target_extra * (allotted_extra_shares - last_share * part));
         const double used = (start_work - frame_work_start) / planned;
         const double allowance = tuning::Ramp{2, 0, {0.45, 0.85}}(used);
         const int extra = int(allowance + 0.5);
@@ -7532,32 +8126,36 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         }
       }
       if (E.budget_floor) {
-        const double share = extra_work_shares[index] * available_budget;
-        const double local_limit = start_work + base_block_work * (1 + deadline_extra * share);
-        E.superblock_work_allowance = base_block_work * (1 + deadline_extra * share);
+        const double share = extra_work_share * available_budget;
+        const double local_limit = start_work + base_block_work * part * (1 + deadline_extra * share);
+        E.superblock_work_allowance = base_block_work * part * (1 + deadline_extra * share);
         const double cumulative_limit = frame_work_start +
-            base_block_work * (index + 1 + deadline_extra * allotted_extra_shares);
+            base_block_work * (done + part + deadline_extra * allotted_extra_shares);
         E.block_work_deadline = block_rate_feedback == 1 ? local_limit : cumulative_limit;
         if (feedback_strength < 1)
-          E.block_work_deadline += tuning::lossy_tile_budget_reference * (1 - feedback_strength) / feedback_strength;
+          E.block_work_deadline += tuning::lossy_tile_budget_reference * frame_area * (1 - feedback_strength) / feedback_strength;
         E.block_work_limited = false;
         // Spend an undershoot on up to two low-gradient parent trials.
         E.spare_parent_trials = local_speed + 0.01 < requested_speed ? parent_trial_limit : 0;
       }
     }
 #endif
-    if (sx == 0) { memset(w_lec, 0, sizeof w_lec); }
+    if (alpha && !E.lossless && alpha_even_work >= 2) alpha_endpoint_prep();
+    if (use_ramp) ramp_prep();
     int qs = E.qidx;
     bool superblock_quantizer = false;
 #ifdef TINY_CPP_FEEDBACK
     if (opacity_aq) {
-      qs = clampi(E.qidx + visibility_qdelta[index], 1, 255);
+      // Compositing onto a fixed background scales color squared error by
+      // alpha squared. Sample that weight per superblock to allocate bits.
+      const float delta = 15 * flog2((stats.visibility_mean + .15f) / (superblock_visibility() + .15f));
+      qs = clampi(E.qidx + clampi((int)(delta + (delta >= 0 ? .5f : -.5f)), -14, 24), 1, 255);
       superblock_quantizer = true;
     } else
 #endif
     if (E.settings->aq > 0 && !E.lossless) {   // smooth gradients band and block visibly at the error a busy block hides: spend more bits there
       int ns = 0, nb = 0;
-      for (int by = sy; by < sy + 64 && by < FH; by += 8) for (int bx = sx; bx < sx + 64 && bx < FW; bx += 8, nb++) {
+      for (int by = SBY; by < SBY + visible_height(); by += 8) for (int bx = SBX; bx < SBX + visible_width(); bx += 8, nb++) {
         int s = 0, s2 = 0;
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) { int v = E.src[0][by + r][bx + c]; s += v; s2 += v * v; }
         float var = (s2 - (float)s * s / 64) / 64; ns += var > 0.5f && var < E.settings->aqv;
@@ -7571,13 +8169,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     }
 #ifdef TINY_THREE_PRICE
     if (three_price) {
-      const auto &cell = content[index];
+      const auto &cell = content;
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Skip the RGB reads when even 64 supporting samples give zero weight.
       const float share = !E.grey && cell.precision_share(qs, 64) > 0
-          ? cell.precision_share(qs, TransformTarget::fine_chroma(sx, sy)) : 0;
-      target.prepare(sx, sy, share);
+          ? cell.precision_share(qs, TransformTarget::fine_chroma(SBX, SBY)) : 0;
+      target.prepare(SBX, SBY, share);
     }
     if (E.settings->rq > 0 || tp_blocks.active) eob_tab_init();
 #else
@@ -7585,13 +8183,24 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #endif
     else rdoq_tables_ready = 0;
     pal_map_rates_ready = 0;
-    decide(sx, sy, 4);
+    decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     tp_blocks.writing = tp_blocks.active;
 #endif
-    write_tree(&rc, sx, sy, 4);
+    write_tree(&rc, SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     tp_blocks.writing = false;
+#endif
+    if (alpha && !E.lossless) {   // blocks outside the frame are not coded
+      const int cell = crosses_frame(SBX, SBY, 4) ? 8 : 64;
+      for (int y = SBY; y < SBY + visible_height(); y += cell) for (int x = SBX; x < SBX + visible_width(); x += cell)
+        alpha_exact = alpha_exact && !alpha_endpoint_errors(x, y, cell, &E.rec[0][y][x], FW);
+    }
+    leave_superblock();
+#ifdef TINY_WIDE_LOSSLESS
+    if (replaying) {
+      record_replay();
+    }
 #endif
 #ifdef TINY_CPP_FEEDBACK
 #ifdef TINY_THREE_PRICE
@@ -7603,14 +8212,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       }
 #ifdef TINY_TP_SB_STATS
       if (!E.aux) {
-        int64_t *st = tp_sb_stats[index], sse = 0;
+        int64_t *st = tp_sb_stats[index & 15], sse = 0;
         st[0] = int64_t(tp_work >> 12) - tp_sb_start; st[1] = int64_t(rc.n - tp_sb_bytes);
-        for (int p = 0; p < 3; ++p) for (int y = sy; y < sy + 64; ++y) for (int x = sx; x < sx + 64; ++x) {
+        for (int p = 0; p < 3; ++p) for (int y = SBY; y < SBY + 64; ++y) for (int x = SBX; x < SBX + 64; ++x) {
           const int d = E.src[p][y][x] - E.rec[p][y][x]; sse += d * d;
         }
         st[2] = sse;
         int32_t f[tp::feature_count];
-        tp_features.block(sx, sy, 64, f);
+        tp_features->block(0, 0, 64, f);
         for (unsigned k = 0; k < tp::feature_count; ++k) st[3 + k] = f[k];
       }
 #endif
@@ -7629,66 +8238,48 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
 #endif
 #ifdef TINY_WIDE_LOSSLESS
-  const bool identity_allowed = record_identity_baseline;
   record_identity_baseline = false;
-  const size_t sequence_size = o.n;
+  if (replaying) replay_superblocks(rc.lost ? ~size_t(0) : rc.n);
 #endif
-  const size_t payload_size = b.b.n + rc.n;
-  obu_header(&o, 6, payload_size);
-  const size_t frame_size = o.n + payload_size;
-  uint8_t *frame = (uint8_t *)realloc(o.buf, frame_size);
-  if (frame) {
-    memcpy(frame + o.n, b.b.buf, b.b.n);
-    // Resolve the range-coder carry into the final frame payload.
-    rc_copy(&rc, frame + o.n + b.b.n);
-    o.n = frame_size;
+  const auto obu_size = [](size_t payload) {   // with one byte of type and at least one of length
+    size_t size = payload + 2;
+    for (size_t length = payload >> 7; length; length >>= 7) ++size;
+    return size;
+  };
+  rc_t *best = &rc;
+  size_t best_size = obu_size(b.b.n + rc.n);
 #ifdef TINY_WIDE_LOSSLESS
-    if (explicit_lossless_search && E.lossless && rc.n != 0) {
-      // YCgCo-Re chroma never reaches the 10-bit endpoints.
-      const int planes = E.mono || (g_sample_depth == 10 && !identity) ? 1 : 3;
-      const bool enough = g_sample_depth == 10 ? enough_lossless_endpoints(wide_source, planes, 1023)
-                                               : enough_lossless_endpoints(E.src, planes, 255);
-      bytes_t candidate = {frame, frame_size, frame_size};
-      if (enough) try_lossless_frame(&candidate, sequence_size, &b.b, &rc, false);
-      if (identity_allowed && rc.n >= 256) {
-        bitw_t segmented = {0};
-        writing_identity_trial = true;
-        frame_header(&segmented, &f, E.mono);
-        bits_align(&segmented);
-        writing_identity_trial = false;
-        try_lossless_frame(&candidate, sequence_size, &segmented.b, &rc, true);
-        free(segmented.b.buf);
-      }
-      o.n = candidate.n;
-    }
-#endif
-  } else {
-    free(o.buf);
-    o.n = 0;
+  if (replaying && rc.n != 0) for (LosslessTrial &t : lossless_trials) {
+    if (!t.active || (t.identity && rc.n < 256)) continue;
+    bitw_t header = {0};
+    writing_identity_trial = t.identity;
+    frame_header(&header, &f, E.mono);
+    bits_align(&header);
+    writing_identity_trial = false;
+    rc_finish(&t.rc);
+    const size_t size = obu_size(header.b.n + t.rc.n);
+    if (!rc.lost && (t.rc.n >= rc.n || size >= best_size)) continue;
+    best = &t.rc; best_size = size; b = header;
   }
-  free(b.b.buf);
-  free(rc.pre);
+  for (LosslessTrial &t : lossless_trials) if (t.active && best != &t.rc) tiny_output_drop(t.rc);
+#endif
+  if (best != &rc) tiny_output_drop(rc);
+  obu_header(&o, 6, b.b.n + best->n);
+  memcpy(out->head, o.buf, o.n);
+  memcpy(out->head + o.n, b.b.buf, b.b.n);
+  out->head_size = o.n + b.b.n;
+  out->data = *best;
 #ifdef TINY_STATS
-  tiny_st[alpha][TS_bytes] = (int)o.n;
+  tiny_st[alpha][TS_bytes] = (int)out->size();
   tiny_st[alpha][TS_luma_quota_spent] = E.luma_quota.spent;
   tiny_st[alpha][TS_luma_quota_trials] = E.luma_quota.trials;
 #endif
 #ifdef TINY_CPP_FEEDBACK
   if (frame_work) *frame_work = measured_work(tuning::tile_work_mix) - initial_work;
 #endif
-  *out = frame;
   E.settings = NULL;
   E.speed_choices = NULL;
-  return frame ? (long)o.n : -1;
-}
-
-// Defensive invariant check: never emit an invalid alpha frame.
-static int alpha_endpoints_exact(void) {
-  for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
-    const int a = E.src[0][y][x];
-    if ((a == 0 || a == 255) && E.rec[0][y][x] != a) return 0;
-  }
-  return 1;
+  return tiny_output.exceeded ? TAVIF_OVER_LIMIT : (long)out->size();
 }
 
 int tiny_share_alpha_budget(double speed) {
@@ -7700,133 +8291,66 @@ int tiny_share_alpha_budget(double speed) {
          block_rate_feedback && tuning::search_cutback_share(false, speed) > 0;
 }
 
-long tiny_encode_search(int alpha, int quality, uint8_t **out, const double *speed,
-                        double *frame_work) {
-  long n = encode_frame(alpha, 0, quality, out, speed, 0, 0, frame_work, NULL, 0);
-  if (n > 0 && alpha && quality < 100 && !alpha_endpoints_exact()) {
-    free(*out); *out = NULL;
-    return -1;
-  }
-  return n;
+static void set_input(const FrameInput &input) {
+  frame_input = input;
+  frame_w = input.source->width;
+  frame_h = input.source->height;
+#ifdef TINY_KEEP_RECON
+  tiny_recon_superblocks = sb_columns() * sb_rows();
+  const int alpha = input.samples == SamplesAlpha || input.samples == SamplesWideAlpha;
+  kept_recon[alpha] = (uint8_t *)realloc(kept_recon[alpha], (size_t)frame_w * frame_h * 3);
+  memset(kept_recon[alpha], 128, (size_t)frame_w * frame_h * 3);
+#endif
+}
+
+long tiny_encode_alpha(const tiny_source *source, int quality, tiny_frame *out, const double *speed, double *frame_work) {
+  set_input({source, SamplesAlpha, false, true});
+  const long n = encode_frame(1, 0, quality, out, speed, 0, 0, frame_work, false);
+  return n > 0 && quality < 100 && !alpha_exact ? -1 : n;
 }
 
 int tiny_mono(void) { return E.mono; }
 void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
 
 // ================================================================ public API
-uint8_t *tiny_plane(int p) { return &E.src[p][0][0]; }
-static inline int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 static int g_ident;
 int tiny_ident(void) { return g_ident; }   // 1: the last colour frame used the identity matrix (G, B, R planes)
-// Broad luma steps favor the exact palette or a split into smaller
-// blocks. Keep approximate palettes for smooth tiles and alpha layers.
-static int strong_lossless_palette_edges(const uint8_t *rgba) {
-  unsigned strong_edges = 0;
-  for (int y = 1; y < FH; y += 4) for (int x = 1; x < FW; x += 4) {
-    const int value = E.src[0][y][x];
-    strong_edges += abs(value - E.src[0][y][x - 1]) >= 16;
-    strong_edges += abs(value - E.src[0][y - 1][x]) >= 16;
-  }
-  // Require at least one strong step in eight sampled directions.
-  if (strong_edges * 8 < 2 * (FW / 4) * (FH / 4)) return 0;
-  for (int i = 0; i < FW * FH; i++) if (rgba[4 * i + 3] != 255) return 0;
-  return 1;
+
+static TINY_WASM_SIZE bool grey_source(const tiny_source *source) {
+  bool grey = true;
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int, int, int w, int h) {
+    unsigned difference = 0;
+    for (int r = 0; r < h; ++r, pixel += stride)
+      for (int c = 0; c < w; ++c) difference |= (pixel[4 * c] ^ pixel[4 * c + 1]) | (pixel[4 * c] ^ pixel[4 * c + 2]);
+    return grey = !difference;
+  });
+  return grey;
 }
 
-// RGBA (opaque assumed) -> BT.601 full-range YCbCr 4:4:4, then encode. Quality 100 is lossless: colour tiles use the
+// RGBA -> BT.601 full-range YCbCr 4:4:4, then encode. Quality 100 is lossless: colour tiles use the
 // identity matrix (Y = G, Cb = B, Cr = R, exact), grey tiles (R = G = B) the BT.601 planes (Y = grey, chroma 128, exact).
-static long encode_rgba(const uint8_t *rgba, int quality, uint8_t **out,
-                        const double *speed, int color_filter_adjustment, double alpha_work, const uint8_t *rgba_alpha) {
-  int grey = 1;
-  if (quality >= 100)
-    for (int i = 0; i < FW * FH && grey; i++) grey = rgba[4 * i] == rgba[4 * i + 1] && rgba[4 * i] == rgba[4 * i + 2];
-  g_ident = quality >= 100 && !grey;
-  if (quality >= 100) {
-    for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
-      const uint8_t *p = rgba + 4 * (y * FW + x);
-      E.src[0][y][x] = p[1];
-      if (g_ident) {
-        E.src[1][y][x] = p[2];
-        E.src[2][y][x] = p[0];
-      }
-    }
-    if (!g_ident) {
-      memset(E.src[1], 128, sizeof E.src[1]);
-      memset(E.src[2], 128, sizeof E.src[2]);
-    }
-    const int skip_luma_palette_residuals = speed && g_ident && !rgba_alpha && strong_lossless_palette_edges(rgba);
-    return encode_frame(0, g_ident, quality, out, speed, color_filter_adjustment, alpha_work,
-                        NULL, rgba_alpha, skip_luma_palette_residuals);
-  }
-#ifdef __wasm_simd128__
-  const v128_t byte_mask = wasm_i32x4_splat(255);
-  const v128_t rounding = wasm_i32x4_splat(32768);
-  const v128_t chroma_center = wasm_i32x4_splat(128);
-  uint8_t *dst_y = (uint8_t *)&E.src[0];
-  uint8_t *dst_u = (uint8_t *)&E.src[1];
-  uint8_t *dst_v = (uint8_t *)&E.src[2];
-  // Each lane holds one RGBA pixel. Keep the scalar BT.601 coefficients,
-  // rounding and clipping in the same integer domains.
-  for (unsigned i = 0; i < FW * FH; i += 4) {
-    const v128_t pixels = wasm_v128_load(rgba + 4 * i);
-    const v128_t red = wasm_v128_and(pixels, byte_mask);
-    const v128_t green = wasm_v128_and(wasm_u32x4_shr(pixels, 8), byte_mask);
-    const v128_t blue = wasm_v128_and(wasm_u32x4_shr(pixels, 16), byte_mask);
-    const v128_t red_green_y = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(19595)),
-                                             wasm_i32x4_mul(green, wasm_i32x4_splat(38470)));
-    const v128_t red_green_u = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(-11059)),
-                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-21709)));
-    const v128_t red_green_v = wasm_i32x4_add(wasm_i32x4_shl(red, 15),
-                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-27439)));
-    const v128_t y = wasm_i32x4_shr(wasm_i32x4_add(red_green_y,
-        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(7471)), rounding)), 16);
-    const v128_t u = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_u,
-        wasm_i32x4_add(wasm_i32x4_shl(blue, 15), rounding)), 16));
-    const v128_t v = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_v,
-        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(-5329)), rounding)), 16));
-    const v128_t yu = wasm_i16x8_narrow_i32x4(y, u);
-    const v128_t vv = wasm_i16x8_narrow_i32x4(v, v);
-    const v128_t samples = wasm_u8x16_narrow_i16x8(yu, vv);
-    wasm_v128_store32_lane(dst_y + i, samples, 0);
-    wasm_v128_store32_lane(dst_u + i, samples, 1);
-    wasm_v128_store32_lane(dst_v + i, samples, 2);
-  }
-#else
-  for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
-    const uint8_t *p = rgba + 4 * (y * FW + x);
-    int r = p[0], g = p[1], bl = p[2];
-    E.src[0][y][x] = clamp8((19595 * r + 38470 * g + 7471 * bl + 32768) >> 16);
-    E.src[1][y][x] = clamp8(((-11059 * r - 21709 * g + 32768 * bl + 32768) >> 16) + 128);
-    E.src[2][y][x] = clamp8(((32768 * r - 27439 * g - 5329 * bl + 32768) >> 16) + 128);
-  }
-#endif
-#ifdef TINY_THREE_PRICE
-  tp_source_rgba = rgba;
-#endif
-  return encode_frame(0, 0, quality, out, speed, color_filter_adjustment, alpha_work, NULL, rgba_alpha, 0);
+long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fill_hidden, int quality, tiny_frame *out,
+                             const double *speed, int color_filter_adjustment, double alpha_work) {
+  const bool lossless = quality >= 100;
+  g_ident = lossless && !grey_source(source);
+  set_input({source, !lossless ? SamplesYcc : g_ident ? SamplesGbr : SamplesGrey, fill_hidden != 0, translucent != 0});
+  return encode_frame(0, g_ident, quality, out, speed, color_filter_adjustment, alpha_work, NULL,
+                      speed && g_ident && !translucent);
 }
-long tiny_encode_rgba_search(const uint8_t *rgba, int quality, uint8_t **out, const double *speed, int color_filter_adjustment, double alpha_work, const uint8_t *rgba_alpha) {
-  return encode_rgba(rgba, quality, out, speed, color_filter_adjustment, alpha_work, rgba_alpha);
-}
+#ifdef TINY_KEEP_RECON
+const uint8_t *tiny_recon(int alpha) { return kept_recon[alpha]; }   // three planes of width x height samples
+#endif
 #ifdef TINY_DEV
 #include <stdio.h>
 void tiny_dump_recon(const char *path) {
   FILE *f = fopen(path, "wb");
-  for (int p = 0; p < 3; p++) fwrite(E.rec[p], 1, FW * FH, f);
+  fwrite(kept_recon[0], 1, (size_t)frame_w * frame_h * 3, f);
   fclose(f);
 }
 void tiny_print_gains(void) { for (int t = 0; t < 4; t++) printf("n=%d gain_dct=%f gain_id=%f\n", 4 << t, gain_dct[t], gain_id[t]); printf("dcq=%d acq=%d lambda=%f qidx=%d\n", E.dcq, E.acq, E.lambda, E.qidx); }
 #endif
 
 #ifdef TINY_WIDE_LOSSLESS
-struct LosslessColorSample { int y, u, v; };
-
-static LosslessColorSample ycgco_re(const uint8_t *pixel) {
-  const int co = int(pixel[0]) - pixel[2], t = pixel[2] + (co >> 1);
-  const int cg = int(pixel[1]) - t;
-  return {t + (cg >> 1), cg + 512, co + 512};
-}
-
 // Small counts recur across all six sampled difference histograms.
 static constexpr struct LosslessCountCosts {
   double bits[64]{};
@@ -7846,15 +8370,15 @@ static void accumulate_difference_cost(double &cost, const unsigned (&counts)[N]
   }
 }
 
-static int decorrelate_lossless_color(const uint8_t *rgba) {
+static TINY_WASM_SIZE int decorrelate_lossless_color(const tiny_source *source) {
   // Eight-bit RGB and lifting luma differences are in [-255, 255].
   // Differences between reversible chroma samples can reach +/-510.
   unsigned rgb[3][511] = {}, luma[511] = {}, chroma[2][1021] = {};
   unsigned palette[64] = {};
   unsigned colors = 0;
-  for (int y = 0; y + 1 < FH; y += 4, rgba += 16 * FW) {
-    for (int x = 0; x + 1 < FW; x += 4) {
-      const uint8_t *a = rgba + 4 * x, *b = a + 4 * FW;
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int left, int top, int w, int h) {
+    for (int y = 0; top + y + 1 < source->height && y < h; y += 4) for (int x = 0; left + x + 1 < source->width && x < w; x += 4) {
+      const uint8_t *a = pixel + y * stride + 4 * x, *b = a + stride;
       if (colors <= 32) {
         const unsigned rgb_key = (1u << 24) | (unsigned(a[0]) << 16) | (unsigned(a[1]) << 8) | a[2];
         unsigned slot = (rgb_key * 2654435761u) >> 26;
@@ -7870,7 +8394,8 @@ static int decorrelate_lossless_color(const uint8_t *rgba) {
       ++chroma[0][right.u - left.u + 510];
       ++chroma[1][right.v - left.v + 510];
     }
-  }
+    return true;
+  });
   // A small source palette favors the compact 8-bit representation.
   if (colors <= 32) return TINY_LOSSLESS_GBR8;
 
@@ -7882,106 +8407,16 @@ static int decorrelate_lossless_color(const uint8_t *rgba) {
   return ycgco_cost < rgb_cost ? TINY_LOSSLESS_YCGCO_RE10 : TINY_LOSSLESS_GBR8;
 }
 
-int tiny_choose_lossless_color(const uint8_t *rgba) {
-  int gray = 1;
-  for (int i = 0; i < FW * FH && gray; i++)
-    gray = rgba[4*i] == rgba[4*i+1] && rgba[4*i] == rgba[4*i+2];
-  if (gray) return TINY_LOSSLESS_GBR8;
-  return decorrelate_lossless_color(rgba);
+TINY_WASM_SIZE int tiny_choose_lossless_color(const tiny_source *source) {
+  return grey_source(source) ? TINY_LOSSLESS_GBR8 : decorrelate_lossless_color(source);
 }
 
-static inline int expand_10bit(int value) { return (value * 1023 + 127) / 255; }
-
-#ifdef __wasm_simd128__
-template<int Channel>
-static inline v128_t rgba_channel8(v128_t lo, v128_t hi) {
-  return wasm_i8x16_shuffle(lo, hi, Channel, Channel + 4, Channel + 8, Channel + 12,
-                           Channel + 16, Channel + 20, Channel + 24, Channel + 28,
-                           0, 0, 0, 0, 0, 0, 0, 0);
-}
-
-static inline v128_t expand_10bit_lanes(v128_t v) {
-  // round(1023*v/255) is 4*v plus one at each of these three thresholds.
-  const v128_t counts = wasm_i16x8_add(wasm_i16x8_gt(v, wasm_i16x8_splat(42)),
-                                     wasm_i16x8_gt(v, wasm_i16x8_splat(127)));
-  const v128_t offsets = wasm_i16x8_add(counts, wasm_i16x8_gt(v, wasm_i16x8_splat(212)));
-  return wasm_i16x8_sub(wasm_i16x8_shl(v, 2), offsets);
-}
-
-static inline void store_heuristic_samples(int plane, int x, int y, v128_t values) {
-  const v128_t packed = wasm_u8x16_narrow_i16x8(values, values);
-  wasm_v128_store64_lane(&E.src[plane][y][x], packed, 0);
-}
-
-template<bool Alpha, bool Identity>
-static void load_wide_lossless(const uint8_t *rgba) {
-  for (int y = 0; y < FH; ++y) {
-    for (int x = 0; x < FW; x += 8, rgba += 32) {
-      const v128_t lo = wasm_v128_load(rgba), hi = wasm_v128_load(rgba + 16);
-      if constexpr (Alpha) {
-        const v128_t a = rgba_channel8<3>(lo, hi);
-        wasm_v128_store(&wide_source[0][y][x], expand_10bit_lanes(wasm_u16x8_extend_low_u8x16(a)));
-        wasm_v128_store64_lane(&E.src[0][y][x], a, 0);
-      } else {
-        const v128_t r = wasm_u16x8_extend_low_u8x16(rgba_channel8<0>(lo, hi));
-        const v128_t g = wasm_u16x8_extend_low_u8x16(rgba_channel8<1>(lo, hi));
-        const v128_t b = wasm_u16x8_extend_low_u8x16(rgba_channel8<2>(lo, hi));
-        if constexpr (Identity) {
-          wasm_v128_store(&wide_source[0][y][x], expand_10bit_lanes(g));
-          wasm_v128_store(&wide_source[1][y][x], expand_10bit_lanes(b));
-          wasm_v128_store(&wide_source[2][y][x], expand_10bit_lanes(r));
-          store_heuristic_samples(0, x, y, g);
-          store_heuristic_samples(1, x, y, b);
-          store_heuristic_samples(2, x, y, r);
-        } else {
-          // The signed halving follows the same lifting steps as ycgco_re.
-          const v128_t co = wasm_i16x8_sub(r, b);
-          const v128_t t = wasm_i16x8_add(b, wasm_i16x8_shr(co, 1));
-          const v128_t cg = wasm_i16x8_sub(g, t);
-          const v128_t yv = wasm_i16x8_add(t, wasm_i16x8_shr(cg, 1));
-          const v128_t center = wasm_i16x8_splat(512);
-          const v128_t u = wasm_i16x8_add(cg, center), v = wasm_i16x8_add(co, center);
-          wasm_v128_store(&wide_source[0][y][x], yv);
-          wasm_v128_store(&wide_source[1][y][x], u);
-          wasm_v128_store(&wide_source[2][y][x], v);
-          store_heuristic_samples(0, x, y, yv);
-          store_heuristic_samples(1, x, y, wasm_u16x8_shr(u, 2));
-          store_heuristic_samples(2, x, y, wasm_u16x8_shr(v, 2));
-        }
-      }
-    }
-  }
-}
-#endif
-
-long tiny_encode_wide_lossless(const uint8_t *rgba, int alpha, int color, uint8_t **out, const double *speed) {
+long tiny_encode_wide_lossless(const tiny_source *source, int alpha, int color, tiny_frame *out, const double *speed) {
   const int identity = !alpha && color == TINY_LOSSLESS_GBR10;
-#ifdef __wasm_simd128__
-  if (alpha) load_wide_lossless<true, false>(rgba);
-  else if (identity) load_wide_lossless<false, true>(rgba);
-  else load_wide_lossless<false, false>(rgba);
-#else
-  for (int y = 0; y < FH; ++y) for (int x = 0; x < FW; ++x, rgba += 4) {
-    if (alpha) {
-      E.src[0][y][x] = rgba[3];
-      wide_source[0][y][x] = expand_10bit(rgba[3]);
-    } else {
-      const auto pixel = identity ?
-          LosslessColorSample{expand_10bit(rgba[1]), expand_10bit(rgba[2]), expand_10bit(rgba[0])} :
-          ycgco_re(rgba);
-      wide_source[0][y][x] = pixel.y;
-      wide_source[1][y][x] = pixel.u;
-      wide_source[2][y][x] = pixel.v;
-      // Preserve the scale of the existing frame-level content heuristics.
-      E.src[0][y][x] = identity ? rgba[1] : pixel.y;
-      E.src[1][y][x] = pixel.u >> 2;
-      E.src[2][y][x] = pixel.v >> 2;
-    }
-  }
-#endif
+  set_input({source, alpha ? SamplesWideAlpha : identity ? SamplesWideGbr : SamplesWideYcgco, false, true});
   wide_chroma_re = !alpha && !identity;
   g_sample_depth = 10;
-  const long result = encode_frame(alpha, identity, 100, out, speed, 0, 0, NULL, NULL, 0);
+  const long result = encode_frame(alpha, identity, 100, out, speed, 0, 0, NULL, false);
   g_sample_depth = 8;
   return result;
 }

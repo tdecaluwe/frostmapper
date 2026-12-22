@@ -10,6 +10,7 @@ int main(void) {
   for (int trial = 0; trial < 200; trial++) {
     int N = 1 + rand() % 3000;
     int nsyms[3000], val[3000]; cdf_t cdfs[3000][18];
+    if (!tiny_output_begin(1 << 16)) return 1;
     rc_t rc; rc_init(&rc);
     for (int i = 0; i < N; i++) {
       int n = 2 + rand() % 15; nsyms[i] = n;
@@ -25,16 +26,17 @@ int main(void) {
       rc_sym(&rc, val[i], cdfs[i], nsyms[i]);
     }
     rc_finish(&rc);
-    const size_t n = rc.n;
-    uint8_t *out = malloc(n);
-    if (!out) return 1;
-    rc_copy(&rc, out);
+    tiny_frame frame = {};
+    frame.data = rc;
+    const tiny_frame *const frames[1] = {&frame};
+    size_t n;
+    uint8_t *out = tiny_output_finish(NULL, 0, frames, 1, &n);
     od_ec_dec dec; od_ec_dec_init(&dec, out, (uint32_t)n);
     for (int i = 0; i < N; i++) {
       int s = od_ec_decode_cdf_q15(&dec, cdfs[i], nsyms[i]);
       if (s != val[i]) { printf("trial %d mismatch at symbol %d of %d (bytes %zu)\n", trial, i, N, n); return 1; }
     }
-    free(out); free(rc.pre);
+    free(out);
   }
   puts("range coder OK");
   return 0;

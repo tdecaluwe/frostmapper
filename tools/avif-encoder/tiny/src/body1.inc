@@ -1,8 +1,41 @@
 
 // ================================================================ frame constants / state
-#define FW 256
-#define FH 256
-#define MI 64                       // 4x4 cells per side
+// The search and the writer see a window of the frame: the current 64x64 superblock with the row above it (64 pixels further
+// to the right for prediction) and the column left of it. Block coordinates (x, y) are window coordinates, with the
+// superblock at (SBX, SBY), so strides and addresses are compile-time constants and the state does not grow with the frame.
+#define FW 256                      // window stride and height in pixels
+#define FH 80
+#define MI (FW / 4)                 // the same in 4x4 cells
+#define MIH (FH / 4)
+enum { SBX = 16, SBY = 8, SB4 = 16 /* cells per superblock side */ };
+enum { MAX_FRAME_WIDTH = 4096 };    // of one tile: per-column state is sized for it
+static int frame_w = 256, frame_h = 256;
+static int sb_left, sb_top;         // frame position of the superblock in the window
+static inline int sb_columns(void) { return (frame_w + 63) >> 6; }
+static inline int sb_rows(void) { return (frame_h + 63) >> 6; }
+// Blocks cover the frame rounded up to 8 pixels; the source's last row and column fill the remainder.
+static inline int coded_w(void) { return (frame_w + 7) & ~7; }
+static inline int coded_h(void) { return (frame_h + 7) & ~7; }
+#if defined(TINY_DEV) || defined(TINY_RECON)
+#define TINY_KEEP_RECON
+int tiny_recon_superblocks;         // how many of the last frame have one: hidden superblocks at the end do not
+static uint8_t *kept_recon[2];      // [alpha]: the last frame's planes before the in-loop filters, for checks
+int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon()
+#endif
+static inline int superblock_index(void) { return (sb_top >> 6) * sb_columns() + (sb_left >> 6); }
+// frame_x / frame_y give the position in the frame, sb_x / sb_y the one inside the superblock.
+static inline int frame_x(int x) { return x - SBX + sb_left; }
+static inline int frame_y(int y) { return y - SBY + sb_top; }
+static inline int sb_x(int x) { return x - SBX; }
+static inline int sb_y(int y) { return y - SBY; }
+static inline bool has_left(int x) { return frame_x(x) > 0; }
+static inline bool has_above(int y) { return frame_y(y) > 0; }
+// Block record of the aligned block of 4 << lvl pixels at (x, y): 256 + 64 + 16 + 4 + 1 records, large blocks first.
+enum { BL_COUNT = 341 };
+static inline int bl_index(int lvl, int x, int y) {
+  static const uint8_t first[5] = {85, 21, 5, 1, 0};
+  return first[lvl] + ((sb_y(y) >> (lvl + 2)) << (4 - lvl)) + (sb_x(x) >> (lvl + 2));
+}
 enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
        SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED, UV_CFL = 13 };
 enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
@@ -27,9 +60,9 @@ typedef struct {
 typedef struct {
   uint8_t src[3][FH][FW], rec[3][FH][FW];
   uint8_t pm[2][FH][FW];                // palette colour-index maps (Y, UV)
-  int16_t qc[3][MI * MI * 16];          // quantised levels, libaom layout (pos = col * n + row), morton-addressed
-  blk_t bl[5][MI * MI];                 // block record per level (4<<lvl pixels), index (y/s)*(FW/s)+(x/s)
-  uint8_t split[5][MI * MI];            // partition decision at level
+  int16_t qc[3][64 * 64];               // quantised levels, libaom layout (pos = col * n + row), morton-addressed
+  blk_t bl[BL_COUNT];                   // block record per level (4<<lvl pixels), see bl_index
+  uint8_t split[BL_COUNT];              // partition decision at level
   ModeCtx mc; CoefCtx cc;
   cdf_t fi_cdf[4][3], fim_cdf[6];       // use_filter_intra (4x4..32x32), filter_intra_mode
   const tiny_settings *settings;
@@ -53,7 +86,6 @@ typedef struct {
   unsigned tiny_transform_setup_cost;
   float chroma_rate_increase;
 #ifdef TINY_THREE_PRICE
-  const uint8_t *source_rgba;   // the tile before the 8-bit colour transform, for the transform target
 #endif
   bool block_work_limited;
 #endif
@@ -61,14 +93,18 @@ typedef struct {
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
-  uint8_t mi_skip[MI][MI], mi_ymode[MI][MI], mi_tx[MI][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
+  uint8_t mi_skip[MIH][MI], mi_ymode[MIH][MI], mi_tx[MIH][MI];   // mi_tx: luma transform width per 4x4 cell (tx_size context)
 } enc_t;
 static enc_t E;
+alignas(16) static uint8_t window_rgba[66][4 * 68];   // the source pixels of the superblock, with one more on every side
+static inline const uint8_t *rgba_at(int x, int y) { return window_rgba[sb_y(y) + 1] + 4 * (sb_x(x) + 1); }
 #ifdef TINY_WIDE_LOSSLESS
-static uint16_t wide_source[3][FH][FW];
+static uint16_t wide_source[3][FH][FW];   // window
 static int wide_chroma_re;
 #endif
-static uint8_t mi_lvl[MI][MI], w_lvl[MI][MI];   // block level per 4x4 cell (decision / write pass)
+static uint8_t mi_lvl[MIH][MI], w_lvl[MIH][MI];   // block level per 4x4 cell (decision / write pass)
+static blk_t left_blocks[MIH];                    // block records along the left edge of the superblock, per 4x4 row
+static uint8_t above_palette[MI];                 // whether the 4x4 cell above the superblock has a luma palette
 
 // Frame state derived from the active settings.
 static int g_txsel;
@@ -82,7 +118,7 @@ static cdf_t g_dq_cdf[5];
 
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
-                       {(uint32_t)(x), (uint32_t)(y), (uint32_t)(level)})
+                       {(uint32_t)frame_x(x), (uint32_t)frame_y(y), (uint32_t)(level)})
 
 // Benchmark overrides update the base settings before the speed policy resolves each frame.
 static tiny_settings base_settings = {
@@ -141,10 +177,10 @@ struct ThreePriceBlocks {
   float probe_share, angle_share;                   // extras at full strength
   // Closed loop on savings: each decided block's option, modelled reference rate and modelled change
   // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
-  uint8_t chosen[5][1024];
-  bool marginal[5][1024];
+  uint8_t chosen[BL_COUNT];
+  bool marginal[BL_COUNT];
   unsigned parent_choice[5];                       // the option of the enclosing block at each depth
-  int32_t r_ref[5][1024], r_delta[5][1024];
+  int32_t r_ref[BL_COUNT], r_delta[BL_COUNT];
   bool writing;
   // Parent cost: each depth's modelled reference rate (Q16 bytes) and the rate scale its children take
   // from the parent's coded cost (Q16); the tile's sums of coded and modelled parent cost.
@@ -172,17 +208,15 @@ static PricedTrial tp_type_trial[2];    // the winning mode's other transform ty
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
-static void tp_ctl_tally(int lvl, int idx, int64_t bits) {
-  if (!tp_blocks.marginal[lvl][idx]) return;
-  tp_ctl.tally(tp_blocks.chosen[lvl][idx], bits, tp_blocks.r_ref[lvl][idx], tp_blocks.r_delta[lvl][idx]);
+static void tp_ctl_tally(int idx, int64_t bits) {
+  if (!tp_blocks.marginal[idx]) return;
+  tp_ctl.tally(tp_blocks.chosen[idx], bits, tp_blocks.r_ref[idx], tp_blocks.r_delta[idx]);
 }
-static tuning::three_price::Features tp_features;
+static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
 extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
 extern "C" int tiny_tp_feature_count(void) { return tuning::three_price::feature_count; }
-// Calibration: the features of any block of the last encoded tile (n a power of two, 8 to 256).
-extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out) { tp_features.block(x, y, n, out); }
 // Calibration at the granularity the decisions use: the last colour tile's per-superblock work (units),
 // bytes, colour SSE and features, recorded as each superblock is written (bookkeeping only).
 #ifdef TINY_TP_SB_STATS
@@ -243,13 +277,13 @@ static inline unsigned spread_cell(unsigned cell) {
 static inline int morton(int x4, int y4) {
   return spread_cell(x4) | (spread_cell(y4) << 1);
 }
-static inline int16_t *qcoef(int p, int x, int y) { return E.qc[p] + morton(x >> 2, y >> 2) * 16; }
+static inline int16_t *qcoef(int p, int x, int y) { return E.qc[p] + morton(sb_x(x) >> 2, sb_y(y) >> 2) * 16; }
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 // Continuous knobs over discrete settings: v = 1.3 gives step 1 on 70 % and step 2 on 30 % of the blocks, chosen by a hash of
 // the block position (deterministic, spatially uncorrelated), so size and time move smoothly with v.
 static inline int dith(float v, int x, int y, int lvl) {
   int b = (int)v; float f = v - (float)b;
-  uint32_t h = ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)lvl * 83492791u) * 2654435761u;
+  uint32_t h = ((uint32_t)frame_x(x) * 73856093u ^ (uint32_t)frame_y(y) * 19349663u ^ (uint32_t)lvl * 83492791u) * 2654435761u;
   return b + ((float)(h >> 16) < f * 65536.0f);
 }
 #ifdef TINY_CPP_FEEDBACK
@@ -264,7 +298,6 @@ static inline bool cheap_policy(void) {
 }
 #endif
 #ifdef TINY_THREE_PRICE
-static const uint8_t *tp_source_rgba;
 static unsigned tp_hidden_tail;   // trailing superblocks no visible pixel can depend on
 void tiny_tp_hidden_tail(unsigned n) { tp_hidden_tail = n; }
 #endif
@@ -532,11 +565,12 @@ static void init_transforms(void) {
   for (int t = 0; t < 4; t++) {
     int n = 4 << t;
     int32_t coef[32 * 32] = {0};
-    uint8_t d[FH * FW];
+    constexpr int stride = 32;
+    uint8_t d[stride * stride];
     for (int type = 0; type < 2; type++) {
       memset(d, 128, sizeof d);
       coef[0] = type ? 128 : 2048;
-      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d, FW);   // t + 2 = log2(n)
+      inv_txfm_add(coef, type ? TX_IDTX : TX_DCT, t + 2, n, d, stride);   // t + 2 = log2(n)
       // DC impulse: dct -> flat n*n block of value v = V / (G * n);  identity -> single pixel V / G'
       float v = (float)(d[0] - 128);
       if (type == 0) gain_dct[t] = 2048.0f / (v * n);

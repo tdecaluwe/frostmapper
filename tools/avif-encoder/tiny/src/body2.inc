@@ -9,12 +9,11 @@ static const uint8_t sm_w[] = {  // smooth weights: bs 4 | 8 | 16 | 32 | 64 at o
 
 // Is the pixel at (px,py) already decoded when the block at (bx,by) of size s starts? (z-order, 64x64 superblocks)
 static int decoded(int px, int py, int bx, int by) {
-  if (px < 0 || py < 0 || px >= FW || py >= FH) return 0;
-  int sbr = py >> 6, cbr = by >> 6;
-  if (sbr != cbr) return sbr < cbr;
-  int sbc = px >> 6, cbc = bx >> 6;
-  if (sbc != cbc) return sbc < cbc;
-  return morton((px & 63) >> 2, (py & 63) >> 2) < morton((bx & 63) >> 2, (by & 63) >> 2);
+  if (frame_x(px) < 0 || frame_y(py) < 0 || frame_x(px) >= coded_w() || frame_y(py) >= coded_h()) return 0;
+  px = sb_x(px); py = sb_y(py);
+  if (py < 0 || py >= 64) return py < 0;
+  if (px < 0 || px >= 64) return px < 0;
+  return morton(px >> 2, py >> 2) < morton(sb_x(bx) >> 2, sb_y(by) >> 2);
 }
 
 // edge samples: above[-1..2n-1], left[-1..2n-1] (index +1); ft = intra edge filter type (above / left block uses a SMOOTH mode)
@@ -25,7 +24,7 @@ static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed) {
-  const int ha = y > 0, hl = x > 0;
+  const int ha = has_above(y), hl = has_left(x);
   const int fallback_above = hl ? plane[y][x - 1] : midpoint - 1;
   const int fallback_left = ha ? plane[y - 1][x] : midpoint + 1;
   ed->ha = ha;
@@ -41,17 +40,19 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   const int hbl = ed->hl && decoded(x - 1, y + n, x, y);
   ed->gen = ++g_egen;
   ed->ft = filter_type;
+  // Past the coded frame the last sample repeats.
+  const int right = coded_w() - frame_x(x) - 1, down = coded_h() - frame_y(y) - 1;
   for (int i = n; i < 2 * n; i++) {
-    ed->above[1 + i] = har ? plane[y - 1][x + i] : ed->above[n];
-    ed->left[1 + i] = hbl ? plane[y + i][x - 1] : ed->left[n];
+    ed->above[1 + i] = har ? plane[y - 1][x + (i < right ? i : right)] : ed->above[n];
+    ed->left[1 + i] = hbl ? plane[y + (i < down ? i : down)][x - 1] : ed->left[n];
   }
 }
 
 static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
   const int filter_type = !p &&
-      ((oy > 0 && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
-       (ox > 0 && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
+      ((has_above(oy) && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
+       (has_left(ox) && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
   get_prediction_edges(E.rec[p], x, y, n, 128, filter_type, ed);
 }
 

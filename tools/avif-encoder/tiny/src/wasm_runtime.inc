@@ -7,37 +7,31 @@
 
 #include "av1.h"
 
-// ---- arena allocator: reset at the start of every encode (nothing outlives a call except the result)
-#define ARENA (3u << 20)
-static uint8_t arena[ARENA] __attribute__((aligned(16)));
+// The module's largest memory (wasm_build.sh) is the limit of the largest image, 4096x2304 without loss.
+#ifdef TINY_WIDE_LOSSLESS
+_Static_assert(TINY_MAX_MEMORY >= TINY_FIXED_MEMORY + 589824ull * (TINY_INPUT_RATE + TINY_LOSSLESS_GBR10_RATE + TINY_LOSSLESS_ALPHA_RATE), "wasm_build.sh: max_memory");
+#else
+_Static_assert(TINY_MAX_MEMORY >= TINY_FIXED_MEMORY + 589824ull * (TINY_INPUT_RATE + TINY_LOSSLESS_RATE + TINY_LOSSLESS_ALPHA_RATE), "wasm_build.sh: max_memory");
+#endif
+
+// ---- arena allocator: the memory after the caller's pixels, reset at the start of every encode (nothing outlives a call
+// except the result). An encode allocates once, the block for its compressed output (output.hpp), so the memory after the
+// input grows once per encode and stays within the limit in av1.h; the encoder's own state is static.
+extern uint8_t __heap_base[];
+static uint8_t *arena = __heap_base;
 static size_t top;
-typedef struct { size_t size; size_t pad; } hdr_t;
+static int reserve(size_t end) {   // bytes from `arena`
+  const size_t size = __builtin_wasm_memory_size(0) << 16, need = (size_t)(arena - (uint8_t *)0) + end;
+  if (need < end) return 0;
+  return need <= size || __builtin_wasm_memory_grow(0, (need - size + 65535) >> 16) != (size_t)-1;
+}
 void *malloc(size_t n) {
-  size_t at = (top + 15) & ~(size_t)15;
-  if (at + sizeof(hdr_t) + n > ARENA) return 0;
-  hdr_t *h = (hdr_t *)(arena + at); h->size = n;
-  top = at + sizeof(hdr_t) + n;
-  return h + 1;
+  const size_t at = (top + 15) & ~(size_t)15;
+  if (at + n < n || !reserve(at + n)) return 0;
+  top = at + n;
+  return arena + at;
 }
 void free(void *p) { (void)p; }
-void *calloc(size_t a, size_t b) { void *p = malloc(a * b); if (p) { uint8_t *q = p; for (size_t i = 0; i < a * b; i++) q[i] = 0; } return p; }
-// Share one allocation and copy path across the byte writers.
-__attribute__((noinline)) void *realloc(void *p, size_t n) {
-  if (!p) return malloc(n);
-  hdr_t *h = (hdr_t *)p - 1;
-  if (n <= h->size) return p;
-  // An arena allocation at the end can grow without leaving the old
-  // capacity behind. Other live allocations keep their addresses.
-  const size_t offset = (uint8_t *)p - arena;
-  if (offset + h->size == top && n <= ARENA - offset) {
-    h->size = n;
-    top = offset + n;
-    return p;
-  }
-  void *q = malloc(n);
-  if (q) { uint8_t *d = q; const uint8_t *s = p; for (size_t i = 0; i < h->size; i++) d[i] = s[i]; }
-  return q;
-}
 // Small copies with 8-byte moves (unaligned access is fine in wasm); bulk-memory instructions only for large ones.
 typedef uint64_t __attribute__((aligned(1))) u64u;
 typedef uint32_t __attribute__((aligned(1))) u32u;
@@ -63,10 +57,9 @@ __attribute__((no_builtin("memcpy"))) void *memcpy(void *d, const void *s, size_
   }
   return d;
 }
+// Rare: only for whole frames (output_space.hpp).
 __attribute__((no_builtin("memmove"))) void *memmove(void *d, const void *s, size_t n) {
-  if (n >= 256) { __asm__ volatile("local.get %0\n\tlocal.get %1\n\tlocal.get %2\n\tmemory.copy 0, 0" :: "r"(d), "r"(s), "r"(n) : "memory"); return d; }
-  uint8_t *a = d; const uint8_t *b = s;
-  if (a < b) { while (n--) *a++ = *b++; } else { a += n; b += n; while (n--) *--a = *--b; }
+  __asm__ volatile("local.get %0\n\tlocal.get %1\n\tlocal.get %2\n\tmemory.copy 0, 0" :: "r"(d), "r"(s), "r"(n) : "memory");
   return d;
 }
 __attribute__((no_builtin("memset"))) void *memset(void *d, int c, size_t n) {
@@ -86,10 +79,20 @@ __attribute__((no_builtin("memset"))) void *memset(void *d, int c, size_t n) {
 int strcmp(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return (unsigned char)*a - (unsigned char)*b; }
 
 
-static uint8_t input_buf[256 * 256 * 4];
 static uint8_t *last_out;
 
-EXPORT void *fm_alloc(size_t n) { return n <= sizeof input_buf ? input_buf : 0; }
+// The one input buffer; a new call replaces it and the last result. Takes the memory for a lossy encode of n / 4 opaque
+// pixels at once; other modes grow it a second time.
+EXPORT void *fm_alloc(size_t n) {
+  uint8_t *const input = (uint8_t *)(((size_t)__heap_base + 15) & ~(size_t)15);
+  arena = input;
+  top = 0;
+  last_out = 0;
+  if (n > (size_t)-65536 || !reserve(n)) return 0;
+  arena = input + ((n + 15) & ~(size_t)15);
+  reserve(TINY_OUTPUT_FIXED + n / 64 * TINY_LOSSY_RATE);
+  return input;
+}
 EXPORT void fm_dealloc(void *p) { (void)p; }
 static void encode_begin_tuned(void (*prepare)(void)) {
   top = 0;

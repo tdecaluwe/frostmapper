@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "av1.h"
+#include "source.hpp"
+#include "output_space.hpp"
 #include "wasm_codegen.h"
 #include "settings.h"
 #if defined(TINY_DEV) && !defined(TINY_STATS)
@@ -104,14 +106,11 @@ static uint64_t tiny_wk_prof[WKP_N];
 #endif
 
 // ---------------------------------------------------------------- bit writer / range coder
-typedef struct { uint8_t *buf; size_t n, cap; } bytes_t;
-static void bput(bytes_t *b, int v) {
-  if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 4096; b->buf = (uint8_t *)realloc(b->buf, b->cap); }
-  b->buf[b->n++] = (uint8_t)v;
-}
+typedef struct { uint8_t buf[160]; size_t n; } bytes_t;   // a header
+static void bput(bytes_t *b, int v) { b->buf[b->n++] = (uint8_t)v; }
 
 typedef struct { bytes_t b; int acc, nacc; } bitw_t;
-static void bits(bitw_t *w, unsigned v, int n) {
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void bits(bitw_t *w, unsigned v, int n) {
   for (int i = n - 1; i >= 0; i--) {
     w->acc = w->acc << 1 | (v >> i & 1);
     if (++w->nacc == 8) { bput(&w->b, w->acc); w->acc = w->nacc = 0; }
@@ -120,25 +119,16 @@ static void bits(bitw_t *w, unsigned v, int n) {
 static void bits_align(bitw_t *w) { while (w->nacc) bits(w, 0, 1); }
 static void bits_trailing(bitw_t *w) { bits(w, 1, 1); bits_align(w); }
 
-typedef struct {
-  uint16_t *pre;
-  size_t n, cap;
+struct rc_t : ByteStream {
   uint32_t low, rng;
   int cnt;
-#ifdef TINY_WIDE_LOSSLESS
-  bool bounded;
-#endif
-} rc_t;
-static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->rng = 0x8000; r->cnt = -9; }
-static void rc_out(rc_t *r, unsigned v) {
-  if (r->n == r->cap) {
-#ifdef TINY_WIDE_LOSSLESS
-    if (r->bounded) return;
-#endif
-    r->cap = r->cap ? r->cap * 2 : 4096;
-    r->pre = (uint16_t *)realloc(r->pre, r->cap * 2);
-  }
-  r->pre[r->n++] = (uint16_t)v;
+};
+static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->first = r->last = NO_CHUNK; r->rng = 0x8000; r->cnt = -9; }
+static void rc_out(rc_t *r, unsigned v) {   // nine bits: the ninth is a carry into the bytes before
+  if (r->at == r->end && !stream_grow(*r)) { ++r->n; return; }
+  if (v >> 8) stream_carry(*r);
+  *r->at++ = (uint8_t)v;
+  ++r->n;
 }
 static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
   int c = r->cnt;
@@ -175,22 +165,13 @@ static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   const uint32_t lower = r->rng - upper;
   rc_norm(r, r->low + (bit ? lower : 0), bit ? upper : lower);
 }
-static void rc_finish(rc_t *r) {
+static TINY_WASM_SIZE void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
   uint32_t e = ((l + m) & ~m) | (m + 1);
   int c = r->cnt, s = c + 10;
   if (s > 0) {
     uint32_t n = ((uint32_t)1 << (c + 16)) - 1;
     do { rc_out(r, e >> (c + 16)); e &= n; s -= 8; c -= 8; n >>= 8; } while (s > 0);
-  }
-}
-
-static void rc_copy(const rc_t *r, uint8_t *out) {
-  unsigned carry = 0;
-  for (size_t i = r->n; i-- > 0;) {
-    carry += r->pre[i];
-    out[i] = (uint8_t)carry;
-    carry >>= 8;
   }
 }
 
@@ -205,12 +186,12 @@ static void adapt(cdf_t *cdf, int val, int nsyms) {
 static void put(rc_t *r, cdf_t *cdf, int val, int nsyms) { rc_sym(r, val, cdf, nsyms); adapt(cdf, val, nsyms); }
 
 // ---------------------------------------------------------------- frame
-static TINY_WASM_NARROW_SIZE void obu_header(bytes_t *out, int type, size_t size) {
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void obu_header(bytes_t *out, int type, size_t size) {
   bput(out, type << 3 | 2);
   do { int b = size & 0x7f; size >>= 7; bput(out, b | (size ? 0x80 : 0)); } while (size);
 }
 
-static void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
+static TINY_WASM_SIZE void obu(bytes_t *out, int type, const uint8_t *p, size_t n) {
   obu_header(out, type, n);
   for (size_t i = 0; i < n; i++) bput(out, p[i]);
 }
@@ -232,10 +213,24 @@ enum { g_sample_depth = 8 };
 typedef uint8_t pal_sample_t;
 #endif
 // filter intra in lossless (alpha) frames, on smooth non-flat 4x4 blocks below step g_fis, in frames where those are >= g_fif per mille of the blocks; on in this frame
-static TINY_WASM_NARROW_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
+// The lowest level whose picture size limits hold the frame (seq_level_idx; 31: beyond all levels).
+TINY_WASM_SIZE int tiny_level(int w, int h) {
+  static const struct { int index, pixels, width, height; } levels[] = {
+    {0, 147456, 2048, 1152}, {1, 278784, 2816, 1584}, {4, 665856, 4352, 2448}, {5, 1065024, 5504, 3096},
+    {8, 2359296, 6144, 3456}, {12, 8912896, 8192, 4352}, {16, 35651584, 16384, 8704}};
+  for (const auto &level : levels)
+    if (int64_t(w) * h <= level.pixels && w <= level.width && h <= level.height) return level.index;
+  return 31;
+}
+static int bit_count(unsigned v) { return v ? 32 - __builtin_clz(v) : 1; }   // at least one
+static inline int sb_columns(void);
+static inline int sb_rows(void);
+
+static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
-  bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, 0, 5);   // profile, still, reduced, level
-  bits(&b, 7, 4); bits(&b, 7, 4); bits(&b, w - 1, 8); bits(&b, h - 1, 8);
+  bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, tiny_level(w, h), 5);   // profile, still, reduced, level
+  const int w_bits = bit_count(w - 1), h_bits = bit_count(h - 1);
+  bits(&b, w_bits - 1, 4); bits(&b, h_bits - 1, 4); bits(&b, w - 1, w_bits); bits(&b, h - 1, h_bits);
   bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, g_sample_depth > 8, 1);                          // high_bitdepth
@@ -246,7 +241,6 @@ static TINY_WASM_NARROW_SIZE void seq_header(bytes_t *out, int w, int h, int mon
   bits(&b, 0, 1);                                           // film grain
   bits_trailing(&b);
   obu(out, 1, b.b.buf, b.b.n);
-  free(b.b.buf);
 }
 
 typedef struct { int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3; } fhdr_t;
@@ -266,7 +260,9 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
   if (f->sct) bits(b, 0, 1);           // force_integer_mv
   bits(b, 0, 1);                       // render_and_frame_size_different
   if (f->sct) bits(b, 0, 1);           // allow_intrabc
-  bits(b, 1, 1); bits(b, 0, 1); bits(b, 0, 1);  // uniform tiles, no col / row split
+  bits(b, 1, 1);                       // uniform tiles; no split in either direction, coded where one is possible
+  if (sb_columns() > 1) bits(b, 0, 1);
+  if (sb_rows() > 1) bits(b, 0, 1);
   bits(b, identity_segment ? 1 : f->qidx, 8);
   bits(b, 0, 1);                       // DeltaQYDc
   if (!mono) {

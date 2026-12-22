@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 #include "marginal_curve.hpp"
+#include "wasm_codegen.h"
 
 namespace tuning {
 
@@ -46,31 +47,37 @@ inline FrameFilters frame_filters(int quality) {
   return {mix(0), mix(1), mix(2), mix(3), mix(4), mix(5)};
 }
 
+// What the 3x3 neighbourhood needs to know of a superblock.
+struct RawContent {
+  float soft_density, relief, soft_steps, diffuse, chroma_energy;
+  float fine_uv, fine_y, exact, pressure;
+  uint64_t occupied[4];
+};
+
 // Sample two neighbouring differences per 8x8 cell. The 256-bin colour
 // sketch estimates repetition without building a full image histogram.
-template <class Planes, unsigned Count>
-[[gnu::noinline]] inline void measure_content(const Planes &src, LocalContent (&out)[Count]) {
-  constexpr unsigned columns = sizeof(src[0][0]) / 64;
-  static_assert(Count == columns * (sizeof(src[0]) / sizeof(src[0][0]) / 64));
-  float soft_density[Count], relief[Count], soft_steps[Count], diffuse[Count], chroma_energy[Count];
-  uint64_t occupied[Count][4]{};
-  for (unsigned i = 0; i < Count; ++i) {
-    const int x = (i % columns) * 64, y = (i / columns) * 64;
+// `plane`: the superblock, of which width x height pixels are inside the frame.
+[[gnu::noinline]] TINY_WASM_SIZE inline void measure_superblock(const uint8_t *const plane[3], int stride, int width, int height, RawContent &out) {
+    const auto src = [&](int p, int r, int c) -> int { return plane[p][r * stride + c]; };
+    out = {};
     unsigned distinct = 0, steps = 0, strong = 0;
     unsigned gradient = 0, soft_uv = 0, flat = 0, neutral = 0, gray = 0;
-    unsigned chroma_sq_sum = 0, fine_uv = 0, fine_y = 0, repeat = 0;
-    for (int r = y + 3; r < y + 64; r += 8) for (int c = x + 3; c < x + 64; c += 8) {
-      const int l = src[0][r][c], u = src[1][r][c], v = src[2][r][c];
+    unsigned chroma_sq_sum = 0, fine_uv = 0, fine_y = 0, repeat = 0, samples = 0;
+    // A cell at the frame's edge is sampled at its last pixel inside.
+    for (int y = 0; y < height; y += 8) for (int x = 0; x < width; x += 8) {
+      const int r = y + 3 < height ? y + 3 : height - 1, c = x + 3 < width ? x + 3 : width - 1;
+      ++samples;
+      const int l = src(0, r, c), u = src(1, r, c), v = src(2, r, c);
       const unsigned h = (l * 0x9E3779B1u ^ u * 0x85EBCA6Bu ^ v * 0xC2B2AE35u) >> 22;
-      occupied[i][(h >> 6) & 3] |= uint64_t(1) << (h & 63);
+      out.occupied[(h >> 6) & 3] |= uint64_t(1) << (h & 63);
       int chroma = abs(u-128) + abs(v-128);
       chroma_sq_sum += chroma * chroma;
       neutral += chroma < 4 ? 4-chroma : 0;
       int variation = 0;
       for (int k = 0; k < 2; ++k) {
         const int row = r+k, col = c+1-k;
-        const int dy = abs(l-src[0][row][col]);
-        const int uv = abs(u-src[1][row][col]) + abs(v-src[2][row][col]);
+        const int dy = abs(l-src(0, row, col));
+        const int uv = abs(u-src(1, row, col)) + abs(v-src(2, row, col));
         steps += dy >= 1 && dy <= 3;
         strong += dy > 32 ? (dy < 64 ? dy-32 : 32) : 0;
         variation += dy + uv;
@@ -85,7 +92,7 @@ template <class Planes, unsigned Count>
       // measurement still sees variation across interpolated samples.
       const auto residual = [&](int p) {
         const int h = p ? 2 : 1;
-        return abs(src[p][r][c] - src[p][r+h][c] - src[p][r][c+h] + src[p][r+h][c+h]);
+        return abs(src(p, r, c) - src(p, r+h, c) - src(p, r, c+h) + src(p, r+h, c+h));
       };
       const int uv = residual(1) + residual(2);
       const int dy = residual(0);
@@ -95,46 +102,49 @@ template <class Planes, unsigned Count>
     }
     // Give small chroma changes on gentle gradients more weight than
     // hard edges or constant fills. Near grey, luma steps carry the signal.
-    const double color = soft_uv / (128.0 * 24 * 6);
-    const double mono = gray / (128.0 * 24);
-    const double activity = gradient / 128.0;
-    soft_density[i] = float(Ramp{0,1,{0,1}}(color + neutral / 256.0 * (.8 * mono - color)
-               - 1.6 * flat / 64.0) * Ramp{0,1,{1,3}}(activity));
-    for (auto mask : occupied[i]) distinct += __builtin_popcountll(mask);
+    const double color = soft_uv / (2.0 * samples * 24 * 6);
+    const double mono = gray / (2.0 * samples * 24);
+    const double activity = gradient / (2.0 * samples);
+    const double strength = strong / (64.0 * samples);
+    out.soft_density = float(Ramp{0,1,{0,1}}(color + neutral / (4.0 * samples) * (.8 * mono - color)
+               - 1.6 * flat / double(samples)) * Ramp{0,1,{1,3}}(activity));
+    for (auto mask : out.occupied) distinct += __builtin_popcountll(mask);
+    distinct = distinct * 64 / samples;
     // A dense ramp and unstructured noise both need many colours,
     // but neither benefits from additional large-block searches.
-    diffuse[i] = float(Ramp{0,1,{40,50}}(distinct) *
-                       (Ramp{1,0,{1,3}}(activity) + Ramp{0,1,{.18,.34}}(strong / 4096.0)));
-    out[i].fine_uv = fine_uv / 64.f;
-    out[i].fine_y = fine_y / 64.f;
-    out[i].exact = repeat / 64.f;
-    soft_steps[i] = steps / 128.f;
-    chroma_energy[i] = chroma_sq_sum / 64.f;
-    relief[i] = float(neutral / 256.0);
-    out[i].pressure = float(Ramp{0,1,{.025,.10}}(strong/4096.0) * Ramp{1,0,{.13,.30}}(color)
+    out.diffuse = float(Ramp{0,1,{40,50}}(distinct) *
+                       (Ramp{1,0,{1,3}}(activity) + Ramp{0,1,{.18,.34}}(strength)));
+    out.fine_uv = fine_uv / float(samples);
+    out.fine_y = fine_y / float(samples);
+    out.exact = repeat / float(samples);
+    out.soft_steps = steps / (2.f * samples);
+    out.chroma_energy = chroma_sq_sum / float(samples);
+    out.relief = float(neutral / (4.0 * samples));
+    out.pressure = float(Ramp{0,1,{.025,.10}}(strength) * Ramp{1,0,{.13,.30}}(color)
                              * Ramp{0,1,{30,48}}(distinct));
-  }
-  for (unsigned i = 0; i < Count; ++i) {
+}
+
+// `near`: the superblock and its neighbours inside the frame.
+[[gnu::noinline]] TINY_WASM_SIZE inline LocalContent local_content(const RawContent &own, const RawContent *const *near, int count) {
+    LocalContent out = {};
+    out.pressure = own.pressure;
+    out.fine_uv = own.fine_uv; out.fine_y = own.fine_y; out.exact = own.exact;
     // Average raw measurements over a bounded 3x3 neighbourhood.
     // In particular, do not propagate decisions across rows or through
     // other neighbours' estimates.
     double uv = 0, repeat = 0, sum = 0, count_colors = 0, shade = 0;
     uint64_t bins[4]{};
     double slopes = 0, contrast = 0, chroma_sq_sum = 0;
-    int count = 0;
-    for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-      const unsigned x = i % columns + dx, y = i / columns + dy;
-      if (x >= columns || y >= Count / columns) continue;
-      const unsigned j = y * columns + x;
-      sum += soft_density[j];
-      uv += out[j].fine_uv;
-      repeat += out[j].exact;
-      for (int b = 0; b < 4; ++b) bins[b] |= occupied[j][b];
-      chroma_sq_sum += chroma_energy[y * columns + x];
-      shade += relief[j];
-      slopes += soft_steps[j];
-      contrast += __builtin_fabsf(soft_density[i] - soft_density[j]);
-      ++count;
+    for (int i = 0; i < count; ++i) {
+      const RawContent &other = *near[i];
+      sum += other.soft_density;
+      uv += other.fine_uv;
+      repeat += other.exact;
+      for (int b = 0; b < 4; ++b) bins[b] |= other.occupied[b];
+      chroma_sq_sum += other.chroma_energy;
+      shade += other.relief;
+      slopes += other.soft_steps;
+      contrast += __builtin_fabsf(own.soft_density - other.soft_density);
     }
     for (auto mask : bins) count_colors += __builtin_popcountll(mask);
     const double neutral_weight = Ramp{0,1,{.86,.93}}(shade/count);
@@ -144,26 +154,26 @@ template <class Planes, unsigned Count>
     // Fade their relief contribution as colour excursions get stronger.
     const double chroma_weight = Ramp{1, 0, {16, 25}}(chroma_sq_sum / count);
     const double shading = Ramp{0, 1, {.07, .16}}(soft) * chroma_weight;
-    out[i].relief = float(neutral_weight * Ramp{0,1,{.01,.07}}(soft) +
+    out.relief = float(neutral_weight * Ramp{0,1,{.01,.07}}(soft) +
                           (1 - neutral_weight) * shading);
-    diffuse[i] *= float(Ramp{0,1,{128,156}}(count_colors));
-    out[i].relief += (1 - out[i].relief) * diffuse[i];
-    out[i].pressure *= float(Ramp{0,1,{128,176}}(count_colors)) * (1 - diffuse[i]);
+    const float diffuse = own.diffuse * float(Ramp{0,1,{128,156}}(count_colors));
+    out.relief += (1 - out.relief) * diffuse;
+    out.pressure *= float(Ramp{0,1,{128,176}}(count_colors)) * (1 - diffuse);
     // Smoothstep suppresses weak evidence of dense high-contrast detail
     // while preserving the full rate penalty in consistently busy regions.
-    out[i].pressure *= out[i].pressure * (3 - 2 * out[i].pressure);
+    out.pressure *= out.pressure * (3 - 2 * out.pressure);
     const double local = sum/count;
-    out[i].gradient_weight = float(Ramp{0,1,{.28,.45}}(.3 * soft_density[i] + .7 * local)
+    out.gradient_weight = float(Ramp{0,1,{.28,.45}}(.3 * own.soft_density + .7 * local)
                                   * Ramp{0,1,{96,144}}(count_colors));
-    out[i].uv_floor = uv / count;
-    out[i].exact_rate = repeat / count;
+    out.uv_floor = uv / count;
+    out.exact_rate = repeat / count;
     // Limit expensive palette trials and residual bits at transitions
     // between line work and continuous tone.
-    out[i].pressure += (1 - out[i].pressure) * .40f * out[i].gradient_weight * float(Ramp{0,1,{.10,.22}}(contrast / count));
-    out[i].pressure += (1 - out[i].pressure) * .75f * out[i].gradient_weight *
+    out.pressure += (1 - out.pressure) * .40f * out.gradient_weight * float(Ramp{0,1,{.10,.22}}(contrast / count));
+    out.pressure += (1 - out.pressure) * .75f * out.gradient_weight *
                        float(Ramp{0,1,{112,144}}(count_colors)) *
-                       float(Ramp{0,1,{.04,.16}}(soft_density[i]-local));
-  }
+                       float(Ramp{0,1,{.04,.16}}(own.soft_density-local));
+    return out;
 }
 
 // Weight of a bit relative to the frame's, for the rate-distortion choices of one superblock. Bits buy less

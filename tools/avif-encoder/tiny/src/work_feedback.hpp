@@ -26,7 +26,7 @@ public:
     // Match the existing search's approximate operation budget. The counters
     // cover the hot kernels, and their total is a proxy for overall work.
     target_extra(0.8 * (exp2_delta((1 - speed) * speed_log_span) - 1) *
-                 count / (count - reference_count)) {}
+                 (count > reference_count ? double(count) / (count - reference_count) : 1)) {}
 
   constexpr double speed(unsigned index) const {
     if (reference(index)) return 1;
@@ -63,10 +63,10 @@ public:
     : requested_extra(exp2_delta((1 - speed) * speed_log_span) - 1),
       base_per_block(baseline / count) {}
 
-  constexpr double speed(unsigned completed, double extra_share = 1,
+  constexpr double speed(double completed, double extra_share = 1,
                          double previous_share_delta = 0) const {
     double extra = requested_extra * extra_share;
-    if (completed) {
+    if (completed > 0) {
       const double target = base_per_block *
           (completed + 0.8 * requested_extra * (completed + previous_share_delta));
       const double error = (target - spent) / target;

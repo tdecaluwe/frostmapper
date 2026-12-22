@@ -23,6 +23,7 @@ const BUILDS = new Map([
   ['tiny-wide', new URL('../dist/tiny-wide.wasm', import.meta.url)],
   ['tiny', new URL('../dist/tiny-wide.wasm', import.meta.url)],
 ])
+const KEPT_MEMORY = 16 << 20
 const DEFAULT_SPEED_TUNE = (100 - 50) / 99
 const LOSSLESS_COLORS = new Map([['auto', 0], ['gbr8', 1], ['ycgco-re10', 2], ['gbr10', 3]])
 
@@ -99,8 +100,10 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
       if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
           !Number.isSafeInteger(pixelCount * 4) || rgba.byteLength !== pixelCount * 4)
         throw new Error('fmavif: bad tile dimensions or pixel buffer size')
-      if (variant !== 'libaom' && (width !== 256 || height !== 256))
-        throw new Error('fmavif: tiny encoders require 256×256 tiles')
+      // The tiny encoders write one AV1 tile: up to 4096 pixels wide and 2304 blocks of 64x64 pixels.
+      if (variant !== 'libaom' && (width > 4096 || height > 65536 ||
+          Math.ceil(width / 64) * Math.ceil(height / 64) > 2304))
+        throw new Error(`fmavif: tiny encoders do not support ${width}×${height} pixels (at most 4096 wide and 4096×2304 in all)`)
 
       const aq = tuned && quality === 100 ? 100 : alphaQuality
       const key = uniformPixel(rgba, pixelCount)
@@ -120,9 +123,13 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         else n = x.fm_encode(input, width, height, quality, aq)
         x.fm_dealloc(input)
         const result = x.fm_result()
+        if (n === -2) throw new Error(`fmavif: unsupported size ${width}×${height}`)
+        if (n === -3) throw new Error(`fmavif: ${width}×${height} pixels need more than the encoder's memory limit`)
         if (n <= 0 || !result) throw new Error('fmavif: encode failed')
         out = new Uint8Array(x.memory.buffer, result, n).slice()
         x.fm_release()
+        // WASM memory never shrinks: after a large image go on with a fresh instance instead of holding its memory.
+        if (tuned && x.memory.buffer.byteLength > KEPT_MEMORY) x = instantiate(module)
       } catch (e) {
         x = instantiate(module) // a trap leaves the instance unusable
         throw e

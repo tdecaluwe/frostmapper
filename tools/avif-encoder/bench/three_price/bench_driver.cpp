@@ -1,5 +1,5 @@
 // In-process encode benchmark: bench_driver LIST QUALITIES SPEEDS REPS OUTDIR [ALPHA_Q]
-//   LIST: one "id path.rgba" per line (256x256 RGBA). QUALITIES/SPEEDS: comma-separated.
+//   LIST: one "id path.rgba [WIDTHxHEIGHT]" per line (RGBA, 256x256 without a size). QUALITIES/SPEEDS: comma-separated.
 //   Encodes every tile x quality x speed REPS times (interleaved by rep), keeps the minimum CPU time, and writes
 //   OUTDIR/<id>_<q>_<speed>.avif plus one JSON line per encode on stdout.
 //   Link against the encoder built with or without -DTINY_STATS (work counters only in the stats build).
@@ -43,13 +43,15 @@ static std::vector<double> split(const char *s) {
 
 int main(int argc, char **argv) {
   if (argc < 6) return 1;
-  struct Tile { std::string id; std::vector<uint8_t> rgba; };
+  struct Tile { std::string id; int w, h; std::vector<uint8_t> rgba; };
   std::vector<Tile> tiles;
   {
     FILE *list = fopen(argv[1], "r");
-    char id[512], path[1024];
-    while (list && fscanf(list, "%511s %1023s", id, path) == 2) {
-      Tile t{id, std::vector<uint8_t>(256 * 256 * 4)};
+    char line[2048], id[512], path[1024];
+    while (list && fgets(line, sizeof line, list)) {
+      int w = 256, h = 256;
+      if (sscanf(line, "%511s %1023s %dx%d", id, path, &w, &h) < 2) continue;
+      Tile t{id, w, h, std::vector<uint8_t>(size_t(w) * h * 4)};
       FILE *f = fopen(path, "rb");
       if (!f || fread(t.rgba.data(), 1, t.rgba.size(), f) != t.rgba.size()) return 2;
       fclose(f);
@@ -61,7 +63,7 @@ int main(int argc, char **argv) {
   const std::string out = argv[5];
   const int alpha_q = argc > 6 ? atoi(argv[6]) : 0;   // 0: alpha quality follows colour quality
   // Warm the one-time tables so the first measured encode is not charged for them.
-  { uint8_t *o; tavif_encode_tuned(tiles[0].rgba.data(), 256, 256, 70, 100, &o, 0.75); }
+  { uint8_t *o; tavif_encode_tuned(tiles[0].rgba.data(), tiles[0].w, tiles[0].h, 70, 100, &o, 0.75); }
 #ifdef TINY_THREE_PRICE
   // Calibration: TP_CONFIGS=N encodes configs 0..N-1 forced on every superblock (speeds then lists one speed).
   // TP_LIST="c:mask,c:mask,..." instead encodes exactly those (configuration, proposal mask) pairs.
@@ -72,7 +74,7 @@ int main(int argc, char **argv) {
     for (const auto &t : tiles) {
       uint8_t *o = nullptr;
       tiny_tp_force(0);
-      tavif_encode_tuned(t.rgba.data(), 256, 256, int(qualities[0]), alpha_q ? alpha_q : int(qualities[0]), &o, speeds[0]);
+      tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(qualities[0]), alpha_q ? alpha_q : int(qualities[0]), &o, speeds[0]);
       printf("{\"id\":\"%s\",\"f\":[", t.id.c_str());
       for (int i = 0; i < tiny_tp_feature_count(); ++i) printf("%s%d", i ? "," : "", tiny_tp_features()[i]);
       printf("]}\n");
@@ -108,7 +110,7 @@ int main(int argc, char **argv) {
         memset(tiny_wk_profile(), 0, sizeof(uint64_t) * tiny_wk_profile_count());
 #endif
         const double t0 = cpu_ms();
-        n = tavif_encode_tuned(t.rgba.data(), 256, 256, int(q), alpha_q ? alpha_q : int(q), &o, speeds[0]);
+        n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(q), alpha_q ? alpha_q : int(q), &o, speeds[0]);
         if (cpu_ms() - t0 < ms) ms = cpu_ms() - t0;
       }
       if (n <= 0) return 3;
@@ -149,7 +151,7 @@ int main(int argc, char **argv) {
       tiny_stats_reset();
 #endif
       const double t0 = cpu_ms();
-      n = tavif_encode_tuned(t.rgba.data(), 256, 256, int(q), alpha_q ? alpha_q : int(q), &o, s);
+      n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(q), alpha_q ? alpha_q : int(q), &o, s);
       const double dt = cpu_ms() - t0;
       if (n <= 0) { fprintf(stderr, "encode failed %s q%g s%g\n", t.id.c_str(), q, s); return 3; }
       if (dt < best) best = dt;

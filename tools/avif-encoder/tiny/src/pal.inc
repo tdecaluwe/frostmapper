@@ -7,8 +7,8 @@ static void write_uniform(sink_t *k, int n, int v) {
   if (v < m) lit(k, v, l - 1); else { lit(k, m + ((v - m) >> 1), l - 1); lit(k, (v - m) & 1, 1); }
 }
 static blk_t *blk_at(const uint8_t (*L)[MI], int x4, int y4) {
-  int lv = L[y4][x4], n4 = 1 << lv;
-  return &E.bl[lv][(y4 / n4) * (MI / n4) + (x4 / n4)];
+  if (x4 < SBX / 4) return &left_blocks[y4];
+  return &E.bl[bl_index(L[y4][x4], x4 * 4, y4 * 4)];
 }
 template<typename Sample>
 static void cache_add(Sample *c, int *n, int v) { if (*n > 0 && c[*n - 1] == v) return; c[(*n)++] = v; }
@@ -29,8 +29,8 @@ static int merge_palette_cache(const Sample *ac, int an, const Sample *lc, int l
 // Merged, sorted cache of the left and above neighbors (within a superblock row).
 static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample_t *cache) {
   const int x4 = x >> 2, y4 = y >> 2, pl = plane != 0;
-  const blk_t *above = (y4 & 15) ? blk_at(L, x4, y4 - 1) : NULL;
-  const blk_t *left = x4 ? blk_at(L, x4 - 1, y4) : NULL;
+  const blk_t *above = sb_y(y) ? blk_at(L, x4, y4 - 1) : NULL;
+  const blk_t *left = has_left(x) ? blk_at(L, x4 - 1, y4) : NULL;
   const pal_sample_t *ac = above ? above->pc + plane * 8 : NULL;
   const pal_sample_t *lc = left ? left->pc + plane * 8 : NULL;
   return merge_palette_cache(ac, above ? above->pn[pl] : 0, lc, left ? left->pn[pl] : 0, cache);
@@ -327,8 +327,8 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
   int x4 = x >> 2, y4 = y >> 2, bctx = 2 * (ilog2(n) - 3);
   if (b->ymode == DC_PRED) {
     int ctx = 0;
-    if (y4) ctx += blk_at(L, x4, y4 - 1)->pn[0] > 0;
-    if (x4) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
+    if (has_above(y)) ctx += sb_y(y) ? blk_at(L, x4, y4 - 1)->pn[0] > 0 : above_palette[x4];
+    if (has_left(x)) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
     S(k, E.mc.pal_y_mode[bctx][ctx], b->pn[0] > 0, 2);
     if (b->pn[0]) {
       S(k, E.mc.pal_y_size[bctx], b->pn[0] - 2, 7);
