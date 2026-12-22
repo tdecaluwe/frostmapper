@@ -1866,3 +1866,47 @@ with five transform widths and both plane types.
 Retesting the 32×32 trial with the corrected filter coverage still measured up to 1.06% more
 BAS bytes and 0.82% more Kartverket bytes at matched PSNR for the partition-stage variant. The
 filter issue does not account for those regressions.
+
+## Filter contribution on the Kodak frontier
+
+An independent AV1 decoder captured the pre-filter, deblock, and CDEF stages of the 1,440
+archived Kodak files. The comparison uses the measured file-size and CPU brackets for all 24
+crops and ten checkpoints. At 0.35 bpp Frostmapper's mean deficit before filtering was
+0.222–0.418 dB across those checkpoints. Its filters narrowed the matched deficit by
+0.114–0.237 dB. At s1 the lead moved from −0.418 to −0.182 dB, and at s99 from −0.247 to
+−0.134 dB. At 1 bpp the corresponding pre-filter and final leads were −0.250 and −0.082 dB
+at s1, and −0.055 and +0.037 dB at s99.
+
+A hindsight sweep used real AV1 headers and measured decoded RGB error for 18,172 combinations
+of CDEF strengths and deblocking levels. The 192 operating points were the closest files to
+0.35 and 1 bpp for each crop at s1, s8, s32, and s99. The sweep held AVIF length fixed. At
+0.35 bpp, the mean best tested gains were 0.014–0.023 dB over the four speeds. The mean best
+gain from CDEF tuning with deblocking fixed was 0.006–0.008 dB. Selection cost was excluded.
+
+Nested 2×2, 4×4, 8×8, and 16×16 block means separate RGB error into spatial bands without
+changing the total error. At s1 and 0.35 bpp the 1–4 pixel bands accounted for 73% of the
+pre-filter excess squared error over libaom and 70% of the final excess. At s99 and 0.35 bpp,
+56% of the final excess was chromatic error, measured in the two RGB directions orthogonal to
+the neutral gray axis. The comparisons normalize each crop by its Frostmapper squared error.
+
+Using the four quadrants' measured luma residual bias to adjust 16×16 and 32×32 split prices
+lost 0.004–0.013 dB over the four speeds in the six-crop, equal-size pilot at 0.35 bpp. Using
+that evidence only to choose between the existing cheap and full split searches changed mean
+PSNR by 0.000 to −0.003 dB at 0.35 bpp. On 25-quality map sweeps, the two approaches needed up
+to 3.03% more bytes on BAS and 1.80% more on Kartverket at the same PSNR, respectively.
+
+The WebAssembly CDEF direction search now accumulates weighted line sums in integer SIMD and
+uses integer dot products for cell error. Direction and contrast matched the scalar search
+in 100,000 direct comparisons. The direction order, filter candidates, and search budget
+accounting are preserved.
+
+All 5,320 narrow and 564 wide files matched `85baf3a` byte for byte. The 232 extra encodes
+across 18 styles and the 12 lossless elevation encodes also matched. All 960 archived
+Frostmapper brackets from the Kodak frontier were reproduced. Mean narrow WebAssembly
+instruction counts fell 0.62% on Kodak, 0.56% on BAS, and 0.35% on Kartverket. No narrow
+or wide Kodak, BAS, or Kartverket comparison used more metered instructions.
+
+Interleaved V8 timings averaged 1.44% less CPU on Kodak, 0.97% less on BAS, and 0.39% less on
+Kartverket. The eight largest apparent map slowdowns were retested with warm encoders in 31
+interleaved rounds per setting. Median CPU changes ranged from −1.81% to +0.29%, with duplicate
+control changes from −1.09% to +0.95%.

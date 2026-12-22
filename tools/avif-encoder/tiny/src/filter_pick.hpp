@@ -4,6 +4,9 @@
 
 #include <stdint.h>
 #include <string.h>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 // The decoder's in-loop filters (AV1 specification 7.14 and 7.15) for 8-bit planes, to measure what a frame's
 // strengths do to the squared error of its finished reconstruction instead of predicting it from the content.
@@ -151,17 +154,116 @@ typedef int16_t cell_lanes __attribute__((vector_size(128)));
   return __builtin_convertvector(v, cell_lanes);
 }
 
+#ifdef __wasm_simd128__
+static inline int cdef_sum(v128_t x) {
+  return wasm_i32x4_extract_lane(x, 0) + wasm_i32x4_extract_lane(x, 1) +
+         wasm_i32x4_extract_lane(x, 2) + wasm_i32x4_extract_lane(x, 3);
+}
+#endif
+
 [[gnu::always_inline]] inline int cell_error(cell_lanes a, cell_lanes b) {
-  int16_t d[64];
   const cell_lanes difference = a - b;
+#ifdef __wasm_simd128__
+  v128_t chunks[8];
+  memcpy(chunks, &difference, sizeof chunks);
+  v128_t sum = wasm_i32x4_splat(0);
+  for (const auto chunk : chunks)
+    sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(chunk, chunk));
+  return cdef_sum(sum);
+#else
+  int16_t d[64];
   memcpy(d, &difference, sizeof d);
   int sum = 0;
   for (int i = 0; i < 64; ++i) sum += d[i] * d[i];
   return sum;
+#endif
 }
+
+#ifdef __wasm_simd128__
+struct CdefLines {
+  v128_t lower = wasm_i16x8_splat(0);
+  v128_t upper = wasm_i16x8_splat(0);
+
+  template<int Offset>
+  void add(v128_t row) {
+    const v128_t zero = wasm_i16x8_splat(0);
+    lower = wasm_i16x8_add(lower, wasm_i16x8_shuffle(zero, row, 8 - Offset, 9 - Offset, 10 - Offset, 11 - Offset,
+                                                               12 - Offset, 13 - Offset, 14 - Offset, 15 - Offset));
+    if constexpr (Offset != 0)
+      upper = wasm_i16x8_add(upper, wasm_i16x8_shuffle(row, zero, 8 - Offset, 9 - Offset, 10 - Offset, 11 - Offset,
+                                                                12 - Offset, 13 - Offset, 14 - Offset, 15 - Offset));
+  }
+};
+
+static inline int cdef_line_cost(const CdefLines &lines, const int32_t (&weights)[16]) {
+  const auto weight_square = [](v128_t a, const int32_t *weight) {
+    return wasm_i32x4_mul(wasm_i32x4_mul(a, a), wasm_v128_load(weight));
+  };
+  const v128_t first = wasm_i32x4_add(weight_square(wasm_i32x4_extend_low_i16x8(lines.lower), weights),
+                                     weight_square(wasm_i32x4_extend_high_i16x8(lines.lower), weights + 4));
+  const v128_t second = wasm_i32x4_add(weight_square(wasm_i32x4_extend_low_i16x8(lines.upper), weights + 8),
+                                      weight_square(wasm_i32x4_extend_high_i16x8(lines.upper), weights + 12));
+  return cdef_sum(wasm_i32x4_add(first, second));
+}
+
+// A row contributes to each diagonal's line sums at a fixed offset.
+// The shallow directions combine adjacent pixels, or adjacent rows, in pairs.
+template<int Row>
+static inline int cdef_row(const uint8_t *px, int stride, CdefLines *lines, v128_t &columns, v128_t &pairs) {
+  const v128_t values = wasm_i16x8_sub(wasm_u16x8_load8x8(px + Row * stride), wasm_i16x8_splat(128));
+  const v128_t zero = wasm_i16x8_splat(0);
+  columns = wasm_i16x8_add(columns, values);
+  lines[0].add<Row>(values);
+  lines[4].add<Row>(wasm_i16x8_shuffle(values, values, 7, 6, 5, 4, 3, 2, 1, 0));
+
+  const v128_t half = wasm_i32x4_extadd_pairwise_i16x8(values);
+  const v128_t grouped = wasm_i16x8_narrow_i32x4(half, zero);
+  lines[1].add<Row>(grouped);
+  lines[3].add<Row>(wasm_i16x8_shuffle(grouped, grouped, 3, 2, 1, 0, 4, 5, 6, 7));
+
+  if constexpr (Row % 2 == 0) pairs = values;
+  else {
+    pairs = wasm_i16x8_add(pairs, values);
+    lines[5].add<3 - Row / 2>(pairs);
+    lines[7].add<Row / 2>(pairs);
+  }
+  const int row_sum = cdef_sum(half);
+  return row_sum * row_sum;
+}
+
+static inline int cdef_direction_simd(const uint8_t *px, int stride, int &contrast) {
+  // Each line's weight is 840 divided by its number of pixels.
+  static constexpr int32_t diagonal[16] = {840, 420, 280, 210, 168, 140, 120, 105, 120, 140, 168, 210, 280, 420, 840, 0};
+  static constexpr int32_t shallow[16] = {420, 210, 140, 105, 105, 105, 105, 105, 140, 210, 420, 0, 0, 0, 0, 0};
+  CdefLines lines[8];
+  v128_t columns = wasm_i16x8_splat(0), pairs;
+  int horizontal = 0;
+  horizontal += cdef_row<0>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<1>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<2>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<3>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<4>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<5>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<6>(px, stride, lines, columns, pairs);
+  horizontal += cdef_row<7>(px, stride, lines, columns, pairs);
+  const int cost[8] = {
+    cdef_line_cost(lines[0], diagonal), cdef_line_cost(lines[1], shallow),
+    105 * horizontal, cdef_line_cost(lines[3], shallow),
+    cdef_line_cost(lines[4], diagonal), cdef_line_cost(lines[5], shallow),
+    105 * cdef_sum(wasm_i32x4_dot_i16x8(columns, columns)), cdef_line_cost(lines[7], shallow)
+  };
+  int best = 0;
+  for (int d = 1; d < 8; ++d) if (cost[d] > cost[best]) best = d;
+  contrast = (cost[best] - cost[(best + 4) & 7]) >> 10;
+  return best;
+}
+#endif
 
 // Dominant direction (0..7) of a cell and its contrast against the orthogonal one.
 inline int cdef_direction(const uint8_t *px, int stride, int &contrast) {
+#ifdef __wasm_simd128__
+  return cdef_direction_simd(px, stride, contrast);
+#else
   static constexpr int weight[9] = {0, 840, 420, 280, 210, 168, 140, 120, 105};
   int partial[8][15]{}, cost[8]{};
   for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) {
@@ -191,6 +293,7 @@ inline int cdef_direction(const uint8_t *px, int stride, int &contrast) {
   for (int d = 1; d < 8; ++d) if (cost[d] > cost[best]) best = d;
   contrast = (cost[best] - cost[(best + 4) & 7]) >> 10;
   return best;
+#endif
 }
 
 // The strengths tried, as coded in the frame header (secondary 3 means 4), off first. Chosen greedily from all 32
