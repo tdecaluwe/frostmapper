@@ -5,9 +5,9 @@ Cost of one encode = equivalent bytes at a common PSNR per tile and quality:
     R_eq = R * exp(-k (PSNR - PSNR_ref)),  PSNR_ref = the baseline's PSNR at its middle speed,
     k = d ln R / d PSNR, layer median of the baseline's local slope between neighbouring qualities.
 Matched-time comparison: per layer and quality, each encoder gives a curve (mean CPU ms, sum R_eq) over its
-speeds; the TP curve is interpolated (linear in log time, along its lower hull) at every baseline speed's mean time.
-Per-tile: at the TP speed whose layer mean time is closest to the baseline's, the share of tiles that are no
-larger (within 0.5 %) in R_eq.
+speeds; both curves are interpolated (linear in log time, along their lower fronts) at every baseline speed's mean
+time, or at TP's fastest time where the baseline is faster than that. Nothing is extrapolated.
+Per-tile: at that same time and interpolation, the share of tiles that are no larger (within 0.5 %) in R_eq.
 Effort constancy: coefficient of variation of CPU ms across all tiles at each speed (lower = more predictable)."""
 import sys, json, math, collections, statistics
 base = [json.loads(l) for l in open(sys.argv[1])]
@@ -50,31 +50,33 @@ for L in layers:
                     {r['id']: req(r, ref[r['id']], kk) for r in rs}))
       return pts
     bc, tc = curve(B, bs), curve(T, ts)
-    # TP lower hull in (log time, bytes): the operating points a caller would pick
-    pts = sorted(tc, key=lambda p: p[1])
-    front = []
-    for p in pts:
-      if not front or p[2] < front[-1][2]: front.append(p)
-    def at(t):
-      # Faster than TP's fastest point: TP cannot match the time, so extrapolate its first hull segment
-      # (linear in log time) and never credit TP with a point it reaches only by taking longer.
-      if t < front[0][1]:
-        if len(front) < 2: return front[0][2], '<'
-        a, b = front[0], front[1]
-        f = (math.log(t) - math.log(a[1])) / (math.log(b[1]) - math.log(a[1]))
-        return a[2] + f * (b[2] - a[2]), '<'
-      if t >= front[-1][1]: return front[-1][2], '*'
+    # Lower front in (log time, bytes) for BOTH encoders: the operating points a caller would pick.
+    def lower(c):
+      front = []
+      for p in sorted(c, key=lambda p: p[1]):
+        if not front or p[2] < front[-1][2]: front.append(p)
+      return front
+    bf, tf = lower(bc), lower(tc)
+    def at(front, t):
+      # Interpolated linearly in log time, total and per tile alike; held at the ends, never extrapolated.
+      if t <= front[0][1]: return front[0][2], front[0][3]
+      if t >= front[-1][1]: return front[-1][2], front[-1][3]
       for a, b in zip(front, front[1:]):
         if a[1] <= t <= b[1]:
           f = (math.log(t) - math.log(a[1])) / (math.log(b[1]) - math.log(a[1]))
-          return a[2] + f * (b[2] - a[2]), ''
-    for s, t, total, per in bc:
-      v, beyond = at(t)
-      near = min(tc, key=lambda p: abs(math.log(p[1] / t)))
-      wins = sum(near[3][i] <= per[i] * 1.005 for i in tiles)
+          return a[2] + f * (b[2] - a[2]), {i: a[3][i] + f * (b[3][i] - a[3][i]) for i in tiles}
+    for s, t0, _, _ in bc:
+      # Baseline faster than TP's fastest point: compare at TP's fastest time instead, where the baseline is
+      # interpolated between measured speeds. Holding TP at its fastest against the faster baseline would
+      # credit TP with extra time; extrapolating TP invents bytes.
+      t = max(t0, tf[0][1])
+      beyond = '<' if t0 < tf[0][1] else '*' if t0 >= tf[-1][1] else ''
+      if t > max(p[1] for p in bc): beyond = '!'  # no baseline this slow: TP has extra time
+      (total, per), (v, tper) = at(bf, t), at(tf, t)
+      wins = sum(tper[i] <= per[i] * 1.005 for i in tiles)
       wins_total += wins; n_total += len(tiles)
-      rows.append(dict(layer=L, q=q, s=s, base_ms=t, base_bytes=total, tp_bytes=v, delta=100 * (v / total - 1),
-                       tp_near_s=near[0], tp_near_ms=near[1], tile_wins=wins, tiles=len(tiles), beyond=beyond))
+      rows.append(dict(layer=L, q=q, s=s, base_ms=t0, cmp_ms=t, base_bytes=total, tp_bytes=v,
+                       delta=100 * (v / total - 1), tile_wins=wins, tiles=len(tiles), beyond=beyond))
 # report
 print(f"{'layer':11s} {'q':>3s} | " + ' '.join(f"s{s:<5g}" for s in bs) + "   (equivalent bytes, TP vs baseline at the baseline's time; tile wins)")
 agg = collections.defaultdict(list)
@@ -88,7 +90,8 @@ print('mean over layers and qualities per baseline speed: ' + '  '.join(f"s{s:g}
 print(f'all cells: mean {statistics.mean(r["delta"] for r in rows):+.2f}%, cells where TP is >1% larger: '
       f'{sum(r["delta"] > 1 for r in rows)}/{len(rows)}; per-tile no-worse share {100 * wins_total / n_total:.1f}%')
 print('* = baseline slower than the slowest TP setting: TP value at its slowest (fewer ms) point')
-print('< = baseline faster than the fastest TP setting: TP extrapolated along its first hull segment')
+print('< = baseline faster than the fastest TP setting: both compared at the fastest TP time')
+print('! = TP fastest is slower than every baseline setting: no matched time exists')
 # effort constancy
 def cv(D, speeds):
   outr = []

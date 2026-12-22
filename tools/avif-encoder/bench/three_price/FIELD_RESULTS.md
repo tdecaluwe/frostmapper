@@ -1464,6 +1464,25 @@ cells > 1 % worse 70 → 69, per-tile no-worse share 77.9 → **78.3 %**. Per la
 other layer is within 0.04 points of 427296c. The byte floor scored −0.70 % only by trading away
 the bas / ign / ch-relief splits that paid at slow speeds.
 
+
+### 5af. Evaluation corrected: fronts for both encoders, no extrapolation
+
+`evaluate.py` compared three-price's lower front with the baseline's raw points, so a baseline speed that is
+both slower and larger than another baseline speed counted as a three-price gain. It also extrapolated past
+three-price's fastest point (ign-ortho q70 s1 read +20.7 % although every tile was smaller). Now both encoders
+use their lower fronts, totals and tiles are interpolated at the same time, and nothing is extrapolated.
+
+| 27eb02e against 1b314b1 | before | corrected |
+|---|---|---|
+| held out (26 tiles), mean / cells > 1 % / no-worse | -0.67 % / 69 of 702 / 78.3 % | -0.30 % / 83 of 702 / 76.4 % |
+| 119 screen tiles | -0.30 % / 43 of 576 / 76.0 % | -0.28 % / 42 of 576 / 77.0 % |
+
+**Every "held out" figure above this section used the old method and overstates the gain.**
+
+Noise floor (119 tiles, each baseline point against a lower hull on the same tile at equal instructions):
+three-price is > 0.5 % worse in 14.5 % of cells and > 2 % worse in 2.3 %; the baseline's own other speeds in
+16.4 % and 5.5 %. The remaining no-worse gap is mostly how work is divided between a layer's tiles.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
