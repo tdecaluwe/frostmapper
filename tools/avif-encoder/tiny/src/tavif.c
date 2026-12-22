@@ -226,6 +226,7 @@ static bool small_visible_palette(const uint8_t *rgba, size_t pixels) {
   return true;
 }
 
+#ifndef TINY_THREE_PRICE
 static int filter_luma(const uint8_t *pixel) {
   return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2] + 128) >> 8;
 }
@@ -261,6 +262,7 @@ static int color_deblock_adjustment(const uint8_t *rgba, int w, int h) {
   return level + (2 * remainder > denominator ||
                   (2 * remainder == denominator && level % 2 != 0));
 }
+#endif
 
 static long encode_alpha(const uint8_t *rgba, size_t pixels, int quality,
                          uint8_t **out, const double *speed,
@@ -322,11 +324,12 @@ static TINY_WASM_SIZE long encode(const uint8_t *rgba, int w, int h, int quality
     alpha.data.d = obus;
     alpha.data.n = size;
   }
+#ifndef TINY_THREE_PRICE   // there the filters follow from the quality alone
   if (quality >= 54 && quality <= 66)
     color_filter_adjustment = color_deblock_adjustment(rgba, w, h);
   else if (quality >= 76 && quality <= 86 && rgba2)
     color_filter_adjustment = 3;
-#ifdef TINY_THREE_PRICE
+#else
   tiny_tp_hidden_tail(aq == 100 && color_quality < 100 ? hidden_tail : 0);
 #endif
   (void)hidden_tail;

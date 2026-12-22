@@ -22,7 +22,7 @@ constexpr bool block_search_knob(Knob knob) {
 constexpr bool block_search_tune(const tiny_tune &tune) {
   bool valid = true;
   tune.each([&](uint32_t key, double value) {
-    valid = valid && block_search_knob(Knob(key)) && value >= -DBL_MAX && value <= DBL_MAX;
+    valid = valid && block_search_knob(Knob(key)) && knobs[key].available && value >= -DBL_MAX && value <= DBL_MAX;
   });
   return valid;
 }

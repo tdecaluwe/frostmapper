@@ -1745,3 +1745,25 @@ metered work on both map layers. The 32×32 split remains experimental.
 Zero-delta horizontal or vertical luma reuse in a 16×16 merge improved the s1 low-rate pilot by 0.006 dB
 and lost up to 0.004 dB in the mean at 1 bpp. Repricing merged transform skip symbols and including
 unsuccessful transform offers in the existing trial estimates yielded mixed photo results.
+
+## Compiled size
+
+Nineteen changes that leave every file as it was, measured with the shipped flags (`tiny/build_wasm.sh`, gzip -9):
+
+| build | `e625a71` | now |
+|---|---|---|
+| ordinary | 110,363 B | 101,143 B (−8.4 %) |
+| three-price | 138,493 B | 120,306 B (−13.1 %) |
+
+- The linker compresses its relocations: it had left padded five-byte addresses.
+- The default CDFs are stored range coded and unpacked once per instance, about 2.5 ms on the first encode.
+  `tiny/gen/pack_cdfs.py` writes `default_cdfs.h` from `default_cdfs.txt`; `unpack_cdfs` holds the same model.
+- The calibration models are packed into byte planes at compile time, with the same values.
+- The ordinary build's work feedback and the content analysis of the former loop filter choice left the
+  three-price build. Settings that no preset changes became constants.
+- Rarely run code is compiled for size, and repeated palette and transform code exists once.
+
+Identity against `e625a71`: 0 of 384 three-price and 0 of 180 ordinary native encodes differ, and 0 of 570
+WASM encodes, wide lossless included. 96 sanitized encodes show no memory error and only the known shifts of
+negative values. WASM CPU time at q60 s1 and q40 s0.5 on eight tiles is −0.2 to +2.7 %, but the same module
+measured against itself differed by 2.9 %, so any slowdown is below what that measurement resolves.

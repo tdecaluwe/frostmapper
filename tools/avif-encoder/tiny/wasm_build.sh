@@ -25,7 +25,7 @@ done
 "${LLVM_AR:-llvm-ar}" rcs "$object_dir/encoder.a" "$object_dir/av1.o" "$object_dir/tavif.o"
 compile "$driver" -o "$object_dir/driver.o"
 set -- --no-entry --export=fm_encode_tuned --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release --export=fm_grey_mono \
-  --initial-memory="$initial_memory" --max-memory=67108864 -z stack-size=1048576 --stack-first --gc-sections --strip-all
+  --initial-memory="$initial_memory" --max-memory=67108864 -z stack-size=1048576 --stack-first --gc-sections --strip-all --compress-relocations
 if [ "${WIDE:-1}" = 1 ]; then
   set -- "$@" --export=fm_encode_lossless
 fi

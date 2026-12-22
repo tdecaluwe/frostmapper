@@ -41,16 +41,20 @@ typedef struct {
   float split_score_margin;
   float chroma_angle_share;
   ChildTransformSearch child_transform_search;
-  const tiny_settings *budget_floor, *cheap_budget_floor, *alpha_budget_floor;
-  float lossy_cutback, alpha_cutback, palette_search_share, split_work_price;
+  const tiny_settings *budget_floor, *alpha_budget_floor;
+  float alpha_cutback;
   double alpha_work_deadline;
-  double block_work_deadline;
-  double candidate_work_deadline;
   bool reserve_candidates;
-  double superblock_work_allowance;
   unsigned spare_parent_trials;
   unsigned transform_setup_cost;
+#ifndef TINY_THREE_PRICE   // the ordinary build's work feedback
+  const tiny_settings *cheap_budget_floor;
+  float lossy_cutback, palette_search_share, split_work_price;
+  double block_work_deadline;
+  double candidate_work_deadline;
+  double superblock_work_allowance;
   unsigned tiny_transform_setup_cost;
+#endif
   float chroma_rate_increase;
 #ifdef TINY_THREE_PRICE
   const uint8_t *source_rgba;   // the tile before the 8-bit colour transform, for the transform target
@@ -214,7 +218,7 @@ void tiny_param(const char *name, double v) {
   }
 #endif
 #define TINY_SET_Core(type, key) if (!strcmp(name, #key)) { base_settings.key = (type)v; return; }
-#define TINY_SET_Legacy TINY_SET_Core
+#define TINY_SET_Legacy TINY_SET_Fixed
 #ifdef TINY_STATS
 #define TINY_SET_Stats TINY_SET_Core
 #else
@@ -225,10 +229,16 @@ void tiny_param(const char *name, double v) {
 #else
 #define TINY_SET_Debug(type, key)
 #endif
+#ifdef TINY_TUNABLE
+#define TINY_SET_Fixed TINY_SET_Core
+#else
+#define TINY_SET_Fixed(type, key)
+#endif
 #define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) TINY_SET_##scope(type, key)
 #include "tuning.def"
 #undef TINY_KNOB
 #undef TINY_SET_Debug
+#undef TINY_SET_Fixed
 #undef TINY_SET_Stats
 #undef TINY_SET_Legacy
 #undef TINY_SET_Core

@@ -38,6 +38,11 @@ struct KnobSpec {
 };
 
 #define TINY_AVAIL_Core true
+#ifdef TINY_TUNABLE
+#define TINY_AVAIL_Fixed true
+#else
+#define TINY_AVAIL_Fixed false
+#endif
 #define TINY_AVAIL_Legacy false
 #if defined(TINY_STATS) || defined(TINY_DEV)
 #define TINY_AVAIL_Stats true
@@ -53,13 +58,27 @@ struct KnobSpec {
 #define TINY_OFFSET_LogDelta(key) 0
 #define TINY_OFFSET_Select(key) 0
 #define TINY_OFFSET_BlockAdd(key) offsetof(tiny_settings, key##_fraction)
+#define TINY_PLACE_Core(key, op) offsetof(tiny_settings, key), TINY_OFFSET_##op(key)
+#ifdef TINY_TUNABLE
+#define TINY_PLACE_Fixed TINY_PLACE_Core
+#else
+#define TINY_PLACE_Fixed(key, op) 0, 0
+#endif
+#define TINY_PLACE_Stats TINY_PLACE_Fixed
+#define TINY_PLACE_Debug TINY_PLACE_Fixed
+#define TINY_PLACE_Legacy TINY_PLACE_Fixed
 inline constexpr KnobSpec knobs[] = {
 #define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) \
-  {float(min), float(max), offsetof(tiny_settings, key), TINY_OFFSET_##op(key), Composition::op, \
+  {float(min), float(max), TINY_PLACE_##scope(key, op), Composition::op, \
    UnitMapping::mapping, __is_same(type, int), TINY_AVAIL_##scope},
 #include "tuning.def"
 #undef TINY_KNOB
 };
+#undef TINY_PLACE_Legacy
+#undef TINY_PLACE_Debug
+#undef TINY_PLACE_Stats
+#undef TINY_PLACE_Fixed
+#undef TINY_PLACE_Core
 #undef TINY_OFFSET_BlockAdd
 #undef TINY_OFFSET_Select
 #undef TINY_OFFSET_LogDelta
@@ -67,6 +86,7 @@ inline constexpr KnobSpec knobs[] = {
 #undef TINY_AVAIL_Debug
 #undef TINY_AVAIL_Stats
 #undef TINY_AVAIL_Legacy
+#undef TINY_AVAIL_Fixed
 #undef TINY_AVAIL_Core
 
 constexpr double storage_per_unit(UnitMapping mapping) {

@@ -59,19 +59,57 @@ static void init_iscan(void) {
     }
   }
 }
-// Default CDFs, unpacked once from defaults.h (rows stored without their closing 0 and counter, an all-zero row as 0).
+// Default CDFs, unpacked once from default_cdfs.h (written by gen/pack_cdfs.py, which holds the same model).
+// A value is predicted from the row above in its field, or from the same row of the coefficient bucket before, moved by
+// the difference of the entries to the left. The error's bit length (unary, adaptive, by the length before it), sign and
+// lower bits go through a binary range coder.
 static ModeCtx def_mc;
 static CoefCtx def_cc[4];
-static const uint16_t *unpack_rows(const uint16_t *p, cdf_t *d, const uint16_t (*shape)[2], int nf) {
-  for (int f = 0; f < nf; f++) for (int r = 0, w = shape[f][1]; r < shape[f][0]; r++, d += w) {
-    int n = *p ? w - 2 : 1;
-    memset(d, 0, (size_t)w * sizeof *d); memcpy(d, p, (size_t)n * sizeof *d); p += n;
+struct CdfUnpacker {
+  struct Bit { int p, seen; } length[2][8][16], empty[2];   // p: chance of a 1 in 1/65536, less one half
+  const uint8_t *in = packed_cdfs;
+  uint32_t range = 0, code = 0;
+
+  void refill() { while (range < 1u << 24) { range <<= 8; code = code << 8 | *in++; } }
+
+  TINY_WASM_SIZE TINY_WASM_NOINLINE int bit(Bit &m) {
+    refill();
+    const uint32_t bound = (range >> 16) * (m.p + 32768);
+    const int one = code < bound;
+    if (one) range = bound; else { range -= bound; code -= bound; }
+    m.p = clampi(m.p + (one * 65535 - 32768 - m.p) * 5 / (5 * m.seen + 8), 1024 - 32768, 64512 - 32768);
+    m.seen += m.seen < 30;
+    return one;
   }
-  return p;
-}
-static void unpack_cdfs(void) {
-  const uint16_t *p = unpack_rows(def_cdfs, (cdf_t *)&def_mc, mode_shape, sizeof mode_shape / sizeof *mode_shape);
-  for (int b = 0; b < 4; b++) p = unpack_rows(p, (cdf_t *)&def_cc[b], coef_shape, sizeof coef_shape / sizeof *coef_shape);
+
+  TINY_WASM_SIZE TINY_WASM_NOINLINE void rows(cdf_t *d, const uint16_t (*shape)[2], int fields, int bucket) {
+    static const cdf_t none[17] = {};
+    int was_empty = 0;
+    for (int f = 0; f < fields; f++) for (int r = 0, w = shape[f][1]; r < shape[f][0]; r++, d += w) {
+      if ((was_empty = bit(empty[was_empty]))) continue;
+      const cdf_t *near = bucket ? d - bucket : r ? d - w : none;
+      for (int i = 0, last = 8; i < w - 2; i++) {
+        const int top = i ? d[i - 1] : 32768, guess = clampi(near[i] + (i ? top - near[i - 1] : 0), 0, top);
+        int size = 0;
+        while (bit(length[i > 0][last >> 1][size])) size++;
+        last = size;
+        // The size - 1 bits below the leading one, then the sign, all equally likely.
+        refill();
+        range >>= size;
+        const int low = (int)(code / range), error = (low >> 1) + (1 << size >> 1);
+        code -= low * range;
+        d[i] = (cdf_t)(low & 1 ? guess - error : guess + error);
+      }
+    }
+  }
+};
+static TINY_WASM_SIZE void unpack_cdfs(void) {
+  CdfUnpacker u = {};
+  for (int i = 0; i < 4; i++) u.code = u.code << 8 | *u.in++;
+  u.range = ~0u;
+  u.rows((cdf_t *)&def_mc, mode_shape, sizeof mode_shape / sizeof *mode_shape, 0);
+  for (int b = 0; b < 4; b++)
+    u.rows((cdf_t *)&def_cc[b], coef_shape, sizeof coef_shape / sizeof *coef_shape, b ? sizeof(CoefCtx) / sizeof(cdf_t) : 0);
 }
 static const uint16_t eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
 static const uint8_t eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};

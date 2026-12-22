@@ -276,7 +276,7 @@ static inline int dc_delta(int level, int dc_q, int lg) {
 
 
 template <int N>
-static inline void idct_two(v4i dc, v4i first, v4i *output) {
+__attribute__((noinline)) static inline void idct_two(v4i dc, v4i first, v4i *output) {
   const v4i input[N] = {dc, first};
   if constexpr (N == 8) v_idct8_b(input, output, 12, 0);
   else if constexpr (N == 16) v_idct16_b(input, output, 12, 0);
@@ -328,10 +328,9 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
     return;
   }
   // The fifth scan position is (1,1). Its earlier (0,2) position must be zero for this corner to cover the block.
-  if (type == TX_DCT && lg >= 3 && eob >= 2 && (eob <= 3 || (eob == 5 && !lev[2]))) {
+  if (type == TX_DCT && (lg == 3 || lg == 4) && eob >= 2 && (eob <= 3 || (eob == 5 && !lev[2]))) {
     if (lg == 3) inv_dct_corner_add<8, 1>(lev, dc_q, ac_q, dst, ds);
-    else if (lg == 4) inv_dct_corner_add<16, 2>(lev, dc_q, ac_q, dst, ds);
-    else inv_dct_corner_add<32, 2>(lev, dc_q, ac_q, dst, ds);
+    else inv_dct_corner_add<16, 2>(lev, dc_q, ac_q, dst, ds);
     return;
   }
   int32_t dq[32 * 32];
@@ -478,7 +477,7 @@ struct TransformTarget {
 
   // Use the same target for transform costs, reconstructed pixels and
   // the all-zero alternative. A null residual requests just the error.
-  float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
+  TINY_WASM_NOINLINE float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
     WK(sad_px, n * n);
     const float slope = weight * (p == 1 ? .42039913f : .23612382f);
     typedef int lanes __attribute__((vector_size(16)));
@@ -551,7 +550,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
   WK(cp, 1); WK(cp_px, n * n);
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
 #endif
   float res[32 * 32];
@@ -1228,10 +1227,12 @@ static double measured_work(tuning::WorkMix mix);
 
 static bool candidate_affordable(double work) {
 #ifdef TINY_THREE_PRICE
-  if (tp_blocks.active) return !E.block_work_limited;   // the block's option, priced by mu, decides
-#endif
+  (void)work;
+  return !tp_blocks.active || !E.block_work_limited;   // the block's option, priced by mu, decides
+#else
   return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
       (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
+#endif
 }
 #endif
 
@@ -1761,7 +1762,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
   return Jc;
 }
 
-static float eval_leaf(int x, int y, int lvl) {
+static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[lvl][(y / n) * (FW / n) + (x / n)];
@@ -1838,7 +1839,11 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
 #ifdef TINY_CPP_FEEDBACK
+#ifdef TINY_THREE_PRICE
+  constexpr bool allow_extra = false;   // the priced options and proposals take the quota's place
+#else
   const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
+#endif
   for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
     bool extra = false;
     // The cap applies past the block's own trials (K SAD-ranked and the first forced mode): a larger K
@@ -2047,7 +2052,7 @@ static float eval_leaf(int x, int y, int lvl) {
     static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
                      ksC[] = {0, 4, 8}, ksD[] = {0, 5};
     int palette_cap = E.settings->pa, kvm = E.settings->kv;
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
     if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
       kvm = E.budget_floor->kv;
       if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)

@@ -727,7 +727,11 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 
 static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
+#ifdef TINY_THREE_PRICE
+  if (E.aux && !E.lossless)   // the colour search prices maps exactly
+#else
   if (!E.lossless)
+#endif
     pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * n * 0.03f;
 }
 
@@ -895,7 +899,7 @@ struct PaletteSizes {
 
   // The palette of m colours: sets cols and returns its squared error; sets the map when that error
   // is below the limit.
-  TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
+  TINY_WASM_SIZE TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
             pal_sample_t *cols) const {
     int bound[9], center[8];
     for (int q = 0; q <= m; ++q) bound[q] = seed[m][q];
@@ -938,23 +942,13 @@ struct PaletteSizes {
       }
     }
     assign();
-    uint8_t index[256];                               // by first-seen value index, as pidx holds
     int error = 0;
-    static uint8_t by_value[256];
     for (int q = 0; q < m; ++q) {
       const int a = bound[q], b = bound[q + 1], c = center[q];
       cols[q] = (pal_sample_t)c;
       error += square[b] - square[a] - c * (2 * (sum[b] - sum[a]) - c * (count[b] - count[a]));
-      for (int i = a; i < b; ++i) by_value[sorted[i]] = (uint8_t)q;
     }
-    if ((float)error >= limit) return error;
-    for (int i = 0; i < pnu; ++i) index[i] = by_value[pu[i][0]];
-    WK(pal_fill_px, n * n);
-    for (int r = 0; r < n; ++r) {
-      uint8_t *row = &E.pm[0][y + r][x];
-      const uint8_t *from = pidx + r * n;
-      for (int c = 0; c < n; ++c) row[c] = index[from[c]];
-    }
+    if ((float)error < limit) pal_map_fill(0, x, y, n, cols, m);
     return error;
   }
 };
@@ -1068,15 +1062,15 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
   const float value_bits = 6 * E.lambda;
   for (int q = 0; q < m; ++q) if (count[q]) {
     const int low = q ? cols[q - 1] : -1, high = q + 1 < m ? cols[q + 1] : 256;
-    const auto cost = [&](int c) {
-      bool shared = false;
-      for (int j = 0; j < cached; ++j) shared |= cache[j] == c;
-      return (float)(c * (count[q] * c - 2 * sum[0][q])) + (shared ? 0 : value_bits);
-    };
-    int best = cols[q]; float least = cost(best);
-    const auto offer = [&](int c) { if (c > low && c < high) { const float j = cost(c); if (j < least) { least = j; best = c; } } };
-    offer((sum[0][q] + count[q] / 2) / count[q]);
-    for (int j = 0; j < cached; ++j) offer(cache[j]);
+    int best = 0;
+    float least = 0;
+    for (int i = -2; i < cached; ++i) {               // the colour as it is, the mean, the neighbours' colours
+      const int c = i == -2 ? cols[q] : i == -1 ? (sum[0][q] + count[q] / 2) / count[q] : cache[i];
+      if (c <= low || c >= high) continue;
+      float cost = (float)(c * (count[q] * c - 2 * sum[0][q])) + value_bits;
+      for (int j = 0; j < cached; ++j) if (cache[j] == c) cost = (float)(c * (count[q] * c - 2 * sum[0][q]));
+      if (i == -2 || cost < least) { least = cost; best = c; }
+    }
     cols[q] = (pal_sample_t)best;
     if (uv) cols[8 + q] = (pal_sample_t)((sum[1][q] + count[q] / 2) / count[q]);
   }

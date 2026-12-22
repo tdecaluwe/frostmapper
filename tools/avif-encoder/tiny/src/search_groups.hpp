@@ -71,6 +71,7 @@ TINY_WASM_OUTLINE inline void set_search_defaults(tiny_settings &settings) {
   settings.rq = 0.8f;
   settings.qr = 0.55f;
   settings.rqe = 8;
+#ifdef TINY_TUNABLE   // elsewhere they are constants with these values
   settings.rqz = 2;
   settings.pf = 0;
   settings.pnu = 16;
@@ -79,6 +80,7 @@ TINY_WASM_OUTLINE inline void set_search_defaults(tiny_settings &settings) {
   settings.rpq = 2.0f;
   settings.fi = 1;
   settings.linear_work = 0;
+#endif
 }
 
 constexpr bool owns_search_knob(Knob knob) {
