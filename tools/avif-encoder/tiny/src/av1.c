@@ -5639,6 +5639,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   int64_t tp_split_model_saving = 0, tp_split_model_work = 0;
   bool tp_split_tally = false;
+  int16_t tp_kind[tuning::three_price::feature_count] = {};
   // Measured split tiers (three_price.hpp): stop when rho x saving < mu x work; search the children with
   // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
   if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
@@ -5649,7 +5650,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tp_features.block(x, y, n, f);
     const int es = tp::split_log2(tp::split_saving_model, f, lvl, int(E.quality), cost_q16);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, int(E.quality), cost_q16);
-    int e = es - ew + TP_SPLIT_BIAS_SIXTEENTHS + tp_split_loop.correction();
+    tp::SplitLoop::kind(f, tp_kind);
+    int e = es - ew + TP_SPLIT_BIAS_SIXTEENTHS + tp_split_loop.correction(tp_kind);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
@@ -5757,7 +5759,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (tp_split_tally) {
     const float gain = jn - js;
-    tp_split_loop.tally(gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
+    tp_split_loop.tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
   }
 #endif

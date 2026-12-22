@@ -456,17 +456,31 @@ inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int quali
 #define TP_SPLIT_LOOP_PRIOR 16   // held out with the band: -0.61 % / 68 cells (no loop: -0.60 / 70); screen 16: -0.07 %, 64: -0.05, 256: -0.01
 #endif
 inline constexpr int64_t split_loop_prior = TP_SPLIT_LOOP_PRIOR;
+// What a tried block taught holds for blocks like it: the loop also keeps the mean of the tried blocks' features
+// (log2 densities, sixteenths), and a block's correction shrinks with its distance from that mean.
+#ifndef TP_SPLIT_NEAR
+#define TP_SPLIT_NEAR 16   // distance that halves the correction, sixteenths of an octave per feature
+#endif
 struct SplitLoop {
   int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
-  void reset() { real_saving = model_saving = real_work = model_work = n = 0; }
-  int correction() const {   // sixteenths
+  int32_t seen[feature_count];                                   // sums over the n tried blocks
+  void reset() { *this = {}; }
+  static void kind(const int32_t *f, int16_t *k) {
+    const int area = log2_16(uint64_t(f[0]));
+    for (unsigned i = 1; i < feature_count; ++i) k[i] = int16_t(log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area);
+  }
+  int correction(const int16_t *k) const {   // sixteenths
     if (n == 0 || split_loop_prior < 0) return 0;
     const int lr = (log2_16(uint64_t(real_saving + 65536)) - log2_16(uint64_t(model_saving + 65536))) -
                    (log2_16(uint64_t(real_work + 64)) - log2_16(uint64_t(model_work + 64)));
-    return int(int64_t(lr) * n / (n + split_loop_prior));
+    int64_t far = 0;   // summed squared distance
+    for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - seen[i] / int32_t(n); far += d * d; }
+    constexpr int64_t half = int64_t(TP_SPLIT_NEAR) * TP_SPLIT_NEAR * (feature_count - 1);
+    return int(int64_t(lr) * n / (n + split_loop_prior) * half / (half + far));
   }
-  void tally(int64_t saving_q16, int64_t model_saving_q16, int64_t work, int64_t model_work_units) {
+  void tally(const int16_t *k, int64_t saving_q16, int64_t model_saving_q16, int64_t work, int64_t model_work_units) {
     real_saving += saving_q16; model_saving += model_saving_q16; real_work += work; model_work += model_work_units; ++n;
+    for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };
 #ifndef TP_SPLIT_CHEAP_OCTAVES
