@@ -65,6 +65,41 @@ static int ncol(int x, int y, int n) {   // distinct RGB colours in a block (n <
 #endif
 // ramp skip (ultra): a 16 px block whose source is mostly a gentle ramp (quiet 3x3 range <= 14 and 1 <= |dx| + |dy| <= 8) with enough range would band as one
 // block, so its whole-block try is skipped and only its children are searched. g_rpk = ramp share per 256 px (0 = off), g_rpq = minimum range x 8 / quantiser step.
+#ifdef TINY_THREE_PRICE
+// Asked only for blocks about to be tried whole. All arithmetic stays in 8 bits, so each loop over a row is a few
+// byte vector operations.
+static bool ramp_block(int x, int y) {
+  enum { n = 16 };
+  uint8_t pad[n + 2][n + 2], mn[n + 2][n], mx[n + 2][n];   // the source with the tile's edges repeated; its row-wise 3-pixel min / max
+  uint8_t ramps[n] = {0}, low[n], high[n];   // per column
+  const auto least = [](uint8_t a, uint8_t b) { return a < b ? a : b; };
+  const auto most = [](uint8_t a, uint8_t b) { return a > b ? a : b; };
+  memset(low, 255, sizeof low); memset(high, 0, sizeof high);
+  for (int r = 0; r < n + 2; r++) {
+    const uint8_t *source = E.src[0][clampi(y + r - 1, 0, FH - 1)] + x;
+    uint8_t *s = pad[r];
+    memcpy(s + 1, source, n);
+    s[0] = source[x ? -1 : 0]; s[n + 1] = source[x + n < FW ? n : n - 1];
+    for (int c = 0; c < n; c++) {
+      mn[r][c] = least(least(s[c], s[c + 1]), s[c + 2]);
+      mx[r][c] = most(most(s[c], s[c + 1]), s[c + 2]);
+    }
+  }
+  for (int r = 0; r < n; r++) {
+    const uint8_t *s = pad[r + 1], *u = pad[r], *d = pad[r + 2];
+    for (int c = 0; c < n; c++) {
+      const uint8_t lo = least(least(mn[r][c], mn[r + 1][c]), mn[r + 2][c]), hi = most(most(mx[r][c], mx[r + 1][c]), mx[r + 2][c]);
+      const uint8_t dx = most(s[c], s[c + 2]) - least(s[c], s[c + 2]), dy = most(u[c + 1], d[c + 1]) - least(u[c + 1], d[c + 1]);
+      const uint8_t g = least(dx, 9) + least(dy, 9);   // the sum of the differences, exact up to 8
+      ramps[c] += (uint8_t(hi - lo) <= 14) & (g >= 1) & (g <= 8);
+      low[c] = least(low[c], s[c + 1]); high[c] = most(high[c], s[c + 1]);
+    }
+  }
+  int ramp = 0, lo = 255, hi = 0;
+  for (int c = 0; c < n; c++) { ramp += ramps[c]; lo = least(lo, low[c]); hi = most(hi, high[c]); }
+  return ramp >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq;
+}
+#else
 static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell: ramp pixels, source luma min / max
 static void ramp_prep(void) {
   // All arithmetic stays in 8 bits, so each loop over a row is a few byte vector operations.
@@ -103,6 +138,7 @@ static void ramp_prep(void) {
     }
   }
 }
+#endif
 // Fine luma steps can favor four intra leaves over one palette.
 static int lossless_ramp_split(int x, int y) {
   int fine = 0, sharp = 0;
@@ -218,12 +254,16 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     }
 #endif
     if (try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
+#ifdef TINY_THREE_PRICE
+    if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml && ramp_block(x, y)) try_none = 0;
+#else
     if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
       int rc = 0, lo = 255, hi = 0;
       for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { int cy = (y >> 3) + i, cx = (x >> 3) + j; rc += g_rc8[cy][cx]; lo = g_mn8[cy][cx] < lo ? g_mn8[cy][cx] : lo; hi = g_mx8[cy][cx] > hi ? g_mx8[cy][cx] : hi; }
       rc = rc * 256 / (n * n);
       if (rc >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq) try_none = 0;
     }
+#endif
   }
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1) try_none = 1;
@@ -1562,6 +1602,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
               tuning::Ramp{0, 1, {50, 60}}(E.quality) * feedback_strength)
       : 0;
   double budget_speed = requested_speed;
+#ifndef TINY_THREE_PRICE   // these reach the ordinary search and filters only
   if (use_feedback && tile_budget && !E.mono && transform_setup_share > 0) {
     unsigned strong_chroma = 0;
     for (int y = 1; y < FH; y += 4) for (int x = 1; x < FW; x += 4) {
@@ -1603,6 +1644,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     budget_speed = 1 - tuning::cost_log2(1 + extra * (1 + feedback_strength * bounded)) /
         tuning::speed_log_span;
   }
+#endif
   tuning::WorkFeedback feedback(superblocks, requested_speed);
   const auto color_budget = tuning::fast_color_budget(alpha_work, E.lossy_cutback, lossy_price);
   E.palette_search_share = color_budget.palette_search_share;
@@ -1824,19 +1866,17 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   memset(mi_lvl, 0xff, sizeof mi_lvl);
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
+#ifndef TINY_THREE_PRICE
   int use_ramp = E.settings->rpk > 0;
   if (speed) {
     for (unsigned i = 1; i <= choices.count; ++i) use_ramp |= choices.values[i].rpk > 0;
     use_ramp = !E.lossless && use_ramp;
   }
 #ifdef TINY_CPP_FEEDBACK
-#ifdef TINY_THREE_PRICE
-  if (three_price) use_ramp = 1;
-#else
   if (use_feedback) use_ramp = 1;
 #endif
-#endif
   if (use_ramp) ramp_prep();
+#endif
 #ifdef TINY_CPP_FEEDBACK
 #ifndef TINY_THREE_PRICE
   double extra_work_shares[superblocks];

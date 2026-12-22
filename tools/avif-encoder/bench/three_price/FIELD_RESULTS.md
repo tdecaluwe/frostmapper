@@ -1767,3 +1767,10 @@ Identity against `e625a71`: 0 of 384 three-price and 0 of 180 ordinary native en
 WASM encodes, wide lossless included. 96 sanitized encodes show no memory error and only the known shifts of
 negative values. WASM CPU time at q60 s1 and q40 s0.5 on eight tiles is −0.2 to +2.7 %, but the same module
 measured against itself differed by 2.9 %, so any slowdown is below what that measurement resolves.
+
+## Scans nothing reads
+
+The ramp test now runs per 16×16 block, only for blocks about to be tried whole, and the chroma edge scans that
+only the ordinary search reads left the three-price build. Output is identical (384 native and 132 WASM encodes,
+and 1,578 in a separate check with transparent tiles); mean instructions on 17 tiles at q60 s1 fall 1.7 %, on a
+near-empty tile 18 %. Three-price is 144 bytes smaller (gzip), the ordinary module is unchanged.
