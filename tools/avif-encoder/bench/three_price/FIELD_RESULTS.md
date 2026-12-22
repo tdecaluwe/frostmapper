@@ -1910,3 +1910,45 @@ Interleaved V8 timings averaged 1.44% less CPU on Kodak, 0.97% less on BAS, and 
 Kartverket. The eight largest apparent map slowdowns were retested with warm encoders in 31
 interleaved rounds per setting. Median CPU changes ranged from −1.81% to +0.29%, with duplicate
 control changes from −1.09% to +0.95%.
+
+## Fine residual and 32×32 zero-residual shortcut
+
+The 32×32 zero-residual shortcut computes its cutoff with a step multiplier of 2. The forward
+quantizer uses `f5`, which defaults to 0.5. A shadow quantization run preserved the original
+output in all 366 encodes and measured the skipped candidates. Of 2,130 shortcut visits at
+0.35 bpp across 24 Kodak crops and four speeds, 1,401 would have produced a nonzero seed level
+and 267 would have produced a nonzero AC level. At 1 bpp the corresponding counts were 106
+and 59 of 151. These counts include candidates discarded later in the search.
+
+Using the forward quantizer's step in the shortcut changed equal-size RGB PSNR at 0.35 bpp by
++0.002, +0.001, −0.019, and +0.010 dB at s1, s8, s32, and s99 on the six-crop pilot. Eleven of
+174 fixed-quality map encodes grew and lost visible PSNR. A DC-only alternative used the
+existing trial price to buy a full measurement from a sampled residual mean. On `layers_bas6`,
+it reproduced the full correction byte for byte when applied only to the first superblock.
+At s32 and q40, two chroma DC corrections moved the reconstructed values by one sample
+level, and the file grew from 503 to 511 bytes while losing 0.374 dB. The modified superblock
+used 11.0 extra arithmetic bits and subsequent superblocks used 56.2 extra bits. Over 92% of
+the increase in composited RGB squared error was outside the modified superblock.
+
+Including the local RGB cross term and pricing error changes along outgoing prediction
+edges left the same regression. On a 25-quality sweep of the worst cases, both variants
+required 4.57% more bytes on BAS and up to 0.40% more on Kartverket at equal visible RGB PSNR.
+Their largest mean gain on the photo pilot at equal size was below 0.010 dB, with a loss of
+about 0.01 dB at s32. Changes to the price of unit luma coefficients based on frequency and
+neighboring levels gained up to 0.012 dB at s1 and lost up to 0.027 dB at s8. Ranking the same
+8×8 predictors using sampled residual spectrum gained up to 0.005 dB at s1 and lost up to
+0.027 dB at s8. Both approaches had individual map regressions.
+
+A separate priced trial kept only the first two directional AC coefficients and their
+cross term. It left the affected BAS tile byte-identical. On the six-crop pilot, its mean
+equal-size change stayed within 0.001 dB at 0.35 bpp and reached +0.002 dB at s32 and 1 bpp.
+Two of the 174 map encodes grew and lost visible PSNR, with growth of 0.35% and 0.23%.
+Mean metered work rose by 1.05% on BAS and 0.07% on Kartverket in that pilot.
+
+Skipping split-rollback coefficient copies for lossy planes with zero EOB reproduced all
+5,320 narrow, 564 wide, 232 additional style, 12 lossless elevation, and 108 native files.
+Mean narrow WASM instruction counts fell 0.040% on Kodak, 0.279% on BAS, and 0.043% on
+Kartverket. The V8 timing pilot showed small mean CPU increases. On the warmed recheck of the
+ten largest map timing outliers, `layers_nor0z11` at s99 and q70 took 2.09% more median CPU
+over 31 interleaved rounds, with a 0.38% difference between duplicate controls. The rollback
+and residual changes remain experimental.
