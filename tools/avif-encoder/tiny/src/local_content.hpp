@@ -8,13 +8,10 @@
 namespace tuning {
 
 struct LocalContent {
-  float texture, gradient_weight, relief, pressure, active;
+  float gradient_weight, relief, pressure;
   // Shares of sampled 2x2 residuals in this superblock, followed
   // by the two means over the surrounding 3x3 superblocks.
   float fine_uv, fine_y, exact, uv_floor, exact_rate;
-
-  // Every region has a small vote so fully flat frames can be averaged.
-  double filter_weight() const { return active + 1.0 / 64; }
 
   // Rounding the input matters most when small chroma changes are
   // common and survive quantization. Allow for sampling uncertainty
@@ -36,52 +33,17 @@ struct LocalContent {
   }
 };
 
-// A single CDEF preset costs no block indices. Interpolate in AV1 qindex
-// space and round only when writing the integer frame syntax.
-struct FilterTargets {
-  double loop, chroma_loop, primary, chroma_primary, secondary, chroma_secondary, damping_minus_3;
-
-  // Move from the frame's own strengths towards the photographic ones where the content is continuous tone.
-  // Shaded relief keeps the frame's strengths: they are already weak there.
-  void add(const FilterTargets &frame, const FilterTargets &gradient, const LocalContent &cell) {
-    const double weight = cell.filter_weight();
-    const auto blend = [&](double a, double b) { return weight * (a + cell.gradient_weight * (b - a)); };
-    loop += blend(frame.loop, gradient.loop);
-    chroma_loop += blend(frame.chroma_loop, gradient.chroma_loop);
-    primary += blend(frame.primary, gradient.primary);
-    chroma_primary += blend(frame.chroma_primary, gradient.chroma_primary);
-    secondary += blend(frame.secondary, gradient.secondary);
-    chroma_secondary += blend(frame.chroma_secondary, gradient.chroma_secondary);
-    damping_minus_3 += blend(frame.damping_minus_3, gradient.damping_minus_3);
-  }
-};
-
-inline FilterTargets gradient_filters(int q, double texture) {
-  struct Point { int q, loop, uv_loop, y, uv, secondary, damping; };
-  static constexpr Point curve[] = {
-    {  0,  0,  0,  0,  0, 0, 0},
-    { 20,  0,  0,  0,  0, 0, 0},
-    { 24,  1,  2,  0,  0, 0, 0},
-    { 52,  2,  4,  1,  1, 0, 1},
-    { 76,  4,  6,  2,  1, 0, 1},
-    {100,  6,  9,  3,  2, 1, 2},
-    {128, 10, 12,  4,  3, 1, 2},
-    {176, 26, 26,  8,  7, 2, 3},
-    {228, 58, 52, 13, 10, 3, 3},
-    {255, 63, 63, 15, 12, 3, 3},
+// The frame's deblocking level and CDEF setting follow from the quality alone. They leave the least total size at equal
+// PSNR on 119 map tiles and 69 photo crops; between the fitted qualities they are interpolated.
+struct FrameFilters { int loop, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
+inline FrameFilters frame_filters(int quality) {
+  static constexpr int fitted[][6] = {   // quality 20, 30, ... 100
+    {16, 6, 15, 3, 7, 1}, {14, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
+    {4, 4, 1, 1, 1, 0}, {2, 4, 0, 1, 1, 0}, {1, 3, 0, 0, 0, 0}, {0, 3, 0, 0, 0, 0},
   };
-  const Point *hi = curve + 1;
-  while (q > hi->q) ++hi;
-  const Point &lo = hi[-1];
-  const double t = double(q - lo.q) / (hi->q - lo.q);
-  // Retain more detail in areas with strong gradients. Keep the chroma
-  // curve independent of luma detail, especially near the fine end.
-  const double retain = 1 - 0.22 * texture;
-  const auto mix = [t](int a, int b) { return a + t * (b - a); };
-  return {mix(lo.loop, hi->loop) * retain, mix(lo.uv_loop, hi->uv_loop),
-          mix(lo.y, hi->y) * retain, mix(lo.uv, hi->uv),
-          mix(lo.secondary, hi->secondary), mix(lo.secondary, hi->secondary),
-          mix(lo.damping, hi->damping)};
+  const int at = quality < 20 ? 0 : quality > 99 ? 79 : quality - 20, i = at / 10, t = at % 10;
+  const auto mix = [&](int k) { return (fitted[i][k] * (10 - t) + fitted[i + 1][k] * t + 5) / 10; };
+  return {mix(0), mix(1), mix(2), mix(3), mix(4), mix(5)};
 }
 
 // Sample two neighbouring differences per 8x8 cell. The 256-bin colour
@@ -138,13 +100,11 @@ template <class Planes, unsigned Count>
     const double activity = gradient / 128.0;
     soft_density[i] = float(Ramp{0,1,{0,1}}(color + neutral / 256.0 * (.8 * mono - color)
                - 1.6 * flat / 64.0) * Ramp{0,1,{1,3}}(activity));
-    out[i].texture = float(Ramp{0,1,{4,20}}(activity));
     for (auto mask : occupied[i]) distinct += __builtin_popcountll(mask);
     // A dense ramp and unstructured noise both need many colours,
     // but neither benefits from additional large-block searches.
     diffuse[i] = float(Ramp{0,1,{40,50}}(distinct) *
                        (Ramp{1,0,{1,3}}(activity) + Ramp{0,1,{.18,.34}}(strong / 4096.0)));
-    out[i].active = (64 - flat) / 64.f;
     out[i].fine_uv = fine_uv / 64.f;
     out[i].fine_y = fine_y / 64.f;
     out[i].exact = repeat / 64.f;

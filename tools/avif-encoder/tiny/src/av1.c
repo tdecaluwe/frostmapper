@@ -18,7 +18,6 @@
 #ifdef TINY_THREE_PRICE
 #include "three_price.hpp"
 #include "local_content.hpp"
-#include "filter_pick.hpp"
 #endif
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
@@ -7156,22 +7155,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   }
 #ifdef TINY_THREE_PRICE
   if (three_price) {
-    const tuning::FilterTargets frame = {double(f.lf0), double(f.lf_uv), double(f.cdef_y_pri), double(f.cdef_uv_pri),
-                                         double(f.cdef_y_sec), double(f.cdef_uv_sec), 0};
-    tuning::FilterTargets sum{};
-    double weight = 0;
-    for (const auto &cell : content) {
-      weight += cell.filter_weight();
-      sum.add(frame, tuning::gradient_filters(E.qidx, cell.texture), cell);
-    }
-    const auto level = [weight](double value) { return int(value / weight + .5); };
-    f.lf0 = f.lf1 = level(sum.loop);
-    f.lf_uv = level(sum.chroma_loop);
-    f.cdef_y_pri = level(sum.primary);
-    f.cdef_uv_pri = level(sum.chroma_primary);
-    f.cdef_y_sec = level(sum.secondary);
-    f.cdef_uv_sec = level(sum.chroma_secondary);
-    f.damping_minus_3 = level(sum.damping_minus_3);
+    // One setting per quality for the whole frame: nothing about the content is decided per image.
+    const tuning::FrameFilters filters = tuning::frame_filters(E.quality);
+    f.lf0 = f.lf1 = f.lf_uv = filters.loop;
+    f.cdef_y_pri = filters.primary; f.cdef_y_sec = filters.secondary;
+    f.cdef_uv_pri = filters.chroma_primary; f.cdef_uv_sec = filters.chroma_secondary;
+    f.damping_minus_3 = filters.damping - 3;
   }
 #endif
 #ifdef TINY_STATS
@@ -7499,72 +7488,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   }
   rc_finish(&rc);
 #ifdef TINY_THREE_PRICE
-  if (three_price) {
-    // The frame's filter strengths, measured: the finished reconstruction runs through the decoder's own filters,
-    // without and with deblocking, and the strengths with the least squared error on a sample of cells go in the header.
-    // CDEF leaves cells without coefficients alone, so the sample is a fixed number of the others, those with the
-    // smallest position hash; one in eight of the untouched ones tells what deblocking does there.
-    // Only cells inside their superblock count: an edge changes six samples at most, so the outer edges of the
-    // superblock do not reach such a cell or the two samples around it, and it can be measured without the neighbours.
-    const int planes = E.mono ? 1 : 3;
-    const auto uncoded = [](int x, int y) {
-      const int r = y / 4, c = x / 4;
-      return w_skip[r][c] & w_skip[r + 1][c] & w_skip[r][c + 1] & w_skip[r + 1][c + 1];
-    };
-    const auto inside = [](int v) { return (v & 63) >= 8 && (v & 63) < 56; };
-    int coded = 0;
-    uint64_t sample[tuning::cdef_sample_cells];   // position hash, then position, so the choice has no ties and no order
-    for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) {
-      if (!inside(x) || !inside(y) || uncoded(x, y)) continue;
-      uint32_t hash = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u;
-      hash = (hash ^ hash >> 15) * 0x2c1b3c6du; hash = (hash ^ hash >> 12) * 0x297a2d39u; hash ^= hash >> 15;
-      const uint64_t key = uint64_t(hash) << 32 | uint32_t(y) << 16 | uint32_t(x);
-      int slot = coded++;
-      if (slot >= tuning::cdef_sample_cells) {
-        slot = 0;
-        for (int i = 1; i < tuning::cdef_sample_cells; ++i) if (sample[i] > sample[slot]) slot = i;
-        if (key >= sample[slot]) continue;
-      }
-      sample[slot] = key;
-    }
-    const int taken = coded < tuning::cdef_sample_cells ? coded : tuning::cdef_sample_cells;
-    tuning::FilterErrors errors[2][2]{};   // [deblocked][chroma]
-    int64_t still[2][2]{};
-    const int deblocked = f.lf0 > 0;
-    for (int on = 0; on <= deblocked; ++on) {
-      if (on) {
-        int edges = tuning::deblock_plane(E.rec[0], f.lf0, false, [](int r, int c) { return int(w_tx[r][c]); });
-        if (f.lf_uv) for (int p = 1; p < planes; ++p)
-          edges += tuning::deblock_plane(E.rec[p], f.lf_uv, true, [](int r, int c) { return 4 << (w_lvl[r][c] < 3 ? w_lvl[r][c] : 3); });
-        WK(sad_px, 56 * edges);   // instructions per edge as samples of a squared error
-      }
-      for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8)
-        if (inside(x) && inside(y) && uncoded(x, y) && !(((x >> 3) + 3 * (y >> 3)) & 7))
-          for (int p = 0; p < planes; ++p) still[on][p > 0] += 8 * sse_block(p, x, y, 8);
-      for (int i = 0; i < taken; ++i) {
-        const int y = uint32_t(sample[i]) >> 16, x = sample[i] & 0xffff;
-        int contrast;
-        const int direction = tuning::cdef_direction(&E.rec[0][y][x], FW, contrast);
-        for (int p = 0; p < planes; ++p)
-          tuning::cdef_errors(&E.rec[p][y][x], &E.src[p][y][x], FW, direction, p ? -1 : contrast, f.damping_minus_3 + 3 - (p > 0), errors[on][p > 0]);
-        WK(sad_px, 64 * 16 * planes);
-      }
-    }
-    const auto error = [&](int on, int uv) { return still[on][uv] + (taken ? errors[on][uv].least() * coded / taken : 0); };
-    int luma = deblocked, chroma = deblocked;
-    if (deblocked) {   // chroma is deblocked only where luma is
-      chroma = error(1, 1) <= error(0, 1);
-      if (error(0, 0) + error(0, 1) < error(1, 0) + error(chroma, 1)) luma = chroma = 0;
-    }
-    if (!luma) f.lf0 = f.lf1 = 0;
-    if (!chroma) f.lf_uv = 0;
-    const auto y_strength = tuning::cdef_strengths[errors[luma][0].best()], uv_strength = tuning::cdef_strengths[errors[chroma][1].best()];
-    f.cdef_y_pri = y_strength.primary; f.cdef_y_sec = y_strength.secondary;
-    f.cdef_uv_pri = uv_strength.primary; f.cdef_uv_sec = uv_strength.secondary;
-    free(b.b.buf); b = {0};
-    frame_header(&b, &f, E.mono);
-    bits_align(&b);
-  }
   if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
 #endif
 #ifdef TINY_WIDE_LOSSLESS

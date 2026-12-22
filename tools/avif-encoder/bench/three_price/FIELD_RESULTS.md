@@ -1592,6 +1592,29 @@ The sampled cells are chosen in one pass, for an encoder that does not keep the 
 ones with the smallest position hash are kept. Against the first version, spaced by the final count of coded cells: +0.01 % on 119 map tiles and on 69 Kodak crops, same work,
 0.3 % of cells > 1 % worse. The held-out table above was measured with the first version. Edges at superblock borders no longer count when deblocking is judged.
 
+## 5t. Loop filters from the quality alone
+
+Deblocking level and CDEF setting now follow from the quality (`frame_filters` in `local_content.hpp`),
+fitted on 119 map tiles and 69 photo crops and interpolated between qualities. The per-image measurement
+(`filter_pick.hpp`) is gone: it was a fee every image paid and a decision about content taken per image.
+
+Against 40743e3, sizes at equal PSNR:
+
+| | size | work |
+|---|---|---|
+| 119 map tiles | +0.17 % | -3.6 % |
+| Kodak | +0.03 % | -5.3 % |
+| mixed tiles, held out | -0.22 % | -4.2 % |
+| three-price WASM | -17.3 KB raw, -6.5 KB gzip | |
+
+- **Accepted losses:** ign-slopes +0.9 %, ign-ortho +0.8 %, bas +0.5 % (before counting the saved work).
+  They come from CDEF: ign-ortho mostly wants it off and ign-slopes wants it stronger, so one setting per
+  quality cannot serve both. On bas at q80 deblocking has the larger part.
+- **Not built: finer CDEF bought per superblock.** Block properties recognise the map layer, not the need.
+  With a layer left out of the fit, buying made files 0.1-0.2 % larger, and measuring everywhere with the
+  work counted as free gained nothing. The table was fitted on the same map and photo tiles it is reported
+  on; only the mixed tiles were held out.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:
