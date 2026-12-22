@@ -7,12 +7,14 @@ set -e
 cd "$(dirname "$0")"
 if [ "${CPP:-0}" = 1 ]; then
   OUT="${1:-../../../src/offline/avif/tiny-cpp.wasm}"
+  default_opt="-O3 -flto"
   set -- -DTINY_CPP_TUNING -Wl,--export=fm_encode_tuned -fno-exceptions -fno-rtti -x c++ src/av1.c src/tavif.c -x c src/wasm_api.c
 else
   OUT="${1:-../dist/tiny.wasm}"
+  default_opt="-O2 -flto"
   set -- -Wl,--export=fm_encode src/av1.c src/tavif.c src/wasm_api.c
 fi
-clang --target=wasm32 ${OPT:--O2 -flto} -ffreestanding -fno-builtin-malloc -fno-builtin-free -fno-builtin-calloc -fno-builtin-realloc \
+clang --target=wasm32 ${OPT:-$default_opt} -ffreestanding -fno-builtin-malloc -fno-builtin-free -fno-builtin-calloc -fno-builtin-realloc \
   -nostdlib -mbulk-memory -msimd128 -Wno-unused-command-line-argument \
   -fvisibility=hidden -fno-math-errno -ffp-contract=off \
   -Wl,--no-entry -Wl,--export=fm_alloc -Wl,--export=fm_dealloc -Wl,--export=fm_result -Wl,--export=fm_release -Wl,--export=fm_grey_mono \

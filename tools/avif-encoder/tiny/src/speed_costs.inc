@@ -51,6 +51,12 @@ constexpr double photo_chroma_refinement_work(unsigned pixels) {
   return operation_work(16 * pixels, 0, tile_work_mix);
 }
 
+// Two chroma transforms, including setup and coefficient coding.
+// Charge the measured work after the trial, including a losing trial.
+constexpr double dc_trial_work(int n, unsigned setup) {
+  return operation_work(2 * setup + 12 * n * n, 2 * n * n, tile_work_mix);
+}
+
 // Translate the marginal curve's normalized price into estimated bits
 // per modeled work unit. Keep a floor when the stock ladders saturate.
 constexpr double photo_marginal_price(double price, double speed) {

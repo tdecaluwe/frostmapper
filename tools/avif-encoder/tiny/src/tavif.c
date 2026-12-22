@@ -47,8 +47,11 @@ typedef struct { buf data; int profile, level, tier; } av1_payload;
 
 // Fill hidden pixels from the last visible pixel in their row (or the
 // first one for a leading run), then fill empty rows from the closest row.
-static void fill_transparent(uint8_t *dst, const uint8_t *rgba, int w, int h) {
+// In the tuned build return the number of trailing superblocks outside
+// the footprint of every visible pixel.
+static unsigned fill_transparent(uint8_t *dst, const uint8_t *rgba, int w, int h) {
   uint8_t row_ok[256] = {0};
+  unsigned needed = 0;
   const size_t row_bytes = 4 * (size_t)w;
   for (int y = 0; y < h; y++) {
     const uint8_t *src = rgba + row_bytes * y;
@@ -62,6 +65,17 @@ static void fill_transparent(uint8_t *dst, const uint8_t *rgba, int w, int h) {
       if (src[4 * x + 3]) last = src + 4 * x;
       memcpy(row + 4 * x, last, 4);
     }
+#ifdef TINY_CPP_TUNING
+    // The final visible sample in each row also bounds the reach of
+    // deblocking and CDEF. Reserve 16 pixels for both filters, including
+    // the 8x8 direction decision. Keep every superblock up to that point
+    // in raster order so references and entropy contexts stay unchanged.
+    const int edge = (int)((last - src) / 4);
+    const int right = edge + 16 < w ? edge + 16 : w - 1;
+    const int bottom = y + 16 < h ? y + 16 : h - 1;
+    const unsigned count = (bottom / 64) * (w / 64) + right / 64 + 1;
+    if (count > needed) needed = count;
+#endif
   }
   int prev = -1, next = 0;
   for (int y = 0; y < h; y++) {
@@ -75,6 +89,7 @@ static void fill_transparent(uint8_t *dst, const uint8_t *rgba, int w, int h) {
     if (src < h) memcpy(row, dst + row_bytes * src, row_bytes);
     else memset(row, 255, row_bytes);
   }
+  return (w / 64) * (h / 64) - needed;
 }
 
 static void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
@@ -264,11 +279,15 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
   while (first_alpha < np && rgba[4 * first_alpha + 3] == 255) ++first_alpha;
   const int opaque = first_alpha == np;
   uint8_t *rgba2 = NULL;
+  unsigned hidden_tail = 0;
   for (size_t i = first_alpha; i < np; ++i) {
     if (rgba[4 * i + 3]) continue;
     rgba2 = (uint8_t *)malloc(np * 4);
     if (!rgba2) return -1;
-    fill_transparent(rgba2, rgba, w, h);
+    hidden_tail = fill_transparent(rgba2, rgba, w, h);
+#ifndef TINY_CPP_TUNING
+    (void)hidden_tail;
+#endif
     break;
   }
   long result = -1;
@@ -298,10 +317,11 @@ static long encode(const uint8_t *rgba, int w, int h, int quality, int alpha_qua
       color_filter_adjustment = 3;
   }
 #endif
+  // Lossy alpha may make originally transparent pixels visible.
   long n =
 #ifdef TINY_CPP_TUNING
       speed ? tiny_encode_rgba_search(color_pixels, color_quality, &obus, speed, color_filter_adjustment, alpha_work,
-                                     alpha_work > 0 ? rgba : NULL) :
+                                     !opaque ? rgba : NULL, aq == 100 && color_quality < 100 ? hidden_tail : 0) :
 #endif
       tiny_encode_rgba_settings(color_pixels, quality, &obus, settings);
   free(rgba2);
