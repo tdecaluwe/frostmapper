@@ -1483,6 +1483,49 @@ Noise floor (119 tiles, each baseline point against a lower hull on the same til
 three-price is > 0.5 % worse in 14.5 % of cells and > 2 % worse in 2.3 %; the baseline's own other speeds in
 16.4 % and 5.5 %. The remaining no-worse gap is mostly how work is divided between a layer's tiles.
 
+### 5ag. Losing cells: search holes in the options, and a smooth budget
+
+Held out (26 tiles, corrected evaluation, instructions) against 1b314b1:
+
+| | 27eb02e | now |
+|---|---|---|
+| mean over all cells | -0.30 % | **-0.71 %** |
+| cells > 1 % larger | 83 of 702 | **62 of 702** |
+| tiles no worse (within 0.5 %) | 76.4 % | **82.5 %** |
+| mean at baseline s0.5 / s0.75 / s0.9 | +0.06 / -0.35 / -0.36 % | -0.30 / -0.74 / -0.90 % |
+
+119 screen tiles, each at its own work: cells > 0.5 % worse than the baseline 22.7 % -> 16.8 %, mean -1.37 % -> -1.78 %.
+(The baseline against its own other speeds: 16.4 %, so little is left there.)
+
+What changed. The first five are properties of every option (tile-wide forced option, 119 tiles, size / work):
+
+- **DC chroma is kept when CfL beats it only on blurred chroma** (less 2x2 detail than CfL's error): -0.67 % / +1.8 %.
+  Chroma-subsampled JPEG sources were the largest group of losses (ch-winter, swisstopo).
+- **Chroma palette without a luma palette** in every option but the cheapest: -0.46 % / +1.4 %.
+- **No fitted CfL slope search** (`cfr` 0): -0.15 to -0.25 % / -2 to -5 %.
+- **Strict 8x8 good-enough stop** (`sp8` 40) at every partition level: -0.11 % / +0.5 % (ign-slopes -1.1 %).
+- **`rng` 24 at the top partition level** (it dropped to 8), and **`rqe` 8 in the cheapest option** (-0.36 % / -0.2 %).
+- **Smooth budget.** The work at the price ceiling is a floor under the budget. With a hard maximum every speed
+  below the floor gave the same file. The target is now sqrt(budget^2 + floor^2). The budgets were refitted
+  (200000 / 2170000) to keep the speed axis; the heavy-tile reference went from 2 to 4 accordingly.
+- **Price ceiling 3 octaves** (was 2), affordable now that the approach to it is gradual.
+
+Ordinary builds (no TINY_THREE_PRICE) are byte-identical to before (180 encodes).
+
+Cost: the fastest speeds do more work. s1 is 127.9 M instructions (was 114.2 M, baseline 126.2 M), so the baseline's
+s1 is now just outside three-price's range. Effort varies more between tiles at s0.6-0.9 (CV 0.36-0.56, was
+0.25-0.52). A steeper fast budget (`TP_FAST_EXTRA_OCTAVES` 2) recovers only 3 % of work for 0.6 % of bytes.
+
+Tried and left out:
+
+- **Tables refitted on the new search** (65450 forced encodes): objective against 27eb02e -0.46 % at 3 octaves,
+  -0.57 % with the old tables; the difference is mostly ign-slopes. Same with the old and a new option list, so it
+  is the refit. The tables in use therefore predate these search changes; why the refit is worse is open.
+- Removing the fixed split windows (q54-66, q <= 44): no change. Accepting cheaper all-zero residuals (`rqz`): none.
+- Cheapest option plus palettes: option 0 covers it.
+
+ign-slopes is still the weakest screen layer (49 % of cells worse at equal work, was 63 %); of the held-out layers, kv-grey.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

@@ -427,7 +427,7 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 #define TP_SPLIT_BIAS_SIXTEENTHS 16   // +1 octave: screen -0.33 % (0: -0.31, +2: -0.29, -1: +0.08)
 #endif
 #ifndef TP_CEILING_OCTAVES
-#define TP_CEILING_OCTAVES 2
+#define TP_CEILING_OCTAVES 3   // screen of 119 tiles against 27eb02e: objective -0.57 % (2: -0.50 %)
 #endif
 // The split's saving share over its work multiple, log-linear in the block's content and measured cost:
 // log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q quality + c_d log2(cost per pixel),
@@ -481,11 +481,11 @@ inline constexpr bool ceiling_loop = TP_CEILING_LOOP;
 #define TP_HEAVY_TILT_Q16 65536   // 1 octave per octave of excess: held out -0.60 % / 75 cells, s1 effort CV 0.49 (none: -0.61 % / 68, 0.56)
 #endif
 #ifndef TP_HEAVY_REFERENCE
-#define TP_HEAVY_REFERENCE 2
+#define TP_HEAVY_REFERENCE 4   // 2 before the smooth budget, whose fast budgets are half as large
 #endif
 inline constexpr int64_t heavy_tilt_q16 = TP_HEAVY_TILT_Q16;   // octaves of ceiling per octave of excess work (Q16)
 inline constexpr uint64_t heavy_reference = TP_HEAVY_REFERENCE;   // the excess counts from this multiple of the budget
-inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.25 % of its bytes per 1 % of work
+inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.125 % of its bytes per 1 % of work
 #ifndef TP_PREMIUM_OCTAVES
 #define TP_PREMIUM_OCTAVES 5
 #endif
@@ -506,6 +506,7 @@ public:
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
   int64_t ceiling0;                   // the ceiling from the model's priors (Q32)
+  int64_t floor_work;                 // modelled work of the whole tile at its (tilted) price ceiling
   int e_premium;                      // the largest premium on work an unspent budget pays (premium_octaves)
   bool saturated;
 
@@ -574,10 +575,35 @@ public:
     return w;
   }
 
+  static uint64_t root(uint64_t v) {   // floor(sqrt(v))
+    uint64_t r = 0;
+    for (uint64_t bit = uint64_t(1) << 62; bit; bit >>= 2) {
+      if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1;
+    }
+    return r;
+  }
+
+  // Heavy-tile tilt: a tile whose projected work at the ceiling runs past heavy_reference x its budget
+  // pays a ceiling raised by heavy_tilt octaves per octave of excess, so the dearest tiles give up
+  // their least productive search first and effort spreads less across tiles. Continuous, and nil
+  // for tiles within the reference.
+  int tilted_ceiling(unsigned first, int64_t used) const {
+    if (heavy_tilt_q16 <= 0 || speed_budget <= 0) return e_max;
+    const int64_t projected = used + (work_at(first, price_q32(e_max)) * beta >> 16);
+    const int excess = log2_16(uint64_t(projected > 1 ? projected : 1)) - log2_16(uint64_t(speed_budget) * heavy_reference);
+    const int raised = e_max + int(int64_t(excess) * heavy_tilt_q16 >> 16);
+    return excess <= 0 ? e_max : raised > price_max ? price_max : raised;
+  }
+
   // Re-solve the price for the cells from `first` (4 x the next superblock) on, given the work already
   // used: bisection over the 1/16-octave grid.
   void plan(unsigned first, int64_t used) {
-    const int64_t left = budget - used;
+    // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
+    // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
+    // buy cheaper work; the root of the sum of squares stays above both and rises with the budget throughout.
+    if (first == 0) floor_work = work_at(0, price_q32(tilted_ceiling(0, 0)));
+    const int64_t floor = floor_work * beta >> 16;
+    const int64_t left = int64_t(root(uint64_t(budget > 0 ? budget * budget : 0) + uint64_t(floor * floor))) - used;
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
     if (work_at(first, 0) <= target) {
@@ -598,22 +624,11 @@ public:
     }
     int lo = price_min, hi = e_max;
     if (work_at(first, price_q32(hi)) > target) {
-      // Heavy-tile tilt: a tile whose projected work at the ceiling runs past heavy_reference x its budget
-      // pays a ceiling raised by heavy_tilt octaves per octave of excess, so the dearest tiles give up
-      // their least productive search first and effort spreads less across tiles. Continuous, and nil
-      // for tiles within the reference.
-      if (heavy_tilt_q16 > 0 && speed_budget > 0) {
-        const int64_t projected = used + (work_at(first, price_q32(hi)) * beta >> 16);
-        const int excess = log2_16(uint64_t(projected > 1 ? projected : 1)) - log2_16(uint64_t(speed_budget) * heavy_reference);
-        if (excess > 0) {
-          hi += int(int64_t(excess) * heavy_tilt_q16 >> 16);
-          if (hi > price_max) hi = price_max;
-          if (work_at(first, price_q32(hi)) <= target) {   // the raised ceiling reaches the budget: solve below it
-            while (hi - lo > 1) {
-              const int mid = (lo + hi) / 2;
-              (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
-            }
-          }
+      hi = tilted_ceiling(first, used);
+      if (work_at(first, price_q32(hi)) <= target) {   // the raised ceiling reaches the budget: solve below it
+        while (hi - lo > 1) {
+          const int mid = (lo + hi) / 2;
+          (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
         }
       }
       e = hi; price = price_q32(hi); return;

@@ -1510,18 +1510,22 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       else {
         tuning::set_search_defaults(s);
         tuning::set_partition(s, c.partition);
+        s.sp8 = 40;   // every level takes the strict good-enough stop at 8x8
         tuning::set_chroma_palette(s, c.chroma);
+        s.uvp = c.kind == 1;   // only the cheapest search ties a chroma palette to a luma palette
         tuning::set_luma_transform(s, c.luma);
         tuning::set_lossless(s, tuning::lossless_work.samples.segments);
       }
+      s.rng = 24;   // the full coarse range: a dearer level never drops trials of a cheaper one
       if (c.kind == 1) {   // the cheap search: an ordinary option, priced by mu like every other
-        s.ml = 1; s.rqe = 2; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
+        s.ml = 1; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
       }
       if (c.extras && extra_coefficients > 0) {
         s.rq = float(0.80 + (coefficient_rate_weight - 0.80) * extra_coefficients);
         s.qr = float(0.55 + (0.58 - 0.55) * extra_coefficients);
         s.rqe = 8 + int(8 * extra_coefficients + 0.5);
       }
+      s.cfr = 0;   // the fitted CfL slope: neighbours with less squared error cost more bits than they save
       s.tp_cheap = c.kind == 1;
     };
     for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::calibration.option[i]));

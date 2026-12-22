@@ -3086,6 +3086,24 @@ static void cfl_moments(int p, int x, int y, int n, const uint8_t *dc, const int
 
 // Materialize and score a CfL candidate in one pass. Charge the same
 // predictor and score visits so the search controller keeps its budget.
+#ifdef TINY_THREE_PRICE
+// Chroma detail finer than 2x2: four times the squared deviation of both planes from their 2x2 means.
+static int64_t chroma_detail(int x, int y, int n) {
+  WK(sad_px, 2 * n * n);
+  int64_t detail = 0;
+  for (int p = 1; p < 3; ++p)
+    for (int r = 0; r < n; r += 2) {
+      const uint8_t *a = &E.src[p][y + r][x], *b = &E.src[p][y + r + 1][x];
+      int row = 0;   // n <= 32: at most 16 quads of 4 x 4 x 255^2 / 2
+      for (int c = 0; c < n; c += 2) {
+        const int v0 = a[c], v1 = a[c + 1], v2 = b[c], v3 = b[c + 1], sum = v0 + v1 + v2 + v3;
+        row += 4 * (v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3) - sum * sum;
+      }
+      detail += row;
+    }
+  return detail;
+}
+#endif
 static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
                            const int16_t *ac, int alpha, uint8_t *dst) {
   WK(cfl_px, n * n); WK(sad_px, n * n);
@@ -3661,7 +3679,14 @@ static float eval_leaf(int x, int y, int lvl) {
       }
     }
     if (dc_defer) {
-      if (J_cfl < 1e29f && (int64_t)ucs_cfl * 100 <= ucs_dc * E.settings->ucs) J_dc = 1e30f;
+      bool skip_dc = J_cfl < 1e29f && (int64_t)ucs_cfl * 100 <= ucs_dc * E.settings->ucs;
+#ifdef TINY_THREE_PRICE
+      // Squared error does not say what a residual costs. Blurred chroma (JPEG sources) leaves DC a smooth
+      // residual that a few coefficients repair, while CfL's is luma texture it copied in. DC is skipped
+      // only when the chroma's own detail explains a quarter of CfL's error.
+      if (skip_dc) skip_dc = chroma_detail(x, y, n) >= ucs_cfl;
+#endif
+      if (skip_dc) J_dc = 1e30f;
       else for (int p = 1; p < 3; p++) {
         g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       }
@@ -6018,18 +6043,22 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       else {
         tuning::set_search_defaults(s);
         tuning::set_partition(s, c.partition);
+        s.sp8 = 40;   // every level takes the strict good-enough stop at 8x8
         tuning::set_chroma_palette(s, c.chroma);
+        s.uvp = c.kind == 1;   // only the cheapest search ties a chroma palette to a luma palette
         tuning::set_luma_transform(s, c.luma);
         tuning::set_lossless(s, tuning::lossless_work.samples.segments);
       }
+      s.rng = 24;   // the full coarse range: a dearer level never drops trials of a cheaper one
       if (c.kind == 1) {   // the cheap search: an ordinary option, priced by mu like every other
-        s.ml = 1; s.rqe = 2; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
+        s.ml = 1; s.dr = 1; s.pa = 16; s.kv = 3; s.ucs = 0; s.cs = 1;
       }
       if (c.extras && extra_coefficients > 0) {
         s.rq = float(0.80 + (coefficient_rate_weight - 0.80) * extra_coefficients);
         s.qr = float(0.55 + (0.58 - 0.55) * extra_coefficients);
         s.rqe = 8 + int(8 * extra_coefficients + 0.5);
       }
+      s.cfr = 0;   // the fitted CfL slope: neighbours with less squared error cost more bits than they save
       s.tp_cheap = c.kind == 1;
     };
     for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::calibration.option[i]));
