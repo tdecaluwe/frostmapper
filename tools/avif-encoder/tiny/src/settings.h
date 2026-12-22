@@ -15,6 +15,7 @@ typedef struct tiny_settings {
 #undef TINY_FRACTION_LogDelta
 #undef TINY_FRACTION_Add
 #ifdef TINY_THREE_PRICE
+  unsigned char tp_palettes;   // palettes of every size, ranked by error and map bits (lossy colour frames)
   unsigned char tp_cheap;   // the cheap-floor search policy (three-price path vertex)
 #endif
 } tiny_settings;

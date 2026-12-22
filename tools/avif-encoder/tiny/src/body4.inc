@@ -1560,7 +1560,43 @@ static float eval_leaf(int x, int y, int lvl) {
     const uint8_t *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
     int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
-    int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8]; static uint8_t sw_map[32 * 32];   // the screen winner, reused below
+    int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8];   // the screen winner, reused below
+#ifndef TINY_THREE_PRICE
+    static uint8_t sw_map[32 * 32];
+#else
+    static uint8_t sw_map[64 * 64];
+    static PaletteSizes sizes; pal_sample_t cache[16]; int cached = 0; bool sw_exact = false;
+    if (E.settings->tp_palettes && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
+      // Every size, ranked by squared error and exact map bits: the residual only moves cost from one to the
+      // other, so the order holds and the transform trial is needed for the best alone.
+      sizes.prepare();
+      cached = pal_cache(mi_lvl, x, y, 0, cache);
+      float best = 1e30f;
+      nks = 0;
+      const auto rank = [&](int m) {                  // false when no larger size can win
+        pal_sample_t cols[24] = {0};
+        const int error = sizes.build(x, y, n, m, best, E.settings->pit, cache, m == pnu ? 0 : cached, cols);
+        if ((float)error >= best) return true;
+        const float bits = E.lambda * (palette_map_bits(0, x, y, n, m) + 4 * m), cost = (float)error + bits;
+        // More colours cost more map bits: once those alone lose, so does every larger size.
+        if (bits >= best || bits >= bestY) return false;
+        if (cost < best) {
+          best = cost; sw_m = m; sw_est = 0; only = 0; nks = 1;
+          sw_exact = !error;
+          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
+          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
+        }
+        return true;
+      };
+      float limit = 4 * bestY;
+      if (pnu <= 8) {                                 // the exact palette bounds what fewer colours may cost
+        rank(pnu);
+        if (limit > 2 * best) limit = 2 * best;
+      }
+      const int most = pnu <= 8 ? pnu - 1 : 8;
+      for (int m = sizes.merge(limit); m <= most && rank(m); ++m) {}
+    } else
+#endif
     if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
       float bs = 1e30f; int sn = 0;
       for (int ki = 0; ki < nks; ki++) {
@@ -1590,6 +1626,12 @@ static float eval_leaf(int x, int y, int lvl) {
         memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
         pal_est = sw_est;
         copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
+#ifdef TINY_THREE_PRICE
+        if (E.settings->tp_palettes) {
+          const bool moved = smooth_palette_map(0, x, y, n, cols, m, sw_exact);
+          if (moved || !sw_exact) recentre_palette(0, x, y, n, cols, m, cache, cached);
+        }
+#endif
       }
       else {
         m = pal_build(0, ks[ki], cols);
@@ -1829,11 +1871,57 @@ static float eval_leaf(int x, int y, int lvl) {
     int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
       static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
-      for (int ki = 0; ki < 4; ki++) {
-        pal_sample_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
-        if (!m || (seen >> m & 1)) continue;
-        seen |= 1 << m;
-        pal_map_fill(1, x, y, n, cols, m);
+#ifndef TINY_THREE_PRICE
+      constexpr int tries = 4;
+#else
+      int tries = 4;
+      pal_sample_t uv_cols[16]; static uint8_t uv_map[64 * 64]; int uv_m = 0; bool uv_exact = false;
+      const bool ranked = E.settings->tp_palettes;
+      if (ranked) {
+        // As for luma: the sizes are ranked by squared error and map bits, and the best alone is transformed.
+        const float limit = c_dc < c_cfl ? c_dc : c_cfl;
+        float best = 1e30f;
+        for (int ki = 0; ki < 4; ki++) {
+          pal_sample_t cols[16] = {0}; const int m = pal_build(1, ks[ki], cols);
+          if (!m || (seen >> m & 1)) continue;
+          seen |= 1 << m;
+          pal_map_fill(1, x, y, n, cols, m);
+          const float bits = E.lambda * (palette_map_bits(1, x, y, n, m) + 10 * m);
+          if (bits >= best || bits >= limit) continue;
+          int error = 0;
+          WK(sad_px, 2 * n * n);
+          for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+            const int q = E.pm[1][y + r][x + c];
+            const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
+            error += du * du + dv * dv;
+          }
+          if ((float)error + bits < best) {
+            best = (float)error + bits; uv_m = m; uv_exact = !error;
+            memcpy(uv_cols, cols, sizeof uv_cols);
+            copy_palette_map(uv_map, n, &E.pm[1][y][x], FW, n);
+          }
+        }
+        tries = uv_m ? 1 : 0;
+      }
+#endif
+      for (int ki = 0; ki < tries; ki++) {
+        pal_sample_t cols[16] = {0}; int m;
+#ifdef TINY_THREE_PRICE
+        if (ranked) {
+          m = uv_m; pal_est = 0;
+          memcpy(cols, uv_cols, sizeof uv_cols);
+          copy_palette_map(&E.pm[1][y][x], FW, uv_map, n, n);
+          pal_sample_t cache[16];
+          const bool moved = smooth_palette_map(1, x, y, n, cols, m, uv_exact);
+          if (moved || !uv_exact) recentre_palette(1, x, y, n, cols, m, cache, pal_cache(mi_lvl, x, y, 1, cache));
+        } else
+#endif
+        {
+          m = pal_build(1, ks[ki], cols);
+          if (!m || (seen >> m & 1)) continue;
+          seen |= 1 << m;
+          pal_map_fill(1, x, y, n, cols, m);
+        }
         if (E.settings->pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
         blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16 * sizeof(pal_sample_t));
         const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;

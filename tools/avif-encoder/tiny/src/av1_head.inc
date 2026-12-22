@@ -29,11 +29,13 @@
 //   fmm_ops: matrix forward transforms (ADST / small DCT) n^3, identity n^2; rdoq_coef: rdoq scan positions;
 //   itx_px: inverse transforms n*n; cfl_px: cfl_pred n*n; sad_px: SAD / SSE kernels n*n; pal_prep_px: pal_prep n*n;
 //   pal_build_ops: k-means distinct values x colours x passes; pal_fill_px: pal_map_fill n*n; pal_map_px: pal_map_code n*n;
+//   palette_smooth: smooth_palette_map entries looked at and tried; palette_rank_px: maps priced to rank palette sizes n*n;
 //   txb_cost: code_txb_cost calls; txb_coef: scan positions of code_txb_cost + code_txb_wr; rc_sym: range-coder symbols;
 //   br: br_cost calls.
 #ifdef TINY_STATS
 #define WK_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) X(tx_px) \
-  X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(pal_map_px) \
+  X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(palette_smooth) \
+  X(palette_rank_px) X(pal_map_px) \
   X(txb_cost) X(txb_coef) X(rc_sym) X(br) X(cp4)
 #define X(n) WK_##n,
 enum { WK_FIELDS WK_N };
@@ -46,7 +48,7 @@ static constexpr WorkCounter wk_leaf = WorkCounter::LeafSetup;
 static constexpr WorkCounter wk_cp = WorkCounter::Transform;
 static constexpr WorkCounter wk_cp4 = WorkCounter::TinyTransform;
 #define WK_SAMPLE_FIELDS X(pred_px) X(edge_px) X(tx_px) X(fdct_lee) X(fmm_ops) \
-  X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px)
+  X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) X(palette_smooth) X(palette_rank_px)
 #define WK_CODING_FIELDS X(rdoq_coef) X(pal_map_px) X(txb_coef) X(rc_sym) X(br)
 #define WK_IGNORED_FIELDS X(frames) X(leaf_px) X(ll_px) X(pred) X(pred_dir_px) X(cp_px) X(txb_cost)
 #define X(f) static constexpr WorkCounter wk_##f = WorkCounter::Samples;
@@ -63,6 +65,7 @@ static uint32_t prefix_rdoq_work;
 static uint32_t transform_calls, tiny_transform_calls;
 #define WK_ALL_FIELDS X(frames) X(leaf) X(leaf_px) X(ll_px) X(pred) X(pred_px) X(pred_dir_px) X(edge_px) X(cp) X(cp_px) \
   X(tx_px) X(fdct_lee) X(fmm_ops) X(rdoq_coef) X(itx_px) X(cfl_px) X(sad_px) X(pal_prep_px) X(pal_build_ops) X(pal_fill_px) \
+  X(palette_smooth) X(palette_rank_px) \
   X(pal_map_px) X(txb_cost) X(txb_coef) X(rc_sym) X(br) X(cp4)
 #ifdef TINY_THREE_PRICE
 // Three-price work: one weighted sum of every kernel counter, in integers (Q12: 4096 per work unit), so it

@@ -1539,6 +1539,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       }
       s.cfr = 0;   // the fitted CfL slope: neighbours with less squared error cost more bits than they save
       s.tp_cheap = c.kind == 1;
+      s.tp_palettes = 1;
     };
     for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::calibration.option[i]));
     if (tp_force >= 0) {
