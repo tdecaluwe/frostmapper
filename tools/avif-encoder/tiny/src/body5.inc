@@ -261,6 +261,11 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
+#ifdef TINY_THREE_PRICE
+  // The learned score knows neither price and grows with lambda, so at high quality it stops blocks whose children
+  // pay. Block-local options have the measured, priced split stop below and use only that.
+  if (!(tp_blocks.active && block_local_stop))
+#endif
   if (!E.lossless && try_none && !bad_alpha_parent && lvl == (photo_stop ? 1 : 2) &&
       (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
     int h = n >> 1; long se = 0, qx = 0; float qmu[4], mu = 0, var = 0;
@@ -1998,6 +2003,58 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   }
   rc_finish(&rc);
 #ifdef TINY_THREE_PRICE
+  if (three_price) {
+    // The frame's filter strengths, measured: the finished reconstruction runs through the decoder's own filters,
+    // without and with deblocking, and the strengths with the least squared error on a sample of cells go in the header.
+    // CDEF leaves cells without coefficients alone, so the sample is a fixed number of the others, evenly spread;
+    // one in eight of the untouched ones tells what deblocking does there.
+    const int planes = E.mono ? 1 : 3;
+    const auto uncoded = [](int x, int y) {
+      const int r = y / 4, c = x / 4;
+      return w_skip[r][c] & w_skip[r + 1][c] & w_skip[r][c + 1] & w_skip[r + 1][c + 1];
+    };
+    int coded = 0;
+    for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) coded += !uncoded(x, y);
+    const int taken = coded < tuning::cdef_sample_cells ? coded : tuning::cdef_sample_cells;
+    tuning::FilterErrors errors[2][2]{};   // [deblocked][chroma]
+    int64_t still[2][2]{};
+    const int deblocked = f.lf0 > 0;
+    for (int on = 0; on <= deblocked; ++on) {
+      if (on) {
+        int edges = tuning::deblock_plane(E.rec[0], f.lf0, false, [](int r, int c) { return int(w_tx[r][c]); });
+        if (f.lf_uv) for (int p = 1; p < planes; ++p)
+          edges += tuning::deblock_plane(E.rec[p], f.lf_uv, true, [](int r, int c) { return 4 << (w_lvl[r][c] < 3 ? w_lvl[r][c] : 3); });
+        WK(sad_px, 56 * edges);   // instructions per edge as samples of a squared error
+      }
+      int seen = 0;
+      for (int y = 8; y < FH - 8; y += 8) for (int x = 8; x < FW - 8; x += 8) {
+        if (uncoded(x, y)) {
+          if (!(((x >> 3) + 3 * (y >> 3)) & 7)) for (int p = 0; p < planes; ++p) still[on][p > 0] += 8 * sse_block(p, x, y, 8);
+          continue;
+        }
+        if (seen++ * taken % coded >= taken) continue;
+        int contrast;
+        const int direction = tuning::cdef_direction(&E.rec[0][y][x], FW, contrast);
+        for (int p = 0; p < planes; ++p)
+          tuning::cdef_errors(&E.rec[p][y][x], &E.src[p][y][x], FW, direction, p ? -1 : contrast, f.damping_minus_3 + 3 - (p > 0), errors[on][p > 0]);
+        WK(sad_px, 64 * 16 * planes);
+      }
+    }
+    const auto error = [&](int on, int uv) { return still[on][uv] + (taken ? errors[on][uv].least() * coded / taken : 0); };
+    int luma = deblocked, chroma = deblocked;
+    if (deblocked) {   // chroma is deblocked only where luma is
+      chroma = error(1, 1) <= error(0, 1);
+      if (error(0, 0) + error(0, 1) < error(1, 0) + error(chroma, 1)) luma = chroma = 0;
+    }
+    if (!luma) f.lf0 = f.lf1 = 0;
+    if (!chroma) f.lf_uv = 0;
+    const auto y_strength = tuning::cdef_strengths[errors[luma][0].best()], uv_strength = tuning::cdef_strengths[errors[chroma][1].best()];
+    f.cdef_y_pri = y_strength.primary; f.cdef_y_sec = y_strength.secondary;
+    f.cdef_uv_pri = uv_strength.primary; f.cdef_uv_sec = uv_strength.secondary;
+    free(b.b.buf); b = {0};
+    frame_header(&b, &f, E.mono);
+    bits_align(&b);
+  }
   if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
 #endif
 #ifdef TINY_WIDE_LOSSLESS

@@ -1570,6 +1570,26 @@ At the same q photos come out smaller and slightly lower in PSNR; compare at equ
 tables that under-state it. Options are also priced at mu dW where the header says mu beta dW. Fixing both and refitting gains 0.05 % on the 119 tiles on top of the photo work but nothing held out
 (-1.16 %, 43 cells), with s1 at 129.6 M instructions.
 
+### 5aj. More work no longer gives a worse result: measured filters, no learned split stop
+
+Two causes of the kinks on bas (`model_analysis/kinks/REPORT.md`):
+
+- **Filters undid the search.** Strengths were predicted from quality and content, but more effort leaves fewer skipped blocks, so more area is filtered. `filter_pick.hpp`
+  now runs the finished reconstruction through deblocking (off/on) and five CDEF strengths on up to 112 cells and writes the choice with the least squared error. No extra bits.
+- **The block-local options (129/130) still obeyed the learned 16x16 split stop**, whose score grows with lambda and knows neither price. They now use only the priced stop.
+
+| against 1b314b1, held out | 5a2f7ee | now |
+|---|---|---|
+| mean / cells > 1 % / no worse | -1.17 % / 43 of 702 / 87.1 % | **-1.52 % / 29 / 89.6 %** |
+| same, each tile's own slope | -1.20 % / 30 / 88.2 % | -1.43 % / 26 / 90.2 % |
+| bas | -0.06 % | **-3.31 %** |
+| kodak | -2.19 % | -2.01 % |
+| s1, M instructions (baseline 126.2) | 125.1 | 132.0 |
+
+The measurement costs about 6 M instructions per tile at every speed. At s1 it pays for itself and no more (-1.87 % before and after at equal instructions); it gains from there down.
+The kv-grey kinks are mostly the fixed bytes-per-dB slope (own slopes 0.037-0.064); one dip on a coast tile at q70 (1.4 %) is unexplained.
+Open: the sampled cells are spaced by the final count of coded cells, which a one-pass, constant-memory encoder does not know.
+
 ## 6. Developer workflow
 
 - **Add a proposal** as one line in `tiny/src/three_price_proposals.def`:

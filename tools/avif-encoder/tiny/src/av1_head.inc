@@ -18,6 +18,7 @@
 #ifdef TINY_THREE_PRICE
 #include "three_price.hpp"
 #include "local_content.hpp"
+#include "filter_pick.hpp"
 #endif
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
