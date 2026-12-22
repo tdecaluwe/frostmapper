@@ -25,6 +25,9 @@ extern "C" int tiny_wk_profile_count(void);
 #endif
 #endif
 
+// Forgets prices kept from earlier images, so an encode costs the same whatever ran before it. Absent in old sources.
+extern "C" __attribute__((weak)) void tiny_bench_cold_start(void);
+
 static double cpu_ms() {
   timespec t;
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
@@ -148,6 +151,7 @@ int main(int argc, char **argv) {
 #ifdef TINY_STATS
       tiny_stats_reset();
 #endif
+      if (tiny_bench_cold_start) tiny_bench_cold_start();
       const double t0 = cpu_ms();
       n = tavif_encode_tuned(t.rgba.data(), 256, 256, int(q), alpha_q ? alpha_q : int(q), &o, s);
       const double dt = cpu_ms() - t0;

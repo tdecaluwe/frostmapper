@@ -203,6 +203,11 @@ static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n,
 }
 #endif
 
+static uint64_t map_price_key[512];   // prices of 64x64 palette maps; kept from one image to the next
+static int map_price[512];
+#ifdef TINY_BENCH
+extern "C" void tiny_bench_cold_start(void) { memset(map_price_key, 0, sizeof map_price_key); }
+#endif
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   WK(pal_map_px, n * n);
   init_pal_contexts();
@@ -221,10 +226,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       for (int s = 0; s <= m; s++) h = (h ^ cdf[i][s]) * 0xff51afd7ed558ccdull;   // entries and counter
     for (int r = 0; r < n; r++)
       for (int c = 0; c < n; c += 8) { uint64_t w; memcpy(&w, rows[r] + x + c, 8); h = (h ^ w) * 0xc4ceb9fe1a85ec53ull; h ^= h >> 29; }
-    static uint64_t cache_key[512];
-    static int cache_cost[512];
     const int slot = (int)(h >> 55);
-    if (cache_key[slot] == h) { k->cost += cache_cost[slot]; return; }
+    if (map_price_key[slot] == h) { k->cost += map_price[slot]; return; }
     // Each context adapts only on its own symbols, so the map splits into five streams in scan order; each
     // stream is then replayed with its CDF in a register. lane 0 of the CDF holds the implicit 32768, lane
     // i + 1 entry i, lanes past m stay zero; adapt() moves lanes 1..s up and the rest down.
@@ -275,8 +278,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
         } while (++i < total && sym[i] == s);
       }
     }
-    cache_key[slot] = h;
-    cache_cost[slot] = sum;
+    map_price_key[slot] = h;
+    map_price[slot] = sum;
     k->cost += sum;
     return;
   }

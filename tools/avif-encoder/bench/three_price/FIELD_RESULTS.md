@@ -1774,3 +1774,11 @@ The ramp test now runs per 16×16 block, only for blocks about to be tried whole
 only the ordinary search reads left the three-price build. Output is identical (384 native and 132 WASM encodes,
 and 1,578 in a separate check with transparent tiles); mean instructions on 17 tiles at q60 s1 fall 1.7 %, on a
 near-empty tile 18 %. Three-price is 144 bytes smaller (gzip), the ordinary module is unchanged.
+
+## Benchmark encodes start cold
+
+Prices of 64×64 palette maps are kept from one image to the next. In the bench driver, which encodes a tile at
+several qualities and speeds in a row, that made later encodes of flat tiles too cheap: at q60 (17 tiles) cold
+instruction counts are 8–12 % higher on bas and up to 8 % on nve-steep, 0 on nearly all others, 1.3–1.9 % on
+average. The driver now clears these prices before every encode, and counts no longer depend on the order of the
+tiles (within 0.003 %). Files were never affected. Work figures for three-price above this section are warm.
