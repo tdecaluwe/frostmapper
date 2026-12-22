@@ -5,9 +5,12 @@
       Scored encodes (bytes, psnr, work). --ir: also callgrind instructions ("ir"; "ms" = millions of them).
   bq.py exec [--est SECONDS] [--who NAME] -- COMMAND ...     any other heavy command, on one core
   bq.py status
+  bq.py drain          let running tasks finish, then restart the scheduler (after editing this file)
 
 - Never more running tasks than idle cores: load from outside the queue is measured and subtracted.
-- Shortest remaining job first, in tasks of a few seconds, so a small run overtakes a long one between tasks.
+- Shortest remaining batch first, in tasks of a few seconds, so a small run overtakes a long one between tasks.
+  Jobs a caller submits within 10 s of each other are one batch: splitting work does not move it forward.
+  While others wait, one caller gets at most half of the cores.
   Waiting lowers a job's rank value, so long jobs are not starved.
 - An encode is keyed by (binary contents, TP_/TINY_ settings, tile contents, quality, speed): work already done
   or in progress for another caller is shared. The binary is copied at submission and may be rebuilt at once.
@@ -130,6 +133,7 @@ def serve():
       if not alive(j['pid']) and not j['busy']: finish(n, error='client exited'); os.remove(P('done', n)); continue
       if j['kind'] != 'exec' and not missing(j): finish(n)
     # Cores used by anything else: total busy time minus our own running tasks.
+    drain = os.path.exists(P('drain'))
     now = time.time(); own = last[2] + len(running) * 0.2
     if now - last[0] >= 3:
       b = busy_jiffies(); external += 0.5 * (max(0.0, ((b - last[1]) / tick - own) / (now - last[0])) - external); last = (now, b, 0.0)
@@ -137,8 +141,19 @@ def serve():
     slots = max(1, CORES - int(external + 0.4))
     def remaining(j): return j['est'] if j['kind'] == 'exec' else seconds[j['kind']] * len(j['left'])
     def rank(j): return remaining(j) / (1 + (now - j['at']) / AGING)
-    for n, j in sorted(jobs.items(), key=lambda x: rank(x[1])):
-      while len(running) < slots:
+    batches, newest = {}, {}   # batch id -> jobs; caller -> (batch id, last submission)
+    for n, j in sorted(jobs.items()):
+      b, at = newest.get(j['who'], (None, 0))
+      if b is None or j['at'] - at > 10: b = n
+      newest[j['who']] = (b, j['at']); batches.setdefault(b, []).append((n, j))
+    batch_rank = lambda b: sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING)
+    order = [x for b in sorted(batches.values(), key=batch_rank) for x in sorted(b, key=lambda x: rank(x[1]))]
+    load = lambda who: sum(j['busy'] for j in jobs.values() if j['who'] == who)
+    # First pass: at most half of the cores per caller. Second: whatever is still free.
+    for cap in ((slots + 1) // 2, slots):
+     if drain: break
+     for n, j in order:
+      while len(running) < slots and load(j['who']) < cap:
         serial += 1; spec = P('tmp', f't{os.getpid()}_{serial}')
         if j['kind'] == 'exec':
           if j['busy']: break
@@ -161,9 +176,9 @@ def serve():
                              env={**os.environ, 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1'})
         keys = {(j['build'], j['kind'], t, q, s) for t in tiles for q, s in grid}; inflight |= keys; j['busy'] += 1
         running[p.pid] = dict(proc=p, kind=j['kind'], job=n, start=now, spec=spec, keys=keys, build=j['build'], hash={where[t][0]: t for t in tiles})
-      if len(running) >= slots: break
+    if drain and not running: os.remove(P('drain')); return
     write(P('status'), json.dumps(dict(slots=slots, external=round(external, 1), running=len(running), jobs=[
-        dict(who=j['who'], kind=j['kind'], what=j['what'], tasks=j['busy'], left=round(remaining(j)), waited=round(now - j['at'])) for j in sorted(jobs.values(), key=rank)])))
+        dict(who=j['who'], kind=j['kind'], what=j['what'], tasks=j['busy'], left=round(remaining(j)), waited=round(now - j['at'])) for j in [j for _, j in order]])))
     time.sleep(0.2)
 
 # ---------------------------------------------------------------- client
@@ -199,6 +214,7 @@ def main():
     s = json.load(open(P('status'))); print(f"{s['running']} running, {s['slots']} slots, {s['external']} cores used outside the queue")
     for j in s['jobs']: print(f"  {j['who']:<12} {j['kind']:<4} {j['tasks']} running, ~{j['left']} core-s left, waited {j['waited']} s: {j['what']}")
     return
+  if mode == 'drain': open(P('drain'), 'w').close(); return
   if mode == 'exec':
     cut = args.index('--'); opts, cmd = args[:cut], args[cut + 1:]
     est = float(option(opts, '--est') or 60); who = option(opts, '--who') or '-'
