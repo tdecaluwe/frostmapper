@@ -84,6 +84,10 @@ static uint32_t transform_calls, tiny_transform_calls;
 #include "three_price_work.inc"
 static uint64_t tp_work;
 #define TP_WK(f, v) (wkw_##f != 0 ? (void)(tp_work += uint64_t(wkw_##f) * (uint64_t)(v)) : (void)0)
+// A lossless frame's 4x4 candidates, Q12: a transform with its estimate, and an exact price. Fitted with the weights
+// above held at their ratios, which count that frame's other work about twice: lossless_work_scale brings it back.
+static constexpr uint32_t wkw_ll_test = 21050, wkw_ll_price = 33960;
+static constexpr double lossless_work_scale = 0.513;
 #else
 #define TP_WK(f, v) ((void)0)
 #endif

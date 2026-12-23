@@ -1,4 +1,3 @@
-
 // ================================================================ partition decision
 
 static int part_ctx_dec(int x, int y, int lvl) {
@@ -145,6 +144,7 @@ static void ramp_prep(void) {
   }
 }
 #endif
+#ifndef TINY_THREE_PRICE
 // Fine luma steps can favor four intra leaves over one palette.
 static int lossless_ramp_split(int x, int y) {
   int fine = 0, sharp = 0;
@@ -159,6 +159,7 @@ static int lossless_ramp_split(int x, int y) {
   }
   return fine >= 12 && sharp <= 4;
 }
+#endif
 
 static float decide(int x, int y, int lvl);
 static uint32_t search_draw(int x, int y, int lvl);
@@ -258,8 +259,20 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
 #endif
   int try_none;
+#ifdef TINY_THREE_PRICE
+  PricedTrial *palette = NULL;
+#endif
   if (E.lossless) {
+#ifndef TINY_THREE_PRICE
     try_none = lvl == 0 || pal_prep(0, x, y, n) > 0;
+#else
+    const int colours = lvl ? pal_prep(0, x, y, n) : 1;
+    try_none = colours > 0;
+    if (colours > 8) {   // the pixels an approximate palette misses are coded too
+      palette = &tp_approximate_palette[lvl > 1][28 - __builtin_clz(colours - 1)];
+      if (!palette->pays(1, x, y, lvl, true)) { palette = NULL; try_none = 0; }
+    }
+#endif
   } else {
     try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
     if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
@@ -351,6 +364,15 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     return jn;
   }
 #endif
+#ifdef TINY_THREE_PRICE
+  const bool exact_split = E.lossless && lvl == 1 && jn < 1e29f;   // four 4x4 leaves instead of an 8x8 palette
+  PricedTrial &split_trial = tp_exact_split[trial_class(exact_split ? 26 - __builtin_clz(unsigned(jn) | 1) : 0)];
+  if (exact_split && !split_trial.pays(jn / (8 * E.lambda), x, y, lvl, true)) {
+    E.split[idx] = 0;
+    set_lvl(x, y, n, lvl);
+    return jn;
+  }
+#else
   if (E.lossless && lvl == 1 && jn < 1e29f) {
     const int stop_for_tile = E.settings->llsf && !g_llsm;
     const int check_local_ramp = stop_for_tile && g_sample_depth > 8 && !E.aux &&
@@ -369,6 +391,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       return jn;
     }
   }
+#endif
   // accurate skip block: stop. Not for palette blocks: a palette is accurate almost by construction but its colour map can
   // cost far more than the split (flat areas with a few stray pixels or faint lines: up to 2x the bytes at equal PSNR).
 #ifdef TINY_CPP_FEEDBACK
@@ -584,9 +607,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     children = i + 1;
   }
 #ifdef TINY_THREE_PRICE
+  if (exact_split) split_trial.learn(jn / (8 * E.lambda), (jn - js) / (8 * E.lambda), tp_split_start);
   // The children stop where they have lost: the rest is taken to cost as much.
-  if (E.lossless && E.aux && lvl == 2 && E.bl[idx].pn[0] && !E.bl[idx].skip && try_none && jn < 1e29f && children)
-    tp_wide_palette.learn(1, (js * 4 / children - jn) / (8 * E.lambda), tp_own_work);
+  if (palette && children) palette->learn(1, (js * 4 / children - jn) / (8 * E.lambda), tp_own_work);
 #else
   (void)children;
 #endif
@@ -1409,6 +1432,9 @@ static ReplayBlock (&replay_group)[REPLAY_GROUP] = superblock_store.replay;
 static unsigned replay_count;
 struct LosslessTrial {
   bool active, identity;
+#ifdef TINY_THREE_PRICE
+  uint64_t work;   // spent on writing it
+#endif
   rc_t rc;
   WriterLine line;
   ModeCtx mc; CoefCtx cc;
@@ -1435,6 +1461,9 @@ static TINY_WASM_SIZE void start_lossless_trial(LosslessTrial &t, bool identity)
   const auto keep = [](auto &to, const auto &from) { memcpy(&to, &from, sizeof to); };
   memset(&t.line, 0, sizeof t.line);
   t.active = true;
+#ifdef TINY_THREE_PRICE
+  t.work = 0;
+#endif
   t.identity = identity;
   rc_init(&t.rc);
   keep(t.mc, E.mc); keep(t.cc, E.cc); keep(t.fi_cdf, E.fi_cdf); keep(t.fim_cdf, E.fim_cdf);
@@ -1465,6 +1494,9 @@ static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
 #endif
   for (LosslessTrial &t : lossless_trials) {
     if (!t.active) continue;
+#ifdef TINY_THREE_PRICE
+    const uint64_t start = tp_work;
+#endif
     writing_identity_trial = t.identity;
     writing_endpoint_trial = !t.identity;
     swap_writer(t);
@@ -1482,6 +1514,9 @@ static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
       write_tree(&t.rc, SBX, SBY, 4);
       leave_writer();
     }
+#ifdef TINY_THREE_PRICE
+    t.work += tp_work - start;
+#endif
     if (t.rc.n >= limit) { t.active = false; tiny_output_drop(t.rc); }
     swap_writer(t);
   }
@@ -1578,6 +1613,10 @@ static int64_t optional_trial_price() {
 }
 #endif
 
+#ifdef TINY_THREE_PRICE
+// Lossless has no controller: the price of work follows from the setting alone.
+static int lossless_price_exponent(double speed) { return -176 - int(144 * (1 - speed)); }
+#endif
 static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, tiny_frame *out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
@@ -1703,6 +1742,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   if (E.lossless) {   // filter intra only on frames with enough smooth, non-flat 4x4 blocks (hillshade-like alpha);
     // elsewhere its per-block flag costs time and saves nothing
     g_llsm = stats.blocks && stats.smooth_blocks * 1000 >= stats.blocks * E.settings->fif; g_fion = E.settings->fi && g_llsm;
+#ifdef TINY_THREE_PRICE
+    g_fion = 0;   // its flag costs as much as it saves
+#endif
   }
   bytes_t o = {0};
   g_photo = 0; g_lowcol = 0;
@@ -1772,7 +1814,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   // Lossy search is placed by the three-price path; the block-local best policy is one of its options.
   const bool three_price = speed && !E.lossless;
   if (speed) {
+#ifdef TINY_THREE_PRICE
+    // The lossy options start from the fast settings; lossless uses the full ones, and buys its trials.
+    static constexpr tuning::SearchAllocation start[] = {tuning::lossy_search(1.0), tuning::lossless_search(0.0)};
+    choices.prepare(*E.settings, start[E.lossless]);
+#else
     choices.prepare(*E.settings, tuning::search_allocation(E.lossless, three_price ? 1 : alpha ? 0 : *speed));
+#endif
 #else
   // The credit changes the budget. The feedback ramp uses the public speed.
   const double feedback_speed = speed ? *speed : 1;
@@ -1955,13 +2003,19 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
   reset_leaf_trials(); reset_rect_trials();
-  lossless_mode_trials = speed && *speed > 0.95 ? 4 : 6;
-  if (alpha && E.lossless) {
+  lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 4 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
+  if (E.lossless) {
     memset(tp_sb_kind, 0, sizeof tp_sb_kind);
-    tp_wide_palette.reset(1.0f, 1000);
+    // By block size and octave of its colours: what the palette saves, in 1/32 byte, and its work, measured.
+    static constexpr uint8_t saves[2][2][4] = {{{255, 226, 42, 42}, {92, 45, 105, 19}}, {{255, 186, 255, 255}, {2, 2, 5, 95}}};
+    static constexpr uint8_t costs[2][2][4] = {{{105, 148, 158, 158}, {255, 255, 255, 255}}, {{64, 102, 145, 145}, {45, 48, 38, 131}}};
+    for (int i = 0; i < 8; ++i) tp_approximate_palette[i >> 2][i & 3].reset(saves[E.aux][i >> 2][i & 3] / 32.0f, 10 * costs[E.aux][i >> 2][i & 3]);
+    // By octaves of the palette's bits, from 32 on: the share it saves and its work, measured.
+    static constexpr uint8_t saved[8] = {37, 38, 70, 77, 118, 100, 100, 100}, cost[8] = {8, 10, 11, 13, 21, 25, 25, 25};
+    for (int i = 0; i < 8; ++i) tp_exact_split[i].reset(saved[i] * 0.001f, 100 * cost[i]);
     for (auto &trial : tp_further_sizes) trial.reset(0.2f, 100);
-    // Beside lossless colour, which has no price, the one colour typically pays at this speed.
-    tp_blocks.trial_price = tp_measured ? optional_trial_price() : speed ? tp::price_q32(-144 - int(88 * (1 - *speed))) : 0;
+    // Beside lossy colour the price that colour paid; else what it typically pays at this speed.
+    tp_blocks.trial_price = alpha && tp_measured ? optional_trial_price() : speed ? tp::price_q32(lossless_price_exponent(*speed)) : 0;
   }
   if (three_price) {
     tp_last_class = E.mono;
@@ -2109,7 +2163,11 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   rc_t rc; rc_init(&rc);
 #ifdef TINY_WIDE_LOSSLESS
   record_identity_baseline = explicit_lossless_search && E.lossless && E.mono &&
-      g_sample_depth == 8 && (!E.aux || !g_llsm);
+      g_sample_depth == 8
+#ifndef TINY_THREE_PRICE
+      && (!E.aux || !g_llsm)
+#endif
+      ;
 #endif
 #ifdef TINY_TRACE
   trace_f = fopen("/tmp/enc_trace.txt", "w");
@@ -2187,11 +2245,27 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     if (endpoints * 256 >= frame_pixels) start_lossless_trial(lossless_trials[0], false);
     if (identity_allowed) start_lossless_trial(lossless_trials[1], true);
   }
+#ifdef TINY_THREE_PRICE
+  // A few superblocks tell what another coding saves; it goes on while that pays for its work.
+  unsigned group = 2;
+  bool replaying = lossless_trials[0].active || lossless_trials[1].active;
+#else
+  const unsigned group = REPLAY_GROUP;
   const bool replaying = lossless_trials[0].active || lossless_trials[1].active;
+#endif
 #endif
   for (int sy = 0; sy < frame_h; sy += 64) for (int sx = 0; sx < frame_w; sx += 64) {
 #ifdef TINY_WIDE_LOSSLESS
-    if (replaying && replay_count == REPLAY_GROUP) { replay_superblocks(~size_t(0)); thin_lossless_trials(rc); }
+    if (replaying && replay_count == group) {
+      replay_superblocks(~size_t(0)); thin_lossless_trials(rc);
+#ifdef TINY_THREE_PRICE
+      group = REPLAY_GROUP;
+      if (!rc.lost) for (LosslessTrial &t : lossless_trials)
+        if (t.active && float(int64_t(rc.n) - int64_t(t.rc.n)) * 4294967296.0f <= float(tp_blocks.trial_price) * float(t.work >> 12)) { t.active = false; tiny_output_drop(t.rc); }
+      if (!lossless_trials[1].active) record_identity_baseline = false;
+      replaying = lossless_trials[0].active || lossless_trials[1].active || rc.lost;
+#endif
+    }
 #endif
 #ifdef TINY_THREE_PRICE
     tuning::LocalContent content;
@@ -2508,6 +2582,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
 #ifdef TINY_CPP_FEEDBACK
   if (frame_work) *frame_work = measured_work(tuning::tile_work_mix) - initial_work;
+#ifdef TINY_THREE_PRICE
+  if (frame_work && E.lossless) *frame_work *= lossless_work_scale;
+#endif
 #endif
   E.settings = NULL;
   E.speed_choices = NULL;

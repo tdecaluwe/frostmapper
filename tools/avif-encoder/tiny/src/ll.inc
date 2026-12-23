@@ -53,6 +53,7 @@ static inline v128_t load_lossless_row4(const Sample *row) {
 
 template<typename Sample>
 static inline void residual_wht4(const Sample (*src)[FW], int x, const Sample *pred, int16_t *levels) {
+  TP_WK(ll_test, 1);
 #ifdef __wasm_simd128__
   v128_t delta[4];
   for (int r = 0; r < 4; r++) {
@@ -73,6 +74,7 @@ static inline void residual_wht4(const Sample (*src)[FW], int x, const Sample *p
 template<typename Sample>
 static inline int palette_wht4(const Sample (*source)[FW], int uv, int x, int y,
                                const pal_sample_t *colors, int16_t *levels) {
+  TP_WK(ll_test, 1);
 #ifdef __wasm_simd128__
   const v128_t table = sizeof(pal_sample_t) == 1 ? wasm_v128_load64_zero(colors) : wasm_v128_load(colors);
   v128_t delta[4];
@@ -304,8 +306,7 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
 }
 
 #ifdef TINY_THREE_PRICE
-// Lossless colour: how many modes of a 4x4 block are priced exactly, best estimate first; set per frame from the speed
-// (alpha has its own setting, llt).
+// Lossless colour: how many modes of a 4x4 block are priced exactly, best estimate first; set per frame from the speed.
 static int lossless_mode_trials = 6;
 
 // Chroma mode of a 4x4 block: the 13 intra modes and chroma from luma at the least-squares slopes are ranked by the
@@ -579,7 +580,7 @@ static float choose_lossless_luma_mode(int x, int y, blk_t *b, const int16_t lev
   float bestJ = 1e30f;
   int nm = nc;
 #ifdef TINY_THREE_PRICE
-  const int mode_trials = E.aux ? BLOCK_COUNT(llt, x, y, 0) : lossless_mode_trials;
+  const int mode_trials = lossless_mode_trials;
 #else
   const int mode_trials = BLOCK_COUNT(llt, x, y, 0);
 #endif
@@ -611,10 +612,12 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   edges_t ed;
   get_prediction_edges(recon[0], x, y, 4, midpoint, 0, &ed);
   int nc = 13;
+#ifndef TINY_THREE_PRICE
   if (g_fion) {   // filter intra (13..17: DC_PRED with filter mode 0..4) only on smooth blocks: no step >= g_fis among the pixels and edges
     int mx = fi_step(&ed, source[0], x, y);
     if (mx > 0 && mx < E.settings->fis) nc = 18;   // flat blocks: every mode already predicts exactly
   }
+#endif
   int16_t levs[18][16]; int est[18], mb[18], ord[18], fmask = 31;
   // The 4x4 lossless header has no palette, angle delta or transform split.
   // Its neighboring modes and skip context are shared by every trial.
@@ -640,6 +643,7 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
     for (int m = 0; m < 13; m++) { est[m] = mb[m]; ord[m] = m; }
   }
   int gskip = 0;   // gradient-direction gate (g_gdr: ratio x10, 0 off): skip the H family on vertical-ish blocks and vice versa
+#ifndef TINY_THREE_PRICE
   if (!flat && E.settings->gdr) {
     int gx = 0, gy = 0;
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { int v = source[0][y + r][x + c];
@@ -647,9 +651,11 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
     if ((gx + 1) * 10 > E.settings->gdr * (gy + 1)) gskip = 1 << H_PRED | 1 << D157_PRED | 1 << D203_PRED | 1 << SMOOTH_V_PRED;
     else if ((gy + 1) * 10 > E.settings->gdr * (gx + 1)) gskip = 1 << V_PRED | 1 << D113_PRED | 1 << D67_PRED | 1 << SMOOTH_H_PRED;
   }
+#endif
   if (!flat)
   for (int m = 0; m < nc; m++) {
     if (m < 13 && (gskip >> m & 1)) { est[m] = 1 << 30; mb[m] = 0; ord[m] = m; continue; }
+#ifndef TINY_THREE_PRICE
     if (m == 13) {
       int z = 0, br = 0; for (int q = 0; q < 13 && !z; q++) { z = est[q] == mb[q]; if (est[q] < est[br]) br = q; }
       if (z) { nc = 13; break; }
@@ -657,9 +663,16 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
       fmask = filter_trials >= 2 ? 17 : 16; for (int i = 0; i < filter_trials - 2; i++) fmask |= 1 << fi_ord[br][i];
     }
     if (m >= 13 && !(fmask >> (m - 13) & 1)) { est[m] = 1 << 30; ord[m] = m; continue; }
+#endif
+#ifdef TINY_THREE_PRICE
+    predict_intra(&ed, 4, m, 0, midpoint, 0, pred);
+#else
     if (m < 13) predict_intra(&ed, 4, m, 0, midpoint, 0, pred); else fi_pred(&ed, m - 13, 2 * midpoint - 1, pred);
+#endif
     residual_wht4(source[0] + y, x, pred, levs[m]);
+#ifndef TINY_THREE_PRICE
     if (m >= 13) mb[m] = mb[DC_PRED] - sym_cost(E.fi_cdf[0], 0) + sym_cost(E.fi_cdf[0], 1) + sym_cost(E.fim_cdf, m - 13);
+#endif
     const int e = wht_trial_estimate(levs[m]);
     est[m] = mb[m] + e; ord[m] = m;
   }
@@ -692,15 +705,15 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
   memset(b, 0, sizeof *b);
   b->lvl = (uint8_t)lvl;
   if (lvl > 0) {
+#ifndef TINY_THREE_PRICE
     const int patience = BLOCK_COUNT(llk, x, y, lvl);
+#endif
     // Palette blocks: the palette is the prediction and exact 4x4 WHT residuals (raster order) fix the pixels it misses,
     // so antialiased alpha (a few dominant levels plus edge ramps) costs a 2..8 entry palette and small residuals.
     // Candidates: the exact palette (<= 8 distinct values, no residual) and k-means palettes of k = 2..min(8, nu - 1) on
     // blocks up to 16x16 (g_llm; larger ones gain 0.2%), stopping after g_llk sizes that do not improve the best.
     int nu = pal_prep(0, x, y, n), km = E.settings->llr && lvl <= E.settings->llm;
-#ifdef TINY_THREE_PRICE
-    if (E.aux && lvl == 2 && km && !tp_wide_palette.pays(1, x, y, lvl, true)) km = 0;
-#endif
+#ifndef TINY_THREE_PRICE
     if (km && E.settings->lld) {      // smooth ramps (no step between neighbours, e.g. hillshade): intra prediction wins, skip k-means
       int mx = 0;
       for (int r = 0; r < n && mx < E.settings->lld; r++) for (int c = 0; c < n; c++) {
@@ -709,6 +722,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
       }
       km = mx >= E.settings->lld;
     }
+#endif
     if (nu == 1 && E.aux && continues_flat(x, y, n, recon[0], source[0][y][x])) {
       // One value that the neighbours continue: DC prediction is exact, without a palette map to code.
       if (source != recon)
@@ -728,7 +742,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
       pal_sample_t cols[24] = {0};
 #ifdef TINY_THREE_PRICE
       // Once a size has not improved on the one before, every further one is an offer of its own.
-      const bool further = E.aux && worse;
+      const bool further = worse;
       if (further && !tp_further_sizes[lvl - 1].pays(1, x, y, lvl, true)) break;
       further_start = tp_work;
       const float before = bestJ;
@@ -756,15 +770,11 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
       float J = mb + bits >= lim ? 1e30f : E.lambda * (bits + mb) * (1.0f / 256);
 #ifdef TINY_THREE_PRICE
       if (further) tp_further_sizes[lvl - 1].learn(1, (before - J) / (8 * E.lambda), further_start);
-      if (E.aux) {
-        if (J >= bestJ) { worse += k >= 2; continue; }
-      } else
-#endif
+      if (J >= bestJ) { worse += k >= 2; continue; }
+#else
       if (J >= bestJ) { if (k >= 2 && patience && ++worse >= patience) break; continue; }
-#ifdef TINY_THREE_PRICE
-      if (!E.aux)
-#endif
       worse = 0;
+#endif
       {
         bestJ = J; best = t;
         copy_palette_map(best_map, n, &E.pm[0][y][x], FW, n);

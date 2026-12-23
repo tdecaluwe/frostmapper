@@ -522,7 +522,11 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
 }
 
 static int pal_prep(int uv, int x, int y, int n) {
+#ifdef TINY_THREE_PRICE
+  if (PH(ph_pal) && !E.lossless) {
+#else
   if (PH(ph_pal)) {
+#endif
 #ifdef TINY_STATS
     if (E.settings->ph_pal >= 0) return 0;
 #endif
@@ -535,7 +539,7 @@ static int pal_prep(int uv, int x, int y, int n) {
     return pnu;
   }
   palette_seed_count = 0;
-  if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
+  if (PH(ph_pal) && !E.lossless && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
     ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n; ptag_limit = limit;
     pnu = pnu_cur = 0;
     return 0;

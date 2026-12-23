@@ -327,7 +327,11 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
   wasm_v128_store(br_ctx, wasm_i8x16_add(br_mag, wasm_v128_load(coeff4_br_offsets)));
   base_ctx[0] = 0;
 
+#ifdef TINY_THREE_PRICE
+  TP_WK(ll_price, 1);
+#else
   WK(txb_cost, 1); WK(txb_coef, eob);
+#endif
   const int pt = plane > 0;
   rdoq_costs *costs = rdoq_cost_table(0, pt);
   cdf_t (*br_cdf)[5] = E.cc.br[0][pt];
