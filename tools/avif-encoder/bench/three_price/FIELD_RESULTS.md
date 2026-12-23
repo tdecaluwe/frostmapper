@@ -2294,3 +2294,39 @@ on Kodak. The duplicate-control shifts were +0.09%, −0.66% and +0.24%.
 The three largest map slowdowns in the 51-round recheck were measured
 again in 101 rounds. Their median CPU changes ranged from +0.07% to +0.56%,
 with duplicate-control changes from −0.52% to +0.67%.
+
+## Priced superblock quantizer trials
+
+The experiment kept the ordinary quantizer candidate and used Three-price
+to buy at most one alternate per superblock. The ordinary candidate's
+measured RGB error and coded rate selected the direction of the step.
+The comparison used visible RGB squared error before the loop filters and
+the arithmetic-coder rate measured from the same incoming writer state,
+including the differential quantizer symbol. A same-quantizer replay
+reproduced all 520 fixed-quality photo and map bitstreams.
+
+The neutral signaling control kept the same decoded RGB quality on all
+232 fixed-quality map encodes. Its mean file size change was +0.043% on
+BAS and +0.005% on Kartverket. Its mean RGB PSNR change on the six Kodak
+pilot crops ranged from −0.0010 to −0.0003 dB at matched size. An independent
+decoder reproduced every coded pixel outside the skipped transparent tail
+in 168 unfiltered checks of the four-index trial.
+
+The table gives mean changes from the four-index trial at matched file
+size. Work is measured in WebAssembly instructions. The eight-index trial
+and a lower prior for buying the four-index trial had similar results.
+
+| Speed | RGB PSNR at 0.35 bpp | Work at 0.35 bpp | RGB PSNR at 1 bpp | Work at 1 bpp |
+|---:|---:|---:|---:|---:|
+| 1 | −0.003 dB | +4.2% | −0.031 dB | +3.5% |
+| 8 | −0.018 dB | +5.2% | −0.032 dB | +3.3% |
+| 32 | −0.017 dB | +2.4% | −0.012 dB | +6.3% |
+| 99 | +0.006 dB | +69.4% | +0.008 dB | +64.0% |
+
+The fixed-quality four-index trial grew and lost visible RGB PSNR on 11
+of 112 BAS encodes and 31 of 120 Kartverket encodes. A dense quality sweep
+found +2.64% bytes at matched PSNR on the BAS tile `blind_bas11` at s8
+and +4.97% on `fresh_nor3z11` at s99. The neutral control isolates the
+signaling overhead. The measured cost comes from the additional search
+and its effects on subsequent block decisions. The trials remain outside
+the encoder.
