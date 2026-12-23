@@ -2560,3 +2560,72 @@ BAS bytes and 0.84% more Kartverket bytes at matched visible RGB PSNR.
 On `hold_nor3z10` at s32 and q40, the only superblock that accepted an
 alternate emitted 10 fewer bytes. The other superblocks emitted 62
 more bytes in total. The trace reproduced the WebAssembly bitstream.
+
+## Shorter trials for an additional 16×16 parent
+
+The full parent trial can skip chroma when its luma score, plus
+partition syntax and less the maximum possible chroma mode credit,
+already exceeds the ordinary split's score. A separate version also
+limited the additional parent's luma search to one SAD-ranked mode.
+Both kept the ordinary split and merge available.
+
+The chroma cutoff retained a 0.031–0.069 dB mean equal-size gain at
+s1, s8 and s99 and 0.025 dB at s32 on the six crops at 0.35 bpp.
+The one-mode variant with a minimum work price reached 0.070 dB
+at s99 and 0.006 dB at s32. At fixed quality it still grew
+`fresh_bas10` by 0.73% and lost 0.024 dB. The more expansive one-mode
+setting gained 0.096 dB at s99 and used up to 15.75% more metered
+instructions on an individual Kartverket tile.
+
+A separate accounting test charged all optional work to the remaining
+frame budget and excluded it from calibration of the base options'
+predicted effort. The tested versions lost 0.021–0.032 dB at s32
+and 0.35 bpp and still grew `hold_nor3z10` by 0.77% at fixed quality,
+with a 0.007 dB loss. These variants stay experimental.
+
+Restricting the optional parent to one transform and ranking DC, smooth
+and the most used child mode reduced its search further. The more
+selective version gained 0.050 dB at s99 and 0.35 bpp at the same size.
+The other pilot means at that rate ranged from −0.0002 to +0.016 dB.
+On the targeted 25-quality map sweeps it needed up to 0.34% more bytes
+at matched visible RGB PSNR.
+
+With the exact prepass optimizations below included, the same search
+still used 6.31% more metered instructions than the original encoder
+on one held-out relief tile. On a held-out Kartverket tile it added
+0.45% to the file size and lost 0.008 dB at fixed quality. The screen
+covered 1,152 encodes outside the map pilot, including 18 extra layers.
+Decoded output from the native trace matched WebAssembly. On the relief
+outlier, 157 trials ran and 39 won. Chroma accounted for 0.5% of the
+measured trial work. On Kodak crop 07 at s99 and q25, chroma accounted
+for 50% of the work in 134 trials.
+
+## Vectorized ramp prepass and shared luma extrema
+
+The WebAssembly prepass computes the existing 3×3 range and gradient
+tests in integer SIMD. Its 8×8 luma minima and maxima also supply the
+existing coarse-partition range check. The scalar path computes the
+range from pixels when the prepass did not run. The search controller
+charges the same work for the same decisions.
+
+The scalar and SIMD prepasses agreed on all cells in 520 pilot encodes
+and 124 generated frames. On the generated frames, another 66,960
+comparisons checked cached and pixel-scanned ranges across block sizes,
+image edges and thresholds.
+
+All 5,320 narrow and 564 wide Three-price files matched, along with
+520 ordinary files, 232 encodes across 18 extra layers and 12 lossless
+elevation files. The lossless files decoded to the original RGBA.
+Another 108 native files matched both bytes and modeled work.
+Mean narrow metered instructions changed by −3.12% on Kodak, −4.52%
+on BAS and −1.67% on Kartverket. Across the extra layers the change was
+−2.33%. The largest metered increase among the WebAssembly comparisons
+was 0.002%. The narrow and wide module sizes fell by 1,201 and 1,725
+gzip bytes, respectively.
+
+Across 40 interleaved V8 cases per corpus, mean case-median CPU fell
+3.78% on Kodak, 4.71% on BAS and 2.04% on Kartverket. Duplicate-control
+shifts were −0.22%, −0.66% and −0.75%, respectively. After 51 warmed
+rounds, the ten retested map cases ranged from −2.91% to +0.21% CPU.
+The ordinary build passed its public speed-curve test, and the native
+and WASM CfL checks passed.

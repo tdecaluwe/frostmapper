@@ -10,10 +10,37 @@ static void set_lvl(int x, int y, int n, int lvl) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) mi_lvl[(y >> 2) + r][(x >> 2) + c] = lvl;
 }
 
-static int coarse_ok(int x, int y, int n) {
+static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell: ramp pixels, source luma min / max
+static bool ramp_ready;
+
+static bool coarse_cached_range(int x, int y, int n, int limit) {
   int mn = 255, mx = 0;
-  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
-  if (mx - mn <= E.settings->rng) return 1;
+  // Partition blocks are aligned to their width. The ramp prepass
+  // has already measured the extrema of each constituent 8x8 cell.
+  const int width = n / 8;
+  for (int r = y / 8; r < y / 8 + width; ++r)
+    for (int c = x / 8; c < x / 8 + width; ++c) {
+      if (g_mn8[r][c] < mn) mn = g_mn8[r][c];
+      if (g_mx8[r][c] > mx) mx = g_mx8[r][c];
+    }
+  return mx - mn <= limit;
+}
+
+static bool coarse_scalar_range(int x, int y, int n, int limit) {
+  int mn = 255, mx = 0;
+  for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    int v = E.src[0][y + r][x + c];
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+  }
+  return mx - mn <= limit;
+}
+
+static int coarse_ok(int x, int y, int n) {
+  const int limit = E.settings->rng;
+  const bool in_range = ramp_ready && n >= 8 ? coarse_cached_range(x, y, n, limit)
+                                             : coarse_scalar_range(x, y, n, limit);
+  if (in_range) return 1;
   int nu = pal_prep(0, x, y, n);
   return nu >= 2 && nu <= (g_lowcol || !E.settings->pnl ? E.settings->pnu : 10);   // pnl: the 16-value whole-block try only pays on palette-quantised tiles
 }
@@ -65,8 +92,8 @@ static int ncol(int x, int y, int n) {   // distinct RGB colours in a block (n <
 #endif
 // ramp skip (ultra): a 16 px block whose source is mostly a gentle ramp (quiet 3x3 range <= 14 and 1 <= |dx| + |dy| <= 8) with enough range would band as one
 // block, so its whole-block try is skipped and only its children are searched. g_rpk = ramp share per 256 px (0 = off), g_rpq = minimum range x 8 / quantiser step.
-static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell: ramp pixels, source luma min / max
-static void ramp_prep(void) {
+#ifndef __wasm_simd128__
+static void ramp_prep() {
   static uint8_t mn[FH][FW], mx[FH][FW], rp[FH][FW];
   for (int r = 0; r < FH; r++) {                   // separable 3x3 min / max: rows (edges clamped)
     const uint8_t *s = E.src[0][r];
@@ -90,6 +117,79 @@ static void ramp_prep(void) {
     }
   }
 }
+#else
+struct RampWindow {
+  v128_t centre, left, right;
+};
+
+static inline RampWindow ramp_window(const uint8_t *row, int x) {
+  const v128_t centre = wasm_v128_load(row + x);
+  // Replicate the first and last sample at the frame edges.
+  const v128_t left = x ? wasm_v128_load(row + x - 1) :
+      wasm_i8x16_shuffle(centre, centre, 0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14);
+  const v128_t right = x + 16 < FW ? wasm_v128_load(row + x + 1) :
+      wasm_i8x16_shuffle(centre, centre, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,15);
+  return {centre, left, right};
+}
+
+static inline v128_t ramp_absdiff(v128_t a, v128_t b) {
+  return wasm_i8x16_sub(wasm_u8x16_max(a, b), wasm_u8x16_min(a, b));
+}
+
+static inline v128_t ramp_fold_halves(v128_t values, bool minimum) {
+  const auto reduce = [minimum](v128_t a, v128_t b) {
+    return minimum ? wasm_u8x16_min(a, b) : wasm_u8x16_max(a, b);
+  };
+  values = reduce(values, wasm_i8x16_shuffle(values, values, 4,5,6,7,0,1,2,3,12,13,14,15,8,9,10,11));
+  values = reduce(values, wasm_i8x16_shuffle(values, values, 2,3,0,1,6,7,4,5,10,11,8,9,14,15,12,13));
+  return reduce(values, wasm_i8x16_shuffle(values, values, 1,0,3,2,5,4,7,6,9,8,11,10,13,12,15,14));
+}
+
+static void ramp_prep() {
+  static_assert(FW % 16 == 0 && FH % 8 == 0);
+  static uint8_t horizontal_min[FH][FW], horizontal_max[FH][FW];
+  for (int y = 0; y < FH; ++y) for (int x = 0; x < FW; x += 16) {
+    const auto window = ramp_window(E.src[0][y], x);
+    const v128_t lo = wasm_u8x16_min(window.centre, wasm_u8x16_min(window.left, window.right));
+    const v128_t hi = wasm_u8x16_max(window.centre, wasm_u8x16_max(window.left, window.right));
+    wasm_v128_store(&horizontal_min[y][x], lo);
+    wasm_v128_store(&horizontal_max[y][x], hi);
+  }
+  for (int y = 0; y < FH; y += 8) for (int x = 0; x < FW; x += 16) {
+    int ramp_left = 0, ramp_right = 0;
+    v128_t low = wasm_i8x16_splat(-1), high = wasm_i8x16_splat(0);
+    for (int r = y; r < y + 8; ++r) {
+      const int above = r > 0 ? r - 1 : r;
+      const int below = r + 1 < FH ? r + 1 : r;
+      const auto window = ramp_window(E.src[0][r], x);
+      const v128_t lo = wasm_u8x16_min(wasm_v128_load(&horizontal_min[r][x]),
+          wasm_u8x16_min(wasm_v128_load(&horizontal_min[above][x]), wasm_v128_load(&horizontal_min[below][x])));
+      const v128_t hi = wasm_u8x16_max(wasm_v128_load(&horizontal_max[r][x]),
+          wasm_u8x16_max(wasm_v128_load(&horizontal_max[above][x]), wasm_v128_load(&horizontal_max[below][x])));
+      const v128_t delta_x = ramp_absdiff(window.left, window.right);
+      const v128_t delta_y = ramp_absdiff(wasm_v128_load(&E.src[0][above][x]), wasm_v128_load(&E.src[0][below][x]));
+      // Saturation preserves the 1–8 threshold even on the strongest edge.
+      const v128_t gradient = wasm_u8x16_add_sat(delta_x, delta_y);
+      const v128_t slope = wasm_v128_and(wasm_i8x16_ne(gradient, wasm_i8x16_splat(0)),
+                                       wasm_u8x16_le(gradient, wasm_i8x16_splat(8)));
+      const v128_t smooth = wasm_u8x16_le(wasm_i8x16_sub(hi, lo), wasm_i8x16_splat(14));
+      const unsigned mask = wasm_i8x16_bitmask(wasm_v128_and(slope, smooth));
+      ramp_left += __builtin_popcount(mask & 255);
+      ramp_right += __builtin_popcount(mask >> 8);
+      low = wasm_u8x16_min(low, window.centre);
+      high = wasm_u8x16_max(high, window.centre);
+    }
+    const v128_t lo = ramp_fold_halves(low, true), hi = ramp_fold_halves(high, false);
+    g_rc8[y / 8][x / 8] = uint8_t(ramp_left);
+    g_rc8[y / 8][x / 8 + 1] = uint8_t(ramp_right);
+    g_mn8[y / 8][x / 8] = wasm_u8x16_extract_lane(lo, 0);
+    g_mn8[y / 8][x / 8 + 1] = wasm_u8x16_extract_lane(lo, 8);
+    g_mx8[y / 8][x / 8] = wasm_u8x16_extract_lane(hi, 0);
+    g_mx8[y / 8][x / 8 + 1] = wasm_u8x16_extract_lane(hi, 8);
+  }
+}
+#endif
+
 // Fine luma steps can favor four intra leaves over one palette.
 static int lossless_ramp_split(int x, int y) {
   int fine = 0, sharp = 0;
@@ -1810,6 +1910,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
 #ifdef TINY_CPP_FEEDBACK
   if (use_feedback) use_ramp = 1;
 #endif
+  ramp_ready = use_ramp;
   if (use_ramp) ramp_prep();
 #ifdef TINY_CPP_FEEDBACK
   double extra_work_shares[superblocks];
