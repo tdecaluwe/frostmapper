@@ -3950,3 +3950,28 @@ by −0.019 to +0.015 dB at matched size and CPU across the six-crop
 pilot. At fixed quality it produced 34 BAS and Kartverket cases
 with both a size increase and a visible PSNR loss. Repricing remains
 experimental.
+
+### Eight-coefficient scalar quantization
+
+The WebAssembly quantizer packs eight signed AC levels per iteration
+and tracks the end position with unsigned 16-bit SIMD lanes. It
+adds squared errors in the previous order. A reference comparison
+matched the levels, EOB, and floating-point error across 16,384
+synthetic transformations. Native and WASM CfL checks passed.
+
+All 4,600 BAS and Kartverket files, 720 Kodak files, and 232 files
+across 18 further map layers matched `060c5b6`. The wide and
+ordinary builds each matched 564 files. Twelve wide lossless
+Mapterhorn outputs matched and decoded to the original RGBA.
+
+Mean metered instructions changed by −0.75% on BAS, −0.84% on
+Kartverket, −1.24% on Kodak, and −1.66% on the 18 further layers.
+No measured narrow encode used more metered instructions. Kodak
+s1 changed by −1.53%. Narrow WASM grew by 163 gzip bytes.
+
+Seven cases were retimed over 61 warmed rounds after initial
+timings showed large differences between identical controls.
+The paired CPU changes ranged from −2.97% to +0.86%. The positive
+extreme was BAS `layers_bas6` at s99 and q70, where the two stock
+instances differed by 0.37%. Source, size, and decoded quality
+are identical for the release comparisons.

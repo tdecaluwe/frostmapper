@@ -3055,6 +3055,42 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
       m[0] = 0;                                         // DC was handled above
       vem = m;
     }
+#ifdef __wasm_simd128__
+    {
+      // Scan positions fit in 16 bits. Keep the two batches of four
+      // errors in their original accumulation order.
+      v128_t end = wasm_i16x8_splat(0);
+      const auto error_sum = [&](v128_t coefficients, v128_t levels) {
+        const v128_t diff = wasm_f32x4_sub(coefficients, wasm_f32x4_mul(wasm_f32x4_convert_i32x4(levels), vqac));
+        const v128_t error = wasm_f32x4_mul(diff, diff);
+        qe += wasm_f32x4_extract_lane(error, 0);
+        qe += wasm_f32x4_extract_lane(error, 1);
+        qe += wasm_f32x4_extract_lane(error, 2);
+        qe += wasm_f32x4_extract_lane(error, 3);
+      };
+      for (; p0 + 8 <= nn; p0 += 8) {
+        const v128_t c0 = wasm_v128_load(coef + p0), c1 = wasm_v128_load(coef + p0 + 4);
+        const v128_t a0 = wasm_f32x4_abs(c0), a1 = wasm_f32x4_abs(c1);
+        const v128_t scaled0 = wasm_f32x4_add(wasm_f32x4_mul(a0, vrac), vqr);
+        const v128_t scaled1 = wasm_f32x4_add(wasm_f32x4_mul(a1, vrac), vqr);
+        // Truncation toward zero lets us restore the sign before conversion.
+        const v128_t signed0 = wasm_i32x4_trunc_sat_f32x4(wasm_v128_xor(scaled0, wasm_v128_xor(c0, a0)));
+        const v128_t signed1 = wasm_i32x4_trunc_sat_f32x4(wasm_v128_xor(scaled1, wasm_v128_xor(c1, a1)));
+        const v128_t packed = wasm_i8x16_shuffle(signed0, signed1, 0,1,4,5,8,9,12,13,16,17,20,21,24,25,28,29);
+        wasm_v128_store(lev + p0, packed);
+        error_sum(c0, signed0);
+        error_sum(c1, signed1);
+        const v128_t zero = wasm_i32x4_splat(0);
+        const v128_t mask = wasm_i16x8_narrow_i32x4(wasm_i32x4_ne(signed0, zero), wasm_i32x4_ne(signed1, zero));
+        const v128_t positions = wasm_v128_load(isc + p0);
+        end = wasm_u16x8_max(end, wasm_v128_and(mask, positions));
+      }
+      // The zero scan position belongs to DC, so zero here means an empty lane.
+      end = wasm_i16x8_sub(end, wasm_i16x8_ne(end, wasm_i16x8_splat(0)));
+      vem = wasm_i32x4_max(vem, wasm_u32x4_extend_low_u16x8(end));
+      vem = wasm_i32x4_max(vem, wasm_u32x4_extend_high_u16x8(end));
+    }
+#endif
     for (int pos = p0; pos < nn; pos += 4) {
       v4 c = *(const v4f_u *)(coef + pos), a = (v4)((v4i)c & 0x7fffffff);
       v4i l = __builtin_convertvector(a * vrac + vqr, v4i), sg = (v4i)c >> 31;
