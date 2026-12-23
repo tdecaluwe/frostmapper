@@ -2848,3 +2848,93 @@ Chroma reuse averaged 0.057% more instructions, with a 12.64% increase
 on one IGN scan at fixed quality. At matched visible RGB PSNR, that
 scan still used 12.19% more instructions and a Kartverket tile needed
 0.92% more bytes. The whole-transform trials remain experimental.
+
+### Trying the whole transform earlier
+
+A priced trial tested the whole luma transform before the four split
+transforms. The original split remained eligible. A lower bound based
+on the split's accumulated luma cost and maximum remaining chroma
+credit identified 26 safe luma exits and 745 chroma omissions in
+12,740 Kodak trials. The skipped operations recovered 3.3% of the
+additional modeled work. Sharing the identical DC chroma prediction
+when the precision target was independent of luma preserved all
+audited decisions. The shared early trial still used 3.11% more
+metered instructions on its worst pilot map case. The arm that also
+opened more trials at low work prices increased one Kartverket file
+by 0.78% while losing 0.135 dB at the same quality setting. These
+arms remain experimental.
+
+The C++17 signed arithmetic correction in `76b9d5e` reproduced the
+stored AVIF and metered work for 5,320 narrow and 564 wide Three-price
+comparisons. It also reproduced 520 ordinary comparisons and 12
+lossless encodes. The negative savings and negative work-price cases
+passed the signed shift and signed overflow sanitizers.
+
+## External app comparison at 5f9ee1d
+
+The candidate is a fresh narrow Three-price build of `5f9ee1d`.
+The reference is the bundled app WASM from `main` at `91c1ad8`,
+assumed to be the external report's reference. The candidate gzips to
+102,756 bytes versus 97,984 for the app, an increase of 4.87%. The
+regional sample uses 49 new Kartverket tiles from Telemark, Sunnmøre
+and Hardanger. The supplied report omitted its tile coordinates and
+timing setup. The regional sample therefore measures the same areas
+without claiming tile-for-tile reproduction.
+
+The table reports mean per-tile changes at the app's q70 visible RGB
+PSNR. Candidate quality is interpolated between adjacent quality
+settings where necessary. CPU is the median of five interleaved
+warmed WASM thread measurements at each point.
+
+| Sample | s20 bytes | s20 CPU | s50 bytes | s50 CPU | s99 bytes | s99 CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| 66 archived Kartverket tiles | −3.76% | +12.64% | +2.62% | −42.66% | −2.83% | +10.57% |
+| 32 archived Kartverket tiles at z10–11 | −3.05% | +13.76% | +3.73% | −44.62% | −2.78% | +7.25% |
+| 49 new regional Kartverket tiles | −1.43% | +13.49% | +6.06% | −46.87% | −2.73% | +3.83% |
+| 32 new regional Kartverket tiles at z10–11 | +0.19% | +9.78% | +7.28% | −48.75% | −2.16% | +0.29% |
+
+At s50 the largest matched-PSNR increase was 22.25% on Telemark
+z11/1065/596. The archived tiles' reference averaged 97.7 ms at s50
+and 96.5 ms at s99. The candidate averaged 54.8 and 104.6 ms.
+At s99 one newly sampled regional tile used 27.5% more CPU.
+
+A second sweep tested 24 z10–11 tiles at additional candidate speeds.
+At the old s20 CPU and PSNR, the candidate averaged 1.94% larger
+on the 10 bracketed regional tiles and 1.74% larger on the five
+bracketed archived tiles. Six of the 24 tiles had no tested candidate
+point as fast as the reference at that PSNR. At the old s50 budget,
+the best measured candidate point at or under that CPU averaged
+1.50% fewer bytes on the 16 regional tiles and 2.09% fewer on the
+eight archived tiles. Those points use per-tile CPU matching across
+the tested speed grid. Four tiles still needed more bytes at the
+s50 CPU limit, with a worst case of 2.31%. At the s20 CPU limit,
+the worst feasible loss was 10.95% on Sunnmøre z11/1058/568.
+
+For heavily textured tiles at s20, the controller's projected work
+floor was about 1.69 million units against about 0.31 million
+requested. Increasing the price ceiling enough to reduce measured
+engine work increased the equal-PSNR byte count. Increasing the
+midrange work allowance recovered part of the s50 size difference.
+Reducing the s99 allowance or charging more for optional trials
+traded away compression. These are diagnostic variants. They leave
+the reported per-tile regressions open.
+
+V8 profiles of the targeted tiles attributed 29% of sampled s20 time
+and 43% of s99 time to transform coding, including inlined work.
+Palette smoothing accounted for 6% and 5%. An exact SIMD variant for
+the block range, ramp predicate and chroma statistics reproduced
+807 map rate-bracket files. It and five exact palette and transform
+shortcuts reproduced 184 additional encodes per arm, including odd
+image dimensions, alpha and Kodak crops. The timed gains were small
+and varied by setting. These trials do not recover the s20 overhead.
+
+Global size optimization compiled to 91,026 bytes gzipped at `-Os`
+and 88,686 at `-Oz`. The output hashes matched in the diagnostic
+sweep. In a separate run with V8's optimizing compiler active from
+the start, the 20 regional tiles averaged 3.5–6.3% more CPU at
+`-Os`, and 9.2–13.1% more at `-Oz`, across the three speed anchors.
+Binaryen post-link `-Oz` produced 100,558 bytes gzipped, leaving
+2.63% of growth over the app build. All 72 tested files matched the
+fresh candidate. Median paired changes across the 20 regional tiles
+were +2.04%, +3.02% and +3.33% CPU at s20, s50 and s99, respectively.
+The identical control's medians were −0.18%, −0.40% and +0.65%.
