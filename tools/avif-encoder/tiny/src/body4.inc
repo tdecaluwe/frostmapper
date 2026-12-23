@@ -2166,7 +2166,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         if (n < 64) {
           recon_to(p, pred, lg, best_pal_pixels[p - 1], lev_pal[p - 1], eob_pal[p - 1], tx_pal[p - 1]);
           put_pred(p, x, y, n, pred);
-          memcpy(qcoef(p, x, y), lev_pal[p - 1], n * n * 2);
+          if (eob_pal[p - 1]) memcpy(qcoef(p, x, y), lev_pal[p - 1], n * n * 2);
         } else put_pred(p, x, y, n, best_pal_pixels[p - 1]);
         b->eob[p] = (int16_t)(n < 64 ? eob_pal[p - 1] : 0);
       }
@@ -2178,7 +2178,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       for (int p = 1; p < 3; p++) {
         recon_to(p, pred, lg, pred_dir[p - 1], lev_dir[p - 1], eob_dir[p - 1], tx_dir[p - 1]);
         put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
+        if (eob_dir[p - 1]) memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_dir[p - 1];
       }
     } else if (n < 64 && c_cfl < c_dc) {
@@ -2187,7 +2187,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       for (int p = 1; p < 3; p++) {
         recon_to(p, pred, lg, ppx[p - 1], CHOSEN_CFL_LEVELS[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
         put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), CHOSEN_CFL_LEVELS[p - 1], n * n * 2);
+        if (eob_cfl[p - 1]) memcpy(qcoef(p, x, y), CHOSEN_CFL_LEVELS[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_cfl[p - 1];
       }
     } else {
@@ -2201,7 +2201,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       else for (int p = 1; p < 3; p++) {
         recon_to(p, pred, lg, pred_dc[p - 1], CHOSEN_DC_LEVELS[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
           put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), CHOSEN_DC_LEVELS[p - 1], n * n * 2);
+        if (eob_dc[p - 1]) memcpy(qcoef(p, x, y), CHOSEN_DC_LEVELS[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_dc[p - 1];
       }
     }
@@ -2419,7 +2419,7 @@ static float eval_leaf(int x, int y, int lvl) {
         measured = swap;
       }
       memcpy(bpred, selected_prediction, (size_t)n * n);
-      if (n < 64) memcpy(q_y, lev, n * n * 2);
+      if (n < 64 && eob) memcpy(q_y, lev, n * n * 2);
     }
 #ifdef TINY_CPP_FEEDBACK
     if (extra) break;
@@ -2436,7 +2436,7 @@ static float eval_leaf(int x, int y, int lvl) {
         winning32 = measured;
         measured = swap;
       }
-      memcpy(q_y, lev, n * n * 2);
+      if (eob) memcpy(q_y, lev, n * n * 2);
     }
   }
 #ifdef TINY_THREE_PRICE
@@ -2469,7 +2469,10 @@ static float eval_leaf(int x, int y, int lvl) {
         int16_t lev[32 * 32]; int eob = 0, tx = 0;
         g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
         J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
-        if (J < bestY) { bestY = J; eob_y = eob; ytx = tx; memcpy(q_y, lev, n * n * 2); }
+        if (J < bestY) {
+          bestY = J; eob_y = eob; ytx = tx;
+          if (eob) memcpy(q_y, lev, n * n * 2);
+        }
         trial.learn(offered, (before - bestY) / (8 * E.lambda), start);
       }
     }
@@ -2565,7 +2568,7 @@ static float eval_leaf(int x, int y, int lvl) {
         bestY = J; bestb.ymode = m; bestb.ad = ad; best_txsp = 1;
         eob_y = e4[0] | e4[1] | e4[2] | e4[3]; ytx = TX_DCT;
         for (int i = 0; i < 4; i++) { eob4_b[i] = e4[i]; tt4_b[i] = t4[i]; }
-        memcpy(q_y, lv4, n * n * 2);
+        if (eob_y) memcpy(q_y, lv4, n * n * 2);
         for (int r = 0; r < n; r++) memcpy(&rec_y[r * n], &E.rec[0][y + r][x], n);
       }
     }
@@ -2696,7 +2699,7 @@ static float eval_leaf(int x, int y, int lvl) {
         best_pn0 = m; memcpy(best_pc, cols, 8 * sizeof(pal_sample_t)); best_txsp = 0;
         memcpy(bpred, pred, n * n);
         copy_palette_map(best_pm[0], n, &E.pm[0][y][x], FW, n);
-        if (n < 64) memcpy(q_y, lev, n * n * 2);
+        if (n < 64 && eob) memcpy(q_y, lev, n * n * 2);
       }
     }
     if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
@@ -2717,7 +2720,8 @@ static float eval_leaf(int x, int y, int lvl) {
         dequant_recon(q_y, eob_y, lg, ytx, E.dcq, E.acq, &E.rec[0][y][x], FW);
     }
   }
-  if (n < 64) memcpy(qy, q_y, n * n * 2);
+  // The chosen EOB is authoritative, so an empty result needs no storage.
+  if (n < 64 && eob_y) memcpy(qy, q_y, n * n * 2);
   b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8 * sizeof(pal_sample_t));
   b->ymode = bestb.ymode; b->ad = bestb.ad; b->eob[0] = (int16_t)eob_y; b->txtype = (uint8_t)ytx;
   b->txsp = (uint8_t)best_txsp; for (int i = 0; i < 4; i++) { b->eob4[i] = (int16_t)eob4_b[i]; b->tt4[i] = (uint8_t)tt4_b[i]; }

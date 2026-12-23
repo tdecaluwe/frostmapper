@@ -281,6 +281,15 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
   return cost;
 }
 #endif
+static size_t parent_coeff_bytes(const blk_t &parent, int plane, int n) {
+  // The writer reads no coefficients for an empty lossy transform.
+  // Lossless palette blocks derive each WHT's EOB from its stored levels.
+  if (!E.lossless && !(plane == 0 && parent.txsp)) {
+    if (!parent.eob[plane]) return 0;
+  }
+  return n * n * sizeof(int16_t);
+}
+
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = (y / n) * (FW / n) + (x / n);
 #ifdef TINY_CPP_FEEDBACK
@@ -557,7 +566,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     for (int p = 0; p < planes; p++) {
       if (save_recon)
         for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
-      memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
+      const size_t coeff_bytes = parent_coeff_bytes(*parent, p, n);
+      if (coeff_bytes)
+        memcpy(sq[lvl][p], qcoef(p, x, y), coeff_bytes);
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
       copy_palette_map(spm[lvl][q], n, &E.pm[q][y][x], FW, n);
@@ -662,7 +673,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     for (int p = 0; p < planes; p++) {
       if (save_recon)
         for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
-      memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2);
+      const size_t coeff_bytes = parent_coeff_bytes(*parent, p, n);
+      if (coeff_bytes)
+        memcpy(qcoef(p, x, y), sq[lvl][p], coeff_bytes);
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
       copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
