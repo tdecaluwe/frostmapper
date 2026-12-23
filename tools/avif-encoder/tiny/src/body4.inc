@@ -409,6 +409,24 @@ static int sse_block(int p, int x, int y, int n) {
   return s;
 }
 static void put_pred(int p, int x, int y, int n, const uint8_t *pred) {
+#ifdef __wasm_simd128__
+  if (n == 8) {
+    for (int r = 0; r < 8; ++r)
+      wasm_v128_store64_lane(&E.rec[p][y + r][x], wasm_v128_load64_zero(pred + 8 * r), 0);
+    return;
+  }
+  if (n == 4) {
+    for (int r = 0; r < 4; ++r)
+      wasm_v128_store32_lane(&E.rec[p][y + r][x], wasm_v128_load32_zero(pred + 4 * r), 0);
+    return;
+  }
+  if (n == 16 || n == 32) {
+    for (int r = 0; r < n; ++r)
+      for (int c = 0; c < n; c += 16)
+        wasm_v128_store(&E.rec[p][y + r][x + c], wasm_v128_load(pred + r * n + c));
+    return;
+  }
+#endif
   for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], pred + r * n, n);
 }
 
@@ -2475,9 +2493,12 @@ static float eval_leaf(int x, int y, int lvl) {
       // Preserve the work estimate used to price the existing search.
       WK(itx_px, n * n);
       put_pred(0, x, y, n, winning32);
-    } else {
-      if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
+    } else if (best_txsp) {
       put_pred(0, x, y, n, rec_y);
+    } else {
+      put_pred(0, x, y, n, bpred);
+      if (eob_y)
+        dequant_recon(q_y, eob_y, lg, ytx, E.dcq, E.acq, &E.rec[0][y][x], FW);
     }
   }
   if (n < 64) memcpy(qy, q_y, n * n * 2);

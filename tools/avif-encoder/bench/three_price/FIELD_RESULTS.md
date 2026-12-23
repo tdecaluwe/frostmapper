@@ -3654,3 +3654,70 @@ for 161 rounds each. The largest increase on recheck was
 0.40% on `noveltiles_bas3` at s32 and q40, with 0.69% between the
 identical controls. The other changes were −0.02% on `fresh_bas8`
 and −1.04% on `fresh_nor3z11`.
+
+### Decoded luma finalists and chroma sampling
+
+A reject-only trace retained the runner-up luma mode from the ordinary
+8×8 or 16×16 search. When both luma choices could share the coded chroma
+prediction, it compared their decoded pixel error and estimated syntax
+price. The original prediction and transform remained eligible. All
+424 traces reproduced the uninstrumented files. For Kodak's eligible
+8×8 visits, the runner-up improved fixed-chroma RGB rate–distortion cost
+in 6.8–9.3% of visits across the four speeds. The local improvements
+summed to about 8–12 equivalent bytes per crop, including blocks that
+later lost their partition decisions.
+
+The priced variant that scored decoded luma gained 0.011–0.041 dB
+at 0.35 bpp on the six-crop matched-size, matched-CPU pilot. At 1 bpp
+the change was −0.011 to +0.002 dB. It added up to 5.75% metered
+instructions on BAS and 4.89% on Kartverket. RGB scoring and accepting
+only candidates that also saved bits produced mixed photo changes and
+still increased work on individual map tiles. The finalist trials
+remain experimental.
+
+A separate native libaom comparison encoded the same 24 Kodak crops as
+4:4:4, 4:2:2, and 4:2:0, with centered box sampling before encoding.
+At equal file size and the same libaom speed, 4:2:0 lost 0.17–0.36 dB
+on average across speeds 7–9 and the two tested rates. Its median CPU
+savings were 4.8–10.1%. The 4:2:2 differences ranged from −0.16 to
+−0.02 dB, with median CPU savings of 0.9–5.3%. Against the upper
+4:4:4 frontier at matched CPU and size, 4:2:0 gained on none of
+the Kodak points. The best 4:2:2 comparison was +0.028 dB on the
+20 crops that could be matched at 0.35 bpp and the speed-9 CPU
+budget. Even hindsight selection of the best layout per crop
+improved mean PSNR by at most 0.033 dB.
+
+On the 27 map and data samples, the 4:2:0 q100 decoded PSNR was below
+the 4:4:4 q40 target on nine samples and the q70 target on fifteen.
+Among bracketed q40 comparisons, 4:2:0 took up to 72.3% more bytes
+and 4:2:2 up to 60.4% more bytes at the same visible PSNR. Each
+layout was evaluated using the same source alpha for visible error.
+The benchmark measured color encoding bytes and CPU.
+These are comparisons of native coding layouts. Frostmapper emits
+the existing 4:4:4 layout.
+
+### Direct luma reconstruction and predictor copies
+
+The winning unsplit luma transform reconstructs into the frame plane.
+Split transforms still copy their completed pixels, and the 32×32
+winner can reuse the pixels generated during scoring. The common
+4×4, 8×8, 16×16, and 32×32 predictor copies use fixed-width WASM
+loads and stores.
+
+All 5,320 narrow and 564 wide Three-price files matched, along with
+520 ordinary files, 232 files across 18 further map layers, and 12
+lossless elevation files. The 108 native files and modeled work
+counts matched. A dimension and alpha check matched another 50
+valid encodes and all 195 rejected calls on unsupported sizes.
+
+Mean narrow metered instructions changed by −0.61% on Kodak,
+−0.35% on BAS, −0.28% on Kartverket and −0.31% across the 18
+additional layers. No comparison used more metered instructions.
+The narrow module grew by 107 gzip bytes.
+
+Calling-thread CPU decreased by 0.11–1.96% across eleven warmed
+photo and map fixtures, with 81 paired rounds each. Retiming the six
+Kodak crops at 0.35 and 1 bpp changed matched-size, matched-CPU PSNR
+by −0.001 to +0.006 dB relative to the mean of two identical
+controls. The decoded quality at the original rate brackets was
+identical.
