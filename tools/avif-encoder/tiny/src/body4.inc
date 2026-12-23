@@ -567,6 +567,7 @@ static TransformTarget target;
 #ifdef TINY_CPP_FEEDBACK
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred);
 #endif
+static int squared_error(int p, int x, int y, int n, const uint8_t *pred);
 // 4x4 IDTX is spatially separable: one coefficient controls one sample.
 // Exact integer reconstruction, matching the two identity passes.
 static int alpha_idtx4_delta(int level, int q) {
@@ -836,9 +837,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       if (optimized_alpha && has_endpoints) {
         sse = (float)alpha_distortion(x,y,n,cur,n);
       } else {
-        int s2 = 0;
-        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
-        sse = (float)(constrained && !optimized_alpha ? alpha_distortion(x,y,n,cur,n) : s2);
+        sse = (float)(constrained && !optimized_alpha ? alpha_distortion(x,y,n,cur,n) : squared_error(p, x, y, n, cur));
       }
     }
 #ifdef TINY_CPP_FEEDBACK
@@ -994,7 +993,9 @@ static void cfl_ac(int x, int y, int n, int16_t *ac) {
 // Compare a candidate prediction against the source without changing reconstruction.
 static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred) {
   WK(sad_px, n * n);
-  if (alpha_constrained(p)) return alpha_distortion(x, y, n, pred, n);
+  return alpha_constrained(p) ? alpha_distortion(x, y, n, pred, n) : squared_error(p, x, y, n, pred);
+}
+static TINY_WASM_NOINLINE int squared_error(int p, int x, int y, int n, const uint8_t *pred) {
 #ifdef __wasm_simd128__
   v128_t sum = wasm_i32x4_splat(0);
   for (int r = 0; r < n; r++) {
@@ -1280,35 +1281,61 @@ static void materialize_centered_luma(const uint8_t *packed_luma, int n, int ave
   }
 }
 
+// A packet contains 16 adjacent packed luma pixels. Gather chroma from
+// four 4-sample rows, two 8-sample rows, or one contiguous row segment.
+template<int N>
+static inline v128_t load_cfl_packet(const uint8_t (&plane)[FH][FW],
+                                     int x, int y, int row, int column) {
+  if constexpr (N == 4) {
+    return load_cfl4(plane, x, y);
+  } else if constexpr (N == 8) {
+    const v128_t first = wasm_v128_load64_zero(&plane[y + row][x]);
+    return wasm_v128_load64_lane(&plane[y + row + 1][x], first, 1);
+  } else {
+    return wasm_v128_load(&plane[y + row][x + column]);
+  }
+}
+
+static inline v128_t cfl_packet_prediction(v128_t luma, v128_t offset,
+                                          v128_t scale, v128_t base, v128_t bias) {
+  const v128_t centered = wasm_i16x8_sub(wasm_i16x8_shl(luma, 3), offset);
+  const v128_t product = wasm_i16x8_mul(centered, scale);
+  const v128_t correction = wasm_i16x8_shr(product, 15);
+  const v128_t rounded = wasm_i16x8_shr(wasm_i16x8_add(product, wasm_i16x8_add(bias, correction)), 6);
+  return wasm_i16x8_add(base, rounded);
+}
+
+template<int N>
+static TINY_WASM_NOINLINE int cfl_sse_packets(const uint8_t (&plane)[FH][FW], int x, int y,
+                                             int dc, const uint8_t *luma, int average,
+                                             int alpha, uint8_t *dst) {
+  const v128_t offset = wasm_i16x8_splat(average), scale = wasm_i16x8_splat(alpha);
+  const v128_t base = wasm_i16x8_splat(dc), bias = wasm_i16x8_splat(32);
+  v128_t total = wasm_i32x4_splat(0);
+  for (int i = 0; i < N * N; i += 16) {
+    const v128_t pixels = wasm_v128_load(luma + i);
+    const v128_t source = load_cfl_packet<N>(plane, x, y, i / N, i % N);
+    const v128_t low = cfl_packet_prediction(wasm_u16x8_extend_low_u8x16(pixels), offset, scale, base, bias);
+    const v128_t high = cfl_packet_prediction(wasm_u16x8_extend_high_u8x16(pixels), offset, scale, base, bias);
+    const v128_t predicted = wasm_u8x16_narrow_i16x8(low, high);
+    wasm_v128_store(dst + i, predicted);
+    const v128_t error_low = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(source), wasm_u16x8_extend_low_u8x16(predicted));
+    const v128_t error_high = wasm_i16x8_sub(wasm_u16x8_extend_high_u8x16(source), wasm_u16x8_extend_high_u8x16(predicted));
+    total = wasm_i32x4_add(total, wasm_i32x4_add(wasm_i32x4_dot_i16x8(error_low, error_low),
+                                                   wasm_i32x4_dot_i16x8(error_high, error_high)));
+  }
+  return sum_i32x4(total);
+}
+
 // Score a single slope from the packed luma used by the shared fit.
 static int cfl_sse_with_luma_bytes(int p, int x, int y, int n, int dc, const uint8_t *packed_luma,
                                   int average, int alpha, uint8_t *dst) {
   WK(cfl_px, n * n);
   WK(sad_px, n * n);
-  const v128_t scale = wasm_i16x8_splat(alpha), bias = wasm_i16x8_splat(32);
-  const v128_t base = wasm_i16x8_splat(dc), offset = wasm_i16x8_splat(average);
-  v128_t total = wasm_i32x4_splat(0);
-  for (int r = 0; r < n; ++r) {
-    const uint8_t *source = &E.src[p][y + r][x];
-    for (int c = 0; c < n; c += 8) {
-      const int at = r * n + c;
-      const v128_t luma = n == 4 ? wasm_v128_load32_zero(packed_luma + at)
-                                 : wasm_v128_load64_zero(packed_luma + at);
-      const v128_t chroma = n == 4 ? wasm_v128_load32_zero(source + c) : wasm_v128_load64_zero(source + c);
-      const v128_t product = wasm_i16x8_mul(scale, center_cfl_luma(luma, offset));
-      const v128_t round_bias = wasm_i16x8_add(bias, wasm_i16x8_shr(product, 15));
-      const v128_t rounded = wasm_i16x8_shr(wasm_i16x8_add(product, round_bias), 6);
-      const v128_t predicted = wasm_i16x8_add(base, rounded);
-      v128_t clipped = wasm_u8x16_narrow_i16x8(predicted, predicted);
-      if (n == 4) {
-        wasm_v128_store32_lane(dst + at, clipped, 0);
-        clipped = wasm_v128_and(clipped, wasm_i64x2_make(0xffffffffu, 0));
-      } else wasm_v128_store64_lane(dst + at, clipped, 0);
-      const v128_t error = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(chroma), wasm_u16x8_extend_low_u8x16(clipped));
-      total = wasm_i32x4_add(total, wasm_i32x4_dot_i16x8(error, error));
-    }
-  }
-  return sum_i32x4(total);
+  if (n == 4) return cfl_sse_packets<4>(E.src[p], x, y, dc, packed_luma, average, alpha, dst);
+  if (n == 8) return cfl_sse_packets<8>(E.src[p], x, y, dc, packed_luma, average, alpha, dst);
+  if (n == 16) return cfl_sse_packets<16>(E.src[p], x, y, dc, packed_luma, average, alpha, dst);
+  return cfl_sse_packets<32>(E.src[p], x, y, dc, packed_luma, average, alpha, dst);
 }
 
 #endif
@@ -1758,7 +1785,9 @@ struct chroma_trial_t {
     return J;
   }
 };
-static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b) {
+// `merge`: cost before the chroma, cost beside the block and the cost to beat. A merge that loses writes nothing but
+// its palette map, and is charged the work it leaves out, so that the prices stay as they are.
+static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const float *merge = nullptr) {
   const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
   // ---- chroma: DC or CfL
@@ -2084,6 +2113,10 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
       won = &cfl;
     } else Jc = J_dc;
+    if (merge && merge[0] + Jc + merge[1] >= merge[2]) {
+      WK(itx_px, n * n * ((won->eob[0] != 0) + (won->eob[1] != 0)));
+      return Jc;
+    }
     for (int p = 1; p < 3; p++) {
       if (n < 64) {
         recon_to(p, pred, lg, won->pred[p - 1], won->lev[p - 1], won->eob[p - 1], won->tx[p - 1]);

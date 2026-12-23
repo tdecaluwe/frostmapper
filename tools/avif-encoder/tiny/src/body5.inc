@@ -194,15 +194,14 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
   PricedTrial &trial = tp_merge_trial[!same];
   if (!trial.pays(offered, x, y, lvl)) return 1e30f;
   const uint64_t start = tp_work;
-  // Rejected offers leave the children untouched. Once a trial is bought,
-  // preserve only the planes whose reconstruction or levels it may change.
-  static uint8_t recon[3][16 * 16];
-  static int16_t levels[3][16 * 16];
+  // Rejected offers leave the children untouched. A losing trial writes the chroma palette map, and the luma if it
+  // coded that again.
+  static uint8_t recon[16 * 16];
+  static int16_t levels[16 * 16];
   static uint8_t map[16 * 16];   // the leaves' chroma palette indices
-  const int first_plane = same ? 1 : 0;
-  for (int p = first_plane; p < 3; ++p) {
-    for (int r = 0; r < n; ++r) memcpy(&recon[p][r * n], &E.rec[p][y + r][x], n);
-    memcpy(levels[p], qcoef(p, x, y), sizeof levels[p]);
+  if (!same) {
+    for (int r = 0; r < n; ++r) memcpy(&recon[r * n], &E.rec[0][y + r][x], n);
+    memcpy(levels, qcoef(0, x, y), sizeof levels);
   }
   copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
   blk_t *b = &E.bl[bl_index(lvl, x, y)];
@@ -221,16 +220,17 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
   }
   if (cost < limit) {
     *b = merged;
-    cost += eval_chroma(x, y, lvl, b);
+    const float merge[3] = {cost, none_cost, split_cost};
+    cost += eval_chroma(x, y, lvl, b, merge);
     b->skip = b->eob[0] == 0 && b->eob[1] == 0 && b->eob[2] == 0;
   }
   trial.learn(offered, (limit - cost) / (8 * E.lambda), start);
   if (cost + none_cost >= split_cost) {
     *b = own;
     copy_palette_map(&E.pm[1][y][x], FW, map, n, n);
-    for (int p = first_plane; p < 3; ++p) {
-      for (int r = 0; r < n; ++r) memcpy(&E.rec[p][y + r][x], &recon[p][r * n], n);
-      memcpy(qcoef(p, x, y), levels[p], sizeof levels[p]);
+    if (!same) {
+      for (int r = 0; r < n; ++r) memcpy(&E.rec[0][y + r][x], &recon[r * n], n);
+      memcpy(qcoef(0, x, y), levels, sizeof levels);
     }
   }
   return cost;
