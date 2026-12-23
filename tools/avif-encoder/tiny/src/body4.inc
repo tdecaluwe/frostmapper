@@ -814,10 +814,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (p > 0 && E.budget_floor) coefficient_rate_weight *= 1.0f + E.chroma_rate_increase;
 #endif
 #ifdef TINY_THREE_PRICE
-    if (rq && line_type(type))
-      q_rate = line_rate(tmp, lg, p > 0, type, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
+    if (rq && line_type(type)) {
+      WK(txb_coef, eob);
+      q_rate = coefficient_rate(tmp, lg, lg, p > 0, type, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                          BLOCK_COUNT(rqe, x, y, lg - 2), q_cf, q_st, q_err);
-    else
+    } else
 #endif
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));

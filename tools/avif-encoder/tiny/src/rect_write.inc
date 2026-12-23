@@ -26,7 +26,7 @@ static void write_rect(rc_t *rc, int nx, int ny, bool tall, int part) {
       const int dctx = sign < 0 ? 1 : sign ? 2 : 0;
       const int16_t *lev = qcoef(p, nx, ny) + 128 * part + (depth ? i * (256 >> 2 * depth) : 0);
       const int state = depth ? code_txb(&k, 0, 4 - depth, lev, t.eob4[i], t.tt4[i], t.ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dctx)
-                                  : rect_txb(&k, p, tall, lev, t.eob[p], p ? uv_txtype(t.uvmode, 3) : t.txtype, t.ymode, p ? 7 + top + left : 0, dctx);
+                                  : code_coefficients(&k, p, ilog2(b.w), ilog2(b.h), lev, t.eob[p], p ? uv_txtype(t.uvmode, 3) : t.txtype, t.ymode, p ? 7 + top + left : 0, dctx);
       memset(a, state, w); memset(l, state, h);
     }
   }

@@ -23,13 +23,28 @@ struct SplitEdgeCache {
   int samples[2][16][18];  // Eight samples, upsampled, with space for negative indices.
   unsigned valid[2] = {};
 };
-typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; SplitEdgeCache *kept; } edges_t;
+typedef struct {
+  int above[130], left[130], ha, hl, ft; unsigned gen; SplitEdgeCache *kept;
+#ifdef TINY_THREE_PRICE
+  int height;   // of the predicted block, whose width is passed along
+#endif
+} edges_t;
+#ifdef TINY_THREE_PRICE
+static inline int edge_height(const edges_t *ed, int) { return ed->height; }
+static inline int edge_mean(const edges_t *ed, int n) { return (n + ed->height) >> 1; }
+#else
+static inline int edge_height(const edges_t *, int n) { return n; }   // squares only
+static inline int edge_mean(const edges_t *, int n) { return n; }
+#endif
 static unsigned g_egen;
 static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed) {
+#ifdef TINY_THREE_PRICE
+  ed->height = n;
+#endif
   const int ha = has_above(y), hl = has_left(x);
   const int fallback_above = hl ? plane[y][x - 1] : midpoint - 1;
   const int fallback_left = ha ? plane[y - 1][x] : midpoint + 1;
@@ -63,7 +78,7 @@ static void get_edges(int p, int x, int y, int n, edges_t *ed) {
 }
 
 // ---- intra edge filter / upsampling (spec 7.11.2.9-11; libaom av1_filter_intra_edge / av1_upsample_intra_edge)
-static int edge_strength(int n, int delta, int type) {    // square blocks: blk_wh = 2n
+static int edge_strength(int n, int delta, int type) {    // n: mean of the sides
   int d = abs(delta), wh = 2 * n, s = 0;
   if (!type) {
     if (wh <= 8) { if (d >= 56) s = 1; }
@@ -123,8 +138,8 @@ static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
 static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
   const int *src = side ? ed->left : ed->above;
-  int corner = z2 && 2 * n >= 24;
-  int st = (side ? ed->hl : ed->ha) ? edge_strength(n, delta, ed->ft) : 0, up = edge_upsample(n, delta, ed->ft);
+  const int mean = edge_mean(ed, n), corner = z2 && 2 * mean >= 24;
+  int st = (side ? ed->hl : ed->ha) ? edge_strength(mean, delta, ed->ft) : 0, up = edge_upsample(mean, delta, ed->ft);
   if (!corner && !st && !up) return src + 1;
   if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
   int key = z2 * 8 + st * 2 + up;
@@ -133,7 +148,7 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
   const unsigned bit = 1u << key;
   if (!(g_ec_valid[side] & bit)) {
     g_ec_valid[side] |= bit;
-    const int count = z2 ? n : 2 * n;
+    const int h = edge_height(ed, n), count = z2 ? (side ? h : n) : n + h;
     if (kept) {
       if (kept->valid[side] & bit) {
         // Charge the same work as the single-generation cache.
@@ -168,21 +183,25 @@ static inline void fill_prediction(Sample *dst, int count, int value) {
 // Directional zones 1-3 from (possibly filtered / upsampled) edges a[-2..], l[-2..]. Inlined with constant ua / ul so the
 // common no-upsampling case keeps plain shifts.
 template<typename Sample>
-static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, Sample *dst) {
+static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int h, int angle, int dx, int dy, int ua, int ul, Sample *dst) {
   if (angle == 45 || angle == 135) {   // zero fractional shift and never upsampled
     Sample line[129];
-    if (angle == 45) for (int i = 0; i < 2 * n; ++i) line[i] = (Sample)a[i];
+    if (angle == 45) for (int i = 0; i < n + h; ++i) line[i] = (Sample)a[i];
     else {
-      for (int i = 0; i < n; ++i) { line[n - 1 - i] = (Sample)l[i]; line[n + 1 + i] = (Sample)a[i]; }
-      line[n] = (Sample)a[-1];
+      if (h == n) for (int i = 0; i < n; ++i) { line[n - 1 - i] = (Sample)l[i]; line[n + 1 + i] = (Sample)a[i]; }
+      else {
+        for (int i = 0; i < h; ++i) line[h - 1 - i] = (Sample)l[i];
+        for (int i = 0; i < n; ++i) line[h + 1 + i] = (Sample)a[i];
+      }
+      line[h] = (Sample)a[-1];
     }
-    if (angle == 45) line[2 * n] = line[2 * n - 1];
-    for (int r = 0; r < n; ++r) memcpy(dst + r * n, line + (angle == 45 ? r + 1 : n - r), n * sizeof *dst);
+    if (angle == 45) line[n + h] = line[n + h - 1];
+    for (int r = 0; r < h; ++r) memcpy(dst + r * n, line + (angle == 45 ? r + 1 : h - r), n * sizeof *dst);
     return;
   }
   if (angle < 90) {                     // z1: above row, going right
-    const int maxbx = (2 * n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
-    for (int r = 0; r < n; r++) {
+    const int maxbx = (n + h - 1) << ua, fb = 6 - ua, inc = 1 << ua;
+    for (int r = 0; r < h; r++) {
       const int pos = (r + 1) * dx;
       const int shift = ((pos << ua) & 63) >> 1;
       int base = pos >> fb;
@@ -195,7 +214,7 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
     }
   } else if (angle < 180) {             // z2: both edges
     const int fbx = 6 - ua, fby = 6 - ul, inc = 1 << ua;
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       Sample *row = dst + r * n;
       const int edge_distance = (r + 1) * dx;
       // Above is usable when c * 64 - edge_distance >= -64.
@@ -225,7 +244,7 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
           start[k] = l + (pos >> 6);
           weight[k] = wasm_i32x4_splat((pos & 63) >> 1);
         }
-        for (int r = 0; r < n; r += 4) {
+        for (int r = 0; r < h; r += 4) {
           v128_t col[4];
           for (int k = 0; k < 4; ++k) {
             const int *edge = start[k] + r;
@@ -259,17 +278,17 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
       return;
     }
 #endif
-    int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;
+    int maxby = (n + h - 1) << ul, fb = 6 - ul, inc = 1 << ul;
     for (int c = 0; c < n; c++) {
       int pos = (c + 1) * dy, base = pos >> fb, sh = ((pos << ul) & 63) >> 1;
       int count = (maxby - base + inc - 1) >> ul;
-      count = count < 0 ? 0 : count > n ? n : count;
+      count = count < 0 ? 0 : count > h ? h : count;
       int r = 0;
       for (; r < count; r++, base += inc) {
         const int first = l[base];
         dst[r * n + c] = (first + (((l[base + 1] - first) * sh + 16) >> 5));
       }
-      for (; r < n; r++) dst[r * n + c] = l[maxby];
+      for (; r < h; r++) dst[r * n + c] = l[maxby];
     }
   }
 }
@@ -352,24 +371,34 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
   const int *above = ed->above, *left = ed->left;
   const int *A = above + 1, *L = left + 1;
   const int ha = ed->ha, hl = ed->hl;
-  WK(pred, 1); WK(pred_px, n * n);
+  const int h = sizeof *dst == 1 ? edge_height(ed, n) : n;   // high bit depth: 4x4 without loss only
+  WK(pred, 1); WK(pred_px, n * h);
   if (mode == DC_PRED) {
     const int lg = ilog2(n);
     int v;
+#ifdef TINY_THREE_PRICE
+    if (h != n) {
+      const int count = (ha ? n : 0) + (hl ? h : 0);
+      int s = count >> 1;
+      if (ha) for (int i = 0; i < n; i++) s += A[i];
+      if (hl) for (int i = 0; i < h; i++) s += L[i];
+      v = count ? s / count : midpoint;
+    } else
+#endif
     if (ha && hl) { int s = n; for (int i = 0; i < n; i++) s += A[i] + L[i]; v = s >> (lg + 1); }
     else if (ha) { int s = n >> 1; for (int i = 0; i < n; i++) s += A[i]; v = s >> lg; }
     else if (hl) { int s = n >> 1; for (int i = 0; i < n; i++) s += L[i]; v = s >> lg; }
     else v = midpoint;
-    fill_prediction(dst, n * n, v);
+    fill_prediction(dst, n * h, v);
   } else if (mode == V_PRED && ad == 0) {
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c];
+    for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c];
   } else if (mode == H_PRED && ad == 0) {
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r];
+    for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r];
   } else if (mode == PAETH_PRED) {
     const int tl = ed->above[0];
 #ifdef __wasm_simd128__
     v128_t corner = wasm_i32x4_splat(tl);
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       v128_t side = wasm_i32x4_splat(L[r]);
       v128_t pa = wasm_i32x4_abs(wasm_i32x4_sub(side, corner));
       for (int c = 0; c < n; c += 4) {
@@ -386,57 +415,58 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
       }
     }
 #else
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) {
       int base = A[c] + L[r] - tl;
       int pl = abs(base - L[r]), pa = abs(base - A[c]), pt = abs(base - tl);
       dst[r * n + c] = (pl <= pa && pl <= pt) ? L[r] : (pa <= pt) ? A[c] : tl;
     }
 #endif
   } else if (mode == SMOOTH_PRED) {
-    const uint8_t *w = sm_w + n - 4;
-    int bl = L[n - 1], tr = A[n - 1];
-    for (int r = 0; r < n; r++) {
-      int hv = w[r], lh = L[r] - tr, bias = (256 - hv) * bl + 256 * tr + 256;
+    const uint8_t *w = sm_w + n - 4, *down = sm_w + h - 4;
+    int bl = L[h - 1], tr = A[n - 1];
+    for (int r = 0; r < h; r++) {
+      int hv = down[r], lh = L[r] - tr, bias = (256 - hv) * bl + 256 * tr + 256;
       for (int c = 0; c < n; c++) dst[r * n + c] = ((hv * A[c] + w[c] * lh + bias) >> 9);
     }
   } else if (mode == SMOOTH_V_PRED) {
-    const uint8_t *w = sm_w + n - 4;
-    int bl = L[n - 1];
-    for (int r = 0; r < n; r++) {
+    const uint8_t *w = sm_w + h - 4;
+    int bl = L[h - 1];
+    for (int r = 0; r < h; r++) {
       int hv = w[r], bias = (256 - hv) * bl + 128;
       for (int c = 0; c < n; c++) dst[r * n + c] = ((hv * A[c] + bias) >> 8);
     }
   } else if (mode == SMOOTH_H_PRED) {
     const uint8_t *w = sm_w + n - 4;
     int tr = A[n - 1], bias = 256 * tr + 128;
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       int lh = L[r] - tr;
       for (int c = 0; c < n; c++) dst[r * n + c] = ((w[c] * lh + bias) >> 8);
     }
   } else {  // directional
-    WK(pred_dir_px, n * n);
+    WK(pred_dir_px, n * h);
     int angle = mode_angle[mode] + 3 * ad;
     int dx = 0, dy = 0;
     if (angle < 90) dx = dr_deriv[angle];
     else if (angle > 90 && angle < 180) { dx = dr_deriv[180 - angle]; dy = dr_deriv[angle - 90]; }
     else if (angle > 180) dy = dr_deriv[270 - angle];
-    if (angle == 90) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c]; return; }
-    if (angle == 180) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r]; return; }
+    if (angle == 90) { for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c]; return; }
+    if (angle == 180) { for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r]; return; }
     int need_a = angle < 180, need_l = angle > 90;
     if ((!need_a && !hl) || (!need_l && !ha)) {          // libaom: the only needed edge is missing -> flat block
-      fill_prediction(dst, n * n, need_l ? (ha ? A[0] : midpoint + 1) : (hl ? L[0] : midpoint - 1));
+      fill_prediction(dst, n * h, need_l ? (ha ? A[0] : midpoint + 1) : (hl ? L[0] : midpoint - 1));
       return;
     }
     const int *a = above + 1, *l = left + 1;
     int ua = 0, ul = 0;
     if (edge_filter_on) {
       int z2 = need_a && need_l;
-      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n, 2 * midpoint - 1); }
-      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n, 2 * midpoint - 1); }
+      const int mean = edge_mean(ed, n);
+      if (need_a) { ua = edge_upsample(mean, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n, 2 * midpoint - 1); }
+      if (need_l) { ul = edge_upsample(mean, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n, 2 * midpoint - 1); }
     }
 #ifdef __wasm_simd128__
     if constexpr (sizeof(*dst) == 1) {
-      if (n == 4) {
+      if (n == 4 && h == 4) {
         directional_projection(a, l, mode, ad, angle, dx, dy, ua, ul, dst);
         return;
       }
@@ -444,8 +474,8 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
     if constexpr (sizeof(*dst) == 1) {
     }
 #endif
-    if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
-    else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);
+    if (ua | ul) dr_zones(a, l, n, h, angle, dx, dy, ua, ul, dst);
+    else dr_zones(a, l, n, h, angle, dx, dy, 0, 0, dst);
   }
 }
 

@@ -577,6 +577,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // The undecided children can only add rate and distortion. The existing
     // rollback below restores the parent if the split has already lost.
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
+#ifdef TINY_THREE_PRICE
+    if (tp_blocks.active) tp_race[lvl] = {try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
+#endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
     children = i + 1;
   }
@@ -2395,7 +2398,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
-      for (auto &band : rect_trials) for (auto &trial : band) trial.approach();
+      rect_trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Skip the RGB reads when even 64 supporting samples give zero weight.

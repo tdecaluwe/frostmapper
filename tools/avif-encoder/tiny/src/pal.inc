@@ -198,13 +198,14 @@ static inline v128_t binary_palette_cost(v128_t low, v128_t high, v128_t indices
 }
 
 static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n, int uv) {
+  const int height = PALETTE_ROWS(n);
   const v128_t low = wasm_v128_load(binary_palette_rates[uv][0]);
   const v128_t high = wasm_v128_load(binary_palette_rates[uv][1]);
   // An out-of-range index makes the swizzle return zero. The first
   // column is priced separately, as are the unused lanes for 8px maps.
   const v128_t unused = wasm_i64x2_make(16, n == 8 ? 0x1010101010101010LL : 0);
   v128_t sum = wasm_i32x4_splat(0);
-  for (int r = 1; r < PALETTE_ROWS(n); r++) {
+  for (int r = 1; r < height; r++) {
     const uint8_t *row = rows[r] + x, *above = rows[r - 1] + x;
     const v128_t current = n == 8 ? wasm_v128_load64_zero(row) : wasm_v128_load(row);
     const v128_t top = n == 8 ? wasm_v128_load64_zero(above) : wasm_v128_load(above);
@@ -229,7 +230,8 @@ static int map_price[512];
 extern "C" void tiny_bench_cold_start(void) { memset(map_price_key, 0, sizeof map_price_key); }
 #endif
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
-  WK(pal_map_px, n * PALETTE_ROWS(n));
+  const int height = PALETTE_ROWS(n);
+  WK(pal_map_px, n * height);
   init_pal_contexts();
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
@@ -318,12 +320,12 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       sum += costs[pal_promote(rows[0][c], rows[0][c - 1])];
 #ifdef __wasm_simd128__
     if (m == 2) {
-      for (int r = 1; r < PALETTE_ROWS(n); r++) sum += costs[pal_promote(rows[r][x], rows[r - 1][x])];
+      for (int r = 1; r < height; r++) sum += costs[pal_promote(rows[r][x], rows[r - 1][x])];
       k->cost += sum + binary_palette_interior_rate(rows, x, n, uv);
       return;
     }
 #endif
-    for (int r = 1; r < PALETTE_ROWS(n); r++) {
+    for (int r = 1; r < height; r++) {
       const uint8_t *row = rows[r], *above = rows[r - 1];
       sum += costs[pal_promote(row[x], above[x])];
       for (int c = x + 1; c < x + n; c++) {
@@ -334,8 +336,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
     k->cost += sum;
     return;
   }
-  for (int kk = 1; kk < n + PALETTE_ROWS(n) - 1; kk++)
-    for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - PALETTE_ROWS(n) + 1 > 0 ? kk - PALETTE_ROWS(n) + 1 : 0); j--) {
+  for (int kk = 1; kk < n + height - 1; kk++)
+    for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - height + 1 > 0 ? kk - height + 1 : 0); j--) {
       int r = kk - j, c = x + j;
       int code;
       if (!r) code = pal_promote(rows[0][c], rows[0][c - 1]);
@@ -385,8 +387,9 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
 }
 static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2(m) in 1/256 bit
 static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
+  const int height = PALETTE_ROWS(n);
   int ch = 0;
-  for (int r = 1; r < PALETTE_ROWS(n); r++) {                    // row 0 and column 0 never count
+  for (int r = 1; r < height; r++) {                    // row 0 and column 0 never count
     const uint8_t *row = &E.pm[uv][y + r][x], *up = row - FW;
 #ifdef __wasm_simd128__
     // Count interior pixels that differ from both left and above.
@@ -413,8 +416,9 @@ static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int 
 
 // decision-time estimate of a colour map
 static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
+  const int height = PALETTE_ROWS(n);
   const int ch = palette_map_transitions(uv, x, y, n);
-  k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * PALETTE_ROWS(n) - ch) * 58 + 17 * 256;
+  k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * height - ch) * 58 + 17 * 256;
 }
 static TINY_WASM_SIZE void pal_map(sink_t *k, int uv, int x, int y, int n, int m) {
   if (n < 8 || !m) return;
@@ -425,7 +429,8 @@ static TINY_WASM_SIZE void pal_map(sink_t *k, int uv, int x, int y, int n, int m
 // Save and restore palette maps between the frame stride and a packed block.
 static TINY_WASM_NOINLINE void copy_palette_map(uint8_t *dst, int dst_stride, const uint8_t *src,
                                               int src_stride, int n) {
-  for (int row = 0; row < PALETTE_ROWS(n); ++row)
+  const int height = PALETTE_ROWS(n);
+  for (int row = 0; row < height; ++row)
     memcpy(dst + row * dst_stride, src + row * src_stride, n);
 }
 
@@ -463,11 +468,12 @@ static int top_four_palette_count(const int *counts, unsigned distinct) {
 
 // Screen photo blocks on a regular 4x4 sample before building a full histogram.
 static bool concentrated_palette_sample(int uv, int x, int y, int n, float coverage) {
+  const int height = PALETTE_ROWS(n);
   unsigned colors[16], distinct = 0;
   int counts[16]{};
-  const int stride = n / 4, down = PALETTE_ROWS(n) / 4;
+  const int stride = n / 4, down = height / 4;
   WK(pal_prep_px, 16);
-  for (int r = down / 2; r < PALETTE_ROWS(n); r += down) {
+  for (int r = down / 2; r < height; r += down) {
     for (int c = stride / 2; c < n; c += stride) {
       unsigned color = E.src[uv ? 1 : 0][y + r][x + c];
       if (uv) color = (color << 8) | E.src[2][y + r][x + c];
@@ -492,7 +498,8 @@ static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
 
 template<typename Sample>
 static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
-  WK(pal_prep_px, n * PALETTE_ROWS(n));
+  const int height = PALETTE_ROWS(n);
+  WK(pal_prep_px, n * height);
   const int shift = sizeof(Sample) > 1 ? 2 : 0;
 #ifdef TINY_WIDE_LOSSLESS
   const int chroma_re = shift && uv && wide_chroma_re;
@@ -506,7 +513,7 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
     memset(pidx, 0, n * n);
     return 1;
   }
-  for (int r = 0; r < PALETTE_ROWS(n) && ok; r++) for (int c = 0; c < n; c++) {
+  for (int r = 0; r < height && ok; r++) for (int c = 0; c < n; c++) {
     const int a = source[uv ? 1 : 0][y + r][x + c];
     const int b = uv ? source[2][y + r][x + c] : 0;
     uint8_t *entry = &ptab[palette_slot(uv, chroma_re, shift, a, b)];
@@ -774,12 +781,13 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 
 static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
+  const int height = PALETTE_ROWS(n);
 #ifdef TINY_THREE_PRICE
   if (E.aux && !E.lossless)   // the colour search prices maps exactly
 #else
   if (!E.lossless)
 #endif
-    pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * PALETTE_ROWS(n) * 0.03f;
+    pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * height * 0.03f;
 }
 
 // The prepared colours and their byte-sized indices are independent of sample width.
@@ -788,6 +796,7 @@ static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
 TINY_WASM_NOINLINE
 #endif
 static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
+  const int height = PALETTE_ROWS(n);
   uint8_t nb[128];
 #ifdef __wasm_simd128__
   if (!uv) {
@@ -827,7 +836,7 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
     memset(nb + pnu, 0, padded - pnu);
     const v128_t low = wasm_v128_load(nb);
     const v128_t high = use_high ? wasm_v128_load(nb + 16) : wasm_i8x16_splat(0);
-    for (int r = 0; r < PALETTE_ROWS(n); r++) {
+    for (int r = 0; r < height; r++) {
       uint8_t *dst = &E.pm[uv][y + r][x];
       const uint8_t *src = pidx + r * n;
       const int step = n == 8 ? 8 : 16;
@@ -846,7 +855,7 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
     return;
   }
 #endif
-  for (int r = 0; r < PALETTE_ROWS(n); r++) {
+  for (int r = 0; r < height; r++) {
     uint8_t *dst = &E.pm[uv][y + r][x];
     const uint8_t *src = pidx + r * n;
     for (int c = 0; c < n; c++) dst[c] = nb[src[c]];
@@ -857,8 +866,9 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
 template<typename Sample>
 static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, int y, int n,
                                  const pal_sample_t *cols, int m) {
+  const int height = PALETTE_ROWS(n);
   int ch = 0;
-  for (int r = 0; r < PALETTE_ROWS(n); r++) for (int c = 0; c < n; c++) {
+  for (int r = 0; r < height; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;
     int a = source[uv ? 1 : 0][y + r][x + c], b = uv ? source[2][y + r][x + c] : 0;
     for (int q = 0; q < m; q++) {
@@ -868,11 +878,12 @@ static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, 
     E.pm[uv][y + r][x + c] = (uint8_t)bi;
     if (!E.lossless && c && r && bi != E.pm[uv][y + r][x + c - 1] && bi != E.pm[uv][y + r - 1][x + c]) ch++;
   }
-  if (!E.lossless) pal_est = ch * 1.0f + n * PALETTE_ROWS(n) * 0.03f;
+  if (!E.lossless) pal_est = ch * 1.0f + n * height * 0.03f;
 }
 
 static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
-  WK(pal_fill_px, n * PALETTE_ROWS(n));
+  const int height = PALETTE_ROWS(n);
+  WK(pal_fill_px, n * height);
   if (pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) {
     pal_map_fill_prepared(uv, x, y, n, cols, m);
     return;
@@ -1053,8 +1064,9 @@ struct PaletteSizes {
 
 // The exact price of a map, in bits.
 static TINY_WASM_NOINLINE float palette_map_bits(int uv, int x, int y, int n, int m) {
+  const int height = PALETTE_ROWS(n);
   sink_t map = {0, 0};
-  WK(palette_rank_px, n * PALETTE_ROWS(n));
+  WK(palette_rank_px, n * height);
   pal_map(&map, uv, x, y, n, m);
   return map.cost * (1.0f / 256);
 }
@@ -1065,10 +1077,11 @@ static inline int palette_code(const uint8_t *at, int stride) {
 }
 static TINY_WASM_SIZE __attribute__((noinline)) int palette_edge_rate(const uint16_t *rates, const uint8_t *at, int stride,
                                                                       int r, int c, int n) {
+  const int height = PALETTE_ROWS(n);
   int sum = 0;
   for (int i = 0; i < 4; ++i) {
     const int row = r + (i >> 1), column = c + (i & 1);
-    if (row == PALETTE_ROWS(n) || column == n || !(row + column)) continue;
+    if (row == height || column == n || !(row + column)) continue;
     const uint8_t *q = at + (i >> 1) * stride + (i & 1);
     sum += rates[!row ? pal_promote(q[0], q[-1]) : !column ? pal_promote(q[0], q[-stride]) : palette_code(q, stride)];
   }
@@ -1080,6 +1093,7 @@ static TINY_WASM_SIZE __attribute__((noinline)) int palette_edge_rate(const uint
 // Returns whether any entry changed. Works on a copy with a margin that repeats the outer entries, so every
 // entry has four neighbours.
 static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, const pal_sample_t *cols, int m, bool exact) {
+  const int height = PALETTE_ROWS(n);
   init_pal_contexts();
   const uint16_t *rates = pal_map_rate_table(uv, m, uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2]);
   const int64_t lambda = int64_t(E.lambda * 4);        // in 1/1024 squared error per 1/256 bit
@@ -1098,15 +1112,15 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
   constexpr int stride = 80;
   static uint8_t map[66 * stride];
   uint8_t *const first = map + stride + 8;
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) {
+  for (int r = 0; r < height; ++r) {
     uint8_t *row = first + r * stride;
     memcpy(row, &E.pm[uv][y + r][x], n);
     row[-1] = row[0]; row[n] = row[n - 1];
   }
   memcpy(first - stride, first, n);
-  memcpy(first + PALETTE_ROWS(n) * stride, first + (PALETTE_ROWS(n) - 1) * stride, n);
+  memcpy(first + height * stride, first + (height - 1) * stride, n);
   unsigned looked = 0, tried = 0;
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) for (int c0 = 0; c0 < n; c0 += 8) {
+  for (int r = 0; r < height; ++r) for (int c0 = 0; c0 < n; c0 += 8) {
     uint8_t *at = first + r * stride + c0;
     const auto word = [](const uint8_t *from) { uint64_t w; memcpy(&w, from, 8); return w; };
     const uint64_t here = word(at);
@@ -1116,7 +1130,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
       if (left == own && up == own && right == own && down == own) continue;
       ++looked;
       const auto rate = [&]() -> int {
-        if (!r || !c || r + 1 == PALETTE_ROWS(n) || c + 1 == n) return palette_edge_rate(rates, at, stride, r, c, n);
+        if (!r || !c || r + 1 == height || c + 1 == n) return palette_edge_rate(rates, at, stride, r, c, n);
         return rates[palette_code(at, stride)] + rates[palette_code(at + 1, stride)] +
                rates[palette_code(at + stride, stride)] + rates[palette_code(at + stride + 1, stride)];
       };
@@ -1142,8 +1156,8 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
       *at = (uint8_t)chosen;
     }
   }
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) memcpy(&E.pm[uv][y + r][x], first + r * stride, n);
-  WK(palette_smooth, n * PALETTE_ROWS(n) / 4 + 5 * looked + 4 * tried);
+  for (int r = 0; r < height; ++r) memcpy(&E.pm[uv][y + r][x], first + r * stride, n);
+  WK(palette_smooth, n * height / 4 + 5 * looked + 4 * tried);
   return changed;
 }
 
@@ -1151,9 +1165,10 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m, const pal_sample_t *cache, int cached) {
+  const int height = PALETTE_ROWS(n);
   int sum[2][8] = {}, count[8] = {};
-  WK(sad_px, (1 + uv) * n * PALETTE_ROWS(n));
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) {
+  WK(sad_px, (1 + uv) * n * height);
+  for (int r = 0; r < height; ++r) {
     const uint8_t *map = &E.pm[uv][y + r][x], *from = &E.src[uv][y + r][x], *v = &E.src[2][y + r][x];
     for (int c = 0; c < n; ++c) { sum[0][map[c]] += from[c]; ++count[map[c]]; }
     if (uv) for (int c = 0; c < n; ++c) sum[1][map[c]] += v[c];
@@ -1176,8 +1191,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
 }
 
 static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pal_sample_t *cols) {
+  const int height = PALETTE_ROWS(n);
   int error = 0;
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) for (int c = 0; c < n; ++c) {
+  for (int r = 0; r < height; ++r) for (int c = 0; c < n; ++c) {
     const int q = E.pm[1][y + r][x + c];
     const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
     error += du * du + dv * dv;
@@ -1188,6 +1204,7 @@ static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pa
 // and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
 // trial is needed for the best alone. The map is left in E.pm.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols) {
+  const int height = PALETTE_ROWS(n);
   static const uint8_t ks[8] = {0, 3, 5, 8, 4, 6, 2, 7};   // chroma: exact colours, then clusters; the last four when they pay
   static uint8_t best_map[64 * 64];
   static PaletteSizes sizes;
@@ -1233,7 +1250,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
       break;                                          // more colours cost more bits: no larger size can win
     }
     if (uv) {
-      WK(sad_px, 2 * n * PALETTE_ROWS(n));
+      WK(sad_px, 2 * n * height);
       error = chroma_palette_error(x, y, n, cols);
     }
     if ((float)error + bits < best) {
@@ -1266,12 +1283,13 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
 #endif
 template<typename Sample>
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
+  const int height = PALETTE_ROWS(n);
   const pal_sample_t *col = b->pc + plane * 8;
 #if defined(__wasm_simd128__) && !defined(TINY_WIDE_LOSSLESS)
   if constexpr (sizeof(Sample) == 1) {
     if (n >= 8) {
       const v128_t colors = wasm_v128_load64_zero(col);
-      for (int r = 0; r < PALETTE_ROWS(n); ++r) {
+      for (int r = 0; r < height; ++r) {
         const uint8_t *map = &E.pm[plane != 0][y + r][x];
         if (n == 8) {
           const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load64_zero(map));
@@ -1287,5 +1305,5 @@ static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pre
     }
   }
 #endif
-  for (int r = 0; r < PALETTE_ROWS(n); r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
+  for (int r = 0; r < height; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
 }

@@ -131,28 +131,7 @@ static constexpr bool line_type(int) { return false; }
 static inline int line_position(int c, int lg, int type) {
   return type == TX_H_DCT ? c : (c & ((1 << lg) - 1)) << lg | c >> lg;
 }
-#ifdef TINY_THREE_PRICE
-struct LineLevels {
-  uint8_t levels[13 * 9] = {};
-  int lg, stride;                             // a zero column and four zero rows follow the block
-  explicit LineLevels(int lg) : lg(lg), stride((1 << lg) + 1) {}
-  uint8_t *at(int c) { return levels + (c >> lg) * stride + (c & ((1 << lg) - 1)); }
-  TINY_WASM_SIZE TINY_WASM_NOINLINE int base_context(int c) {
-    const uint8_t *q = at(c); int mag = 1;
-    for (int i = 0; i < 5; ++i) { const int next = q[i ? i * stride : 1]; mag += next > 3 ? 3 : next; }
-    const int frequency = c >> lg;
-    return 26 + 5 * (frequency > 2 ? 2 : frequency) + (mag > 9 ? 4 : mag >> 1);
-  }
-  TINY_WASM_SIZE TINY_WASM_NOINLINE int range_context(int c) {
-    const uint8_t *q = at(c);
-    const int mag = (q[1] + q[stride] + q[2 * stride] + 1) >> 1;
-    return (mag > 6 ? 6 : mag) + (!c ? 0 : c >> lg ? 14 : 7);
-  }
-  TINY_WASM_SIZE TINY_WASM_NOINLINE int last_context(int c) const { const int n2 = 1 << 2 * lg; return !c ? 0 : c <= n2 / 8 ? 1 : c <= n2 / 4 ? 2 : 3; }
-  void set(int c, int level) { *at(c) = (uint8_t)(level > 63 ? 63 : level); }
-};
-#endif
-
+#ifndef TINY_THREE_PRICE
 // Codes one transform block's coefficients (tx class 2D). `lev` holds signed levels in libaom layout.
 // Returns the entropy-context byte (cul_level | dc_sign << 3) for the neighbours.
 static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
@@ -160,7 +139,6 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   int t = lg - 2, pt = plane > 0, txs = t;
   int n = 1 << lg;
   CoefCtx *cc = &E.cc;
-  const bool line = line_type(txtype);
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
   WK(txb_coef, eob);
@@ -168,7 +146,7 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
     int set = lg == 4 ? 2 : 1;
     // symbol index: DTT4_IDTX_1DDCT (<=8x8): DCT 1, IDTX 0; DTT4_IDTX (16x16): DCT 1, IDTX 0
     int o = lg == 4 ? 0 : 2;     // set 1 (<= 8x8): IDTX, DCT, V_DCT, H_DCT, ADST_ADST, ADST_DCT, DCT_ADST; set 2 (16x16): IDTX, DCT, ADST_ADST, ADST_DCT, DCT_ADST
-    int sym = line_type(txtype) ? txtype - 8 : txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
+    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
     int nsyms = lg == 4 ? 5 : 7;
     S(k, E.mc.intra_ext_tx[set][t][ymode], sym, nsyms);
   }
@@ -176,8 +154,8 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   while (pt_tok < 11 && eob >= eob_start[pt_tok + 1]) pt_tok++;
   int extra = eob - eob_start[pt_tok];
   switch (lg) {
-    case 2: S(k, cc->eob16[pt][line], pt_tok - 1, 5); break;
-    case 3: S(k, cc->eob64[pt][line], pt_tok - 1, 7); break;
+    case 2: S(k, cc->eob16[pt][0], pt_tok - 1, 5); break;
+    case 3: S(k, cc->eob64[pt][0], pt_tok - 1, 7); break;
     case 4: S(k, cc->eob256[pt][0], pt_tok - 1, 9); break;
     default: S(k, cc->eob1024[pt][0], pt_tok - 1, 11); break;
   }
@@ -190,25 +168,6 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   const uint16_t *scan = scan_tab[t];
   const uint32_t *metadata = coeff_scan[t];
   const int stride = n + 4;
-#ifdef TINY_THREE_PRICE
-  if (line) {
-    LineLevels levels(lg);
-    for (int c = eob - 1; c >= 0; --c) {
-      const int level = abs(lev[line_position(c, lg, txtype)]), base_level = level > 3 ? 3 : level;
-      if (c == eob - 1) S(k, cc->base_eob[txs][pt][levels.last_context(c)], base_level - 1, 3);
-      else S(k, cc->base[txs][pt][levels.base_context(c)], base_level, 4);
-      if (level > 2) {
-        cdf_t *cdf = cc->br[txs][pt][levels.range_context(c)];
-        for (int idx = 0, base_range = level - 3; idx < 12; idx += 3) {
-          int kk = base_range - idx; if (kk > 3) kk = 3;
-          S(k, cdf, kk, 4);
-          if (kk < 3) break;
-        }
-      }
-      levels.set(c, level);
-    }
-  } else
-#endif
   for (int c = eob - 1; c >= 0; --c) {
     const unsigned info = metadata[c];
     const int level = abs(lev[coeff_position(info)]);
@@ -238,10 +197,10 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
       }
     }
   }
-  if (!line) clear_coeff_contexts(metadata, n, eob);
+  clear_coeff_contexts(metadata, n, eob);
   int cul = 0;
   for (int c = 0; c < eob; c++) {
-    int pos = line ? line_position(c, lg, txtype) : scan[c], v = lev[pos], level = abs(v);
+    int pos = scan[c], v = lev[pos], level = abs(v);
     cul += level;
     if (level) {
       if (c == 0) S(k, cc->dc_sign[pt][dcs_ctx], v < 0, 2); else BIT(k, v < 0);
@@ -253,6 +212,7 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   cul |= (dc < 0 ? 1 : dc > 0 ? 2 : 0) << 3;
   return cul;
 }
+#endif
 
 static const cdf_t *eob_cdf(int lg, int pt) {
   const CoefCtx *cc = &E.cc;
@@ -396,65 +356,7 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
 #endif
 
 #ifdef TINY_THREE_PRICE
-// Rate of a line-transformed block's coefficients (eob, levels, signs), in 1/256 bit. With a multiplier above 0 the levels
-// are first lowered and the end moved back where that pays, as rdoq() does; `error` follows the squared error.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE int line_rate(int16_t *lev, int lg, int pt, int type, int &eob, float lam, int tail_limit,
-                                                        const float *coef, const float *steps, float &error) {
-  const int t = lg - 2;
-  rdoq_costs *costs = rdoq_cost_table(t, pt);
-  if (!(costs->br_ready >> 31)) {   // the contexts of the line scan, filled on first use
-    for (int ctx = 26; ctx < 41; ++ctx)
-      for (int i = 0; i < 4; ++i) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
-    costs->br_ready |= 1u << 31;
-  }
-  cdf_t (*br)[5] = E.cc.br[t][pt];
-  const cdf_t *ends = lg == 2 ? E.cc.eob16[pt][1] : E.cc.eob64[pt][1];
-  const auto end_cost = [&](int end) {
-    const int token = end < 3 ? end : 33 - __builtin_clz(end - 1), bits = eob_bits[token];
-    int c = sym_cost(ends, token - 1);
-    if (bits) c += sym_cost(E.cc.eob_extra[t][pt][token - 3], ((end - eob_start[token]) >> (bits - 1)) & 1) + 256 * (bits - 1);
-    return c;
-  };
-  WK(txb_coef, eob); if (lam > 0) WK(rdoq_coef, eob);
-  LineLevels levels(lg);
-  int total = 0, best_end = eob, best_rate = 0, nonzero = 0;
-  float best = 0, tail = 0, best_tail = 0;
-  const int whole = end_cost(eob);
-  for (int c = eob - 1; c >= 0; --c) {
-    const int pos = line_position(c, lg, type), last = c == eob - 1;
-    int level = abs(lev[pos]);
-    const uint16_t *base = last ? costs->last[levels.last_context(c)] : costs->base[levels.base_context(c)];
-    if (!level) { total += base[0]; continue; }
-    const uint16_t *range = nullptr;
-    if (level > 2) { const int ctx = levels.range_context(c); range = rdoq_br_table(costs, br[ctx], ctx); }
-    const auto rate = [&](int l) { return base[(l > 3 ? 3 : l) - last] + (l ? 256 : 0) + (l > 2 ? rdoq_br_cost(range, l) : 0); };
-    int bits = rate(level);
-    if (lam > 0) {
-      const float a = __builtin_fabsf(coef[pos]), step = steps[pos != 0];
-      float off = a - level * step;
-      const float more = step * (step + 2 * off);
-      if (level > last && (level < 3 || more < lam * 2048)) {
-        const int lower = rate(level - 1);
-        if (more + lam * (lower - bits) < 0) {
-          error += more; off += step; bits = lower; --level;
-          lev[pos] = (int16_t)(lev[pos] < 0 ? -level : level);
-        }
-      }
-      if (level && nonzero && nonzero <= tail_limit) {      // end here instead?
-        const int ending = costs->last[levels.last_context(c)][(level > 3 ? 3 : level) - 1] - base[level > 3 ? 3 : level];
-        const int change = end_cost(c + 1) - whole - total + ending;
-        if (tail + lam * change < best) { best = tail + lam * change; best_end = c + 1; best_tail = tail; best_rate = change; }
-      }
-      if (level) { tail += a * a - off * off; ++nonzero; }
-    }
-    levels.set(c, level);
-    total += bits;
-  }
-  for (int c = best_end; c < eob; ++c) lev[line_position(c, lg, type)] = 0;
-  eob = best_end; error += best_tail;
-  return total + whole + best_rate;
-}
-
+#include "txb.inc"
 #endif
 
 // Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
@@ -468,7 +370,8 @@ static TINY_WASM_NOINLINE int code_txb_cost(sink_t *k, int plane, int lg, const 
 #ifdef TINY_THREE_PRICE
   if (line_type(txtype)) {
     float unused = 0; int cul = 0;
-    k->cost += txb_head(plane, lg, txtype, ymode, skip_ctx) + line_rate(const_cast<int16_t *>(lev), lg, pt, txtype, eob, 0, 0, nullptr, nullptr, unused);
+    WK(txb_coef, eob);
+    k->cost += txb_head(plane, lg, txtype, ymode, skip_ctx) + coefficient_rate(const_cast<int16_t *>(lev), lg, lg, pt, txtype, eob, 0, 0, nullptr, nullptr, unused);
     for (int i = 0; i < n * n; ++i) cul += abs(lev[i]);
     if (lev[0]) k->cost += sym_cost(cc->dc_sign[pt][dcs_ctx], lev[0] < 0) - 256;
     return (cul > 7 ? 7 : cul) | (lev[0] < 0 ? 1 : lev[0] > 0 ? 2 : 0) << 3;
@@ -518,7 +421,11 @@ static TINY_WASM_NOINLINE int code_txb_cost(sink_t *k, int plane, int lg, const 
 }
 static TINY_WASM_SIZE int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                     int skip_ctx, int dcs_ctx) {
+#ifdef TINY_THREE_PRICE
+  if (k->rc) return code_coefficients(k, plane, lg, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+#else
   if (k->rc) return code_txb_wr(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+#endif
 #ifdef __wasm_simd128__
   if (E.lossless && lg == 2 && eob >= 8) return lossless_txb4_cost(k, plane, lev, eob, skip_ctx, dcs_ctx);
 #endif

@@ -564,6 +564,8 @@ static uint32_t search_draw(int x, int y, int lvl);
 // What superblocks taught holds for superblocks like them (as in SplitLoop): away from the mean features of the
 // superblocks that ran trials, the learnt yield returns to the prior.
 static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
+// The split loops being searched, per level: the cost of the block whole (0: not known), of the children before this one, its number.
+static struct { float whole, sum; int child; } tp_race[5];
 struct PricedTrial {
   float saved, offered, work, count, prior, near;   // prior: saving per byte and unit; near: weight of the lessons here
   float seen[tuning::three_price::feature_count], seen_count;
@@ -1062,13 +1064,28 @@ struct SplitEdgeCache {
   int samples[2][16][18];  // Eight samples, upsampled, with space for negative indices.
   unsigned valid[2] = {};
 };
-typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; SplitEdgeCache *kept; } edges_t;
+typedef struct {
+  int above[130], left[130], ha, hl, ft; unsigned gen; SplitEdgeCache *kept;
+#ifdef TINY_THREE_PRICE
+  int height;   // of the predicted block, whose width is passed along
+#endif
+} edges_t;
+#ifdef TINY_THREE_PRICE
+static inline int edge_height(const edges_t *ed, int) { return ed->height; }
+static inline int edge_mean(const edges_t *ed, int n) { return (n + ed->height) >> 1; }
+#else
+static inline int edge_height(const edges_t *, int n) { return n; }   // squares only
+static inline int edge_mean(const edges_t *, int n) { return n; }
+#endif
 static unsigned g_egen;
 static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed) {
+#ifdef TINY_THREE_PRICE
+  ed->height = n;
+#endif
   const int ha = has_above(y), hl = has_left(x);
   const int fallback_above = hl ? plane[y][x - 1] : midpoint - 1;
   const int fallback_left = ha ? plane[y - 1][x] : midpoint + 1;
@@ -1102,7 +1119,7 @@ static void get_edges(int p, int x, int y, int n, edges_t *ed) {
 }
 
 // ---- intra edge filter / upsampling (spec 7.11.2.9-11; libaom av1_filter_intra_edge / av1_upsample_intra_edge)
-static int edge_strength(int n, int delta, int type) {    // square blocks: blk_wh = 2n
+static int edge_strength(int n, int delta, int type) {    // n: mean of the sides
   int d = abs(delta), wh = 2 * n, s = 0;
   if (!type) {
     if (wh <= 8) { if (d >= 56) s = 1; }
@@ -1162,8 +1179,8 @@ static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
 static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
   const int *src = side ? ed->left : ed->above;
-  int corner = z2 && 2 * n >= 24;
-  int st = (side ? ed->hl : ed->ha) ? edge_strength(n, delta, ed->ft) : 0, up = edge_upsample(n, delta, ed->ft);
+  const int mean = edge_mean(ed, n), corner = z2 && 2 * mean >= 24;
+  int st = (side ? ed->hl : ed->ha) ? edge_strength(mean, delta, ed->ft) : 0, up = edge_upsample(mean, delta, ed->ft);
   if (!corner && !st && !up) return src + 1;
   if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
   int key = z2 * 8 + st * 2 + up;
@@ -1172,7 +1189,7 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
   const unsigned bit = 1u << key;
   if (!(g_ec_valid[side] & bit)) {
     g_ec_valid[side] |= bit;
-    const int count = z2 ? n : 2 * n;
+    const int h = edge_height(ed, n), count = z2 ? (side ? h : n) : n + h;
     if (kept) {
       if (kept->valid[side] & bit) {
         // Charge the same work as the single-generation cache.
@@ -1207,21 +1224,25 @@ static inline void fill_prediction(Sample *dst, int count, int value) {
 // Directional zones 1-3 from (possibly filtered / upsampled) edges a[-2..], l[-2..]. Inlined with constant ua / ul so the
 // common no-upsampling case keeps plain shifts.
 template<typename Sample>
-static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int angle, int dx, int dy, int ua, int ul, Sample *dst) {
+static inline __attribute__((always_inline)) void dr_zones(const int *a, const int *l, int n, int h, int angle, int dx, int dy, int ua, int ul, Sample *dst) {
   if (angle == 45 || angle == 135) {   // zero fractional shift and never upsampled
     Sample line[129];
-    if (angle == 45) for (int i = 0; i < 2 * n; ++i) line[i] = (Sample)a[i];
+    if (angle == 45) for (int i = 0; i < n + h; ++i) line[i] = (Sample)a[i];
     else {
-      for (int i = 0; i < n; ++i) { line[n - 1 - i] = (Sample)l[i]; line[n + 1 + i] = (Sample)a[i]; }
-      line[n] = (Sample)a[-1];
+      if (h == n) for (int i = 0; i < n; ++i) { line[n - 1 - i] = (Sample)l[i]; line[n + 1 + i] = (Sample)a[i]; }
+      else {
+        for (int i = 0; i < h; ++i) line[h - 1 - i] = (Sample)l[i];
+        for (int i = 0; i < n; ++i) line[h + 1 + i] = (Sample)a[i];
+      }
+      line[h] = (Sample)a[-1];
     }
-    if (angle == 45) line[2 * n] = line[2 * n - 1];
-    for (int r = 0; r < n; ++r) memcpy(dst + r * n, line + (angle == 45 ? r + 1 : n - r), n * sizeof *dst);
+    if (angle == 45) line[n + h] = line[n + h - 1];
+    for (int r = 0; r < h; ++r) memcpy(dst + r * n, line + (angle == 45 ? r + 1 : h - r), n * sizeof *dst);
     return;
   }
   if (angle < 90) {                     // z1: above row, going right
-    const int maxbx = (2 * n - 1) << ua, fb = 6 - ua, inc = 1 << ua;
-    for (int r = 0; r < n; r++) {
+    const int maxbx = (n + h - 1) << ua, fb = 6 - ua, inc = 1 << ua;
+    for (int r = 0; r < h; r++) {
       const int pos = (r + 1) * dx;
       const int shift = ((pos << ua) & 63) >> 1;
       int base = pos >> fb;
@@ -1234,7 +1255,7 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
     }
   } else if (angle < 180) {             // z2: both edges
     const int fbx = 6 - ua, fby = 6 - ul, inc = 1 << ua;
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       Sample *row = dst + r * n;
       const int edge_distance = (r + 1) * dx;
       // Above is usable when c * 64 - edge_distance >= -64.
@@ -1264,7 +1285,7 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
           start[k] = l + (pos >> 6);
           weight[k] = wasm_i32x4_splat((pos & 63) >> 1);
         }
-        for (int r = 0; r < n; r += 4) {
+        for (int r = 0; r < h; r += 4) {
           v128_t col[4];
           for (int k = 0; k < 4; ++k) {
             const int *edge = start[k] + r;
@@ -1298,17 +1319,17 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
       return;
     }
 #endif
-    int maxby = (n + n - 1) << ul, fb = 6 - ul, inc = 1 << ul;
+    int maxby = (n + h - 1) << ul, fb = 6 - ul, inc = 1 << ul;
     for (int c = 0; c < n; c++) {
       int pos = (c + 1) * dy, base = pos >> fb, sh = ((pos << ul) & 63) >> 1;
       int count = (maxby - base + inc - 1) >> ul;
-      count = count < 0 ? 0 : count > n ? n : count;
+      count = count < 0 ? 0 : count > h ? h : count;
       int r = 0;
       for (; r < count; r++, base += inc) {
         const int first = l[base];
         dst[r * n + c] = (first + (((l[base + 1] - first) * sh + 16) >> 5));
       }
-      for (; r < n; r++) dst[r * n + c] = l[maxby];
+      for (; r < h; r++) dst[r * n + c] = l[maxby];
     }
   }
 }
@@ -1391,24 +1412,34 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
   const int *above = ed->above, *left = ed->left;
   const int *A = above + 1, *L = left + 1;
   const int ha = ed->ha, hl = ed->hl;
-  WK(pred, 1); WK(pred_px, n * n);
+  const int h = sizeof *dst == 1 ? edge_height(ed, n) : n;   // high bit depth: 4x4 without loss only
+  WK(pred, 1); WK(pred_px, n * h);
   if (mode == DC_PRED) {
     const int lg = ilog2(n);
     int v;
+#ifdef TINY_THREE_PRICE
+    if (h != n) {
+      const int count = (ha ? n : 0) + (hl ? h : 0);
+      int s = count >> 1;
+      if (ha) for (int i = 0; i < n; i++) s += A[i];
+      if (hl) for (int i = 0; i < h; i++) s += L[i];
+      v = count ? s / count : midpoint;
+    } else
+#endif
     if (ha && hl) { int s = n; for (int i = 0; i < n; i++) s += A[i] + L[i]; v = s >> (lg + 1); }
     else if (ha) { int s = n >> 1; for (int i = 0; i < n; i++) s += A[i]; v = s >> lg; }
     else if (hl) { int s = n >> 1; for (int i = 0; i < n; i++) s += L[i]; v = s >> lg; }
     else v = midpoint;
-    fill_prediction(dst, n * n, v);
+    fill_prediction(dst, n * h, v);
   } else if (mode == V_PRED && ad == 0) {
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c];
+    for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c];
   } else if (mode == H_PRED && ad == 0) {
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r];
+    for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r];
   } else if (mode == PAETH_PRED) {
     const int tl = ed->above[0];
 #ifdef __wasm_simd128__
     v128_t corner = wasm_i32x4_splat(tl);
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       v128_t side = wasm_i32x4_splat(L[r]);
       v128_t pa = wasm_i32x4_abs(wasm_i32x4_sub(side, corner));
       for (int c = 0; c < n; c += 4) {
@@ -1425,57 +1456,58 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
       }
     }
 #else
-    for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+    for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) {
       int base = A[c] + L[r] - tl;
       int pl = abs(base - L[r]), pa = abs(base - A[c]), pt = abs(base - tl);
       dst[r * n + c] = (pl <= pa && pl <= pt) ? L[r] : (pa <= pt) ? A[c] : tl;
     }
 #endif
   } else if (mode == SMOOTH_PRED) {
-    const uint8_t *w = sm_w + n - 4;
-    int bl = L[n - 1], tr = A[n - 1];
-    for (int r = 0; r < n; r++) {
-      int hv = w[r], lh = L[r] - tr, bias = (256 - hv) * bl + 256 * tr + 256;
+    const uint8_t *w = sm_w + n - 4, *down = sm_w + h - 4;
+    int bl = L[h - 1], tr = A[n - 1];
+    for (int r = 0; r < h; r++) {
+      int hv = down[r], lh = L[r] - tr, bias = (256 - hv) * bl + 256 * tr + 256;
       for (int c = 0; c < n; c++) dst[r * n + c] = ((hv * A[c] + w[c] * lh + bias) >> 9);
     }
   } else if (mode == SMOOTH_V_PRED) {
-    const uint8_t *w = sm_w + n - 4;
-    int bl = L[n - 1];
-    for (int r = 0; r < n; r++) {
+    const uint8_t *w = sm_w + h - 4;
+    int bl = L[h - 1];
+    for (int r = 0; r < h; r++) {
       int hv = w[r], bias = (256 - hv) * bl + 128;
       for (int c = 0; c < n; c++) dst[r * n + c] = ((hv * A[c] + bias) >> 8);
     }
   } else if (mode == SMOOTH_H_PRED) {
     const uint8_t *w = sm_w + n - 4;
     int tr = A[n - 1], bias = 256 * tr + 128;
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       int lh = L[r] - tr;
       for (int c = 0; c < n; c++) dst[r * n + c] = ((w[c] * lh + bias) >> 8);
     }
   } else {  // directional
-    WK(pred_dir_px, n * n);
+    WK(pred_dir_px, n * h);
     int angle = mode_angle[mode] + 3 * ad;
     int dx = 0, dy = 0;
     if (angle < 90) dx = dr_deriv[angle];
     else if (angle > 90 && angle < 180) { dx = dr_deriv[180 - angle]; dy = dr_deriv[angle - 90]; }
     else if (angle > 180) dy = dr_deriv[270 - angle];
-    if (angle == 90) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c]; return; }
-    if (angle == 180) { for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r]; return; }
+    if (angle == 90) { for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = A[c]; return; }
+    if (angle == 180) { for (int r = 0; r < h; r++) for (int c = 0; c < n; c++) dst[r * n + c] = L[r]; return; }
     int need_a = angle < 180, need_l = angle > 90;
     if ((!need_a && !hl) || (!need_l && !ha)) {          // libaom: the only needed edge is missing -> flat block
-      fill_prediction(dst, n * n, need_l ? (ha ? A[0] : midpoint + 1) : (hl ? L[0] : midpoint - 1));
+      fill_prediction(dst, n * h, need_l ? (ha ? A[0] : midpoint + 1) : (hl ? L[0] : midpoint - 1));
       return;
     }
     const int *a = above + 1, *l = left + 1;
     int ua = 0, ul = 0;
     if (edge_filter_on) {
       int z2 = need_a && need_l;
-      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n, 2 * midpoint - 1); }
-      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n, 2 * midpoint - 1); }
+      const int mean = edge_mean(ed, n);
+      if (need_a) { ua = edge_upsample(mean, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n, 2 * midpoint - 1); }
+      if (need_l) { ul = edge_upsample(mean, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n, 2 * midpoint - 1); }
     }
 #ifdef __wasm_simd128__
     if constexpr (sizeof(*dst) == 1) {
-      if (n == 4) {
+      if (n == 4 && h == 4) {
         directional_projection(a, l, mode, ad, angle, dx, dy, ua, ul, dst);
         return;
       }
@@ -1483,8 +1515,8 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
     if constexpr (sizeof(*dst) == 1) {
     }
 #endif
-    if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
-    else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);
+    if (ua | ul) dr_zones(a, l, n, h, angle, dx, dy, ua, ul, dst);
+    else dr_zones(a, l, n, h, angle, dx, dy, 0, 0, dst);
   }
 }
 
@@ -1624,28 +1656,7 @@ static constexpr bool line_type(int) { return false; }
 static inline int line_position(int c, int lg, int type) {
   return type == TX_H_DCT ? c : (c & ((1 << lg) - 1)) << lg | c >> lg;
 }
-#ifdef TINY_THREE_PRICE
-struct LineLevels {
-  uint8_t levels[13 * 9] = {};
-  int lg, stride;                             // a zero column and four zero rows follow the block
-  explicit LineLevels(int lg) : lg(lg), stride((1 << lg) + 1) {}
-  uint8_t *at(int c) { return levels + (c >> lg) * stride + (c & ((1 << lg) - 1)); }
-  TINY_WASM_SIZE TINY_WASM_NOINLINE int base_context(int c) {
-    const uint8_t *q = at(c); int mag = 1;
-    for (int i = 0; i < 5; ++i) { const int next = q[i ? i * stride : 1]; mag += next > 3 ? 3 : next; }
-    const int frequency = c >> lg;
-    return 26 + 5 * (frequency > 2 ? 2 : frequency) + (mag > 9 ? 4 : mag >> 1);
-  }
-  TINY_WASM_SIZE TINY_WASM_NOINLINE int range_context(int c) {
-    const uint8_t *q = at(c);
-    const int mag = (q[1] + q[stride] + q[2 * stride] + 1) >> 1;
-    return (mag > 6 ? 6 : mag) + (!c ? 0 : c >> lg ? 14 : 7);
-  }
-  TINY_WASM_SIZE TINY_WASM_NOINLINE int last_context(int c) const { const int n2 = 1 << 2 * lg; return !c ? 0 : c <= n2 / 8 ? 1 : c <= n2 / 4 ? 2 : 3; }
-  void set(int c, int level) { *at(c) = (uint8_t)(level > 63 ? 63 : level); }
-};
-#endif
-
+#ifndef TINY_THREE_PRICE
 // Codes one transform block's coefficients (tx class 2D). `lev` holds signed levels in libaom layout.
 // Returns the entropy-context byte (cul_level | dc_sign << 3) for the neighbours.
 static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
@@ -1653,7 +1664,6 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   int t = lg - 2, pt = plane > 0, txs = t;
   int n = 1 << lg;
   CoefCtx *cc = &E.cc;
-  const bool line = line_type(txtype);
   S(k, cc->txb_skip[txs][skip_ctx], eob == 0, 2);
   if (eob == 0) return 0;
   WK(txb_coef, eob);
@@ -1661,7 +1671,7 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
     int set = lg == 4 ? 2 : 1;
     // symbol index: DTT4_IDTX_1DDCT (<=8x8): DCT 1, IDTX 0; DTT4_IDTX (16x16): DCT 1, IDTX 0
     int o = lg == 4 ? 0 : 2;     // set 1 (<= 8x8): IDTX, DCT, V_DCT, H_DCT, ADST_ADST, ADST_DCT, DCT_ADST; set 2 (16x16): IDTX, DCT, ADST_ADST, ADST_DCT, DCT_ADST
-    int sym = line_type(txtype) ? txtype - 8 : txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
+    int sym = txtype == TX_IDTX ? 0 : txtype == TX_DCT ? 1 : txtype == TX_ADST_ADST ? 2 + o : txtype == TX_ADST_DCT ? 3 + o : 4 + o;
     int nsyms = lg == 4 ? 5 : 7;
     S(k, E.mc.intra_ext_tx[set][t][ymode], sym, nsyms);
   }
@@ -1669,8 +1679,8 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   while (pt_tok < 11 && eob >= eob_start[pt_tok + 1]) pt_tok++;
   int extra = eob - eob_start[pt_tok];
   switch (lg) {
-    case 2: S(k, cc->eob16[pt][line], pt_tok - 1, 5); break;
-    case 3: S(k, cc->eob64[pt][line], pt_tok - 1, 7); break;
+    case 2: S(k, cc->eob16[pt][0], pt_tok - 1, 5); break;
+    case 3: S(k, cc->eob64[pt][0], pt_tok - 1, 7); break;
     case 4: S(k, cc->eob256[pt][0], pt_tok - 1, 9); break;
     default: S(k, cc->eob1024[pt][0], pt_tok - 1, 11); break;
   }
@@ -1683,25 +1693,6 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   const uint16_t *scan = scan_tab[t];
   const uint32_t *metadata = coeff_scan[t];
   const int stride = n + 4;
-#ifdef TINY_THREE_PRICE
-  if (line) {
-    LineLevels levels(lg);
-    for (int c = eob - 1; c >= 0; --c) {
-      const int level = abs(lev[line_position(c, lg, txtype)]), base_level = level > 3 ? 3 : level;
-      if (c == eob - 1) S(k, cc->base_eob[txs][pt][levels.last_context(c)], base_level - 1, 3);
-      else S(k, cc->base[txs][pt][levels.base_context(c)], base_level, 4);
-      if (level > 2) {
-        cdf_t *cdf = cc->br[txs][pt][levels.range_context(c)];
-        for (int idx = 0, base_range = level - 3; idx < 12; idx += 3) {
-          int kk = base_range - idx; if (kk > 3) kk = 3;
-          S(k, cdf, kk, 4);
-          if (kk < 3) break;
-        }
-      }
-      levels.set(c, level);
-    }
-  } else
-#endif
   for (int c = eob - 1; c >= 0; --c) {
     const unsigned info = metadata[c];
     const int level = abs(lev[coeff_position(info)]);
@@ -1731,10 +1722,10 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
       }
     }
   }
-  if (!line) clear_coeff_contexts(metadata, n, eob);
+  clear_coeff_contexts(metadata, n, eob);
   int cul = 0;
   for (int c = 0; c < eob; c++) {
-    int pos = line ? line_position(c, lg, txtype) : scan[c], v = lev[pos], level = abs(v);
+    int pos = scan[c], v = lev[pos], level = abs(v);
     cul += level;
     if (level) {
       if (c == 0) S(k, cc->dc_sign[pt][dcs_ctx], v < 0, 2); else BIT(k, v < 0);
@@ -1746,6 +1737,7 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   cul |= (dc < 0 ? 1 : dc > 0 ? 2 : 0) << 3;
   return cul;
 }
+#endif
 
 static const cdf_t *eob_cdf(int lg, int pt) {
   const CoefCtx *cc = &E.cc;
@@ -1889,65 +1881,7 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
 #endif
 
 #ifdef TINY_THREE_PRICE
-// Rate of a line-transformed block's coefficients (eob, levels, signs), in 1/256 bit. With a multiplier above 0 the levels
-// are first lowered and the end moved back where that pays, as rdoq() does; `error` follows the squared error.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE int line_rate(int16_t *lev, int lg, int pt, int type, int &eob, float lam, int tail_limit,
-                                                        const float *coef, const float *steps, float &error) {
-  const int t = lg - 2;
-  rdoq_costs *costs = rdoq_cost_table(t, pt);
-  if (!(costs->br_ready >> 31)) {   // the contexts of the line scan, filled on first use
-    for (int ctx = 26; ctx < 41; ++ctx)
-      for (int i = 0; i < 4; ++i) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
-    costs->br_ready |= 1u << 31;
-  }
-  cdf_t (*br)[5] = E.cc.br[t][pt];
-  const cdf_t *ends = lg == 2 ? E.cc.eob16[pt][1] : E.cc.eob64[pt][1];
-  const auto end_cost = [&](int end) {
-    const int token = end < 3 ? end : 33 - __builtin_clz(end - 1), bits = eob_bits[token];
-    int c = sym_cost(ends, token - 1);
-    if (bits) c += sym_cost(E.cc.eob_extra[t][pt][token - 3], ((end - eob_start[token]) >> (bits - 1)) & 1) + 256 * (bits - 1);
-    return c;
-  };
-  WK(txb_coef, eob); if (lam > 0) WK(rdoq_coef, eob);
-  LineLevels levels(lg);
-  int total = 0, best_end = eob, best_rate = 0, nonzero = 0;
-  float best = 0, tail = 0, best_tail = 0;
-  const int whole = end_cost(eob);
-  for (int c = eob - 1; c >= 0; --c) {
-    const int pos = line_position(c, lg, type), last = c == eob - 1;
-    int level = abs(lev[pos]);
-    const uint16_t *base = last ? costs->last[levels.last_context(c)] : costs->base[levels.base_context(c)];
-    if (!level) { total += base[0]; continue; }
-    const uint16_t *range = nullptr;
-    if (level > 2) { const int ctx = levels.range_context(c); range = rdoq_br_table(costs, br[ctx], ctx); }
-    const auto rate = [&](int l) { return base[(l > 3 ? 3 : l) - last] + (l ? 256 : 0) + (l > 2 ? rdoq_br_cost(range, l) : 0); };
-    int bits = rate(level);
-    if (lam > 0) {
-      const float a = __builtin_fabsf(coef[pos]), step = steps[pos != 0];
-      float off = a - level * step;
-      const float more = step * (step + 2 * off);
-      if (level > last && (level < 3 || more < lam * 2048)) {
-        const int lower = rate(level - 1);
-        if (more + lam * (lower - bits) < 0) {
-          error += more; off += step; bits = lower; --level;
-          lev[pos] = (int16_t)(lev[pos] < 0 ? -level : level);
-        }
-      }
-      if (level && nonzero && nonzero <= tail_limit) {      // end here instead?
-        const int ending = costs->last[levels.last_context(c)][(level > 3 ? 3 : level) - 1] - base[level > 3 ? 3 : level];
-        const int change = end_cost(c + 1) - whole - total + ending;
-        if (tail + lam * change < best) { best = tail + lam * change; best_end = c + 1; best_tail = tail; best_rate = change; }
-      }
-      if (level) { tail += a * a - off * off; ++nonzero; }
-    }
-    levels.set(c, level);
-    total += bits;
-  }
-  for (int c = best_end; c < eob; ++c) lev[line_position(c, lg, type)] = 0;
-  eob = best_end; error += best_tail;
-  return total + whole + best_rate;
-}
-
+#include "txb.inc"
 #endif
 
 // Cost-only version of code_txb (no range coder): same symbols in the same order, accumulated in a local.
@@ -1961,7 +1895,8 @@ static TINY_WASM_NOINLINE int code_txb_cost(sink_t *k, int plane, int lg, const 
 #ifdef TINY_THREE_PRICE
   if (line_type(txtype)) {
     float unused = 0; int cul = 0;
-    k->cost += txb_head(plane, lg, txtype, ymode, skip_ctx) + line_rate(const_cast<int16_t *>(lev), lg, pt, txtype, eob, 0, 0, nullptr, nullptr, unused);
+    WK(txb_coef, eob);
+    k->cost += txb_head(plane, lg, txtype, ymode, skip_ctx) + coefficient_rate(const_cast<int16_t *>(lev), lg, lg, pt, txtype, eob, 0, 0, nullptr, nullptr, unused);
     for (int i = 0; i < n * n; ++i) cul += abs(lev[i]);
     if (lev[0]) k->cost += sym_cost(cc->dc_sign[pt][dcs_ctx], lev[0] < 0) - 256;
     return (cul > 7 ? 7 : cul) | (lev[0] < 0 ? 1 : lev[0] > 0 ? 2 : 0) << 3;
@@ -2011,7 +1946,11 @@ static TINY_WASM_NOINLINE int code_txb_cost(sink_t *k, int plane, int lg, const 
 }
 static TINY_WASM_SIZE int code_txb(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
                     int skip_ctx, int dcs_ctx) {
+#ifdef TINY_THREE_PRICE
+  if (k->rc) return code_coefficients(k, plane, lg, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+#else
   if (k->rc) return code_txb_wr(k, plane, lg, lev, eob, txtype, ymode, skip_ctx, dcs_ctx);
+#endif
 #ifdef __wasm_simd128__
   if (E.lossless && lg == 2 && eob >= 8) return lossless_txb4_cost(k, plane, lev, eob, skip_ctx, dcs_ctx);
 #endif
@@ -2217,13 +2156,14 @@ static inline v128_t binary_palette_cost(v128_t low, v128_t high, v128_t indices
 }
 
 static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n, int uv) {
+  const int height = PALETTE_ROWS(n);
   const v128_t low = wasm_v128_load(binary_palette_rates[uv][0]);
   const v128_t high = wasm_v128_load(binary_palette_rates[uv][1]);
   // An out-of-range index makes the swizzle return zero. The first
   // column is priced separately, as are the unused lanes for 8px maps.
   const v128_t unused = wasm_i64x2_make(16, n == 8 ? 0x1010101010101010LL : 0);
   v128_t sum = wasm_i32x4_splat(0);
-  for (int r = 1; r < PALETTE_ROWS(n); r++) {
+  for (int r = 1; r < height; r++) {
     const uint8_t *row = rows[r] + x, *above = rows[r - 1] + x;
     const v128_t current = n == 8 ? wasm_v128_load64_zero(row) : wasm_v128_load(row);
     const v128_t top = n == 8 ? wasm_v128_load64_zero(above) : wasm_v128_load(above);
@@ -2248,7 +2188,8 @@ static int map_price[512];
 extern "C" void tiny_bench_cold_start(void) { memset(map_price_key, 0, sizeof map_price_key); }
 #endif
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
-  WK(pal_map_px, n * PALETTE_ROWS(n));
+  const int height = PALETTE_ROWS(n);
+  WK(pal_map_px, n * height);
   init_pal_contexts();
   const uint8_t (*rows)[FW] = E.pm[uv] + y;
   write_uniform(k, m, rows[0][x]);
@@ -2337,12 +2278,12 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       sum += costs[pal_promote(rows[0][c], rows[0][c - 1])];
 #ifdef __wasm_simd128__
     if (m == 2) {
-      for (int r = 1; r < PALETTE_ROWS(n); r++) sum += costs[pal_promote(rows[r][x], rows[r - 1][x])];
+      for (int r = 1; r < height; r++) sum += costs[pal_promote(rows[r][x], rows[r - 1][x])];
       k->cost += sum + binary_palette_interior_rate(rows, x, n, uv);
       return;
     }
 #endif
-    for (int r = 1; r < PALETTE_ROWS(n); r++) {
+    for (int r = 1; r < height; r++) {
       const uint8_t *row = rows[r], *above = rows[r - 1];
       sum += costs[pal_promote(row[x], above[x])];
       for (int c = x + 1; c < x + n; c++) {
@@ -2353,8 +2294,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
     k->cost += sum;
     return;
   }
-  for (int kk = 1; kk < n + PALETTE_ROWS(n) - 1; kk++)
-    for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - PALETTE_ROWS(n) + 1 > 0 ? kk - PALETTE_ROWS(n) + 1 : 0); j--) {
+  for (int kk = 1; kk < n + height - 1; kk++)
+    for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - height + 1 > 0 ? kk - height + 1 : 0); j--) {
       int r = kk - j, c = x + j;
       int code;
       if (!r) code = pal_promote(rows[0][c], rows[0][c - 1]);
@@ -2404,8 +2345,9 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
 }
 static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2(m) in 1/256 bit
 static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
+  const int height = PALETTE_ROWS(n);
   int ch = 0;
-  for (int r = 1; r < PALETTE_ROWS(n); r++) {                    // row 0 and column 0 never count
+  for (int r = 1; r < height; r++) {                    // row 0 and column 0 never count
     const uint8_t *row = &E.pm[uv][y + r][x], *up = row - FW;
 #ifdef __wasm_simd128__
     // Count interior pixels that differ from both left and above.
@@ -2432,8 +2374,9 @@ static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int 
 
 // decision-time estimate of a colour map
 static void pal_map_est(sink_t *k, int uv, int x, int y, int n, int m) {
+  const int height = PALETTE_ROWS(n);
   const int ch = palette_map_transitions(uv, x, y, n);
-  k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * PALETTE_ROWS(n) - ch) * 58 + 17 * 256;
+  k->cost += ch * 279 + (int)(ch * 1.455f * pal_log2tab[m]) + (n * height - ch) * 58 + 17 * 256;
 }
 static TINY_WASM_SIZE void pal_map(sink_t *k, int uv, int x, int y, int n, int m) {
   if (n < 8 || !m) return;
@@ -2444,7 +2387,8 @@ static TINY_WASM_SIZE void pal_map(sink_t *k, int uv, int x, int y, int n, int m
 // Save and restore palette maps between the frame stride and a packed block.
 static TINY_WASM_NOINLINE void copy_palette_map(uint8_t *dst, int dst_stride, const uint8_t *src,
                                               int src_stride, int n) {
-  for (int row = 0; row < PALETTE_ROWS(n); ++row)
+  const int height = PALETTE_ROWS(n);
+  for (int row = 0; row < height; ++row)
     memcpy(dst + row * dst_stride, src + row * src_stride, n);
 }
 
@@ -2482,11 +2426,12 @@ static int top_four_palette_count(const int *counts, unsigned distinct) {
 
 // Screen photo blocks on a regular 4x4 sample before building a full histogram.
 static bool concentrated_palette_sample(int uv, int x, int y, int n, float coverage) {
+  const int height = PALETTE_ROWS(n);
   unsigned colors[16], distinct = 0;
   int counts[16]{};
-  const int stride = n / 4, down = PALETTE_ROWS(n) / 4;
+  const int stride = n / 4, down = height / 4;
   WK(pal_prep_px, 16);
-  for (int r = down / 2; r < PALETTE_ROWS(n); r += down) {
+  for (int r = down / 2; r < height; r += down) {
     for (int c = stride / 2; c < n; c += stride) {
       unsigned color = E.src[uv ? 1 : 0][y + r][x + c];
       if (uv) color = (color << 8) | E.src[2][y + r][x + c];
@@ -2511,7 +2456,8 @@ static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
 
 template<typename Sample>
 static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
-  WK(pal_prep_px, n * PALETTE_ROWS(n));
+  const int height = PALETTE_ROWS(n);
+  WK(pal_prep_px, n * height);
   const int shift = sizeof(Sample) > 1 ? 2 : 0;
 #ifdef TINY_WIDE_LOSSLESS
   const int chroma_re = shift && uv && wide_chroma_re;
@@ -2525,7 +2471,7 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
     memset(pidx, 0, n * n);
     return 1;
   }
-  for (int r = 0; r < PALETTE_ROWS(n) && ok; r++) for (int c = 0; c < n; c++) {
+  for (int r = 0; r < height && ok; r++) for (int c = 0; c < n; c++) {
     const int a = source[uv ? 1 : 0][y + r][x + c];
     const int b = uv ? source[2][y + r][x + c] : 0;
     uint8_t *entry = &ptab[palette_slot(uv, chroma_re, shift, a, b)];
@@ -2793,12 +2739,13 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 
 static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
+  const int height = PALETTE_ROWS(n);
 #ifdef TINY_THREE_PRICE
   if (E.aux && !E.lossless)   // the colour search prices maps exactly
 #else
   if (!E.lossless)
 #endif
-    pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * PALETTE_ROWS(n) * 0.03f;
+    pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * height * 0.03f;
 }
 
 // The prepared colours and their byte-sized indices are independent of sample width.
@@ -2807,6 +2754,7 @@ static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
 TINY_WASM_NOINLINE
 #endif
 static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
+  const int height = PALETTE_ROWS(n);
   uint8_t nb[128];
 #ifdef __wasm_simd128__
   if (!uv) {
@@ -2846,7 +2794,7 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
     memset(nb + pnu, 0, padded - pnu);
     const v128_t low = wasm_v128_load(nb);
     const v128_t high = use_high ? wasm_v128_load(nb + 16) : wasm_i8x16_splat(0);
-    for (int r = 0; r < PALETTE_ROWS(n); r++) {
+    for (int r = 0; r < height; r++) {
       uint8_t *dst = &E.pm[uv][y + r][x];
       const uint8_t *src = pidx + r * n;
       const int step = n == 8 ? 8 : 16;
@@ -2865,7 +2813,7 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
     return;
   }
 #endif
-  for (int r = 0; r < PALETTE_ROWS(n); r++) {
+  for (int r = 0; r < height; r++) {
     uint8_t *dst = &E.pm[uv][y + r][x];
     const uint8_t *src = pidx + r * n;
     for (int c = 0; c < n; c++) dst[c] = nb[src[c]];
@@ -2876,8 +2824,9 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
 template<typename Sample>
 static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, int y, int n,
                                  const pal_sample_t *cols, int m) {
+  const int height = PALETTE_ROWS(n);
   int ch = 0;
-  for (int r = 0; r < PALETTE_ROWS(n); r++) for (int c = 0; c < n; c++) {
+  for (int r = 0; r < height; r++) for (int c = 0; c < n; c++) {
     int bi = 0, bd = 1 << 30;
     int a = source[uv ? 1 : 0][y + r][x + c], b = uv ? source[2][y + r][x + c] : 0;
     for (int q = 0; q < m; q++) {
@@ -2887,11 +2836,12 @@ static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, 
     E.pm[uv][y + r][x + c] = (uint8_t)bi;
     if (!E.lossless && c && r && bi != E.pm[uv][y + r][x + c - 1] && bi != E.pm[uv][y + r - 1][x + c]) ch++;
   }
-  if (!E.lossless) pal_est = ch * 1.0f + n * PALETTE_ROWS(n) * 0.03f;
+  if (!E.lossless) pal_est = ch * 1.0f + n * height * 0.03f;
 }
 
 static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
-  WK(pal_fill_px, n * PALETTE_ROWS(n));
+  const int height = PALETTE_ROWS(n);
+  WK(pal_fill_px, n * height);
   if (pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) {
     pal_map_fill_prepared(uv, x, y, n, cols, m);
     return;
@@ -3072,8 +3022,9 @@ struct PaletteSizes {
 
 // The exact price of a map, in bits.
 static TINY_WASM_NOINLINE float palette_map_bits(int uv, int x, int y, int n, int m) {
+  const int height = PALETTE_ROWS(n);
   sink_t map = {0, 0};
-  WK(palette_rank_px, n * PALETTE_ROWS(n));
+  WK(palette_rank_px, n * height);
   pal_map(&map, uv, x, y, n, m);
   return map.cost * (1.0f / 256);
 }
@@ -3084,10 +3035,11 @@ static inline int palette_code(const uint8_t *at, int stride) {
 }
 static TINY_WASM_SIZE __attribute__((noinline)) int palette_edge_rate(const uint16_t *rates, const uint8_t *at, int stride,
                                                                       int r, int c, int n) {
+  const int height = PALETTE_ROWS(n);
   int sum = 0;
   for (int i = 0; i < 4; ++i) {
     const int row = r + (i >> 1), column = c + (i & 1);
-    if (row == PALETTE_ROWS(n) || column == n || !(row + column)) continue;
+    if (row == height || column == n || !(row + column)) continue;
     const uint8_t *q = at + (i >> 1) * stride + (i & 1);
     sum += rates[!row ? pal_promote(q[0], q[-1]) : !column ? pal_promote(q[0], q[-stride]) : palette_code(q, stride)];
   }
@@ -3099,6 +3051,7 @@ static TINY_WASM_SIZE __attribute__((noinline)) int palette_edge_rate(const uint
 // Returns whether any entry changed. Works on a copy with a margin that repeats the outer entries, so every
 // entry has four neighbours.
 static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, const pal_sample_t *cols, int m, bool exact) {
+  const int height = PALETTE_ROWS(n);
   init_pal_contexts();
   const uint16_t *rates = pal_map_rate_table(uv, m, uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2]);
   const int64_t lambda = int64_t(E.lambda * 4);        // in 1/1024 squared error per 1/256 bit
@@ -3117,15 +3070,15 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
   constexpr int stride = 80;
   static uint8_t map[66 * stride];
   uint8_t *const first = map + stride + 8;
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) {
+  for (int r = 0; r < height; ++r) {
     uint8_t *row = first + r * stride;
     memcpy(row, &E.pm[uv][y + r][x], n);
     row[-1] = row[0]; row[n] = row[n - 1];
   }
   memcpy(first - stride, first, n);
-  memcpy(first + PALETTE_ROWS(n) * stride, first + (PALETTE_ROWS(n) - 1) * stride, n);
+  memcpy(first + height * stride, first + (height - 1) * stride, n);
   unsigned looked = 0, tried = 0;
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) for (int c0 = 0; c0 < n; c0 += 8) {
+  for (int r = 0; r < height; ++r) for (int c0 = 0; c0 < n; c0 += 8) {
     uint8_t *at = first + r * stride + c0;
     const auto word = [](const uint8_t *from) { uint64_t w; memcpy(&w, from, 8); return w; };
     const uint64_t here = word(at);
@@ -3135,7 +3088,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
       if (left == own && up == own && right == own && down == own) continue;
       ++looked;
       const auto rate = [&]() -> int {
-        if (!r || !c || r + 1 == PALETTE_ROWS(n) || c + 1 == n) return palette_edge_rate(rates, at, stride, r, c, n);
+        if (!r || !c || r + 1 == height || c + 1 == n) return palette_edge_rate(rates, at, stride, r, c, n);
         return rates[palette_code(at, stride)] + rates[palette_code(at + 1, stride)] +
                rates[palette_code(at + stride, stride)] + rates[palette_code(at + stride + 1, stride)];
       };
@@ -3161,8 +3114,8 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
       *at = (uint8_t)chosen;
     }
   }
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) memcpy(&E.pm[uv][y + r][x], first + r * stride, n);
-  WK(palette_smooth, n * PALETTE_ROWS(n) / 4 + 5 * looked + 4 * tried);
+  for (int r = 0; r < height; ++r) memcpy(&E.pm[uv][y + r][x], first + r * stride, n);
+  WK(palette_smooth, n * height / 4 + 5 * looked + 4 * tried);
   return changed;
 }
 
@@ -3170,9 +3123,10 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m, const pal_sample_t *cache, int cached) {
+  const int height = PALETTE_ROWS(n);
   int sum[2][8] = {}, count[8] = {};
-  WK(sad_px, (1 + uv) * n * PALETTE_ROWS(n));
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) {
+  WK(sad_px, (1 + uv) * n * height);
+  for (int r = 0; r < height; ++r) {
     const uint8_t *map = &E.pm[uv][y + r][x], *from = &E.src[uv][y + r][x], *v = &E.src[2][y + r][x];
     for (int c = 0; c < n; ++c) { sum[0][map[c]] += from[c]; ++count[map[c]]; }
     if (uv) for (int c = 0; c < n; ++c) sum[1][map[c]] += v[c];
@@ -3195,8 +3149,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
 }
 
 static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pal_sample_t *cols) {
+  const int height = PALETTE_ROWS(n);
   int error = 0;
-  for (int r = 0; r < PALETTE_ROWS(n); ++r) for (int c = 0; c < n; ++c) {
+  for (int r = 0; r < height; ++r) for (int c = 0; c < n; ++c) {
     const int q = E.pm[1][y + r][x + c];
     const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
     error += du * du + dv * dv;
@@ -3207,6 +3162,7 @@ static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pa
 // and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
 // trial is needed for the best alone. The map is left in E.pm.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols) {
+  const int height = PALETTE_ROWS(n);
   static const uint8_t ks[8] = {0, 3, 5, 8, 4, 6, 2, 7};   // chroma: exact colours, then clusters; the last four when they pay
   static uint8_t best_map[64 * 64];
   static PaletteSizes sizes;
@@ -3252,7 +3208,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
       break;                                          // more colours cost more bits: no larger size can win
     }
     if (uv) {
-      WK(sad_px, 2 * n * PALETTE_ROWS(n));
+      WK(sad_px, 2 * n * height);
       error = chroma_palette_error(x, y, n, cols);
     }
     if ((float)error + bits < best) {
@@ -3285,12 +3241,13 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
 #endif
 template<typename Sample>
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
+  const int height = PALETTE_ROWS(n);
   const pal_sample_t *col = b->pc + plane * 8;
 #if defined(__wasm_simd128__) && !defined(TINY_WIDE_LOSSLESS)
   if constexpr (sizeof(Sample) == 1) {
     if (n >= 8) {
       const v128_t colors = wasm_v128_load64_zero(col);
-      for (int r = 0; r < PALETTE_ROWS(n); ++r) {
+      for (int r = 0; r < height; ++r) {
         const uint8_t *map = &E.pm[plane != 0][y + r][x];
         if (n == 8) {
           const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load64_zero(map));
@@ -3306,7 +3263,7 @@ static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pre
     }
   }
 #endif
-  for (int r = 0; r < PALETTE_ROWS(n); r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
+  for (int r = 0; r < height; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
 }
 
 // ================================================================ block coding (decision pass)
@@ -4124,10 +4081,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (p > 0 && E.budget_floor) coefficient_rate_weight *= 1.0f + E.chroma_rate_increase;
 #endif
 #ifdef TINY_THREE_PRICE
-    if (rq && line_type(type))
-      q_rate = line_rate(tmp, lg, p > 0, type, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
+    if (rq && line_type(type)) {
+      WK(txb_coef, eob);
+      q_rate = coefficient_rate(tmp, lg, lg, p > 0, type, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                          BLOCK_COUNT(rqe, x, y, lg - 2), q_cf, q_st, q_err);
-    else
+    } else
 #endif
     if (rq) eob = rdoq(tmp, lg, p > 0, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
                        BLOCK_COUNT(rqe, x, y, lg - 2));
@@ -7695,6 +7653,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // The undecided children can only add rate and distortion. The existing
     // rollback below restores the parent if the split has already lost.
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
+#ifdef TINY_THREE_PRICE
+    if (tp_blocks.active) tp_race[lvl] = {try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
+#endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
     children = i + 1;
   }
@@ -9513,7 +9474,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
-      for (auto &band : rect_trials) for (auto &trial : band) trial.approach();
+      rect_trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Skip the RGB reads when even 64 supporting samples give zero weight.

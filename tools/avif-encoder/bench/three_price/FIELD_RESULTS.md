@@ -2087,18 +2087,35 @@ palettes already found. The expected saving comes from bits per pixel and the st
 of candidates before, not of budget: a price 500 times lower changed nothing.
 
 Effort 0 in multiples of the work of speedTune 1: map tiles 6.1 -> 7.4, kartverket 6.3 -> 7.6, Kodak 8.7 -> 10.3.
-58 map tiles kept out of every fit, q15 to 95, size at equal work (at 0: at the same setting), %:
+72 tiles the fits also used (58 maps, 14 Kodak), q30, 60, 85, size at equal work (at 0: at the same setting), against the
+version without rectangles, %. An earlier table here turned PSNR differences into bytes with one rate per quality for all
+tiles. That is wrong for tiles whose size hardly follows quality, and showed kv-grey as losing. These numbers use each
+tile's own slope between neighbouring qualities, and the current code:
 
 | setting | 1 | 0.9 | 0.8 | 0.7 | 0.5 | 0 |
 |---|---|---|---|---|---|---|
-| speed, maps | +.02 | +.05 | +.06 | +.07 | +.04 | -.34 |
-| speed, kartverket | -.02 | -.01 | +.07 | +.02 | +.07 | -.72 |
-| effort, maps | +.01 | +.01 | +.02 | -.04 | -.27 | -.55 |
-| effort, kartverket | +.01 | +.01 | +.03 | +.06 | -.37 | -.88 |
+| speed, maps | .00 | +.02 | +.04 | +.09 | .00 | -.52 |
+| speed, kartverket | .00 | -.01 | +.17 | +.10 | -.23 | -1.33 |
+| speed, Kodak | -.02 | +.14 | -.21 | -.22 | -.99 | -1.31 |
+| effort, maps | .00 | .00 | .00 | -.01 | -.35 | -.67 |
+| effort, kartverket | .00 | .00 | .00 | -.04 | -.54 | -1.28 |
+| effort, Kodak | .00 | .00 | .00 | -.32 | -.86 | -1.47 |
 
-Kodak (used for the fit) at effort 0: -1.17 %. Worst held-out layer: ign +.48 % at speed 0.5. Worst tile: a 1 KB ign-slopes
-overlay, about +8.5 % in speed mode. Trials at a nominal price, to keep the estimate learning, cost 3 % work at the fast end and
-gained nothing at the slow one; without them. Time (rather than work) was not compared yet.
+57 map tiles kept out of every fit, with the version before the last two changes: maps -.57, kartverket -.90 at effort 0; at
+the other settings at most +.05 (maps) and +.22 (kartverket).
 
-6,168 encodes decode and match the reconstruction, 1x1 to 1024x70, transparency and lossless included. WASM memory +0.13 MB.
-Three-price gzip 126.7 -> 140.4 KB, to be shared with further shapes; the ordinary build is unchanged.
+Modelled time against the version without rectangles, 28 tiles at q60, % (work in brackets):
+
+| setting | maps | kartverket | Kodak | nve-steep | ch-relief |
+|---|---|---|---|---|---|
+| effort 1 | +1.1 (0) | +1.2 (0) | +2.0 (0) | +1.6 (0) | +1.5 (0) |
+| speed 1 | +1.3 (0) | +2.1 (0) | +2.3 (0) | +1.7 (0) | +2.0 (+.7) |
+| speed 0.9 | +2.3 (+.8) | +6.6 (+5.1) | +5.9 (+2.7) | +11.5 (+6.8) | +4.1 (+.8) |
+| both 0.9 (q30, 60, 85) | +2.1 (+.6) | +4.7 (+3.1) | +3.1 (+.1) | +12.0 (+8.1) | +4.5 (+.4) |
+
+Trials took 1.32 times the time their counted work stood for, palettes 1.7 times. That work is counted now (11.7 ns per unit
+against 11.4 for the whole tile). On nve-steep the file is the same at every setting: larger blocks always win, so nothing a
+rectangle saves lasts. Trials whose four blocks have already lost to the block around them are no longer made; elsewhere 91 to
+96 % of what trials claim reaches the file's partition.
+
+Three-price gzip 126.7 -> 140.4 KB, 137.2 KB after sharing code with the squares; the ordinary build is unchanged.
