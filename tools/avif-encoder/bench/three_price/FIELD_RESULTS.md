@@ -3392,3 +3392,60 @@ instances in a 151-round V8 recheck. With the optimizing compiler
 enabled from the start, the increase was 2.01%. The two controls
 differed by 3.58% and 2.53%, respectively. The interpolation change
 remains experimental.
+
+### Outgoing edge cost in partition decisions
+
+The encoder already has the reconstructed parent and split when
+all four children run. A trial sampled their bottom and right luma
+edges and estimated the error each would pass to the next block.
+The source-pixel difference across each edge continuously reduced
+the weight where copying the reference would be a poor prediction.
+The trial retained both existing candidates and the existing merge
+decision.
+
+The observing build reproduced all 424 pilot files. On Kodak, the
+unmodified search completed both 32×32 candidates an average of
+1.6 times per crop at s1, 4.0 at s8, 24.3 at s32 and 40.4 at
+s99. The edge estimate changed only 26 s32 decisions in that trace.
+Adding the same comparison at 16×16 increased candidate coverage.
+Across the six-crop live pilot the lighter bid lost 0.003–0.042 dB
+at 0.35 bpp when matched on CPU and file size. At 1 bpp its change
+ranged from −0.019 to +0.022 dB. It increased matched-PSNR bytes
+by up to 0.51% on BAS and 0.71% on Kartverket. A stronger weight
+raised those maxima to 1.60% and 1.06%. Both bids remain experimental.
+
+### Palette centre and cache scans
+
+The palette encoder scans sorted cache and palette values together,
+uses the cache discount directly for a cached centre, and sums two-
+and three-colour maps with integer WASM SIMD. It keeps the original
+centre order, rounding and tie decisions.
+
+All 5,320 narrow and 564 wide Three-price files matched byte for byte,
+as did 520 narrow ordinary files, 232 files across 18 more map layers
+and 12 lossless elevation files. The elevation files decoded to the
+input pixels. No encode in these sweeps used more metered instructions.
+Mean narrow metered instructions fell 0.74% on Kartverket, 0.64% on
+BAS and 0.04% on Kodak. Across the extra map layers they fell 0.40%.
+Kartverket's reductions at s20, s50 and s99 were 0.83%, 0.80% and
+0.52%. Gzip size grew by 453 bytes in the narrow Three-price module
+and 404 in the wide module. The ordinary module shrank by 13 bytes.
+
+All 108 native files and modeled work counts also matched. The
+ordinary public speed-curve test and the native and WebAssembly
+CfL checks passed.
+
+The eight s20 outlier brackets were timed again with two identical
+control instances. The largest initial increase was 3.56% on
+`hold_nor2z10` at q69, where the controls differed by 3.46%.
+In the 201-round recheck the change was −0.06% and the controls
+differed by 0.03%. The second rechecks of three other outliers
+ranged from −2.59% to +0.52%.
+
+The 24-tile app s20 recheck used the archived Kartverket test
+coordinates and the assumed `91c1ad8` app reference. The current
+candidate needed 2.53% fewer bytes on average at the app's visible
+RGB PSNR and the same speed setting. Seven warmed measurements per
+bracket put mean calling-thread CPU 16.76% above the app. A second
+run with V8's optimizing compiler active from the start put it
+13.22% above. The s20 CPU gap remains open.

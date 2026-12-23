@@ -1663,8 +1663,15 @@ static void delta_colors(sink_t *k, const int *col, int num, int min_val, int de
 template<typename Sample>
 static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col, int n, int min_val, int depth) {
   uint8_t found[16] = {0}; int in[8] = {0}, nin = 0, out[8], no = 0;
-  for (int i = 0; i < nc && nin < n; i++)
-    for (int j = 0; j < n; j++) if (col[j] == cache[i]) { in[j] = 1; found[i] = 1; nin++; break; }
+  // Both lists are sorted, so each cache position can advance one scan.
+  int j = 0;
+  for (int i = 0; i < nc && j < n; ++i) {
+    const Sample value = cache[i];
+    while (j < n && col[j] < value) ++j;
+    if (j < n && col[j] == value) {
+      in[j++] = 1; found[i] = 1; ++nin;
+    }
+  }
   for (int i = 0; i < n; i++) if (!in[i]) out[no++] = col[i];
   nin = 0;
   for (int i = 0; i < nc && nin < n; i++) { BIT(k, found[i]); nin += found[i]; }
@@ -2662,11 +2669,65 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
   return changed;
 }
 
+#ifdef __wasm_simd128__
+static inline int sum_i32x4(v128_t v);
+
+static inline v128_t palette_pixel_sums(v128_t values) {
+  return wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(values));
+}
+
+// Count and sum the small palette classes in parallel. The zero class
+// receives the remainder after subtracting the other classes.
+template<int Entries>
+static void palette_small_sums(int uv, int x, int y, int n, int (&sum)[2][8], int (&count)[8]) {
+  v128_t saved[2][Entries] = {};
+  int counts[Entries] = {};
+  for (int r = 0; r < n; ++r) {
+    const uint8_t *map = &E.pm[uv][y + r][x], *from = &E.src[uv][y + r][x];
+    const uint8_t *v = &E.src[2][y + r][x];
+    for (int c = 0; c < n; c += 16) {
+      const auto load = [n, c](const uint8_t *row) {
+        return n == 8 ? wasm_v128_load64_zero(row + c) : wasm_v128_load(row + c);
+      };
+      const v128_t ids = load(map);
+      const v128_t values = load(from);
+      const v128_t other = uv ? load(v) : wasm_i32x4_splat(0);
+      saved[0][0] = wasm_i32x4_add(saved[0][0], palette_pixel_sums(values));
+      if (uv) saved[1][0] = wasm_i32x4_add(saved[1][0], palette_pixel_sums(other));
+      for (int q = 1; q < Entries; ++q) {
+        const v128_t membership = wasm_i8x16_eq(ids, wasm_i8x16_splat(q));
+        counts[q] += __builtin_popcount(wasm_i8x16_bitmask(membership));
+        saved[0][q] = wasm_i32x4_add(saved[0][q], palette_pixel_sums(wasm_v128_and(values, membership)));
+        if (uv) saved[1][q] = wasm_i32x4_add(saved[1][q], palette_pixel_sums(wasm_v128_and(other, membership)));
+      }
+    }
+  }
+  count[0] = n * n;
+  sum[0][0] = sum_i32x4(saved[0][0]);
+  if (uv) sum[1][0] = sum_i32x4(saved[1][0]);
+  for (int q = 1; q < Entries; ++q) {
+    count[q] = counts[q];
+    count[0] -= count[q];
+    sum[0][q] = sum_i32x4(saved[0][q]);
+    sum[0][0] -= sum[0][q];
+    if (uv) {
+      sum[1][q] = sum_i32x4(saved[1][q]);
+      sum[1][0] -= sum[1][q];
+    }
+  }
+}
+#endif
+
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m, const pal_sample_t *cache, int cached) {
   int sum[2][8] = {}, count[8] = {};
   WK(sad_px, (1 + uv) * n * n);
+#ifdef __wasm_simd128__
+  if (n >= 8 && m == 2) palette_small_sums<2>(uv, x, y, n, sum, count);
+  else if (n >= 8 && m == 3) palette_small_sums<3>(uv, x, y, n, sum, count);
+  else
+#endif
   for (int r = 0; r < n; ++r) {
     const uint8_t *map = &E.pm[uv][y + r][x], *from = &E.src[uv][y + r][x], *v = &E.src[2][y + r][x];
     for (int c = 0; c < n; ++c) { sum[0][map[c]] += from[c]; ++count[map[c]]; }
@@ -2675,15 +2736,23 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
   const float value_bits = 6 * E.lambda;
   for (int q = 0; q < m; ++q) if (count[q]) {
     const int low = q ? cols[q - 1] : -1, high = q + 1 < m ? cols[q + 1] : 256;
-    const auto cost = [&](int c) {
-      bool shared = false;
-      for (int j = 0; j < cached; ++j) shared |= cache[j] == c;
+    const auto cost = [&](int c, bool shared) {
       return (float)(c * (count[q] * c - 2 * sum[0][q])) + (shared ? 0 : value_bits);
     };
-    int best = cols[q]; float least = cost(best);
-    const auto offer = [&](int c) { if (c > low && c < high) { const float j = cost(c); if (j < least) { least = j; best = c; } } };
-    offer((sum[0][q] + count[q] / 2) / count[q]);
-    for (int j = 0; j < cached; ++j) offer(cache[j]);
+    const auto is_cached = [&](int c) {
+      for (int j = 0; j < cached && cache[j] <= c; ++j) if (cache[j] == c) return true;
+      return false;
+    };
+    int best = cols[q]; float least = cost(best, is_cached(best));
+    const auto offer = [&](int c, bool shared) {
+      const float j = cost(c, shared);
+      if (j < least) { least = j; best = c; }
+    };
+    const int mean = (sum[0][q] + count[q] / 2) / count[q];
+    if (mean > low && mean < high) offer(mean, is_cached(mean));
+    // The remaining offers came from the cache and already share a value.
+    for (int j = 0; j < cached && cache[j] < high; ++j)
+      if (cache[j] > low) offer(cache[j], true);
     cols[q] = (pal_sample_t)best;
     if (uv) cols[8 + q] = (pal_sample_t)((sum[1][q] + count[q] / 2) / count[q]);
   }
