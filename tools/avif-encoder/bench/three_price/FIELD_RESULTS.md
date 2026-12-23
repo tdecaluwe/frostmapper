@@ -1894,3 +1894,20 @@ One block in 16, chosen by the dither, now pays 1/32 of the price for this trial
 Size in % at equal PSNR and equal work, weighted by bytes within a layer. Letting the other two priced trials explore
 as well cost 1 % work for nothing. The symbol writer is now always inlined: same output, 0.6 KB (three-price) and
 0.8 KB (ordinary) less gzip.
+
+## CDEF chosen per 64x64 block
+
+CDEF was on or off for the whole image. Each 64x64 block now takes the image's strength or none, by
+the squared error it leaves there, and the strengths for high qualities have their own table. Size in % at equal PSNR
+and equal work, bytes weighted within a layer, mean over the layers, speedTune 1 / 0.7 / 0.4:
+
+| | q40-80 | q80-95 |
+|---|---|---|
+| 44 tuning tiles, maps | -0.08 / -0.07 / -0.11 | -0.61 / -0.36 / -0.37 |
+| 60 other map tiles | -0.02 / -0.06 / -0.05 | -0.53 / -0.32 / -0.31 |
+| ign-ortho (tuning, other) | -1.1, -0.9 | -0.4, -0.8 |
+| Kodak crops | +0.10 / +0.09 / +0.07 | -0.63 / -0.56 / -0.60 |
+
+Largest loss: kv-grey, +0.27 at q40-80 and +0.37 at q80-95. Below quality 40 almost nothing changes. Work rises 0.1 to 0.3 % by the
+counter; at speedTune 1 real instructions rise 1.55 %, so the counter misses part of it. Three-price gzip +0.9 KB; the
+ordinary build is unchanged.

@@ -1099,12 +1099,47 @@ static int lossless_identity_candidate(int x, int y, int n, const blk_t *block,
 }
 #endif
 
+#ifdef TINY_THREE_PRICE
+#include "filter_trial.hpp"
+static int cdef_index = -1;   // to be written with the superblock's first coded block; -1: none (left)
+// The decided block at (x, y) of the superblock and its size as a level.
+static TINY_WASM_SIZE const blk_t &leaf(int x, int y, int &lvl) {
+  for (lvl = 4;; --lvl) {
+    const int at = bl_index(lvl, x, y), start = -(4 << lvl);
+    if (!lvl || !(E.split[at] || crosses_frame(SBX + ((x - SBX) & start), SBY + ((y - SBY) & start), lvl))) return E.bl[at];
+  }
+}
+// The superblock's CDEF index, from up to eight coded 8x8 cells. They keep away from its edges, where the filter reaches
+// samples that are not decided yet; steps of 17 spread them over the 6x6 cells left.
+static TINY_WASM_SIZE int choose_cdef(const fhdr_t &f) {
+  using namespace filter_trial;
+  int change = 0, taken = 0;
+  for (int i = 0, at = 7; i < 36 && taken < 8; ++i, at = (at + 17) % 36) {
+    const int cx = 8 + at % 6 * 8, cy = 8 + at / 6 * 8, x = SBX + cx, y = SBY + cy;
+    int lvl;
+    if (cx + 10 > visible_width() || cy + 10 > visible_height() || leaf(x, y, lvl).skip) continue;
+    ++taken;
+    const int planes = E.mono || E.grey ? 1 : 3;
+    int strength = f.cdef_y_pri;
+    const int dir = strength | f.cdef_uv_pri ? direction(&E.rec[0][y][x], strength) : 0;
+    for (int p = 0; p < planes; ++p)
+      change += error_change(&E.rec[p][y][x], &E.src[p][y][x], p ? f.cdef_uv_pri : strength, p ? f.cdef_uv_sec : f.cdef_y_sec,
+                             f.damping_minus_3 + (p ? 2 : 3), (p ? f.cdef_uv_pri : f.cdef_y_pri) ? dir : 0);
+    WK(sad_px, 130 + 100 * planes);
+  }
+  return change > 0;
+}
+#endif
+
 static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2, idx = bl_index(lvl, x, y), x4 = x >> 2, y4 = y >> 2, u = n >> 2;
   blk_t *b = &E.bl[idx];
   sink_t k = {rc, 0};
   int sc = (has_above(y) ? w_skip[y4 - 1][x4] : 0) + (has_left(x) ? w_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], b->skip, 2);
+#ifdef TINY_THREE_PRICE
+  if (!b->skip && cdef_index >= 0) { BIT(&k, cdef_index); cdef_index = -1; }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   int16_t identity_levels[16 * 16];
   int identity_eob = 0, identity_sign = 0;
@@ -1969,6 +2004,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     f.cdef_y_pri = filters.primary; f.cdef_y_sec = filters.secondary;
     f.cdef_uv_pri = filters.chroma_primary; f.cdef_uv_sec = filters.chroma_secondary;
     f.damping_minus_3 = filters.damping - 3;
+    // At lower qualities CDEF helps nearly everywhere, and the choice would not earn its bit.
+    f.cdef_choice = E.quality >= 45 && !alpha && !E.lossless && (f.cdef_y_pri | f.cdef_y_sec | f.cdef_uv_pri | f.cdef_uv_sec);
   }
 #endif
 #ifdef TINY_STATS
@@ -2286,11 +2323,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     pal_map_rates_ready = 0;
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
+    if (f.cdef_choice) cdef_index = choose_cdef(f);
     tp_blocks.writing = tp_blocks.active;
 #endif
     write_tree(&rc, SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     tp_blocks.writing = false;
+    cdef_index = -1;   // nothing was coded
 #endif
     if (alpha && !E.lossless) {   // blocks outside the frame are not coded
       const int cell = crosses_frame(SBX, SBY, 4) ? 8 : 64;
