@@ -4,7 +4,8 @@
 
 // Keep the tuned WASM frame driver, writers and selected dispatchers compact.
 // Isolate hot coefficient costing so it keeps the normal optimization level.
-#if defined(__wasm__) && defined(__clang__)
+// Benchmark builds (bench/build_bench_wasm.sh) leave both marks out: they compare code, not build choices.
+#if defined(__wasm__) && defined(__clang__) && !defined(TINY_BENCH_BUILD)
 #define TINY_WASM_SIZE __attribute__((minsize))
 #define TINY_WASM_NOINLINE __attribute__((noinline))
 #else
