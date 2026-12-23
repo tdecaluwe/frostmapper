@@ -431,7 +431,7 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
   keep_source = !E.lossless && sb_columns() * sb_rows() <= 16;
   if (keep_source) for (auto &kept : superblock_store.source) kept.index = -1;
 #ifdef TINY_THREE_PRICE
-  for (auto &slot : feature_cache) slot.key = -1;
+  if (want.content) for (auto &slot : feature_cache) slot.key = -1;
 #endif
   for (sb_top = 0; sb_top < frame_h; sb_top += 64) for (sb_left = 0; sb_left < frame_w; sb_left += 64) {
     load_source(frame_reader);
@@ -444,7 +444,9 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       s.grey &= !chroma;
       s.chroma += chroma;
     }
-    if (want.blocks) for (int y = sb_top ? 0 : 4; y < h; y += 4) for (int x = sb_left ? 0 : 4; x < w; x += 4) {
+    if (want.blocks && (w & h) == 64 && uniform(&src[0][SBY - 1][SBX - 1], 64, 65) && uniform(&src[0][SBY - 1][SBX], 64, 65))
+      s.blocks += (sb_top ? 16 : 15) * (sb_left ? 16 : 15);
+    else if (want.blocks) for (int y = sb_top ? 0 : 4; y < h; y += 4) for (int x = sb_left ? 0 : 4; x < w; x += 4) {
       int mx = 0;
       for (int r = -1; r < 4; r++) for (int c = -1; c < 4; c++) {
         const int v = src[0][SBY + y + r][SBX + x + c];

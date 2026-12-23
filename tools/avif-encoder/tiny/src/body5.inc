@@ -465,7 +465,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int16_t tp_kind[tuning::three_price::feature_count] = {};
   // Measured split tiers (three_price.hpp): stop when rho x saving < mu x work; search the children with
   // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
-  if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
+  if (tp_blocks.active && try_none && !bad_alpha_parent && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
     namespace tp = tuning::three_price;
     const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
@@ -568,6 +568,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
 #endif
+  int children = 0;
   for (int i = 0; i < 4; i++) {
 #ifdef TINY_DEV
     if (!E.settings->slog)   // the split log wants the full cost
@@ -576,7 +577,15 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // rollback below restores the parent if the split has already lost.
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+    children = i + 1;
   }
+#ifdef TINY_THREE_PRICE
+  // The children stop where they have lost: the rest is taken to cost as much.
+  if (E.lossless && E.aux && lvl == 2 && E.bl[idx].pn[0] && !E.bl[idx].skip && try_none && jn < 1e29f && children)
+    tp_wide_palette.learn(1, (js * 4 / children - jn) / (8 * E.lambda), tp_own_work);
+#else
+  (void)children;
+#endif
 #ifdef TINY_CPP_FEEDBACK
   E.child_transform_search = saved_transform_search;
 #endif
@@ -707,6 +716,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float decide_crossing(int x, int y, int
 static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
   if (crosses_frame(x, y, lvl)) return decide_crossing(x, y, lvl);
 #ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
       dith(E.alpha_cutback, x, y, lvl)) {
     const auto *previous = E.settings;
@@ -715,6 +725,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     E.settings = previous;
     return cost;
   }
+#endif
 #endif
 #ifdef TINY_THREE_PRICE
   // Three-price block decision, at every partition depth: the option with the least rho dR + mu dW for
@@ -1506,6 +1517,40 @@ static double measured_work(tuning::WorkMix mix) {
 static bool alpha_exact;
 
 // Encodes frame_input (4:4:4) into an OBU stream. Returns size.
+#ifdef TINY_THREE_PRICE
+static tuning::three_price::Model tp_model;
+static FrameStats tp_stats;   // colour's, when tiny_tp_plan() has measured it
+static bool tp_measured;
+
+// The first pass over a frame whose search is priced.
+static TINY_WASM_SIZE void measure_lossy(FrameStats &stats) {
+  const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
+  StatsWanted want = {};
+  want.content = true;
+  want.colours = E.aux || E.settings->photo || E.settings->ief == 2;
+  if (!E.aux) {
+    want.neutral = (int64_t)(E.settings->gcd * frame_w * frame_h);
+    want.flat = (int64_t)(E.settings->afl * steps);
+    want.hard = (int64_t)(E.settings->abg * steps);
+  }
+  tp_ctl.gather(sb_columns() * sb_rows(), E.aux);
+  measure_frame(stats, want, [] { tp_ctl.add(superblock_index(), superblock_features()); });
+}
+// `done`: work of the frame coded before this one, inside the budget; `debit`: work taken off it beforehand.
+static TINY_WASM_SIZE void start_controller(double speed, int64_t done, int64_t debit) {
+  namespace tp = tuning::three_price;
+  const int64_t budget = tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536;
+  tp_ctl.shift = tp::ceiling_shift(speed);
+  tp_ctl.start(tp_model, tp::calibration.option_count, budget - debit, done);
+  tp_ctl.speed_budget = budget;
+}
+// Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work and more.
+static int64_t optional_trial_price() {
+  const int64_t least = tuning::three_price::price_q32(tp_ctl.e_max) >> 5;
+  return tp_ctl.price > least ? tp_ctl.price : least;
+}
+#endif
+
 static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, tiny_frame *out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
@@ -1596,20 +1641,19 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   want.visibility = frame_input.translucent && !alpha;
 #endif
   for (int p = 0; p < 3; ++p) { memset(E.src[p], 128, sizeof E.src[p]); memset(E.rec[p], 128, sizeof E.rec[p]); }
-#ifdef TINY_THREE_PRICE
-  want.content = speed && !E.lossless && !alpha;
-  if (want.content) tp_ctl.gather(sb_columns() * sb_rows());
-#endif
   const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
   want.neutral = (int64_t)(E.settings->gcd * frame_w * frame_h);
   want.flat = (int64_t)(E.settings->afl * steps);
   want.hard = (int64_t)(E.settings->abg * steps);
-  measure_frame(stats, want, [&] {
 #ifdef TINY_THREE_PRICE
-    if (!want.content) return;
-    tp_ctl.add(superblock_index(), superblock_features());
+  if (!alpha && tp_measured) {
+    tp_measured = false;
+    stats = tp_stats;
+    keep_source = sb_columns() * sb_rows() <= 16;
+  } else if (speed && !E.lossless) measure_lossy(stats);
+  else
 #endif
-  });
+  measure_frame(stats, want, [] {});
   const int64_t frame_pixels = int64_t(frame_w) * frame_h;
   // Work budgets and counts fitted on 256x256 tiles scale with the pixels.
   const double frame_area = double(frame_pixels) / 65536;
@@ -1640,7 +1684,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
   int nu = 0;
 #ifdef TINY_THREE_PRICE
-  int tp_tile_colours = 0;
+  int tp_tile_colours = alpha && !E.lossless ? int(stats.colours) : 0;
 #endif
   if (!alpha && (E.settings->photo || E.settings->ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     nu = int(stats.colours);
@@ -1676,6 +1720,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
   tuning::SearchSettings choices;
+#ifndef TINY_THREE_PRICE
   // Measure unstructured, non-endpoint alpha texture. For white noise the
   // mean absolute second difference is close to twice the first; ramps
   // have almost zero second difference. Exclude endpoint triples so that
@@ -1695,11 +1740,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     alpha_search_speed = *speed + noise * taper * (1-*speed);
     speed = &alpha_search_speed;
   }
+#endif
 #ifdef TINY_THREE_PRICE
-  // Lossy colour search is placed by the three-price path; the block-local best policy is one of its options.
-  const bool three_price = speed && !E.lossless && !E.aux;
+  // Lossy search is placed by the three-price path; the block-local best policy is one of its options.
+  const bool three_price = speed && !E.lossless;
   if (speed) {
-    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, three_price ? 1 : *speed));
+    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, three_price ? 1 : alpha ? 0 : *speed));
 #else
   // The credit changes the budget. The feedback ramp uses the public speed.
   const double feedback_speed = speed ? *speed : 1;
@@ -1872,11 +1918,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #ifdef TINY_THREE_PRICE
   namespace tp = tuning::three_price;
   const tiny_settings &local_base = *E.settings;
-  static tp::Model tp_model;
   static tiny_settings tp_option[tp::max_options];
   tiny_settings tp_forced;
   const float tp_probe_share = E.split_probe_share, tp_angle_share = E.chroma_angle_share;
-  int64_t tp_frame_budget = 0;
   tp_blocks.active = false;
   tp_blocks.real_sum = tp_blocks.model_sum = 0;
   // Priors (measured on map tiles and photos): share of the offered bytes saved, work units per trial.
@@ -1884,6 +1928,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
   reset_leaf_trials();
+  if (alpha && E.lossless) {
+    memset(tp_sb_kind, 0, sizeof tp_sb_kind);
+    tp_wide_palette.reset(1.0f, 1000);
+    for (auto &trial : tp_further_sizes) trial.reset(0.2f, 100);
+    // Beside lossless colour, which has no price, the one colour typically pays at this speed.
+    tp_blocks.trial_price = tp_measured ? optional_trial_price() : speed ? tp::price_q32(-144 - int(88 * (1 - *speed))) : 0;
+  }
   if (three_price) {
     tp_last_class = E.mono;
     tp::Features::grey = E.mono;
@@ -1926,8 +1977,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     tp_blocks.probe_share = tp_probe_share;
     tp_blocks.angle_share = tp_angle_share;
     E.budget_floor = &tp_option[0];
-    // The tile budget less the alpha frame's measured work. Required coding still runs below it.
-    tp_frame_budget = tp::budget(*speed) * frame_pixels / 65536 - int64_t(alpha_work);
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
@@ -2063,6 +2112,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
 #endif
 #ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   tiny_settings alpha_budget_floor;
   const bool alpha_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
   E.alpha_cutback = speed && alpha_budget && E.aux && E.lossless
@@ -2076,7 +2126,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   }
   const double alpha_work_start = E.alpha_budget_floor ? measured_work(tuning::tile_work_mix) : 0;
   const double alpha_work_budget = tuning::alpha_search_budget(E.alpha_cutback, frame_work != NULL) * frame_area;
-#ifndef TINY_THREE_PRICE
   const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
   const double base_block_work = color_budget.reference_work * frame_area / superblocks;
   const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);
@@ -2097,9 +2146,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
   tp_split_loop.reset();
   if (three_price) {
-    tp_ctl.shift = tp::ceiling_shift(*speed);
-    tp_ctl.start(tp_model, tp::calibration.option_count, tp_frame_budget);
-    tp_ctl.speed_budget = tp::budget(*speed) * frame_pixels / 65536;
+    // The image's budget covers both frames. Required coding still runs below it.
+    start_controller(*speed, alpha ? int64_t(alpha_work) : 0, alpha ? 0 : int64_t(alpha_work));
   }
 #endif
 #ifdef TINY_WIDE_LOSSLESS
@@ -2149,8 +2197,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       continue;
     }
 #endif
+#ifndef TINY_THREE_PRICE
     if (E.alpha_budget_floor)
       E.alpha_work_deadline = alpha_work_start + alpha_work_budget * (done + part) / superblocks;
+#endif
 #if !defined(TINY_STATS) && !defined(TINY_THREE_PRICE)
     if ((low_quality_probe || mid_quality_probe) && index == 2) {
       const double planned = base_block_work * (done + target_extra * allotted_extra_shares);
@@ -2194,9 +2244,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
         tp_ctl.modelled(index, *tp_features, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
-        // Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work and more.
-        const int64_t least_price = tp::price_q32(tp_ctl.e_max) >> 5;
-        tp_blocks.trial_price = tp_ctl.price > least_price ? tp_ctl.price : least_price;
+        tp_blocks.trial_price = optional_trial_price();
         tp_blocks.rho = tp_ctl.saving_rho();
         for (unsigned o = 0; o < tp::max_options; ++o) tp_blocks.rho_o[o] = tp_ctl.saving_rho(o);
         E.settings = &tp_option[0];
@@ -2459,9 +2507,41 @@ static void set_input(const FrameInput &input) {
 #endif
 }
 
+#ifdef TINY_THREE_PRICE
+// Before the frames of an image are coded. A lossy alpha frame shares its budget and price with colour, which is coded
+// first: its cells join the plan. A lossless one is coded first and buys its trials at the price colour starts with, so
+// colour is measured here and not again in its own frame.
+TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, int quality, int alpha_quality, const double *speed) {
+  namespace tp = tuning::three_price;
+  tp_last_work = 0;
+  tp_measured = false;
+  memset(tp_ctl.remaining, 0, sizeof tp_ctl.remaining);
+  const bool alpha = alpha_quality < 100;
+  if (opaque || !speed || (!alpha && quality >= 100)) return;
+  if (alpha) quality = alpha_quality;
+  set_input({source, alpha ? SamplesAlpha : SamplesYcc, !alpha && fill_hidden, true});
+  E.settings = &base_settings;
+  E.aux = alpha; E.lossless = 0;
+  for (auto &plane : E.src) memset(plane, 128, sizeof plane);
+  measure_lossy(tp_stats);
+  tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
+  tp::Features::context_per_unit = tp::colour_context(int(tp_stats.colours));
+  tp::interpolate(tp_model, quality, tp_blocks.proposal_work, tp_blocks.proposal_saving);
+  if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
+  tp_measured = true;
+  start_controller(*speed, 0, 0);
+  tp_ctl.plan(0, 0);
+}
+#endif
+
 long tiny_encode_alpha(const tiny_source *source, int quality, tiny_frame *out, const double *speed, double *frame_work) {
   set_input({source, SamplesAlpha, false, true});
-  const long n = encode_frame(1, 0, quality, out, speed, 0, 0, frame_work, false);
+#ifdef TINY_THREE_PRICE
+  const double colour_work = quality < 100 ? tp_last_work : 0;   // lossy alpha comes last
+#else
+  constexpr double colour_work = 0;
+#endif
+  const long n = encode_frame(1, 0, quality, out, speed, 0, colour_work, frame_work, false);
   return n > 0 && quality < 100 && !alpha_exact ? -1 : n;
 }
 

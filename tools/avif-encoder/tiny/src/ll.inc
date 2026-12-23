@@ -589,6 +589,15 @@ static float ll_block4(int x, int y, int midpoint, blk_t *b,
   return bestJ;
 }
 
+// Whether every coded sample next to a block has this value.
+template<typename Sample>
+static TINY_WASM_SIZE bool continues_flat(int x, int y, int n, const Sample (*recon)[FW], int value) {
+  const bool left = has_left(x), above = has_above(y);
+  for (int i = 0; i < n; ++i)
+    if ((left && recon[y + i][x - 1] != value) || (above && recon[y - 1][x + i] != value)) return false;
+  return left || above;
+}
+
 // Lossless leaves use intra prediction at 4x4 and palettes at larger sizes.
 // A palette can predict all samples exactly or use 4x4 residuals for the differences.
 template<typename Sample>
@@ -606,6 +615,9 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
     // Candidates: the exact palette (<= 8 distinct values, no residual) and k-means palettes of k = 2..min(8, nu - 1) on
     // blocks up to 16x16 (g_llm; larger ones gain 0.2%), stopping after g_llk sizes that do not improve the best.
     int nu = pal_prep(0, x, y, n), km = E.settings->llr && lvl <= E.settings->llm;
+#ifdef TINY_THREE_PRICE
+    if (E.aux && lvl == 2 && km && !tp_wide_palette.pays(1, x, y, lvl, true)) km = 0;
+#endif
     if (km && E.settings->lld) {      // smooth ramps (no step between neighbours, e.g. hillshade): intra prediction wins, skip k-means
       int mx = 0;
       for (int r = 0; r < n && mx < E.settings->lld; r++) for (int c = 0; c < n; c++) {
@@ -614,12 +626,30 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
       }
       km = mx >= E.settings->lld;
     }
+    if (nu == 1 && E.aux && continues_flat(x, y, n, recon[0], source[0][y][x])) {
+      // One value that the neighbours continue: DC prediction is exact, without a palette map to code.
+      if (source != recon)
+        for (int r = 0; r < n; r++) memcpy(&recon[0][y + r][x], &source[0][y + r][x], n * sizeof(Sample));
+      b->skip = 1;   // ymode 0: DC_PRED
+      set_mi(x, y, n, 1, DC_PRED, n);
+      return E.lambda * mode_bits(x, y, n, b) * (1.0f / 256);
+    }
     if (nu < 1 || (nu > 8 && !km)) return 1e30f;
     static uint8_t best_map[64 * 64]; static int16_t lv[64 * 64], best_lv[64 * 64];
     float bestJ = 1e30f; blk_t best = {0}; int u = n >> 2;
+#ifdef TINY_THREE_PRICE
+    uint64_t further_start = tp_work;
+#endif
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
     for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
       pal_sample_t cols[24] = {0};
+#ifdef TINY_THREE_PRICE
+      // Once a size has not improved on the one before, every further one is an offer of its own.
+      const bool further = E.aux && worse;
+      if (further && !tp_further_sizes[lvl - 1].pays(1, x, y, lvl, true)) break;
+      further_start = tp_work;
+      const float before = bestJ;
+#endif
       const int m = pal_build(0, k, cols);
       if (!m) continue;
       pal_map_fill(0, x, y, n, cols, m);
@@ -641,7 +671,16 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
         }
       }
       float J = mb + bits >= lim ? 1e30f : E.lambda * (bits + mb) * (1.0f / 256);
+#ifdef TINY_THREE_PRICE
+      if (further) tp_further_sizes[lvl - 1].learn(1, (before - J) / (8 * E.lambda), further_start);
+      if (E.aux) {
+        if (J >= bestJ) { worse += k >= 2; continue; }
+      } else
+#endif
       if (J >= bestJ) { if (k >= 2 && patience && ++worse >= patience) break; continue; }
+#ifdef TINY_THREE_PRICE
+      if (!E.aux)
+#endif
       worse = 0;
       {
         bestJ = J; best = t;

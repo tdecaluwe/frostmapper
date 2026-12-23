@@ -615,7 +615,11 @@ inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work
 
 class Controller {
 public:
-  static constexpr int cell = 32, groups = 16, cell_count = 4 * groups;
+  static constexpr int cell = 32, groups = 16, frame_cells = 4 * groups;
+  // Colour's cells, then those of a lossy alpha frame, which is coded after it on the same budget and at the same price.
+  static constexpr int cell_count = 2 * frame_cells;
+  int base;                           // first cell of the frame being planned or coded
+  int64_t done;                       // work of the frame before it
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
   int shift = 0;                      // sixteenths of an octave the speed moves the price ceiling (ceiling_shift)
@@ -639,15 +643,16 @@ public:
   unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
 
   // First pass: reset, then add every superblock.
-  void gather(unsigned superblock_count) {
+  void gather(unsigned superblock_count, bool alpha) {
     superblocks = superblock_count;
-    __builtin_memset(sum, 0, sizeof sum);
+    base = alpha ? frame_cells : 0;
+    __builtin_memset(sum[base], 0, sizeof sum / 2);
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void add(unsigned sb, const Features &features) {
     for (int j = 0; j < 4; ++j) {
       int32_t f[feature_count];
       features.block(j % 2 * cell, j / 2 * cell, cell, f);
-      for (unsigned k = 0; k < feature_count; ++k) sum[4 * group(sb) + j][k] += f[k];
+      for (unsigned k = 0; k < feature_count; ++k) sum[base + 4 * group(sb) + j][k] += f[k];
     }
   }
 
@@ -655,7 +660,7 @@ public:
   TINY_WASM_NOINLINE TINY_WASM_SIZE void totals(int32_t out[feature_count]) const {
     for (unsigned k = 0; k < feature_count; ++k) {
       int64_t v = 0, pixels = 0;
-      for (const auto &s : sum) { v += s[k]; pixels += s[area]; }
+      for (int c = base; c < base + frame_cells; ++c) { v += sum[c][k]; pixels += sum[c][area]; }
       out[k] = int32_t(v * 65536 / pixels);
     }
     Features::add_frame_features(out);
@@ -679,17 +684,28 @@ public:
     return c;
   }
 
-  TINY_WASM_NOINLINE TINY_WASM_SIZE void start(const Model &m, unsigned option_count, int64_t frame_budget) {
+  // The gathered frame's cells at its own quality.
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void model_cells(const Model &m, unsigned option_count) {
     model = &m;
-    count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
-    ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
-    for (unsigned o = 0; o < max_options; ++o) { opt_bytes[o] = opt_model[o] = opt_delta[o] = 0; sigma_o[o] = 65536; }
-    spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
-    for (int c = 0; c < cell_count; ++c) {   // group c / 4, quadrant c % 4
+    count = option_count;
+    for (int c = base; c < base + frame_cells; ++c) {   // group c / 4, quadrant c % 4
       remaining[c] = sum[c][area];
       const CellModel v = cell_model(sum[c], remaining[c]);
       w0[c] = v.w0; r0[c] = v.r0;
       for (unsigned o = 0; o < count; ++o) { dr[c][o] = v.dr[o]; dw[c][o] = v.dw[o]; }
+    }
+  }
+
+  // `work_done`: what the frame before this one took of the budget. Its price ceiling holds for this one too.
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void start(const Model &m, unsigned option_count, int64_t frame_budget, int64_t work_done) {
+    const int64_t last_ceiling = work_done ? price_q32(e_max) : 0;
+    model_cells(m, option_count);
+    done = work_done;
+    budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
+    ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
+    for (unsigned o = 0; o < max_options; ++o) { opt_bytes[o] = opt_model[o] = opt_delta[o] = 0; sigma_o[o] = 65536; }
+    spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
+    for (int c = 0; c < cell_count; ++c) if (remaining[c]) {
       prior_work += (w0[c] >> 32) * remaining[c] / (cell * cell);
       prior_bytes += (r0[c] >> 32) * remaining[c] / (cell * cell);
     }
@@ -700,7 +716,7 @@ public:
     // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
     // neighbouring blocks, which a per-block prediction cannot see.
     const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
-    const int64_t ceiling = scale_exp2(ratio, shift - 16 * ceiling_octaves);
+    const int64_t ceiling = work_done ? last_ceiling : scale_exp2(ratio, shift - 16 * ceiling_octaves);
     ceiling0 = ceiling;
     set_ceiling(ceiling);
     prior_work /= superblocks; prior_bytes /= superblocks;   // one superblock
@@ -768,16 +784,17 @@ public:
   // Re-solve the price for the superblocks from `sb` on, given the work already used: bisection over the
   // 1/16-octave grid.
   TINY_WASM_NOINLINE TINY_WASM_SIZE void plan(unsigned sb, int64_t used) {
-    const unsigned first = 4 * group(sb);
+    const unsigned first = base + 4 * group(sb);
+    used += done;
     // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
     // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
     // buy cheaper work; the root of the sum of squares stays above both and rises with the budget throughout.
     const int64_t at_ceiling = work_at(first, price_q32(e_max));
     if (sb == 0) {
-      const int tilted = tilted_ceiling(at_ceiling, 0);
-      floor_work = tilted == e_max ? at_ceiling : work_at(0, price_q32(tilted));
+      const int tilted = tilted_ceiling(at_ceiling, done);
+      floor_work = tilted == e_max ? at_ceiling : work_at(first, price_q32(tilted));
     }
-    const int64_t floor = floor_work * beta >> 16;
+    const int64_t floor = done + (floor_work * beta >> 16);
     const int64_t left = hypotenuse(budget > 0 ? budget : 0, floor) - used;
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
@@ -842,7 +859,7 @@ public:
       const unsigned o = option(c.dr, c.dw, price);
       work += ((c.w0 + c.dw[o]) >> 32) * pixels / (cell * cell);
       rate += ((c.r0 + c.dr[o]) >> 32) * pixels / (cell * cell);
-      remaining[4 * group(sb) + j] -= pixels;
+      remaining[base + 4 * group(sb) + j] -= pixels;
     }
   }
 

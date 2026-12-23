@@ -482,6 +482,12 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
   const int chroma_re = 0;
 #endif
   int nu = 0, ok = 1;
+  if (!uv && n >= 8 && uniform(&source[0][y][x], n, n)) {
+    pu[0][0] = source[0][y][x]; pu[0][1] = 0;
+    pcnt[0] = n * n;
+    memset(pidx, 0, n * n);
+    return 1;
+  }
   for (int r = 0; r < n && ok; r++) for (int c = 0; c < n; c++) {
     const int a = source[uv ? 1 : 0][y + r][x + c];
     const int b = uv ? source[2][y + r][x + c] : 0;

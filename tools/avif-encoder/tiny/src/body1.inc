@@ -29,6 +29,18 @@ static inline int frame_x(int x) { return x - SBX + sb_left; }
 static inline int frame_y(int y) { return y - SBY + sb_top; }
 static inline int sb_x(int x) { return x - SBX; }
 static inline int sb_y(int y) { return y - SBY; }
+// Whether a w x h block has one value, w a multiple of 8.
+template<typename Sample>
+static TINY_WASM_NOINLINE TINY_WASM_SIZE bool uniform(const Sample *first, int w, int h) {
+  const uint64_t value = *first * (~uint64_t(0) / Sample(~0));
+  for (int r = 0; r < h; ++r, first += FW) for (int c = 0; c < w; c += 8 / sizeof(Sample)) {
+    uint64_t samples;
+    memcpy(&samples, first + c, sizeof samples);
+    if (samples != value) return false;
+  }
+  return true;
+}
+
 static inline bool has_left(int x) { return x > left_edge; }
 static inline bool has_above(int y) { return y > top_edge; }
 static inline void place_superblock(int x, int y) {
@@ -160,6 +172,7 @@ static constexpr int block_rate_feedback = 2;
 static constexpr auto work_feedback_mode = tuning::WorkFeedbackMode::TileBudget;
 #endif
 
+static int alpha_endpoint_penalty = 65536;
 #ifdef TINY_THREE_PRICE
 // Calibration hooks: force one joint configuration for every superblock (-1: controller), and
 // report the last tile's measured work in budget units.
@@ -234,8 +247,9 @@ struct PricedTrial {
     const float yield = prior + near * (saved * count / (offered * work) - prior);
     return bytes > 0 && bytes * yield * 4294967296.0f > float(at);
   }
-  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float bytes, float gain, uint64_t start) {
-    offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1;
+  void learn(float bytes, float gain, uint64_t start) { learn(bytes, gain, int64_t((tp_work - start) >> 12)); }
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float bytes, float gain, int64_t units) {
+    offered += bytes; saved += gain > 0 ? gain : 0; work += float(units); count += 1;
     for (int i = 1; i < tuning::three_price::feature_count; ++i) seen[i] += tp_sb_kind[i];
     seen_count += 1; approach();
   }
@@ -243,6 +257,9 @@ struct PricedTrial {
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
 static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
+// Lossless alpha: approximate palettes of 16x16 blocks, and the palette sizes after the first that brought nothing. What
+// they save is not in proportion to the block's cost, so an offer counts as one byte and the yield is bytes per trial.
+static PricedTrial tp_wide_palette, tp_further_sizes[4];
 // The trials inside a leaf beyond its first luma mode and first chroma predictor. How much of a block's cost one
 // saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
 // so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,
@@ -270,6 +287,8 @@ struct LeafOffer {
   int id[4];
 #endif
   TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial ? 1.0f : 0.5f), start(tp_work) {
+    // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
+    if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
 #ifdef TP_TRIAL_LOG
     id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.quality;
@@ -282,7 +301,7 @@ struct LeafOffer {
     return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
-    if (!trial) return;
+    if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
     trial->learn(bytes, saved / (8 * E.lambda), start);
 #ifdef TP_TRIAL_LOG
     fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12));
@@ -290,7 +309,7 @@ struct LeafOffer {
   }
 };
 static tuning::three_price::SplitLoop tp_split_loop;
-static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
+static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static void tp_ctl_tally(int idx, int64_t bits) {
   if (!tp_blocks.marginal[idx]) return;
   tp_ctl.tally(tp_blocks.chosen[idx], bits, tp_blocks.r_ref[idx], tp_blocks.r_delta[idx]);
@@ -311,7 +330,6 @@ extern "C" const int64_t *tiny_tp_sb_stats(void) { return &tp_sb_stats[0][0]; }
 static int alpha_bias16 = 2;
 static int alpha_even_work = 1;
 static int alpha_exchange_probe = 0;
-static int alpha_endpoint_penalty = 65536;
 void tiny_param(const char *name, double v) {
   if (!strcmp(name, "alpha_even_work")) { alpha_even_work = v < 0 ? 0 : v > 5 ? 5 : (int)v; return; }
   if (!strcmp(name, "alpha_exchange_probe")) { alpha_exchange_probe = v < 0 ? 0 : v > 15 ? 15 : (int)v; return; }

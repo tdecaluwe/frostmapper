@@ -1953,3 +1953,36 @@ Work at the same setting: x0.96 to x1.01 at speedTune 1, x1.02 to x1.08 below. L
 speedTune 0.85 below q40 and +1.5 above on the unused tiles, smaller at speedTune 0.4 from q40; otm +1.8 at
 speedTune 1 (one tile, 3 %). 4,950 files of 15 odd sizes from 1x1 to 768x511 decode with the right size, q100 exact.
 Three-price gzip 117,428 -> 123,626 bytes; the ordinary build is unchanged.
+
+## Transparency is searched by the three-price model
+
+Until here the alpha frame ran the old speed settings. A lossy one now shares colour's budget and price; a lossless one
+runs the full mode ladder at every speed and buys its 16x16 approximate palettes and further palette sizes by price.
+Samples of 0 and 255 stay exact: a block is coded plainly first, and pushed outward only where one would be wrong.
+
+Size in % at equal PSNR (composited on black and on white) and equal work against 8f64813, bytes weighted within a layer,
+up to 10 unused transparent tiles per layer and 6 Kodak crops per mask, colour quality 15 to 95, speedTune 1 / 0.7 / 0.4:
+
+| | exact alpha | alpha quality 60 |
+|---|---|---|
+| bas | -0.05 / -0.19 / -0.12 | +3.37 / +2.64 / +3.22 |
+| ign-slopes | -1.32 / -0.92 / -0.37 | +0.93 / -1.36 / -3.40 |
+| kartverket | -0.17 / -0.37 / -0.31 | +0.22 / -0.27 / -0.67 |
+| kv-grey | -1.93 / -0.31 / -0.34 | -0.54 / -1.19 / -2.15 |
+| nve-steep | -0.14 / +0.11 / -0.15 | +0.33 / +0.81 / +0.33 |
+| photo, hard edge | -0.93 / -1.41 / -1.25 | -2.92 / -1.31 / +0.15 |
+| photo, soft edge | -0.81 / -0.28 / -0.19 | +2.58 / -1.73 / -2.05 |
+| photo, matte | -0.61 / +0.04 / +0.28 | +2.23 / +1.39 / +4.02 |
+
+With lossy alpha the same setting does more work than before (x1.1 to x1.5); bas and mattes do not get it back in bytes.
+14,720 encodes decode with every protected sample exact, and 2,811 of 1x1 to 4096x65 pass size_check. Opaque images: 308 three-price files identical, and the
+ordinary build's opaque reference files too; its transparent output changes.
+Three-price gzip 123,626 -> 124,590 bytes, ordinary 103,388 -> 103,874.
+
+## Tried for the fastest setting, not kept
+
+ign-slopes is the dearest layer at speedTune 1 (246 M instructions at q40-80 against 176 M for 1b314b1). Its prices are
+right: 1 % less work costs 0.13 to 0.18 % in size there, more than the price asks, though less than on the other maps.
+Halving the work speedTune 1 took over from the priced trials (`TP_FAST_SHIFT=7`) and a steeper ceiling above 16 x the
+budget both bring it to about 218 M. But at q80-95 they make kartverket, ign, ngi and otm 4 to 10 % larger, and with
+lossy alpha the steeper ceiling makes ign-slopes itself up to 22 % larger.

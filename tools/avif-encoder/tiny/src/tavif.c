@@ -40,6 +40,7 @@ typedef struct { tiny_frame data; int profile, level, tier, depth; } av1_payload
 
 #ifdef TINY_THREE_PRICE
 void tiny_tp_hidden_tail(unsigned n);
+void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, int quality, int alpha_quality, const double *speed);
 #endif
 
 static void read_buffer(void *context, int x, int y, int w, int h, uint8_t *rgba, int stride);
@@ -312,6 +313,9 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
   if (lossless_color == TINY_LOSSLESS_GBR10) mode = TINY_OUTPUT_LOSSLESS_GBR10;
 #endif
   if (!tiny_output_begin(tiny_output_limit(w, h, mode, opaque))) return TAVIF_OVER_LIMIT;
+#ifdef TINY_THREE_PRICE
+  tiny_tp_plan(source, opaque, fill_hidden, color_quality, aq, speed);
+#endif
   if (!opaque && color_quality < 100 && aq == 100 && tiny_share_alpha_budget(*speed)) {
     // Price the auxiliary frame's actual work before allocating color search.
     const long size = tiny_encode_alpha(source, aq, &alpha.data, speed, &alpha_work);

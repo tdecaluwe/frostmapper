@@ -609,8 +609,17 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int line_transform(int n, const float *
 static int line_class;       // the class of the line trial just bought, -1 without one
 static float luma_offer;   // the block's luma cost so far, for the trials of its winning mode
 #endif
+#ifdef TINY_THREE_PRICE
+// Alpha samples of 0 and 255 have to come out exact, by clipping. Coded as they are they mostly do.
+// `alpha_bias` pushes their residuals outward, for the blocks where they do not.
+static int alpha_bias;
+#define code_plane code_plane_once
+#endif
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
+#ifndef TINY_THREE_PRICE
+  const int alpha_bias = alpha_bias16;
+#endif
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
   WK(cp, 1); WK(cp_px, n * n);
@@ -668,7 +677,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   const int constrained = alpha_constrained(p);
   const int optimized_alpha = constrained && alpha_even_work >= 2;
   const int has_endpoints = constrained && (!optimized_alpha || alpha_has_endpoints(x,y,n));
-  const int endpoint_bias = has_endpoints ? (E.acq * alpha_bias16 + 15) / 16 : 0;
+  const int endpoint_bias = has_endpoints ? (E.acq * alpha_bias + 15) / 16 : 0;
   int mixed = 0;
   if (endpoint_bias) {
     const int first = E.src[p][y][x];
@@ -882,6 +891,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (optimized_alpha) memcpy(cur,best_alpha4,16);
     else recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
     if (has_endpoints && alpha_endpoint_errors(x,y,n,cur,n)) {
+#ifdef TINY_THREE_PRICE
+      if (!alpha_bias) return float(alpha_endpoint_penalty);
+#endif
       *eob_out = alpha_idtx4_repair(x,y,pred,lev);
       best_type = TX_IDTX;
       recon_to(p,cur,lg,pred,lev,*eob_out,best_type);
@@ -901,7 +913,18 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   if (*eob_out) dequant_recon(lev, *eob_out, lg, best_type, E.dcq, plane_acq, &E.rec[p][y][x], FW);
   return bestJ;
 }
-
+#ifdef TINY_THREE_PRICE
+#undef code_plane
+static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
+                        int ymode, int allow_idtx, int skip_ctx) {
+  const float cost = code_plane_once(p, x, y, n, pred, lev, eob_out, txtype, ymode, allow_idtx, skip_ctx);
+  if (!alpha_constrained(p) || cost < alpha_endpoint_penalty || cost > 1e29f) return cost;
+  alpha_bias = alpha_bias16;
+  const float biased = code_plane_once(p, x, y, n, pred, lev, eob_out, txtype, ymode, allow_idtx, skip_ctx);
+  alpha_bias = 0;
+  return biased;
+}
+#endif
 
 // 64x64 luma block: DCT64, only the 32x32 low-frequency corner is coded. Returns J (real reconstruction SSE + rate); rec in E.rec.
 
@@ -2392,8 +2415,8 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8];   // the screen winner, reused below
     static uint8_t sw_map[32 * 32];
 #ifdef TINY_THREE_PRICE
-    // Alpha frames keep the search below; so do colour blocks whose palettes it rules out.
-    if (!E.aux && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
+    // Blocks with more colours than the cap keep the loop below, where nothing is left to try.
+    if (pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
       sw_m = best_palette(0, x, y, n, bestY, sw_cols);
       only = 0; nks = sw_m > 0;
     } else
@@ -2426,10 +2449,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         m = sw_m;
         memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
         pal_est = sw_est;
-#ifdef TINY_THREE_PRICE
-        if (E.aux)   // the colour search leaves its map in place
-#endif
+#ifndef TINY_THREE_PRICE   // there the search leaves its map in place
         copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
+#endif
       }
       else {
         m = pal_build(0, ks[ki], cols);
