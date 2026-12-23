@@ -1312,16 +1312,7 @@ static TINY_WASM_SIZE void leave_superblock(void) {
 // Alternative codings of a lossless frame: the same decisions written again, with residuals moved outward at the sample
 // range's ends or with identity transforms. The decisions of the last superblocks are kept until the group is full, then
 // every trial writes the group with its own coder, contexts and line state, so memory does not depend on the frame.
-struct ReplayBlock {
-  int x, y;
-  int16_t qc[3][64 * 64];
-  uint8_t pm[2][64 * 64];
-  blk_t bl[BL_COUNT];
-  uint8_t split[BL_COUNT];
-  uint32_t baseline[SB4][SB4];
-};
-enum { REPLAY_GROUP = 16 };
-static ReplayBlock replay_group[REPLAY_GROUP];
+static ReplayBlock (&replay_group)[REPLAY_GROUP] = superblock_store.replay;
 static unsigned replay_count;
 struct LosslessTrial {
   bool active, identity;
@@ -1528,6 +1519,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   want.colours = !alpha && (E.settings->photo || E.settings->ief == 2);
   want.noise = alpha && !E.lossless;
   want.edges = !alpha;
+#ifdef TINY_THREE_PRICE
+  want.edges = check_palette_edges;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   want.endpoints = explicit_lossless_search && E.lossless;
 #endif
@@ -1541,6 +1535,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   want.content = speed && !E.lossless && !alpha;
   if (want.content) tp_ctl.gather(sb_columns() * sb_rows());
 #endif
+  const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
+  want.neutral = (int64_t)(E.settings->gcd * frame_w * frame_h);
+  want.flat = (int64_t)(E.settings->afl * steps);
+  want.hard = (int64_t)(E.settings->abg * steps);
   measure_frame(stats, want, [&] {
 #ifdef TINY_THREE_PRICE
     if (!want.content) return;
@@ -1550,7 +1548,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const int64_t frame_pixels = int64_t(frame_w) * frame_h;
   // Work budgets and counts fitted on 256x256 tiles scale with the pixels.
   const double frame_area = double(frame_pixels) / 65536;
-  const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
   const int64_t edge_samples = positions(1, 4, frame_w) * positions(1, 4, frame_h);
   // Broad luma steps favor the exact palette or a split into smaller
   // blocks. Keep approximate palettes for smooth tiles and alpha layers.
@@ -1586,8 +1583,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     // there, photo coding when the luma has many soft steps (1..3 levels) between neighbours. Fitted on forced photo / map
     // encodes of 1016 tiles (cartography decides): chroma deviation < g_gcd, soft-step share > g_gsoft.
     int gphoto = 0;
-    const float neutral_chroma = E.settings->gcd * frame_w * frame_h;
-    if (E.settings->gsoft > 0 && stats.chroma < (int64_t)neutral_chroma)
+    if (E.settings->gsoft > 0 && stats.chroma < want.neutral)
       gphoto = stats.soft > (int64_t)(E.settings->gsoft * steps);
     // Aerial photographs of forest, fields, snow or water can have fewer colours than the photo threshold, yet code far
     // better as photos (-11 % at equal PSNR at effort 0, -37 % at effort 2). Unlike maps of the same colour count they have
@@ -1596,8 +1592,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     // scanned maps few flat runs but many hard steps. Fitted on 1016 tiles: no map tile has both shares below 1.38x the thresholds (nearest: shaded glacier on IGN Plan,
     // 0.21 flat), aerial tiles are at <= 0.11 flat (one at 0.16), <= 0.04 hard steps.
     int aphoto = 0;
-    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && stats.chroma >= (int64_t)neutral_chroma) {
-      aphoto = stats.flat < (int64_t)(E.settings->afl * steps) && stats.hard < (int64_t)(E.settings->abg * steps);
+    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && stats.chroma >= want.neutral) {
+      aphoto = stats.flat < want.flat && stats.hard < want.hard;
 #ifdef TINY_DEV
       if (E.settings->slog == 2) fprintf(stderr, "AER %d %.4f %.4f %.3f %d\n", nu, (float)stats.flat / steps, (float)stats.hard / steps, (float)stats.chroma / frame_pixels, aphoto);
 #endif

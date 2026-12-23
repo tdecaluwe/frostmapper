@@ -2744,6 +2744,15 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
   }
 }
 
+static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pal_sample_t *cols) {
+  int error = 0;
+  for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+    const int q = E.pm[1][y + r][x + c];
+    const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
+    error += du * du + dv * dv;
+  }
+  return error;
+}
 // The best palette of a prepared block, 0 when none costs less than the limit. Palettes are ranked by squared error
 // and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
 // trial is needed for the best alone. The map is left in E.pm.
@@ -2781,11 +2790,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
     }
     if (uv) {
       WK(sad_px, 2 * n * n);
-      for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
-        const int q = E.pm[1][y + r][x + c];
-        const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
-        error += du * du + dv * dv;
-      }
+      error = chroma_palette_error(x, y, n, cols);
     }
     if ((float)error + bits < best) {
       best = (float)error + bits; best_m = m; exact = !error;
@@ -5657,22 +5662,22 @@ struct SuperblockReader {
   struct Search { int previous, from, next; };   // last visible row so far; the first one at or after `from` is `next`
   Search search, band_search;
   int rows[66];              // the frame row that supplies each row of the window; frame_h: no visible pixel at all
-  uint8_t carry[66][4];      // the pixel left of the window's superblock, after filling
+  uint32_t carry[66];        // the pixel left of the window's superblock, after filling
 
-  static TINY_WASM_SIZE bool first_visible(int y, uint8_t *pixel) {
-    uint8_t chunk[64][4];
+  static TINY_WASM_SIZE bool first_visible(int y, uint32_t *pixel) {
+    uint32_t chunk[64];
     for (int x = 0; x < frame_w; x += 64) {
       const int n = frame_w - x < 64 ? frame_w - x : 64;
-      frame_input.source->read(frame_input.source->context, x, y, n, 1, chunk[0], sizeof chunk);
-      for (int i = 0; i < n; ++i) if (chunk[i][3]) { memcpy(pixel, chunk[i], 4); return true; }
+      frame_input.source->read(frame_input.source->context, x, y, n, 1, (uint8_t *)chunk, sizeof chunk);
+      for (int i = 0; i < n; ++i) if (chunk[i] >> 24) { *pixel = chunk[i]; return true; }
     }
     return false;
   }
   TINY_WASM_SIZE int next_visible(int y) {
-    uint8_t pixel[4];
+    uint32_t pixel;
     if (y < search.from || y > search.next) {
       search.from = search.next = y;
-      while (search.next < frame_h && !first_visible(search.next, pixel)) ++search.next;
+      while (search.next < frame_h && !first_visible(search.next, &pixel)) ++search.next;
     }
     return search.next;
   }
@@ -5687,9 +5692,9 @@ struct SuperblockReader {
       if (next == y) search.previous = y;
       const int previous = search.previous;
       rows[r] = previous >= 0 && (next == frame_h || y - previous <= next - y) ? previous : next;
-      if (r && rows[r] == rows[r - 1]) memcpy(carry[r], carry[r - 1], 4);
-      else if (rows[r] == frame_h) memset(carry[r], 255, 4);
-      else first_visible(rows[r], carry[r]);
+      if (r && rows[r] == rows[r - 1]) carry[r] = carry[r - 1];
+      else if (rows[r] == frame_h) carry[r] = ~0u;
+      else first_visible(rows[r], &carry[r]);
     }
   }
   TINY_WASM_SIZE void load(void) {
@@ -5707,9 +5712,8 @@ struct SuperblockReader {
       if (sb_left == 0) start_band();
       for (int r = top; r < bottom; ++r) {
         uint8_t *row = window_rgba[1 + r] + 4;
-        uint8_t last[4];
-        memcpy(last, carry[1 + r], 4);
-        if (left) memcpy(row - 4, last, 4);
+        uint32_t last = carry[1 + r], *const pixel = (uint32_t *)row;
+        if (left) pixel[-1] = last;
         if (rows[1 + r] == frame_h) memset(row, 255, 4 * right);
         else {
           source->read(source->context, sb_left, rows[1 + r], right, 1, row, sizeof window_rgba[0]);
@@ -5717,8 +5721,8 @@ struct SuperblockReader {
           if (rows[1 + r] == sb_top + r && r >= 0 && r < height && !(r & 3)) add_opacity(row, width);
 #endif
           for (int c = 0; c < right; ++c) {
-            if (row[4 * c + 3]) memcpy(last, row + 4 * c, 4); else memcpy(row + 4 * c, last, 4);
-            if (c == 63) memcpy(carry[1 + r], last, 4);
+            if (pixel[c] >> 24) last = pixel[c]; else pixel[c] = last;
+            if (c == 63) carry[1 + r] = last;
           }
         }
       }
@@ -5729,9 +5733,9 @@ struct SuperblockReader {
 #endif
     // Repeat the frame's edges.
     for (int r = top; r < bottom; ++r) {
-      uint8_t *row = window_rgba[1 + r] + 4;
-      if (!left) memcpy(row - 4, row, 4);
-      for (int c = right; c < 65; ++c) memcpy(row + 4 * c, row + 4 * (right - 1), 4);
+      uint32_t *const pixel = (uint32_t *)window_rgba[1 + r] + 1;
+      if (!left) pixel[-1] = pixel[0];
+      for (int c = right; c < 65; ++c) pixel[c] = pixel[right - 1];
     }
     if (!top) memcpy(window_rgba[0], window_rgba[1], sizeof window_rgba[0]);
     for (int r = bottom; r < 65; ++r) memcpy(window_rgba[1 + r], window_rgba[bottom], sizeof window_rgba[0]);
@@ -5752,74 +5756,55 @@ static LosslessColorSample ycgco_re(const uint8_t *pixel) {
 }
 static inline int expand_10bit(int value) { return 4 * value + (value > 42) + (value > 127) + (value > 212); }   // round(value * 1023 / 255)
 
-static TINY_WASM_SIZE void convert_wide(const uint8_t *__restrict rgba, uint16_t *const wide[3], uint8_t *const sample[3], int count) {
+// Out of line, like the other loops over every pixel here: the callers are compiled for size.
+static TINY_WASM_NOINLINE void convert_ycgco(const uint8_t *__restrict rgba, uint16_t *const wide[3], uint8_t *const sample[3], int count) {
   uint16_t *const __restrict a = wide[0], *const __restrict b = wide[1], *const __restrict c = wide[2];
   uint8_t *const __restrict sa = sample[0], *const __restrict sb = sample[1], *const __restrict sc = sample[2];
+#pragma clang loop vectorize_width(8) interleave(disable)
+  for (int i = 0; i < count; ++i) {
+    const int16_t red = rgba[4 * i], green = rgba[4 * i + 1], blue = rgba[4 * i + 2];
+    const int16_t co = red - blue, t = blue + int16_t(co >> 1), cg = green - t, y = t + int16_t(cg >> 1);   // ycgco_re()
+    const uint16_t u = cg + 512, v = co + 512;
+    a[i] = y; b[i] = u; c[i] = v;
+    sa[i] = y; sb[i] = u >> 2; sc[i] = v >> 2;
+  }
+}
+static TINY_WASM_SIZE void convert_wide(const uint8_t *rgba, uint16_t *const wide[3], uint8_t *const sample[3], int count) {
   // The 8-bit samples keep the scale of the frame-level content heuristics.
-  if (frame_input.samples == SamplesWideAlpha) {
-    for (int i = 0; i < count; ++i) { sa[i] = rgba[4 * i + 3]; a[i] = expand_10bit(sa[i]); }
-  } else if (frame_input.samples == SamplesWideGbr) {
+  const int samples = frame_input.samples;
+  if (samples == SamplesWideYcgco) { convert_ycgco(rgba, wide, sample, count); return; }
+  for (int p = 0; p < (samples == SamplesWideAlpha ? 1 : 3); ++p) {
+    const int channel = samples == SamplesWideAlpha ? 3 : (p + 1) % 3;
     for (int i = 0; i < count; ++i) {
-      sa[i] = rgba[4 * i + 1];
-      a[i] = expand_10bit(rgba[4 * i + 1]); b[i] = expand_10bit(rgba[4 * i + 2]); c[i] = expand_10bit(rgba[4 * i]);
+      const int value = expand_10bit(rgba[4 * i + channel]);
+      wide[p][i] = value;
+      sample[p][i] = p ? value >> 2 : rgba[4 * i + channel];
     }
-    for (int i = 0; i < count; ++i) { sb[i] = b[i] >> 2; sc[i] = c[i] >> 2; }
-  } else {
-    for (int i = 0; i < count; ++i) {
-      const int16_t red = rgba[4 * i], green = rgba[4 * i + 1], blue = rgba[4 * i + 2];
-      const int16_t co = red - blue, t = blue + int16_t(co >> 1), cg = green - t;   // ycgco_re()
-      a[i] = t + int16_t(cg >> 1); b[i] = cg + 512; c[i] = co + 512;
-    }
-    for (int i = 0; i < count; ++i) { sa[i] = a[i]; sb[i] = b[i] >> 2; sc[i] = c[i] >> 2; }
   }
 }
 #endif
 
 // A row of 4 * groups RGBA pixels -> the coded planes. Colour is BT.601 full range, in 16.16 fixed point.
-static void convert_row(const uint8_t *rgba, uint8_t *const plane[3], int groups) {
+static TINY_WASM_NOINLINE void convert_bt601(const uint8_t *rgba, uint8_t *const plane[3], int groups) {
   uint8_t *const __restrict luma = plane[0], *const __restrict cb = plane[1], *const __restrict cr = plane[2];
-  switch (frame_input.samples) {
-    case SamplesGbr:
-      for (int i = 0; i < 4 * groups; ++i) { luma[i] = rgba[4 * i + 1]; cb[i] = rgba[4 * i + 2]; cr[i] = rgba[4 * i]; }
-      return;
-    case SamplesGrey:
-      for (int i = 0; i < 4 * groups; ++i) luma[i] = rgba[4 * i + 1];
-      memset(cb, 128, 4 * groups); memset(cr, 128, 4 * groups);
-      return;
-    case SamplesAlpha:
-      for (int i = 0; i < 4 * groups; ++i) luma[i] = rgba[4 * i + 3];
-      return;
-    default: break;
-  }
 #ifdef __wasm_simd128__
-  const v128_t byte_mask = wasm_i32x4_splat(255);
-  const v128_t rounding = wasm_i32x4_splat(32768);
-  const v128_t chroma_center = wasm_i32x4_splat(128);
-  // Each lane holds one RGBA pixel. Keep the scalar BT.601 coefficients,
-  // rounding and clipping in the same integer domains.
+  // Each lane holds one RGBA pixel. The scalar code below in the same integers: products of (red, blue) pairs in
+  // 16-bit factors, negated where a factor is 32768.
   for (int i = 0; i < 4 * groups; i += 4) {
     const v128_t pixels = wasm_v128_load(rgba + 4 * i);
-    const v128_t red = wasm_v128_and(pixels, byte_mask);
-    const v128_t green = wasm_v128_and(wasm_u32x4_shr(pixels, 8), byte_mask);
-    const v128_t blue = wasm_v128_and(wasm_u32x4_shr(pixels, 16), byte_mask);
-    const v128_t red_green_y = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(19595)),
-                                             wasm_i32x4_mul(green, wasm_i32x4_splat(38470)));
-    const v128_t red_green_u = wasm_i32x4_add(wasm_i32x4_mul(red, wasm_i32x4_splat(-11059)),
-                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-21709)));
-    const v128_t red_green_v = wasm_i32x4_add(wasm_i32x4_shl(red, 15),
-                                             wasm_i32x4_mul(green, wasm_i32x4_splat(-27439)));
-    const v128_t y = wasm_i32x4_shr(wasm_i32x4_add(red_green_y,
-        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(7471)), rounding)), 16);
-    const v128_t u = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_u,
-        wasm_i32x4_add(wasm_i32x4_shl(blue, 15), rounding)), 16));
-    const v128_t v = wasm_i32x4_add(chroma_center, wasm_i32x4_shr(wasm_i32x4_add(red_green_v,
-        wasm_i32x4_add(wasm_i32x4_mul(blue, wasm_i32x4_splat(-5329)), rounding)), 16));
-    const v128_t yu = wasm_i16x8_narrow_i32x4(y, u);
-    const v128_t vv = wasm_i16x8_narrow_i32x4(v, v);
-    const v128_t samples = wasm_u8x16_narrow_i16x8(yu, vv);
-    wasm_v128_store32_lane(plane[0] + i, samples, 0);
-    wasm_v128_store32_lane(plane[1] + i, samples, 1);
-    wasm_v128_store32_lane(plane[2] + i, samples, 2);
+    const v128_t red_blue = wasm_v128_and(pixels, wasm_i32x4_splat(0xff00ff));
+    const v128_t green = wasm_v128_and(wasm_u32x4_shr(pixels, 8), wasm_i32x4_splat(255));
+    const auto plane_sample = [&](int by_green, int by_red, int by_blue, int offset) {   // offset - (red, blue) + green
+      return wasm_i32x4_shr(wasm_i32x4_sub(wasm_i32x4_add(wasm_i32x4_mul(green, wasm_i32x4_splat(by_green)), wasm_i32x4_splat(offset)),
+                                           wasm_i32x4_dot_i16x8(red_blue, wasm_i32x4_splat((by_red & 65535) | by_blue * 65536))), 16);
+    };
+    const v128_t y = plane_sample(38470, -19595, -7471, 32768);
+    const v128_t u = plane_sample(-21709, 11059, -32768, (128 << 16) + 32768);
+    const v128_t v = plane_sample(-27439, -32768, 5329, (128 << 16) + 32768);
+    const v128_t samples = wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(y, u), wasm_i16x8_narrow_i32x4(v, v));
+    wasm_v128_store32_lane(luma + i, samples, 0);
+    wasm_v128_store32_lane(cb + i, samples, 1);
+    wasm_v128_store32_lane(cr + i, samples, 2);
   }
 #else
   for (int i = 0; i < 4 * groups; ++i) {
@@ -5831,8 +5816,62 @@ static void convert_row(const uint8_t *rgba, uint8_t *const plane[3], int groups
 #endif
 }
 
+struct KeptSource {
+  int index;
+#ifndef TINY_THREE_PRICE
+  unsigned opacity;
+#endif
+  uint8_t rgba[66][4 * 68], plane[3][66][68];
+};
+// What the frame needs again of its last 16 superblocks: the residuals a lossless one replays (body5.inc), or the loaded
+// source of a lossy one, whose second pass finds all of a frame of up to 16 superblocks here.
+struct ReplayBlock {
+  int x, y;
+  int16_t qc[3][64 * 64];
+  uint8_t pm[2][64 * 64];
+  blk_t bl[BL_COUNT];
+  uint8_t split[BL_COUNT];
+  uint32_t baseline[SB4][SB4];
+};
+enum { REPLAY_GROUP = 16 };
+static union {
+#ifdef TINY_WIDE_LOSSLESS
+  ReplayBlock replay[REPLAY_GROUP];
+#endif
+  KeptSource source[16];
+} superblock_store;
+static bool keep_source;
+static TINY_WASM_SIZE void copy_kept(KeptSource &kept, bool restore) {
+  const auto copy = [=](void *slot, void *live, size_t n) TINY_WASM_SIZE { restore ? memcpy(live, slot, n) : memcpy(slot, live, n); };
+#ifndef TINY_THREE_PRICE
+  copy(&kept.opacity, &window_opacity, sizeof window_opacity);
+#endif
+  copy(kept.rgba, window_rgba, sizeof window_rgba);
+  for (int p = 0; p < 3; ++p) for (int r = 0; r < 66; ++r) copy(kept.plane[p][r], &E.src[p][SBY - 1 + r][SBX - 1], 68);
+}
+
+static TINY_WASM_NOINLINE void copy_channel(const uint8_t *rgba, int channel, uint8_t *out, int groups) {
+#ifdef __wasm_simd128__
+  const v128_t bytes = wasm_i32x4_splat(0x0c080400 + channel * 0x01010101);
+  for (int i = 0; i < 4 * groups; i += 4) wasm_v128_store32_lane(out + i, wasm_i8x16_swizzle(wasm_v128_load(rgba + 4 * i), bytes), 0);
+#else
+  for (int i = 0; i < 4 * groups; ++i) out[i] = rgba[4 * i + channel];
+#endif
+}
+static TINY_WASM_SIZE void convert_row(const uint8_t *rgba, uint8_t *const plane[3], int groups) {
+  const int samples = frame_input.samples;
+  if (samples == SamplesAlpha) copy_channel(rgba, 3, plane[0], groups);
+  else if (samples == SamplesGbr || samples == SamplesGrey) {
+    copy_channel(rgba, 1, plane[0], groups);
+    for (int p = 1; p < 3; ++p)
+      if (samples == SamplesGrey) memset(plane[p], 128, 4 * groups); else copy_channel(rgba, 4 - 2 * p, plane[p], groups);
+  } else convert_bt601(rgba, plane, groups);
+}
+
 // Loads the superblock at (sb_left, sb_top) into E.src (and wide_source).
 static TINY_WASM_SIZE void load_source(SuperblockReader &reader) {
+  KeptSource &kept = superblock_store.source[superblock_index() % 16];
+  if (keep_source && kept.index == superblock_index()) { copy_kept(kept, true); return; }
   reader.load();
   for (int r = 0; r < 66; ++r) {
     uint8_t *const plane[3] = {&E.src[0][SBY - 1 + r][SBX - 1], &E.src[1][SBY - 1 + r][SBX - 1], &E.src[2][SBY - 1 + r][SBX - 1]};
@@ -5845,6 +5884,7 @@ static TINY_WASM_SIZE void load_source(SuperblockReader &reader) {
 #endif
     convert_row(window_rgba[r], plane, 17);
   }
+  if (keep_source) { kept.index = superblock_index(); copy_kept(kept, false); }
 #ifdef TINY_WIDE_LOSSLESS
   if (g_sample_depth == 10 && sb_top && sb_left + 64 < frame_w) {
     // The source also serves as the reconstruction: prediction reaches 64 pixels past the superblock in the row above.
@@ -5874,7 +5914,9 @@ struct FrameStats {
   unsigned score_low, score_high; int64_t score_sum;
   float visibility_mean;
 };
-struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, content, visibility; unsigned range_cap; };
+struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, content, visibility; unsigned range_cap;
+  int64_t neutral, flat, hard;                    // the photo decision needs `soft` below this chroma, else flat and hard steps up to these
+};
 
 // The number of distinct colours grows with the area, near the photo threshold by its 3/4 power (measured on crops of
 // 63 map and photo tiles). Counts are taken per 16 superblocks, the area the thresholds were fitted on, and averaged.
@@ -5889,10 +5931,11 @@ struct ColourCounter {
     sum += area == 1 ? distinct : distinct * quarter;   // area x (distinct / area^(3/4))
     weight += area;
   }
-  void add(int w, int h) {
+  TINY_WASM_NOINLINE void add(int w, int h) {
     if (superblocks == 16) { close(); clear(); }
-    for (int r = SBY; r < SBY + h; ++r) for (int c = SBX; c < SBX + w; ++c) {
-      const unsigned v = ((unsigned)E.src[0][r][c] * 0x9E3779B1u ^ (unsigned)E.src[1][r][c] * 0x85EBCA6Bu ^ (unsigned)E.src[2][r][c] * 0xC2B2AE35u) >> 15;
+    enum { PLANE = sizeof E.src[0] };
+    for (int r = 0; r < h; ++r) for (const uint8_t *p = &E.src[0][SBY + r][SBX], *end = p + w; p < end; ++p) {
+      const unsigned v = (p[0] * 0x9E3779B1u ^ p[PLANE] * 0x85EBCA6Bu ^ p[2 * PLANE] * 0xC2B2AE35u) >> 15;
       distinct += !seen[v]; seen[v] = 1;
     }
     ++superblocks; pixels += w * h;
@@ -5990,12 +6033,40 @@ static TINY_WASM_SIZE tuning::LocalContent superblock_content(void) {
 
 static SuperblockReader frame_reader;
 
+static TINY_WASM_NOINLINE int chroma_deviation(const uint8_t (*plane)[FW], int w, int h) {
+  int sum = 0;
+  for (int r = SBY; r < SBY + h; ++r) {
+    uint16_t row = 0;
+#pragma clang loop interleave(disable)
+    for (int c = SBX; c < SBX + w; ++c) row += uint8_t(plane[r][c] > 128 ? plane[r][c] - 128 : 128 - plane[r][c]);
+    sum += row;
+  }
+  return sum;
+}
+// Luma steps from each of the superblock's first w x h samples to the one `step` further.
+static TINY_WASM_NOINLINE void count_steps(FrameStats &s, int step, int w, int h) {
+  int soft = 0, flat = 0, hard = 0;
+  for (int r = 0; r < h; ++r) {
+    const uint8_t *a = &E.src[0][SBY + r][SBX], *b = a + step;
+    uint8_t row_soft = 0, row_flat = 0, row_hard = 0;   // at most 64 each
+#pragma clang loop interleave(disable)
+    for (int c = 0; c < w; ++c) {
+      const uint8_t d = a[c] > b[c] ? a[c] - b[c] : b[c] - a[c];
+      row_soft += uint8_t(d - 1) < 3; row_flat += d == 0; row_hard += d >= 48;
+    }
+    soft += row_soft; flat += row_flat; hard += row_hard;
+  }
+  s.soft += soft; s.flat += flat; s.hard += hard;
+}
+
 // The first pass. Calls each(stats) for every superblock while it is loaded.
 template<class Each>
 static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want, const Each &each) {
   s = {};
   s.grey = true;
   if (want.colours) colour_counter.reset();
+  keep_source = !E.lossless && sb_columns() * sb_rows() <= 16;
+  if (keep_source) for (auto &kept : superblock_store.source) kept.index = -1;
 #ifdef TINY_THREE_PRICE
   for (auto &slot : feature_cache) slot.key = -1;
 #endif
@@ -6006,13 +6077,8 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
     // Neighbours one step right and down exist inside the frame only.
     const int across = sb_left + w < frame_w ? w : w - 1, down = sb_top + h < frame_h ? h : h - 1;
     if (!E.aux) {
-      unsigned colour = 0;
-      int chroma = 0;
-      for (int r = SBY; r < SBY + h; ++r) {
-        const uint8_t *u = &src[1][r][SBX], *v = &src[2][r][SBX];
-        for (int c = 0; c < w; ++c) { colour |= (u[c] ^ 128) | (v[c] ^ 128); chroma += abs(u[c] - 128) + abs(v[c] - 128); }
-      }
-      s.grey &= !colour;
+      const int chroma = chroma_deviation(src[1], w, h) + chroma_deviation(src[2], w, h);
+      s.grey &= !chroma;
       s.chroma += chroma;
     }
     if (want.blocks) for (int y = sb_top ? 0 : 4; y < h; y += 4) for (int x = sb_left ? 0 : 4; x < w; x += 4) {
@@ -6027,18 +6093,10 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
     }
     if (want.colours) {
       colour_counter.add(w, h);
-      int soft = 0, flat = 0, hard = 0;
-      const auto count = [&](const uint8_t *a, const uint8_t *b, int n) {
-        unsigned char so[64], fl[64], ha[64];
-        for (int c = 0; c < n; ++c) {
-          const uint8_t d = a[c] > b[c] ? a[c] - b[c] : b[c] - a[c];
-          so[c] = uint8_t(d - 1) < 3; fl[c] = d == 0; ha[c] = d >= 48;
-        }
-        for (int c = 0; c < n; ++c) { soft += so[c]; flat += fl[c]; hard += ha[c]; }
-      };
-      for (int r = 0; r < h; ++r) count(&src[0][SBY + r][SBX], &src[0][SBY + r][SBX + 1], across);
-      for (int r = 0; r < down; ++r) count(&src[0][SBY + r][SBX], &src[0][SBY + r + 1][SBX], w);
-      s.soft += soft; s.flat += flat; s.hard += hard;
+      if (s.chroma < want.neutral || (s.flat < want.flat && s.hard < want.hard)) {
+        count_steps(s, 1, across, h);
+        count_steps(s, FW, w, down);
+      }
     }
     if (want.noise) for (int y = 1; y < down; y += 2) for (int x = 1; x < across; x += 2) {
       const uint8_t *p = &src[0][SBY + y][SBX + x];
@@ -7397,16 +7455,7 @@ static TINY_WASM_SIZE void leave_superblock(void) {
 // Alternative codings of a lossless frame: the same decisions written again, with residuals moved outward at the sample
 // range's ends or with identity transforms. The decisions of the last superblocks are kept until the group is full, then
 // every trial writes the group with its own coder, contexts and line state, so memory does not depend on the frame.
-struct ReplayBlock {
-  int x, y;
-  int16_t qc[3][64 * 64];
-  uint8_t pm[2][64 * 64];
-  blk_t bl[BL_COUNT];
-  uint8_t split[BL_COUNT];
-  uint32_t baseline[SB4][SB4];
-};
-enum { REPLAY_GROUP = 16 };
-static ReplayBlock replay_group[REPLAY_GROUP];
+static ReplayBlock (&replay_group)[REPLAY_GROUP] = superblock_store.replay;
 static unsigned replay_count;
 struct LosslessTrial {
   bool active, identity;
@@ -7613,6 +7662,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   want.colours = !alpha && (E.settings->photo || E.settings->ief == 2);
   want.noise = alpha && !E.lossless;
   want.edges = !alpha;
+#ifdef TINY_THREE_PRICE
+  want.edges = check_palette_edges;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   want.endpoints = explicit_lossless_search && E.lossless;
 #endif
@@ -7626,6 +7678,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   want.content = speed && !E.lossless && !alpha;
   if (want.content) tp_ctl.gather(sb_columns() * sb_rows());
 #endif
+  const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
+  want.neutral = (int64_t)(E.settings->gcd * frame_w * frame_h);
+  want.flat = (int64_t)(E.settings->afl * steps);
+  want.hard = (int64_t)(E.settings->abg * steps);
   measure_frame(stats, want, [&] {
 #ifdef TINY_THREE_PRICE
     if (!want.content) return;
@@ -7635,7 +7691,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const int64_t frame_pixels = int64_t(frame_w) * frame_h;
   // Work budgets and counts fitted on 256x256 tiles scale with the pixels.
   const double frame_area = double(frame_pixels) / 65536;
-  const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
   const int64_t edge_samples = positions(1, 4, frame_w) * positions(1, 4, frame_h);
   // Broad luma steps favor the exact palette or a split into smaller
   // blocks. Keep approximate palettes for smooth tiles and alpha layers.
@@ -7671,8 +7726,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     // there, photo coding when the luma has many soft steps (1..3 levels) between neighbours. Fitted on forced photo / map
     // encodes of 1016 tiles (cartography decides): chroma deviation < g_gcd, soft-step share > g_gsoft.
     int gphoto = 0;
-    const float neutral_chroma = E.settings->gcd * frame_w * frame_h;
-    if (E.settings->gsoft > 0 && stats.chroma < (int64_t)neutral_chroma)
+    if (E.settings->gsoft > 0 && stats.chroma < want.neutral)
       gphoto = stats.soft > (int64_t)(E.settings->gsoft * steps);
     // Aerial photographs of forest, fields, snow or water can have fewer colours than the photo threshold, yet code far
     // better as photos (-11 % at equal PSNR at effort 0, -37 % at effort 2). Unlike maps of the same colour count they have
@@ -7681,8 +7735,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     // scanned maps few flat runs but many hard steps. Fitted on 1016 tiles: no map tile has both shares below 1.38x the thresholds (nearest: shaded glacier on IGN Plan,
     // 0.21 flat), aerial tiles are at <= 0.11 flat (one at 0.16), <= 0.04 hard steps.
     int aphoto = 0;
-    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && stats.chroma >= (int64_t)neutral_chroma) {
-      aphoto = stats.flat < (int64_t)(E.settings->afl * steps) && stats.hard < (int64_t)(E.settings->abg * steps);
+    if (E.settings->photo && E.settings->afl > 0 && !gphoto && nu > E.settings->anu && nu <= E.settings->photo && stats.chroma >= want.neutral) {
+      aphoto = stats.flat < want.flat && stats.hard < want.hard;
 #ifdef TINY_DEV
       if (E.settings->slog == 2) fprintf(stderr, "AER %d %.4f %.4f %.3f %d\n", nu, (float)stats.flat / steps, (float)stats.hard / steps, (float)stats.chroma / frame_pixels, aphoto);
 #endif

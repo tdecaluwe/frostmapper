@@ -1091,6 +1091,15 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
   }
 }
 
+static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pal_sample_t *cols) {
+  int error = 0;
+  for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+    const int q = E.pm[1][y + r][x + c];
+    const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
+    error += du * du + dv * dv;
+  }
+  return error;
+}
 // The best palette of a prepared block, 0 when none costs less than the limit. Palettes are ranked by squared error
 // and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
 // trial is needed for the best alone. The map is left in E.pm.
@@ -1128,11 +1137,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
     }
     if (uv) {
       WK(sad_px, 2 * n * n);
-      for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
-        const int q = E.pm[1][y + r][x + c];
-        const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
-        error += du * du + dv * dv;
-      }
+      error = chroma_palette_error(x, y, n, cols);
     }
     if ((float)error + bits < best) {
       best = (float)error + bits; best_m = m; exact = !error;

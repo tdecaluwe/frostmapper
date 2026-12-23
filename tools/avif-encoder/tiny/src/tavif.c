@@ -58,6 +58,13 @@ struct Opacity {
   bool opaque, hidden;   // every pixel at 255; some pixel at 0
   unsigned hidden_tail;  // trailing superblocks outside the reach of every visible pixel
 };
+static TINY_WASM_NOINLINE bool all_opaque(const uint8_t *pixel, int stride, int width, int height) {
+  uint32_t all = ~0u;
+  for (int r = 0; r < height; ++r, pixel += stride)
+#pragma clang loop interleave(disable)
+    for (int c = 0; c < width; ++c) all &= ((const uint32_t *)pixel)[c];
+  return all >> 24 == 255;
+}
 static Opacity measure_opacity(const tiny_source *source) {
   Opacity o = {true, false, 0};
   const int w = source->width, h = source->height, columns = (w + 63) / 64;
@@ -69,9 +76,7 @@ static Opacity measure_opacity(const tiny_source *source) {
       const unsigned count = (bottom / 64) * columns + right / 64 + 1;
       if (count > needed) needed = count;
     };
-    uint8_t all = 255;
-    for (int r = 0; r < height; ++r) for (int c = 0; c < width; ++c) all &= pixel[r * stride + 4 * c + 3];
-    if (all == 255) { visible(x + width - 1, y + height - 1); return true; }
+    if (all_opaque(pixel, stride, width, height)) { visible(x + width - 1, y + height - 1); return true; }
     o.opaque = false;
     for (int r = 0; r < height; ++r) {
       int last = -1;
