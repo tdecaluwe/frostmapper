@@ -1911,3 +1911,16 @@ and equal work, bytes weighted within a layer, mean over the layers, speedTune 1
 Largest loss: kv-grey, +0.27 at q40-80 and +0.37 at q80-95. Below quality 40 almost nothing changes. Work rises 0.1 to 0.3 % by the
 counter; at speedTune 1 real instructions rise 1.55 %, so the counter misses part of it. Three-price gzip +0.9 KB; the
 ordinary build is unchanged.
+
+## Whole 16x16 blocks: the range limit follows the quantiser
+
+As for 32x32 blocks: a 16x16 block is tried whole when its luma range is at most 2 quantiser steps. Only three-price.
+Size in % at equal PSNR and equal work on the 56 tuning tiles, speedTune 1 / 0.7 / 0.4:
+
+| | q15-40 | q40-80 |
+|---|---|---|
+| Kodak crops | -0.52 / -0.57 / -1.33 | -0.09 / -0.07 / -0.10 |
+| maps, mean over the layers | -0.03 / -0.05 / -0.20 | -0.01 / -0.02 / -0.02 |
+
+Largest losses: ign-ortho +0.38 at speedTune 1 and kv-grey +0.2 to +0.4, both at q15-40. Nothing changes above q80. Work at the
+same setting rises up to 2.7 % at low quality. Three-price gzip unchanged; the ordinary build is unchanged.
