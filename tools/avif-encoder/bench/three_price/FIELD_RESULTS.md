@@ -3188,3 +3188,93 @@ matched-size, matched-CPU pilot, the lead over libaom was −0.051,
 −0.038, +0.007 and −0.164 dB at s1, s8, s32 and s99, respectively.
 The transform optimization changed CPU while preserving the rate
 and distortion of each encoded file.
+
+### Optional search and price feedback
+
+A 212-encode trace separated work charged to the remaining tile budget
+from work used to correct the ordinary work model. On `hold_nor3z10`
+at s1 and q70, two optional transforms in the first superblock lost
+and used 1,371 modeled work units. The superblock emitted the same
+number of bytes. By superblock 2, the charged trial had moved the
+work price from 11,863,283 to 20,834,916 in Q32 units. Later prices
+diverged in both directions. Total modeled work grew by 55,111 units
+against 1,209,423 in the control. Excluding the trial from either
+feedback input alone still changed the file. Excluding it from both
+reproduced the control file and left exactly 1,371 extra units.
+
+In the BAS and Kartverket pilot, 43 encodes bought an optional
+transform and rejected all of them. Seventeen of those files changed
+with both feedback paths active. In the corresponding intervention,
+one of 43 changed. This measures the effect of the controller inputs.
+The intervention removes work from its budget and was for diagnosis.
+
+The planner currently picks one modeled option for each 32×32 cell
+at a given price. Actual blocks dither that price. An experimental
+planner integrated each cell's rate–work envelope over the dither's
+price range. Using this forecast both to plan and to correct work
+reduced average s1 metered work by 1.80% on BAS and 0.82% on
+Kartverket at matched PSNR. Individual BAS files grew as much as
+6.20%. The full forecast replacement remains experimental.
+
+A separate purchase rule let the existing search run with its
+original planner and offered whole transforms only from modeled
+budget left after the ordinary search reached its work premium cap.
+It reserved part of that budget and debited the actual trial work.
+All 87 BAS and Kartverket comparisons at s1, s8 and s32 reproduced
+their files, including `hold_nor3z10`. At s99 the largest matched-PSNR
+byte increase in that pilot was 0.032%. The 18-layer follow-up still
+found an IGN scan requiring 0.88% more bytes and a Swiss aerial tile
+requiring 3.99% more metered instructions at s99. On six Kodak crops
+at 0.35 bpp, the conservative version gained 0.037 dB over the
+ordinary encoder's lead at s99 and ranged from −0.017 to +0.005 dB
+at the other three speeds. It remains experimental.
+
+A softer price update spread the response to optional work across
+the gap between the model's available work levels. The conservative
+arm improved the lead at 0.35 bpp by +0.037, −0.005, +0.027 and
++0.044 dB across s1, s8, s32 and s99. Individual BAS regressions
+reached 2.40% in matched-PSNR bytes and 6.35% in metered instructions.
+
+A bitstream-exact trace recorded 11,249 whole-transform trials in
+424 encodes. A pooled score using the offered luma cost, the active
+quantizer, source luma gradient and the child coefficient end
+positions recovered 62.1% of the s99 Kodak and 88.5% of the s99
+Kartverket modeled savings at half the sampled work. The offered
+luma cost alone recovered 36.6% and 13.4%, respectively. The same
+score recovered none of the sparse Kartverket s1 wins at that
+budget. The evaluation held out whole source images and observed
+only the trials the reference policy actually bought.
+
+Blending this score with the live bid changed the lead by at most
+0.016 dB in either direction at 0.35 bpp compared with the
+softer price update. The blended bid still increased individual BAS encodes
+by up to 2.40% in matched-PSNR bytes and 6.84% in metered
+instructions. The new bids remain experimental.
+
+Using the fitted bid only within the conservative slack allowance
+gained another 0.005 dB at s99 and 0.35 bpp on the six-crop pilot.
+That arm still needed 0.88% more bytes on the IGN scan and 3.94%
+more metered instructions on the Swiss aerial tile at matched PSNR.
+All 116 s1 encodes on the additional layers reproduced the original
+files.
+
+### Cached costs in the price search
+
+Commit `70b4087` computes the fixed rate term of each planning
+option once per superblock. The existing price search and work
+predictions use the same integer cost and retain the same
+tie order.
+
+All 5,320 narrow and 564 wide Three-price files matched, as did
+232 files across 18 further map layers and 12 lossless elevation
+files checked against the input pixels. The ordinary WASM was
+byte-identical. Native and WASM CfL tests passed.
+
+The broad narrow sample averaged 0.483% fewer metered instructions
+on BAS, 0.236% fewer on Kartverket and 0.417% fewer on Kodak.
+The largest individual increase was 0.0008%. In five 101-round
+timing rechecks, the candidate ranged from 1.23% faster to 0.39%
+slower against the mean of two identical controls. The largest
+absolute shift between the controls was 2.31%. The Three-price
+WASM grew by 398 gzip bytes in the narrow build and 284 in the
+wide build.
