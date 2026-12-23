@@ -10,7 +10,9 @@ struct FrameInput {
   bool translucent;        // the source has transparency
 };
 static FrameInput frame_input;
+#ifndef TINY_THREE_PRICE
 static unsigned window_opacity;   // sum of squared alpha over every fourth pixel and row of the superblock, before filling
+#endif
 
 static inline int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 static inline int visible_width(void) { return frame_w - sb_left < 64 ? frame_w - sb_left : 64; }
@@ -59,7 +61,9 @@ struct SuperblockReader {
     }
   }
   TINY_WASM_SIZE void load(void) {
+#ifndef TINY_THREE_PRICE
     window_opacity = 0;
+#endif
     const auto *source = frame_input.source;
     const int height = visible_height(), width = visible_width();
     const int top = sb_top ? -1 : 0, bottom = sb_top + height < frame_h ? height + 1 : height;
@@ -77,7 +81,9 @@ struct SuperblockReader {
         if (rows[1 + r] == frame_h) memset(row, 255, 4 * right);
         else {
           source->read(source->context, sb_left, rows[1 + r], right, 1, row, sizeof window_rgba[0]);
+#ifndef TINY_THREE_PRICE
           if (rows[1 + r] == sb_top + r && r >= 0 && r < height && !(r & 3)) add_opacity(row, width);
+#endif
           for (int c = 0; c < right; ++c) {
             if (row[4 * c + 3]) memcpy(last, row + 4 * c, 4); else memcpy(row + 4 * c, last, 4);
             if (c == 63) memcpy(carry[1 + r], last, 4);
@@ -85,8 +91,10 @@ struct SuperblockReader {
         }
       }
     }
+#ifndef TINY_THREE_PRICE
     if (!frame_input.fill_hidden && frame_input.translucent)
       for (int r = 0; r < height; r += 4) add_opacity(window_rgba[1 + r] + 4, width);
+#endif
     // Repeat the frame's edges.
     for (int r = top; r < bottom; ++r) {
       uint8_t *row = window_rgba[1 + r] + 4;
@@ -96,9 +104,11 @@ struct SuperblockReader {
     if (!top) memcpy(window_rgba[0], window_rgba[1], sizeof window_rgba[0]);
     for (int r = bottom; r < 65; ++r) memcpy(window_rgba[1 + r], window_rgba[bottom], sizeof window_rgba[0]);
   }
+#ifndef TINY_THREE_PRICE
   static TINY_WASM_SIZE void add_opacity(const uint8_t *row, int width) {
     for (int c = 0; c < width; c += 4) window_opacity += unsigned(row[4 * c + 3]) * row[4 * c + 3];
   }
+#endif
 };
 
 #ifdef TINY_WIDE_LOSSLESS
@@ -259,6 +269,7 @@ struct ColourCounter {
 };
 static ColourCounter colour_counter;
 
+#ifndef TINY_THREE_PRICE
 // How much an 8x8 cell's luma range counts for a superblock's share of the search, each capped so a few extreme ranges
 // cannot dominate the allocation.
 static TINY_WASM_SIZE unsigned superblock_score(unsigned range_cap) {
@@ -274,6 +285,7 @@ static TINY_WASM_SIZE unsigned superblock_score(unsigned range_cap) {
   }
   return score * 64 / cells;
 }
+#endif
 // Lossless samples at the ends of their range, per plane.
 static TINY_WASM_SIZE void count_endpoints(int64_t (&count)[3], int w, int h) {
   const auto add = [&](const auto &planes, int maximum) {
@@ -291,10 +303,12 @@ static TINY_WASM_SIZE void count_endpoints(int64_t (&count)[3], int w, int h) {
 #endif
   add(E.src, 255);
 }
+#ifndef TINY_THREE_PRICE
 static TINY_WASM_SIZE float superblock_visibility(void) {
   const int samples = ((visible_width() + 3) / 4) * ((visible_height() + 3) / 4);
   return window_opacity * (1.0f / (samples * 255 * 255));
 }
+#endif
 
 #ifdef TINY_THREE_PRICE
 // Features and content of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
@@ -407,16 +421,19 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       }
     }
     if (want.edges) for (int y = SBY + 1; y < SBY + h; y += 4) for (int x = SBX + 1; x < SBX + w; x += 4) {
-      const int u = src[1][y][x], v = src[2][y][x], l = src[0][y][x];
+      const int l = src[0][y][x], dx = abs(l - src[0][y][x - 1]), dy = abs(l - src[0][y - 1][x]);
+      s.luma_edges += (dx >= 16) + (dy >= 16);
+#ifndef TINY_THREE_PRICE   // only the ordinary build places its search by these
+      const int u = src[1][y][x], v = src[2][y][x], edge = dx > dy ? dx : dy;
       s.strong_chroma += abs(src[1][y][x + 1] - u) + abs(src[2][y][x + 1] - v) > 24;
       s.strong_chroma += abs(src[1][y + 1][x] - u) + abs(src[2][y + 1][x] - v) > 24;
-      const int dx = abs(l - src[0][y][x - 1]), dy = abs(l - src[0][y - 1][x]), edge = dx > dy ? dx : dy;
       s.flat_samples += edge == 0;
       s.small_edges += edge > 3 && edge < 20;
       s.strong_edges += edge >= 28;
-      s.luma_edges += (dx >= 16) + (dy >= 16);
+#endif
     }
     if (want.endpoints) count_endpoints(s.endpoints, w, h);
+#ifndef TINY_THREE_PRICE   // only the ordinary build places its search by these
     if (want.scores) {
       const unsigned score = superblock_score(want.range_cap);
       if (superblock_index() == 0 || score < s.score_low) s.score_low = score;
@@ -424,11 +441,13 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       s.score_sum += score;
     }
     if (want.visibility) s.visibility_mean += superblock_visibility();
-#ifdef TINY_THREE_PRICE
+#else
     if (want.content) measure_content();
 #endif
     each();
   }
   if (want.colours) s.colours = colour_counter.mean();
+#ifndef TINY_THREE_PRICE
   s.visibility_mean /= sb_columns() * sb_rows();
+#endif
 }

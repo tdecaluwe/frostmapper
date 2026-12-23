@@ -8,6 +8,11 @@
 
 namespace tuning {
 
+// 0 up to from, 1 from to on, linear between.
+[[gnu::noinline]] TINY_WASM_SIZE inline double rise(double from, double to, double x) {
+  return x <= from ? 0 : x >= to ? 1 : (x - from) / (to - from);
+}
+
 struct LocalContent {
   float gradient_weight, relief, pressure;
   // Shares of sampled 2x2 residuals in this superblock, followed
@@ -18,11 +23,11 @@ struct LocalContent {
   // common and survive quantization. Allow for sampling uncertainty
   // above half the 64 samples (two standard errors at p = 1/2).
   float precision_share(int q, unsigned fine_chroma) const {
-    const double t = Ramp{0, 1, {.625, .875}}(fine_chroma / 64.0 - exact);
+    const double t = rise(.625, .875, fine_chroma / 64.0 - exact);
     // Saturate smoothly as evidence grows. Keep the quality ramp
     // independent so the correction still vanishes at coarse steps.
     const double remaining = (1 - t) * (1 - t);
-    return float((1 - remaining * remaining) * Ramp{1, 0, {64, 112}}(q));
+    return float((1 - remaining * remaining) * (1 - rise(64, 112, q)));
   }
 
   // A larger predictor amortizes its mode bits across more pixels.
@@ -30,7 +35,7 @@ struct LocalContent {
   // disappear under quantization even with smaller predictors.
   double merge_share() const {
     const double uv = .5 * (fine_uv + uv_floor) - exact_rate;
-    return Ramp{0, 1, {.5, .7}}(uv) * Ramp{0, 1, {.4, .7}}(fine_y) * (1 - relief);
+    return rise(.5, .7, uv) * rise(.4, .7, fine_y) * (1 - relief);
   }
 };
 
@@ -106,22 +111,22 @@ struct RawContent {
     const double mono = gray / (2.0 * samples * 24);
     const double activity = gradient / (2.0 * samples);
     const double strength = strong / (64.0 * samples);
-    out.soft_density = float(Ramp{0,1,{0,1}}(color + neutral / (4.0 * samples) * (.8 * mono - color)
-               - 1.6 * flat / double(samples)) * Ramp{0,1,{1,3}}(activity));
+    out.soft_density = float(rise(0, 1, color + neutral / (4.0 * samples) * (.8 * mono - color)
+               - 1.6 * flat / double(samples)) * rise(1, 3, activity));
     for (auto mask : out.occupied) distinct += __builtin_popcountll(mask);
     distinct = distinct * 64 / samples;
     // A dense ramp and unstructured noise both need many colours,
     // but neither benefits from additional large-block searches.
-    out.diffuse = float(Ramp{0,1,{40,50}}(distinct) *
-                       (Ramp{1,0,{1,3}}(activity) + Ramp{0,1,{.18,.34}}(strength)));
+    out.diffuse = float(rise(40, 50, distinct) *
+                       ((1 - rise(1, 3, activity)) + rise(.18, .34, strength)));
     out.fine_uv = fine_uv / float(samples);
     out.fine_y = fine_y / float(samples);
     out.exact = repeat / float(samples);
     out.soft_steps = steps / (2.f * samples);
     out.chroma_energy = chroma_sq_sum / float(samples);
     out.relief = float(neutral / (4.0 * samples));
-    out.pressure = float(Ramp{0,1,{.025,.10}}(strength) * Ramp{1,0,{.13,.30}}(color)
-                             * Ramp{0,1,{30,48}}(distinct));
+    out.pressure = float(rise(.025, .10, strength) * (1 - rise(.13, .30, color))
+                             * rise(30, 48, distinct));
 }
 
 // `near`: the superblock and its neighbours inside the frame.
@@ -147,32 +152,32 @@ struct RawContent {
       contrast += __builtin_fabsf(own.soft_density - other.soft_density);
     }
     for (auto mask : bins) count_colors += __builtin_popcountll(mask);
-    const double neutral_weight = Ramp{0,1,{.86,.93}}(shade/count);
+    const double neutral_weight = rise(.86, .93, shade/count);
     const double soft = slopes / count;
     // A few coloured edges can coexist with continuous shading. A
     // mean square of 16 to 25 corresponds to RMS chroma of 4 to 5.
     // Fade their relief contribution as colour excursions get stronger.
-    const double chroma_weight = Ramp{1, 0, {16, 25}}(chroma_sq_sum / count);
-    const double shading = Ramp{0, 1, {.07, .16}}(soft) * chroma_weight;
-    out.relief = float(neutral_weight * Ramp{0,1,{.01,.07}}(soft) +
+    const double chroma_weight = (1 - rise(16, 25, chroma_sq_sum / count));
+    const double shading = rise(.07, .16, soft) * chroma_weight;
+    out.relief = float(neutral_weight * rise(.01, .07, soft) +
                           (1 - neutral_weight) * shading);
-    const float diffuse = own.diffuse * float(Ramp{0,1,{128,156}}(count_colors));
+    const float diffuse = own.diffuse * float(rise(128, 156, count_colors));
     out.relief += (1 - out.relief) * diffuse;
-    out.pressure *= float(Ramp{0,1,{128,176}}(count_colors)) * (1 - diffuse);
+    out.pressure *= float(rise(128, 176, count_colors)) * (1 - diffuse);
     // Smoothstep suppresses weak evidence of dense high-contrast detail
     // while preserving the full rate penalty in consistently busy regions.
     out.pressure *= out.pressure * (3 - 2 * out.pressure);
     const double local = sum/count;
-    out.gradient_weight = float(Ramp{0,1,{.28,.45}}(.3 * own.soft_density + .7 * local)
-                                  * Ramp{0,1,{96,144}}(count_colors));
+    out.gradient_weight = float(rise(.28, .45, .3 * own.soft_density + .7 * local)
+                                  * rise(96, 144, count_colors));
     out.uv_floor = uv / count;
     out.exact_rate = repeat / count;
     // Limit expensive palette trials and residual bits at transitions
     // between line work and continuous tone.
-    out.pressure += (1 - out.pressure) * .40f * out.gradient_weight * float(Ramp{0,1,{.10,.22}}(contrast / count));
+    out.pressure += (1 - out.pressure) * .40f * out.gradient_weight * float(rise(.10, .22, contrast / count));
     out.pressure += (1 - out.pressure) * .75f * out.gradient_weight *
-                       float(Ramp{0,1,{112,144}}(count_colors)) *
-                       float(Ramp{0,1,{.04,.16}}(own.soft_density-local));
+                       float(rise(112, 144, count_colors)) *
+                       float(rise(.04, .16, own.soft_density-local));
     return out;
 }
 
@@ -180,8 +185,8 @@ struct RawContent {
 // PSNR than the frame's multiplier assumes on continuous tone, on fine differences that quantization erases
 // anyway, and on dense high-contrast detail.
 inline float rate_weight(const LocalContent &cell, int q) {
-  const double vanishing = cell.merge_share() * Ramp{0, 1, {68, 152}}(q);
-  const double tone = cell.gradient_weight * Ramp{0, 1, {16, 40}}(q);
+  const double vanishing = cell.merge_share() * rise(68, 152, q);
+  const double tone = cell.gradient_weight * rise(16, 40, q);
   const double saved = vanishing > tone ? vanishing : tone;
   return float(1 + .55 * cell.pressure + .40 * saved * saved);
 }

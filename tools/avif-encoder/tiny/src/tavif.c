@@ -62,7 +62,7 @@ static Opacity measure_opacity(const tiny_source *source) {
   Opacity o = {true, false, 0};
   const int w = source->width, h = source->height, columns = (w + 63) / 64;
   unsigned needed = 0;
-  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int x, int y, int width, int height) {
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int x, int y, int width, int height) TINY_WASM_SIZE {
     // What deblocking and CDEF can carry from a visible pixel: 16 pixels.
     const auto visible = [&](int px, int py) {
       const int right = px + 16 < w ? px + 16 : w - 1, bottom = py + 16 < h ? py + 16 : h - 1;
@@ -214,7 +214,7 @@ static TINY_WASM_SIZE bool small_visible_palette(const tiny_source *source) {
   uint32_t colors[5];
   unsigned count = 0;
   bool small = true;
-  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int, int, int w, int h) {
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int, int, int w, int h) TINY_WASM_SIZE {
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
       const uint8_t *rgba = pixel + y * stride + 4 * x;
       if (!rgba[3]) continue;
@@ -230,13 +230,14 @@ static TINY_WASM_SIZE bool small_visible_palette(const tiny_source *source) {
   return small;
 }
 
+#ifndef TINY_THREE_PRICE
 static int filter_luma(const uint8_t *pixel) {
   return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2] + 128) >> 8;
 }
 
 static TINY_WASM_SIZE int color_deblock_adjustment(const tiny_source *source) {
   int64_t visible = 0, strong_edges = 0, aligned_edges = 0;
-  tuning::visit_blocks(source, [&](const uint8_t *block, int stride, int, int, int w, int h) {
+  tuning::visit_blocks(source, [&](const uint8_t *block, int stride, int, int, int w, int h) TINY_WASM_SIZE {
   for (int y = 1; y < h; y += 4) for (int x = 1; x < w; x += 4) {
     const uint8_t *pixel = block + y * stride + 4 * x;
     const uint8_t *left = pixel - 4, *top = pixel - stride;
@@ -268,6 +269,7 @@ static TINY_WASM_SIZE int color_deblock_adjustment(const tiny_source *source) {
   return level + (2 * remainder > denominator ||
                   (2 * remainder == denominator && level % 2 != 0));
 }
+#endif
 
 // One AV1 tile holds at most 4096 pixels across and 4096x2304 in all; AV1 frames are at most 65536 high.
 TINY_WASM_SIZE int tavif_size_supported(int w, int h) {
@@ -311,11 +313,12 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
     if (size <= 0) { tiny_output_abort(); return size; }
     alpha_done = true;
   }
+#ifndef TINY_THREE_PRICE   // there the filters follow from the quality alone
   if (quality >= 54 && quality <= 66)
     color_filter_adjustment = color_deblock_adjustment(source);
   else if (quality >= 76 && quality <= 86 && fill_hidden)
     color_filter_adjustment = 3;
-#ifdef TINY_THREE_PRICE
+#else
   tiny_tp_hidden_tail(aq == 100 && color_quality < 100 && fill_hidden ? opacity.hidden_tail : 0);
 #endif
   long n =

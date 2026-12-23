@@ -240,17 +240,65 @@ constexpr int64_t budget(double speed) {
                       : scale_exp2(calibration.budget_mid, (512 - s1024) * slow_span_sixteenths / 512);
 }
 
+// The models as the encoder stores them: for each coefficient its value at the first grid point, then the changes to
+// the next ones, sign in bit 0, by byte planes (lowest first). Packed at compile time because that compresses best.
+inline constexpr unsigned model_coefficients = sizeof(StoredModel) / sizeof(int32_t);
+struct PackedModels {
+  uint8_t plane[4][model_coefficients * quality_count];
+
+  // Coefficient k at the grid points i and i + 1.
+  TINY_WASM_SIZE constexpr void pair(unsigned k, unsigned i, int32_t &lo, int32_t &hi) const {
+    lo = hi = 0;
+    for (unsigned at = k * quality_count, last = at + i + 1; at <= last; ++at) {
+      const uint32_t v = plane[0][at] | plane[1][at] << 8 | plane[2][at] << 16 | uint32_t(plane[3][at]) << 24;
+      lo = hi; hi += int32_t(v >> 1) ^ -int32_t(v & 1);
+    }
+  }
+};
+constexpr PackedModels pack_models() {
+  PackedModels out{};
+  unsigned k = 0;
+  const auto add = [&](auto coefficient) {
+    int32_t previous = 0;
+    for (unsigned q = 0; q < quality_count; ++q) {
+      const int32_t value = coefficient(calibration.model[q]), change = value - previous;
+      const uint32_t v = uint32_t(change) << 1 ^ uint32_t(change >> 31);
+      for (unsigned b = 0; b < 4; ++b) out.plane[b][k * quality_count + q] = uint8_t(v >> 8 * b);
+      previous = value;
+    }
+    ++k;
+  };
+  for (unsigned f = 0; f < feature_count; ++f) add([=](const StoredModel &m) { return m.r0[f]; });
+  for (unsigned f = 0; f < feature_count; ++f) add([=](const StoredModel &m) { return m.w0[f]; });
+  for (unsigned f = 0; f < max_options * feature_count; ++f)
+    add([=](const StoredModel &m) { return m.dr[f / feature_count][f % feature_count]; });
+  for (unsigned f = 0; f < max_options * feature_count; ++f)
+    add([=](const StoredModel &m) { return m.dw[f / feature_count][f % feature_count]; });
+  return out;
+}
+inline constexpr PackedModels packed_models = pack_models();
+
+// The joint configuration of each option, apart from the models so that only this part is stored as it is.
+struct Options { uint8_t config[max_options]; };
+constexpr Options make_options() {
+  Options out{};
+  for (unsigned o = 0; o < max_options; ++o) out.config[o] = calibration.option[o];
+  return out;
+}
+inline constexpr Options options = make_options();
+
 // The model at any quality: linear interpolation between the neighbouring grid points (continuous).
-inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_t proposal_saving[]) {
+TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_t proposal_saving[]) {
   unsigned i = 0;
   while (i + 2 < quality_count && quality > quality_grid[i + 1]) ++i;
   const int span = quality_grid[i + 1] - quality_grid[i];
   const int t = quality < quality_grid[i] ? 0 : quality > quality_grid[i + 1] ? span : quality - quality_grid[i];
-  static_assert(sizeof(Model) / sizeof(int64_t) == sizeof(StoredModel) / sizeof(int32_t));
-  const int32_t *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
+  static_assert(sizeof(Model) / sizeof(int64_t) == model_coefficients);
   int64_t *o = &out.r0[0];
-  for (unsigned k = 0; k < sizeof(Model) / sizeof(int64_t); ++k) {
-    const int64_t lo = int64_t(a[k]) << stored_shift, hi = int64_t(b[k]) << stored_shift;
+  for (unsigned k = 0; k < model_coefficients; ++k) {
+    int32_t a, b;
+    packed_models.pair(k, i, a, b);
+    const int64_t lo = int64_t(a) << stored_shift, hi = int64_t(b) << stored_shift;
     o[k] = lo + (hi - lo) * t / span;
   }
   for (unsigned p = 0; p < proposal_count; ++p) {
@@ -280,7 +328,7 @@ struct Features {
 
   // `p0`..`p2`: the superblock's planes, of which `width` x `height` pixels are inside the frame. The planes are readable
   // one pixel further on every side. `has_left` / `has_above`: whether those neighbours belong to the frame.
-  TINY_WASM_SIZE void compute(const uint8_t *p0, const uint8_t *p1, const uint8_t *p2, int stride, int width, int height,
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void compute(const uint8_t *p0, const uint8_t *p1, const uint8_t *p2, int stride, int width, int height,
                bool has_left, bool has_above) {
     const uint8_t *const src[3] = {p0, p1, p2};
     for (unsigned f = 0; f < feature_count; ++f)
@@ -379,7 +427,7 @@ struct Features {
   }
 
   // Features of the aligned block at pixel (x, y) of the superblock, of side n >= 8.
-  void block(int x, int y, int n, int32_t out[feature_count]) const {
+  TINY_WASM_SIZE void block(int x, int y, int n, int32_t out[feature_count]) const {
     const int s = n / unit, ux = x / unit, uy = y / unit;
     for (unsigned f = 0; f < feature_count; ++f)
       out[f] = sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux];
@@ -388,7 +436,7 @@ struct Features {
 };
 
 // Q32 dot product of a coefficient vector with block features (bounded by valid()).
-inline int64_t dot(const int64_t *c, const int32_t *f) {
+TINY_WASM_NOINLINE inline int64_t dot(const int64_t *c, const int32_t *f) {
   int64_t s = 0;
   for (unsigned k = 0; k < feature_count; ++k) s += c[k] * f[k];
   return s;
@@ -555,9 +603,9 @@ public:
   // First pass: reset, then add every superblock.
   void gather(unsigned superblock_count) {
     superblocks = superblock_count;
-    for (auto &s : sum) for (auto &v : s) v = 0;
+    __builtin_memset(sum, 0, sizeof sum);
   }
-  void add(unsigned sb, const Features &features) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void add(unsigned sb, const Features &features) {
     for (int j = 0; j < 4; ++j) {
       int32_t f[feature_count];
       features.block(j % 2 * cell, j / 2 * cell, cell, f);
@@ -566,7 +614,7 @@ public:
   }
 
   // The frame's feature sums at the scale of a 256x256 tile.
-  void totals(int32_t out[feature_count]) const {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void totals(int32_t out[feature_count]) const {
     for (unsigned k = 0; k < feature_count; ++k) {
       int64_t v = 0, pixels = 0;
       for (const auto &s : sum) { v += s[k]; pixels += s[area]; }
@@ -593,7 +641,7 @@ public:
     return c;
   }
 
-  void start(const Model &m, unsigned option_count, int64_t frame_budget) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void start(const Model &m, unsigned option_count, int64_t frame_budget) {
     model = &m;
     count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
     ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
@@ -623,7 +671,7 @@ public:
   }
 
   // The ceiling and the premium cap on the 1/16-octave grid.
-  void set_ceiling(int64_t ceiling) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void set_ceiling(int64_t ceiling) {
     int lo = price_min, hi = price_max;
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;
@@ -649,7 +697,7 @@ public:
   }
 
   // Modelled work (uncorrected, work units) of what is left to code in cells [first, end) at a price.
-  int64_t work_at(unsigned first, int64_t at) const {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t work_at(unsigned first, int64_t at) const {
     int64_t w = 0;
     for (unsigned c = first; c < cell_count; ++c)
       if (remaining[c]) w += ((w0[c] + dw[c][option(c, at)]) >> 32) * remaining[c] / (cell * cell);
@@ -675,7 +723,7 @@ public:
   // pays a ceiling raised by heavy_tilt octaves per octave of excess, so the dearest tiles give up
   // their least productive search first and effort spreads less across tiles. Continuous, and nil
   // for tiles within the reference.
-  int tilted_ceiling(unsigned first, int64_t used) const {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE int tilted_ceiling(unsigned first, int64_t used) const {
     if (heavy_tilt_q16 <= 0 || speed_budget <= 0) return e_max;
     const int64_t projected = used + (work_at(first, price_q32(e_max)) * beta >> 16);
     const int excess = log2_16(uint64_t(projected > 1 ? projected : 1)) - log2_16(uint64_t(speed_budget) * heavy_reference);
@@ -685,7 +733,7 @@ public:
 
   // Re-solve the price for the superblocks from `sb` on, given the work already used: bisection over the
   // 1/16-octave grid.
-  void plan(unsigned sb, int64_t used) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void plan(unsigned sb, int64_t used) {
     const unsigned first = 4 * group(sb);
     // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
     // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
@@ -753,7 +801,7 @@ public:
   }
 
   // Modelled work and bytes of the next superblock at the current price; it leaves the plan.
-  void modelled(unsigned sb, const Features &features, int64_t &work, int64_t &rate) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void modelled(unsigned sb, const Features &features, int64_t &work, int64_t &rate) {
     work = rate = 0;
     for (unsigned j = 0; j < 4; ++j) {
       int32_t f[feature_count];

@@ -203,6 +203,11 @@ static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n,
 }
 #endif
 
+static uint64_t map_price_key[512];   // prices of 64x64 palette maps; kept from one image to the next
+static int map_price[512];
+#ifdef TINY_BENCH
+extern "C" void tiny_bench_cold_start(void) { memset(map_price_key, 0, sizeof map_price_key); }
+#endif
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   WK(pal_map_px, n * n);
   init_pal_contexts();
@@ -221,10 +226,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       for (int s = 0; s <= m; s++) h = (h ^ cdf[i][s]) * 0xff51afd7ed558ccdull;   // entries and counter
     for (int r = 0; r < n; r++)
       for (int c = 0; c < n; c += 8) { uint64_t w; memcpy(&w, rows[r] + x + c, 8); h = (h ^ w) * 0xc4ceb9fe1a85ec53ull; h ^= h >> 29; }
-    static uint64_t cache_key[512];
-    static int cache_cost[512];
     const int slot = (int)(h >> 55);
-    if (cache_key[slot] == h) { k->cost += cache_cost[slot]; return; }
+    if (map_price_key[slot] == h) { k->cost += map_price[slot]; return; }
     // Each context adapts only on its own symbols, so the map splits into five streams in scan order; each
     // stream is then replayed with its CDF in a register. lane 0 of the CDF holds the implicit 32768, lane
     // i + 1 entry i, lanes past m stay zero; adapt() moves lanes 1..s up and the rest down.
@@ -275,8 +278,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
         } while (++i < total && sym[i] == s);
       }
     }
-    cache_key[slot] = h;
-    cache_cost[slot] = sum;
+    map_price_key[slot] = h;
+    map_price[slot] = sum;
     k->cost += sum;
     return;
   }
@@ -727,7 +730,11 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 
 static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
+#ifdef TINY_THREE_PRICE
+  if (E.aux && !E.lossless)   // the colour search prices maps exactly
+#else
   if (!E.lossless)
+#endif
     pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * n * 0.03f;
 }
 
@@ -895,7 +902,7 @@ struct PaletteSizes {
 
   // The palette of m colours: sets cols and returns its squared error; sets the map when that error
   // is below the limit.
-  TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
+  TINY_WASM_SIZE TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
             pal_sample_t *cols) const {
     int bound[9], center[8];
     for (int q = 0; q <= m; ++q) bound[q] = seed[m][q];
@@ -938,23 +945,13 @@ struct PaletteSizes {
       }
     }
     assign();
-    uint8_t index[256];                               // by first-seen value index, as pidx holds
     int error = 0;
-    static uint8_t by_value[256];
     for (int q = 0; q < m; ++q) {
       const int a = bound[q], b = bound[q + 1], c = center[q];
       cols[q] = (pal_sample_t)c;
       error += square[b] - square[a] - c * (2 * (sum[b] - sum[a]) - c * (count[b] - count[a]));
-      for (int i = a; i < b; ++i) by_value[sorted[i]] = (uint8_t)q;
     }
-    if ((float)error >= limit) return error;
-    for (int i = 0; i < pnu; ++i) index[i] = by_value[pu[i][0]];
-    WK(pal_fill_px, n * n);
-    for (int r = 0; r < n; ++r) {
-      uint8_t *row = &E.pm[0][y + r][x];
-      const uint8_t *from = pidx + r * n;
-      for (int c = 0; c < n; ++c) row[c] = index[from[c]];
-    }
+    if ((float)error < limit) pal_map_fill(0, x, y, n, cols, m);
     return error;
   }
 };
@@ -1068,18 +1065,75 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
   const float value_bits = 6 * E.lambda;
   for (int q = 0; q < m; ++q) if (count[q]) {
     const int low = q ? cols[q - 1] : -1, high = q + 1 < m ? cols[q + 1] : 256;
-    const auto cost = [&](int c) {
-      bool shared = false;
-      for (int j = 0; j < cached; ++j) shared |= cache[j] == c;
-      return (float)(c * (count[q] * c - 2 * sum[0][q])) + (shared ? 0 : value_bits);
-    };
-    int best = cols[q]; float least = cost(best);
-    const auto offer = [&](int c) { if (c > low && c < high) { const float j = cost(c); if (j < least) { least = j; best = c; } } };
-    offer((sum[0][q] + count[q] / 2) / count[q]);
-    for (int j = 0; j < cached; ++j) offer(cache[j]);
+    int best = 0;
+    float least = 0;
+    for (int i = -2; i < cached; ++i) {               // the colour as it is, the mean, the neighbours' colours
+      const int c = i == -2 ? cols[q] : i == -1 ? (sum[0][q] + count[q] / 2) / count[q] : cache[i];
+      if (c <= low || c >= high) continue;
+      float cost = (float)(c * (count[q] * c - 2 * sum[0][q])) + value_bits;
+      for (int j = 0; j < cached; ++j) if (cache[j] == c) cost = (float)(c * (count[q] * c - 2 * sum[0][q]));
+      if (i == -2 || cost < least) { least = cost; best = c; }
+    }
     cols[q] = (pal_sample_t)best;
     if (uv) cols[8 + q] = (pal_sample_t)((sum[1][q] + count[q] / 2) / count[q]);
   }
+}
+
+// The best palette of a prepared block, 0 when none costs less than the limit. Palettes are ranked by squared error
+// and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
+// trial is needed for the best alone. The map is left in E.pm.
+static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols) {
+  static const uint8_t ks[4] = {0, 3, 5, 8};          // chroma: exact colours, then clusters
+  static uint8_t best_map[64 * 64];
+  static PaletteSizes sizes;
+  pal_sample_t cache[16], cols[16] = {};
+  const int cached = pal_cache(mi_lvl, x, y, uv, cache);
+  int best_m = 0, seen = 1, size = 0;
+  float best = 1e30f;
+  bool exact = false;
+  if (!uv) sizes.prepare();
+  for (int i = 0;; ++i) {
+    int m, error = 0;
+    if (uv) {
+      if (i == 4) break;
+      m = pal_build(1, ks[i], cols);
+      if (seen >> m & 1) continue;
+      seen |= 1 << m;
+      pal_map_fill(1, x, y, n, cols, m);
+    } else {
+      // Luma: the exact palette first, which bounds what fewer colours may cost, then the sizes in rising order.
+      if (i == 0 && pnu > 8) continue;
+      if (i == 1) size = sizes.merge(2 * (2 * limit < best ? 2 * limit : best));
+      m = i ? size++ : pnu;
+      if (m > 8 || (i && m == pnu)) break;
+      error = sizes.build(x, y, n, m, best, E.settings->pit, cache, i ? cached : 0, cols);
+      if ((float)error >= best) continue;
+    }
+    const float bits = E.lambda * (palette_map_bits(uv, x, y, n, m) + (uv ? 10 : 4) * m);
+    if (bits >= best || bits >= limit) {
+      if (uv || !i) continue;
+      break;                                          // more colours cost more bits: no larger size can win
+    }
+    if (uv) {
+      WK(sad_px, 2 * n * n);
+      for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+        const int q = E.pm[1][y + r][x + c];
+        const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
+        error += du * du + dv * dv;
+      }
+    }
+    if ((float)error + bits < best) {
+      best = (float)error + bits; best_m = m; exact = !error;
+      memcpy(best_cols, cols, (8 << uv) * sizeof(pal_sample_t));
+      copy_palette_map(best_map, n, &E.pm[uv][y][x], FW, n);
+    }
+  }
+  if (best_m) {
+    copy_palette_map(&E.pm[uv][y][x], FW, best_map, n, n);
+    if (smooth_palette_map(uv, x, y, n, best_cols, best_m, exact) || !exact)
+      recentre_palette(uv, x, y, n, best_cols, best_m, cache, cached);
+  }
+  return best_m;
 }
 #endif
 template<typename Sample>

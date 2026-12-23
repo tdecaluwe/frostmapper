@@ -276,7 +276,7 @@ static inline int dc_delta(int level, int dc_q, int lg) {
 
 
 template <int N>
-static inline void idct_two(v4i dc, v4i first, v4i *output) {
+__attribute__((noinline)) static inline void idct_two(v4i dc, v4i first, v4i *output) {
   const v4i input[N] = {dc, first};
   if constexpr (N == 8) v_idct8_b(input, output, 12, 0);
   else if constexpr (N == 16) v_idct16_b(input, output, 12, 0);
@@ -328,10 +328,9 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
     return;
   }
   // The fifth scan position is (1,1). Its earlier (0,2) position must be zero for this corner to cover the block.
-  if (type == TX_DCT && lg >= 3 && eob >= 2 && (eob <= 3 || (eob == 5 && !lev[2]))) {
+  if (type == TX_DCT && (lg == 3 || lg == 4) && eob >= 2 && (eob <= 3 || (eob == 5 && !lev[2]))) {
     if (lg == 3) inv_dct_corner_add<8, 1>(lev, dc_q, ac_q, dst, ds);
-    else if (lg == 4) inv_dct_corner_add<16, 2>(lev, dc_q, ac_q, dst, ds);
-    else inv_dct_corner_add<32, 2>(lev, dc_q, ac_q, dst, ds);
+    else inv_dct_corner_add<16, 2>(lev, dc_q, ac_q, dst, ds);
     return;
   }
   int32_t dq[32 * 32];
@@ -478,7 +477,7 @@ struct TransformTarget {
 
   // Use the same target for transform costs, reconstructed pixels and
   // the all-zero alternative. A null residual requests just the error.
-  float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
+  TINY_WASM_NOINLINE float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
     WK(sad_px, n * n);
     const float slope = weight * (p == 1 ? .42039913f : .23612382f);
     typedef int lanes __attribute__((vector_size(16)));
@@ -551,7 +550,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
   WK(cp, 1); WK(cp_px, n * n);
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
 #endif
   float res[32 * 32];
@@ -1228,10 +1227,12 @@ static double measured_work(tuning::WorkMix mix);
 
 static bool candidate_affordable(double work) {
 #ifdef TINY_THREE_PRICE
-  if (tp_blocks.active) return !E.block_work_limited;   // the block's option, priced by mu, decides
-#endif
+  (void)work;
+  return !tp_blocks.active || !E.block_work_limited;   // the block's option, priced by mu, decides
+#else
   return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
       (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
+#endif
 }
 #endif
 
@@ -1638,58 +1639,29 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
     int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
-      static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
-#ifndef TINY_THREE_PRICE
-      constexpr int tries = 4;
-#else
-      int tries = 4;
-      pal_sample_t uv_cols[16]; static uint8_t uv_map[64 * 64]; int uv_m = 0; bool uv_exact = false;
-      const bool ranked = E.settings->tp_palettes;
-      if (ranked) {
-        // As for luma: the sizes are ranked by squared error and map bits, and the best alone is transformed.
-        const float limit = c_dc < c_cfl ? c_dc : c_cfl;
-        float best = 1e30f;
-        for (int ki = 0; ki < 4; ki++) {
-          pal_sample_t cols[16] = {0}; const int m = pal_build(1, ks[ki], cols);
-          if (!m || (seen >> m & 1)) continue;
-          seen |= 1 << m;
-          pal_map_fill(1, x, y, n, cols, m);
-          const float bits = E.lambda * (palette_map_bits(1, x, y, n, m) + 10 * m);
-          if (bits >= best || bits >= limit) continue;
-          int error = 0;
-          WK(sad_px, 2 * n * n);
-          for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
-            const int q = E.pm[1][y + r][x + c];
-            const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
-            error += du * du + dv * dv;
-          }
-          if ((float)error + bits < best) {
-            best = (float)error + bits; uv_m = m; uv_exact = !error;
-            memcpy(uv_cols, cols, sizeof uv_cols);
-            copy_palette_map(uv_map, n, &E.pm[1][y][x], FW, n);
-          }
-        }
-        tries = uv_m ? 1 : 0;
-      }
-#endif
-      for (int ki = 0; ki < tries; ki++) {
-        pal_sample_t cols[16] = {0}; int m;
 #ifdef TINY_THREE_PRICE
-        if (ranked) {
-          m = uv_m; pal_est = 0;
-          memcpy(cols, uv_cols, sizeof uv_cols);
-          copy_palette_map(&E.pm[1][y][x], FW, uv_map, n, n);
-          pal_sample_t cache[16];
-          const bool moved = smooth_palette_map(1, x, y, n, cols, m, uv_exact);
-          if (moved || !uv_exact) recentre_palette(1, x, y, n, cols, m, cache, pal_cache(mi_lvl, x, y, 1, cache));
-        } else
-#endif
-        {
-          m = pal_build(1, ks[ki], cols);
-          if (!m || (seen >> m & 1)) continue;
-          seen |= 1 << m;
-          pal_map_fill(1, x, y, n, cols, m);
+      best_pn1 = best_palette(1, x, y, n, c_dc < c_cfl ? c_dc : c_cfl, best_upc);
+      if (best_pn1) {
+        blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)best_pn1; memcpy(t.pc + 8, best_upc, sizeof best_upc);
+        const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
+        if (mode_cost < c_dc && mode_cost < c_cfl && mode_cost < c_dir) {
+          float J = 0;
+          for (int p = 1; p < 3; p++) {
+            uint8_t *pixels = best_pal_pixels[p - 1];
+            pal_pred(p, x, y, n, &t, pixels);
+            if (n == 64) J += (float)prediction_sse(p, x, y, n, pixels);
+            else { g_nowr = 1; J += code_plane(p, x, y, n, pixels, lev_pal[p - 1], &eob_pal[p - 1], &tx_pal[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
+          }
+          c_pal = J + mode_cost;
         }
+      }
+#else
+      static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
+      for (int ki = 0; ki < 4; ki++) {
+        pal_sample_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
+        if (!m || (seen >> m & 1)) continue;
+        seen |= 1 << m;
+        pal_map_fill(1, x, y, n, cols, m);
         if (E.settings->pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
         blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16 * sizeof(pal_sample_t));
         const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
@@ -1713,6 +1685,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
           copy_palette_map(best_pm[1], n, &E.pm[1][y][x], FW, n);
         }
       }
+#endif
     }
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
       uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
@@ -1725,7 +1698,9 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         b->eob[p] = (int16_t)(n < 64 ? eob_pal[p - 1] : 0);
       }
       b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16 * sizeof(pal_sample_t));
+#ifndef TINY_THREE_PRICE
       copy_palette_map(&E.pm[1][y][x], FW, best_pm[1], n, n);
+#endif
     } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
       uvmode = dir_m; Jc = c_dir - mb_dc;
       for (int p = 1; p < 3; p++) {
@@ -1761,7 +1736,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
   return Jc;
 }
 
-static float eval_leaf(int x, int y, int lvl) {
+static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[bl_index(lvl, x, y)];
@@ -1838,7 +1813,11 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
 #ifdef TINY_CPP_FEEDBACK
+#ifdef TINY_THREE_PRICE
+  constexpr bool allow_extra = false;   // the priced options and proposals take the quota's place
+#else
   const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
+#endif
   for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
     bool extra = false;
     // The cap applies past the block's own trials (K SAD-ranked and the first forced mode): a larger K
@@ -2047,7 +2026,7 @@ static float eval_leaf(int x, int y, int lvl) {
     static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
                      ksC[] = {0, 4, 8}, ksD[] = {0, 5};
     int palette_cap = E.settings->pa, kvm = E.settings->kv;
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
     if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
       kvm = E.budget_floor->kv;
       if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
@@ -2063,40 +2042,12 @@ static float eval_leaf(int x, int y, int lvl) {
     int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
     int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8];   // the screen winner, reused below
-#ifndef TINY_THREE_PRICE
     static uint8_t sw_map[32 * 32];
-#else
-    static uint8_t sw_map[64 * 64];
-    static PaletteSizes sizes; pal_sample_t cache[16]; int cached = 0; bool sw_exact = false;
-    if (E.settings->tp_palettes && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
-      // Every size, ranked by squared error and exact map bits: the residual only moves cost from one to the
-      // other, so the order holds and the transform trial is needed for the best alone.
-      sizes.prepare();
-      cached = pal_cache(mi_lvl, x, y, 0, cache);
-      float best = 1e30f;
-      nks = 0;
-      const auto rank = [&](int m) {                  // false when no larger size can win
-        pal_sample_t cols[24] = {0};
-        const int error = sizes.build(x, y, n, m, best, E.settings->pit, cache, m == pnu ? 0 : cached, cols);
-        if ((float)error >= best) return true;
-        const float bits = E.lambda * (palette_map_bits(0, x, y, n, m) + 4 * m), cost = (float)error + bits;
-        // More colours cost more map bits: once those alone lose, so does every larger size.
-        if (bits >= best || bits >= bestY) return false;
-        if (cost < best) {
-          best = cost; sw_m = m; sw_est = 0; only = 0; nks = 1;
-          sw_exact = !error;
-          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
-          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
-        }
-        return true;
-      };
-      float limit = 4 * bestY;
-      if (pnu <= 8) {                                 // the exact palette bounds what fewer colours may cost
-        rank(pnu);
-        if (limit > 2 * best) limit = 2 * best;
-      }
-      const int most = pnu <= 8 ? pnu - 1 : 8;
-      for (int m = sizes.merge(limit); m <= most && rank(m); ++m) {}
+#ifdef TINY_THREE_PRICE
+    // Alpha frames keep the search below; so do colour blocks whose palettes it rules out.
+    if (!E.aux && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
+      sw_m = best_palette(0, x, y, n, bestY, sw_cols);
+      only = 0; nks = sw_m > 0;
     } else
 #endif
     if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
@@ -2127,13 +2078,10 @@ static float eval_leaf(int x, int y, int lvl) {
         m = sw_m;
         memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
         pal_est = sw_est;
-        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
 #ifdef TINY_THREE_PRICE
-        if (E.settings->tp_palettes) {
-          const bool moved = smooth_palette_map(0, x, y, n, cols, m, sw_exact);
-          if (moved || !sw_exact) recentre_palette(0, x, y, n, cols, m, cache, cached);
-        }
+        if (E.aux)   // the colour search leaves its map in place
 #endif
+        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
       }
       else {
         m = pal_build(0, ks[ki], cols);

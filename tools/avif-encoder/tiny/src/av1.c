@@ -308,6 +308,7 @@ enum { SBX = 16, SBY = 8, SB4 = 16 /* cells per superblock side */ };
 enum { MAX_FRAME_WIDTH = 4096 };    // of one tile: per-column state is sized for it
 static int frame_w = 256, frame_h = 256;
 static int sb_left, sb_top;         // frame position of the superblock in the window
+static int left_edge, top_edge;     // window coordinates have neighbours past these: 0, at the frame's edges the superblock's own
 static inline int sb_columns(void) { return (frame_w + 63) >> 6; }
 static inline int sb_rows(void) { return (frame_h + 63) >> 6; }
 // Blocks cover the frame rounded up to 8 pixels; the source's last row and column fill the remainder.
@@ -325,8 +326,12 @@ static inline int frame_x(int x) { return x - SBX + sb_left; }
 static inline int frame_y(int y) { return y - SBY + sb_top; }
 static inline int sb_x(int x) { return x - SBX; }
 static inline int sb_y(int y) { return y - SBY; }
-static inline bool has_left(int x) { return frame_x(x) > 0; }
-static inline bool has_above(int y) { return frame_y(y) > 0; }
+static inline bool has_left(int x) { return x > left_edge; }
+static inline bool has_above(int y) { return y > top_edge; }
+static inline void place_superblock(int x, int y) {
+  sb_left = x; sb_top = y;
+  left_edge = x ? 0 : SBX; top_edge = y ? 0 : SBY;
+}
 // Block record of the aligned block of 4 << lvl pixels at (x, y): 256 + 64 + 16 + 4 + 1 records, large blocks first.
 enum { BL_COUNT = 341 };
 static inline int bl_index(int lvl, int x, int y) {
@@ -371,16 +376,20 @@ typedef struct {
   float split_score_margin;
   float chroma_angle_share;
   ChildTransformSearch child_transform_search;
-  const tiny_settings *budget_floor, *cheap_budget_floor, *alpha_budget_floor;
-  float lossy_cutback, alpha_cutback, palette_search_share, split_work_price;
+  const tiny_settings *budget_floor, *alpha_budget_floor;
+  float alpha_cutback;
   double alpha_work_deadline;
-  double block_work_deadline;
-  double candidate_work_deadline;
   bool reserve_candidates;
-  double superblock_work_allowance;
   unsigned spare_parent_trials;
   unsigned transform_setup_cost;
+#ifndef TINY_THREE_PRICE   // the ordinary build's work feedback
+  const tiny_settings *cheap_budget_floor;
+  float lossy_cutback, palette_search_share, split_work_price;
+  double block_work_deadline;
+  double candidate_work_deadline;
+  double superblock_work_allowance;
   unsigned tiny_transform_setup_cost;
+#endif
   float chroma_rate_increase;
 #ifdef TINY_THREE_PRICE
 #endif
@@ -545,7 +554,7 @@ void tiny_param(const char *name, double v) {
   }
 #endif
 #define TINY_SET_Core(type, key) if (!strcmp(name, #key)) { base_settings.key = (type)v; return; }
-#define TINY_SET_Legacy TINY_SET_Core
+#define TINY_SET_Legacy TINY_SET_Fixed
 #ifdef TINY_STATS
 #define TINY_SET_Stats TINY_SET_Core
 #else
@@ -556,10 +565,16 @@ void tiny_param(const char *name, double v) {
 #else
 #define TINY_SET_Debug(type, key)
 #endif
+#ifdef TINY_TUNABLE
+#define TINY_SET_Fixed TINY_SET_Core
+#else
+#define TINY_SET_Fixed(type, key)
+#endif
 #define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) TINY_SET_##scope(type, key)
 #include "tuning.def"
 #undef TINY_KNOB
 #undef TINY_SET_Debug
+#undef TINY_SET_Fixed
 #undef TINY_SET_Stats
 #undef TINY_SET_Legacy
 #undef TINY_SET_Core
@@ -1300,19 +1315,57 @@ static void init_iscan(void) {
     }
   }
 }
-// Default CDFs, unpacked once from defaults.h (rows stored without their closing 0 and counter, an all-zero row as 0).
+// Default CDFs, unpacked once from default_cdfs.h (written by gen/pack_cdfs.py, which holds the same model).
+// A value is predicted from the row above in its field, or from the same row of the coefficient bucket before, moved by
+// the difference of the entries to the left. The error's bit length (unary, adaptive, by the length before it), sign and
+// lower bits go through a binary range coder.
 static ModeCtx def_mc;
 static CoefCtx def_cc[4];
-static const uint16_t *unpack_rows(const uint16_t *p, cdf_t *d, const uint16_t (*shape)[2], int nf) {
-  for (int f = 0; f < nf; f++) for (int r = 0, w = shape[f][1]; r < shape[f][0]; r++, d += w) {
-    int n = *p ? w - 2 : 1;
-    memset(d, 0, (size_t)w * sizeof *d); memcpy(d, p, (size_t)n * sizeof *d); p += n;
+struct CdfUnpacker {
+  struct Bit { int p, seen; } length[2][8][16], empty[2];   // p: chance of a 1 in 1/65536, less one half
+  const uint8_t *in = packed_cdfs;
+  uint32_t range = 0, code = 0;
+
+  void refill() { while (range < 1u << 24) { range <<= 8; code = code << 8 | *in++; } }
+
+  TINY_WASM_SIZE TINY_WASM_NOINLINE int bit(Bit &m) {
+    refill();
+    const uint32_t bound = (range >> 16) * (m.p + 32768);
+    const int one = code < bound;
+    if (one) range = bound; else { range -= bound; code -= bound; }
+    m.p = clampi(m.p + (one * 65535 - 32768 - m.p) * 5 / (5 * m.seen + 8), 1024 - 32768, 64512 - 32768);
+    m.seen += m.seen < 30;
+    return one;
   }
-  return p;
-}
-static void unpack_cdfs(void) {
-  const uint16_t *p = unpack_rows(def_cdfs, (cdf_t *)&def_mc, mode_shape, sizeof mode_shape / sizeof *mode_shape);
-  for (int b = 0; b < 4; b++) p = unpack_rows(p, (cdf_t *)&def_cc[b], coef_shape, sizeof coef_shape / sizeof *coef_shape);
+
+  TINY_WASM_SIZE TINY_WASM_NOINLINE void rows(cdf_t *d, const uint16_t (*shape)[2], int fields, int bucket) {
+    static const cdf_t none[17] = {};
+    int was_empty = 0;
+    for (int f = 0; f < fields; f++) for (int r = 0, w = shape[f][1]; r < shape[f][0]; r++, d += w) {
+      if ((was_empty = bit(empty[was_empty]))) continue;
+      const cdf_t *near = bucket ? d - bucket : r ? d - w : none;
+      for (int i = 0, last = 8; i < w - 2; i++) {
+        const int top = i ? d[i - 1] : 32768, guess = clampi(near[i] + (i ? top - near[i - 1] : 0), 0, top);
+        int size = 0;
+        while (bit(length[i > 0][last >> 1][size])) size++;
+        last = size;
+        // The size - 1 bits below the leading one, then the sign, all equally likely.
+        refill();
+        range >>= size;
+        const int low = (int)(code / range), error = (low >> 1) + (1 << size >> 1);
+        code -= low * range;
+        d[i] = (cdf_t)(low & 1 ? guess - error : guess + error);
+      }
+    }
+  }
+};
+static TINY_WASM_SIZE void unpack_cdfs(void) {
+  CdfUnpacker u = {};
+  for (int i = 0; i < 4; i++) u.code = u.code << 8 | *u.in++;
+  u.range = ~0u;
+  u.rows((cdf_t *)&def_mc, mode_shape, sizeof mode_shape / sizeof *mode_shape, 0);
+  for (int b = 0; b < 4; b++)
+    u.rows((cdf_t *)&def_cc[b], coef_shape, sizeof coef_shape / sizeof *coef_shape, b ? sizeof(CoefCtx) / sizeof(cdf_t) : 0);
 }
 static const uint16_t eob_start[12] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513};
 static const uint8_t eob_bits[12] = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -1803,6 +1856,11 @@ static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n,
 }
 #endif
 
+static uint64_t map_price_key[512];   // prices of 64x64 palette maps; kept from one image to the next
+static int map_price[512];
+#ifdef TINY_BENCH
+extern "C" void tiny_bench_cold_start(void) { memset(map_price_key, 0, sizeof map_price_key); }
+#endif
 static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   WK(pal_map_px, n * n);
   init_pal_contexts();
@@ -1821,10 +1879,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       for (int s = 0; s <= m; s++) h = (h ^ cdf[i][s]) * 0xff51afd7ed558ccdull;   // entries and counter
     for (int r = 0; r < n; r++)
       for (int c = 0; c < n; c += 8) { uint64_t w; memcpy(&w, rows[r] + x + c, 8); h = (h ^ w) * 0xc4ceb9fe1a85ec53ull; h ^= h >> 29; }
-    static uint64_t cache_key[512];
-    static int cache_cost[512];
     const int slot = (int)(h >> 55);
-    if (cache_key[slot] == h) { k->cost += cache_cost[slot]; return; }
+    if (map_price_key[slot] == h) { k->cost += map_price[slot]; return; }
     // Each context adapts only on its own symbols, so the map splits into five streams in scan order; each
     // stream is then replayed with its CDF in a register. lane 0 of the CDF holds the implicit 32768, lane
     // i + 1 entry i, lanes past m stay zero; adapt() moves lanes 1..s up and the rest down.
@@ -1875,8 +1931,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
         } while (++i < total && sym[i] == s);
       }
     }
-    cache_key[slot] = h;
-    cache_cost[slot] = sum;
+    map_price_key[slot] = h;
+    map_price[slot] = sum;
     k->cost += sum;
     return;
   }
@@ -2327,7 +2383,11 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
 static float pal_est;   // rough lower bound of the colour-map bits of the last pal_map_fill
 
 static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
+#ifdef TINY_THREE_PRICE
+  if (E.aux && !E.lossless)   // the colour search prices maps exactly
+#else
   if (!E.lossless)
+#endif
     pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * n * 0.03f;
 }
 
@@ -2495,7 +2555,7 @@ struct PaletteSizes {
 
   // The palette of m colours: sets cols and returns its squared error; sets the map when that error
   // is below the limit.
-  TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
+  TINY_WASM_SIZE TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
             pal_sample_t *cols) const {
     int bound[9], center[8];
     for (int q = 0; q <= m; ++q) bound[q] = seed[m][q];
@@ -2538,23 +2598,13 @@ struct PaletteSizes {
       }
     }
     assign();
-    uint8_t index[256];                               // by first-seen value index, as pidx holds
     int error = 0;
-    static uint8_t by_value[256];
     for (int q = 0; q < m; ++q) {
       const int a = bound[q], b = bound[q + 1], c = center[q];
       cols[q] = (pal_sample_t)c;
       error += square[b] - square[a] - c * (2 * (sum[b] - sum[a]) - c * (count[b] - count[a]));
-      for (int i = a; i < b; ++i) by_value[sorted[i]] = (uint8_t)q;
     }
-    if ((float)error >= limit) return error;
-    for (int i = 0; i < pnu; ++i) index[i] = by_value[pu[i][0]];
-    WK(pal_fill_px, n * n);
-    for (int r = 0; r < n; ++r) {
-      uint8_t *row = &E.pm[0][y + r][x];
-      const uint8_t *from = pidx + r * n;
-      for (int c = 0; c < n; ++c) row[c] = index[from[c]];
-    }
+    if ((float)error < limit) pal_map_fill(0, x, y, n, cols, m);
     return error;
   }
 };
@@ -2668,18 +2718,75 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
   const float value_bits = 6 * E.lambda;
   for (int q = 0; q < m; ++q) if (count[q]) {
     const int low = q ? cols[q - 1] : -1, high = q + 1 < m ? cols[q + 1] : 256;
-    const auto cost = [&](int c) {
-      bool shared = false;
-      for (int j = 0; j < cached; ++j) shared |= cache[j] == c;
-      return (float)(c * (count[q] * c - 2 * sum[0][q])) + (shared ? 0 : value_bits);
-    };
-    int best = cols[q]; float least = cost(best);
-    const auto offer = [&](int c) { if (c > low && c < high) { const float j = cost(c); if (j < least) { least = j; best = c; } } };
-    offer((sum[0][q] + count[q] / 2) / count[q]);
-    for (int j = 0; j < cached; ++j) offer(cache[j]);
+    int best = 0;
+    float least = 0;
+    for (int i = -2; i < cached; ++i) {               // the colour as it is, the mean, the neighbours' colours
+      const int c = i == -2 ? cols[q] : i == -1 ? (sum[0][q] + count[q] / 2) / count[q] : cache[i];
+      if (c <= low || c >= high) continue;
+      float cost = (float)(c * (count[q] * c - 2 * sum[0][q])) + value_bits;
+      for (int j = 0; j < cached; ++j) if (cache[j] == c) cost = (float)(c * (count[q] * c - 2 * sum[0][q]));
+      if (i == -2 || cost < least) { least = cost; best = c; }
+    }
     cols[q] = (pal_sample_t)best;
     if (uv) cols[8 + q] = (pal_sample_t)((sum[1][q] + count[q] / 2) / count[q]);
   }
+}
+
+// The best palette of a prepared block, 0 when none costs less than the limit. Palettes are ranked by squared error
+// and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
+// trial is needed for the best alone. The map is left in E.pm.
+static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols) {
+  static const uint8_t ks[4] = {0, 3, 5, 8};          // chroma: exact colours, then clusters
+  static uint8_t best_map[64 * 64];
+  static PaletteSizes sizes;
+  pal_sample_t cache[16], cols[16] = {};
+  const int cached = pal_cache(mi_lvl, x, y, uv, cache);
+  int best_m = 0, seen = 1, size = 0;
+  float best = 1e30f;
+  bool exact = false;
+  if (!uv) sizes.prepare();
+  for (int i = 0;; ++i) {
+    int m, error = 0;
+    if (uv) {
+      if (i == 4) break;
+      m = pal_build(1, ks[i], cols);
+      if (seen >> m & 1) continue;
+      seen |= 1 << m;
+      pal_map_fill(1, x, y, n, cols, m);
+    } else {
+      // Luma: the exact palette first, which bounds what fewer colours may cost, then the sizes in rising order.
+      if (i == 0 && pnu > 8) continue;
+      if (i == 1) size = sizes.merge(2 * (2 * limit < best ? 2 * limit : best));
+      m = i ? size++ : pnu;
+      if (m > 8 || (i && m == pnu)) break;
+      error = sizes.build(x, y, n, m, best, E.settings->pit, cache, i ? cached : 0, cols);
+      if ((float)error >= best) continue;
+    }
+    const float bits = E.lambda * (palette_map_bits(uv, x, y, n, m) + (uv ? 10 : 4) * m);
+    if (bits >= best || bits >= limit) {
+      if (uv || !i) continue;
+      break;                                          // more colours cost more bits: no larger size can win
+    }
+    if (uv) {
+      WK(sad_px, 2 * n * n);
+      for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
+        const int q = E.pm[1][y + r][x + c];
+        const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
+        error += du * du + dv * dv;
+      }
+    }
+    if ((float)error + bits < best) {
+      best = (float)error + bits; best_m = m; exact = !error;
+      memcpy(best_cols, cols, (8 << uv) * sizeof(pal_sample_t));
+      copy_palette_map(best_map, n, &E.pm[uv][y][x], FW, n);
+    }
+  }
+  if (best_m) {
+    copy_palette_map(&E.pm[uv][y][x], FW, best_map, n, n);
+    if (smooth_palette_map(uv, x, y, n, best_cols, best_m, exact) || !exact)
+      recentre_palette(uv, x, y, n, best_cols, best_m, cache, cached);
+  }
+  return best_m;
 }
 #endif
 template<typename Sample>
@@ -2965,7 +3072,7 @@ static inline int dc_delta(int level, int dc_q, int lg) {
 
 
 template <int N>
-static inline void idct_two(v4i dc, v4i first, v4i *output) {
+__attribute__((noinline)) static inline void idct_two(v4i dc, v4i first, v4i *output) {
   const v4i input[N] = {dc, first};
   if constexpr (N == 8) v_idct8_b(input, output, 12, 0);
   else if constexpr (N == 16) v_idct16_b(input, output, 12, 0);
@@ -3017,10 +3124,9 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
     return;
   }
   // The fifth scan position is (1,1). Its earlier (0,2) position must be zero for this corner to cover the block.
-  if (type == TX_DCT && lg >= 3 && eob >= 2 && (eob <= 3 || (eob == 5 && !lev[2]))) {
+  if (type == TX_DCT && (lg == 3 || lg == 4) && eob >= 2 && (eob <= 3 || (eob == 5 && !lev[2]))) {
     if (lg == 3) inv_dct_corner_add<8, 1>(lev, dc_q, ac_q, dst, ds);
-    else if (lg == 4) inv_dct_corner_add<16, 2>(lev, dc_q, ac_q, dst, ds);
-    else inv_dct_corner_add<32, 2>(lev, dc_q, ac_q, dst, ds);
+    else inv_dct_corner_add<16, 2>(lev, dc_q, ac_q, dst, ds);
     return;
   }
   int32_t dq[32 * 32];
@@ -3167,7 +3273,7 @@ struct TransformTarget {
 
   // Use the same target for transform costs, reconstructed pixels and
   // the all-zero alternative. A null residual requests just the error.
-  float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
+  TINY_WASM_NOINLINE float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
     WK(sad_px, n * n);
     const float slope = weight * (p == 1 ? .42039913f : .23612382f);
     typedef int lanes __attribute__((vector_size(16)));
@@ -3240,7 +3346,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
   WK(cp, 1); WK(cp_px, n * n);
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
 #endif
   float res[32 * 32];
@@ -3917,10 +4023,12 @@ static double measured_work(tuning::WorkMix mix);
 
 static bool candidate_affordable(double work) {
 #ifdef TINY_THREE_PRICE
-  if (tp_blocks.active) return !E.block_work_limited;   // the block's option, priced by mu, decides
-#endif
+  (void)work;
+  return !tp_blocks.active || !E.block_work_limited;   // the block's option, priced by mu, decides
+#else
   return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
       (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
+#endif
 }
 #endif
 
@@ -4327,58 +4435,29 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
     int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
-      static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
-#ifndef TINY_THREE_PRICE
-      constexpr int tries = 4;
-#else
-      int tries = 4;
-      pal_sample_t uv_cols[16]; static uint8_t uv_map[64 * 64]; int uv_m = 0; bool uv_exact = false;
-      const bool ranked = E.settings->tp_palettes;
-      if (ranked) {
-        // As for luma: the sizes are ranked by squared error and map bits, and the best alone is transformed.
-        const float limit = c_dc < c_cfl ? c_dc : c_cfl;
-        float best = 1e30f;
-        for (int ki = 0; ki < 4; ki++) {
-          pal_sample_t cols[16] = {0}; const int m = pal_build(1, ks[ki], cols);
-          if (!m || (seen >> m & 1)) continue;
-          seen |= 1 << m;
-          pal_map_fill(1, x, y, n, cols, m);
-          const float bits = E.lambda * (palette_map_bits(1, x, y, n, m) + 10 * m);
-          if (bits >= best || bits >= limit) continue;
-          int error = 0;
-          WK(sad_px, 2 * n * n);
-          for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
-            const int q = E.pm[1][y + r][x + c];
-            const int du = E.src[1][y + r][x + c] - cols[q], dv = E.src[2][y + r][x + c] - cols[8 + q];
-            error += du * du + dv * dv;
-          }
-          if ((float)error + bits < best) {
-            best = (float)error + bits; uv_m = m; uv_exact = !error;
-            memcpy(uv_cols, cols, sizeof uv_cols);
-            copy_palette_map(uv_map, n, &E.pm[1][y][x], FW, n);
-          }
-        }
-        tries = uv_m ? 1 : 0;
-      }
-#endif
-      for (int ki = 0; ki < tries; ki++) {
-        pal_sample_t cols[16] = {0}; int m;
 #ifdef TINY_THREE_PRICE
-        if (ranked) {
-          m = uv_m; pal_est = 0;
-          memcpy(cols, uv_cols, sizeof uv_cols);
-          copy_palette_map(&E.pm[1][y][x], FW, uv_map, n, n);
-          pal_sample_t cache[16];
-          const bool moved = smooth_palette_map(1, x, y, n, cols, m, uv_exact);
-          if (moved || !uv_exact) recentre_palette(1, x, y, n, cols, m, cache, pal_cache(mi_lvl, x, y, 1, cache));
-        } else
-#endif
-        {
-          m = pal_build(1, ks[ki], cols);
-          if (!m || (seen >> m & 1)) continue;
-          seen |= 1 << m;
-          pal_map_fill(1, x, y, n, cols, m);
+      best_pn1 = best_palette(1, x, y, n, c_dc < c_cfl ? c_dc : c_cfl, best_upc);
+      if (best_pn1) {
+        blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)best_pn1; memcpy(t.pc + 8, best_upc, sizeof best_upc);
+        const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
+        if (mode_cost < c_dc && mode_cost < c_cfl && mode_cost < c_dir) {
+          float J = 0;
+          for (int p = 1; p < 3; p++) {
+            uint8_t *pixels = best_pal_pixels[p - 1];
+            pal_pred(p, x, y, n, &t, pixels);
+            if (n == 64) J += (float)prediction_sse(p, x, y, n, pixels);
+            else { g_nowr = 1; J += code_plane(p, x, y, n, pixels, lev_pal[p - 1], &eob_pal[p - 1], &tx_pal[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
+          }
+          c_pal = J + mode_cost;
         }
+      }
+#else
+      static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
+      for (int ki = 0; ki < 4; ki++) {
+        pal_sample_t cols[16] = {0}; int m = pal_build(1, ks[ki], cols);
+        if (!m || (seen >> m & 1)) continue;
+        seen |= 1 << m;
+        pal_map_fill(1, x, y, n, cols, m);
         if (E.settings->pg && E.lambda * pal_est > (c_dc < c_cfl ? c_dc : c_cfl) - mb_dc) continue;
         blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)m; memcpy(t.pc + 8, cols, 16 * sizeof(pal_sample_t));
         const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
@@ -4402,6 +4481,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
           copy_palette_map(best_pm[1], n, &E.pm[1][y][x], FW, n);
         }
       }
+#endif
     }
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
       uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
@@ -4414,7 +4494,9 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         b->eob[p] = (int16_t)(n < 64 ? eob_pal[p - 1] : 0);
       }
       b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16 * sizeof(pal_sample_t));
+#ifndef TINY_THREE_PRICE
       copy_palette_map(&E.pm[1][y][x], FW, best_pm[1], n, n);
+#endif
     } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
       uvmode = dir_m; Jc = c_dir - mb_dc;
       for (int p = 1; p < 3; p++) {
@@ -4450,7 +4532,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
   return Jc;
 }
 
-static float eval_leaf(int x, int y, int lvl) {
+static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
   blk_t *b = &E.bl[bl_index(lvl, x, y)];
@@ -4527,7 +4609,11 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
 #ifdef TINY_CPP_FEEDBACK
+#ifdef TINY_THREE_PRICE
+  constexpr bool allow_extra = false;   // the priced options and proposals take the quota's place
+#else
   const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
+#endif
   for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
     bool extra = false;
     // The cap applies past the block's own trials (K SAD-ranked and the first forced mode): a larger K
@@ -4736,7 +4822,7 @@ static float eval_leaf(int x, int y, int lvl) {
     static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
                      ksC[] = {0, 4, 8}, ksD[] = {0, 5};
     int palette_cap = E.settings->pa, kvm = E.settings->kv;
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
     if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
       kvm = E.budget_floor->kv;
       if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
@@ -4752,40 +4838,12 @@ static float eval_leaf(int x, int y, int lvl) {
     int seen = 0;
     int nks = kvm == 1 ? 6 : kvm == 2 ? 3 : kvm == 3 ? 2 : 4, only = -1;
     int sw_m = 0; float sw_est = 0; pal_sample_t sw_cols[8];   // the screen winner, reused below
-#ifndef TINY_THREE_PRICE
     static uint8_t sw_map[32 * 32];
-#else
-    static uint8_t sw_map[64 * 64];
-    static PaletteSizes sizes; pal_sample_t cache[16]; int cached = 0; bool sw_exact = false;
-    if (E.settings->tp_palettes && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
-      // Every size, ranked by squared error and exact map bits: the residual only moves cost from one to the
-      // other, so the order holds and the transform trial is needed for the best alone.
-      sizes.prepare();
-      cached = pal_cache(mi_lvl, x, y, 0, cache);
-      float best = 1e30f;
-      nks = 0;
-      const auto rank = [&](int m) {                  // false when no larger size can win
-        pal_sample_t cols[24] = {0};
-        const int error = sizes.build(x, y, n, m, best, E.settings->pit, cache, m == pnu ? 0 : cached, cols);
-        if ((float)error >= best) return true;
-        const float bits = E.lambda * (palette_map_bits(0, x, y, n, m) + 4 * m), cost = (float)error + bits;
-        // More colours cost more map bits: once those alone lose, so does every larger size.
-        if (bits >= best || bits >= bestY) return false;
-        if (cost < best) {
-          best = cost; sw_m = m; sw_est = 0; only = 0; nks = 1;
-          sw_exact = !error;
-          memcpy(sw_cols, cols, 8 * sizeof(pal_sample_t));
-          copy_palette_map(sw_map, n, &E.pm[0][y][x], FW, n);
-        }
-        return true;
-      };
-      float limit = 4 * bestY;
-      if (pnu <= 8) {                                 // the exact palette bounds what fewer colours may cost
-        rank(pnu);
-        if (limit > 2 * best) limit = 2 * best;
-      }
-      const int most = pnu <= 8 ? pnu - 1 : 8;
-      for (int m = sizes.merge(limit); m <= most && rank(m); ++m) {}
+#ifdef TINY_THREE_PRICE
+    // Alpha frames keep the search below; so do colour blocks whose palettes it rules out.
+    if (!E.aux && pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
+      sw_m = best_palette(0, x, y, n, bestY, sw_cols);
+      only = 0; nks = sw_m > 0;
     } else
 #endif
     if (n < 64 && dith(E.settings->pscr, x, y, lvl)) {   // screen (on a g_pscr fraction of blocks): prediction SSE + estimated map / colour bits, only the winner is coded
@@ -4816,13 +4874,10 @@ static float eval_leaf(int x, int y, int lvl) {
         m = sw_m;
         memcpy(cols, sw_cols, 8 * sizeof(pal_sample_t));
         pal_est = sw_est;
-        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
 #ifdef TINY_THREE_PRICE
-        if (E.settings->tp_palettes) {
-          const bool moved = smooth_palette_map(0, x, y, n, cols, m, sw_exact);
-          if (moved || !sw_exact) recentre_palette(0, x, y, n, cols, m, cache, cached);
-        }
+        if (E.aux)   // the colour search leaves its map in place
 #endif
+        copy_palette_map(&E.pm[0][y][x], FW, sw_map, n, n);
       }
       else {
         m = pal_build(0, ks[ki], cols);
@@ -5575,7 +5630,9 @@ struct FrameInput {
   bool translucent;        // the source has transparency
 };
 static FrameInput frame_input;
+#ifndef TINY_THREE_PRICE
 static unsigned window_opacity;   // sum of squared alpha over every fourth pixel and row of the superblock, before filling
+#endif
 
 static inline int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 static inline int visible_width(void) { return frame_w - sb_left < 64 ? frame_w - sb_left : 64; }
@@ -5624,7 +5681,9 @@ struct SuperblockReader {
     }
   }
   TINY_WASM_SIZE void load(void) {
+#ifndef TINY_THREE_PRICE
     window_opacity = 0;
+#endif
     const auto *source = frame_input.source;
     const int height = visible_height(), width = visible_width();
     const int top = sb_top ? -1 : 0, bottom = sb_top + height < frame_h ? height + 1 : height;
@@ -5642,7 +5701,9 @@ struct SuperblockReader {
         if (rows[1 + r] == frame_h) memset(row, 255, 4 * right);
         else {
           source->read(source->context, sb_left, rows[1 + r], right, 1, row, sizeof window_rgba[0]);
+#ifndef TINY_THREE_PRICE
           if (rows[1 + r] == sb_top + r && r >= 0 && r < height && !(r & 3)) add_opacity(row, width);
+#endif
           for (int c = 0; c < right; ++c) {
             if (row[4 * c + 3]) memcpy(last, row + 4 * c, 4); else memcpy(row + 4 * c, last, 4);
             if (c == 63) memcpy(carry[1 + r], last, 4);
@@ -5650,8 +5711,10 @@ struct SuperblockReader {
         }
       }
     }
+#ifndef TINY_THREE_PRICE
     if (!frame_input.fill_hidden && frame_input.translucent)
       for (int r = 0; r < height; r += 4) add_opacity(window_rgba[1 + r] + 4, width);
+#endif
     // Repeat the frame's edges.
     for (int r = top; r < bottom; ++r) {
       uint8_t *row = window_rgba[1 + r] + 4;
@@ -5661,9 +5724,11 @@ struct SuperblockReader {
     if (!top) memcpy(window_rgba[0], window_rgba[1], sizeof window_rgba[0]);
     for (int r = bottom; r < 65; ++r) memcpy(window_rgba[1 + r], window_rgba[bottom], sizeof window_rgba[0]);
   }
+#ifndef TINY_THREE_PRICE
   static TINY_WASM_SIZE void add_opacity(const uint8_t *row, int width) {
     for (int c = 0; c < width; c += 4) window_opacity += unsigned(row[4 * c + 3]) * row[4 * c + 3];
   }
+#endif
 };
 
 #ifdef TINY_WIDE_LOSSLESS
@@ -5824,6 +5889,7 @@ struct ColourCounter {
 };
 static ColourCounter colour_counter;
 
+#ifndef TINY_THREE_PRICE
 // How much an 8x8 cell's luma range counts for a superblock's share of the search, each capped so a few extreme ranges
 // cannot dominate the allocation.
 static TINY_WASM_SIZE unsigned superblock_score(unsigned range_cap) {
@@ -5839,6 +5905,7 @@ static TINY_WASM_SIZE unsigned superblock_score(unsigned range_cap) {
   }
   return score * 64 / cells;
 }
+#endif
 // Lossless samples at the ends of their range, per plane.
 static TINY_WASM_SIZE void count_endpoints(int64_t (&count)[3], int w, int h) {
   const auto add = [&](const auto &planes, int maximum) {
@@ -5856,10 +5923,12 @@ static TINY_WASM_SIZE void count_endpoints(int64_t (&count)[3], int w, int h) {
 #endif
   add(E.src, 255);
 }
+#ifndef TINY_THREE_PRICE
 static TINY_WASM_SIZE float superblock_visibility(void) {
   const int samples = ((visible_width() + 3) / 4) * ((visible_height() + 3) / 4);
   return window_opacity * (1.0f / (samples * 255 * 255));
 }
+#endif
 
 #ifdef TINY_THREE_PRICE
 // Features and content of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
@@ -5972,16 +6041,19 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       }
     }
     if (want.edges) for (int y = SBY + 1; y < SBY + h; y += 4) for (int x = SBX + 1; x < SBX + w; x += 4) {
-      const int u = src[1][y][x], v = src[2][y][x], l = src[0][y][x];
+      const int l = src[0][y][x], dx = abs(l - src[0][y][x - 1]), dy = abs(l - src[0][y - 1][x]);
+      s.luma_edges += (dx >= 16) + (dy >= 16);
+#ifndef TINY_THREE_PRICE   // only the ordinary build places its search by these
+      const int u = src[1][y][x], v = src[2][y][x], edge = dx > dy ? dx : dy;
       s.strong_chroma += abs(src[1][y][x + 1] - u) + abs(src[2][y][x + 1] - v) > 24;
       s.strong_chroma += abs(src[1][y + 1][x] - u) + abs(src[2][y + 1][x] - v) > 24;
-      const int dx = abs(l - src[0][y][x - 1]), dy = abs(l - src[0][y - 1][x]), edge = dx > dy ? dx : dy;
       s.flat_samples += edge == 0;
       s.small_edges += edge > 3 && edge < 20;
       s.strong_edges += edge >= 28;
-      s.luma_edges += (dx >= 16) + (dy >= 16);
+#endif
     }
     if (want.endpoints) count_endpoints(s.endpoints, w, h);
+#ifndef TINY_THREE_PRICE   // only the ordinary build places its search by these
     if (want.scores) {
       const unsigned score = superblock_score(want.range_cap);
       if (superblock_index() == 0 || score < s.score_low) s.score_low = score;
@@ -5989,13 +6061,15 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       s.score_sum += score;
     }
     if (want.visibility) s.visibility_mean += superblock_visibility();
-#ifdef TINY_THREE_PRICE
+#else
     if (want.content) measure_content();
 #endif
     each();
   }
   if (want.colours) s.colours = colour_counter.mean();
+#ifndef TINY_THREE_PRICE
   s.visibility_mean /= sb_columns() * sb_rows();
+#endif
 }
 
 // ================================================================ partition decision
@@ -6064,36 +6138,77 @@ static int ncol(int x, int y, int n) {   // distinct RGB colours in a block (n <
 #endif
 // ramp skip (ultra): a 16 px block whose source is mostly a gentle ramp (quiet 3x3 range <= 14 and 1 <= |dx| + |dy| <= 8) with enough range would band as one
 // block, so its whole-block try is skipped and only its children are searched. g_rpk = ramp share per 256 px (0 = off), g_rpq = minimum range x 8 / quantiser step.
-static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell of the superblock: ramp pixels, source luma min / max
-static TINY_WASM_SIZE void summarize_cells(uint8_t *ramp, uint8_t *least, uint8_t *most, const uint8_t *count, const uint8_t *low, const uint8_t *high) {
-  for (int j = 0; j < 8; j++) {
-    int sum = 0, lo = 255, hi = 0;
-    for (int c = 8 * j; c < 8 * j + 8; c++) { sum += count[c]; lo = low[c] < lo ? low[c] : lo; hi = high[c] > hi ? high[c] : hi; }
-    ramp[j] = (uint8_t)sum; least[j] = (uint8_t)lo; most[j] = (uint8_t)hi;
-  }
-}
-static void ramp_prep(void) {
-  // Rows and columns -1..64 of the superblock; outside the frame the window repeats the edge pixels.
-  static uint8_t mn[66][64], mx[66][64], rp[64];
-  for (int r = 0; r < 66; r++) {                   // separable 3x3 min / max: rows
-    const uint8_t *s = &E.src[0][SBY - 1 + r][SBX];
-    for (int c = 0; c < 64; c++) { int a = s[c - 1], b = s[c], d = s[c + 1], lo = a < b ? a : b, hi = a > b ? a : b; mn[r][c] = (uint8_t)(lo < d ? lo : d); mx[r][c] = (uint8_t)(hi > d ? hi : d); }
-  }
-  for (int r = 0; r < 64; r++) {
-    const uint8_t *n0 = mn[r], *n1 = mn[r + 1], *n2 = mn[r + 2], *x0 = mx[r], *x1 = mx[r + 1], *x2 = mx[r + 2];
-    const uint8_t *s = &E.src[0][SBY + r][SBX], *u = s - FW, *d = s + FW;
-    for (int c = 0; c < 64; c++) {
-      int lo = n0[c] < n1[c] ? n0[c] : n1[c], hi = x0[c] > x1[c] ? x0[c] : x1[c]; lo = lo < n2[c] ? lo : n2[c]; hi = hi > x2[c] ? hi : x2[c];
-      int g = abs(s[c + 1] - s[c - 1]) + abs(d[c] - u[c]);
-      rp[c] = (uint8_t)((hi - lo <= 14) & (g >= 1) & (g <= 8));
+#ifdef TINY_THREE_PRICE
+// Asked only for blocks about to be tried whole. All arithmetic stays in 8 bits, so each loop over a row is a few
+// byte vector operations.
+static bool ramp_block(int x, int y) {
+  enum { n = 16 };
+  uint8_t mn[n + 2][n], mx[n + 2][n];   // row-wise 3-pixel min / max of the source; outside the frame the window repeats the edge pixels
+  uint8_t ramps[n] = {0}, low[n], high[n];   // per column
+  const auto least = [](uint8_t a, uint8_t b) { return a < b ? a : b; };
+  const auto most = [](uint8_t a, uint8_t b) { return a > b ? a : b; };
+  memset(low, 255, sizeof low); memset(high, 0, sizeof high);
+  for (int r = 0; r < n + 2; r++) {
+    const uint8_t *s = &E.src[0][y - 1 + r][x - 1];
+    for (int c = 0; c < n; c++) {
+      mn[r][c] = least(least(s[c], s[c + 1]), s[c + 2]);
+      mx[r][c] = most(most(s[c], s[c + 1]), s[c + 2]);
     }
-    // Down the columns of a row of cells first, then across each cell.
-    static uint8_t count[64], low[64], high[64];
-    if (!(r & 7)) { memset(count, 0, 64); memset(low, 255, 64); memset(high, 0, 64); }
-    for (int c = 0; c < 64; c++) { count[c] += rp[c]; low[c] = s[c] < low[c] ? s[c] : low[c]; high[c] = s[c] > high[c] ? s[c] : high[c]; }
-    if ((r & 7) == 7) summarize_cells(&g_rc8[(SBY + r) >> 3][SBX / 8], &g_mn8[(SBY + r) >> 3][SBX / 8], &g_mx8[(SBY + r) >> 3][SBX / 8], count, low, high);
+  }
+  for (int r = 0; r < n; r++) {
+    const uint8_t *s = &E.src[0][y + r][x - 1], *u = s - FW, *d = s + FW;
+    for (int c = 0; c < n; c++) {
+      const uint8_t lo = least(least(mn[r][c], mn[r + 1][c]), mn[r + 2][c]), hi = most(most(mx[r][c], mx[r + 1][c]), mx[r + 2][c]);
+      const uint8_t dx = most(s[c], s[c + 2]) - least(s[c], s[c + 2]), dy = most(u[c + 1], d[c + 1]) - least(u[c + 1], d[c + 1]);
+      const uint8_t g = least(dx, 9) + least(dy, 9);   // the sum of the differences, exact up to 8
+      ramps[c] += (uint8_t(hi - lo) <= 14) & (g >= 1) & (g <= 8);
+      low[c] = least(low[c], s[c + 1]); high[c] = most(high[c], s[c + 1]);
+    }
+  }
+  int ramp = 0, lo = 255, hi = 0;
+  for (int c = 0; c < n; c++) { ramp += ramps[c]; lo = least(lo, low[c]); hi = most(hi, high[c]); }
+  return ramp >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq;
+}
+#else
+static uint8_t g_rc8[FH / 8][FW / 8], g_mn8[FH / 8][FW / 8], g_mx8[FH / 8][FW / 8];   // per 8x8 cell of the superblock: ramp pixels, source luma min / max
+static void ramp_prep(void) {
+  // All arithmetic stays in 8 bits, so each loop over a row is a few byte vector operations. Rows and columns -1..64 of the
+  // superblock are read; outside the frame the window repeats the edge pixels.
+  static uint8_t mn[66][64], mx[66][64];   // row-wise 3-pixel min / max
+  const auto least = [](uint8_t a, uint8_t b) { return a < b ? a : b; };
+  const auto most = [](uint8_t a, uint8_t b) { return a > b ? a : b; };
+  for (int r = 0; r < 66; r++) {
+    const uint8_t *s = &E.src[0][SBY - 1 + r][SBX - 1];
+#pragma clang loop interleave(disable)
+    for (int c = 0; c < 64; c++) {
+      mn[r][c] = least(least(s[c], s[c + 1]), s[c + 2]);
+      mx[r][c] = most(most(s[c], s[c + 1]), s[c + 2]);
+    }
+  }
+  for (int cy = 0; cy < 8; cy++) {
+    uint8_t ramps[64] = {0}, low[64], high[64];   // per column of the cell row
+    memset(low, 255, sizeof low); memset(high, 0, sizeof high);
+    for (int r = 8 * cy; r < 8 * cy + 8; r++) {
+      const uint8_t *s = &E.src[0][SBY + r][SBX - 1], *u = s - FW, *d = s + FW;
+#pragma clang loop interleave(disable)
+      for (int c = 0; c < 64; c++) {
+        const uint8_t lo = least(least(mn[r][c], mn[r + 1][c]), mn[r + 2][c]), hi = most(most(mx[r][c], mx[r + 1][c]), mx[r + 2][c]);
+        const uint8_t dx = most(s[c], s[c + 2]) - least(s[c], s[c + 2]), dy = most(u[c + 1], d[c + 1]) - least(u[c + 1], d[c + 1]);
+        const uint8_t g = least(dx, 9) + least(dy, 9);   // the sum of the differences, exact up to 8
+        ramps[c] += (uint8_t(hi - lo) <= 14) & (g >= 1) & (g <= 8);
+        low[c] = least(low[c], s[c + 1]); high[c] = most(high[c], s[c + 1]);
+      }
+    }
+    for (int cx = 0; cx < 8; cx++) {
+      uint8_t a = 0, lo = 255, hi = 0;
+#pragma clang loop vectorize(disable) unroll(disable)
+      for (int c = 8 * cx; c < 8 * cx + 8; c++) { a += ramps[c]; lo = least(lo, low[c]); hi = most(hi, high[c]); }
+      const int y = SBY / 8 + cy, x = SBX / 8 + cx;
+      g_rc8[y][x] = a; g_mn8[y][x] = lo; g_mx8[y][x] = hi;
+    }
   }
 }
+#endif
 // Fine luma steps can favor four intra leaves over one palette.
 static int lossless_ramp_split(int x, int y) {
   int fine = 0, sharp = 0;
@@ -6209,12 +6324,16 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     }
 #endif
     if (try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
+#ifdef TINY_THREE_PRICE
+    if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml && ramp_block(x, y)) try_none = 0;
+#else
     if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
       int rc = 0, lo = 255, hi = 0;
       for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { int cy = (y >> 3) + i, cx = (x >> 3) + j; rc += g_rc8[cy][cx]; lo = g_mn8[cy][cx] < lo ? g_mn8[cy][cx] : lo; hi = g_mx8[cy][cx] > hi ? g_mx8[cy][cx] : hi; }
       rc = rc * 256 / (n * n);
       if (rc >= E.settings->rpk && (hi - lo) * 8 >= E.settings->rpq * E.acq) try_none = 0;
     }
+#endif
   }
 #ifdef TINY_CPP_FEEDBACK
   if (minimum_eight && lvl == 1) try_none = 1;
@@ -6234,6 +6353,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // When luma already has four separate transforms, preserve a
     // joint chroma palette or CfL predictor over the 8x8 block.
     if (!E.block_work_limited && (parent.pn[0] || parent.pn[1])) {
+#ifndef TINY_THREE_PRICE   // there the block's option decides, and no deadline is set
       // Reserve the scheduled share for the unvisited 8x8 cells in the
       // superblock. Only already-available work can buy the four children.
       const unsigned bx = sb_x(x) / 8, by = sb_y(y) / 8;
@@ -6242,7 +6362,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
         order |= (((bx >> bit) & 1) | (((by >> bit) & 1) << 1)) << (2 * bit);
       const double reserve = E.superblock_work_allowance * (63 - order) / 64;
       const double trial_work = tuning::operation_work(1152, 640, tuning::tile_work_mix);
-      if (measured_work(tuning::tile_work_mix) + reserve + trial_work <= E.block_work_deadline) {
+      if (measured_work(tuning::tile_work_mix) + reserve + trial_work <= E.block_work_deadline)
+#endif
+      {
         const int bits = mode_bits(x, y, n, &parent);
         constexpr int minimum_bits = 64;
         floor_split_bought = bits > minimum_bits * 256;
@@ -6424,7 +6546,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
   }
 #endif
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   // Search a cheaper set of 8x8 children when a full split trial is
   // too expensive but the parent's cost can still repay a reduced trial.
   if (lvl == 2 && try_none && cheap_policy() &&
@@ -6706,7 +6828,7 @@ static float decide(int x, int y, int lvl) {
       tp_blocks.r_ref[at_idx] = int32_t(r_ref >> 16);
       tp_blocks.r_delta[at_idx] = int32_t(best_r >> 16);
     }
-    const tp::Config chosen = tp::config(tp::calibration.option[best]);
+    const tp::Config chosen = tp::config(tp::options.config[best]);
     const double extras = chosen.extras;
     E.split_probe_share = float(tp_blocks.probe_share * extras);
     E.chroma_angle_share = float(tp_blocks.angle_share * extras);
@@ -6728,6 +6850,10 @@ static float decide(int x, int y, int lvl) {
     const auto *previous = E.settings;
 #ifdef TINY_CPP_FEEDBACK
     const bool previous_limit = E.block_work_limited;
+#ifdef TINY_THREE_PRICE
+    // Only a forced configuration (calibration) gets here with a floor.
+    if (tp_force >= 0 && E.budget_floor && E.reserve_candidates) E.block_work_limited = false;
+#else
     if (E.budget_floor && E.reserve_candidates) {
       const int end_cell = morton(sb_x(x) >> 2, sb_y(y) >> 2) + (1 << (2 * lvl));
       const double unvisited = (256 - end_cell) / 256.0;
@@ -6745,6 +6871,7 @@ static float decide(int x, int y, int lvl) {
       if (E.reserve_candidates) E.block_work_limited = previous_limit;
       return cost;
     }
+#endif
 #endif
     const uint32_t own = search_draw(x, y, lvl);
     E.settings = E.speed_choices->select(own);
@@ -7234,8 +7361,7 @@ static TINY_WASM_SIZE void leave_writer(void) {
   for (int r = SBY / 4; r < SBY / 4 + SB4; ++r) left_blocks[r] = *blk_at(w_lvl, SBX / 4 + SB4 - 1, r);
 }
 static TINY_WASM_SIZE void enter_superblock(int x, int y) {
-  sb_left = x;
-  sb_top = y;
+  place_superblock(x, y);
   ptag_uv = -1;   // the prepared palette block belongs to the last superblock's coordinates
   for (int p = 0; p < (E.mono ? 1 : 3); ++p) {
     shift_columns(E.rec[p]);
@@ -7334,7 +7460,7 @@ static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
     writer_line = &t.line;
     for (unsigned i = 0; i < replay_count && t.rc.n < limit; ++i) {
       const ReplayBlock &r = replay_group[i];
-      sb_left = r.x; sb_top = r.y;
+      place_superblock(r.x, r.y);
       memcpy(E.qc, r.qc, sizeof r.qc);
       for (int p = 0; p < 2; ++p) copy_palette_map(&E.pm[p][SBY][SBX], FW, r.pm[p], 64, 64);
       memcpy(E.bl, r.bl, sizeof r.bl);
@@ -7416,11 +7542,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
 #ifdef TINY_CPP_FEEDBACK
   E.budget_floor = nullptr;
+#ifndef TINY_THREE_PRICE
   E.cheap_budget_floor = nullptr;
+  E.tiny_transform_setup_cost = 0;
+#endif
   E.alpha_budget_floor = nullptr;
   E.spare_parent_trials = 0;
   E.transform_setup_cost = 0;
-  E.tiny_transform_setup_cost = 0;
   E.reserve_candidates = false;
   E.chroma_rate_increase = 0;
   E.block_work_limited = false;
@@ -7442,11 +7570,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
   }
 #if defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
+#ifdef TINY_THREE_PRICE
+  tp_work = 0;
+#else
   sample_work = coding_work = 0;
   prefix_rdoq_work = 0;
   transform_calls = tiny_transform_calls = 0;
-#ifdef TINY_THREE_PRICE
-  tp_work = 0;
 #endif
 #endif
 #ifdef TINY_CPP_FEEDBACK
@@ -7475,7 +7604,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #ifdef TINY_WIDE_LOSSLESS
   want.endpoints = explicit_lossless_search && E.lossless;
 #endif
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   want.scores = !alpha && !E.lossless;
   want.range_cap = 4 * (E.acq / 8 + 1);
   want.visibility = frame_input.translucent && !alpha;
@@ -7578,6 +7707,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     alpha_search_speed = *speed + noise * taper * (1-*speed);
     speed = &alpha_search_speed;
   }
+#ifdef TINY_THREE_PRICE
+  // Lossy colour search is placed by the three-price path; the block-local best policy is one of its options.
+  const bool three_price = speed && !E.lossless && !E.aux;
+  if (speed) {
+    choices.prepare(*E.settings, tuning::search_allocation(E.lossless, three_price ? 1 : *speed));
+#else
   // The credit changes the budget. The feedback ramp uses the public speed.
   const double feedback_speed = speed ? *speed : 1;
   double best_budget_speed;
@@ -7585,20 +7720,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     best_budget_speed = tuning::best_search_budget_speed(*speed, E.quality);
     speed = &best_budget_speed;
   }
-#ifdef TINY_THREE_PRICE
-  // Lossy colour search is placed by the three-price path; the block-local best policy is one of its vertices.
-  const bool three_price = speed && !E.lossless && !E.aux;
-  const auto best_mix = three_price ? tuning::BestSearchMix{1, 0}
-      : speed && !E.lossless && !E.aux ? tuning::best_search_mix(*speed) : tuning::BestSearchMix{speed ? *speed : 1, 0};
-#else
   const auto best_mix = speed && !E.lossless && !E.aux
       ? tuning::best_search_mix(*speed) : tuning::BestSearchMix{speed ? *speed : 1, 0};
-#endif
   tiny_settings tuned_best;
   if (best_mix.tuned_share > 0) tuned_best = tuning::resolve_block_local_best(*E.settings);
   if (speed) {
     choices.prepare(*E.settings, tuning::search_allocation(E.lossless, best_mix.stock_speed));
     if (best_mix.tuned_share > 0) choices.mix_local_best(tuned_best, best_mix.tuned_share);
+#endif
+#ifdef TINY_TUNABLE
     // Development-only measurements: isolate donor and recipient costs at
     // the original public speed. No noise remapping in kernel-only mode 5.
     if (alpha && !E.lossless && alpha_even_work == 5 && alpha_exchange_probe) {
@@ -7612,20 +7742,46 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
         if (alpha_exchange_probe & 8) { p.pit=5; p.pld=0; p.pscr=0; }
       }
     }
+#endif
     E.settings = &choices.values[0];
     if (choices.count) E.speed_choices = &choices;
   }
 #ifdef TINY_CPP_FEEDBACK
-  const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
+  const unsigned superblocks = sb_columns() * sb_rows();
+  const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
+  const double low_quality_parent_share = tuning::Ramp{1, 0, {44, 56}}(E.quality);
+  const double high_quality_parent_share = tuning::Ramp{0, 1, {66, 78}}(E.quality);
+  const double low_quality_trials = E.quality < 47 ? 4 : 2;
+  constexpr int mid_quality_chroma_ac_offset = 8;
+  constexpr int high_quality_chroma_ac_offset = 8;
+  E.reserve_candidates = E.quality >= 76;
+  E.child_transform_search = ChildTransformSearch::Normal;
 #ifdef TINY_THREE_PRICE
-  // Quality-dependent coding choices keep their full-strength form at every budget; only the
-  // search placement depends on speed.
-  const double feedback_strength = three_price ? 1 : speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(feedback_speed) : 0;
-  const double lossy_price = !three_price && speed && tile_budget && !E.lossless && !E.aux
-      ? tuning::lossy_search.at(*speed).price : 0;
-  E.lossy_cutback = float(tuning::lossy_cutback_share(lossy_price));
-  const bool use_feedback = three_price;
+  // Quality-dependent coding choices keep their full-strength form at every budget; only the search
+  // placement depends on speed.
+  const double transform_setup_share = three_price
+      ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality) : 0;
+  const unsigned parent_trial_limit = unsigned(low_quality_trials * low_quality_parent_share +
+      2 * high_quality_parent_share + 3 * transform_setup_share + 0.5);
+  E.transform_setup_cost = unsigned(256 * transform_setup_share + 0.5);
+  E.chroma_rate_increase = float(0.1 * high_quality_parent_share);
+  const double coefficient_rate_weight = 0.86 - 0.05 * lower_quality;
+  const double coefficient_search = tuning::Ramp{0, 1, {20, 40}}(E.quality);
+  E.split_score_margin = E.split_probe_share = E.chroma_angle_share = 0;
+  if (three_price) {
+    const double chroma_ac_offset = mid_quality_chroma_ac_offset * transform_setup_share +
+                                    high_quality_chroma_ac_offset * high_quality_parent_share;
+    if (!E.mono && chroma_ac_offset > 0) {
+      E.uv_ac_delta = int(chroma_ac_offset + 0.5);
+      E.uv_acq = ac_q[clampi(E.qidx + E.uv_ac_delta, 0, 255)];
+    }
+    E.split_score_margin = float(tuning::Ramp{0, 1.1f, {48, 80}}(E.quality));
+    E.split_probe_share = float(lower_quality);
+    E.chroma_angle_share = float(tuning::Ramp{0, 1, {50, 60}}(E.quality));
+  }
 #else
+  double coherent_filter_strength = 0;
+  const bool tile_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
   const double feedback_strength = speed ? tuning::Ramp{0, 1, {0.52, 0.56}}(feedback_speed) : 0;
   const double lossy_price = speed && tile_budget && !E.lossless && !E.aux
       ? tuning::lossy_search.at(*speed).price : 0;
@@ -7633,30 +7789,16 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const bool use_feedback = work_feedback_mode != tuning::WorkFeedbackMode::Off &&
                             !E.lossless && !E.aux && feedback_strength > 0 &&
                             (*speed < 1 || E.lossy_cutback > 0);
-#endif
   const auto feedback_work_mix = tile_budget ? tuning::tile_work_mix : tuning::portable_work_mix;
-  const unsigned superblocks = sb_columns() * sb_rows();
-#ifdef TINY_THREE_PRICE
-  // Frame-level shares at their full values; each path vertex switches its extras on or off.
-  const double requested_speed = use_feedback ? 0.5 : 1;
-#else
   const double requested_speed = use_feedback ? *speed : 1;
-#endif
-  const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
   const double transform_setup_share = use_feedback && tile_budget
       ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality)
       : 0;
-  const double low_quality_parent_share = tuning::Ramp{1, 0, {44, 56}}(E.quality);
-  const double high_quality_parent_share = tuning::Ramp{0, 1, {66, 78}}(E.quality);
-  const double low_quality_trials = E.quality < 47 ? 4 : 2;
   const double spare_parents = low_quality_trials * low_quality_parent_share + 2 * high_quality_parent_share +
                                 3 * transform_setup_share;
   const unsigned parent_trial_limit = unsigned(feedback_strength * spare_parents + 0.5);
   E.transform_setup_cost = unsigned(256 * feedback_strength * transform_setup_share + 0.5);
   E.tiny_transform_setup_cost = unsigned(64 * feedback_strength * lower_quality + 0.5);
-  E.reserve_candidates = E.quality >= 76;
-  constexpr int mid_quality_chroma_ac_offset = 8;
-  constexpr int high_quality_chroma_ac_offset = 8;
   const double chroma_ac_offset = mid_quality_chroma_ac_offset * transform_setup_share +
                                   high_quality_chroma_ac_offset * high_quality_parent_share;
   if (use_feedback && tile_budget && !E.mono && chroma_ac_offset > 0) {
@@ -7669,7 +7811,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       ? tuning::Ramp{1, 0, {0.78 + 0.02 * lower_quality, 0.86}}(requested_speed) *
         tuning::Ramp{0, 1, {20, 40}}(E.quality) * feedback_strength
       : 0;
-  E.child_transform_search = ChildTransformSearch::Normal;
   E.split_score_margin = use_feedback && tile_budget
       ? float(feedback_strength * tuning::Ramp{0, 1.1f, {48, 80}}(E.quality))
       : 0;
@@ -7682,7 +7823,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
               tuning::Ramp{0, 1, {50, 60}}(E.quality) * feedback_strength)
       : 0;
   double budget_speed = requested_speed;
-  double coherent_filter_strength = 0;
+#ifndef TINY_THREE_PRICE   // these reach the ordinary search and filters only
   if (use_feedback && tile_budget && !E.mono && transform_setup_share > 0 && edge_samples) {
     // Transfer optional work around a fixed chroma-edge density.
     // This uses source samples and the existing logarithmic work scale.
@@ -7709,6 +7850,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     budget_speed = 1 - tuning::cost_log2(1 + extra * (1 + feedback_strength * bounded)) /
         tuning::speed_log_span;
   }
+#endif
   tuning::WorkFeedback feedback(superblocks, requested_speed);
   const auto color_budget = tuning::fast_color_budget(alpha_work / frame_area, E.lossy_cutback, lossy_price);
   E.palette_search_share = color_budget.palette_search_share;
@@ -7736,8 +7878,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     }
   }
 #endif
+#endif
 #ifdef TINY_THREE_PRICE
   namespace tp = tuning::three_price;
+  const tiny_settings &local_base = *E.settings;
   static tp::Model tp_model;
   static tiny_settings tp_option[tp::max_options];
   tiny_settings tp_forced;
@@ -7779,9 +7923,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       }
       s.cfr = 0;   // the fitted CfL slope: neighbours with less squared error cost more bits than they save
       s.tp_cheap = c.kind == 1;
-      s.tp_palettes = 1;
     };
-    for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::calibration.option[i]));
+    for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::options.config[i]));
     if (tp_force >= 0) {
       resolve(tp_forced, tp::config(unsigned(tp_force)));
       for (uint32_t m = tp_force_mask; m; m &= m - 1) tuning::apply(tp_forced, tp::proposals[__builtin_ctz(m)].tune);
@@ -7792,27 +7935,20 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     tp_blocks.probe_share = tp_probe_share;
     tp_blocks.angle_share = tp_angle_share;
     E.budget_floor = &tp_option[0];
-    E.cheap_budget_floor = nullptr;
-    E.lossy_cutback = 0;
-    E.palette_search_share = 0;
-    E.split_work_price = 0;
     // The tile budget less the alpha frame's measured work. Required coding still runs below it.
-    tp_frame_budget = tp::budget(feedback_speed) * frame_pixels / 65536 - int64_t(alpha_work);
+    tp_frame_budget = tp::budget(*speed) * frame_pixels / 65536 - int64_t(alpha_work);
   }
 #endif
   g_txsel = !E.lossless && (E.settings->txs == 2 || (E.settings->txs == 1 && g_photo) || (E.settings->txs == 3 && !g_photo));
   if (!E.lossless)
     for (unsigned i = 1; i <= choices.count; ++i)
       if (transform_split_enabled(choices.values[i].txs, g_photo)) g_txsel = 1;
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   // With the full coefficient adjustment, keep the original frame syntax
   // unless the lower-quality split probe needs it enabled.
   if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
-#ifdef TINY_THREE_PRICE
-  if (three_price) g_txsel = 1;   // vertices with and without transform-size search share the frame syntax
-#endif
-#endif
-#ifdef TINY_THREE_PRICE
+#else
+  if (three_price) g_txsel = 1;   // options with and without transform-size search share the frame syntax
   const float frame_lambda = E.lambda;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
@@ -7825,6 +7961,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .lf1 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(ph_cdef) ? E.settings->pyp : E.settings->ypri) * pri_s / 6, .cdef_y_sec = ((PH(ph_cdef) ? E.settings->pys : E.settings->ysec) < sec_m ? (PH(ph_cdef) ? E.settings->pys : E.settings->ysec) : sec_m), .cdef_uv_pri = (PH(ph_cdef) ? E.settings->puvp : E.settings->uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) < sec_m ? (PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) : sec_m), .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
   f.lf_uv = f.lf0;
 #ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
   const bool opacity_aq = frame_input.translucent && E.split_work_price > tuning::fast_color_trial_price && E.qidx > 0;
   if (opacity_aq) {
     f.dq = true;
@@ -7862,7 +7999,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       f.cdef_uv_pri = clampi(clampi(f.cdef_uv_pri + 2, 0, 15) - cdef_adjustment, 0, 15);
     }
   }
-#endif
   if (best_mix.tuned_share > 0) {
     const int target = 4 * lf_s / 6;
     const auto level = [&](int stock) {
@@ -7872,6 +8008,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     f.lf1 = level(f.lf1);
     f.lf_uv = level(f.lf_uv);
   }
+#endif
+#endif
 #ifdef TINY_THREE_PRICE
   if (three_price) {
     // One setting per quality for the whole frame: nothing about the content is decided per image.
@@ -7909,6 +8047,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
   g_dq_cur = E.qidx; g_dq_pending = 0;
   { static const cdf_t dq0[5] = {4608, 648, 91, 0, 0}; memcpy(g_dq_cdf, dq0, sizeof dq0); }
+#ifndef TINY_THREE_PRICE
   int use_ramp = E.settings->rpk > 0;
   if (speed) {
     for (unsigned i = 1; i <= choices.count; ++i) use_ramp |= choices.values[i].rpk > 0;
@@ -7917,19 +8056,23 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #ifdef TINY_CPP_FEEDBACK
   if (use_feedback) use_ramp = 1;
 #endif
+#endif
 #ifdef TINY_CPP_FEEDBACK
-  // A superblock's part in the optional search follows its luma ranges against the frame's mean.
-  double allotted_extra_shares = 0;
   const double mean_superblock = double(frame_pixels) / superblocks;
   int64_t coded_pixels = 0;
+#ifndef TINY_THREE_PRICE
+  // A superblock's part in the optional search follows its luma ranges against the frame's mean.
+  double allotted_extra_shares = 0;
   const double score_mean = double(stats.score_sum) / superblocks;
   const double score_tilt = 0.3 / (stats.score_high - stats.score_low + 64);
   E.luma_quota = {};
   if (speed && !E.lossless && !E.aux) E.luma_quota.budget = unsigned(luma_trial_quota * frame_area);
 #endif
+#endif
 #ifdef TINY_CPP_FEEDBACK
   tiny_settings alpha_budget_floor;
-  E.alpha_cutback = speed && tile_budget && E.aux && E.lossless
+  const bool alpha_budget = work_feedback_mode == tuning::WorkFeedbackMode::TileBudget;
+  E.alpha_cutback = speed && alpha_budget && E.aux && E.lossless
       ? float(tuning::search_cutback_share(true, *speed)) : 0;
   if (E.alpha_cutback > 0) {
     alpha_budget_floor = *E.settings;
@@ -7940,6 +8083,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   }
   const double alpha_work_start = E.alpha_budget_floor ? measured_work(tuning::tile_work_mix) : 0;
   const double alpha_work_budget = tuning::alpha_search_budget(E.alpha_cutback, frame_work != NULL) * frame_area;
+#ifndef TINY_THREE_PRICE
   const double frame_work_start = E.budget_floor ? measured_work(feedback_work_mix) : 0;
   const double base_block_work = color_budget.reference_work * frame_area / superblocks;
   const double target_extra = 0.8 * (tuning::exp2_delta((1 - budget_speed)*tuning::speed_log_span) - 1);
@@ -7954,12 +8098,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const bool mid_quality_probe = E.budget_floor && E.quality >= 54 && E.quality <= 66;
 #endif
 #endif
+#endif
 #ifdef TINY_THREE_PRICE
+  const double frame_work_start = E.budget_floor ? measured_work(tuning::tile_work_mix) : 0;
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
   tp_split_loop.reset();
   if (three_price) {
     tp_ctl.start(tp_model, tp::calibration.option_count, tp_frame_budget);
-    tp_ctl.speed_budget = tp::budget(feedback_speed) * frame_pixels / 65536;
+    tp_ctl.speed_budget = tp::budget(*speed) * frame_pixels / 65536;
   }
 #endif
 #ifdef TINY_WIDE_LOSSLESS
@@ -7984,14 +8130,18 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
     enter_superblock(sx, sy);
 #ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
     if (E.luma_quota.budget) E.luma_quota.next_superblock(superblocks);
+#endif
     const unsigned index = superblock_index();
     // Superblocks in units of the mean one: the budgets follow the visible pixels.
     const double part = visible_width() * visible_height() / mean_superblock, done = double(coded_pixels) / mean_superblock;
     coded_pixels += visible_width() * visible_height();
+#ifndef TINY_THREE_PRICE
     double extra_work_share = 1;
     if (use_feedback && tile_budget)
       extra_work_share = 1 + score_tilt * (superblock_score(want.range_cap) - score_mean);
+#endif
 #ifdef TINY_THREE_PRICE
     if (three_price && index >= superblocks - tp_hidden_tail) {
       const int whole = bl_index(4, SBX, SBY);
@@ -8007,7 +8157,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
     if (E.alpha_budget_floor)
       E.alpha_work_deadline = alpha_work_start + alpha_work_budget * (done + part) / superblocks;
-#if !defined(TINY_STATS)
+#if !defined(TINY_STATS) && !defined(TINY_THREE_PRICE)
     if ((low_quality_probe || mid_quality_probe) && index == 2) {
       const double planned = base_block_work * (done + target_extra * allotted_extra_shares);
       const double coding_fraction = tuning::operation_work(0, coding_work, tuning::tile_work_mix) / planned;
@@ -8024,22 +8174,18 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       available_budget = 1 + (change < minimum ? minimum : change > maximum ? maximum : change);
     }
 #endif
-    double start_work = 0;
 #ifdef TINY_THREE_PRICE
     int64_t tp_sb_work = 0, tp_sb_rate = 0, tp_sb_start = 0;
     size_t tp_sb_bytes = 0;
     if (three_price) {
       tp_features = &superblock_features();
-      start_work = measured_work(tuning::tile_work_mix);
       tp_sb_start = int64_t(tp_work >> 12);
-      E.block_work_deadline = 1e300;   // no deadline and no fallback: an overrun only raises mu for what follows
       // A speed policy is in force (the block gates read E.settings, not "no policy = full search");
       // decide() takes the three-price branch before it would consult these choices.
       static tuning::SearchSettings tp_policy;
       tp_policy.count = 0;
       tp_policy.values[0] = tp_force >= 0 ? tp_forced : tp_option[0];
       E.speed_choices = &tp_policy;
-      E.superblock_work_allowance = 0;
       E.block_work_limited = false;
       if (tp_force >= 0) {
         const double extras = tp::config(unsigned(tp_force)).extras;
@@ -8061,8 +8207,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
         E.spare_parent_trials = parent_trial_limit;
       }
       tp_sb_bytes = rc.n;
-    } else
-#endif
+    }
+#else
+    double start_work = 0;
     if (use_feedback) {
       local_choices.count = 0;
       double local_speed;
@@ -8140,11 +8287,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       }
     }
 #endif
+#endif
     if (alpha && !E.lossless && alpha_even_work >= 2) alpha_endpoint_prep();
+#ifndef TINY_THREE_PRICE
     if (use_ramp) ramp_prep();
+#endif
     int qs = E.qidx;
     bool superblock_quantizer = false;
-#ifdef TINY_CPP_FEEDBACK
+#ifndef TINY_THREE_PRICE
     if (opacity_aq) {
       // Compositing onto a fixed background scales color squared error by
       // alpha squared. Sample that weight per superblock to allocate bits.
@@ -8224,13 +8374,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       }
 #endif
       tp_blocks.active = false;
-    } else
-#endif
+    }
+#else
     if (use_feedback) {
       const double work = measured_work(feedback_work_mix) - start_work;
       if (tile_budget) tile_feedback.observe(work);
       else feedback.observe(index, work);
     }
+#endif
 #endif
   }
   rc_finish(&rc);
@@ -8318,7 +8469,7 @@ int tiny_ident(void) { return g_ident; }   // 1: the last colour frame used the 
 
 static TINY_WASM_SIZE bool grey_source(const tiny_source *source) {
   bool grey = true;
-  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int, int, int w, int h) {
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int, int, int w, int h) TINY_WASM_SIZE {
     unsigned difference = 0;
     for (int r = 0; r < h; ++r, pixel += stride)
       for (int c = 0; c < w; ++c) difference |= (pixel[4 * c] ^ pixel[4 * c + 1]) | (pixel[4 * c] ^ pixel[4 * c + 2]);
@@ -8376,7 +8527,7 @@ static TINY_WASM_SIZE int decorrelate_lossless_color(const tiny_source *source) 
   unsigned rgb[3][511] = {}, luma[511] = {}, chroma[2][1021] = {};
   unsigned palette[64] = {};
   unsigned colors = 0;
-  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int left, int top, int w, int h) {
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int left, int top, int w, int h) TINY_WASM_SIZE {
     for (int y = 0; top + y + 1 < source->height && y < h; y += 4) for (int x = 0; left + x + 1 < source->width && x < w; x += 4) {
       const uint8_t *a = pixel + y * stride + 4 * x, *b = a + stride;
       if (colors <= 32) {

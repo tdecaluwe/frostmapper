@@ -11,6 +11,7 @@ enum { SBX = 16, SBY = 8, SB4 = 16 /* cells per superblock side */ };
 enum { MAX_FRAME_WIDTH = 4096 };    // of one tile: per-column state is sized for it
 static int frame_w = 256, frame_h = 256;
 static int sb_left, sb_top;         // frame position of the superblock in the window
+static int left_edge, top_edge;     // window coordinates have neighbours past these: 0, at the frame's edges the superblock's own
 static inline int sb_columns(void) { return (frame_w + 63) >> 6; }
 static inline int sb_rows(void) { return (frame_h + 63) >> 6; }
 // Blocks cover the frame rounded up to 8 pixels; the source's last row and column fill the remainder.
@@ -28,8 +29,12 @@ static inline int frame_x(int x) { return x - SBX + sb_left; }
 static inline int frame_y(int y) { return y - SBY + sb_top; }
 static inline int sb_x(int x) { return x - SBX; }
 static inline int sb_y(int y) { return y - SBY; }
-static inline bool has_left(int x) { return frame_x(x) > 0; }
-static inline bool has_above(int y) { return frame_y(y) > 0; }
+static inline bool has_left(int x) { return x > left_edge; }
+static inline bool has_above(int y) { return y > top_edge; }
+static inline void place_superblock(int x, int y) {
+  sb_left = x; sb_top = y;
+  left_edge = x ? 0 : SBX; top_edge = y ? 0 : SBY;
+}
 // Block record of the aligned block of 4 << lvl pixels at (x, y): 256 + 64 + 16 + 4 + 1 records, large blocks first.
 enum { BL_COUNT = 341 };
 static inline int bl_index(int lvl, int x, int y) {
@@ -74,16 +79,20 @@ typedef struct {
   float split_score_margin;
   float chroma_angle_share;
   ChildTransformSearch child_transform_search;
-  const tiny_settings *budget_floor, *cheap_budget_floor, *alpha_budget_floor;
-  float lossy_cutback, alpha_cutback, palette_search_share, split_work_price;
+  const tiny_settings *budget_floor, *alpha_budget_floor;
+  float alpha_cutback;
   double alpha_work_deadline;
-  double block_work_deadline;
-  double candidate_work_deadline;
   bool reserve_candidates;
-  double superblock_work_allowance;
   unsigned spare_parent_trials;
   unsigned transform_setup_cost;
+#ifndef TINY_THREE_PRICE   // the ordinary build's work feedback
+  const tiny_settings *cheap_budget_floor;
+  float lossy_cutback, palette_search_share, split_work_price;
+  double block_work_deadline;
+  double candidate_work_deadline;
+  double superblock_work_allowance;
   unsigned tiny_transform_setup_cost;
+#endif
   float chroma_rate_increase;
 #ifdef TINY_THREE_PRICE
 #endif
@@ -248,7 +257,7 @@ void tiny_param(const char *name, double v) {
   }
 #endif
 #define TINY_SET_Core(type, key) if (!strcmp(name, #key)) { base_settings.key = (type)v; return; }
-#define TINY_SET_Legacy TINY_SET_Core
+#define TINY_SET_Legacy TINY_SET_Fixed
 #ifdef TINY_STATS
 #define TINY_SET_Stats TINY_SET_Core
 #else
@@ -259,10 +268,16 @@ void tiny_param(const char *name, double v) {
 #else
 #define TINY_SET_Debug(type, key)
 #endif
+#ifdef TINY_TUNABLE
+#define TINY_SET_Fixed TINY_SET_Core
+#else
+#define TINY_SET_Fixed(type, key)
+#endif
 #define TINY_KNOB(type, key, initial, op, scope, min, max, name, mapping, unit) TINY_SET_##scope(type, key)
 #include "tuning.def"
 #undef TINY_KNOB
 #undef TINY_SET_Debug
+#undef TINY_SET_Fixed
 #undef TINY_SET_Stats
 #undef TINY_SET_Legacy
 #undef TINY_SET_Core

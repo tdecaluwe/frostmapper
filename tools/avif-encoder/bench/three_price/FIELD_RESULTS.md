@@ -1745,3 +1745,54 @@ metered work on both map layers. The 32×32 split remains experimental.
 Zero-delta horizontal or vertical luma reuse in a 16×16 merge improved the s1 low-rate pilot by 0.006 dB
 and lost up to 0.004 dB in the mean at 1 bpp. Repricing merged transform skip symbols and including
 unsuccessful transform offers in the existing trial estimates yielded mixed photo results.
+
+## Compiled size
+
+Nineteen changes that leave every file as it was, measured with the shipped flags (`tiny/build_wasm.sh`, gzip -9):
+
+| build | `e625a71` | now |
+|---|---|---|
+| ordinary | 110,363 B | 101,143 B (−8.4 %) |
+| three-price | 138,493 B | 120,306 B (−13.1 %) |
+
+- The linker compresses its relocations: it had left padded five-byte addresses.
+- The default CDFs are stored range coded and unpacked once per instance, about 2.5 ms on the first encode.
+  `tiny/gen/pack_cdfs.py` writes `default_cdfs.h` from `default_cdfs.txt`; `unpack_cdfs` holds the same model.
+- The calibration models are packed into byte planes at compile time, with the same values.
+- The ordinary build's work feedback and the content analysis of the former loop filter choice left the
+  three-price build. Settings that no preset changes became constants.
+- Rarely run code is compiled for size, and repeated palette and transform code exists once.
+
+Identity against `e625a71`: 0 of 384 three-price and 0 of 180 ordinary native encodes differ, and 0 of 570
+WASM encodes, wide lossless included. 96 sanitized encodes show no memory error and only the known shifts of
+negative values. WASM CPU time at q60 s1 and q40 s0.5 on eight tiles is −0.2 to +2.7 %, but the same module
+measured against itself differed by 2.9 %, so any slowdown is below what that measurement resolves.
+
+## Scans nothing reads
+
+The ramp test now runs per 16×16 block, only for blocks about to be tried whole, and the chroma edge scans that
+only the ordinary search reads left the three-price build. Output is identical (384 native and 132 WASM encodes,
+and 1,578 in a separate check with transparent tiles); mean instructions on 17 tiles at q60 s1 fall 1.7 %, on a
+near-empty tile 18 %. Three-price is 144 bytes smaller (gzip), the ordinary module is unchanged.
+
+## Benchmark encodes start cold
+
+Prices of 64×64 palette maps are kept from one image to the next. In the bench driver, which encodes a tile at
+several qualities and speeds in a row, that made later encodes of flat tiles too cheap: at q60 (17 tiles) cold
+instruction counts are 8–12 % higher on bas and up to 8 % on nve-steep, 0 on nearly all others, 1.3–1.9 % on
+average. The driver now clears these prices before every encode, and counts no longer depend on the order of the
+tiles (within 0.003 %). Files were never affected. Work figures for three-price above this section are warm.
+
+## Any image size
+
+Images from 1×1 to 4096 pixels wide and at most 2,304 superblocks (4096×2304) are encoded, one superblock window at
+a time. The WASM memory is a fixed buffer plus a part that grows with the image: 5.8 MB up to 300×200, 20.2 MB at
+1920×1080, 73.6 MB at 4096×2304. Bad or larger sizes return an error.
+
+- **Same files at 256×256** as the fixed-size version: 384 native and 132 WASM encodes per build, 0 differ (another
+  528 in a separate check with alpha and lossless).
+- **Other sizes:** 2,358 encodes over 32 sizes, ordinary, three-price and three-price with wide lossless, each decoded
+  by libaom and compared: 0 failures. 288 more with address and undefined-behaviour checks: 0 errors.
+- **Compiled size (gzip):** three-price 120,162 → 123,977, ordinary 101,143 → 104,433.
+- **Open:** about 5 % more instructions at s1 for three-price, 6 % for ordinary, mainly from the first pass over the
+  image. Compression at larger sizes has not been compared with libaom or the baseline yet.
