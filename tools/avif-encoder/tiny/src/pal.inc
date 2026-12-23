@@ -1,3 +1,6 @@
+#ifndef TP_PALETTE_COVERAGE
+#define TP_PALETTE_COVERAGE 0.75f   // the share of 16 samples that four colours must cover
+#endif
 // ================================================================ palette mode
 static int ceil_log2i(int x) { return x < 2 ? 0 : 32 - __builtin_clz(x - 1); }
 static void lit(sink_t *k, int v, int nbits) { for (int i = nbits - 1; i >= 0; i--) BIT(k, v >> i & 1); }
@@ -917,6 +920,32 @@ struct PaletteSizes {
     return 2;
   }
 
+  // The neighbours' colours this block uses, at most eight, the least used dropped first. Returns their number, 0 when
+  // fewer than two are used, and the squared error in `error`.
+  int reuse(const pal_sample_t *cache, int cached, pal_sample_t *cols, int &error) const {
+    int uses[16], m = cached;
+    pal_sample_t colors[16];
+    memcpy(colors, cache, sizeof colors);
+    for (;;) {
+      memset(uses, 0, sizeof uses);
+      error = 0;
+      for (int i = 0, q = 0; i < values; ++i) {
+        while (q + 1 < m && sorted[i] > (colors[q] + colors[q + 1]) >> 1) ++q;
+        const int pixels = count[i + 1] - count[i], d = sorted[i] - colors[q];
+        uses[q] += pixels;
+        error += d * d * pixels;
+      }
+      WK(pal_build_ops, values + m);
+      int least = 0;
+      for (int q = 1; q < m; ++q) if (uses[q] < uses[least]) least = q;
+      if (m <= 8 && uses[least]) break;
+      if (--m < 2) return 0;
+      for (int q = least; q < m; ++q) colors[q] = colors[q + 1];
+    }
+    memcpy(cols, colors, 8 * sizeof(pal_sample_t));
+    return m;
+  }
+
   // The palette of m colours: sets cols and returns its squared error; sets the map when that error
   // is below the limit.
   TINY_WASM_SIZE TINY_WASM_NOINLINE int build(int x, int y, int n, int m, float limit, int rounds, const pal_sample_t *cache, int cached,
@@ -1109,7 +1138,7 @@ static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pa
 // and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
 // trial is needed for the best alone. The map is left in E.pm.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols) {
-  static const uint8_t ks[4] = {0, 3, 5, 8};          // chroma: exact colours, then clusters
+  static const uint8_t ks[8] = {0, 3, 5, 8, 4, 6, 2, 7};   // chroma: exact colours, then clusters; the last four when they pay
   static uint8_t best_map[64 * 64];
   static PaletteSizes sizes;
   pal_sample_t cache[16], cols[16] = {};
@@ -1117,11 +1146,23 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
   int best_m = 0, seen = 1, size = 0;
   float best = 1e30f;
   bool exact = false;
+  const auto color_bits = [&](int m) {
+    sink_t colors = {0, 0};
+    WK(pal_build_ops, m * (cached + 4) << uv);
+    pal_colors(&colors, cache, cached, cols, m, uv ? 0 : 1, 8);
+    if (uv) pal_colors_v(&colors, cols + 8, m, 8);
+    return colors.cost * (1.0f / 256);
+  };
   if (!uv) sizes.prepare();
+  LeafOffer size_offer(size_trial, 0, 0, x, y, 0); float before = 0;
   for (int i = 0;; ++i) {
     int m, error = 0;
     if (uv) {
-      if (i == 4) break;
+      if (i == 4) {
+        size_offer = LeafOffer(size_trial, best >= limit ? 0 : 1 + trial_class((tuning::three_price::log2_16(int64_t(limit)) - tuning::three_price::log2_16(int64_t(best))) >> 3), before = best < limit ? best : limit, x, y, n);
+        if (E.aux || !tp_blocks.active || !size_offer.pays(x, y, n)) break;
+      }
+      if (i == 8) { size_offer.learn(before - best); break; }
       m = pal_build(1, ks[i], cols);
       if (seen >> m & 1) continue;
       seen |= 1 << m;
@@ -1135,7 +1176,8 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
       error = sizes.build(x, y, n, m, best, E.settings->pit, cache, i ? cached : 0, cols);
       if ((float)error >= best) continue;
     }
-    const float bits = E.lambda * (palette_map_bits(uv, x, y, n, m) + (uv ? 10 : 4) * m);
+    float bits = E.lambda * palette_map_bits(uv, x, y, n, m);
+    if (bits < best && bits < limit) bits += E.lambda * color_bits(m);   // the map alone may be too dear already
     if (bits >= best || bits >= limit) {
       if (uv || !i) continue;
       break;                                          // more colours cost more bits: no larger size can win
@@ -1148,6 +1190,20 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
       best = (float)error + bits; best_m = m; exact = !error;
       memcpy(best_cols, cols, (8 << uv) * sizeof(pal_sample_t));
       copy_palette_map(best_map, n, &E.pm[uv][y][x], FW, n);
+    }
+  }
+  // Colours already in the neighbours' palettes are signalled in a bit each.
+  if (!uv && cached >= 2) {
+    int error;
+    const int m = sizes.reuse(cache, cached, cols, error);
+    if (m && (float)error < best) {
+      pal_map_fill(0, x, y, n, cols, m);
+      const float bits = E.lambda * (palette_map_bits(0, x, y, n, m) + color_bits(m));
+      if ((float)error + bits < best && bits < limit) {
+        best = (float)error + bits; best_m = m; exact = !error;
+        memcpy(best_cols, cols, 8 * sizeof(pal_sample_t));
+        copy_palette_map(best_map, n, &E.pm[0][y][x], FW, n);
+      }
     }
   }
   if (best_m) {

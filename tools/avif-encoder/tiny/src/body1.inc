@@ -43,7 +43,8 @@ static inline int bl_index(int lvl, int x, int y) {
 }
 enum { DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
        SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED, UV_CFL = 13 };
-enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9 };   // first = vertical (column) transform, second = horizontal
+enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX = 9, TX_V_DCT = 10, TX_H_DCT = 11,
+       TX_LINE = 12 };   // the likelier of the two before it   // first = vertical (column) transform, second = horizontal
 
 #ifdef TINY_CPP_FEEDBACK
 enum class ChildTransformSearch { Normal, BestMode, PolicyModes, CheapPartition };
@@ -183,6 +184,7 @@ struct ThreePriceBlocks {
   const tuning::three_price::Features *features;
   const tiny_settings *option;                      // resolved settings of each option
   int64_t rho_o[tuning::three_price::max_options];  // per-option rate weight (Q16), rho x sigma_o
+  int64_t trial_price;                              // mu, but at least the floor under optional trials
   int64_t price, rho;                               // shared mu (Q32 bytes per work unit), rate correction (Q16)
   int32_t proposal_work[tuning::three_price::proposal_count + 1], proposal_saving[tuning::three_price::proposal_count + 1];   // Q16
   float probe_share, angle_share;                   // extras at full strength
@@ -205,22 +207,88 @@ static uint32_t search_draw(int x, int y, int lvl);
 // what it cost are measured on the tile as it is coded, starting from a prior; a block runs the trial when the
 // expected saving beats the expected work at the block's dithered mu, like every option and split. Trials inside
 // a leaf count half of it: two thirds of what they save belongs to leaves that are still in the final partition.
+#ifndef TP_TRIAL_NEAR
+#define TP_TRIAL_NEAR 16
+#endif
+// What superblocks taught holds for superblocks like them (as in SplitLoop): away from the mean features of the
+// superblocks that ran trials, the learnt yield returns to the prior.
+static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
 struct PricedTrial {
-  float saved, offered, work, count;
-  void reset(float yield, float units) { offered = 32; saved = yield * offered; count = 8; work = units * count; }   // as much weight as 8 trials, 32 bytes
+  float saved, offered, work, count, prior, near;   // prior: saving per byte and unit; near: weight of the lessons here
+  float seen[tuning::three_price::feature_count], seen_count;
+  void reset(float yield, float units) { *this = {}; offered = 32; saved = yield * offered; count = 8; work = units * count; prior = yield / units; near = 1; }   // as much weight as 8 trials, 32 bytes
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void approach() {
+    if (!seen_count) { near = 1; return; }
+    constexpr int n = tuning::three_price::feature_count;
+    constexpr float half = float(TP_TRIAL_NEAR) * TP_TRIAL_NEAR * (n - 1);
+    float far = 0;
+    for (int i = 1; i < n; ++i) { const float d = tp_sb_kind[i] - seen[i] / seen_count; far += d * d; }
+    near = half / (half + far);
+  }
   // A trial that is not run teaches nothing: once a few poor results put the expected saving below the price, the
   // estimate could never recover and the rest of the tile went without. With `explore`, one block in 16, chosen by
   // the dither's cheapest draws, pays 1/32 of the price, so the estimate keeps following the content.
-  bool pays(float bytes, int x, int y, int lvl, bool explore = false) const {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(float bytes, int x, int y, int lvl, bool explore = false) const {
     const unsigned draw = search_draw(x, y, lvl) >> (tuning::activation_bits - 6);
-    const int64_t at = tp_blocks.price * tuning::three_price::dither.q16[draw] >> (explore && draw < 4 ? 21 : 16);
-    return bytes > 0 && bytes * saved * count * 4294967296.0f > float(at) * work * offered;
+    const int64_t at = tp_blocks.trial_price * tuning::three_price::dither.q16[draw] >> (explore && draw < 4 ? 21 : 16);
+    const float yield = prior + near * (saved * count / (offered * work) - prior);
+    return bytes > 0 && bytes * yield * 4294967296.0f > float(at);
   }
-  void learn(float bytes, float gain, uint64_t start) { offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1; }
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float bytes, float gain, uint64_t start) {
+    offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1;
+    for (int i = 1; i < tuning::three_price::feature_count; ++i) seen[i] += tp_sb_kind[i];
+    seen_count += 1; approach();
+  }
 };
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
 static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
+// The trials inside a leaf beyond its first luma mode and first chroma predictor. How much of a block's cost one
+// saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
+// so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,
+// fitted by bench/three_price/fit_trials.py), corrected by what the tile's own trials bring.
+enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, leaf_trial_kinds };
+#include "three_price_trials.inc"
+static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
+static TINY_WASM_SIZE void reset_leaf_trials(void) {
+  const int *const knot = leaf_trial_knots;
+  const int i = E.quality > knot[1], span = knot[i + 1] - knot[i];
+  const int t = E.quality < knot[0] ? 0 : E.quality > knot[2] ? span : E.quality - knot[i];
+  const auto at = [&](const auto (&curve)[3], int scale) { return (curve[i] * (span - t) + curve[i + 1] * t) * scale / span; };
+  for (unsigned k = 0; k < leaf_trial_kinds; ++k) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 8; ++c) {
+    const int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
+    tp_leaf_trials[k][s][c].reset(tuning::three_price::scale_exp2(1 << 20, level) * (1.0f / (1 << 20)), float(at(leaf_trial_work[k], 1) << (2 * s))); 
+  }
+}
+static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
+// One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
+struct LeafOffer {
+  PricedTrial *trial;
+  float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
+                                         // blocks that take one stay in the partition, and their neighbours reuse the colours.
+#ifdef TP_TRIAL_LOG
+  int id[4];
+#endif
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial ? 1.0f : 0.5f), start(tp_work) {
+    if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
+#ifdef TP_TRIAL_LOG
+    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.quality;
+#endif
+  }
+  TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
+#ifdef TP_TRIAL_LOG
+    return true;
+#endif
+    return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
+  }
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
+    if (!trial) return;
+    trial->learn(bytes, saved / (8 * E.lambda), start);
+#ifdef TP_TRIAL_LOG
+    fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12));
+#endif
+  }
+};
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the colour tile's price controller
 static void tp_ctl_tally(int idx, int64_t bits) {
@@ -347,9 +415,6 @@ static inline int sym_cost(const cdf_t *icdf, int s) {   // 1/256 bit
 
 // A sink either writes symbols (adapting the CDFs) or accumulates their cost.
 typedef struct { rc_t *rc; int cost; } sink_t;
-#if defined(TINY_TRACE) || defined(TINY_DEV) || defined(TP_SPLIT_LOG)
-#include <stdio.h>
-#endif
 #ifdef TINY_TRACE
 static FILE *trace_f;
 #endif
@@ -453,6 +518,10 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
   v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
   int tl = lg - 2, ng = n >> 2;
   vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
+#ifdef TINY_THREE_PRICE
+  if (type == TX_V_DCT) f = v_iid_f[tl];
+  if (type == TX_H_DCT) fc = v_iid_f[tl];
+#endif
   if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = v_iadst_f[tl];       // vertical
   if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = v_iadst_f[tl];         // horizontal
   int sh = -inv_shift0[tl];

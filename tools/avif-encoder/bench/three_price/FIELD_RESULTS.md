@@ -1924,3 +1924,32 @@ Size in % at equal PSNR and equal work on the 56 tuning tiles, speedTune 1 / 0.7
 
 Largest losses: ign-ortho +0.38 at speedTune 1 and kv-grey +0.2 to +0.4, both at q15-40. Nothing changes above q80. Work at the
 same setting rises up to 2.7 % at low quality. Three-price gzip unchanged; the ordinary build is unchanged.
+
+## Every trial inside a leaf has a price, and there are more of them
+
+A leaf used to run a fixed set of trials: extra luma modes, chroma from luma next to DC, identity transforms,
+palettes. Each is now an offer, bought when what it is expected to save beats its work at the block's price. The
+expectation depends on the kind, the block size and a class the block shows beforehand (three_price_trials.inc,
+fitted by fit_trials.py), and follows what the image's own trials bring; away from the content that taught it, it returns to the
+fitted value. New candidates: transforms along one axis (V_DCT, H_DCT; 4x4 and 8x8 luma), luma modes beyond the usual
+ones, four more chroma palette sizes, exact palette colour bits and a palette from the neighbours' colours.
+
+The trials saved work at speedTune 1. It keeps its work instead: its price ceiling is 14/16 of an octave lower,
+fading out at speedTune 0.7.
+
+Size in % at equal PSNR and equal work against 9d28a3b, bytes weighted within a layer, mean over the layers. For
+speedTune 1 the previous version is read off the new version's curve:
+
+| speedTune | q15-40 | q40-80 | q80-95 |
+|---|---|---|---|
+| 60 unused map tiles, 1 | -1.3 | -1.4 | -1.5 |
+| 0.85 / 0.7 / 0.4 | -0.82 / -0.84 / -0.63 | -0.98 / -0.85 / -0.83 | -0.99 / -0.77 / -0.78 |
+| 44 tuning map tiles, 1 | -1.2 | -0.7 | -1.5 |
+| 0.85 / 0.7 / 0.4 | -0.56 / -0.70 / -0.55 | -0.69 / -0.60 / -0.62 | -0.69 / -0.37 / -0.67 |
+| Kodak crops, 1 | -0.4 | -1.0 | -0.7 |
+| 0.85 / 0.7 / 0.4 | -0.92 / -0.67 / -0.41 | -1.11 / -0.87 / -0.37 | -0.91 / -0.69 / -0.29 |
+
+Work at the same setting: x0.96 to x1.01 at speedTune 1, x1.02 to x1.08 below. Losses: ign-slopes up to +2.0 at
+speedTune 0.85 below q40 and +1.5 above on the unused tiles, smaller at speedTune 0.4 from q40; otm +1.8 at
+speedTune 1 (one tile, 3 %). 4,950 files of 15 odd sizes from 1x1 to 768x511 decode with the right size, q100 exact.
+Three-price gzip 117,428 -> 123,626 bytes; the ordinary build is unchanged.

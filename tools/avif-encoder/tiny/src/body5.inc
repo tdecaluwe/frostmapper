@@ -18,8 +18,10 @@ static int coarse_ok(int x, int y, int n) {
   // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a 16x16 block one that spans 2: one
   // transform is the likely winner.
   if (!E.lossless && !E.aux && n <= 32 && 16 * (mx - mn) <= (n == 32 ? 5 : 4) * E.acq) return 1;
-#endif
+  int nu = tp_blocks.active && !concentrated_palette_sample(0, x, y, n, TP_PALETTE_COVERAGE) ? 0 : pal_prep(0, x, y, n);
+#else
   int nu = pal_prep(0, x, y, n);
+#endif
   return nu >= 2 && nu <= (g_lowcol || !E.settings->pnl ? E.settings->pnu : 10);   // pnl: the 16-value whole-block try only pays on palette-quantised tiles
 }
 
@@ -82,6 +84,7 @@ static bool ramp_block(int x, int y) {
   memset(low, 255, sizeof low); memset(high, 0, sizeof high);
   for (int r = 0; r < n + 2; r++) {
     const uint8_t *s = &E.src[0][y - 1 + r][x - 1];
+#pragma clang loop unroll(disable)
     for (int c = 0; c < n; c++) {
       mn[r][c] = least(least(s[c], s[c + 1]), s[c + 2]);
       mx[r][c] = most(most(s[c], s[c + 1]), s[c + 2]);
@@ -89,6 +92,7 @@ static bool ramp_block(int x, int y) {
   }
   for (int r = 0; r < n; r++) {
     const uint8_t *s = &E.src[0][y + r][x - 1], *u = s - FW, *d = s + FW;
+#pragma clang loop unroll(disable)
     for (int c = 0; c < n; c++) {
       const uint8_t lo = least(least(mn[r][c], mn[r + 1][c]), mn[r + 2][c]), hi = most(most(mx[r][c], mx[r + 1][c]), mx[r + 2][c]);
       const uint8_t dx = most(s[c], s[c + 2]) - least(s[c], s[c + 2]), dy = most(u[c + 1], d[c + 1]) - least(u[c + 1], d[c + 1]);
@@ -1880,6 +1884,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
+  reset_leaf_trials();
   if (three_price) {
     tp_last_class = E.mono;
     tp::Features::grey = E.mono;
@@ -2093,6 +2098,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const int64_t tp_frame_start = int64_t(tp_work >> 12);
   tp_split_loop.reset();
   if (three_price) {
+    tp_ctl.shift = tp::ceiling_shift(*speed);
     tp_ctl.start(tp_model, tp::calibration.option_count, tp_frame_budget);
     tp_ctl.speed_budget = tp::budget(*speed) * frame_pixels / 65536;
   }
@@ -2189,6 +2195,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
         tp_ctl.modelled(index, *tp_features, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
+        // Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work and more.
+        const int64_t least_price = tp::price_q32(tp_ctl.e_max) >> 5;
+        tp_blocks.trial_price = tp_ctl.price > least_price ? tp_ctl.price : least_price;
         tp_blocks.rho = tp_ctl.saving_rho();
         for (unsigned o = 0; o < tp::max_options; ++o) tp_blocks.rho_o[o] = tp_ctl.saving_rho(o);
         E.settings = &tp_option[0];
@@ -2309,6 +2318,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #ifdef TINY_THREE_PRICE
     if (three_price) {
       const auto &cell = content;
+      int32_t features[tuning::three_price::feature_count];
+      tp_features->block(0, 0, 64, features);
+      tuning::three_price::SplitLoop::kind(features, tp_sb_kind);
+      for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
+      tp_split_trial.approach();
+      for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Skip the RGB reads when even 64 supporting samples give zero weight.

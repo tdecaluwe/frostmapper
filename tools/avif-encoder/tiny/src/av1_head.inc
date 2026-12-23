@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(TINY_TRACE) || defined(TINY_DEV) || defined(TP_SPLIT_LOG) || defined(TP_TRIAL_LOG)
+#include <stdio.h>
+#endif
 #include "av1.h"
 #include "source.hpp"
 #include "output_space.hpp"

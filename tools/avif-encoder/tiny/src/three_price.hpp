@@ -249,6 +249,14 @@ inline constexpr int slow_span_sixteenths = budget_span(calibration.budget_mid, 
 #define TP_FAST_EXTRA_OCTAVES 1
 #endif
 inline constexpr int fast_extra_sixteenths = int(TP_FAST_EXTRA_OCTAVES * 16 + 0.5);
+// Pricing the trials inside a leaf made the fastest setting cheaper. It keeps its work and
+// spends what the trials save: the price ceiling is 14/16 of an octave lower at s = 1, fading out at s = 0.7.
+#ifndef TP_FAST_SHIFT
+#define TP_FAST_SHIFT 14
+#endif
+constexpr int ceiling_shift(double speed) {   // sixteenths of an octave
+  return speed <= 0.7 ? 0 : -int(((speed < 1 ? speed : 1) - 0.7) * (TP_FAST_SHIFT / 0.3) + 0.5);
+}
 constexpr int64_t budget(double speed) {
   const int s1024 = speed <= 0 ? 0 : speed >= 1 ? 1024 : int(speed * 1024 + 0.5);
   const int extra = s1024 > 832 ? (s1024 - 832) * fast_extra_sixteenths / 192 : 0;
@@ -448,6 +456,12 @@ struct Features {
     }
   }
 
+  // One feature's share of the block's area, in eighths.
+  int share(Feature f, int x, int y, int n) const {
+    const int s = n / unit, ux = x / unit, uy = y / unit;
+    return (sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux]) * 8 / (n * n);
+  }
+
   // The two frame-wide features follow from the area.
   static void add_frame_features(int32_t out[feature_count]) {
     out[context] = context_per_unit * out[area] / (unit * unit);
@@ -604,6 +618,7 @@ public:
   static constexpr int cell = 32, groups = 16, cell_count = 4 * groups;
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
+  int shift = 0;                      // sixteenths of an octave the speed moves the price ceiling (ceiling_shift)
   int64_t speed_budget = 0;           // the speed's budget before the alpha frame's work (heavy-tile tilt)
   int e;                              // price exponent (sixteenths of an octave)
   int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
@@ -685,7 +700,7 @@ public:
     // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
     // neighbouring blocks, which a per-block prediction cannot see.
     const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
-    const int64_t ceiling = ceiling_octaves >= 0 ? ratio >> ceiling_octaves : ratio << -ceiling_octaves;
+    const int64_t ceiling = scale_exp2(ratio, shift - 16 * ceiling_octaves);
     ceiling0 = ceiling;
     set_ceiling(ceiling);
     prior_work /= superblocks; prior_bytes /= superblocks;   // one superblock
