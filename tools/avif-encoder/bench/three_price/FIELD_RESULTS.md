@@ -2209,3 +2209,88 @@ on BAS. Duplicate-control changes averaged −0.17%, −0.05%, and +0.70%,
 respectively. The two slowest cases from the 51-round map recheck then ran
 for 101 interleaved rounds each. Their median CPU changes were −0.13%
 and −0.34%, with duplicate controls +0.81% and +1.43% apart.
+
+## Remeasured Kodak frontier and additional luma angles
+
+The 24 center crops were rerun with the original Frostmapper build from the
+archived frontier, the build at `63491ff`, and libaom 3.12.1. All 2,400 files
+matched the archived output for their respective codec. Five interleaved
+calling-thread CPU measurements per bracket were taken after one warm-up pass,
+with V8's baseline compiler disabled. All 480 current-build comparisons
+were bracketed in both log file size and log CPU time.
+
+| Frostmapper speed | RGB PSNR lead at 0.35 bpp | RGB PSNR lead at 1 bpp |
+|---:|---:|---:|
+| 1 | −0.140 dB | −0.080 dB |
+| 8 | −0.136 dB | −0.073 dB |
+| 20 | −0.109 dB | −0.089 dB |
+| 32 | −0.026 dB | −0.099 dB |
+| 42 | −0.059 dB | −0.090 dB |
+| 46 | −0.065 dB | −0.055 dB |
+| 50 | −0.090 dB | −0.033 dB |
+| 68 | −0.109 dB | +0.037 dB |
+| 99 | −0.129 dB | +0.037 dB |
+| 100 | −0.131 dB | +0.040 dB |
+
+Relative to the original Frostmapper build in this run, the current build
+gained 0.006–0.020 dB at 0.35 bpp and 0.001–0.018 dB at 1 bpp at matched
+size and CPU. Both Frostmapper builds decode to the same pixels at each
+encoded quality. The changes above come from where their CPU budgets
+intersect the libaom curve.
+
+A shadow run measured six alternate angles in the winning directional mode
+after the ordinary unsplit, split-transform and palette choices had competed.
+The audit covered 7,250 such visits. The alternate with the next-lowest
+SAD recovered 58–65% of the positive modeled local savings over the four
+Kodak checkpoints. Removing four quadrant means from the pixel error for
+ranking recovered 64–71%. This uses frozen syntax costs and measures local
+rate–distortion decisions. An angle can still affect later searches when
+chosen in a complete encode.
+
+Buying one extra angle through Three-price gained 0.026 dB at s1 and lost
+0.009 dB at s8 at 0.35 bpp on six Kodak crops. The ordinary leaf candidates
+remained available. Dense sweeps of the affected map encodes found up to
+1.46% more BAS bytes and 0.93% more Kartverket bytes at equal visible RGB
+PSNR. A version limited to a share of the work freed by reusing DC chroma
+transforms narrowed the largest measured increases to 0.03% and 0.41%.
+It gained at most 0.009 dB on the pilot and lost 0.014 dB at s32 and 0.35 bpp.
+
+Ranking two alternate angles after discounting the four quadrant means
+gained 0.023 dB at s99 and lost 0.022 dB at s32 at 0.35 bpp. Adding this
+ranking within the work reclaimed by DC chroma reuse still left individual
+map files larger with lower visible PSNR. The additional angles remain
+experimental.
+
+AV1 signals one intra-edge-filter flag for the sequence. Forcing it on
+matched the ordinary flag choice throughout the six-crop pilot. Forcing
+it off shifted mean equal-size PSNR by −0.016 to +0.007 dB at 0.35 bpp and
+lost 0.008–0.027 dB at 1 bpp. A direct preview of both flags used raw
+prediction edges and sampled the change in best predictor SSE within each
+tile. Using the better 8×8 preview switched 81 of 174 fixed-quality map
+encodes away from the ordinary selection. Sixteen grew and lost visible
+PSNR. A preview with the per-block DC error removed, and previews at
+16×16 and 32×32, also had individual regressions. The existing signaling
+policy remains in use.
+
+## Reuse prediction buffers and defer the identity residual cutoff
+
+The luma search keeps its winning prediction in one of two buffers as it
+visits angles. It reads cached base predictions directly and reuses the
+winning prediction in later transform trials. The transform search checks
+the residual peak only if the identity transform could use the zero
+shortcut. It applies the same cutoff and preserves the existing candidate
+order, distortion values and work charges.
+
+All 5,320 narrow and 564 wide files, 232 additional files across 18 map
+layers, 12 lossless files, 108 native files and 520 ordinary WebAssembly
+files reproduced the same bytes. The native work counts also matched.
+The encoder reproduced all 960 Frostmapper rate brackets from the Kodak
+comparison. Mean narrow metered instructions fell 0.28% on BAS, 0.23% on
+Kartverket and 0.45% on Kodak. Every metered encode used the same or fewer
+instructions.
+
+Interleaved V8 CPU averaged +0.38% on BAS, −0.18% on Kartverket and −0.08%
+on Kodak. The duplicate-control shifts were +0.09%, −0.66% and +0.24%.
+The three largest map slowdowns in the 51-round recheck were measured
+again in 101 rounds. Their median CPU changes ranged from +0.07% to +0.56%,
+with duplicate-control changes from −0.52% to +0.67%.

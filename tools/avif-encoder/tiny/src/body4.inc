@@ -557,6 +557,24 @@ static int alpha_idtx4_repair(int x, int y, const uint8_t *pred, int16_t *lev) {
   return eob;
 }
 
+
+// The identity shortcut only needs to know whether every sample is below
+// the quantizer cutoff. Check that threshold if the transform can use it.
+static inline bool residual_peak_below(const float *res, int count, float gain, float cutoff) {
+#ifdef __wasm_simd128__
+  const v128_t factor = wasm_f32x4_splat(gain);
+  const v128_t limit = wasm_f32x4_splat(cutoff);
+  for (int i = 0; i < count; i += 4) {
+    const v128_t scaled = wasm_f32x4_mul(wasm_f32x4_abs(wasm_v128_load(res + i)), factor);
+    if (!wasm_i32x4_all_true(wasm_f32x4_lt(scaled, limit))) return false;
+  }
+#else
+  for (int i = 0; i < count; ++i)
+    if (!(__builtin_fabsf(res[i]) * gain < cutoff)) return false;
+#endif
+  return true;
+}
+
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
   const int plane_acq = p ? E.uv_acq : E.acq;
@@ -566,10 +584,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
 #endif
   float res[32 * 32];
-  int ei = 0, mri = 0;  // Integer residual energy and peak preserve the scalar rounding below.
+  int ei = 0;
 #ifdef __wasm_simd128__
   v128_t energy = wasm_i32x4_splat(0);
-  v128_t peak = wasm_i16x8_splat(0);
   if (n == 4) {
     // Pack all four rows so energy and peak take only two vector reductions.
     const uint8_t *src = &E.src[p][y][x];
@@ -584,7 +601,6 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
                                         wasm_u16x8_extend_high_u8x16(estimated));
     energy = wasm_i32x4_add(wasm_i32x4_dot_i16x8(lower, lower),
                            wasm_i32x4_dot_i16x8(upper, upper));
-    peak = wasm_i16x8_max(wasm_i16x8_abs(lower), wasm_i16x8_abs(upper));
     wasm_v128_store(res, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(lower)));
     wasm_v128_store(res + 4, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(lower)));
     wasm_v128_store(res + 8, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(upper)));
@@ -599,22 +615,18 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
         const v128_t b = wasm_v128_load64_zero(pr + c);
         const v128_t d = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(a), wasm_u16x8_extend_low_u8x16(b));
         energy = wasm_i32x4_add(energy, wasm_i32x4_dot_i16x8(d, d));
-        peak = wasm_i16x8_max(peak, wasm_i16x8_abs(d));
         wasm_v128_store(row + c, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(d)));
         wasm_v128_store(row + c + 4, wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(d)));
       }
     }
   }
   int32_t lanes[4];
-  int16_t peaks[8];
   wasm_v128_store(lanes, energy);
-  wasm_v128_store(peaks, peak);
   for (int i = 0; i < 4; i++) ei += lanes[i];
-  for (int i = 0; i < 8; i++) if (peaks[i] > mri) mri = peaks[i];
 #else
   for (int r = 0; r < n; r++) {
     const uint8_t *sp = &E.src[p][y + r][x];
-    for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; int a = d < 0 ? -d : d; mri = a > mri ? a : mri; }
+    for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; }
   }
 #endif
   // Bias all endpoint residuals in nonconstant blocks, even when prediction
@@ -630,19 +642,19 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       if (E.src[p][y+r][x+c] != first) { mixed = 1; break; }
   }
   if (endpoint_bias) {
-    ei = 0; mri = 0;
+    ei = 0;
     for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
       const int a = E.src[p][y + r][x + c];
       int d = (int)res[r * n + c];
       if (d || mixed) d += a == 0 ? -endpoint_bias : a == 255 ? endpoint_bias : 0;
       res[r * n + c] = (float)d;
       ei += d * d;
-      if (abs(d) > mri) mri = abs(d);
     }
   }
   float residual_sse = (float)ei;
 #ifdef TINY_THREE_PRICE
-  if (target.weight > 0) { mri = 0; residual_sse = target.error(p, x, y, n, pred, res, &mri); }
+  int target_peak = 0;
+  if (target.weight > 0) residual_sse = target.error(p, x, y, n, pred, res, &target_peak);
 #endif
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   uint8_t best_alpha4[16];
@@ -659,12 +671,21 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
   {
-    float e = 0, mr = (float)mri;
+    float e = 0;
     if (ei <= (1 << 24)) e = residual_sse;               // every partial float sum of these integers is exact: same value as the sequential float loop
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
-    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) && (!(mask & 2) || mr * gi < qm * 0.98f) &&
+    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) &&
+        (!(mask & 2) ||
+#ifdef TINY_THREE_PRICE
+         (target.weight > 0 ? float(target_peak) * gi < qm * 0.98f :
+#endif
+         residual_peak_below(res, n * n, gi, qm * 0.98f)
+#ifdef TINY_THREE_PRICE
+         )
+#endif
+        ) &&
         !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n))) {   // every coefficient quantises to zero
       float sse = constrained ? (float)alpha_distortion(x, y, n, pred, n) : ei > (1 << 24) ? (float)(int)(e + 0.5f) : e;
       memset(lev, 0, n * n * 2);
@@ -2073,6 +2094,7 @@ static float eval_leaf(int x, int y, int lvl) {
     }
     if (bi != pick) { typeof(cand[0]) t = cand[bi]; cand[bi] = cand[pick]; cand[pick] = t; }
     int m = cand[pick].mode, ad = 0;
+    const uint8_t *selected_prediction = flat ? pred : cpred[m];
     if (n >= 8 && is_directional(m)
 #ifdef TINY_CPP_FEEDBACK
         && !cheap_policy()
@@ -2083,20 +2105,33 @@ static float eval_leaf(int x, int y, int lvl) {
         WK(sad_px, 6 * n * n);
       }
       int bs = cand[pick].sad;
-      if (!flat) for (int a = -3; a <= 3; a++) if (a) { predict_e(&edy, n, m, a, apred); int s = sad_pred(x, y, n, apred); if (s < bs) { bs = s; ad = a; memcpy(pred, apred, (size_t)n * n); } }
+      if (!flat) {
+        // Keep the winning prediction in its buffer while the other
+        // buffer receives the next angle.
+        uint8_t *scratch = apred;
+        for (int a = -3; a <= 3; ++a) if (a) {
+          predict_e(&edy, n, m, a, scratch);
+          const int sad = sad_pred(x, y, n, scratch);
+          if (sad < bs) {
+            bs = sad;
+            ad = a;
+            selected_prediction = scratch;
+            scratch = scratch == apred ? pred : apred;
+          }
+        }
+      }
     }
-    if (!flat && !ad) memcpy(pred, cpred[m], (size_t)n * n);
     float J;
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     if (n == 64) {                                  // 64x64 blocks are prediction only
-      J = (float)prediction_sse(0, x, y, n, pred);
+      J = (float)prediction_sse(0, x, y, n, selected_prediction);
     } else {
-      g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
+      g_norec = 1; J = code_plane(0, x, y, n, selected_prediction, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
     }
     const int mb = plain_mode_cost.price(m, ad);
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
-      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, pred, (size_t)n * n);
+      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, selected_prediction, (size_t)n * n);
       if (n < 64) memcpy(q_y, lev, n * n * 2);
     }
 #ifdef TINY_CPP_FEEDBACK
@@ -2104,9 +2139,8 @@ static float eval_leaf(int x, int y, int lvl) {
 #endif
   }
   if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
-    memcpy(pred, bpred, (size_t)n * n);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
-    g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
+    g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     if (J < bestY) {
       bestY = J; eob_y = eob; ytx = tx;
@@ -2133,9 +2167,8 @@ static float eval_leaf(int x, int y, int lvl) {
       const bool v = bottom > top, hz = right > left;
       const int type = v && hz ? TX_ADST_ADST : v ? TX_ADST_DCT : hz ? TX_DCT_ADST : TX_DCT;
       if (type != ytx) {
-        memcpy(pred, bpred, (size_t)n * n);
         int16_t lev[32 * 32]; int eob = 0, tx = 0;
-        g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
+        g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
         J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
         if (J < bestY) { bestY = J; eob_y = eob; ytx = tx; memcpy(q_y, lev, n * n * 2); }
         trial.learn(offered, (before - bestY) / (8 * E.lambda), start);
