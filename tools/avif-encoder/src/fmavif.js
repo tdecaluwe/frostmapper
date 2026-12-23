@@ -80,13 +80,14 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
   return {
     get exports() { return x }, // for tooling (profiling)
     async encodeTile(rgba, options = {}) {
-      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune, losslessColor} = options
-      if (options.effort != null) throw new Error('fmavif: Tiny uses speedTune instead of effort')
-      const speed = tuned && speedTune === undefined ? DEFAULT_SPEED_TUNE : speedTune
+      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune, effort, losslessColor} = options
+      if (effort !== undefined && (speedTune !== undefined || quality === 100 || typeof x.fm_by_effort !== 'function'))
+        throw new Error('fmavif: effort requires the three-price build and a lossy quality, and replaces speedTune')
+      const speed = effort ?? (tuned && speedTune === undefined ? DEFAULT_SPEED_TUNE : speedTune)
       if (speed !== undefined && (!tuned ||
           !Number.isFinite(speed) || speed < 0 || speed > 1 ||
           !Number.isInteger(quality) || quality < 0 || quality > 100))
-        throw new Error('fmavif: speedTune requires the C++ build, a speed from 0 to 1, and integer quality from 0 to 100')
+        throw new Error('fmavif: speedTune and effort require the C++ build, a number from 0 to 1, and integer quality from 0 to 100')
       let colorMode
       if (losslessColor !== undefined) {
         colorMode = LOSSLESS_COLORS.get(losslessColor)
@@ -107,7 +108,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
 
       const aq = tuned && quality === 100 ? 100 : alphaQuality
       const key = uniformPixel(rgba, pixelCount)
-      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${aq}:${greyMono ? 1 : 0}:${speed ?? 'preset'}${colorMode === undefined ? '' : `:color${colorMode}`}`
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${aq}:${greyMono ? 1 : 0}:${speed ?? 'preset'}${effort === undefined ? '' : 'e'}${colorMode === undefined ? '' : `:color${colorMode}`}`
       const cached = uniform.get(cacheKey)
       if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
       let out
@@ -117,6 +118,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         new Uint8Array(x.memory.buffer, input, rgba.byteLength)
           .set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength))
         x.fm_grey_mono?.(greyMono ? 1 : 0)
+        x.fm_by_effort?.(effort === undefined ? 0 : 1)
         let n
         if (colorMode !== undefined) n = x.fm_encode_lossless(input, width, height, speed, colorMode)
         else if (tuned) n = x.fm_encode_tuned(input, width, height, quality, aq, speed)

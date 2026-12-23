@@ -62,6 +62,9 @@ int main(int argc, char **argv) {
     }
   }
   const auto qualities = split(argv[2]), speeds = split(argv[3]);
+#ifdef TINY_THREE_PRICE
+  if (std::getenv("TP_EFFORT")) tiny_by_effort(1);   // the settings are effort instead of speed
+#endif
   const int reps = atoi(argv[4]);
   const std::string out = argv[5];
   const int alpha_q = argc > 6 ? atoi(argv[6]) : 0;   // 0: alpha quality follows colour quality

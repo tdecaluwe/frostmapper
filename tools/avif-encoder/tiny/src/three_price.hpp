@@ -88,9 +88,6 @@ struct StoredModel {
 inline constexpr int stored_shift = 8;   // Q24 -> Q32
 
 struct Calibration {
-  // Tile work units at speedTune 1, 1/2 and 0: fixed, so tools never move the speed curve. s = 1 is the reference
-  // (cheapest) search of all but the cheapest tenth of tiles; s = 0 the least-bytes option of 90 % of tiles.
-  int64_t budget_min, budget_mid, budget_max;
   unsigned option_count;
   uint8_t option[max_options];     // joint configuration of each option; option[0] is the reference
   int32_t typical[feature_count];  // Q16 root mean square of each per-pixel feature over the calibration tiles
@@ -182,7 +179,6 @@ inline constexpr Prices proposal_prices = prices();
 static_assert(proposal_count <= 32);
 
 constexpr bool valid(const Calibration &c) {
-  if (!(c.budget_min > 0 && c.budget_mid > c.budget_min && c.budget_max > c.budget_mid)) return false;
   if (c.option_count < 1 || c.option_count > max_options) return false;
   for (unsigned i = 0; i < c.option_count; ++i)
     if (c.option[i] >= config_count) return false;
@@ -230,39 +226,32 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
   return shift - 31 >= 63 ? 0 : (hi + (lo >> 31)) >> (shift - 31);
 }
 
-// Octaves (in sixteenths) from one budget to a larger one, computed at compile time.
-constexpr int budget_span(int64_t from, int64_t to) {
-  int e = 0;
-  while (scale_exp2(from, e + 1) <= to) ++e;
-  return e;
+// The setting x, 0 to 1, is a place on one curve of work: an average tile takes 30^(1 - x) times the work of the fastest
+// search, so a step of 0.01 is 3.5 % at any place, until there is nothing left to try. It is read in one of two ways:
+//   speed   every tile aims at the same work; its price follows, up to the steepest exchange below.
+//   effort  every tile pays the same price for work, in bytes; detailed tiles take more. At equal average work this gives
+//           0.2 to 0.4 % less in total than a price relative to the tile's own bytes and work.
+// Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py).
+inline constexpr double work_span_sixteenths = 78.51;   // 16 log2(30)
+// The steepest exchange, sixteenths of an octave above 1/8: 1 % less work may cost 0.16 % more bytes, about what
+// 1b314b1's own fastest step costs. No setting goes beyond it, so a tile above its target stays there.
+inline constexpr int steepest = 6;
+inline constexpr int curve_knots = 9;       // x = 1, 7/8 .. 0
+#include "three_price_settings.inc"
+constexpr int curve_at(const int16_t (&knot)[curve_knots], double setting) {
+  const double at = (1 - (setting < 0 ? 0 : setting > 1 ? 1 : setting)) * (curve_knots - 1);
+  const int i = at >= curve_knots - 1 ? curve_knots - 2 : int(at);
+  const double v = knot[i] + (knot[i + 1] - knot[i]) * (at - i);
+  return int(v + (v < 0 ? -0.5 : 0.5));
 }
-inline constexpr int fast_span_sixteenths = budget_span(calibration.budget_min, calibration.budget_mid);
-inline constexpr int slow_span_sixteenths = budget_span(calibration.budget_mid, calibration.budget_max);
-
-// speedTune -> absolute budget in work units: logarithmic on each half, through the three measured
-// budgets (continuous at s = 1/2). The speed is read in 1/1024 steps; the rest is integer.
-// Above s = 13/16 (the app's fastest setting) the budget falls a further fast_extra_sixteenths by s = 1,
-// linearly in octaves: the fastest settings reach the cheapest search that still pays on easy tiles,
-// where a fixed budget would otherwise buy more search than the content needs. The price ceiling keeps
-// a budget below that from buying the cheap search where it costs more bytes than it saves.
-#ifndef TP_FAST_EXTRA_OCTAVES
-#define TP_FAST_EXTRA_OCTAVES 1
+#ifdef TP_SETTING_SWEEP   // settings_curve.py: the setting is the table's value itself
+constexpr int64_t budget(double x) { return scale_exp2(1 << 16, int(x * 160 + 0.5)); }
+constexpr int effort_exponent(double x) { return -100 - int(x * 200 + 0.5); }
+#else
+// Work units of a 256x256 tile, and the price as an exponent of price_q32.
+constexpr int64_t budget(double x) { return scale_exp2(1 << 16, curve_at(speed_target, x)); }
+constexpr int effort_exponent(double x) { return curve_at(effort_price, x); }
 #endif
-inline constexpr int fast_extra_sixteenths = int(TP_FAST_EXTRA_OCTAVES * 16 + 0.5);
-// Pricing the trials inside a leaf made the fastest setting cheaper. It keeps its work and
-// spends what the trials save: the price ceiling is 14/16 of an octave lower at s = 1, fading out at s = 0.7.
-#ifndef TP_FAST_SHIFT
-#define TP_FAST_SHIFT 14
-#endif
-constexpr int ceiling_shift(double speed) {   // sixteenths of an octave
-  return speed <= 0.7 ? 0 : -int(((speed < 1 ? speed : 1) - 0.7) * (TP_FAST_SHIFT / 0.3) + 0.5);
-}
-constexpr int64_t budget(double speed) {
-  const int s1024 = speed <= 0 ? 0 : speed >= 1 ? 1024 : int(speed * 1024 + 0.5);
-  const int extra = s1024 > 832 ? (s1024 - 832) * fast_extra_sixteenths / 192 : 0;
-  return s1024 >= 512 ? scale_exp2(calibration.budget_min, (1024 - s1024) * fast_span_sixteenths / 512 - extra)
-                      : scale_exp2(calibration.budget_mid, (512 - s1024) * slow_span_sixteenths / 512);
-}
 
 // The models as the encoder ships them. A coefficient c of feature k moves a prediction by c x typical[k], so it is
 // rounded to the power of two whose effect is at most the tolerance: that is far finer than the calibration's own error.
@@ -603,14 +592,6 @@ inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-
 #define TP_CEILING_LOOP 1
 #endif
 inline constexpr bool ceiling_loop = TP_CEILING_LOOP;
-#ifndef TP_HEAVY_TILT_Q16
-#define TP_HEAVY_TILT_Q16 65536   // 1 octave per octave of excess: held out -0.60 % / 75 cells, s1 effort CV 0.49 (none: -0.61 % / 68, 0.56)
-#endif
-#ifndef TP_HEAVY_REFERENCE
-#define TP_HEAVY_REFERENCE 4   // 2 before the smooth budget, whose fast budgets are half as large
-#endif
-inline constexpr int64_t heavy_tilt_q16 = TP_HEAVY_TILT_Q16;   // octaves of ceiling per octave of excess work (Q16)
-inline constexpr uint64_t heavy_reference = TP_HEAVY_REFERENCE;   // the excess counts from this multiple of the budget
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.125 % of its bytes per 1 % of work
 
 class Controller {
@@ -622,8 +603,7 @@ public:
   int64_t done;                       // work of the frame before it
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
-  int shift = 0;                      // sixteenths of an octave the speed moves the price ceiling (ceiling_shift)
-  int64_t speed_budget = 0;           // the speed's budget before the alpha frame's work (heavy-tile tilt)
+  int fixed = 0;                      // effort: the exponent of the one price (0: speed, a target and a ceiling)
   int e;                              // price exponent (sixteenths of an octave)
   int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
   int64_t ref_bytes, ref_model, alt_bytes, alt_model, alt_delta;   // Q16 bytes, leaves coded so far
@@ -637,7 +617,6 @@ public:
   const Model *model;
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
   int64_t ceiling0;                   // the ceiling from the model's priors (Q32)
-  int64_t floor_work;                 // modelled work of the whole tile at its (tilted) price ceiling
   bool saturated;
 
   unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
@@ -716,7 +695,7 @@ public:
     // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
     // neighbouring blocks, which a per-block prediction cannot see.
     const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
-    const int64_t ceiling = work_done ? last_ceiling : scale_exp2(ratio, shift - 16 * ceiling_octaves);
+    const int64_t ceiling = work_done ? last_ceiling : fixed ? price_q32(fixed) : scale_exp2(ratio, steepest - 16 * ceiling_octaves);
     ceiling0 = ceiling;
     set_ceiling(ceiling);
     prior_work /= superblocks; prior_bytes /= superblocks;   // one superblock
@@ -753,49 +732,13 @@ public:
     return w;
   }
 
-  // floor(sqrt(a^2 + b^2)); beyond 2^31 in steps of a power of two.
-  static int64_t hypotenuse(int64_t a, int64_t b) {
-    int shift = 0;
-    while (((a | b) >> shift) >= int64_t(1) << 31) ++shift;
-    a >>= shift; b >>= shift;
-    return int64_t(root(uint64_t(a * a) + uint64_t(b * b))) << shift;
-  }
-  static uint64_t root(uint64_t v) {   // floor(sqrt(v))
-    uint64_t r = 0;
-    for (uint64_t bit = uint64_t(1) << 62; bit; bit >>= 2) {
-      if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1;
-    }
-    return r;
-  }
-
-  // Heavy-tile tilt: a tile whose projected work at the ceiling runs past heavy_reference x its budget
-  // pays a ceiling raised by heavy_tilt octaves per octave of excess, so the dearest tiles give up
-  // their least productive search first and effort spreads less across tiles. Continuous, and nil
-  // for tiles within the reference.
-  // `modelled` is the work at the ceiling.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE int tilted_ceiling(int64_t modelled, int64_t used) const {
-    if (heavy_tilt_q16 <= 0 || speed_budget <= 0) return e_max;
-    const int64_t projected = used + (modelled * beta >> 16);
-    const int excess = log2_16(uint64_t(projected > 1 ? projected : 1)) - log2_16(uint64_t(speed_budget) * heavy_reference);
-    const int raised = e_max + int(int64_t(excess) * heavy_tilt_q16 >> 16);
-    return excess <= 0 ? e_max : raised > price_max ? price_max : raised;
-  }
-
   // Re-solve the price for the superblocks from `sb` on, given the work already used: bisection over the
   // 1/16-octave grid.
   TINY_WASM_NOINLINE TINY_WASM_SIZE void plan(unsigned sb, int64_t used) {
     const unsigned first = base + 4 * group(sb);
     used += done;
-    // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
-    // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
-    // buy cheaper work; the root of the sum of squares stays above both and rises with the budget throughout.
     const int64_t at_ceiling = work_at(first, price_q32(e_max));
-    if (sb == 0) {
-      const int tilted = tilted_ceiling(at_ceiling, done);
-      floor_work = tilted == e_max ? at_ceiling : work_at(first, price_q32(tilted));
-    }
-    const int64_t floor = done + (floor_work * beta >> 16);
-    const int64_t left = hypotenuse(budget > 0 ? budget : 0, floor) - used;
+    const int64_t left = budget - used;
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
     if (at_ceiling <= target && work_at(first, 0) <= target) {
@@ -804,17 +747,7 @@ public:
       return;
     }
     int lo = price_min, hi = e_max;
-    if (at_ceiling > target) {
-      hi = tilted_ceiling(at_ceiling, used);
-      if (hi > e_max && work_at(first, price_q32(hi)) <= target) {   // the raised ceiling reaches the budget: solve between the two
-        lo = e_max;
-        while (hi - lo > 1) {
-          const int mid = (lo + hi) / 2;
-          (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
-        }
-      }
-      e = hi; price = price_q32(hi); return;
-    }
+    if (at_ceiling >= target) { e = e_max; price = price_q32(e_max); return; }   // the steepest exchange, or effort's price
     // The modelled work falls as the price rises, so the grid price is bracketed by galloping out from the
     // previous superblock's (prices move little between superblocks), then bisected: the same price as a
     // bisection over the whole grid, in a few evaluations instead of ten.
@@ -905,7 +838,7 @@ public:
     // The ceiling is R / (2^ceiling_octaves W) of the tile: with the realised rate and work so far in place
     // of the model's (rho / beta), so a tile whose rate the model under-predicts stops buying work at
     // the same relative price as the others.
-    if (ceiling_loop) set_ceiling(ceiling0 < (int64_t(1) << 44) ? ceiling0 * rho / beta : ceiling0 / beta * rho);
+    if (ceiling_loop && !fixed) set_ceiling(ceiling0 < (int64_t(1) << 44) ? ceiling0 * rho / beta : ceiling0 / beta * rho);
   }
 };
 

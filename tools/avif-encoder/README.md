@@ -184,6 +184,11 @@ or `variant: 'tiny-cpp'` for the 8-bit-only module. Both accept
 `{quality: 75, speedTune: 0.9}` in `encodeTile`.
 `speedTune` has a fixed logarithmic budget from 1× Ultra's work at 1 to 100×
 at 0. It defaults to s50 (`50 / 99`). The quantizer uses `quality`.
+The three-price build (`EXTRA=-DTINY_THREE_PRICE`) has another scale for lossy encodes: the average tile takes
+`30^(1 - x)` times the work of the fastest search, 3.5 % per step of 0.01, until there is nothing left to try (now at
+about 5×). `speedTune: x` gives every tile the same work; `effort: x` takes the same work on average but one price for it,
+so detailed tiles get more and simple ones less.
+
 See [the cost model and validation](tiny/SPEED_CURVE.md) for stage definitions
 and benchmarking.
 

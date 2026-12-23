@@ -37,6 +37,8 @@ const uint8_t *tiny_recon(int alpha);      // the last lossy frame before the in
 void tiny_param(const char *name, double v);
 void tiny_reset_search(void);
 void tiny_grey_mono(int on);
+// Three-price build: read the setting of the next encodes as effort (one price for work) instead of speed (one amount of it).
+void tiny_by_effort(int on);
 
 int *tiny_stats(void);
 int tiny_stats_count(void);

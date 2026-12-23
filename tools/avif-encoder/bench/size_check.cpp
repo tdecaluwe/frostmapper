@@ -1,5 +1,5 @@
 // Encodes synthetic and real images of many sizes and checks every stream with an independent decoder.
-//   size_check [--sizes WxH,...] [--rgba FILE WIDTH HEIGHT] [--q LIST] [--s LIST] [--out DIR]
+//   size_check [--sizes WxH,...] [--rgba FILE WIDTH HEIGHT] [--q LIST] [--s LIST] [--effort] [--out DIR]
 // Build with -DTINY_RECON against tiny/src and libaom's decoder (see test_sizes.sh). For every size, content, quality and
 // speed: the stream is the same from a buffer and from a pull source that hands out rows in its own way; the AVIF boxes
 // give the size; the decoded planes have it; and
@@ -201,6 +201,9 @@ int main(int argc, char **argv) {
       fclose(f);
     } else if (a == "--q") qualities = numbers(argv[++i]);
     else if (a == "--s") speeds = numbers(argv[++i]);
+#ifdef TINY_THREE_PRICE
+    else if (a == "--effort") tiny_by_effort(1);   // the settings are effort
+#endif
     else if (a == "--content") only = argv[++i];
     else if (a == "--out") out = argv[++i];
     else return 2;

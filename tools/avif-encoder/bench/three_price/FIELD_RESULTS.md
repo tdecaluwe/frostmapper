@@ -2019,3 +2019,23 @@ them as well made kartverket 7 to 11 % larger at speedTune 1, q80-95.
 
 sqrt(lambda) is now taken once per frame and `fsqrt` stops once it has converged; output identical.
 Three-price gzip 125,982 -> 125,977 bytes, ordinary 104,996 -> 104,937.
+
+## Speed and effort on one 30x curve
+
+The setting x now stands for an average work of 30^(1 - x) times the fastest search (3.5 % per 0.01), read in two ways: speed
+gives every tile the same work, up to an exchange of 0.16 % more bytes per 1 % less work; effort gives every tile the same
+price in bytes per work. This replaces the budget curve, its extra cut at the fast end, the ceiling shift and the heavy-tile
+tilt: the old budget at speedTune 1 was a tenth of what tiles spent. **Settings of earlier versions mean something else now:**
+0.85, 0.7, 0.55, 0.4 and 0.2 did the work of about 0.91, 0.85, 0.76, 0.67 and 0.57.
+
+57 map tiles kept out of the calibration (29 others), q30, 60 and 85, multiple of the fastest work:
+
+| x | 0.95 | 0.9 | 0.8 | 0.7 | 0.6 | 0.5 | 0 |
+|---|---|---|---|---|---|---|---|
+| curve | 1.19 | 1.41 | 1.97 | 2.77 | 3.90 | 5.48 | 30 |
+| speed | 1.07 | 1.28 | 1.82 | 2.43 | 3.23 | 3.90 | 4.51 |
+| effort | 1.14 | 1.34 | 1.89 | 2.72 | 3.67 | 4.35 | 5.50 |
+
+Size at equal PSNR and equal average work against the version before: speed -0.9 % at the fastest setting, then +0.1 to
++0.6 %; effort -1.7 %, then -0.1 to -0.4 %. A price relative to the tile's own bytes and work, tried for effort, gives 0.2 to
+0.4 % more bytes than the fixed one.
