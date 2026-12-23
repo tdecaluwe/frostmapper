@@ -7836,6 +7836,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.uv_ac_delta = 0; E.uv_acq = E.acq;
   E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
+#ifdef TINY_THREE_PRICE
+  // Below quality 40 a bit is worth more error, up to twice as much at quality 0: with coarse steps the coefficients
+  // that are left are few and dear.
+  constexpr int bit_price_knee = 40;
+  if (!E.lossless && !alpha && quality < bit_price_knee) E.lambda *= float(2 * bit_price_knee - quality) / bit_price_knee;
+#endif
   // First pass: what the whole frame looks like.
   FrameStats stats;
   StatsWanted want = {};

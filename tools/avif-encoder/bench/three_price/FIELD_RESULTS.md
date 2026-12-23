@@ -1810,3 +1810,21 @@ encodes per module, 132 lossless ones.
 | pointer (used) | +96 | -0.7 % | -1.4 % |
 
 Instructions: 24 cells per speed (12 tiles, q40 and q70), native SIMD build.
+
+## Below quality 40 a bit costs more error
+
+lambda grows from its fitted value at quality 40 to twice that at quality 0,
+linearly, by quality alone. Fixed multipliers of 1.15 to 1.5 on 56 tuning tiles
+showed that the best value rises as quality falls and is 1 from about 45 up.
+Six ramps on 114 tuning tiles: knee 40 with a factor 2 loses least on any layer.
+
+Held-out tiles (15 map, 12 Kodak), q5 to 40, size at equal PSNR and work:
+
+| | maps and Kodak, mean of 11 | ign-ortho | bas (1 tile) | Kodak | worst | work |
+|---|---:|---:|---:|---:|---:|---:|
+| s1 | -0.80 % | -0.96 % | -0.06 % | +0.19 % | +0.48 % (kartverket) | -3.2 % |
+| s0.7 | -1.24 % | -1.80 % | -2.21 % | -0.58 % | -0.09 % | -3.4 % |
+| s0.4 | -0.76 % | -1.58 % | -0.37 % | -0.44 % | +0.80 % (kartverket) | -8.0 % |
+
+Nothing changes from quality 40 up, in the alpha frame or in the ordinary build.
++41 bytes gzip.
