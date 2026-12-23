@@ -3932,6 +3932,57 @@ static int mode_bits(int x, int y, int n, const blk_t *t) {
   return mode_bits_cached(x, y, n, t, -1);
 }
 
+// Reuse syntax prices across the leaf trials that use DC chroma and no
+// palettes or filter intra. The neighbour and CDF state stay fixed until
+// the leaf is chosen.
+struct PlainModeCost {
+  const cdf_t *luma;
+  const cdf_t *depth;
+  int common;
+  int dc_mode_extra = -1;
+  int x, y, n;
+  bool cfl_ok;
+
+  PlainModeCost(int xx, int yy, int width) : x(xx), y(yy), n(width) {
+    const int x4 = x >> 2, y4 = y >> 2;
+    const int above = y4 ? E.mi_ymode[y4 - 1][x4] : DC_PRED;
+    const int left = x4 ? E.mi_ymode[y4][x4 - 1] : DC_PRED;
+    luma = E.mc.kf_y[intra_ctx[above]][intra_ctx[left]];
+    const int skip_ctx = (y4 ? E.mi_skip[y4 - 1][x4] : 0) + (x4 ? E.mi_skip[y4][x4 - 1] : 0);
+    common = sym_cost(E.mc.skip[skip_ctx], n == 64);
+    if (n >= 8 && !E.mono) common += sym_cost(E.mc.pal_uv_mode[0], 0);
+    cfl_ok = E.lossless ? n == 4 : n <= 32;
+    depth = nullptr;
+    if (g_txsel && n != 4) {
+      const int ctx = (y4 && E.mi_tx[y4 - 1][x4] >= n) + (x4 && E.mi_tx[y4][x4 - 1] >= n);
+      depth = E.mc.tx_size[ilog2(n) - 3][ctx];
+    }
+  }
+
+  int price(int mode, int angle, int split = 0) {
+    int bits = common + sym_cost(luma, mode);
+    if (!E.mono) bits += sym_cost(E.mc.uv[cfl_ok][mode], DC_PRED);
+    if (depth) bits += sym_cost(depth, split);
+    if (mode == DC_PRED) {
+      if (dc_mode_extra < 0) {
+        dc_mode_extra = 0;
+        const int x4 = x >> 2, y4 = y >> 2;
+        if (n >= 8) {
+          const int ctx = (y4 && blk_at(mi_lvl, x4, y4 - 1)->pn[0]) +
+                          (x4 && blk_at(mi_lvl, x4 - 1, y4)->pn[0]);
+          dc_mode_extra += sym_cost(E.mc.pal_y_mode[2 * (ilog2(n) - 3)][ctx], 0);
+        }
+        if (g_fion && n <= 32)
+          dc_mode_extra += sym_cost(E.fi_cdf[ilog2(n) - 2], 0);
+      }
+      bits += dc_mode_extra;
+    } else if (n >= 8 && is_directional(mode)) {
+      bits += sym_cost(E.mc.angle_delta[mode - 1], angle + 3);
+    }
+    return bits;
+  }
+};
+
 static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) { E.mi_skip[(y >> 2) + r][(x >> 2) + c] = skip; E.mi_ymode[(y >> 2) + r][(x >> 2) + c] = ymode; E.mi_tx[(y >> 2) + r][(x >> 2) + c] = txw; }
 }
@@ -4522,6 +4573,7 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   edges_t edy; get_edges(0, x, y, n, &edy);
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
+  PlainModeCost plain_mode_cost(x, y, n);
   const bool flat = constant_edges(&edy, n);
   if (flat) {
     // Every mode produces the corner value, including filtered directions.
@@ -4616,8 +4668,7 @@ static float eval_leaf(int x, int y, int lvl) {
     } else {
       g_norec = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
     }
-    blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.skip = n == 64;
-    int mb = mode_bits(x, y, n, &tm);
+    const int mb = plain_mode_cost.price(m, ad);
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
       bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, pred, (size_t)n * n);
@@ -4631,8 +4682,7 @@ static float eval_leaf(int x, int y, int lvl) {
     memcpy(pred, bpred, (size_t)n * n);
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
     g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
-    blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
-    J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+    J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     if (J < bestY) {
       bestY = J; eob_y = eob; ytx = tx;
       memcpy(q_y, lev, n * n * 2);
@@ -4661,8 +4711,7 @@ static float eval_leaf(int x, int y, int lvl) {
         memcpy(pred, bpred, (size_t)n * n);
         int16_t lev[32 * 32]; int eob = 0, tx = 0;
         g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, pred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
-        blk_t tm = {0}; tm.ymode = bestb.ymode; tm.ad = bestb.ad; tm.uvmode = DC_PRED;
-        J += E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+        J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
         if (J < bestY) { bestY = J; eob_y = eob; ytx = tx; memcpy(q_y, lev, n * n * 2); }
         trial.learn(offered, (before - bestY) / (8 * E.lambda), start);
       }
@@ -4734,8 +4783,7 @@ static float eval_leaf(int x, int y, int lvl) {
       if (ci && E.reserve_candidates && !candidate_affordable(2200)) break;
 #endif
       int m = sm[ci], ad = sa[ci];
-      blk_t tm = {0}; tm.ymode = (uint8_t)m; tm.ad = (int8_t)ad; tm.uvmode = DC_PRED; tm.txsp = 1;
-      const float mode_cost = E.lambda * mode_bits(x, y, n, &tm) * (1.0f / 256);
+      const float mode_cost = E.lambda * plain_mode_cost.price(m, ad, 1) * (1.0f / 256);
       float J = 0; int16_t lv4[256]; int e4[4], t4[4], cul[4];
       int i = 0;
       for (; i < 4; i++) {
@@ -4897,8 +4945,7 @@ static float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   // The 16x16 merge reads this cost only for palette-free 8x8 luma leaves.
   if (n == 8 && tp_blocks.active && g_txsel && !E.mono && !b->pn[0]) {
-    blk_t own = {0}; own.ymode = b->ymode; own.ad = b->ad; own.uvmode = DC_PRED; own.txsp = b->txsp;
-    b->luma_cost = bestY - E.lambda * mode_bits(x, y, n, &own) * (1.0f / 256);
+    b->luma_cost = bestY - E.lambda * plain_mode_cost.price(b->ymode, b->ad, b->txsp) * (1.0f / 256);
   }
 #endif
   const float Jc = eval_chroma(x, y, lvl, b);

@@ -2112,3 +2112,52 @@ measurements averaged +0.16% on BAS, −0.90% on Kartverket, and −0.64% on Kod
 The corresponding duplicate-control shifts were +0.65%, −1.39%, and −0.37%.
 The 51-round warmed rechecks on selected map cases ranged from −1.22% to
 +0.82% median CPU.
+
+## Coefficient context changes and shared mode prices
+
+The ordinary reverse quantization pass prices the current coefficient using
+the levels already chosen later in scan order. An edit can also change the
+symbol contexts used by up to five earlier coefficients. An experimental
+second pass revised the retained AC levels using both costs. Its price deltas
+agreed with a full transform symbol recost during 136 instrumented encodes.
+
+With the extra work charged to the search, revising the last 16 scan positions gained
+0.008 dB at s1 and 0.35 bpp on the six Kodak crops and lost 0.035 dB at s8 and
+1 bpp. Revising the whole retained AC scan gained 0.019 dB at s99 and 0.35 bpp
+and lost 0.045 dB at s32 and that rate. Equal-PSNR quality sweeps on selected
+map outliers found up to 2.54% more bytes on BAS and 8.13% more on Kartverket.
+
+Omitting the cost of the full scan from the work model gave six-crop equal-size
+gains of 0.020 to 0.045 dB over four speeds and two rates. This diagnostic still
+ran the extra pass. Testing a shortlist of joint AC edits gained up to 0.009 dB
+and lost up to 0.070 dB with work charged.
+
+Using the earlier base contexts within the ordinary pass, near its existing
+decision threshold, gained 0.026 dB at s1 and lost 0.012 dB at s8 at 0.35 bpp.
+The arm that checks all five relevant earlier positions averaged 0.48% more
+WASM instructions on BAS and 1.88% more on Kartverket. Its largest same-quality
+map file growth accompanying a PSNR loss was 1.03%. Dense sweeps on the
+selected outliers found up to 1.56% more BAS bytes and 1.13% more Kartverket
+bytes at equal visible RGB PSNR. The coefficient experiments remain outside
+the encoder.
+
+The ordinary luma trials reuse the same fixed neighbor and CDF state while
+pricing plain mode syntax. The implementation shares those prices before
+adding the candidate's luma mode, angle and transform-depth charges. An
+instrumented pilot checked each returned price against the general
+syntax-cost routine. The remaining palette and writer paths use their
+existing price calculation.
+
+The shared mode prices reproduced all 5,320 narrow and 564 wide files,
+232 additional encodes across 18 map layers, 12 lossless files, and 520
+ordinary encodes built without Three-price. The 108 native files and
+modeled work counts matched. All 960 archived Kodak rate brackets matched.
+
+Mean narrow WASM instructions fell 0.44% on BAS, 0.28% on Kartverket and
+0.72% on Kodak. Every tested narrow, wide, extra layer, and ordinary encode
+used the same or fewer metered instructions.
+
+Interleaved V8 CPU averaged 0.77% lower on BAS, 0.35% lower on Kartverket,
+and 1.54% lower on Kodak. The duplicate-control shifts were −0.02%, −0.29%,
+and +0.71%, respectively. The 51-round warmed rechecks on the seven
+largest initial map outliers ranged from −2.17% to +0.86% median CPU.
