@@ -4,6 +4,7 @@
 #include "../src/luma_trial_quota.hpp"
 #include <assert.h>
 #include "../src/work_feedback.hpp"
+#include "../src/three_price.hpp"
 
 using namespace tuning;
 
@@ -220,7 +221,35 @@ constexpr bool best_search_budget_is_monotonic() {
 }
 static_assert(best_search_budget_is_monotonic());
 
+static void check_signed_three_price() {
+  using namespace tuning::three_price;
+  Model model{};
+  int32_t work[proposal_count + 1]{}, saving[proposal_count + 1]{};
+  interpolate(model, quality_grid[0], work, saving);
+  bool found_negative = false;
+  for (unsigned option = 0; option < max_options; ++option) {
+    for (unsigned k = 0; k < feature_count; ++k) {
+      const auto stored = calibration.model[0].dr[option][k];
+      found_negative |= stored < 0;
+      assert(model.dr[option][k] == int64_t(stored) * (int64_t(1) << stored_shift));
+    }
+  }
+  assert(found_negative);
+
+  Controller controller{};
+  controller.count = 2;
+  controller.prior_bytes = 16;
+  controller.rho = 65536;
+  // The alternate option used more bytes than the reference estimate.
+  controller.alt_model = controller.opt_model[1] = 4096;
+  controller.alt_bytes = controller.opt_bytes[1] = 1048576;
+  controller.alt_delta = controller.opt_delta[1] = -100;
+  controller.correct_savings();
+  assert(controller.sigma == 32768 && controller.sigma_o[1] == 32768);
+}
+
 int main() {
+  check_signed_three_price();
   SearchSettings settings{};
   tiny_settings base = {
 #include "../src/settings_init.inc"

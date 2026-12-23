@@ -247,8 +247,9 @@ inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_
   static_assert(sizeof(Model) / sizeof(int64_t) == sizeof(StoredModel) / sizeof(int32_t));
   const int32_t *a = &calibration.model[i].r0[0], *b = &calibration.model[i + 1].r0[0];
   int64_t *o = &out.r0[0];
+  constexpr int64_t stored_scale = int64_t(1) << stored_shift;
   for (unsigned k = 0; k < sizeof(Model) / sizeof(int64_t); ++k) {
-    const int64_t lo = int64_t(a[k]) << stored_shift, hi = int64_t(b[k]) << stored_shift;
+    const int64_t lo = a[k] * stored_scale, hi = b[k] * stored_scale;
     o[k] = lo + (hi - lo) * t / span;
   }
   for (unsigned p = 0; p < proposal_count; ++p) {
@@ -709,7 +710,7 @@ public:
     const int64_t quarter = (prior_bytes << 16) / 4 + 1, eighth = quarter / 2 + 1;
     const int64_t phi = ((ref_bytes << 16) + rho * quarter) / (ref_model + quarter);
     const int64_t realised = (phi * alt_model >> 16) - alt_bytes, modelled = -(phi * alt_delta >> 16);
-    const int64_t s = ((realised + eighth) << 16) / (modelled > 0 ? modelled + eighth : eighth);
+    const int64_t s = (realised + eighth) * 65536 / (modelled > 0 ? modelled + eighth : eighth);
     sigma = s < 32768 ? 32768 : s > 131072 ? 131072 : s;
     // Per option: its realised over modelled saving, with the pooled sigma as the prior worth an eighth of
     // a superblock's bytes. An option the model over-sells on this tile loses its share within the tile;
@@ -717,7 +718,7 @@ public:
     for (unsigned o = 1; o < count; ++o) {
       const int64_t real_o = (phi * opt_model[o] >> 16) - opt_bytes[o], model_o = -(phi * opt_delta[o] >> 16);
       const int64_t m = model_o > 0 ? model_o : 0;
-      const int64_t so = ((real_o + (sigma * eighth >> 16)) << 16) / (m + eighth);
+      const int64_t so = (real_o + (sigma * eighth >> 16)) * 65536 / (m + eighth);
       sigma_o[o] = so < 32768 ? 32768 : so > 131072 ? 131072 : so;
     }
   }

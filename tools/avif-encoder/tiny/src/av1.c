@@ -6349,7 +6349,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       set_lvl(x, y, n, lvl);
       return jn;
     }
-    if (priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
+    // Scale the comparison's saving side so a work premium can be negative.
+    if ((priced_saving >> tp::split_cheap_octaves) < priced_work) child_search = ChildTransformSearch::CheapPartition;
   }
 #endif
 #ifdef TINY_CPP_FEEDBACK
