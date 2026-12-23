@@ -2161,3 +2161,51 @@ Interleaved V8 CPU averaged 0.77% lower on BAS, 0.35% lower on Kartverket,
 and 1.54% lower on Kodak. The duplicate-control shifts were −0.02%, −0.29%,
 and +0.71%, respectively. The 51-round warmed rechecks on the seven
 largest initial map outliers ranged from −2.17% to +0.86% median CPU.
+
+## Chroma directions and reuse of zero-slope residuals
+
+On the matched-size and matched-CPU Kodak frontier, replacing Frostmapper's
+chromatic error component with libaom's while holding its achromatic error fixed
+gave 0.015 dB at s1 and 0.074 dB at s99 at 0.35 bpp. At 1 bpp the gains were
+0.036 and 0.063 dB. A diagnostic that chose the smaller chromatic error for
+each 8×8 region gave 0.113 and 0.134 dB at 0.35 bpp. These comparisons mix
+decoded error measurements from two files and carry no signaling cost.
+
+The chroma audit measured 60,493 sampled search visits with extra zero and
+±3 angle candidates. The ordinary directional search was inactive at 5,456
+sampled Kodak visits at s1 and 16,887 at s99. The extra candidates beat the
+ordinary chroma coding cost at 821 and 5,657 of those visits. At the two
+speeds, the broader directional set beyond the horizontal and vertical modes
+accounted for about 42% of the modeled savings found by the audit. This is
+local rate–distortion cost from the candidates actually tried. All audited
+native encodes matched the uninstrumented output and work totals.
+
+The priced additional trial kept the original candidates available. Its
+stronger arm gained 0.061 dB at s32 and 1 bpp in the six-crop equal-size pilot,
+with a 10.23% mean increase in metered work on the BAS pilot. A trial that
+spent only a share of the work freed by repeated transforms gained 0.028 dB at
+s1 and lost 0.011 dB at s32 at 0.35 bpp. It used 0.05% fewer metered instructions
+on BAS and 0.33% fewer on Kartverket on average. Individual equal-PSNR map
+sweeps found up to 0.29% more BAS bytes and 0.38% more Kartverket bytes.
+The directional experiments remain outside the encoder. New alternatives
+keep the original search available and use the Three-price budget for
+added work.
+
+When one plane's fitted CfL slope is zero, its transform candidate is identical
+to that plane's DC trial. The encoder now reuses the levels and price and
+replays the original modeled work for the effort controller. Both chroma mode
+candidates therefore remain available with the same costs.
+
+The change reproduced all 5,320 narrow files, 564 wide files, 232 additional
+map encodes across 18 layers, and 12 lossless files. The 108 native encodes
+matched in bytes and modeled work. All 960 archived Kodak rate brackets
+also matched. The ordinary WebAssembly build without Three-price was
+identical. Mean narrow WASM instructions fell 1.05% on Kodak, 0.54% on
+Kartverket and 0.04% on BAS. The largest individual metered increase was
+0.13% on a BAS tile.
+
+Interleaved V8 CPU averaged −2.51% on Kodak, −0.43% on Kartverket and +0.23%
+on BAS. Duplicate-control changes averaged −0.17%, −0.05%, and +0.70%,
+respectively. The two slowest cases from the 51-round map recheck then ran
+for 101 interleaved rounds each. Their median CPU changes were −0.13%
+and −0.34%, with duplicate controls +0.81% and +1.43% apart.

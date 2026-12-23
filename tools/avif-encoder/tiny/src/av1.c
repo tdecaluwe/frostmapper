@@ -4184,8 +4184,44 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
 static uint8_t best_pm[2][64 * 64];   // the winning luma and chroma palette maps of the block being searched
 
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+// The recorded trial is also charged when DC and CfL share a transform.
+struct ChromaTrialWork {
+  uint64_t samples, coding, priced;
+  uint32_t coefficients;
+
+  void begin() {
+    samples = sample_work;
+    coding = coding_work;
+    priced = tp_work;
+    coefficients = prefix_rdoq_work;
+  }
+  void finish() {
+    samples = sample_work - samples;
+    coding = coding_work - coding;
+    priced = tp_work - priced;
+    coefficients = prefix_rdoq_work - coefficients;
+  }
+  void add(int n) const {
+    sample_work += samples;
+    coding_work += coding;
+    tp_work += priced;
+    prefix_rdoq_work += coefficients;
+    ++transform_calls;
+    if (n == 4 && E.tiny_transform_setup_cost) ++tiny_transform_calls;
+  }
+};
+#endif
+
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+#define CHOSEN_DC_LEVELS dc_levels
+#define CHOSEN_CFL_LEVELS cfl_levels
+#else
+#define CHOSEN_DC_LEVELS lev_dc
+#define CHOSEN_CFL_LEVELS lev_cfl
+#endif
 static float eval_chroma(int x, int y, int lvl, blk_t *b) {
   const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
@@ -4198,6 +4234,12 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
     uint8_t rec_dc[2][4];
     float J_dc = 0;
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+    ChromaTrialWork dc_work[2];
+    float dc_price[2];
+    // Both modes use the same chroma transform when one CfL slope is zero.
+    const int16_t *dc_levels[2] = {lev_dc[0], lev_dc[1]};
+#endif
     int dc_defer = E.settings->ucs > 0 && n <= 32 && !E.grey; long ucs_dc = 0, ucs_cfl = -1;   // ultra: DC chroma coded only when CfL's prediction does not win clearly
     uint8_t pred_dc[2][32 * 32];
     if (n == 64) {
@@ -4212,11 +4254,24 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         uint8_t *dc = pred_dc[p - 1];
         chroma_dc(p, x, y, n, dc);
         if (dc_defer) { eob_dc[p - 1] = 1; continue; }
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+        dc_work[p - 1].begin();
+        g_nowr = 1;
+        const float cost = code_plane(p, x, y, n, dc, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7);
+        g_nowr = 0;
+        J_dc += cost;
+        dc_work[p - 1].finish();
+        dc_price[p - 1] = cost;
+#else
         g_nowr = 1; J_dc += code_plane(p, x, y, n, dc, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+#endif
       }
     }
     float J_cfl = 1e30f;
     int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; int alpha_sel[2] = {0, 0};
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+    const int16_t *cfl_levels[2] = {lev_cfl[0], lev_cfl[1]};
+#endif
     uint8_t predictors[3][32 * 32];
     uint8_t *ppx[2], *scratch = predictors[2];
     int skip_cfl = E.settings->cs && eob_dc[0] == 0 && eob_dc[1] == 0;
@@ -4311,9 +4366,32 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         J_cfl = 1e30f;  // Joint sign (0,0) is invalid and needs no transform evaluation.
       } else {
         for (int p = 1; p < 3; p++) {
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+
+          if (!dc_defer && !alpha_sel[p - 1]) {
+            // Replay the original logical work so the effort controller
+            // makes the same decisions for later blocks.
+            dc_work[p - 1].add(n);
+            J_cfl += dc_price[p - 1];
+            eob_cfl[p - 1] = eob_dc[p - 1];
+            tx_cfl[p - 1] = tx_dc[p - 1];
+            cfl_levels[p - 1] = lev_dc[p - 1];
+            continue;
+          }
+          if (dc_defer && !alpha_sel[p - 1]) dc_work[p - 1].begin();
+          g_nowr = 1;
+          const float cost = code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
+          g_nowr = 0;
+          J_cfl += cost;
+          if (dc_defer && !alpha_sel[p - 1]) {
+            dc_work[p - 1].finish();
+            dc_price[p - 1] = cost;
+          }
+#else
           g_nowr = 1;
           J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
           g_nowr = 0;
+#endif
         }
         int su = alpha_sel[0] == 0 ? 0 : alpha_sel[0] < 0 ? 1 : 2, sv = alpha_sel[1] == 0 ? 0 : alpha_sel[1] < 0 ? 1 : 2;
         cfl_js = su * 3 + sv - 1;
@@ -4330,6 +4408,16 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
 #endif
       if (skip_dc) J_dc = 1e30f;
       else for (int p = 1; p < 3; p++) {
+#if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
+        if (J_cfl < 1e29f && !alpha_sel[p - 1]) {
+          dc_work[p - 1].add(n);
+          J_dc += dc_price[p - 1];
+          eob_dc[p - 1] = eob_cfl[p - 1];
+          tx_dc[p - 1] = tx_cfl[p - 1];
+          dc_levels[p - 1] = lev_cfl[p - 1];
+          continue;
+        }
+#endif
         g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
       }
     }
@@ -4509,9 +4597,9 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     } else if (n < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
       for (int p = 1; p < 3; p++) {
-        recon_to(p, pred, lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
+        recon_to(p, pred, lg, ppx[p - 1], CHOSEN_CFL_LEVELS[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
         put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), lev_cfl[p - 1], n * n * 2);
+        memcpy(qcoef(p, x, y), CHOSEN_CFL_LEVELS[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_cfl[p - 1];
       }
     } else {
@@ -4522,9 +4610,9 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         b->eob[p] = 0;
       }
       else for (int p = 1; p < 3; p++) {
-        recon_to(p, pred, lg, pred_dc[p - 1], lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
+        recon_to(p, pred, lg, pred_dc[p - 1], CHOSEN_DC_LEVELS[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
           put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), lev_dc[p - 1], n * n * 2);
+        memcpy(qcoef(p, x, y), CHOSEN_DC_LEVELS[p - 1], n * n * 2);
         b->eob[p] = (int16_t)eob_dc[p - 1];
       }
     }
@@ -4532,6 +4620,8 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
   b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
   return Jc;
 }
+#undef CHOSEN_DC_LEVELS
+#undef CHOSEN_CFL_LEVELS
 
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
