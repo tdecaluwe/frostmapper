@@ -1986,3 +1986,20 @@ right: 1 % less work costs 0.13 to 0.18 % in size there, more than the price ask
 Halving the work speedTune 1 took over from the priced trials (`TP_FAST_SHIFT=7`) and a steeper ceiling above 16 x the
 budget both bring it to about 218 M. But at q80-95 they make kartverket, ign, ngi and otm 4 to 10 % larger, and with
 lossy alpha the steeper ceiling makes ign-slopes itself up to 22 % larger.
+
+## Speed changes ported from 857d96b
+
+The follow-up branch (codex/avif-three-price-followup) keeps output identical and reuses or vectorises work. Of its 16 source
+commits since bd45153, these are in: 8a9475c (coefficient tail comparisons), 510c759 (forward DCTs by size), c54eb6f
+(chroma moments), 34f0ca2 (narrow palette prediction), and by hand 7298382 (reconstruct into the frame), ef00948 (DC
+prediction in merges) and parts of 236ce3b and b7ab33e. Real SIMD instructions at q75 against d2babdc, mean over 15 groups
+of tiles: -4.5 % at speedTune 1, -4.7 % at 0.4 (kartverket -4.1 / -4.7, its zoom 10 to 11 -5.5 / -5.3, Kodak -5.1 / -4.0).
+8a9475c brings 3 to 4 of that, 510c759 1 to 1.7.
+
+Identical: 656 WASM files (exact, lossy and lossless; transparent and opaque), 308 native opaque files, the ordinary build's
+opaque reference files. 720 encodes of 12 sizes pass size_check. Three-price gzip 124,590 -> 125,982 bytes, ordinary
+103,874 -> 104,996.
+
+Left out: cbcaa34 (changes output here: the spike class reads the residual it skips), 857d96b, the vector palette sums of
+236ce3b and 70b4087 (under 0.15 % here, for 80 to 610 bytes each), 650ed80 (changes output, +1.9 KB there), b713576,
+103f93a and ae7bc81 (written for the whole-image ramp and filter passes that any-size replaced) and 76b9d5e.

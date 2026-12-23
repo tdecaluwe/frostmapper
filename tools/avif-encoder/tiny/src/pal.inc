@@ -59,8 +59,15 @@ static void delta_colors(sink_t *k, const int *col, int num, int min_val, int de
 template<typename Sample>
 static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col, int n, int min_val, int depth) {
   uint8_t found[16] = {0}; int in[8] = {0}, nin = 0, out[8], no = 0;
-  for (int i = 0; i < nc && nin < n; i++)
-    for (int j = 0; j < n; j++) if (col[j] == cache[i]) { in[j] = 1; found[i] = 1; nin++; break; }
+  // Both lists are sorted, so each cache position can advance one scan.
+  int j = 0;
+  for (int i = 0; i < nc && j < n; ++i) {
+    const Sample value = cache[i];
+    while (j < n && col[j] < value) ++j;
+    if (j < n && col[j] == value) {
+      in[j++] = 1; found[i] = 1; ++nin;
+    }
+  }
   for (int i = 0; i < n; i++) if (!in[i]) out[no++] = col[i];
   nin = 0;
   for (int i = 0; i < nc && nin < n; i++) { BIT(k, found[i]); nin += found[i]; }
@@ -1104,6 +1111,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
   return changed;
 }
 
+
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m, const pal_sample_t *cache, int cached) {
@@ -1223,5 +1231,25 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
 template<typename Sample>
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
   const pal_sample_t *col = b->pc + plane * 8;
+#if defined(__wasm_simd128__) && !defined(TINY_WIDE_LOSSLESS)
+  if constexpr (sizeof(Sample) == 1) {
+    if (n >= 8) {
+      const v128_t colors = wasm_v128_load64_zero(col);
+      for (int r = 0; r < n; ++r) {
+        const uint8_t *map = &E.pm[plane != 0][y + r][x];
+        if (n == 8) {
+          const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load64_zero(map));
+          wasm_v128_store64_lane(pred + r * n, pixels, 0);
+        } else {
+          for (int c = 0; c < n; c += 16) {
+            const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load(map + c));
+            wasm_v128_store(pred + r * n + c, pixels);
+          }
+        }
+      }
+      return;
+    }
+  }
+#endif
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
 }

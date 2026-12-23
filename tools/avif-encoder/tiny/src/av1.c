@@ -929,21 +929,24 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
   r0 = __builtin_shufflevector(t0, t2, 0, 1, 4, 5); r1 = __builtin_shufflevector(t0, t2, 2, 3, 6, 7); \
   r2 = __builtin_shufflevector(t1, t3, 0, 1, 4, 5); r3 = __builtin_shufflevector(t1, t3, 2, 3, 6, 7); }
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
-static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
-  int n = 1 << lg, t = lg - 2;
-  WK(fdct_lee, n * n * lg);
-  void (*lf)(const v4 *, v4 *) = lg == 3 ? lee4_8 : lg == 4 ? lee4_16 : lee4_32;
-  static float tmp[32 * 32];
-  v4 in[64], out[64];
+template <int n, void (*transform)(const v4 *, v4 *)>
+static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g) {
+  constexpr int t = n == 8 ? 1 : n == 16 ? 2 : 3;
+  alignas(16) static float tmp[n * n];
+  v4 in[n], out[n];
+  // The orthonormal scale is constant across all nonzero frequencies.
+  const float first_dc = lee_scale[t][0], first_ac = lee_scale[t][1];
+  const float second_dc = first_dc * g, second_ac = first_ac * g;
   for (int r0 = 0; r0 < n; r0 += 4) {
     for (int i = 0; i < n; i += 4) {
       v4 a = *(const v4fu *)(res + r0 * n + i), b = *(const v4fu *)(res + (r0 + 1) * n + i);
       v4 c = *(const v4fu *)(res + (r0 + 2) * n + i), d = *(const v4fu *)(res + (r0 + 3) * n + i);
       TR4(a, b, c, d, in[i], in[i + 1], in[i + 2], in[i + 3])
     }
-    lf(in, out);
+    transform(in, out);
     for (int k = 0; k < n; k += 4) {
-      v4 a = out[k] * lee_scale[t][k], b = out[k + 1] * lee_scale[t][k + 1], c = out[k + 2] * lee_scale[t][k + 2], d = out[k + 3] * lee_scale[t][k + 3];
+      v4 a = out[k] * (k ? first_ac : first_dc), b = out[k + 1] * first_ac,
+         c = out[k + 2] * first_ac, d = out[k + 3] * first_ac;
       v4 q0, q1, q2, q3;
       TR4(a, b, c, d, q0, q1, q2, q3)
       *(v4fu *)(tmp + r0 * n + k) = q0; *(v4fu *)(tmp + (r0 + 1) * n + k) = q1; *(v4fu *)(tmp + (r0 + 2) * n + k) = q2; *(v4fu *)(tmp + (r0 + 3) * n + k) = q3;
@@ -951,15 +954,24 @@ static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   }
   for (int k0 = 0; k0 < n; k0 += 4) {
     for (int r = 0; r < n; r++) in[r] = *(const v4fu *)(tmp + r * n + k0);
-    lf(in, out);
+    transform(in, out);
     for (int l = 0; l < n; l += 4) {
-      v4 a = out[l] * (lee_scale[t][l] * g), b = out[l + 1] * (lee_scale[t][l + 1] * g), c = out[l + 2] * (lee_scale[t][l + 2] * g), d = out[l + 3] * (lee_scale[t][l + 3] * g);
+      v4 a = out[l] * (l ? second_ac : second_dc), b = out[l + 1] * second_ac,
+         c = out[l + 2] * second_ac, d = out[l + 3] * second_ac;
       v4 q0, q1, q2, q3;
       TR4(a, b, c, d, q0, q1, q2, q3)
       *(v4fu *)(coef + k0 * n + l) = q0; *(v4fu *)(coef + (k0 + 1) * n + l) = q1; *(v4fu *)(coef + (k0 + 2) * n + l) = q2; *(v4fu *)(coef + (k0 + 3) * n + l) = q3;
     }
   }
 }
+
+static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
+  WK(fdct_lee, (1 << (2 * lg)) * lg);
+  if (lg == 3) fdct2d_lee_fixed<8, lee4_8>(res, coef, g);
+  else if (lg == 4) fdct2d_lee_fixed<16, lee4_16>(res, coef, g);
+  else fdct2d_lee_fixed<32, lee4_32>(res, coef, g);
+}
+
 static void init_transforms(void) {
   for (int lg = 1; lg <= 6; lg++) for (int i = 0; i < (1 << (lg - 1)); i++) lee_c[lg][i] = 1.0f / (2.0f * cos_idx((2 * i + 1) * 64 / (1 << lg)) * (1.0f / 4096));
   for (int t = 0; t < 5; t++) for (int k = 0; k < (4 << t); k++) lee_scale[t][k] = fsqrt(k ? 2.0f / (4 << t) : 1.0f / (4 << t));
@@ -1970,8 +1982,15 @@ static void delta_colors(sink_t *k, const int *col, int num, int min_val, int de
 template<typename Sample>
 static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col, int n, int min_val, int depth) {
   uint8_t found[16] = {0}; int in[8] = {0}, nin = 0, out[8], no = 0;
-  for (int i = 0; i < nc && nin < n; i++)
-    for (int j = 0; j < n; j++) if (col[j] == cache[i]) { in[j] = 1; found[i] = 1; nin++; break; }
+  // Both lists are sorted, so each cache position can advance one scan.
+  int j = 0;
+  for (int i = 0; i < nc && j < n; ++i) {
+    const Sample value = cache[i];
+    while (j < n && col[j] < value) ++j;
+    if (j < n && col[j] == value) {
+      in[j++] = 1; found[i] = 1; ++nin;
+    }
+  }
   for (int i = 0; i < n; i++) if (!in[i]) out[no++] = col[i];
   nin = 0;
   for (int i = 0; i < nc && nin < n; i++) { BIT(k, found[i]); nin += found[i]; }
@@ -3015,6 +3034,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
   return changed;
 }
 
+
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m, const pal_sample_t *cache, int cached) {
@@ -3134,6 +3154,26 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
 template<typename Sample>
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
   const pal_sample_t *col = b->pc + plane * 8;
+#if defined(__wasm_simd128__) && !defined(TINY_WIDE_LOSSLESS)
+  if constexpr (sizeof(Sample) == 1) {
+    if (n >= 8) {
+      const v128_t colors = wasm_v128_load64_zero(col);
+      for (int r = 0; r < n; ++r) {
+        const uint8_t *map = &E.pm[plane != 0][y + r][x];
+        if (n == 8) {
+          const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load64_zero(map));
+          wasm_v128_store64_lane(pred + r * n, pixels, 0);
+        } else {
+          for (int c = 0; c < n; c += 16) {
+            const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load(map + c));
+            wasm_v128_store(pred + r * n + c, pixels);
+          }
+        }
+      }
+      return;
+    }
+  }
+#endif
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
 }
 
@@ -3380,7 +3420,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       }
     }
   }
-  for (int c = first; c >= 0; c--) {
+  const auto step = [&](int c, bool estimate_tail) __attribute__((always_inline)) {
     const unsigned info = metadata[c], offset = coeff_level_index(info);
     int pos = coeff_position(info), l = abs(lev[pos]), last = c == eob - 1;
     uint16_t *q = lvq + offset;
@@ -3390,11 +3430,11 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
       bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + coeff_base_offset(info) : 0];
     }
-    int extend_tail = c > 0 && tail_nz < tail_limit;
+    const bool extend_tail = estimate_tail && c > 0 && tail_nz < tail_limit;
     if (!l) {
       tot += bc[0];
-      test_tail = extend_tail;
-      continue;
+      if (estimate_tail) test_tail = extend_tail;
+      return;
     }
     const uint16_t *brc = NULL;
     if (l > 2) {
@@ -3411,7 +3451,9 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       *q = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
       // The coefficients after c have already been optimized: tot is their rate, exactly what ending at c
       // removes. Test c as the new last coefficient before adding its own rate.
-      if (test_tail) {
+      // The new EOB and last-level prices are nonnegative. They
+      // cannot rescue a candidate that loses even with both at zero.
+      if (estimate_tail && test_tail && (lam < 0 || tail_dist - lam * (ec0 + tot + b1) < best)) {
         int end = c + 1;
         int ctx = c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3;
         int dr = eob_c(t, pt, end) - ec0 - tot + costs->last[ctx][(l > 3 ? 3 : l) - 1] - b1;
@@ -3421,8 +3463,14 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       if (extend_tail) { tail_dist += a * a - e1 * e1; tail_nz++; }
     }
     tot += r1;
-    test_tail = extend_tail;
-  }
+    if (estimate_tail) test_tail = extend_tail;
+  };
+  int c = first;
+  for (; c >= 0 && (test_tail || (c > 0 && tail_nz < tail_limit)); --c)
+    step(c, true);
+  // All remaining coefficients use the ordinary level comparison once
+  // the existing end-of-block search has used its full tail allowance.
+  for (; c >= 0; --c) step(c, false);
   clear_coeff_contexts(metadata, n, eob);
   for (int c = best_eob; c < eob; c++) lev[scan[c]] = 0;
   eob = best_eob;
@@ -3555,6 +3603,24 @@ static int sse_block(int p, int x, int y, int n) {
   return s;
 }
 static void put_pred(int p, int x, int y, int n, const uint8_t *pred) {
+#ifdef __wasm_simd128__
+  if (n == 8) {
+    for (int r = 0; r < 8; ++r)
+      wasm_v128_store64_lane(&E.rec[p][y + r][x], wasm_v128_load64_zero(pred + 8 * r), 0);
+    return;
+  }
+  if (n == 4) {
+    for (int r = 0; r < 4; ++r)
+      wasm_v128_store32_lane(&E.rec[p][y + r][x], wasm_v128_load32_zero(pred + 4 * r), 0);
+    return;
+  }
+  if (n == 16 || n == 32) {
+    for (int r = 0; r < n; ++r)
+      for (int c = 0; c < n; c += 16)
+        wasm_v128_store(&E.rec[p][y + r][x + c], wasm_v128_load(pred + r * n + c));
+    return;
+  }
+#endif
   for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], pred + r * n, n);
 }
 
@@ -4236,6 +4302,26 @@ static bool cfl_over_limit(long error, long reference, int percent) {
 // Chroma detail finer than 2x2: four times the squared deviation of both planes from their 2x2 means.
 static int64_t chroma_detail(int x, int y, int n) {
   WK(sad_px, 2 * n * n);
+#ifdef __wasm_simd128__
+  // Each lane scores one 2x2 group. Even the full 32x32 score fits in int32_t.
+  v128_t power = wasm_i32x4_splat(0);
+  for (int p = 1; p < 3; ++p) {
+    for (int r = 0; r < n; r += 2) {
+      const uint8_t *top = &E.src[p][y + r][x], *bottom = &E.src[p][y + r + 1][x];
+      for (int c = 0; c < n; c += 8) {
+        const v128_t a = wasm_u16x8_extend_low_u8x16(n == 4
+            ? wasm_v128_load32_zero(top + c) : wasm_v128_load64_zero(top + c));
+        const v128_t b = wasm_u16x8_extend_low_u8x16(n == 4
+            ? wasm_v128_load32_zero(bottom + c) : wasm_v128_load64_zero(bottom + c));
+        const v128_t squares = wasm_i32x4_add(wasm_i32x4_dot_i16x8(a, a), wasm_i32x4_dot_i16x8(b, b));
+        const v128_t sums = wasm_u32x4_extadd_pairwise_u16x8(wasm_i16x8_add(a, b));
+        power = wasm_i32x4_add(power,
+            wasm_i32x4_sub(wasm_i32x4_shl(squares, 2), wasm_i32x4_mul(sums, sums)));
+      }
+    }
+  }
+  return sum_i32x4(power);
+#else
   int64_t detail = 0;
   for (int p = 1; p < 3; ++p)
     for (int r = 0; r < n; r += 2) {
@@ -4248,6 +4334,7 @@ static int64_t chroma_detail(int x, int y, int n) {
       detail += row;
     }
   return detail;
+#endif
 }
 #endif
 static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
@@ -4291,6 +4378,14 @@ static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
 }
 
 #ifdef __wasm_simd128__
+// Gather a 4x4 plane block in row order.
+static inline v128_t load_cfl4(const uint8_t (&plane)[FH][FW], int x, int y) {
+  v128_t block = wasm_v128_load32_zero(&plane[y][x]);
+  block = wasm_v128_load32_lane(&plane[y + 1][x], block, 1);
+  block = wasm_v128_load32_lane(&plane[y + 2][x], block, 2);
+  return wasm_v128_load32_lane(&plane[y + 3][x], block, 3);
+}
+
 struct CflFit {
   long cross[2], error[2], variance;
   int mean;
@@ -4303,31 +4398,36 @@ static CflFit fit_both_chroma(int x, int y, int n, int u0, int v0, uint8_t *pack
   const v128_t udc = wasm_i16x8_splat(u0), vdc = wasm_i16x8_splat(v0);
   v128_t lum = wasm_i32x4_splat(0), lum2 = lum;
   v128_t usum = lum, vsum = lum, ucross = lum, vcross = lum, uerr = lum, verr = lum;
-  for (int r = 0; r < n; ++r) {
-    const uint8_t *reconstructed = &E.rec[0][y + r][x];
-    const uint8_t *src_u = &E.src[1][y + r][x], *src_v = &E.src[2][y + r][x];
-    for (int c = 0; c < n; c += 8) {
-      const v128_t pixels = Small ? wasm_v128_load32_zero(reconstructed + c)
-                                  : wasm_v128_load64_zero(reconstructed + c);
-      const v128_t y8 = wasm_u16x8_extend_low_u8x16(pixels);
-      const v128_t pu = Small ? wasm_v128_load32_zero(src_u + c) : wasm_v128_load64_zero(src_u + c);
-      const v128_t pv = Small ? wasm_v128_load32_zero(src_v + c) : wasm_v128_load64_zero(src_v + c);
-      const v128_t u8 = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(pu), udc);
-      const v128_t v8 = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(pv), vdc);
-      // A 4x4 row occupies four lanes. Subtracting its DC would otherwise
-      // leave a nonzero offset in the four unused lanes.
-      const v128_t du = Small ? wasm_v128_and(u8, wasm_i64x2_make(-1, 0)) : u8;
-      const v128_t dv = Small ? wasm_v128_and(v8, wasm_i64x2_make(-1, 0)) : v8;
-      lum = wasm_i32x4_add(lum, wasm_i32x4_extadd_pairwise_i16x8(y8));
-      lum2 = wasm_i32x4_add(lum2, wasm_i32x4_dot_i16x8(y8, y8));
-      usum = wasm_i32x4_add(usum, wasm_i32x4_extadd_pairwise_i16x8(du));
-      vsum = wasm_i32x4_add(vsum, wasm_i32x4_extadd_pairwise_i16x8(dv));
-      ucross = wasm_i32x4_add(ucross, wasm_i32x4_dot_i16x8(du, y8));
-      vcross = wasm_i32x4_add(vcross, wasm_i32x4_dot_i16x8(dv, y8));
-      uerr = wasm_i32x4_add(uerr, wasm_i32x4_dot_i16x8(du, du));
-      verr = wasm_i32x4_add(verr, wasm_i32x4_dot_i16x8(dv, dv));
-      if constexpr (Small) wasm_v128_store32_lane(packed_luma + r * n + c, pixels, 0);
-      else wasm_v128_store64_lane(packed_luma + r * n + c, pixels, 0);
+  const auto accumulate = [&](v128_t luma, v128_t source_u, v128_t source_v) {
+    const v128_t du = wasm_i16x8_sub(source_u, udc);
+    const v128_t dv = wasm_i16x8_sub(source_v, vdc);
+    lum = wasm_i32x4_add(lum, wasm_i32x4_extadd_pairwise_i16x8(luma));
+    lum2 = wasm_i32x4_add(lum2, wasm_i32x4_dot_i16x8(luma, luma));
+    usum = wasm_i32x4_add(usum, wasm_i32x4_extadd_pairwise_i16x8(du));
+    vsum = wasm_i32x4_add(vsum, wasm_i32x4_extadd_pairwise_i16x8(dv));
+    ucross = wasm_i32x4_add(ucross, wasm_i32x4_dot_i16x8(du, luma));
+    vcross = wasm_i32x4_add(vcross, wasm_i32x4_dot_i16x8(dv, luma));
+    uerr = wasm_i32x4_add(uerr, wasm_i32x4_dot_i16x8(du, du));
+    verr = wasm_i32x4_add(verr, wasm_i32x4_dot_i16x8(dv, dv));
+  };
+  if constexpr (Small) {
+    const v128_t luma = load_cfl4(E.rec[0], x, y);
+    const v128_t u = load_cfl4(E.src[1], x, y);
+    const v128_t v = load_cfl4(E.src[2], x, y);
+    accumulate(wasm_u16x8_extend_low_u8x16(luma), wasm_u16x8_extend_low_u8x16(u), wasm_u16x8_extend_low_u8x16(v));
+    accumulate(wasm_u16x8_extend_high_u8x16(luma), wasm_u16x8_extend_high_u8x16(u), wasm_u16x8_extend_high_u8x16(v));
+    wasm_v128_store(packed_luma, luma);
+  } else {
+    for (int r = 0; r < n; ++r) {
+      const uint8_t *reconstructed = &E.rec[0][y + r][x];
+      const uint8_t *src_u = &E.src[1][y + r][x], *src_v = &E.src[2][y + r][x];
+      for (int c = 0; c < n; c += 8) {
+        const v128_t luma = wasm_v128_load64_zero(reconstructed + c);
+        const v128_t u = wasm_v128_load64_zero(src_u + c);
+        const v128_t v = wasm_v128_load64_zero(src_v + c);
+        accumulate(wasm_u16x8_extend_low_u8x16(luma), wasm_u16x8_extend_low_u8x16(u), wasm_u16x8_extend_low_u8x16(v));
+        wasm_v128_store64_lane(packed_luma + r * n + c, luma, 0);
+      }
     }
   }
   const int luma_sum = sum_i32x4(lum), count = n * n;
@@ -4711,7 +4811,7 @@ static void score_smooth_paeth(const edges_t *ed, int x, int y, int n,
 
 // Only the adjacent samples contribute to DC. Leave the extended
 // reference arrays and directional filters for an actual angle search.
-static void chroma_dc(int p, int x, int y, int n, uint8_t *dst) {
+static void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
   int sum = 0;
   if (has_left(x)) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
   if (has_above(y)) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
@@ -4863,7 +4963,7 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b) {
       }
     } else {
       for (int p = 1; p < 3; p++) {
-        chroma_dc(p, x, y, n, pred_dc[p - 1]);
+        predict_dc(p, x, y, n, pred_dc[p - 1]);
         dc.pred[p - 1] = pred_dc[p - 1];
         dc.eob[p - 1] = 1;
       }
@@ -5623,9 +5723,10 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #endif
   // An unsplit candidate does not feed another prediction until it wins.
   if (n == 64) put_pred(0, x, y, n, bpred);
+  else if (best_txsp) put_pred(0, x, y, n, rec_y);
   else {
-    if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
-    put_pred(0, x, y, n, rec_y);
+    put_pred(0, x, y, n, bpred);
+    if (eob_y) dequant_recon(q_y, eob_y, lg, ytx, E.dcq, E.acq, &E.rec[0][y][x], FW);
   }
   if (n < 64) memcpy(qy, q_y, n * n * 2);
   b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8 * sizeof(pal_sample_t));
@@ -7094,7 +7195,8 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
     if (same) { cost += leaf[i]->luma_cost; merged.eob4[i] = leaf[i]->eob[0]; merged.tt4[i] = leaf[i]->txtype; }
     else if (cost < limit) {
       uint8_t pr[64]; int eob, type;
-      predict(0, cx, cy, h, mode, 0, pr);
+      if (mode == DC_PRED) predict_dc(0, cx, cy, h, pr);
+      else predict(0, cx, cy, h, mode, 0, pr);
       cost += code_plane(0, cx, cy, h, pr, qcoef(0, cx, cy), &eob, &type, mode, 0, 0);
       merged.eob4[i] = eob; merged.tt4[i] = type;
     }
