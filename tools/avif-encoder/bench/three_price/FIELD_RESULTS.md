@@ -3776,3 +3776,74 @@ controls on that fixture. In the six-crop Kodak pilot, paired
 median CPU changes across the four speeds were −1.27% to −0.34%.
 Despite identical rate-bracket files, the time-based interpolated
 RGB PSNR change ranged from −0.012 to +0.009 dB after retiming.
+
+### Direct cuts to a DC-only transform
+
+The coefficient trial keeps the ordinary quantized result eligible and
+compares it with a single jump to the DC-only representation. It reuses
+the residual energy and the already computed DC coefficient, and prices
+the one-coefficient syntax from the current CDFs. A second version uses
+the rounded and clipped DC reconstruction for uniform luma predictions.
+The priced version limits the trial to those luma predictions and
+charges the local Three-price work price.
+
+On six Kodak crops at matched size and calling-thread CPU, the largest
+mean gain was 0.041 dB at s1 and 0.35 bpp. The priced version gained
+0.025 dB there and lost up to 0.061 dB across the other measured points.
+Dense quality sweeps of selected map outliers found increases of up to
+2.27% in bytes and 4.62% in metered work for the broad trials, and 0.37%
+in bytes and 1.26% in metered work for the priced version, at matched
+visible PSNR. These versions remain experimental.
+
+Caching the luma correction to the chroma transform target reproduced
+5,320 narrow and 564 wide bitstreams. It saved 0.21% in metered Kodak
+instructions. On `noveltiles_bas3` at s32 and q40, a 161-round run with
+one trial and two controls measured +1.76% paired CPU. With two instances
+per build and the same number of rounds, the change was −0.05%.
+The cache remains experimental.
+
+### Rectangular transform opportunity
+
+An open-loop luma model compared one 16×16 transform, four 8×8
+transforms, and the two half-rectangle orientations with the same DC
+and axis predictors. It covered 24 Kodak crops and 29 map tiles. With
+four extra proxy bits per rectangular partition, the interpolated Kodak
+luma gain at matched modeled rates was 0.202 dB at q35 and 0.182 dB at
+q65. At those settings, choosing one orientation
+from the source gradient energies kept 77–81% of the modeled savings.
+Spending that trial on the highest-scored quarter of blocks kept
+36–40% of the modeled savings. The trial uses source references,
+generic syntax prices, and luma error. The rates and times of a live
+Frostmapper implementation remain unverified.
+
+In the earlier full-frame libaom ablation, standard speed 6 gained
+0.058 dB at 0.35 bpp on the five photos bracketed by the square-only
+CPU frontier. The mean gain at 1 bpp was 0.005 dB over six photos.
+The full-frame comparison used decoded RGB, coded bytes and
+calling-thread CPU.
+
+### Palette smoothing context reuse
+
+Changing an interior palette entry affects four symbols. For each
+symbol, the smoother now reuses the three fixed context indices and
+changes only the index under trial. The scan order, rate table and
+work charges stay the same.
+
+All 5,320 narrow and 564 wide Three-price files matched `cbcaa34`,
+along with 232 encodes across 18 further map layers and 12 lossless
+elevation files that also decoded to the source pixels. The ordinary
+WASM was identical. All 108 native files and modeled work counts
+matched, and the native and WebAssembly CfL checks passed.
+
+Mean narrow metered instructions changed by −0.46% on Kartverket,
+−0.24% on BAS, −0.37% on the 18 additional layers and −0.024% on
+Kodak. At s20 Kartverket averaged −0.51%. No individual encode used
+more metered instructions. Narrow and wide WASM grew by 241 and 215
+gzip bytes, respectively.
+
+Warmed tests called two instances of each build equally often in
+rotating order. Across the map fixtures, median paired CPU changes
+ranged from −0.51% to +0.30%, using the repeats for outliers.
+`noveltiles_bas3` changed by −0.35% over 161 rounds after the earlier
+unbalanced run measured +1.50%. The s99 Kartverket outlier changed by
++0.002% over 201 rounds, with a 0.18% shift between the two controls.

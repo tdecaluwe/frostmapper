@@ -1030,17 +1030,28 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
       const int own = *at, left = at[-1], up = at[-stride], right = at[1], down = at[stride];
       if (left == own && up == own && right == own && down == own) continue;
       ++looked;
-      const auto rate = [&]() -> int {
-        if (!r || !c || r + 1 == n || c + 1 == n) return palette_edge_rate(rates, at, stride, r, c, n);
-        return rates[palette_code(at, stride)] + rates[palette_code(at + 1, stride)] +
-               rates[palette_code(at + stride, stride)] + rates[palette_code(at + stride + 1, stride)];
+      const bool edge = !r || !c || r + 1 == n || c + 1 == n;
+      const int top_left = edge ? 0 : at[-stride - 1];
+      const int top_right = edge ? 0 : at[-stride + 1];
+      const int bottom_left = edge ? 0 : at[stride - 1];
+      const int bottom_right = edge ? 0 : at[stride + 1];
+      const auto rate = [&](int q) {
+        if (edge) {
+          *at = (uint8_t)q;
+          return palette_edge_rate(rates, at, stride, r, c, n);
+        }
+        // Only one index in each symbol context can change.
+        return rates[pal_contexts[left][up][top_left][q]] +
+               rates[pal_contexts[q][top_right][up][right]] +
+               rates[pal_contexts[bottom_left][q][left][down]] +
+               rates[pal_contexts[down][right][q][bottom_right]];
       };
       const int a = E.src[uv ? 1 : 0][y + r][x + c], b = E.src[2][y + r][x + c];
       const auto error = [&](int q) {
         const int d = a - cols[q], e = uv ? b - cols[8 + q] : 0;
         return int64_t(d * d + e * e) << 10;
       };
-      int64_t best = error(own) + lambda * rate();
+      int64_t best = error(own) + lambda * rate(own);
       const int near[4] = {left, up, right, down};
       int chosen = own;
       for (int i = 0; i < 4; ++i) {
@@ -1049,8 +1060,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
         const int64_t added = error(q);
         if (added >= best) continue;                  // dearer than the entry now, before any bit
         ++tried;
-        *at = (uint8_t)q;
-        const int64_t cost = added + lambda * rate();
+        const int64_t cost = added + lambda * rate(q);
         if (cost < best) { best = cost; chosen = q; }
       }
       changed |= chosen != own;
