@@ -1849,3 +1849,26 @@ Held-out tiles (15 map, 12 Kodak), size at equal PSNR, mean of 11 layers:
 s1, q5 to 25: ign-ortho -13.7, bas -11.9, ngi -12.4, ch-relief -10.8,
 kartverket -10.2, Kodak -9.7. Largest loss: otm +0.88 % at q25 to 50, s1.
 The ordinary build is unchanged.
+
+## Limits that do not follow the quantizer
+
+A limit in pixel levels, or a switch at a fixed quality, means something else at every quality. The search's
+fixed limits and quality switches were varied over q6-q95 (15 qualities, tuning tiles of all layers and Kodak, speeds 1 and 0.4).
+The whole-32x32 limit (previous section) was the only expensive one. Of the rest:
+
+- Coarse-block luma range (other sizes): following the quantizer is worse below q30 (+0.7 to +1.9 % at speed 1). Kept.
+- Chroma direction error floor: within 0.1 % on average either way. Kept.
+- Accurate-skip stop: now never less than a fifth of a quantizer step.
+- Quality switches (forced 8x8 split at q54-66, 8x8 kept when over budget up to q44, held-back work from q76, cached
+  palette centres in three quality windows): removed from the three-price build; the prices decide at every quality.
+
+Together, mean of layers, size at equal PSNR / work:
+
+| tiles | speed | q6-30 | q30-50 | q50-65 | q65-84 | q77-95 |
+|---|---|---|---|---|---|---|
+| tuning | 1 | +0.01 / +0.0 | -0.02 / +0.1 | -0.03 / +0.2 | -0.04 / +0.2 | -0.03 / +0.2 |
+| tuning | 0.4 | +0.04 / -2.4 | -0.03 / -1.1 | -0.12 / +0.2 | -0.08 / +0.5 | -0.14 / +0.4 |
+| held out | 1 | +0.03 / -0.2 | +0.05 / +0.1 | +0.04 / +0.2 | +0.00 / +0.2 | +0.01 / -0.1 |
+| held out | 0.4 | +0.11 / -2.8 | +0.01 / -0.9 | +0.07 / -0.1 | -0.10 / +0.4 | -0.08 / +0.9 |
+
+Worst held-out layer: kartverket and otm, +0.4 %. Three-price WASM 414 bytes smaller gzipped (117,110); the ordinary build's output is unchanged.

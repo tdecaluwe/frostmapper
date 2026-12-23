@@ -1350,13 +1350,22 @@ static void dc64(int x, int y) {
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix);
 
+// The ordinary search holds work back for later candidates at high quality; the priced options decide at every quality.
+static inline bool reserves_candidates() {
+#ifdef TINY_THREE_PRICE
+  return false;
+#else
+  return E.reserve_candidates;
+#endif
+}
+
 static bool candidate_affordable(double work) {
 #ifdef TINY_THREE_PRICE
   (void)work;
   return !tp_blocks.active || !E.block_work_limited;   // the block's option, priced by mu, decides
 #else
   return !E.budget_floor || measured_work(tuning::tile_work_mix) + work <=
-      (E.reserve_candidates ? E.candidate_work_deadline : E.block_work_deadline);
+      (reserves_candidates() ? E.candidate_work_deadline : E.block_work_deadline);
 #endif
 }
 #endif
@@ -1753,7 +1762,7 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b) {
       // angle scan leaves more of the shared budget for other searches.
       const bool coarse_angles =
           (!E.block_work_limited && E.chroma_angle_share > 0 && dith(E.chroma_angle_share, x, y, lvl)) ||
-          (E.reserve_candidates && !candidate_affordable(tuning::operation_work(32.0 * n * n, 0, tuning::tile_work_mix)));
+          (reserves_candidates() && !candidate_affordable(tuning::operation_work(32.0 * n * n, 0, tuning::tile_work_mix)));
       const int angle_step = coarse_angles ? 3 : 1;
 #endif
       for (int ci = chroma_from_luma ? 2 : 0; ci < 3; ci++) {
@@ -1960,7 +1969,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     bool extra = false;
     // The cap applies past the block's own trials (K SAD-ranked and the first forced mode): a larger K
     // extends the search, it never displaces a trial the block would otherwise run.
-    if (pick >= K + 1 && E.reserve_candidates && E.budget_floor) {
+    if (pick >= K + 1 && reserves_candidates() && E.budget_floor) {
       const double area = n * n;
       const double work = tuning::operation_work(12 * area + E.transform_setup_cost,
                                                  area, tuning::tile_work_mix);
@@ -2116,7 +2125,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         BLOCK_COUNT(txk, x, y, lvl);
     if (txk > 1
 #ifdef TINY_CPP_FEEDBACK
-        && (!E.reserve_candidates || candidate_affordable(2200))
+        && (!reserves_candidates() || candidate_affordable(2200))
 #endif
     ) {
       for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
@@ -2136,7 +2145,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     for (int ci = 0; ci < ns; ci++) {
 #ifdef TINY_CPP_FEEDBACK
-      if (ci && E.reserve_candidates && !candidate_affordable(2200)) break;
+      if (ci && reserves_candidates() && !candidate_affordable(2200)) break;
 #endif
       int m = sm[ci], ad = sa[ci];
       const float mode_cost = E.lambda * plain_mode_cost.price(m, ad, 1) * (1.0f / 256);

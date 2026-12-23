@@ -230,12 +230,26 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
   return cost;
 }
 #endif
+// Largest error a skipped block may have for its split to go untried: the setting's level, and never less
+// than a fifth of a quantizer step, so it keeps its meaning when the steps are coarse.
+static inline int accurate_error() {
+#ifdef TINY_THREE_PRICE
+  const int in_steps = E.acq / 40;   // acq: eighths of a level
+  return in_steps > E.settings->et ? in_steps : E.settings->et;
+#else
+  return E.settings->et;
+#endif
+}
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
   bool floor_split_bought = false;
+#ifdef TINY_THREE_PRICE
+  constexpr bool minimum_eight = false;   // the price, not a quality window, decides what splits
+#else
   const bool minimum_eight = E.budget_floor &&
       E.quality >= 54 && E.quality <= 66;
+#endif
 #endif
   int try_none;
   if (E.lossless) {
@@ -322,7 +336,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
   if (lvl == 0 || (lvl <= (E.lossless ? 0 : E.settings->ml) && !bad_alpha_parent)) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
-#ifdef TINY_CPP_FEEDBACK
+#if defined(TINY_CPP_FEEDBACK) && !defined(TINY_THREE_PRICE)
   if (lvl == 1 && try_none && !E.mono && E.block_work_limited && E.quality <= 44) {
     // After using the allocation, keep the 8x8 parent while preserving
     // its independently selected split transform.
@@ -354,7 +368,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= E.settings->et && !bb->pn[0] && !bb->pn[1]) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= accurate_error() && !bb->pn[0] && !bb->pn[1]) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
   const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
       (E.bl[idx].pn[0] || E.bl[idx].pn[1]) &&
@@ -783,23 +797,23 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     const bool previous_limit = E.block_work_limited;
 #ifdef TINY_THREE_PRICE
     // Only a forced configuration (calibration) gets here with a floor.
-    if (tp_force >= 0 && E.budget_floor && E.reserve_candidates) E.block_work_limited = false;
+    if (tp_force >= 0 && E.budget_floor && reserves_candidates()) E.block_work_limited = false;
 #else
-    if (E.budget_floor && E.reserve_candidates) {
+    if (E.budget_floor && reserves_candidates()) {
       const int end_cell = morton(sb_x(x) >> 2, sb_y(y) >> 2) + (1 << (2 * lvl));
       const double unvisited = (256 - end_cell) / 256.0;
       E.candidate_work_deadline = E.block_work_deadline - 0.38 * E.superblock_work_allowance * unvisited;
       E.block_work_limited = measured_work(tuning::tile_work_mix) >= E.block_work_deadline;
     }
     if (E.budget_floor &&
-        (E.block_work_limited || (!E.reserve_candidates &&
+        (E.block_work_limited || (!reserves_candidates() &&
          measured_work(tuning::tile_work_mix) >= E.block_work_deadline))) {
       E.block_work_limited = true;
       E.settings = E.cheap_budget_floor && dith(E.lossy_cutback, x, y, lvl)
           ? E.cheap_budget_floor : E.budget_floor;
       const float cost = decide_block(x, y, lvl);
       E.settings = previous;
-      if (E.reserve_candidates) E.block_work_limited = previous_limit;
+      if (reserves_candidates()) E.block_work_limited = previous_limit;
       return cost;
     }
 #endif
@@ -822,7 +836,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     const float cost = decide_block(x, y, lvl);
     E.settings = previous;
 #ifdef TINY_CPP_FEEDBACK
-    if (E.reserve_candidates) E.block_work_limited = previous_limit;
+    if (reserves_candidates()) E.block_work_limited = previous_limit;
 #endif
     return cost;
   }
@@ -1471,7 +1485,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   E.alpha_budget_floor = nullptr;
   E.spare_parent_trials = 0;
   E.transform_setup_cost = 0;
+#ifndef TINY_THREE_PRICE
   E.reserve_candidates = false;
+#endif
   E.chroma_rate_increase = 0;
   E.block_work_limited = false;
 #endif
@@ -1687,7 +1703,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   const double low_quality_trials = E.quality < 47 ? 4 : 2;
   constexpr int mid_quality_chroma_ac_offset = 8;
   constexpr int high_quality_chroma_ac_offset = 8;
+#ifndef TINY_THREE_PRICE
   E.reserve_candidates = E.quality >= 76;
+#endif
   E.child_transform_search = ChildTransformSearch::Normal;
 #ifdef TINY_THREE_PRICE
   // Quality-dependent coding choices keep their full-strength form at every budget; only the search

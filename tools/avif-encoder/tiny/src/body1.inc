@@ -82,7 +82,9 @@ typedef struct {
   const tiny_settings *budget_floor, *alpha_budget_floor;
   float alpha_cutback;
   double alpha_work_deadline;
+#ifndef TINY_THREE_PRICE
   bool reserve_candidates;
+#endif
   unsigned spare_parent_trials;
   unsigned transform_setup_cost;
 #ifndef TINY_THREE_PRICE   // the ordinary build's work feedback

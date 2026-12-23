@@ -684,7 +684,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
 #endif
         int same = 1;
         for (int q = 0; q < m; q++) if (cnt[q]) { int v = (sum[q][0] + cnt[q] / 2) / cnt[q]; same &= v == cen[q][0]; cen[q][0] = v; }
-#ifdef TINY_CPP_FEEDBACK
+#if defined(TINY_CPP_FEEDBACK) && !defined(TINY_THREE_PRICE)
         if ((same || it + 1 == iterations) && E.budget_floor && ptag_n <= 16 &&
             (E.quality <= 44 || (E.quality >= 54 && E.quality <= 66) || E.quality >= 76))
           prefer_cached_centers(cen, sum, cnt, m, 0, E.quality <= 44 ? 5.0f : 8.0f);
@@ -716,7 +716,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
         int v0 = (sum[q][0] + cnt[q] / 2) / cnt[q], v1 = (sum[q][1] + cnt[q] / 2) / cnt[q];
         same &= v0 == cen[q][0] && v1 == cen[q][1]; cen[q][0] = v0; cen[q][1] = v1;
       }
-#ifdef TINY_CPP_FEEDBACK
+#if defined(TINY_CPP_FEEDBACK) && !defined(TINY_THREE_PRICE)
       constexpr int cache_entry_bits = 6;
       if ((same || it + 1 == iterations) && E.budget_floor && E.quality >= 76 && ptag_n <= 16)
         prefer_cached_centers(cen, sum, cnt, m, 1, cache_entry_bits);
