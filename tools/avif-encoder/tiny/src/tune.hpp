@@ -296,8 +296,9 @@ constexpr double exp2_delta(double value) {
   return sum;
 }
 
-inline double physical_value(const tiny_settings &settings, Knob knob) {
-  const auto &spec = knobs[uint32_t(knob)];
+template<uint32_t Key>
+inline double physical_value(const tiny_settings &settings) {
+  constexpr KnobSpec spec = knobs[Key];
   const auto *storage = reinterpret_cast<const unsigned char *>(&settings);
   const auto *field = storage + spec.offset;
   double value = spec.integer ? double(*reinterpret_cast<const int *>(field))
@@ -307,14 +308,15 @@ inline double physical_value(const tiny_settings &settings, Knob knob) {
   return from_storage(spec.mapping, value);
 }
 
-inline void apply(tiny_settings &settings, const tiny_tune &tune) {
-  auto *storage = reinterpret_cast<unsigned char *>(&settings);
-  tune.each([&](uint32_t i, double value) {
-    const auto &spec = knobs[i];
-    if (!spec.available || (spec.composition != Composition::Select && value == 0)) return;
+// Moves one knob by a tune's value (or sets it, for a choice).
+template<uint32_t Key>
+TINY_WASM_SIZE inline void apply_knob(tiny_settings &settings, double value) {
+  constexpr KnobSpec spec = knobs[Key];
+  if constexpr (spec.available) {
+    auto *storage = reinterpret_cast<unsigned char *>(&settings);
     auto *field = storage + spec.offset;
     if (spec.composition != Composition::Select) {
-      const double preset = physical_value(settings, Knob(i));
+      const double preset = physical_value<Key>(settings);
       value = spec.composition == Composition::LogDelta ? preset * exp2_delta(value) : preset + value;
     }
     value = to_storage(spec.mapping, value);
@@ -326,7 +328,7 @@ inline void apply(tiny_settings &settings, const tiny_tune &tune) {
       *reinterpret_cast<float *>(storage + spec.fraction_offset) = float(value - base);
     } else if (spec.integer) {
       int rounded = int(value + (value < 0 ? -0.5 : 0.5));
-      if (i == uint32_t(Knob::sgb)) {
+      if (Key == uint32_t(Knob::sgb)) {
         // Smoothness cells must tile the 8x8 and 16x16 tests.
         rounded = value > 6 ? 8 : value > 3 ? 4 : value > 1.5 ? 2 : 1;
       }
@@ -334,7 +336,17 @@ inline void apply(tiny_settings &settings, const tiny_tune &tune) {
     } else {
       *reinterpret_cast<float *>(field) = float(value);
     }
-  });
+  }
+}
+
+// Applies a tune known at compile time, given as a captureless lambda that returns it: only the code of the knobs it
+// moves is compiled, without the table of all knobs.
+template<uint32_t Key = 0, class Tune>
+inline void apply(tiny_settings &settings, Tune tune) {
+  constexpr double value = tune().values[Key];
+  constexpr bool present = tune().present[Key / 32] >> (Key % 32) & 1;
+  if constexpr (present && (knobs[Key].composition == Composition::Select || value != 0)) apply_knob<Key>(settings, value);
+  if constexpr (Key + 1 < uint32_t(Knob::Count)) apply<Key + 1>(settings, tune);
 }
 
 template<class Target, class = void>

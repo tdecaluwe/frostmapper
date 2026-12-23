@@ -128,6 +128,15 @@ inline constexpr Proposal proposals[proposal_count + 1] = {
 #undef TP_PROPOSAL
     {{}, {0, 0}}};
 
+// Applies proposal p.
+template<unsigned Proposal = 0>
+inline void apply_proposal(tiny_settings &settings, unsigned p) {
+  if constexpr (Proposal < proposal_count) {
+    if (p == Proposal) return apply(settings, [] { return proposals[Proposal].tune; });
+    apply_proposal<Proposal + 1>(settings, p);
+  }
+}
+
 struct Measured {
   ProposalId id;
   uint8_t quality;   // index into quality_grid

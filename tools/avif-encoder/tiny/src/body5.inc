@@ -680,7 +680,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float decide_crossing(int x, int y, int
   return cost;
 }
 
-static float decide(int x, int y, int lvl) {
+static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
   if (crosses_frame(x, y, lvl)) return decide_crossing(x, y, lvl);
 #ifdef TINY_CPP_FEEDBACK
   if (E.alpha_budget_floor && measured_work(tuning::tile_work_mix) >= E.alpha_work_deadline &&
@@ -743,7 +743,7 @@ static float decide(int x, int y, int lvl) {
         const unsigned p = __builtin_ctz(live);
         if (priced_rate * tp_blocks.proposal_saving[p] > priced_work * tp_blocks.proposal_work[p]) {
           if (!copied) { tuned = *E.settings; copied = true; E.settings = &tuned; }
-          tuning::apply(tuned, tp::proposals[p].tune);
+          tp::apply_proposal(tuned, p);
         }
       }
     }
@@ -1850,7 +1850,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     for (unsigned i = 0; i < tp::calibration.option_count; ++i) resolve(tp_option[i], tp::config(tp::options.config[i]));
     if (tp_force >= 0) {
       resolve(tp_forced, tp::config(unsigned(tp_force)));
-      for (uint32_t m = tp_force_mask; m; m &= m - 1) tuning::apply(tp_forced, tp::proposals[__builtin_ctz(m)].tune);
+      for (uint32_t m = tp_force_mask; m; m &= m - 1) tp::apply_proposal(tp_forced, __builtin_ctz(m));
     }
     tp_blocks.count = tp::calibration.option_count;
     tp_blocks.model = &tp_model;

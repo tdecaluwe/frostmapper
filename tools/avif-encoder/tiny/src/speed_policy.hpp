@@ -168,8 +168,17 @@ TINY_WASM_OUTLINE inline tiny_settings resolve_block_local_best(tiny_settings be
   set_chroma_palette(best, chroma_palette_work.samples.segments);
   set_luma_transform(best, luma_transform_work.samples.segments);
   best.smt = -1.85f;
-  apply(best, block_local_best_tune);
+  apply(best, [] { return block_local_best_tune; });
   return best;
+}
+
+// The tunes of speed_tunes.def, each where its group is at the upper level.
+template<unsigned Tune = 1, class Level>
+void apply_search_tunes(tiny_settings &settings, const Level &level) {
+  if constexpr (Tune < sizeof(search_tunes) / sizeof(search_tunes[0])) {
+    if (level(built_in_tune_count + Tune - 1)) apply(settings, [] { return search_tunes[Tune]; });
+    apply_search_tunes<Tune + 1>(settings, level);
+  }
 }
 
 struct SearchSettings {
@@ -229,8 +238,7 @@ struct SearchSettings {
       set_chroma_palette(settings, level(unsigned(SearchTune::ChromaPalette)));
       set_luma_transform(settings, level(unsigned(SearchTune::LumaTransform)));
       set_lossless(settings, level(unsigned(SearchTune::Lossless)));
-      for (unsigned group = built_in_tune_count; group < search_tune_count; ++group)
-        if (level(group)) apply(settings, search_tunes[group - built_in_tune_count + 1]);
+      apply_search_tunes(settings, level);
     }
   }
 };

@@ -1517,7 +1517,45 @@ static uint8_t best_pm[2][64 * 64];   // the winning luma and chroma palette map
 
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
-static float eval_chroma(int x, int y, int lvl, blk_t *b) {
+struct chroma_trial_t {
+  const uint8_t *pred[2];
+  int16_t lev[2][32 * 32];
+  int eob[2], tx[2];
+#ifdef TINY_THREE_PRICE
+  float cost[2];
+  uint64_t samples[2], coding[2], priced[2];
+  uint32_t coefficients[2];
+#endif
+
+  // Codes both residuals against the predictions; the reconstruction is not written. A plane predicted as in the
+  // trial `done` keeps that trial's levels and cost, and is charged the same work, so the controller decides as if
+  // it had been coded again.
+  TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done = nullptr) {
+    float J = 0;
+    g_nowr = 1;
+    for (int p = 0; p < 2; p++) {
+#ifdef TINY_THREE_PRICE
+      if (done && done->pred[p] == pred[p]) {
+        eob[p] = done->eob[p]; tx[p] = done->tx[p];
+        memcpy(lev[p], done->lev[p], n * n * 2);
+        sample_work += done->samples[p]; coding_work += done->coding[p]; tp_work += done->priced[p];
+        prefix_rdoq_work += done->coefficients[p]; ++transform_calls;
+        J += done->cost[p];
+        continue;
+      }
+      samples[p] = sample_work; coding[p] = coding_work; priced[p] = tp_work; coefficients[p] = prefix_rdoq_work;
+      J += cost[p] = code_plane(p + 1, x, y, n, pred[p], lev[p], &eob[p], &tx[p], DC_PRED, 0, 7);
+      samples[p] = sample_work - samples[p]; coding[p] = coding_work - coding[p]; priced[p] = tp_work - priced[p];
+      coefficients[p] = prefix_rdoq_work - coefficients[p];
+#else
+      J += code_plane(p + 1, x, y, n, pred[p], lev[p], &eob[p], &tx[p], DC_PRED, 0, 7);
+#endif
+    }
+    g_nowr = 0;
+    return J;
+  }
+};
+static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b) {
   const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
   // ---- chroma: DC or CfL
@@ -1526,11 +1564,12 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
   if (E.mono) {   // alpha: no chroma planes (held at 128 in E.src and E.rec): nothing to search, nothing coded
     b->eob[1] = b->eob[2] = 0;
   } else {
-    int16_t lev_dc[2][32 * 32]; int eob_dc[2]; int tx_dc[2];
+    uint8_t pred_dc[2][32 * 32], pred_dir[2][32 * 32];
+    chroma_trial_t dc, cfl, dir, *won = &dc;
+    dir.eob[0] = dir.eob[1] = 0;
     uint8_t rec_dc[2][4];
     float J_dc = 0;
     int dc_defer = E.settings->ucs > 0 && n <= 32 && !E.grey; long ucs_dc = 0, ucs_cfl = -1;   // ultra: DC chroma coded only when CfL's prediction does not win clearly
-    uint8_t pred_dc[2][32 * 32];
     if (n == 64) {
       for (int p = 1; p < 3; p++) {
         for (int sub = 0; sub < 4; sub++) {
@@ -1540,17 +1579,17 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       }
     } else {
       for (int p = 1; p < 3; p++) {
-        uint8_t *dc = pred_dc[p - 1];
-        chroma_dc(p, x, y, n, dc);
-        if (dc_defer) { eob_dc[p - 1] = 1; continue; }
-        g_nowr = 1; J_dc += code_plane(p, x, y, n, dc, lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+        chroma_dc(p, x, y, n, pred_dc[p - 1]);
+        dc.pred[p - 1] = pred_dc[p - 1];
+        dc.eob[p - 1] = 1;
       }
+      if (!dc_defer) J_dc = dc.code(x, y, n);
     }
     float J_cfl = 1e30f;
-    int16_t lev_cfl[2][32 * 32]; int eob_cfl[2]; int tx_cfl[2]; int alpha_sel[2] = {0, 0};
+    int alpha_sel[2] = {0, 0};
     uint8_t predictors[3][32 * 32];
-    uint8_t *ppx[2], *scratch = predictors[2];
-    int skip_cfl = E.settings->cs && eob_dc[0] == 0 && eob_dc[1] == 0;
+    uint8_t *scratch = predictors[2];
+    int skip_cfl = E.settings->cs && dc.eob[0] == 0 && dc.eob[1] == 0;
     // At coarse quantization DC can round both chroma residuals to zero
     // even when reconstructed luma predicts their gradients well.
     if (skip_cfl && E.speed_choices && E.cfl_dc_trial_share > 0)
@@ -1581,14 +1620,14 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       }
 #endif
       for (int p = 1; p < 3; p++) {
-        const uint8_t *dc = pred_dc[p - 1];
+        const uint8_t *flat = pred_dc[p - 1];
         int bestA = 0, bestS = 1 << 30;
         long sxy, s0;
 #ifdef __wasm_simd128__
         sxy = fit.cross[p - 1];
         s0 = fit.error[p - 1];
 #else
-        cfl_moments(p, x, y, n, dc, ac, &sxy, &sxx, &s0);
+        cfl_moments(p, x, y, n, flat, ac, &sxy, &sxx, &s0);
 #endif
         const int est = cfl_slope(sxy, sxx);
         const int first = clampi(est - radius, -16, 16);
@@ -1616,10 +1655,10 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
               continue;
             }
 #ifdef __wasm_simd128__
-            const int s = centered ? cfl_predict_sse(p, x, y, n, dc, ac, a, scratch)
-                : cfl_sse_with_luma_bytes(p, x, y, n, dc[0], packed_luma, fit.mean, a, scratch);
+            const int s = centered ? cfl_predict_sse(p, x, y, n, flat, ac, a, scratch)
+                : cfl_sse_with_luma_bytes(p, x, y, n, flat[0], packed_luma, fit.mean, a, scratch);
 #else
-            const int s = cfl_predict_sse(p, x, y, n, dc, ac, a, scratch);
+            const int s = cfl_predict_sse(p, x, y, n, flat, ac, a, scratch);
 #endif
             if (s < bestS) {
               bestS = s;
@@ -1635,17 +1674,13 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         alpha_sel[p - 1] = bestA;
         s_dc += s0;
         s_cfl += bestS;
-        ppx[p - 1] = bestA ? best : pred_dc[p - 1];
+        cfl.pred[p - 1] = bestA ? best : flat;
       }
       ucs_dc = s_dc; ucs_cfl = s_cfl;
       if (cfl_over_limit(s_cfl, s_dc, E.settings->cg) || (!alpha_sel[0] && !alpha_sel[1])) {
         J_cfl = 1e30f;  // Joint sign (0,0) is invalid and needs no transform evaluation.
       } else {
-        for (int p = 1; p < 3; p++) {
-          g_nowr = 1;
-          J_cfl += code_plane(p, x, y, n, ppx[p - 1], lev_cfl[p - 1], &eob_cfl[p - 1], &tx_cfl[p - 1], DC_PRED, 0, 7);
-          g_nowr = 0;
-        }
+        J_cfl = cfl.code(x, y, n, dc_defer ? nullptr : &dc);
         int su = alpha_sel[0] == 0 ? 0 : alpha_sel[0] < 0 ? 1 : 2, sv = alpha_sel[1] == 0 ? 0 : alpha_sel[1] < 0 ? 1 : 2;
         cfl_js = su * 3 + sv - 1;
         cfl_idx = ((abs(alpha_sel[0]) ? abs(alpha_sel[0]) - 1 : 0) << 4) | (abs(alpha_sel[1]) ? abs(alpha_sel[1]) - 1 : 0);
@@ -1659,10 +1694,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       // only when the chroma's own detail explains a quarter of CfL's error.
       if (skip_dc) skip_dc = chroma_detail(x, y, n) >= ucs_cfl;
 #endif
-      if (skip_dc) J_dc = 1e30f;
-      else for (int p = 1; p < 3; p++) {
-        g_nowr = 1; J_dc += code_plane(p, x, y, n, pred_dc[p - 1], lev_dc[p - 1], &eob_dc[p - 1], &tx_dc[p - 1], DC_PRED, 0, 7); g_nowr = 0;
-      }
+      J_dc = skip_dc ? 1e30f : dc.code(x, y, n, J_cfl < 1e29f ? &cfl : nullptr);
     }
     blk_t tb = {0}; tb.ymode = b->ymode; tb.ad = b->ad; tb.pn[0] = b->pn[0]; memcpy(tb.pc, b->pc, 8 * sizeof(pal_sample_t));
     tb.uvmode = DC_PRED;
@@ -1674,14 +1706,13 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     if (n <= 32 && J_cfl < 1e29f) { tb.uvmode = UV_CFL; tb.cfl_js = (uint8_t)cfl_js; tb.cfl_idx = (uint8_t)cfl_idx; c_cfl = J_cfl + E.lambda * mode_bits_cached(x, y, n, &tb, luma_map.cost) / 256.0f; }
     // ---- directional chroma (V / H with angle delta, or the luma mode): lines whose chroma CfL cannot follow (blurred JPEG chroma).
     // Prediction SSE picks one candidate (for blocks whose DC chroma left a residual).
-    int16_t lev_dir[2][32 * 32]; int eob_dir[2] = {0, 0}; uint8_t pred_dir[2][32 * 32]; int tx_dir[2];
     bool chroma_from_luma = false;
 #ifdef TINY_CPP_FEEDBACK
     // Existing luma direction and angle supply one cheap chroma candidate
     // when budget pressure has cut the usual directional search.
     chroma_from_luma = E.budget_floor && !E.settings->uvd && n <= 16 && is_directional(b->ymode);
 #endif
-    if ((E.settings->uvd || chroma_from_luma) && n >= 8 && n <= 32 && (eob_dc[0] || eob_dc[1])) {
+    if ((E.settings->uvd || chroma_from_luma) && n >= 8 && n <= 32 && (dc.eob[0] || dc.eob[1])) {
       edges_t edc[2];
       long bs = 0;
       for (int p = 1; p < 3; p++) bs += prediction_sse(p, x, y, n, pred_dc[p - 1]);
@@ -1721,25 +1752,24 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         }
       }
       if (bm >= 0) {
-        float J = 0;
-        g_ftx = uv_txtype(bm, lg);
-        for (int p = 1; p < 3; p++) {
-          uint8_t *pp = pred_dir[p - 1];
-          predict_e(&edc[p - 1], n, bm, ba, pp);
-          g_nowr = 1; J += code_plane(p, x, y, n, pp, lev_dir[p - 1], &eob_dir[p - 1], &tx_dir[p - 1], DC_PRED, 0, 7); g_nowr = 0;
+        for (int p = 0; p < 2; p++) {
+          predict_e(&edc[p], n, bm, ba, pred_dir[p]);
+          dir.pred[p] = pred_dir[p];
         }
+        g_ftx = uv_txtype(bm, lg);
+        const float J = dir.code(x, y, n);
         g_ftx = -1;
         blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
         c_dir = J + E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
-        if (E.settings->uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, eob_dc[0], eob_dc[1], c_dir, o, g_photo, bm == b->ymode, ba); }
+        if (E.settings->uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, dc.eob[0], dc.eob[1], c_dir, o, g_photo, bm == b->ymode, ba); }
         if (E.settings->uvlog && (bs > bs_dc * E.settings->uvr || bs_dc < (long)(E.settings->uve * 2 * n * n))) c_dir = 1e30f;   // logged only: keep the shipped decision
 #endif
       }
     }
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
-    int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
+    uint8_t pal_pixels[2][2][64 * 64]; chroma_trial_t pal[2]; int kept = 0;   // the best palette so far, and the one being tried
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
 #ifdef TINY_THREE_PRICE
       best_pn1 = best_palette(1, x, y, n, c_dc < c_cfl ? c_dc : c_cfl, best_upc);
@@ -1748,12 +1778,13 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         const float mode_cost = E.lambda * mode_bits_cached(x, y, n, &t, luma_map.cost) / 256.0f;
         if (mode_cost < c_dc && mode_cost < c_cfl && mode_cost < c_dir) {
           float J = 0;
-          for (int p = 1; p < 3; p++) {
-            uint8_t *pixels = best_pal_pixels[p - 1];
-            pal_pred(p, x, y, n, &t, pixels);
-            if (n == 64) J += (float)prediction_sse(p, x, y, n, pixels);
-            else { g_nowr = 1; J += code_plane(p, x, y, n, pixels, lev_pal[p - 1], &eob_pal[p - 1], &tx_pal[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
+          for (int p = 0; p < 2; p++) {
+            uint8_t *pixels = pal_pixels[0][p];
+            pal_pred(p + 1, x, y, n, &t, pixels);
+            pal[0].pred[p] = pixels;
+            if (n == 64) J += (float)prediction_sse(p + 1, x, y, n, pixels);
           }
+          if (n < 64) J = pal[0].code(x, y, n);
           c_pal = J + mode_cost;
         }
       }
@@ -1770,68 +1801,49 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         if (E.lambda >= 0 &&
             (mode_cost >= c_pal || mode_cost >= c_dc || mode_cost >= c_cfl || mode_cost >= c_dir))
           continue;
-        float J = 0; int16_t lev[2][32 * 32]; int eob[2] = {0, 0}, tx[2]; uint8_t pp2[2][32 * 32];
-        for (int p = 1; p < 3; p++) {
-          pal_pred(p, x, y, n, &t, pred);
-          if (n == 64) { put_pred(p, x, y, n, pred); J += (float)sse_block(p, x, y, n); }
-          else { memcpy(pp2[p - 1], pred, n * n); g_nowr = 1; J += code_plane(p, x, y, n, pred, lev[p - 1], &eob[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
+        chroma_trial_t &trial = pal[!kept];
+        float J = 0;
+        for (int p = 0; p < 2; p++) {
+          uint8_t *pixels = pal_pixels[!kept][p];
+          pal_pred(p + 1, x, y, n, &t, pixels);
+          trial.pred[p] = pixels;
+          if (n == 64) J += (float)prediction_sse(p + 1, x, y, n, pixels);
         }
+        if (n < 64) J = trial.code(x, y, n);
         J += mode_cost;
         if (J < c_pal) {
-          c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16 * sizeof(pal_sample_t));
-          for (int p = 1; p < 3; p++) {
-            eob_pal[p - 1] = eob[p - 1];
-            if (n < 64) { memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); memcpy(best_pal_pixels[p - 1], pp2[p - 1], n * n); tx_pal[p - 1] = tx[p - 1]; }
-            else for (int r = 0; r < n; r++) memcpy(&best_pal_pixels[p - 1][r * n], &E.rec[p][y + r][x], n);
-          }
+          c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16 * sizeof(pal_sample_t)); kept = !kept;
           copy_palette_map(best_pm[1], n, &E.pm[1][y][x], FW, n);
         }
       }
 #endif
     }
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
-      uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
-      for (int p = 1; p < 3; p++) {
-        if (n < 64) {
-          recon_to(p, pred, lg, best_pal_pixels[p - 1], lev_pal[p - 1], eob_pal[p - 1], tx_pal[p - 1]);
-          put_pred(p, x, y, n, pred);
-          memcpy(qcoef(p, x, y), lev_pal[p - 1], n * n * 2);
-        } else put_pred(p, x, y, n, best_pal_pixels[p - 1]);
-        b->eob[p] = (int16_t)(n < 64 ? eob_pal[p - 1] : 0);
-      }
+      Jc = c_pal - mb_dc;   // only the incremental mode bits count
+      won = &pal[kept];
       b->pn[1] = (uint8_t)best_pn1; memcpy(b->pc + 8, best_upc, 16 * sizeof(pal_sample_t));
 #ifndef TINY_THREE_PRICE
       copy_palette_map(&E.pm[1][y][x], FW, best_pm[1], n, n);
 #endif
     } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
       uvmode = dir_m; Jc = c_dir - mb_dc;
-      for (int p = 1; p < 3; p++) {
-        recon_to(p, pred, lg, pred_dir[p - 1], lev_dir[p - 1], eob_dir[p - 1], tx_dir[p - 1]);
-        put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), lev_dir[p - 1], n * n * 2);
-        b->eob[p] = (int16_t)eob_dir[p - 1];
-      }
+      won = &dir;
     } else if (n < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
-      for (int p = 1; p < 3; p++) {
-        recon_to(p, pred, lg, ppx[p - 1], lev_cfl[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
+      won = &cfl;
+    } else Jc = J_dc;
+    for (int p = 1; p < 3; p++) {
+      if (n < 64) {
+        recon_to(p, pred, lg, won->pred[p - 1], won->lev[p - 1], won->eob[p - 1], won->tx[p - 1]);
         put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), lev_cfl[p - 1], n * n * 2);
-        b->eob[p] = (int16_t)eob_cfl[p - 1];
+        memcpy(qcoef(p, x, y), won->lev[p - 1], n * n * 2);
+        b->eob[p] = (int16_t)won->eob[p - 1];
+        continue;
       }
-    } else {
-      Jc = J_dc;
-      if (n == 64) for (int p = 1; p < 3; p++) {
-        for (int r = 0; r < n; r++) for (int c = 0; c < 2; c++)
-          memset(&E.rec[p][y + r][x + 32 * c], rec_dc[p - 1][r / 32 * 2 + c], 32);
-        b->eob[p] = 0;
-      }
-      else for (int p = 1; p < 3; p++) {
-        recon_to(p, pred, lg, pred_dc[p - 1], lev_dc[p - 1], eob_dc[p - 1], tx_dc[p - 1]);
-          put_pred(p, x, y, n, pred);
-        memcpy(qcoef(p, x, y), lev_dc[p - 1], n * n * 2);
-        b->eob[p] = (int16_t)eob_dc[p - 1];
-      }
+      b->eob[p] = 0;
+      if (won != &dc) put_pred(p, x, y, n, won->pred[p - 1]);
+      else for (int r = 0; r < n; r++) for (int c = 0; c < 2; c++)
+        memset(&E.rec[p][y + r][x + 32 * c], rec_dc[p - 1][r / 32 * 2 + c], 32);
     }
   }
   b->uvmode = (uint8_t)uvmode; b->cfl_js = (uint8_t)cfl_js; b->cfl_idx = (uint8_t)cfl_idx; b->uad = (int8_t)(is_directional(uvmode) ? dir_a : 0);
