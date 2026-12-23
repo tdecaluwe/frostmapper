@@ -1871,50 +1871,37 @@ static void pal_colors_v(sink_t *k, const Sample *v, int n, int depth) {
     }
   } else { BIT(k, 0); for (int i = 0; i < n; i++) lit(k, v[i], depth); }
 }
-static const int8_t pal_ctx_lut[9] = {-1, -1, 0, -1, -1, 4, 3, 2, 1};
-// context and (re-ordered) index of the colour at (r,c) of an n x n map
-static int pal_color_ctx(const uint8_t *map, int stride, int r, int c, int m, int *idx) {
-  (void)m;
-  // distinct neighbour colours with their scores (left 2, top-left 1, top 2), ordered by score desc, colour asc
-  int col[3], sc[3], d = 0, cur = map[r * stride + c];
-  if (c && r) {                                    // interior pixel with three identical neighbours: one colour with score 5
-    int a0 = map[r * stride + c - 1];
-    if (map[(r - 1) * stride + c - 1] == a0 && map[(r - 1) * stride + c] == a0) { *idx = cur == a0 ? 0 : cur < a0 ? cur + 1 : cur; return pal_ctx_lut[5]; }
-  }
-  if (c) { col[0] = map[r * stride + c - 1]; sc[0] = 2; d = 1; }
-  if (c && r) {
-    int v = map[(r - 1) * stride + c - 1], i = 0;
-    while (i < d && col[i] != v) i++;
-    if (i < d) sc[i] += 1; else { col[d] = v; sc[d] = 1; d++; }
-  }
-  if (r) {
-    int v = map[(r - 1) * stride + c], i = 0;
-    while (i < d && col[i] != v) i++;
-    if (i < d) sc[i] += 2; else { col[d] = v; sc[d] = 2; d++; }
-  }
-  for (int i = 1; i < d; i++) {
-    int s_ = sc[i], c_ = col[i], j = i - 1;
-    while (j >= 0 && (sc[j] < s_ || (sc[j] == s_ && col[j] > c_))) { sc[j + 1] = sc[j]; col[j + 1] = col[j]; j--; }
-    sc[j + 1] = s_; col[j + 1] = c_;
-  }
-  int below = 0, id = -1;
-  for (int i = 0; i < d; i++) { if (col[i] == cur) id = i; below += col[i] < cur; }
-  *idx = id >= 0 ? id : d + cur - below;
-  int s0 = d > 0 ? sc[0] : 0, s1 = d > 1 ? sc[1] : 0, s2 = d > 2 ? sc[2] : 0;
-  return pal_ctx_lut[s0 + s1 * 2 + s2 * 2];
-}
 // Context and promoted index depend only on four three-bit palette indices.
 static uint8_t pal_contexts[8][8][8][8];
 
 static void init_pal_contexts(void) {
   static int ready;
   if (ready) return;
-  for (int left = 0; left < 8; left++) for (int top = 0; top < 8; top++)
-    for (int diagonal = 0; diagonal < 8; diagonal++) for (int current = 0; current < 8; current++) {
-      uint8_t map[4] = {(uint8_t)diagonal, (uint8_t)top, (uint8_t)left, (uint8_t)current};
-      int index;
-      int context = pal_color_ctx(map, 2, 1, 1, 8, &index);
-      pal_contexts[left][top][diagonal][current] = (uint8_t)((context << 3) | index);
+  for (int left = 0; left < 8; ++left) for (int top = 0; top < 8; ++top)
+    for (int diagonal = 0; diagonal < 8; ++diagonal) {
+      // Left and top contribute two votes each, and diagonal one.
+      // Break ties by the lower palette index.
+      int first, second = -1, third = -1, context;
+      if (left == top) {
+        first = left;
+        if (diagonal == left) context = 4;
+        else { second = diagonal; context = 3; }
+      } else if (diagonal == left || diagonal == top) {
+        first = diagonal;
+        second = diagonal == left ? top : left;
+        context = 2;
+      } else {
+        first = left < top ? left : top;
+        second = left < top ? top : left;
+        third = diagonal;
+        context = 1;
+      }
+      int remaining = 1 + (second >= 0) + (third >= 0);
+      for (int color = 0; color < 8; ++color) {
+        const int index = color == first ? 0 : color == second ? 1 :
+                          color == third ? 2 : remaining++;
+        pal_contexts[left][top][diagonal][color] = uint8_t((context << 3) | index);
+      }
     }
   ready = 1;
 }
