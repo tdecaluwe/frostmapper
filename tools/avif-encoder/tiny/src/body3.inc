@@ -202,11 +202,16 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
   return cul;
 }
 
+static const cdf_t *eob_cdf(int lg, int pt) {
+  const CoefCtx *cc = &E.cc;
+  return lg == 2 ? cc->eob16[pt][0] : lg == 3 ? cc->eob64[pt][0] : lg == 4 ? cc->eob256[pt][0] : cc->eob1024[pt][0];
+}
+
 // Cost (1/256 bit) of the end-of-block position (eob >= 1).
 static int eob_cost(int lg, int pt, int eob) {
-  CoefCtx *cc = &E.cc;
+  const CoefCtx *cc = &E.cc;
   int pt_tok = eob < 3 ? eob : 33 - __builtin_clz(eob - 1), nb = eob_bits[pt_tok];
-  const cdf_t *cd = lg == 2 ? cc->eob16[pt][0] : lg == 3 ? cc->eob64[pt][0] : lg == 4 ? cc->eob256[pt][0] : cc->eob1024[pt][0];
+  const cdf_t *cd = eob_cdf(lg, pt);
   int c = sym_cost(cd, pt_tok - 1);
   if (nb > 0) c += sym_cost(cc->eob_extra[lg - 2][pt][pt_tok - 3], ((eob - eob_start[pt_tok]) >> (nb - 1)) & 1) + 256 * (nb - 1);
   return c;
@@ -246,7 +251,8 @@ static rdoq_costs *rdoq_cost_table(int t, int pt) {
   rdoq_costs *costs = &rdoq_tables[t][pt];
   unsigned bit = 1u << (2 * t + pt);
   if (!(rdoq_tables_ready & bit)) {
-    for (int ctx = 0; ctx < 42; ctx++)
+    // The square scan uses offsets 0/1/6/21 with at most four added to a non-DC offset.
+    for (int ctx = 0; ctx < 26; ctx = ctx == 10 ? 21 : ctx + 1)
       for (int i = 0; i < 4; i++) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
     for (int ctx = 0; ctx < 4; ctx++)
       for (int i = 0; i < 3; i++) costs->last[ctx][i] = (uint16_t)sym_cost(E.cc.base_eob[t][pt][ctx], i);

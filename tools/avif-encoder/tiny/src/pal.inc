@@ -333,15 +333,20 @@ static void pal_uv_entries(sink_t *k, int bctx, const pal_sample_t *cache, int n
   pal_colors(k, cache, nc, colors, m, 0, g_sample_depth);
   pal_colors_v(k, colors + 8, m, g_sample_depth);
 }
+// How many of the blocks above and to the left use a luma palette.
+static int palette_context(const uint8_t (*L)[MI], int x, int y) {
+  const int x4 = x >> 2, y4 = y >> 2;
+  int ctx = 0;
+  if (has_above(y)) ctx += sb_y(y) ? blk_at(L, x4, y4 - 1)->pn[0] > 0 : above_palette[x4];
+  if (has_left(x)) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
+  return ctx;
+}
 // palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
 static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
   if (n < 8) return;
-  int x4 = x >> 2, y4 = y >> 2, bctx = 2 * (ilog2(n) - 3);
+  const int bctx = 2 * (ilog2(n) - 3);
   if (b->ymode == DC_PRED) {
-    int ctx = 0;
-    if (has_above(y)) ctx += sb_y(y) ? blk_at(L, x4, y4 - 1)->pn[0] > 0 : above_palette[x4];
-    if (has_left(x)) ctx += blk_at(L, x4 - 1, y4)->pn[0] > 0;
-    S(k, E.mc.pal_y_mode[bctx][ctx], b->pn[0] > 0, 2);
+    S(k, E.mc.pal_y_mode[bctx][palette_context(L, x, y)], b->pn[0] > 0, 2);
     if (b->pn[0]) {
       S(k, E.mc.pal_y_size[bctx], b->pn[0] - 2, 7);
       pal_sample_t cache[16]; int nc = pal_cache(L, x, y, 0, cache);
