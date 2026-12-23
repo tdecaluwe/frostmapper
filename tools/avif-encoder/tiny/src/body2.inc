@@ -287,7 +287,7 @@ static const Projection<Width> &projection_geometry(int mode, int delta, int ang
   auto &table = tables[mode - V_PRED][delta + 3][ua][ul];
   if (table.ready) return table;
   for (int r = 0; r < Width; ++r) for (int c = 0; c < Width; ++c) {
-    const bool mixed = angle > 90 && angle < 180;
+    const bool mixed = Width != 16 && angle > 90 && angle < 180;
     const int across = c * 64 - (r + 1) * dx;
     const bool left = angle > 180 || (mixed && across < -64);
     const int up = left ? ul : ua;
@@ -358,6 +358,39 @@ static TINY_WASM_NOINLINE void directional_projection(const int *a, const int *l
     const auto high = blend(wasm_u16x8_extend_high_u8x16(first), wasm_u16x8_extend_high_u8x16(second),
                             wasm_u16x8_extend_high_u8x16(weights));
     wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(low, high));
+  }
+}
+static inline v128_t projection_edge16(const int *edge) {
+  return wasm_u8x16_narrow_i16x8(
+      wasm_i16x8_narrow_i32x4(wasm_v128_load(edge), wasm_v128_load(edge + 4)),
+      wasm_i16x8_narrow_i32x4(wasm_v128_load(edge + 8), wasm_v128_load(edge + 12)));
+}
+
+// Single-edge 16x16 directions use two 16-byte lookup vectors.
+static TINY_WASM_NOINLINE void directional_projection16(const int *a, const int *l, int mode, int delta,
+                                            int angle, int dx, int dy, uint8_t *dst) {
+  const auto &table = projection_geometry<16>(mode, delta, angle, dx, dy, 0, 0);
+  const int *edge = angle < 180 ? a : l;
+  const auto first = projection_edge16(edge);
+  const auto second = projection_edge16(edge + 16);
+  const auto offset = wasm_i8x16_splat(16);
+  const auto lookup = [&](v128_t indices) {
+    return wasm_v128_or(wasm_i8x16_swizzle(first, indices),
+                        wasm_i8x16_swizzle(second, wasm_i8x16_sub(indices, offset)));
+  };
+  const auto blend = [](v128_t first, v128_t second, v128_t weights) {
+    return wasm_i16x8_add(first, wasm_i16x8_q15mulr_sat(
+        wasm_i16x8_sub(second, first), wasm_i16x8_shl(weights, 10)));
+  };
+  for (int i = 0; i < 16 * 16; i += 16) {
+    const auto base = lookup(wasm_v128_load(table.first + i));
+    const auto next = lookup(wasm_v128_load(table.second + i));
+    const auto weight = wasm_v128_load(table.weight + i);
+    const auto lower = blend(wasm_u16x8_extend_low_u8x16(base), wasm_u16x8_extend_low_u8x16(next),
+                             wasm_u16x8_extend_low_u8x16(weight));
+    const auto upper = blend(wasm_u16x8_extend_high_u8x16(base), wasm_u16x8_extend_high_u8x16(next),
+                             wasm_u16x8_extend_high_u8x16(weight));
+    wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(lower, upper));
   }
 }
 #endif
@@ -469,6 +502,10 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
     if constexpr (!SplitPreview && sizeof(*dst) == 1) {
       if (n == 8 && !(ua | ul)) {
         directional_projection<8>(a, l, mode, ad, angle, dx, dy, 0, 0, dst);
+        return;
+      }
+      if (n == 16 && angle != 45 && !(need_a && need_l)) {
+        directional_projection16(a, l, mode, ad, angle, dx, dy, dst);
         return;
       }
     }
