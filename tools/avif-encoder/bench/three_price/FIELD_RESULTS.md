@@ -3278,3 +3278,117 @@ slower against the mean of two identical controls. The largest
 absolute shift between the controls was 2.31%. The Three-price
 WASM grew by 398 gzip bytes in the narrow build and 284 in the
 wide build.
+
+### Coefficient and prediction signaling on Kodak
+
+The `b0a3eec` build and native libaom were retimed on the same
+24 Kodak crops. All 1,440 rate-bracket files matched their
+archived hashes. CPU is the median of five calling-thread
+measurements per file, interpolated to the requested file size.
+The libaom frontier bracketed every measured point.
+
+| Frostmapper speed | RGB PSNR lead at 0.35 bpp | RGB PSNR lead at 1 bpp |
+|---:|---:|---:|
+| 1 | −0.101 dB | −0.029 dB |
+| 8 | −0.089 dB | −0.037 dB |
+| 20 | −0.071 dB | −0.037 dB |
+| 32 | 0.000 dB | −0.068 dB |
+| 42 | −0.022 dB | −0.070 dB |
+| 46 | −0.041 dB | −0.035 dB |
+| 50 | −0.062 dB | −0.018 dB |
+| 68 | −0.098 dB | +0.050 dB |
+| 99 | −0.119 dB | +0.057 dB |
+| 100 | −0.116 dB | +0.054 dB |
+
+Decoder accounting covered 24 Kodak crops at matched file size and CPU.
+At 0.35 bits per pixel, Frostmapper spent an average of 175, 168
+and 180 more bytes per crop on luma coefficients than libaom at s1,
+s8 and s32, respectively. It spent 70–73 fewer bytes on the base
+luma mode. At s99 it spent 21 fewer bytes on luma coefficients
+and 20 fewer on chroma coefficients. It spent 32 more bytes on skip
+flags, 24 more on the luma mode, 15 more on angle deltas and 11
+more on the chroma mode.
+
+At 0.35 bits per pixel and s1 or s8, Frostmapper used an average
+of 315 or 287 more nonzero luma transforms with an 8-pixel longest
+side. Those transforms added 347 or 298 bytes of coefficient
+magnitudes before end positions and sign bits. Other transform sizes
+offset much of that increase. At s32, the largest increase was
+369 bytes of coefficient magnitudes from transforms with a longest
+side of at least 32 pixels. Across s1, s8 and s32, isolated unit
+coefficients preceded by at least eight zeros accounted for under
+5 bytes of the excess. The fast-speed gap spans the transform
+distribution and cannot be recovered by trimming those tails alone.
+Nonzero 16×16-scale transforms covered 7–9% of each crop on
+average across s1, s8 and s32, compared with 26–30% for libaom.
+Rectangular transforms covered at most 0.07% of libaom's pixels at
+these points. At s99 they covered 11.45%.
+
+The native reference uses libaom 3.12.1 in all-intra mode. Its
+matched CPU brackets at Frostmapper s1 and s8 mostly use libaom
+speeds 8 and 9. Libaom uses a variance partition tree with 4×4
+averages for intra frames from speed 7. At speed 8 it restricts the
+initial fast luma candidates to DC for blocks at least 32×32 and
+DC, horizontal and vertical for smaller blocks. Its hybrid path
+uses full rate–distortion mode search below 16×16. Speed 9 turns
+the hybrid path off and uses the range of 8×8 child variances to
+prune some 16×16 splits. The variance tree selects block sizes
+before luma mode search.
+
+Adding parent variance and the between-child variance and spread
+of child variances to Frostmapper's existing 16×16 trace, using
+4×4 source averages, raised modeled s1 and s8 Kodak return at
+15% of trial work by about 1% relative to the range and quantizer
+model. It reduced return on the corresponding Kartverket cases.
+Folds held out whole source images. The forecast was evaluated on
+the logged candidates without changing live partition decisions.
+
+In 212 bitstream-exact traces, repricing the already tested luma
+modes with the chosen independent chroma mode saved about 1.35
+equivalent bytes per Kodak crop at s99 in the local RD model. The
+trace covered blocks eligible to reuse their chroma prediction and
+measured block visits, including visits discarded by partition search.
+
+Another trace across 207 bitstream-exact encodes ranked the available
+untested luma predictions by residual error after quantizing the
+mean offset. With a mode and DC signaling term, the rank recovered
+60%, 68%, 76% and 79% of the modeled improvement available from
+the best extra trial at q35 across s1, s8, s32 and s99, compared with
+54%, 57%, 61% and 73% for SAD with mode signaling.
+
+The live experiment kept the ordinary candidates and used the
+existing trial budget to offer an additional transform. At 0.35 bits
+per pixel the matched-CPU PSNR change relative to the control ranged
+from −0.013 to +0.011 dB across the four speeds on six Kodak crops.
+At 1 bit per pixel it ranged from −0.049 to +0.001 dB. Across
+116 map comparisons the largest matched-PSNR increases were 2.34%
+in bytes and 13.99% in metered instructions on BAS, and 0.88%
+in bytes and 10.38% in metered instructions on Kartverket. The
+additional luma search remains experimental.
+
+### Directional prediction interpolation
+
+An experimental WASM path interpolated eight 8-bit predictions at
+once along the top edge of intra prediction zones 1 and 2. Both
+edge layouts matched the scalar interpolation over all pairs of
+8-bit samples and 32 fractional weights.
+
+The candidate reproduced 5,320 narrow and 564 wide Three-price
+files, 304 ordinary files, 232 additional files across 18 map
+layers and 12 lossless elevation files. Mean narrow metered
+instructions fell 0.56% on Kodak, 0.27% on BAS and 0.18% on
+Kartverket. The largest increase on the extra layer tests was
+0.41% on an IGN shade tile. The gzipped narrow module grew by
+588 bytes.
+
+On the 32 regional Kartverket tiles at zooms 10 and 11, the
+s20 candidate was 0.10% faster on average in 101-round timings.
+Individual changes ranged from −1.83% to +1.91%. The identical
+control instances differed by up to 5.73%.
+
+The BAS fixture `blind_bas5` at s99 and q70 took 3.50% more
+calling-thread CPU against the mean of two identical control
+instances in a 151-round V8 recheck. With the optimizing compiler
+enabled from the start, the increase was 2.01%. The two controls
+differed by 3.58% and 2.53%, respectively. The interpolation change
+remains experimental.
