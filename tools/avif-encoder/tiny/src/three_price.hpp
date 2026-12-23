@@ -570,10 +570,6 @@ inline constexpr bool ceiling_loop = TP_CEILING_LOOP;
 inline constexpr int64_t heavy_tilt_q16 = TP_HEAVY_TILT_Q16;   // octaves of ceiling per octave of excess work (Q16)
 inline constexpr uint64_t heavy_reference = TP_HEAVY_REFERENCE;   // the excess counts from this multiple of the budget
 inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.125 % of its bytes per 1 % of work
-#ifndef TP_PREMIUM_OCTAVES
-#define TP_PREMIUM_OCTAVES 5
-#endif
-inline constexpr int premium_octaves = TP_PREMIUM_OCTAVES;   // below the ceiling: the premium's cap
 
 class Controller {
 public:
@@ -595,7 +591,6 @@ public:
   int e_max;                          // the dearest work the tile buys (ceiling_octaves)
   int64_t ceiling0;                   // the ceiling from the model's priors (Q32)
   int64_t floor_work;                 // modelled work of the whole tile at its (tilted) price ceiling
-  int e_premium;                      // the largest premium on work an unspent budget pays (premium_octaves)
   bool saturated;
 
   unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
@@ -670,7 +665,7 @@ public:
     if (prior_bytes < 1) prior_bytes = 1;
   }
 
-  // The ceiling and the premium cap on the 1/16-octave grid.
+  // The ceiling on the 1/16-octave grid.
   TINY_WASM_NOINLINE TINY_WASM_SIZE void set_ceiling(int64_t ceiling) {
     int lo = price_min, hi = price_max;
     while (hi - lo > 1) {
@@ -678,11 +673,6 @@ public:
       (price_q32(mid) >= ceiling ? hi : lo) = mid;
     }
     e_max = hi;
-    for (lo = price_min, hi = price_max; hi - lo > 1;) {
-      const int mid = (lo + hi) / 2;
-      (price_q32(mid) >= (ceiling >> premium_octaves) ? hi : lo) = mid;
-    }
-    e_premium = hi;
   }
 
   unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }
@@ -749,19 +739,8 @@ public:
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
     if (at_ceiling <= target && work_at(first, 0) <= target) {
-      // The budget is not spent at zero price: the price turns into a premium on work (mu < 0), solved
-      // the same way, up to R / (2^(ceiling + premium octaves) W). Where predicted savings are within that
-      // of each other, the deeper search is taken: unspent budget is worth the search the model cannot
-      // tell apart, and the cap keeps any option predicted to cost more than that in bytes out.
-      saturated = true; e = price_min;
-      const int64_t cap = price_q32(e_premium);
-      if (work_at(first, -cap) <= target) { price = -cap; return; }
-      int lo = price_min, hi = e_premium;
-      while (hi - lo > 1) {
-        const int mid = (lo + hi) / 2;
-        (work_at(first, -price_q32(mid)) > target ? hi : lo) = mid;
-      }
-      price = -price_q32(lo);
+      // Every option that is predicted to save bytes is bought: a larger budget has nothing left to buy.
+      saturated = true; e = price_min; price = 0;
       return;
     }
     int lo = price_min, hi = e_max;
