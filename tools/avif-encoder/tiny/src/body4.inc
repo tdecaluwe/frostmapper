@@ -611,6 +611,11 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   float res[32 * 32];
   int ei = 0;
+#ifdef TINY_THREE_PRICE
+  // Up to 16x16, integer residual energy cannot exceed 2^24.
+  // The fractional target supplies the residual and its energy.
+  if (!(target.weight > 0 && n <= 16 && !alpha_constrained(p))) {
+#endif
 #ifdef __wasm_simd128__
   v128_t energy = wasm_i32x4_splat(0);
   if (n == 4) {
@@ -653,6 +658,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   for (int r = 0; r < n; r++) {
     const uint8_t *sp = &E.src[p][y + r][x];
     for (int c = 0; c < n; c++) { int d = sp[c] - pred[r * n + c]; res[r * n + c] = (float)d; ei += d * d; }
+  }
+#endif
+#ifdef TINY_THREE_PRICE
   }
 #endif
   // Bias all endpoint residuals in nonconstant blocks, even when prediction

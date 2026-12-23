@@ -3721,3 +3721,58 @@ Kodak crops at 0.35 and 1 bpp changed matched-size, matched-CPU PSNR
 by −0.001 to +0.006 dB relative to the mean of two identical
 controls. The decoded quality at the original rate brackets was
 identical.
+
+### Color representation and chroma distortion
+
+A native libaom comparison covered 24 Kodak crops and 27 map and data
+samples in 4:4:4 with BT.601, BT.709, BT.2020 nonconstant luminance,
+YCgCo, and identity GBR. Each matrix used the same RGB source and was
+signaled in the AVIF. The photo comparison interpolated to 0.35 and
+1 bpp and matched calling-thread CPU against the upper quality
+frontier at native speeds 7–9.
+
+YCgCo had the largest mean gain over BT.601. At the speed-8 CPU
+budget it gained 0.051 dB at 0.35 bpp on 24 bracketed crops and
+0.093 dB at 1 bpp on 23 bracketed crops. Hindsight selection among
+all five matrices gained at most 0.100 dB on average. At matched
+visible PSNR, the largest tested q40 and q70 file increases with
+YCgCo were 113.8% on an elevation tile and 12.0% on steep relief,
+respectively. The native map comparison measures color bytes
+and uses source alpha when scoring visible error.
+
+Two Frostmapper trials kept the existing bitstream color transform
+and weighted chroma distortion by the RGB response of the two BT.601
+chroma columns. The second estimated clipping sensitivity from
+source pixels and quantizer step independently in each superblock.
+Both used the existing candidate sets. Across six Kodak crops at
+s1, s8, s32, and s99, the matched-size, matched-CPU PSNR change
+ranged from −0.068 to +0.048 dB. A dense quality sweep of selected
+map outliers found increases of up to 2.71% in bytes and 5.51% in
+metered work at matched visible PSNR. Both variants remain
+experimental.
+
+### Fractional transform residuals
+
+The fractional transform target provides the residual and its error
+directly for blocks up to 16×16. The largest possible integer
+residual energy at that size is 16,646,400, below the 2²⁴ cutoff
+used by the existing zero-coefficient test. Alpha endpoint
+processing and larger transforms keep the integer pass.
+
+Against `7298382`, all 5,320 narrow and 564 wide Three-price
+files matched, along with 232 files across 18 further map layers,
+12 lossless elevation files checked against the source pixels, and
+108 native files and modeled work counts. The ordinary WASM
+module was identical. Native and WASM CfL checks passed.
+
+Mean narrow metered instructions changed by −0.359% on Kodak,
++0.025% on BAS, +0.024% on Kartverket and −0.013% on the 18
+additional layers. The largest individual map increase was 0.102%.
+The narrow and wide builds grew by 50 and 40 gzip bytes.
+
+In 161-round warmed rechecks, the largest median paired map CPU
+increase was 0.61%, against a 0.67% shift between identical
+controls on that fixture. In the six-crop Kodak pilot, paired
+median CPU changes across the four speeds were −1.27% to −0.34%.
+Despite identical rate-bracket files, the time-based interpolated
+RGB PSNR change ranged from −0.012 to +0.009 dB after retiming.
