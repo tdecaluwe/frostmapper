@@ -6338,6 +6338,10 @@ static int coarse_ok(int x, int y, int n) {
   int mn = 255, mx = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
   if (mx - mn <= E.settings->rng) return 1;
+#ifdef TINY_THREE_PRICE
+  // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients: one transform is the likely winner.
+  if (!E.lossless && !E.aux && n == 32 && 16 * (mx - mn) <= 5 * E.acq) return 1;
+#endif
   int nu = pal_prep(0, x, y, n);
   return nu >= 2 && nu <= (g_lowcol || !E.settings->pnl ? E.settings->pnu : 10);   // pnl: the 16-value whole-block try only pays on palette-quantised tiles
 }

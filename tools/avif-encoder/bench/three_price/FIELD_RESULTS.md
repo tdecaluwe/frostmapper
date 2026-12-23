@@ -1828,3 +1828,24 @@ Held-out tiles (15 map, 12 Kodak), q5 to 40, size at equal PSNR and work:
 
 Nothing changes from quality 40 up, in the alpha frame or in the ordinary build.
 +41 bytes gzip.
+
+## Whole 32x32 blocks: the range limit follows the quantiser
+
+The search tried a 32x32 block whole only when its luma spanned at most 24
+levels, at any quality. Below quality 40 one quantiser step is larger than that,
+so the cheap options split nearly every photo block. The block is now also tried
+when its range is at most 2.5 AC steps. Tuning tiles (114): 2 and 3 steps behave
+alike, 4 steps or no limit cost work and lose on maps; the same rule for 64x64
+loses at the lowest qualities and is not used.
+
+Held-out tiles (15 map, 12 Kodak), size at equal PSNR, mean of 11 layers:
+
+| | q5 to 25 | q25 to 50 | q50 to 90 |
+|---|---:|---:|---:|
+| s1 | -7.73 % (work -16.9 %) | -1.74 % (-1.5 %) | -0.15 % (+0.1 %) |
+| s0.7 | -1.56 % (-0.8 %) | -1.09 % (+2.3 %) | -0.12 % (+0.5 %) |
+| s0.4 | -0.44 % (-0.5 %) | -0.11 % (-0.1 %) | -0.15 % (-0.1 %) |
+
+s1, q5 to 25: ign-ortho -13.7, bas -11.9, ngi -12.4, ch-relief -10.8,
+kartverket -10.2, Kodak -9.7. Largest loss: otm +0.88 % at q25 to 50, s1.
+The ordinary build is unchanged.
