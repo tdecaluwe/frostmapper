@@ -1085,5 +1085,25 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, in
 template<typename Sample>
 static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
   const pal_sample_t *col = b->pc + plane * 8;
+#if defined(__wasm_simd128__) && !defined(TINY_WIDE_LOSSLESS)
+  if constexpr (sizeof(Sample) == 1) {
+    if (n >= 8) {
+      const v128_t colors = wasm_v128_load64_zero(col);
+      for (int r = 0; r < n; ++r) {
+        const uint8_t *map = &E.pm[plane != 0][y + r][x];
+        if (n == 8) {
+          const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load64_zero(map));
+          wasm_v128_store64_lane(pred + r * n, pixels, 0);
+        } else {
+          for (int c = 0; c < n; c += 16) {
+            const v128_t pixels = wasm_i8x16_swizzle(colors, wasm_v128_load(map + c));
+            wasm_v128_store(pred + r * n + c, pixels);
+          }
+        }
+      }
+      return;
+    }
+  }
+#endif
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) pred[r * n + c] = col[E.pm[plane != 0][y + r][x + c]];
 }
