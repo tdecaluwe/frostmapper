@@ -2629,3 +2629,32 @@ shifts were −0.22%, −0.66% and −0.75%, respectively. After 51 warmed
 rounds, the ten retested map cases ranged from −2.91% to +0.21% CPU.
 The ordinary build passed its public speed-curve test, and the native
 and WASM CfL checks passed.
+
+## Matched Kodak rate and CPU after the ramp optimization
+
+All 2,400 timing brackets matched their archived bitstreams. Each
+bracket had five interleaved calling-thread CPU samples after warm-up.
+All 480 comparisons across the 24 Kodak center crops were bracketed in
+file size and CPU time against native libaom 3.12.1.
+
+| Frostmapper speed | RGB PSNR lead at 0.35 bpp | RGB PSNR lead at 1 bpp |
+|---:|---:|---:|
+| 1 | −0.116 dB | −0.048 dB |
+| 8 | −0.104 dB | −0.023 dB |
+| 20 | −0.089 dB | −0.038 dB |
+| 32 | +0.008 dB | −0.080 dB |
+| 42 | −0.037 dB | −0.070 dB |
+| 46 | −0.064 dB | −0.037 dB |
+| 50 | −0.081 dB | −0.014 dB |
+| 68 | −0.106 dB | +0.049 dB |
+| 99 | −0.122 dB | +0.052 dB |
+| 100 | −0.123 dB | +0.052 dB |
+
+At 0.35 bpp the new Frostmapper build averaged 1.53–4.60% less CPU
+at equal size across the checkpoints. At 1 bpp the full comparison
+measured increases of 0.33%, 0.92% and 0.63% at s42, s99 and s100.
+A warmed recheck used 11 interleaved rounds per bracket and two
+identical controls for all 144 brackets behind those three points.
+Mean equal-size CPU instead fell 2.25%, 1.67% and 1.26%. The two
+controls were 0.13–0.14% apart on average. The largest increase on
+any single crop in the recheck was 0.53%.
