@@ -19,6 +19,10 @@
 
 #include "speed_policy.hpp"
 
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
+
 namespace tuning::three_price {
 
 // One joint search configuration. Coupled groups are enumerated jointly, so the fit sees every
@@ -270,6 +274,7 @@ struct Features {
   template<int H, int W>
   void compute(const uint8_t (&src)[3][H][W], bool grey, int tile_colours) {
     static_assert(H == 256 && W == 256);
+    static_assert(unit * unit <= 255);
     int lg = 0;   // log2(1 + colours) in sixteenths, linear between powers of two
     while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
     const int32_t context_per_unit = 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
@@ -305,7 +310,7 @@ struct Features {
         int32_t v[feature_count] = {};
         v[area] = unit * unit;
         uint32_t seen[16];
-        int count[16] = {};
+        uint8_t count[16] = {};
         int k = 0, last = 0;
         const int32_t gy = row_gy[ux], gc = row_gc[ux], ed = row_ed[ux], fl = row_fl[ux];
         constexpr int32_t scale = gradient_step * gradient_step;
@@ -347,11 +352,31 @@ struct Features {
         v[colours] = 4 * k;
         v[context] = context_per_unit;
         v[mono] = grey ? unit * unit : 0;
-        for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
-          int best = 0;
-          for (int i = 1; i < k; ++i) if (count[i] > count[best]) best = i;   // counts past k are zero
-          v[palette] += count[best];
-          count[best] = 0;
+        if (k <= 4) {
+          // The scan finished and all colors contribute to the sum.
+          v[palette] = unit * unit;
+        } else {
+#ifdef __wasm_simd128__
+          // Insert each count into the descending lanes. A lane can gain
+          // only the smaller of the new count and its previous neighbor.
+          v128_t highest = wasm_i8x16_splat(0);
+          const v128_t sentinel = wasm_i8x16_splat(-1);
+          for (int i = 0; i < k; ++i) {
+            const v128_t predecessor = wasm_i8x16_shuffle(highest, sentinel,
+                16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
+            const v128_t count_i = wasm_v128_load8_splat(count + i);
+            highest = wasm_u8x16_max(highest, wasm_u8x16_min(predecessor, count_i));
+          }
+          v[palette] = wasm_i32x4_extract_lane(
+              wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(highest)), 0);
+#else
+          for (int t = 0; t < 4; ++t) {
+            int best = 0;
+            for (int i = 1; i < k; ++i) if (count[i] > count[best]) best = i;
+            v[palette] += count[best];
+            count[best] = 0;
+          }
+#endif
         }
         v[mixed] = v[palette] * k / 16;
         for (unsigned f = 0; f < feature_count; ++f)
