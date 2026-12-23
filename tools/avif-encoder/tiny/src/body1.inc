@@ -465,6 +465,19 @@ static void lee_dct4(const v4 *x, v4 *X, int N, int lg) {
 #define INL inline __attribute__((always_inline))
 static INL void lee4_1(const v4 *x, v4 *X) { X[0] = x[0]; }
 LEE_FN(2, 1, 1, INL) LEE_FN(4, 2, 2, INL) LEE_FN(8, 3, 4, __attribute__((noinline))) LEE_FN(16, 4, 8, __attribute__((noinline))) LEE_FN(32, 5, 16, __attribute__((noinline)))
+static INL void lee4_inline8(const v4 *x, v4 *out) {
+  v4 a[4], b[4], even[4], odd[4];
+  for (int i = 0; i < 4; ++i) {
+    a[i] = x[i] + x[7 - i];
+    b[i] = (x[i] - x[7 - i]) * lee_c[3][i];
+  }
+  lee4_4(a, even);
+  lee4_4(b, odd);
+  for (int i = 0; i < 4; ++i) {
+    out[2 * i] = even[i];
+    out[2 * i + 1] = odd[i] + (i == 3 ? (v4){0,0,0,0} : odd[i + 1]);
+  }
+}
 typedef float v4fu __attribute__((vector_size(16), aligned(4)));
 #define TR4(a, b, c, d, r0, r1, r2, r3) { \
   v4 t0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), t1 = __builtin_shufflevector(a, b, 2, 6, 3, 7); \
@@ -475,7 +488,9 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
 template <int n, void (*transform)(const v4 *, v4 *)>
 static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g) {
   constexpr int t = n == 8 ? 1 : n == 16 ? 2 : 3;
-  alignas(16) static float tmp[n * n];
+  // Keep the first pass in groups of four horizontal frequencies.
+  // Each group's vertical signal is contiguous for the second pass.
+  alignas(16) static v4 columns[n / 4][n];
   v4 in[n], out[n];
   // The orthonormal scale is constant across all nonzero frequencies.
   const float first_dc = lee_scale[t][0], first_ac = lee_scale[t][1];
@@ -492,12 +507,14 @@ static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, f
          c = out[k + 2] * first_ac, d = out[k + 3] * first_ac;
       v4 q0, q1, q2, q3;
       TR4(a, b, c, d, q0, q1, q2, q3)
-      *(v4fu *)(tmp + r0 * n + k) = q0; *(v4fu *)(tmp + (r0 + 1) * n + k) = q1; *(v4fu *)(tmp + (r0 + 2) * n + k) = q2; *(v4fu *)(tmp + (r0 + 3) * n + k) = q3;
+      columns[k / 4][r0] = q0;
+      columns[k / 4][r0 + 1] = q1;
+      columns[k / 4][r0 + 2] = q2;
+      columns[k / 4][r0 + 3] = q3;
     }
   }
   for (int k0 = 0; k0 < n; k0 += 4) {
-    for (int r = 0; r < n; r++) in[r] = *(const v4fu *)(tmp + r * n + k0);
-    transform(in, out);
+    transform(columns[k0 / 4], out);
     for (int l = 0; l < n; l += 4) {
       v4 a = out[l] * (l ? second_ac : second_dc), b = out[l + 1] * second_ac,
          c = out[l + 2] * second_ac, d = out[l + 3] * second_ac;
@@ -510,7 +527,7 @@ static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, f
 
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   WK(fdct_lee, (1 << (2 * lg)) * lg);
-  if (lg == 3) fdct2d_lee_fixed<8, lee4_8>(res, coef, g);
+  if (lg == 3) fdct2d_lee_fixed<8, lee4_inline8>(res, coef, g);
   else if (lg == 4) fdct2d_lee_fixed<16, lee4_16>(res, coef, g);
   else fdct2d_lee_fixed<32, lee4_32>(res, coef, g);
 }

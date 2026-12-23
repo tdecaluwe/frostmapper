@@ -3847,3 +3847,42 @@ ranged from −0.51% to +0.30%, using the repeats for outliers.
 `noveltiles_bas3` changed by −0.35% over 161 rounds after the earlier
 unbalanced run measured +1.50%. The s99 Kartverket outlier changed by
 +0.002% over 201 rounds, with a 0.18% shift between the two controls.
+
+### Forward DCT, palette and filter scoring work
+
+The forward DCT keeps each four-frequency group contiguous between
+passes and inlines the eight-point kernel. Palette preparation walks
+the occupied eight-bit luma values in order, and palette construction
+shares the existing SIMD map fill. A run of identical palette symbols
+can reuse its symbol cost once integer CDF updates settle. CDEF scoring
+uses a bounded heap to keep the same lowest-hash sample positions.
+The work model, search budgets and filter scores match the reference.
+
+Against `857d96b`, files matched for 4,600 BAS and Kartverket encodes
+at ten speeds and four qualities, 288 Kodak encodes, 232 encodes
+across 18 further map layers, 564 wide encodes and 564 ordinary
+encodes. The 12 wide lossless Mapterhorn encodes also matched and
+decoded to the source samples. All 108 native files and modeled work
+counts matched. The native and WASM CfL checks passed.
+
+With the same tile sequence in both WASM instances, mean metered
+instructions fell 1.14% on BAS and 1.83% on Kartverket. The largest
+increase in that sweep was 0.048% on BAS. Kartverket fell 1.99% at s20,
+1.95% at s50 and 1.45% at s99. Every one of the 18 further map layers
+averaged fewer instructions, with a largest individual increase of
+0.022%. The narrow build grew from 138,573 to 138,674 bytes gzipped.
+
+Across s1, s8, s32 and s99, the median paired thread CPU change by speed
+ranged from −1.11% to −0.72% for BAS, −1.36% to −0.91% for Kartverket
+and −1.33% to −0.57% for Kodak. The BAS fixture targeted for a slowdown
+changed by −3.86% over 25 rounds. The Kartverket fixture that initially
+showed +1.85% in its 25-round recheck changed by −2.03% in a separate
+51-round run. Both runs interleaved two identical baseline instances.
+
+On six Kodak crops at 0.35 and 1 bpp, the mean matched-size and
+matched-CPU RGB PSNR difference versus native libaom ranged from
+−0.174 to +0.059 dB across the eight measured points. An independent
+palette search audit found that none of the 5,678 Kodak early exits
+hid a better palette under the existing cost. The +0.5 dB libaom
+target and the size and CPU regressions against the shipped app build
+remain open.

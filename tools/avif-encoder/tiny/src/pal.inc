@@ -276,8 +276,20 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
         int hi = w[s], lo = w[s + 1];
         const v8u up = (v8u)(lane <= (int16_t)s);
         do {
-          sum += cost_tab[(hi - lo + 16) >> 5];
-          hi += (32768 - hi) >> rate; lo -= lo >> rate;
+          const int symbol_cost = cost_tab[(hi - lo + 16) >> 5];
+          const int toward_high = (32768 - hi) >> rate;
+          const int toward_low = lo >> rate;
+          // The CDF is descending. If the nearest lane on either
+          // side has reached its fixed point, all lanes have.
+          if (!(toward_high | toward_low)) {
+            const int begin = i;
+            while (++i < total && sym[i] == s) {}
+            sum += (i - begin) * symbol_cost;
+            break;
+          }
+          hi += toward_high;
+          lo -= toward_low;
+          sum += symbol_cost;
           v += (((32768 - v) >> rate) & up) - ((v >> rate) & ~up);
         } while (++i < total && sym[i] == s);
       }
@@ -738,6 +750,40 @@ static inline void update_palette_map_estimate(int uv, int x, int y, int n) {
     pal_est = palette_map_transitions(uv, x, y, n) * 1.0f + n * n * 0.03f;
 }
 
+static TINY_WASM_NOINLINE void materialize_palette_map(uint8_t (*rows)[FW], int x, int n,
+                                                        uint8_t *nb) {
+#ifdef __wasm_simd128__
+  if (pnu <= 32) {
+    const int use_high = pnu > 16;
+    const int padded = use_high ? 32 : 16;
+    memset(nb + pnu, 0, padded - pnu);
+    const v128_t low = wasm_v128_load(nb);
+    const v128_t high = use_high ? wasm_v128_load(nb + 16) : wasm_i8x16_splat(0);
+    for (int r = 0; r < n; r++) {
+      uint8_t *dst = rows[r] + x;
+      const uint8_t *src = pidx + r * n;
+      const int step = n == 8 ? 8 : 16;
+      for (int c = 0; c < n; c += step) {
+        const v128_t indices = n == 8 ? wasm_v128_load64_zero(src + c) : wasm_v128_load(src + c);
+        v128_t values = wasm_i8x16_swizzle(low, indices);
+        if (use_high) {
+          const v128_t next = wasm_i8x16_sub(indices, wasm_i8x16_splat(16));
+          values = wasm_v128_or(values, wasm_i8x16_swizzle(high, next));
+        }
+        if (n == 8) wasm_v128_store64_lane(dst + c, values, 0);
+        else wasm_v128_store(dst + c, values);
+      }
+    }
+    return;
+  }
+#endif
+  for (int r = 0; r < n; r++) {
+    uint8_t *dst = rows[r] + x;
+    const uint8_t *src = pidx + r * n;
+    for (int c = 0; c < n; c++) dst[c] = nb[src[c]];
+  }
+}
+
 // The prepared colours and their byte-sized indices are independent of sample width.
 #ifndef TINY_WIDE_LOSSLESS
 // Keep one emitted fill routine in the 8-bit module.
@@ -776,37 +822,7 @@ static void pal_map_fill_prepared(int uv, int x, int y, int n, const pal_sample_
     nb[u] = (uint8_t)bi;
   }
 #endif
-#ifdef __wasm_simd128__
-  if (pnu <= 32) {
-    const int use_high = pnu > 16;
-    const int padded = use_high ? 32 : 16;
-    memset(nb + pnu, 0, padded - pnu);
-    const v128_t low = wasm_v128_load(nb);
-    const v128_t high = use_high ? wasm_v128_load(nb + 16) : wasm_i8x16_splat(0);
-    for (int r = 0; r < n; r++) {
-      uint8_t *dst = &E.pm[uv][y + r][x];
-      const uint8_t *src = pidx + r * n;
-      const int step = n == 8 ? 8 : 16;
-      for (int c = 0; c < n; c += step) {
-        const v128_t indices = n == 8 ? wasm_v128_load64_zero(src + c) : wasm_v128_load(src + c);
-        v128_t values = wasm_i8x16_swizzle(low, indices);
-        if (use_high) {
-          const v128_t next = wasm_i8x16_sub(indices, wasm_i8x16_splat(16));
-          values = wasm_v128_or(values, wasm_i8x16_swizzle(high, next));
-        }
-        if (n == 8) wasm_v128_store64_lane(dst + c, values, 0);
-        else wasm_v128_store(dst + c, values);
-      }
-    }
-    update_palette_map_estimate(uv, x, y, n);
-    return;
-  }
-#endif
-  for (int r = 0; r < n; r++) {
-    uint8_t *dst = &E.pm[uv][y + r][x];
-    const uint8_t *src = pidx + r * n;
-    for (int c = 0; c < n; c++) dst[c] = nb[src[c]];
-  }
+  materialize_palette_map(E.pm[uv] + y, x, n, nb);
   update_palette_map_estimate(uv, x, y, n);
 }
 
@@ -854,18 +870,43 @@ struct PaletteSizes {
   TINY_WASM_SIZE void prepare() {
     values = pnu;
     WK(pal_build_ops, 4 * pnu);
-    int weight[128];
-    for (int i = 0; i < pnu; ++i) {
-      const int v = pu[i][0], w = pcnt[i];
-      int j = i;
-      while (j && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; weight[j] = weight[j - 1]; --j; }
-      sorted[j] = v; weight[j] = w;
-    }
     count[0] = sum[0] = square[0] = 0;
-    for (int i = 0; i < pnu; ++i) {
-      count[i + 1] = count[i] + weight[i];
-      sum[i + 1] = sum[i] + weight[i] * sorted[i];
-      square[i + 1] = square[i] + weight[i] * sorted[i] * sorted[i];
+    if (g_sample_depth == 8 && pnu >= 16) {
+      // Distinct eight-bit luma values have a unique order. Iterate
+      // occupied values without shifting entries from earlier inserts.
+      uint32_t occupied[8] = {};
+      int weight_by_value[256];
+      for (int i = 0; i < pnu; ++i) {
+        const unsigned value = pu[i][0];
+        occupied[value >> 5] |= 1u << (value & 31);
+        weight_by_value[value] = pcnt[i];
+      }
+      int i = 0;
+      for (int group = 0; group < 8; ++group) {
+        for (uint32_t remaining = occupied[group]; remaining; remaining &= remaining - 1) {
+          const int value = 32 * group + __builtin_ctz(remaining);
+          const int weight = weight_by_value[value];
+          sorted[i] = value;
+          count[i + 1] = count[i] + weight;
+          sum[i + 1] = sum[i] + weight * value;
+          square[i + 1] = square[i] + weight * value * value;
+          ++i;
+        }
+      }
+    } else
+    {
+      int weight[128];
+      for (int i = 0; i < pnu; ++i) {
+        const int v = pu[i][0], w = pcnt[i];
+        int j = i;
+        while (j && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; weight[j] = weight[j - 1]; --j; }
+        sorted[j] = v; weight[j] = w;
+      }
+      for (int i = 0; i < pnu; ++i) {
+        count[i + 1] = count[i] + weight[i];
+        sum[i + 1] = sum[i] + weight[i] * sorted[i];
+        square[i + 1] = square[i] + weight[i] * sorted[i] * sorted[i];
+      }
     }
     if (pnu <= 8) for (int i = 0; i <= pnu; ++i) seed[pnu][i] = (uint8_t)i;
   }
@@ -957,11 +998,7 @@ struct PaletteSizes {
     if ((float)error >= limit) return error;
     for (int i = 0; i < pnu; ++i) index[i] = by_value[pu[i][0]];
     WK(pal_fill_px, n * n);
-    for (int r = 0; r < n; ++r) {
-      uint8_t *row = &E.pm[0][y + r][x];
-      const uint8_t *from = pidx + r * n;
-      for (int c = 0; c < n; ++c) row[c] = index[from[c]];
-    }
+    materialize_palette_map(E.pm[0] + y, x, n, index);
     return error;
   }
 };

@@ -2226,8 +2226,19 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       return end < FW - 8 ? end : FW - 8;
     };
     int coded = 0;
-    int largest_sample = -1;
-    uint64_t sample[tuning::cdef_sample_cells];   // position hash, then position, so the choice has no ties and no order
+    bool full = false;
+    uint64_t sample[tuning::cdef_sample_cells];   // position hash, then position, so the choice has no ties
+    const auto replace_sample = [&](int at, uint64_t key) {
+      // Only a full sample is a heap. Under its cap every coded cell is
+      // measured in the original order, without any extra comparisons.
+      for (int child = 2 * at + 1; child < tuning::cdef_sample_cells; child = 2 * at + 1) {
+        if (child + 1 < tuning::cdef_sample_cells && sample[child + 1] > sample[child]) ++child;
+        if (sample[child] <= key) break;
+        sample[at] = sample[child];
+        at = child;
+      }
+      sample[at] = key;
+    };
     for (int y = 8; y < FH - 8; y += 8) {
       if (!inside(y)) continue;
       for (int x = 8, end = filter_width(y); x < end; x += 8) {
@@ -2235,19 +2246,16 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
         uint32_t hash = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u;
         hash = (hash ^ hash >> 15) * 0x2c1b3c6du; hash = (hash ^ hash >> 12) * 0x297a2d39u; hash ^= hash >> 15;
         const uint64_t key = uint64_t(hash) << 32 | uint32_t(y) << 16 | uint32_t(x);
-        int slot = coded++;
-        if (slot >= tuning::cdef_sample_cells) {
-          // A rejected key leaves the maximum unchanged.
-          if (largest_sample < 0) {
-            largest_sample = 0;
-            for (int i = 1; i < tuning::cdef_sample_cells; ++i)
-              if (sample[i] > sample[largest_sample]) largest_sample = i;
-          }
-          if (key >= sample[largest_sample]) continue;
-          slot = largest_sample;
-          largest_sample = -1;
+        const int slot = coded++;
+        if (slot < tuning::cdef_sample_cells) {
+          sample[slot] = key;
+          continue;
         }
-        sample[slot] = key;
+        if (!full) {
+          for (int i = tuning::cdef_sample_cells / 2 - 1; i >= 0; --i) replace_sample(i, sample[i]);
+          full = true;
+        }
+        if (key < sample[0]) replace_sample(0, key);
       }
     }
     const int taken = coded < tuning::cdef_sample_cells ? coded : tuning::cdef_sample_cells;
