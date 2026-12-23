@@ -157,7 +157,7 @@ def serve():
       newest[j['who']] = (b, j['at']); batches.setdefault(b, []).append((n, j))
     first = lambda b: b[0][1]['who'] == 'main' or now - b[0][1]['at'] > 1200   # the user's own requests, and whatever waited 20 minutes, go first
     batch_rank = lambda b: (not first(b), sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING))
-    order = [x for b in sorted(batches.values(), key=batch_rank) for x in sorted(b, key=lambda x: rank(x[1]))]
+    order = [x for b in sorted(batches.values(), key=batch_rank) for x in sorted(b, key=lambda x: rank(x[1])) if alive(x[1]['pid'])]   # nothing new for a caller that left
     load = lambda who: sum(j['busy'] for j in jobs.values() if j['who'] == who)
     # First pass: at most half of the cores per caller. Second: whatever is still free.
     for cap in ((slots + 1) // 2, slots):
