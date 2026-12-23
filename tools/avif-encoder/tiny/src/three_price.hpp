@@ -64,9 +64,13 @@ inline constexpr int unit = 8, units = 64 / unit;
 
 inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
 inline constexpr unsigned quality_count = sizeof(quality_grid) / sizeof(quality_grid[0]);
+// The calibration measures every point of quality_grid. The model is a curve through that data for each coefficient,
+// linear between these qualities and constant outside: held out, it chooses options as well as a fit per grid point.
+inline constexpr int knot_quality[] = {35, 65, 95};
+inline constexpr unsigned knot_count = sizeof(knot_quality) / sizeof(knot_quality[0]);
 inline constexpr unsigned max_options = 16;
 
-// Per quality grid point: rate (equivalent bytes) and work (units) of the reference option (option 0,
+// Per quality knot: rate (equivalent bytes) and work (units) of the reference option (option 0,
 // the cheapest search), linear in the block features, and every option's relative change against it,
 // linear in the per-pixel features (fractions are far more stable across content than absolute deltas):
 //   R_o = R_0 (1 + dr_o.f / area),   W_o = W_0 (1 + dw_o.f / area).
@@ -76,8 +80,7 @@ struct Model {
   int64_t dr[max_options][feature_count], dw[max_options][feature_count];
 };
 
-// Stored per quality grid point in Q24 int32 (half the size of Q32 int64; the coefficients carry far
-// fewer significant bits than 24 fractional ones), widened to the Q32 Model when the quality is interpolated.
+// Calibrated per quality knot in Q24; packed_models holds the rounded values the encoder ships.
 struct StoredModel {
   int32_t r0[feature_count], w0[feature_count];
   int32_t dr[max_options][feature_count], dw[max_options][feature_count];
@@ -90,7 +93,8 @@ struct Calibration {
   int64_t budget_min, budget_mid, budget_max;
   unsigned option_count;
   uint8_t option[max_options];     // joint configuration of each option; option[0] is the reference
-  StoredModel model[quality_count];
+  int32_t typical[feature_count];  // Q16 root mean square of each per-pixel feature over the calibration tiles
+  StoredModel model[knot_count];
 };
 
 // Largest feature sum of a 256x256 tile, per feature: bounds every product at compile time. Blocks and planning cells
@@ -154,21 +158,24 @@ constexpr Estimate price(unsigned p, unsigned quality) {
   return proposals[p].estimate;
 }
 
-// Compile time: the price of every proposal at every grid point, and the proposals that can ever pay
+// Compile time: the price of every proposal at every quality knot, and the proposals that can ever pay
 // (positive saving for positive work at some quality). The rest are compiled out of the block loop.
 struct Prices {
-  int32_t work[quality_count][proposal_count + 1], saving[quality_count][proposal_count + 1];   // Q16 fractions
+  int32_t work[knot_count][proposal_count + 1], saving[knot_count][proposal_count + 1];   // Q16 fractions
   uint32_t live = 0;
 };
 constexpr int32_t q16(double x) { return int32_t(x * 65536 + (x < 0 ? -0.5 : 0.5)); }
 constexpr Prices prices() {
   Prices p{};
-  for (unsigned q = 0; q < quality_count; ++q)
+  for (unsigned q = 0; q < knot_count; ++q) {
+    unsigned at = 0;
+    while (at + 1 < quality_count && quality_grid[at] < knot_quality[q]) ++at;
     for (unsigned i = 0; i < proposal_count; ++i) {
-      const Estimate e = price(i, q);
+      const Estimate e = price(i, at);
       p.work[q][i] = q16(e.work); p.saving[q][i] = q16(e.saving);
       if (p.work[q][i] > 0 && p.saving[q][i] > 0 && e.saving < 1) p.live |= uint32_t(1) << i;
     }
+  }
   return p;
 }
 inline constexpr Prices proposal_prices = prices();
@@ -249,43 +256,51 @@ constexpr int64_t budget(double speed) {
                       : scale_exp2(calibration.budget_mid, (512 - s1024) * slow_span_sixteenths / 512);
 }
 
-// The models as the encoder stores them: for each coefficient its value at the first grid point, then the changes to
-// the next ones, sign in bit 0, by byte planes (lowest first). Packed at compile time because that compresses best.
-inline constexpr unsigned model_coefficients = sizeof(StoredModel) / sizeof(int32_t);
+// The models as the encoder ships them. A coefficient c of feature k moves a prediction by c x typical[k], so it is
+// rounded to the power of two whose effect is at most the tolerance: that is far finer than the calibration's own error.
+// Stored feature by feature: the value at the first knot, then the changes to the next ones, sign in bit 0, low bytes first.
+#ifndef TP_RATE_TOLERANCE
+#define TP_RATE_TOLERANCE 0.002       // of the reference rate: an option's rate change
+#define TP_WORK_TOLERANCE 0.004       // of the reference work: an option's work change
+#define TP_REFERENCE_TOLERANCE 0.002  // of the reference itself, at the first knot
+#endif
+inline constexpr unsigned model_rows = sizeof(StoredModel) / sizeof(StoredModel{}.r0);   // r0, w0, dr, dw
+constexpr const int32_t *model_row(const StoredModel &m, unsigned row) {
+  return row == 0 ? m.r0 : row == 1 ? m.w0 : row < 2 + max_options ? m.dr[row - 2] : m.dw[row - 2 - max_options];
+}
 struct PackedModels {
-  uint8_t plane[4][model_coefficients * quality_count];
-
-  // Coefficient k at the grid points i and i + 1.
-  TINY_WASM_SIZE constexpr void pair(unsigned k, unsigned i, int32_t &lo, int32_t &hi) const {
-    lo = hi = 0;
-    for (unsigned at = k * quality_count, last = at + i + 1; at <= last; ++at) {
-      const uint32_t v = plane[0][at] | plane[1][at] << 8 | plane[2][at] << 16 | uint32_t(plane[3][at]) << 24;
-      lo = hi; hi += int32_t(v >> 1) ^ -int32_t(v & 1);
-    }
-  }
+  uint8_t shift[4][feature_count];   // of r0, w0, dr, dw, to the encoder's Q32
+  uint8_t plane[2][feature_count * model_rows * knot_count];
 };
+constexpr unsigned model_kind(unsigned row) { return row < 2 ? row : row < 2 + max_options ? 2 : 3; }
 constexpr PackedModels pack_models() {
   PackedModels out{};
-  unsigned k = 0;
-  const auto add = [&](auto coefficient) {
-    int32_t previous = 0;
-    for (unsigned q = 0; q < quality_count; ++q) {
-      const int32_t value = coefficient(calibration.model[q]), change = value - previous;
-      const uint32_t v = uint32_t(change) << 1 ^ uint32_t(change >> 31);
-      for (unsigned b = 0; b < 4; ++b) out.plane[b][k * quality_count + q] = uint8_t(v >> 8 * b);
-      previous = value;
-    }
-    ++k;
-  };
-  for (unsigned f = 0; f < feature_count; ++f) add([=](const StoredModel &m) { return m.r0[f]; });
-  for (unsigned f = 0; f < feature_count; ++f) add([=](const StoredModel &m) { return m.w0[f]; });
-  for (unsigned f = 0; f < max_options * feature_count; ++f)
-    add([=](const StoredModel &m) { return m.dr[f / feature_count][f % feature_count]; });
-  for (unsigned f = 0; f < max_options * feature_count; ++f)
-    add([=](const StoredModel &m) { return m.dw[f / feature_count][f % feature_count]; });
+  const auto &first = calibration.model[0];
+  double scale[4] = {0, 0, TP_RATE_TOLERANCE, TP_WORK_TOLERANCE};   // the tolerated error of a prediction
+  for (unsigned k = 0; k < feature_count; ++k) {
+    scale[0] += TP_REFERENCE_TOLERANCE / 16777216 / 65536 * first.r0[k] * calibration.typical[k];
+    scale[1] += TP_REFERENCE_TOLERANCE / 16777216 / 65536 * first.w0[k] * calibration.typical[k];
+  }
+  unsigned at = 0;
+  for (unsigned k = 0; k < feature_count; ++k) {
+    for (unsigned kind = 0; kind < 4; ++kind)   // Q24 steps
+      while (out.shift[kind][k] < 30 && (int64_t(2) << out.shift[kind][k]) * double(calibration.typical[k]) / 65536 <= scale[kind] * 16777216)
+        ++out.shift[kind][k];
+    for (unsigned row = 0; row < model_rows; ++row)
+      for (unsigned q = 0, previous = 0; q < knot_count; ++q, ++at) {
+        const int shift = out.shift[model_kind(row)][k];
+        const int32_t value = int32_t((int64_t(model_row(calibration.model[q], row)[k]) + (int64_t(1) << shift >> 1)) >> shift);
+        const uint32_t change = uint32_t(value) - previous, v = change << 1 ^ uint32_t(int32_t(change) >> 31);
+        for (unsigned b = 0; b < 2; ++b) out.plane[b][at] = uint8_t(v >> 8 * b);
+        if (v >> 16) out.shift[0][0] = 255;   // valid_models
+        previous = uint32_t(value);
+      }
+  }
+  for (auto &kind : out.shift) for (auto &shift : kind) shift = uint8_t(shift < 255 ? shift + stored_shift : 255);
   return out;
 }
 inline constexpr PackedModels packed_models = pack_models();
+static_assert(packed_models.shift[0][0] < 63, "a rounded model coefficient does not fit 16 bits");
 
 // The joint configuration of each option, apart from the models so that only this part is stored as it is.
 struct Options { uint8_t config[max_options]; };
@@ -296,19 +311,23 @@ constexpr Options make_options() {
 }
 inline constexpr Options options = make_options();
 
-// The model at any quality: linear interpolation between the neighbouring grid points (continuous).
+// The model at any quality: linear interpolation between the neighbouring knots (continuous).
 TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_t proposal_saving[]) {
   unsigned i = 0;
-  while (i + 2 < quality_count && quality > quality_grid[i + 1]) ++i;
-  const int span = quality_grid[i + 1] - quality_grid[i];
-  const int t = quality < quality_grid[i] ? 0 : quality > quality_grid[i + 1] ? span : quality - quality_grid[i];
-  static_assert(sizeof(Model) / sizeof(int64_t) == model_coefficients);
-  int64_t *o = &out.r0[0];
-  for (unsigned k = 0; k < model_coefficients; ++k) {
-    int32_t a, b;
-    packed_models.pair(k, i, a, b);
-    const int64_t lo = int64_t(a) << stored_shift, hi = int64_t(b) << stored_shift;
-    o[k] = lo + (hi - lo) * t / span;
+  while (i + 2 < knot_count && quality > knot_quality[i + 1]) ++i;
+  const int span = knot_quality[i + 1] - knot_quality[i];
+  const int t = quality < knot_quality[i] ? 0 : quality > knot_quality[i + 1] ? span : quality - knot_quality[i];
+  static_assert(sizeof(Model) / sizeof(int64_t) == model_rows * feature_count);
+  int64_t *const model = &out.r0[0];
+  const uint8_t *from = packed_models.plane[0];
+  for (unsigned k = 0; k < feature_count; ++k) for (unsigned row = 0; row < model_rows; ++row) {
+    int64_t value[knot_count + 1] = {};
+    for (unsigned q = 0; q < knot_count; ++q, ++from) {
+      const unsigned v = from[0] | from[sizeof packed_models.plane[0]] << 8;
+      value[q + 1] = value[q] + (int32_t(v >> 1) ^ -int32_t(v & 1));
+    }
+    const int64_t unit = int64_t(1) << packed_models.shift[model_kind(row)][k];
+    model[row * feature_count + k] = (value[i + 1] * span + (value[i + 2] - value[i + 1]) * t) * unit / span;
   }
   for (unsigned p = 0; p < proposal_count; ++p) {
     const int32_t *w = proposal_prices.work[0], *v = proposal_prices.saving[0];
