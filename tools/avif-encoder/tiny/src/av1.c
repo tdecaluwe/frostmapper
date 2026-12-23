@@ -4282,7 +4282,7 @@ static void score_smooth_paeth(const edges_t *ed, int x, int y, int n,
 
 // Only the adjacent samples contribute to DC. Leave the extended
 // reference arrays and directional filters for an actual angle search.
-static void chroma_dc(int p, int x, int y, int n, uint8_t *dst) {
+static void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
   int sum = 0;
   if (x) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
   if (y) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
@@ -4434,7 +4434,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     } else {
       for (int p = 1; p < 3; p++) {
         uint8_t *dc = pred_dc[p - 1];
-        chroma_dc(p, x, y, n, dc);
+        predict_dc(p, x, y, n, dc);
         if (dc_defer) { eob_dc[p - 1] = 1; continue; }
 #if defined(TINY_THREE_PRICE) && !defined(TINY_STATS) && !defined(TINY_WK_PROFILE)
         dc_work[p - 1].begin();
@@ -6222,7 +6222,8 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
     if (same) { cost += leaf[i]->luma_cost; merged.eob4[i] = leaf[i]->eob[0]; merged.tt4[i] = leaf[i]->txtype; }
     else if (cost < limit) {
       uint8_t pr[64]; int eob, type;
-      predict(0, cx, cy, h, mode, 0, pr);
+      if (mode == DC_PRED) predict_dc(0, cx, cy, h, pr);
+      else predict(0, cx, cy, h, mode, 0, pr);
       cost += code_plane(0, cx, cy, h, pr, qcoef(0, cx, cy), &eob, &type, mode, 0, 0);
       merged.eob4[i] = eob; merged.tt4[i] = type;
     }

@@ -3524,3 +3524,38 @@ CfL checks passed. In warmed timing rechecks, the largest initial
 map increase was 2.52% on `fresh_nor3z11` at s99 and q70. In the
 151-round recheck of the final code it was 0.65%. The two identical
 control instances differed by 0.67% on that fixture.
+
+### Luma recoding in 16×16 merges
+
+A trace reproduced all 424 pilot files. On Kodak, 16–31% of recoded
+8×8 children kept their original luma mode, transform type, levels
+and reconstructed pixels. Reusing the unchanged prefix of each
+merge could eliminate at most 9.5–20.4% of its recoding work across
+s1, s8, s32 and s99. That count is an upper bound from the completed
+trial. Matching modes alone was insufficient to identify equivalent
+transforms before running the trial.
+
+Deferring the chroma backup until the luma trial cleared its cost
+bound matched all 520 pilot files. Its mean metered work increased
+0.05% on Kodak. Also omitting the final inverse transform when
+luma exceeded the incumbent's cost left mean Kodak work 0.03%
+higher than the control. Both variants remain experimental.
+
+The retained change uses the existing adjacent-sample DC predictor for
+the 8×8 children when the merged luma mode is DC. This avoids preparing
+extended edges for the directional predictor. It preserves the
+controller's modeled work and the original candidate order.
+
+All 5,320 narrow and 564 wide Three-price files matched, along with
+520 ordinary files, 232 files from 18 further map layers and 12
+lossless elevation files. The ordinary WASM itself matched the control.
+All 108 native files and modeled work counts also matched. Mean narrow
+metered instructions fell by 0.12% on Kodak, 0.013% on BAS and 0.010% on
+Kartverket. The narrow and wide modules grew by 130 and 97 gzip bytes,
+respectively.
+
+The largest warmed map timing change was +0.56% on one Kartverket
+fixture, with +0.67% between the identical controls. The largest initial
+Kodak increase was +0.91% at s32. A 151-round recheck of that fixture
+measured −0.65%, with +0.07% between controls. These measurements
+do not establish a calling-thread CPU gain across the speed curve.

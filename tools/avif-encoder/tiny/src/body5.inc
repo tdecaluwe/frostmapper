@@ -257,7 +257,8 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
     if (same) { cost += leaf[i]->luma_cost; merged.eob4[i] = leaf[i]->eob[0]; merged.tt4[i] = leaf[i]->txtype; }
     else if (cost < limit) {
       uint8_t pr[64]; int eob, type;
-      predict(0, cx, cy, h, mode, 0, pr);
+      if (mode == DC_PRED) predict_dc(0, cx, cy, h, pr);
+      else predict(0, cx, cy, h, mode, 0, pr);
       cost += code_plane(0, cx, cy, h, pr, qcoef(0, cx, cy), &eob, &type, mode, 0, 0);
       merged.eob4[i] = eob; merged.tt4[i] = type;
     }
