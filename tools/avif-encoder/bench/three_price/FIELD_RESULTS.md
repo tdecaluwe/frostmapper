@@ -2003,3 +2003,50 @@ reproduced all 520 pilot files. Metered WASM instructions fell by about 0.05–0
 on average across the four speeds and three corpora. A warm V8 recheck still measured
 2.50% more median CPU on `noveltiles_bas3` at s8 and q40, with a 0.27% difference
 between the two controls. The peak optimization remains experimental.
+
+## Late restoration decisions and CPU cost
+
+An entropy replay allows the restoration decision to use the completed reconstruction,
+with the original rate feedback intact. Both the stored block tree and a compact log
+of entropy symbols reproduced the matching reference bytes on all 750 Kodak and map
+inputs, with restoration enabled and disabled. The log resets between encodes because
+the WebAssembly arena resets at each entry point.
+
+When supplied with restoration taps, replaying the block tree cost 2.07% more CPU on
+BAS, 4.76% on Kartverket, and 4.74% on Kodak than the two-coder prototype in the
+interleaved pilot. The log of entropy symbols let the first pass track only the range
+and emitted byte count. With the decision deferred, it still added 1.10–2.34% average
+CPU relative to the stock encoder when it emitted no restoration symbols.
+
+Frostmapper's reconstruction, deblocking, and CDEF models matched the independent
+decoder on every visible sample in the captured pilot. The capture covered 48 Kodak,
+78 BAS, and 90 Kartverket files. The remaining six BAS files used the stock lossless
+path. Fitting the captured pixels offline reproduced the gains from fitting the
+independently decoded pixels. The live prototype gained about 0.040 dB near 0.35 bpp
+after the file-size allowance on six Kodak crops. Its initial implementation took
+about 41% more CPU at that rate and 29% more at 1 bpp.
+
+The first live fit also regressed `layers_bas0` at all six tested settings. It read
+RGBA after invisible colors had been filled for prediction, so those filled samples
+received positive weight. The fit now uses the original alpha for both the regression
+and its validation. All six `layers_bas0` files then matched the baseline byte for
+byte. None of the 174 map comparisons lost visible PSNR, and reconstruction before
+restoration and decoded alpha remained identical. The rerun averaged 25.74% more CPU
+on BAS and 18.20% more on Kartverket, so the restored coding path remains experimental.
+
+Restricting CDEF modeling to disjoint fit and validation cells cut the extra CPU to
+18.23% near 0.35 bpp on Kodak. The sparse variant selected no restoration on the
+photo pilot. It increased size and lost visible PSNR on 28 BAS and 18 Kartverket
+settings. The validation sample is too small for this fit.
+
+A separate offline fit with AV1's self-guided restoration kernels gained
+0.023–0.026 dB near 0.35 bpp on the six-crop pilot after estimated signaling costs.
+That trial excluded fitting and encoding CPU.
+
+The SIMD maximum-error check for partition stopping reproduced all 5,320 narrow
+files, 564 wide files, and 232 additional style encodes. Mean narrow WASM instructions
+fell 0.55% on BAS, 0.04% on Kartverket, and 0.05% on Kodak. On a 51-round warm recheck,
+`fresh_bas4` at s1 and q70 still took 0.96% more median V8 CPU, with duplicate controls
+0.34% apart. The outlined SIMD check and the literal range normalization also had
+individual cases using more metered instructions. These optimizations remain
+experimental.
