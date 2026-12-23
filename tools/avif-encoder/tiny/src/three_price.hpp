@@ -232,7 +232,6 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
 //   effort  every tile pays the same price for work, in bytes; detailed tiles take more. At equal average work this gives
 //           0.2 to 0.4 % less in total than a price relative to the tile's own bytes and work.
 // Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py).
-inline constexpr double work_span_sixteenths = 78.51;   // 16 log2(30)
 // The steepest exchange, sixteenths of an octave above 1/8: 1 % less work may cost 0.16 % more bytes, about what
 // 1b314b1's own fastest step costs. No setting goes beyond it, so a tile above its target stays there.
 inline constexpr int steepest = 6;

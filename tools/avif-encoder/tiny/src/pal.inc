@@ -281,18 +281,15 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
         *(v8u *)w = v;
         int hi = w[s], lo = w[s + 1];
         const v8u up = (v8u)(lane <= (int16_t)s);
-#ifdef TINY_THREE_PRICE
-        int settling = 1024;
-#endif
         do {
-          sum += cost_tab[(hi - lo + 16) >> 5];
-#ifdef TINY_THREE_PRICE
-          if (!--settling) {   // the entries no longer move (rate <= 7), and the rest of the run costs the same each
-            for (++i; i < total && sym[i] == s; ++i) sum += cost_tab[(hi - lo + 16) >> 5];
+          const int symbol_cost = cost_tab[(hi - lo + 16) >> 5], toward_high = (32768 - hi) >> rate, toward_low = lo >> rate;
+          if (!(toward_high | toward_low)) {   // the nearest entries no longer move, so none does: the rest of the run costs the same each
+            const int begin = i;
+            while (++i < total && sym[i] == s) {}
+            sum += (i - begin) * symbol_cost;
             break;
           }
-#endif
-          hi += (32768 - hi) >> rate; lo -= lo >> rate;
+          sum += symbol_cost; hi += toward_high; lo -= toward_low;
           v += (((32768 - v) >> rate) & up) - ((v >> rate) & ~up);
         } while (++i < total && sym[i] == s);
       }
@@ -887,18 +884,43 @@ struct PaletteSizes {
   TINY_WASM_SIZE void prepare() {
     values = pnu;
     WK(pal_build_ops, 4 * pnu);
-    int weight[128];
-    for (int i = 0; i < pnu; ++i) {
-      const int v = pu[i][0], w = pcnt[i];
-      int j = i;
-      while (j && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; weight[j] = weight[j - 1]; --j; }
-      sorted[j] = v; weight[j] = w;
-    }
     count[0] = sum[0] = square[0] = 0;
-    for (int i = 0; i < pnu; ++i) {
-      count[i + 1] = count[i] + weight[i];
-      sum[i + 1] = sum[i] + weight[i] * sorted[i];
-      square[i + 1] = square[i] + weight[i] * sorted[i] * sorted[i];
+    if (g_sample_depth == 8 && pnu >= 16) {
+      // Distinct eight-bit luma values have a unique order. Iterate
+      // occupied values without shifting entries from earlier inserts.
+      uint32_t occupied[8] = {};
+      int weight_by_value[256];
+      for (int i = 0; i < pnu; ++i) {
+        const unsigned value = pu[i][0];
+        occupied[value >> 5] |= 1u << (value & 31);
+        weight_by_value[value] = pcnt[i];
+      }
+      int i = 0;
+      for (int group = 0; group < 8; ++group) {
+        for (uint32_t remaining = occupied[group]; remaining; remaining &= remaining - 1) {
+          const int value = 32 * group + __builtin_ctz(remaining);
+          const int weight = weight_by_value[value];
+          sorted[i] = value;
+          count[i + 1] = count[i] + weight;
+          sum[i + 1] = sum[i] + weight * value;
+          square[i + 1] = square[i] + weight * value * value;
+          ++i;
+        }
+      }
+    } else
+    {
+      int weight[128];
+      for (int i = 0; i < pnu; ++i) {
+        const int v = pu[i][0], w = pcnt[i];
+        int j = i;
+        while (j && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; weight[j] = weight[j - 1]; --j; }
+        sorted[j] = v; weight[j] = w;
+      }
+      for (int i = 0; i < pnu; ++i) {
+        count[i + 1] = count[i] + weight[i];
+        sum[i + 1] = sum[i] + weight[i] * sorted[i];
+        square[i + 1] = square[i] + weight[i] * sorted[i] * sorted[i];
+      }
     }
     if (pnu <= 8) for (int i = 0; i <= pnu; ++i) seed[pnu][i] = (uint8_t)i;
   }

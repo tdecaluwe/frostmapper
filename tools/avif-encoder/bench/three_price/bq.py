@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Shared benchmark queue: one scheduler for every experiment on the machine, results cached per encode.
 
-  bq.py run BIN TILES QUALITIES SPEEDS OUT.jsonl [--ir] [--env K=V ...] [--who NAME]
-      Scored encodes (bytes, psnr, work). --ir: also callgrind instructions ("ir"; "ms" = millions of them).
+  bq.py run BIN TILES QUALITIES SPEEDS OUT.jsonl [--ir [--wasm MODULE]] [--env K=V ...] [--who NAME]
+      Scored encodes (bytes, psnr, work). --ir: also the modelled WASM time, the default for comparing speed: "ms" from
+      time_model.json, out of instructions ("ir") and simulated misses ("code", "data", "branch"), independent of load.
+      --wasm MODULE (benchmark build of the same source): then times a sample of the encodes against the reference encoder
+      and warns when the model is off by more than the noise of those timings (time_model.py check; $BQ_HOME/reference.json).
   bq.py exec [--est SECONDS] [--who NAME] -- COMMAND ...     any other heavy command, on one core
   bq.py status
   bq.py drain          let running tasks finish, then restart the scheduler (after editing this file)
@@ -14,16 +17,20 @@
   Waiting lowers a job's rank value, so long jobs are not starved.
 - An encode is keyed by (binary contents, TP_/TINY_ settings, tile contents, quality, speed): work already done
   or in progress for another caller is shared. The binary is copied at submission and may be rebuilt at once.
+- Jobs of --who main (what the user waits for) and batches older than 20 minutes go first, on half of the cores.
 - A job is dropped when its client exits. "ms" of a run without --ir is CPU time under load: not for comparisons.
 BQ_HOME holds the state (required), BQ_CORES limits the cores.
 """
-import collections, fcntl, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import collections, ctypes, fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, time
 
 HOME = os.environ['BQ_HOME']
 CORES = int(os.environ.get('BQ_CORES', os.cpu_count()))
 TASK_SECONDS, MAX_ITEMS, AGING = 8.0, {'run': 80, 'ir': 12}, 300.0
 P = lambda *a: os.path.join(HOME, *a)
 for d in ('jobs', 'done', 'bin', 'cache', 'out', 'tmp'): os.makedirs(P(d), exist_ok=True)
+
+LIBC = ctypes.CDLL(None)
+def die_with_parent(): LIBC.prctl(1, signal.SIGTERM)   # no orphans if the scheduler stops
 
 def digest(path):
   with open(path, 'rb') as f: return hashlib.sha256(f.read()).hexdigest()[:16]
@@ -40,10 +47,11 @@ def alive(pid):
 def task(spec_path):
   import numpy as np
   from PIL import Image
+  import time_model
   spec = json.load(open(spec_path)); d = spec_path + '.d'; os.makedirs(d)
   open(d + '/list', 'w').write(''.join(f'{i} {p}\n' for i, p in spec['tiles']))
   bench = [spec['bin'], d + '/list', ','.join(map(str, spec['q'])), ','.join(map(str, spec['s'])), '1', d, '100']
-  if spec['ir']: bench = ['valgrind', '--tool=callgrind', '--collect-atstart=no', '--toggle-collect=tavif_encode_tuned',
+  if spec['ir']: bench = ['valgrind', '--tool=callgrind', '--cache-sim=yes', '--branch-sim=yes', '--collect-atstart=no', '--toggle-collect=tavif_encode_tuned',
                           '--dump-after=tavif_encode_tuned', f'--callgrind-out-file={d}/cg.%p'] + bench
   r = subprocess.run(bench, env={**os.environ, **spec['env']}, capture_output=True, text=True)
   rows = [json.loads(l) for l in r.stdout.splitlines() if l.startswith('{')]
@@ -53,7 +61,7 @@ def task(spec_path):
     dumps = sorted(glob.glob(d + '/cg.*.*'), key=lambda p: int(p.rsplit('.', 1)[1]))[1:]   # first: the warm-up encode
     assert len(dumps) == len(rows), 'callgrind dumps do not match the encodes'
     for row, p in zip(rows, dumps):
-      row['ir'] = int(re.search(r'^summary: (\d+)', open(p).read(), re.M).group(1)); row['ms'] = row['ir'] / 1e6
+      row.update(time_model.counts(open(p).read())); row['ms'] = time_model.ms(row)
   paths = dict(spec['tiles'])
   def white(a): al = a[:, :, 3:4].astype(np.float64) / 255; return a[:, :, :3].astype(np.float64) * al + 255 * (1 - al)
   for row in rows:   # same measure as score.py
@@ -81,7 +89,7 @@ class Cache:
   @staticmethod
   def put(d, r):
     k = (r['tile'], r['q'], r['s'])
-    if k not in d or 'ir' in r: d[k] = r
+    if k not in d or 'branch' in r or ('ir' in r and 'branch' not in d[k]): d[k] = r
   def add(self, build, rows):
     d = self.of(build)
     with open(P('cache', build), 'a') as f:
@@ -92,11 +100,12 @@ def serve():
   try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
   except OSError: return
   cache, jobs, running, inflight = Cache(), {}, {}, set()
-  seconds = {'run': 0.12, 'ir': 3.0}   # per encode, learned
+  seconds = {'run': 0.12, 'ir': 5.0}   # per encode, learned
   external, last, serial, idle_since = 0.0, (time.time(), busy_jiffies(), 0.0), 0, time.time()
   tick = os.sysconf('SC_CLK_TCK')
+  looped = time.time()
   def missing(j):
-    d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and (j['kind'] == 'run' or 'ir' in d[k]))]
+    d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and (j['kind'] == 'run' or 'branch' in d[k]))]
     return j['left']
   def finish(n, error=None, code=0):
     j = jobs.pop(n)
@@ -134,7 +143,7 @@ def serve():
       if j['kind'] != 'exec' and not missing(j): finish(n)
     # Cores used by anything else: total busy time minus our own running tasks.
     drain = os.path.exists(P('drain'))
-    now = time.time(); own = last[2] + len(running) * 0.2
+    now = time.time(); own = last[2] + len(running) * (now - looped); looped = now   # real time: a pass takes longer with many jobs
     if now - last[0] >= 3:
       b = busy_jiffies(); external += 0.5 * (max(0.0, ((b - last[1]) / tick - own) / (now - last[0])) - external); last = (now, b, 0.0)
     else: last = (last[0], last[1], own)
@@ -146,7 +155,8 @@ def serve():
       b, at = newest.get(j['who'], (None, 0))
       if b is None or j['at'] - at > 10: b = n
       newest[j['who']] = (b, j['at']); batches.setdefault(b, []).append((n, j))
-    batch_rank = lambda b: sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING)
+    first = lambda b: b[0][1]['who'] == 'main' or now - b[0][1]['at'] > 1200   # the user's own requests, and whatever waited 20 minutes, go first
+    batch_rank = lambda b: (not first(b), sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING))
     order = [x for b in sorted(batches.values(), key=batch_rank) for x in sorted(b, key=lambda x: rank(x[1]))]
     load = lambda who: sum(j['busy'] for j in jobs.values() if j['who'] == who)
     # First pass: at most half of the cores per caller. Second: whatever is still free.
@@ -158,21 +168,22 @@ def serve():
         if j['kind'] == 'exec':
           if j['busy']: break
           log = open(j['log'], 'w')
-          p = subprocess.Popen(j['cmd'], cwd=j['cwd'], env=j['env'], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+          try: p = subprocess.Popen(j['cmd'], cwd=j['cwd'], env=j['env'], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=die_with_parent)
+          except OSError as e: print(f'cannot start: {e}', file=log, flush=True); finish(n, code=126); break   # the caller's mistake must not stop the queue
           running[p.pid] = dict(proc=p, kind='exec', job=n, start=now); j['busy'] = 1; break
         todo = collections.OrderedDict()   # tile -> {(q, s)} not done and not being done
         for t, q, s in j['left']:
           if (j['build'], j['kind'], t, q, s) not in inflight and (j['build'], 'ir', t, q, s) not in inflight: todo.setdefault(t, set()).add((q, s))
         if not todo: break
         limit = max(1, min(MAX_ITEMS[j['kind']], int(TASK_SECONDS / seconds[j['kind']])))
-        first = next(iter(todo.values())); qs = sorted({q for q, _ in first}); ss = sorted({s for q, s in first if q == qs[0]}, reverse=True)
-        qs = [q for q in qs if all((q, s) in first for s in ss)]
+        head = next(iter(todo.values())); qs = sorted({q for q, _ in head}); ss = sorted({s for q, s in head if q == qs[0]}, reverse=True)
+        qs = [q for q in qs if all((q, s) in head for s in ss)]
         if len(ss) > limit: ss = ss[:limit]
         qs = qs[:max(1, limit // len(ss))]; grid = {(q, s) for q in qs for s in ss}
         tiles = [t for t, v in todo.items() if grid <= v][:max(1, limit // len(grid))]
         where = {t: (i, p) for i, p, t in j['tiles']}
         json.dump(dict(bin=j['bin'], env=j['set'], ir=j['kind'] == 'ir', q=qs, s=ss, tiles=[where[t] for t in tiles], out=j['out']), open(spec, 'w'))
-        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_task', spec], stdout=subprocess.DEVNULL, stderr=open(spec + '.err', 'w'),
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_task', spec], stdout=subprocess.DEVNULL, stderr=open(spec + '.err', 'w'), preexec_fn=die_with_parent,
                              env={**os.environ, 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1'})
         keys = {(j['build'], j['kind'], t, q, s) for t in tiles for q, s in grid}; inflight |= keys; j['busy'] += 1
         running[p.pid] = dict(proc=p, kind=j['kind'], job=n, start=now, spec=spec, keys=keys, build=j['build'], hash={where[t][0]: t for t in tiles})
@@ -198,6 +209,9 @@ def submit(job):
   if job['kind'] == 'exec':
     shutil.copyfileobj(open(job['log']), sys.stdout); os.remove(job['log'])
   if r['error']: sys.exit('bq: ' + r['error'])
+  if job.get('wasm') and not r['code']:
+    import time_model
+    time_model.check(job['dest'], job['wasm'], {i: p for i, p, _ in job['tiles']}, P('reference.json'))
   sys.exit(r['code'])
 
 def option(args, name, value=True, many=False):
@@ -222,7 +236,8 @@ def main():
     submit(dict(kind='exec', cmd=cmd, cwd=os.getcwd(), env=dict(os.environ), est=est, who=who, what=' '.join(cmd)[:80]))
   if mode != 'run': sys.exit(__doc__)
   who, ir, sets = option(args, '--who') or '-', option(args, '--ir', False), option(args, '--env', many=True)
-  if len(args) != 5: sys.exit(__doc__)
+  wasm = option(args, '--wasm')
+  if len(args) != 5 or (wasm and not ir): sys.exit(__doc__)
   binary, tiles, q, s, dest = args; h = digest(binary); keep = P('bin', h)
   if not os.path.exists(keep): shutil.copy(binary, f'{keep}.{os.getpid()}'); os.replace(f'{keep}.{os.getpid()}', keep)
   # Settings the encoder or bench might read count as part of the build, whether given or inherited.
@@ -230,7 +245,7 @@ def main():
   build = h + ('_' + hashlib.sha256(json.dumps(sorted(env.items())).encode()).hexdigest()[:8] if env else '')
   os.makedirs(P('out', build), exist_ok=True)
   rows = [l.split() for l in open(tiles) if l.strip()]
-  submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who,
+  submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm),
               what=f'{os.path.basename(binary)} {len(rows)} tiles q{q} s{s}', tiles=[(i, os.path.abspath(p), digest(p)) for i, p in rows],
               q=[int(x) for x in q.split(',')], s=[float(x) for x in s.split(',')]))
 main()

@@ -2039,3 +2039,23 @@ tilt: the old budget at speedTune 1 was a tenth of what tiles spent. **Settings 
 Size at equal PSNR and equal average work against the version before: speed -0.9 % at the fastest setting, then +0.1 to
 +0.6 %; effort -1.7 %, then -0.1 to -0.4 %. A price relative to the tile's own bytes and work, tried for effort, gives 0.2 to
 0.4 % more bytes than the fixed one.
+
+## Modelled WASM time instead of instructions
+
+`bq.py run ... --ir` now reports modelled WASM milliseconds (`time_model.json`: 0.039 ns per instruction, 5.0 per data cache
+miss, 9.0 per mispredicted branch), which no load on the machine disturbs. Instructions alone hid 12 % of our time against
+1b314b1: our palette search and map pricing mispredict more branches. Fitted on 120 encodes of both encoders, error 6.5 % on
+tiles left out (two halves of the repeats differ by 4.5 %), mean per encoder within 1 %.
+
+Check on another machine (a browser on Windows, 12 map layers, our speedTune 1 against the baseline's): the ratio of the two
+times is off by -14 % on average with instructions (rms 16 %) and by +6 % with the model (rms 8 %).
+
+`--wasm MODULE` also times 16 of the encodes against 16 of the reference encoder in one interleaved run and warns when the
+model is off by more than the noise: a 95 % interval over tiles and repeats that lies beyond 2 %. Then rerun `time_model.py fit`.
+
+## Parts of 3fd5c429, a2dd6616 and 060c5b62 (codex/avif-three-price-followup)
+
+Taken: SIMD prediction of 4x4 directional blocks, sorting palette colours through a bitmap, and stopping the pricing of a symbol
+run as soon as the probabilities settle. Files identical. Shipped builds: -1.0 % time (0.6 to 1.4 %), noise 0.4 %.
+Not taken: the 8x8 predictor (0.3 to 0.5 % more speed for 0.7 KB gzip or more), the DCT layout and SIMD probability updates (no gain
+here); the filter sampling no longer exists in this version.
