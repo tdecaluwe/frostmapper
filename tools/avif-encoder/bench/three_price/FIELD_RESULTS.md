@@ -2371,3 +2371,67 @@ and 0.018 dB at 1 bpp at s99 at matched size. Its change elsewhere ranged
 from −0.002 to 0.000 dB. A dense sweep found a Kartverket tile requiring
 0.145% more bytes at matched visible RGB PSNR. The added search remains
 experimental.
+
+## Combining completed chroma predictions
+
+The encoder already codes a DC and a CfL residual for each chroma plane in
+many blocks. In AV1 a zero CfL slope uses the DC predictor. The trial
+combined the coded DC residual of either plane with the coded CfL residual
+of the other, retaining the original DC and two-slope CfL candidates.
+It used the actual sign and slope syntax prices and required no extra
+prediction or transform.
+
+A reject-only control matched all 232 map files. The version that also
+required the changed plane's residual cost to stay flat or fall gained 0.013 dB at s1
+and 0.35 bpp at the same size on six Kodak crops. It lost 0.006 dB at s8 and
+0.010 dB at s32. Dense map sweeps found up to 0.087% more BAS bytes and
+0.400% more Kartverket bytes at matched visible RGB PSNR. The trial remains
+experimental.
+
+## Pricing bits from local prediction residuals
+
+A superblock's mean squared two-by-two diagonal residual was normalized
+against the active AC quantizer step. Two continuous adjustments in
+opposite directions used that measure to price the ordinary candidates.
+Separate controls used a uniform weight and constant offsets of ±10%.
+
+The stronger result reached +0.021 dB at 0.35 bpp and +0.031 dB at 1 bpp
+at s99 at the same size on six Kodak crops. Metered work changed by
+−0.88% and +2.33%, respectively. It lost 0.027 dB at s8 and 0.35 bpp.
+The constant +10% control reached about +0.034 dB at both s99 rates and
+lost 0.033 dB at s8 and 0.35 bpp. Dense map sweeps found up to 4.08% more
+BAS bytes and 0.87% more Kartverket bytes at matched visible RGB PSNR
+across the two adaptive trials.
+
+On `fresh_bas8` at s1 and q70, applying the inverse adjustment only to the
+first superblock of the second row reduced visible RGB PSNR by 0.767 dB
+and added 36 bytes. Applying it everywhere reduced PSNR by 0.770 dB and
+added 35 bytes. The single-superblock edit emitted 10 fewer bytes in its own
+arithmetic-coded interval. Later changes included two 64×64 regions
+changing their palette and partition choices, adding 23 and 28 bytes.
+On `blind_nor1z8` at s8 and q70, one edited superblock raised squared error
+by 797.6 inside its boundaries and by 3,493.6 elsewhere. Trace builds
+reproduced the uninstrumented files. The pricing trials remain experimental.
+
+## Chroma detail and 4×4 CfL moments
+
+The WebAssembly path measures the existing two-by-two chroma detail with
+integer SIMD. The shared CfL fit packs each 4×4 input into a vector so both
+halves contribute to the moments without padding. Both changes preserve
+the work charged to the search controller.
+
+The audit compared the detail score against the scalar calculation on
+520 pilot encodes. The CfL regression checks passed on native and
+WebAssembly, and the ordinary build passed its speed-curve test.
+All 5,320 narrow, 564 wide, 520 ordinary, 232 additional map-style and 12
+lossless files matched exactly. The additional map files cover 18
+layers. All lossless inputs decoded to the original RGBA.
+
+Mean narrow metered instructions fell 0.088% on Kodak, 0.039% on BAS
+and 0.132% on Kartverket. No checked encode used more metered instructions.
+Interleaved V8 CPU averaged 0.43% lower on Kodak, 0.27% lower on BAS and
+0.46% lower on Kartverket. Duplicate-control shifts were +1.34%, −0.66%
+and −0.12%, respectively. The two largest map increases after 51 rounds
+were measured again in 101 rounds each. Their median CPU changes were
+−1.16% and −0.89%, with duplicate-control shifts of +1.24% and −0.12%.
+The wide encoder module shrank by 278 gzip bytes.

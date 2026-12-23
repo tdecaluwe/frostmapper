@@ -3674,6 +3674,26 @@ static bool cfl_over_limit(long error, long reference, int percent) {
 // Chroma detail finer than 2x2: four times the squared deviation of both planes from their 2x2 means.
 static int64_t chroma_detail(int x, int y, int n) {
   WK(sad_px, 2 * n * n);
+#ifdef __wasm_simd128__
+  // Each lane scores one 2x2 group. Even the full 32x32 score fits in int32_t.
+  v128_t power = wasm_i32x4_splat(0);
+  for (int p = 1; p < 3; ++p) {
+    for (int r = 0; r < n; r += 2) {
+      const uint8_t *top = &E.src[p][y + r][x], *bottom = &E.src[p][y + r + 1][x];
+      for (int c = 0; c < n; c += 8) {
+        const v128_t a = wasm_u16x8_extend_low_u8x16(n == 4
+            ? wasm_v128_load32_zero(top + c) : wasm_v128_load64_zero(top + c));
+        const v128_t b = wasm_u16x8_extend_low_u8x16(n == 4
+            ? wasm_v128_load32_zero(bottom + c) : wasm_v128_load64_zero(bottom + c));
+        const v128_t squares = wasm_i32x4_add(wasm_i32x4_dot_i16x8(a, a), wasm_i32x4_dot_i16x8(b, b));
+        const v128_t sums = wasm_u32x4_extadd_pairwise_u16x8(wasm_i16x8_add(a, b));
+        power = wasm_i32x4_add(power,
+            wasm_i32x4_sub(wasm_i32x4_shl(squares, 2), wasm_i32x4_mul(sums, sums)));
+      }
+    }
+  }
+  return sum_i32x4(power);
+#else
   int64_t detail = 0;
   for (int p = 1; p < 3; ++p)
     for (int r = 0; r < n; r += 2) {
@@ -3686,6 +3706,7 @@ static int64_t chroma_detail(int x, int y, int n) {
       detail += row;
     }
   return detail;
+#endif
 }
 #endif
 static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
@@ -3729,6 +3750,14 @@ static int cfl_predict_sse(int p, int x, int y, int n, const uint8_t *dc,
 }
 
 #ifdef __wasm_simd128__
+// Gather a 4x4 plane block in row order.
+static inline v128_t load_cfl4(const uint8_t (&plane)[FH][FW], int x, int y) {
+  v128_t block = wasm_v128_load32_zero(&plane[y][x]);
+  block = wasm_v128_load32_lane(&plane[y + 1][x], block, 1);
+  block = wasm_v128_load32_lane(&plane[y + 2][x], block, 2);
+  return wasm_v128_load32_lane(&plane[y + 3][x], block, 3);
+}
+
 struct CflFit {
   long cross[2], error[2], variance;
   int mean;
@@ -3741,31 +3770,36 @@ static CflFit fit_both_chroma(int x, int y, int n, int u0, int v0, uint8_t *pack
   const v128_t udc = wasm_i16x8_splat(u0), vdc = wasm_i16x8_splat(v0);
   v128_t lum = wasm_i32x4_splat(0), lum2 = lum;
   v128_t usum = lum, vsum = lum, ucross = lum, vcross = lum, uerr = lum, verr = lum;
-  for (int r = 0; r < n; ++r) {
-    const uint8_t *reconstructed = &E.rec[0][y + r][x];
-    const uint8_t *src_u = &E.src[1][y + r][x], *src_v = &E.src[2][y + r][x];
-    for (int c = 0; c < n; c += 8) {
-      const v128_t pixels = Small ? wasm_v128_load32_zero(reconstructed + c)
-                                  : wasm_v128_load64_zero(reconstructed + c);
-      const v128_t y8 = wasm_u16x8_extend_low_u8x16(pixels);
-      const v128_t pu = Small ? wasm_v128_load32_zero(src_u + c) : wasm_v128_load64_zero(src_u + c);
-      const v128_t pv = Small ? wasm_v128_load32_zero(src_v + c) : wasm_v128_load64_zero(src_v + c);
-      const v128_t u8 = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(pu), udc);
-      const v128_t v8 = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(pv), vdc);
-      // A 4x4 row occupies four lanes. Subtracting its DC would otherwise
-      // leave a nonzero offset in the four unused lanes.
-      const v128_t du = Small ? wasm_v128_and(u8, wasm_i64x2_make(-1, 0)) : u8;
-      const v128_t dv = Small ? wasm_v128_and(v8, wasm_i64x2_make(-1, 0)) : v8;
-      lum = wasm_i32x4_add(lum, wasm_i32x4_extadd_pairwise_i16x8(y8));
-      lum2 = wasm_i32x4_add(lum2, wasm_i32x4_dot_i16x8(y8, y8));
-      usum = wasm_i32x4_add(usum, wasm_i32x4_extadd_pairwise_i16x8(du));
-      vsum = wasm_i32x4_add(vsum, wasm_i32x4_extadd_pairwise_i16x8(dv));
-      ucross = wasm_i32x4_add(ucross, wasm_i32x4_dot_i16x8(du, y8));
-      vcross = wasm_i32x4_add(vcross, wasm_i32x4_dot_i16x8(dv, y8));
-      uerr = wasm_i32x4_add(uerr, wasm_i32x4_dot_i16x8(du, du));
-      verr = wasm_i32x4_add(verr, wasm_i32x4_dot_i16x8(dv, dv));
-      if constexpr (Small) wasm_v128_store32_lane(packed_luma + r * n + c, pixels, 0);
-      else wasm_v128_store64_lane(packed_luma + r * n + c, pixels, 0);
+  const auto accumulate = [&](v128_t luma, v128_t source_u, v128_t source_v) {
+    const v128_t du = wasm_i16x8_sub(source_u, udc);
+    const v128_t dv = wasm_i16x8_sub(source_v, vdc);
+    lum = wasm_i32x4_add(lum, wasm_i32x4_extadd_pairwise_i16x8(luma));
+    lum2 = wasm_i32x4_add(lum2, wasm_i32x4_dot_i16x8(luma, luma));
+    usum = wasm_i32x4_add(usum, wasm_i32x4_extadd_pairwise_i16x8(du));
+    vsum = wasm_i32x4_add(vsum, wasm_i32x4_extadd_pairwise_i16x8(dv));
+    ucross = wasm_i32x4_add(ucross, wasm_i32x4_dot_i16x8(du, luma));
+    vcross = wasm_i32x4_add(vcross, wasm_i32x4_dot_i16x8(dv, luma));
+    uerr = wasm_i32x4_add(uerr, wasm_i32x4_dot_i16x8(du, du));
+    verr = wasm_i32x4_add(verr, wasm_i32x4_dot_i16x8(dv, dv));
+  };
+  if constexpr (Small) {
+    const v128_t luma = load_cfl4(E.rec[0], x, y);
+    const v128_t u = load_cfl4(E.src[1], x, y);
+    const v128_t v = load_cfl4(E.src[2], x, y);
+    accumulate(wasm_u16x8_extend_low_u8x16(luma), wasm_u16x8_extend_low_u8x16(u), wasm_u16x8_extend_low_u8x16(v));
+    accumulate(wasm_u16x8_extend_high_u8x16(luma), wasm_u16x8_extend_high_u8x16(u), wasm_u16x8_extend_high_u8x16(v));
+    wasm_v128_store(packed_luma, luma);
+  } else {
+    for (int r = 0; r < n; ++r) {
+      const uint8_t *reconstructed = &E.rec[0][y + r][x];
+      const uint8_t *src_u = &E.src[1][y + r][x], *src_v = &E.src[2][y + r][x];
+      for (int c = 0; c < n; c += 8) {
+        const v128_t luma = wasm_v128_load64_zero(reconstructed + c);
+        const v128_t u = wasm_v128_load64_zero(src_u + c);
+        const v128_t v = wasm_v128_load64_zero(src_v + c);
+        accumulate(wasm_u16x8_extend_low_u8x16(luma), wasm_u16x8_extend_low_u8x16(u), wasm_u16x8_extend_low_u8x16(v));
+        wasm_v128_store64_lane(packed_luma + r * n + c, luma, 0);
+      }
     }
   }
   const int luma_sum = sum_i32x4(lum), count = n * n;
