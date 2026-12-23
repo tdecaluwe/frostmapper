@@ -549,6 +549,7 @@ public:
   int64_t floor_work;                 // modelled work of the whole tile at its (tilted) price ceiling
   int e_premium;                      // the largest premium on work an unspent budget pays (premium_octaves)
   bool saturated;
+  int64_t planned_rate[cell_count][max_options];   // Q32 rate costs at the current savings weights
 
   void start(const Model &m, unsigned option_count, const Features &features, int64_t frame_budget) {
     count = option_count; budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
@@ -602,7 +603,7 @@ public:
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
-      const int64_t cost = lagrangian(saving_rho(o), at, dr[c][o], dw[c][o]);
+      const int64_t cost = planned_rate[c][o] + at * (dw[c][o] >> 32);
       if (cost < best_cost) { best_cost = cost; best = o; }
     }
     return best;
@@ -638,6 +639,11 @@ public:
   // Re-solve the price for the cells from `first` (4 x the next superblock) on, given the work already
   // used: bisection over the 1/16-octave grid.
   void plan(unsigned first, int64_t used) {
+    // The weights stay fixed across the price search and its modelled-work observation.
+    for (unsigned o = 1; o < count; ++o) {
+      const int64_t weight = saving_rho(o);
+      for (unsigned c = first; c < cell_count; ++c) planned_rate[c][o] = weight * (dr[c][o] >> 16);
+    }
     // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
     // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
     // buy cheaper work; the root of the sum of squares stays above both and rises with the budget throughout.
