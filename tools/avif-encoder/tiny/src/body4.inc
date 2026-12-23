@@ -637,6 +637,37 @@ static inline bool residual_peak_below(const float *res, int count, float gain, 
   return true;
 }
 
+static int reconstructed_sse(int p, int x, int y, int n, const uint8_t *pixels) {
+#ifdef __wasm_simd128__
+  if (n == 32) {
+    v128_t sum = wasm_i32x4_splat(0);
+    for (int r = 0; r < 32; ++r) {
+      const uint8_t *src = &E.src[p][y + r][x];
+      const uint8_t *row = pixels + r * 32;
+      for (int c = 0; c < 32; c += 16) {
+        const v128_t a = wasm_v128_load(src + c);
+        const v128_t b = wasm_v128_load(row + c);
+        const v128_t difference = wasm_i8x16_sub(wasm_u8x16_max(a, b), wasm_u8x16_min(a, b));
+        const v128_t lo = wasm_u16x8_extend_low_u8x16(difference);
+        const v128_t hi = wasm_u16x8_extend_high_u8x16(difference);
+        sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(lo, lo));
+        sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(hi, hi));
+      }
+    }
+    return wasm_i32x4_extract_lane(sum, 0) + wasm_i32x4_extract_lane(sum, 1) +
+           wasm_i32x4_extract_lane(sum, 2) + wasm_i32x4_extract_lane(sum, 3);
+  }
+#endif
+  int sum = 0;
+  for (int r = 0; r < n; ++r) {
+    for (int c = 0; c < n; ++c) {
+      const int difference = E.src[p][y + r][x + c] - pixels[r * n + c];
+      sum += difference * difference;
+    }
+  }
+  return sum;
+}
+
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx, uint8_t *measured = nullptr) {
   const int plane_acq = p ? E.uv_acq : E.acq;
@@ -787,7 +818,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (lg == 5 && !constrained && !eob) sse = residual_sse;   // the prediction itself
     else if (lg == 5 || constrained) {                  // measure actual clipped reconstruction for biased alpha
       uint8_t *const cur = reusable && ntypes == 1 ? reusable : trial_pixels;
-      for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
+      memcpy(cur, pred, n * n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       if (optimized_alpha && n == 4) memcpy(alpha4,cur,16);
 #ifdef TINY_THREE_PRICE
@@ -796,9 +827,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       if (optimized_alpha && has_endpoints) {
         sse = (float)alpha_distortion(x,y,n,cur,n);
       } else {
-        int s2 = 0;
-        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - cur[r * n + c]; s2 += d * d; }
-        sse = (float)(constrained && !optimized_alpha ? alpha_distortion(x,y,n,cur,n) : s2);
+        sse = (float)(constrained && !optimized_alpha ? alpha_distortion(x, y, n, cur, n)
+                                                       : reconstructed_sse(p, x, y, n, cur));
       }
     }
 #ifdef TINY_CPP_FEEDBACK
