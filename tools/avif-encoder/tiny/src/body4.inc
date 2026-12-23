@@ -1785,12 +1785,34 @@ struct ChromaTrialWork {
 #define CHOSEN_DC_LEVELS lev_dc
 #define CHOSEN_CFL_LEVELS lev_cfl
 #endif
+#ifdef TINY_THREE_PRICE
+struct ChromaCeiling {
+  float prefix, partition, incumbent;
+};
+
+static TINY_WASM_NOINLINE float eval_chroma(int x, int y, int lvl, blk_t *b,
+                                           const ChromaCeiling *ceiling = nullptr) {
+#else
 static float eval_chroma(int x, int y, int lvl, blk_t *b) {
+#endif
   const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
+#ifdef TINY_THREE_PRICE
+  const auto omit_output = [&](float gain, const int *eob) {
+    // Use the partition comparison's accumulation order. Preserve
+    // the original work estimate for a rejected merge.
+    if (ceiling && (ceiling->prefix + gain) + ceiling->partition >= ceiling->incumbent) {
+      WK(itx_px, n * n * ((eob[0] != 0) + (eob[1] != 0)));
+      return true;
+    }
+    return false;
+  };
+#else
+  const auto omit_output = [](float, const int *) { return false; };
+#endif
   if (E.mono) {   // alpha: no chroma planes (held at 128 in E.src and E.rec): nothing to search, nothing coded
     b->eob[1] = b->eob[2] = 0;
   } else {
@@ -2139,6 +2161,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     }
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
       uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
+      if (omit_output(Jc, eob_pal)) return Jc;
       for (int p = 1; p < 3; p++) {
         if (n < 64) {
           recon_to(p, pred, lg, best_pal_pixels[p - 1], lev_pal[p - 1], eob_pal[p - 1], tx_pal[p - 1]);
@@ -2151,6 +2174,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       copy_palette_map(&E.pm[1][y][x], FW, best_pm[1], n, n);
     } else if (n < 64 && c_dir < c_dc && c_dir < c_cfl) {
       uvmode = dir_m; Jc = c_dir - mb_dc;
+      if (omit_output(Jc, eob_dir)) return Jc;
       for (int p = 1; p < 3; p++) {
         recon_to(p, pred, lg, pred_dir[p - 1], lev_dir[p - 1], eob_dir[p - 1], tx_dir[p - 1]);
         put_pred(p, x, y, n, pred);
@@ -2159,6 +2183,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       }
     } else if (n < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
+      if (omit_output(Jc, eob_cfl)) return Jc;
       for (int p = 1; p < 3; p++) {
         recon_to(p, pred, lg, ppx[p - 1], CHOSEN_CFL_LEVELS[p - 1], eob_cfl[p - 1], tx_cfl[p - 1]);
         put_pred(p, x, y, n, pred);
@@ -2167,6 +2192,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
       }
     } else {
       Jc = J_dc;
+      if (omit_output(Jc, eob_dc)) return Jc;
       if (n == 64) for (int p = 1; p < 3; p++) {
         for (int r = 0; r < n; r++) for (int c = 0; c < 2; c++)
           memset(&E.rec[p][y + r][x + 32 * c], rec_dc[p - 1][r / 32 * 2 + c], 32);
@@ -2185,6 +2211,49 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
 }
 #undef CHOSEN_DC_LEVELS
 #undef CHOSEN_CFL_LEVELS
+
+#if defined(TINY_THREE_PRICE) && defined(__wasm_simd128__)
+template<int Size>
+static inline void transform_quadrants(int x, int y, const uint8_t *pred,
+                                       int &top, int &bottom, int &left, int &right) {
+  constexpr int half = Size / 2;
+  const auto accum = [&](int start) {
+    auto lo = wasm_i32x4_splat(0), hi = lo;
+    for (int r = start; r < start + half; ++r) {
+      const auto load = [](const uint8_t *row) {
+        if constexpr (Size == 8) return wasm_v128_load64_zero(row);
+        return wasm_v128_load(row);
+      };
+      const auto source = load(&E.src[0][y + r][x]), prediction = load(pred + r * Size);
+      const auto dl = wasm_i16x8_sub(wasm_u16x8_extend_low_u8x16(source), wasm_u16x8_extend_low_u8x16(prediction));
+      lo = wasm_i32x4_add(lo, wasm_i32x4_dot_i16x8(dl, dl));
+      if constexpr (Size == 16) {
+        const auto dh = wasm_i16x8_sub(wasm_u16x8_extend_high_u8x16(source), wasm_u16x8_extend_high_u8x16(prediction));
+        hi = wasm_i32x4_add(hi, wasm_i32x4_dot_i16x8(dh, dh));
+      }
+    }
+    if constexpr (Size == 16)
+      return wasm_i32x4_add(wasm_i32x4_shuffle(lo, hi, 0, 4, 1, 5), wasm_i32x4_shuffle(lo, hi, 2, 6, 3, 7));
+    return wasm_i32x4_add(wasm_i32x4_shuffle(lo, lo, 0, 2, 0, 2), wasm_i32x4_shuffle(lo, lo, 1, 3, 1, 3));
+  };
+  const auto upper = accum(0), lower = accum(half);
+  // For 16x16, each side has two lanes. For 8x8 the second pair
+  // duplicates the first and only the first pair is needed.
+  if constexpr (Size == 16) {
+    top = sum_i32x4(upper);
+    bottom = sum_i32x4(lower);
+    const auto both = wasm_i32x4_add(upper, lower);
+    left = wasm_i32x4_extract_lane(both, 0) + wasm_i32x4_extract_lane(both, 2);
+    right = wasm_i32x4_extract_lane(both, 1) + wasm_i32x4_extract_lane(both, 3);
+  } else {
+    top = wasm_i32x4_extract_lane(upper, 0) + wasm_i32x4_extract_lane(upper, 1);
+    bottom = wasm_i32x4_extract_lane(lower, 0) + wasm_i32x4_extract_lane(lower, 1);
+    const auto both = wasm_i32x4_add(upper, lower);
+    left = wasm_i32x4_extract_lane(both, 0);
+    right = wasm_i32x4_extract_lane(both, 1);
+  }
+}
+#endif
 
 static float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
@@ -2380,13 +2449,20 @@ static float eval_leaf(int x, int y, int lvl) {
     if (trial.pays(offered / 2, x, y, lvl)) {
       const uint64_t start = tp_work;
       const float before = bestY;
-      const int h2 = n >> 1; int e[2][2] = {{0, 0}, {0, 0}};
+      int top, bottom, left, right;
       WK(sad_px, n * n);
+#ifdef __wasm_simd128__
+      if (n == 8) transform_quadrants<8>(x, y, bpred, top, bottom, left, right);
+      else transform_quadrants<16>(x, y, bpred, top, bottom, left, right);
+#else
+      const int h2 = n >> 1; int e[2][2] = {{0, 0}, {0, 0}};
       for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) {
         const int d = E.src[0][y + r][x + c] - bpred[r * n + c];
         e[r >= h2][c >= h2] += d * d;
       }
-      const int top = e[0][0] + e[0][1], bottom = e[1][0] + e[1][1], left = e[0][0] + e[1][0], right = e[0][1] + e[1][1];
+      top = e[0][0] + e[0][1]; bottom = e[1][0] + e[1][1];
+      left = e[0][0] + e[1][0]; right = e[0][1] + e[1][1];
+#endif
       const bool v = bottom > top, hz = right > left;
       const int type = v && hz ? TX_ADST_ADST : v ? TX_ADST_DCT : hz ? TX_DCT_ADST : TX_DCT;
       if (type != ytx) {
