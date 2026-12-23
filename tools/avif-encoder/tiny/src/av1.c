@@ -4999,6 +4999,11 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
 // Encodes the leaf block at (x,y) with size n = 4 << lvl. Returns J.
 static uint8_t best_pm[2][64 * 64];   // the winning luma and chroma palette maps of the block being searched
 
+#ifdef TINY_THREE_PRICE
+constexpr bool chroma_palette_needs_luma() { return false; }   // the price decides
+#else
+static bool chroma_palette_needs_luma() { return E.settings->uvp; }
+#endif
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
 struct chroma_trial_t {
@@ -5302,7 +5307,7 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
     const bool uv_paid = uv_before >= 1e29f || uv_offer.pays(x, y, n);
     if (uv_paid)
 #endif
-    if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
+    if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!chroma_palette_needs_luma() || b->pn[0]) && pal_prep(1, x, y, n)) {
 #ifdef TINY_THREE_PRICE
       best_pn1 = best_palette(1, x, y, n, c_dc < c_cfl ? c_dc : c_cfl, best_upc);
       if (best_pn1) {
@@ -9157,7 +9162,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
         tuning::set_partition(s, c.partition);
         s.sp8 = 40;   // every level takes the strict good-enough stop at 8x8
         tuning::set_chroma_palette(s, c.chroma);
-        s.uvp = c.kind == 1;   // only the cheapest search ties a chroma palette to a luma palette
         tuning::set_luma_transform(s, c.luma);
         tuning::set_lossless(s, tuning::lossless_work.samples.segments);
       }

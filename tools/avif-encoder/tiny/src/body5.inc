@@ -1978,7 +1978,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
         tuning::set_partition(s, c.partition);
         s.sp8 = 40;   // every level takes the strict good-enough stop at 8x8
         tuning::set_chroma_palette(s, c.chroma);
-        s.uvp = c.kind == 1;   // only the cheapest search ties a chroma palette to a luma palette
         tuning::set_luma_transform(s, c.luma);
         tuning::set_lossless(s, tuning::lossless_work.samples.segments);
       }
