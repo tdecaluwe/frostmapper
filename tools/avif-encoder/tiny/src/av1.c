@@ -1444,6 +1444,25 @@ static void write_golomb(sink_t *k, int level) {
   for (int i = len - 1; i >= 0; i--) BIT(k, (x >> i) & 1);
 }
 
+static inline void write_coefficient_symbol4(sink_t *k, cdf_t *cdf, int value) {
+#if defined(__wasm_simd128__) && !defined(TINY_TRACE)
+  rc_sym(k->rc, value, cdf, 4);
+  const int count = cdf[4];
+  const int shift = 5 + (count >> 4);
+  const v128_t icdf = wasm_v128_load64_zero(cdf);
+  const v128_t before_symbol = wasm_i16x8_gt(wasm_i16x8_splat(value), wasm_i16x8_make(0, 1, 2, 3, 4, 5, 6, 7));
+  // The inverse CDF moves toward 32768 before the symbol and toward zero after it.
+  const v128_t width = wasm_i16x8_splat(-32768);
+  const v128_t distance = wasm_v128_bitselect(wasm_i16x8_sub(width, icdf), icdf, before_symbol);
+  const v128_t delta = wasm_u16x8_shr(distance, shift);
+  const v128_t next = wasm_v128_bitselect(wasm_i16x8_add(icdf, delta), wasm_i16x8_sub(icdf, delta), before_symbol);
+  wasm_v128_store64_lane(cdf, next, 0);
+  cdf[4] = count + (count < 32);
+#else
+  S(k, cdf, value, 4);
+#endif
+}
+
 // Codes one transform block's coefficients (tx class 2D). `lev` holds signed levels in libaom layout.
 // Returns the entropy-context byte (cul_level | dc_sign << 3) for the neighbours.
 static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_t *lev, int eob, int txtype, int ymode,
@@ -1492,7 +1511,7 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
       const int mag = (q[1] + q[stride] + q[stride + 1] + q[2] + q[2 * stride]) >> 12;
       const int rounded = (mag + 1) >> 1;
       const int ctx = c ? (rounded > 4 ? 4 : rounded) + coeff_base_offset(info) : 0;
-      S(k, cc->base[txs][pt][ctx], base_level, 4);
+      write_coefficient_symbol4(k, cc->base[txs][pt][ctx], base_level);
     }
     if (level) {
       *q = (uint16_t)((level > 63 ? 63 : level) | (base_level << 12));
@@ -1503,7 +1522,7 @@ static TINY_WASM_SIZE int code_txb_wr(sink_t *k, int plane, int lg, const int16_
         int base_range = level - 3;
         for (int idx = 0; idx < 12; idx += 3) {
           int kk = base_range - idx; if (kk > 3) kk = 3;
-          S(k, cdf, kk, 4);
+          write_coefficient_symbol4(k, cdf, kk);
           if (kk < 3) break;
         }
       }

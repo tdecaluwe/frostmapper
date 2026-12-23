@@ -3919,3 +3919,34 @@ The largest positive median in a 61-round map retest was 0.99% on
 `noveltiles_nor2z8` at s32 and q40. The 101-round repeat on another
 core measured −0.24%. The two identical baseline instances differed
 by 2.00% in that repeat.
+
+### Coefficient probability updates
+
+The WebAssembly coefficient writer updates the four-symbol inverse
+CDFs for base and base-range levels with SIMD. The coder's range,
+symbol order, and probability updates agree with the scalar writer
+over 327,680 synthetic symbols. The native and WASM CfL checks passed.
+
+Against `a2dd661`, all 4,600 BAS and Kartverket files across ten
+speeds and four qualities matched along with 720 Kodak files,
+232 files across 18 further map layers, and 564 files in each of
+the wide and ordinary builds. Twelve wide lossless Mapterhorn
+files also matched and decoded to the original RGBA.
+
+Mean metered instructions changed by −0.31% on BAS, −0.87% on
+Kartverket, −0.88% on Kodak, and −1.09% on the 18 further map
+layers. Kartverket changed by −1.62% at s1, −1.07% at s20, −0.73%
+at s50, and −0.37% at s99. Every measured file in these narrow
+sweeps used the same or fewer instructions. The narrow WASM grew
+by 154 gzip bytes.
+
+Across 31 warmed timing rounds on 13 fixtures with two instances of
+each build, paired caller CPU ranged from −1.36% to +0.96%.
+The two identical controls differed by 0.99% on the +0.96% fixture.
+
+Exact adaptive coefficient repricing and a cheaper fitted estimate
+were also tested. The latter changed the Kodak lead over libaom
+by −0.019 to +0.015 dB at matched size and CPU across the six-crop
+pilot. At fixed quality it produced 34 BAS and Kartverket cases
+with both a size increase and a visible PSNR loss. Repricing remains
+experimental.
