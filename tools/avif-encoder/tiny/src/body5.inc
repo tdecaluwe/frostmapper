@@ -569,11 +569,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
 #endif
   for (int i = 0; i < 4; i++) {
-#ifndef TINY_DEV
+#ifdef TINY_DEV
+    if (!E.settings->slog)   // the split log wants the full cost
+#endif
     // The undecided children can only add rate and distortion. The existing
     // rollback below restores the parent if the split has already lost.
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
-#endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
   }
 #ifdef TINY_CPP_FEEDBACK
@@ -1422,7 +1423,7 @@ static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
   const bool recording = record_identity_baseline;
   record_identity_baseline = false;
   const int left = sb_left, top = sb_top;
-#ifndef TINY_STATS
+#if !defined(TINY_STATS) || defined(TINY_THREE_PRICE)
   const auto samples = sample_work, coding = coding_work;   // the search's work limits do not see the trials
 #ifdef TINY_THREE_PRICE
   const auto units = tp_work;
@@ -1455,7 +1456,7 @@ static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
   record_identity_baseline = recording;
   replay_count = 0;
   sb_left = left; sb_top = top;
-#ifndef TINY_STATS
+#if !defined(TINY_STATS) || defined(TINY_THREE_PRICE)
   sample_work = samples; coding_work = coding;
 #ifdef TINY_THREE_PRICE
   tp_work = units;
@@ -1479,7 +1480,10 @@ static void thin_lossless_trials(rc_t &rc) {
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix) {
-#ifdef TINY_STATS
+#ifdef TINY_THREE_PRICE
+  (void)mix;
+  return double(tp_work) / 4096;   // exact: the counter sum is an integer in Q12
+#elif defined(TINY_STATS)
   const auto samples = tiny_wk[WK_pred_px] + tiny_wk[WK_edge_px] + tiny_wk[WK_tx_px] +
     tiny_wk[WK_fdct_lee] + tiny_wk[WK_fmm_ops] + tiny_wk[WK_itx_px] + tiny_wk[WK_cfl_px] +
     tiny_wk[WK_sad_px] + tiny_wk[WK_pal_prep_px] + tiny_wk[WK_pal_build_ops] + tiny_wk[WK_pal_fill_px] +
@@ -1488,9 +1492,6 @@ static double measured_work(tuning::WorkMix mix) {
   const auto coding = tiny_wk[WK_rdoq_coef] + tiny_wk[WK_pal_map_px] + tiny_wk[WK_txb_coef] +
     tiny_wk[WK_rc_sym] + tiny_wk[WK_br];
   return tuning::operation_work(samples, coding, mix);
-#elif defined(TINY_THREE_PRICE)
-  (void)mix;
-  return double(tp_work) / 4096;   // exact: the counter sum is an integer in Q12
 #else
   return tuning::operation_work(sample_work + uint64_t(E.transform_setup_cost) * transform_calls +
                                 uint64_t(E.tiny_transform_setup_cost) * tiny_transform_calls,
@@ -1547,14 +1548,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     memcpy(tiny_wk, wk0, sizeof wk0);
 #endif
   }
-#if defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
 #ifdef TINY_THREE_PRICE
   tp_work = 0;
-#else
+#elif defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
   sample_work = coding_work = 0;
   prefix_rdoq_work = 0;
   transform_calls = tiny_transform_calls = 0;
-#endif
 #endif
 #ifdef TINY_CPP_FEEDBACK
   const double initial_work = frame_work ? measured_work(tuning::tile_work_mix) : 0;

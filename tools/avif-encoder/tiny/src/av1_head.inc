@@ -45,8 +45,13 @@
 enum { WK_FIELDS WK_N };
 #undef X
 static uint64_t tiny_wk[WK_N];
-#define WK(f, v) (tiny_wk[WK_##f] += (uint64_t)(v))
-#elif defined(TINY_CPP_FEEDBACK)
+#define COUNT_WORK(f, v) (tiny_wk[WK_##f] += (uint64_t)(v))
+#else
+#define COUNT_WORK(f, v) ((void)0)
+#endif
+#if defined(TINY_STATS) && !defined(TINY_THREE_PRICE)
+#define WK(f, v) COUNT_WORK(f, v)
+#elif defined(TINY_CPP_FEEDBACK)   // three-price: the search needs its own counters in a stats build too
 enum class WorkCounter { Off, Samples, Coding, LeafSetup, Transform, TinyTransform };
 static constexpr WorkCounter wk_leaf = WorkCounter::LeafSetup;
 static constexpr WorkCounter wk_cp = WorkCounter::Transform;
@@ -96,7 +101,7 @@ static uint64_t tiny_wk_prof[WKP_N];
                          wk_##f == WorkCounter::LeafSetup ? sample_work += 768 * (uint64_t)(v) : \
                          wk_##f == WorkCounter::Transform ? transform_calls += (uint32_t)(v) : \
                          wk_##f == WorkCounter::TinyTransform ? tiny_transform_calls += (uint32_t)(v) : 0), \
-                  TP_WK(f, v), WKP(f, v))
+                  TP_WK(f, v), WKP(f, v), COUNT_WORK(f, v))
 #else
 #define WK(f, v) ((void)0)
 #endif

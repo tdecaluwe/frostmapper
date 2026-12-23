@@ -5,6 +5,8 @@ namespace filter_trial {
 typedef int16_t row __attribute__((vector_size(16)));
 typedef uint8_t half __attribute__((vector_size(8)));
 static inline row load(const uint8_t *p) { half h; __builtin_memcpy(&h, p, 8); return __builtin_convertvector(h, row); }
+static inline row smaller(row a, row b) { return a < b ? a : b; }
+static inline row larger(row a, row b) { return a > b ? a : b; }
 
 // The direction of an 8x8 cell; `strength` is weakened where it is not pronounced.
 static TINY_WASM_SIZE int direction(const uint8_t *s, int &strength) {
@@ -46,12 +48,13 @@ static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source,
       for (int k = 0; k < 4; ++k) {
         const int o = offsets[(dir + (turn ? 4 * turn - 2 : 0)) & 7][k & 1];
         const row d = load(at + (k & 2 ? -o : o)) - x, s = d >> 15, m = (d ^ s) - s;
-        low = __builtin_elementwise_min(low, d); high = __builtin_elementwise_max(high, d);
-        const row v = __builtin_elementwise_min(m, __builtin_elementwise_max(row{} + int16_t(limit) - (m >> shift), row{}));
-        sum += ((v ^ s) - s) * int16_t(turn ? 2 - (k & 1) : primary & 1 ? 3 : 4 - 2 * (k & 1));
+        low = smaller(low, d); high = larger(high, d);
+        const row v = smaller(m, larger(row{} + int16_t(limit) - (m >> int16_t(shift)), row{}));
+        const int16_t tap = turn ? 2 - (k & 1) : primary & 1 ? 3 : 4 - 2 * (k & 1);
+        sum += ((v ^ s) - s) * tap;
       }
     }
-    const row change = __builtin_elementwise_min(__builtin_elementwise_max((sum + int16_t(8) + (sum >> 15)) >> 4, low), high);
+    const row change = smaller(larger((sum + int16_t(8) + (sum >> 15)) >> 4, low), high);
     const row delta = change * (change - int16_t(2) * target);   // (change - target)^2 - target^2
     for (int e = 0; e < 8; ++e) total += delta[e];
   }

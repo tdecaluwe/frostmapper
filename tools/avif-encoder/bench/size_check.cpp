@@ -100,6 +100,19 @@ static bool same_recon(const Frame &f, const uint8_t *recon, int superblocks = 1
   }
   return true;
 }
+// The largest mean difference of a superblock between a filtered picture and the encoder's unfiltered one: a stream read out
+// of step gives another picture, the loop filters only a slightly different one.
+static double worst_change;
+static double filter_change(const Frame &f, const uint8_t *recon, int superblocks) {
+  const size_t n = (size_t)f.w * f.h; double worst = 0;
+  for (int p = 0; p < (f.mono ? 1 : 3); ++p) for (int by = 0, k = 0; by < f.h; by += 64) for (int bx = 0; bx < f.w; bx += 64) {
+    if (k++ >= superblocks) break;
+    double sum = 0; int count = 0;
+    for (int y = by; y < f.h && y < by + 64; ++y) for (int x = bx; x < f.w && x < bx + 64; ++x, ++count) sum += abs(f.plane[p][(size_t)y * f.w + x] - recon[p * n + (size_t)y * f.w + x]);
+    if (sum / count > worst) worst = sum / count;
+  }
+  return worst;
+}
 static long run(const Image &im, int q, int aq, double speed, const char *save) {
   uint8_t *out = nullptr;
   long n = tavif_encode_tuned(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
@@ -128,6 +141,11 @@ static long run(const Image &im, int q, int aq, double speed, const char *save) 
       } else if (!filters) check(same_recon(a.alpha, tiny_recon(1)), "alpha reconstruction");
     }
     if (q == 100) check(lossless_colour(im, a), "colour not exact");
+    else if (filters && a.colour.depth == 8) {
+      const double change = filter_change(a.colour, tiny_recon(0), tiny_recon_superblocks);
+      if (change > worst_change) { worst_change = change; printf("  largest filter change %.2f: %s\n", change, label.c_str()); }
+      check(change < 12, "filtered picture far from the reconstruction");
+    }
     else if (!filters && a.colour.depth == 8) check(same_recon(a.colour, tiny_recon(0), tiny_recon_superblocks), "colour reconstruction");
   };
   inspect(normal, true);
@@ -143,7 +161,7 @@ static long run(const Image &im, int q, int aq, double speed, const char *save) 
 // ---- content
 static uint32_t state;
 static uint32_t rnd() { state = state * 1664525u + 1013904223u; return state >> 8; }
-static const char *const contents[] = {"noise", "photo", "palette", "grey", "alpha", "hidden", "flat"};
+static const char *const contents[] = {"noise", "photo", "palette", "grey", "alpha", "hidden", "flat", "mask"};
 static Image make(int w, int h, int kind, const Image *photo) {
   Image im = {w, h, Bytes((size_t)w * h * 4)};
   state = w * 31 + h * 17 + kind;
@@ -160,6 +178,7 @@ static Image make(int w, int h, int kind, const Image *photo) {
       case 3: p[0] = p[1] = p[2] = s ? s[1] : smooth; break;
       case 4: for (int c = 0; c < 3; ++c) p[c] = s ? s[c] : smooth; p[3] = (x * 5 + y * 3) % 256; break;
       case 5: for (int c = 0; c < 3; ++c) p[c] = s ? s[c] : rnd(); p[3] = y > h / 2 || (x / 9 + y / 9) % 3 == 0 ? 0 : 255; break;
+      case 7: for (int c = 0; c < 3; ++c) p[c] = s ? s[c] : smooth; p[3] = (const uint8_t[]){255, 255, 128, 0, 255}[(x / 40 + y / 24) % 5]; break;
       default: p[0] = 200; p[1] = 220; p[2] = 240;
     }
   }
@@ -191,7 +210,7 @@ int main(int argc, char **argv) {
     label = "size " + std::to_string(w) + "x" + std::to_string(h);
     check(tavif_encode_tuned(dot, w, h, 60, 100, &o, 0.5) == TAVIF_BAD_SIZE, "not rejected");
   }
-  for (const auto [w, h] : sizes) for (int k = 0; k < 7; ++k) {
+  for (const auto [w, h] : sizes) for (int k = 0; k < 8; ++k) {
     if (!only.empty() && ("," + only + ",").find(std::string(",") + contents[k] + ",") == std::string::npos) continue;
     const Image im = make(w, h, k, photo.w ? &photo : nullptr);
     for (const double q : qualities) for (const double s : speeds) for (const int aq : {100, 60}) {
