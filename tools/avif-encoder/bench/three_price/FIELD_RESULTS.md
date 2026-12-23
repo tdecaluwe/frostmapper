@@ -3886,3 +3886,36 @@ palette search audit found that none of the 5,678 Kodak early exits
 hid a better palette under the existing cost. The +0.5 dB libaom
 target and the size and CPU regressions against the shipped app build
 remain open.
+
+### SIMD directional prediction for small blocks
+
+WebAssembly now reuses the edge sample indices and Q5 interpolation
+weights for 4×4 directional predictors and 8×8 directional predictors
+without edge upsampling. It applies the same rounded interpolation to
+the current decoded edges. All 128,512 synthetic predictions matched
+the original implementation. Native preprocessed source matched exactly.
+
+Against `3fd5c42`, the change reproduced all 4,600 BAS and Kartverket
+files across ten speeds and four qualities, 720 Kodak files across the
+same ten speeds and three qualities, and 232 files across 18 further
+map layers. The ordinary and wide Three-price builds each matched
+564 files. The 12 wide lossless Mapterhorn files matched and decoded
+to the source pixels. The native and WASM CfL checks passed.
+
+Mean WASM instructions fell 1.85% on BAS and 1.79% on Kartverket. The
+largest individual increase in the 4,600-file sweep was 0.0002%.
+Across 230 fresh-instance s1 and s20 map encodes, the largest increase
+was 0.0085%. Kodak instruction counts fell at all ten tested speeds,
+from a mean 0.23% at s1 to 6.38% at s99. The narrow build grew by 297
+gzip bytes.
+
+On the six-crop Kodak pilot, s99 used 4.49% and 4.71% less thread CPU
+at 0.35 and 1 bpp. Its matched-size and matched-CPU lead over native
+libaom improved 0.008 and 0.015 dB at those rates. The s1 estimates
+moved by −0.001 and −0.011 dB in that run. The equal-size files matched
+at every tested point. The +0.5 dB target remains open.
+
+The largest positive median in a 61-round map retest was 0.99% on
+`noveltiles_nor2z8` at s32 and q40. The 101-round repeat on another
+core measured −0.24%. The two identical baseline instances differed
+by 2.00% in that repeat.

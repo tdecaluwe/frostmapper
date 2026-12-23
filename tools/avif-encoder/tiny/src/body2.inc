@@ -274,6 +274,94 @@ static inline __attribute__((always_inline)) void dr_zones(const int *a, const i
   }
 }
 
+#ifdef __wasm_simd128__
+template<int Width> struct Projection {
+  uint8_t first[Width * Width], second[Width * Width], weight[Width * Width];
+  bool ready;
+};
+
+template<int Width>
+static const Projection<Width> &projection_geometry(int mode, int delta, int angle, int dx, int dy, int ua, int ul) {
+  // Geometry depends on the coded direction and edge upsampling, not the pixels.
+  static Projection<Width> tables[8][7][Width == 4 ? 2 : 1][Width == 4 ? 2 : 1];
+  auto &table = tables[mode - V_PRED][delta + 3][ua][ul];
+  if (table.ready) return table;
+  for (int r = 0; r < Width; ++r) for (int c = 0; c < Width; ++c) {
+    const bool mixed = angle > 90 && angle < 180;
+    const int across = c * 64 - (r + 1) * dx;
+    const bool left = angle > 180 || (mixed && across < -64);
+    const int up = left ? ul : ua;
+    const int pos = mixed ? (left ? r * 64 - (c + 1) * dy : across) :
+                    left ? (c + 1) * dy + r * 64 : (r + 1) * dx + c * 64;
+    const int base = pos >> (6 - up);
+    const int last = (2 * Width - 1) << up;
+    const int origin = mixed ? (left ? 16 : 0) + 1 + up : 0;
+    const int i = r * Width + c;
+    table.first[i] = origin + (!mixed && base >= last ? last : base);
+    table.second[i] = origin + (!mixed && base >= last ? last : base + 1);
+    table.weight[i] = ((pos * (1 << up)) & 63) >> 1;
+  }
+  table.ready = true;
+  return table;
+}
+
+template<int Width>
+static inline v128_t packed_projection_edge(const int *edge, bool mixed, bool up) {
+  if constexpr (Width == 8) {
+    const int *start = edge - mixed;
+    const auto first = wasm_i16x8_narrow_i32x4(wasm_v128_load(start), wasm_v128_load(start + 4));
+    const auto second = mixed ? wasm_i16x8_splat(edge[7]) :
+        wasm_i16x8_narrow_i32x4(wasm_v128_load(start + 8), wasm_v128_load(start + 12));
+    return wasm_u8x16_narrow_i16x8(first, second);
+  }
+
+  if (mixed) {
+    if (!up) {
+      const auto values = wasm_i16x8_narrow_i32x4(wasm_v128_load(edge - 1), wasm_i32x4_splat(edge[3]));
+      return wasm_u8x16_narrow_i16x8(values, values);
+    }
+    const auto first = wasm_i16x8_narrow_i32x4(wasm_v128_load(edge - 2), wasm_v128_load(edge + 2));
+    return wasm_u8x16_narrow_i16x8(first, wasm_i16x8_splat(edge[6]));
+  }
+  const auto first = wasm_i16x8_narrow_i32x4(wasm_v128_load(edge), wasm_v128_load(edge + 4));
+  if (!up) return wasm_u8x16_narrow_i16x8(first, first);
+  const auto tail = wasm_v128_load32_lane(edge + 14, wasm_v128_load64_zero(edge + 12), 2);
+  const auto second = wasm_i16x8_narrow_i32x4(wasm_v128_load(edge + 8), tail);
+  return wasm_u8x16_narrow_i16x8(first, second);
+}
+
+template<int Width>
+static TINY_WASM_NOINLINE void directional_projection(const int *a, const int *l, int mode, int delta,
+                                            int angle, int dx, int dy, int ua, int ul, uint8_t *dst) {
+  const bool mixed = angle > 90 && angle < 180;
+  const auto &table = projection_geometry<Width>(mode, delta, angle, dx, dy, ua, ul);
+  const v128_t edge = angle < 180 ? packed_projection_edge<Width>(a, mixed, ua) :
+      packed_projection_edge<Width>(l, false, ul);
+  const v128_t left = mixed ? packed_projection_edge<Width>(l, true, ul) : wasm_i8x16_splat(0);
+  const auto blend = [](v128_t a, v128_t b, v128_t weights) {
+    return wasm_i16x8_add(a, wasm_i16x8_q15mulr_sat(
+        wasm_i16x8_sub(b, a), wasm_i16x8_shl(weights, 10)));
+  };
+  // Mixed directions address above samples in bytes 0–15 and left
+  // samples in bytes 16–31. A swizzle zeroes indices outside its edge.
+  for (int i = 0; i < Width * Width; i += 16) {
+    const v128_t first_lookup = wasm_v128_load(table.first + i), second_lookup = wasm_v128_load(table.second + i);
+    v128_t first = wasm_i8x16_swizzle(edge, first_lookup), second = wasm_i8x16_swizzle(edge, second_lookup);
+    if (mixed) {
+      const v128_t offset = wasm_i8x16_splat(16);
+      first = wasm_v128_or(first, wasm_i8x16_swizzle(left, wasm_i8x16_sub(first_lookup, offset)));
+      second = wasm_v128_or(second, wasm_i8x16_swizzle(left, wasm_i8x16_sub(second_lookup, offset)));
+    }
+    const v128_t weights = wasm_v128_load(table.weight + i);
+    const auto low = blend(wasm_u16x8_extend_low_u8x16(first), wasm_u16x8_extend_low_u8x16(second),
+                           wasm_u16x8_extend_low_u8x16(weights));
+    const auto high = blend(wasm_u16x8_extend_high_u8x16(first), wasm_u16x8_extend_high_u8x16(second),
+                            wasm_u16x8_extend_high_u8x16(weights));
+    wasm_v128_store(dst + i, wasm_u8x16_narrow_i16x8(low, high));
+  }
+}
+#endif
+
 // Predicts an n x n block into dst (stride n).
 static void predict_e(const edges_t *ed, int n, int mode, int ad, uint8_t *dst);
 static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) {
@@ -371,6 +459,20 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
       if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge<SplitPreview>(ed, 0, z2, angle - 90, n, 2 * midpoint - 1, local); }
       if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge<SplitPreview>(ed, 1, z2, angle - 180, n, 2 * midpoint - 1, local); }
     }
+#ifdef __wasm_simd128__
+    if constexpr (sizeof(*dst) == 1) {
+      if (n == 4) {
+        directional_projection<4>(a, l, mode, ad, angle, dx, dy, ua, ul, dst);
+        return;
+      }
+    }
+    if constexpr (!SplitPreview && sizeof(*dst) == 1) {
+      if (n == 8 && !(ua | ul)) {
+        directional_projection<8>(a, l, mode, ad, angle, dx, dy, 0, 0, dst);
+        return;
+      }
+    }
+#endif
     if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
     else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);
   }
