@@ -307,7 +307,7 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
 
 #ifdef TINY_THREE_PRICE
 // Lossless colour: how many modes of a 4x4 block are priced exactly, best estimate first; set per frame from the speed.
-static int lossless_mode_trials = 6;
+static int lossless_mode_trials = 6, lossless_mode_gap;   // and how far behind the best an estimate may be, 1/256 bit
 
 // Chroma mode of a 4x4 block: the 13 intra modes and chroma from luma at the least-squares slopes are ranked by the
 // estimated bits of their levels, then the best few priced exactly. Writes levels, eob, uvmode and the reconstruction;
@@ -363,10 +363,12 @@ static int ll_uv4(int x, int y, int midpoint, blk_t *b,
       }
     }
   }
+  if (count > 13 && list[13].estimate < least) least = list[13].estimate;
   int best = 1 << 30;
   for (int i = 0; i < count && i < lossless_mode_trials; ++i) {
     Candidate *c = nullptr;   // the least estimate not priced yet
     for (int j = 0; j < count; ++j) if (list[j].estimate != 1 << 30 && (!c || list[j].estimate < c->estimate)) c = &list[j];
+    if (c->estimate > least + lossless_mode_gap) break;
     c->estimate = 1 << 30;
     sink_t k = {0, c->header};
     for (int p = 0; p < 2 && k.cost < best; ++p)
@@ -580,17 +582,25 @@ static float choose_lossless_luma_mode(int x, int y, blk_t *b, const int16_t lev
   float bestJ = 1e30f;
   int nm = nc;
 #ifdef TINY_THREE_PRICE
-  const int mode_trials = lossless_mode_trials;
+  const int mode_trials = lossless_mode_trials < nc ? lossless_mode_trials : nc;   // in order, for the gap
 #else
   const int mode_trials = BLOCK_COUNT(llt, x, y, 0);
 #endif
+#ifdef TINY_THREE_PRICE
+  {
+#else
   if (mode_trials > 0 && mode_trials < nc) {
+#endif
     for (int i = 0; i < mode_trials; i++) for (int j = i + 1; j < nc; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
     nm = mode_trials;
   }
   for (int i = 0; i < nm; i++) {
     int m = ord[i];
+#ifdef TINY_THREE_PRICE
+    if (est[m] > est[ord[0]] + lossless_mode_gap) break;
+#else
     if (est[m] == (1 << 30)) continue;
+#endif
     const int16_t *lev = levs[m];
     int eob = wht_eob(lev);
     sink_t k = {0, 0};
@@ -738,12 +748,18 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
     uint64_t further_start = tp_work;
 #endif
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
+#ifdef TINY_THREE_PRICE
+    // Beyond 8 colours the largest palettes usually win: from 8 down. Fewer colours start with the exact palette.
+    const int step = nu > 8 ? -1 : 1;
+    for (int k = nu > 8 ? kmax : 0; k <= kmax && k != 1; k = k ? k + step : 2) {
+#else
     for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
+#endif
       pal_sample_t cols[24] = {0};
 #ifdef TINY_THREE_PRICE
       // Once a size has not improved on the one before, every further one is an offer of its own.
       const bool further = worse;
-      if (further && !tp_further_sizes[lvl - 1].pays(1, x, y, lvl, true)) break;
+      if (further && !tp_further_sizes[lvl - 1].pays(1, x, y, lvl)) break;
       further_start = tp_work;
       const float before = bestJ;
 #endif
@@ -769,7 +785,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
       }
       float J = mb + bits >= lim ? 1e30f : E.lambda * (bits + mb) * (1.0f / 256);
 #ifdef TINY_THREE_PRICE
-      if (further) tp_further_sizes[lvl - 1].learn(1, (before - J) / (8 * E.lambda), further_start);
+      if (further) tp_further_sizes[lvl - 1].learn(4, (before - J) / (2 * E.lambda), further_start);
       if (J >= bestJ) { worse += k >= 2; continue; }
 #else
       if (J >= bestJ) { if (k >= 2 && patience && ++worse >= patience) break; continue; }

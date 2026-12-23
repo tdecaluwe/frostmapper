@@ -603,7 +603,7 @@ static PricedTrial tp_type_trial[2];    // the winning mode's other transform ty
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
 // Lossless alpha: approximate palettes of 16x16 blocks, and the palette sizes after the first that brought nothing. What
 // they save is not in proportion to the block's cost, so an offer counts as one byte and the yield is bytes per trial.
-static PricedTrial tp_approximate_palette[2][4], tp_further_sizes[4], tp_exact_split[8];
+static PricedTrial tp_approximate_palette[2], tp_further_sizes[4], tp_exact_split[8];
 // The trials inside a leaf beyond its first luma mode and first chroma predictor. How much of a block's cost one
 // saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
 // so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,
@@ -2487,6 +2487,9 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
   return ok ? nu : 0;
 }
 
+#ifdef TINY_THREE_PRICE
+static bool exact_palettes_only;   // of the lossless luma block at hand
+#endif
 static int pal_prep(int uv, int x, int y, int n) {
 #ifdef TINY_THREE_PRICE
   if (PH(ph_pal) && !E.lossless) {
@@ -2499,7 +2502,11 @@ static int pal_prep(int uv, int x, int y, int n) {
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
+#ifdef TINY_THREE_PRICE
+  const int limit = !uv && E.lossless && (exact_palettes_only || !E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+#else
   const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+#endif
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n && ptag_limit == limit) {
     pnu_cur = pnu;
     return pnu;
@@ -6195,7 +6202,7 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
 
 #ifdef TINY_THREE_PRICE
 // Lossless colour: how many modes of a 4x4 block are priced exactly, best estimate first; set per frame from the speed.
-static int lossless_mode_trials = 6;
+static int lossless_mode_trials = 6, lossless_mode_gap;   // and how far behind the best an estimate may be, 1/256 bit
 
 // Chroma mode of a 4x4 block: the 13 intra modes and chroma from luma at the least-squares slopes are ranked by the
 // estimated bits of their levels, then the best few priced exactly. Writes levels, eob, uvmode and the reconstruction;
@@ -6251,10 +6258,12 @@ static int ll_uv4(int x, int y, int midpoint, blk_t *b,
       }
     }
   }
+  if (count > 13 && list[13].estimate < least) least = list[13].estimate;
   int best = 1 << 30;
   for (int i = 0; i < count && i < lossless_mode_trials; ++i) {
     Candidate *c = nullptr;   // the least estimate not priced yet
     for (int j = 0; j < count; ++j) if (list[j].estimate != 1 << 30 && (!c || list[j].estimate < c->estimate)) c = &list[j];
+    if (c->estimate > least + lossless_mode_gap) break;
     c->estimate = 1 << 30;
     sink_t k = {0, c->header};
     for (int p = 0; p < 2 && k.cost < best; ++p)
@@ -6468,17 +6477,25 @@ static float choose_lossless_luma_mode(int x, int y, blk_t *b, const int16_t lev
   float bestJ = 1e30f;
   int nm = nc;
 #ifdef TINY_THREE_PRICE
-  const int mode_trials = lossless_mode_trials;
+  const int mode_trials = lossless_mode_trials < nc ? lossless_mode_trials : nc;   // in order, for the gap
 #else
   const int mode_trials = BLOCK_COUNT(llt, x, y, 0);
 #endif
+#ifdef TINY_THREE_PRICE
+  {
+#else
   if (mode_trials > 0 && mode_trials < nc) {
+#endif
     for (int i = 0; i < mode_trials; i++) for (int j = i + 1; j < nc; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
     nm = mode_trials;
   }
   for (int i = 0; i < nm; i++) {
     int m = ord[i];
+#ifdef TINY_THREE_PRICE
+    if (est[m] > est[ord[0]] + lossless_mode_gap) break;
+#else
     if (est[m] == (1 << 30)) continue;
+#endif
     const int16_t *lev = levs[m];
     int eob = wht_eob(lev);
     sink_t k = {0, 0};
@@ -6626,12 +6643,18 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
     uint64_t further_start = tp_work;
 #endif
     int kmax = km ? (nu - 1 < 8 ? nu - 1 : 8) : 0, worse = 0;
+#ifdef TINY_THREE_PRICE
+    // Beyond 8 colours the largest palettes usually win: from 8 down. Fewer colours start with the exact palette.
+    const int step = nu > 8 ? -1 : 1;
+    for (int k = nu > 8 ? kmax : 0; k <= kmax && k != 1; k = k ? k + step : 2) {
+#else
     for (int k = nu <= 8 ? 0 : 2; k <= kmax; k = k ? k + 1 : 2) {
+#endif
       pal_sample_t cols[24] = {0};
 #ifdef TINY_THREE_PRICE
       // Once a size has not improved on the one before, every further one is an offer of its own.
       const bool further = worse;
-      if (further && !tp_further_sizes[lvl - 1].pays(1, x, y, lvl, true)) break;
+      if (further && !tp_further_sizes[lvl - 1].pays(1, x, y, lvl)) break;
       further_start = tp_work;
       const float before = bestJ;
 #endif
@@ -6657,7 +6680,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
       }
       float J = mb + bits >= lim ? 1e30f : E.lambda * (bits + mb) * (1.0f / 256);
 #ifdef TINY_THREE_PRICE
-      if (further) tp_further_sizes[lvl - 1].learn(1, (before - J) / (8 * E.lambda), further_start);
+      if (further) tp_further_sizes[lvl - 1].learn(4, (before - J) / (2 * E.lambda), further_start);
       if (J >= bestJ) { worse += k >= 2; continue; }
 #else
       if (J >= bestJ) { if (k >= 2 && patience && ++worse >= patience) break; continue; }
@@ -7472,12 +7495,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifndef TINY_THREE_PRICE
     try_none = lvl == 0 || pal_prep(0, x, y, n) > 0;
 #else
+    // Beyond 8 colours a palette leaves pixels out, which are coded too: a trial with a price. If it is not bought,
+    // counting stops at the ninth colour.
+    if (lvl) palette = &tp_approximate_palette[lvl > 1];
+    exact_palettes_only = palette && !palette->pays(1, x, y, lvl);
     const int colours = lvl ? pal_prep(0, x, y, n) : 1;
     try_none = colours > 0;
-    if (colours > 8) {   // the pixels an approximate palette misses are coded too
-      palette = &tp_approximate_palette[lvl > 1][28 - __builtin_clz(colours - 1)];
-      if (!palette->pays(1, x, y, lvl, true)) { palette = NULL; try_none = 0; }
-    }
+    if (colours <= 8) palette = NULL;
 #endif
   } else {
     try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
@@ -7573,7 +7597,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   const bool exact_split = E.lossless && lvl == 1 && jn < 1e29f;   // four 4x4 leaves instead of an 8x8 palette
   PricedTrial &split_trial = tp_exact_split[trial_class(exact_split ? 26 - __builtin_clz(unsigned(jn) | 1) : 0)];
-  if (exact_split && !split_trial.pays(jn / (8 * E.lambda), x, y, lvl, true)) {
+  float lasts = 1;   // of what the split saves: half when a palette around the block is about to win, nothing when it is far ahead
+  if (exact_split) {
+    const auto &race = tp_race[2];
+    if (race.whole > 0) lasts = race.sum + jn * 0.9f >= race.whole ? 0 : (race.sum + jn) * 4 > race.whole * (race.child + 1) ? 0.5f : 1;
+  }
+  if (exact_split && !split_trial.pays(lasts * jn / (8 * E.lambda), x, y, lvl, true)) {
     E.split[idx] = 0;
     set_lvl(x, y, n, lvl);
     return jn;
@@ -7807,7 +7836,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // rollback below restores the parent if the split has already lost.
     if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
 #ifdef TINY_THREE_PRICE
-    if (tp_blocks.active) tp_race[lvl] = {try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
+    if (tp_blocks.active || E.lossless) tp_race[lvl] = {try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
 #endif
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
     children = i + 1;
@@ -7815,7 +7844,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (exact_split) split_trial.learn(jn / (8 * E.lambda), (jn - js) / (8 * E.lambda), tp_split_start);
   // The children stop where they have lost: the rest is taken to cost as much.
-  if (palette && children) palette->learn(1, (js * 4 / children - jn) / (8 * E.lambda), tp_own_work);
+  // Half of it lasts. Sixteen times both: the prior weighs two trials, for tiles differ so much.
+  if (palette && children) palette->learn(16, (js * 4 / children - jn) / E.lambda, tp_own_work);
 #else
   (void)children;
 #endif
@@ -9209,17 +9239,18 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
   reset_leaf_trials(); reset_rect_trials();
-  lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 4 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
+  lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
+  lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
   if (E.lossless) {
     memset(tp_sb_kind, 0, sizeof tp_sb_kind);
-    // By block size and octave of its colours: what the palette saves, in 1/32 byte, and its work, measured.
-    static constexpr uint8_t saves[2][2][4] = {{{255, 226, 42, 42}, {92, 45, 105, 19}}, {{255, 186, 255, 255}, {2, 2, 5, 95}}};
-    static constexpr uint8_t costs[2][2][4] = {{{105, 148, 158, 158}, {255, 255, 255, 255}}, {{64, 102, 145, 145}, {45, 48, 38, 131}}};
-    for (int i = 0; i < 8; ++i) tp_approximate_palette[i >> 2][i & 3].reset(saves[E.aux][i >> 2][i & 3] / 32.0f, 10 * costs[E.aux][i >> 2][i & 3]);
+    // What an approximate palette of an 8x8 and of a 16x16 block saves, and its work, measured. Tiles differ a hundredfold,
+    // the blocks of one tile little.
+    tp_approximate_palette[0].reset(E.aux ? 9 : 7, E.aux ? 540 : 1150);
+    tp_approximate_palette[1].reset(E.aux ? 4.6f : 3.8f, E.aux ? 1400 : 3300);
     // By octaves of the palette's bits, from 32 on: the share it saves and its work, measured.
     static constexpr uint8_t saved[8] = {37, 38, 70, 77, 118, 100, 100, 100}, cost[8] = {8, 10, 11, 13, 21, 25, 25, 25};
     for (int i = 0; i < 8; ++i) tp_exact_split[i].reset(saved[i] * 0.001f, 100 * cost[i]);
-    for (auto &trial : tp_further_sizes) trial.reset(0.2f, 100);
+    for (auto &trial : tp_further_sizes) trial.reset(0.1f, 300);
     // Beside lossy colour the price that colour paid; else what it typically pays at this speed.
     tp_blocks.trial_price = alpha && tp_measured ? optional_trial_price() : speed ? tp::price_q32(lossless_price_exponent(*speed)) : 0;
   }
@@ -9465,8 +9496,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     if (replaying && replay_count == group) {
       replay_superblocks(~size_t(0)); thin_lossless_trials(rc);
 #ifdef TINY_THREE_PRICE
-      group = REPLAY_GROUP;
-      if (!rc.lost) for (LosslessTrial &t : lossless_trials)
+      const bool judged = rc.n >= 256;   // nearly empty superblocks say nothing
+      if (judged) group = REPLAY_GROUP;
+      if (judged && !rc.lost) for (LosslessTrial &t : lossless_trials)
         if (t.active && float(int64_t(rc.n) - int64_t(t.rc.n)) * 4294967296.0f <= float(tp_blocks.trial_price) * float(t.work >> 12)) { t.active = false; tiny_output_drop(t.rc); }
       if (!lossless_trials[1].active) record_identity_baseline = false;
       replaying = lossless_trials[0].active || lossless_trials[1].active || rc.lost;

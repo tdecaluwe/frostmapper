@@ -283,7 +283,7 @@ static PricedTrial tp_type_trial[2];    // the winning mode's other transform ty
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
 // Lossless alpha: approximate palettes of 16x16 blocks, and the palette sizes after the first that brought nothing. What
 // they save is not in proportion to the block's cost, so an offer counts as one byte and the yield is bytes per trial.
-static PricedTrial tp_approximate_palette[2][4], tp_further_sizes[4], tp_exact_split[8];
+static PricedTrial tp_approximate_palette[2], tp_further_sizes[4], tp_exact_split[8];
 // The trials inside a leaf beyond its first luma mode and first chroma predictor. How much of a block's cost one
 // saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
 // so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,

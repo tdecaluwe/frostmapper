@@ -521,6 +521,9 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
   return ok ? nu : 0;
 }
 
+#ifdef TINY_THREE_PRICE
+static bool exact_palettes_only;   // of the lossless luma block at hand
+#endif
 static int pal_prep(int uv, int x, int y, int n) {
 #ifdef TINY_THREE_PRICE
   if (PH(ph_pal) && !E.lossless) {
@@ -533,7 +536,11 @@ static int pal_prep(int uv, int x, int y, int n) {
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
+#ifdef TINY_THREE_PRICE
+  const int limit = !uv && E.lossless && (exact_palettes_only || !E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+#else
   const int limit = !uv && E.lossless && (!E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
+#endif
   if (ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n && ptag_limit == limit) {
     pnu_cur = pnu;
     return pnu;
