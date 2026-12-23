@@ -1791,7 +1791,7 @@ a time. The WASM memory is a fixed buffer plus a part that grows with the image:
 
 - **Same files at 256×256** as the fixed-size version: 384 native and 132 WASM encodes per build, 0 differ (another
   528 in a separate check with alpha and lossless).
-- **Other sizes:** 2,358 encodes over 32 sizes, ordinary, three-price and three-price with wide lossless, each decoded
+- **Other sizes:** 2,358 encodes over 30 sizes, ordinary, three-price and three-price with wide lossless, each decoded
   by libaom and compared: 0 failures. 288 more with address and undefined-behaviour checks: 0 errors.
 - **Compiled size (gzip):** three-price 120,162 → 123,977, ordinary 101,143 → 104,433.
 - **Open:** about 5 % more instructions at s1 for three-price, 6 % for ordinary, mainly from the first pass over the
