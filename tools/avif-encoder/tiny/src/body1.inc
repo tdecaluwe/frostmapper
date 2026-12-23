@@ -472,21 +472,24 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
   r0 = __builtin_shufflevector(t0, t2, 0, 1, 4, 5); r1 = __builtin_shufflevector(t0, t2, 2, 3, 6, 7); \
   r2 = __builtin_shufflevector(t1, t3, 0, 1, 4, 5); r3 = __builtin_shufflevector(t1, t3, 2, 3, 6, 7); }
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
-static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
-  int n = 1 << lg, t = lg - 2;
-  WK(fdct_lee, n * n * lg);
-  void (*lf)(const v4 *, v4 *) = lg == 3 ? lee4_8 : lg == 4 ? lee4_16 : lee4_32;
-  static float tmp[32 * 32];
-  v4 in[64], out[64];
+template <int n, void (*transform)(const v4 *, v4 *)>
+static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g) {
+  constexpr int t = n == 8 ? 1 : n == 16 ? 2 : 3;
+  alignas(16) static float tmp[n * n];
+  v4 in[n], out[n];
+  // The orthonormal scale is constant across all nonzero frequencies.
+  const float first_dc = lee_scale[t][0], first_ac = lee_scale[t][1];
+  const float second_dc = first_dc * g, second_ac = first_ac * g;
   for (int r0 = 0; r0 < n; r0 += 4) {
     for (int i = 0; i < n; i += 4) {
       v4 a = *(const v4fu *)(res + r0 * n + i), b = *(const v4fu *)(res + (r0 + 1) * n + i);
       v4 c = *(const v4fu *)(res + (r0 + 2) * n + i), d = *(const v4fu *)(res + (r0 + 3) * n + i);
       TR4(a, b, c, d, in[i], in[i + 1], in[i + 2], in[i + 3])
     }
-    lf(in, out);
+    transform(in, out);
     for (int k = 0; k < n; k += 4) {
-      v4 a = out[k] * lee_scale[t][k], b = out[k + 1] * lee_scale[t][k + 1], c = out[k + 2] * lee_scale[t][k + 2], d = out[k + 3] * lee_scale[t][k + 3];
+      v4 a = out[k] * (k ? first_ac : first_dc), b = out[k + 1] * first_ac,
+         c = out[k + 2] * first_ac, d = out[k + 3] * first_ac;
       v4 q0, q1, q2, q3;
       TR4(a, b, c, d, q0, q1, q2, q3)
       *(v4fu *)(tmp + r0 * n + k) = q0; *(v4fu *)(tmp + (r0 + 1) * n + k) = q1; *(v4fu *)(tmp + (r0 + 2) * n + k) = q2; *(v4fu *)(tmp + (r0 + 3) * n + k) = q3;
@@ -494,15 +497,24 @@ static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   }
   for (int k0 = 0; k0 < n; k0 += 4) {
     for (int r = 0; r < n; r++) in[r] = *(const v4fu *)(tmp + r * n + k0);
-    lf(in, out);
+    transform(in, out);
     for (int l = 0; l < n; l += 4) {
-      v4 a = out[l] * (lee_scale[t][l] * g), b = out[l + 1] * (lee_scale[t][l + 1] * g), c = out[l + 2] * (lee_scale[t][l + 2] * g), d = out[l + 3] * (lee_scale[t][l + 3] * g);
+      v4 a = out[l] * (l ? second_ac : second_dc), b = out[l + 1] * second_ac,
+         c = out[l + 2] * second_ac, d = out[l + 3] * second_ac;
       v4 q0, q1, q2, q3;
       TR4(a, b, c, d, q0, q1, q2, q3)
       *(v4fu *)(coef + k0 * n + l) = q0; *(v4fu *)(coef + (k0 + 1) * n + l) = q1; *(v4fu *)(coef + (k0 + 2) * n + l) = q2; *(v4fu *)(coef + (k0 + 3) * n + l) = q3;
     }
   }
 }
+
+static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
+  WK(fdct_lee, (1 << (2 * lg)) * lg);
+  if (lg == 3) fdct2d_lee_fixed<8, lee4_8>(res, coef, g);
+  else if (lg == 4) fdct2d_lee_fixed<16, lee4_16>(res, coef, g);
+  else fdct2d_lee_fixed<32, lee4_32>(res, coef, g);
+}
+
 static void init_transforms(void) {
   for (int lg = 1; lg <= 6; lg++) for (int i = 0; i < (1 << (lg - 1)); i++) lee_c[lg][i] = 1.0f / (2.0f * cos_idx((2 * i + 1) * 64 / (1 << lg)) * (1.0f / 4096));
   for (int t = 0; t < 5; t++) for (int k = 0; k < (4 << t); k++) lee_scale[t][k] = fsqrt(k ? 2.0f / (4 << t) : 1.0f / (4 << t));
