@@ -3024,3 +3024,111 @@ gzipped. In 101-round CPU rechecks of four selected map cases,
 the change ranged from −0.08% to +0.86% relative to the mean of
 the two identical controls. The controls differed by up to 6.64%
 on one case, and by less than 0.27% on the other three.
+
+### Palette statistics prepass
+
+Commit `b7ab33e` measures the same four most frequent colors in
+each 8×8 unit using WASM byte lanes. When the scan finds at most
+four colors it has counted every pixel, so the sum is the block
+area. The ordinary narrow module is identical. All 5,320 narrow
+and 564 wide Three-price comparisons reproduced the encoded bytes.
+An additional 232 encodes on 18 map layers also matched, as did
+12 lossless elevation comparisons checked against the input pixels.
+
+Over the broad narrow sweep, mean WASM instructions fell 0.435%
+on Kodak, 0.310% on BAS and 0.207% on Kartverket. No measured
+instruction count increased, including on the additional map layers.
+Gzipped Three-price WASM shrank by 156 bytes in the narrow build
+and 148 bytes in the wide build. In four 101-round V8 rechecks,
+three map cases changed −0.98%, −5.11% and −0.47% against the average
+of the two identical controls. The selected Kodak case changed
++0.31%. The control difference ranged from 0.04% to 4.17% in
+absolute terms. The CfL regression checks passed on native and WASM.
+
+### Early 16×16 candidates and merge work
+
+Ranking the existing luma and split shortlists with prediction
+error and mode signaling cost, without adding transform slots,
+changed the matched-rate, matched-CPU lead over libaom by −0.002
+to +0.021 dB on six Kodak crops at 0.35 bpp across s1, s8, s32
+and s99. The largest equal-PSNR file growth was 1.66% on a BAS
+case and 0.87% on a Kartverket case at s99.
+
+Allowing the 16×16 transform wherever the coarse range gate
+excluded it, subject to the existing partition size setting,
+increased the 0.35 bpp lead by 0.230, 0.231, 0.140 and 0.205 dB
+at the four speeds on those crops. This diagnostic used the
+ordinary early stop after trying the new parent. When the original
+split and merge search were kept available, s1 still gained
+0.194 dB against the matched libaom frontier, and used 16.01 ms
+at equal size against 12.11 ms for the control. Individual
+Kartverket cases took up to 36% more metered instructions with the
+early stop and 51% with the search preserved.
+
+A trace reproduced all 424 files from the search-preserving
+variant. It measured both the realized split and the ordinary merge.
+A pooled fit used the source luma range divided by the AC step,
+and the AC step itself, to estimate the 16×16 candidate's return.
+At s99 the highest-ranked 15% of sampled work captured 32.5% of
+the Kodak and 75.3% of the Kartverket modeled savings in held-out
+images. A live bid that kept both ordinary searches available had
+the same matched-PSNR size and at most 0.045% more metered work
+in the 45 Kartverket s1, s8 and s32 cases. The early-stop bid improved the
+lead on the six crops by 0.172, 0.127, 0.059 and 0.206 dB at 0.35 bpp,
+with individual matched-PSNR work increases of 16.58% on BAS and
+13.95% on Kartverket at s99.
+
+An exact work trace found that luma recoding for 16×16 merges used
+6.43% of modeled s99 work on Kodak crops at q35, returning 0.30 modeled
+bytes per 1,000 units. The competing 8×8 transform trial used 0.94%
+and returned 0.89 bytes per 1,000 units. The analogous Kartverket
+merge recode at q70 used 1.63% and returned 0.02 bytes per 1,000 units.
+These are local estimates before the enclosing partition is chosen.
+
+Charging the merge recode against the measured transform opportunity
+and spending some of the freed work on whole transforms reduced
+mean s99 CPU by 3.7% at 0.35 bpp with the split search preserved.
+The lead improved 0.015 dB. One BAS case still used 16% more metered
+work. Restricting the purchase to work credited from recodes forgone
+in the same superblock lowered each matched-PSNR work increase in
+the 116-case map pilot to at most 0.43%. It still raised one BAS file
+0.94% and one Kartverket file 0.23%. At 0.35 bpp the 75%-credit
+variant changed the matched lead by +0.006, −0.016, −0.024 and
+−0.026 dB. The conservative credit recovered less. The search
+variants remain experimental. The `hold_bas4` s32 and `fresh_nor3z11`
+s8 regressions occurred with zero additional whole trials. Both
+losses came from raising the incumbent merge price.
+
+A second bitstream-exact trace covered 23,896 recodes across 424
+encodes. Ranking with the offered saving, local luma gradient
+relative to the quantizer, and agreement among the child modes
+captured 74.6% of the s99 Kodak and 70.6% of the s99 Kartverket
+modeled savings at half the sampled work. The existing adaptive
+bid captured 60.8% and 13.9%, respectively. The fit held out
+whole images. The trace observes only recodes that the ordinary
+encoder bought, so a live decision still needs a paired check.
+
+Two live bids gave more favorable prices to low luma gradients
+relative to the active quantizer and kept the recode's original
+activation requirement. The lighter bid changed the 0.35 bpp
+matched lead by +0.004, −0.053, −0.009 and −0.009 dB. Equal-PSNR
+bytes rose by up to 2.23% on BAS and 1.60% on Kartverket. The
+held-out return ranking alone did not predict these full-encode
+outcomes.
+
+Keeping the incumbent merge available allows a partial split to stop
+once its accumulated cost exceeds the new parent and a visited child
+has already made the merge ineligible. This bound reproduced every
+file in the 96 Kodak rate brackets of the unpriced parent variant.
+At 0.35 bpp its s32 and s99 CPU fell from 21.10 to 19.52 ms and
+68.07 to 66.25 ms, respectively. It was slower at s1 and s8. The
+priced version still added up to 16.86% metered work on BAS and
+15.72% on Kartverket at s99 and matched PSNR. The bound leaves
+the cost of deciding when to buy the extra parent unresolved.
+
+An exact two-color palette smoothing trial reused four short
+context lookups for the original index and its sole alternative.
+The 520 pilot encodes matched. Mean metered instructions dipped
+0.14–0.17% on BAS across the four speeds and 0.01–0.02% on
+Kartverket. The worst Kartverket change was +0.039%. Gzipped
+WASM grew by 515 bytes. The trial remains experimental.
