@@ -723,9 +723,10 @@ public:
   // pays a ceiling raised by heavy_tilt octaves per octave of excess, so the dearest tiles give up
   // their least productive search first and effort spreads less across tiles. Continuous, and nil
   // for tiles within the reference.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE int tilted_ceiling(unsigned first, int64_t used) const {
+  // `modelled` is the work at the ceiling.
+  TINY_WASM_NOINLINE TINY_WASM_SIZE int tilted_ceiling(int64_t modelled, int64_t used) const {
     if (heavy_tilt_q16 <= 0 || speed_budget <= 0) return e_max;
-    const int64_t projected = used + (work_at(first, price_q32(e_max)) * beta >> 16);
+    const int64_t projected = used + (modelled * beta >> 16);
     const int excess = log2_16(uint64_t(projected > 1 ? projected : 1)) - log2_16(uint64_t(speed_budget) * heavy_reference);
     const int raised = e_max + int(int64_t(excess) * heavy_tilt_q16 >> 16);
     return excess <= 0 ? e_max : raised > price_max ? price_max : raised;
@@ -738,12 +739,16 @@ public:
     // The work the tile takes at its price ceiling is a floor under any budget. Passing from one to the other
     // at a hard maximum leaves every speed below the floor with the same output while its neighbours still
     // buy cheaper work; the root of the sum of squares stays above both and rises with the budget throughout.
-    if (sb == 0) floor_work = work_at(0, price_q32(tilted_ceiling(0, 0)));
+    const int64_t at_ceiling = work_at(first, price_q32(e_max));
+    if (sb == 0) {
+      const int tilted = tilted_ceiling(at_ceiling, 0);
+      floor_work = tilted == e_max ? at_ceiling : work_at(0, price_q32(tilted));
+    }
     const int64_t floor = floor_work * beta >> 16;
     const int64_t left = hypotenuse(budget > 0 ? budget : 0, floor) - used;
     const int64_t target = left > 0 ? (left << 16) / beta : 0;
     saturated = false;
-    if (work_at(first, 0) <= target) {
+    if (at_ceiling <= target && work_at(first, 0) <= target) {
       // The budget is not spent at zero price: the price turns into a premium on work (mu < 0), solved
       // the same way, up to R / (2^(ceiling + premium octaves) W). Where predicted savings are within that
       // of each other, the deeper search is taken: unspent budget is worth the search the model cannot
@@ -760,9 +765,10 @@ public:
       return;
     }
     int lo = price_min, hi = e_max;
-    if (work_at(first, price_q32(hi)) > target) {
-      hi = tilted_ceiling(first, used);
-      if (work_at(first, price_q32(hi)) <= target) {   // the raised ceiling reaches the budget: solve below it
+    if (at_ceiling > target) {
+      hi = tilted_ceiling(at_ceiling, used);
+      if (hi > e_max && work_at(first, price_q32(hi)) <= target) {   // the raised ceiling reaches the budget: solve between the two
+        lo = e_max;
         while (hi - lo > 1) {
           const int mid = (lo + hi) / 2;
           (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;

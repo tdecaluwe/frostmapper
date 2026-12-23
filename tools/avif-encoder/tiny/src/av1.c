@@ -1924,8 +1924,17 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
         *(v8u *)w = v;
         int hi = w[s], lo = w[s + 1];
         const v8u up = (v8u)(lane <= (int16_t)s);
+#ifdef TINY_THREE_PRICE
+        int settling = 1024;
+#endif
         do {
           sum += cost_tab[(hi - lo + 16) >> 5];
+#ifdef TINY_THREE_PRICE
+          if (!--settling) {   // the entries no longer move (rate <= 7), and the rest of the run costs the same each
+            for (++i; i < total && sym[i] == s; ++i) sum += cost_tab[(hi - lo + 16) >> 5];
+            break;
+          }
+#endif
           hi += (32768 - hi) >> rate; lo -= lo >> rate;
           v += (((32768 - v) >> rate) & up) - ((v >> rate) & ~up);
         } while (++i < total && sym[i] == s);
@@ -2091,6 +2100,9 @@ static bool concentrated_palette_sample(int uv, int x, int y, int n, float cover
       if (uv) color = (color << 8) | E.src[2][y + r][x + c];
       unsigned i = 0;
       while (i < distinct && colors[i] != color) ++i;
+#ifdef TINY_THREE_PRICE
+      if (i == distinct && distinct >= 4 + 16 * (1 - coverage)) return false;   // one more colour, and no four can cover enough of 16 samples
+#endif
       if (i == distinct) colors[distinct++] = color;
       ++counts[i];
     }
