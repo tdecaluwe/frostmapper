@@ -2750,3 +2750,101 @@ instruction savings were below 0.01% on each corpus. A 101-round
 warmed recheck on `noveltiles_bas3` at s32 and q40 measured 1.89%
 higher median CPU, with duplicate controls within 0.40% of the first
 control. The trial stays experimental.
+
+## Pricing truncated coefficient blocks
+
+A native reject-only audit recomputed the coefficient symbol prices
+for 16.34 million rate-distortion quantization visits in 1,332 encodes.
+It reproduced every file and modeled work count. Removing the tail
+changed the estimated rate for 28.5% and 29.0% of Kodak luma trials at
+s1 and s8. At those speeds the uncorrected luma rate was low by about
+0.10% in aggregate, and the sum of absolute errors was 0.52–0.53% of
+the estimated luma rate. These counts include trials discarded later.
+
+Repricing the retained coefficients after trimming gained 0.018 dB
+at s1 and 0.35 bpp at equal size on six Kodak crops. It lost 0.012 dB
+at s8 and 0.017 dB at s32. Removing the repricing work from the
+controller's ledger changed those results to +0.021, −0.010 and
++0.002 dB. The diagnostic still executed the repricing. Charging the
+neutral-context DC sign separately gained 0.013 dB at s1 and lost
+0.009 dB at s99 and 1 bpp. Repricing only the DC base-range context
+after an AC tail cut changed mean PSNR by less than 0.005 dB at each
+pilot point. These changes remain experimental.
+
+On a 25-quality Kartverket sweep, full repricing needed 2.12% more bytes
+and 1.20% more metered instructions at matched visible RGB PSNR.
+
+## Whole transforms after a successful 16×16 merge
+
+The matched transform audit distinguished prediction-block size from
+transform size. At 0.35 bpp and s1 and s8, about 27.3% of the crop had
+an active transform at least 16×16 in libaom and an active smaller
+transform inside a block at least 16×16 in Frostmapper. Smaller
+Frostmapper blocks accounted for another 5.57 and 4.60 percentage
+points. The overlap uses the product of interpolated syntax coverage
+at each 4×4 position.
+
+A trace reproduced the 384 archived Frostmapper bitstreams and recorded
+ordinary 16×16 trials. Only 0.020 and 0.031 percentage points of the
+27.3% overlap had a viable ordinary 16×16 trial at s1 and s8. A prior
+optional parent trial ran only after the merge declined, leaving this
+comparison untested.
+
+An additional trial kept the successful merged candidate available and
+tested one 16×16 DCT in its selected luma mode. The controller's work
+premium at s99 bought every offered trial even with a zero savings
+prior. For example, on Kodak crop 07 at s99 and q30, the zero-prior
+build ran 51 optional trials and selected 27. A positive charge that
+discounted the work premium and rose with optional superblock work
+restored the control. Its zero-prior build reproduced 232 map files
+and 96 Kodak rate brackets.
+
+The wider local charge gained 0.060, 0.018, 0.014 and 0.043 dB at
+0.35 bpp and equal size at s1, s8, s32 and s99 on six Kodak crops.
+Among 1,152 held-out map comparisons, one winter raster tile grew
+0.42% and lost 0.025 dB at the same quality setting. Another tile
+used 8.06% more metered instructions with 2.51% fewer bytes and
+0.087 dB lower PSNR.
+
+Dense matched-PSNR sweeps found a winter raster case needing 0.55%
+more bytes and a Swisstopo case using 9.55% more instructions while
+saving 0.52% of the bytes. On the Swisstopo case, six optional trials
+accounted for 5,771 of the 111,609 extra modeled work units. One later
+superblock added 112,611 modeled units with zero optional trials.
+Replaying the original superblock work prices reduced net extra work
+to 2,463 units. A winter raster case fell from 119,953 to 7,095 extra
+units under the same intervention. The IGN scan at s99 retained its
+increase under replay, with 256,752 of 389,948 excess modeled units
+coming directly from 124 optional trials.
+
+A shadow run recorded 49,203 additional whole-transform trials across
+70 inputs and preserved their bitstreams. Predicting savings per work
+from settled luma cost and the active quantizer step was the reference.
+Adding the sum of the four child end positions recovered 5.7% more
+modeled Kodak savings at 5% of the sampled work and 2.2% more at 15%.
+It found 6.6% more savings on held-out layers at the latter budget.
+Adding sampled prediction variance and reconstruction differences
+performed worse than these three measurements on held-out layers.
+
+The fitted bid and an arm that reuses the ordinary chroma prediction
+when it is independent of luma were timed again with the ordinary
+encoder and native libaom. All 408 rate brackets reproduced their
+archived files. Each had nine interleaved CPU samples after warm-up.
+All six crops were bracketed on both axes at every checkpoint.
+Each arm's lead uses libaom interpolated at its measured size and CPU.
+The table gives the change in that lead relative to the ordinary encoder.
+
+| Speed | Wider fitted bid gain over current at matched size and CPU, 0.35 bpp | Reused chroma gain over current at matched size and CPU, 0.35 bpp |
+|---:|---:|---:|
+| 1 | +0.085 dB | +0.052 dB |
+| 8 | +0.083 dB | +0.057 dB |
+| 32 | +0.054 dB | +0.029 dB |
+| 99 | +0.048 dB | +0.033 dB |
+
+At equal size and 0.35 bpp, CPU rose 3.00–12.06% with the wider fitted
+bid and 1.60–2.90% with chroma reuse. In 1,152 held-out comparisons,
+the middle fitted bid used up to 8.06% more metered instructions.
+Chroma reuse averaged 0.057% more instructions, with a 12.64% increase
+on one IGN scan at fixed quality. At matched visible RGB PSNR, that
+scan still used 12.19% more instructions and a Kartverket tile needed
+0.92% more bytes. The whole-transform trials remain experimental.
