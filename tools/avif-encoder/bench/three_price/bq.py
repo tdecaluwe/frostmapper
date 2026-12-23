@@ -17,6 +17,7 @@
   Waiting lowers a job's rank value, so long jobs are not starved.
 - An encode is keyed by (binary contents, TP_/TINY_ settings, tile contents, quality, speed): work already done
   or in progress for another caller is shared. The binary is copied at submission and may be rebuilt at once.
+- Callers named in $BQ_HOME/first go before everything else, in that order.
 - Jobs of --who main (what the user waits for) and batches older than 20 minutes go first, on half of the cores.
 - A job is dropped when its client exits. "ms" of a run without --ir is CPU time under load: not for comparisons.
 BQ_HOME holds the state (required), BQ_CORES limits the cores.
@@ -155,8 +156,11 @@ def serve():
       b, at = newest.get(j['who'], (None, 0))
       if b is None or j['at'] - at > 10: b = n
       newest[j['who']] = (b, j['at']); batches.setdefault(b, []).append((n, j))
+    try: ahead = open(P('first')).read().split()   # callers that go before everything else, in this order
+    except OSError: ahead = []
+    place = lambda b: ahead.index(b[0][1]['who']) if b[0][1]['who'] in ahead else len(ahead)
     first = lambda b: b[0][1]['who'] == 'main' or now - b[0][1]['at'] > 1200   # the user's own requests, and whatever waited 20 minutes, go first
-    batch_rank = lambda b: (not first(b), sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING))
+    batch_rank = lambda b: (place(b), not first(b), sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING))
     order = [x for b in sorted(batches.values(), key=batch_rank) for x in sorted(b, key=lambda x: rank(x[1])) if alive(x[1]['pid'])]   # nothing new for a caller that left
     load = lambda who: sum(j['busy'] for j in jobs.values() if j['who'] == who)
     # First pass: at most half of the cores per caller. Second: whatever is still free.
