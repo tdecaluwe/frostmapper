@@ -187,7 +187,8 @@ at 0. It defaults to s50 (`50 / 99`). The quantizer uses `quality`.
 The three-price build (`EXTRA=-DTINY_THREE_PRICE`) has another scale for lossy encodes: the average tile takes
 `30^(1 - x)` times the work of the fastest search, 3.5 % per step of 0.01, until there is nothing left to try (now at
 about 5×). `speedTune: x` gives every tile the same work; `effort: x` takes the same work on average but one price for it,
-so detailed tiles get more and simple ones less.
+so detailed tiles get more and simple ones less. Given both, work is bought when either would buy it: each tile gets the
+larger of the two amounts of work, more on average than with either alone.
 
 See [the cost model and validation](tiny/SPEED_CURVE.md) for stage definitions
 and benchmarking.

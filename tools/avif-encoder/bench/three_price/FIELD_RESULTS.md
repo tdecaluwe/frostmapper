@@ -2059,3 +2059,23 @@ Taken: SIMD prediction of 4x4 directional blocks, sorting palette colours throug
 run as soon as the probabilities settle. Files identical. Shipped builds: -1.0 % time (0.6 to 1.4 %), noise 0.4 %.
 Not taken: the 8x8 predictor (0.3 to 0.5 % more speed for 0.7 KB gzip or more), the DCT layout and SIMD probability updates (no gain
 here); the filter sampling no longer exists in this version.
+
+## Speed and effort together
+
+`speedTune` and `effort` can now be given together: a tile pays the lower of the two prices, so work is bought when either
+setting would buy it and each tile gets the larger of the two amounts of work (median ratio 1.006, 5 to 95 %: 0.96 to 1.11).
+Each alone gives the same files as before. 57 map tiles kept out of the calibration, q30, 60 and 85, size against 6a36fc3 at
+speedTune 1; speed and effort are read off their own curves at the same average work. Heavy / light: 90th over 10th
+percentile of the tiles' work.
+
+| speed, effort | average work | size both / speed / effort | heavy / light both / speed / effort | worst tile both / speed / effort |
+|---|---|---|---|---|
+| 0.95, 0.95 | 1.32 M | -2.9 / -2.0 / -3.1 % | 3.9 / 2.4 / 7.5 | +3 / +4 / +12 % |
+| 0.9, 0.9 | 1.69 M | -3.9 / -3.2 / -4.1 % | 3.5 / 1.8 / 8.8 | +2 / +2 / +9 % |
+| 0.8, 0.8 | 2.53 M | -5.3 / -4.5 / -5.5 % | 3.5 / 2.2 / 9.2 | +1 / +2 / +8 % |
+| 0.75, 0.75 | 3.01 M | -5.7 / -5.1 / -6.0 % | 3.4 / 2.6 / 9.2 | +2 / +2 / +8 % |
+| 0.95, 0.85 | 1.79 M | -4.3 / -3.4 / -4.4 % | 5.6 / 1.7 / 8.9 | +3 / +2 / +8 % |
+
+Speed needs its price cap: with a budget alone (map tiles of the calibration's kind, average work as speedTune 1) files grow
+18 % and single tiles up to 159 %. Loosening the cap by half an octave saves 7 % work for 1.1 % more bytes and does not even
+out the work, so it stays.

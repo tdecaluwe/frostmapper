@@ -14,5 +14,5 @@ for unit in av1 tavif; do
 done
 "${CC:-clang}" $flags "$@" -w -x c -c "$src/wasm_api.c" -o "$objects/api.o"
 "${WASM_LD:-wasm-ld}" --no-entry --export=fm_encode_tuned --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release \
-  --export=fm_grey_mono --export-if-defined=fm_by_effort --initial-memory=8388608 --max-memory=122552320 -z stack-size=1048576 --stack-first --gc-sections --strip-debug \
+  --export=fm_grey_mono --export-if-defined=fm_effort --initial-memory=8388608 --max-memory=122552320 -z stack-size=1048576 --stack-first --gc-sections --strip-debug \
   "$objects"/*.o -o "$out"

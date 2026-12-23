@@ -227,10 +227,12 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
 }
 
 // The setting x, 0 to 1, is a place on one curve of work: an average tile takes 30^(1 - x) times the work of the fastest
-// search, so a step of 0.01 is 3.5 % at any place, until there is nothing left to try. It is read in one of two ways:
+// search, so a step of 0.01 is 3.5 % at any place, until there is nothing left to try. It is read in two ways:
 //   speed   every tile aims at the same work; its price follows, up to the steepest exchange below.
 //   effort  every tile pays the same price for work, in bytes; detailed tiles take more. At equal average work this gives
 //           0.2 to 0.4 % less in total than a price relative to the tile's own bytes and work.
+//   both    work is bought when either would buy it: a tile pays the lower of the two prices, so it gets the larger of the two
+//           amounts of work, and the average is above that of either alone.
 // Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py).
 // The steepest exchange, sixteenths of an octave above 1/8: 1 % less work may cost 0.16 % more bytes, about what
 // 1b314b1's own fastest step costs. No setting goes beyond it, so a tile above its target stays there.
@@ -602,7 +604,8 @@ public:
   int64_t done;                       // work of the frame before it
   unsigned count;
   int64_t budget, price;              // work units; Q32 bytes per work unit
-  int fixed = 0;                      // effort: the exponent of the one price (0: speed, a target and a ceiling)
+  int fixed = 0;                      // effort: the exponent of its price (0: speed alone)
+  bool alone = false;                 // effort without a budget
   int e;                              // price exponent (sixteenths of an octave)
   int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
   int64_t ref_bytes, ref_model, alt_bytes, alt_model, alt_delta;   // Q16 bytes, leaves coded so far
@@ -694,7 +697,7 @@ public:
     // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
     // neighbouring blocks, which a per-block prediction cannot see.
     const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
-    const int64_t ceiling = work_done ? last_ceiling : fixed ? price_q32(fixed) : scale_exp2(ratio, steepest - 16 * ceiling_octaves);
+    const int64_t ceiling = work_done ? last_ceiling : scale_exp2(ratio, steepest - 16 * ceiling_octaves);
     ceiling0 = ceiling;
     set_ceiling(ceiling);
     prior_work /= superblocks; prior_bytes /= superblocks;   // one superblock
@@ -703,7 +706,9 @@ public:
   }
 
   // The ceiling on the 1/16-octave grid.
+  // Effort's price is a ceiling too: with a budget as well, work is bought when either setting would buy it.
   TINY_WASM_NOINLINE TINY_WASM_SIZE void set_ceiling(int64_t ceiling) {
+    if (fixed && (alone || price_q32(fixed) < ceiling)) ceiling = price_q32(fixed);
     int lo = price_min, hi = price_max;
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;
@@ -837,7 +842,7 @@ public:
     // The ceiling is R / (2^ceiling_octaves W) of the tile: with the realised rate and work so far in place
     // of the model's (rho / beta), so a tile whose rate the model under-predicts stops buying work at
     // the same relative price as the others.
-    if (ceiling_loop && !fixed) set_ceiling(ceiling0 < (int64_t(1) << 44) ? ceiling0 * rho / beta : ceiling0 / beta * rho);
+    if (ceiling_loop) set_ceiling(ceiling0 < (int64_t(1) << 44) ? ceiling0 * rho / beta : ceiling0 / beta * rho);
   }
 };
 

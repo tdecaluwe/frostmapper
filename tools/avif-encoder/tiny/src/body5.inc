@@ -1537,14 +1537,16 @@ static TINY_WASM_SIZE void measure_lossy(FrameStats &stats) {
   tp_ctl.gather(sb_columns() * sb_rows(), E.aux);
   measure_frame(stats, want, [] { tp_ctl.add(superblock_index(), superblock_features()); });
 }
-static bool by_effort;   // how the setting is read (three_price.hpp)
-extern "C" void tiny_by_effort(int on) { by_effort = on; }
+static double effort_setting = -1;   // three_price.hpp; below 0: speed alone
+static bool effort_alone;
+extern "C" void tiny_effort(double effort, int alone) { effort_setting = effort; effort_alone = effort >= 0 && alone; }
 // `done`: work of the frame coded before this one, inside the budget; `debit`: work taken off it beforehand.
 static TINY_WASM_SIZE void start_controller(double speed, int64_t done, int64_t debit) {
   namespace tp = tuning::three_price;
-  // Effort has a price and no target.
-  const int64_t budget = by_effort ? 0 : tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536;
-  tp_ctl.fixed = by_effort ? tp::effort_exponent(speed) : 0;
+  // Effort alone has a price and no target.
+  const int64_t budget = effort_alone ? 0 : tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536;
+  tp_ctl.alone = effort_alone;
+  tp_ctl.fixed = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : 0;
   tp_ctl.start(tp_model, tp::calibration.option_count, budget - debit, done);
 }
 // Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work and more.

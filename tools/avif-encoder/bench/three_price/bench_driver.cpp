@@ -63,7 +63,9 @@ int main(int argc, char **argv) {
   }
   const auto qualities = split(argv[2]), speeds = split(argv[3]);
 #ifdef TINY_THREE_PRICE
-  if (std::getenv("TP_EFFORT")) tiny_by_effort(1);   // the settings are effort instead of speed
+  // TP_EFFORT=1: the settings are effort instead of speed. TP_WITH_EFFORT=x: this effort beside the speeds.
+  const bool effort_alone = std::getenv("TP_EFFORT"); const char *with_effort = std::getenv("TP_WITH_EFFORT");
+  if (with_effort) tiny_effort(atof(with_effort), 0);
 #endif
   const int reps = atoi(argv[4]);
   const std::string out = argv[5];
@@ -158,6 +160,9 @@ int main(int argc, char **argv) {
 #endif
       if (tiny_bench_cold_start) tiny_bench_cold_start();
       const double t0 = cpu_ms();
+#ifdef TINY_THREE_PRICE
+      if (effort_alone) tiny_effort(s, 1);
+#endif
       n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(q), alpha_q ? alpha_q : int(q), &o, s);
       const double dt = cpu_ms() - t0;
       if (n <= 0) { fprintf(stderr, "encode failed %s q%g s%g\n", t.id.c_str(), q, s); return 3; }

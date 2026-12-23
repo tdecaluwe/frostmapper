@@ -15,6 +15,13 @@
 #include <aom/aom_decoder.h>
 #include <aom/aomdx.h>
 
+static bool effort_alone; static double with_effort = -1;
+#ifdef TINY_THREE_PRICE
+static void apply_effort(double speed) { tiny_effort(effort_alone ? speed : with_effort, effort_alone); }
+#else
+static void apply_effort(double) {}
+#endif
+
 typedef std::vector<uint8_t> Bytes;
 static int failures, encodes;
 static std::string label;
@@ -115,7 +122,7 @@ static double filter_change(const Frame &f, const uint8_t *recon, int superblock
 }
 static long run(const Image &im, int q, int aq, double speed, const char *save) {
   uint8_t *out = nullptr;
-  long n = tavif_encode_tuned(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
+  long n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
   ++encodes;
   if (!check(n > 0, "encode")) return 0;
   const Bytes normal(out, out + n);
@@ -151,7 +158,7 @@ static long run(const Image &im, int q, int aq, double speed, const char *save) 
   inspect(normal, true);
   if (q < 100) {
     tiny_no_filters = 1;
-    n = tavif_encode_tuned(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
+    n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
     tiny_no_filters = 0;
     if (check(n > 0, "encode without filters")) inspect(Bytes(out, out + n), false);
   }
@@ -202,7 +209,8 @@ int main(int argc, char **argv) {
     } else if (a == "--q") qualities = numbers(argv[++i]);
     else if (a == "--s") speeds = numbers(argv[++i]);
 #ifdef TINY_THREE_PRICE
-    else if (a == "--effort") tiny_by_effort(1);   // the settings are effort
+    else if (a == "--effort") effort_alone = true;   // the settings are effort
+    else if (a == "--with-effort") with_effort = atof(argv[++i]);   // beside the speeds
 #endif
     else if (a == "--content") only = argv[++i];
     else if (a == "--out") out = argv[++i];

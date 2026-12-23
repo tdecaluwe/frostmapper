@@ -25,7 +25,7 @@ def ms(row, model=None):
 def tiles_of(path): return dict(l.split()[:2] for l in open(path) if l.strip())
 def measure(encodes, rounds=ROUNDS):   # [(wasm, path, q, s)]
   with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
-    json.dump([dict(wasm=os.path.abspath(w), path=p, q=q, s=s, effort='TP_EFFORT' in os.environ) for w, p, q, s in encodes], f); f.flush()
+    json.dump([dict(wasm=os.path.abspath(w), path=p, q=q, s=s, effort='TP_EFFORT' in os.environ, both=float(os.environ['TP_WITH_EFFORT']) if 'TP_WITH_EFFORT' in os.environ else None) for w, p, q, s in encodes], f); f.flush()
     return json.loads(subprocess.run(['node', os.path.join(HERE, 'time_encodes.mjs'), f.name, str(rounds)], check=True, capture_output=True, text=True).stdout)
 
 def fit(sets, tiles):
