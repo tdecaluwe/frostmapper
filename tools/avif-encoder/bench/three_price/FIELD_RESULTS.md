@@ -2119,3 +2119,14 @@ rectangle saves lasts. Trials whose four blocks have already lost to the block a
 96 % of what trials claim reaches the file's partition.
 
 Three-price gzip 126.7 -> 140.4 KB, 137.2 KB after sharing code with the squares; the ordinary build is unchanged.
+
+## The controller's forecast counts the trials
+
+`Controller::work_at` summed the options' work only. The trials bought inside them (rectangles, palettes, further
+candidates) grow as the price falls, so the forecast was too flat: with the options exhausted it fell to price 0
+(11 / 27 / 65 % of superblocks at speed .8 / .65 / .5), bought poor trials at the floor and paid for them later in the
+tile. `trial_share` is real over modelled work by octaves of price x work / bytes, measured at fixed prices on 72 tiles;
+refit it when trials are added. The floor falls with the setting at the slow end, to four times effort's price.
+
+Size at equal work, 358 tiles, q20-80, speed 1 / .9 / .8 / .7 / .5: maps -.13 / -.16 / -.16 / -.19 / -.14 %, Kodak
+-.32 / -.72 / -.25 / -.21 / .00 %, worst layer and setting +.08 %. Effort alone is unchanged.

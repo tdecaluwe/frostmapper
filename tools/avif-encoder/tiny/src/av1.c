@@ -8752,12 +8752,12 @@ static TINY_WASM_SIZE void start_controller(double speed, int64_t done, int64_t 
   // Effort alone has a price and no target.
   const int64_t budget = effort_alone ? 0 : tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536;
   tp_ctl.alone = effort_alone;
+  tp_ctl.least = tp::effort_exponent(speed);
   tp_ctl.fixed = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : 0;
   tp_ctl.start(tp_model, tp::calibration.option_count, budget - debit, done);
 }
-// Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work and more.
 static int64_t optional_trial_price() {
-  const int64_t least = tuning::three_price::price_q32(tp_ctl.e_max) >> 5;
+  const int64_t least = tp_ctl.least_price();
   return tp_ctl.price > least ? tp_ctl.price : least;
 }
 #endif

@@ -728,11 +728,30 @@ public:
     return best;
   }
 
+  // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
+  // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
+  static constexpr uint16_t trial_share[2][14] = {{620, 605, 593, 582, 539, 513, 440, 405, 316, 238, 221, 180, 132, 128},
+                                                 {491, 472, 469, 454, 434, 414, 387, 374, 314, 238, 221, 179, 132, 124}};
+  // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials. No trial is bought below least_price().
+  TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
+    const int64_t least = least_price();
+    if (at < least) at = least;
+    const int64_t w = work >> 32, r = rate >> 32;
+    int x = log2_16(uint64_t(at) + 1) - 512 + log2_16(uint64_t(w > 0 ? w : 0) + 1) - log2_16(uint64_t(r > 0 ? r : 0) + 1) + 192;
+    x = x < 0 ? 0 : x > 207 ? 207 : x;
+    const auto &t = trial_share[alpha];
+    return w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
+  }
+  // Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work or, where effort asks
+  // for less at the same setting, up to four times effort's price.
+  int least = 0;                      // effort's price exponent
+  int64_t least_price() const { return alone ? 0 : price_q32(least + 32 < e_max - 80 ? least + 32 : e_max - 80); }
+
   // Modelled work (uncorrected, work units) of what is left to code in cells [first, end) at a price.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t work_at(unsigned first, int64_t at) const {
     int64_t w = 0;
     for (unsigned c = first; c < cell_count; ++c)
-      if (remaining[c]) w += ((w0[c] + dw[c][option(c, at)]) >> 32) * remaining[c] / (cell * cell);
+      if (remaining[c]) { const unsigned o = option(c, at); w += with_trials(w0[c] + dw[c][o], r0[c] + dr[c][o], at, c >= frame_cells) * remaining[c] / (cell * cell); }
     return w;
   }
 
@@ -794,7 +813,7 @@ public:
       for (unsigned k = 0; k < feature_count; ++k) own[k] = f[k];
       const CellModel c = cell_model(own, pixels);
       const unsigned o = option(c.dr, c.dw, price);
-      work += ((c.w0 + c.dw[o]) >> 32) * pixels / (cell * cell);
+      work += with_trials(c.w0 + c.dw[o], c.r0 + c.dr[o], price, base > 0) * pixels / (cell * cell);
       rate += ((c.r0 + c.dr[o]) >> 32) * pixels / (cell * cell);
       remaining[base + 4 * group(sb) + j] -= pixels;
     }
