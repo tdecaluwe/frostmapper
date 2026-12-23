@@ -1871,7 +1871,7 @@ filter issue does not account for those regressions.
 
 An independent AV1 decoder captured the pre-filter, deblock, and CDEF stages of the 1,440
 archived Kodak files. The comparison uses the measured file-size and CPU brackets for all 24
-crops and ten checkpoints. At 0.35 bpp Frostmapper's mean deficit before filtering was
+full Kodak photos and ten checkpoints. At 0.35 bpp Frostmapper's mean deficit before filtering was
 0.222–0.418 dB across those checkpoints. Its filters narrowed the matched deficit by
 0.114–0.237 dB. At s1 the lead moved from −0.418 to −0.182 dB, and at s99 from −0.247 to
 −0.134 dB. At 1 bpp the corresponding pre-filter and final leads were −0.250 and −0.082 dB
@@ -2435,3 +2435,94 @@ and −0.12%, respectively. The two largest map increases after 51 rounds
 were measured again in 101 rounds each. Their median CPU changes were
 −1.16% and −0.89%, with duplicate-control shifts of +1.24% and −0.12%.
 The wide encoder module shrank by 278 gzip bytes.
+
+## Filter simulation and local CDEF headroom
+
+The SIMD deblock kernels matched libaom on 1,008,000 generated edge cases
+covering the four AV1 kernel widths. In an independent decoder audit of 112
+opaque encodes, the encoder's simulated deblock matched the complete
+decoded planes, including frame edges and superblock seams. Deblocking
+changed 2,470,838 samples in the audit.
+
+Adding seam cells to the existing CDEF sample changed mean equal-size
+PSNR on six Kodak crops by −0.00004 to +0.00844 dB at 0.35 bpp and
+−0.00308 to −0.00112 dB at 1 bpp across s1, s8, s32 and s99.
+One BAS case lost 0.089 dB at fixed quality. Updating the CDEF direction
+when luma is deblocked and chroma is untouched had no effect on the
+96 overlapping Kodak rate brackets. It changed individual map files.
+Scoring the existing strengths with RGB-diagonal distortion or squared
+alpha weights gained at most 0.0008 dB in the Kodak pilot. The opacity
+weight lost 0.054 dB on one fixed-quality Kartverket case.
+
+An offline decoded comparison tested eight pairs of primary and secondary
+strengths per luma and chroma, plus the stock strengths, on the full Kodak
+images. Each candidate retained the original deblock settings. Choosing
+the best two paired luma and chroma presets per frame and assigning them
+in hindsight by 64×64 region gained 0.015–0.022 dB at 0.35 bpp and
+0.043–0.056 dB at 1 bpp across the four speeds at matched size. The
+calculation charged 15 extra bytes for a two-preset header and indices.
+Giving each region its own selection from all tested combinations
+without signaling cost gained 0.030–0.037 dB at 0.35 bpp and
+0.058–0.069 dB at 1 bpp. Both results exclude selection CPU.
+
+## Chroma correction from the reconstructed luma mean
+
+This trial used the sampled mean luma error inside each block to adjust
+the transform targets of both chroma planes. The weight faded
+continuously relative to the quantizer and the existing chroma target
+weight. Two strengths were evaluated with the ordinary prediction and
+transform options. On six Kodak crops the equal-size means ranged from
+−0.007 to +0.021 dB. In the 232 map comparisons per arm at fixed quality,
+one BAS file grew by 2.24% and lost 0.005 dB. An individual BAS loss
+reached 0.198 dB. The correction stays experimental.
+
+## Reusing CDEF cell measurements
+
+The WebAssembly filter picker reuses the measured error for a sampled
+cell when deblocking leaves its two-pixel neighborhood unchanged. Chroma
+reuse also requires the same luma direction. Candidate strengths and work
+charged to Three-price are identical.
+
+All 5,320 narrow and 564 wide Kodak, BAS and Kartverket files, another 232
+encodes across 18 map layers, and 12 elevation lossless files matched
+byte for byte. The lossless files decoded to the original RGBA. The
+ordinary WebAssembly module built without Three-price was identical.
+Mean narrow metered instructions changed by −0.19% on Kodak, −0.27%
+on BAS and −0.10% on Kartverket. Maximum increases on individual narrow
+encodes were 0.073%, 0.004% and 0.013%, respectively.
+
+In interleaved V8 timings across 40 cases per corpus, mean case-median CPU
+changed by −0.96% on Kodak, −0.12% on BAS and −1.17% on Kartverket.
+Duplicate-control shifts were +0.61%, +0.34% and −0.20%, respectively.
+The two largest map increases in the 51-round retest were timed for 101
+rounds each. Their median CPU changes were −0.39% and −1.21%.
+Two Kodak retests measured +0.79% and +0.31% median CPU in 101 rounds.
+The narrow and wide modules grew by 587 and 399 gzip bytes, respectively.
+
+## Legacy class flags and 16×16 candidates
+
+Three-price still inherits older tile-wide class flags for the
+partition stop, early partition eligibility, luma mode and transform
+eligibility, palette search, and the initial frame filters. An ablation
+cleared the flags while retaining the controller inputs and the
+sequence-header intra-edge choice. At s99 and 0.35 bpp, six Kodak crops
+gained 0.228 dB at the same size, with a 33% increase in measured CPU.
+On `fresh_bas10` at s1 and q70, size rose 9.23% and visible RGB PSNR
+fell 1.91 dB.
+
+Isolating the class condition on the initial whole-partition trial
+accounted for most of the photo gain. At 0.35 bpp, equal-size gains on
+the six crops were 0.235, 0.237, 0.145 and 0.229 dB at s1, s8, s32
+and s99. Mean equal-size CPU changed by +0.4%, −4.9%, −2.0% and +20.7%.
+At fixed quality, the isolated change grew one BAS file by 1.95% and
+lost 0.112 dB, and grew one Kartverket file by 1.36% and lost 0.065 dB.
+
+A subsequent trial evaluated the additional 16×16 parent after the
+ordinary split and merge, using the existing Three-price offer
+mechanism, the measured child cost and realized savings. The reject-only
+control matched all 232 map files and 96 overlapping Kodak rate brackets.
+Both price levels gained 0.120 dB at s99 and 0.35 bpp at the same size.
+The stronger arm gained 0.009–0.020 dB at the other three speeds at that
+rate. A 25-quality sweep on `fresh_nor7z11` found up to 2.00% more bytes
+at matched visible RGB PSNR. The class ablations and additional parent
+trial stay experimental.

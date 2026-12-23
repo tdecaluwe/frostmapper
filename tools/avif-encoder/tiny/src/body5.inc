@@ -2151,6 +2151,28 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
     tuning::FilterErrors errors[2][2]{};   // [deblocked][chroma]
     int64_t still[2][2]{};
     const int deblocked = f.lf0 > 0;
+#ifdef __wasm_simd128__
+    struct CellProbe {
+      // Twelve rows include the two-pixel CDEF halo. The four
+      // extra columns loaded by SIMD can only prevent reuse.
+      v128_t rows[12];
+      tuning::FilterErrors error;
+
+      void save(const uint8_t (&plane)[FH][FW], int x, int y) {
+        for (int r = 0; r < 12; ++r)
+          rows[r] = wasm_v128_load(&plane[y+r-2][x-2]);
+      }
+
+      bool matches(const uint8_t (&plane)[FH][FW], int x, int y) const {
+        for (int r = 0; r < 12; ++r)
+          if (wasm_v128_any_true(wasm_v128_xor(rows[r], wasm_v128_load(&plane[y+r-2][x-2]))))
+            return false;
+        return true;
+      }
+    };
+    CellProbe probes[tuning::cdef_sample_cells][3];
+    int directions[tuning::cdef_sample_cells], contrasts[tuning::cdef_sample_cells];
+#endif
     for (int on = 0; on <= deblocked; ++on) {
       if (on) {
         int edges = tuning::deblock_plane(E.rec[0], f.lf0, false, filter_superblocks, [](int r, int c) { return int(w_tx[r][c]); });
@@ -2170,9 +2192,42 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
       for (int i = 0; i < taken; ++i) {
         const int y = uint32_t(sample[i]) >> 16, x = sample[i] & 0xffff;
         int contrast;
+#ifdef __wasm_simd128__
+        const bool same_luma = on && probes[i][0].matches(E.rec[0],x,y);
+        const int direction = same_luma ? directions[i] : tuning::cdef_direction(&E.rec[0][y][x], FW, contrast);
+        if (same_luma) contrast = contrasts[i];
+        if (!on && deblocked) { directions[i] = direction; contrasts[i] = contrast; }
+        for (int p = 0; p < planes; ++p) {
+          const uint8_t *decoded = &E.rec[p][y][x];
+          const uint8_t *source = &E.src[p][y][x];
+          const int damping = f.damping_minus_3 + 3 - (p > 0);
+          const bool compare_plane = !p || f.lf_uv;
+          if (!deblocked) {
+            tuning::cdef_errors(decoded, source, FW, direction, p ? -1 : contrast, damping, errors[0][p > 0]);
+            continue;
+          }
+          if (!on) {
+            if (compare_plane) probes[i][p].save(E.rec[p],x,y);
+            probes[i][p].error = {};
+            tuning::cdef_errors(decoded, source, FW, direction, p ? -1 : contrast, damping, probes[i][p].error);
+            for (int k = 0; k < tuning::cdef_strength_count; ++k)
+              errors[0][p > 0].sum[k] += probes[i][p].error.sum[k];
+            continue;
+          }
+          // Chroma also uses the direction found in the luma cell.
+          const bool reuse = p == 0 ? same_luma :
+              direction == directions[i] && (!compare_plane || probes[i][p].matches(E.rec[p],x,y));
+          if (reuse) {
+            for (int k = 0; k < tuning::cdef_strength_count; ++k)
+              errors[1][p > 0].sum[k] += probes[i][p].error.sum[k];
+          } else
+            tuning::cdef_errors(decoded, source, FW, direction, p ? -1 : contrast, damping, errors[1][p > 0]);
+        }
+#else
         const int direction = tuning::cdef_direction(&E.rec[0][y][x], FW, contrast);
         for (int p = 0; p < planes; ++p)
           tuning::cdef_errors(&E.rec[p][y][x], &E.src[p][y][x], FW, direction, p ? -1 : contrast, f.damping_minus_3 + 3 - (p > 0), errors[on][p > 0]);
+#endif
         WK(sad_px, 64 * 16 * planes);
       }
     }
