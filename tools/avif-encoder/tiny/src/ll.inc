@@ -303,6 +303,84 @@ static int ll_uv_pal(int x, int y, int n, int midpoint, blk_t *t, int *exact,
   return best;
 }
 
+#ifdef TINY_THREE_PRICE
+// Lossless colour: how many modes of a 4x4 block are priced exactly, best estimate first; set per frame from the speed
+// (alpha has its own setting, llt).
+static int lossless_mode_trials = 6;
+
+// Chroma mode of a 4x4 block: the 13 intra modes and chroma from luma at the least-squares slopes are ranked by the
+// estimated bits of their levels, then the best few priced exactly. Writes levels, eob, uvmode and the reconstruction;
+// returns the chroma bits beyond those of DC chroma in mode_bits(t) (1/256 units).
+template<typename Sample>
+static int ll_uv4(int x, int y, int midpoint, blk_t *b,
+                  const Sample (*source)[FH][FW], Sample (*recon)[FH][FW]) {
+  struct Candidate { int16_t levels[2][16]; int mode, header, estimate; } list[14], *chosen = list;
+  edges_t ed[2];
+  Sample pred[16], dc[2] = {};
+  const cdf_t *uv_modes = E.mc.uv[1][b->ymode];
+  const int dc_mode_cost = sym_cost(uv_modes, DC_PRED);
+  int count = 0, least = 1 << 30;
+  for (int p = 0; p < 2; ++p) get_prediction_edges(recon[p + 1], x, y, 4, midpoint, 0, &ed[p]);
+  for (int m = 0; m < 13; ++m) {
+    Candidate &c = list[count++];
+    c.mode = m;
+    c.estimate = c.header = sym_cost(uv_modes, m) - dc_mode_cost;
+    for (int p = 0; p < 2; ++p) {
+      predict_intra(&ed[p], 4, m, 0, midpoint, 0, pred);
+      if (m == DC_PRED) dc[p] = pred[0];
+      residual_wht4(source[p + 1] + y, x, pred, c.levels[p]);
+      c.estimate += wht_trial_estimate(c.levels[p]);
+    }
+    if (c.estimate < least) least = c.estimate;
+  }
+  if (E.settings->llcfl && least > 4 * 256) {   // the CfL syntax alone takes about four bits
+    int16_t ac[16];
+    cfl_ac_samples(recon[0], x, y, 4, ac);
+    int energy = 0, alpha[2] = {};
+    for (int i = 0; i < 16; ++i) energy += ac[i] * ac[i];
+    if (energy) for (int p = 0; p < 2; ++p) {
+      int product = 0;
+      for (int i = 0; i < 16; ++i) product += (source[p + 1][y + i / 4][x + i % 4] - dc[p]) * ac[i];
+      alpha[p] = clampi(int(((int64_t)product * 64 + (product >= 0 ? energy / 2 : -energy / 2)) / energy), -16, 16);
+    }
+    if (alpha[0] || alpha[1]) {
+      Candidate &c = list[count++];
+      const auto sign = [](int a) { return a ? 1 + (a > 0) : 0; };
+      const auto size = [](int a) { return a ? abs(a) - 1 : 0; };
+      b->cfl_js = uint8_t(sign(alpha[0]) * 3 + sign(alpha[1]) - 1);
+      b->cfl_idx = uint8_t(size(alpha[0]) << 4 | size(alpha[1]));
+      sink_t k = {0, sym_cost(uv_modes, UV_CFL) - dc_mode_cost};
+      cfl_alpha_symbols(&k, b->cfl_js, b->cfl_idx);
+      c.mode = UV_CFL;
+      c.estimate = c.header = k.cost;
+      for (int p = 0; p < 2; ++p) {
+        Sample flat[16];
+        fill_prediction(flat, 16, dc[p]);
+        cfl_predict_samples(flat, ac, 4, alpha[p], 2 * midpoint - 1, pred);
+        residual_wht4(source[p + 1] + y, x, pred, c.levels[p]);
+        c.estimate += wht_trial_estimate(c.levels[p]);
+      }
+    }
+  }
+  int best = 1 << 30;
+  for (int i = 0; i < count && i < lossless_mode_trials; ++i) {
+    Candidate *c = nullptr;   // the least estimate not priced yet
+    for (int j = 0; j < count; ++j) if (list[j].estimate != 1 << 30 && (!c || list[j].estimate < c->estimate)) c = &list[j];
+    c->estimate = 1 << 30;
+    sink_t k = {0, c->header};
+    for (int p = 0; p < 2 && k.cost < best; ++p)
+      code_txb(&k, p + 1, 2, c->levels[p], wht_eob(c->levels[p]), TX_DCT, c->mode, 7, 0);
+    if (k.cost < best) { best = k.cost; chosen = c; }
+  }
+  b->uvmode = (uint8_t)chosen->mode;
+  for (int p = 1; p < 3; ++p) {
+    memcpy(qcoef(p, x, y), chosen->levels[p - 1], 32); b->eob[p] = (int16_t)wht_eob(chosen->levels[p - 1]);
+    if (source != recon)
+      for (int r = 0; r < 4; r++) memcpy(&recon[p][y + r][x], &source[p][y + r][x], 4 * sizeof(Sample));
+  }
+  return best;
+}
+#else
 typedef struct {
   int16_t levels[16];
   int alpha, bits, eob;
@@ -491,6 +569,7 @@ static int ll_uv4(int x, int y, int midpoint, blk_t *b,
   return best;
 }
 
+#endif   // TINY_THREE_PRICE
 #ifdef TINY_WIDE_LOSSLESS
 TINY_WASM_NOINLINE TINY_WASM_SIZE
 #endif
@@ -499,7 +578,11 @@ static float choose_lossless_luma_mode(int x, int y, blk_t *b, const int16_t lev
                                        int skip_delta) {
   float bestJ = 1e30f;
   int nm = nc;
+#ifdef TINY_THREE_PRICE
+  const int mode_trials = E.aux ? BLOCK_COUNT(llt, x, y, 0) : lossless_mode_trials;
+#else
   const int mode_trials = BLOCK_COUNT(llt, x, y, 0);
+#endif
   if (mode_trials > 0 && mode_trials < nc) {
     for (int i = 0; i < mode_trials; i++) for (int j = i + 1; j < nc; j++) if (est[ord[j]] < est[ord[i]]) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
     nm = mode_trials;

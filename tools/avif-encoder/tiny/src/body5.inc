@@ -1955,6 +1955,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
   reset_leaf_trials(); reset_rect_trials();
+  lossless_mode_trials = speed && *speed > 0.95 ? 4 : 6;
   if (alpha && E.lossless) {
     memset(tp_sb_kind, 0, sizeof tp_sb_kind);
     tp_wide_palette.reset(1.0f, 1000);
