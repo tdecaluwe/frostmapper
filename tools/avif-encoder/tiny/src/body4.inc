@@ -2169,7 +2169,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   // Ranked by prediction error and the rate of the mode itself, in units of absolute error: sqrt(lambda) per bit.
   int mode_rate[13] = {};
   if (tp_blocks.active) {
-    const float per_bit = fsqrt(E.lambda) * (1.0f / 256);
+    static float of, root;   // lambda changes once per frame
+    if (of != E.lambda) { of = E.lambda; root = fsqrt(of); }
+    const float per_bit = root * (1.0f / 256);
     const int above = has_above(y) ? E.mi_ymode[(y >> 2) - 1][x >> 2] : DC_PRED, left = has_left(x) ? E.mi_ymode[y >> 2][(x >> 2) - 1] : DC_PRED;
     const cdf_t *cdf = E.mc.kf_y[intra_ctx[above]][intra_ctx[left]];
     for (int i = 0; i < nc; ++i) {

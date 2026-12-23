@@ -2003,3 +2003,19 @@ opaque reference files. 720 encodes of 12 sizes pass size_check. Three-price gzi
 Left out: cbcaa34 (changes output here: the spike class reads the residual it skips), 857d96b, the vector palette sums of
 236ce3b and 70b4087 (under 0.15 % here, for 80 to 610 bytes each), 650ed80 (changes output, +1.9 KB there), b713576,
 103f93a and ae7bc81 (written for the whole-image ramp and filter passes that any-size replaced) and 76b9d5e.
+
+## Option savings refitted with low-zoom maps
+
+The options' byte savings (`dr` in three_price_tables.inc) were fitted without the priced leaf trials and split stop, and with
+too few low-zoom maps: at zoom 10 to 13 the first option saves about 10 points more than the tables said, elsewhere 1.5.
+Refitted on 283 tiles with both running, 40 of them new Kartverket tiles at zoom 10 to 13. Against 1b314b1 at equal WASM
+time, 122 Kartverket tiles kept out of the fit: zoom 10 to 11 from between -0.4 and +3.3 % to between -4.0 and -0.3 %.
+Against the previous tables at equal work, 13 layers in three quality bands at five speeds: map mean -0.6 to +0.04 %; 11 of
+190 cells lose more than 0.3 %, at most 0.6 % (ign-ortho, q15-40).
+
+Known costs: with lossy alpha ign-slopes is 0.7 to 1.1 % larger at q15-40. At the same setting the work rises, by up to 9 % at
+speedTune 1 (q15-40) and 0.5 to 7 % elsewhere. The options' work figures are known to be too low and are unchanged: correcting
+them as well made kartverket 7 to 11 % larger at speedTune 1, q80-95.
+
+sqrt(lambda) is now taken once per frame and `fsqrt` stops once it has converged; output identical.
+Three-price gzip 125,982 -> 125,977 bytes, ordinary 104,996 -> 104,937.

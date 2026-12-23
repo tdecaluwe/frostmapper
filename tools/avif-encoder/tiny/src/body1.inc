@@ -458,7 +458,7 @@ static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any intege
   if (i > 64) return -cospi_tab[128 - i];
   return i == 64 ? 0 : cospi_tab[i];
 }
-static float fsqrt(float x) { float r = x > 1 ? x : 1; for (int i = 0; i < 20; i++) r = 0.5f * (r + x / r); return r; }
+static float fsqrt(float x) { float r = x > 1 ? x : 1; for (int i = 0; i < 20; i++) { const float next = 0.5f * (r + x / r); if (next == r) break; r = next; } return r; }
 
 typedef void (*tf1d)(const int32_t *, int32_t *, int8_t, const int8_t *);
 static const tf1d idct_f[4] = {av1_idct4, av1_idct8, av1_idct16, av1_idct32};
