@@ -6,7 +6,7 @@
       time_model.json, out of instructions ("ir") and simulated misses ("code", "data", "branch"), independent of load.
       --wasm MODULE (benchmark build of the same source): then times a sample of the encodes against the reference encoder
       and warns when the model is off by more than the noise of those timings (time_model.py check; $BQ_HOME/reference.json).
-      --files: keep the encoded files, named in "file" (many small files: only when you decode or inspect them).
+      --files: keep the encoded files, named in "file", for three hours (only when you decode or inspect them).
   bq.py exec [--est SECONDS] [--who NAME] -- COMMAND ...     any other heavy command, on one core
   bq.py status
   bq.py drain          let running tasks finish, then restart the scheduler (after editing this file)
@@ -20,6 +20,7 @@
   or in progress for another caller is shared. The binary is copied at submission and may be rebuilt at once.
 - Callers named in $BQ_HOME/first go before everything else, in that order.
 - Jobs of --who main (what the user waits for) and batches older than 20 minutes go first, on half of the cores.
+- With less than 1 GB of free disk nothing new starts (status says so).
 - A job is dropped when its client exits. "ms" of a run without --ir is CPU time under load: not for comparisons.
 BQ_HOME holds the state (required), BQ_CORES limits the cores.
 """
@@ -27,6 +28,7 @@ import collections, ctypes, fcntl, glob, hashlib, json, os, re, shutil, signal, 
 
 HOME = os.environ['BQ_HOME']
 CORES = int(os.environ.get('BQ_CORES', os.cpu_count()))
+MIN_FREE, KEEP_SECONDS = 1 << 30, 3 * 3600
 TASK_SECONDS, MAX_ITEMS, AGING = 8.0, {'run': 80, 'ir': 12}, 300.0
 P = lambda *a: os.path.join(HOME, *a)
 for d in ('jobs', 'done', 'bin', 'cache', 'out', 'tmp'): os.makedirs(P(d), exist_ok=True)
@@ -109,7 +111,7 @@ def serve():
   cache, jobs, running, inflight = Cache(), {}, {}, set()
   seconds = {'run': 0.12, 'ir': 5.0}   # per encode, learned
   external, last, serial, idle_since = 0.0, (time.time(), busy_jiffies(), 0.0), 0, time.time()
-  tick = os.sysconf('SC_CLK_TCK')
+  tick = os.sysconf('SC_CLK_TCK'); tidied, full = 0.0, False
   looped = time.time()
   def missing(j):
     d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and (j['kind'] == 'run' or 'branch' in d[k]) and (not j.get('files') or os.path.exists(d[k].get('file') or '')))]
@@ -150,6 +152,10 @@ def serve():
       if j['kind'] != 'exec' and not missing(j): finish(n)
     # Cores used by anything else: total busy time minus our own running tasks.
     drain = os.path.exists(P('drain'))
+    if time.time() - tidied > 60:   # kept files go three hours after their last use; a nearly full disk stops new tasks
+      tidied = time.time(); full = shutil.disk_usage(HOME).free < MIN_FREE
+      for d in glob.glob(P('out', '*')):
+        if tidied - os.stat(d).st_mtime > KEEP_SECONDS and not any(j.get('out') == d for j in jobs.values()): shutil.rmtree(d, ignore_errors=True)
     now = time.time(); own = last[2] + len(running) * (now - looped); looped = now   # real time: a pass takes longer with many jobs
     if now - last[0] >= 3:
       b = busy_jiffies(); external += 0.5 * (max(0.0, ((b - last[1]) / tick - own) / (now - last[0])) - external); last = (now, b, 0.0)
@@ -171,7 +177,7 @@ def serve():
     load = lambda who: sum(j['busy'] for j in jobs.values() if j['who'] == who)
     # First pass: at most half of the cores per caller. Second: whatever is still free.
     for cap in ((slots + 1) // 2, slots):
-     if drain: break
+     if drain or full: break
      for n, j in order:
       while len(running) < slots and load(j['who']) < cap:
         serial += 1; spec = P('tmp', f't{os.getpid()}_{serial}')
@@ -198,7 +204,7 @@ def serve():
         keys = {(j['build'], j['kind'], t, q, s) for t in tiles for q, s in grid}; inflight |= keys; j['busy'] += 1
         running[p.pid] = dict(proc=p, kind=j['kind'], job=n, start=now, spec=spec, keys=keys, build=j['build'], hash={where[t][0]: t for t in tiles})
     if drain and not running: os.remove(P('drain')); return
-    write(P('status'), json.dumps(dict(slots=slots, external=round(external, 1), running=len(running), jobs=[
+    write(P('status'), json.dumps(dict(slots=slots, external=round(external, 1), running=len(running), full=full, jobs=[
         dict(who=j['who'], kind=j['kind'], what=j['what'], tasks=j['busy'], left=round(remaining(j)), waited=round(now - j['at'])) for j in [j for _, j in order]])))
     time.sleep(0.2)
 
@@ -235,7 +241,7 @@ def main():
   if mode == '_task': return task(args[0])
   if mode == '_serve': return serve()
   if mode == 'status':
-    s = json.load(open(P('status'))); print(f"{s['running']} running, {s['slots']} slots, {s['external']} cores used outside the queue")
+    s = json.load(open(P('status'))); print(f"{s['running']} running, {s['slots']} slots, {s['external']} cores used outside the queue" + (', PAUSED: less than 1 GB of disk free' if s.get('full') else ''))
     for j in s['jobs']: print(f"  {j['who']:<12} {j['kind']:<4} {j['tasks']} running, ~{j['left']} core-s left, waited {j['waited']} s: {j['what']}")
     return
   if mode == 'drain': open(P('drain'), 'w').close(); return
