@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Shared benchmark queue: one scheduler for every experiment on the machine, results cached per encode.
 
-  bq.py run BIN TILES QUALITIES SPEEDS OUT.jsonl [--ir [--wasm MODULE]] [--env K=V ...] [--who NAME]
+  bq.py run BIN TILES QUALITIES SPEEDS OUT.jsonl [--ir [--wasm MODULE]] [--files] [--env K=V ...] [--who NAME]
       Scored encodes (bytes, psnr, work). --ir: also the modelled WASM time, the default for comparing speed: "ms" from
       time_model.json, out of instructions ("ir") and simulated misses ("code", "data", "branch"), independent of load.
       --wasm MODULE (benchmark build of the same source): then times a sample of the encodes against the reference encoder
       and warns when the model is off by more than the noise of those timings (time_model.py check; $BQ_HOME/reference.json).
+      --files: keep the encoded files, named in "file" (many small files: only when you decode or inspect them).
   bq.py exec [--est SECONDS] [--who NAME] -- COMMAND ...     any other heavy command, on one core
   bq.py status
   bq.py drain          let running tasks finish, then restart the scheduler (after editing this file)
@@ -69,7 +70,8 @@ def task(spec_path):
     src = np.fromfile(paths[row['id']], np.uint8).reshape(256, 256, 4); dec = np.asarray(Image.open(row['file']).convert('RGBA'))
     row['mse'] = float(np.mean((white(dec) - white(src)) ** 2)); row['psnr'] = float(10 * np.log10(255 ** 2 / max(row['mse'], 1e-4)))
     row['alpha_mse'] = float(np.mean((dec[:, :, 3].astype(float) - src[:, :, 3]) ** 2))
-    keep = os.path.join(spec['out'], os.path.basename(row['file'])); os.replace(row['file'], keep); row['file'] = keep
+    if spec['files']: keep = os.path.join(spec['out'], os.path.basename(row['file'])); os.replace(row['file'], keep); row['file'] = keep
+    else: row['file'] = ''   # goes with the task's folder
   json.dump(rows, open(spec_path + '.result', 'w'))
   shutil.rmtree(d)
 
@@ -84,13 +86,17 @@ class Cache:
     if build not in self.data:
       d = self.data[build] = {}
       if os.path.exists(P('cache', build)):
-        for l in open(P('cache', build)):
-          r = json.loads(l); self.put(d, r)
+        whole, cut = [], False
+        for l in open(P('cache', build), errors='replace'):
+          try: self.put(d, json.loads(l)); whole.append(l)
+          except (ValueError, KeyError, TypeError): cut = True   # a full disk cut this line off
+        if len(whole) and (not whole[-1].endswith('\n') or cut): write(P('cache', build), ''.join(l.rstrip('\n') + '\n' for l in whole))
     return self.data[build]
   @staticmethod
   def put(d, r):
     k = (r['tile'], r['q'], r['s'])
-    if k not in d or 'branch' in r or ('ir' in r and 'branch' not in d[k]): d[k] = r
+    if k not in d or 'branch' in r or ('ir' in r and 'branch' not in d[k]): d[k] = {**r, 'file': r.get('file') or d.get(k, {}).get('file', '')}
+    elif r.get('file'): d[k]['file'] = r['file']
   def add(self, build, rows):
     d = self.of(build)
     with open(P('cache', build), 'a') as f:
@@ -106,7 +112,7 @@ def serve():
   tick = os.sysconf('SC_CLK_TCK')
   looped = time.time()
   def missing(j):
-    d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and (j['kind'] == 'run' or 'branch' in d[k]))]
+    d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and (j['kind'] == 'run' or 'branch' in d[k]) and (not j.get('files') or os.path.exists(d[k].get('file') or '')))]
     return j['left']
   def finish(n, error=None, code=0):
     j = jobs.pop(n)
@@ -186,7 +192,7 @@ def serve():
         qs = qs[:max(1, limit // len(ss))]; grid = {(q, s) for q in qs for s in ss}
         tiles = [t for t, v in todo.items() if grid <= v][:max(1, limit // len(grid))]
         where = {t: (i, p) for i, p, t in j['tiles']}
-        json.dump(dict(bin=j['bin'], env=j['set'], ir=j['kind'] == 'ir', q=qs, s=ss, tiles=[where[t] for t in tiles], out=j['out']), open(spec, 'w'))
+        json.dump(dict(bin=j['bin'], env=j['set'], ir=j['kind'] == 'ir', q=qs, s=ss, tiles=[where[t] for t in tiles], out=j['out'], files=bool(j.get('files'))), open(spec, 'w'))
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_task', spec], stdout=subprocess.DEVNULL, stderr=open(spec + '.err', 'w'), preexec_fn=die_with_parent,
                              env={**os.environ, 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1'})
         keys = {(j['build'], j['kind'], t, q, s) for t in tiles for q, s in grid}; inflight |= keys; j['busy'] += 1
@@ -239,7 +245,7 @@ def main():
     if opts or not cmd: sys.exit(__doc__)
     submit(dict(kind='exec', cmd=cmd, cwd=os.getcwd(), env=dict(os.environ), est=est, who=who, what=' '.join(cmd)[:80]))
   if mode != 'run': sys.exit(__doc__)
-  who, ir, sets = option(args, '--who') or '-', option(args, '--ir', False), option(args, '--env', many=True)
+  who, ir, sets = option(args, '--who') or '-', option(args, '--ir', False), option(args, '--env', many=True); files = option(args, '--files', False)
   wasm = option(args, '--wasm')
   if len(args) != 5 or (wasm and not ir): sys.exit(__doc__)
   binary, tiles, q, s, dest = args; h = digest(binary); keep = P('bin', h)
@@ -247,9 +253,9 @@ def main():
   # Settings the encoder or bench might read count as part of the build, whether given or inherited.
   env = {k: v for k, v in os.environ.items() if k.startswith(('TP_', 'TINY_'))}; env.update(e.split('=', 1) for e in sets)
   build = h + ('_' + hashlib.sha256(json.dumps(sorted(env.items())).encode()).hexdigest()[:8] if env else '')
-  os.makedirs(P('out', build), exist_ok=True)
+  if files: os.makedirs(P('out', build), exist_ok=True)
   rows = [l.split() for l in open(tiles) if l.strip()]
-  submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm),
+  submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm), files=files,
               what=f'{os.path.basename(binary)} {len(rows)} tiles q{q} s{s}', tiles=[(i, os.path.abspath(p), digest(p)) for i, p in rows],
               q=[int(x) for x in q.split(',')], s=[float(x) for x in s.split(',')]))
 main()
