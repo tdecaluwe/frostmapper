@@ -3449,3 +3449,78 @@ RGB PSNR and the same speed setting. Seven warmed measurements per
 bracket put mean calling-thread CPU 16.76% above the app. A second
 run with V8's optimizing compiler active from the start put it
 13.22% above. The s20 CPU gap remains open.
+
+### Filter intra prediction on lossy blocks
+
+A reject-only trace tested AV1 Filter DC and Filter Paeth on
+ordinary 8×8 and 16×16 candidates. All 424 pilot files reproduced
+their original bytes. At s1 the better filtered candidate reduced
+the estimated luma rate–distortion cost on about 38% of visited
+Kodak 8×8 blocks. Filter DC alone accounted for an average 148
+equivalent bytes per crop summed over all local visits. The
+corresponding 16×16 result was 7.5 equivalent bytes per crop. The
+trace includes blocks that later lost their partition decisions.
+
+Ranking 8×8 candidates by the change in predicted absolute error,
+normalized by the active quantizer and the ordinary prediction
+error, recovered roughly 35% of the s1 and s8 Kodak local savings
+at 15% of sampled work. The simplest offer based on the ordinary
+luma cost recovered 15–17%. For 16×16 blocks, a pooled local fit
+with the filtered prediction error as an input recovered 47–48%
+at that work budget. Its folds held out whole source images.
+
+Live trials enabled the AV1 sequence flag and bought filtered
+predictions through the existing work price. The ordinary
+candidates remained eligible. On the six-crop pilot, the one-mode
+trial lost 0.009–0.024 dB at 0.35 bpp when matched on CPU and
+bytes. Off-flag pricing by itself increased matched-PSNR files
+on some maps. Keeping the ordinary mode estimates independent
+of the off flag reduced that effect. In that control, maximum
+matched-PSNR growth was 0.47% on BAS and 0.09% on Kartverket.
+Buying one filtered predictor with that accounting still needed
+up to 0.57% more bytes on BAS and 0.75% on Kartverket, with
+maximum metered work increases of 4.06% and 2.89%.
+
+The two-mode trial attempted both predictors on about 41 of 883
+eligible s1 Kodak visits per crop and on all 983 eligible s99
+visits. The encoder emitted a filtered mode in about 6 and 39
+blocks, respectively. Using the predicted residual to price the
+transform after generating the predictor cut the worst map work
+increase to 2.41% on BAS and 0.96% on Kartverket. It still raised
+individual matched-PSNR file sizes by up to 0.71% and 0.38%. At
+0.35 bpp the change in Kodak's matched-CPU lead ranged from
+−0.006 to +0.004 dB.
+
+An independent decoder matched the visible pre-filter pixels
+and alpha on all 136 changed files in the two-mode conformance
+sample. The filter-intra trials remain experimental.
+
+### Inverse transform cost
+
+The fixed-size inverse DCTs and the sparse inverse for coefficients
+confined to the four lowest frequencies on each axis reproduced
+all 520 pilot files. The sparse trial for 16×16 and 32×32 transforms
+reduced mean metered instructions by 0.44% on Kodak, 0.33% on BAS
+and 0.14% on Kartverket. It grew the gzipped narrow module by
+1,889 bytes. The fixed-size and sparse kernels remain experimental.
+
+The 32×32 luma search now retains the pixels it reconstructed to
+score the winning transform. The encoder uses those pixels when it
+commits the block. The price controller receives the original work
+charge, so the saved inverse transform leaves candidate purchases
+unchanged.
+
+All 5,320 narrow and 564 wide Three-price files matched, along with
+520 ordinary files, 232 files across 18 further map layers and 12
+lossless elevation files. The elevation files decoded to the input
+pixels. Across the broad narrow sweep, metered instructions changed
+by −0.32% on Kodak, −0.21% on BAS and −0.03% on Kartverket. The
+additional map layers averaged +0.02%, with a largest increase of
+0.20%. The narrow build grew by 95 gzip bytes.
+
+All 108 native files and modeled work counts matched the control.
+The ordinary public speed-curve test and the native and WebAssembly
+CfL checks passed. In warmed timing rechecks, the largest initial
+map increase was 2.52% on `fresh_nor3z11` at s99 and q70. In the
+151-round recheck of the final code it was 0.65%. The two identical
+control instances differed by 0.67% on that fixture.

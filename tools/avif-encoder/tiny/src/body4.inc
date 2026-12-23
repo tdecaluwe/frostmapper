@@ -576,7 +576,7 @@ static inline bool residual_peak_below(const float *res, int count, float gain, 
 }
 
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
-                        int ymode, int allow_idtx, int skip_ctx) {
+                        int ymode, int allow_idtx, int skip_ctx, uint8_t *measured = nullptr) {
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
   WK(cp, 1); WK(cp_px, n * n);
@@ -696,6 +696,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       return sse + E.lambda * rate * (1.0f / 256);
     }
   }
+  uint8_t trial_pixels[32 * 32];
+  uint8_t *const reusable = lg == 5 ? measured : nullptr;
   int rqon = E.settings->rq > 0 && !E.lossless;              // rate-distortion optimised quantisation of every transform type tried
   for (int ti = 0; ti < ntypes; ti++) {
     // The first transform always wins initially. Only later trials need scratch space.
@@ -714,7 +716,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     uint8_t alpha4[16];
     if (lg == 5 && !constrained && !eob) sse = residual_sse;   // the prediction itself
     else if (lg == 5 || constrained) {                  // measure actual clipped reconstruction for biased alpha
-      uint8_t cur[32 * 32];
+      uint8_t *const cur = reusable && ntypes == 1 ? reusable : trial_pixels;
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       if (optimized_alpha && n == 4) memcpy(alpha4,cur,16);
@@ -754,6 +756,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       bestJ = J; best_type = type; *eob_out = eob;
       if (ti) memcpy(lev, tmp, n * n * 2);
       best_sse = sse;
+      if (reusable && ntypes != 1 && eob) memcpy(reusable, trial_pixels, 32 * 32);
       if (optimized_alpha && n == 4) memcpy(best_alpha4,alpha4,16);
     }
   }
@@ -2094,6 +2097,11 @@ static float eval_leaf(int x, int y, int lvl) {
     K = tuning::round_trials(trials, block);
   }
   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
+  // Scoring a 32x32 transform already reconstructs it to measure pixel error.
+  uint8_t one32[32 * 32], other32[32 * 32];
+  uint8_t *measured = n == 32 ? one32 : nullptr;
+  uint8_t *winning32 = other32;
+
 #ifdef TINY_CPP_FEEDBACK
   const bool allow_extra = n < 64 && !E.block_work_limited && E.luma_quota.available();
   for (int pick = 0; (pick < K + 3 || allow_extra) && pick < nc; pick++) {
@@ -2164,12 +2172,18 @@ static float eval_leaf(int x, int y, int lvl) {
     if (n == 64) {                                  // 64x64 blocks are prediction only
       J = (float)prediction_sse(0, x, y, n, selected_prediction);
     } else {
-      g_norec = 1; J = code_plane(0, x, y, n, selected_prediction, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
+      g_norec = 1; J = code_plane(0, x, y, n, selected_prediction, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0, measured); g_norec = 0;
     }
     const int mb = plain_mode_cost.price(m, ad);
     J += E.lambda * mb * (1.0f / 256);
     if (J < bestY) {
-      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, selected_prediction, (size_t)n * n);
+      bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx;
+      if (measured && eob) {
+        uint8_t *swap = winning32;
+        winning32 = measured;
+        measured = swap;
+      }
+      memcpy(bpred, selected_prediction, (size_t)n * n);
       if (n < 64) memcpy(q_y, lev, n * n * 2);
     }
 #ifdef TINY_CPP_FEEDBACK
@@ -2178,10 +2192,15 @@ static float eval_leaf(int x, int y, int lvl) {
   }
   if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
-    g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
+    g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 2, 0, measured); g_norec = 0;
     J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     if (J < bestY) {
       bestY = J; eob_y = eob; ytx = tx;
+      if (measured && eob) {
+        uint8_t *swap = winning32;
+        winning32 = measured;
+        measured = swap;
+      }
       memcpy(q_y, lev, n * n * 2);
     }
   }
@@ -2423,10 +2442,16 @@ static float eval_leaf(int x, int y, int lvl) {
       pal_pred(0, x, y, n, &t, pred);
       float J; int16_t lev[32 * 32]; int eob = 0, tx = 0;
       if (n == 64) { J = (float)prediction_sse(0, x, y, n, pred); }
-      else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0); g_nowr = 0; }
+      else { g_nowr = 1; J = code_plane(0, x, y, n, pred, lev, &eob, &tx, DC_PRED, 1, 0, measured); g_nowr = 0; }
       J += mode_cost;
       if (J < bestY) {
-        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx; best_pn0 = m; memcpy(best_pc, cols, 8 * sizeof(pal_sample_t)); best_txsp = 0;
+        bestY = J; bestb.ymode = DC_PRED; bestb.ad = 0; eob_y = eob; ytx = tx;
+        if (measured && eob) {
+          uint8_t *swap = winning32;
+          winning32 = measured;
+          measured = swap;
+        }
+        best_pn0 = m; memcpy(best_pc, cols, 8 * sizeof(pal_sample_t)); best_txsp = 0;
         memcpy(bpred, pred, n * n);
         copy_palette_map(best_pm[0], n, &E.pm[0][y][x], FW, n);
         if (n < 64) memcpy(q_y, lev, n * n * 2);
@@ -2437,8 +2462,15 @@ static float eval_leaf(int x, int y, int lvl) {
   // An unsplit candidate does not feed another prediction until it wins.
   if (n == 64) put_pred(0, x, y, n, bpred);
   else {
-    if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
-    put_pred(0, x, y, n, rec_y);
+    if (measured && eob_y && !best_txsp) {
+      // This reconstruction was already calculated to score the winner.
+      // Preserve the work estimate used to price the existing search.
+      WK(itx_px, n * n);
+      put_pred(0, x, y, n, winning32);
+    } else {
+      if (!best_txsp) recon_to(0, rec_y, lg, bpred, q_y, eob_y, ytx);
+      put_pred(0, x, y, n, rec_y);
+    }
   }
   if (n < 64) memcpy(qy, q_y, n * n * 2);
   b->pn[0] = (uint8_t)best_pn0; b->pn[1] = 0; memcpy(b->pc, best_pc, 8 * sizeof(pal_sample_t));
