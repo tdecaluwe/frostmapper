@@ -3605,3 +3605,52 @@ counts. The six-crop sweep at matched size and CPU found changes of
 The controls differed by up to 0.035 dB. Rechecking the three largest
 apparent s1 photo slowdowns in 101 warmed rounds measured −0.70%,
 −3.89% and −0.39% calling-thread CPU, respectively.
+
+### CDEF strength candidates and clipping cost
+
+The CDEF picker measures the five existing strength pairs after
+reconstruction. The unfiltered entry now compares the center samples
+directly. A single tap group uses nonnegative weights summing to
+12 out of 16, so its rounded output stays within the sample range.
+Only candidates with both tap groups use a clamp. Those candidates
+share the minimum and maximum across all taps. The filter decisions
+and modeled work charges are identical.
+The deblock scan also checks edge alignment with a mask, since the
+transform widths are powers of two.
+
+The experiments added primary strength 4 with secondary strength 1
+or 2, or interpolated a primary strength from the AV1 quantizer.
+All five ordinary candidates remained available. On six Kodak crops
+at 0.35 bpp, the matched-size, matched-CPU PSNR changes across s1, s8,
+s32 and s99 ranged from −0.042 to +0.019 dB. At 1 bpp the range was
+−0.022 to +0.019 dB. Individual map cases at the same encoder setting
+lost up to 0.021 dB on BAS and 0.017 dB on Kartverket.
+
+Preserving the original deblock decision kept the frame sizes equal
+on all 232 map comparisons per arm. Requiring the extra strength to
+beat the incumbent in both sample halves, with a penalty based on
+their disagreement, reduced the largest map losses to 0.004 dB on BAS
+and 0.006 dB on Kartverket. Eleven matched-PSNR comparisons using dense
+quality sweeps measured up to 0.083% more bytes. The two selectors
+changed matched-size, matched-CPU PSNR by −0.018 to +0.036 dB on the
+six Kodak crops. The gains were confined to some of the tested
+speed and rate pairs. The extra strengths remain experimental.
+
+The retained optimization matched all 5,320 narrow and 564 wide
+encodes, 232 additional encodes across 18 map layers, and 12 lossless
+elevation encodes. The ordinary WASM module was identical. All 108
+native files and modeled work counts matched. The old and new CDEF
+scores also matched in 131,072 seeded kernel comparisons on each of
+native and SIMD WASM.
+
+Mean narrow metered instructions changed by −0.238% on Kodak,
+−0.143% on BAS, −0.132% on Kartverket and −0.108% on the 18
+additional layers. The largest metered increase was 0.029% on
+BAS. The narrow and wide builds shrank by 369 and 351 gzip bytes,
+respectively.
+
+The three largest initial map timing increases were rechecked
+for 161 rounds each. The largest increase on recheck was
+0.40% on `noveltiles_bas3` at s32 and q40, with 0.69% between the
+identical controls. The other changes were −0.02% on `fresh_bas8`
+and −1.04% on `fresh_nor3z11`.

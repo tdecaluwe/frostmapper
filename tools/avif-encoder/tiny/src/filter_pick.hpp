@@ -115,7 +115,8 @@ inline void transpose_plane(const uint8_t (&from)[Size][Size], uint8_t (&to)[Siz
 }
 
 // Deblock a raster prefix of superblocks in place, first vertically, then horizontally.
-// width(row, column) is the transform width at a 4x4 cell. Returns the number of 4-sample edges.
+// width(row, column) is the power-of-two transform width at a 4x4 cell.
+// Returns the number of 4-sample edges.
 template<int Size, class TransformWidth>
 inline int deblock_plane(uint8_t (&plane)[Size][Size], int level, bool chroma,
                          int superblocks, const TransformWidth &width) {
@@ -134,7 +135,7 @@ inline int deblock_plane(uint8_t (&plane)[Size][Size], int level, bool chroma,
                            : full_rows + (r < partial_columns ? 16 : 0);
       for (int c = 0; c < end; ++c) {
         const int size = pass ? width(r, c) : width(c, r);
-        if (r * 4 % size) continue;
+        if ((r * 4) & (size - 1)) continue;
         const int before = pass ? width(r - 1, c) : width(c, r - 1);
         deblock_edge(&at[r * 4][c * 4], Size, before < size ? before : size, level, chroma);
         ++edges;
@@ -325,17 +326,17 @@ inline void cdef_errors(const uint8_t *rec, const uint8_t *src, int stride, int 
                                            {{1, 1}, {2, 2}},   {{1, 0}, {2, 1}},  {{1, 0}, {2, 0}}, {{1, 0}, {2, -1}}};
   const cell_lanes centre = load_cell(rec, stride), source = load_cell(src, stride);
   // Taps along the direction, then 45 degrees to either side: differences to the centre and the range spanned.
-  cell_lanes size[3][4], sign[3][4], low[2] = {centre, centre}, high[2] = {centre, centre};
+  cell_lanes size[3][4], sign[3][4], least = centre, most = centre;
   for (int g = 0; g < 3; ++g) for (int k = 0; k < 4; ++k) {
     const auto &s = step[(direction + (g == 0 ? 0 : g == 1 ? 2 : 6)) & 7][k / 2];
     const int offset = s[0] * stride + s[1];
     const cell_lanes v = load_cell(rec + (k & 1 ? -offset : offset), stride), d = v - centre;
     sign[g][k] = d >> 15;
     size[g][k] = (d ^ sign[g][k]) - sign[g][k];
-    low[g > 0] = lane_min(low[g > 0], v);
-    high[g > 0] = lane_max(high[g > 0], v);
+    least = lane_min(least, v);
+    most = lane_max(most, v);
   }
-  const cell_lanes range = lane_max(high[0], high[1]) - lane_min(low[0], low[1]);
+  const cell_lanes range = most - least;
   uint64_t words[16], varied = 0;
   memcpy(words, &range, sizeof words);
   for (const uint64_t w : words) varied |= w;
@@ -357,7 +358,10 @@ inline void cdef_errors(const uint8_t *rec, const uint8_t *src, int stride, int 
   cell_lanes first = {}, second = {};
   CdefStrength have = {0, 0};
   int applied = 0;
-  for (int i = 0; i < cdef_strength_count; ++i) {
+  // The unfiltered entry compares the centre samples directly.
+  static_assert(cdef_strengths[0].primary == 0 && cdef_strengths[0].secondary == 0);
+  errors.sum[0] += cell_error(source, centre);
+  for (int i = 1; i < cdef_strength_count; ++i) {
     const auto want = cdef_strengths[i];
     if (want.primary != have.primary) {
       applied = want.primary;
@@ -372,11 +376,10 @@ inline void cdef_errors(const uint8_t *rec, const uint8_t *src, int stride, int 
       second = strength ? weigh(1, strength, 2, 1) + weigh(2, strength, 2, 1) : cell_lanes{};
     }
     have = want;
-    cell_lanes least = centre, most = centre;
-    if (applied) { least = low[0]; most = high[0]; }
-    if (want.secondary) { least = lane_min(least, low[1]); most = lane_max(most, high[1]); }
     const cell_lanes change = first + second, v = centre + ((change + int16_t(8) + (change >> 15)) >> 4);
-    errors.sum[i] += cell_error(source, lane_min(lane_max(v, least), most));
+    // Either tap group alone is a weighted average within the sample
+    // range. AV1 clips only when both groups contribute.
+    errors.sum[i] += cell_error(source, applied && want.secondary ? lane_min(lane_max(v, least), most) : v);
   }
 }
 
