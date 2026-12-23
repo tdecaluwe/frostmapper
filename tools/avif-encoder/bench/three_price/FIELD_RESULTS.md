@@ -2938,3 +2938,89 @@ Binaryen post-link `-Oz` produced 100,558 bytes gzipped, leaving
 fresh candidate. Median paired changes across the 20 regional tiles
 were +2.04%, +3.02% and +3.33% CPU at s20, s50 and s99, respectively.
 The identical control's medians were −0.18%, −0.40% and +0.65%.
+
+### Where the s20 work went
+
+Clang/LLD 19 rebuilt the bundled `91c1ad8` WASM byte for byte. Counter
+builds of both revisions reproduced all 216 matched-PSNR bracket
+files for the 24 diagnostic tiles. Applying the same next-branch
+operation weights to both builds, mean modeled s20 transform work
+fell from 1.064 million to 1.033 million units per tile. Predictor
+work fell from 184,130 to 149,588. Palette work rose from 335,690
+to 436,971, or 30.2%. Exact map pricing for palette ranking and
+palette smoothing accounted for 115,022 modeled units per tile.
+These are weighted operations. The timing runs measure CPU directly.
+
+A bitstream-exact trace recorded 35,513 palette refinement visits.
+On the 12 regional tiles in that trace, 68.8% of the s20 refinements
+changed at least one map entry. At the active local work price,
+59.7% repaid their measured work in frozen-CDF rate–distortion
+savings. The trace includes blocks that the partition decision
+discarded.
+
+Pricing the existing refinement at the block through Three-price
+preserved the raw palette and reallocated work across the speed
+curve. The stricter bid reduced modeled work by 4.39% across the
+24 s20 comparisons at equal PSNR versus ordinary `5f9ee1d`.
+Files averaged 0.58% larger. The largest increase was 1.48% on
+Sunnmøre z11/1061/566. Omitting all smoothing in a diagnostic
+control saved 4.80% of modeled work and raised bytes by 0.65%.
+In a warmed V8 comparison on the 20 regional tiles, the stricter
+bid reduced the s20 CPU delta against the app from +13.16% to
++5.34%. Matching the old CPU limit over five candidate speeds
+made 22 of 24 tiles feasible, versus 20 for ordinary `5f9ee1d`
+in the same run. On the regional sample the best measured points
+under budget still averaged 2.86% larger. One newly feasible
+Hardanger tile needed 9.77% more bytes. The bids remain experimental.
+
+Four exact coefficient trials covered context clearing, reusing
+4×4 SIMD for lossy symbol costs, and constant-residual DCTs.
+Each reproduced the 184 odd-size, alpha and Kodak parity encodes.
+A transform trace found exactly constant residuals accounted for
+0.32% of modeled s20 Lee DCT work on the 12 diagnostic map tiles.
+Including every block with identical rows or columns raised that
+to 0.33%. The exact 4×4 context and matrix trials showed small timing
+shifts, some also seen in the duplicate controls.
+
+### Luma-mode headroom on the follow-up branch
+
+A reject-only audit tested already-predicted modes that the ordinary
+shortlist did not transform. It kept the ordinary prediction,
+transform, split and palette choice. All 207 encoder outputs matched.
+Among the sampled Kodak visits at q35 with at least one untried
+mode, a better local candidate existed in 15.2%, 18.5%, 30.4% and
+33.9% at s1, s8, s32 and s99, respectively.
+
+Sorting those candidates by SAD alone recovered 48.0%, 48.6%,
+45.9% and 29.8% of the best observed local savings. Adding the
+known mode signaling cost, normalized by the local prediction
+error and quantizer, recovered 53.9%, 57.3%, 61.4% and 72.5%.
+The same proxy improved recovery on the BAS and Kartverket
+samples. Savings use block-local rate–distortion units with
+frozen CDFs.
+
+Two live variants priced one additional mode against the existing
+Three-price budget. Both kept the ordinary candidates available.
+On six Kodak crops at 0.35 bpp, their largest equal-size gains
+were 0.020 dB at s99. The lighter bid used 5.2% more s99 CPU at
+that rate, and gained 0.013 dB in the lead over libaom when the
+comparison also matched CPU. At 1 bpp its s99 lead fell 0.016 dB.
+At s99 the live variants used about 4% more metered instructions
+on the Kartverket pilot and 5% more on BAS at fixed quality.
+The additional modes remain experimental.
+
+### Narrow WASM palette prediction
+
+Commit `34f0ca2` uses WASM byte shuffles to expand palette indices
+to pixels. All 5,320 narrow Three-price comparisons reproduced the
+original file, as did 304 narrow ordinary comparisons and 232 more
+encodes on 18 map layers. The wide module reproduced the original
+WASM byte for byte.
+
+Mean narrow metered instructions changed by −0.236% on Kartverket,
+−0.162% on BAS and −0.009% on Kodak. The largest increase on the
+18-layer suite was 0.0008%. The narrow module was 110 bytes smaller
+gzipped. In 101-round CPU rechecks of four selected map cases,
+the change ranged from −0.08% to +0.86% relative to the mean of
+the two identical controls. The controls differed by up to 6.64%
+on one case, and by less than 0.27% on the other three.
