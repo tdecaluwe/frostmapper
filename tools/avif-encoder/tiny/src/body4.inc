@@ -371,6 +371,54 @@ static void inv_dct_corner_add(const int16_t *lev, int dcq, int acq, uint8_t *ds
   WK(itx_px, N * N);
 }
 
+#ifdef __wasm_simd128__
+static inline v128_t dequant_vector(v128_t values, v128_t weights, int shift) {
+  const v128_t signs = wasm_i32x4_shr(values, 31);
+  const v128_t product = wasm_i32x4_mul(wasm_i32x4_abs(values), weights);
+  const v128_t scaled = wasm_u32x4_shr(wasm_v128_and(product, wasm_i32x4_splat(0xffffff)), shift);
+  return wasm_i32x4_sub(wasm_v128_xor(scaled, signs), signs);
+}
+
+// The two passes share the same inverse with zero inputs above frequency 7.
+static TINY_WASM_NOINLINE void idct32_low8(const v4i *values, v4i *out) {
+  v4i input[32] = {};
+  for (int i = 0; i < 8; ++i) input[i] = values[i];
+  v_idct32_b(input, out, 12, 0);
+}
+
+static TINY_WASM_NOINLINE void inverse_dct32_low8(const int16_t *lev, int dcq, int acq, uint8_t *dst, int stride) {
+  constexpr int n = 32, groups = 2;
+  v4i horizontal[groups][n], vertical[n];
+  for (int g = 0; g < groups; ++g) {
+    v4i frequencies[8];
+    for (int c = 0; c < 8; ++c) {
+      const int pos = c * n + 4 * g;
+      const v128_t values = wasm_i32x4_extend_low_i16x8(wasm_v128_load64_zero(lev + pos));
+      const v4i weights = {c || g ? acq : dcq, acq, acq, acq};
+      frequencies[c] = vclamp(dequant_vector(values, weights, 1), -32768, 32767);
+    }
+    idct32_low8(frequencies, horizontal[g]);
+  }
+  const v4i round = {2, 2, 2, 2};
+  for (int c = 0; c < n; c += 4) {
+    v4i column[8];
+    for (int g = 0; g < groups; ++g) {
+      const v4i a = horizontal[g][c], b = horizontal[g][c + 1];
+      const v4i d = horizontal[g][c + 2], e = horizontal[g][c + 3];
+      const v4i ab0 = __builtin_shufflevector(a, b, 0, 4, 1, 5), ab1 = __builtin_shufflevector(a, b, 2, 6, 3, 7);
+      const v4i de0 = __builtin_shufflevector(d, e, 0, 4, 1, 5), de1 = __builtin_shufflevector(d, e, 2, 6, 3, 7);
+      column[4*g]     = vclamp((__builtin_shufflevector(ab0, de0, 0, 1, 4, 5) + round) >> 2, -32768, 32767);
+      column[4*g + 1] = vclamp((__builtin_shufflevector(ab0, de0, 2, 3, 6, 7) + round) >> 2, -32768, 32767);
+      column[4*g + 2] = vclamp((__builtin_shufflevector(ab1, de1, 0, 1, 4, 5) + round) >> 2, -32768, 32767);
+      column[4*g + 3] = vclamp((__builtin_shufflevector(ab1, de1, 2, 3, 6, 7) + round) >> 2, -32768, 32767);
+    }
+    idct32_low8(column, vertical);
+    for (int r = 0; r < n; ++r) add_row4(dst + r * stride + c, vertical[r]);
+  }
+  WK(itx_px, n * n);
+}
+#endif
+
 static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_q, int ac_q, uint8_t *dst, int ds) {
   int n = 1 << lg, shift = lg == 5;
   if (eob == 1 && type == TX_DCT) {
@@ -389,12 +437,30 @@ static void dequant_recon(const int16_t *lev, int eob, int lg, int type, int dc_
     else inv_dct_corner_add<32, 2>(lev, dc_q, ac_q, dst, ds);
     return;
   }
+#ifdef __wasm_simd128__
+  // The first 36 zigzag entries stay inside the 8x8 frequency corner.
+  if (lg == 5 && type == TX_DCT && eob <= 36) {
+    inverse_dct32_low8(lev, dc_q, ac_q, dst, ds);
+    return;
+  }
+#endif
   int32_t dq[32 * 32];
+#ifdef __wasm_simd128__
+  const v128_t ac = wasm_i32x4_splat(ac_q);
+  for (int i = 0; i < n * n; i += 8) {
+    const v128_t packed = wasm_v128_load(lev + i);
+    wasm_v128_store(dq + i, dequant_vector(wasm_i32x4_extend_low_i16x8(packed), ac, shift));
+    wasm_v128_store(dq + i + 4, dequant_vector(wasm_i32x4_extend_high_i16x8(packed), ac, shift));
+  }
+  const int dc = ((abs(lev[0]) * dc_q) & 0xffffff) >> shift;
+  dq[0] = lev[0] < 0 ? -dc : dc;
+#else
   for (int pos = 0; pos < n * n; pos++) {
     int a = abs(lev[pos]);
     int v = ((a * (pos == 0 ? dc_q : ac_q)) & 0xffffff) >> shift;
     dq[pos] = lev[pos] < 0 ? -v : v;
   }
+#endif
   inv_txfm_add(dq, type, lg, n, dst, ds);
 }
 
