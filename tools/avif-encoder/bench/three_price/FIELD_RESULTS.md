@@ -3132,3 +3132,59 @@ The 520 pilot encodes matched. Mean metered instructions dipped
 0.14–0.17% on BAS across the four speeds and 0.01–0.02% on
 Kartverket. The worst Kartverket change was +0.039%. Gzipped
 WASM grew by 515 bytes. The trial remains experimental.
+
+### Low-frequency 16×16 candidates
+
+The existing optional whole transform was tested against cheaper
+candidates with only DC or the lowest two frequencies per axis.
+Both used the measured prediction residual, quantized the projected
+coefficients, and measured the error after inverse transform and
+clipping. The control with the new candidate disabled reproduced all
+116 map pilot files. On six Kodak crops at 0.35 bpp, the full transform
+improved the lead at matched size and calling-thread CPU by
+0.027–0.082 dB across s1, s8, s32 and s99. The DC and four-coefficient
+variants changed it by −0.013 to +0.005 dB.
+
+Two wider trials computed a 4×4 or 8×8 corner of the forward transform
+by truncating Lee's recursion. They kept the original split and merge
+eligible and recorded incumbent merge work and savings separately.
+The 8×8 corner changed the matched lead at 0.35 bpp by +0.025,
+−0.015, +0.011 and −0.010 dB at the four tested speeds. At 1 bpp its
+s8 and s32 gains were 0.037 and 0.031 dB. At matched map PSNR, it
+increased metered work by up to 3.54% on Kartverket and 2.53% on BAS.
+The largest byte increase was 0.48% on BAS. The restricted coefficient
+sets remain experimental. The Kartverket work outlier bought two
+additional trials at q70 and rejected both. They accounted for
+1,370 modeled work units, about 0.10% of the baseline tile total,
+so reducing the direct transform cost leaves substantial work
+changes elsewhere in the encode.
+
+### Size-specialized forward transforms
+
+Commit `510c759` dispatches once to the 8×8, 16×16 or 32×32
+forward DCT, giving the compiler fixed loop bounds and direct
+butterfly calls. It shares the normalization factor across
+nonzero frequencies and preserves the multiplication order.
+The native coefficient check matched all 768 transforms.
+
+The change reproduced all 5,320 narrow and 564 wide Three-price
+files, 304 ordinary files, and 232 more files across 18 map layers.
+All 12 wide lossless elevation comparisons reproduced the encoded
+bytes and decoded to the input pixels. The native and WASM CfL
+checks and ordinary public speed-curve test passed.
+
+Mean narrow metered instructions changed by −1.741% on Kodak,
+−0.960% on Kartverket and −0.768% on BAS. None of the tested
+instruction counts increased. Across the 18 additional layers,
+mean instructions fell 0.749%. Gzipped WASM grew by 798 bytes
+in the narrow Three-price build, 1,234 bytes in the wide build,
+and 613 bytes in the ordinary build.
+
+Four 51-round Kodak timings measured 0.94–1.71% less calling-thread
+CPU against duplicate controls. In 101-round rechecks of four map
+cases, changes ranged from −1.50% to +0.14%, with identical control
+differences between −0.64% and +0.75%. At 0.35 bpp on the six-crop
+matched-size, matched-CPU pilot, the lead over libaom was −0.051,
+−0.038, +0.007 and −0.164 dB at s1, s8, s32 and s99, respectively.
+The transform optimization changed CPU while preserving the rate
+and distortion of each encoded file.
