@@ -9720,6 +9720,9 @@ static void set_input(const FrameInput &input) {
 }
 
 #ifdef TINY_THREE_PRICE
+static bool lossy_gbr;   // lossy colour as G, B, R planes (image_colours() in tavif.c)
+void tiny_lossy_gbr(int on) { lossy_gbr = on; }
+
 // Before the frames of an image are coded. A lossy alpha frame shares its budget and price with colour, which is coded
 // first: its cells join the plan. A lossless one is coded first and buys its trials at the price colour starts with, so
 // colour is measured here and not again in its own frame.
@@ -9731,7 +9734,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   const bool alpha = alpha_quality < 100;
   if (opaque || !speed || (!alpha && quality >= 100)) return;
   if (alpha) quality = alpha_quality;
-  set_input({source, alpha ? SamplesAlpha : SamplesYcc, !alpha && fill_hidden, true});
+  set_input({source, alpha ? SamplesAlpha : lossy_gbr ? SamplesGbr : SamplesYcc, !alpha && fill_hidden, true});
   E.settings = &base_settings;
   E.aux = alpha; E.lossless = 0;
   for (auto &plane : E.src) memset(plane, 128, sizeof plane);
@@ -9781,6 +9784,13 @@ long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fil
                              const double *speed, int color_filter_adjustment, double alpha_work) {
   const bool lossless = quality >= 100;
   g_ident = lossless && !grey_source(source);
+#ifdef TINY_THREE_PRICE
+  if (!lossless && lossy_gbr) {
+    g_ident = 1;
+    set_input({source, SamplesGbr, fill_hidden != 0, translucent != 0});
+    return encode_frame(0, 1, quality, out, speed, color_filter_adjustment, alpha_work, NULL, false);
+  }
+#endif
   set_input({source, !lossless ? SamplesYcc : g_ident ? SamplesGbr : SamplesGrey, fill_hidden != 0, translucent != 0});
   return encode_frame(0, g_ident, quality, out, speed, color_filter_adjustment, alpha_work, NULL,
                       speed && g_ident && !translucent);
