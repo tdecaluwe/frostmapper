@@ -2050,3 +2050,65 @@ fell 0.55% on BAS, 0.04% on Kartverket, and 0.05% on Kodak. On a 51-round warm r
 0.34% apart. The outlined SIMD check and the literal range normalization also had
 individual cases using more metered instructions. These optimizations remain
 experimental.
+
+## Partition pricing and independent 4×4 blocks
+
+The split audit measured 163,208 trials across 24 Kodak crops and 29 map tiles at
+four speeds and four qualities. It sampled one in four trials that the normal
+price gate declined. On Kodak, 13 of 562 sampled bids paid off at s1, 9 of 541
+at s8, none of 249 at s32, and 17 of 1,097 at s99. These counts cover blocks that
+reached the price gate. They exclude branches removed by an earlier stop or
+minimum block size.
+
+The fit predicted split savings and work from the parent's measured reconstruction
+error, quadrant contrasts, and sampled independent child prediction errors.
+At the same measured split work on held-out tiles, a width-and-quality recalibration
+increased the sum of the sampled savings by 0.026% relative to the existing price
+model. The residual and child-prediction fits changed that sum by +0.009% and
+−0.031%, respectively. These are changes in the sampled split savings.
+
+Using measured residuals to revise the live bid and keeping separate feedback by
+partition depth gained 0.013 dB at s99 and lost 0.011 dB at s32 and 0.35 bpp in
+the six-crop equal-size pilot. Dense quality sweeps
+of the affected map cases measured up to 0.13% more BAS bytes and 0.35% more
+Kartverket bytes at equal visible RGB PSNR.
+
+A priced trial offered independent 4×4 blocks where an 8×8 floor would otherwise
+stop. It estimated the gain from each quadrant's own DC or axis prediction, then
+compared the actual four-child cost with the parent. The strongest version gained
+0.003 dB at s1 and 0.35 bpp and lost 0.008 dB at s8 and 1 bpp. The conservative
+version needed up to 0.24% more BAS bytes and 0.05% more Kartverket bytes at equal
+visible RGB PSNR on the affected settings.
+
+Charging the block skip symbol in place of the omitted coefficient flags, including
+for split transforms, changed the partition cost. Applying the same accounting
+during chroma mode selection gave similar results. Both lost up to 0.018 dB on
+the photo pilot at 0.35 bpp and needed up to 2.72% more BAS bytes and 1.66% more
+Kartverket bytes on the affected tiles at equal visible RGB PSNR.
+
+Shifting the AV1 chroma AC quantizer with a common qindex curve gained as much
+as 0.014 dB at 1 bpp and lost up to 0.026 dB at other speed and rate combinations.
+All three shifts introduced individual fixed-quality map cases that grew and lost
+visible PSNR. The partition and quantizer changes remain experimental.
+
+## Reuse source samples during 4×4 prediction scoring
+
+The 8×8 split-transform ranking packs each 4×4 source block once in WebAssembly
+SIMD. When the measured prediction edges are constant, all modes produce the same
+prediction and reuse one sum of absolute differences. Candidate order, edge
+filter cache operations, and work charges are preserved.
+
+All 5,320 narrow and 564 wide Kodak, BAS, and Kartverket encodes reproduced the
+same bytes. So did the 232 encodes covering 18 map layers, 12 lossless encodes,
+108 native encodes, and 520 narrow encodes built without the Three-price flag.
+The native work totals matched. The 960 Kodak encodes used to interpolate the
+comparison with libaom also matched byte for byte. No image quality gain came
+from the change.
+
+In the narrow Three-price build, WASM instructions fell on average by 0.65% on
+BAS, 0.22% on Kartverket, and 0.09% on Kodak. No individual case in the narrow,
+wide, or extra map suites used more metered instructions. Interleaved V8 CPU
+measurements averaged +0.16% on BAS, −0.90% on Kartverket, and −0.64% on Kodak.
+The corresponding duplicate-control shifts were +0.65%, −1.39%, and −0.37%.
+The 51-round warmed rechecks on selected map cases ranged from −1.22% to
++0.82% median CPU.

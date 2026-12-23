@@ -3837,16 +3837,61 @@ static int sad_pred(int x, int y, int n, const uint8_t *pred) {
 #endif
 }
 
-// SAD of the four 4x4 predictions of an 8x8 block from edge samples gathered once (open loop).
-static int sad4x4s(const edges_t *e4, int x, int y, int m, int a) {
-  int s = 0;
-  for (int i = 0; i < 4; i++) {
-    uint8_t p4[16]; int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
-    predict_e(&e4[i], 4, m, a, p4);
-    s += sad_pred(sx, sy, 4, p4);
+static bool constant_edges(const edges_t *edges, int n);
+static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta);
+
+// All modes for this 8x8 transform split use the same four source blocks.
+struct SplitModeSad {
+  const edges_t *edges;
+  int x, y;
+#ifdef __wasm_simd128__
+  v128_t source[4];
+#endif
+  int flat_sad[4];
+
+  SplitModeSad(const edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
+    for (int i = 0; i < 4; ++i) {
+      const int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+      flat_sad[i] = -1;
+#ifdef __wasm_simd128__
+      v128_t a = wasm_v128_load32_zero(&E.src[0][sy][sx]);
+      a = wasm_v128_load32_lane(&E.src[0][sy + 1][sx], a, 1);
+      a = wasm_v128_load32_lane(&E.src[0][sy + 2][sx], a, 2);
+      source[i] = wasm_v128_load32_lane(&E.src[0][sy + 3][sx], a, 3);
+      if (constant_edges(edges + i, 4))
+        flat_sad[i] = sum_i32x4(sad_pairs(source[i], wasm_i8x16_splat(edges[i].above[0])));
+#else
+      if (constant_edges(edges + i, 4)) {
+        int value = 0;
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c)
+          value += abs(E.src[0][sy + r][sx + c] - edges[i].above[0]);
+        flat_sad[i] = value;
+      }
+#endif
+    }
   }
-  return s;
-}
+
+  int score(int mode, int delta) const {
+    int score = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (flat_sad[i] >= 0) {
+        count_constant_prediction(edges + i, 4, mode, delta);
+        WK(sad_px, 16);
+        score += flat_sad[i];
+        continue;
+      }
+      uint8_t predicted[16];
+      predict_e(edges + i, 4, mode, delta, predicted);
+#ifdef __wasm_simd128__
+      WK(sad_px, 16);
+      score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
+#else
+      score += sad_pred(x + (i & 1) * 4, y + (i >> 1) * 4, 4, predicted);
+#endif
+    }
+    return score;
+  }
+};
 static const uint8_t txb_skip_ctx4[5][5] = {{1, 2, 2, 2, 3}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {2, 4, 4, 4, 5}, {3, 5, 5, 5, 6}};
 
 // filter_intra_mode_info (after palette_mode_info): blocks up to 32x32 with DC_PRED and no luma palette, when enabled
@@ -4672,13 +4717,14 @@ static float eval_leaf(int x, int y, int lvl) {
       for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
       edges_t e4[4];
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
+      const SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
-      for (int m = 0; m < 13; m++) { os[m] = sad4x4s(e4, x, y, m, 0); om[m] = m; }
+      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
         int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
         int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
         int m = om[k2], ad = 0;
-        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = sad4x4s(e4, x, y, m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
         if (m == sm[0] && ad == sa[0]) continue;
         sm[ns] = m; sa[ns++] = ad;
       }
