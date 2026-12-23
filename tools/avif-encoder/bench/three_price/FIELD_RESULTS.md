@@ -2658,3 +2658,95 @@ identical controls for all 144 brackets behind those three points.
 Mean equal-size CPU instead fell 2.25%, 1.67% and 1.26%. The two
 controls were 0.13–0.14% apart on average. The largest increase on
 any single crop in the recheck was 0.53%.
+
+## Matched transform coverage and local parent bids
+
+The decoder compared pre-filter and final error against the same source
+pixels and inspected the coded transforms on the 24 center crops. The
+curves used the measured file-size and CPU brackets at s1, s8, s32 and
+s99. PSNR interpolation was applied to the total error. For spatial
+analysis, each interpolated error map was scaled to that total.
+
+At 0.35 bpp, s1 and s8 spent about 175 and 168 more bytes on luma
+coefficients than native libaom. Their active 8×8 luma transforms
+covered 30.0 and 27.3 percentage points more of the crop, while active
+16×16 transforms covered about 21 points less at each speed. In 8×8
+cells where libaom used more 16×16-or-larger transforms, the weighted
+excess final error was 1.17% and 1.08% of Frostmapper's total final
+squared error. The weights were the positive area-share differences
+within each cell. At s99 and 0.35 bpp, libaom's rectangular partitions
+covered 19.1% of the crop and overlapped excess final error equal to
+1.13% of Frostmapper's total. Rectangular coverage was below 0.2% at
+the three faster speeds. These spatial overlaps measure association
+between local error and syntax choices.
+
+At 0.35 bpp, excess total squared error relative to libaom fell from
+8.37% before filtering to 2.58% after filtering at s1. At s99 it fell
+from 5.55% to 2.75%. At s1 the cells with more directional coverage in
+libaom accounted for excess error equal to 2.24% of Frostmapper's total
+pre-filter squared error and 0.30% of its final squared error.
+
+A reject-only replay evaluated 81,298 cheap 16×16 parent trials across
+86 inputs with identical output and modeled work. The baseline offer
+used the measured child cost and active AC step. Adding the selected
+predictor's SAD recovered 11.5% more modeled Kodak savings at 5% of
+the sampled post-prediction work and essentially the same savings at
+15%. Adding child partition, palette, skip and mode counts along with
+sampled residual measurements gained 7.3% at 15%. Folds kept whole
+inputs together. Another 18 map layers were reserved for validation.
+
+The live arm using child coding decisions before entry and SAD before
+the transform gained 0.006–0.070 dB at 0.35 bpp at equal size on six
+Kodak crops. The 1,152 held-out map comparisons included a Kartverket
+grey raster tile that grew 0.62% and lost 0.023 dB. A relief tile used
+13.95% more metered instructions and lost 0.073 dB at the same quality
+setting. The preliminary SAD score alone changed the result for only
+a few rate brackets. These bids stay experimental.
+
+A second arm raised the existing Three-price charge as the current
+superblock accumulated optional work. The multiplier was one plus the
+squared ratio of spent optional work plus half the proposed trial work
+to the baseline superblock work scale. The original child partition
+remained available. This reduced the s8 relief outlier from 118 to nine
+parent trials and from 13.95% to 0.62% extra instructions at q40.
+The photo pilot gained 0.049 dB at s99 and lost 0.010 dB at s32 at
+0.35 bpp and equal size.
+
+An ordinary leaf evaluation compiled separately from the optional
+parent preserved its output in all 1,152 held-out comparisons. It
+reduced a 3.98% instruction increase on a grey tile with zero parent
+trials to 0.001%.
+On a 25-quality sweep at matched visible RGB PSNR, the Kartverket tile
+still needed 0.56% more bytes at s99. On the relief tile, the s8 point
+needed 0.19% more bytes, and the low-quality s99 point saved 1.09% in
+bytes and used 8.44% more metered instructions. The specialized arm
+stays experimental.
+
+Scoring the luma DCT's one-coefficient cases using their actual rounded
+reconstruction gained 0.023 dB at s1 and 0.35 bpp and lost 0.018 dB at
+s32 and that rate. On a BAS tile it lost 0.260 dB at a fixed quality
+setting. The trial remains experimental.
+
+## SIMD trials for DC reconstruction
+
+A WebAssembly trial copied the predictor and added the rounded DC
+residual in one pass. Another loop packed 16 residual samples per
+iteration for transforms at least 16×16. The combined trial produced
+identical bytes in 6,636 encodes across the narrow, wide, ordinary and
+additional-layer checks. Another 12 lossless elevation files matched
+and decoded to the original RGBA. Mean narrow metered instructions
+fell 0.47% on Kodak, 0.24% on BAS and 0.20% on Kartverket.
+
+The combined trial increased warmed V8 calling-thread CPU by 1.74%
+on `noveltiles_bas3` at s8 and q40 after 51 paired rounds. Two narrower
+forms using only the fused DC path or tightly packed local
+reconstruction still cost 2.38% and 1.57%, respectively, on that case
+in a 101-round recheck with duplicate controls. The duplicate-control
+shift was 0.44%. The SIMD reconstruction changes stay experimental.
+
+Vectorizing the eight existing intra direction scores and their strict
+rank comparisons matched all 5,320 narrow files. Mean metered
+instruction savings were below 0.01% on each corpus. A 101-round
+warmed recheck on `noveltiles_bas3` at s32 and q40 measured 1.89%
+higher median CPU, with duplicate controls within 0.40% of the first
+control. The trial stays experimental.
