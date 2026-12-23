@@ -1723,6 +1723,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
+  tp_chroma_palette_offer.reset(0.05f, 440);
   if (three_price) {
     tp_last_class = E.mono;
     tp_features.compute(E.src, E.mono, tp_tile_colours);

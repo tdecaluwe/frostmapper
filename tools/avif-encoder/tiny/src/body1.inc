@@ -167,6 +167,20 @@ struct PricedTrial {
   }
   void learn(float bytes, float gain, uint64_t start) { offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1; }
 };
+
+static PricedTrial tp_chroma_palette_offer;
+static int tp_uv_palette_mode;
+static unsigned tp_uv_palette_trials, tp_uv_palette_wins;
+extern "C" __attribute__((export_name("fm_uv_palette_mode"))) void uv_palette_mode(int mode) {
+  tp_uv_palette_mode = mode;
+}
+extern "C" __attribute__((export_name("fm_uv_palette_stats"))) unsigned uv_palette_stats(int index) {
+  if (index < 0) {
+    tp_uv_palette_trials = tp_uv_palette_wins = 0;
+    return 0;
+  }
+  return index ? tp_uv_palette_wins : tp_uv_palette_trials;
+}
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
 static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms

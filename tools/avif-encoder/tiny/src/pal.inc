@@ -593,7 +593,7 @@ static inline int nearest_uv_lanes(uv_palette_lanes centers, int u, int v) {
 
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
-static int pal_build(int uv, int k, pal_sample_t *cols) {
+static int pal_build(int uv, int k, pal_sample_t *cols, bool one_round = false) {
   int nu = pnu, cen[8][2], m;
   if (nu < 2) {
     // AV1 palettes need at least two entries. An exact one-color
@@ -646,7 +646,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
       cen[i][0] = seed[0];
       cen[i][1] = seed[1];
     }
-    const int iterations = BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
+    const int iterations = one_round ? 1 : BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
     for (int it = 0; it < iterations; it++) {
       WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};

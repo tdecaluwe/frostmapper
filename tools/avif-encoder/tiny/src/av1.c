@@ -469,6 +469,20 @@ struct PricedTrial {
   }
   void learn(float bytes, float gain, uint64_t start) { offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1; }
 };
+
+static PricedTrial tp_chroma_palette_offer;
+static int tp_uv_palette_mode;
+static unsigned tp_uv_palette_trials, tp_uv_palette_wins;
+extern "C" __attribute__((export_name("fm_uv_palette_mode"))) void uv_palette_mode(int mode) {
+  tp_uv_palette_mode = mode;
+}
+extern "C" __attribute__((export_name("fm_uv_palette_stats"))) unsigned uv_palette_stats(int index) {
+  if (index < 0) {
+    tp_uv_palette_trials = tp_uv_palette_wins = 0;
+    return 0;
+  }
+  return index ? tp_uv_palette_wins : tp_uv_palette_trials;
+}
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
 static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
@@ -2375,7 +2389,7 @@ static inline int nearest_uv_lanes(uv_palette_lanes centers, int u, int v) {
 
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
-static int pal_build(int uv, int k, pal_sample_t *cols) {
+static int pal_build(int uv, int k, pal_sample_t *cols, bool one_round = false) {
   int nu = pnu, cen[8][2], m;
   if (nu < 2) {
     // AV1 palettes need at least two entries. An exact one-color
@@ -2428,7 +2442,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
       cen[i][0] = seed[0];
       cen[i][1] = seed[1];
     }
-    const int iterations = BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
+    const int iterations = one_round ? 1 : BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
     for (int it = 0; it < iterations; it++) {
       WK(pal_build_ops, nu * m * (uv ? 2 : 1));
       int sum[8][2] = {{0}}, cnt[8] = {0};
@@ -5102,14 +5116,38 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
     int16_t lev_pal[2][32 * 32]; int eob_pal[2] = {0, 0}; uint8_t best_pal_pixels[2][64 * 64]; int tx_pal[2];
-    if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!E.settings->uvp || b->pn[0]) && pal_prep(1, x, y, n)) {
+
+#ifdef TINY_THREE_PRICE
+    const float prior = (c_dc < c_cfl ? (c_dc < c_dir ? c_dc : c_dir) : (c_cfl < c_dir ? c_cfl : c_dir));
+    bool optional_uv = false;
+    float uv_offer = 0;
+    const uint64_t uv_start = tp_work;
+    if (tp_uv_palette_mode && tp_blocks.active && !E.grey && n >= 8 && n <= 16 &&
+        E.settings->uvp && !b->pn[0] && E.lambda > 0) {
+      // The exact decision compares finished chroma candidates at local
+      // rates. This offer is only a prediction of possible savings.
+      const float available = (prior - mb_dc) / (8 * E.lambda);
+      if (available > E.settings->pmin / 8 &&
+          (tp_uv_palette_mode == 1 || tp_uv_palette_mode == 4 ||
+           tp_chroma_palette_offer.pays(available / 3, x, y, lvl))) {
+        uv_offer = available / 3;
+        optional_uv = true;
+        ++tp_uv_palette_trials;
+      }
+    }
+#else
+    constexpr bool optional_uv = false;
+#endif
+    if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin &&
+        (!E.settings->uvp || b->pn[0] || optional_uv) && pal_prep(1, x, y, n)) {
       static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
 #ifndef TINY_THREE_PRICE
       constexpr int tries = 4;
 #else
       int tries = 4;
       pal_sample_t uv_cols[16]; static uint8_t uv_map[64 * 64]; int uv_m = 0; bool uv_exact = false;
-      const bool ranked = E.settings->tp_palettes;
+      const bool ranked = E.settings->tp_palettes && !optional_uv;
+      if (optional_uv) tries = 1;
       if (ranked) {
         // As for luma: the sizes are ranked by squared error and map bits, and the best alone is transformed.
         const float limit = c_dc < c_cfl ? c_dc : c_cfl;
@@ -5150,7 +5188,7 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         } else
 #endif
         {
-          m = pal_build(1, ks[ki], cols);
+          m = pal_build(1, optional_uv ? (pnu <= 8 ? 0 : 5) : ks[ki], cols, optional_uv);
           if (!m || (seen >> m & 1)) continue;
           seen |= 1 << m;
           pal_map_fill(1, x, y, n, cols, m);
@@ -5165,6 +5203,16 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
         for (int p = 1; p < 3; p++) {
           pal_pred(p, x, y, n, &t, pred);
           if (n == 64) { put_pred(p, x, y, n, pred); J += (float)sse_block(p, x, y, n); }
+
+#ifdef TINY_THREE_PRICE
+          else if (optional_uv && tp_uv_palette_mode >= 3) {
+            memcpy(pp2[p - 1], pred, n * n);
+            J += target.weight > 0 ? target.error(p, x, y, n, pred, nullptr, nullptr) :
+                                    (float)prediction_sse(p, x, y, n, pred);
+            J += E.lambda * sym_cost(E.cc.txb_skip[lg - 2][7], 1) * (1.0f / 256);
+            tx[p - 1] = TX_DCT;
+          }
+#endif
           else { memcpy(pp2[p - 1], pred, n * n); g_nowr = 1; J += code_plane(p, x, y, n, pred, lev[p - 1], &eob[p - 1], &tx[p - 1], DC_PRED, 0, 7); g_nowr = 0; }
         }
         J += mode_cost;
@@ -5172,13 +5220,21 @@ static float eval_chroma(int x, int y, int lvl, blk_t *b) {
           c_pal = J; best_pn1 = m; memcpy(best_upc, cols, 16 * sizeof(pal_sample_t));
           for (int p = 1; p < 3; p++) {
             eob_pal[p - 1] = eob[p - 1];
-            if (n < 64) { memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); memcpy(best_pal_pixels[p - 1], pp2[p - 1], n * n); tx_pal[p - 1] = tx[p - 1]; }
+            if (n < 64) { if (eob[p - 1]) memcpy(lev_pal[p - 1], lev[p - 1], n * n * 2); memcpy(best_pal_pixels[p - 1], pp2[p - 1], n * n); tx_pal[p - 1] = tx[p - 1]; }
             else for (int r = 0; r < n; r++) memcpy(&best_pal_pixels[p - 1][r * n], &E.rec[p][y + r][x], n);
           }
           copy_palette_map(best_pm[1], n, &E.pm[1][y][x], FW, n);
         }
       }
     }
+
+#ifdef TINY_THREE_PRICE
+    if (optional_uv) {
+      const bool won = best_pn1 && c_pal < prior;
+      tp_chroma_palette_offer.learn(uv_offer, won ? (prior - c_pal) / (8 * E.lambda) : 0, uv_start);
+      if (won) ++tp_uv_palette_wins;
+    }
+#endif
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
       uvmode = DC_PRED; Jc = c_pal - mb_dc;   // only the incremental mode bits count
       if (omit_output(Jc, eob_pal)) return Jc;
@@ -8172,6 +8228,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ui
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
+  tp_chroma_palette_offer.reset(0.05f, 440);
   if (three_price) {
     tp_last_class = E.mono;
     tp_features.compute(E.src, E.mono, tp_tile_colours);
