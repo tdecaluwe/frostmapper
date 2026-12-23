@@ -2526,3 +2526,37 @@ The stronger arm gained 0.009–0.020 dB at the other three speeds at that
 rate. A 25-quality sweep on `fresh_nor7z11` found up to 2.00% more bytes
 at matched visible RGB PSNR. The class ablations and additional parent
 trial stay experimental.
+
+Restricting the weaker trial to the first superblock of
+`fresh_nor7z11` at s32 and q70 reproduced the complete changed file.
+The only added parent attempt lost by 24.56 equivalent bytes and spent
+5,616 modeled work units. The first superblock emitted the same number
+of bytes. The controller raised its work price for the following
+superblock, which spent 23,004 fewer modeled work units and emitted
+200 more bytes. Composited RGB squared error fell by 99 inside the
+first superblock and rose by 61,554 outside it. Native trace builds
+reproduced the WebAssembly files.
+
+A reject-only shadow run measured 59,645 optional parent trials with
+unchanged files and modeled work. The figures include visits on
+44 inputs. Ranking predicted savings per work unit from the measured
+child cost and AC step, at the same 15% of sampled trial work on
+held-out Kodak inputs, found 2.92 times the modeled savings of ranking
+by child cost alone. The comparison used six folds grouped by input.
+
+Using this bid in the live controller reproduced the original
+`fresh_nor7z11` file. The higher bid setting gained 0.030–0.120 dB
+at 0.35 bpp and 0.003–0.057 dB at 1 bpp across the four Kodak pilot
+speeds at equal size. Other individual map limits still mattered. One
+Kartverket file at s32 and q40 grew 0.79% and lost 0.005 dB. The maximum
+metered CPU increases across the sampled map files reached 11.64% on
+BAS and 16.49% on Kartverket. This trial stays experimental.
+
+Two minimum work prices reduced trial spending at the slow end.
+The more selective setting gained 0.012–0.048 dB at 0.35 bpp at the
+same size. Its largest metered-work increases were 4.31% on BAS and
+1.89% on Kartverket. In 25-quality sweeps it needed up to 0.39% more
+BAS bytes and 0.84% more Kartverket bytes at matched visible RGB PSNR.
+On `hold_nor3z10` at s32 and q40, the only superblock that accepted an
+alternate emitted 10 fewer bytes. The other superblocks emitted 62
+more bytes in total. The trace reproduced the WebAssembly bitstream.
