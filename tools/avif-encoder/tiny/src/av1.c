@@ -3010,7 +3010,7 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       }
     }
   }
-  for (int c = first; c >= 0; c--) {
+  const auto step = [&](int c, bool estimate_tail) __attribute__((always_inline)) {
     const unsigned info = metadata[c], offset = coeff_level_index(info);
     int pos = coeff_position(info), l = abs(lev[pos]), last = c == eob - 1;
     uint16_t *q = lvq + offset;
@@ -3020,11 +3020,11 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       int mag = (q[1] + q[S_] + q[S_ + 1] + q[2] + q[2 * S_]) >> 12;
       bc = costs->base[c ? ((mag + 1) >> 1 > 4 ? 4 : (mag + 1) >> 1) + coeff_base_offset(info) : 0];
     }
-    int extend_tail = c > 0 && tail_nz < tail_limit;
+    const bool extend_tail = estimate_tail && c > 0 && tail_nz < tail_limit;
     if (!l) {
       tot += bc[0];
-      test_tail = extend_tail;
-      continue;
+      if (estimate_tail) test_tail = extend_tail;
+      return;
     }
     const uint16_t *brc = NULL;
     if (l > 2) {
@@ -3041,7 +3041,9 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       *q = (uint16_t)((l > 63 ? 63 : l) | ((l > 3 ? 3 : l) << 12));
       // The coefficients after c have already been optimized: tot is their rate, exactly what ending at c
       // removes. Test c as the new last coefficient before adding its own rate.
-      if (test_tail) {
+      // The new EOB and last-level prices are nonnegative. They
+      // cannot rescue a candidate that loses even with both at zero.
+      if (estimate_tail && test_tail && (lam < 0 || tail_dist - lam * (ec0 + tot + b1) < best)) {
         int end = c + 1;
         int ctx = c == 0 ? 0 : c <= nn / 8 ? 1 : c <= nn / 4 ? 2 : 3;
         int dr = eob_c(t, pt, end) - ec0 - tot + costs->last[ctx][(l > 3 ? 3 : l) - 1] - b1;
@@ -3051,8 +3053,14 @@ static int rdoq(int16_t *lev, int lg, int pt, int eob, float lam, int tail_limit
       if (extend_tail) { tail_dist += a * a - e1 * e1; tail_nz++; }
     }
     tot += r1;
-    test_tail = extend_tail;
-  }
+    if (estimate_tail) test_tail = extend_tail;
+  };
+  int c = first;
+  for (; c >= 0 && (test_tail || (c > 0 && tail_nz < tail_limit)); --c)
+    step(c, true);
+  // All remaining coefficients use the ordinary level comparison once
+  // the existing end-of-block search has used its full tail allowance.
+  for (; c >= 0; --c) step(c, false);
   clear_coeff_contexts(metadata, n, eob);
   for (int c = best_eob; c < eob; c++) lev[scan[c]] = 0;
   eob = best_eob;

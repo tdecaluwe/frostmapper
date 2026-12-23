@@ -3559,3 +3559,49 @@ fixture, with +0.67% between the identical controls. The largest initial
 Kodak increase was +0.91% at s32. A 151-round recheck of that fixture
 measured −0.65%, with +0.07% between controls. These measurements
 do not establish a calling-thread CPU gain across the speed curve.
+
+### Committing coefficient cuts during the reverse scan
+
+The ordinary RDOQ pass keeps the original later levels in the coefficient
+contexts until the scan finishes. Libaom installs a winning new end during
+its tail walk, so the remaining levels see the shorter context. A
+reject-only replay retained both versions and priced each result with the
+same symbol estimator. All 424 pilot files reproduced their original
+bytes. At q35, on Kodak's 8×8 luma trials, the replay found a better local
+rate–distortion cost in 10.7–12.0% of visits across the four tested speeds.
+These visits include candidates that never reach the bitstream.
+
+The live priced replay kept the incumbent eligible. Its matched-size,
+matched-CPU PSNR change ranged from −0.116 to +0.001 dB at 0.35 bpp on
+six Kodak crops. It added up to 41.89% metered instructions on BAS and
+30.33% on Kartverket at the same quality setting. A cheaper retry rebuilt
+only the prefix retained by the existing quantizer. It reached +0.030 dB
+at s32 and 0.35 bpp, and +0.026 dB at s1 and 1 bpp. At s99 it lost
+0.035 dB at 1 bpp, and increased metered instructions by up to 12.34%
+on BAS and 13.17% on Kartverket. Neither retry is enabled.
+
+The exact optimization checks a lower bound before pricing the end
+symbol and last level. Both prices are nonnegative, so a candidate that
+already loses with both at zero cannot win. After the existing tail
+allowance is exhausted, the ordinary reverse walk continues without
+tracking tail candidates. It gives the same charges to the work
+controller.
+
+The change matched the original in 5,320 narrow and 564 wide Three-price
+encodes, 520 ordinary encodes, 232 additional encodes across 18 map
+layers, and 12 lossless elevation encodes. All 108 native files and
+modeled work counts matched. A separate 80,000-probe seeded comparison
+covered all supported transform widths, signed rate weights and tail
+limits. The narrow build grew by 337 gzip bytes.
+
+Mean narrow metered instructions fell by 1.11% on Kodak, 0.52% on
+BAS, 1.31% on Kartverket and 1.59% across the 18 additional layers.
+In warmed V8 timings the largest initial increase was 1.47% on
+`hold_bas5` at s8 and q12. A 161-round recheck measured +0.54%, with
++0.59% between the identical controls. The timing sample does not
+establish a CPU improvement of the size suggested by the instruction
+counts. The six-crop sweep at matched size and CPU found changes of
+−0.018 to +0.007 dB relative to the mean of two identical controls.
+The controls differed by up to 0.035 dB. Rechecking the three largest
+apparent s1 photo slowdowns in 101 warmed rounds measured −0.70%,
+−3.89% and −0.39% calling-thread CPU, respectively.
