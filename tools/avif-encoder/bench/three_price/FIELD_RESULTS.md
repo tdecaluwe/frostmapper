@@ -1872,3 +1872,25 @@ Together, mean of layers, size at equal PSNR / work:
 | held out | 0.4 | +0.11 / -2.8 | +0.01 / -0.9 | +0.07 / -0.1 | -0.10 / +0.4 | -0.08 / +0.9 |
 
 Worst held-out layer: kartverket and otm, +0.4 %. Three-price WASM 414 bytes smaller gzipped (117,110); the ordinary build's output is unchanged.
+
+## A priced trial must keep learning
+
+One tile (`ign-ortho_glacier_15_17013_11673`) jumped between two results at speedTune 1: quality 79 gave a file 13 %
+larger and 1 dB worse than speedTune 0.95 did for the same work. The transform split of a 16x16 block is a priced
+trial: its expected saving is learned from the trials that ran. A few early trials that saved little put the
+expectation below the price, no further trial ran, and the estimate could not recover: the split was used on 220 of
+1,024 cells instead of 700.
+
+One block in 16, chosen by the dither, now pays 1/32 of the price for this trial. Over qualities 76 to 86 that tile is
+10 % smaller at speedTune 1 for 1 % more work, and the jump is gone.
+
+| | s1 | s0.85 | s0.7 | s0.55 | s0.4 |
+|---|---|---|---|---|---|
+| 56 tuning tiles, maps, q40-80 | +0.04 | +0.05 | +0.01 | 0.0 | 0.0 |
+| 60 other map tiles, q40-80 | +0.03 | -0.04 | -0.04 | +0.02 | +0.01 |
+| the same, q80-95 | +0.01 | -0.02 | +0.01 | 0.0 | +0.05 |
+| the same, work at the same setting | x1.006 | x1.005 | x1.003 | x1.001 | x1.001 |
+
+Size in % at equal PSNR and equal work, weighted by bytes within a layer. Letting the other two priced trials explore
+as well cost 1 % work for nothing. The symbol writer is now always inlined: same output, 0.6 KB (three-price) and
+0.8 KB (ordinary) less gzip.

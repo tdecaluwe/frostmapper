@@ -505,8 +505,12 @@ static uint32_t search_draw(int x, int y, int lvl);
 struct PricedTrial {
   float saved, offered, work, count;
   void reset(float yield, float units) { offered = 32; saved = yield * offered; count = 8; work = units * count; }   // as much weight as 8 trials, 32 bytes
-  bool pays(float bytes, int x, int y, int lvl) const {
-    const int64_t at = tp_blocks.price * tuning::three_price::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
+  // A trial that is not run teaches nothing: once a few poor results put the expected saving below the price, the
+  // estimate could never recover and the rest of the tile went without. With `explore`, one block in 16, chosen by
+  // the dither's cheapest draws, pays 1/32 of the price, so the estimate keeps following the content.
+  bool pays(float bytes, int x, int y, int lvl, bool explore = false) const {
+    const unsigned draw = search_draw(x, y, lvl) >> (tuning::activation_bits - 6);
+    const int64_t at = tp_blocks.price * tuning::three_price::dither.q16[draw] >> (explore && draw < 4 ? 21 : 16);
     return bytes > 0 && bytes * saved * count * 4294967296.0f > float(at) * work * offered;
   }
   void learn(float bytes, float gain, uint64_t start) { offered += bytes; saved += gain > 0 ? gain : 0; work += float((tp_work - start) >> 12); count += 1; }
@@ -646,7 +650,7 @@ typedef struct { rc_t *rc; int cost; } sink_t;
 #ifdef TINY_TRACE
 static FILE *trace_f;
 #endif
-static inline void S(sink_t *k, cdf_t *cdf, int v, int n) {
+static inline __attribute__((always_inline)) void S(sink_t *k, cdf_t *cdf, int v, int n) {
 #ifdef TINY_TRACE
   if (k->rc && trace_f) fprintf(trace_f, "%d n=%d v=%d bits=%.2f\n", (int)k->rc->n, n, v, sym_cost(cdf, v) / 256.0);
 #endif
@@ -4940,7 +4944,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       candidate_affordable(1500);
 #endif
 #ifdef TINY_THREE_PRICE
-  const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl);
+  const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl, true);
   const float unsplit = bestY; const uint64_t split_start = tp_work;
 #else
   constexpr bool split16 = false;

@@ -2097,7 +2097,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       candidate_affordable(1500);
 #endif
 #ifdef TINY_THREE_PRICE
-  const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl);
+  const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl, true);
   const float unsplit = bestY; const uint64_t split_start = tp_work;
 #else
   constexpr bool split16 = false;
