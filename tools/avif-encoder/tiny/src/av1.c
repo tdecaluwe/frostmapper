@@ -963,17 +963,35 @@ static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 // Filtered / upsampled copy of one edge (side 0 above, 1 left) for a directional prediction, cached per block:
 // the result depends only on (zone 2 or not, strength, upsampling), which the mode / angle-delta search repeats.
 static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
-static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
+// The four source-reference blocks in an open-loop 8x8 split screen
+// coexist until all their modes and angles have been ranked.
+struct SplitEdgeCache {
+  int samples[2][16][18];  // Eight samples, upsampled, with space for negative indices.
+  unsigned valid[2] = {};
+};
+template<bool SplitPreview = false>
+static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample,
+                          SplitEdgeCache *local = nullptr) {
   const int *src = side ? ed->left : ed->above;
   int corner = z2 && 2 * n >= 24;
   int st = (side ? ed->hl : ed->ha) ? edge_strength(n, delta, ed->ft) : 0, up = edge_upsample(n, delta, ed->ft);
   if (!corner && !st && !up) return src + 1;
   if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
   int key = z2 * 8 + st * 2 + up;
-  int *buf = g_ec[side][key] + 2;                          // buf[-2..]
-  if (!(g_ec_valid[side] >> key & 1)) {
-    g_ec_valid[side] |= 1u << key;
+  int *buf = SplitPreview ? local->samples[side][key] + 2 : g_ec[side][key] + 2;
+  const unsigned bit = 1u << key;
+  if (!(g_ec_valid[side] & bit)) {
+    g_ec_valid[side] |= bit;
     const int count = z2 ? n : 2 * n;
+    if constexpr (SplitPreview) {
+      if (local->valid[side] & bit) {
+        // Charge the same work as the single-generation cache.
+        if (st) WK(edge_px, count + 1);
+        if (up) WK(edge_px, count);
+        return buf;
+      }
+      local->valid[side] |= bit;
+    }
     buf[-1] = corner ? (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4 : src[0];
     if (st) edge_filter(buf - 1, src, count + 1, st);
     else memcpy(buf, src + 1, count * sizeof(int));
@@ -1114,8 +1132,9 @@ static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) 
 }
 // Prediction math is shared between sample widths. SIMD stores pack the
 // output to the selected width.
-template<typename Sample>
-static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoint, int edge_filter_on, Sample *dst) {
+template<typename Sample, bool SplitPreview = false>
+static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoint, int edge_filter_on,
+                          Sample *dst, SplitEdgeCache *local = nullptr) {
   const int *above = ed->above, *left = ed->left;
   const int *A = above + 1, *L = left + 1;
   const int ha = ed->ha, hl = ed->hl;
@@ -1198,8 +1217,8 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
     int ua = 0, ul = 0;
     if (edge_filter_on) {
       int z2 = need_a && need_l;
-      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n, 2 * midpoint - 1); }
-      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n, 2 * midpoint - 1); }
+      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge<SplitPreview>(ed, 0, z2, angle - 90, n, 2 * midpoint - 1, local); }
+      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge<SplitPreview>(ed, 1, z2, angle - 180, n, 2 * midpoint - 1, local); }
     }
     if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
     else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);
@@ -3859,7 +3878,9 @@ static int sad_pred(int x, int y, int n, const uint8_t *pred) {
 }
 
 static bool constant_edges(const edges_t *edges, int n);
-static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta);
+template<bool SplitPreview = false>
+static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta,
+                                      SplitEdgeCache *local = nullptr);
 
 // All modes for this 8x8 transform split use the same four source blocks.
 struct SplitModeSad {
@@ -3869,6 +3890,7 @@ struct SplitModeSad {
   v128_t source[4];
 #endif
   int flat_sad[4];
+  SplitEdgeCache cache[4];
 
   SplitModeSad(const edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
     for (int i = 0; i < 4; ++i) {
@@ -3892,17 +3914,17 @@ struct SplitModeSad {
     }
   }
 
-  int score(int mode, int delta) const {
+  int score(int mode, int delta) {
     int score = 0;
     for (int i = 0; i < 4; ++i) {
       if (flat_sad[i] >= 0) {
-        count_constant_prediction(edges + i, 4, mode, delta);
+        count_constant_prediction<true>(edges + i, 4, mode, delta, &cache[i]);
         WK(sad_px, 16);
         score += flat_sad[i];
         continue;
       }
       uint8_t predicted[16];
-      predict_e(edges + i, 4, mode, delta, predicted);
+      predict_intra<uint8_t, true>(edges + i, 4, mode, delta, 128, g_ief_on, predicted, &cache[i]);
 #ifdef __wasm_simd128__
       WK(sad_px, 16);
       score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
@@ -4188,7 +4210,8 @@ static bool constant_edges(const edges_t *edges, int n) {
 
 // Preserve the direction filter cache and search work charges when
 // several predictors are known to produce the same constant block.
-static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta) {
+template<bool SplitPreview>
+static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta, SplitEdgeCache *local) {
   WK(pred, 1); WK(pred_px, n * n);
   if (!is_directional(mode) || ((mode == V_PRED || mode == H_PRED) && !delta)) return;
   WK(pred_dir_px, n * n);
@@ -4197,8 +4220,8 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
   if (angle == 90 || angle == 180) return;
   const bool above = angle < 180, left = angle > 90;
   if ((!above && !edges->hl) || (!left && !edges->ha)) return;
-  if (above) dir_edge(edges, 0, left, angle - 90, n, 255);
-  if (left) dir_edge(edges, 1, above, angle - 180, n, 255);
+  if (above) dir_edge<SplitPreview>(edges, 0, left, angle - 90, n, 255, local);
+  if (left) dir_edge<SplitPreview>(edges, 1, above, angle - 180, n, 255, local);
 }
 
 
@@ -4889,7 +4912,7 @@ static float eval_leaf(int x, int y, int lvl) {
       for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
       edges_t e4[4];
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
-      const SplitModeSad mode_sad(e4, x, y);
+      SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
       for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
@@ -4916,8 +4939,14 @@ static float eval_leaf(int x, int y, int lvl) {
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
         J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
-        int s = 0; for (int j = 0; j < sub * sub; j++) s += abs(lv4[sub * sub * i + j]);
-        cul[i] = s > 4 ? 4 : s;
+        // The last transform has no following neighbour in this split.
+        if (i < 3) {
+          const int16_t *levels = lv4 + sub * sub * i;
+          const uint16_t *scan = scan_tab[lvl - 1];
+          int sum = 0;
+          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[scan[j]]);
+          cul[i] = sum > 4 ? 4 : sum;
+        }
       }
       if (i != 4) continue;
       J += mode_cost;

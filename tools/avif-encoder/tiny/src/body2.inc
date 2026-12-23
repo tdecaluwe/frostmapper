@@ -114,17 +114,35 @@ static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 // Filtered / upsampled copy of one edge (side 0 above, 1 left) for a directional prediction, cached per block:
 // the result depends only on (zone 2 or not, strength, upsampling), which the mode / angle-delta search repeats.
 static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
-static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
+// The four source-reference blocks in an open-loop 8x8 split screen
+// coexist until all their modes and angles have been ranked.
+struct SplitEdgeCache {
+  int samples[2][16][18];  // Eight samples, upsampled, with space for negative indices.
+  unsigned valid[2] = {};
+};
+template<bool SplitPreview = false>
+static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample,
+                          SplitEdgeCache *local = nullptr) {
   const int *src = side ? ed->left : ed->above;
   int corner = z2 && 2 * n >= 24;
   int st = (side ? ed->hl : ed->ha) ? edge_strength(n, delta, ed->ft) : 0, up = edge_upsample(n, delta, ed->ft);
   if (!corner && !st && !up) return src + 1;
   if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
   int key = z2 * 8 + st * 2 + up;
-  int *buf = g_ec[side][key] + 2;                          // buf[-2..]
-  if (!(g_ec_valid[side] >> key & 1)) {
-    g_ec_valid[side] |= 1u << key;
+  int *buf = SplitPreview ? local->samples[side][key] + 2 : g_ec[side][key] + 2;
+  const unsigned bit = 1u << key;
+  if (!(g_ec_valid[side] & bit)) {
+    g_ec_valid[side] |= bit;
     const int count = z2 ? n : 2 * n;
+    if constexpr (SplitPreview) {
+      if (local->valid[side] & bit) {
+        // Charge the same work as the single-generation cache.
+        if (st) WK(edge_px, count + 1);
+        if (up) WK(edge_px, count);
+        return buf;
+      }
+      local->valid[side] |= bit;
+    }
     buf[-1] = corner ? (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4 : src[0];
     if (st) edge_filter(buf - 1, src, count + 1, st);
     else memcpy(buf, src + 1, count * sizeof(int));
@@ -265,8 +283,9 @@ static void predict(int p, int x, int y, int n, int mode, int ad, uint8_t *dst) 
 }
 // Prediction math is shared between sample widths. SIMD stores pack the
 // output to the selected width.
-template<typename Sample>
-static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoint, int edge_filter_on, Sample *dst) {
+template<typename Sample, bool SplitPreview = false>
+static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoint, int edge_filter_on,
+                          Sample *dst, SplitEdgeCache *local = nullptr) {
   const int *above = ed->above, *left = ed->left;
   const int *A = above + 1, *L = left + 1;
   const int ha = ed->ha, hl = ed->hl;
@@ -349,8 +368,8 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
     int ua = 0, ul = 0;
     if (edge_filter_on) {
       int z2 = need_a && need_l;
-      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge(ed, 0, z2, angle - 90, n, 2 * midpoint - 1); }
-      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge(ed, 1, z2, angle - 180, n, 2 * midpoint - 1); }
+      if (need_a) { ua = edge_upsample(n, angle - 90, ed->ft); a = dir_edge<SplitPreview>(ed, 0, z2, angle - 90, n, 2 * midpoint - 1, local); }
+      if (need_l) { ul = edge_upsample(n, angle - 180, ed->ft); l = dir_edge<SplitPreview>(ed, 1, z2, angle - 180, n, 2 * midpoint - 1, local); }
     }
     if (ua | ul) dr_zones(a, l, n, angle, dx, dy, ua, ul, dst);
     else dr_zones(a, l, n, angle, dx, dy, 0, 0, dst);

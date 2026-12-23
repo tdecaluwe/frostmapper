@@ -2330,3 +2330,44 @@ and +4.97% on `fresh_nor3z11` at s99. The neutral control isolates the
 signaling overhead. The measured cost comes from the additional search
 and its effects on subsequent block decisions. The trials remain outside
 the encoder.
+
+## Reuse filtered edges in split-transform prediction
+
+The four 4×4 source-reference blocks in the 8×8 split preview now keep
+their own filtered and upsampled edges while modes and angles compete.
+The effort controller still sees the work charged by the original cache.
+The coded-coefficient context of a split quadrant also stops accumulating
+once it reaches the context cap, and the final quadrant needs no sum.
+
+There were 124,928 direct prediction and work-count comparisons with signed
+overflow trapping. All 5,320 narrow and 564 wide files matched their
+original bitstreams over the checked speed and quality settings. Another
+232 files across 18 map layers, 12 lossless elevation files, 520 ordinary
+WebAssembly files and 108 native files matched. The native work counts
+also matched, and the lossless files decoded back to the original pixels.
+
+Mean narrow WebAssembly instruction counts fell by 2.15% on Kodak, 1.02%
+on BAS, and 0.46% on Kartverket. The largest increase on any narrow case
+was 0.007%. On Kodak at s99, the mean reduction was 4.35%. The wide encoder
+module grew by 3,533 gzip bytes.
+
+The 24-crop retiming reproduced all 384 Frostmapper rate brackets at
+s1, s8, s32, and s99, and freshly timed libaom on the same inputs.
+At s99, equal-size CPU fell by 2.34% at 0.35 bpp and 4.31% at 1 bpp.
+The matched-size, matched-CPU RGB PSNR leads were −0.125 and +0.051 dB.
+The initial retiming showed CPU increases of up to 2.46% at s8 and s32.
+An interleaved retest of 128 rate brackets with duplicate controls measured
+mean case-median CPU changes of −0.44%, −0.71%, −0.06% and −3.11% at s1,
+s8, s32 and s99, respectively.
+On the selected map outliers, the longest retests found that
+`noveltiles_bas3` at s8 and q40 took 0.93–1.05% more median CPU despite
+using 0.05% fewer metered instructions and reproducing the same file.
+Other retested map cases ranged from −2.56% to +0.94% in median CPU.
+
+An experimental additional split mode kept the ordinary candidates and
+used Three-price with a portion of the work freed by edge reuse. On the
+six-crop pilot, the more conservative offer gained 0.003 dB at 0.35 bpp
+and 0.018 dB at 1 bpp at s99 at matched size. Its change elsewhere ranged
+from −0.002 to 0.000 dB. A dense sweep found a Kartverket tile requiring
+0.145% more bytes at matched visible RGB PSNR. The added search remains
+experimental.

@@ -1194,7 +1194,9 @@ static int sad_pred(int x, int y, int n, const uint8_t *pred) {
 }
 
 static bool constant_edges(const edges_t *edges, int n);
-static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta);
+template<bool SplitPreview = false>
+static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta,
+                                      SplitEdgeCache *local = nullptr);
 
 // All modes for this 8x8 transform split use the same four source blocks.
 struct SplitModeSad {
@@ -1204,6 +1206,7 @@ struct SplitModeSad {
   v128_t source[4];
 #endif
   int flat_sad[4];
+  SplitEdgeCache cache[4];
 
   SplitModeSad(const edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
     for (int i = 0; i < 4; ++i) {
@@ -1227,17 +1230,17 @@ struct SplitModeSad {
     }
   }
 
-  int score(int mode, int delta) const {
+  int score(int mode, int delta) {
     int score = 0;
     for (int i = 0; i < 4; ++i) {
       if (flat_sad[i] >= 0) {
-        count_constant_prediction(edges + i, 4, mode, delta);
+        count_constant_prediction<true>(edges + i, 4, mode, delta, &cache[i]);
         WK(sad_px, 16);
         score += flat_sad[i];
         continue;
       }
       uint8_t predicted[16];
-      predict_e(edges + i, 4, mode, delta, predicted);
+      predict_intra<uint8_t, true>(edges + i, 4, mode, delta, 128, g_ief_on, predicted, &cache[i]);
 #ifdef __wasm_simd128__
       WK(sad_px, 16);
       score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
@@ -1523,7 +1526,8 @@ static bool constant_edges(const edges_t *edges, int n) {
 
 // Preserve the direction filter cache and search work charges when
 // several predictors are known to produce the same constant block.
-static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta) {
+template<bool SplitPreview>
+static void count_constant_prediction(const edges_t *edges, int n, int mode, int delta, SplitEdgeCache *local) {
   WK(pred, 1); WK(pred_px, n * n);
   if (!is_directional(mode) || ((mode == V_PRED || mode == H_PRED) && !delta)) return;
   WK(pred_dir_px, n * n);
@@ -1532,8 +1536,8 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
   if (angle == 90 || angle == 180) return;
   const bool above = angle < 180, left = angle > 90;
   if ((!above && !edges->hl) || (!left && !edges->ha)) return;
-  if (above) dir_edge(edges, 0, left, angle - 90, n, 255);
-  if (left) dir_edge(edges, 1, above, angle - 180, n, 255);
+  if (above) dir_edge<SplitPreview>(edges, 0, left, angle - 90, n, 255, local);
+  if (left) dir_edge<SplitPreview>(edges, 1, above, angle - 180, n, 255, local);
 }
 
 
@@ -2224,7 +2228,7 @@ static float eval_leaf(int x, int y, int lvl) {
       for (int r = 0; r < 8; r++) memcpy(&E.rec[0][y + r][x], &E.src[0][y + r][x], 8);
       edges_t e4[4];
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
-      const SplitModeSad mode_sad(e4, x, y);
+      SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
       for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
@@ -2251,8 +2255,14 @@ static float eval_leaf(int x, int y, int lvl) {
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
         J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
-        int s = 0; for (int j = 0; j < sub * sub; j++) s += abs(lv4[sub * sub * i + j]);
-        cul[i] = s > 4 ? 4 : s;
+        // The last transform has no following neighbour in this split.
+        if (i < 3) {
+          const int16_t *levels = lv4 + sub * sub * i;
+          const uint16_t *scan = scan_tab[lvl - 1];
+          int sum = 0;
+          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[scan[j]]);
+          cul[i] = sum > 4 ? 4 : sum;
+        }
       }
       if (i != 4) continue;
       J += mode_cost;
