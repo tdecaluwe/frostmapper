@@ -3,7 +3,7 @@
 
 static int part_ctx_dec(int x, int y, int lvl) {
   int x4 = x >> 2, y4 = y >> 2;
-  int ab = has_above(y) && mi_lvl[y4 - 1][x4] < lvl, lf = has_left(x) && mi_lvl[y4][x4 - 1] < lvl;
+  int ab = has_above(y) && level_above(mi_lvl[y4 - 1][x4]) < lvl, lf = has_left(x) && level_left(mi_lvl[y4][x4 - 1]) < lvl;
   return (lvl - 1) * 4 + lf * 2 + ab;
 }
 static void set_lvl(int x, int y, int n, int lvl) {
@@ -660,6 +660,10 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 }
 
 
+#ifdef TINY_THREE_PRICE
+#include "rect.inc"
+#endif
+
 static uint32_t search_draw(int x, int y, int lvl) {
   const tuning::BlockKey key{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl)};
   return tuning::hash(key, tuning::Knob::linear_work) >> (32 - tuning::activation_bits);
@@ -800,7 +804,10 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // its allowance is spent; mu decides which blocks buy them.
     const bool previous_limited = E.block_work_limited;
     E.block_work_limited = tp::limited(chosen);
-    const float cost = decide_block(x, y, lvl);
+    const bool divisible = lvl == 2 && !E.lossless && !E.aux;
+    if (divisible) open_node(x, y);
+    float cost = decide_block(x, y, lvl);
+    if (divisible) cost = decide_rect(x, y, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
@@ -1124,6 +1131,7 @@ static int cdef_index = -1;   // to be written with the superblock's first coded
 static TINY_WASM_SIZE const blk_t &leaf(int x, int y, int &lvl) {
   for (lvl = 4;; --lvl) {
     const int at = bl_index(lvl, x, y), start = -(4 << lvl);
+    if (E.split[at] > 1) return rect_block(x, y, E.split[at] == 3);
     if (!lvl || !(E.split[at] || crosses_frame(SBX + ((x - SBX) & start), SBY + ((y - SBY) & start), lvl))) return E.bl[at];
   }
 }
@@ -1267,6 +1275,9 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? n >> 1 : n; }
 }
 
+#ifdef TINY_THREE_PRICE
+#include "rect_write.inc"
+#endif
 static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
   if (lvl == 0) { write_block(rc, x, y, 0); return; }
@@ -1274,7 +1285,7 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   // Savings loop: a coded leaf (an 8x8 block's 4x4 split counts as the 8x8) reports its bits against
   // the prediction of the option it ran.
-  if (tp_blocks.writing && !crossing && (lvl == 1 || !E.split[idx])) {
+  if (tp_blocks.writing && !crossing && (lvl == 1 || E.split[idx] != 1)) {
     const auto tell = [](const rc_t *r) { return int64_t(r->n) * 8 + r->cnt; };
     const int64_t start = tell(rc);
     tp_blocks.writing = false;
@@ -1285,8 +1296,16 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
   }
 #endif
   int x4 = x >> 2, y4 = y >> 2;
-  int ab = has_above(y) && w_lvl[y4 - 1][x4] < lvl, lf = has_left(x) && w_lvl[y4][x4 - 1] < lvl;
+  int ab = has_above(y) && level_above(w_lvl[y4 - 1][x4]) < lvl, lf = has_left(x) && level_left(w_lvl[y4][x4 - 1]) < lvl;
   int pc = (lvl - 1) * 4 + lf * 2 + ab;
+#ifdef TINY_THREE_PRICE
+  if (E.split[idx] > 1) {
+    sink_t k = {rc, 0};
+    S(&k, E.mc.partition[pc], E.split[idx] - 1, 10);
+    for (int part = 0; part < 2; ++part) write_rect(rc, x, y, E.split[idx] == 3, part);
+    return;
+  }
+#endif
   int sp = crossing || E.split[idx];
   sink_t k = {rc, 0};
   if (crossing) edge_split(&k, E.mc.partition[pc], x, y, lvl);
@@ -1932,7 +1951,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
-  reset_leaf_trials();
+  reset_leaf_trials(); reset_rect_trials();
   if (alpha && E.lossless) {
     memset(tp_sb_kind, 0, sizeof tp_sb_kind);
     tp_wide_palette.reset(1.0f, 1000);
@@ -2376,6 +2395,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
       for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
+      for (auto &band : rect_trials) for (auto &trial : band) trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Skip the RGB reads when even 64 supporting samples give zero weight.

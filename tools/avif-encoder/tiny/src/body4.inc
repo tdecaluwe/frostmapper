@@ -531,13 +531,14 @@ struct TransformTarget {
 
   // Use the same target for transform costs, reconstructed pixels and
   // the all-zero alternative. A null residual requests just the error.
-  TINY_WASM_NOINLINE float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak) const {
-    WK(sad_px, n * n);
+  TINY_WASM_NOINLINE float error(int p, int x, int y, int n, const uint8_t *pred, float *res, int *peak, int rows = 0) const {
+    if (!rows) rows = n;
+    WK(sad_px, n * rows);
     const float slope = weight * (p == 1 ? .42039913f : .23612382f);
     typedef int lanes __attribute__((vector_size(16)));
     v4 energy = {};
     lanes maximum = {};
-    for (int r = 0; r < n; ++r) for (int c = 0; c < n; c += 4) {
+    for (int r = 0; r < rows; ++r) for (int c = 0; c < n; c += 4) {
       v4 target = samples[p][sb_y(y) + r][(sb_x(x) + c) / 4];
       if (p) target -= slope * pixels(&E.rec[0][y+r][x+c]);
       const v4 d = target - pixels(pred + r*n + c);
@@ -1318,7 +1319,7 @@ typedef struct { float J; int bits; } cost_t;
 static void tx_depth_sym(sink_t *k, uint8_t (*txw)[MI], int x, int y, int n, int depth) {
   if (!g_txsel || n == 4) return;
   int cat = ilog2(n) - 3;
-  int ctx = (has_above(y) && txw[(y >> 2) - 1][x >> 2] >= n) + (has_left(x) && txw[y >> 2][(x >> 2) - 1] >= n);
+  int ctx = (has_above(y) && tx_above(txw[(y >> 2) - 1][x >> 2]) >= n) + (has_left(x) && tx_left(txw[y >> 2][(x >> 2) - 1]) >= n);
   S(k, E.mc.tx_size[cat][ctx], depth, cat ? 3 : 2);
 }
 #ifdef __wasm_simd128__
@@ -1480,7 +1481,7 @@ struct PlainModeCost {
     cfl_ok = E.lossless ? n == 4 : n <= 32;
     depth = nullptr;
     if (g_txsel && n != 4) {
-      const int ctx = (has_above(y) && E.mi_tx[y4 - 1][x4] >= n) + (has_left(x) && E.mi_tx[y4][x4 - 1] >= n);
+      const int ctx = (has_above(y) && tx_above(E.mi_tx[y4 - 1][x4]) >= n) + (has_left(x) && tx_left(E.mi_tx[y4][x4 - 1]) >= n);
       depth = E.mc.tx_size[ilog2(n) - 3][ctx];
     }
   }

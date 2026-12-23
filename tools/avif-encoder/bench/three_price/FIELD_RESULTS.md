@@ -2079,3 +2079,26 @@ percentile of the tiles' work.
 Speed needs its price cap: with a budget alone (map tiles of the calibration's kind, average work as speedTune 1) files grow
 18 % and single tiles up to 159 %. Loosening the cap by half an octave saves 7 % work for 1.1 % more bytes and does not even
 out the work, so it stays.
+
+## Rectangular blocks: 16x8 and 8x16
+
+A priced trial per 16x16 block, one direction, chosen from the horizontal and vertical pixel steps, reusing the modes and
+palettes already found. The expected saving comes from bits per pixel and the strength of the direction. The slow end ran out
+of candidates before, not of budget: a price 500 times lower changed nothing.
+
+Effort 0 in multiples of the work of speedTune 1: map tiles 6.1 -> 7.4, kartverket 6.3 -> 7.6, Kodak 8.7 -> 10.3.
+58 map tiles kept out of every fit, q15 to 95, size at equal work (at 0: at the same setting), %:
+
+| setting | 1 | 0.9 | 0.8 | 0.7 | 0.5 | 0 |
+|---|---|---|---|---|---|---|
+| speed, maps | +.02 | +.05 | +.06 | +.07 | +.04 | -.34 |
+| speed, kartverket | -.02 | -.01 | +.07 | +.02 | +.07 | -.72 |
+| effort, maps | +.01 | +.01 | +.02 | -.04 | -.27 | -.55 |
+| effort, kartverket | +.01 | +.01 | +.03 | +.06 | -.37 | -.88 |
+
+Kodak (used for the fit) at effort 0: -1.17 %. Worst held-out layer: ign +.48 % at speed 0.5. Worst tile: a 1 KB ign-slopes
+overlay, about +8.5 % in speed mode. Trials at a nominal price, to keep the estimate learning, cost 3 % work at the fast end and
+gained nothing at the slow one; without them. Time (rather than work) was not compared yet.
+
+6,168 encodes decode and match the reconstruction, 1x1 to 1024x70, transparency and lossless included. WASM memory +0.13 MB.
+Three-price gzip 126.7 -> 140.4 KB, to be shared with further shapes; the ordinary build is unchanged.

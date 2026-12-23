@@ -62,12 +62,17 @@ enum { TX_DCT = 0, TX_ADST_DCT = 1, TX_DCT_ADST = 2, TX_ADST_ADST = 3, TX_IDTX =
 enum class ChildTransformSearch { Normal, BestMode, PolicyModes, CheapPartition };
 #endif
 
+#ifdef TINY_THREE_PRICE
+enum { RECT_CUTS = 8 };   // a 16x8 block has up to eight 4x4 luma transforms
+#else
+enum { RECT_CUTS = 4 };
+#endif
 typedef struct {
   uint8_t lvl, skip, ymode, uvmode, txtype, cfl_js, cfl_idx; int8_t ad, uad;   // uad: chroma angle delta (directional uv mode)
   uint8_t pn[2];                       // palette sizes (Y, UV)
   pal_sample_t pc[24];                 // palette colours (Y[8], U[8], V[8])
-  uint8_t txsp, tt4[4];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
-  int16_t eob4[4];                     //   and eobs (raster = morton order)
+  uint8_t txsp, tt4[RECT_CUTS];                 // 8x8 block with luma split into four 4x4 transforms (tx_depth 1): their tx types
+  int16_t eob4[RECT_CUTS];                     //   and eobs (raster = morton order)
   int16_t eob[3];
   uint8_t fi;                          // filter intra mode + 1 (lossless 4x4 DC blocks), 0 = none
 #ifdef TINY_THREE_PRICE
@@ -128,6 +133,23 @@ static int wide_chroma_re;
 #endif
 static uint8_t mi_lvl[MIH][MI], w_lvl[MIH][MI];   // block level per 4x4 cell (decision / write pass)
 static blk_t left_blocks[MIH];                    // block records along the left edge of the superblock, per 4x4 row
+#ifdef TINY_THREE_PRICE
+// 16x8 (wide) and 8x16 (tall) blocks: a 16x16 node's two halves. Cells name them by level 5 / 6 and, uncut, transform
+// "width" 17 / 18; contexts compare widths upwards and heights to the left. E.split is 2 for wide, 3 for tall nodes.
+enum { LVL_WIDE = 5, LVL_TALL = 6, TX_WIDE = 17, TX_TALL = 18 };
+static blk_t rect_blocks[16][2];
+static inline int rect_node(int x, int y) { return (sb_y(y) >> 4) * 4 + (sb_x(x) >> 4); }
+static inline blk_t &rect_block(int x, int y, bool tall) { return rect_blocks[rect_node(x, y)][(tall ? sb_x(x) : sb_y(y)) >> 3 & 1]; }
+static inline int level_above(int v) { return v == LVL_WIDE ? 2 : v == LVL_TALL ? 1 : v; }
+static inline int level_left(int v) { return v == LVL_WIDE ? 1 : v == LVL_TALL ? 2 : v; }
+static inline int tx_above(int v) { return v == TX_WIDE ? 16 : v == TX_TALL ? 8 : v; }
+static inline int tx_left(int v) { return v == TX_WIDE ? 8 : v == TX_TALL ? 16 : v; }
+#else
+#define level_above(v) (v)
+#define level_left(v) (v)
+#define tx_above(v) (v)
+#define tx_left(v) (v)
+#endif
 static uint8_t above_palette[MI];                 // whether the 4x4 cell above the superblock has a luma palette
 
 // Frame state derived from the active settings.
