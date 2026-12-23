@@ -1796,3 +1796,17 @@ a time. The WASM memory is a fixed buffer plus a part that grows with the image:
 - **Compiled size (gzip):** three-price 120,162 → 123,977, ordinary 101,143 → 104,433.
 - **Open:** about 5 % more instructions at s1 for three-price, 6 % for ordinary, mainly from the first pass over the
   image. Compression at larger sizes has not been compared with libaom or the baseline yet.
+
+## Edge reuse in the split preview, without a second copy of the predictors
+
+504f9a8 and bd45153 on the any-size version. The kept edges of the four 4x4
+blocks hang off `edges_t` by a pointer instead of a template parameter, so the
+predictors are compiled once. Output is identical: 384 native encodes, 132 WASM
+encodes per module, 132 lossless ones.
+
+| Against the version before both | gzip, three-price | instructions s1 | s0.4 |
+|---|---:|---:|---:|
+| template, as in bd45153 | +3,708 | -0.7 % | -2.6 % |
+| pointer (used) | +96 | -0.7 % | -1.4 % |
+
+Instructions: 24 cells per speed (12 tiles, q40 and q70), native SIMD build.

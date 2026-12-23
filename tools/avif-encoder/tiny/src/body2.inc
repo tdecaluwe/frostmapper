@@ -17,7 +17,13 @@ static int decoded(int px, int py, int bx, int by) {
 }
 
 // edge samples: above[-1..2n-1], left[-1..2n-1] (index +1); ft = intra edge filter type (above / left block uses a SMOOTH mode)
-typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; } edges_t;
+// The four source-reference blocks in an open-loop 8x8 split screen
+// coexist until all their modes and angles have been ranked.
+struct SplitEdgeCache {
+  int samples[2][16][18];  // Eight samples, upsampled, with space for negative indices.
+  unsigned valid[2] = {};
+};
+typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; SplitEdgeCache *kept; } edges_t;
 static unsigned g_egen;
 static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
@@ -38,7 +44,7 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   ed->above[0] = ed->left[0] = corner;
   const int har = ed->ha && decoded(x + n, y - 1, x, y);
   const int hbl = ed->hl && decoded(x - 1, y + n, x, y);
-  ed->gen = ++g_egen;
+  ed->gen = ++g_egen; ed->kept = nullptr;
   ed->ft = filter_type;
   // Past the coded frame the last sample repeats.
   const int right = coded_w() - frame_x(x) - 1, down = coded_h() - frame_y(y) - 1;
@@ -122,10 +128,21 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
   if (!corner && !st && !up) return src + 1;
   if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
   int key = z2 * 8 + st * 2 + up;
-  int *buf = g_ec[side][key] + 2;                          // buf[-2..]
-  if (!(g_ec_valid[side] >> key & 1)) {
-    g_ec_valid[side] |= 1u << key;
+  SplitEdgeCache *const kept = ed->kept;
+  int *buf = kept ? kept->samples[side][key] + 2 : g_ec[side][key] + 2;   // buf[-2..]
+  const unsigned bit = 1u << key;
+  if (!(g_ec_valid[side] & bit)) {
+    g_ec_valid[side] |= bit;
     const int count = z2 ? n : 2 * n;
+    if (kept) {
+      if (kept->valid[side] & bit) {
+        // Charge the same work as the single-generation cache.
+        if (st) WK(edge_px, count + 1);
+        if (up) WK(edge_px, count);
+        return buf;
+      }
+      kept->valid[side] |= bit;
+    }
     buf[-1] = corner ? (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4 : src[0];
     if (st) edge_filter(buf - 1, src, count + 1, st);
     else memcpy(buf, src + 1, count * sizeof(int));

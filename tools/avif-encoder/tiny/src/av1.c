@@ -910,7 +910,13 @@ static int decoded(int px, int py, int bx, int by) {
 }
 
 // edge samples: above[-1..2n-1], left[-1..2n-1] (index +1); ft = intra edge filter type (above / left block uses a SMOOTH mode)
-typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; } edges_t;
+// The four source-reference blocks in an open-loop 8x8 split screen
+// coexist until all their modes and angles have been ranked.
+struct SplitEdgeCache {
+  int samples[2][16][18];  // Eight samples, upsampled, with space for negative indices.
+  unsigned valid[2] = {};
+};
+typedef struct { int above[130], left[130], ha, hl, ft; unsigned gen; SplitEdgeCache *kept; } edges_t;
 static unsigned g_egen;
 static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
@@ -931,7 +937,7 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   ed->above[0] = ed->left[0] = corner;
   const int har = ed->ha && decoded(x + n, y - 1, x, y);
   const int hbl = ed->hl && decoded(x - 1, y + n, x, y);
-  ed->gen = ++g_egen;
+  ed->gen = ++g_egen; ed->kept = nullptr;
   ed->ft = filter_type;
   // Past the coded frame the last sample repeats.
   const int right = coded_w() - frame_x(x) - 1, down = coded_h() - frame_y(y) - 1;
@@ -1015,10 +1021,21 @@ static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n
   if (!corner && !st && !up) return src + 1;
   if (g_ec_gen != ed->gen) { g_ec_gen = ed->gen; g_ec_valid[0] = g_ec_valid[1] = 0; }
   int key = z2 * 8 + st * 2 + up;
-  int *buf = g_ec[side][key] + 2;                          // buf[-2..]
-  if (!(g_ec_valid[side] >> key & 1)) {
-    g_ec_valid[side] |= 1u << key;
+  SplitEdgeCache *const kept = ed->kept;
+  int *buf = kept ? kept->samples[side][key] + 2 : g_ec[side][key] + 2;   // buf[-2..]
+  const unsigned bit = 1u << key;
+  if (!(g_ec_valid[side] & bit)) {
+    g_ec_valid[side] |= bit;
     const int count = z2 ? n : 2 * n;
+    if (kept) {
+      if (kept->valid[side] & bit) {
+        // Charge the same work as the single-generation cache.
+        if (st) WK(edge_px, count + 1);
+        if (up) WK(edge_px, count);
+        return buf;
+      }
+      kept->valid[side] |= bit;
+    }
     buf[-1] = corner ? (ed->left[1] * 5 + ed->above[0] * 6 + ed->above[1] * 5 + 8) >> 4 : src[0];
     if (st) edge_filter(buf - 1, src, count + 1, st);
     else memcpy(buf, src + 1, count * sizeof(int));
@@ -4021,16 +4038,18 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
 
 // All modes for this 8x8 transform split use the same four source blocks.
 struct SplitModeSad {
-  const edges_t *edges;
+  edges_t *edges;
   int x, y;
 #ifdef __wasm_simd128__
   v128_t source[4];
 #endif
   int flat_sad[4];
+  SplitEdgeCache cache[4];
 
-  SplitModeSad(const edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
+  SplitModeSad(edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
     for (int i = 0; i < 4; ++i) {
       const int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+      edges[i].kept = &cache[i];
       flat_sad[i] = -1;
 #ifdef __wasm_simd128__
       v128_t a = wasm_v128_load32_zero(&E.src[0][sy][sx]);
@@ -4971,8 +4990,14 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
         J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
-        int s = 0; for (int j = 0; j < sub * sub; j++) s += abs(lv4[sub * sub * i + j]);
-        cul[i] = s > 4 ? 4 : s;
+        // The last transform has no following neighbour in this split.
+        if (i < 3) {
+          const int16_t *levels = lv4 + sub * sub * i;
+          const uint16_t *scan = scan_tab[lvl - 1];
+          int sum = 0;
+          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[scan[j]]);
+          cul[i] = sum > 4 ? 4 : sum;
+        }
       }
       if (i != 4) continue;
       J += mode_cost;

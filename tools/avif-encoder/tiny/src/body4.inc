@@ -1197,16 +1197,18 @@ static void count_constant_prediction(const edges_t *edges, int n, int mode, int
 
 // All modes for this 8x8 transform split use the same four source blocks.
 struct SplitModeSad {
-  const edges_t *edges;
+  edges_t *edges;
   int x, y;
 #ifdef __wasm_simd128__
   v128_t source[4];
 #endif
   int flat_sad[4];
+  SplitEdgeCache cache[4];
 
-  SplitModeSad(const edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
+  SplitModeSad(edges_t *e, int xx, int yy) : edges(e), x(xx), y(yy) {
     for (int i = 0; i < 4; ++i) {
       const int sx = x + (i & 1) * 4, sy = y + (i >> 1) * 4;
+      edges[i].kept = &cache[i];
       flat_sad[i] = -1;
 #ifdef __wasm_simd128__
       v128_t a = wasm_v128_load32_zero(&E.src[0][sy][sx]);
@@ -2147,8 +2149,14 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
         J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
-        int s = 0; for (int j = 0; j < sub * sub; j++) s += abs(lv4[sub * sub * i + j]);
-        cul[i] = s > 4 ? 4 : s;
+        // The last transform has no following neighbour in this split.
+        if (i < 3) {
+          const int16_t *levels = lv4 + sub * sub * i;
+          const uint16_t *scan = scan_tab[lvl - 1];
+          int sum = 0;
+          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[scan[j]]);
+          cul[i] = sum > 4 ? 4 : sum;
+        }
       }
       if (i != 4) continue;
       J += mode_cost;
