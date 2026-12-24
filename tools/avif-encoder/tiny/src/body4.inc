@@ -1988,6 +1988,29 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
     // when budget pressure has cut the usual directional search.
     chroma_from_luma = E.budget_floor && !E.settings->uvd && n <= 16 && is_directional(b->ymode);
 #endif
+#ifdef TINY_THREE_PRICE
+    // The options that leave the scan out are offered it. The class: how far the better one of plain V and H lies below the
+    // predictors at hand in squared error, in half octaves.
+    const float c_plain = c_dc < c_cfl ? c_dc : c_cfl;
+    LeafOffer direction_offer(direction_trial, 7, c_plain - mb_dc, x, y, n);
+    bool direction_paid = priced && !E.settings->uvd && n >= 8 && (dc.eob[0] || dc.eob[1]) && direction_offer.pays(x, y, n);
+    if (direction_paid) {
+      int error[2] = {};
+      for (int p = 1; p < 3; ++p) {
+        edges_t edges; get_edges(p, x, y, n, &edges);
+        for (int i = 0; i < 2; ++i) { predict_e(&edges, n, i ? H_PRED : V_PRED, 0, pred); error[i] += prediction_sse(p, x, y, n, pred); }
+        if (ucs_cfl < 0) ucs_dc += prediction_sse(p, x, y, n, pred_dc[p - 1]);
+      }
+      using tuning::three_price::log2_16;
+      const long plain = ucs_cfl >= 0 && ucs_cfl < ucs_dc ? ucs_cfl : ucs_dc;
+      const int below = (log2_16(uint64_t(plain) + 1) - log2_16(uint64_t(error[0] < error[1] ? error[0] : error[1]) + 1) + 16) >> 3;
+      const uint64_t start = direction_offer.start;
+      direction_offer = LeafOffer(direction_trial, below, c_plain - mb_dc, x, y, n);
+      direction_offer.start = start;
+      direction_paid = direction_offer.pays(x, y, n);
+    }
+    chroma_from_luma |= direction_paid;
+#endif
     if ((E.settings->uvd || chroma_from_luma) && n >= 8 && n <= 32 && (dc.eob[0] || dc.eob[1])) {
       edges_t edc[2];
       long bs = 0;
@@ -1996,6 +2019,9 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
       // worth an RD evaluation only when a candidate cuts the DC prediction error to uvr of it, and the DC error is at least
       // g_uve per pixel (thresholds from logged candidates: see RESULTS.md)
       bs = bs_dc < (long)(E.settings->uve * 2 * n * n) ? 0 : (long)(bs_dc * E.settings->uvr);
+#ifdef TINY_THREE_PRICE
+      if (direction_paid) { bs = bs_dc; chroma_from_luma = false; }   // all of its directions
+#endif
 #ifdef TINY_DEV
       if (E.settings->uvlog) bs = bs_dc * 15 / 16;
 #endif
@@ -2043,6 +2069,9 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
 #endif
       }
     }
+#ifdef TINY_THREE_PRICE
+    if (direction_paid) direction_offer.learn(c_plain - c_dir);
+#endif
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
     uint8_t pal_pixels[2][2][64 * 64]; chroma_trial_t pal[2]; int kept = 0;   // the best palette so far, and the one being tried
@@ -2140,6 +2169,22 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
   return Jc;
 }
 
+#ifdef TINY_THREE_PRICE
+// What four 4x4 transforms promise an 8x8 block: the share of the residual's energy in the quarter that has most of it.
+static TINY_WASM_SIZE int small_split_class(int x, int y, const uint8_t *pred) {
+  int sum = 1, peak = 0;
+  WK(sad_px, 64);
+  for (int i = 0; i < 4; ++i) {
+    int e = 0;
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) {
+      const int at = (i / 2 * 4 + r) * 8 + i % 2 * 4 + c, d = E.src[0][y + at / 8][x + at % 8] - pred[at];
+      e += d * d;
+    }
+    sum += e; if (e > peak) peak = e;
+  }
+  return (43 * peak / sum - 11) / 4;   // from a quarter to all of it, in steps of 3/32
+}
+#endif
 static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
   WK(leaf, 1); WK(leaf_px, n * n);
@@ -2403,14 +2448,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl, true);
   const float unsplit = bestY; const uint64_t split_start = tp_work;
+  // The options that leave the split of an 8x8 block out are offered it.
+  const bool offered_split = n == 8 && tp_blocks.active && g_txsel && bestY < 1e29f && eob_y && !cheap_partition &&
+      !split_probe && E.child_transform_search == ChildTransformSearch::Normal && !transform_split_enabled(E.settings->txs, g_photo);
+  LeafOffer small_offer(small_split_trial, offered_split ? small_split_class(x, y, bpred) : 0, bestY, x, y, n);
+  const bool split8 = offered_split && small_offer.pays(x, y, n), split_same_mode = split16 || split8;
 #else
-  constexpr bool split16 = false;
+  constexpr bool split16 = false, split_same_mode = false;
 #endif
   if (g_txsel && (n == 8 || split16) && bestY < 1e29f
 #ifdef TINY_CPP_FEEDBACK
       && !cheap_partition
 #endif
-      && (split16 || !E.speed_choices || transform_split_enabled(E.settings->txs, g_photo)
+      && (split_same_mode || !E.speed_choices || transform_split_enabled(E.settings->txs, g_photo)
 #ifdef TINY_CPP_FEEDBACK
           || split_probe || E.child_transform_search != ChildTransformSearch::Normal
 #endif
@@ -2424,7 +2474,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     sm[0] = bestb.ymode; sa[0] = bestb.ad;
     const int txk =
 #ifdef TINY_CPP_FEEDBACK
-        (split16 || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
+        (split_same_mode || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
 #endif
         BLOCK_COUNT(txk, x, y, lvl);
     if (txk > 1
@@ -2483,6 +2533,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     g_eox = -1;
 #ifdef TINY_THREE_PRICE
+    if (split8) small_offer.learn(unsplit - bestY);
     if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
 #endif
   }

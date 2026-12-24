@@ -288,7 +288,7 @@ static PricedTrial tp_approximate_palette[2], tp_further_sizes[4], tp_exact_spli
 // saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
 // so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,
 // fitted by bench/three_price/fit_trials.py), corrected by what the tile's own trials bring.
-enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, leaf_trial_kinds };
+enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, direction_trial, small_split_trial, leaf_trial_kinds };
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
