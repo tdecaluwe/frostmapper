@@ -63,6 +63,20 @@ first part's rectangle coder also serves subsampled chroma and names them. The l
 call of `search_whole64()`. Of the first part's growth the writer for several chroma transforms (360 bytes raw), and the wider scans and cost
 tables (about 300) are needed to write the blocks at all; the rest is code the compiler moved between functions. Raw it grows by 469 bytes.
 
+Where the bytes go (gzip, by leaving a piece out and building again): halves 1426 in the later part and 531 in the first; the 64-point transforms of
+whole blocks 1573, later part. The other 2788 of the later part are the whole-block search, its price and the coefficient tables (634 bytes raw).
+
+Without the halves the mean of the 14 frames is -6.5 / -1.9 / -2.4 / -2.1 % at 1 / .8 / .5 / 0 instead of -6.5 / -2.7 / -3.2 / -3.3; of the seven smooth
+ones at .5 -4.5 instead of -6.1. At 1 the files are the same size. Cosmos and sintel at .8 are better without them (-5.1, -4.7 against -3.7, -4.1).
+
+### Two single tiles that looked bad
+
+- nve-steep z15_17140_9210, +2.4 % at .5: scoring. At equal settings the files are no larger and take up to half the work. At q80 the base's PSNR
+  jumps between 51.4, 54.6 and 53.1 dB at nearly the same bytes, so the curve at equal work compares different steps.
+- ign-slopes z16_34018_23335, +.8 % at 1 (+1.4 in time): a file of 1.1 KB, 99 % transparent. The whole-block residual corrects the fill colour in
+  superblocks without a visible pixel: 8 bytes. Over the 124 tiles with transparency it is +.014 % of the bytes at 1, against +.009 % for the opaque ones.
+  Not fixed: it would need to know in the search which superblocks are hidden.
+
 ## Goal
 
 On dark, smooth film frames SVT-AV1 was 12 to 19 % smaller at equal luma PSNR. The encoder had 64x64 blocks but only
