@@ -43,6 +43,7 @@ static inline float stored_planes(void) { return 1 + 2.0f / (1 << (ss_x + ss_y))
 // Where chroma has fewer samples, the chroma of blocks with a side of 4 comes with the last of those that share it.
 static inline bool has_chroma(int x, int y, int w, int h) { return (w > 4 || !ss_x || x & 4) && (h > 4 || !ss_y || y & 4); }
 static inline bool has_chroma(int x, int y, int n) { return has_chroma(x, y, n, n); }
+static inline int large_chroma() { return 4 >> (ss_x + ss_y); }   // 32x32 transforms per chroma plane of a 64x64 block
 #else
 enum { ss_x = 0, ss_y = 0 };
 #define shift_x(p) 0

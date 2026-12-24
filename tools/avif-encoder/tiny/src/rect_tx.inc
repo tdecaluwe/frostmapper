@@ -3,12 +3,15 @@
 #endif
 // ================================================================ transform blocks with sides of different length (three-price build)
 // Of the shapes in rect.inc, and the chroma of any block that subsampling makes tall. Plain scalar code.
-enum { RECT_AREA = 512 };
+enum { RECT_AREA = 2048 };
+// Transforms with a side of 64 and one of 32, in whole64.inc: they load with the search.
+static void rect_forward64(const float *res, int lw, int lh, float *coef);
+static void rect_inverse64(const int16_t *lev, int lw, int lh, int dc_q, int ac_q, uint8_t *dst, int stride);
 // ---- transforms
 static bool vertical_adst(int type) { return type == TX_ADST_DCT || type == TX_ADST_ADST; }
 static bool horizontal_adst(int type) { return type == TX_DCT_ADST || type == TX_ADST_ADST; }
 // One axis of w x h values, four rows at a time: transformed along the rows (`kind` -1: as they are) and turned.
-// The rounding of 4:4:4 is that of plain matrix products; subsampled chroma takes the fast transform (`fast`).
+// The rounding of 4:4:4 is that of plain matrix products; subsampled chroma and that of 64x32 takes the fast transform (`fast`).
 static void rect_turn(const float *from, int lw, int h, int kind, bool fast, float gain, float *to) {
   const int w = 1 << lw, t = lw - 2;
   for (int r = 0; r < h; r += 4) {
@@ -29,6 +32,7 @@ static void rect_turn(const float *from, int lw, int h, int kind, bool fast, flo
   }
 }
 static void rect_forward(const float *res, int lw, int lh, int type, float *coef, bool fast) {   // 8 x an orthonormal transform
+  if (lw > 5 || lh > 5) { rect_forward64(res, lw, lh, coef); return; }
   float half[RECT_AREA], turned[RECT_AREA];
   WK(tx_px, 1 << (lw + lh));
   rect_turn(res, lw, 1 << lh, type == TX_IDTX || type == TX_V_DCT ? -1 : horizontal_adst(type), fast, 1, half);
@@ -36,7 +40,8 @@ static void rect_forward(const float *res, int lw, int lh, int type, float *coef
   rect_turn(turned, lw, 1 << lh, -1, false, 8, coef);
 }
 static void rect_inverse_add(const int16_t *lev, int lw, int lh, int type, int dc_q, int ac_q, uint8_t *dst, int stride) {
-  int32_t in[RECT_AREA];
+  if (lw > 5 || lh > 5) { rect_inverse64(lev, lw, lh, dc_q, ac_q, dst, stride); return; }
+  int32_t in[1024];
   for (int i = 0; i < 1 << (lw + lh); ++i) {
     in[i] = dequant_sparse_level(lev[i], i ? ac_q : dc_q, lw + lh > 8);
     if ((lw + lh) & 1) in[i] = (in[i] * 2896 + 2048) >> 12;   // sides of 2:1 scale by 1 / sqrt 2
@@ -69,7 +74,8 @@ struct RectBlock {
   bool tall() const { return split & 1; }
   bool quarter() const { return split > TALL_HALVES; }
   bool angles() const { return lw + lh > 5; }   // the format has angle offsets from 8x8 on
-  bool palettes() const { return lw > 2 && lh > 2; }   // tried; the format has them for 16x4 and 4x16 as well
+  bool inner = false;   // one of several transforms of a chroma block
+  bool palettes() const { return lw > 2 && lh > 2 && longest() < 6; }   // tried; the format has them for 16x4 and 4x16 as well
   int cell() const { return rect_cell(lw, lh); }
   int tx_record(const blk_t &t) const { return with_smooth_chroma(t.txsp ? cut(t.txsp) : cell(), t); }
   int longest() const { return lw > lh ? lw : lh; }
@@ -109,7 +115,11 @@ static void rect_edges(const RectBlock &b, int p, int x, int y, int w, int h, in
   for (int i = 0; i < w; ++i) e.left[1 + h + i] = i < down ? plane[y + h + i][x - 1] : e.left[h + down];
 }
 // ---- search
-struct RectResidual { int16_t lev[RECT_AREA]; int eob, type; float cost; };
+// Buffers fit the largest shape; most blocks are far smaller, so copies move only `area` of them.
+struct RectResidual {
+  int16_t lev[RECT_AREA]; int eob, type; float cost;
+  void keep(const RectResidual &o, int area) { eob = o.eob; type = o.type; cost = o.cost; memcpy(lev, o.lev, area * sizeof *lev); }
+};
 static int rect_sse(int p, const RectBlock &b, const uint8_t *pred) {
   WK(sad_px, b.w * b.h);
   return squared_error(p, b.x, b.y, b.w, pred, b.h);
@@ -141,7 +151,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
   }
   sse = float(squared_error(p, b.x, b.y, b.w, pred, b.h));
   if (target.covers(p)) sse = target.error(p, b.x, b.y, b.w, pred, res, nullptr, b.h);
-  const int skip_ctx = p ? 7 : 0;
+  const int skip_ctx = p ? b.inner ? 10 : 7 : 0, coded = b.w * b.h >> (b.longest() > 5);   // of 64 frequencies the lowest 32
   const float empty = sse + E.lambda * sym_cost(E.cc.txb_skip[tx_context(b.lw, b.lh)][skip_ctx], 1) / 256.0f;
   best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, b.w * b.h * 2);
   const float dead = (E.dcq < ac ? E.dcq : ac) * (1.0f - E.settings->qr);
@@ -152,23 +162,24 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
     rect_work(16 + (b.w * b.h >> 2));
     float coef[RECT_AREA];
     int16_t lev[RECT_AREA];
-    rect_forward(res, b.lw, b.lh, types[i], coef, b.sx);
+    rect_forward(res, b.lw, b.lh, types[i], coef, b.sx || b.inner);
     int eob = 0; float error = 0;
     const TxScan &s = tx_scan(b.lw, b.lh, types[i]);
-    v4fu errors = {}; v4i any = {};
-    for (int k = 0; k < b.w * b.h; k += 4) {
+    v4fu errors = {}, kept = {}; v4i any = {};
+    for (int k = 0; k < coded; k += 4) {
       v4fu step = {steps[1], steps[1], steps[1], steps[1]}; if (!k) step[0] = steps[0];
       const v4fu v = *(const v4fu *)(coef + k), a = v < 0 ? -v : v;
       const v4i l = __builtin_convertvector(a / step + E.settings->qr, v4i), z = v < 0 ? -l : l;
-      const v4fu d = a - __builtin_convertvector(l, v4fu) * step; errors += d * d; any |= l;
+      const v4fu d = a - __builtin_convertvector(l, v4fu) * step; errors += d * d; kept += v * v; any |= l;
       for (int i = 0; i < 4; ++i) lev[k + i] = int16_t(z[i]);
     }
     for (int i = 0; i < 4; ++i) error += errors[i];
-    if (any[0] | any[1] | any[2] | any[3]) for (eob = b.w * b.h; !lev[s.pos[eob - 1]];) --eob;
+    if (b.longest() > 5) { const float lost = sse * 64 - (kept[0] + kept[1] + kept[2] + kept[3]); if (lost > 0) error += lost; }
+    if (any[0] | any[1] | any[2] | any[3]) for (eob = coded; !lev[s.pos[eob - 1]];) --eob;
     float weight = E.settings->rq;
     if (p && E.budget_floor) weight *= 1.0f + E.chroma_rate_increase;
-    FinishOffer finish;
-    if (eob && weight > 0) finish = FinishOffer(rival < best.cost ? rival : best.cost, sse, error / 64, lev, p, b.lw + b.lh, types[i], eob);
+    FinishOffer finish;   // of 64x32 only the lower 32x32 frequencies are coded
+    if (eob && weight > 0) finish = FinishOffer(rival < best.cost ? rival : best.cost, sse, error / 64, lev, p, b.lw + b.lh - (b.longest() > 5), types[i], eob);
     if (!finish.pays(b.x, b.y, b.longest() > 4 ? 32 : 16)) continue;
     // The refinement returns the bits of the levels it leaves; only without it they are counted again.
     int rate = 0;
@@ -178,7 +189,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
     else { sink_t k = {0, 0}; code_coefficients(&k, p, b.lw, b.lh, lev, eob, types[i], ymode, skip_ctx, 0); rate = k.cost; }
     const float cost = error / 64 + E.lambda * rate / 256.0f;
     finish.learn(cost);
-    if (cost < best.cost) { best.cost = cost; best.eob = eob; best.type = eob ? types[i] : TX_DCT; memcpy(best.lev, lev, b.w * b.h * sizeof *lev); }
+    if (cost < best.cost) { best.cost = cost; best.eob = eob; best.type = eob ? types[i] : TX_DCT; memcpy(best.lev, lev, coded * sizeof *lev); }
   }
   if (best.eob && empty < best.cost) { best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, b.w * b.h * 2); }
 }
