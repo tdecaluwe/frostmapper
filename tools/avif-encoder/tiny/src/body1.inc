@@ -282,6 +282,23 @@ struct PricedTrial {
     seen_count += 1; approach();
   }
 };
+// Whether `bytes`, already expected of this very step, pay for as much work as was done since `start`.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE bool tp_pays(float bytes, uint64_t start, int x, int y, int n) {
+  const unsigned draw = search_draw(x, y, 31 - __builtin_clz(n) - 2) >> (tuning::activation_bits - 6);
+  const int64_t at = tp_blocks.trial_price * tuning::three_price::dither.q16[draw] >> 16;
+  return bytes * 4294967296.0f > float(at) * float((tp_work - start) >> 12);
+}
+constexpr float palette_pass_share = .25f;   // what another pass saves of the last one, at least
+// Trials whose gain is forecast from the block, in bytes and in work: one level per kind, learned from the tile.
+struct ForecastTrial {
+  static constexpr float lesson = 8;   // the weight of a trial: a tile starts as if it had seen gains of 8 bytes
+  PricedTrial level;
+  void reset() { level.reset(1, 64); }
+  bool pays(float gain, float units, int x, int y, int n) const { return level.pays(gain * 32 / units, x, y, 31 - __builtin_clz(n) - 2); }   // half of a gain lasts
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float gain, float units, float saved, uint64_t start) {
+    level.learn(gain * lesson, saved * lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
+  }
+};
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
 static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms

@@ -603,6 +603,23 @@ struct PricedTrial {
     seen_count += 1; approach();
   }
 };
+// Whether `bytes`, already expected of this very step, pay for as much work as was done since `start`.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE bool tp_pays(float bytes, uint64_t start, int x, int y, int n) {
+  const unsigned draw = search_draw(x, y, 31 - __builtin_clz(n) - 2) >> (tuning::activation_bits - 6);
+  const int64_t at = tp_blocks.trial_price * tuning::three_price::dither.q16[draw] >> 16;
+  return bytes * 4294967296.0f > float(at) * float((tp_work - start) >> 12);
+}
+constexpr float palette_pass_share = .25f;   // what another pass saves of the last one, at least
+// Trials whose gain is forecast from the block, in bytes and in work: one level per kind, learned from the tile.
+struct ForecastTrial {
+  static constexpr float lesson = 8;   // the weight of a trial: a tile starts as if it had seen gains of 8 bytes
+  PricedTrial level;
+  void reset() { level.reset(1, 64); }
+  bool pays(float gain, float units, int x, int y, int n) const { return level.pays(gain * 32 / units, x, y, 31 - __builtin_clz(n) - 2); }   // half of a gain lasts
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float gain, float units, float saved, uint64_t start) {
+    level.learn(gain * lesson, saved * lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
+  }
+};
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again
 static PricedTrial tp_type_trial[2];    // the winning mode's other transform type: 8x8, 16x16
 static PricedTrial tp_split_trial;      // a 16x16 block's luma as four 8x8 transforms
@@ -3060,7 +3077,8 @@ static TINY_WASM_SIZE __attribute__((noinline)) int palette_edge_rate(const uint
 // that saves, in its own symbol and in the three it is context for, are worth more than the error it adds.
 // Returns whether any entry changed. Works on a copy with a margin that repeats the outer entries, so every
 // entry has four neighbours.
-static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, const pal_sample_t *cols, int m, bool exact) {
+// Returns what that saves, in 1/1024 squared error.
+static TINY_WASM_NOINLINE int64_t smooth_palette_map(int uv, int x, int y, int n, const pal_sample_t *cols, int m, bool exact) {
   const int height = PALETTE_ROWS(n);
   init_pal_contexts();
   const uint16_t *rates = pal_map_rate_table(uv, m, uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2]);
@@ -3074,9 +3092,9 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
       const int d = cols[i] - cols[j], e = uv ? cols[8 + i] - cols[8 + j] : 0;
       if (d * d + e * e < closest) closest = d * d + e * e;
     }
-    if (int64_t(closest) << 10 >= lambda * 4 * dearest) return false;
+    if (int64_t(closest) << 10 >= lambda * 4 * dearest) return 0;
   }
-  bool changed = false;
+  int64_t saved = 0;
   constexpr int stride = 80;
   static uint8_t map[66 * stride];
   uint8_t *const first = map + stride + 8;
@@ -3108,6 +3126,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
         return int64_t(d * d + e * e) << 10;
       };
       int64_t best = error(own) + lambda * rate();
+      saved += best;
       const int near[4] = {left, up, right, down};
       int chosen = own;
       for (int i = 0; i < 4; ++i) {
@@ -3120,15 +3139,14 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
         const int64_t cost = added + lambda * rate();
         if (cost < best) { best = cost; chosen = q; }
       }
-      changed |= chosen != own;
+      saved -= best;
       *at = (uint8_t)chosen;
     }
   }
   for (int r = 0; r < height; ++r) memcpy(&E.pm[uv][y + r][x], first + r * stride, n);
   WK(palette_smooth, n * height / 4 + 5 * looked + 4 * tried);
-  return changed;
+  return saved;
 }
-
 
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
@@ -3243,8 +3261,17 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
   }
   if (best_m) {
     copy_palette_map(&E.pm[uv][y][x], FW, best_map, n, n);
-    if (smooth_palette_map(uv, x, y, n, best_cols, best_m, exact) || !exact)
-      recentre_palette(uv, x, y, n, best_cols, best_m, cache, cached);
+    for (bool repeated = false;; exact = false, repeated = true) {
+      const uint64_t start = tp_work;
+      const int64_t saved = smooth_palette_map(uv, x, y, n, best_cols, best_m, exact);
+      if (saved || !exact) recentre_palette(uv, x, y, n, best_cols, best_m, cache, cached);
+      // The moved entries and colours change what their neighbours cost: another pass where its share of this one's
+      // saving pays for as much work again.
+      // A pass takes 2.7 times the time that its counted work stands for: the next one is charged that.
+      const uint64_t pass = (tp_work - start) * 43 / 16;
+      if (repeated) tp_work = start + pass;
+      if (!tp_blocks.active || !saved || best >= limit || !tp_pays(float(saved) * (palette_pass_share / 8192) / E.lambda, tp_work - pass, x, y, n)) break;
+    }
   }
   return best_m;
 }
@@ -5029,6 +5056,13 @@ static bool chroma_palette_needs_luma() { return E.settings->uvp; }
 #endif
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
+#ifdef TINY_THREE_PRICE
+static TINY_WASM_SIZE void cfl_signal(const int *alpha, int &js, int &idx) {
+  const auto sign = [](int a) { return a ? a < 0 ? 1 : 2 : 0; };
+  const auto size = [](int a) { return a ? abs(a) - 1 : 0; };
+  js = sign(alpha[0]) * 3 + sign(alpha[1]) - 1; idx = size(alpha[0]) << 4 | size(alpha[1]);
+}
+#endif
 struct chroma_trial_t {
   const uint8_t *pred[2];
   int16_t lev[2][32 * 32];
@@ -5053,6 +5087,9 @@ struct chroma_trial_t {
         sample_work += done->samples[p]; coding_work += done->coding[p]; tp_work += done->priced[p];
         prefix_rdoq_work += done->coefficients[p]; ++transform_calls;
         J += done->cost[p];
+#ifdef TINY_THREE_PRICE
+        cost[p] = done->cost[p];
+#endif
         continue;
       }
       samples[p] = sample_work; coding[p] = coding_work; priced[p] = tp_work; coefficients[p] = prefix_rdoq_work;
@@ -5069,9 +5106,15 @@ struct chroma_trial_t {
 };
 // `merge`: cost before the chroma, cost beside the block and the cost to beat. A merge that loses writes nothing but
 // its palette map, and is charged the work it leaves out, so that the prices stay as they are.
+#ifdef TINY_THREE_PRICE
+#include "slow.inc"
+#endif
 static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const float *merge = nullptr) {
   const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
+#ifdef TINY_THREE_PRICE
+  uint8_t slope_pixels[2][32 * 32];
+#endif
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
@@ -5422,6 +5465,12 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
       won = &dir;
     } else if (n < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
+#ifdef TINY_THREE_PRICE
+      if (priced) {
+        Jc -= cfl_slopes(x, y, n, pred_dc, alpha_sel, cfl, slope_pixels);
+        cfl_signal(alpha_sel, cfl_js, cfl_idx);
+      }
+#endif
       won = &cfl;
     } else Jc = J_dc;
     if (merge && merge[0] + Jc + merge[1] >= merge[2]) {
@@ -9327,7 +9376,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
-  reset_leaf_trials(); reset_rect_trials();
+  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset();
   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
   if (E.lossless) {
