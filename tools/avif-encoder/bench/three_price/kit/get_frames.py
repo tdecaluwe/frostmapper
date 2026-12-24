@@ -40,4 +40,4 @@ for l in open(K + '/frames.lst'):
   print(name, f'{w}x{t}', c, flush=True)
 for n, s in (('frames', ''), ('frames_color', '_color')):   # every frame in DIR, also of earlier calls
   names = [l.split()[0] for l in open(K + '/frames.lst')]
-  open(f'{D}/{n}.txt', 'w').writelines(f"{m}{s} {D}/{m}{s}.rgba {open(f'{D}/{m}.size').read()}\n" for m in names if os.path.exists(f'{D}/{m}.size'))
+  open(f'{D}/{n}.txt', 'w').writelines(f"{m}{s} {D}/{m}{s}.rgba {open(f'{D}/{m}.size').read()}\n" for m in names if os.path.exists(f'{D}/{m}.size') and os.path.exists(f'{D}/{m}{s}.rgba'))
