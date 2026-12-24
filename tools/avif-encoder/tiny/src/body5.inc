@@ -12,6 +12,9 @@ static void set_lvl(int x, int y, int n, int lvl) {
 static int coarse_ok(int x, int y, int n) {
   int mn = 255, mx = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
+#ifdef TINY_THREE_PRICE
+  tp_whole_trial.range = mx - mn;
+#endif
   if (mx - mn <= E.settings->rng) return 1;
 #ifdef TINY_THREE_PRICE
   // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a smaller block one that spans 3: one
@@ -279,6 +282,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   int try_none;
 #ifdef TINY_THREE_PRICE
+  bool whole = false;   // tried whole as a priced trial
+#endif
+#ifdef TINY_THREE_PRICE
   PricedTrial *palette = NULL;
 #endif
   if (E.lossless) {
@@ -294,7 +300,11 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (colours <= 8) palette = NULL;
 #endif
   } else {
+#ifdef TINY_THREE_PRICE
+    try_none = lvl <= E.settings->ml || lvl < (tp_blocks.active && !E.aux ? 2 : E.settings->cl) || coarse_ok(x, y, n);
+#else
     try_none = lvl <= E.settings->ml || lvl < (PH(ph_part) ? 2 : E.settings->cl) || coarse_ok(x, y, n);
+#endif
     if (lvl == 3 && E.settings->a32 > 0 && !try_none && activity(x, y, n) <= E.settings->a32 * 16) try_none = 1;
 #ifdef TINY_CPP_FEEDBACK
     if (!try_none && lvl == 3 && E.spare_parent_trials && !E.block_work_limited &&
@@ -310,6 +320,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (try_none && lvl >= E.settings->al && lvl > E.settings->ml && activity(x, y, n) > E.settings->a2 * 16) try_none = 0;
 #ifdef TINY_THREE_PRICE
     if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml && ramp_block(x, y)) try_none = 0;
+    else if (lvl == 2 && !try_none && tp_blocks.active && tp_whole_trial.pays(x, y) && !(E.settings->rpk > 0 && ramp_block(x, y)))
+      whole = try_none = 1;
 #else
     if (E.settings->rpk > 0 && lvl == 2 && try_none && lvl > E.settings->ml) {   // ramp skip: no whole-block try on a ramp-heavy 16 px block
       int rc = 0, lo = 255, hi = 0;
@@ -330,6 +342,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
   const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
+  if (whole) tp_whole_trial.tried(tp_own_work);
 #endif
   const int bad_alpha_parent = try_none && alpha_constrained(0) &&
       alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
@@ -566,6 +579,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
                                                                 tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
     if (priced_saving < priced_work || share < int64_t(floor_draw)) {
+      // The children's work is saved, their gain given up. Four times that is what it proves worth.
+      if (whole) tp_whole_trial.learn(4 * (float(tp_split_model_work) * float(tp_blocks.trial_price) * (1 / 4294967296.0f) - float(tp_split_model_saving) * (1 / 65536.0f)));
       E.split[idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
@@ -669,6 +684,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (lead < 0) lead = 0;
     for (int i = 0; i < 6; ++i) if (palette_credit[i] > lead) tp_palette_returns[i][lvl > 1].real -= palette_credit[i] - lead;
   }
+  float rival = js * 4 / (children ? children : 1);
   if (exact_split) split_trial.learn(jn / (8 * E.lambda), (jn - js) / (8 * E.lambda), tp_split_start);
   // The children stop where they have lost: the rest is taken to cost as much.
   // Half of it lasts. Sixteen times both: the prior weighs two trials, for tiles differ so much.
@@ -719,10 +735,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
 #ifdef TINY_THREE_PRICE
-  if (lvl == 2 && tp_blocks.active && g_txsel && !E.mono && js < 1e29f && js < jn) {
+  // Four 8x8 blocks as one, against the better of split and whole block: a whole block that wins narrowly often loses to it.
+  if (lvl == 2 && tp_blocks.active && g_txsel && !E.mono && children == 4 && !bad_alpha_parent && js < 1e29f) {
     const float none_cost = E.lambda * k.cost / 256.0f;
-    const float jm = eval_merged(x, y, lvl, js, none_cost) + none_cost;
-    if (jm < js) {
+    const float least = jn < js ? jn : js, jm = eval_merged(x, y, lvl, least, none_cost) + none_cost;
+    if (jm < rival) rival = jm;
+    if (jm < least) {
       E.split[idx] = 0;
       const blk_t &b = E.bl[idx];
       set_mi(x, y, n, b.skip, b.ymode, h);
@@ -730,6 +748,10 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       return jm;
     }
   }
+#endif
+#ifdef TINY_THREE_PRICE
+  // Of the lead over a split that is known to the end half is real, over one that was broken off a seventh.
+  if (whole) tp_whole_trial.learn((rival - jn) / (8 * E.lambda) * (children == 4 ? 0.5f : 0.15f));
 #endif
   if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[idx] = 0;
@@ -839,6 +861,10 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     tp_blocks.r_model[lvl] = r_ref;
     if (lvl < 4) r_ref = r_ref * tp_blocks.rate_scale[lvl] >> 16;
 #endif
+    if (lvl == 2) {
+      tp_whole_trial.block_bytes = float(r_ref) * (1 / 4294967296.0f);
+      tp_whole_trial.block_units = float(w_ref) * (1 / 4294967296.0f) + 1;
+    }
     // Coupling: an option other than the parent block's costs kappa x the block's priced reference rate,
     // the neighbour spillover a per-block saving does not see (a block coded unlike its surroundings also
     // degrades their prediction and contexts). The superblock has no parent.
@@ -2135,7 +2161,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
-  reset_leaf_trials(); reset_rect_trials();
+  reset_leaf_trials(); reset_rect_trials(); tp_whole_trial.reset();
   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
   if (E.lossless) {
@@ -2614,6 +2640,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
       for (auto &trial : rect_trials) trial.approach();
       for (auto &step : tp_palette_returns) for (auto &size : step) size.fade();
+      tp_whole_trial.fade();
       for (auto &trial : further_trials) trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
