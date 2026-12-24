@@ -31,6 +31,7 @@ import collections, ctypes, fcntl, glob, hashlib, json, os, re, shutil, signal, 
 
 HOME = os.environ['BQ_HOME']
 SMALL = 60   # core-seconds
+printed = lambda s: float('%.4f' % s)   # a setting as bench_driver prints it: the cache is looked up by that
 CORES = int(os.environ.get('BQ_CORES', os.cpu_count()))
 MIN_FREE, KEEP_SECONDS = 1 << 30, 3 * 3600
 TASK_SECONDS, MAX_ITEMS, AGING = 8.0, {'run': 80, 'ir': 12}, 300.0
@@ -122,7 +123,7 @@ def serve():
   def finish(n, error=None, code=0):
     j = jobs.pop(n)
     if error is None and j['kind'] != 'exec':
-      d = cache.of(j['build']); rows = [{**d[(t, q, s)], 'id': i} for i, _, t in j['tiles'] for q in j['q'] for s in j['s']]
+      d = cache.of(j['build']); rows = [{**d[(t, q, printed(s))], 'id': i} for i, _, t in j['tiles'] for q in j['q'] for s in j['s']]
       write(j['dest'], ''.join(json.dumps(r) + '\n' for r in rows))
     write(P('done', n), json.dumps(dict(error=error, code=code)))
     try: os.remove(P('jobs', n))
@@ -131,7 +132,7 @@ def serve():
     for n in sorted(os.listdir(P('jobs'))):
       if n in jobs or n.endswith('.new'): continue
       j = json.load(open(P('jobs', n))); jobs[n] = j; j['busy'] = 0
-      if j['kind'] != 'exec': j['left'] = [(t, q, s) for _, _, t in j['tiles'] for q in j['q'] for s in j['s']]
+      if j['kind'] != 'exec': j['left'] = [(t, q, printed(s)) for _, _, t in j['tiles'] for q in j['q'] for s in j['s']]
     for pid, t in list(running.items()):
       if t['proc'].poll() is None: continue
       del running[pid]; ok = t['proc'].returncode == 0
@@ -267,5 +268,5 @@ def main():
   rows = [l.split() for l in open(tiles) if l.strip()]
   submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm), files=files, measures=measures,
               what=f'{os.path.basename(binary)} {len(rows)} tiles q{q} s{s}', tiles=[(i, os.path.abspath(p), digest(p)) for i, p in rows],
-              q=[int(x) for x in q.split(',')], s=[float(x) for x in s.split(',')]))
+              q=[int(x) for x in q.split(',')], s=[printed(float(x)) for x in s.split(',')]))
 main()
