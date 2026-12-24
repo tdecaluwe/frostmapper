@@ -2666,7 +2666,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #endif
     if (!kvm) {
       int level = dith(E.settings->pld, x, y, lvl);
+#ifndef TINY_THREE_PRICE
       if (g_lowcol && level < 1) level = 1;
+#endif
       kvm = level >= 2 ? 3 : level == 1 ? 2 : 0;
     }
     const uint8_t *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
