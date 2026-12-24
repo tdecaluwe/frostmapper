@@ -1,0 +1,137 @@
+# Film frames against SVT-AV1: the method
+
+Question: how close in size, at equal quality, does the three-price encoder come to SVT-AV1 presets 4, 3 and 2 on film material, and in how much time?
+
+## Frames
+`film.lst` lists 60 single frames (`get_film.py DIR` fetches them, for research only: never commit, publish or send on a frame, a crop or an encoded copy).
+`tune`: 40 frames to work with. `held`: 20 frames, for final checks only, never to tune on. The 29 frames of `kit/frames.lst` are held out too.
+Every frame is another shot, and none is a shot of `kit/frames.lst`. Some productions appear in more than one set with different scenes.
+Live action first, then animation and grain; SD to 1080p, four in 4K. 4K sources are otherwise halved, which halves their noise.
+
+## Input
+Both encoders get the same 8-bit 4:2:0 planes: those this encoder makes from the RGB frame under TINY_420 (BT.601, full range). SVT-AV1 gets them as
+`<name>.yuv`. So the conversion plays no part, and quality is measured on the coded planes.
+
+## SVT-AV1
+- v4.3.0 (e3d63405, November 2026), built from source with its own defaults (gcc, release, link-time optimisation), called in process by `svt_driver.c`.
+- As avifenc would call it: one handle per picture, still-picture mode (`avif` = 1, so all intra), CRF, one thread (`level_of_parallelism` 1).
+- `tune` 1 (PSNR). Off: film grain synthesis, variance boost, quantisation matrices, sharpness, luminance bias, AC bias. These are its defaults with
+  tune 1. `aq-mode` stays at 2 and does nothing here: it needs lookahead, which all-intra coding has not (checked: the same files with 0).
+- Two times: as shipped (up to AVX-512 on this machine), and limited to SSE4.2 (`asm`), since this encoder ships as WebAssembly with 128-bit SIMD.
+  The files are the same.
+
+## This encoder
+- The bench build of the kit (`kit/bench.sh`): native code of the WebAssembly SIMD paths, up to SSE4.2. Speed and effort at the same setting.
+- 4:2:0 through `TP_SUBSAMPLE=420`.
+
+## Measures
+- Size: the AV1 data, without container and temporal delimiter (an AVIF container is 270 bytes for either).
+- Quality: PSNR of the decoded planes (dav1d) over all stored samples, so Y : Cb : Cr = 4 : 1 : 1.
+- Eight qualities each: 4 to 88 here, CRF 62 to 8 there, which are the same quantiser steps. The size difference is the mean difference of log size over the
+  PSNR range both curves cover, with monotone cubic interpolation, counted where the reference has .05 to 2 bits per pixel. Averages over frames are
+  plain means, so each frame counts the same. Never at equal quality settings.
+- Time: CPU time of the process, on one fixed core with nothing else running, encoders interleaved frame by frame, the fastest of the repeats. SVT's contains
+  making and freeing its handle, as in avifenc; reading the file is outside for both. Ratios are means of log ratios at the same quantiser step.
+- Work counts and modelled time are for tuning only.
+
+## Use
+    python3 get_film.py WORK/clips
+    cc -O2 -flto -I SVT/Source/API svt_driver.c SVT/Bin/Release/libSvtAv1Enc.a -lm -lpthread -o WORK/svtdrv
+    python3 film.py encode WORK/runs WORK/clips/tune.txt tip WORK/tip 1,0.8,0.5,0.25,0 4,16,28,40,52,64,76,88
+    python3 film.py encode WORK/runs WORK/clips/tune.txt svt svt:WORK/svtdrv 6,4,3,2 8,15,22,30,38,46,54,62
+    python3 film.py compare WORK/runs svt@4 tip@0.5 --list WORK/clips/tune.txt --clips
+    python3 film.py time WORK/time.jsonl WORK/clips/tune.txt 76/15,52/30,28/46 3 2 tip=WORK/tip@1,0.5,0 svt=svt:WORK/svtdrv@6,4,3,2 svt128=svt:WORK/svtdrv:sse4_2@4,2
+
+## Baseline (encoder 82499369; large blocks: 77500130)
+Size on the 40 tuning frames against SVT preset 4 at equal PSNR, .05 to 2 bit per pixel; CPU time on 12 of them (3 qualities, one repeat) over preset 4 as shipped / limited to SSE4.2.
+
+| | size, % | .05-.2 | .2-.6 | .6-2 | time as shipped | against SSE4.2 |
+|---|---|---|---|---|---|---|
+| SVT 6 | +8.3 | +10.7 | +7.5 | +5.4 | .26 | .25 (itself SSE4.2) |
+| SVT 4 | 0 | 0 | 0 | 0 | 1 | 1 |
+| SVT 3 | -2.5 | -3.1 | -2.2 | -2.0 | 1.97 | 1.80 |
+| SVT 2 | -3.8 | -4.9 | -3.4 | -3.0 | 3.41 | 3.30 |
+| ours 1 | +30.3 | +37.8 | +28.7 | +18.5 | .11 | .08 |
+| ours .8 | +14.5 | +15.9 | +16.0 | +11.7 | .31 | .21 |
+| ours .5 | +6.4 | +8.4 | +6.5 | +3.9 | 1.00 | .69 |
+| ours .25 | +3.3 | +5.2 | +2.8 | +1.3 | 2.59 | 1.79 |
+| ours 0 | +3.2 | +5.4 | +2.7 | +1.2 | 2.98 | 2.06 |
+
+With the large blocks: 28.7, 13.9, 5.9, 2.3, 2.2 % at settings 1 to 0 for the same time within 3 to 8 %.
+
+## Where the gap comes from
+
+Tuning frames only. Size at equal PSNR in percent, 16 frames unless stated. Sizes of effects under about .2 % are noise.
+
+**SVT preset 4 with one tool off** (its value to SVT), and the CPU time it takes (2 frames of at most 1.5 megapixels, best of 3 interleaved runs, native SIMD):
+
+| tool | larger without | time saved without |
+|---|---|---|
+| quantisation by rate and distortion | 4.4 | 26 |
+| all directional angles | 3.1 | 23 |
+| transform types | 2.3 | 28 |
+| chroma from luma | 2.0 | 9 |
+| smaller transforms in a block | 1.5 | 24 |
+| CDEF | 1.3 | 2 |
+| Wiener filter | 1.15 | 0 |
+| probabilities updated during the search | 1.0 | 4 |
+| more candidates coded in full | .64 | 20 |
+| deblocking | .46 | 0 |
+| filter intra | .35 | 0 |
+| blocks of 64x64 | .11 | not timed |
+
+At preset 2: rectangles 1.5, Wiener 1.25, 4x4 blocks 0.
+
+**Luma alone** (six frames made grey, setting 0 against preset 4, by adding one part after the other):
+
+| both encoders with | ours |
+|---|---|
+| 16x16 blocks only, no filters | +5.3 |
+| every partition, no filters | +1.4 |
+| deblocking and CDEF | +2.4 |
+| Wiener filter (SVT only) | +3.6 |
+
+The full 4:2:0 pictures of these frames: +4.1. At equal size our chroma is .4 to .7 dB lower and luma level, but that is a matter of shares: other chroma quantiser offsets and rates
+gave between +.08 and +.37 %, and trying every chroma mode but the smooth ones gave -.35 %.
+
+**Forced in ours:** every luma mode with every transform type, by true cost, square blocks only: -2.9 with 16x16 blocks alone, -.6 with every partition. More types for the
+winning mode alone: -.05; all angles of it: -.2. Trials at a hundredth of the price at setting 0: 0, so everything offered is bought there already. Lambda is right within .4 %.
+Rate-distortion quantisation 1.2 times as strong: +.1. Deblocking 1.5 times as strong with CDEF's primary strength halved: -.6 (alone: -.2 and -.3), at no cost in time.
+Skipping that quantisation where an estimate already exceeds the rival's cost by 1.2 times: 58 % of its coefficients saved for .5 % of the gain of the trials (from a log, not built).
+
+**Filter strengths against the tiles** (all 364, 4:4:4, equal settings; film: 16 frames at setting .5). The one table for all pictures stays as it is:
+
+| change | film | tiles at 1 / .8 / .5 / 0 | worst layer |
+|---|---|---|---|
+| deblocking x1.25 | -.15 | -.01 / +.01 / +.04 / +.05 | +.20 |
+| deblocking x1.5 | -.21 (-.53 at setting 1) | .00 / +.06 / +.12 / +.15 | +.44 |
+| CDEF primary x.5 | -.30 | +.15 / - / -.01 / - | +.55 |
+| both (x1.5, x.5) | -.61 | +.12 / - / +.08 / - | +.43 |
+
+What film wants, maps pay for. CDEF can carry several strengths and choose one per 64x64 block, which would settle it by content.
+
+## Who does how much
+
+Calls on one 704x576 frame (`city_4cif`), per 8x8 area, counted by callgrind; about the same quality. Before the change below:
+
+| | SVT 6 | SVT 4 | ours at .5 |
+|---|---|---|---|
+| predictions built | 7 | 66 | 260 |
+| candidates coded in full (ours: planes) | 2.4 | 10.5 | 60 |
+
+SVT ranks by transformed differences and codes few in full; ours codes most of what it tries.
+
+## Finishing a transform is an offer (`finish.inc`)
+
+After plain quantisation the final cost can be estimated. 83 % of the coefficients refined on tiles, 94 % on film, belonged to transforms whose estimate was already above the rival's cost,
+and brought 7 and 18 % of the gain. The refinement is now bought by the forecast of what it can still win against its work. Rectangles no longer count their bits a second time.
+Against 147df9db, all 364 tiles in 4:4:4:
+
+| setting | size | work | modelled time (28 tiles) | film size | film work |
+|---|---|---|---|---|---|
+| 1 | +.01 | -.2 | -.5 | -.09 | +.2 |
+| .8 | .00 | -3.3 | -3.0 | | |
+| .5 | -.02 | -4.5 | -3.1 | -.19 | -1.5 |
+| 0 | .00 | -6.7 | -7.2 | -.10 | -4.3 |
+
+Worst layer +.32 % (mapterhorn, six tiles, at .8), next +.18 %. Lossless files are the same size and exact. Compiled size +.7 kB (gzip); the ordinary build is unchanged.

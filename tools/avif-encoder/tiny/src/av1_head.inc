@@ -135,6 +135,9 @@ static void bits_trailing(bitw_t *w) { bits(w, 1, 1); bits_align(w); }
 struct rc_t : ByteStream {
   uint32_t low, rng;
   int cnt;
+#ifdef TINY_THREE_PRICE
+  bool noted;   // its symbols may have to be coded again (restore.inc)
+#endif
 };
 static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->first = r->last = NO_CHUNK; r->rng = 0x8000; r->cnt = -9; }
 static void rc_out(rc_t *r, unsigned v) {   // nine bits: the ninth is a carry into the bytes before
@@ -157,6 +160,10 @@ static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
   }
   r->low = low << d; r->rng = rng << d; r->cnt = s;
 }
+#ifdef TINY_THREE_PRICE
+static const cdf_t even_cdf[2] = {16384, 0};
+static void rc_note(int s, const cdf_t *icdf, int nsyms);   // restore.inc
+#endif
 // Encode symbol s of an nsyms-ary alphabet; icdf = libaom-style inverse CDF (32768 - cdf).
 static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
   WK(rc_sym, 1);
@@ -171,12 +178,21 @@ static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
     rng -= ((rng >> 8) * (fh >> 6) >> 1) + 4 * (N - s);
   }
   rc_norm(r, l, rng);
+#ifdef TINY_THREE_PRICE
+  if (r->noted) rc_note(s, icdf, nsyms);
+#endif
 }
+#ifdef TINY_THREE_PRICE
+TINY_WASM_NOINLINE
+#endif
 static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   WK(rc_sym, 1);
   const uint32_t upper = ((r->rng >> 8) << 7) + 4;
   const uint32_t lower = r->rng - upper;
   rc_norm(r, r->low + (bit ? lower : 0), bit ? upper : lower);
+#ifdef TINY_THREE_PRICE
+  if (r->noted) rc_note(bit, even_cdf, 2);
+#endif
 }
 static TINY_WASM_SIZE void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
@@ -239,6 +255,9 @@ static int bit_count(unsigned v) { return v ? 32 - __builtin_clz(v) : 1; }   // 
 static inline int sb_columns(void);
 static inline int sb_rows(void);
 
+#ifdef TINY_THREE_PRICE
+static bool restored;   // some unit is filtered (restore.inc)
+#endif
 static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
 #ifdef TINY_THREE_PRICE
@@ -250,7 +269,11 @@ static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int 
   const int w_bits = bit_count(w - 1), h_bits = bit_count(h - 1);
   bits(&b, w_bits - 1, 4); bits(&b, h_bits - 1, 4); bits(&b, w - 1, w_bits); bits(&b, h - 1, h_bits);
   bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
+#ifdef TINY_THREE_PRICE
+  bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, restored, 1);    // superres, cdef, restoration
+#else
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
+#endif
   bits(&b, g_sample_depth > 8, 1);                          // high_bitdepth
   if (mono | halved) bits(&b, mono ? 1 : 0, 1);            // mono_chrome (not in profile 1)
   bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : g_sample_depth == 10 ? 16 : 6, 8);  // colour description
@@ -320,6 +343,13 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, identity_segment ? 0 : f->cdef_y_pri, 4); bits(b, identity_segment ? 0 : f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     if (cdef_choice) bits(b, 0, mono ? 6 : 12);   // the second setting: none
+#ifdef TINY_THREE_PRICE
+    if (restored) {   // Wiener in units of 64 x 64 pixels; 4:2:2 has none for chroma
+      const int halved = mono ? 0 : tiny_subsampled();
+      bits(b, mono ? 2 : halved == 1 ? 32 : 42, mono ? 2 : 6); bits(b, 0, 1);
+      if (halved == 2) bits(b, 1, 1);
+    }
+#endif
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }
   bits(b, 0, 1);                       // reduced_tx_set

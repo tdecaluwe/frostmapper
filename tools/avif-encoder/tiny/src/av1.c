@@ -135,6 +135,9 @@ static void bits_trailing(bitw_t *w) { bits(w, 1, 1); bits_align(w); }
 struct rc_t : ByteStream {
   uint32_t low, rng;
   int cnt;
+#ifdef TINY_THREE_PRICE
+  bool noted;   // its symbols may have to be coded again (restore.inc)
+#endif
 };
 static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->first = r->last = NO_CHUNK; r->rng = 0x8000; r->cnt = -9; }
 static void rc_out(rc_t *r, unsigned v) {   // nine bits: the ninth is a carry into the bytes before
@@ -157,6 +160,10 @@ static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
   }
   r->low = low << d; r->rng = rng << d; r->cnt = s;
 }
+#ifdef TINY_THREE_PRICE
+static const cdf_t even_cdf[2] = {16384, 0};
+static void rc_note(int s, const cdf_t *icdf, int nsyms);   // restore.inc
+#endif
 // Encode symbol s of an nsyms-ary alphabet; icdf = libaom-style inverse CDF (32768 - cdf).
 static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
   WK(rc_sym, 1);
@@ -171,12 +178,21 @@ static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
     rng -= ((rng >> 8) * (fh >> 6) >> 1) + 4 * (N - s);
   }
   rc_norm(r, l, rng);
+#ifdef TINY_THREE_PRICE
+  if (r->noted) rc_note(s, icdf, nsyms);
+#endif
 }
+#ifdef TINY_THREE_PRICE
+TINY_WASM_NOINLINE
+#endif
 static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   WK(rc_sym, 1);
   const uint32_t upper = ((r->rng >> 8) << 7) + 4;
   const uint32_t lower = r->rng - upper;
   rc_norm(r, r->low + (bit ? lower : 0), bit ? upper : lower);
+#ifdef TINY_THREE_PRICE
+  if (r->noted) rc_note(bit, even_cdf, 2);
+#endif
 }
 static TINY_WASM_SIZE void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
@@ -239,6 +255,9 @@ static int bit_count(unsigned v) { return v ? 32 - __builtin_clz(v) : 1; }   // 
 static inline int sb_columns(void);
 static inline int sb_rows(void);
 
+#ifdef TINY_THREE_PRICE
+static bool restored;   // some unit is filtered (restore.inc)
+#endif
 static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
 #ifdef TINY_THREE_PRICE
@@ -250,7 +269,11 @@ static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int 
   const int w_bits = bit_count(w - 1), h_bits = bit_count(h - 1);
   bits(&b, w_bits - 1, 4); bits(&b, h_bits - 1, 4); bits(&b, w - 1, w_bits); bits(&b, h - 1, h_bits);
   bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
+#ifdef TINY_THREE_PRICE
+  bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, restored, 1);    // superres, cdef, restoration
+#else
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
+#endif
   bits(&b, g_sample_depth > 8, 1);                          // high_bitdepth
   if (mono | halved) bits(&b, mono ? 1 : 0, 1);            // mono_chrome (not in profile 1)
   bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : g_sample_depth == 10 ? 16 : 6, 8);  // colour description
@@ -320,6 +343,13 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, identity_segment ? 0 : f->cdef_y_pri, 4); bits(b, identity_segment ? 0 : f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     if (cdef_choice) bits(b, 0, mono ? 6 : 12);   // the second setting: none
+#ifdef TINY_THREE_PRICE
+    if (restored) {   // Wiener in units of 64 x 64 pixels; 4:2:2 has none for chroma
+      const int halved = mono ? 0 : tiny_subsampled();
+      bits(b, mono ? 2 : halved == 1 ? 32 : 42, mono ? 2 : 6); bits(b, 0, 1);
+      if (halved == 2) bits(b, 1, 1);
+    }
+#endif
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }
   bits(b, 0, 1);                       // reduced_tx_set
@@ -1220,8 +1250,11 @@ static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED
 #ifdef TINY_THREE_PRICE
 // Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
 static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+  if (p) {   // subsampled: the cell whose block holds the colour
+    const int r = (SBY + ((y - SBY) << ss_y)) >> 2, c = (SBX + ((x - SBX) << ss_x)) >> 2;
+    return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c | ss_x])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r | ss_y][c - 1]));
+  }
   const int r = y >> 2, c = x >> 2;
-  if (p) return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r][c - 1]));
   return (has_above(y) && is_smooth_mode(E.mi_ymode[r - 1][c])) || (has_left(x) && is_smooth_mode(E.mi_ymode[r][c - 1]));
 }
 static int with_smooth_chroma(int v, const blk_t &b) { return is_smooth_mode(b.uvmode) ? v | (v & 128 ? 64 : 1) : v; }
@@ -4148,6 +4181,10 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int line_transform(int n, const float *
 }
 static int line_class;       // the class of the line trial just bought, -1 without one
 static float luma_offer;   // the block's luma cost so far, for the trials of its winning mode
+// What the transform being priced has to beat, set by the search loops for one call of code_plane.
+static float finish_rival = 1e30f;
+static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
+#include "finish.inc"
 #endif
 #ifdef TINY_THREE_PRICE
 // Alpha samples of 0 and 255 have to come out exact, by clipping. Coded as they are they mostly do.
@@ -4165,6 +4202,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   WK(cp, 1); WK(cp_px, n * n);
 #ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
+#endif
+#ifdef TINY_THREE_PRICE
+  const float rival = take_rival();
 #endif
   float res[32 * 32];
   int ei = 0;
@@ -4331,6 +4371,12 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (p > 0 && E.budget_floor) coefficient_rate_weight *= 1.0f + E.chroma_rate_increase;
 #endif
 #ifdef TINY_THREE_PRICE
+    // Before its levels are refined, a transform that already looks dearer than its rival has to be worth the work.
+    FinishOffer finish;
+    if (rq && !constrained && tp_blocks.active) {
+      finish = FinishOffer(rival < bestJ ? rival : bestJ, residual_sse, q_err / (gg * gg), tmp, p, 2 * lg, type, eob);
+      if (!finish.pays(x, y, n)) { if (!ti) *eob_out = 0; continue; }
+    }
     if (rq && line_type(type)) {
       WK(txb_coef, eob);
       q_rate = coefficient_rate(tmp, lg, lg, p > 0, type, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
@@ -4377,6 +4423,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       bits = k.cost * (1.0f / 256);
     } else bits = proxy_bits(p > 0, type == TX_IDTX, tmp, n * n, eob);   // only used to pick the transform type
     float J = sse + E.lambda * bits;
+#ifdef TINY_THREE_PRICE
+    finish.learn(J);
+#endif
     if (J < bestJ) {
       bestJ = J; best_type = type; *eob_out = eob;
       if (ti) memcpy(lev, tmp, n * n * 2);
@@ -5313,7 +5362,7 @@ struct chroma_trial_t {
   // it had been coded again.
   // `tall`: the block, where its sides differ.
 #ifdef TINY_THREE_PRICE
-  TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done, const RectBlock *tall) {
+  TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done, const RectBlock *tall, float limit = 1e30f) {   // limit: what it has to beat
     const int rows = tall ? tall->h : n;
 #else
   TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done) {
@@ -5333,6 +5382,7 @@ struct chroma_trial_t {
 #endif
         continue;
       }
+      if (limit < 1e29f) finish_rival = limit - J;
       samples[p] = sample_work; coding[p] = coding_work; priced[p] = tp_work; coefficients[p] = prefix_rdoq_work;
       if (tall) {
         const int type = g_ftx < 0 ? int(TX_DCT) : g_ftx;
@@ -5652,10 +5702,19 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
           dir.pred[p] = pred_dir[p];
         }
         g_ftx = uv_txtype(bm, h > n ? lg + 1 : lg);
-        const float J = dir.code(x, y, n, nullptr TINY_TALL);
+#ifdef TINY_THREE_PRICE
+        blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
+        const float mode_cost = E.lambda * mode_bits_cached(lx, ly, ln, &t, luma_map.cost) / 256.0f;
+        const float J = dir.code(x, y, n, nullptr, tall, (c_dc < c_cfl ? c_dc : c_cfl) - mode_cost);
+        g_ftx = -1;
+        c_dir = J + mode_cost;
+#else
+        const float J = dir.code(x, y, n, nullptr);
         g_ftx = -1;
         blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
-        c_dir = J + E.lambda * mode_bits_cached(lx, ly, ln, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
+        c_dir = J + E.lambda * mode_bits_cached(lx, ly, ln, &t, luma_map.cost) / 256.0f;
+#endif
+        dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
         if (E.settings->uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, dc.eob[0], dc.eob[1], c_dir, o, g_photo, bm == b->ymode, ba); }
         if (E.settings->uvlog && (bs > bs_dc * E.settings->uvr || bs_dc < (long)(E.settings->uve * 2 * n * h))) c_dir = 1e30f;   // logged only: keep the shipped decision
@@ -5664,10 +5723,10 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     }
 #ifdef TINY_THREE_PRICE
     if (direction_paid) direction_offer.learn(c_plain - c_dir);
-    if (priced && n <= 32 && !E.grey && !(ss_x | ss_y)) {
+    if (priced) {
       const float best = c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir;
       const chroma_trial_t &from = best == c_dc ? dc : best == c_cfl ? cfl : dir;
-      const ChromaChoice other = chroma_modes(x, y, n, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
+      const ChromaChoice other = chroma_modes(x, y, n, tall, ln >= 8, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
       if (other.mode >= 0) { c_dir = other.cost + mb_dc; dir_m = other.mode; dir_a = other.angle; }
     }
 #endif
@@ -5764,7 +5823,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     } else if (ln < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
 #ifdef TINY_THREE_PRICE
-      if (priced && !(ss_x | ss_y)) {
+      if (priced && !ss_x) {   // slopes gain nothing at equal work where chroma is subsampled
         Jc -= cfl_slopes(x, y, n, pred_dc, alpha_sel, cfl, slope_pixels);
         cfl_signal(alpha_sel, cfl_js, cfl_idx);
       }
@@ -5998,6 +6057,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     if (n == 64) {                                  // 64x64 blocks are prediction only
       J = (float)prediction_sse(0, x, y, n, selected_prediction);
     } else {
+#ifdef TINY_THREE_PRICE
+      finish_rival = bestY - E.lambda * plain_mode_cost.price(m, ad) * (1.0f / 256);
+#endif
       g_norec = 1; J = code_plane(0, x, y, n, selected_prediction, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
     }
     const int mb = plain_mode_cost.price(m, ad);
@@ -6017,6 +6079,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
 #ifdef TINY_THREE_PRICE
     luma_offer = bestY;
+    finish_rival = bestY - E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
 #endif
     g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
@@ -6046,6 +6109,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       const int type = v && hz ? TX_ADST_ADST : v ? TX_ADST_DCT : hz ? TX_DCT_ADST : TX_DCT;
       if (type != ytx) {
         int16_t lev[32 * 32]; int eob = 0, tx = 0;
+        finish_rival = bestY - E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
         g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
         J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
         if (J < bestY) { bestY = J; eob_y = eob; ytx = tx; memcpy(q_y, lev, n * n * 2); }
@@ -6057,7 +6121,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     int16_t lev[64]; int eob = 0, tx = 0;
     const uint64_t start = tp_work;
     luma_offer = bestY; line_class = -1;
-    g_ftx = TX_LINE; g_norec = 1;
+    g_ftx = TX_LINE; g_norec = 1; finish_rival = bestY - E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     const float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 0, 0) +
                     E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     g_norec = 0; g_ftx = -1;
@@ -6165,6 +6229,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         int sx = x + (i & 1) * sub, sy = y + (i >> 1) * sub;
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
+#ifdef TINY_THREE_PRICE
+        finish_rival = bestY - J - mode_cost;
+#endif
         J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, child_types, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
         // The last transform has no following neighbour in this split.
         if (i < 3) {
@@ -8997,6 +9064,7 @@ static TINY_WASM_SIZE int choose_cdef(const fhdr_t &f) {
   }
   return change > 0;
 }
+#include "restore.inc"
 #endif
 
 #ifdef TINY_THREE_PRICE
@@ -9896,7 +9964,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
-  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset(); uv_screen.reset(); uv_code.reset(); child_trial.reset(); tp_whole_trial.reset();
+  reset_leaf_trials(); reset_rect_trials(); finish_trial.reset(); slope_trial.reset(); uv_screen.reset(); uv_code.reset(); child_trial.reset(); tp_whole_trial.reset();
   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
   if (E.lossless) {
@@ -9967,6 +10035,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   const float frame_lambda = E.lambda;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
+#ifdef TINY_THREE_PRICE
+  restored = false;
+#endif
   seq_header(&o, frame_w, frame_h, E.mono, identity);
 #ifdef TINY_THREE_PRICE
   fhdr_t f = {.qidx = E.qidx, .sct = 1, .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
@@ -10061,6 +10132,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   frame_header(&b, &f, E.mono);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
+#ifdef TINY_THREE_PRICE
+  const bool restoring = three_price && !alpha && !E.lossless
+#ifdef TINY_KEEP_RECON
+      && !tiny_no_filters
+#endif
+      ;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   record_identity_baseline = explicit_lossless_search && E.lossless && E.mono &&
       g_sample_depth == 8
@@ -10190,6 +10268,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       const int whole = bl_index(4, SBX, SBY);
       const int last = crosses_frame(SBX, SBY, 4) ? BL_COUNT - 1 : whole;
       for (int i = whole; i <= last; ++i) { E.split[i] = 0; E.bl[i] = {}; E.bl[i].skip = 1; }
+      if (restoring) restoration::superblock(rc, f, false);
       write_tree(&rc, SBX, SBY, 4);
       leave_superblock();
 #ifdef TINY_KEEP_RECON
@@ -10396,6 +10475,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     if (f.cdef_choice) cdef_index = choose_cdef(f);
+    if (restoring) restoration::superblock(rc, f, true);
 #endif
     write_tree(&rc, SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
@@ -10439,6 +10519,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
 #endif
   }
+#ifdef TINY_THREE_PRICE
+  if (restored) {   // the headers again, with restoration
+    o = {}; seq_header(&o, frame_w, frame_h, E.mono, identity);
+    b = {}; frame_header(&b, &f, E.mono); bits_align(&b);
+  }
+#endif
   rc_finish(&rc);
 #ifdef TINY_THREE_PRICE
   if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
