@@ -109,3 +109,29 @@ Skipping that quantisation where an estimate already exceeds the rival's cost by
 | both (x1.5, x.5) | -.61 | +.12 / - / +.08 / - | +.43 |
 
 What film wants, maps pay for. CDEF can carry several strengths and choose one per 64x64 block, which would settle it by content.
+
+## Who does how much
+
+Calls on one 704x576 frame (`city_4cif`), per 8x8 area, counted by callgrind; about the same quality. Before the change below:
+
+| | SVT 6 | SVT 4 | ours at .5 |
+|---|---|---|---|
+| predictions built | 7 | 66 | 260 |
+| candidates coded in full (ours: planes) | 2.4 | 10.5 | 60 |
+
+SVT ranks by transformed differences and codes few in full; ours codes most of what it tries.
+
+## Finishing a transform is an offer (`finish.inc`)
+
+After plain quantisation the final cost can be estimated. 83 % of the coefficients refined on tiles, 94 % on film, belonged to transforms whose estimate was already above the rival's cost,
+and brought 7 and 18 % of the gain. The refinement is now bought by the forecast of what it can still win against its work. Rectangles no longer count their bits a second time.
+Against 147df9db, all 364 tiles in 4:4:4:
+
+| setting | size | work | modelled time (28 tiles) | film size | film work |
+|---|---|---|---|---|---|
+| 1 | +.01 | -.2 | -.5 | -.09 | +.2 |
+| .8 | .00 | -3.3 | -3.0 | | |
+| .5 | -.02 | -4.5 | -3.1 | -.19 | -1.5 |
+| 0 | .00 | -6.7 | not finished | -.10 | -4.3 |
+
+Worst layer +.32 % (mapterhorn, six tiles, at .8), next +.18 %. Lossless files are the same size and exact. Compiled size +.7 kB (gzip); the ordinary build is unchanged.

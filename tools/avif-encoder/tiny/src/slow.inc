@@ -34,7 +34,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
     WK(cfl_px, n * n);
     for (int i = 0; i < n * n; ++i) pred[i] = uint8_t(clampi(flat[p][i] + round_signed6(next * (8 * E.rec[0][y + (i >> lg)][x + (i & (n - 1))] - mean)), 0, 255));
     int eob, tx;
-    g_nowr = 1;
+    g_nowr = 1; finish_rival = cfl.cost[p] + signal_cost(p, own) - signal_cost(p, next);
     const float cost = code_plane(p + 1, x, y, n, pred, lev, &eob, &tx, DC_PRED, 0, 7);
     g_nowr = 0;
     const float saved = cfl.cost[p] + signal_cost(p, own) - cost - signal_cost(p, next);
@@ -109,7 +109,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE ChromaChoice chroma_modes(int x, int y,
     if (n >= 8 && is_directional(c.mode)) bits += sym_cost(E.mc.angle_delta[c.mode - 1], c.angle + 3);
     if (n >= 8) bits -= sym_cost(E.mc.pal_uv_mode[t.pn[0] != 0], 0);
     g_ftx = uv_txtype(c.mode, lg);
-    const float cost = one.code(x, y, n, nullptr, nullptr) + E.lambda * bits / 256.0f, saved = choice.cost - cost;
+    const float cost = one.code(x, y, n, nullptr, nullptr, choice.cost - E.lambda * bits / 256.0f) + E.lambda * bits / 256.0f, saved = choice.cost - cost;
     g_ftx = -1;
     uv_code.learn(code_gain, code_units, (saved > 0 ? saved : 0) / (8 * E.lambda), code_start);
     known = c.score;
