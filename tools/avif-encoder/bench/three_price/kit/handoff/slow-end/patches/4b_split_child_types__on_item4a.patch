@@ -1,0 +1,126 @@
+diff --git a/tools/avif-encoder/tiny/src/body4.inc b/tools/avif-encoder/tiny/src/body4.inc
+index ebcff89..318040e 100644
+--- a/tools/avif-encoder/tiny/src/body4.inc
++++ b/tools/avif-encoder/tiny/src/body4.inc
+@@ -734,7 +734,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
+   uint8_t best_alpha4[16];
+   int16_t alternate[32 * 32];
+ #ifdef TINY_THREE_PRICE
+-  int types[6], ntypes = 0;
++  int types[8], ntypes = 0;
+ #else
+   int types[5], ntypes = 0;
+ #endif
+@@ -748,6 +748,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
+ #endif
+   if (g_ftx >= 0) types[ntypes++] = g_ftx;
+   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
++#ifdef TINY_THREE_PRICE
++  else if (allow_idtx == 3) for (; ntypes < 7; ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
++#endif
+   else {
+     types[ntypes++] = TX_DCT;
+     if (p == 0 && lg <= 4 && E.settings->adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
+@@ -2544,12 +2547,31 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+         sm[ns] = m; sa[ns++] = ad;
+       }
+     }
++#ifdef TINY_THREE_PRICE
++    float split_cost = 1e30f, before_types = 0; int split_pick = 0;
++    ChildOffer child_offer;
++    for (int ci = 0; ci <= ns; ci++) {   // the last round: every type, for the split that came closest
++      if (ci == ns) {
++        if (split8) small_offer.learn(unsplit - bestY);
++        if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
++        if (!tp_blocks.active || E.aux || split_cost >= 1e30f || bestY <= 0) break;
++        child_offer.set(n, split_cost > bestY ? split_cost : bestY, bestY);
++        if (!child_offer.pays(x, y, n)) break;
++        before_types = bestY; sm[ns] = sm[split_pick]; sa[ns] = sa[split_pick];
++      }
++#else
+     for (int ci = 0; ci < ns; ci++) {
++#endif
+ #ifdef TINY_CPP_FEEDBACK
+       if (ci && reserves_candidates() && !candidate_affordable(2200)) break;
+ #endif
+       int m = sm[ci], ad = sa[ci];
+       const float mode_cost = E.lambda * plain_mode_cost.price(m, ad, 1) * (1.0f / 256);
++#ifdef TINY_THREE_PRICE
++      const int child_types = ci == ns ? 3 : split16 ? 0 : 1;
++#else
++      const int child_types = split16 ? 0 : 1;
++#endif
+       float J = 0; int16_t lv4[256]; int e4[4], t4[4], cul[4];
+       int i = 0;
+       for (; i < 4; i++) {
+@@ -2558,16 +2580,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+         int sx = x + (i & 1) * sub, sy = y + (i >> 1) * sub;
+         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
+         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
+-        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
++        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, child_types, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+         // The last transform has no following neighbour in this split.
+         if (i < 3) {
+           const int16_t *levels = lv4 + sub * sub * i;
+           const uint16_t *scan = scan_tab[lvl - 1];
+           int sum = 0;
+-          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[line_type(t4[i]) ? line_position(j, 2, t4[i]) : scan[j]]);
++          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[line_type(t4[i]) ? line_position(j, lvl + 1, t4[i]) : scan[j]]);
+           cul[i] = sum > 4 ? 4 : sum;
+         }
+       }
++#ifdef TINY_THREE_PRICE
++      if (i && ci < ns && J * 4 / i + mode_cost < split_cost) { split_cost = J * 4 / i + mode_cost; split_pick = ci; }
++#endif
+       if (i != 4) continue;
+       J += mode_cost;
+       if (J < bestY) {
+@@ -2580,8 +2605,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+     }
+     g_eox = -1;
+ #ifdef TINY_THREE_PRICE
+-    if (split8) small_offer.learn(unsplit - bestY);
+-    if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
++    if (before_types > 0) child_offer.learn(before_types - bestY, n);
+ #endif
+   }
+   // ---- luma palette candidates (DC_PRED only)
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index 9de541f..c231334 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -2029,7 +2029,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
+   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
+   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
+   tp_split_trial.reset(0.01f, 400);
+-  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset(); type_trial.reset();
++  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset(); type_trial.reset(); child_trial.reset();
+   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
+   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
+   if (E.lossless) {
+diff --git a/tools/avif-encoder/tiny/src/slow.inc b/tools/avif-encoder/tiny/src/slow.inc
+index 62b9c80..8f156ae 100644
+--- a/tools/avif-encoder/tiny/src/slow.inc
++++ b/tools/avif-encoder/tiny/src/slow.inc
+@@ -93,3 +93,21 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float type_ladder(int x, int y, int n,
+   }
+   return best;
+ }
++
++// ---- The four transforms of a split block with every type (code_plane's allow_idtx 3): the split loop's last round.
++// Quarter octaves: gain below 1 per byte of the block, by size (8, 16) and distance of the split; work by size and bits per pixel (fit_child.py).
++static constexpr uint8_t child_yield[2][8] = {{25, 25, 27, 32, 38, 45, 43, 53}, {16, 17, 18, 20, 20, 21, 20, 20}}, child_units[2][8] = {{23, 26, 30, 33, 36, 39, 40, 36}, {32, 36, 38, 40, 43, 45, 47, 48}};
++static ForecastTrial child_trial;
++struct ChildOffer {
++  float gain, units; uint64_t start;
++  TINY_WASM_NOINLINE TINY_WASM_SIZE void set(int n, float split, float best) {   // split: the split block's cost, estimated where its coding was stopped
++    const auto quarters = [](int v) { return tuning::three_price::scale_exp2(1 << 20, 4 * v) * (1.0f / (1 << 20)); };
++    const float bytes = best / (8 * E.lambda);
++    const float over = (split - best) / best * 128;
++    const int behind = trial_class(tuning::three_price::log2_16(uint64_t(over < 1e6f ? over : 1e6f) + 1) / 16 + (split > best)),
++      density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 - (31 - __builtin_clz(n)) + 1);
++    gain = bytes * quarters(-child_yield[n == 16][behind]); units = quarters(child_units[n == 16][density]); start = tp_work;
++  }
++  bool pays(int x, int y, int n) const { return child_trial.pays(gain, units, x, y, n); }
++  void learn(float saved, int n) const { child_trial.learn(gain, units, saved / (8 * E.lambda), start); }
++};

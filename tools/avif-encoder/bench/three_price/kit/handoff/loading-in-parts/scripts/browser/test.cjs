@@ -1,0 +1,7 @@
+// test.cjs TILES DIR: two workers encode while the second file arrives, by parts and by swap. PLAYWRIGHT: path of the package
+const http = require('http'), fs = require('fs'), {chromium} = require(process.env.PLAYWRIGHT || 'playwright'), [, , LIST, DIR] = process.argv, D = DIR + '/'
+const tiles = fs.readFileSync(LIST, 'utf8').trim().split('\n').filter((_, i) => i % 6 == 0).map((l) => l.split(' ')[1])
+const F = {'/w.mjs': [__dirname + '/w.mjs', 'text/javascript'], '/page.mjs': [__dirname + '/page.mjs', 'text/javascript']}; for (const f of ['one', 'p1', 'p2']) F[`/${f}.wasm`] = [D + f + '.wasm', 'application/wasm']; tiles.forEach((p, i) => { F['/t' + i] = [p, 'application/octet-stream'] })
+const srv = http.createServer((q, r) => { if (q.url === '/') { r.setHeader('content-type', 'text/html'); return r.end('<script type=module src=page.mjs></script>') } const f = F[q.url]; if (!f) { r.statusCode = 404; return r.end() } r.setHeader('content-type', f[1]); r.end(fs.readFileSync(f[0])) }).listen(0, '127.0.0.1', async () => {
+  const b = await chromium.launch(), p = await b.newPage(); p.on('pageerror', (e) => console.log('page error', e.message)); await p.goto(`http://127.0.0.1:${srv.address().port}/`); await p.waitForFunction(() => window.run)
+  for (const how of ['parts', 'swap']) console.log(b.version(), JSON.stringify(await p.evaluate(([n, h]) => window.run(n, h), [tiles.length, how]), null, 1)); await b.close(); srv.close() })

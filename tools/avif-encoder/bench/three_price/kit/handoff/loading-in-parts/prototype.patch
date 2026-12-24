@@ -1,0 +1,377 @@
+diff --git a/tools/avif-encoder/tiny/split_wasm.py b/tools/avif-encoder/tiny/split_wasm.py
+new file mode 100644
+index 0000000..4dc17b6
+--- /dev/null
++++ b/tools/avif-encoder/tiny/split_wasm.py
+@@ -0,0 +1,222 @@
++#!/usr/bin/env python3
++"""split_wasm.py REL.wasm OUT_PREFIX PART2 [PART3 ..]: cut one linked module into parts that share memory and table.
++
++REL.wasm: linked with wasm-ld --emit-relocs (names, symbols and relocations kept). PARTn: comma-separated regular
++expressions; functions whose name matches are the entries of part n. A function goes to the first part that can reach it
++without passing an entry of a later part, and data that only a later part reads goes with it. The bodies are the ones the
++linker made; only indices change:
++  - a call into a later part becomes call_indirect through a table slot, which that part fills when it is instantiated;
++  - a call into an earlier part becomes a call of an import.
++Without PARTs the output is the ordinary module. Writes OUT_PREFIX1.wasm, OUT_PREFIX2.wasm ..; part n imports from module
++"e" the exports of the parts before it."""
++import re, sys, zlib, collections
++
++def main(path, prefix, parts):
++  b = open(path, 'rb').read(); names = {}; sec = {}; relocs = {}; symbols = []; segment_names = []
++
++  class R:
++    def __init__(self, p, e): self.p, self.e = p, e
++    def u(self):
++      r = s = 0
++      while True:
++        c = b[self.p]; self.p += 1; r |= (c & 127) << s; s += 7
++        if c < 128: return r
++    def i(self):
++      r = s = 0
++      while True:
++        c = b[self.p]; self.p += 1; r |= (c & 127) << s; s += 7
++        if c < 128: return r - (1 << s) if c & 64 else r
++    def take(self, n): self.p += n; return b[self.p - n:self.p]
++    def s(self): return self.take(self.u()).decode()
++
++  def U(v):
++    o = b''
++    while True:
++      o += bytes([v & 127 | (128 if v > 127 else 0)]); v >>= 7
++      if not v: return o
++  def I(v):
++    o = b''
++    while True:
++      c = v & 127; v >>= 7
++      if (v == 0 and not c & 64) or (v == -1 and c & 64): return o + bytes([c])
++      o += bytes([c | 128])
++  vec = lambda items: U(len(items)) + b''.join(items)
++  text = lambda s: U(len(s)) + s.encode()
++  section = lambda i, d: bytes([i]) + U(len(d)) + d if d else b''
++
++  r = R(8, len(b)); order = []
++  while r.p < len(b):
++    i = r.take(1)[0]; n = r.u(); at = r.p; r.p += n
++    if i: sec[i] = (at, r.p); order.append(i); continue
++    c = R(at, r.p); name = c.s()
++    if name == 'name':
++      while c.p < c.e:
++        t = c.take(1)[0]; n = c.u(); end = c.p + n
++        if t == 1:
++          for _ in range(c.u()): k = c.u(); names[k] = c.s()
++        c.p = end
++    elif name == 'linking':
++      assert c.u() == 2
++      while c.p < c.e:
++        t = c.take(1)[0]; n = c.u(); end = c.p + n
++        if t == 8:
++          for _ in range(c.u()):
++            kind = c.take(1)[0]; flags = c.u()
++            if kind == 1:
++              nm = c.s(); symbols.append((kind, nm) + ((c.u(), c.u(), c.u()) if not flags & 16 else (None, 0, 0)))
++            elif kind == 3: symbols.append((kind, c.u()))
++            else:
++              k = c.u(); nm = c.s() if not flags & 16 or flags & 64 else None; symbols.append((kind, nm, k))
++        c.p = end
++    elif name.startswith('reloc.'):
++      target = c.u(); l = relocs[order[target]] = []
++      for _ in range(c.u()):
++        t, at, index = c.u(), c.u(), c.u()
++        l.append((t, at, index, c.i() if t in (3, 4, 5, 8, 9, 11, 14, 15, 16, 17, 21, 22, 23, 24) else 0))
++  assert 2 not in sec, 'the input has imports'
++  get = lambda i: R(*sec[i])
++  c = get(3); type_of = [c.u() for _ in range(c.u())]
++  c = get(7); exports = [(c.s(), c.take(1)[0], c.u()) for _ in range(c.u())]
++  c = get(9); assert c.u() == 1 and c.u() == 0 and c.take(1) == b'\x41'; base = c.i(); c.take(1); elem = [c.u() for _ in range(c.u())]
++  slot = {f: base + i for i, f in enumerate(elem)}
++  c = get(10); start = c.p; bodies = []
++  for _ in range(c.u()): n = c.u(); bodies.append((c.p, c.p + n)); c.p += n
++  c = get(11); data_start = c.p; segments = []
++  for _ in range(c.u()):
++    assert c.u() == 0 and c.take(1) == b'\x41'; v = c.i(); c.take(1); n = c.u(); segments.append((v, c.p, n)); c.p += n
++
++  # what every function refers to
++  F = len(bodies); of_body = [[] for _ in range(F)]; k = 0
++  for t, at, index, add in sorted(relocs[10], key=lambda x: x[1]):
++    at += start
++    while at >= bodies[k][1]: k += 1
++    assert bodies[k][0] <= at
++    of_body[k].append((t, at, index, add))
++  sym_function = lambda s: symbols[s][2]
++  sym_data = lambda s: (symbols[s][2], symbols[s][3], symbols[s][4])   # segment, offset, size
++  calls = [{sym_function(x) for t, _, x, _ in l if t == 0} for l in of_body]
++  taken = [{sym_function(x) for t, _, x, _ in l if t == 1} for l in of_body]
++  reads = [{sym_data(x) for t, _, x, _ in l if t in (3, 4) and symbols[x][2] is not None} for l in of_body]
++  points = collections.defaultdict(lambda: (set(), set()))   # data symbol -> (functions, data) its contents point to
++  owner = sorted({sym_data(i) for i, s in enumerate(symbols) if s[0] == 1 and s[2] is not None and s[4]})
++  for t, at, index, add in relocs.get(11, []):
++    at += data_start
++    for g, (v, p, n) in enumerate(segments):
++      if p <= at < p + n: break
++    for o in owner:
++      if o[0] == g and o[1] <= at - p < o[1] + o[2]: points[o][0 if t == 2 else 1].add(sym_function(index) if t == 2 else sym_data(index))
++
++  # the part of every function and data symbol
++  entry = {}; tails = []   # NAME@OFFSET: the bytes of a table from OFFSET on
++  for n, pattern in enumerate(parts):
++    for x in pattern.split(','):
++      if '@' in x:
++        x, at = x.split('@'); g, o, size = next(sym_data(i) for i, s in enumerate(symbols) if s[0] == 1 and x in s[1]); tails.append((n + 1, g, o + int(at), o + size)); continue
++      hit = [f for f in range(F) if re.search(x, names.get(f, ''))]
++      if not hit: sys.exit(f'split_wasm.py: no function matches {x}')
++      for f in hit: entry[f] = n + 2
++  part = {}; data_part = {}; work = []
++  def reach(f, n):
++    if f not in part and entry.get(f, 1) <= n: part[f] = n; work.append(f)
++  def reach_data(d, n):
++    if d not in data_part:
++      data_part[d] = n
++      for f in points[d][0]: reach(f, n)
++      for e in points[d][1]: reach_data(e, n)
++  for n in range(1, len(parts) + 2):
++    if n == 1:
++      for _, kind, f in exports:
++        if kind == 0: reach(f, 1)
++    else:
++      for f, m in entry.items():
++        if m == n: reach(f, n)
++    while work:
++      f = work.pop()
++      for g in calls[f] | taken[f]: reach(g, n)
++      for d in reads[f]: reach_data(d, n)
++  for f in range(F): part.setdefault(f, 1)
++  P = len(parts) + 1
++  members = [[f for f in range(F) if part[f] == n] for n in range(1, P + 1)]
++  forward = sorted({g for f in range(F) for g in calls[f] if part[g] > part[f]} - set(slot))
++  for f in forward: slot[f] = base + len(elem) + forward.index(f)
++  table_size = base + len(elem) + len(forward)
++  digits = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
++  short = lambda i: digits[i % 52] + (short(i // 52 - 1) if i >= 52 else '')
++  backward = sorted({g for f in range(F) for g in calls[f] if part[g] < part[f]})
++  alias = {f: short(i) for i, f in enumerate(backward)}
++
++  # data: later parts take the symbols nothing earlier reads (bytes that are zero are not stored at all)
++  image = [bytearray(b[p:p + n]) for _, p, n in segments]
++  def runs(g, blob, mask=None):   # (address, bytes) of the segment, without long zero runs at its ends or inside
++    v = segments[g][0]; out = []; p = 0
++    for m in re.finditer(rb'\x00{12,}', blob):
++      if m.start() > p: out.append((v + p, bytes(blob[p:m.start()])))
++      p = m.end()
++    if p < len(blob): out.append((v + p, bytes(blob[p:])))
++    return out
++  data = [[] for _ in range(P)]
++  for n, g, at, end in tails: data[n].append((segments[g][0] + at, bytes(image[g][at:end]))); image[g][at:end] = bytes(end - at)
++  for d, n in sorted(data_part.items()):
++    if n > 1:
++      g, o, size = d
++      if any(e[0] == g and data_part.get(e, 1) < n and e[1] < o + size and o < e[1] + e[2] for e in owner if e != d): continue   # merged strings, aliases
++      blob = image[g][o:o + size]
++      if any(blob): data[n - 1].append((segments[g][0] + o, bytes(blob))); image[g][o:o + size] = bytes(size)
++  for g in range(len(segments)):
++    if any(image[g]):
++      if P == 1: data[0].append((segments[g][0], bytes(image[g]).rstrip(b'\0')))
++      else: data[0] += runs(g, image[g])
++
++  def build(n):
++    mine = members[n - 1]; imported = sorted({g for f in mine for g in calls[f] if part[g] < n}) if n > 1 else []
++    index = {f: i for i, f in enumerate(imported + mine)}
++    def body(f):
++      p, e = bodies[f]; o = b''
++      for t, at, x, add in of_body[f]:
++        c = R(at, at + 5)
++        if t == 0:
++          g = sym_function(x)
++          if part[g] > n: assert b[at - 1] == 0x10; o += b[p:at - 1] + b'\x41' + I(slot[g]) + b'\x11' + U(type_of[g]) + b'\0'
++          else: o += b[p:at] + U(index[g])
++        elif t in (1, 4): o += b[p:at] + I(c.i())
++        else: assert t in (3, 6, 7), t; o += b[p:at] + U(c.u())
++        p = at + 5
++      return o + b[p:e]
++    out = b'\0asm\1\0\0\0' + section(1, b[slice(*sec[1])])
++    if n > 1:
++      stack = [text('e') + text('$') + b'\x03\x7f\x01'] if any(t == 7 for f in mine for t, *_ in of_body[f]) else []
++      out += section(2, vec([text('e') + text(alias[f]) + b'\0' + U(type_of[f]) for f in imported] +
++                            [text('e') + text('memory') + b'\2\0\1', text('e') + text('#') + b'\1\x70\0\1'] + stack))
++    out += section(3, vec([U(type_of[f]) for f in mine]))
++    if n == 1:
++      out += section(4, b'\1\x70\1' + U(table_size) * 2) + section(5, b[slice(*sec[5])]) + section(6, b[slice(*sec[6])])
++    e = [text(s) + bytes([k]) + U(index[f] if k == 0 else f) for s, k, f in exports] if n == 1 else []
++    if n == 1 and P > 1: e += [text('#') + b'\1\0', text('$') + b'\3\0']
++    e += [text(alias[f]) + b'\0' + U(index[f]) for f in mine if f in alias]
++    out += section(7, vec(e)) if e else b''
++    filled = sorted((slot[f], index[f]) for f in mine if f in slot); groups = []
++    for s, f in filled:
++      if groups and groups[-1][0] + len(groups[-1][1]) == s: groups[-1][1].append(f)
++      else: groups.append((s, [f]))
++    if groups: out += section(9, vec([b'\0\x41' + I(s) + b'\x0b' + vec([U(f) for f in l]) for s, l in groups]))
++    code = [body(f) for f in mine]
++    if P == 1 and 12 in sec: out += section(12, b[slice(*sec[12])])
++    out += section(10, vec([U(len(x)) + x for x in code]))
++    if data[n - 1]: out += section(11, vec([b'\0\x41' + I(a) + b'\x0b' + U(len(d)) + d for a, d in data[n - 1]]))
++    return out, len(imported), sum(map(len, code))
++  if '-v' in sys.argv:
++    for f in forward: print(f'slot {slot[f]} part {part[f]} {names[f]}')
++    for f in range(F):
++      later = sorted(names[g][:60] for g in calls[f] if part[g] > part[f])
++      if later: print(f'  {names[f][:60]} [{members[part[f]-1].index(f)}] calls later:', '; '.join(later))
++  total = 0
++  for n in range(1, P + 1):
++    out, imports, code = build(n); open(f'{prefix}{n}.wasm', 'wb').write(out)
++    c = zlib.compressobj(9, zlib.DEFLATED, 31); z = len(c.compress(out) + c.flush()); total += z
++    print(f'part {n}: {len(members[n-1])} functions, code {code}, data {sum(len(d) for _, d in data[n-1])}, imports {imports}, raw {len(out)}, gzip {z}')
++    if '-v' in sys.argv:
++      for f in sorted(members[n - 1], key=lambda f: bodies[f][0] - bodies[f][1])[:None if n > 1 else 0]: print('   ', bodies[f][1] - bodies[f][0], names[f][:100])
++  print('all parts: gzip', total, 'forward calls through', len(forward), 'slots')
++
++if __name__ == '__main__':
++  a = [x for x in sys.argv[1:] if x != '-v']; main(a[0], a[1], a[2:])
+diff --git a/tools/avif-encoder/tiny/src/av1.c b/tools/avif-encoder/tiny/src/av1.c
+index f17b29d..cf79804 100644
+--- a/tools/avif-encoder/tiny/src/av1.c
++++ b/tools/avif-encoder/tiny/src/av1.c
+@@ -7549,6 +7549,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
+   return false;
+ }
+ #endif
++#ifdef TINY_THREE_PRICE
++static bool shapes_for_sale = true;
++#endif
+ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
+   int n = 4 << lvl, idx = bl_index(lvl, x, y);
+ #ifdef TINY_CPP_FEEDBACK
+@@ -8128,7 +8131,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
+     // its allowance is spent; mu decides which blocks buy them.
+     const bool previous_limited = E.block_work_limited;
+     E.block_work_limited = tp::limited(chosen);
+-    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
++    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux && shapes_for_sale;
+     if (divisible) open_node(x, y, lvl);
+     float cost = decide_block(x, y, lvl);
+     if (divisible) cost = decide_rect(x, y, lvl, cost);
+@@ -8890,6 +8893,7 @@ static TINY_WASM_SIZE void start_controller(double speed, int64_t spent, bool ke
+   const int price = tp::effort_exponent(speed);
+   tp_ctl.dearest = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : tp::price_end;
+   tp_ctl.cheapest = (price < tp_ctl.dearest ? price : tp_ctl.dearest) - 80;
++  tp_ctl.shapes = shapes_for_sale;
+   tp_ctl.start(tp_model, tp::calibration.option_count, budget - spent, keep_price);
+ }
+ #endif
+@@ -9313,7 +9317,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
+   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
+   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
+   tp_split_trial.reset(0.01f, 400);
+-  reset_leaf_trials(); reset_rect_trials();
++  reset_leaf_trials(); if (shapes_for_sale) reset_rect_trials();
+   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
+   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
+   if (E.lossless) {
+@@ -9964,6 +9968,10 @@ long tiny_encode_alpha(const tiny_source *source, tiny_quality quality, tiny_fra
+ int tiny_mono(void) { return E.mono; }
+ void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
+ 
++#ifdef TINY_THREE_PRICE
++extern "C" void tiny_search_parts(unsigned parts) { shapes_for_sale = parts & 1; }
++#endif
++
+ // ================================================================ public API
+ static int g_ident;
+ int tiny_ident(void) { return g_ident; }   // 1: the last colour frame used the identity matrix (G, B, R planes)
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index fcb0b71..a1964ce 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -265,6 +265,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
+   return false;
+ }
+ #endif
++#ifdef TINY_THREE_PRICE
++static bool shapes_for_sale = true;
++#endif
+ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
+   int n = 4 << lvl, idx = bl_index(lvl, x, y);
+ #ifdef TINY_CPP_FEEDBACK
+@@ -844,7 +847,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
+     // its allowance is spent; mu decides which blocks buy them.
+     const bool previous_limited = E.block_work_limited;
+     E.block_work_limited = tp::limited(chosen);
+-    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
++    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux && shapes_for_sale;
+     if (divisible) open_node(x, y, lvl);
+     float cost = decide_block(x, y, lvl);
+     if (divisible) cost = decide_rect(x, y, lvl, cost);
+@@ -1606,6 +1609,7 @@ static TINY_WASM_SIZE void start_controller(double speed, int64_t spent, bool ke
+   const int price = tp::effort_exponent(speed);
+   tp_ctl.dearest = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : tp::price_end;
+   tp_ctl.cheapest = (price < tp_ctl.dearest ? price : tp_ctl.dearest) - 80;
++  tp_ctl.shapes = shapes_for_sale;
+   tp_ctl.start(tp_model, tp::calibration.option_count, budget - spent, keep_price);
+ }
+ #endif
+@@ -2029,7 +2033,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
+   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
+   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
+   tp_split_trial.reset(0.01f, 400);
+-  reset_leaf_trials(); reset_rect_trials();
++  reset_leaf_trials(); if (shapes_for_sale) reset_rect_trials();
+   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
+   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
+   if (E.lossless) {
+@@ -2679,3 +2683,7 @@ long tiny_encode_alpha(const tiny_source *source, tiny_quality quality, tiny_fra
+ 
+ int tiny_mono(void) { return E.mono; }
+ void tiny_grey_mono(int on) { base_settings.gmono = on; }   // last encode was monochrome (alpha, or a grey colour frame with gmono)
++
++#ifdef TINY_THREE_PRICE
++extern "C" void tiny_search_parts(unsigned parts) { shapes_for_sale = parts & 1; }
++#endif
+diff --git a/tools/avif-encoder/tiny/src/three_price.hpp b/tools/avif-encoder/tiny/src/three_price.hpp
+index e2e5325..87fe425 100644
+--- a/tools/avif-encoder/tiny/src/three_price.hpp
++++ b/tools/avif-encoder/tiny/src/three_price.hpp
+@@ -674,6 +674,7 @@ public:
+ 
+   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
+   // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
++  inline static bool shapes;   // the search for shapes is there
+   static constexpr uint16_t trial_share[2][14] = {{1465, 1339, 1139, 991, 834, 654, 482, 393, 344, 258, 208, 188, 164, 128},
+                                                  {508, 503, 480, 470, 443, 441, 397, 375, 343, 258, 208, 188, 164, 128}};
+   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
+@@ -681,7 +682,7 @@ public:
+     const int64_t w = work >> 32, r = rate >> 32;
+     int x = log2_16(uint64_t(at) + 1) - 512 + log2_16(uint64_t(w > 0 ? w : 0) + 1) - log2_16(uint64_t(r > 0 ? r : 0) + 1) + 192;
+     x = x < 0 ? 0 : x > 207 ? 207 : x;
+-    const auto &t = trial_share[alpha];
++    const auto &t = trial_share[alpha || !shapes];
+     return w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
+   }
+ 
+diff --git a/tools/avif-encoder/tiny/src/wasm_api.c b/tools/avif-encoder/tiny/src/wasm_api.c
+index 0ac2d9b..1883cec 100644
+--- a/tools/avif-encoder/tiny/src/wasm_api.c
++++ b/tools/avif-encoder/tiny/src/wasm_api.c
+@@ -25,5 +25,9 @@ EXPORT void fm_grey_mono(int on) { tiny_grey_mono(on); }
+ // fm_effort(0 to 1, 0): buy work when the speed given to fm_encode_db or this effort would; (0 to 1, 1): effort alone; (-1, 0): speed alone
+ EXPORT void fm_effort(double effort, int alone) { tiny_effort(effort, alone); }
+ #endif
++#ifdef TINY_THREE_PRICE
++extern void tiny_search_parts(unsigned);
++EXPORT void fm_parts(unsigned parts) { tiny_search_parts(parts); }
++#endif
+ EXPORT uint8_t *fm_result(void) { return last_out; }
+ EXPORT void fm_release(void) { last_out = 0; top = 0; }
+diff --git a/tools/avif-encoder/tiny/wasm_build.sh b/tools/avif-encoder/tiny/wasm_build.sh
+index 3bc0c2d..4064afa 100644
+--- a/tools/avif-encoder/tiny/wasm_build.sh
++++ b/tools/avif-encoder/tiny/wasm_build.sh
+@@ -25,8 +25,8 @@ for unit in av1 tavif; do
+ done
+ "${LLVM_AR:-llvm-ar}" rcs "$object_dir/encoder.a" "$object_dir/av1.o" "$object_dir/tavif.o"
+ compile "-DTINY_MAX_MEMORY=$max_memory" "$driver" -o "$object_dir/driver.o"
+-set -- --no-entry --export-if-defined=fm_encode_tuned --export-if-defined=fm_encode_db --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release --export=fm_grey_mono --export-if-defined=fm_effort \
+-  --initial-memory="$initial_memory" --max-memory="$max_memory" -z stack-size=1048576 --stack-first --gc-sections --strip-all --compress-relocations
++set -- --no-entry --export-if-defined=fm_encode_tuned --export-if-defined=fm_encode_db --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release --export=fm_grey_mono --export-if-defined=fm_effort --export-if-defined=fm_parts \
++  --initial-memory="$initial_memory" --max-memory="$max_memory" -z stack-size=1048576 --stack-first --gc-sections ${REL:---strip-all --compress-relocations}
+ if [ "${WIDE:-1}" = 1 ]; then
+   set -- "$@" --export=fm_encode_lossless
+ fi

@@ -1,0 +1,145 @@
+diff --git a/tools/avif-encoder/tiny/src/body4.inc b/tools/avif-encoder/tiny/src/body4.inc
+index 042c25f..ebcff89 100644
+--- a/tools/avif-encoder/tiny/src/body4.inc
++++ b/tools/avif-encoder/tiny/src/body4.inc
+@@ -464,6 +464,9 @@ static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int e
+   return r < 2.0f ? 2.0f : r;
+ }
+ 
++#ifdef TINY_THREE_PRICE
++static unsigned types_tried;   // by code_plane, since it was last cleared
++#endif
+ static int g_norec;        // 1: code_plane evaluates only (no reconstruction written to E.rec; also selects the rate model, see below)
+ static int g_nowr;         // 1: like g_norec for the E.rec writes only (caller reconstructs with recon_to)
+ // Reconstruction of a coded block (prediction + dequantised residual) into dst (n x n, stride n).
+@@ -804,6 +807,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
+     if (offered && !offer.pays(x, y, n)) continue;
+ #endif
+     int eob = quantise(res, lg, type, tmp, E.dcq, plane_acq);
++#ifdef TINY_THREE_PRICE
++    types_tried |= 1u << type;
++#endif
+ #ifdef TINY_THREE_PRICE
+     float gg = transform_gain(type, lg - 2);
+ #else
+@@ -2299,6 +2305,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+                           E.settings->linear_work / tuning::luma_trial_cost;
+     K = tuning::round_trials(trials, block);
+   }
++#ifdef TINY_THREE_PRICE
++  CodedMode coded[13]; int coded_count = 0, coded_best = 0;
++#endif
+   blk_t bestb = *b; float bestY = 1e30f; uint8_t rec_y[64 * 64]; int16_t q_y[32 * 32]; int eob_y = 0, ytx = 0;
+ #ifdef TINY_CPP_FEEDBACK
+ #ifdef TINY_THREE_PRICE
+@@ -2382,6 +2391,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+         }
+       }
+     }
++#ifdef TINY_THREE_PRICE
++    types_tried = 0;
++#endif
+     float J;
+     int16_t lev[32 * 32]; int eob = 0, tx = 0;
+     if (n == 64) {                                  // 64x64 blocks are prediction only
+@@ -2391,6 +2403,12 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+     }
+     const int mb = plain_mode_cost.price(m, ad);
+     J += E.lambda * mb * (1.0f / 256);
++#ifdef TINY_THREE_PRICE
++    if (n <= 16) {
++      if (J < bestY) coded_best = coded_count;
++      coded[coded_count++] = {J, uint16_t(types_tried ? types_tried : ~0u), uint8_t(m), int8_t(ad)};   // none tried: nothing to transform
++    }
++#endif
+     if (J < bestY) {
+       bestY = J; bestb.ymode = m; bestb.ad = ad; eob_y = eob; ytx = tx; memcpy(bpred, selected_prediction, (size_t)n * n);
+       if (n < 64) memcpy(q_y, lev, n * n * 2);
+@@ -2402,6 +2420,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+     if (extra) break;
+ #endif
+   }
++#ifdef TINY_THREE_PRICE
++  types_tried = 0;
++#endif
+   if (E.settings->ts && n < 64 && ilog2(n) <= E.settings->ilg && bestY < 1e29f) {      // second stage: identity transform for the winning mode
+     int16_t lev[32 * 32]; int eob = 0, tx = 0;
+ #ifdef TINY_THREE_PRICE
+@@ -2468,6 +2489,10 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
+       candidate_affordable(1500);
+ #endif
+ #ifdef TINY_THREE_PRICE
++  if (tp_blocks.active && !E.aux && !flat && coded_count && bestY < 1e29f) {
++    coded[coded_best].cost = bestY; coded[coded_best].tried |= types_tried;
++    bestY = type_ladder(x, y, n, edy, plain_mode_cost, coded, coded_count, bestY, bestb, eob_y, ytx, bpred, q_y);
++  }
+   const bool split16 = n == 16 && tp_blocks.active && bestY < 1e29f && tp_split_trial.pays(bestY / (16 * E.lambda), x, y, lvl, true);
+   const float unsplit = bestY; const uint64_t split_start = tp_work;
+   // The options that leave the split of an 8x8 block out are offered it.
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index d99d243..9de541f 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -2029,7 +2029,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
+   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
+   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
+   tp_split_trial.reset(0.01f, 400);
+-  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset();
++  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset(); type_trial.reset();
+   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
+   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
+   if (E.lossless) {
+diff --git a/tools/avif-encoder/tiny/src/slow.inc b/tools/avif-encoder/tiny/src/slow.inc
+index 619f61d..62b9c80 100644
+--- a/tools/avif-encoder/tiny/src/slow.inc
++++ b/tools/avif-encoder/tiny/src/slow.inc
+@@ -47,3 +47,49 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
+   }
+   return won;
+ }
++
++// ---- Transform types. A mode trial codes the DCT and the type that suits its direction. This tries the others, on the
++// winning mode and on the modes whose cost came close: choosing mode and type together is worth more than either.
++struct CodedMode { float cost; uint16_t tried; uint8_t mode; int8_t angle; };
++// Quarter octaves: gain below 1 per byte of the block, by size (4 to 16) and distance of the mode; share of it by the mode's direction and type;
++// work by size and bits per pixel (fit_type.py).
++static constexpr uint8_t type_yield[3][8] = {{21, 24, 25, 27, 30, 32, 34, 37}, {26, 28, 30, 33, 35, 37, 37, 39}, {25, 26, 29, 32, 35, 34, 33, 32}},
++  type_share[4][7] = {{40, 9, 11, 13, 2, 9, 8}, {40, 8, 15, 14, 0, 4, 15}, {40, 14, 8, 13, 0, 17, 4}, {40, 11, 11, 11, 3, 10, 9}},
++  type_units[3][8] = {{22, 17, 18, 20, 22, 23, 23, 22}, {20, 21, 23, 26, 27, 29, 30, 27}, {25, 27, 29, 31, 33, 34, 35, 36}};
++static ForecastTrial type_trial;
++static TINY_WASM_NOINLINE TINY_WASM_SIZE float type_ladder(int x, int y, int n, const edges_t &edges, PlainModeCost &plain_mode_cost, CodedMode *coded, int count, float best, blk_t &won, int &won_eob, int &won_type, uint8_t *won_pred, int16_t *won_lev) {
++  static constexpr uint8_t types[7] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST, TX_IDTX, TX_V_DCT, TX_H_DCT};
++  const int lg = 31 - __builtin_clz(n), s = lg - 2;
++  const auto quarters = [](int v) { return tuning::three_price::scale_exp2(1 << 20, 4 * v) * (1.0f / (1 << 20)); };
++  uint8_t pred[16 * 16]; int16_t lev[16 * 16];
++  if (best <= 0) return best;
++  for (int k = 0; k < count; ++k) {
++    int next = k;
++    for (int i = k + 1; i < count; ++i) if (coded[i].cost < coded[next].cost) next = i;
++    const CodedMode c = coded[next]; coded[next] = coded[k];
++    // How far the mode lies behind the best: 1/128 of its cost, then octaves.
++    const int behind = trial_class(tuning::three_price::log2_16(uint64_t((c.cost - best) / best * 128) + 1) / 16 + (c.cost > best));
++    const int family = mode_tx[c.mode] == TX_DCT ? 0 : mode_tx[c.mode];
++    const float bytes = best / (8 * E.lambda);
++    const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 - lg + 1);
++    const float units = quarters(type_units[s][density]);
++    bool predicted = false;
++    for (int t = 0; t < (n == 16 ? 5 : 7); ++t) {
++      if (c.tried >> types[t] & 1) continue;
++      const float gain = bytes * quarters(-type_yield[s][behind] - type_share[family][t]);
++      if (!type_trial.pays(gain, units, x, y, n)) continue;
++      const uint64_t start = tp_work;
++      if (!predicted) { predict_e(&edges, n, c.mode, c.angle, pred); predicted = true; }
++      int eob = 0, tx = 0;
++      g_ftx = types[t]; g_norec = 1;
++      const float cost = code_plane(0, x, y, n, pred, lev, &eob, &tx, c.mode, 0, 0) + E.lambda * plain_mode_cost.price(c.mode, c.angle) * (1.0f / 256);
++      g_norec = 0; g_ftx = -1;
++      const float saved = best - cost;
++      type_trial.learn(gain, units, (saved > 0 ? saved : 0) / (8 * E.lambda), start);
++      if (saved <= 0) continue;
++      best = cost; won.ymode = c.mode; won.ad = c.angle; won_eob = eob; won_type = tx;
++      memcpy(won_pred, pred, n * n); memcpy(won_lev, lev, n * n * 2);
++    }
++  }
++  return best;
++}
