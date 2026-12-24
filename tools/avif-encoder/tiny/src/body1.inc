@@ -200,6 +200,11 @@ static int g_lowcol;                                    // tile of few colours
 #else
 #define PH(key) g_photo
 #endif
+#ifdef TINY_THREE_PRICE   // luma modes tried although the ranking left them out
+#define FORCED_MODES E.settings->pxs
+#else
+#define FORCED_MODES (PH(ph_xm) ? E.settings->pxs : E.settings->xm)
+#endif
 
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \

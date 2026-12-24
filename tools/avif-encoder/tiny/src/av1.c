@@ -527,6 +527,11 @@ static int g_lowcol;                                    // tile of few colours
 #else
 #define PH(key) g_photo
 #endif
+#ifdef TINY_THREE_PRICE   // luma modes tried although the ranking left them out
+#define FORCED_MODES E.settings->pxs
+#else
+#define FORCED_MODES (PH(ph_xm) ? E.settings->pxs : E.settings->xm)
+#endif
 
 #define BLOCK_COUNT(key, x, y, level) \
   tuning::sample_count(E.settings->key, E.settings->key##_fraction, tuning::Knob::key, \
@@ -5827,7 +5832,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       if (cheap_partition) break;
       if (pick < K + 3)
 #endif
-      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
+      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && (FORCED_MODES >> cand[i].mode & 1)) { bi = i; break; }
 #ifdef TINY_CPP_FEEDBACK
       // Keep the normal shortlist and forced trials. Spend on one mode
       // that would otherwise go untested, using the best ranked SAD as reference.
