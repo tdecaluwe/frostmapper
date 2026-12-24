@@ -58,3 +58,43 @@ Size on the 40 tuning frames against SVT preset 4 at equal PSNR, .05 to 2 bit pe
 | ours 0 | +3.2 | +5.4 | +2.7 | +1.2 | 2.98 | 2.06 |
 
 With the large blocks: 28.7, 13.9, 5.9, 2.3, 2.2 % at settings 1 to 0 for the same time within 3 to 8 %.
+
+## Where the gap comes from
+
+Tuning frames only. Size at equal PSNR in percent, 16 frames unless stated. Sizes of effects under about .2 % are noise.
+
+**SVT preset 4 with one tool off** (its value to SVT), and the CPU time it takes (2 frames of at most 1.5 megapixels, best of 3 interleaved runs, native SIMD):
+
+| tool | larger without | time saved without |
+|---|---|---|
+| quantisation by rate and distortion | 4.4 | 26 |
+| all directional angles | 3.1 | 23 |
+| transform types | 2.3 | 28 |
+| chroma from luma | 2.0 | 9 |
+| smaller transforms in a block | 1.5 | 24 |
+| CDEF | 1.3 | 2 |
+| Wiener filter | 1.15 | 0 |
+| probabilities updated during the search | 1.0 | 4 |
+| more candidates coded in full | .64 | 20 |
+| deblocking | .46 | 0 |
+| filter intra | .35 | 0 |
+| blocks of 64x64 | .11 | not timed |
+
+At preset 2: rectangles 1.5, Wiener 1.25, 4x4 blocks 0.
+
+**Luma alone** (six frames made grey, setting 0 against preset 4, by adding one part after the other):
+
+| both encoders with | ours |
+|---|---|
+| 16x16 blocks only, no filters | +5.3 |
+| every partition, no filters | +1.4 |
+| deblocking and CDEF | +2.4 |
+| Wiener filter (SVT only) | +3.6 |
+
+The full 4:2:0 pictures of these frames: +4.1. At equal size our chroma is .4 to .7 dB lower and luma level, but that is a matter of shares: other chroma quantiser offsets and rates
+gave between +.08 and +.37 %, and trying every chroma mode but the smooth ones gave -.35 %.
+
+**Forced in ours:** every luma mode with every transform type, by true cost, square blocks only: -2.9 with 16x16 blocks alone, -.6 with every partition. More types for the
+winning mode alone: -.05; all angles of it: -.2. Trials at a hundredth of the price at setting 0: 0, so everything offered is bought there already. Lambda is right within .4 %.
+Rate-distortion quantisation 1.2 times as strong: +.1. Deblocking 1.5 times as strong with CDEF's primary strength halved: -.6 (alone: -.2 and -.3), at no cost in time.
+Skipping that quantisation where an estimate already exceeds the rival's cost by 1.2 times: 58 % of its coefficients saved for .5 % of the gain of the trials (from a log, not built).

@@ -28,8 +28,10 @@ def payload(data):   # the AV1 data without container and temporal delimiters
 def psnr(obu, yuv, w, h):
   with tempfile.NamedTemporaryFile(suffix='.obu') as f:
     f.write(b'\x12\0' + obu); f.flush()
-    d = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-c:v', 'libdav1d', '-f', 'obu', '-i', f.name, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], capture_output=True)
-  a = np.frombuffer(d.stdout, np.uint8); assert a.size == w * h * 3 // 2, d.stderr[-300:]
+    d = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-c:v', 'libdav1d', '-f', 'obu', '-i', f.name, '-frames:v', '1', '-f', 'rawvideo', '-'], capture_output=True)   # no -pix_fmt: ffmpeg would scale a monochrome stream to studio range
+  a = np.frombuffer(d.stdout, np.uint8)
+  if a.size == w * h: a = np.concatenate([a, np.full(w * h // 2, 128, np.uint8)])
+  assert a.size == w * h * 3 // 2, d.stderr[-300:]
   e = (a.astype(np.int32) - np.fromfile(yuv, np.uint8)) ** 2; n = w * h
   y, u, v = e[:n].mean(), e[n:n + n // 4].mean(), e[n + n // 4:].mean()
   db = lambda x: 10 * math.log10(65025 / max(x, 1e-4))
@@ -70,7 +72,10 @@ def slope_interpolate(x, y, at):   # monotone cubic (Fritsch-Carlson)
   return y[i] * (1 + 2 * t) * (1 - t) ** 2 + h[i] * m[i] * t * (1 - t) ** 2 + y[i + 1] * t * t * (3 - 2 * t) + h[i] * m[i + 1] * t * t * (t - 1)
 BANDS = ((.05, 2), (.05, .2), (.2, .6), (.6, 2))   # bits per pixel of the reference
 def differences(ref, ref_s, cand, cand_s, frame):   # mean log size ratio at equal psnr, per band
-  name, _, w, h = frame; (x, y), (u, v) = curve(ref, name, ref_s), curve(cand, name, cand_s)
+  name, _, w, h = frame
+  a, b = ({r['q'] for r in rows if r['id'] == name and abs(r['s'] - s) < 1e-6} for rows, s in ((ref, ref_s), (cand, cand_s)))
+  if len(a & b) > 3: ref, cand = ([r for r in rows if r['q'] in a & b] for rows in (ref, cand))   # same encoder: the same points on both curves
+  (x, y), (u, v) = curve(ref, name, ref_s), curve(cand, name, cand_s)
   if len(x) < 3 or len(u) < 3: return None
   at = np.linspace(max(x[0], u[0]), min(x[-1], u[-1]), 200); a, b = slope_interpolate(x, y, at), slope_interpolate(u, v, at)
   bpp = np.exp(a) * 8 / (w * h); return [float((b - a)[(bpp >= lo) & (bpp < hi)].mean()) if ((bpp >= lo) & (bpp < hi)).sum() > 5 else math.nan for lo, hi in BANDS]
