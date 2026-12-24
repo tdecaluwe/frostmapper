@@ -48,6 +48,17 @@ Tried: four strengths in the frame header, from a table by quality, and a 2-bit 
   -1.0 at q80), the other clips lose up to 1 %.
 A table fitted on far more film could change this for q40 and below; four clips cannot settle it.
 
+### Work against time: what the refit has to correct
+
+Measured on 30 tiles, q10/30/75, settings 1/.9/.8/.5/0, before the refit; every charged unit is accounted for.
+- The work an encode reports leaves out the frame's fixed cost (64 000 units, a fifth of setting 1), because `frame_work_start` is read after it
+  is charged. With it the range from 1 to 0 is 20.0x in work, not 21.9x; in modelled ms it is 17.7x.
+- The rest lies in the prices. A call of `code_plane` (`cp`) is charged about a third of its time; the shares on top for rectangular blocks
+  (`rect_extra`, 10 % of the work at 0, nothing at 1) are too high, .7 of them or less fits. Reused chroma results are charged as if coded
+  again, but that is only .1 to .3 %.
+- With separate factors for these the error on held-out tiles falls from 13.6 to 10.3 %. The kinds move together, so take the
+  factors as directions: refit all weights with `fit_work.py` on the final encoder, then the tables.
+
 ## Goal
 Setting x means 30^(1-x) times the work of the fastest search. Useful candidates should reach 10-15x, later 30x, with
 files that keep getting smaller; the aim is to match libaom cpu 0. This track covers everything that is not a block shape.
