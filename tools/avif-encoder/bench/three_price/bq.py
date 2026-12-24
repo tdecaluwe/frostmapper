@@ -20,7 +20,7 @@
   Waiting lowers a job's rank value, so long jobs are not starved.
 - An encode is keyed by (binary contents, TP_/TINY_ settings, tile contents, quality, speed): work already done
   or in progress for another caller is shared. The binary is copied at submission and may be rebuilt at once.
-- Batches of a minute or less go before everything else, together with those of --who main.
+- Batches of two core-minutes or less go before everything else, together with those of --who main.
 - Then callers named in $BQ_HOME/first, in that order.
 - Jobs of --who main (what the user waits for) and batches older than 20 minutes go first, on half of the cores.
 - With less than 1 GB of free disk nothing new starts (status says so).
@@ -30,7 +30,7 @@ BQ_HOME holds the state (required), BQ_CORES limits the cores.
 import collections, ctypes, fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, time
 
 HOME = os.environ['BQ_HOME']
-SMALL = 60   # core-seconds
+SMALL = 120   # core-seconds
 printed = lambda s: float('%.4f' % s)   # a setting as bench_driver prints it: the cache is looked up by that
 CORES = int(os.environ.get('BQ_CORES', os.cpu_count()))
 MIN_FREE, KEEP_SECONDS = 1 << 30, 3 * 3600
