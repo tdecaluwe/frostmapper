@@ -221,18 +221,11 @@ struct ThreePriceBlocks {
   const tuning::three_price::Model *model;
   const tuning::three_price::Features *features;
   const tiny_settings *option;                      // resolved settings of each option
-  int64_t rho_o[tuning::three_price::max_options];  // per-option rate weight (Q16), rho x sigma_o
-  int64_t trial_price;                              // mu, but at least the floor under optional trials
-  int64_t price, rho;                               // shared mu (Q32 bytes per work unit), rate correction (Q16)
+  int64_t price;                                    // of work: Q32 bytes per unit, the same for every block
+  int64_t trial_price;                              // the same, and set for exact frames too, which have no options
   int32_t proposal_work[tuning::three_price::proposal_count + 1], proposal_saving[tuning::three_price::proposal_count + 1];   // Q16
   float probe_share, angle_share;                   // extras at full strength
-  // Closed loop on savings: each decided block's option, modelled reference rate and modelled change
-  // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
-  uint8_t chosen[BL_COUNT];
-  bool marginal[BL_COUNT];
   unsigned parent_choice[5];                       // the option of the enclosing block at each depth
-  int32_t r_ref[BL_COUNT], r_delta[BL_COUNT];
-  bool writing;
   // Parent cost: each depth's modelled reference rate (Q16 bytes) and the rate scale its children take
   // from the parent's coded cost (Q16); the tile's sums of coded and modelled parent cost.
   int64_t r_model[5];
@@ -337,10 +330,6 @@ struct LeafOffer {
 };
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
-static void tp_ctl_tally(int idx, int64_t bits) {
-  if (!tp_blocks.marginal[idx]) return;
-  tp_ctl.tally(tp_blocks.chosen[idx], bits, tp_blocks.r_ref[idx], tp_blocks.r_delta[idx]);
-}
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).

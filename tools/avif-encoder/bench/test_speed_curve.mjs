@@ -11,6 +11,7 @@ const module = await WebAssembly.compile(readFileSync(wasmPath))
 const encoder = await createEncoder(module, {variant: 'tiny-cpp'})
 const first = await createEncoder(module, {variant: 'tiny-cpp'})
 assert.equal(encoder.exports.fm_encode, undefined, 'C++ WASM must export only its tuned encode entry point')
+const priced = typeof encoder.exports.fm_effort === 'function'
 const fixtures = [
   (x, y) => [x, (x + y) % 256, y, 255],
   (x, y) => [(x + y + x * y % 11) % 256, (y >> 4) * 15, (x >> 4) * 15, y],
@@ -24,12 +25,17 @@ const lossless = {...options(100), speedTune: 0.995}
 const before = await first.encodeTile(fixtures[0], lossless)
 for (const rgba of fixtures) {
   for (const quality of [75, 100]) {
-    const slow = await encoder.encodeTile(rgba, {...options(quality), speedTune: 0})
-    const defaultSpeed = await encoder.encodeTile(rgba, options(quality))
-    const s50 = await encoder.encodeTile(rgba, {...options(quality), speedTune: 50 / 99})
-    assert(Buffer.from(s50).equals(defaultSpeed), 'Omitted speedTune must use s50')
-    const plateau = await encoder.encodeTile(rgba, {...options(quality), speedTune: 0.5})
-    assert(Buffer.from(plateau).equals(slow), 'Fully active search must hold at Best')
+    const at = more => encoder.encodeTile(rgba, {...options(quality), ...more}).then(Buffer.from)
+    const slow = await at({speedTune: 0}), byDefault = await at({})
+    assert((await at({speedTune: priced ? 1 : 50 / 99})).equals(byDefault), 'Omitted speedTune must use the default')
+    if (!priced) assert((await at({speedTune: 0.5})).equals(slow), 'Fully active search must hold at Best')
+    else if (quality < 100) {
+      // One scale from 1 to 0, read as a budget (speedTune), a price (effort) or both.
+      assert((await at({speedTune: 0.8, effort: 0.8})).equals(await at({speedTune: 0.8})), 'speedTune must bring its effort along')
+      assert(!(await at({speedTune: 0.8, effort: null})).equals(await at({effort: 0.8})), 'A budget alone must differ from a price alone')
+      assert((await at({speedTune: 1, effort: 0})).equals(await at({speedTune: 0.9, effort: 0})), 'The price must hold where the budget buys less')
+      assert(!slow.equals(byDefault), 'The two ends of the scale must differ')
+    }
     for (const speedTune of quality === 100 ? [0.995] : [0.574, 0.60, 0.9]) {
       const mixed = {...options(quality), speedTune}
       const mid = await encoder.encodeTile(rgba, mixed)
@@ -57,4 +63,4 @@ const noisyLossless = await encoder.encodeTile(noise, {...options(100), speedTun
 assert(noisyLossless.byteLength > 0, 'Lossless color and alpha must fit in the WASM arena')
 
 await assert.rejects(encoder.encodeTile(fixtures[0], {speedTune: 1.01}), /speedTune/)
-await assert.rejects(encoder.encodeTile(fixtures[0], {effort: 'balanced'}), /speedTune/)
+await assert.rejects(encoder.encodeTile(fixtures[0], {effort: 'balanced'}), /effort/)

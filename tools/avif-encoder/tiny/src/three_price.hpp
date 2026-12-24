@@ -8,9 +8,8 @@
 // Content enters through continuous, additive features of 8x8 units (summed-area tables give any block's
 // features in O(1)). Each search option's rate change and work change are linear in those features, with
 // coefficients fitted offline (bench/three_price/calibrate.py) per qindex grid point and interpolated
-// linearly in qindex. A block picks the option with the least  rho * dR(f) + mu * beta * dW(f);
-// rho and beta are the tile's measured rate and work over the model's prediction (closed loop), and mu is
-// re-solved after every superblock so the remaining blocks spend the remaining budget.
+// linearly in qindex. A block picks the option with the least  dR(f) + mu * dW(f);
+// mu is chosen before the first block and kept: by the setting itself (effort), or as the price at which the forecast work of the whole image meets the budget (speed).
 // Every quantity a decision depends on is an integer (features, Q32 coefficients, Q12 work, Q16 ratios,
 // prices on a 1/16-octave grid), so native and WebAssembly builds decide identically whatever the
 // compiler does with floating point.
@@ -105,7 +104,7 @@ inline constexpr int64_t feature_max[feature_count] = {
 // A proposal is a tune applied on top of whatever option a block runs. Its price is an Estimate:
 // relative work added (0.2 = +20 % of the block's search, because a nested search scales with it) and
 // the fraction of equivalent bytes saved. calibrate_proposals.py replaces the estimate per quality grid
-// point with measurements (three_price_measured.def). A block enables it when its saving, priced at rho,
+// point with measurements (three_price_measured.def). A block enables it when its saving
 // beats its work priced at mu: one comparison per block, nothing else at runtime.
 struct Estimate {
   double work, saving;
@@ -228,15 +227,14 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
 
 // The setting x, 0 to 1, is a place on one curve of work: an average tile takes 30^(1 - x) times the work of the fastest
 // search, so a step of 0.01 is 3.5 % at any place, until there is nothing left to try. It is read in two ways:
-//   speed   every tile aims at the same work; its price follows, up to the steepest exchange below.
+//   speed   every tile aims at the same work: its price is the one at which the forecast meets that work, up to price_end. Past
+//           that a dearer price no longer pays: the searches refused come back as more and smaller blocks, so the work
+//           hardly falls while the file goes on growing.
 //   effort  every tile pays the same price for work, in bytes; detailed tiles take more. At equal average work this gives
 //           0.2 to 0.4 % less in total than a price relative to the tile's own bytes and work.
 //   both    work is bought when either would buy it: a tile pays the lower of the two prices, so it gets the larger of the two
 //           amounts of work, and the average is above that of either alone.
 // Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py).
-// The steepest exchange, sixteenths of an octave above 1/8: 1 % less work may cost 0.16 % more bytes, about what
-// 1b314b1's own fastest step costs. No setting goes beyond it, so a tile above its target stays there.
-inline constexpr int steepest = 6;
 inline constexpr int curve_knots = 9;       // x = 1, 7/8 .. 0
 #include "three_price_settings.inc"
 constexpr int curve_at(const int16_t (&knot)[curve_knots], double setting) {
@@ -247,7 +245,7 @@ constexpr int curve_at(const int16_t (&knot)[curve_knots], double setting) {
 }
 #ifdef TP_SETTING_SWEEP   // settings_curve.py: the setting is the table's value itself
 constexpr int64_t budget(double x) { return scale_exp2(1 << 16, int(x * 160 + 0.5)); }
-constexpr int effort_exponent(double x) { return -100 - int(x * 200 + 0.5); }
+constexpr int effort_exponent(double x) { return -60 - int(x * 280 + 0.5); }
 #else
 // Work units of a 256x256 tile, and the price as an exponent of price_q32.
 constexpr int64_t budget(double x) { return scale_exp2(1 << 16, curve_at(speed_target, x)); }
@@ -482,14 +480,13 @@ inline int64_t delta(const int64_t *rel, const int32_t *f, int64_t reference_q32
   return (reference_q32 >> 16) * (fraction_q32 >> 16);
 }
 
-// Price grid: mu = 2^(e/16) bytes per work unit, e in [price_min, price_max]; returned in Q32.
-inline constexpr int price_min = -40 * 16, price_max = 4 * 16;
+// A price: 2^(e/16) bytes per work unit, in Q32.
 constexpr int64_t price_q32(int e) { return scale_exp2(int64_t(1) << 32, e); }
 
-// The Lagrangian of an option, in Q32 bytes: rho (Q16) x dR + price (Q32 bytes per unit) x dW.
+// The Lagrangian of an option, in Q32 bytes: dR + price (Q32 bytes per unit) x dW.
 // dR and dW are Q32 model outputs; the shifts keep every product inside int64 for the bounded ranges.
-constexpr int64_t lagrangian(int64_t rho_q16, int64_t price, int64_t dr_q32, int64_t dw_q32) {
-  return rho_q16 * (dr_q32 >> 16) + price * (dw_q32 >> 32);
+constexpr int64_t lagrangian(int64_t price, int64_t dr_q32, int64_t dw_q32) {
+  return dr_q32 + price * (dw_q32 >> 32);
 }
 
 // Per-block price dither: half an octave either way in 64 steps, 2^((i - 32) / 64) in Q16 (compile time).
@@ -505,13 +502,11 @@ constexpr Dither make_dither() {
 }
 inline constexpr Dither dither = make_dither();
 
-// The tile controller. Planning cells are 32x32 blocks in superblock order. The price is set so that the
-// modelled work of the remaining cells, scaled by beta, equals the remaining budget. beta and rho are the
-// ratios of measured to modelled work and bytes of the superblocks done so far (Q16), each with a prior
-// worth one superblock, so a tile whose content the features misjudge corrects its prices before the next
-// superblock. The cells' option dot products are computed once per tile.
+// The image's controller. Planning cells are 32x32 blocks in superblock order; the price is the one at which their modelled
+// work equals the budget. The model is not corrected by what the tile's first blocks cost: that would give the later ones
+// another price for the same work. The cells' option dot products are computed once per image.
 // Frames above 16 superblocks plan with 16 groups of consecutive ones: a planning cell is then the mean of its group's
-// quadrants and stands for the pixels of the group still to code, so time and memory do not grow with the frame.
+// quadrants and stands for the pixels of the group, so time and memory do not grow with the frame.
 #ifndef TP_PARENT_RATE
 #define TP_PARENT_RATE 1      // children scale their modelled reference rate by the parent's coded cost
 #endif
@@ -523,13 +518,10 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // Measured split stop: before a block tries its split, the saving the split can still buy is taken as a
 // share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
 // trial as a multiple of the work the block's own evaluation just took. The split is tried when
-// rho x saving > mu x work. Share and multiple are fitted per block (split_log2 below); the bias is an
+// saving > mu x work. Share and multiple are fitted per block (split_log2 below); the bias is an
 // overall level in sixteenths of an octave on their ratio.
 #ifndef TP_SPLIT_BIAS_SIXTEENTHS
 #define TP_SPLIT_BIAS_SIXTEENTHS 16   // +1 octave: screen -0.33 % (0: -0.31, +2: -0.29, -1: +0.08)
-#endif
-#ifndef TP_CEILING_OCTAVES
-#define TP_CEILING_OCTAVES 3   // screen of 119 tiles against 27eb02e: objective -0.57 % (2: -0.50 %)
 #endif
 // The split's saving share over its work multiple, log-linear in the block's content and measured cost:
 // log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q qindex + c_d log2(cost per pixel),
@@ -589,11 +581,6 @@ struct SplitLoop {
 #define TP_SPLIT_CHEAP_OCTAVES 2
 #endif
 inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-mode child trial band above the stop
-#ifndef TP_CEILING_LOOP
-#define TP_CEILING_LOOP 1
-#endif
-inline constexpr bool ceiling_loop = TP_CEILING_LOOP;
-inline constexpr int ceiling_octaves = TP_CEILING_OCTAVES;   // the dearest work a tile buys: 0.125 % of its bytes per 1 % of work
 
 class Controller {
 public:
@@ -601,25 +588,16 @@ public:
   // Colour's cells, then those of a lossy alpha frame, which is coded after it on the same budget and at the same price.
   static constexpr int cell_count = 2 * frame_cells;
   int base;                           // first cell of the frame being planned or coded
-  int64_t done;                       // work of the frame before it
   unsigned count;
-  int64_t budget, price;              // work units; Q32 bytes per work unit
-  int fixed = 0;                      // effort: the exponent of its price (0: speed alone)
-  bool alone = false;                 // effort without a budget
-  int e;                              // price exponent (sixteenths of an octave)
-  int64_t beta, rho, sigma;           // Q16; sigma: realised over modelled saving of options other than the reference
-  int64_t ref_bytes, ref_model, alt_bytes, alt_model, alt_delta;   // Q16 bytes, leaves coded so far
-  int64_t opt_bytes[max_options], opt_model[max_options], opt_delta[max_options];   // the same, per option
-  int64_t sigma_o[max_options];       // Q16: per-option savings correction, shrunk toward sigma
-  int64_t spent, spent_model, bytes, bytes_model, prior_work, prior_bytes;   // work units, bytes
+  int64_t price;                      // Q32 bytes per work unit
+  // Exponents of the prices the image can get. The dearest is effort's, or the end of the scale. Work the budget leaves over
+  // still has to earn something: the cheapest is a 32nd of the dearest or of effort's at the same setting.
+  int dearest, cheapest;
   int64_t w0[cell_count], r0[cell_count], dr[cell_count][max_options], dw[cell_count][max_options];   // Q32
   int64_t sum[cell_count][feature_count];   // features of the group's quadrants
-  int64_t remaining[cell_count];      // pixels still to code
+  int64_t pixels[cell_count];         // of each cell; 0: not coded
   unsigned superblocks;
   const Model *model;
-  int e_max;                          // the dearest work the tile buys (ceiling_octaves)
-  int64_t ceiling0;                   // the ceiling from the model's priors (Q32)
-  bool saturated;
 
   unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
 
@@ -670,51 +648,17 @@ public:
     model = &m;
     count = option_count;
     for (int c = base; c < base + frame_cells; ++c) {   // group c / 4, quadrant c % 4
-      remaining[c] = sum[c][area];
-      const CellModel v = cell_model(sum[c], remaining[c]);
+      pixels[c] = sum[c][area];
+      const CellModel v = cell_model(sum[c], pixels[c]);
       w0[c] = v.w0; r0[c] = v.r0;
       for (unsigned o = 0; o < count; ++o) { dr[c][o] = v.dr[o]; dw[c][o] = v.dw[o]; }
     }
   }
 
-  // `work_done`: what the frame before this one took of the budget. Its price ceiling holds for this one too.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE void start(const Model &m, unsigned option_count, int64_t frame_budget, int64_t work_done) {
-    const int64_t last_ceiling = work_done ? price_q32(e_max) : 0;
+  // `keep_price`: a lossy alpha frame goes on at colour's price, which already allows for it.
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void start(const Model &m, unsigned option_count, int64_t frame_budget, bool keep_price) {
     model_cells(m, option_count);
-    done = work_done;
-    budget = frame_budget; price = 0; e = price_min; beta = rho = sigma = 65536; saturated = false;
-    ref_bytes = ref_model = alt_bytes = alt_model = alt_delta = 0;
-    for (unsigned o = 0; o < max_options; ++o) { opt_bytes[o] = opt_model[o] = opt_delta[o] = 0; sigma_o[o] = 65536; }
-    spent = spent_model = bytes = bytes_model = prior_work = prior_bytes = 0;
-    for (int c = 0; c < cell_count; ++c) if (remaining[c]) {
-      prior_work += (w0[c] >> 32) * remaining[c] / (cell * cell);
-      prior_bytes += (r0[c] >> 32) * remaining[c] / (cell * cell);
-    }
-    // Price ceiling: past mu = R / (2^ceiling_octaves W) a cheaper search no longer pays, so an unreachable
-    // budget stops there instead of trading any number of bytes for a work difference inside the model's
-    // error. Two octaves below the 1 %-for-1 % point (one octave: -0.31 %, 78/702 cells > 1 %; two: -0.33 %,
-    // 73, held out against 1b314b1): the linear model under-predicts the large savings of
-    // full searches on line and text maps (about 1.6x on kv-grey), and those savings also spill over into
-    // neighbouring blocks, which a per-block prediction cannot see.
-    const int64_t ratio = prior_work > 0 ? (prior_bytes << 32) / prior_work : price_q32(price_max);
-    const int64_t ceiling = work_done ? last_ceiling : scale_exp2(ratio, steepest - 16 * ceiling_octaves);
-    ceiling0 = ceiling;
-    set_ceiling(ceiling);
-    prior_work /= superblocks; prior_bytes /= superblocks;   // one superblock
-    if (prior_work < 1) prior_work = 1;
-    if (prior_bytes < 1) prior_bytes = 1;
-  }
-
-  // The ceiling on the 1/16-octave grid.
-  // Effort's price is a ceiling too: with a budget as well, work is bought when either setting would buy it.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE void set_ceiling(int64_t ceiling) {
-    if (fixed && (alone || price_q32(fixed) < ceiling)) ceiling = price_q32(fixed);
-    int lo = price_min, hi = price_max;
-    while (hi - lo > 1) {
-      const int mid = (lo + hi) / 2;
-      (price_q32(mid) >= ceiling ? hi : lo) = mid;
-    }
-    e_max = hi;
+    if (!keep_price) solve(frame_budget);
   }
 
   unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }
@@ -722,7 +666,7 @@ public:
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
-      const int64_t cost = lagrangian(saving_rho(o), at, dr[o], dw[o]);
+      const int64_t cost = lagrangian(at, dr[o], dw[o]);
       if (cost < best_cost) { best_cost = cost; best = o; }
     }
     return best;
@@ -732,136 +676,39 @@ public:
   // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
   static constexpr uint16_t trial_share[2][14] = {{620, 605, 593, 582, 539, 513, 440, 405, 316, 238, 221, 180, 132, 128},
                                                  {491, 472, 469, 454, 434, 414, 387, 374, 314, 238, 221, 179, 132, 124}};
-  // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials. No trial is bought below least_price().
+  // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
-    const int64_t least = least_price();
-    if (at < least) at = least;
     const int64_t w = work >> 32, r = rate >> 32;
     int x = log2_16(uint64_t(at) + 1) - 512 + log2_16(uint64_t(w > 0 ? w : 0) + 1) - log2_16(uint64_t(r > 0 ? r : 0) + 1) + 192;
     x = x < 0 ? 0 : x > 207 ? 207 : x;
     const auto &t = trial_share[alpha];
     return w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
   }
-  // Work the budget leaves over still has to earn something: a 32nd of the tile's own bytes per work or, where effort asks
-  // for less at the same setting, up to four times effort's price.
-  int least = 0;                      // effort's price exponent
-  int64_t least_price() const { return alone ? 0 : price_q32(least + 32 < e_max - 80 ? least + 32 : e_max - 80); }
 
-  // Modelled work (uncorrected, work units) of what is left to code in cells [first, end) at a price.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t work_at(unsigned first, int64_t at) const {
+  // Forecast work of the image at a price.
+  TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t work_at(int64_t at) const {
     int64_t w = 0;
-    for (unsigned c = first; c < cell_count; ++c)
-      if (remaining[c]) { const unsigned o = option(c, at); w += with_trials(w0[c] + dw[c][o], r0[c] + dr[c][o], at, c >= frame_cells) * remaining[c] / (cell * cell); }
+    for (unsigned c = 0; c < cell_count; ++c)
+      if (pixels[c]) { const unsigned o = option(c, at); w += with_trials(w0[c] + dw[c][o], r0[c] + dr[c][o], at, c >= frame_cells) * pixels[c] / (cell * cell); }
     return w;
   }
 
-  // Re-solve the price for the superblocks from `sb` on, given the work already used: bisection over the
-  // 1/16-octave grid.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE void plan(unsigned sb, int64_t used) {
-    const unsigned first = base + 4 * group(sb);
-    used += done;
-    const int64_t at_ceiling = work_at(first, price_q32(e_max));
-    const int64_t left = budget - used;
-    const int64_t target = left > 0 ? (left << 16) / beta : 0;
-    saturated = false;
-    if (at_ceiling <= target && work_at(first, 0) <= target) {
-      // Every option that is predicted to save bytes is bought: a larger budget has nothing left to buy.
-      saturated = true; e = price_min; price = 0;
-      return;
-    }
-    int lo = price_min, hi = e_max;
-    if (at_ceiling >= target) { e = e_max; price = price_q32(e_max); return; }   // the steepest exchange, or effort's price
-    // The modelled work falls as the price rises, so the grid price is bracketed by galloping out from the
-    // previous superblock's (prices move little between superblocks), then bisected: the same price as a
-    // bisection over the whole grid, in a few evaluations instead of ten.
-    if (e > lo && e < hi) {
-      const bool over = work_at(first, price_q32(e)) > target;
-      int near = e, step = 1;
-      for (;;) {
-        const int next = over ? near + step : near - step;
-        if (over ? next >= hi : next <= lo) break;
-        if ((work_at(first, price_q32(next)) > target) != over) { (over ? hi : lo) = next; break; }
-        near = next; step *= 2;
-      }
-      (over ? lo : hi) = near;
-    }
+  // One price for the whole image. A block's work is worth the same wherever it lies, so what the forecast missed is not
+  // made up for in the blocks that are left. Between two sixteenths of an octave the price follows the work, so that it moves
+  // continuously with content, quality and budget.
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void solve(int64_t budget) {
+    int hi = dearest, lo = cheapest;
+    price = price_q32(hi);
+    int64_t w_hi = work_at(price), w_lo = work_at(price_q32(lo));
+    if (w_hi >= budget) return;
+    if (w_lo <= budget) { price = price_q32(lo); return; }
     while (hi - lo > 1) {
       const int mid = (lo + hi) / 2;
-      (work_at(first, price_q32(mid)) > target ? lo : hi) = mid;
+      const int64_t w = work_at(price_q32(mid));
+      if (w > budget) { lo = mid; w_lo = w; } else { hi = mid; w_hi = w; }
     }
-    // Between the two grid prices that bracket the target, interpolate linearly on the modelled work, so
-    // the price (and with the dither, every option's share) moves continuously with content, quality and
-    // budget instead of in 1/16-octave steps.
-    e = hi; price = price_q32(hi);
-    if (lo >= price_min && hi - lo == 1) {
-      const int64_t p_lo = price_q32(lo), w_lo = work_at(first, p_lo), w_hi = work_at(first, price);
-      if (w_lo > w_hi && w_lo > target && target >= w_hi)
-        price = p_lo + (price - p_lo) / (w_lo - w_hi) * (w_lo - target) +
-                ((price - p_lo) % (w_lo - w_hi)) * (w_lo - target) / (w_lo - w_hi);
-    }
-  }
-
-  // Modelled work and bytes of the next superblock at the current price; it leaves the plan.
-  TINY_WASM_NOINLINE TINY_WASM_SIZE void modelled(unsigned sb, const Features &features, int64_t &work, int64_t &rate) {
-    work = rate = 0;
-    for (unsigned j = 0; j < 4; ++j) {
-      int32_t f[feature_count];
-      features.block(j % 2 * cell, j / 2 * cell, cell, f);
-      const int64_t pixels = f[area];
-      if (!pixels) continue;
-      int64_t own[feature_count];
-      for (unsigned k = 0; k < feature_count; ++k) own[k] = f[k];
-      const CellModel c = cell_model(own, pixels);
-      const unsigned o = option(c.dr, c.dw, price);
-      work += with_trials(c.w0 + c.dw[o], c.r0 + c.dr[o], price, base > 0) * pixels / (cell * cell);
-      rate += ((c.r0 + c.dr[o]) >> 32) * pixels / (cell * cell);
-      remaining[base + 4 * group(sb) + j] -= pixels;
-    }
-  }
-
-  // The rate weight of an option's change: rho, times the savings correction.
-  int64_t saving_rho() const { return rho * sigma >> 16; }
-  // Option o's rate weight: rho times its own savings correction.
-  int64_t saving_rho(unsigned o) const { return rho * sigma_o[o] >> 16; }
-
-  // A coded leaf: its bits, and the modelled reference rate and change (Q16 bytes) of the option it ran.
-  void tally(unsigned option, int64_t bits, int64_t model, int64_t delta) {
-    if (option == 0) { ref_bytes += bits << 13; ref_model += model; return; }
-    alt_bytes += bits << 13; alt_model += model; alt_delta += delta;
-    opt_bytes[option] += bits << 13; opt_model[option] += model; opt_delta[option] += delta;
-  }
-
-  // Savings correction from the marginal leaves coded so far (those the price dither assigned, so both
-  // groups hold the same kind of content). The reference leaves measure how far the modelled reference
-  // rate is off (phi, prior rho over a quarter superblock); a leaf that ran a costlier option would then have
-  // cost phi x its modelled reference, so phi x model - bytes is its realised saving, against the
-  // modelled -phi x delta (prior: an eighth of a superblock's bytes saved as modelled). sigma stays
-  // within one octave either way.
-  void correct_savings() {
-    const int64_t quarter = (prior_bytes << 16) / 4 + 1, eighth = quarter / 2 + 1;
-    const int64_t phi = ((ref_bytes << 16) + rho * quarter) / (ref_model + quarter);
-    const int64_t realised = (phi * alt_model >> 16) - alt_bytes, modelled = -(phi * alt_delta >> 16);
-    const int64_t s = ((realised + eighth) << 16) / (modelled > 0 ? modelled + eighth : eighth);
-    sigma = s < 32768 ? 32768 : s > 131072 ? 131072 : s;
-    // Per option: its realised over modelled saving, with the pooled sigma as the prior worth an eighth of
-    // a superblock's bytes. An option the model over-sells on this tile loses its share within the tile;
-    // one with little evidence keeps the pooled correction.
-    for (unsigned o = 1; o < count; ++o) {
-      const int64_t real_o = (phi * opt_model[o] >> 16) - opt_bytes[o], model_o = -(phi * opt_delta[o] >> 16);
-      const int64_t m = model_o > 0 ? model_o : 0;
-      const int64_t so = ((real_o + (sigma * eighth >> 16)) << 16) / (m + eighth);
-      sigma_o[o] = so < 32768 ? 32768 : so > 131072 ? 131072 : so;
-    }
-  }
-
-  void observe(int64_t work, int64_t work_model, int64_t rate, int64_t rate_model) {
-    spent += work; spent_model += work_model; bytes += rate; bytes_model += rate_model;
-    beta = ((spent + prior_work) << 16) / (spent_model > 0 ? spent_model + prior_work : prior_work);
-    rho = ((bytes + prior_bytes) << 16) / (bytes_model > 0 ? bytes_model + prior_bytes : prior_bytes);
-    // The ceiling is R / (2^ceiling_octaves W) of the tile: with the realised rate and work so far in place
-    // of the model's (rho / beta), so a tile whose rate the model under-predicts stops buying work at
-    // the same relative price as the others.
-    if (ceiling_loop) set_ceiling(ceiling0 < (int64_t(1) << 44) ? ceiling0 * rho / beta : ceiling0 / beta * rho);
+    price = price_q32(hi);
+    if (w_lo > w_hi) price -= int64_t(double(price - price_q32(lo)) * double(budget - w_hi) / double(w_lo - w_hi));
   }
 };
 

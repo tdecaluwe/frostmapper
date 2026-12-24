@@ -12,6 +12,8 @@
 // configuration executes and has libaom's slower-speed decision tables zeroed (see ../README.md).
 // speedTune (Tiny): a logarithmic budget from 1x Ultra's work at 1 to 100x at 0.
 // The C++ build defaults to s50 on the numbered scale and holds at full activation below its saturation point.
+// The three-price build defaults to 1 and pairs every lossy speedTune with the same effort; effort: null is speedTune alone,
+// effort without speedTune is effort alone.
 // Tiny quality 100 preserves RGBA, including RGB under zero alpha.
 // losslessColor optionally overrides automatic color selection in wide Tiny at quality 100:
 // 'auto', 'gbr8', 'ycgco-re10', or 'gbr10'. Preserves RGB beneath zero alpha.
@@ -89,9 +91,12 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
       if (!priced && (options.db !== undefined || alphaDb !== undefined || lossless) && options.quality === undefined)
         throw new Error('fmavif: db, alphaDb and lossless require the three-price build')
       const exact = priced ? lossless : quality === 100
-      if (effort !== undefined && (!(effort >= 0 && effort <= 1) || exact || typeof x.fm_effort !== 'function'))
+      if (effort != null && (!(effort >= 0 && effort <= 1) || exact || !priced))
         throw new Error('fmavif: effort requires the three-price build, a number from 0 to 1 and a lossy quality')
-      const speed = speedTune !== undefined ? speedTune : effort ?? (tuned ? DEFAULT_SPEED_TUNE : undefined)
+      const speed = speedTune ?? effort ?? (priced ? 1 : tuned ? DEFAULT_SPEED_TUNE : undefined)
+      // Speed brings the same effort along, unless effort is null. Below 0: none.
+      const price = exact ? -1 : effort === undefined ? speed : effort ?? -1
+      const alone = effort != null && speedTune === undefined
       if (speed !== undefined && (!tuned ||
           !Number.isFinite(speed) || speed < 0 || speed > 1 ||
           (!priced && (!Number.isInteger(quality) || quality < 0 || quality > 100))))
@@ -117,7 +122,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
       const aq = tuned && exact ? 100 : alphaQuality
       const scale = priced ? exact ? 'exact' : `${db}dB:${alphaDb}` : `${quality}:${aq}`
       const key = uniformPixel(rgba, pixelCount)
-      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${scale}:${greyMono ? 1 : 0}:${speed ?? 'preset'}${effort === undefined ? '' : `e${effort}${speedTune === undefined ? '' : '+'}`}${colorMode === undefined ? '' : `:color${colorMode}`}`
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${scale}:${greyMono ? 1 : 0}:${speed ?? 'preset'}${priced ? `e${price}${alone ? '' : '+'}` : ''}${colorMode === undefined ? '' : `:color${colorMode}`}`
       const cached = uniform.get(cacheKey)
       if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
       let out
@@ -127,7 +132,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         new Uint8Array(x.memory.buffer, input, rgba.byteLength)
           .set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength))
         x.fm_grey_mono?.(greyMono ? 1 : 0)
-        x.fm_effort?.(effort ?? -1, speedTune === undefined ? 1 : 0)
+        if (priced) x.fm_effort(price, alone ? 1 : 0)
         let n
         if (colorMode !== undefined) n = x.fm_encode_lossless(input, width, height, speed, colorMode)
         else if (priced) n = x.fm_encode_db(input, width, height, db, alphaDb ?? 0, exact ? 1 : alphaDb === undefined ? 2 : 0, speed)

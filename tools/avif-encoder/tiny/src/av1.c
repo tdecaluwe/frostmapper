@@ -542,18 +542,11 @@ struct ThreePriceBlocks {
   const tuning::three_price::Model *model;
   const tuning::three_price::Features *features;
   const tiny_settings *option;                      // resolved settings of each option
-  int64_t rho_o[tuning::three_price::max_options];  // per-option rate weight (Q16), rho x sigma_o
-  int64_t trial_price;                              // mu, but at least the floor under optional trials
-  int64_t price, rho;                               // shared mu (Q32 bytes per work unit), rate correction (Q16)
+  int64_t price;                                    // of work: Q32 bytes per unit, the same for every block
+  int64_t trial_price;                              // the same, and set for exact frames too, which have no options
   int32_t proposal_work[tuning::three_price::proposal_count + 1], proposal_saving[tuning::three_price::proposal_count + 1];   // Q16
   float probe_share, angle_share;                   // extras at full strength
-  // Closed loop on savings: each decided block's option, modelled reference rate and modelled change
-  // (Q16 bytes), and, as the write pass codes each leaf, its bits tallied by option group.
-  uint8_t chosen[BL_COUNT];
-  bool marginal[BL_COUNT];
   unsigned parent_choice[5];                       // the option of the enclosing block at each depth
-  int32_t r_ref[BL_COUNT], r_delta[BL_COUNT];
-  bool writing;
   // Parent cost: each depth's modelled reference rate (Q16 bytes) and the rate scale its children take
   // from the parent's coded cost (Q16); the tile's sums of coded and modelled parent cost.
   int64_t r_model[5];
@@ -658,10 +651,6 @@ struct LeafOffer {
 };
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
-static void tp_ctl_tally(int idx, int64_t bits) {
-  if (!tp_blocks.marginal[idx]) return;
-  tp_ctl.tally(tp_blocks.chosen[idx], bits, tp_blocks.r_ref[idx], tp_blocks.r_delta[idx]);
-}
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
@@ -7801,7 +7790,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int64_t tp_split_model_saving = 0, tp_split_model_work = 0;
   bool tp_split_tally = false;
   int16_t tp_kind[tuning::three_price::feature_count] = {};
-  // Measured split tiers (three_price.hpp): stop when rho x saving < mu x work; search the children with
+  // Measured split tiers (three_price.hpp): stop when saving < mu x work; search the children with
   // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
   if (tp_blocks.active && try_none && !bad_alpha_parent && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
     namespace tp = tuning::three_price;
@@ -7818,7 +7807,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
     tp_split_model_work = tp::scale_exp2(tp_own_work, ew);
     tp_split_tally = cost_q16 < (int64_t(f[0]) << 17);   // a penalised unsplit (beyond 2 bytes per pixel) teaches nothing
-    const int64_t priced_saving = tp_blocks.rho * ((cost_q16 * share) >> 16), priced_work = at * tp_own_work;
+    const int64_t priced_saving = cost_q16 * share, priced_work = at * tp_own_work;   // Q32 bytes
     // A split is tried with probability min(1, share / 2 %), whatever the price of work: when work is free
     // (mu <= 0) a positive price no longer screens out the splits the savings loop has learnt not to pay.
     // Relative to the block's own cost, so it holds for a 300-byte tile as for a 30 KB one (an absolute
@@ -8074,7 +8063,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
 #endif
 #endif
 #ifdef TINY_THREE_PRICE
-  // Three-price block decision, at every partition depth: the option with the least rho dR + mu dW for
+  // Three-price block decision, at every partition depth: the option with the least dR + mu dW for
   // this block's own features, and every live proposal whose priced saving beats its priced work.
   // 4x4 leaves keep their parent's choice. mu is dithered per block by half an octave either way, so
   // the share of blocks taking each option moves continuously with mu (time sharing between options).
@@ -8095,30 +8084,22 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // the neighbour spillover a per-block saving does not see (a block coded unlike its surroundings also
     // degrades their prediction and contexts). The superblock has no parent.
     const unsigned parent = lvl < 4 ? tp_blocks.parent_choice[lvl + 1] : ~0u;
-    const int64_t coupling = lvl < 4 ? (tp_blocks.rho * (r_ref >> 16)) * tp::coupling_q16 >> 16 : 0;
+    const int64_t coupling = lvl < 4 ? (r_ref >> 16) * tp::coupling_q16 : 0;
     unsigned best = 0;
     int64_t best_cost = parent != 0 ? coupling : 0, best_r = 0, best_w = 0;
-    // The block is marginal when the dither decides it: some option beats the reference at the cheapest
-    // dithered price and none does at the dearest. Its group is then set by position alone, so marginal
-    // blocks compare like with like in the savings loop.
-    const int64_t at_lo = tp_blocks.price * tp::dither.q16[0] >> 16, at_hi = tp_blocks.price * tp::dither.q16[63] >> 16;
-    bool alt_lo = false, alt_hi = false;
     for (unsigned o = 1; o < tp_blocks.count; ++o) {
       const int64_t r = tp::delta(m.dr[o], f, r_ref, 2 * lvl + 4), w = tp::delta(m.dw[o], f, w_ref, 2 * lvl + 4);
-      const int64_t cost = tp::lagrangian(tp_blocks.rho_o[o], at, r, w) + (o != parent ? coupling : 0);
+      const int64_t cost = tp::lagrangian(at, r, w) + (o != parent ? coupling : 0);
       if (cost < best_cost) { best_cost = cost; best = o; best_r = r; best_w = w; }
-      const int64_t ref_cost = parent != 0 ? coupling : 0, own = o != parent ? coupling : 0;
-      alt_lo |= tp::lagrangian(tp_blocks.rho_o[o], at_lo, r, w) + own < ref_cost;
-      alt_hi |= tp::lagrangian(tp_blocks.rho_o[o], at_hi, r, w) + own < ref_cost;
     }
     const auto *previous = E.settings;
     const float previous_probe = E.split_probe_share, previous_angle = E.chroma_angle_share;
     tiny_settings tuned;
     E.settings = &tp_blocks.option[best];
     if constexpr (tp::proposal_prices.live != 0) {
-      // priced saving rho x saving x rate against priced work price x work fraction x work, both Q32 bytes
+      // saving x rate against priced work price x work fraction x work, both Q32 bytes
       const int64_t rate = r_ref + best_r, work = w_ref + best_w;
-      const int64_t priced_rate = (tp_blocks.rho * (rate >> 16)) >> 16, priced_work = (at * (work >> 32)) >> 16;
+      const int64_t priced_rate = rate >> 16, priced_work = (at * (work >> 32)) >> 16;
       bool copied = false;
       for (uint32_t live = tp::proposal_prices.live; live; live &= live - 1) {
         const unsigned p = __builtin_ctz(live);
@@ -8128,14 +8109,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
         }
       }
     }
-    {   // the prediction the savings loop checks once this block's leaves are coded
-      const int at_idx = bl_index(lvl, x, y);
-      tp_blocks.chosen[at_idx] = uint8_t(best);
-      tp_blocks.parent_choice[lvl] = best;
-      tp_blocks.marginal[at_idx] = alt_lo && !alt_hi;
-      tp_blocks.r_ref[at_idx] = int32_t(r_ref >> 16);
-      tp_blocks.r_delta[at_idx] = int32_t(best_r >> 16);
-    }
+    tp_blocks.parent_choice[lvl] = best;
     const tp::Config chosen = tp::config(tp::options.config[best]);
     const double extras = chosen.extras;
     E.split_probe_share = float(tp_blocks.probe_share * extras);
@@ -8623,19 +8597,6 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
   if (lvl == 0) { write_block(rc, x, y, 0); return; }
   const bool crossing = crosses_frame(x, y, lvl);
-#ifdef TINY_THREE_PRICE
-  // Savings loop: a coded leaf (an 8x8 block's 4x4 split counts as the 8x8) reports its bits against
-  // the prediction of the option it ran.
-  if (tp_blocks.writing && !crossing && (lvl == 1 || E.split[idx] != 1)) {
-    const auto tell = [](const rc_t *r) { return int64_t(r->n) * 8 + r->cnt; };
-    const int64_t start = tell(rc);
-    tp_blocks.writing = false;
-    write_tree(rc, x, y, lvl);
-    tp_blocks.writing = true;
-    tp_ctl_tally(idx, tell(rc) - start);
-    return;
-  }
-#endif
   int x4 = x >> 2, y4 = y >> 2;
   int ab = has_above(y) && level_above(w_lvl[y4 - 1][x4]) < lvl, lf = has_left(x) && level_left(w_lvl[y4][x4 - 1]) < lvl;
   int pc = (lvl - 1) * 4 + lf * 2 + ab;
@@ -8912,19 +8873,15 @@ static TINY_WASM_SIZE void measure_lossy(FrameStats &stats) {
 static double effort_setting = -1;   // three_price.hpp; below 0: speed alone
 static bool effort_alone;
 extern "C" void tiny_effort(double effort, int alone) { effort_setting = effort; effort_alone = effort >= 0 && alone; }
-// `done`: work of the frame coded before this one, inside the budget; `debit`: work taken off it beforehand.
-static TINY_WASM_SIZE void start_controller(double speed, int64_t done, int64_t debit) {
+// `spent`: work of an exact alpha frame coded before, off the budget. `keep_price`: colour set it.
+static TINY_WASM_SIZE void start_controller(double speed, int64_t spent, bool keep_price) {
   namespace tp = tuning::three_price;
   // Effort alone has a price and no target.
   const int64_t budget = effort_alone ? 0 : tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536;
-  tp_ctl.alone = effort_alone;
-  tp_ctl.least = tp::effort_exponent(speed);
-  tp_ctl.fixed = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : 0;
-  tp_ctl.start(tp_model, tp::calibration.option_count, budget - debit, done);
-}
-static int64_t optional_trial_price() {
-  const int64_t least = tp_ctl.least_price();
-  return tp_ctl.price > least ? tp_ctl.price : least;
+  const int price = tp::effort_exponent(speed);
+  tp_ctl.dearest = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : tp::price_end;
+  tp_ctl.cheapest = (price < tp_ctl.dearest ? price : tp_ctl.dearest) - 80;
+  tp_ctl.start(tp_model, tp::calibration.option_count, budget - spent, keep_price);
 }
 #endif
 
@@ -9361,7 +9318,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     for (int i = 0; i < 8; ++i) tp_exact_split[i].reset(saved[i] * 0.001f, 100 * cost[i]);
     for (auto &trial : tp_further_sizes) trial.reset(0.1f, 300);
     // Beside lossy colour the price that colour paid; else what it typically pays at this speed.
-    tp_blocks.trial_price = alpha && tp_measured ? optional_trial_price() : speed ? tp::price_q32(lossless_price_exponent(*speed)) : 0;
+    tp_blocks.trial_price = alpha && tp_measured ? tp_ctl.price : speed ? tp::price_q32(lossless_price_exponent(*speed)) : 0;
   }
   if (three_price) {
     tp_last_class = E.mono;
@@ -9576,11 +9533,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
 #ifdef TINY_THREE_PRICE
   const double frame_work_start = E.budget_floor ? measured_work(tuning::tile_work_mix) : 0;
-  const int64_t tp_frame_start = int64_t(tp_work >> 12);
   tp_split_loop.reset();
   if (three_price) {
     // The image's budget covers both frames. Required coding still runs below it.
-    start_controller(*speed, alpha ? int64_t(alpha_work) : 0, alpha ? 0 : int64_t(alpha_work));
+    start_controller(*speed, int64_t(alpha_work), alpha);
   }
 #endif
 #ifdef TINY_WIDE_LOSSLESS
@@ -9669,11 +9625,15 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     }
 #endif
 #ifdef TINY_THREE_PRICE
-    int64_t tp_sb_work = 0, tp_sb_rate = 0, tp_sb_start = 0;
+#ifdef TINY_TP_SB_STATS
+    int64_t tp_sb_start = 0;
+#endif
     size_t tp_sb_bytes = 0;
     if (three_price) {
       tp_features = &superblock_features();
+#ifdef TINY_TP_SB_STATS
       tp_sb_start = int64_t(tp_work >> 12);
+#endif
       // A speed policy is in force (the block gates read E.settings, not "no policy = full search");
       // decide() takes the three-price branch before it would consult these choices.
       static tuning::SearchSettings tp_policy;
@@ -9690,13 +9650,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
         E.budget_floor = &tp_forced;   // the stock path's limited-block floor is the forced option itself
         E.spare_parent_trials = E.block_work_limited ? 0 : parent_trial_limit;
       } else {
-        tp_ctl.plan(index, tp_sb_start - tp_frame_start);
-        tp_ctl.modelled(index, *tp_features, tp_sb_work, tp_sb_rate);
         tp_blocks.active = true;
         tp_blocks.price = tp_ctl.price;
-        tp_blocks.trial_price = optional_trial_price();
-        tp_blocks.rho = tp_ctl.saving_rho();
-        for (unsigned o = 0; o < tp::max_options; ++o) tp_blocks.rho_o[o] = tp_ctl.saving_rho(o);
+        tp_blocks.trial_price = tp_ctl.price;
         E.settings = &tp_option[0];
         // Spare parent trials are work-gated: only blocks whose option is not limited take them.
         E.spare_parent_trials = parent_trial_limit;
@@ -9839,11 +9795,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     if (f.cdef_choice) cdef_index = choose_cdef(f);
-    tp_blocks.writing = tp_blocks.active;
 #endif
     write_tree(&rc, SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
-    tp_blocks.writing = false;
     cdef_index = -1;   // nothing was coded
 #endif
     if (alpha && !E.lossless) {   // blocks outside the frame are not coded
@@ -9860,11 +9814,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #ifdef TINY_CPP_FEEDBACK
 #ifdef TINY_THREE_PRICE
     if (three_price) {
-      if (tp_force < 0)
-      {
-        tp_ctl.observe(int64_t(tp_work >> 12) - tp_sb_start, tp_sb_work, int64_t(rc.n - tp_sb_bytes), tp_sb_rate);
-        tp_ctl.correct_savings();
-      }
 #ifdef TINY_TP_SB_STATS
       if (!E.aux) {
         int64_t *st = tp_sb_stats[index & 15], sse = 0;
@@ -9973,7 +9922,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   namespace tp = tuning::three_price;
   tp_last_work = 0;
   tp_measured = false;
-  memset(tp_ctl.remaining, 0, sizeof tp_ctl.remaining);
+  memset(tp_ctl.pixels, 0, sizeof tp_ctl.pixels);
   const bool alpha = tiny_lossy(alpha_quality);
   if (opaque || !speed || (!alpha && tiny_exact(quality))) return;
   if (alpha) quality = alpha_quality;
@@ -9987,8 +9936,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
   tp_measured = true;
-  start_controller(*speed, 0, 0);
-  tp_ctl.plan(0, 0);
+  start_controller(*speed, 0, false);
 }
 #endif
 
