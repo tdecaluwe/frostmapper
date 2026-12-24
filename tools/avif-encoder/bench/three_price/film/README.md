@@ -98,3 +98,14 @@ gave between +.08 and +.37 %, and trying every chroma mode but the smooth ones g
 winning mode alone: -.05; all angles of it: -.2. Trials at a hundredth of the price at setting 0: 0, so everything offered is bought there already. Lambda is right within .4 %.
 Rate-distortion quantisation 1.2 times as strong: +.1. Deblocking 1.5 times as strong with CDEF's primary strength halved: -.6 (alone: -.2 and -.3), at no cost in time.
 Skipping that quantisation where an estimate already exceeds the rival's cost by 1.2 times: 58 % of its coefficients saved for .5 % of the gain of the trials (from a log, not built).
+
+**Filter strengths against the tiles** (all 364, 4:4:4, equal settings; film: 16 frames at setting .5). The one table for all pictures stays as it is:
+
+| change | film | tiles at 1 / .8 / .5 / 0 | worst layer |
+|---|---|---|---|
+| deblocking x1.25 | -.15 | -.01 / +.01 / +.04 / +.05 | +.20 |
+| deblocking x1.5 | -.21 (-.53 at setting 1) | .00 / +.06 / +.12 / +.15 | +.44 |
+| CDEF primary x.5 | -.30 | +.15 / - / -.01 / - | +.55 |
+| both (x1.5, x.5) | -.61 | +.12 / - / +.08 / - | +.43 |
+
+What film wants, maps pay for. CDEF can carry several strengths and choose one per 64x64 block, which would settle it by content.
