@@ -344,7 +344,11 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     if (cdef_choice) bits(b, 0, mono ? 6 : 12);   // the second setting: none
 #ifdef TINY_THREE_PRICE
-    if (restored) { bits(b, mono ? 2 : 42, mono ? 2 : 6); bits(b, 0, 1); }   // Wiener in every plane, units of 64
+    if (restored) {   // Wiener in units of 64 x 64 pixels; 4:2:2 has none for chroma
+      const int halved = mono ? 0 : tiny_subsampled();
+      bits(b, mono ? 2 : halved == 1 ? 32 : 42, mono ? 2 : 6); bits(b, 0, 1);
+      if (halved == 2) bits(b, 1, 1);
+    }
 #endif
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }
@@ -1210,8 +1214,11 @@ static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED
 #ifdef TINY_THREE_PRICE
 // Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
 static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+  if (p) {   // subsampled: the cell whose block holds the colour
+    const int r = (SBY + ((y - SBY) << ss_y)) >> 2, c = (SBX + ((x - SBX) << ss_x)) >> 2;
+    return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c | ss_x])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r | ss_y][c - 1]));
+  }
   const int r = y >> 2, c = x >> 2;
-  if (p) return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r][c - 1]));
   return (has_above(y) && is_smooth_mode(E.mi_ymode[r - 1][c])) || (has_left(x) && is_smooth_mode(E.mi_ymode[r][c - 1]));
 }
 static int with_smooth_chroma(int v, const blk_t &b) { return is_smooth_mode(b.uvmode) ? v | (v & 128 ? 64 : 1) : v; }
@@ -5654,10 +5661,10 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     }
 #ifdef TINY_THREE_PRICE
     if (direction_paid) direction_offer.learn(c_plain - c_dir);
-    if (priced && n <= 32 && !E.grey && !(ss_x | ss_y)) {
+    if (priced) {
       const float best = c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir;
       const chroma_trial_t &from = best == c_dc ? dc : best == c_cfl ? cfl : dir;
-      const ChromaChoice other = chroma_modes(x, y, n, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
+      const ChromaChoice other = chroma_modes(x, y, n, tall, ln >= 8, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
       if (other.mode >= 0) { c_dir = other.cost + mb_dc; dir_m = other.mode; dir_a = other.angle; }
     }
 #endif
@@ -5754,7 +5761,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     } else if (ln < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
 #ifdef TINY_THREE_PRICE
-      if (priced && !(ss_x | ss_y)) {
+      if (priced && !ss_x) {   // slopes gain nothing at equal work where chroma is subsampled
         Jc -= cfl_slopes(x, y, n, pred_dc, alpha_sel, cfl, slope_pixels);
         cfl_signal(alpha_sel, cfl_js, cfl_idx);
       }
@@ -10001,7 +10008,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   bits_align(&b);
   rc_t rc; rc_init(&rc);
 #ifdef TINY_THREE_PRICE
-  const bool restoring = three_price && !alpha && !E.lossless && !ss_x   // offered where chroma has as many samples as luma
+  const bool restoring = three_price && !alpha && !E.lossless
 #ifdef TINY_KEEP_RECON
       && !tiny_no_filters
 #endif

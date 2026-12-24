@@ -69,8 +69,8 @@ static TINY_WASM_NOINLINE int direction(const uint8_t *s, int &strength, int str
   return best;
 }
 
-// Filters the 8x8 cell at `at` into `out`, both with rows of `stride` samples. secondary: the header's code.
-static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int stride, int primary, int secondary, int damping, int dir) {
+// Filters the cell of w (4 or 8) x h samples at `at` into `out`, both with rows of `stride` samples. secondary: the header's code.
+static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int stride, int primary, int secondary, int damping, int dir, int w = 8, int h = 8) {
   static const int8_t steps[8][2][2] = {{{-1, 1}, {-2, 2}}, {{0, 1}, {-1, 2}}, {{0, 1}, {0, 2}}, {{0, 1}, {1, 2}},   // down, right
                                         {{1, 1}, {2, 2}}, {{1, 0}, {2, 1}}, {{1, 0}, {2, 0}}, {{1, 0}, {2, -1}}};
   if (secondary == 3) secondary = 4;
@@ -78,7 +78,7 @@ static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int 
   for (int k = 0; k < 6; ++k) { const int8_t *const v = steps[(dir + (k < 2 ? 0 : k < 4 ? 2 : 6)) & 7][k & 1]; step[k] = v[0] * stride + v[1]; }
   const auto shift = [&](int limit) { const int reach = limit ? damping - (31 - __builtin_clz(limit)) : 0; return int16_t(reach < 0 ? 0 : reach); };
   const int16_t shifts[2] = {shift(primary), shift(secondary)};
-  for (int r = 0; r < 8; ++r, at += stride, out += stride) {
+  for (int r = 0; r < h; ++r, at += stride, out += stride) {
     const row x = load(at);
     row low = {}, high = {}, sum = {};
     for (int k = primary ? 0 : 2; k < (secondary ? 6 : 2); ++k) {
@@ -93,7 +93,7 @@ static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int 
       sum += both * int16_t(k > 1 ? 2 - (k & 1) : primary & 1 ? 3 : 4 - 2 * (k & 1));
     }
     const row v = x + smaller(larger((sum + int16_t(8) + (sum >> 15)) >> 4, low), high);
-    __builtin_memcpy(out, &v, 16);
+    if (w < 8) __builtin_memcpy(out, &v, 8); else __builtin_memcpy(out, &v, 16);
   }
 }
 
@@ -102,7 +102,7 @@ static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source,
   int16_t cell[12][16], out[8][16];
   wide total = {};
   for (int y = 0; y < 12; ++y) for (int x = 0; x < 16; x += 8) { const row v = load(at + (y - 2) * FW + x - 2); __builtin_memcpy(cell[y] + x, &v, 16); }
-  filter_cell(cell[2] + 2, out[0], 16, primary, secondary, damping, dir);
+  filter_cell(cell[2] + 2, out[0], 16, primary, secondary, damping, dir, w, h);
   for (int y = 0; y < h; ++y) {
     const row to = load(source + y * FW);
     row was = load(at + y * FW) - to, is = load(out[y]) - to;

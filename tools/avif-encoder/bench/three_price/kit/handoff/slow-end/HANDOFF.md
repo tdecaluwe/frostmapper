@@ -13,7 +13,8 @@ sections are history.
   share must not be put into the tables, since `learn` would take it out again.
 - A smooth chroma mode changes the edge filter of angled chroma in the blocks beside and below: `tx_record` keeps it per cell.
   Rectangular blocks still leave these modes out, a chance not taken.
-- Not offered with 4:2:2 and 4:2:0 yet: chroma slopes, the new chroma modes, the Wiener filter.
+- With 4:2:0 and 4:2:2 the new chroma modes and the Wiener filter are offered as well, the slopes are not: they gain nothing there at equal work.
+  In 4:2:2 only luma is filtered. A chroma unit would span two superblocks, and its filter is written with the first of them.
 - Modelled ms moves by about 1 % with code layout alone (simulated branch predictor: same source, other function alignment).
   Compare instruction counts per function before believing a difference of that size.
 - The setting and trial-share tables were refitted with item 1 only, not after the others.
@@ -23,6 +24,8 @@ sections are history.
   (07677754), maps at 1/.8/.5/0: none -.18/-.56/-.56/-.54, 1 % -.10/-.36/-.39/-.37, 2 % -.04/-.22/-.25/-.23, 4 % +.02/-.10/-.12/-.12.
 - Two entries, `superblock` and `rc_note`, for the part that loads later: 5.8 of 7.0 KB gzip. The rest is the header bits, the check in
   `rc_sym`, and the vector form of the CDEF measurement, which the choice of the CDEF strength uses too.
+- Noting symbols for a first purchase ends when it has cost more than the filters promise. Frames that begin with sky lost the filter
+  that way, so the count starts with a credit that grows with the frame (film at .8: up to 4 %).
 - Memory is fixed: 1 MB of noted symbols (after that a second range coder goes on), 200 KB of rows for the widest frame, 50 KB of samples.
 - To test that nothing changes where nothing is bought, make `saved > 0` impossible. A large minimum share does not do it: the
   estimate of a superblock's bytes can be negative.

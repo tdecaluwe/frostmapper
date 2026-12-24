@@ -344,7 +344,11 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     if (cdef_choice) bits(b, 0, mono ? 6 : 12);   // the second setting: none
 #ifdef TINY_THREE_PRICE
-    if (restored) { bits(b, mono ? 2 : 42, mono ? 2 : 6); bits(b, 0, 1); }   // Wiener in every plane, units of 64
+    if (restored) {   // Wiener in units of 64 x 64 pixels; 4:2:2 has none for chroma
+      const int halved = mono ? 0 : tiny_subsampled();
+      bits(b, mono ? 2 : halved == 1 ? 32 : 42, mono ? 2 : 6); bits(b, 0, 1);
+      if (halved == 2) bits(b, 1, 1);
+    }
 #endif
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)
   }

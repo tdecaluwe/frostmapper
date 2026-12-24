@@ -83,29 +83,31 @@ static TINY_WASM_SIZE int code_taps(rc_t *rc, int p, const Taps &t) {
   for (int pass = 0; pass < 2; ++pass) for (int i = p > 0; i < 3; ++i) count += code_tap(rc, i, t.at[pass][i], reference[p].at[pass][i]);
   return count;
 }
+// 4:2:2 chroma is left out: a unit would span two superblocks, and the second is not decided when the filter is written.
+static int plane_count(void) { return E.mono || ss_x > ss_y ? 1 : 3; }
 // A unit starts eight rows above its superblock; those rows are kept from the superblocks above. What lies right and below
 // is not decided yet: there, as the decoder does at the frame's edges, the last sample is repeated.
 enum { ABOVE = 8 };
 static uint8_t above[2][3][ABOVE][MAX_FRAME_WIDTH + 128];   // decoded, source
 static uint8_t smoothed_above[(MAX_FRAME_WIDTH + 128) / 64];   // which of the last row's cells CDEF filters
-struct Region { int top, bottom, width; };
+struct Region { int top, bottom, width, height, half; };   // in the plane's samples; height: of the superblock; half: 4:2:0 chroma
 // Whether CDEF filters the cell at (x, y) of the superblock.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE bool smoothed(int x, int y) { int lvl; return !leaf(SBX + x, SBY + y, lvl).skip; }
 static TINY_WASM_SIZE void keep_rows(bool smooth) {
   int cells = 0;
   if (smooth) for (int x = 0; x < visible_width(); x += 8) cells |= smoothed(x, 56) << (x >> 3);
   smoothed_above[sb_left >> 6] = uint8_t(cells);
-  for (int p = 0; p < (E.mono ? 1 : 3); ++p) for (int y = 0; y < ABOVE; ++y) {
-    memcpy(above[0][p][y] + sb_left, &E.rec[p][SBY + 64 - ABOVE + y][SBX], 64);
-    memcpy(above[1][p][y] + sb_left, &E.src[p][SBY + 64 - ABOVE + y][SBX], 64);
+  for (int p = 0; p < plane_count(); ++p) for (int y = 0; y < ABOVE; ++y) {
+    const int from = SBY + (64 >> shift_y(p)) - ABOVE + y;
+    memcpy(above[0][p][y] + (sb_left >> shift_x(p)), &E.rec[p][from][SBX], 64 >> shift_x(p));
+    memcpy(above[1][p][y] + (sb_left >> shift_x(p)), &E.src[p][from][SBX], 64 >> shift_x(p));
   }
 }
-static TINY_WASM_SIZE Region region(void) {
-  const int w = visible_width(), h = visible_height();
-  const Region r = {sb_top ? -ABOVE : 0, sb_top + h == frame_h ? h : 64 - ABOVE, w};
+static TINY_WASM_SIZE Region region(int p) {
+  const int s = shift_y(p), w = (visible_width() + s) >> s, h = (visible_height() + s) >> s;
+  const Region r = {sb_top ? -ABOVE >> s : 0, sb_top + visible_height() == frame_h ? h : (64 - ABOVE) >> s, w, h, s};
   return w < 8 || r.bottom - r.top < 8 ? Region{} : r;
 }
-static const uint8_t *source_row(int p, int y) { return y < 0 ? above[1][p][ABOVE + y] + sb_left : &E.src[p][SBY + y][SBX]; }
 typedef filter_trial::row lanes;
 using filter_trial::wide; using filter_trial::dot; using filter_trial::sum4; using filter_trial::low_pairs; using filter_trial::high_pairs;
 static inline lanes load(const int16_t *p) { return filter_trial::load(p); }
@@ -115,18 +117,19 @@ static inline void store(int16_t *p, lanes v) { __builtin_memcpy(p, &v, 16); }
 static int16_t raw[64 + ABOVE + 6][80], decoded[64 + ABOVE + 6][80], source[64 + ABOVE][64], inside[64];   // decoded: raw, or after CDEF
 static inline lanes load(const uint8_t *p) { return filter_trial::load(p) - int16_t(128); }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void gather(int p, const Region &r) {
-  const int width = visible_width(), below = visible_height() - 1;
+  const int width = r.width, below = r.height - 1, span = 64 >> r.half, left = sb_left >> r.half;
   for (int x = 0; x < 64; ++x) inside[x] = x < width ? -1 : 0;
   for (int y = r.top - 3; y < r.bottom + 3; ++y) {
     const int at = clampi(y, r.top, below);
-    const uint8_t *s = at < 0 ? above[0][p][ABOVE + at] + sb_left : &E.rec[p][SBY + at][SBX];
+    const uint8_t *s = at < 0 ? above[0][p][ABOVE + at] + left : &E.rec[p][SBY + at][SBX];
     int16_t *const to = raw[y - r.top + 3] + 3;
-    for (int x = 0; x < 64; x += 8) store(to + x, load(s + x));
-    for (int k = 0; k < 3; ++k) { to[k - 3] = int16_t(at < 0 || !sb_left ? to[0] : s[k - 3] - 128); to[width + k] = to[width - 1]; }
+    for (int x = 0; x < span; x += 8) store(to + x, load(s + x));
+    // Of the superblock to the left, the window keeps one column.
+    for (int k = 0; k < 3; ++k) { to[k - 3] = int16_t(at < 0 || !sb_left ? to[0] : s[-1] - 128); to[width + k] = to[width - 1]; }
     memcpy(decoded[y - r.top + 3], to - 3, sizeof raw[0]);
     if (y < r.top || y >= r.bottom) continue;
-    s = y < 0 ? above[1][p][ABOVE + y] + sb_left : &E.src[p][SBY + y][SBX];
-    for (int x = 0; x < 64; x += 8) store(source[y - r.top] + x, load(s + x));
+    s = y < 0 ? above[1][p][ABOVE + y] + left : &E.src[p][SBY + y][SBX];
+    for (int x = 0; x < span; x += 8) store(source[y - r.top] + x, load(s + x));
   }
 }
 // Applies CDEF to the gathered samples, but for the last of a narrow frame's.
@@ -146,21 +149,22 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void find_cells(const fhdr_t &f, const 
   spend(count * CELL_UNITS);
 }
 // The rows of cells the filter is fitted to: a third of the unit. The rest follow only for a filter that looks worth it.
-static bool fitted(int cy, const Region &r) { return cy % 3 == 1 || r.bottom - r.top < 16; }
+static bool fitted(int cy, const Region &r) { return cy % 3 == 1 || r.bottom - r.top < 16 >> r.half; }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void smooth_samples(int p, const fhdr_t &f, const Region &r, bool first) {
   int count = 0;
   for (int cy = 0; cy < 9; ++cy) if (fitted(cy, r) == first) for (int cx = 0; cx < 8; ++cx) {
     const int dir = cell_direction[cy][cx];
     if (dir < 0) continue;
     ++count;
-    filter_trial::filter_cell(raw[8 * cy + 3] + 8 * cx + 3, decoded[8 * cy + 3] + 8 * cx + 3, 80, p ? f.cdef_uv_pri : cell_primary[cy][cx],
-                              p ? f.cdef_uv_sec : f.cdef_y_sec, f.damping_minus_3 + (p ? 2 : 3), (p ? f.cdef_uv_pri : f.cdef_y_pri) ? dir : 0);
+    const int size = 8 >> r.half;
+    filter_trial::filter_cell(raw[size * cy + 3] + size * cx + 3, decoded[size * cy + 3] + size * cx + 3, 80, p ? f.cdef_uv_pri : cell_primary[cy][cx],
+                              p ? f.cdef_uv_sec : f.cdef_y_sec, f.damping_minus_3 + (p ? 2 : 3), (p ? f.cdef_uv_pri : f.cdef_y_pri) ? dir : 0, size, size);
   }
-  spend(count * FILTER_UNITS);
+  spend(count * FILTER_UNITS >> r.half);
 }
 // The squared error of the superblock's part of the unit, from every fifth row.
 static TINY_WASM_SIZE float error(int p) {
-  const int width = visible_width(), height = visible_height();
+  const int s = shift_y(p), width = (visible_width() + s) >> s, height = (visible_height() + s) >> s;
   int total = 0, rows = 0;
   for (int y = 2; y < height; y += 5, ++rows) {
     const uint8_t *const a = &E.rec[p][SBY + y][SBX], *const b = &E.src[p][SBY + y][SBX];
@@ -168,11 +172,12 @@ static TINY_WASM_SIZE float error(int p) {
     for (int x = 0; x + 8 <= width; x += 8) { const lanes d = load(a + x) - load(b + x); sum += dot(d, d); }
     total += sum4(sum);
   }
-  spend(ERROR_UNITS);
+  spend(ERROR_UNITS >> 2 * s);
   return float(total) * float(height) / float(rows ? rows : 1);
 }
 // By how much the filter lowers the squared error of the whole unit.
 static TINY_WASM_NOINLINE float measure(const Region &r, const Taps &t) {
+  const int span = 64 >> r.half;
   float total = 0;
   lanes tap[2][4];
   for (int pass = 0; pass < 2; ++pass) {
@@ -183,11 +188,11 @@ static TINY_WASM_NOINLINE float measure(const Region &r, const Taps &t) {
   for (int y = 0; y < r.bottom - r.top; ++y) {
     const int16_t (*const row)[80] = decoded + y + 3;
     int16_t down[80];
-    for (int x = 0; x < 72; x += 8)   // an extreme filter may wrap here, the same in every build
+    for (int x = 0; x < span + 8; x += 8)   // an extreme filter may wrap here, the same in every build
       store(down + x, load(row[0] + x) * tap[0][0] + (load(row[-1] + x) + load(row[1] + x)) * tap[0][1] +
                       (load(row[-2] + x) + load(row[2] + x)) * tap[0][2] + (load(row[-3] + x) + load(row[3] + x)) * tap[0][3]);
     wide old_error = {}, new_error = {};
-    for (int x = 0; x < 64; x += 8) {
+    for (int x = 0; x < span; x += 8) {
       const int16_t *s = down + x + 3;
       wide sum[2] = {dot(low_pairs(load(s), lanes{}), tap[1][0]) + 8192, dot(high_pairs(load(s), lanes{}), tap[1][0]) + 8192};
 #pragma clang loop unroll(full)
@@ -202,7 +207,7 @@ static TINY_WASM_NOINLINE float measure(const Region &r, const Taps &t) {
     }
     total += float(sum4(old_error - new_error));
   }
-  spend(MEASURE_UNITS);
+  spend(MEASURE_UNITS >> 2 * r.half);
   return total;
 }
 struct Pairs { uint8_t at[136]; };
@@ -216,20 +221,24 @@ static constexpr Pairs pairs = make_pairs();
 // Sums of products of the error (slot 0) and of the second differences at up to 3 samples, taken in one direction or both: slot
 // 4 i + j is i across and j down.
 static TINY_WASM_NOINLINE void correlate(int reach, const Region &r, bool first, float (&sum)[16][16]) {   // adds to sum[a][b], a <= b
-  for (int y = 0; y < r.bottom - r.top; ++y) {
-    if (fitted(y >> 3, r) != first || !(FIT_ROWS >> (y & 7) & 1)) continue;
-    const int16_t (*const row)[80] = decoded + y + 3;
-    int16_t down[4][80];
+  const int span = 64 >> r.half;
+  for (int y = 0; y + r.half < r.bottom - r.top; ++y) {
+    if (fitted(y >> (3 - r.half), r) != first || !(FIT_ROWS >> (y & 7) & 1)) continue;
     lanes slot[16][8];
-    for (int d = 1; d <= reach; ++d) for (int x = 0; x < 72; x += 8) store(down[d] + x, load(row[-d] + x) + load(row[d] + x) - load(row[0] + x) * 2);
-    for (int j = 0; j <= reach; ++j) {
-      const int16_t *const from = (j ? down[j] : row[0]) + 3;
-      for (int x = 0; x < 64; x += 8) {
-        const lanes s = load(from + x), in = load(inside + x);
-        slot[j][x >> 3] = (j ? s : load(source[y] + x) - s) & in;
-        slot[4 + j][x >> 3] = (load(from + x - 1) + load(from + x + 1) - s * 2) & in;
-        slot[8 + j][x >> 3] = (load(from + x - 2) + load(from + x + 2) - s * 2) & in;
-        if (reach > 2) slot[12 + j][x >> 3] = (load(from + x - 3) + load(from + x + 3) - s * 2) & in;
+    for (int part = 0; part <= r.half; ++part) {   // two rows of half the width at once
+      y += part;
+      const int16_t (*const row)[80] = decoded + y + 3;
+      int16_t down[4][80];
+      for (int d = 1; d <= reach; ++d) for (int x = 0; x < span + 8; x += 8) store(down[d] + x, load(row[-d] + x) + load(row[d] + x) - load(row[0] + x) * 2);
+      for (int j = 0; j <= reach; ++j) {
+        const int16_t *const from = (j ? down[j] : row[0]) + 3;
+        for (int x = 0, at = 4 * part; x < span; x += 8, ++at) {
+          const lanes s = load(from + x), in = load(inside + x);
+          slot[j][at] = (j ? s : load(source[y] + x) - s) & in;
+          slot[4 + j][at] = (load(from + x - 1) + load(from + x + 1) - s * 2) & in;
+          slot[8 + j][at] = (load(from + x - 2) + load(from + x + 2) - s * 2) & in;
+          if (reach > 2) slot[12 + j][at] = (load(from + x - 3) + load(from + x + 3) - s * 2) & in;
+        }
       }
     }
     for (const uint8_t *pair = pairs.at, *end = pair + (reach > 2 ? 136 : 45); pair < end; ++pair) {
@@ -302,13 +311,13 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float solve_unit(int p, float (&sum)[16
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float fit(int p, const fhdr_t &f, const Region &area, Taps &best) {
   float sum[16][16] = {};
   const float scale = lasting[p > 0] / (8 * E.lambda);
-  const int cells = (area.bottom - area.top) >> 3, units = p ? CHROMA_UNITS : LUMA_UNITS;
-  gather(p, area); spend(GATHER_UNITS);
+  const int cells = (area.bottom - area.top) >> (3 - area.half), units = p ? CHROMA_UNITS >> 2 * area.half : LUMA_UNITS;
+  gather(p, area); spend(GATHER_UNITS >> 2 * area.half);
   for (int first = 1; first >= 0; --first) {
     smooth_samples(p, f, area, first);
     correlate(p ? 2 : 3, area, first, sum);
     spend(first ? units : units + units / 2);
-    const float saved = solve_unit(p, sum, scale * float(area.bottom - area.top) / float(4 * (first ? cells < 2 ? 1 : (cells + 1) / 3 : cells)), best);
+    const float saved = solve_unit(p, sum, scale * float(area.bottom - area.top) / float((4 >> area.half) * (first ? cells < 2 ? 1 : (cells + 1) / 3 : cells)), best);
     if (saved <= 0) return saved;
   }
   // A photograph's border or a line of text in the rows not summed can cost more than all the rest gains.
@@ -317,34 +326,38 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float fit(int p, const fhdr_t &f, const
 static TINY_WASM_SIZE void give_up(rc_t &rc) { rc.noted = false; tiny_output_drop(flagged); offered = false; }
 // Decides the superblock's units and writes them.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void decide_units(rc_t &rc, const fhdr_t &f, bool coded, bool smooth) {
-  const auto units = [](int size) { return size < 96 ? 1 : (size + 32) / 64; };
-  const int column = sb_left / 64, line = sb_top / 64, columns = units(frame_w), lines = units(frame_h);
-  if (!offered || column >= columns || line >= lines) return;
+  const auto units = [](int size, int unit) { return size < unit ? 1 : (size + unit / 2) / unit; };
+  const auto absent = [&](int half) { return sb_left / 64 >= units((frame_w + half) >> half, 64 >> half) || sb_top / 64 >= units((frame_h + half) >> half, 64 >> half); };
+  // Of an odd number of pixels, chroma can have one unit more.
+  const int column = sb_left / 64, line = sb_top / 64, columns = units(frame_w, 64), lines = units(frame_h, 64), planes = plane_count(), first = absent(0);
+  if (first && (planes < 3 || absent(ss_y))) return;
   if (!sb_left && !sb_top) { rc_init(&flagged); rc.noted = true; notes = notes_charged = 0; }
   if (!restored && tiny_output.count - tiny_output.used < 6) {   // no space for two streams (as thin_lossless_trials)
     give_up(rc); return;
   }
   const float price = float(tp_blocks.trial_price) * (1.0f / 4294967296.0f);
+  // A credit: a frame can begin with sky. The larger it is, the longer the wait for units that promise something.
+  if (!sb_left && !sb_top) hoped = worth(trial[0], 200, price) * float(columns * lines) * (1.0f / 32);
   if (rc.noted) {
     const float units = float(notes - notes_charged) * NOTING_UNITS;
     notes_charged = notes; tp_work += uint64_t(units * 4096); upkeep += price * (units + 3 * ERROR_UNITS + KEEP_UNITS);
   }
   Unit unit[3] = {};
-  const int planes = E.mono ? 1 : 3;
-  const Region area = region();
+  const Region luma = region(0), chroma = region(planes - 1);
+  const bool whole = coded && luma.width && chroma.width;
   float gain = 0;
   const float bits_no = flog2(32768.0f / (32768 - flag_cdf[0])), bits_yes = flog2(32768.0f / flag_cdf[0]);
   bool cells = false;
   float bytes[3] = {};   // an offer: what the unit's error costs
-  if (coded && area.width) for (int p = 0; p < planes; ++p) { bytes[p] = error(p) / (8 * E.lambda); hoped += worth(trial[p > 0], bytes[p], price); }
+  if (whole) for (int p = first; p < planes; ++p) { bytes[p] = error(p) / (8 * E.lambda); hoped += worth(trial[p > 0], bytes[p], price); }
   // Being ready for a first purchase costs time at every symbol: that ends when it has cost more than the filters promised.
   if (!restored && line * columns + column >= 2 && upkeep > hoped) { give_up(rc); return; }
-  if (coded && area.width) for (int p = 0; p < planes; ++p) {
+  if (whole) for (int p = first; p < planes; ++p) {
     PricedTrial &t = trial[p > 0];
     const uint64_t begin = tp_work;
     if (!t.pays(bytes[p], SBX + p * 4, SBY, 4, true)) continue;
-    if (!cells) { find_cells(f, area, smooth); cells = true; }
-    const float saved = fit(p, f, area, unit[p].taps) - (bits_yes - bits_no) * 0.125f;
+    if (!cells) { find_cells(f, luma, smooth); cells = true; }
+    const float saved = fit(p, f, p ? chroma : luma, unit[p].taps) - (bits_yes - bits_no) * 0.125f;
     unit[p].used = saved > 0;
     if (unit[p].used) gain += saved;
     t.learn(bytes[p], unit[p].used ? saved : 0, begin);
@@ -354,13 +367,13 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void decide_units(rc_t &rc, const fhdr_
     // what those so far could have.
     found += gain;
     const int done = line * columns + column + 1;
-    const float later = found * (columns * lines - done) / done;
+    const float later = done < columns * lines ? found * (columns * lines - done) / done : 0;
     const float again = price * float(notes > NOTES ? 0 : notes) * NOTE_UNITS;
-    if (gain > (flag_bits + planes * bits_no) * 0.125f && gain + later > (flag_bits + planes * bits_no) * 0.125f + again) restored = true;
+    if (gain > (flag_bits + (planes - first) * bits_no) * 0.125f && gain + later > (flag_bits + (planes - first) * bits_no) * 0.125f + again) restored = true;
     else for (Unit &u : unit) u.used = false;
     if (restored) { tp_work += uint64_t(float(notes) * (NOTE_UNITS * 4096)); code_notes(); tiny_output_drop(rc); rc = flagged; }
   }
-  for (int p = 0; p < planes; ++p) {
+  for (int p = first; p < planes; ++p) {
     flag_bits += flog2(32768.0f / (unit[p].used ? flag_cdf[0] : 32768 - flag_cdf[0]));
     if (restored) rc_sym(&rc, unit[p].used, flag_cdf, 2); else rc_note(unit[p].used, flag_cdf, 2);
     adapt(flag_cdf, unit[p].used, 2);
