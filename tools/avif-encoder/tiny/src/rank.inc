@@ -4,7 +4,6 @@
 #ifndef RANK_BITS
 #define RANK_BITS 3   // halves: the rate of the mode against this sum
 #endif
-static constexpr int RANK_WORK = 90;   // Q12 work units per pixel
 typedef short hadamard_row __attribute__((vector_size(16)));
 static inline void hadamard_turn(hadamard_row *v) {   // eight rows become columns
   const auto low = [](hadamard_row a, hadamard_row b) { return __builtin_shufflevector(a, b, 0, 8, 1, 9, 2, 10, 3, 11); };
@@ -16,47 +15,56 @@ static inline void hadamard_turn(hadamard_row *v) {   // eight rows become colum
     for (int i = 0; i < 8; ++i) v[i] = t[i];
   }
 }
+typedef uint32_t rank_words __attribute__((vector_size(16)));
+static inline hadamard_row larger_size(hadamard_row a, hadamard_row b) {   // half of |a + b| + |a - b|, the last butterfly
+  a = a < 0 ? -a : a; b = b < 0 ? -b : b;
+  return a > b ? a : b;
+}
+// Work in 1/4096 units, counted in instructions: per pixel and per call.
+static constexpr int RANK_PIXEL = 85, RANK_SMALL_PIXEL = 160, RANK_CALL = 2560;
 static TINY_WASM_NOINLINE int transformed_difference(int p, int x, int y, int w, int h, const uint8_t *pred) {   // pred: rows of w
   typedef uint8_t bytes __attribute__((vector_size(8)));
-  typedef uint16_t sums __attribute__((vector_size(16)));
-  typedef uint32_t words __attribute__((vector_size(16)));
-  tp_work += uint64_t(RANK_WORK) * (w * h);
+  typedef uint8_t pixels __attribute__((vector_size(16)));
+  const bool small = w < 8 || h < 8;
+  tp_work += uint64_t(small ? RANK_SMALL_PIXEL : RANK_PIXEL) * (w * h) + RANK_CALL;
   const uint8_t *src = &E.src[p][y][x];
-  int total = 0;
-  if (w < 8 || h < 8) for (int by = 0; by < h; by += 4) for (int bx = 0; bx < w; bx += 4) {
-    int d[16];
-    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) d[4 * r + c] = src[(by + r) * FW + bx + c] - pred[(by + r) * w + bx + c];
-    v4i v[4];
-    for (int r = 0; r < 4; ++r) memcpy(&v[r], d + 4 * r, 16);
-    for (int pass = 0; pass < 2; ++pass) {
-      const v4i a = v[0] + v[1], b = v[0] - v[1], c = v[2] + v[3], e = v[2] - v[3], p = a + c, q = b + e, r = a - c, s = b - e;
-      const v4i i = __builtin_shufflevector(p, q, 0, 4, 1, 5), j = __builtin_shufflevector(p, q, 2, 6, 3, 7), k = __builtin_shufflevector(r, s, 0, 4, 1, 5), l = __builtin_shufflevector(r, s, 2, 6, 3, 7);
-      v[0] = __builtin_shufflevector(i, k, 0, 1, 4, 5); v[1] = __builtin_shufflevector(i, k, 2, 3, 6, 7); v[2] = __builtin_shufflevector(j, l, 0, 1, 4, 5); v[3] = __builtin_shufflevector(j, l, 2, 3, 6, 7);
+  rank_words total = {};
+  const auto add = [&](hadamard_row v) { total += ((rank_words)v & 0xffff) + ((rank_words)v >> 16); };
+  if (small) {
+    for (int by = 0; by < h; by += 4) for (int bx = 0; bx < w; bx += 4) {
+      const auto rows = [&](int r) {
+        const uint8_t *s = src + (by + r) * FW + bx, *q = pred + (by + r) * w + bx;
+        uint32_t a[2], b[2];
+        memcpy(a, s, 4); memcpy(a + 1, s + FW, 4); memcpy(b, q, 4); memcpy(b + 1, q + w, 4);
+        bytes c, d; memcpy(&c, a, 8); memcpy(&d, b, 8);
+        return __builtin_convertvector(c, hadamard_row) - __builtin_convertvector(d, hadamard_row);
+      };
+      const hadamard_row a = rows(0), b = rows(2), s = a + b, d = a - b;
+      const hadamard_row low = __builtin_shufflevector(s, d, 0, 1, 2, 3, 8, 9, 10, 11), high = __builtin_shufflevector(s, d, 4, 5, 6, 7, 12, 13, 14, 15);
+      const hadamard_row e = low + high, f = low - high;
+      const hadamard_row even = __builtin_shufflevector(e, f, 0, 2, 4, 6, 8, 10, 12, 14), odd = __builtin_shufflevector(e, f, 1, 3, 5, 7, 9, 11, 13, 15);
+      const hadamard_row g = even + odd, k = even - odd;
+      add(larger_size(__builtin_shufflevector(g, k, 0, 2, 4, 6, 8, 10, 12, 14), __builtin_shufflevector(g, k, 1, 3, 5, 7, 9, 11, 13, 15)));
     }
-    v4i sum = {};
-    for (int r = 0; r < 4; ++r) sum += v[r] < 0 ? -v[r] : v[r];
-    total += 2 * (sum[0] + sum[1] + sum[2] + sum[3]);
-  } else for (int by = 0; by < h; by += 8) for (int bx = 0; bx < w; bx += 8) {
+    return (total[0] + total[1] + total[2] + total[3]) >> 1;
+  }
+  for (int by = 0; by < h; by += 8) for (int bx = 0; bx < w; bx += 8) {
     hadamard_row v[8];
     for (int r = 0; r < 8; ++r) {
       bytes a, b; memcpy(&a, src + (by + r) * FW + bx, 8); memcpy(&b, pred + (by + r) * w + bx, 8);
       v[r] = __builtin_convertvector(a, hadamard_row) - __builtin_convertvector(b, hadamard_row);
     }
-    // Two times three butterflies: at most 64 x 255, inside 16 bits.
+    // Five butterflies keep 32 x 255 inside 16 bits; the sixth is the larger size, and four of those fit without a sign.
     for (int axis = 0; axis < 2; ++axis) {
       for (int i = 0; i < 8; i += 2) { const hadamard_row a = v[i], b = v[i + 1]; v[i] = a + b; v[i + 1] = a - b; }
       for (int i = 0; i < 8; i += i % 4 == 1 ? 3 : 1) { const hadamard_row a = v[i], b = v[i + 2]; v[i] = a + b; v[i + 2] = a - b; }
+      if (axis) break;
       for (int i = 0; i < 4; ++i) { const hadamard_row a = v[i], b = v[i + 4]; v[i] = a + b; v[i + 4] = a - b; }
-      if (!axis) hadamard_turn(v);
+      hadamard_turn(v);
     }
-    words sum = {};
-    for (int i = 0; i < 8; i += 2) {
-      const sums s = (sums)(v[i] < 0 ? -v[i] : v[i]) + (sums)(v[i + 1] < 0 ? -v[i + 1] : v[i + 1]);
-      sum += ((words)s & 0xffff) + ((words)s >> 16);
-    }
-    total += sum[0] + sum[1] + sum[2] + sum[3];
+    add(larger_size(v[0], v[4]) + larger_size(v[1], v[5]) + larger_size(v[2], v[6]) + larger_size(v[3], v[7]));
   }
-  return total >> 3;
+  return (total[0] + total[1] + total[2] + total[3]) >> 2;
 }
 // The rate of a mode on that scale, from its cost in units of the squared error.
 static float rank_rate(float cost) {

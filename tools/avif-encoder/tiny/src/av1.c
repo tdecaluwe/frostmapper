@@ -5892,6 +5892,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   PlainModeCost plain_mode_cost(x, y, n);
   const bool flat = constant_edges(&edy, n);
+#ifdef TINY_THREE_PRICE
+  const bool by_transform = tp_blocks.active && !flat && n < 64;
+#endif
   if (flat) {
     // Every mode produces the corner value, including filtered directions.
     memset(pred, edy.above[0], n * n);
@@ -5908,12 +5911,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     if (m == SMOOTH_PRED && n >= 8) {
       int scores[4] = {};
       score_smooth_paeth(&edy, x, y, n, cpred + m, scores);
+#ifdef TINY_THREE_PRICE
+      if (by_transform) for (int i = 0; i < 4; ++i) scores[i] = transformed_difference(0, x, y, n, n, cpred[m + i]);
+#endif
       for (int i = 0; i < 4; ++i) { cand[nc].sad = scores[i]; cand[nc].mode = m + i; cand[nc].ad = 0; ++nc; }
       break;
     }
 #endif
     predict_e(&edy, n, m, 0, cpred[m]);
-    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
+#ifdef TINY_THREE_PRICE
+    if (by_transform) cand[nc].sad = transformed_difference(0, x, y, n, n, cpred[m]); else
+#endif
+    cand[nc].sad = sad_pred(x, y, n, cpred[m]);
+    cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
 #ifdef TINY_THREE_PRICE
   // Ranked by prediction error and the rate of the mode itself, in units of absolute error: sqrt(lambda) per bit.
@@ -5926,14 +5936,10 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     const cdf_t *cdf = E.mc.kf_y[intra_ctx[above]][intra_ctx[left]];
     for (int i = 0; i < nc; ++i) {
       const int m = cand[i].mode;
-      mode_rate[m] = int(per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
+      mode_rate[m] = int((by_transform ? RANK_BITS * .5f : 1) * per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
       cand[i].sad += mode_rate[m];
     }
   }
-#endif
-#ifdef TINY_THREE_PRICE
-  const bool by_transform = tp_blocks.active && !flat && n < 64;
-  if (by_transform) for (int i = 0; i < nc; ++i) cand[i].sad = transformed_difference(0, x, y, n, n, cpred[cand[i].mode]) + mode_rate[cand[i].mode] * RANK_BITS / 2;
 #endif
   int K = E.settings->k;
 #ifdef TINY_CPP_FEEDBACK
@@ -6011,7 +6017,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       }
       int bs = cand[pick].sad;
 #ifdef TINY_THREE_PRICE
-      bs -= by_transform ? mode_rate[m] * RANK_BITS / 2 : mode_rate[m];
+      bs -= mode_rate[m];
 #endif
       if (!flat) {
         // Keep the winning prediction in its buffer while the other
