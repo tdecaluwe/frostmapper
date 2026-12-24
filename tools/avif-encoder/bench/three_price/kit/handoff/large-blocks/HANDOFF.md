@@ -2,78 +2,91 @@
 
 All in `tools/avif-encoder` (below `enc/`), three-price build only. The patches are against 9f02195e.
 
-**State: built, on branch claude/avif-large-blocks, base 93945e37.** The section "Final version" is what is in the code. Everything from
+**State: built, on branch claude/avif-large-blocks, base 9bdfcf8e.** The section "Final version" is what is in the code. Everything from
 "Goal" on is the older hand-over, against 9f02195e: its patch 1 is replaced by the code, its patch 2 is kept for the 4:1 shapes only.
 
 ## Final version
 
-What is in: whole 64x64 blocks with a residual, and halves of them (64x32, 32x64), as priced trials, in 4:4:4, 4:2:2 and 4:2:0.
-Left out: quarters (64x16, 16x64). Forced on, halves brought -1.7 % on smooth frames at .5, quarters nothing more.
+What is in, in 4:4:4, 4:2:2 and 4:2:0:
+- the residual of 64x64 blocks that are kept whole anyway (`search_whole64()` in whole64.inc): nearly all of the gain at setting 1;
+- halves of 64x64 blocks (64x32, 32x64) as a priced trial, the sixth kind of shape in `decide_rect()`: the gain from .8 down.
 
-- `tiny/src/whole64.inc`: the transforms with a side of 64, the price of the whole-block trial and the search, behind `search_whole64()`.
-  `decide_rect()` handles the halves as a sixth kind of shape. The writer and the contexts stay in the first part.
-- A bought 64x64 block never holds a palette: one large map does not adapt as the small ones of its quarters do, so it won on paper
-  and lost in the file (`residual_wanted`).
-- The plane with the widest range prices the trial. Elevation tiles are flat in luma and hold their bytes in chroma.
-- The quarters of a bought block are searched as without it (`tried64`). The forecast sees only that the whole block is cheap, and used to
-  give them the reduced transform search: +3.7 % on a small smooth crop at .5.
-- Chroma of a block is written as transforms of at most 32x32 (`write_chroma()`); in subsampled files its place is rounded down to 8 luma
-  pixels for blocks smaller than that, or 4:2:0 files do not decode.
+What is not in, and why:
+- Quarters (64x16, 16x64): forced on, halves brought -1.7 % on smooth frames at .5, quarters nothing more.
+- Buying a whole 64x64 block before its quarters (`whole64_pays()`, in until 9d25d6d): it saves on the same blocks as the halves. On 19 colour
+  crops of clips that no fit has seen, with it / without it: -.46 / -.59 at .8, -.51 / -.57 at .7, -.45 / -.43 at .5, -.28 / -.26 at 0. While it
+  was in, a whole block that lost still changed its quarters by +.27 % (they stopped early, and it taught the tile's other trials). If it ever
+  comes back: it must not enter `tp_race`, nor teach.
 
-### Results, 93945e37 against the branch, equal PSNR
+### Forecast and charge
 
-Counted work, 14 film and game frames (the first seven smooth), mean: -6.5 / -2.7 / -3.2 / -3.3 % at 1 / .8 / .5 / 0. Worst frame +.06.
-At 0, and at 1 on frames where the trial saves work, the point lies beyond the base's curve. Per clip: results/frames14_93945e37_final.txt.
+- The halves' forecast is a regression on the block's features (`halves64_forecast()`, the form of split_log2()), fitted by scripts/fit_halves64.py
+  on every 64x64 node of 168 tiles and crops of 10 clips. A table by bits per pixel, as the other shapes have it, finds .5 of the 3.0 points there are (saving less price x
+  work, summed over tiles and frames at three settings), the regression 2.7. Tiles hardly get an offer now, smooth frames nearly always.
+- About 78 % of what the halves save on paper is left in the whole picture: later blocks predict from what they leave. rect_keep (.65) covers it.
+- Work of each step from its own modelled time (whole64.inc: `rect_work()`, `recount()`). New steps against the rest of the encoder, ns per unit on 10
+  colour crops: 10.25 / 10.09 / 9.99 against 10.47 / 10.24 / 10.17 at .8 / .5 / .2.
+- Buffers of the rectangles had grown fourfold with 64x32 and every small rectangle copied them whole. Copies now have the size of the block, which makes the
+  small shapes 3.5 to 6 % faster than in the base; their `rect_extra` falls by as much (13 5 5 8 9 -> 11 3 4 6 7).
+- Time per counted unit against the base at .8 / .5 / .2 / 0: 10 tiles +.29 / +.07 / -.05 / +.09 %; 3 colour crops +.49 / -1.00 / -.74 / -.74; 10 crops -.91 / -.88 /
+  -1.09. What is left on frames is not the new steps but the small shapes, which gained more there than on tiles.
+- `trial_share` was not refitted. fit_trial_work.py proposes 5 to 10 % more for the base as well, so that is not of this branch.
 
-Counted work, 364 tiles, % (results/tiles364_93945e37_final.txt):
+### Results, 9bdfcf8e against the branch, equal PSNR, %
 
-| | 1 | .8 | .7 | .5 | 0 |
-|---|---|---|---|---|---|
-| maps | .00 | +.02 | +.02 | +.02 | -.03 |
-| Kodak | +.03 | -.01 | +.10 | +.01 | +.02 |
-| Mapterhorn | +.16 | +.05 | +.06 | +.03 | -.02 |
-| worst other layer | +.04 | +.09 | +.06 | +.10 | .00 |
+| | 1 | .8 | .7 | .5 | .25 | 0 |
+|---|---|---|---|---|---|---|
+| 14 grey frames, full size | -5.65 | -2.80 | -3.12 | -2.89 | -2.84 | -2.84 |
+| 10 colour crops of the fit, 1152x704 | -4.52 | -1.88 | -1.73 | -1.42 | -1.38 | -1.17 |
+| 19 colour crops, clips no fit has seen | -.35 | -.69 | -.59 | -.52 | -.33 | -.26 |
+| maps | -.01 | .00 | .00 | -.02 | -.03 | -.03 |
+| Kodak | +.02 | -.04 | -.05 | -.20 | -.10 | -.09 |
+| Mapterhorn | +.12 | .00 | +.02 | +.03 | +.01 | -.02 |
+| worst other layer | +.06 | +.03 | +.03 | +.04 | -.01 | .00 |
 
-Modelled time (`--ir`; results/modelled_time_93945e37_final.txt):
-- Crops of five clips: -3.4 / -2.4 / -3.3 % at 1 / .8 / .5, against -3.4 / -2.3 / -3.2 at equal work. Worst crop +.19 (FourPeople at .8).
-- 15 tiles: time per counted unit changes by +.3 / +.9 / +.9 % at 1 / .8 / .5 (+3.6 % at 0, measured just before the last fix), so the
-  364-tile table stands for modelled time as well. **Per layer modelled time was not measured**: with one or two tiles a layer, single tiles
-  swing by 1 to 2 % either way, at equal work just as at equal time.
-- Highest among four more: one Mapterhorn tile +.29 / +.34 / +.15, three pictures of Kodak +.42 / -.04 / +.10.
+Counted work, 364 tiles; per layer and per clip in results/*_9bdfcf8e.txt. At 0, and at 1 on frames where the residual saves work, the point lies
+beyond the base's curve.
+
+Equal modelled time, a subset (10 of the 19 unseen crops and 13 tiles; settings .25 and 0 were not run; results/modelled_time_9bdfcf8e.txt), with equal work on the same
+pictures behind it:
+
+| | 1 | .8 | .7 | .5 |
+|---|---|---|---|---|
+| 10 colour crops | -.93 (-1.01) | -1.17 (-1.22) | -1.16 (-1.19) | -.98 (-.98) |
+| 13 tiles | -.02 (-.06) | +.04 (.00) | -.03 (-.04) | -.07 (-.06) |
+
+- Time per counted unit on them: crops +.68 / +.33 / +.19 / -.46 %, tiles +.34 / +.48 / +.29 / -.11 %. So the tables at equal work are good to about .1 % in size.
+- Worst single pictures at equal time: crop fr24 +.45 at .8, kodim23 +.43 at .7.
+- Single pictures swing more. Cosmos (colour crop) loses .7 to 1.6 % from .8 to .5 at equal work: its files are 4 to 5 % smaller at the same setting, but the base's
+  curve is steep there, and the halves do not quite earn their price.
 
 ### Checks
 
-- libaom gives exactly the encoder's reconstruction: 15843 encodes, 0 failures. Sizes 1x1 to 1x5000 and 4096x65, all three samplings, alpha,
-  grey, noise, smooth crops, plain and SIMD code, and builds with every 64x64 trial and half forced.
-- Ordinary WASM byte-identical. 42 lossless files (14 tiles, 3 settings) identical. test_speed_curve.mjs passes.
-- WASM memory: 4096x2160 69468160 -> 69664768 bytes, 520x400 6881280 -> 7012352. Deepest stack 180004 -> 108640.
-- Not run: Firefox and Safari, bench/test_correctness.py, memory_check.cpp, sanitizers, test_cfl.sh, the 15 other clips, the size gain in
-  4:2:2 and 4:2:0 (only that they decode).
+- libaom gives exactly the encoder's reconstruction: 18126 encodes, 0 failures. Sizes 1x1 to 1x5000 and 4096x65, all three samplings, alpha,
+  grey, noise, smooth crops, plain and SIMD code, and builds with the halves of every block forced.
+- bench/test_correctness.py on 365 files (the 364 tiles and an empty one) at three settings: passes; its Chromium part on 101 files, 40 of them pieces of colour
+  frames: the same pixels as avifdec.
+- Ordinary WASM byte-identical. 28 lossless files (14 tiles, 2 settings) identical. test_speed_curve.mjs passes.
+- WASM memory at 4096x2160 69533696 -> 69664768 bytes. Deepest stack 184324 -> 183348.
+- Not run: Firefox and Safari, memory_check.cpp, sanitizers, test_cfl.sh, the size gain in 4:2:2 and 4:2:0 (only that they decode).
 
 ### Size, gzip
 
 | | base | with large blocks |
 |---|---|---|
-| single module | 138897 | 145236 |
-| first part | 133244 | 134230 (+986) |
-| later part | 7460 | 13247 (+5787) |
+| single module | 143068 | 149868 (+6800) |
+| first part | 135142 | 136053 (+911) |
+| later part | 9800 | 15547 (+5747) |
 
-Entries for split_wasm.py: decide_rect, open_node, reset_rect_trials, search_whole64, rect_forward64, rect_inverse64. The last two because the
-first part's rectangle coder also serves subsampled chroma and names them. The loader's `shapes_for_sale` test belongs at `divisible` and at the
-call of `search_whole64()`. Of the first part's growth the writer for several chroma transforms (360 bytes raw), and the wider scans and cost
-tables (about 300) are needed to write the blocks at all; the rest is code the compiler moved between functions. Raw it grows by 469 bytes.
-
-Where the bytes go (gzip, by leaving a piece out and building again): halves 1426 in the later part and 531 in the first; the 64-point transforms of
-whole blocks 1573, later part. The other 2788 of the later part are the whole-block search, its price and the coefficient tables (634 bytes raw).
-
-Without the halves the mean of the 14 frames is -6.5 / -1.9 / -2.4 / -2.1 % at 1 / .8 / .5 / 0 instead of -6.5 / -2.7 / -3.2 / -3.3; of the seven smooth
-ones at .5 -4.5 instead of -6.1. At 1 the files are the same size. Cosmos and sintel at .8 are better without them (-5.1, -4.7 against -3.7, -4.1).
+Entries for split_wasm.py: decide_rect, open_node, reset_rect_trials, chroma_modes, cfl_slopes, and for this branch search_whole64, rect_forward64,
+rect_inverse64. The last two because the first part's rectangle coder also serves subsampled chroma and names them. The loader's `shapes_for_sale` test
+belongs at `divisible` and at the call of `search_whole64()`.
 
 ### Two single tiles that looked bad
 
-- nve-steep z15_17140_9210, +2.4 % at .5: scoring. At equal settings the files are no larger and take up to half the work. At q80 the base's PSNR
+- nve-steep z15_17140_9210, +2.4 % at .5 on 93945e37: scoring. At equal settings the files are no larger and take up to half the work. At q80 the base's PSNR
   jumps between 51.4, 54.6 and 53.1 dB at nearly the same bytes, so the curve at equal work compares different steps.
-- ign-slopes z16_34018_23335, +.8 % at 1 (+1.4 in time): a file of 1.1 KB, 99 % transparent. The whole-block residual corrects the fill colour in
+- ign-slopes z16_34018_23335, +.8 % at 1 (+1.4 in time): a file of 1.1 KB, 99 % transparent. The residual corrects the fill colour in
   superblocks without a visible pixel: 8 bytes. Over the 124 tiles with transparency it is +.014 % of the bytes at 1, against +.009 % for the opaque ones.
   Not fixed: it would need to know in the search which superblocks are hidden.
 
@@ -223,6 +236,7 @@ default CDFs), measured on 3ea3f246 where the whole patch cost 4004. So about 3.
 - `log-whole-blocks.patch` (on top of patch 1): tries every 64x64 and 32x32 block whole, searches the split fully too, and prints one line per block to stderr.
   `scripts/fit_yield.py` makes the table of whole64_pays() from it. From the old logs it gives 28 35 35 35 35 38 48 54; the patch has 29 35 35 35 35 39 49 54
   from the same logs with small ranges left out.
+- `scripts/fit_halves64.py`: the forecast of the halves in the final version.
 - `scripts/frames.py`, `scripts/equal_work.py`: clips. `scripts/tiles_equal_work.py`: tiles, on rows of bq.py.
 - `results/`: the tables behind the numbers above.
 
