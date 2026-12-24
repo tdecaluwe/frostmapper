@@ -1,0 +1,35 @@
+Modelled time (bq.py run --ir), size at equal PSNR and time
+
+1024x512 crops of five clips
+clip                      s1                    s0.8                    s0.5
+04_Skater227_1              -14.11 [-14.22 x1.00]   -5.66 [ -7.51 x1.15]   -8.72 [ -8.57 x1.07]
+07_sintel_trai               -1.64*[ -1.64 x0.98]   -4.58 [ -3.83 x1.18]   -4.09 [ -3.63 x1.11]
+12_sunflower_1               +0.05 [ +0.00 x1.00]   -1.75 [ -2.13 x1.12]   -3.20 [ -3.40 x1.05]
+16_Wheat_1920x               +0.07 [ +0.00 x1.01]   +0.01 [ -0.00 x1.02]   -0.46 [ -0.41 x0.99]
+21_FourPeople_               -1.18 [ -1.24 x1.00]   +0.19 [ +0.32 x0.99]   -0.02 [ -0.10 x1.03]
+MEAN                         -3.36 [ -3.42 x1.00]   -2.36 [ -2.63 x1.09]   -3.30 [ -3.22 x1.05]
+
+14 map tiles and one of Kodak, one or two a layer
+ms                         s1              s0.8              s0.5
+maps          10.00   +0.01     25.63   -0.01     64.34   -0.00  
+bas           11.24   +0.01     30.45   -0.01     74.25   -0.12  
+ch-relief      5.24   +0.04     18.17   +0.03     54.54   -0.16  
+ch-winter      8.35   +0.19     18.16   +0.08     59.55   +0.05  
+ign           18.98   +0.06     44.82   +0.07    112.01   +0.41  
+ign-ortho      5.18   -0.27     20.03   -0.17     52.98   -0.71  
+ign-slopes     3.22   +1.36     10.01   -0.06     21.07   -0.17  
+kartverket    11.43   +0.03     27.87   +0.02     67.71   +0.02  
+kodak          6.00   +0.10     17.46   +0.05     67.37   +0.17  
+kv-grey       14.18   +0.00<    29.11   +0.01     66.91   +0.01  
+ngi           10.25   +0.00<    28.31   +0.09     81.79   +0.06  
+nve-steep      5.53   -0.88<     9.02   -2.03     21.65   +2.37  
+otm           13.73   +0.00<    35.00   +0.01     79.98   +0.15  
+swisstopo     10.05   +0.11     29.56   +0.04     66.38   -0.01  
+each cell: ms per tile of the candidate, size against the base curve at that ms (< faster than its fastest, * slower than its slowest)
+
+one Mapterhorn tile, three of Kodak
+ms                         s1              s0.8              s0.5
+maps           6.12   +0.29     28.45   +0.34     84.01   +0.15  
+kodak          5.72   +0.42     17.82   -0.04     54.46   +0.10  
+mapterhorn     6.12   +0.29     28.45   +0.34     84.01   +0.15  
+each cell: ms per tile of the candidate, size against the base curve at that ms (< faster than its fastest, * slower than its slowest)

@@ -1,6 +1,67 @@
 # 64x64 transform and blocks with a side of 64: hand-over
 
-All in `tools/avif-encoder` (below `enc/`), three-price build only. Both patches are against 9f02195e. Nothing is merged.
+All in `tools/avif-encoder` (below `enc/`), three-price build only. The patches are against 9f02195e.
+
+**State: built, on branch claude/avif-large-blocks, base 93945e37.** The section "Final version" is what is in the code. Everything from
+"Goal" on is the older hand-over, against 9f02195e: its patch 1 is replaced by the code, its patch 2 is kept for the 4:1 shapes only.
+
+## Final version
+
+What is in: whole 64x64 blocks with a residual, and halves of them (64x32, 32x64), as priced trials, in 4:4:4, 4:2:2 and 4:2:0.
+Left out: quarters (64x16, 16x64). Forced on, halves brought -1.7 % on smooth frames at .5, quarters nothing more.
+
+- `tiny/src/whole64.inc`: the transforms with a side of 64, the price of the whole-block trial and the search, behind `search_whole64()`.
+  `decide_rect()` handles the halves as a sixth kind of shape. The writer and the contexts stay in the first part.
+- A bought 64x64 block never holds a palette: one large map does not adapt as the small ones of its quarters do, so it won on paper
+  and lost in the file (`residual_wanted`).
+- The plane with the widest range prices the trial. Elevation tiles are flat in luma and hold their bytes in chroma.
+- The quarters of a bought block are searched as without it (`tried64`). The forecast sees only that the whole block is cheap, and used to
+  give them the reduced transform search: +3.7 % on a small smooth crop at .5.
+- Chroma of a block is written as transforms of at most 32x32 (`write_chroma()`); in subsampled files its place is rounded down to 8 luma
+  pixels for blocks smaller than that, or 4:2:0 files do not decode.
+
+### Results, 93945e37 against the branch, equal PSNR
+
+Counted work, 14 film and game frames (the first seven smooth), mean: -6.5 / -2.7 / -3.2 / -3.3 % at 1 / .8 / .5 / 0. Worst frame +.06.
+At 0, and at 1 on frames where the trial saves work, the point lies beyond the base's curve. Per clip: results/frames14_93945e37_final.txt.
+
+Counted work, 364 tiles, % (results/tiles364_93945e37_final.txt):
+
+| | 1 | .8 | .7 | .5 | 0 |
+|---|---|---|---|---|---|
+| maps | .00 | +.02 | +.02 | +.02 | -.03 |
+| Kodak | +.03 | -.01 | +.10 | +.01 | +.02 |
+| Mapterhorn | +.16 | +.05 | +.06 | +.03 | -.02 |
+| worst other layer | +.04 | +.09 | +.06 | +.10 | .00 |
+
+Modelled time (`--ir`; results/modelled_time_93945e37_final.txt):
+- Crops of five clips: -3.4 / -2.4 / -3.3 % at 1 / .8 / .5, against -3.4 / -2.3 / -3.2 at equal work. Worst crop +.19 (FourPeople at .8).
+- 15 tiles: time per counted unit changes by +.3 / +.9 / +.9 % at 1 / .8 / .5 (+3.6 % at 0, measured just before the last fix), so the
+  364-tile table stands for modelled time as well. **Per layer modelled time was not measured**: with one or two tiles a layer, single tiles
+  swing by 1 to 2 % either way, at equal work just as at equal time.
+- Highest among four more: one Mapterhorn tile +.29 / +.34 / +.15, three pictures of Kodak +.42 / -.04 / +.10.
+
+### Checks
+
+- libaom gives exactly the encoder's reconstruction: 15843 encodes, 0 failures. Sizes 1x1 to 1x5000 and 4096x65, all three samplings, alpha,
+  grey, noise, smooth crops, plain and SIMD code, and builds with every 64x64 trial and half forced.
+- Ordinary WASM byte-identical. 42 lossless files (14 tiles, 3 settings) identical. test_speed_curve.mjs passes.
+- WASM memory: 4096x2160 69468160 -> 69664768 bytes, 520x400 6881280 -> 7012352. Deepest stack 180004 -> 108640.
+- Not run: Firefox and Safari, bench/test_correctness.py, memory_check.cpp, sanitizers, test_cfl.sh, the 15 other clips, the size gain in
+  4:2:2 and 4:2:0 (only that they decode).
+
+### Size, gzip
+
+| | base | with large blocks |
+|---|---|---|
+| single module | 138897 | 145236 |
+| first part | 133244 | 134230 (+986) |
+| later part | 7460 | 13247 (+5787) |
+
+Entries for split_wasm.py: decide_rect, open_node, reset_rect_trials, search_whole64, rect_forward64, rect_inverse64. The last two because the
+first part's rectangle coder also serves subsampled chroma and names them. The loader's `shapes_for_sale` test belongs at `divisible` and at the
+call of `search_whole64()`. Of the first part's growth the writer for several chroma transforms (360 bytes raw), and the wider scans and cost
+tables (about 300) are needed to write the blocks at all; the rest is code the compiler moved between functions. Raw it grows by 469 bytes.
 
 ## Goal
 
