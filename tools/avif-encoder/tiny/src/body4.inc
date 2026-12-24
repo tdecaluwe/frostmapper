@@ -2554,8 +2554,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       !split_probe && E.child_transform_search == ChildTransformSearch::Normal && !transform_split_enabled(E.settings->txs, g_photo);
   LeafOffer small_offer(small_split_trial, offered_split ? small_split_class(x, y, bpred) : 0, bestY, x, y, n);
   const bool split8 = offered_split && small_offer.pays(x, y, n), split_same_mode = split16 || split8;
+  const bool more_split_modes = split8 && E.settings->txs && small_offer.extends(TP_MORE_MODES, x, y, n);
 #else
-  constexpr bool split16 = false, split_same_mode = false;
+  constexpr bool split16 = false, split_same_mode = false, more_split_modes = false;
 #endif
   if (g_txsel && (n == 8 || split16) && bestY < 1e29f
 #ifdef TINY_CPP_FEEDBACK
@@ -2575,7 +2576,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     sm[0] = bestb.ymode; sa[0] = bestb.ad;
     const int txk =
 #ifdef TINY_CPP_FEEDBACK
-        (split_same_mode || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
+        ((split_same_mode && !more_split_modes) || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
 #endif
         BLOCK_COUNT(txk, x, y, lvl);
     if (txk > 1
@@ -2598,7 +2599,13 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         sm[ns] = m; sa[ns++] = ad;
       }
     }
+#ifdef TINY_THREE_PRICE
+    small_offer.start += tp_work - split_start;   // it learns from its first mode alone
+#endif
     for (int ci = 0; ci < ns; ci++) {
+#ifdef TINY_THREE_PRICE
+      if (ci == 1 && split8) small_offer.learn(unsplit - bestY);
+#endif
 #ifdef TINY_CPP_FEEDBACK
       if (ci && reserves_candidates() && !candidate_affordable(2200)) break;
 #endif
@@ -2634,7 +2641,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     g_eox = -1;
 #ifdef TINY_THREE_PRICE
-    if (split8) small_offer.learn(unsplit - bestY);
+    if (split8 && ns == 1) small_offer.learn(unsplit - bestY);
     if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
 #endif
   }

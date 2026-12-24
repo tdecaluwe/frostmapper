@@ -224,7 +224,12 @@ void tiny_reset_search(void) {
 }
 
 static int transform_split_enabled(int txs, int photo) {
+#ifdef TINY_THREE_PRICE
+  (void)photo;
+  return txs == 2;   // else the block is offered the split
+#else
   return txs == 2 || (txs == 1 && photo) || (txs == 3 && !photo);
+#endif
 }
 
 #if defined(TINY_STATS)
@@ -355,6 +360,9 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
 static uint64_t tp_palette_work;   // spent on lossy palette trials
+#ifndef TP_MORE_MODES
+#define TP_MORE_MODES 0.25f
+#endif
 struct LeafOffer {
   PricedTrial *trial;
   PaletteReturns *returns = nullptr;
@@ -378,6 +386,8 @@ struct LeafOffer {
 #endif
     return !trial || trial->pays(bytes * (returns ? weight * returns->factor() : weight), x, y, 31 - __builtin_clz(n) - 2);
   }
+  // Whether more of the same trial would pay at this share of its saving.
+  bool extends(float share, int x, int y, int n) const { return trial && trial->pays(bytes * weight * share, x, y, 31 - __builtin_clz(n) - 2); }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
     const float gain = saved / (8 * E.lambda);

@@ -551,7 +551,12 @@ void tiny_reset_search(void) {
 }
 
 static int transform_split_enabled(int txs, int photo) {
+#ifdef TINY_THREE_PRICE
+  (void)photo;
+  return txs == 2;   // else the block is offered the split
+#else
   return txs == 2 || (txs == 1 && photo) || (txs == 3 && !photo);
+#endif
 }
 
 #if defined(TINY_STATS)
@@ -682,6 +687,9 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
 static uint64_t tp_palette_work;   // spent on lossy palette trials
+#ifndef TP_MORE_MODES
+#define TP_MORE_MODES 0.25f
+#endif
 struct LeafOffer {
   PricedTrial *trial;
   PaletteReturns *returns = nullptr;
@@ -705,6 +713,8 @@ struct LeafOffer {
 #endif
     return !trial || trial->pays(bytes * (returns ? weight * returns->factor() : weight), x, y, 31 - __builtin_clz(n) - 2);
   }
+  // Whether more of the same trial would pay at this share of its saving.
+  bool extends(float share, int x, int y, int n) const { return trial && trial->pays(bytes * weight * share, x, y, 31 - __builtin_clz(n) - 2); }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
     const float gain = saved / (8 * E.lambda);
@@ -5980,8 +5990,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       !split_probe && E.child_transform_search == ChildTransformSearch::Normal && !transform_split_enabled(E.settings->txs, g_photo);
   LeafOffer small_offer(small_split_trial, offered_split ? small_split_class(x, y, bpred) : 0, bestY, x, y, n);
   const bool split8 = offered_split && small_offer.pays(x, y, n), split_same_mode = split16 || split8;
+  const bool more_split_modes = split8 && E.settings->txs && small_offer.extends(TP_MORE_MODES, x, y, n);
 #else
-  constexpr bool split16 = false, split_same_mode = false;
+  constexpr bool split16 = false, split_same_mode = false, more_split_modes = false;
 #endif
   if (g_txsel && (n == 8 || split16) && bestY < 1e29f
 #ifdef TINY_CPP_FEEDBACK
@@ -6001,7 +6012,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     sm[0] = bestb.ymode; sa[0] = bestb.ad;
     const int txk =
 #ifdef TINY_CPP_FEEDBACK
-        (split_same_mode || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
+        ((split_same_mode && !more_split_modes) || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
 #endif
         BLOCK_COUNT(txk, x, y, lvl);
     if (txk > 1
@@ -6024,7 +6035,13 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         sm[ns] = m; sa[ns++] = ad;
       }
     }
+#ifdef TINY_THREE_PRICE
+    small_offer.start += tp_work - split_start;   // it learns from its first mode alone
+#endif
     for (int ci = 0; ci < ns; ci++) {
+#ifdef TINY_THREE_PRICE
+      if (ci == 1 && split8) small_offer.learn(unsplit - bestY);
+#endif
 #ifdef TINY_CPP_FEEDBACK
       if (ci && reserves_candidates() && !candidate_affordable(2200)) break;
 #endif
@@ -6060,7 +6077,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     g_eox = -1;
 #ifdef TINY_THREE_PRICE
-    if (split8) small_offer.learn(unsplit - bestY);
+    if (split8 && ns == 1) small_offer.learn(unsplit - bestY);
     if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
 #endif
   }
