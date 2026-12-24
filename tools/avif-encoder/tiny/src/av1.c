@@ -762,6 +762,7 @@ struct LeafOffer {
   bool extends(float share, int x, int y, int n) const { return trial && trial->pays(bytes * weight * share, x, y, 31 - __builtin_clz(n) - 2); }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
+    if (bytes > 1e6f) return;   // offered against nothing: no measure of a saving
     const float gain = saved / (8 * E.lambda);
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;
@@ -4356,8 +4357,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     int type = types[ti];
 #ifdef TINY_THREE_PRICE
     const bool offered = ti && type == TX_IDTX;
-    const float before = bestJ;
-    LeafOffer offer(identity_trial, spikes, offered ? bestJ : 0, x, y, n);
+    const float before = bestJ < 1e29f ? bestJ : rival;   // no type may have been finished yet: see FinishOffer
+    LeafOffer offer(identity_trial, spikes, offered ? before : 0, x, y, n);
     if (offered && !offer.pays(x, y, n)) continue;
 #endif
     int eob = quantise(res, lg, type, tmp, E.dcq, plane_acq);
@@ -6224,7 +6225,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       }
     }
 #ifdef TINY_THREE_PRICE
-    small_offer.start += tp_work - split_start;   // it learns from its first mode alone
+    small_offer.start = tp_work;   // it learns from its first mode alone
     float split_cost = 1e30f, before_types = 0; int split_pick = 0;
     ChildOffer child_offer;
     for (int ci = 0; ci <= ns; ci++) {   // the last round: every type, for the split that came closest

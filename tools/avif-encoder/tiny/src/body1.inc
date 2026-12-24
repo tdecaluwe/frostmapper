@@ -405,6 +405,7 @@ struct LeafOffer {
   bool extends(float share, int x, int y, int n) const { return trial && trial->pays(bytes * weight * share, x, y, 31 - __builtin_clz(n) - 2); }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
+    if (bytes > 1e6f) return;   // offered against nothing: no measure of a saving
     const float gain = saved / (8 * E.lambda);
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;

@@ -194,3 +194,20 @@ WebAssembly, 122 tiles, interleaved in one process, best of 12 rounds (setting 1
 | .8 | -.3 | -1.0 | +.2 | +1.6 | -.2 to +.3 |
 
 So the time is unchanged, except perhaps at .8, q80. Sixteen tiles are too few for this: two of them, at +23 and +26 %, made it look 2 % slower.
+
+## What the bought trials forecast and bring
+
+Gain over forecast of the trials bought, from the tables alone, before and after the new ranking (91 tiles, 6 film frames):
+
+| trial | tiles, 1 | tiles, .8 | film, 1 | film, .8 |
+|---|---|---|---|---|
+| mode | .51, .48 | .62, .55 | .48, .32 | 1.04, .64 |
+| further mode | 1.54, 1.53 | 1.85, 2.48 | .72, .55 | 1.19, .84 |
+| small split | 1.49, 1.74 | 1.31, 1.43 | .49, .48 | not usable, see below |
+| directions, CfL, palettes | unchanged | unchanged | unchanged | unchanged |
+
+So the mode trials do promise too much after the ranking, as their first pick is better.
+Refitting both mode tables on all offers at 1, .8 and .5, tiles and film together, moved them by one to four quarter octaves and brought nothing (tiles +.05/+.02/-.02 %, film +.02/-.06/-.03 % at 1/.8/.5): not taken. What an image's own trials teach corrects them already.
+
+The log showed two faults in that learning, both fixed, neither visible in size (364 tiles +.01/.00/.00/.00 %):
+an identity transform offered before any other type was finished counted as a saving of 1e28 bytes and taught a yield of 100 % (28000 times on the six frames at .8), and the first mode of a small split could learn a negative amount of work, wrapped to 2^52 units.
