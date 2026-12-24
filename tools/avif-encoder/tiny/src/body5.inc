@@ -844,7 +844,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // its allowance is spent; mu decides which blocks buy them.
     const bool previous_limited = E.block_work_limited;
     E.block_work_limited = tp::limited(chosen);
-    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
+    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux && shapes_for_sale;
     if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
     if (divisible) cost = decide_rect(x, y, lvl, cost);
@@ -2029,7 +2029,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
-  reset_leaf_trials(); reset_rect_trials();
+  reset_leaf_trials(); if (shapes_for_sale) reset_rect_trials();
   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
   if (E.lossless) {

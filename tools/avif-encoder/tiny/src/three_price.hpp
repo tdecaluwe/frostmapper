@@ -19,6 +19,14 @@
 #include "speed_policy.hpp"
 #include "wasm_codegen.h"
 
+// Flags of the later part of a WASM build in two parts (../PARTS.md). split_wasm.py takes the ones out of the first part, so
+// it reads 0 until the later part is attached. volatile: the compiler must not see that nothing else writes them.
+#ifdef TINY_PARTS   // 1: the WASM build; 0: a native build that searches like the first part alone
+static volatile bool shapes_for_sale = TINY_PARTS;
+#else
+static constexpr bool shapes_for_sale = true;
+#endif
+
 namespace tuning::three_price {
 
 // One joint search configuration. Coupled groups are enumerated jointly, so the fit sees every
@@ -681,7 +689,7 @@ public:
     const int64_t w = work >> 32, r = rate >> 32;
     int x = log2_16(uint64_t(at) + 1) - 512 + log2_16(uint64_t(w > 0 ? w : 0) + 1) - log2_16(uint64_t(r > 0 ? r : 0) + 1) + 192;
     x = x < 0 ? 0 : x > 207 ? 207 : x;
-    const auto &t = trial_share[alpha];
+    const auto &t = trial_share[alpha || !shapes_for_sale];
     return w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
   }
 

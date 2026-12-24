@@ -21,6 +21,13 @@
 // is better. It is what a hard tile gets; easy ones come out higher. lossless: true keeps every RGBA value. A slider of 0 to
 // 100 belongs to the caller: 20 + slider * 0.28 covers what is useful.
 // Returns Uint8Array | null.
+//
+// A three-price build in two parts (../tiny/PARTS.md): the first encodes everything, the later one adds slow searches.
+//   const enc = await createEncoder(first, {variant: 'tiny', later})   // nothing is fetched for `later` yet
+//   enc.loadLater()                                                    // on demand; resolves once the encoder is complete
+//   await enc.encodeTile(pixels, {speedTune: 0, complete: true})       // waits for the later part, rejects if it cannot load
+// `later`: a URL, a Response, bytes or a WebAssembly.Module; a page can compile it once and give it to every worker, also as
+// loadLater(module). Until it is there, and if it fails, encodes go on with the first part. A failed load can be repeated.
 
 const BUILDS = new Map([
   ['libaom', new URL('../dist/fmavif.wasm', import.meta.url)],
@@ -74,18 +81,38 @@ function instantiate(module) {
   return instance.exports
 }
 
-export async function createEncoder(source, {variant = 'libaom'} = {}) {
+export async function createEncoder(source, {variant = 'libaom', later} = {}) {
   const url = BUILDS.get(variant)
   if (!url) throw new Error(`fmavif: unknown encoder variant "${variant}"`)
   const module = await compile(source ?? url)
-  let x = instantiate(module)
+  let x, laterPart, loading
+  // The later part fills the function table of the instance it is given and offers its searches: parts of other builds do not link.
+  const attach = part => new WebAssembly.Instance(part, {e: x})
+  const fresh = () => {
+    x = instantiate(module)
+    if (laterPart) attach(laterPart)
+  }
+  fresh()
   const priced = typeof x.fm_encode_db === 'function', tuned = priced || typeof x.fm_encode_tuned === 'function'
   if (variant !== 'libaom' && !tuned) throw new Error('fmavif: Tiny requires the speedTune WASM ABI')
   const uniform = new Map() // RGBA colour of a uniform tile -> encoded bytes (deterministic)
   return {
     get exports() { return x }, // for tooling (profiling)
+    loadLater(source = later) {
+      return loading ??= (async () => {
+        if (!source) throw new Error('fmavif: no later part was given')
+        const part = await compile(source)
+        attach(part) // encodes are synchronous, so this falls between two of them
+        laterPart = part
+        uniform.clear()
+      })().catch(e => {
+        loading = undefined
+        throw e instanceof WebAssembly.LinkError ? new Error('fmavif: the later part belongs to another build', {cause: e}) : e
+      })
+    },
     async encodeTile(rgba, options = {}) {
-      const {quality = 75, alphaQuality = 100, db = 38.5, alphaDb, lossless = false, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune, effort, losslessColor} = options
+      const {quality = 75, alphaQuality = 100, db = 38.5, alphaDb, lossless = false, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune, effort, losslessColor, complete = false} = options
+      if (complete) await this.loadLater()
       if (priced && (!Number.isFinite(db) || (alphaDb !== undefined && !Number.isFinite(alphaDb)) || (options.quality !== undefined && options.db === undefined && !lossless)))
         throw new Error('fmavif: this build takes its quality in dB (db, alphaDb) or lossless: true')
       if (!priced && (options.db !== undefined || alphaDb !== undefined || lossless) && options.quality === undefined)
@@ -146,9 +173,9 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         out = new Uint8Array(x.memory.buffer, result, n).slice()
         x.fm_release()
         // WASM memory never shrinks: after a large image go on with a fresh instance instead of holding its memory.
-        if (tuned && x.memory.buffer.byteLength > KEPT_MEMORY) x = instantiate(module)
+        if (tuned && x.memory.buffer.byteLength > KEPT_MEMORY) fresh()
       } catch (e) {
-        x = instantiate(module) // a trap leaves the instance unusable
+        fresh() // a trap leaves the instance unusable
         throw e
       }
       if (cacheKey !== undefined) {
