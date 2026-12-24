@@ -16,6 +16,19 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
   for (int p = 0; p < 3; ++p) {
     if (t.skip) { memset(&w_aec[p][x4], 0, b.w >> 2); memset(&w_lec[p][y4], 0, b.h >> 2); continue; }
     if (p && E.mono) break;
+    if (p && b.longest() > 5) {   // chroma transforms end at 32
+      for (int i = 0; i < 2; ++i) {
+        uint8_t *a = &w_aec[p][x4 + (b.w > 32 ? 8 * i : 0)], *l = &w_lec[p][y4 + (b.w > 32 ? 0 : 8 * i)];
+        int sign = 0, top = 0, left = 0;
+        for (int j = 0; j < 8; ++j) { sign += (a[j] >> 3 == 2) - (a[j] >> 3 == 1) + (l[j] >> 3 == 2) - (l[j] >> 3 == 1); top |= a[j] != 0; left |= l[j] != 0; }
+        const int16_t *lev = b.levels(p) + i * 1024;
+        int eob = 1024;
+        while (eob && !lev[scan_tab[3][eob - 1]]) --eob;
+        const int state = code_coefficients(&k, p, 5, 5, lev, eob, TX_DCT, t.ymode, 10 + top + left, sign < 0 ? 1 : sign ? 2 : 0);
+        memset(a, state, 8); memset(l, state, 8);
+      }
+      continue;
+    }
     const int n = p ? 0 : b.cut(t.txsp), cuts = n ? b.w * b.h / (n * n) : 1, w = (n ? n : b.w) >> 2, h = (n ? n : b.h) >> 2, across = (b.w >> 2) / w;
     for (int i = 0; i < cuts; ++i) {
       uint8_t *a = &w_aec[p][x4 + i % across * w], *l = &w_lec[p][y4 + i / across * h];

@@ -72,7 +72,7 @@ struct FurtherOffer {
   // `cost`: of what the trial would improve; `spent`: of the whole block so far; `limit`: where the block has lost.
   TINY_WASM_SIZE TINY_WASM_NOINLINE bool pays(RectFurther k, const RectBlock &b, float cost, float spent, float limit) {
     if (!(cost > 0)) return false;
-    const int shape = b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
+    const int shape = b.lvl == 4 ? 2 : b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
     const float bytes = cost / (8 * E.lambda);
     const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + 5 - area);
     kind = k; before = cost;

@@ -7,10 +7,14 @@ struct TxScan {
   bool line;            // transformed along one axis: runs across the lines of equal frequency
 };
 static TINY_WASM_SIZE TINY_WASM_NOINLINE const TxScan &tx_scan(int lw, int lh, int type) {
-  static TxScan scans[4][4][3];
-  static uint8_t store[4 * (16 + 64 + 256 + 1024 + 2 * (32 + 64 + 128 + 256 + 512) + 2 * (16 + 64 + 2 * (32 + 64 + 128)))], *next_free = store;
+  if (lw + lh == 12) lw = lh = 5;   // 64x64 is coded as 32x32
+  static TxScan scans[5][5][3];
+  static uint8_t store[4 * (2 * 1024 + 16 + 64 + 256 + 1024 + 2 * (32 + 64 + 128 + 256 + 512) + 2 * (16 + 64 + 2 * (32 + 64 + 128)))], *next_free = store;
   TxScan &s = scans[lw - 2][lh - 2][type == TX_V_DCT ? 1 : type == TX_H_DCT ? 2 : 0];
   if (s.pos) return s;
+  const bool square = lw == lh, upright = lh > lw;   // offsets follow the real shape, everything else the corner coded
+  if (lw > 5) lw = 5;
+  if (lh > 5) lh = 5;
   const int w = 1 << lw, h = 1 << lh, size = w * h;
   s.pos = (uint16_t *)next_free; s.base = next_free + 2 * size; s.br = s.base + size; next_free += 4 * size;
   s.line = line_type(type);
@@ -23,8 +27,8 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE const TxScan &tx_scan(int lw, int lh, i
   for (int c = 0; c < size; ++c) {
     if (s.line) s.pos[c] = uint16_t(across ? c : c % line * h + c / line);
     else if (w == h) s.pos[c] = scan_tab[lw - 2][c];
-    const int col = s.pos[c] >> lh, row = s.pos[c] & (h - 1), f = c / line, along = h > w ? row : col, other = h > w ? col : row;
-    s.base[c] = uint8_t(s.line ? f > 1 ? 36 : 26 + 5 * f : !c ? 0 : w != h && along < 2 ? (h > w ? 11 : 16) : w == h && along + other < 2 ? 1 : along + other < 4 && (w == h || other < 2) ? 6 : 21);
+    const int col = s.pos[c] >> lh, row = s.pos[c] & (h - 1), f = c / line, along = upright ? row : col, other = upright ? col : row;
+    s.base[c] = uint8_t(s.line ? f > 1 ? 36 : 26 + 5 * f : !c ? 0 : !square && along < 2 ? (upright ? 11 : 16) : square && along + other < 2 ? 1 : along + other < 4 && (square || other < 2) ? 6 : 21);
     s.br[c] = uint8_t(!c ? 0 : (s.line ? !f : row < 2 && col < 2) ? 7 : 14);
   }
   const uint8_t near[5] = {1, uint8_t(column), uint8_t(s.line ? 2 * step : column + 1), uint8_t(s.line ? 3 * step : 2), uint8_t(s.line ? 4 * step : 2 * column)};
@@ -64,8 +68,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void code_end(sink_t *k, int pt, int t,
 // for the neighbours.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int plane, int lw, int lh, const int16_t *lev, int eob, int type, int ymode, int skip_ctx, int dcs_ctx) {
   CoefCtx &cc = E.cc;
-  const int pt = plane > 0, t = tx_context(lw, lh);
-  if (lw > 5) lw = lh = 5;
+  const int pt = plane > 0, t = tx_context(lw, lh), rw = lw, rh = lh;
+  if (lw > 5) lw = 5;
+  if (lh > 5) lh = 5;
   const int least = lw < lh ? lw : lh;
   S(k, cc.txb_skip[t][skip_ctx], eob == 0, 2);
   if (!eob) return 0;
@@ -75,7 +80,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
     const int symbol = line_type(type) ? type - 8 : type == TX_IDTX ? 0 : type == TX_DCT ? 1 : lines + (type == TX_ADST_ADST ? 2 : type == TX_ADST_DCT ? 3 : 4);
     S(k, E.mc.intra_ext_tx[lines ? 1 : 2][least - 2][ymode], symbol, 5 + lines);
   }
-  const TxScan &s = tx_scan(lw, lh, type);
+  const TxScan &s = tx_scan(rw, rh, type);
   code_end(k, pt, t, lw, lh, s.line, eob);
   TxLevels levels(s, lw, lh);
   for (int c = eob - 1; c >= 0; --c) {
@@ -104,7 +109,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int coefficient_rate(int16_t *lev, int lw, int lh, int pt, int type, int &eob, float lam, int tail_limit,
                                                               const float *coef, const float *steps, float &error) {
   const int t = tx_context(lw, lh);
-  if (lw > 5) lw = lh = 5;
+  const TxScan &s = tx_scan(lw, lh, type);
+  if (lw > 5) lw = 5;
+  if (lh > 5) lh = 5;
   rdoq_costs *costs = rdoq_cost_table(t, pt);
   if (!(costs->br_ready >> 31)) {   // the contexts rdoq() has no use for, filled on first use
     for (int ctx = 11; ctx < 41; ctx = ctx == 20 ? 26 : ctx + 1)
@@ -112,7 +119,6 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int coefficient_rate(int16_t *lev, int 
     costs->br_ready |= 1u << 31;
   }
   cdf_t (*br)[5] = E.cc.br[t > 3 ? 3 : t][pt];
-  const TxScan &s = tx_scan(lw, lh, type);
   const auto end_cost = [&](int end) { sink_t k = {0, 0}; code_end(&k, pt, t, lw, lh, s.line, end); return k.cost; };
   if (lam > 0) WK(rdoq_coef, eob);
   TxLevels levels(s, lw, lh);
