@@ -1,0 +1,68 @@
+diff --git a/tools/avif-encoder/tiny/src/body1.inc b/tools/avif-encoder/tiny/src/body1.inc
+index e33bea4..84cc00d 100644
+--- a/tools/avif-encoder/tiny/src/body1.inc
++++ b/tools/avif-encoder/tiny/src/body1.inc
+@@ -475,6 +475,7 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
+ #endif
+ 
+ static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
++#include <stdio.h>
+ static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
+ static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
+ 
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index 5d4fad5..d67f619 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -339,7 +339,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
+ #endif
+ #ifdef TINY_THREE_PRICE
+   const bool tried64 = lvl == 4 && !try_none && tp_blocks.active && !E.lossless && !E.aux && whole64_pays(x, y);
+-  if (tried64) try_none = 1;
++  if (tried64 || (lvl >= 3 && tp_blocks.active && !E.lossless && !E.aux)) try_none = 1;
+   const uint64_t tp_eval_start = tp_work;
+ #endif
+   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+@@ -530,6 +530,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
+   S(&k, E.mc.partition[pc], 0, nsym);
+   jn += E.lambda * k.cost / 256.0f;
+ #ifdef TINY_THREE_PRICE
++  int lw_stops = 0;
+   int64_t tp_split_model_saving = 0, tp_split_model_work = 0;
+   bool tp_split_tally = false;
+   int16_t tp_kind[tuning::three_price::feature_count] = {};
+@@ -558,7 +559,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
+     // dither) so the expected work stays continuous in the saving.
+     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
+                                                                 tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
+-    if (!tried64 && (priced_saving < priced_work || share < int64_t(floor_draw))) {
++    const bool stops = priced_saving < priced_work || share < int64_t(floor_draw);
++    if (lvl >= 3) lw_stops = stops;
++    if (lvl < 3 && stops) {
+       E.split[idx] = 0;
+       set_lvl(x, y, n, lvl);
+       return jn;
+@@ -645,14 +648,21 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
+ #endif
+     // The undecided children can only add rate and distortion. The existing
+     // rollback below restores the parent if the split has already lost.
+-    if (try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
++    if (lvl < 3 && try_none && !bad_alpha_parent && E.lambda >= 0 && js >= jn) break;
+ #ifdef TINY_THREE_PRICE
+-    if (tp_blocks.active || E.lossless) tp_race[lvl] = {try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
++    if (tp_blocks.active || E.lossless) tp_race[lvl] = {lvl < 3 && try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
+ #endif
+     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+     children = i + 1;
+   }
+ #ifdef TINY_THREE_PRICE
++  if (tp_blocks.active && lvl >= 3 && jn < 1e29f && !E.lossless && !E.aux) {
++    int mn = 255, mx = 0, whole = 0; for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
++    for (int i = 0; i < 4; ++i) whole += E.split[bl_index(lvl - 1, x + (i & 1) * h, y + (i >> 1) * h)] == 0;
++    int32_t f[tuning::three_price::feature_count]; tp_features->block(sb_x(x), sb_y(y), n, f);
++    fprintf(stderr, "LW %d %d %d %d %d %.2f %d %.1f %.2f %.2f %d %d %d %d %d", E.qidx, lvl, coarse_ok(x, y, n), (mx - mn) * 16, E.acq, activity(x, y, n), whole, tp_blocks.r_model[lvl] / 65536., jn / (8 * E.lambda), js / (8 * E.lambda), int(tp_own_work), int((tp_work - tp_split_start) >> 12), lw_stops, parent->eob[0], parent->txsp);
++    for (int i : f) fprintf(stderr, " %d", i); fprintf(stderr, "\n");
++  }
+   if (exact_split) split_trial.learn(jn / (8 * E.lambda), (jn - js) / (8 * E.lambda), tp_split_start);
+   // The children stop where they have lost: the rest is taken to cost as much.
+   // Half of it lasts. Sixteen times both: the prior weighs two trials, for tiles differ so much.
