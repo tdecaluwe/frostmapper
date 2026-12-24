@@ -60,6 +60,13 @@ void tiny_grey_mono(int on);
 // bought when either would buy it, or `alone`, in place of it. Below 0: speed alone.
 void tiny_effort(double effort, int alone);
 
+// Three-price build, for the next encodes: chroma samples per 4x2 pixels, as the caller chooses; nothing is decided from the
+// image. TINY_420 is the only one every AVIF decoder must read (AV1 profile 0). Applies to lossy colour: lossless colour (and
+// translucent images of at most five colours from quality 65, which are coded without loss) stays 4:4:4, grey images code no chroma.
+enum tiny_subsampling { TINY_444, TINY_422, TINY_420 };
+void tiny_subsample(int mode);
+int tiny_subsampled(void);                 // the last colour encode's mode
+
 int *tiny_stats(void);
 int tiny_stats_count(void);
 const char *tiny_stats_names(void);

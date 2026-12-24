@@ -48,6 +48,9 @@ static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample
   const pal_sample_t *lc = left ? left->pc + plane * 8 : NULL;
   return merge_palette_cache(ac, above ? above->pn[pl] : 0, lc, left ? left->pn[pl] : 0, cache);
 }
+static int plane_cache(int plane, int x, int y, pal_sample_t *cache) {   // (x, y) in the plane
+  return pal_cache(mi_lvl, plane ? SBX + (x - SBX) * (1 << ss_x) : x, plane ? SBY + (y - SBY) * (1 << ss_y) : y, plane, cache);
+}
 static void delta_colors(sink_t *k, const int *col, int num, int min_val, int depth) {
   if (num <= 0) return;
   lit(k, col[0], depth);
@@ -364,7 +367,7 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
       pal_colors(k, cache, nc, b->pc, b->pn[0], 1, g_sample_depth);
     }
   }
-  if (!E.mono && b->uvmode == DC_PRED) {
+  if (!E.mono && has_chroma(x, y, n, PALETTE_ROWS(n)) && b->uvmode == DC_PRED) {
     S(k, E.mc.pal_uv_mode[b->pn[0] > 0], b->pn[1] > 0, 2);
     if (b->pn[1]) {
       pal_sample_t cache[16];
@@ -422,9 +425,32 @@ static TINY_WASM_NOINLINE void copy_palette_map(uint8_t *dst, int dst_stride, co
     memcpy(dst + row * dst_stride, src + row * src_stride, n);
 }
 
+// The chroma map of the block at luma position (x, y).
+static void chroma_pal_map(sink_t *k, int x, int y, int n, int m) {
+#ifdef TINY_THREE_PRICE
+  const int kept = palette_height;
+  palette_height = PALETTE_ROWS(n) >> ss_y;
+#endif
+  pal_map(k, 1, plane_x(1, x), plane_y(1, y), n >> ss_x, m);
+#ifdef TINY_THREE_PRICE
+  palette_height = kept;
+#endif
+}
 static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
   pal_map(k, 0, x, y, n, b->pn[0]);
-  pal_map(k, 1, x, y, n, b->pn[1]);
+  chroma_pal_map(k, x, y, n, b->pn[1]);
+}
+// The map of a square block: kept beside the window and put back.
+static void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
+  uint8_t *const live = &E.pm[q][plane_y(q, y)][plane_x(q, x)];
+  const int w = q ? n >> ss_x : n;
+#ifdef TINY_THREE_PRICE
+  palette_height = q ? n >> ss_y : 0;
+#endif
+  if (restore) copy_palette_map(live, FW, map, w, w); else copy_palette_map(map, w, live, FW, w);
+#ifdef TINY_THREE_PRICE
+  palette_height = 0;
+#endif
 }
 
 // ---------------------------------------------------------------- encoder side
@@ -597,7 +623,7 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
 static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int cnt[8],
                                   int m, int plane, float saved_bits) {
   pal_sample_t cache[16];
-  const int cached = pal_cache(mi_lvl, ptag_x, ptag_y, plane, cache);
+  const int cached = plane_cache(plane, ptag_x, ptag_y, cache);
   WK(pal_build_ops, cached * m);
   for (int q = 0; q < m && cached; ++q) {
     if (!cnt[q]) continue;
@@ -1219,7 +1245,7 @@ static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pa
 static TINY_WASM_SIZE int palette_search_class(int n) {
   if (pnu <= 8) return 7;
   WK(pal_build_ops, 4 * pnu);
-  return top_palette_count<8>(pcnt, pnu) * 8 / (n * n);
+  return top_palette_count<8>(pcnt, pnu) * 8 / (n * PALETTE_ROWS(n));
 }
 // The best palette of a prepared block, 0 when the map of none costs less than the limit. Palettes are ranked by squared
 // error and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
@@ -1231,7 +1257,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
   static uint8_t best_map[64 * 64];
   static PaletteSizes sizes;
   pal_sample_t cache[16], cols[16] = {};
-  const int cached = pal_cache(mi_lvl, x, y, uv, cache);
+  const int cached = plane_cache(uv, x, y, cache);
   int best_m = 0, seen = 1, size = 0;
   float best = 1e30f;
   bool exact = false;
@@ -1302,14 +1328,14 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void finish_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m) {
   if (!smooth_palette_map(uv, x, y, n, cols, m, best_palette_exact) && best_palette_exact) return;
   pal_sample_t cache[16];
-  const int cached = pal_cache(mi_lvl, x, y, uv, cache);
+  const int cached = plane_cache(uv, x, y, cache);
   recentre_palette(uv, x, y, n, cols, m, cache, cached);
 }
-// What a byte saved in the block by a palette is worth in the file. Of an 8x8 block's saving a third is left, because the
-// partition search often had another shape as good. A larger block that takes one stays whole and spares its blocks the
-// question. And where the blocks above and to the left use palettes, those to come reuse the colours.
+// What a byte saved in the block by a palette is worth in the file. A block above 8x8 that takes one stays whole and spares
+// its parts the question, and where the blocks above and to the left use palettes, those to come reuse the colours.
+// Measured at equal work on 104 tiles that no table was fitted to: 0.8 to 1.1, 1.5 to 2 and 1 to 2.5 do about as well.
 static TINY_WASM_SIZE float palette_weight(int x, int y, int n) {
-  return tp_blocks.active ? (n > 8 ? 2.0f : 0.35f) + 1.5f * palette_context(mi_lvl, x, y) : 1;
+  return tp_blocks.active ? (n > 8 ? 2.0f : 1.0f) + 1.5f * palette_context(mi_lvl, x, y) : 1;
 }
 // The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
 // five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
@@ -1319,6 +1345,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial ki
   dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
   offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
   offer.weight = palette_weight(x, y, n);
+  offer.returns = &tp_palette_returns[(kind == palette_trial ? 0 : 2) + uv][n > 8];
   return offer;
 }
 // Whether to smooth and code the ranked palette. The class: its cost over the block's, in quarter octaves from a half.
@@ -1326,6 +1353,7 @@ static TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, float ranked, float l
   const int64_t a = int64_t(ranked) + 1, b = int64_t(limit) + 1;
   LeafOffer offer(LeafTrial(palette_code_trial + uv), (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
   offer.weight = palette_weight(x, y, n);
+  offer.returns = &tp_palette_returns[4 + uv][n > 8];
   return offer;
 }
 #endif

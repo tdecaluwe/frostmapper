@@ -45,9 +45,9 @@ for (const rgba of fixtures) {
     }
   }
 }
-// These values are inside the active part of the fixed scale. Closer ones can give this small flat picture the same file.
-const slightlySlower = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.88})
-const slightlyFaster = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.912})
+// These values are inside the active part of the fixed scale. Nearer ones can give this small flat picture the same file.
+const slightlySlower = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.892})
+const slightlyFaster = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.904})
 assert(!Buffer.from(slightlySlower).equals(slightlyFaster), 'Fractional speed must reach the block selector')
 const after = await encoder.encodeTile(fixtures[0], lossless)
 assert(Buffer.from(before).equals(after), 'Lossless output must be independent of prior frames')

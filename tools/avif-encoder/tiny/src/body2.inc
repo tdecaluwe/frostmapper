@@ -41,7 +41,7 @@ static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transfo
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
-                                        int midpoint, int filter_type, edges_t *ed) {
+                                        int midpoint, int filter_type, edges_t *ed, int sx = 0, int sy = 0) {
 #ifdef TINY_THREE_PRICE
   ed->height = n;
 #endif
@@ -57,12 +57,14 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   const int corner = (ha && hl) ? plane[y - 1][x - 1] :
       ha ? fallback_left : hl ? fallback_above : midpoint;
   ed->above[0] = ed->left[0] = corner;
-  const int har = ed->ha && decoded(x + n, y - 1, x, y);
-  const int hbl = ed->hl && decoded(x - 1, y + n, x, y);
+  const auto luma_x = [=](int c) { return SBX + (c - SBX) * (1 << sx); };
+  const auto luma_y = [=](int r) { return SBY + (r - SBY) * (1 << sy); };
+  const int har = ed->ha && decoded(luma_x(x + n), luma_y(y - 1), luma_x(x), luma_y(y));
+  const int hbl = ed->hl && decoded(luma_x(x - 1), luma_y(y + n), luma_x(x), luma_y(y));
   ed->gen = ++g_egen; ed->kept = nullptr;
   ed->ft = filter_type;
   // Past the coded frame the last sample repeats.
-  const int right = coded_w() - frame_x(x) - 1, down = coded_h() - frame_y(y) - 1;
+  const int right = ((coded_w() - frame_x(luma_x(x))) >> sx) - 1, down = ((coded_h() - frame_y(luma_y(y))) >> sy) - 1;
   for (int i = n; i < 2 * n; i++) {
     ed->above[1 + i] = har ? plane[y - 1][x + (i < right ? i : right)] : ed->above[n];
     ed->left[1 + i] = hbl ? plane[y + (i < down ? i : down)][x - 1] : ed->left[n];
@@ -74,7 +76,7 @@ static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int filter_type = !p &&
       ((has_above(oy) && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
        (has_left(ox) && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
-  get_prediction_edges(E.rec[p], x, y, n, 128, filter_type, ed);
+  get_prediction_edges(E.rec[p], x, y, n, 128, filter_type, ed, shift_x(p), shift_y(p));
 }
 
 // ---- intra edge filter / upsampling (spec 7.11.2.9-11; libaom av1_filter_intra_edge / av1_upsample_intra_edge)

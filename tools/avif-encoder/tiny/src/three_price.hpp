@@ -543,6 +543,10 @@ inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int qinde
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
+// An 8x8 block whose error is within the quantiser's own, or that a fitted score finds good enough, hardly needs four 4x4 blocks:
+// that lowers the saving forecast by this many sixteenths of an octave. (Accurate blocks without a residual still stop: over
+// 46000 of them no split saved anything.)
+inline constexpr int good_enough_sixteenths = -56;   // at -16 these splits cost photographs .3 % at equal work
 // Savings loop for the split rule: within the tile, the realised saving and work of every split tried
 // against the two models' predictions. The log ratio (saving over work), damped by the number of
 // observations n as n / (n + split_loop_prior), corrects the share for the blocks still to come.
@@ -674,8 +678,8 @@ public:
 
   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
   // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
-  static constexpr uint16_t trial_share[2][14] = {{1465, 1339, 1139, 991, 834, 654, 482, 393, 344, 258, 208, 188, 164, 128},
-                                                 {508, 503, 480, 470, 443, 441, 397, 375, 343, 258, 208, 188, 164, 128}};
+  static constexpr uint16_t trial_share[2][14] = {{1419, 1249, 1126, 937, 806, 622, 475, 403, 363, 288, 215, 183, 182, 156},
+                                                 {520, 479, 504, 465, 445, 442, 396, 389, 362, 288, 215, 183, 182, 156}};
   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
     const int64_t w = work >> 32, r = rate >> 32;
