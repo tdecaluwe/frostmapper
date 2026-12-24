@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Shared benchmark queue: one scheduler for every experiment on the machine, results cached per encode.
 
-  bq.py run BIN TILES QUALITIES SPEEDS OUT.jsonl [--ir [--wasm MODULE]] [--files] [--env K=V ...] [--who NAME]
+  bq.py run BIN TILES QUALITIES SPEEDS OUT.jsonl [--ir [--wasm MODULE]] [--files] [--measures] [--env K=V ...]
+         [--who NAME]
       Scored encodes (bytes, psnr, work). --ir: also the modelled WASM time, the default for comparing speed: "ms" from
       time_model.json, out of instructions ("ir") and simulated misses ("code", "data", "branch"), independent of load.
       --wasm MODULE (benchmark build of the same source): then times a sample of the encodes against the reference encoder
       and warns when the model is off by more than the noise of those timings (time_model.py check; $BQ_HOME/reference.json).
+      --measures: every row has all of measure.py's (opsnr, wpsnr, spsnr). Rows cached before these existed are encoded again.
       --files: keep the encoded files, named in "file", for three hours (only when you decode or inspect them).
   bq.py exec [--est SECONDS] [--who NAME] -- COMMAND ...     any other heavy command, on one core
   bq.py status
@@ -50,8 +52,8 @@ def alive(pid):
 # ---------------------------------------------------------------- one task: encode, score, report
 def task(spec_path):
   import numpy as np
-  from PIL import Image
   import time_model
+  from measure import measure_file
   spec = json.load(open(spec_path)); d = spec_path + '.d'; os.makedirs(d)
   open(d + '/list', 'w').write(''.join(f'{i} {p}\n' for i, p in spec['tiles']))
   bench = [spec['bin'], d + '/list', ','.join(map(str, spec['q'])), ','.join(map(str, spec['s'])), '1', d, '100']
@@ -67,11 +69,9 @@ def task(spec_path):
     for row, p in zip(rows, dumps):
       row.update(time_model.counts(open(p).read())); row['ms'] = time_model.ms(row)
   paths = dict(spec['tiles'])
-  def white(a): al = a[:, :, 3:4].astype(np.float64) / 255; return a[:, :, :3].astype(np.float64) * al + 255 * (1 - al)
-  for row in rows:   # same measure as score.py
-    src = np.fromfile(paths[row['id']], np.uint8).reshape(256, 256, 4); dec = np.asarray(Image.open(row['file']).convert('RGBA'))
-    row['mse'] = float(np.mean((white(dec) - white(src)) ** 2)); row['psnr'] = float(10 * np.log10(255 ** 2 / max(row['mse'], 1e-4)))
-    row['alpha_mse'] = float(np.mean((dec[:, :, 3].astype(float) - src[:, :, 3]) ** 2))
+  for row in rows:
+    src = np.fromfile(paths[row['id']], np.uint8).reshape(256, 256, 4)
+    row.update(measure_file(row['file'], src, row.get('ss')))
     if spec['files']: keep = os.path.join(spec['out'], os.path.basename(row['file'])); os.replace(row['file'], keep); row['file'] = keep
     else: row['file'] = ''   # goes with the task's folder
   json.dump(rows, open(spec_path + '.result', 'w'))
@@ -97,7 +97,8 @@ class Cache:
   @staticmethod
   def put(d, r):
     k = (r['tile'], r['q'], r['s'])
-    if k not in d or 'branch' in r or ('ir' in r and 'branch' not in d[k]): d[k] = {**r, 'file': r.get('file') or d.get(k, {}).get('file', '')}
+    if k in d and 'wpsnr' in r and 'wpsnr' not in d[k]: d[k] = {**r, **d[k]}   # the same encode: its modelled time stays
+    if k not in d or 'branch' in r or ('ir' in r and 'branch' not in d[k]): d[k] = {**d.get(k, {}), **r, 'file': r.get('file') or d.get(k, {}).get('file', '')}
     elif r.get('file'): d[k]['file'] = r['file']
   def add(self, build, rows):
     d = self.of(build)
@@ -114,7 +115,7 @@ def serve():
   tick = os.sysconf('SC_CLK_TCK'); tidied, full = 0.0, False
   looped = time.time()
   def missing(j):
-    d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and (j['kind'] == 'run' or 'branch' in d[k]) and (not j.get('files') or os.path.exists(d[k].get('file') or '')))]
+    d = cache.of(j['build']); j['left'] = [k for k in j['left'] if not (k in d and ('wpsnr' in d[k] or not j.get('measures')) and (j['kind'] == 'run' or 'branch' in d[k]) and (not j.get('files') or os.path.exists(d[k].get('file') or '')))]
     return j['left']
   def finish(n, error=None, code=0):
     j = jobs.pop(n)
@@ -251,7 +252,7 @@ def main():
     if opts or not cmd: sys.exit(__doc__)
     submit(dict(kind='exec', cmd=cmd, cwd=os.getcwd(), env=dict(os.environ), est=est, who=who, what=' '.join(cmd)[:80]))
   if mode != 'run': sys.exit(__doc__)
-  who, ir, sets = option(args, '--who') or '-', option(args, '--ir', False), option(args, '--env', many=True); files = option(args, '--files', False)
+  who, ir, sets = option(args, '--who') or '-', option(args, '--ir', False), option(args, '--env', many=True); files, measures = option(args, '--files', False), option(args, '--measures', False)
   wasm = option(args, '--wasm')
   if len(args) != 5 or (wasm and not ir): sys.exit(__doc__)
   binary, tiles, q, s, dest = args; h = digest(binary); keep = P('bin', h)
@@ -261,7 +262,7 @@ def main():
   build = h + ('_' + hashlib.sha256(json.dumps(sorted(env.items())).encode()).hexdigest()[:8] if env else '')
   if files: os.makedirs(P('out', build), exist_ok=True)
   rows = [l.split() for l in open(tiles) if l.strip()]
-  submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm), files=files,
+  submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm), files=files, measures=measures,
               what=f'{os.path.basename(binary)} {len(rows)} tiles q{q} s{s}', tiles=[(i, os.path.abspath(p), digest(p)) for i, p in rows],
               q=[int(x) for x in q.split(',')], s=[float(x) for x in s.split(',')]))
 main()

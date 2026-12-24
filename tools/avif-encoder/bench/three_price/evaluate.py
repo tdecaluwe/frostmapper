@@ -10,6 +10,8 @@ time, or at TP's fastest time where the baseline is faster than that. Nothing is
 Per-tile: at that same time and interpolation, the share of tiles that are no larger (within 0.5 %) in R_eq.
 Effort constancy: coefficient of variation of CPU ms across all tiles at each speed (lower = more predictable)."""
 import sys, json, math, collections, statistics
+import os
+MEASURE = os.environ.get('MEASURE', 'psnr')   # of measure.py; the same between 4:4:4 encodes, wpsnr between subsampling modes
 base = [json.loads(l) for l in open(sys.argv[1])]
 tp = [json.loads(l) for l in open(sys.argv[2])]
 info = json.load(open(sys.argv[3]))
@@ -30,8 +32,8 @@ for L in layers:
     for i in ids:
       if info[i]['layer'] != L: continue
       a, b = B.get((i, lo, mid)), B.get((i, hi, mid))
-      if a and b and abs(b['psnr'] - a['psnr']) > 0.05:
-        v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b['psnr'] - a['psnr'])
+      if a and b and abs(b[MEASURE] - a[MEASURE]) > 0.05:
+        v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b[MEASURE] - a[MEASURE])
         if v > 0: ks.append(v)
     k[(L, q)] = statistics.median(ks) if ks else 0.1
 own = {}   # --tile-slope: each tile's own rate slope, in place of its layer's median
@@ -41,16 +43,16 @@ if '--tile-slope' in sys.argv:
       lo, hi = qualities[max(qi - 1, 0)], qualities[min(qi + 1, len(qualities) - 1)]
       for i in ids:
         a, b = B.get((i, lo, mid)), B.get((i, hi, mid))
-        v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b['psnr'] - a['psnr']) if a and b and abs(b['psnr'] - a['psnr']) > 0.05 else 0
+        v = (math.log(b['bytes']) - math.log(a['bytes'])) / (b[MEASURE] - a[MEASURE]) if a and b and abs(b[MEASURE] - a[MEASURE]) > 0.05 else 0
         if info[i]['layer'] == L: own[(i, q)] = min(max(v, k[(L, q)] / 3), k[(L, q)] * 3) if v > 0 else k[(L, q)]
-def req(r, ref, kk): return r['bytes'] * math.exp(-kk * (r['psnr'] - ref))
+def req(r, ref, kk): return r['bytes'] * math.exp(-kk * (r[MEASURE] - ref))
 summary, rows = [], []
 wins_total = n_total = 0
 for L in layers:
   tiles = [i for i in ids if info[i]['layer'] == L]
   for q in qualities:
     kk = k[(L, q)]
-    ref = {i: B[(i, q, mid)]['psnr'] for i in tiles}
+    ref = {i: B[(i, q, mid)][MEASURE] for i in tiles}
     def curve(D, speeds):
       pts = []
       for s in speeds:
