@@ -105,6 +105,23 @@ Entries for split_wasm.py: decide_rect, open_node, reset_rect_trials, chroma_mod
 rect_inverse64. The last two because the first part's rectangle coder also serves subsampled chroma and names them. The loader's `shapes_for_sale` test
 belongs at `divisible` and at the call of `search_whole64()`.
 
+### Real WASM time, 4d2a9043 (without) against 66854839 (with large blocks)
+
+16 tiles, q 20 and 60, median of interleaved runs in random order, two pinned processes. **One build per variant cannot show 1 to 2 % at settings 1 and .8**: the same source with its data moved
+(`-z stack-size=` 1048576, 1049616, 1050672, 1052000) spreads over 2 % there, at .5 over .2 %. So every number here is the mean of these four builds.
+
+| | 1 | .8 | .5 |
+|---|---|---|---|
+| time, mean of the tiles | +.04 (layouts +-1) | +4.4 | +5.6 |
+| time where the files are the same | -.29 | +1.7 | +1.9 |
+
+- At 1 there is no slowdown beyond the layout of one build. At .5, as sums, time grows by 3.6 % and counted work by 2.7 %: three quarters is search that was bought and counted, on few tiles (ngi z10 at q20: +87 %
+  time, +84 % work, -12 % bytes). **The counter misses the other .9 %**, more at q60 (half of the extra time) than at q20 (a sixth).
+- Buffers and copies are not the cause. With the 64-wide work switched off the build is .2 to .4 % slower than the base (one build each). Two byte-identical changes brought nothing: `NodeState` kept per part and only what the
+  part overwrites (-.08 % at .5, +.15 at 1), and buffers of rect_code() and rect_forward() as large as the block (-.08, +.30); both together -.05, +.34. Not merged.
+- Profile at .5: the halves take 80 of 3900 ms, nearly all in prediction, transforms and coefficient costs. All `NodeState` copies together take 13 ms, 4 of them for 64x64.
+- To win time back, fewer or better priced trials are needed, and that changes files: a charge about a quarter higher for the halves at q60, fitted on WASM time instead of modelled time.
+
 ### Two single tiles that looked bad
 
 - nve-steep z15_17140_9210, +2.4 % at .5 on 93945e37: scoring. At equal settings the files are no larger and take up to half the work. At q80 the base's PSNR
