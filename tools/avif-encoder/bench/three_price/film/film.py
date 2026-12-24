@@ -1,7 +1,8 @@
 """Sizes and times of this encoder (4:2:0) and SVT-AV1 on film frames; the method is in README.md.
 usage: film.py encode RUNS LIST LABEL ENCODER SETTINGS QUALITIES [--jobs N] [K=V ..]     ENCODER: a bench_driver binary, or svt:DRIVER[:ASM] (svt_driver.c)
-       film.py compare RUNS REFERENCE CANDIDATE [CANDIDATE ..] [--clips] [--time FILE] [--names part,part]
+       film.py compare RUNS REFERENCE CANDIDATE [CANDIDATE ..] --list LIST [--clips] [--names part,part]
        film.py time OUT.jsonl LIST QUALITIES REPS CORE LABEL=ENCODER@SETTINGS ..           interleaved, CPU time, nothing else may run
+       film.py times OUT.jsonl REFERENCE [REFERENCE ..] [--clips]                          CPU time of every LABEL@SETTING over the reference's
 Rows go to RUNS/LABEL.jsonl (id, s, q, bytes of the AV1 data without container and temporal delimiter, psnr 4:1:1, work); rows that are there are kept.
 A reference or candidate is LABEL@SETTING. Qualities: 0..100 for this encoder, CRF for SVT. K=V: environment of this encoder, options of SVT."""
 import concurrent.futures, json, math, os, subprocess, sys, tempfile
@@ -113,4 +114,15 @@ def main():
               with tempfile.TemporaryDirectory() as d:
                 cmd, env = command(enc, None, s, q, 1, d, [], f); r = subprocess.run(['taskset', '-c', core, *cmd], env=env, capture_output=True, text=True)
                 row = json.loads([l for l in r.stdout.splitlines() if l.startswith('{')][0]); o.write(json.dumps(dict(label=label, s=float(s), id=f[0], q=n, ms=row['ms'], rep=rep)) + '\n'); o.flush()
+  elif mode == 'times':   # least of the repeats per frame and quality; then the mean of the logs
+    clips = '--clips' in args; out, *refs = [a for a in args if a != '--clips']; best, spread = {}, {}
+    for r in rows_of(out): spread.setdefault((f"{r['label']}@{r['s']:g}", r['id'], r['q']), []).append(r['ms'])
+    best = {k: min(v) for k, v in spread.items()}; whom = list(dict.fromkeys(k[0] for k in best)); at = list(dict.fromkeys(k[1:] for k in best))
+    print(f'{len(at)} points; repeats {min(map(len, spread.values()))}; the second least time lies {100 * np.median([sorted(v)[1] / min(v) - 1 for v in spread.values() if len(v) > 1] or [math.nan]):.1f} % above the least (median)')
+    ratio = lambda a, b, of: math.exp(np.mean([math.log(best[(a, *k)] / best[(b, *k)]) for k in of if (a, *k) in best and (b, *k) in best]))
+    qs = sorted({k[1] for k in at}); print(f"{'':>16}    mean ms  " + ' '.join(f'/{r:>10}' for r in refs) + '   per quality over the first reference')
+    for w in whom: print(f'{w:>16} {math.exp(np.mean([math.log(best[(w, *k)]) for k in at if (w, *k) in best])):10.0f}  ' + ' '.join(f'{ratio(w, r, at):11.3f}' for r in refs) + '   ' + ' '.join(f'{ratio(w, refs[0], [k for k in at if k[1] == q]):6.3f}' for q in qs))
+    if clips:
+      print('\n' + ' ' * 24 + ' '.join(f'{w[-11:]:>11}' for w in whom))
+      for i in dict.fromkeys(k[0] for k in at): print(f'{i:<24}' + ' '.join(f'{ratio(w, refs[0], [k for k in at if k[0] == i]):11.3f}' for w in whom))
 if __name__ == '__main__': main()

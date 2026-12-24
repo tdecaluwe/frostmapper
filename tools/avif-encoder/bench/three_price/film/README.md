@@ -41,3 +41,20 @@ Both encoders get the same 8-bit 4:2:0 planes: those this encoder makes from the
     python3 film.py encode WORK/runs WORK/clips/tune.txt svt svt:WORK/svtdrv 6,4,3,2 8,15,22,30,38,46,54,62
     python3 film.py compare WORK/runs svt@4 tip@0.5 --list WORK/clips/tune.txt --clips
     python3 film.py time WORK/time.jsonl WORK/clips/tune.txt 76/15,52/30,28/46 3 2 tip=WORK/tip@1,0.5,0 svt=svt:WORK/svtdrv@6,4,3,2 svt128=svt:WORK/svtdrv:sse4_2@4,2
+
+## Baseline (encoder 82499369; large blocks: 77500130)
+Size on the 40 tuning frames against SVT preset 4 at equal PSNR, .05 to 2 bit per pixel; CPU time on 12 of them (3 qualities, one repeat) over preset 4 as shipped / limited to SSE4.2.
+
+| | size, % | .05-.2 | .2-.6 | .6-2 | time as shipped | against SSE4.2 |
+|---|---|---|---|---|---|---|
+| SVT 6 | +8.3 | +10.7 | +7.5 | +5.4 | .26 | .25 (itself SSE4.2) |
+| SVT 4 | 0 | 0 | 0 | 0 | 1 | 1 |
+| SVT 3 | -2.5 | -3.1 | -2.2 | -2.0 | 1.97 | 1.80 |
+| SVT 2 | -3.8 | -4.9 | -3.4 | -3.0 | 3.41 | 3.30 |
+| ours 1 | +30.3 | +37.8 | +28.7 | +18.5 | .11 | .08 |
+| ours .8 | +14.5 | +15.9 | +16.0 | +11.7 | .31 | .21 |
+| ours .5 | +6.4 | +8.4 | +6.5 | +3.9 | 1.00 | .69 |
+| ours .25 | +3.3 | +5.2 | +2.8 | +1.3 | 2.59 | 1.79 |
+| ours 0 | +3.2 | +5.4 | +2.7 | +1.2 | 2.98 | 2.06 |
+
+With the large blocks: 28.7, 13.9, 5.9, 2.3, 2.2 % at settings 1 to 0 for the same time within 3 to 8 %.
