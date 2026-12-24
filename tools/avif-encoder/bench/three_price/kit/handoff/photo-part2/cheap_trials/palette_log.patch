@@ -1,0 +1,80 @@
+diff -ru a/tiny/src/body4.inc b/tiny/src/body4.inc
+--- a/tiny/src/body4.inc
++++ b/tiny/src/body4.inc
+@@ -2079,6 +2079,7 @@
+     const float uv_before = (c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir);
+     // The class: how much of the block its cells' four commonest colours cover, and whether luma took a palette.
+     LeafOffer uv_offer(chroma_palette_trial, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, x, y, n);
++  PLG.on = 0;
+     const bool uv_paid = uv_before >= 1e29f || uv_offer.pays(x, y, n);
+     if (uv_paid)
+ #endif
+@@ -2131,6 +2132,9 @@
+ #endif
+     }
+ #ifdef TINY_THREE_PRICE
++    if (uv_paid && n >= 8 && !E.grey && uv_before < 1e29f) { const float U = 1 / (8 * E.lambda); if (E.lossless || E.aux) {} else if (!PLG.on) fprintf(stderr, "PAL %d %d %d %.2f 0 %d\n", 1, n, g_photo, uv_before * U, int((tp_work - uv_offer.start) >> 12)); else {
++      fprintf(stderr, "PAL %d %d %d %.2f %d %d %d %d %d %d %.2f %.2f %d", 1, n, g_photo, uv_before * U, PLG.pnu, int((tp_work - uv_offer.start) >> 12), int((PLG.prep - uv_offer.start) >> 12), int((PLG.search - PLG.prep) >> 12), int((PLG.finish - PLG.search) >> 12), int((tp_work - PLG.finish) >> 12), PLG.best * U, c_pal * U, PLG.bm);
++      for (int i = 0; i < PLG.ns; ++i) fprintf(stderr, " %d:%.2f:%.2f:%.2f", PLG.m[i], PLG.e[i] * U, PLG.mb[i] * U, PLG.cb[i] * U); fprintf(stderr, "\n"); } PLG.on = 0; }
+     if (uv_paid && n >= 8 && !E.grey && uv_before < 1e29f) uv_offer.learn(uv_before - c_pal);
+ #endif
+     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
+@@ -2543,6 +2547,7 @@
+   // The class: how much of the block its cells' four commonest colours cover, in eighths.
+   LeafOffer palette_offer(palette_trial, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
+   const float palette_before = bestY;
++  PLG.on = 0;
+   const bool palette_paid = bestY >= 1e29f || palette_offer.pays(x, y, n);
+   if (palette_paid)
+ #endif
+@@ -2634,6 +2639,9 @@
+     if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
+   }
+ #ifdef TINY_THREE_PRICE
++  if (palette_paid && n >= 8 && palette_before < 1e29f) { const float U = 1 / (8 * E.lambda); if (E.lossless || E.aux) {} else if (!PLG.on) fprintf(stderr, "PAL %d %d %d %.2f 0 %d\n", 0, n, g_photo, palette_before * U, int((tp_work - palette_offer.start) >> 12)); else {
++      fprintf(stderr, "PAL %d %d %d %.2f %d %d %d %d %d %d %.2f %.2f %d", 0, n, g_photo, palette_before * U, PLG.pnu, int((tp_work - palette_offer.start) >> 12), int((PLG.prep - palette_offer.start) >> 12), int((PLG.search - PLG.prep) >> 12), int((PLG.finish - PLG.search) >> 12), int((tp_work - PLG.finish) >> 12), PLG.best * U, bestY * U, PLG.bm);
++      for (int i = 0; i < PLG.ns; ++i) fprintf(stderr, " %d:%.2f:%.2f:%.2f", PLG.m[i], PLG.e[i] * U, PLG.mb[i] * U, PLG.cb[i] * U); fprintf(stderr, "\n"); } PLG.on = 0; }
+   if (palette_paid && n >= 8 && palette_before < 1e29f) palette_offer.learn(palette_before - bestY);
+ #endif
+   // An unsplit candidate does not feed another prediction until it wins.
+diff -ru a/tiny/src/pal.inc b/tiny/src/pal.inc
+--- a/tiny/src/pal.inc
++++ b/tiny/src/pal.inc
+@@ -1199,6 +1199,7 @@
+   }
+   return error;
+ }
++static struct { int on, pnu, ns, m[20]; float e[20], mb[20], cb[20], limit, best; uint64_t t0, prep, search, finish; int bm; } PLG;
+ // The best palette of a prepared block, 0 when none costs less than the limit. Palettes are ranked by squared error
+ // and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
+ // trial is needed for the best alone. The map is left in E.pm.
+@@ -1219,6 +1220,7 @@
+     if (uv) pal_colors_v(&colors, cols + 8, m, 8);
+     return colors.cost * (1.0f / 256);
+   };
++  PLG.on = 1; PLG.pnu = pnu; PLG.ns = 0; PLG.limit = limit; PLG.prep = tp_work;
+   if (!uv) sizes.prepare();
+   LeafOffer size_offer(size_trial, 0, 0, x, y, 0); float before = 0;
+   for (int i = 0;; ++i) {
+@@ -1243,6 +1245,7 @@
+       if ((float)error >= best) continue;
+     }
+     float bits = E.lambda * palette_map_bits(uv, x, y, n, m);
++    if (PLG.ns < 20) { PLG.m[PLG.ns] = m; PLG.mb[PLG.ns] = bits; PLG.cb[PLG.ns] = E.lambda * color_bits(m); PLG.e[PLG.ns++] = uv ? chroma_palette_error(x, y, n, cols) : error; }
+     if (bits < best && bits < limit) bits += E.lambda * color_bits(m);   // the map alone may be too dear already
+     if (bits >= best || bits >= limit) {
+       if (uv || !i) continue;
+@@ -1272,11 +1275,13 @@
+       }
+     }
+   }
++  PLG.search = tp_work; PLG.best = best; PLG.bm = best_m;
+   if (best_m) {
+     copy_palette_map(&E.pm[uv][y][x], FW, best_map, n, n);
+     if (smooth_palette_map(uv, x, y, n, best_cols, best_m, exact) || !exact)
+       recentre_palette(uv, x, y, n, best_cols, best_m, cache, cached);
+   }
++  PLG.finish = tp_work;
+   return best_m;
+ }
+ #endif

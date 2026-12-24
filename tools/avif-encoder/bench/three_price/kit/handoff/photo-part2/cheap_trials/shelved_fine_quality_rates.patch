@@ -1,0 +1,90 @@
+diff --git a/tools/avif-encoder/tiny/src/av1.c b/tools/avif-encoder/tiny/src/av1.c
+index 8683dbf..e027979 100644
+--- a/tools/avif-encoder/tiny/src/av1.c
++++ b/tools/avif-encoder/tiny/src/av1.c
+@@ -8908,6 +8908,11 @@ static TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
+   return {i, lambda};
+ }
+ int tiny_qindex(tiny_quality quality) { return error_price(quality).qindex; }
++// The calibrated rates are too low for fine quality: from about 43 dB up tiles take more bytes than predicted, 1.25 times
++// as many at 47.5 dB and 1.57 at 51.3 (measured over all layers, the same at settings 1 and .7).
++static int rate_scale(tiny_quality quality) {
++  return tiny_exact(quality) ? 256 : int(tuning::Ramp{256, 410, {42.7, 53.2}}(quality.db));
++}
+ #endif
+ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality quality, tiny_frame *out,
+                          const double *speed,
+@@ -9325,7 +9330,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
+     tp::Features::grey = E.mono;
+     tp::Features::context_per_unit = tp::colour_context(tp_tile_colours);
+     tp_ctl.totals(tp_last_features);
+-    tp::interpolate(tp_model, E.qidx, tp_blocks.proposal_work, tp_blocks.proposal_saving);
++    tp::interpolate(tp_model, E.qidx, rate_scale(quality), tp_blocks.proposal_work, tp_blocks.proposal_saving);
+     const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
+     const auto resolve = [&](tiny_settings &s, tp::Config c) {
+       s = local_base;
+@@ -9933,7 +9938,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
+   measure_lossy(tp_stats);
+   tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
+   tp::Features::context_per_unit = tp::colour_context(int(tp_stats.colours));
+-  tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
++  tp::interpolate(tp_model, error_price(quality).qindex, rate_scale(quality), tp_blocks.proposal_work, tp_blocks.proposal_saving);
+   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
+   tp_measured = true;
+   start_controller(*speed, 0, false);
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index 6101d44..e8cf83c 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -1633,6 +1633,11 @@ static TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
+   return {i, lambda};
+ }
+ int tiny_qindex(tiny_quality quality) { return error_price(quality).qindex; }
++// The calibrated rates are too low for fine quality: from about 43 dB up tiles take more bytes than predicted, 1.25 times
++// as many at 47.5 dB and 1.57 at 51.3 (measured over all layers, the same at settings 1 and .7).
++static int rate_scale(tiny_quality quality) {
++  return tiny_exact(quality) ? 256 : int(tuning::Ramp{256, 410, {42.7, 53.2}}(quality.db));
++}
+ #endif
+ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality quality, tiny_frame *out,
+                          const double *speed,
+@@ -2050,7 +2055,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
+     tp::Features::grey = E.mono;
+     tp::Features::context_per_unit = tp::colour_context(tp_tile_colours);
+     tp_ctl.totals(tp_last_features);
+-    tp::interpolate(tp_model, E.qidx, tp_blocks.proposal_work, tp_blocks.proposal_saving);
++    tp::interpolate(tp_model, E.qidx, rate_scale(quality), tp_blocks.proposal_work, tp_blocks.proposal_saving);
+     const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
+     const auto resolve = [&](tiny_settings &s, tp::Config c) {
+       s = local_base;
+@@ -2658,7 +2663,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
+   measure_lossy(tp_stats);
+   tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
+   tp::Features::context_per_unit = tp::colour_context(int(tp_stats.colours));
+-  tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
++  tp::interpolate(tp_model, error_price(quality).qindex, rate_scale(quality), tp_blocks.proposal_work, tp_blocks.proposal_saving);
+   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
+   tp_measured = true;
+   start_controller(*speed, 0, false);
+diff --git a/tools/avif-encoder/tiny/src/three_price.hpp b/tools/avif-encoder/tiny/src/three_price.hpp
+index 79802c1..648cddb 100644
+--- a/tools/avif-encoder/tiny/src/three_price.hpp
++++ b/tools/avif-encoder/tiny/src/three_price.hpp
+@@ -308,7 +308,8 @@ constexpr Options make_options() {
+ inline constexpr Options options = make_options();
+ 
+ // The model at any qindex: linear interpolation between the neighbouring knots (continuous).
+-TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int qindex, int32_t proposal_work[], int32_t proposal_saving[]) {
++// rate_scale (in 1/256) multiplies every predicted rate.
++TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int qindex, int rate_scale, int32_t proposal_work[], int32_t proposal_saving[]) {
+   unsigned i = 0;
+   while (i + 2 < knot_count && qindex < knot_qindex[i + 1]) ++i;
+   const int span = knot_qindex[i] - knot_qindex[i + 1];
+@@ -324,6 +325,7 @@ TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int qindex
+     }
+     const int64_t unit = int64_t(1) << packed_models.shift[model_kind(row)][k];
+     model[row * feature_count + k] = (value[i + 1] * span + (value[i + 2] - value[i + 1]) * t) * unit / span;
++    if (!(model_kind(row) & 1)) model[row * feature_count + k] = model[row * feature_count + k] * rate_scale / 256;
+   }
+   for (unsigned p = 0; p < proposal_count; ++p) {
+     const int32_t *w = proposal_prices.work[0], *v = proposal_prices.saving[0];

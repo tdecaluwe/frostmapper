@@ -1,0 +1,112 @@
+diff --git a/tools/avif-encoder/tiny/src/av1.c b/tools/avif-encoder/tiny/src/av1.c
+index a4663e7..2542284 100644
+--- a/tools/avif-encoder/tiny/src/av1.c
++++ b/tools/avif-encoder/tiny/src/av1.c
+@@ -633,19 +633,21 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
+ static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
+ // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
+ static uint64_t tp_palette_work;   // spent on lossy palette trials
++static void log_features(char *out, int uv, int x, int y, int n);
+ struct LeafOffer {
+   PricedTrial *trial;
+   float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
+                                          // blocks that take one stay in the partition, and their neighbours reuse the colours.
+ #ifdef TP_TRIAL_LOG
+-  int id[4];
++  int id[4]; char feat[400];
+ #endif
+   TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial ? 1.0f : 0.5f), start(tp_work) {
+     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
+     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
+     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
+ #ifdef TP_TRIAL_LOG
+-    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.qidx;
++    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.qidx; feat[0] = 0;
++    if (tp_blocks.active && weight == 1) log_features(feat, kind == chroma_palette_trial, x, y, n);
+ #endif
+   }
+   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
+@@ -659,13 +661,26 @@ struct LeafOffer {
+     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
+     trial->learn(bytes, saved / (8 * E.lambda), start);
+ #ifdef TP_TRIAL_LOG
+-    fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12));
++    if (weight == 1) fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d %s\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12), feat);
+ #endif
+   }
+ };
+ static tuning::three_price::SplitLoop tp_split_loop;
+ static tuning::three_price::Controller tp_ctl;   // the image's price controller
+ static const tuning::three_price::Features *tp_features;   // of the superblock being coded
++// log only: photo, features/area in 1/1000, luma distinct, span, top 2 4 8 cover, neighbour-equal share, uv distinct, uv top4
++static void log_features(char *out, int uv, int x, int y, int n) {
++  static int h[256], c[65536]; static int used[4096]; memset(h, 0, sizeof h); int m = 0, eq = 0, lo = 255, hi = 0;
++  for (int r = 0; r < n; r++) for (int k = 0; k < n; k++) {
++    const int v = E.src[0][y + r][x + k]; h[v]++; if (v < lo) lo = v; if (v > hi) hi = v; if (k && v == E.src[0][y + r][x + k - 1]) eq++;
++    const int u = E.src[1][y + r][x + k] | E.src[2][y + r][x + k] << 8; if (!c[u]++) used[m++] = u; }
++  int d = 0, e = 0; int top[8] = {0}, ut[4] = {0};
++  for (int i = 0; i < 256; i++) if (h[i]) { d++; if (!i || !h[i - 1]) e++; int v = h[i]; for (int j = 0; j < 8; j++) if (v > top[j]) { int t = top[j]; top[j] = v; v = t; } }
++  for (int i = 0; i < m; i++) { int v = c[used[i]]; c[used[i]] = 0; for (int j = 0; j < 4; j++) if (v > ut[j]) { int t = ut[j]; ut[j] = v; v = t; } }
++  int32_t f[tuning::three_price::feature_count]; tp_features->block(sb_x(x), sb_y(y), n, f); const int a = n * n;
++  int o = sprintf(out, "%d", g_photo); for (int i = 1; i < 10; i++) o += sprintf(out + o, " %d", int(1000LL * f[i] / (f[0] ? f[0] : 1)));
++  sprintf(out + o, " %d %d %d %d %d %d %d %d %d %d", d, hi - lo, e, 1000 * (top[0] + top[1]) / a, 1000 * (top[0] + top[1] + top[2] + top[3]) / a, 1000 * (top[0] + top[1] + top[2] + top[3] + top[4] + top[5] + top[6] + top[7]) / a, 1000 * eq / (n * (n - 1)), m, 1000 * (ut[0] + ut[1] + ut[2] + ut[3]) / a, f[0]);
++}
+ static int32_t tp_last_features[tuning::three_price::feature_count];
+ // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
+ extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
+diff --git a/tools/avif-encoder/tiny/src/body1.inc b/tools/avif-encoder/tiny/src/body1.inc
+index 25b3888..6b7a2fd 100644
+--- a/tools/avif-encoder/tiny/src/body1.inc
++++ b/tools/avif-encoder/tiny/src/body1.inc
+@@ -312,19 +312,21 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
+ static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
+ // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
+ static uint64_t tp_palette_work;   // spent on lossy palette trials
++static void log_features(char *out, int uv, int x, int y, int n);
+ struct LeafOffer {
+   PricedTrial *trial;
+   float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
+                                          // blocks that take one stay in the partition, and their neighbours reuse the colours.
+ #ifdef TP_TRIAL_LOG
+-  int id[4];
++  int id[4]; char feat[400];
+ #endif
+   TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial ? 1.0f : 0.5f), start(tp_work) {
+     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
+     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
+     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
+ #ifdef TP_TRIAL_LOG
+-    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.qidx;
++    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.qidx; feat[0] = 0;
++    if (tp_blocks.active && weight == 1) log_features(feat, kind == chroma_palette_trial, x, y, n);
+ #endif
+   }
+   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
+@@ -338,13 +340,26 @@ struct LeafOffer {
+     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
+     trial->learn(bytes, saved / (8 * E.lambda), start);
+ #ifdef TP_TRIAL_LOG
+-    fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12));
++    if (weight == 1) fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d %s\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12), feat);
+ #endif
+   }
+ };
+ static tuning::three_price::SplitLoop tp_split_loop;
+ static tuning::three_price::Controller tp_ctl;   // the image's price controller
+ static const tuning::three_price::Features *tp_features;   // of the superblock being coded
++// log only: photo, features/area in 1/1000, luma distinct, span, top 2 4 8 cover, neighbour-equal share, uv distinct, uv top4
++static void log_features(char *out, int uv, int x, int y, int n) {
++  static int h[256], c[65536]; static int used[4096]; memset(h, 0, sizeof h); int m = 0, eq = 0, lo = 255, hi = 0;
++  for (int r = 0; r < n; r++) for (int k = 0; k < n; k++) {
++    const int v = E.src[0][y + r][x + k]; h[v]++; if (v < lo) lo = v; if (v > hi) hi = v; if (k && v == E.src[0][y + r][x + k - 1]) eq++;
++    const int u = E.src[1][y + r][x + k] | E.src[2][y + r][x + k] << 8; if (!c[u]++) used[m++] = u; }
++  int d = 0, e = 0; int top[8] = {0}, ut[4] = {0};
++  for (int i = 0; i < 256; i++) if (h[i]) { d++; if (!i || !h[i - 1]) e++; int v = h[i]; for (int j = 0; j < 8; j++) if (v > top[j]) { int t = top[j]; top[j] = v; v = t; } }
++  for (int i = 0; i < m; i++) { int v = c[used[i]]; c[used[i]] = 0; for (int j = 0; j < 4; j++) if (v > ut[j]) { int t = ut[j]; ut[j] = v; v = t; } }
++  int32_t f[tuning::three_price::feature_count]; tp_features->block(sb_x(x), sb_y(y), n, f); const int a = n * n;
++  int o = sprintf(out, "%d", g_photo); for (int i = 1; i < 10; i++) o += sprintf(out + o, " %d", int(1000LL * f[i] / (f[0] ? f[0] : 1)));
++  sprintf(out + o, " %d %d %d %d %d %d %d %d %d %d", d, hi - lo, e, 1000 * (top[0] + top[1]) / a, 1000 * (top[0] + top[1] + top[2] + top[3]) / a, 1000 * (top[0] + top[1] + top[2] + top[3] + top[4] + top[5] + top[6] + top[7]) / a, 1000 * eq / (n * (n - 1)), m, 1000 * (ut[0] + ut[1] + ut[2] + ut[3]) / a, f[0]);
++}
+ static int32_t tp_last_features[tuning::three_price::feature_count];
+ // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
+ extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
