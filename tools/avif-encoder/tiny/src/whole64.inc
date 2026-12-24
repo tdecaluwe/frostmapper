@@ -162,7 +162,9 @@ static TINY_WASM_SIZE bool whole64_pays(int x, int y) {
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, float cost) {
   if (cost >= 1e29f) {
     if (!whole64_pays(x, y)) return cost;
+    residual_wanted = true;
     cost = eval_leaf(x, y, 4);
+    residual_wanted = false;
   }
   blk_t *b = &E.bl[bl_index(4, x, y)];
   const float scale = E.lambda * (1.0f / 256);

@@ -1792,6 +1792,11 @@ struct chroma_trial_t {
 };
 // `merge`: cost before the chroma, cost beside the block and the cost to beat. A merge that loses writes nothing but
 // its palette map, and is charged the work it leaves out, so that the prices stay as they are.
+#ifdef TINY_THREE_PRICE
+// Set while search_whole64() buys a 64x64 block for its residual: palettes are left to the quarters. Theirs share colours and
+// maps, so they are coded in up to a third fewer bytes than the prices at the start of the superblock say, one large map is not.
+static bool residual_wanted;
+#endif
 static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const float *merge = nullptr) {
   const int n = 4 << lvl, lg = lvl + 2;
   uint8_t pred[64 * 64];
@@ -2079,7 +2084,7 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
     const float uv_before = (c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir);
     // The class: how much of the block its cells' four commonest colours cover, and whether luma took a palette.
     LeafOffer uv_offer(chroma_palette_trial, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, x, y, n);
-    const bool uv_paid = uv_before >= 1e29f || uv_offer.pays(x, y, n);
+    const bool uv_paid = uv_before >= 1e29f || (!residual_wanted && uv_offer.pays(x, y, n));
     if (uv_paid)
 #endif
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!chroma_palette_needs_luma() || b->pn[0]) && pal_prep(1, x, y, n)) {
@@ -2543,7 +2548,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   // The class: how much of the block its cells' four commonest colours cover, in eighths.
   LeafOffer palette_offer(palette_trial, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
   const float palette_before = bestY;
-  const bool palette_paid = bestY >= 1e29f || palette_offer.pays(x, y, n);
+  const bool palette_paid = bestY >= 1e29f || (!residual_wanted && palette_offer.pays(x, y, n));
   if (palette_paid)
 #endif
   if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
