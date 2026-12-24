@@ -520,14 +520,19 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // c_e min(0, log2(error / 4 %)), x_i the per-pixel features, the error the whole block's in per cent of a uniform quantiser's: a
 // block coded almost exactly has little to gain. Fitted on blocks coded both ways as two Poisson regressions with the block's
 // cost and own work as exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
-struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16, error_q16; };
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16, error_q16, price_q16; };
+// log2 of the price of work, bytes per unit, in sixteenths; the forecasts know 2^-22 to 2^-7.
+constexpr int price_log2(int64_t price_q32) {
+  const int p = log2_16(uint64_t(price_q32 > 1 ? price_q32 : 1)) - 32 * 16;
+  return p < -22 * 16 ? -22 * 16 : p > -7 * 16 ? -7 * 16 : p;
+}
 #include "three_price_split.inc"
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
 inline constexpr int split_bias_sixteenths = 28;
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
 // cost_q16 its coded cost in Q16 bytes, work what coding it whole took, error as in the formula.
-inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error) {
-  const SplitReturn &m = levels[lvl > 3 ? 2 : lvl - 1];
+inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error, int price) {
+  const SplitReturn &m = levels[lvl - 1];
   const int area = log2_16(uint64_t(f[0]));
   int64_t e = m.constant + (int64_t(m.qindex_q16) * qindex >> 16);
   for (unsigned i = 1; i < feature_count; ++i)
@@ -535,6 +540,7 @@ inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int 
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
   e += (int64_t(m.work_q16) * (log2_16(uint64_t(work > 1 ? work : 1)) - area)) >> 16;
   e += (int64_t(m.error_q16) * error) >> 16;
+  e += (int64_t(m.price_q16) * price) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
 // A block's features as log2 densities, in sixteenths.
