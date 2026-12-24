@@ -736,7 +736,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   float residual_sse = (float)ei;
 #ifdef TINY_THREE_PRICE
   int target_peak = 0;
-  if (target.covers(p)) residual_sse = target.error(p, x, y, n, pred, res, &target_peak);
+  const bool covered = target.covers(p);
+  if (covered) residual_sse = target.error(p, x, y, n, pred, res, &target_peak);
 #endif
   float bestJ = 1e30f, best_sse = 0; int best_type = TX_DCT;
   uint8_t best_alpha4[16];
@@ -773,7 +774,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) &&
         (!(mask & 2) ||
 #ifdef TINY_THREE_PRICE
-         (target.covers(p) ? float(target_peak) * gi < qm * 0.98f :
+         (covered ? float(target_peak) * gi < qm * 0.98f :
 #endif
          residual_peak_below(res, n * n, gi, qm * 0.98f)
 #ifdef TINY_THREE_PRICE
@@ -796,7 +797,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int spikes = 0;
   if (!p && mask & 2 && n >= 8 && tp_blocks.active) {
     int peak = target_peak;
-    if (!(target.covers(p))) for (int i = 0; i < n * n; ++i) { const int a = abs(int(res[i])); peak = a > peak ? a : peak; }
+    if (!covered) for (int i = 0; i < n * n; ++i) { const int a = abs(int(res[i])); peak = a > peak ? a : peak; }
     spikes = trial_class(31 - __builtin_clz(1 + unsigned(float(peak) * peak * (n * n) / (ei + 1.0f))) - 2);
   }
   if (allow_idtx == 2 && !LeafOffer(identity_trial, spikes, luma_offer, x, y, n).pays(x, y, n)) return 1e30f;
@@ -843,7 +844,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
       if (optimized_alpha && n == 4) memcpy(alpha4,cur,16);
 #ifdef TINY_THREE_PRICE
-      if (target.covers(p)) sse = target.error(p, x, y, n, cur, nullptr, nullptr); else
+      if (covered) sse = target.error(p, x, y, n, cur, nullptr, nullptr); else
 #endif
       if (optimized_alpha && has_endpoints) {
         sse = (float)alpha_distortion(x,y,n,cur,n);
@@ -859,7 +860,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       memcpy(candidate, pred, n * n);
       dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, candidate, n);
 #ifdef TINY_THREE_PRICE
-      if (target.covers(p)) sse = target.error(p, x, y, n, candidate, nullptr, nullptr); else
+      if (covered) sse = target.error(p, x, y, n, candidate, nullptr, nullptr); else
 #endif
       sse = float(prediction_sse(p, x, y, n, candidate));
     }

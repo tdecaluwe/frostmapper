@@ -474,8 +474,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       int ox = x + (i & 1) * h, oy = y + (i >> 1) * h; long qs = 0; float m = 0;
       for (int r = 0; r < h; r++) for (int c = 0; c < h; c++) {
         int v = E.src[0][oy + r][ox + c]; m += v; var += (float)v * v;
-        for (int p = 0; p < 3; p++) if (stored(p, r, c)) { int d = E.src[p][plane_y(p, oy + r)][plane_x(p, ox + c)] - E.rec[p][plane_y(p, oy + r)][plane_x(p, ox + c)]; qs += d * d; }
+#ifndef TINY_THREE_PRICE
+        for (int p = 0; p < 3; p++) { int d = E.src[p][oy + r][ox + c] - E.rec[p][oy + r][ox + c]; qs += d * d; }
+#endif
       }
+#ifdef TINY_THREE_PRICE
+      for (int p = 0; p < 3; p++) for (int r = 0; r < h >> shift_y(p); r++) for (int c = 0; c < h >> shift_x(p); c++) { int d = E.src[p][plane_y(p, oy) + r][plane_x(p, ox) + c] - E.rec[p][plane_y(p, oy) + r][plane_x(p, ox) + c]; qs += d * d; }
+#endif
       qmu[i] = m / (h * h); mu += m; se += qs; qx = qs > qx ? qs : qx;
     }
     mu /= n * n; var = var / (n * n) - mu * mu;

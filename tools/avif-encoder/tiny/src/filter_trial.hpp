@@ -55,8 +55,9 @@ static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source,
       }
     }
     const row change = smaller(larger((sum + int16_t(8) + (sum >> 15)) >> 4, low), high);
-    const row delta = change * (change - int16_t(2) * target);   // (change - target)^2 - target^2
-    for (int e = 0; e < w; ++e) total += delta[e];
+    row delta = change * (change - int16_t(2) * target);   // (change - target)^2 - target^2
+    if (w < 8) delta &= row{-1, -1, -1, -1};
+    for (int e = 0; e < 8; ++e) total += delta[e];
   }
   return total;
 }
