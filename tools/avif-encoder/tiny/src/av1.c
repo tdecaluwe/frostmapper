@@ -476,6 +476,9 @@ static inline int level_above(int v) { return v & 128 ? (v >> 3 & 7) - 2 : v; }
 static inline int level_left(int v) { return v & 128 ? (v & 7) - 2 : v; }
 static inline int tx_above(int v) { return v & 128 ? 1 << (v >> 3 & 7) : v; }
 static inline int tx_left(int v) { return v & 128 ? 1 << (v & 7) : v; }
+// The same records say whether the block's chroma has a smooth mode, for the edge filter of its neighbours' chroma: in bit 6
+// beside a cell's shape, in bit 0 of a width (always a multiple of four).
+static inline int tx_smooth_chroma(int v) { return v & (v & 128 ? 64 : 1); }
 #else
 #define level_above(v) (v)
 #define level_left(v) (v)
@@ -1104,6 +1107,18 @@ static inline int edge_mean(const edges_t *, int n) { return n; }
 static unsigned g_egen;
 static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
+#ifdef TINY_THREE_PRICE
+// Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
+static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+  const int r = y >> 2, c = x >> 2;
+  if (p) return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r][c - 1]));
+  return (has_above(y) && is_smooth_mode(E.mi_ymode[r - 1][c])) || (has_left(x) && is_smooth_mode(E.mi_ymode[r][c - 1]));
+}
+static int with_smooth_chroma(int v, const blk_t &b) { return is_smooth_mode(b.uvmode) ? v | (v & 128 ? 64 : 1) : v; }
+static int block_tx_record(const blk_t &b, int n) { return with_smooth_chroma(b.txsp ? n >> 1 : n, b); }
+#else
+#define block_tx_record(b, n) ((b).txsp ? (n) >> 1 : (n))
+#endif
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed) {
@@ -1136,9 +1151,13 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
 
 static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
+#ifdef TINY_THREE_PRICE
+  const int filter_type = smooth_neighbour(p, ox, oy);
+#else
   const int filter_type = !p &&
       ((has_above(oy) && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
        (has_left(ox) && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
+#endif
   get_prediction_edges(E.rec[p], x, y, n, 128, filter_type, ed);
 }
 
@@ -5391,6 +5410,12 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
     }
 #ifdef TINY_THREE_PRICE
     if (direction_paid) direction_offer.learn(c_plain - c_dir);
+    if (priced && n <= 32 && !E.grey) {
+      const float best = c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir;
+      const chroma_trial_t &from = best == c_dc ? dc : best == c_cfl ? cfl : dir;
+      const ChromaChoice other = chroma_modes(x, y, n, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
+      if (other.mode >= 0) { c_dir = other.cost + mb_dc; dir_m = other.mode; dir_a = other.angle; }
+    }
 #endif
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
@@ -5994,7 +6019,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     E.last_sse = (float)max_error;
   }
-  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? n >> 1 : n);
+  set_mi(x, y, n, b->skip, b->ymode, block_tx_record(*b, n));
   return bestJ;
 }
 // ================================================================ lossless (alpha) coding
@@ -8038,7 +8063,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     if (jm < js) {
       E.split[idx] = 0;
       const blk_t &b = E.bl[idx];
-      set_mi(x, y, n, b.skip, b.ymode, h);
+      set_mi(x, y, n, b.skip, b.ymode, block_tx_record(b, n));
       set_lvl(x, y, n, lvl);
       return jm;
     }
@@ -8053,7 +8078,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
       copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
-    set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? n >> 1 : n);
+    set_mi(x, y, n, parent->skip, parent->ymode, block_tx_record(*parent, n));
     set_lvl(x, y, n, lvl);
     return jn;
   }
@@ -8659,7 +8684,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
 #endif
   ts_block(b, lvl);
 #endif
-  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = b->txsp ? n >> 1 : n; }
+  for (int r = 0; r < u; r++) for (int c = 0; c < u; c++) { w_lvl[y4 + r][x4 + c] = lvl; w_skip[y4 + r][x4 + c] = b->skip; w_ymode[y4 + r][x4 + c] = b->ymode; w_tx[y4 + r][x4 + c] = block_tx_record(*b, n); }
 }
 
 #ifdef TINY_THREE_PRICE
@@ -9376,7 +9401,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   tp_merge_trial[0].reset(0.4f, 600); tp_merge_trial[1].reset(0.4f, 1000);
   tp_type_trial[0].reset(0.01f, 80); tp_type_trial[1].reset(0.01f, 250);
   tp_split_trial.reset(0.01f, 400);
-  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset();
+  reset_leaf_trials(); reset_rect_trials(); slope_trial.reset(); uv_screen.reset(); uv_code.reset();
   lossless_mode_gap = 256 * (16 + int(40 * (speed ? 1 - *speed : 1)));
   lossless_mode_trials = !speed ? 6 : *speed > 0.95 ? 5 : *speed > 0.6 ? 6 : *speed > 0.2 ? 8 : 14;
   if (E.lossless) {

@@ -30,5 +30,5 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
     }
   }
   rect_fill(w_lvl, b, b.cell()); rect_fill(w_skip, b, t.skip); rect_fill(w_ymode, b, t.ymode);
-  rect_fill(w_tx, b, t.txsp ? b.cut(t.txsp) : b.cell());
+  rect_fill(w_tx, b, b.tx_record(t));
 }

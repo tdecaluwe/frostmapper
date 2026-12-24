@@ -2087,6 +2087,12 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
     }
 #ifdef TINY_THREE_PRICE
     if (direction_paid) direction_offer.learn(c_plain - c_dir);
+    if (priced && n <= 32 && !E.grey) {
+      const float best = c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir;
+      const chroma_trial_t &from = best == c_dc ? dc : best == c_cfl ? cfl : dir;
+      const ChromaChoice other = chroma_modes(x, y, n, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
+      if (other.mode >= 0) { c_dir = other.cost + mb_dc; dir_m = other.mode; dir_a = other.angle; }
+    }
 #endif
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
@@ -2690,6 +2696,6 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     E.last_sse = (float)max_error;
   }
-  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? n >> 1 : n);
+  set_mi(x, y, n, b->skip, b->ymode, block_tx_record(*b, n));
   return bestJ;
 }

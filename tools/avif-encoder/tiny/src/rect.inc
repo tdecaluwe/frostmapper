@@ -72,6 +72,7 @@ struct RectBlock {
     const int n = (w < h ? w : h) >> (depth - 1 - quarter());
     return !depth || (quarter() && depth < 2) || n < 4 ? 0 : n;
   }
+  int tx_record(const blk_t &t) const { return with_smooth_chroma(t.txsp ? cut(t.txsp) : cell(), t); }
   blk_t &record() const { return rect_block(x, y, cell()); }
   int16_t *levels(int p) const { return qcoef(p, nx, ny) + w * h * part; }
   // Is the pixel decoded when the transform at 4x4 cell `at` (raster order) of this part is predicted?
@@ -92,7 +93,7 @@ static void rect_edges(const RectBlock &b, int p, int x, int y, int w, int h, in
   const auto *plane = E.rec[p];
   const int ha = has_above(y), hl = has_left(x);
   e.ha = ha; e.hl = hl; e.height = h; e.gen = ++g_egen; e.kept = nullptr;
-  e.ft = !p && ((has_above(b.y) && is_smooth_mode(E.mi_ymode[(b.y >> 2) - 1][b.x >> 2])) || (has_left(b.x) && is_smooth_mode(E.mi_ymode[b.y >> 2][(b.x >> 2) - 1])));
+  e.ft = smooth_neighbour(p, b.x, b.y);
   for (int i = 0; i < w; ++i) e.above[1 + i] = ha ? plane[y - 1][x + i] : hl ? plane[y][x - 1] : 127;
   for (int i = 0; i < h; ++i) e.left[1 + i] = hl ? plane[y + i][x - 1] : ha ? plane[y - 1][x] : 129;
   e.above[0] = e.left[0] = ha && hl ? plane[y - 1][x - 1] : ha ? plane[y - 1][x] : hl ? plane[y][x - 1] : 128;
@@ -453,7 +454,7 @@ static float eval_rect(const RectBlock &b, float limit) {
   best.skip = !best.eob[0] && !best.eob[1] && !best.eob[2];
   out = best;
   rect_fill(E.mi_skip, b, best.skip); rect_fill(E.mi_ymode, b, best.ymode);
-  rect_fill(E.mi_tx, b, best.txsp ? b.cut(best.txsp) : b.cell()); rect_fill(mi_lvl, b, b.cell());
+  rect_fill(E.mi_tx, b, b.tx_record(best)); rect_fill(mi_lvl, b, b.cell());
   return cost;
 }
 

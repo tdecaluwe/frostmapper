@@ -47,3 +47,77 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
   }
   return won;
 }
+
+// ---- Chroma modes. The usual search knows vertical, horizontal and the luma mode, all by a threshold. This ranks every
+// mode, and the angles of the best direction, by prediction error and signal, and codes the first ones that promise a gain.
+// Quarter octaves, by size (4 to 32): the screen by how far another chroma mode beat DC; coding by the promise, the last two for a second mode
+// (close to the first, or not); its work by bits per pixel. From all offers taken on 91 tiles at the price of setting .3.
+static constexpr uint8_t uv_screen_yield[4][4] = {{10, 12, 16, 17}, {16, 17, 21, 25}, {19, 22, 28, 33}, {23, 27, 35, 35}},
+  uv_screen_units[4] = {31, 37, 43, 51},
+  uv_code_yield[4][8] = {{10, 9, 11, 16, 20, 33, 26, 28}, {16, 14, 15, 20, 24, 35, 32, 33}, {19, 18, 19, 22, 27, 40, 38, 38}, {24, 19, 21, 26, 38, 54, 41, 45}},
+  uv_code_units[4][8] = {{20, 21, 22, 23, 24, 25, 26, 23}, {22, 25, 26, 28, 29, 30, 31, 32}, {27, 32, 33, 34, 36, 37, 38, 39}, {29, 40, 42, 43, 44, 44, 45, 46}};
+// Later blocks lose more of these gains than of others. Without this, settings 1 to .8 lose; from .6 on it matters little.
+static constexpr float uv_lasting = .25f;
+static ForecastTrial uv_screen, uv_code;
+struct ChromaChoice { float cost; int mode, angle; };   // cost: without the rest of the block's mode bits
+// `t`: the block as DC would code it. `best`: the cheapest chroma so far, `from` its trial, `over` DC's cost above it.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE ChromaChoice chroma_modes(int x, int y, int n, blk_t t, float best, const chroma_trial_t &from, float over, chroma_trial_t &won, uint8_t (*pixels)[32 * 32]) {
+  ChromaChoice choice = {best, -1, 0};
+  const int lg = 31 - __builtin_clz(n), s = lg - 2;
+  const auto quarters = [](int v) { return tuning::three_price::scale_exp2(1 << 20, 4 * v) * (1.0f / (1 << 20)); };
+  if (best <= 0) return choice;
+  float bytes = best / (8 * E.lambda);
+  // The class: how clearly chroma from luma or a direction beat DC already.
+  const int ahead = over <= 0 ? 0 : over < best * .1f ? 1 : over < best * .3f ? 2 : 3;
+  const float gain = bytes * quarters(-uv_screen_yield[s][ahead]), units = quarters(uv_screen_units[s]);
+  if (!uv_screen.pays(gain * uv_lasting, units, x, y, n)) return choice;
+  const uint64_t start = tp_work;
+  edges_t edges[2];
+  float known = 0;   // the squared error of the best prediction
+  for (int p = 0; p < 2; ++p) { get_edges(p + 1, x, y, n, &edges[p]); known += float(prediction_sse(p + 1, x, y, n, from.pred[p])); }
+  static uint8_t shown[2][32 * 32];
+  struct { float score; int8_t mode, angle; } list[18]; int count = 0;
+  const cdf_t *modes = E.mc.uv[1][t.ymode];
+  const auto add = [&](int m, int a) {
+    int error = 0, bits = sym_cost(modes, m) - sym_cost(modes, DC_PRED);
+    if (n >= 8 && is_directional(m)) bits += sym_cost(E.mc.angle_delta[m - 1], a + 3);
+    if (n >= 8) bits -= sym_cost(E.mc.pal_uv_mode[t.pn[0] != 0], 0);
+    for (int p = 0; p < 2; ++p) { predict_e(&edges[p], n, m, a, shown[p]); error += prediction_sse(p + 1, x, y, n, shown[p]); }
+    list[count++] = {error + E.lambda * bits / 256.0f, int8_t(m), int8_t(a)};
+  };
+  for (int m = 1; m < 13; ++m) add(m, 0);
+  if (n >= 8) {
+    int direction = 0;
+    for (int i = 1; i < 8; ++i) if (list[i].score < list[direction].score) direction = i;
+    for (int a = -3; a <= 3; ++a) if (a) add(direction + 1, a);
+  }
+  for (int k = 0; k < 2; ++k) {
+    int next = k;
+    for (int i = k + 1; i < count; ++i) if (list[i].score < list[next].score) next = i;
+    const auto c = list[next]; list[next] = list[k];
+    // The class: the gain in prediction error, against the cost to beat; the second is held against the first.
+    const float hope = (c.score - known) / choice.cost;
+    const int promise = k ? 6 + (c.score - known > choice.cost * .02f) : hope < -1 ? 0 : hope < -.5f ? 1 : hope < -.1f ? 2 : hope < 0 ? 3 : hope < .3f ? 4 : 5;
+    bytes = choice.cost / (8 * E.lambda);
+    const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes > 0 ? bytes * 8 : 0) + 1) / 16 - lg + 1);
+    const float code_gain = bytes * quarters(-uv_code_yield[s][promise]), code_units = quarters(uv_code_units[s][density]);
+    if (!uv_code.pays(code_gain * uv_lasting, code_units, x, y, n)) break;
+    const uint64_t code_start = tp_work;
+    static uint8_t tried[2][32 * 32]; static chroma_trial_t one;
+    for (int p = 0; p < 2; ++p) { predict_e(&edges[p], n, c.mode, c.angle, tried[p]); one.pred[p] = tried[p]; }
+    int bits = sym_cost(modes, c.mode) - sym_cost(modes, DC_PRED);
+    if (n >= 8 && is_directional(c.mode)) bits += sym_cost(E.mc.angle_delta[c.mode - 1], c.angle + 3);
+    if (n >= 8) bits -= sym_cost(E.mc.pal_uv_mode[t.pn[0] != 0], 0);
+    g_ftx = uv_txtype(c.mode, lg);
+    const float cost = one.code(x, y, n) + E.lambda * bits / 256.0f, saved = choice.cost - cost;
+    g_ftx = -1;
+    uv_code.learn(code_gain, code_units, (saved > 0 ? saved : 0) / (8 * E.lambda), code_start);
+    known = c.score;
+    if (saved <= 0) continue;
+    choice = {cost, c.mode, c.angle};
+    won = one; memcpy(pixels, tried, sizeof tried);
+    for (int p = 0; p < 2; ++p) won.pred[p] = pixels[p];
+  }
+  uv_screen.learn(gain, units, (best - choice.cost) / (8 * E.lambda), start);
+  return choice;
+}

@@ -155,6 +155,9 @@ static inline int level_above(int v) { return v & 128 ? (v >> 3 & 7) - 2 : v; }
 static inline int level_left(int v) { return v & 128 ? (v & 7) - 2 : v; }
 static inline int tx_above(int v) { return v & 128 ? 1 << (v >> 3 & 7) : v; }
 static inline int tx_left(int v) { return v & 128 ? 1 << (v & 7) : v; }
+// The same records say whether the block's chroma has a smooth mode, for the edge filter of its neighbours' chroma: in bit 6
+// beside a cell's shape, in bit 0 of a width (always a multiple of four).
+static inline int tx_smooth_chroma(int v) { return v & (v & 128 ? 64 : 1); }
 #else
 #define level_above(v) (v)
 #define level_left(v) (v)
