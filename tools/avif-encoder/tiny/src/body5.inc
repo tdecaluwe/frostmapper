@@ -1725,6 +1725,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   }
 #ifdef TINY_THREE_PRICE
   tp_work = 0;
+  memset(tp_race, 0, sizeof tp_race);   // the last image's: blocks cut by the edge skip levels and would read them
 #elif defined(TINY_CPP_FEEDBACK) && !defined(TINY_STATS)
   sample_work = coding_work = 0;
   prefix_rdoq_work = 0;

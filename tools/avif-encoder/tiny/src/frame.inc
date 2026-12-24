@@ -401,7 +401,7 @@ static SuperblockReader frame_reader;
 // than the mean of two pixels does. A pixel is read before a sample takes its place.
 static TINY_WASM_SIZE void subsample_source(void) {
   typedef int16_t v8s __attribute__((vector_size(16))); typedef uint16_t v8u __attribute__((vector_size(16), aligned(1))); typedef uint8_t v8b_t __attribute__((vector_size(8)));
-  const int shift = 3 + 3 * ss_y;
+  const int shift = 3 + 3 * ss_y; const int16_t half = int16_t(1 << (shift - 1));
   for (int p = 1; p < 3; ++p) for (int r = 0; r < 64 >> ss_y; ++r) for (int c = 0; c < 32; c += 8) {
     const auto row = [&](int i) {   // eight sums: each 16-bit lane holds a sample and its right neighbour
       const uint8_t *from = &E.src[p][SBY + (r << ss_y) + i][SBX + 2 * c - 1];
@@ -410,7 +410,7 @@ static TINY_WASM_SIZE void subsample_source(void) {
     };
     v8s sum = row(0);
     if (ss_y) sum = 5 * (sum + row(1)) - row(-1) - row(2);
-    sum = (sum + int16_t(1 << (shift - 1))) >> shift;
+    sum = (sum + half) >> shift;
     sum &= sum > 0; v8s over = sum > 255; sum = (sum & ~over) | (over & 255);
     const auto bytes = __builtin_convertvector(sum, v8b_t);
     memcpy(&E.src[p][SBY + r][SBX + c], &bytes, 8);
