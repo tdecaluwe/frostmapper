@@ -2130,3 +2130,39 @@ refit it when trials are added. The floor falls with the setting at the slow end
 
 Size at equal work, 358 tiles, q20-80, speed 1 / .9 / .8 / .7 / .5: maps -.13 / -.16 / -.16 / -.19 / -.14 %, Kodak
 -.32 / -.72 / -.25 / -.21 / .00 %, worst layer and setting +.08 %. Effort alone is unchanged.
+
+## Halves and quarters of 8x8 to 32x32 blocks
+
+8x4, 16x8, 32x16 (halves), 16x4 and 32x8 (quarters), each also upright, bought like 16x8 before: one trial per node and shape
+class, the direction from the pixel steps, its price from a table of expected yield per shape and bits per pixel, corrected
+by a learned level per shape. Three things decide whether the middle of the scale loses:
+
+- One yield table for all shapes was wrong by 1 to 100 between shapes; with a table each, the best 20 % of the work finds
+  42 % of the gain instead of 28 % (tiles left out).
+- A unit of work in these trials took 1.15 to 1.4 times the time of one on squares. `rect_extra` charges that.
+- `trial_share` has to include the new trials. `fit_trial_work.py` refits both.
+
+.65 of a predicted saving counts (`rect_keep`): .3 and .45 shorten the scale and gain nothing before it.
+
+Speed and effort together, size at equal work, 358 tiles, q20-80, %; from .35 on the version before has nothing left to try
+and its best size is the reference:
+
+| setting | 1 | .9 | .8 | .7 | .6 | .5 | .35 | 0 |
+|---|---|---|---|---|---|---|---|---|
+| maps | +.01 | -.07 | -.04 | -.03 | +.03 | +.09 | -.26 | -.66 |
+| kartverket | +.01 | -.10 | +.01 | +.02 | -.03 | +.07 | -.81 | -1.50 |
+| Kodak | .00 | -.16 | +.04 | +.10 | +.21 | +.07 | -1.29 | -2.26 |
+| 58 tiles outside every fit (part of the 358) | +.01 | | -.05 | | +.06 | +.12 | | -.63 |
+
+Largest layer loss +.39 (ngi at .5): the forecast's error moves work between tiles there, and the large ones get .87 to .9 of
+what they had. nve-steep shows +.36 at 0 with the same bytes (+.01 %): on nearly exact palette tiles PSNR jumps.
+
+At equal modelled time (28 tiles, q30 and 60; 1 / .8 / .6 / .4 / 0): maps +.03 / -.08 / -.05 / -.24 / -.88, Kodak +.09 / -.68 /
+-.29 / -1.09 / -2.84. Slowest over fastest in modelled time, before -> now: maps 7.3 -> 15.2, Kodak 11.7 -> 27.1,
+nve-steep 2.4 -> 3.1; in work: maps 9.4 -> 19.4, Kodak 15.7 -> 35.3.
+
+Left out at equal work, effort 0: both quarters +.23 % on Kodak, +.12 % on kartverket, +.04 % on maps, for .1 KB; 8x4 +.55 %
+on kartverket, -.20 % on Kodak.
+
+Three-price gzip 135.5 -> 137.3 KB. The whole search of these shapes hangs on `decide_rect()` and is 9.4 KB of that; 8.1 KB
+were there for 16x8.

@@ -674,8 +674,8 @@ public:
 
   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
   // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
-  static constexpr uint16_t trial_share[2][14] = {{620, 605, 593, 582, 539, 513, 440, 405, 316, 238, 221, 180, 132, 128},
-                                                 {491, 472, 469, 454, 434, 414, 387, 374, 314, 238, 221, 179, 132, 124}};
+  static constexpr uint16_t trial_share[2][14] = {{1465, 1339, 1139, 991, 834, 654, 482, 393, 344, 258, 208, 188, 164, 128},
+                                                 {508, 503, 480, 470, 443, 441, 397, 375, 343, 258, 208, 188, 164, 128}};
   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
     const int64_t w = work >> 32, r = rate >> 32;

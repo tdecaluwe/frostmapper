@@ -384,7 +384,7 @@ enum class ChildTransformSearch { Normal, BestMode, PolicyModes, CheapPartition 
 #endif
 
 #ifdef TINY_THREE_PRICE
-enum { RECT_CUTS = 8 };   // a 16x8 block has up to eight 4x4 luma transforms
+enum { RECT_CUTS = 8 };   // a 16x8 or 32x16 block has up to eight luma transforms
 #else
 enum { RECT_CUTS = 4 };
 #endif
@@ -458,16 +458,24 @@ static int wide_chroma_re;
 static uint8_t mi_lvl[MIH][MI], w_lvl[MIH][MI];   // block level per 4x4 cell (decision / write pass)
 static blk_t left_blocks[MIH];                    // block records along the left edge of the superblock, per 4x4 row
 #ifdef TINY_THREE_PRICE
-// 16x8 (wide) and 8x16 (tall) blocks: a 16x16 node's two halves. Cells name them by level 5 / 6 and, uncut, transform
-// "width" 17 / 18; contexts compare widths upwards and heights to the left. E.split is 2 for wide, 3 for tall nodes.
-enum { LVL_WIDE = 5, LVL_TALL = 6, TX_WIDE = 17, TX_TALL = 18 };
-static blk_t rect_blocks[16][2];
-static inline int rect_node(int x, int y) { return (sb_y(y) >> 4) * 4 + (sb_x(x) >> 4); }
-static inline blk_t &rect_block(int x, int y, bool tall) { return rect_blocks[rect_node(x, y)][(tall ? sb_x(x) : sb_y(y)) >> 3 & 1]; }
-static inline int level_above(int v) { return v == LVL_WIDE ? 2 : v == LVL_TALL ? 1 : v; }
-static inline int level_left(int v) { return v == LVL_WIDE ? 1 : v == LVL_TALL ? 2 : v; }
-static inline int tx_above(int v) { return v == TX_WIDE ? 16 : v == TX_TALL ? 8 : v; }
-static inline int tx_left(int v) { return v == TX_WIDE ? 8 : v == TX_TALL ? 16 : v; }
+// Blocks with sides of different length: a node of 8x8 to 32x32 in two halves or four quarters, one above the other (wide)
+// or side by side (tall). Their 4x4 cells hold both sides (log2, with the top bit set) as level and, uncut, as transform
+// size; contexts compare widths upwards and heights to the left. E.split: 1 four squares, else a RectSplit.
+enum RectSplit { WIDE_HALVES = 2, TALL_HALVES, WIDE_QUARTERS, TALL_QUARTERS };
+static inline int rect_cell(int lw, int lh) { return 128 | lw << 3 | lh; }
+static blk_t rect_blocks[256];                    // by the block's first 4x4 cell in the superblock
+static inline blk_t &rect_block(int x, int y, int cell) {   // that holds the pixel
+  const int lw = cell >> 3 & 7, lh = cell & 7;
+  return rect_blocks[(sb_y(y) >> lh << lh >> 2) * 16 + (sb_x(x) >> lw << lw >> 2)];
+}
+static inline int split_cell(int lvl, int split) {
+  const int less = split > TALL_HALVES ? 2 : 1, tall = split & 1;
+  return rect_cell(lvl + 2 - (tall ? less : 0), lvl + 2 - (tall ? 0 : less));
+}
+static inline int level_above(int v) { return v & 128 ? (v >> 3 & 7) - 2 : v; }
+static inline int level_left(int v) { return v & 128 ? (v & 7) - 2 : v; }
+static inline int tx_above(int v) { return v & 128 ? 1 << (v >> 3 & 7) : v; }
+static inline int tx_left(int v) { return v & 128 ? 1 << (v & 7) : v; }
 #else
 #define level_above(v) (v)
 #define level_left(v) (v)
@@ -565,7 +573,7 @@ static uint32_t search_draw(int x, int y, int lvl);
 // What superblocks taught holds for superblocks like them (as in SplitLoop): away from the mean features of the
 // superblocks that ran trials, the learnt yield returns to the prior.
 static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
-// The split loops being searched, per level: the cost of the block whole (0: not known), of the children before this one, its number.
+// The split loops being searched, per level: the cost of the block whole (0: not known), of the blocks before this one, its number.
 static struct { float whole, sum; int child; } tp_race[5];
 struct PricedTrial {
   float saved, offered, work, count, prior, near;   // prior: saving per byte and unit; near: weight of the lessons here
@@ -1963,7 +1971,7 @@ static TINY_WASM_SIZE int code_txb(sink_t *k, int plane, int lg, const int16_t *
 #define TP_PALETTE_COVERAGE 0.75f   // the share of 16 samples that four colours must cover
 #endif
 // ================================================================ palette mode
-// Palette blocks are n pixels wide; a 16x8 or 8x16 block sets its height for the time its palettes are handled.
+// Palette blocks are n pixels wide; a block with sides of different length sets its height for the time its palettes are handled.
 #ifdef TINY_THREE_PRICE
 static int palette_height;
 #define PALETTE_ROWS(n) (palette_height ? palette_height : (n))
@@ -1980,7 +1988,7 @@ static void write_uniform(sink_t *k, int n, int v) {
 static blk_t *blk_at(const uint8_t (*L)[MI], int x4, int y4) {
   if (x4 < SBX / 4) return &left_blocks[y4];
 #ifdef TINY_THREE_PRICE
-  if (L[y4][x4] > 4) return &rect_block(x4 * 4, y4 * 4, L[y4][x4] == LVL_TALL);
+  if (L[y4][x4] & 128) return &rect_block(x4 * 4, y4 * 4, L[y4][x4]);
 #endif
   return &E.bl[bl_index(L[y4][x4], x4 * 4, y4 * 4)];
 }
@@ -2310,10 +2318,11 @@ static int palette_context(const uint8_t (*L)[MI], int x, int y) {
 }
 // palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
 static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
-  if (n < 8) return;
 #ifdef TINY_THREE_PRICE
-  const int bctx = palette_height ? 1 : 2 * (ilog2(n) - 3);
+  const int bctx = ilog2(n * PALETTE_ROWS(n)) - 6;   // blocks of 64 samples and more
+  if (bctx < 0) return;
 #else
+  if (n < 8) return;
   const int bctx = 2 * (ilog2(n) - 3);
 #endif
   if (b->ymode == DC_PRED) {
@@ -2455,10 +2464,10 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
   const int chroma_re = 0;
 #endif
   int nu = 0, ok = 1;
-  if (!uv && n >= 8 && uniform(&source[0][y][x], n, n)) {
+  if (!uv && n >= 8 && uniform(&source[0][y][x], n, PALETTE_ROWS(n))) {
     pu[0][0] = source[0][y][x]; pu[0][1] = 0;
-    pcnt[0] = n * n;
-    memset(pidx, 0, n * n);
+    pcnt[0] = n * PALETTE_ROWS(n);
+    memset(pidx, 0, n * PALETTE_ROWS(n));
     return 1;
   }
   for (int r = 0; r < height && ok; r++) for (int c = 0; c < n; c++) {
@@ -8119,10 +8128,10 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // its allowance is spent; mu decides which blocks buy them.
     const bool previous_limited = E.block_work_limited;
     E.block_work_limited = tp::limited(chosen);
-    const bool divisible = lvl == 2 && !E.lossless && !E.aux;
-    if (divisible) open_node(x, y);
+    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
+    if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
-    if (divisible) cost = decide_rect(x, y, cost);
+    if (divisible) cost = decide_rect(x, y, lvl, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
@@ -8446,7 +8455,7 @@ static int cdef_index = -1;   // to be written with the superblock's first coded
 static TINY_WASM_SIZE const blk_t &leaf(int x, int y, int &lvl) {
   for (lvl = 4;; --lvl) {
     const int at = bl_index(lvl, x, y), start = -(4 << lvl);
-    if (E.split[at] > 1) return rect_block(x, y, E.split[at] == 3);
+    if (E.split[at] > 1) return rect_block(x, y, split_cell(lvl, E.split[at]));
     if (!lvl || !(E.split[at] || crosses_frame(SBX + ((x - SBX) & start), SBY + ((y - SBY) & start), lvl))) return E.bl[at];
   }
 }
@@ -8603,8 +8612,8 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (E.split[idx] > 1) {
     sink_t k = {rc, 0};
-    S(&k, E.mc.partition[pc], E.split[idx] - 1, 10);
-    for (int part = 0; part < 2; ++part) write_rect(rc, x, y, E.split[idx] == 3, part);
+    S(&k, E.mc.partition[pc], rect_partition(E.split[idx]), lvl == 1 ? 4 : 10);
+    for (int part = 0; part < rect_parts(E.split[idx]); ++part) write_rect(rc, RectBlock(x, y, lvl, E.split[idx], part));
     return;
   }
 #endif
@@ -9777,7 +9786,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
-      rect_trial.approach();
+      for (auto &trial : rect_trials) trial.approach();
+      for (auto &trial : further_trials) trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Rounding only blurs samples converted from RGB: planes stored as G, B, R are exact and have another formula.

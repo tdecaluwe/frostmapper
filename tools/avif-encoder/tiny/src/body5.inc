@@ -844,10 +844,10 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // its allowance is spent; mu decides which blocks buy them.
     const bool previous_limited = E.block_work_limited;
     E.block_work_limited = tp::limited(chosen);
-    const bool divisible = lvl == 2 && !E.lossless && !E.aux;
-    if (divisible) open_node(x, y);
+    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
+    if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
-    if (divisible) cost = decide_rect(x, y, cost);
+    if (divisible) cost = decide_rect(x, y, lvl, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
@@ -1171,7 +1171,7 @@ static int cdef_index = -1;   // to be written with the superblock's first coded
 static TINY_WASM_SIZE const blk_t &leaf(int x, int y, int &lvl) {
   for (lvl = 4;; --lvl) {
     const int at = bl_index(lvl, x, y), start = -(4 << lvl);
-    if (E.split[at] > 1) return rect_block(x, y, E.split[at] == 3);
+    if (E.split[at] > 1) return rect_block(x, y, split_cell(lvl, E.split[at]));
     if (!lvl || !(E.split[at] || crosses_frame(SBX + ((x - SBX) & start), SBY + ((y - SBY) & start), lvl))) return E.bl[at];
   }
 }
@@ -1328,8 +1328,8 @@ static TINY_WASM_SIZE void write_tree(rc_t *rc, int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (E.split[idx] > 1) {
     sink_t k = {rc, 0};
-    S(&k, E.mc.partition[pc], E.split[idx] - 1, 10);
-    for (int part = 0; part < 2; ++part) write_rect(rc, x, y, E.split[idx] == 3, part);
+    S(&k, E.mc.partition[pc], rect_partition(E.split[idx]), lvl == 1 ? 4 : 10);
+    for (int part = 0; part < rect_parts(E.split[idx]); ++part) write_rect(rc, RectBlock(x, y, lvl, E.split[idx], part));
     return;
   }
 #endif
@@ -2502,7 +2502,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
-      rect_trial.approach();
+      for (auto &trial : rect_trials) trial.approach();
+      for (auto &trial : further_trials) trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Rounding only blurs samples converted from RGB: planes stored as G, B, R are exact and have another formula.

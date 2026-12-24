@@ -63,7 +63,7 @@ enum class ChildTransformSearch { Normal, BestMode, PolicyModes, CheapPartition 
 #endif
 
 #ifdef TINY_THREE_PRICE
-enum { RECT_CUTS = 8 };   // a 16x8 block has up to eight 4x4 luma transforms
+enum { RECT_CUTS = 8 };   // a 16x8 or 32x16 block has up to eight luma transforms
 #else
 enum { RECT_CUTS = 4 };
 #endif
@@ -137,16 +137,24 @@ static int wide_chroma_re;
 static uint8_t mi_lvl[MIH][MI], w_lvl[MIH][MI];   // block level per 4x4 cell (decision / write pass)
 static blk_t left_blocks[MIH];                    // block records along the left edge of the superblock, per 4x4 row
 #ifdef TINY_THREE_PRICE
-// 16x8 (wide) and 8x16 (tall) blocks: a 16x16 node's two halves. Cells name them by level 5 / 6 and, uncut, transform
-// "width" 17 / 18; contexts compare widths upwards and heights to the left. E.split is 2 for wide, 3 for tall nodes.
-enum { LVL_WIDE = 5, LVL_TALL = 6, TX_WIDE = 17, TX_TALL = 18 };
-static blk_t rect_blocks[16][2];
-static inline int rect_node(int x, int y) { return (sb_y(y) >> 4) * 4 + (sb_x(x) >> 4); }
-static inline blk_t &rect_block(int x, int y, bool tall) { return rect_blocks[rect_node(x, y)][(tall ? sb_x(x) : sb_y(y)) >> 3 & 1]; }
-static inline int level_above(int v) { return v == LVL_WIDE ? 2 : v == LVL_TALL ? 1 : v; }
-static inline int level_left(int v) { return v == LVL_WIDE ? 1 : v == LVL_TALL ? 2 : v; }
-static inline int tx_above(int v) { return v == TX_WIDE ? 16 : v == TX_TALL ? 8 : v; }
-static inline int tx_left(int v) { return v == TX_WIDE ? 8 : v == TX_TALL ? 16 : v; }
+// Blocks with sides of different length: a node of 8x8 to 32x32 in two halves or four quarters, one above the other (wide)
+// or side by side (tall). Their 4x4 cells hold both sides (log2, with the top bit set) as level and, uncut, as transform
+// size; contexts compare widths upwards and heights to the left. E.split: 1 four squares, else a RectSplit.
+enum RectSplit { WIDE_HALVES = 2, TALL_HALVES, WIDE_QUARTERS, TALL_QUARTERS };
+static inline int rect_cell(int lw, int lh) { return 128 | lw << 3 | lh; }
+static blk_t rect_blocks[256];                    // by the block's first 4x4 cell in the superblock
+static inline blk_t &rect_block(int x, int y, int cell) {   // that holds the pixel
+  const int lw = cell >> 3 & 7, lh = cell & 7;
+  return rect_blocks[(sb_y(y) >> lh << lh >> 2) * 16 + (sb_x(x) >> lw << lw >> 2)];
+}
+static inline int split_cell(int lvl, int split) {
+  const int less = split > TALL_HALVES ? 2 : 1, tall = split & 1;
+  return rect_cell(lvl + 2 - (tall ? less : 0), lvl + 2 - (tall ? 0 : less));
+}
+static inline int level_above(int v) { return v & 128 ? (v >> 3 & 7) - 2 : v; }
+static inline int level_left(int v) { return v & 128 ? (v & 7) - 2 : v; }
+static inline int tx_above(int v) { return v & 128 ? 1 << (v >> 3 & 7) : v; }
+static inline int tx_left(int v) { return v & 128 ? 1 << (v & 7) : v; }
 #else
 #define level_above(v) (v)
 #define level_left(v) (v)
@@ -244,7 +252,7 @@ static uint32_t search_draw(int x, int y, int lvl);
 // What superblocks taught holds for superblocks like them (as in SplitLoop): away from the mean features of the
 // superblocks that ran trials, the learnt yield returns to the prior.
 static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
-// The split loops being searched, per level: the cost of the block whole (0: not known), of the children before this one, its number.
+// The split loops being searched, per level: the cost of the block whole (0: not known), of the blocks before this one, its number.
 static struct { float whole, sum; int child; } tp_race[5];
 struct PricedTrial {
   float saved, offered, work, count, prior, near;   // prior: saving per byte and unit; near: weight of the lessons here

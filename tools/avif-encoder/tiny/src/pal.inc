@@ -2,7 +2,7 @@
 #define TP_PALETTE_COVERAGE 0.75f   // the share of 16 samples that four colours must cover
 #endif
 // ================================================================ palette mode
-// Palette blocks are n pixels wide; a 16x8 or 8x16 block sets its height for the time its palettes are handled.
+// Palette blocks are n pixels wide; a block with sides of different length sets its height for the time its palettes are handled.
 #ifdef TINY_THREE_PRICE
 static int palette_height;
 #define PALETTE_ROWS(n) (palette_height ? palette_height : (n))
@@ -19,7 +19,7 @@ static void write_uniform(sink_t *k, int n, int v) {
 static blk_t *blk_at(const uint8_t (*L)[MI], int x4, int y4) {
   if (x4 < SBX / 4) return &left_blocks[y4];
 #ifdef TINY_THREE_PRICE
-  if (L[y4][x4] > 4) return &rect_block(x4 * 4, y4 * 4, L[y4][x4] == LVL_TALL);
+  if (L[y4][x4] & 128) return &rect_block(x4 * 4, y4 * 4, L[y4][x4]);
 #endif
   return &E.bl[bl_index(L[y4][x4], x4 * 4, y4 * 4)];
 }
@@ -349,10 +349,11 @@ static int palette_context(const uint8_t (*L)[MI], int x, int y) {
 }
 // palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
 static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
-  if (n < 8) return;
 #ifdef TINY_THREE_PRICE
-  const int bctx = palette_height ? 1 : 2 * (ilog2(n) - 3);
+  const int bctx = ilog2(n * PALETTE_ROWS(n)) - 6;   // blocks of 64 samples and more
+  if (bctx < 0) return;
 #else
+  if (n < 8) return;
   const int bctx = 2 * (ilog2(n) - 3);
 #endif
   if (b->ymode == DC_PRED) {
@@ -494,10 +495,10 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
   const int chroma_re = 0;
 #endif
   int nu = 0, ok = 1;
-  if (!uv && n >= 8 && uniform(&source[0][y][x], n, n)) {
+  if (!uv && n >= 8 && uniform(&source[0][y][x], n, PALETTE_ROWS(n))) {
     pu[0][0] = source[0][y][x]; pu[0][1] = 0;
-    pcnt[0] = n * n;
-    memset(pidx, 0, n * n);
+    pcnt[0] = n * PALETTE_ROWS(n);
+    memset(pidx, 0, n * PALETTE_ROWS(n));
     return 1;
   }
   for (int r = 0; r < height && ok; r++) for (int c = 0; c < n; c++) {
