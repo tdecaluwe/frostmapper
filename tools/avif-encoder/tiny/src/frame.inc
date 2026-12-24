@@ -395,6 +395,28 @@ static TINY_WASM_SIZE tuning::LocalContent superblock_content(void) {
 #endif
 
 static SuperblockReader frame_reader;
+#ifdef TINY_THREE_PRICE
+// Replaces the superblock's full chroma, which the statistics want, by the samples that are coded, at the plane's top left
+// corner. (-1, 5, 5, -1) / 8 in each halved direction: decoders interpolate between the samples, and this loses less to that
+// than the mean of two pixels does. A pixel is read before a sample takes its place.
+static TINY_WASM_SIZE void subsample_source(void) {
+  typedef int16_t v8s __attribute__((vector_size(16))); typedef uint16_t v8u __attribute__((vector_size(16), aligned(1))); typedef uint8_t v8b_t __attribute__((vector_size(8)));
+  const int shift = 3 + 3 * ss_y; const int16_t half = int16_t(1 << (shift - 1));
+  for (int p = 1; p < 3; ++p) for (int r = 0; r < 64 >> ss_y; ++r) for (int c = 0; c < 32; c += 8) {
+    const auto row = [&](int i) {   // eight sums: each 16-bit lane holds a sample and its right neighbour
+      const uint8_t *from = &E.src[p][SBY + (r << ss_y) + i][SBX + 2 * c - 1];
+      const v8u a = *(const v8u *)from, b = *(const v8u *)(from + 2);
+      return (v8s)(5 * ((a >> 8) + (b & 255)) - (a & 255) - (b >> 8));
+    };
+    v8s sum = row(0);
+    if (ss_y) sum = 5 * (sum + row(1)) - row(-1) - row(2);
+    sum = (sum + half) >> shift;
+    sum &= sum > 0; v8s over = sum > 255; sum = (sum & ~over) | (over & 255);
+    const auto bytes = __builtin_convertvector(sum, v8b_t);
+    memcpy(&E.src[p][SBY + r][SBX + c], &bytes, 8);
+  }
+}
+#endif
 
 static TINY_WASM_NOINLINE int chroma_deviation(const uint8_t (*plane)[FW], int w, int h) {
   int sum = 0;

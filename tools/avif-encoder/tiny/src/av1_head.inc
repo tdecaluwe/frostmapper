@@ -241,15 +241,21 @@ static inline int sb_rows(void);
 
 static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int identity) {
   bitw_t b = {0};
-  bits(&b, mono ? 0 : 1, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, tiny_level(w, h), 5);   // profile, still, reduced, level
+#ifdef TINY_THREE_PRICE
+  const int halved = mono ? 0 : tiny_subsampled();          // chroma's sides: 4:4:4 0, 4:2:2 1, 4:2:0 2
+#else
+  constexpr int halved = 0;
+#endif
+  bits(&b, mono || halved == 2 ? 0 : 1 + halved, 3); bits(&b, 1, 1); bits(&b, 1, 1); bits(&b, tiny_level(w, h), 5);   // profile, still, reduced, level
   const int w_bits = bit_count(w - 1), h_bits = bit_count(h - 1);
   bits(&b, w_bits - 1, 4); bits(&b, h_bits - 1, 4); bits(&b, w - 1, w_bits); bits(&b, h - 1, h_bits);
   bits(&b, 0, 1); bits(&b, g_fion, 1); bits(&b, g_ief_on, 1);    // 128 SB, filter intra, intra edge filter
   bits(&b, 0, 1); bits(&b, 1, 1); bits(&b, 0, 1);           // superres, cdef, restoration
   bits(&b, g_sample_depth > 8, 1);                          // high_bitdepth
-  if (mono) bits(&b, 1, 1);                                 // mono_chrome (profile 0 only)
+  if (mono | halved) bits(&b, mono ? 1 : 0, 1);            // mono_chrome (not in profile 1)
   bits(&b, 1, 1); bits(&b, 1, 8); bits(&b, 13, 8); bits(&b, mono ? 2 : identity ? 0 : g_sample_depth == 10 ? 16 : 6, 8);  // colour description
   if (!identity) bits(&b, 1, 1);                            // identity RGB implies full range
+  if (halved == 2) bits(&b, 0, 2);                          // chroma sample position: not said, the pixels' centre
   if (!mono) bits(&b, 0, 1);                                // separate_uv_delta_q
   bits(&b, 0, 1);                                           // film grain
   bits_trailing(&b);

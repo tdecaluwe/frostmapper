@@ -48,6 +48,9 @@ static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample
   const pal_sample_t *lc = left ? left->pc + plane * 8 : NULL;
   return merge_palette_cache(ac, above ? above->pn[pl] : 0, lc, left ? left->pn[pl] : 0, cache);
 }
+static int plane_cache(int plane, int x, int y, pal_sample_t *cache) {   // (x, y) in the plane
+  return pal_cache(mi_lvl, plane ? SBX + (x - SBX) * (1 << ss_x) : x, plane ? SBY + (y - SBY) * (1 << ss_y) : y, plane, cache);
+}
 static void delta_colors(sink_t *k, const int *col, int num, int min_val, int depth) {
   if (num <= 0) return;
   lit(k, col[0], depth);
@@ -364,7 +367,7 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
       pal_colors(k, cache, nc, b->pc, b->pn[0], 1, g_sample_depth);
     }
   }
-  if (!E.mono && b->uvmode == DC_PRED) {
+  if (!E.mono && has_chroma(x, y, n, PALETTE_ROWS(n)) && b->uvmode == DC_PRED) {
     S(k, E.mc.pal_uv_mode[b->pn[0] > 0], b->pn[1] > 0, 2);
     if (b->pn[1]) {
       pal_sample_t cache[16];
@@ -422,9 +425,32 @@ static TINY_WASM_NOINLINE void copy_palette_map(uint8_t *dst, int dst_stride, co
     memcpy(dst + row * dst_stride, src + row * src_stride, n);
 }
 
+// The chroma map of the block at luma position (x, y).
+static void chroma_pal_map(sink_t *k, int x, int y, int n, int m) {
+#ifdef TINY_THREE_PRICE
+  const int kept = palette_height;
+  palette_height = PALETTE_ROWS(n) >> ss_y;
+#endif
+  pal_map(k, 1, plane_x(1, x), plane_y(1, y), n >> ss_x, m);
+#ifdef TINY_THREE_PRICE
+  palette_height = kept;
+#endif
+}
 static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
   pal_map(k, 0, x, y, n, b->pn[0]);
-  pal_map(k, 1, x, y, n, b->pn[1]);
+  chroma_pal_map(k, x, y, n, b->pn[1]);
+}
+// The map of a square block: kept beside the window and put back.
+static void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
+  uint8_t *const live = &E.pm[q][plane_y(q, y)][plane_x(q, x)];
+  const int w = q ? n >> ss_x : n;
+#ifdef TINY_THREE_PRICE
+  palette_height = q ? n >> ss_y : 0;
+#endif
+  if (restore) copy_palette_map(live, FW, map, w, w); else copy_palette_map(map, w, live, FW, w);
+#ifdef TINY_THREE_PRICE
+  palette_height = 0;
+#endif
 }
 
 // ---------------------------------------------------------------- encoder side
@@ -439,8 +465,9 @@ static uint8_t pidx[64 * 64];             // unique-colour index of every pixel 
 static int ptag_uv = -1, ptag_x, ptag_y, ptag_n, ptag_limit;
 static int palette_seed_count, palette_seed_index[8];
 static int palette_seed_distance[128], palette_seed_weight[128];
-static int top_four_palette_count(const int *counts, unsigned distinct) {
-  int top[4]{};
+template<int N = 4>
+static int top_palette_count(const int *counts, unsigned distinct) {
+  int top[N]{};
   for (unsigned i = 0; i < distinct; ++i) {
     int count = counts[i];
     for (int &value : top) {
@@ -451,7 +478,9 @@ static int top_four_palette_count(const int *counts, unsigned distinct) {
       }
     }
   }
-  return top[0] + top[1] + top[2] + top[3];
+  int sum = 0;
+  for (int value : top) sum += value;
+  return sum;
 }
 
 // Screen photo blocks on a regular 4x4 sample before building a full histogram.
@@ -474,7 +503,7 @@ static bool concentrated_palette_sample(int uv, int x, int y, int n, float cover
       ++counts[i];
     }
   }
-  return top_four_palette_count(counts, distinct) >= coverage * 16;
+  return top_palette_count(counts, distinct) >= coverage * 16;
 }
 
 static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
@@ -526,16 +555,14 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
 static bool exact_palettes_only;   // of the lossless luma block at hand
 #endif
 static int pal_prep(int uv, int x, int y, int n) {
-#ifdef TINY_THREE_PRICE
-  if (PH(ph_pal) && !E.lossless) {
-#else
+#ifndef TINY_THREE_PRICE   // there every palette is a priced trial, whatever the image
   if (PH(ph_pal)) {
-#endif
 #ifdef TINY_STATS
     if (E.settings->ph_pal >= 0) return 0;
 #endif
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
+#endif
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
 #ifdef TINY_THREE_PRICE
   const int limit = !uv && E.lossless && (exact_palettes_only || !E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
@@ -547,11 +574,13 @@ static int pal_prep(int uv, int x, int y, int n) {
     return pnu;
   }
   palette_seed_count = 0;
-  if (PH(ph_pal) && !E.lossless && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
+#ifndef TINY_THREE_PRICE
+  if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
     ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n; ptag_limit = limit;
     pnu = pnu_cur = 0;
     return 0;
   }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   if (g_sample_depth == 10) pnu = pal_collect(wide_source, uv, x, y, n, limit);
   else
@@ -594,7 +623,7 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
 static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int cnt[8],
                                   int m, int plane, float saved_bits) {
   pal_sample_t cache[16];
-  const int cached = pal_cache(mi_lvl, ptag_x, ptag_y, plane, cache);
+  const int cached = plane_cache(plane, ptag_x, ptag_y, cache);
   WK(pal_build_ops, cached * m);
   for (int q = 0; q < m && cached; ++q) {
     if (!cnt[q]) continue;
@@ -638,6 +667,11 @@ static inline int nearest_uv_lanes(uv_palette_lanes centers, int u, int v) {
 }
 #endif
 
+#ifdef TINY_THREE_PRICE
+#define PALETTE_PAIR(uv) 1
+#else
+#define PALETTE_PAIR(uv) ((uv) ? 2 : 1)
+#endif
 // Builds a palette from the prepared distinct values. k = 0: exact colour set (<= 8 distinct),
 // else weighted k-means with k clusters. Returns the number of colours (0 = unusable).
 static int pal_build(int uv, int k, pal_sample_t *cols) {
@@ -664,7 +698,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
     m = k;
     // Each palette size uses a prefix of the same seed sequence.
     // Keep work estimates comparable to the existing feedback calibration.
-    WK(pal_build_ops, nu * m * (uv ? 2 : 1));
+    WK(pal_build_ops, nu * m * PALETTE_PAIR(uv));
     const int weighted = g_sample_depth > 8 && E.lossless;
     if (!palette_seed_count) {
       int first = 0;
@@ -695,7 +729,7 @@ static int pal_build(int uv, int k, pal_sample_t *cols) {
     }
     const int iterations = BLOCK_COUNT(pit, ptag_x, ptag_y, ilog2(ptag_n) - 2);
     for (int it = 0; it < iterations; it++) {
-      WK(pal_build_ops, nu * m * (uv ? 2 : 1));
+      WK(pal_build_ops, nu * m * PALETTE_PAIR(uv));
       int sum[8][2] = {{0}}, cnt[8] = {0};
       if (!uv) {
 #ifdef __wasm_simd128__
@@ -882,11 +916,19 @@ static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, 
 
 static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
   const int height = PALETTE_ROWS(n);
+#ifndef TINY_THREE_PRICE
   WK(pal_fill_px, n * height);
+#endif
   if (pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) {
+#ifdef TINY_THREE_PRICE
+    WK(pal_fill_px, pnu <= 32 ? n * height / 4 : 3 * n * height / 2);   // up to 32 colours are looked up 16 pixels at a time
+#endif
     pal_map_fill_prepared(uv, x, y, n, cols, m);
     return;
   }
+#ifdef TINY_THREE_PRICE
+  WK(pal_fill_px, n * height);
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   if (g_sample_depth == 10) {
     pal_map_fill_samples(wide_source, uv, x, y, n, cols, m);
@@ -968,7 +1010,7 @@ struct PaletteSizes {
       if (m == 2) return 2;
       int best = 0;
       for (int i = 1; i + 1 < m; ++i) if (cost[i] < cost[best]) best = i;
-      WK(pal_build_ops, m / 4 + 2);
+      WK(pal_build_ops, 13 * m / 8 + 13);
       error += cost[best];
       if (error > limit) return m <= 8 ? m : 9;
       for (int i = best + 1; i < m; ++i) bound[i] = bound[i + 1];
@@ -994,7 +1036,7 @@ struct PaletteSizes {
         uses[q] += pixels;
         error += d * d * pixels;
       }
-      WK(pal_build_ops, values + m);
+      WK(pal_build_ops, 7 * (values + m) / 2);
       int least = 0;
       for (int q = 1; q < m; ++q) if (uses[q] < uses[least]) least = q;
       if (m <= 8 && uses[least]) break;
@@ -1011,7 +1053,7 @@ struct PaletteSizes {
             pal_sample_t *cols) const {
     int bound[9], center[8];
     for (int q = 0; q <= m; ++q) bound[q] = seed[m][q];
-    WK(pal_build_ops, 4 * m);
+    WK(pal_build_ops, 8 * m);
     const auto assign = [&]() {                       // a value halfway between two colours takes the lower one
       for (int q = 1, i = 0; q < m; ++q) {
         const int limit = (center[q - 1] + center[q]) >> 1;
@@ -1029,12 +1071,12 @@ struct PaletteSizes {
         center[q] = c;
       }
       if (same || round == rounds) break;
-      WK(pal_build_ops, values / 4 + m);
+      WK(pal_build_ops, values / 2 + 2 * m);
       assign();
     }
     // A colour of a neighbouring palette costs a flag instead of a coded value.
     if (cached) {
-      WK(pal_build_ops, cached * m / 4);
+      WK(pal_build_ops, cached * m / 2);
       const float saved = 6 * E.lambda;
       for (int q = 0; q < m; ++q) {
         const int w = count[bound[q + 1]] - count[bound[q]], s = sum[bound[q + 1]] - sum[bound[q]];
@@ -1166,7 +1208,7 @@ static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, c
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void recentre_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m, const pal_sample_t *cache, int cached) {
   const int height = PALETTE_ROWS(n);
   int sum[2][8] = {}, count[8] = {};
-  WK(sad_px, (1 + uv) * n * height);
+  WK(sad_px, 5 * (1 + uv) * n * height / 2);
   for (int r = 0; r < height; ++r) {
     const uint8_t *map = &E.pm[uv][y + r][x], *from = &E.src[uv][y + r][x], *v = &E.src[2][y + r][x];
     for (int c = 0; c < n; ++c) { sum[0][map[c]] += from[c]; ++count[map[c]]; }
@@ -1199,16 +1241,23 @@ static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pa
   }
   return error;
 }
-// The best palette of a prepared block, 0 when none costs less than the limit. Palettes are ranked by squared error
-// and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
-// trial is needed for the best alone. The map is left in E.pm.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols) {
+// How much of the prepared block its eight commonest colours cover, in eighths: the class of its search.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE int palette_search_class(int n) {
+  if (pnu <= 8) return 7;
+  WK(pal_build_ops, 4 * pnu);
+  return top_palette_count<8>(pcnt, pnu) * 8 / (n * PALETTE_ROWS(n));
+}
+// The best palette of a prepared block, 0 when the map of none costs less than the limit. Palettes are ranked by squared
+// error and exact map bits: the residual only moves cost from one to the other, so the order holds and the transform
+// trial is needed for the best alone. `ranked`: that cost. The map is left in E.pm; finish_palette() completes the palette.
+static bool best_palette_exact;
+static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, int n, float limit, pal_sample_t *best_cols, float &ranked) {
   const int height = PALETTE_ROWS(n);
   static const uint8_t ks[8] = {0, 3, 5, 8, 4, 6, 2, 7};   // chroma: exact colours, then clusters; the last four when they pay
   static uint8_t best_map[64 * 64];
   static PaletteSizes sizes;
   pal_sample_t cache[16], cols[16] = {};
-  const int cached = pal_cache(mi_lvl, x, y, uv, cache);
+  const int cached = plane_cache(uv, x, y, cache);
   int best_m = 0, seen = 1, size = 0;
   float best = 1e30f;
   bool exact = false;
@@ -1272,12 +1321,39 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
       }
     }
   }
-  if (best_m) {
-    copy_palette_map(&E.pm[uv][y][x], FW, best_map, n, n);
-    if (smooth_palette_map(uv, x, y, n, best_cols, best_m, exact) || !exact)
-      recentre_palette(uv, x, y, n, best_cols, best_m, cache, cached);
-  }
+  if (best_m) copy_palette_map(&E.pm[uv][y][x], FW, best_map, n, n);
+  best_palette_exact = exact; ranked = best;
   return best_m;
+}
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void finish_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m) {
+  if (!smooth_palette_map(uv, x, y, n, cols, m, best_palette_exact) && best_palette_exact) return;
+  pal_sample_t cache[16];
+  const int cached = plane_cache(uv, x, y, cache);
+  recentre_palette(uv, x, y, n, cols, m, cache, cached);
+}
+// What a byte saved in the block by a palette is worth in the file. A block above 8x8 that takes one stays whole and spares
+// its parts the question, and where the blocks above and to the left use palettes, those to come reuse the colours.
+// Measured at equal work on 104 tiles that no table was fitted to: 0.8 to 1.1, 1.5 to 2 and 1 to 2.5 do about as well.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_step(unsigned kind, int cls, float cost, int x, int y, int n) {
+  LeafOffer offer(LeafTrial(kind), cls, cost, x, y, n);
+  if (cost >= 1e29f) offer.trial = nullptr;   // nothing else codes the block: every step is taken, and none learns
+  offer.weight = (n > 8 ? 2.0f : 1.0f) + 1.5f * palette_context(mi_lvl, x, y);
+  offer.returns = &tp_palette_returns[kind < palette_search_trial ? kind - palette_trial : kind - palette_search_trial + 2][n > 8];
+  return offer;
+}
+// The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
+// five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
+  LeafOffer offer = palette_step(kind + uv, cls, cost, x, y, n);
+  float dear = offer.bytes / float(4 * n);
+  dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
+  offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
+  return offer;
+}
+// Whether to smooth and code the ranked palette. The class: its cost over the block's, in quarter octaves from a half.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, float ranked, float limit, float cost, int x, int y, int n) {
+  const int64_t a = int64_t(ranked) + 1, b = int64_t(limit) + 1;
+  return palette_step(palette_code_trial + uv, (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
 }
 #endif
 template<typename Sample>
