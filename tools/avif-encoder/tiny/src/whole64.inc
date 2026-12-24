@@ -147,14 +147,26 @@ static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int1
 }
 
 // Whether trying a 64x64 block whole before its quarters is worth its price. What it saves of the block's modelled size falls
-// with its luma range in quantiser steps, here in half octaves from 1.4 steps up (quarter octaves below 1; outcomes of 20000
-// blocks of maps and video frames). Wins are too rare for a tile's own trials to correct that.
+// with its range in quantiser steps, here in half octaves from 1.4 steps up (quarter octaves below 1; outcomes of 20000 blocks
+// of maps and video frames). Wins are too rare for a tile's own trials to correct that. The size is that of all planes, so the
+// plane with the widest range counts: elevation tiles are flat in luma where chroma takes thousands of bytes.
 static TINY_WASM_SIZE bool whole64_pays(int x, int y) {
   static const uint8_t yield[8] = {29, 35, 35, 35, 35, 39, 49, 54};
-  const int octaves = (tuning::three_price::log2_16(16 * block_range + 1) - tuning::three_price::log2_16(E.acq)) >> 3;
-  PricedTrial trial;
-  trial.reset(tuning::three_price::scale_exp2(1 << 20, -4 * yield[trial_class(octaves - 3)]) * (1.0f / (1 << 20)), 400 * 64);
-  return trial.pays(float(tp_blocks.r_model[4]) * (1.0f / 4294967296.0f), x, y, 4);
+  int range = block_range;
+  for (int p = 0;; ++p) {
+    const int octaves = (tuning::three_price::log2_16(16 * range + 1) - tuning::three_price::log2_16(E.acq)) >> 3;
+    PricedTrial trial;
+    trial.reset(tuning::three_price::scale_exp2(1 << 20, -4 * yield[trial_class(octaves - 3)]) * (1.0f / (1 << 20)), 400 * 64);
+    if (!trial.pays(float(tp_blocks.r_model[4]) * (1.0f / 4294967296.0f), x, y, 4)) return false;
+    if (p == (E.grey || E.mono ? 0 : 2)) return true;
+    int low = 255, high = 0;
+    WK(sad_px, 64 * 64);
+    for (int r = 0; r < 64; ++r) for (int c = 0; c < 64; ++c) {
+      const int v = E.src[p + 1][y + r][x + c];
+      low = v < low ? v : low; high = v > high ? v : high;
+    }
+    range = high - low > range ? high - low : range;
+  }
 }
 
 // `cost`: of the block as eval_leaf() left it, predicted only, or 1e30 where that was not tried: then it is, if the price allows.
