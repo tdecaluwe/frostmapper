@@ -1242,7 +1242,7 @@ static TINY_WASM_NOINLINE int chroma_palette_error(int x, int y, int n, const pa
   return error;
 }
 // How much of the prepared block its eight commonest colours cover, in eighths: the class of its search.
-static TINY_WASM_SIZE int palette_search_class(int n) {
+static TINY_WASM_NOINLINE TINY_WASM_SIZE int palette_search_class(int n) {
   if (pnu <= 8) return 7;
   WK(pal_build_ops, 4 * pnu);
   return top_palette_count<8>(pcnt, pnu) * 8 / (n * PALETTE_ROWS(n));
@@ -1334,27 +1334,26 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void finish_palette(int uv, int x, int 
 // What a byte saved in the block by a palette is worth in the file. A block above 8x8 that takes one stays whole and spares
 // its parts the question, and where the blocks above and to the left use palettes, those to come reuse the colours.
 // Measured at equal work on 104 tiles that no table was fitted to: 0.8 to 1.1, 1.5 to 2 and 1 to 2.5 do about as well.
-static TINY_WASM_SIZE float palette_weight(int x, int y, int n) {
-  return tp_blocks.active ? (n > 8 ? 2.0f : 1.0f) + 1.5f * palette_context(mi_lvl, x, y) : 1;
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_step(unsigned kind, int cls, float cost, int x, int y, int n) {
+  LeafOffer offer(LeafTrial(kind), cls, cost, x, y, n);
+  if (cost >= 1e29f) offer.trial = nullptr;   // nothing else codes the block: every step is taken, and none learns
+  offer.weight = (n > 8 ? 2.0f : 1.0f) + 1.5f * palette_context(mi_lvl, x, y);
+  offer.returns = &tp_palette_returns[kind < palette_search_trial ? kind - palette_trial : kind - palette_search_trial + 2][n > 8];
+  return offer;
 }
 // The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
 // five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
 static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
-  LeafOffer offer(LeafTrial(kind + uv), cls, cost, x, y, n);
+  LeafOffer offer = palette_step(kind + uv, cls, cost, x, y, n);
   float dear = offer.bytes / float(4 * n);
   dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
   offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
-  offer.weight = palette_weight(x, y, n);
-  offer.returns = &tp_palette_returns[(kind == palette_trial ? 0 : 2) + uv][n > 8];
   return offer;
 }
 // Whether to smooth and code the ranked palette. The class: its cost over the block's, in quarter octaves from a half.
-static TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, float ranked, float limit, float cost, int x, int y, int n) {
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, float ranked, float limit, float cost, int x, int y, int n) {
   const int64_t a = int64_t(ranked) + 1, b = int64_t(limit) + 1;
-  LeafOffer offer(LeafTrial(palette_code_trial + uv), (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
-  offer.weight = palette_weight(x, y, n);
-  offer.returns = &tp_palette_returns[4 + uv][n > 8];
-  return offer;
+  return palette_step(palette_code_trial + uv, (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
 }
 #endif
 template<typename Sample>

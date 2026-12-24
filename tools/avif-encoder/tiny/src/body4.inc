@@ -2154,7 +2154,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     const uint64_t palette_start = tp_work;
     const bool uv_possible = n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
     LeafOffer uv_offer = !uv_possible ? LeafOffer() : palette_offer_of(palette_trial, 1, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(lx), sb_y(ly), ln) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, lx, ly, ln);
-    const bool uv_paid = uv_possible && (uv_before >= 1e29f || uv_offer.pays(lx, ly, ln));
+    const bool uv_paid = uv_possible && uv_offer.pays(lx, ly, ln);
     const auto height = [&](bool set) { palette_height = set && tall ? h : 0; };
     height(uv_paid);
     if (uv_paid)
@@ -2164,10 +2164,10 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
       LeafOffer search = palette_offer_of(palette_search_trial, 1, palette_search_class(n), uv_before - mb_dc, lx, ly, ln);
       const float limit = c_dc < c_cfl ? c_dc : c_cfl;
       float ranked;
-      best_pn1 = uv_before >= 1e29f || search.pays(lx, ly, ln) ? best_palette(1, x, y, n, limit, best_upc, ranked) : -1;
+      best_pn1 = search.pays(lx, ly, ln) ? best_palette(1, x, y, n, limit, best_upc, ranked) : -1;
       const bool searched = best_pn1 >= 0;
       LeafOffer code = palette_code_offer(1, best_pn1 > 0 ? ranked : limit, limit, uv_before - mb_dc, lx, ly, ln);
-      const bool coded = best_pn1 > 0 && (uv_before >= 1e29f || code.pays(lx, ly, ln));
+      const bool coded = best_pn1 > 0 && code.pays(lx, ly, ln);
       if (!coded) best_pn1 = 0;
       if (best_pn1) finish_palette(1, x, y, n, best_upc, best_pn1);
       height(false);
@@ -2188,10 +2188,8 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
           c_pal = J + mode_cost;
         }
       }
-      if (uv_before < 1e29f) {
-        if (coded) code.learn(uv_before - c_pal);
-        if (searched) search.learn(uv_before - c_pal);
-      }
+      if (coded) code.learn(uv_before - c_pal);
+      if (searched) search.learn(uv_before - c_pal);
 #else
       static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
       for (int ki = 0; ki < 4; ki++) {
@@ -2224,7 +2222,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     }
 #ifdef TINY_THREE_PRICE
     height(false);
-    if (uv_paid && uv_before < 1e29f) uv_offer.learn(uv_before - c_pal);
+    if (uv_paid) uv_offer.learn(uv_before - c_pal);
     if (!E.lossless) tp_palette_work += tp_work - palette_start;
 #endif
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
@@ -2648,7 +2646,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   const bool palette_possible = n >= 8 && bestY > E.lambda * E.settings->pmin;
   LeafOffer palette_offer = !palette_possible ? LeafOffer() : palette_offer_of(palette_trial, 0, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
   const float palette_before = bestY;
-  const bool palette_paid = palette_possible && (bestY >= 1e29f || palette_offer.pays(x, y, n));
+  const bool palette_paid = palette_possible && palette_offer.pays(x, y, n);
   if (palette_paid)
 #endif
   if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
@@ -2679,12 +2677,12 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
     // Blocks with more colours than the cap keep the loop below, where nothing is left to try.
     if (pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
-      searched = palette_before >= 1e29f || search.pays(x, y, n);
+      searched = search.pays(x, y, n);
       float ranked;
       sw_m = searched ? best_palette(0, x, y, n, bestY, sw_cols, ranked) : 0;
       if (sw_m) {
         code = palette_code_offer(0, ranked, bestY, bestY, x, y, n);
-        coded = palette_before >= 1e29f || code.pays(x, y, n);
+        coded = code.pays(x, y, n);
         if (coded) finish_palette(0, x, y, n, sw_cols, sw_m); else sw_m = 0;
       }
       only = 0; nks = sw_m > 0;
@@ -2749,15 +2747,13 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
 #ifdef TINY_THREE_PRICE
-    if (palette_before < 1e29f) {
-      if (coded) code.learn(palette_before - bestY);
-      if (searched) search.learn(palette_before - bestY);
-    }
+    if (coded) code.learn(palette_before - bestY);
+    if (searched) search.learn(palette_before - bestY);
 #endif
   }
 #ifdef TINY_THREE_PRICE
   if (!E.lossless) tp_palette_work += tp_work - palette_start;
-  if (palette_paid && palette_before < 1e29f) palette_offer.learn(palette_before - bestY);
+  if (palette_paid) palette_offer.learn(palette_before - bestY);
 #endif
   // An unsplit candidate does not feed another prediction until it wins.
   if (n == 64) put_pred(0, x, y, n, bpred);
