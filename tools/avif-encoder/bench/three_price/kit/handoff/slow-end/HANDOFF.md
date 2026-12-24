@@ -58,6 +58,20 @@ Measured on 30 tiles, q10/30/75, settings 1/.9/.8/.5/0, before the refit; every 
   again, but that is only .1 to .3 %.
 - With separate factors for these the error on held-out tiles falls from 13.6 to 10.3 %. The kinds move together, so take the
   factors as directions: refit all weights with `fit_work.py` on the final encoder, then the tables.
+- Fitted function by function (each function's modelled time on the kinds of work it does), palettes left out, per unit: rdoq_coef .80, tx_px .10,
+  fdct_lee .034, cp 24, txb_coef 1.9, br 1.4, leaf 110, leaf_px .40, sad_px .02, pred_dir_px .06, rc_sym .75; no `rect_extra`, no surcharge on slopes,
+  a rectangle's trial 27 + 3/8 per sample. The spread of time per unit falls from 13.7 to 8.1 %. At equal time, with the old tables: maps
+  -.06/-.03/-.13/-.01 % at 1/.9/.8/0, Kodak (2 crops) +.11/+.22/+.25/+.08. So a base for the refit, not a gain in itself; not in the encoder yet.
+
+### What libaom's slowest setting still has
+
+Switching tools off one at a time, 53 tiles, high/mid/low rate, libaom at speed 0 (still images) against ours at 0:
+- Rectangles, Kodak +3.1/+3.8/+4.7 % against +2.3/+3.0/+3.7, swisstopo +1.9/+2.3/+4.9 against -.3/+.7/+2.9, ch-winter +1.1/+2.5/+4.9 against
+  +.1/+.6/+2.9; the 4:1 shapes on Kodak 1.0 against .3. The shapes are there, they earn less.
+- Restoration on Kodak 1.7 against .4 (the self-guided filter is missing), about equal on swisstopo and ch-winter.
+- Intra block copy: only otm, +4.6 on average over 3 tiles, up to 17 on one. 64x64 blocks: nve-steep 2.9, kartverket 1.0, else little. Filter intra: Kodak .5.
+- libaom uses neither A/B splits nor CDEF in this mode, so this says nothing about their worth to us.
+- Compare opaque tiles only, or files with lossless alpha on both sides.
 
 ## Goal
 Setting x means 30^(1-x) times the work of the fastest search. Useful candidates should reach 10-15x, later 30x, with
