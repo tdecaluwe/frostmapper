@@ -400,6 +400,7 @@ static inline float stored_planes(void) { return 1 + 2.0f / (1 << (ss_x + ss_y))
 // Where chroma has fewer samples, the chroma of blocks with a side of 4 comes with the last of those that share it.
 static inline bool has_chroma(int x, int y, int w, int h) { return (w > 4 || !ss_x || x & 4) && (h > 4 || !ss_y || y & 4); }
 static inline bool has_chroma(int x, int y, int n) { return has_chroma(x, y, n, n); }
+static inline int large_chroma() { return 4 >> (ss_x + ss_y); }   // 32x32 transforms per chroma plane of a 64x64 block
 #else
 enum { ss_x = 0, ss_y = 0 };
 #define shift_x(p) 0
@@ -1970,7 +1971,11 @@ typedef struct {
   uint16_t br[21][13];
   unsigned br_ready;
 } rdoq_costs;
+#ifdef TINY_THREE_PRICE
+static rdoq_costs rdoq_tables[5][2];
+#else
 static rdoq_costs rdoq_tables[4][2];
+#endif
 static unsigned rdoq_tables_ready;
 
 static rdoq_costs *rdoq_cost_table(int t, int pt) {
@@ -5133,12 +5138,6 @@ static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
 }
 
 
-static void dc64(int x, int y) {
-  for (int p = 1; p < 3; p++) for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
-    uint8_t pp[32 * 32]; predict(p, x + sx * 32, y + sy * 32, 32, DC_PRED, 0, pp);
-    put_pred(p, x + sx * 32, y + sy * 32, 32, pp);
-  }
-}
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix);
@@ -8077,6 +8076,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
   return false;
 }
 #endif
+#ifdef TINY_THREE_PRICE
+#include "whole64.inc"
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
@@ -8146,6 +8148,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
+  if (lvl == 4 && try_none && tp_blocks.active && !E.lossless && !E.aux) jn = search_whole64(x, y, jn);
   // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
   const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
   if (whole) tp_whole_trial.tried(tp_own_work);
@@ -8738,7 +8741,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // its allowance is spent; mu decides which blocks buy them.
     const bool previous_limited = E.block_work_limited;
     E.block_work_limited = tp::limited(chosen);
-    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
+    const bool divisible = lvl && !E.lossless && !E.aux;
     if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
     if (divisible) cost = decide_rect(x, y, lvl, cost);
@@ -9113,12 +9116,15 @@ static TINY_WASM_SIZE void write_plane(sink_t *k, int p, int x, int y, int w, in
   }
   memset(a, state, w >> 2); memset(l, state, h >> 2);
 }
-// Subsampled chroma of the n x n block at luma position (x, y).
-static TINY_WASM_SIZE void write_chroma(sink_t *k, int x, int y, int n, int p, const blk_t &b) {
-  const RectBlock c = RectBlock(ss_x ? x & ~7 : x, ss_y ? y & ~7 : y, ilog2(n) - 2).chroma();
-  const int parts = c.h > 32 ? 2 : 1;   // no transform is taller
-  for (int i = 0; i < parts; ++i)
-    write_plane(k, p, c.x, c.y + 32 * i, c.w, c.h / parts, c.levels(p), b.eob[p], uv_txtype(b.uvmode, ilog2(c.h)), b.ymode, b.skip, parts > 1 ? 10 : 7);
+// Chroma of a block: transforms end at 32 samples, so a larger area is a row or a column of them, or both.
+static TINY_WASM_SIZE void write_chroma(sink_t *k, const RectBlock &c, int p, const blk_t &b) {
+  const int w = c.w > 32 ? 32 : c.w, h = c.h > 32 ? 32 : c.h, across = c.w / w, parts = across * (c.h / h);
+  for (int i = 0; i < parts; ++i) {
+    const int16_t *lev = c.levels(p) + i * w * h;
+    int eob = b.eob[p];
+    if (parts > 1 && eob) for (eob = 1024; eob && !lev[scan_tab[3][eob - 1]];) --eob;
+    write_plane(k, p, c.x + i % across * 32, c.y + i / across * 32, w, h, lev, eob, uv_txtype(b.uvmode, c.longest() > 5 ? 5 : c.longest()), b.ymode, b.skip, parts > 1 ? 10 : 7);
+  }
 }
 #endif
 
@@ -9210,7 +9216,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
         continue;
       }
 #ifdef TINY_THREE_PRICE
-      if (p && ss_x) write_chroma(&k, x, y, n, p, *b);
+      if (p && (ss_x || n == 64)) write_chroma(&k, RectBlock(ss_x ? x & ~7 : x, ss_y ? y & ~7 : y, lvl).chroma(), p, *b);
       else if (!p && b->txsp && !skipped) for (int i = 0; i < 4; ++i) {   // luma as four transform blocks
         const int h = n >> 1, cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
         write_plane(&k, 0, cx, cy, h, h, qcoef(0, cx, cy), b->eob4[i], b->tt4[i], b->ymode, false, -1);
@@ -9392,7 +9398,7 @@ struct LosslessTrial {
   cdf_t fi_cdf[4][3], fim_cdf[6], segment_cdf[3][9];
   uint8_t skip[MIH][MI], ymode[MIH][MI], tx[MIH][MI], lvl[MIH][MI], segments[MIH][MI], lec[3][MIH];
   blk_t left[MIH];
-  rdoq_costs tables[4][2];
+  decltype(rdoq_tables) tables;
   unsigned tables_ready;
 };
 static LosslessTrial lossless_trials[2];

@@ -1598,12 +1598,6 @@ static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
 }
 
 
-static void dc64(int x, int y) {
-  for (int p = 1; p < 3; p++) for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
-    uint8_t pp[32 * 32]; predict(p, x + sx * 32, y + sy * 32, 32, DC_PRED, 0, pp);
-    put_pred(p, x + sx * 32, y + sy * 32, 32, pp);
-  }
-}
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix);
