@@ -10023,6 +10023,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   tp_last_work = 0;
   tp_measured = false;
   memset(tp_ctl.pixels, 0, sizeof tp_ctl.pixels);
+  tp_ctl.price = 0;
   const bool alpha = tiny_lossy(alpha_quality);
   if (opaque || !speed || (!alpha && tiny_exact(quality))) return;
   if (alpha) quality = alpha_quality;
