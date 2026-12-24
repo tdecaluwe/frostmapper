@@ -7805,7 +7805,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
-  bool tried64 = false;   // for a price: then the quarters are searched as well, whatever the forecast, and it teaches nothing about other blocks
+  bool tried64 = false;   // for a price: then the quarters are searched as without it, whatever the forecast, and it teaches nothing about other blocks
   if (lvl == 4 && tp_blocks.active && !E.lossless && !E.aux) {
     jn = search_whole64(x, y, jn);
     tried64 = !try_none && jn < 1e29f;
@@ -8050,7 +8050,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       set_lvl(x, y, n, lvl);
       return jn;
     }
-    if (priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
+    if (!tried64 && priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
   }
 #endif
 #ifndef TINY_THREE_PRICE
