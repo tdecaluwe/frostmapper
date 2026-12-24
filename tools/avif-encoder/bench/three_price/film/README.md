@@ -135,3 +135,62 @@ Against 147df9db, all 364 tiles in 4:4:4:
 | 0 | .00 | -6.7 | -7.2 | -.10 | -4.3 |
 
 Worst layer +.32 % (mapterhorn, six tiles, at .8), next +.18 %. Lossless files are the same size and exact. Compiled size +.7 kB (gzip); the ordinary build is unchanged.
+
+## Ranking modes by transformed difference
+
+Which modes get a full trial was decided by the sum of absolute differences.
+The sum of absolute Hadamard coefficients (8x8, or 4x4 where a side is 4) plus the rate of the mode is a better judge.
+Cost left on the table when only the best 1, 2 or 3 modes are coded, against coding all of them (setting .5, 91 tiles / 3 film frames, %):
+
+| block | differences, 1 / 2 / 3 | transformed, 1 / 2 / 3 |
+|---|---|---|
+| tiles 4x4 | 6.6 / 3.3 / 2.0 | 4.4 / 1.9 / 1.0 |
+| tiles 8x8 | 10.7 / 4.9 / 2.0 | 4.0 / 1.5 / .7 |
+| tiles 16x16 | 7.3 / 2.3 / 1.3 | 3.3 / 1.4 / .7 |
+| film 8x8 | 7.8 / 3.5 / 1.8 | 4.0 / 1.5 / .6 |
+| film 16x16 | 7.6 / 3.8 / 2.0 | 4.1 / 1.6 / .7 |
+
+Used for blocks, angles, split children and rectangles (`tiny/src/rank.inc`), against the step before:
+
+| setting | 364 tiles, size | work | modelled time (28 tiles) | 6 film frames, size | work |
+|---|---|---|---|---|---|
+| 1 | -.67 | -2.0 | +.3 | -3.66 | -.9 |
+| .8 | -.08 | -2.1 | -.2 | | |
+| .5 | -.09 | -2.6 | -.3 | -.67 | -4.7 |
+| 0 | -.08 | -1.8 | +1.3 | -.29 | -4.0 |
+
+Counted work overstates the saving: go by the modelled time.
+A first version charged 90/4096 unit per pixel for a sum that costs 100 to 330, and looked faster than it was.
+
+On the merged base (0c80a799) the ranking gives -.58 / -.04 / -.04 / -.09 % on the 364 tiles at 1/.8/.5/0, worst layer +.24 %.
+
+## Mode and transform type together: the ceiling
+
+The mode is chosen with one transform type or its own, the other types are tried on the winner only.
+What trying them together could bring, with the extra trials not charged (setting .5; nothing of this is built):
+
+| extra trials | 91 tiles, size | total work (30 tiles) | 6 film frames, size | total work (3 frames) |
+|---|---|---|---|---|
+| squares to 16x16: every mode with every type | -.51 | | -.37 | |
+| squares to 16x16: the 3 best ranked modes with every type | -.44 | +41 % | -.21 | +33 % |
+| rectangles to 16: every type for the modes offered | -.09 | +7 % | -.42 | +13 % |
+| rectangles: 8 further modes, with every type to 16 | -.10 | +34 % | -.50 | +61 % |
+| all of it | -.67 | | -1.31 | |
+
+The size alone misleads. Moving the setting buys, per 1 % of work, about .03 % on tiles between .8 and .5, .012 % between .5 and 0, and .023 % on film between .5 and 0.
+Only the types of the rectangles' offered modes beat that, and only on film (.03 %).
+
+Tried for the squares and dropped: two priced trials for each rival of the winning mode, the identity (forecast by the spikes of its residual) and the ADST along its residual's energy (forecast by the mode's distance from the winner).
+The forecasts were good, the gain was not: at .5, 91 tiles +.07 % and film -.10 % for 2.6 and 4.2 % more work; at 0, +.04 and -.16 % for 3.6 and 3.9 %.
+Either trial alone gave -.02 to -.05 % on tiles for 1 to 2 % more work.
+
+## Real time of the ranking at the fast end
+
+WebAssembly, 122 tiles, interleaved in one process, best of 12 rounds (setting 1) and 7 (.8), against the main branch at 4d2a9043:
+
+| setting | q20 | q40 | q60 | q80 | the same module twice |
+|---|---|---|---|---|---|
+| 1 | +.3 | +.8 | +.4 | +.2 | +.3 to +.4 |
+| .8 | -.3 | -1.0 | +.2 | +1.6 | -.2 to +.3 |
+
+So the time is unchanged, except perhaps at .8, q80. Sixteen tiles are too few for this: two of them, at +23 and +26 %, made it look 2 % slower.

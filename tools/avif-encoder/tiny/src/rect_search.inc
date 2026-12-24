@@ -1,7 +1,7 @@
 // ================================================================ further search inside a block with sides of different length
 // What the modes and transform types of the squares leave to gain. Three priced trials, one call per block each: the other
 // transform types of the best luma mode, luma modes nobody offered, chroma modes nobody offered. Modes are ranked by
-// squared prediction error and the first few coded.
+// transformed difference and the first few coded.
 enum RectFurther { FURTHER_TYPES, FURTHER_MODES, FURTHER_CHROMA, FURTHER_KINDS };
 struct RectLuma { blk_t best; RectResidual residual; uint8_t pred[RECT_AREA]; float cost; uint32_t modes, types; };   // modes, types: tried, a bit each
 
@@ -14,16 +14,16 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_types(const RectBlock
   if (!n) return;
   finish_rival = l.cost - mode_cost;
   rect_code(0, b, l.pred, l.best.ymode, types, n, trial);
-  if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual = trial; }
+  if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual.keep(trial, b.w * b.h); }
 }
-// The `count` best of the modes in `todo` by squared prediction error over the given planes.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked) {
+// The `count` best of the modes in `todo` by transformed difference and rate over the given planes.
+template <class Rate> static TINY_WASM_SIZE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked, const Rate &rate) {
   int error[8], n = 0;
   uint8_t pred[RECT_AREA];
   for (; todo; todo &= todo - 1) {
     const int m = __builtin_ctz(todo);
-    int s = 0;
-    for (int p = 0; p < planes; ++p) { predict_e(e + p, b.w, m, 0, pred); s += rect_sse(first + p, b, pred); }
+    int s = int(rank_rate(rate(m)));
+    for (int p = 0; p < planes; ++p) { predict_e(e + p, b.w, m, 0, pred); s += transformed_difference(first + p, b.x, b.y, b.w, b.h, pred); }
     int at = n < count ? n++ : count;
     for (; at && error[at - 1] > s; --at) if (at < count) { error[at] = error[at - 1]; ranked[at] = ranked[at - 1]; }
     if (at < count) { error[at] = s; ranked[at] = uint8_t(m); }
@@ -32,7 +32,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int rect_rank(const RectBlock &b, const
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock &b, const edges_t &e, RectLuma &l, int count) {
   uint8_t ranked[8], pred[RECT_AREA];
-  const int n = rect_rank(b, &e, 0, 1, 0x1fff & ~l.modes, count, ranked);
+  const int n = rect_rank(b, &e, 0, 1, 0x1fff & ~l.modes, count, ranked, [&](int m) { blk_t t = {}; t.ymode = uint8_t(m); return rect_mode_cost(b, t); });
   const int types[2] = {TX_DCT, l.residual.type};
   RectResidual trial;
   for (int i = 0; i < n; ++i) {
@@ -42,20 +42,20 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock
     predict_e(&e, b.w, t.ymode, 0, pred);
     finish_rival = l.cost - mode_cost;
     rect_code(0, b, pred, t.ymode, types, types[1] == TX_DCT ? 1 : 2, trial);
-    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual = trial; memcpy(l.pred, pred, sizeof pred); }
+    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual.keep(trial, b.w * b.h); memcpy(l.pred, pred, b.w * b.h); }
   }
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlock &b, const RectBlock &area, const edges_t *e, int ymode, uint32_t todo, int count, uint8_t &mode, RectResidual (&best)[2], uint8_t (&pred)[2][RECT_AREA], const blk_t &plain) {
   uint8_t ranked[8], pr[2][RECT_AREA];
   RectResidual own[2];
   float least = 1e30f;
-  const int n = rect_rank(area, e, 1, 2, todo, count, ranked);
+  const int n = rect_rank(area, e, 1, 2, todo, count, ranked, [&](int m) { blk_t c = plain; c.uvmode = uint8_t(m); return rect_mode_cost(b, c); });
   for (int i = 0; i < n; ++i) {
     blk_t c = plain; c.uvmode = ranked[i];
     float J = rect_mode_cost(b, c);
     const int type[1] = {uv_txtype(ranked[i], area.longest())};
     for (int p = 0; p < 2; ++p) { predict_e(&e[p], area.w, ranked[i], 0, pr[p]); if (i) finish_rival = least - J; rect_code(p + 1, area, pr[p], ymode, type, 1, own[p]); J += own[p].cost; }
-    if (J < least) { least = J; mode = ranked[i]; memcpy(best, own, sizeof own); memcpy(pred, pr, sizeof pr); }
+    if (J < least) { least = J; mode = ranked[i]; for (int p = 0; p < 2; ++p) { best[p].keep(own[p], area.w * area.h); memcpy(pred[p], pr[p], area.w * area.h); } }
   }
   return least;
 }
@@ -75,7 +75,7 @@ struct FurtherOffer {
   // `cost`: of what the trial would improve; `spent`: of the whole block so far; `limit`: where the block has lost.
   TINY_WASM_SIZE TINY_WASM_NOINLINE bool pays(RectFurther k, const RectBlock &b, float cost, float spent, float limit) {
     if (!(cost > 0)) return false;
-    const int shape = b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
+    const int shape = b.lvl == 4 ? 2 : b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
     const float bytes = cost / (8 * E.lambda);
     const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + 5 - area);
     kind = k; before = cost;

@@ -400,6 +400,7 @@ static inline float stored_planes(void) { return 1 + 2.0f / (1 << (ss_x + ss_y))
 // Where chroma has fewer samples, the chroma of blocks with a side of 4 comes with the last of those that share it.
 static inline bool has_chroma(int x, int y, int w, int h) { return (w > 4 || !ss_x || x & 4) && (h > 4 || !ss_y || y & 4); }
 static inline bool has_chroma(int x, int y, int n) { return has_chroma(x, y, n, n); }
+static inline int large_chroma() { return 4 >> (ss_x + ss_y); }   // 32x32 transforms per chroma plane of a 64x64 block
 #else
 enum { ss_x = 0, ss_y = 0 };
 #define shift_x(p) 0
@@ -1969,7 +1970,11 @@ typedef struct {
   uint16_t br[21][13];
   unsigned br_ready;
 } rdoq_costs;
+#ifdef TINY_THREE_PRICE
+static rdoq_costs rdoq_tables[5][2];
+#else
 static rdoq_costs rdoq_tables[4][2];
+#endif
 static unsigned rdoq_tables_ready;
 
 static rdoq_costs *rdoq_cost_table(int t, int pt) {
@@ -4218,6 +4223,7 @@ static float luma_offer;   // the block's luma cost so far, for the trials of it
 static float finish_rival = 1e30f;
 static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
 #include "finish.inc"
+#include "rank.inc"
 #endif
 #ifdef TINY_THREE_PRICE
 // Alpha samples of 0 and 255 have to come out exact, by clipping. Coded as they are they mostly do.
@@ -5043,10 +5049,15 @@ struct SplitModeSad {
     }
   }
 
+#ifdef TINY_THREE_PRICE
+  const bool transformed = tp_blocks.active;
+#else
+  static constexpr bool transformed = false;
+#endif
   int score(int mode, int delta) const {
     int score = 0;
     for (int i = 0; i < 4; ++i) {
-      if (flat_sad[i] >= 0) {
+      if (flat_sad[i] >= 0 && !transformed) {
         count_constant_prediction(edges + i, 4, mode, delta);
         WK(sad_px, 16);
         score += flat_sad[i];
@@ -5054,6 +5065,9 @@ struct SplitModeSad {
       }
       uint8_t predicted[16];
       predict_e(edges + i, 4, mode, delta, predicted);
+#ifdef TINY_THREE_PRICE
+      if (transformed) { score += transformed_difference(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, 4, predicted); continue; }
+#endif
 #ifdef __wasm_simd128__
       WK(sad_px, 16);
       score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
@@ -5156,12 +5170,6 @@ static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
 }
 
 
-static void dc64(int x, int y) {
-  for (int p = 1; p < 3; p++) for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
-    uint8_t pp[32 * 32]; predict(p, x + sx * 32, y + sy * 32, 32, DC_PRED, 0, pp);
-    put_pred(p, x + sx * 32, y + sy * 32, 32, pp);
-  }
-}
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix);
@@ -5952,6 +5960,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   PlainModeCost plain_mode_cost(x, y, n);
   const bool flat = constant_edges(&edy, n);
+#ifdef TINY_THREE_PRICE
+  const bool by_transform = tp_blocks.active && !flat && n < 64;
+#endif
   if (flat) {
     // Every mode produces the corner value, including filtered directions.
     memset(pred, edy.above[0], n * n);
@@ -5968,12 +5979,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     if (m == SMOOTH_PRED && n >= 8) {
       int scores[4] = {};
       score_smooth_paeth(&edy, x, y, n, cpred + m, scores);
+#ifdef TINY_THREE_PRICE
+      if (by_transform) for (int i = 0; i < 4; ++i) scores[i] = transformed_difference(0, x, y, n, n, cpred[m + i]);
+#endif
       for (int i = 0; i < 4; ++i) { cand[nc].sad = scores[i]; cand[nc].mode = m + i; cand[nc].ad = 0; ++nc; }
       break;
     }
 #endif
     predict_e(&edy, n, m, 0, cpred[m]);
-    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
+#ifdef TINY_THREE_PRICE
+    if (by_transform) cand[nc].sad = transformed_difference(0, x, y, n, n, cpred[m]); else
+#endif
+    cand[nc].sad = sad_pred(x, y, n, cpred[m]);
+    cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
 #ifdef TINY_THREE_PRICE
   // Ranked by prediction error and the rate of the mode itself, in units of absolute error: sqrt(lambda) per bit.
@@ -5986,7 +6004,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     const cdf_t *cdf = E.mc.kf_y[intra_ctx[above]][intra_ctx[left]];
     for (int i = 0; i < nc; ++i) {
       const int m = cand[i].mode;
-      mode_rate[m] = int(per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
+      mode_rate[m] = int((by_transform ? RANK_BITS * .5f : 1) * per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
       cand[i].sad += mode_rate[m];
     }
   }
@@ -6075,7 +6093,11 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         uint8_t *scratch = apred;
         for (int a = -3; a <= 3; ++a) if (a) {
           predict_e(&edy, n, m, a, scratch);
+#ifdef TINY_THREE_PRICE
+          const int sad = by_transform ? transformed_difference(0, x, y, n, n, scratch) : sad_pred(x, y, n, scratch);
+#else
           const int sad = sad_pred(x, y, n, scratch);
+#endif
           if (sad < bs) {
             bs = sad;
             ad = a;
@@ -6218,12 +6240,17 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
       const SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
-      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
+#ifdef TINY_THREE_PRICE
+      const auto rate = [&](int m) { return tp_blocks.active ? int(rank_rate(E.lambda * plain_mode_cost.price(m, 0, 1) / 256.0f)) : 0; };
+#else
+      const auto rate = [](int) { return 0; };
+#endif
+      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0) + rate(m); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
         int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
         int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
         int m = om[k2], ad = 0;
-        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2] - rate(m); for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
         if (m == sm[0] && ad == sa[0]) continue;
         sm[ns] = m; sa[ns++] = ad;
       }
@@ -8081,6 +8108,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
   return false;
 }
 #endif
+#ifdef TINY_THREE_PRICE
+#include "whole64.inc"
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
@@ -8150,6 +8180,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
+  if (lvl == 4 && try_none && tp_blocks.active && !E.lossless && !E.aux) jn = search_whole64(x, y, jn);
   // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
   const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
   if (whole) tp_whole_trial.tried(tp_own_work);
@@ -8744,7 +8775,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     // its allowance is spent; mu decides which blocks buy them.
     const bool previous_limited = E.block_work_limited;
     E.block_work_limited = tp::limited(chosen);
-    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
+    const bool divisible = lvl && !E.lossless && !E.aux;
     if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
     if (divisible) cost = decide_rect(x, y, lvl, cost);
@@ -9119,12 +9150,15 @@ static TINY_WASM_SIZE void write_plane(sink_t *k, int p, int x, int y, int w, in
   }
   memset(a, state, w >> 2); memset(l, state, h >> 2);
 }
-// Subsampled chroma of the n x n block at luma position (x, y).
-static TINY_WASM_SIZE void write_chroma(sink_t *k, int x, int y, int n, int p, const blk_t &b) {
-  const RectBlock c = RectBlock(ss_x ? x & ~7 : x, ss_y ? y & ~7 : y, ilog2(n) - 2).chroma();
-  const int parts = c.h > 32 ? 2 : 1;   // no transform is taller
-  for (int i = 0; i < parts; ++i)
-    write_plane(k, p, c.x, c.y + 32 * i, c.w, c.h / parts, c.levels(p), b.eob[p], uv_txtype(b.uvmode, ilog2(c.h)), b.ymode, b.skip, parts > 1 ? 10 : 7);
+// Chroma of a block: transforms end at 32 samples, so a larger area is a row or a column of them, or both.
+static TINY_WASM_SIZE void write_chroma(sink_t *k, const RectBlock &c, int p, const blk_t &b) {
+  const int w = c.w > 32 ? 32 : c.w, h = c.h > 32 ? 32 : c.h, across = c.w / w, parts = across * (c.h / h);
+  for (int i = 0; i < parts; ++i) {
+    const int16_t *lev = c.levels(p) + i * w * h;
+    int eob = b.eob[p];
+    if (parts > 1 && eob) for (eob = 1024; eob && !lev[scan_tab[3][eob - 1]];) --eob;
+    write_plane(k, p, c.x + i % across * 32, c.y + i / across * 32, w, h, lev, eob, uv_txtype(b.uvmode, c.longest() > 5 ? 5 : c.longest()), b.ymode, b.skip, parts > 1 ? 10 : 7);
+  }
 }
 #endif
 
@@ -9216,7 +9250,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
         continue;
       }
 #ifdef TINY_THREE_PRICE
-      if (p && ss_x) write_chroma(&k, x, y, n, p, *b);
+      if (p && (ss_x || n == 64)) write_chroma(&k, RectBlock(ss_x ? x & ~7 : x, ss_y ? y & ~7 : y, lvl).chroma(), p, *b);
       else if (!p && b->txsp && !skipped) for (int i = 0; i < 4; ++i) {   // luma as four transform blocks
         const int h = n >> 1, cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
         write_plane(&k, 0, cx, cy, h, h, qcoef(0, cx, cy), b->eob4[i], b->tt4[i], b->ymode, false, -1);
@@ -9398,7 +9432,7 @@ struct LosslessTrial {
   cdf_t fi_cdf[4][3], fim_cdf[6], segment_cdf[3][9];
   uint8_t skip[MIH][MI], ymode[MIH][MI], tx[MIH][MI], lvl[MIH][MI], segments[MIH][MI], lec[3][MIH];
   blk_t left[MIH];
-  rdoq_costs tables[4][2];
+  decltype(rdoq_tables) tables;
   unsigned tables_ready;
 };
 static LosslessTrial lossless_trials[2];
