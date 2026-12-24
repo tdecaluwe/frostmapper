@@ -14,7 +14,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_types(const RectBlock
   if (!n) return;
   finish_rival = l.cost - mode_cost;
   rect_code(0, b, l.pred, l.best.ymode, types, n, trial);
-  if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual = trial; }
+  if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual.keep(trial, b.w * b.h); }
 }
 // The `count` best of the modes in `todo` by transformed difference and rate over the given planes.
 template <class Rate> static TINY_WASM_SIZE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked, const Rate &rate) {
@@ -42,7 +42,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock
     predict_e(&e, b.w, t.ymode, 0, pred);
     finish_rival = l.cost - mode_cost;
     rect_code(0, b, pred, t.ymode, types, types[1] == TX_DCT ? 1 : 2, trial);
-    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual = trial; memcpy(l.pred, pred, sizeof pred); }
+    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual.keep(trial, b.w * b.h); memcpy(l.pred, pred, b.w * b.h); }
   }
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlock &b, const RectBlock &area, const edges_t *e, int ymode, uint32_t todo, int count, uint8_t &mode, RectResidual (&best)[2], uint8_t (&pred)[2][RECT_AREA], const blk_t &plain) {
@@ -55,7 +55,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlo
     float J = rect_mode_cost(b, c);
     const int type[1] = {uv_txtype(ranked[i], area.longest())};
     for (int p = 0; p < 2; ++p) { predict_e(&e[p], area.w, ranked[i], 0, pr[p]); if (i) finish_rival = least - J; rect_code(p + 1, area, pr[p], ymode, type, 1, own[p]); J += own[p].cost; }
-    if (J < least) { least = J; mode = ranked[i]; memcpy(best, own, sizeof own); memcpy(pred, pr, sizeof pr); }
+    if (J < least) { least = J; mode = ranked[i]; for (int p = 0; p < 2; ++p) { best[p].keep(own[p], area.w * area.h); memcpy(pred[p], pr[p], area.w * area.h); } }
   }
   return least;
 }
@@ -75,7 +75,7 @@ struct FurtherOffer {
   // `cost`: of what the trial would improve; `spent`: of the whole block so far; `limit`: where the block has lost.
   TINY_WASM_SIZE TINY_WASM_NOINLINE bool pays(RectFurther k, const RectBlock &b, float cost, float spent, float limit) {
     if (!(cost > 0)) return false;
-    const int shape = b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
+    const int shape = b.lvl == 4 ? 2 : b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
     const float bytes = cost / (8 * E.lambda);
     const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + 5 - area);
     kind = k; before = cost;

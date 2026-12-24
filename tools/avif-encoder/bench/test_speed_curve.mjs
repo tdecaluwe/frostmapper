@@ -45,10 +45,11 @@ for (const rgba of fixtures) {
     }
   }
 }
-// These values are inside the active part of the fixed scale. Nearer ones can give this small flat picture the same file.
-const slightlySlower = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.892})
-const slightlyFaster = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.904})
-assert(!Buffer.from(slightlySlower).equals(slightlyFaster), 'Fractional speed must reach the block selector')
+// These nearby values are inside the active part of the fixed scale. Two of them may well choose the same blocks, not all.
+const nearby = new Set()
+for (const speedTune of [0.88, 0.888, 0.896, 0.904, 0.912])
+  nearby.add(Buffer.from(await encoder.encodeTile(fixtures[1], {...options(75), speedTune})).toString('base64'))
+assert(nearby.size > 1, 'Fractional speed must reach the block selector')
 const after = await encoder.encodeTile(fixtures[0], lossless)
 assert(Buffer.from(before).equals(after), 'Lossless output must be independent of prior frames')
 

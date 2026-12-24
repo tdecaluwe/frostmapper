@@ -256,7 +256,11 @@ typedef struct {
   uint16_t br[21][13];
   unsigned br_ready;
 } rdoq_costs;
+#ifdef TINY_THREE_PRICE
+static rdoq_costs rdoq_tables[5][2];
+#else
 static rdoq_costs rdoq_tables[4][2];
+#endif
 static unsigned rdoq_tables_ready;
 
 static rdoq_costs *rdoq_cost_table(int t, int pt) {
