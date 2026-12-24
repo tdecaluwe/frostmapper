@@ -1788,7 +1788,11 @@ typedef struct {
   uint16_t br[21][13];
   unsigned br_ready;
 } rdoq_costs;
+#ifdef TINY_THREE_PRICE
+static rdoq_costs rdoq_tables[5][2];
+#else
 static rdoq_costs rdoq_tables[4][2];
+#endif
 static unsigned rdoq_tables_ready;
 
 static rdoq_costs *rdoq_cost_table(int t, int pt) {
@@ -7293,9 +7297,15 @@ static void set_lvl(int x, int y, int n, int lvl) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) mi_lvl[(y >> 2) + r][(x >> 2) + c] = lvl;
 }
 
+#ifdef TINY_THREE_PRICE
+static int block_range;   // luma range of the block coarse_ok() saw last
+#endif
 static int coarse_ok(int x, int y, int n) {
   int mn = 255, mx = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
+#ifdef TINY_THREE_PRICE
+  block_range = mx - mn;
+#endif
   if (mx - mn <= E.settings->rng) return 1;
 #ifdef TINY_THREE_PRICE
   // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a 16x16 block one that spans 2: one
@@ -7549,6 +7559,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
   return false;
 }
 #endif
+#ifdef TINY_THREE_PRICE
+#include "whole64.inc"
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
@@ -7610,6 +7623,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
+  bool tried64 = false;   // for a price: then the quarters are searched as well, whatever the forecast, and it teaches nothing about other blocks
+  if (lvl == 4 && tp_blocks.active && !E.lossless && !E.aux) {
+    jn = search_whole64(x, y, jn);
+    tried64 = !try_none && jn < 1e29f;
+    if (tried64) try_none = 1;
+  }
   const int64_t tp_own_work = int64_t((tp_work - tp_eval_start) >> 12);
 #endif
   const int bad_alpha_parent = try_none && alpha_constrained(0) &&
@@ -7824,7 +7843,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // dither) so the expected work stays continuous in the saving.
     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
                                                                 tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
-    if (priced_saving < priced_work || share < int64_t(floor_draw)) {
+    if (!tried64 && (priced_saving < priced_work || share < int64_t(floor_draw))) {
       E.split[idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
@@ -7893,7 +7912,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // A block not tried whole passes its own scale on.
     int64_t scale = lvl < 4 ? tp_blocks.rate_scale[lvl] : 65536;
     const double model = double(tp_blocks.r_model[lvl]) / 65536;
-    if (try_none && jn < 1e29f && E.lambda > 0 && model > 1) {
+    if (try_none && !tried64 && jn < 1e29f && E.lambda > 0 && model > 1) {
       const double real = jn / (8.0 * E.lambda);
       tp_blocks.real_sum += real; tp_blocks.model_sum += model;
       const double rel = (real / model) / (tp_blocks.real_sum / tp_blocks.model_sum);
@@ -7930,7 +7949,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   E.child_transform_search = saved_transform_search;
 #endif
 #ifdef TINY_THREE_PRICE
-  if (tp_split_tally) {
+  if (tp_split_tally && !tried64) {
     const float gain = jn - js;
     tp_split_loop.tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
@@ -8572,6 +8591,25 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
         }
         continue;
       }
+#ifdef TINY_THREE_PRICE
+      if (p && n == 64) {   // chroma transforms end at 32x32
+        for (int i = 0; i < 4; ++i) {
+          const int cx = x4 + (i & 1) * 8, cy = y4 + (i >> 1) * 8;
+          uint8_t *a = &w_aec[p][cx], *l = &w_lec[p][cy];
+          int dcs = 0, above = 0, left = 0;
+          for (int j = 0; j < 8; ++j) {
+            dcs += (a[j] >> 3 == 2) - (a[j] >> 3 == 1) + (l[j] >> 3 == 2) - (l[j] >> 3 == 1);
+            above |= a[j]; left |= l[j];
+          }
+          const int16_t *lev = qcoef(p, cx * 4, cy * 4);
+          int eob = b->eob[p] ? 1024 : 0;
+          while (eob && !lev[scan_tab[3][eob - 1]]) --eob;
+          const int state = code_txb(&k, p, 5, lev, eob, TX_DCT, b->ymode, 10 + (above != 0) + (left != 0), dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
+          memset(a, state, 8); memset(l, state, 8);
+        }
+        continue;
+      }
+#endif
       const int16_t *lev = qcoef(p, x, y);
       uint8_t *a = &w_aec[p][x4], *l = &w_lec[p][y4];
       int dcs = 0;
@@ -8726,7 +8764,7 @@ struct LosslessTrial {
   cdf_t fi_cdf[4][3], fim_cdf[6], segment_cdf[3][9];
   uint8_t skip[MIH][MI], ymode[MIH][MI], tx[MIH][MI], lvl[MIH][MI], segments[MIH][MI], lec[3][MIH];
   blk_t left[MIH];
-  rdoq_costs tables[4][2];
+  decltype(rdoq_tables) tables;
   unsigned tables_ready;
 };
 static LosslessTrial lossless_trials[2];

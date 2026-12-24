@@ -51,20 +51,22 @@ struct TxLevels {   // absolute levels with a margin of zeros
   int last(int c) const { return !c ? 0 : c <= eighth ? 1 : c <= 2 * eighth ? 2 : 3; }
   void set(int c, int level) { *cell(c) = uint8_t(level > 63 ? 63 : level); }
 };
-static int tx_context(int lw, int lh) { return (lw + lh - 3) >> 1; }
-static TINY_WASM_SIZE TINY_WASM_NOINLINE void code_end(sink_t *k, int pt, int lw, int lh, int line, int eob) {
+static int tx_context(int lw, int lh) { return (lw + lh - 3) >> 1; }   // 64x64: 4, though coded like 32x32 and with its range contexts
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void code_end(sink_t *k, int pt, int t, int lw, int lh, int line, int eob) {
   CoefCtx &cc = E.cc;
   const int token = eob < 3 ? eob : 33 - __builtin_clz(eob - 1), bits = eob_bits[token], extra = eob - eob_start[token];
   cdf_t *const ends[7] = {cc.eob16[pt][line], cc.eob32[pt][line], cc.eob64[pt][line], cc.eob128[pt][line], cc.eob256[pt][line], cc.eob512[pt][0], cc.eob1024[pt][0]};
   S(k, ends[lw + lh - 4], token - 1, lw + lh + 1);
-  if (bits) S(k, cc.eob_extra[tx_context(lw, lh)][pt][token - 3], extra >> (bits - 1) & 1, 2);
+  if (bits) S(k, cc.eob_extra[t][pt][token - 3], extra >> (bits - 1) & 1, 2);
   for (int i = bits - 2; i >= 0; --i) BIT(k, extra >> i & 1);
 }
 // Codes or prices one transform block. `lev` holds signed levels. Returns the entropy-context byte (cul_level | dc_sign << 3)
 // for the neighbours.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int plane, int lw, int lh, const int16_t *lev, int eob, int type, int ymode, int skip_ctx, int dcs_ctx) {
   CoefCtx &cc = E.cc;
-  const int pt = plane > 0, t = tx_context(lw, lh), least = lw < lh ? lw : lh;
+  const int pt = plane > 0, t = tx_context(lw, lh);
+  if (lw > 5) lw = lh = 5;
+  const int least = lw < lh ? lw : lh;
   S(k, cc.txb_skip[t][skip_ctx], eob == 0, 2);
   if (!eob) return 0;
   WK(txb_coef, eob);
@@ -74,14 +76,14 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
     S(k, E.mc.intra_ext_tx[lines ? 1 : 2][least - 2][ymode], symbol, 5 + lines);
   }
   const TxScan &s = tx_scan(lw, lh, type);
-  code_end(k, pt, lw, lh, s.line, eob);
+  code_end(k, pt, t, lw, lh, s.line, eob);
   TxLevels levels(s, lw, lh);
   for (int c = eob - 1; c >= 0; --c) {
     const int level = abs(lev[s.pos[c]]), low = level > 3 ? 3 : level;
     if (c == eob - 1) S(k, cc.base_eob[t][pt][levels.last(c)], low - 1, 3);
     else S(k, cc.base[t][pt][levels.base(c)], low, 4);
     if (level > 2) {
-      cdf_t *cdf = cc.br[t][pt][levels.range(c)];
+      cdf_t *cdf = cc.br[t > 3 ? 3 : t][pt][levels.range(c)];
       if (!k->rc) WK(br, 1);
       for (int i = 0, r = level - 3; i < 4; ++i, r -= 3) { S(k, cdf, r > 3 ? 3 : r, 4); if (r < 3) break; }
     }
@@ -102,15 +104,16 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int coefficient_rate(int16_t *lev, int lw, int lh, int pt, int type, int &eob, float lam, int tail_limit,
                                                               const float *coef, const float *steps, float &error) {
   const int t = tx_context(lw, lh);
+  if (lw > 5) lw = lh = 5;
   rdoq_costs *costs = rdoq_cost_table(t, pt);
   if (!(costs->br_ready >> 31)) {   // the contexts rdoq() has no use for, filled on first use
     for (int ctx = 11; ctx < 41; ctx = ctx == 20 ? 26 : ctx + 1)
       for (int i = 0; i < 4; ++i) costs->base[ctx][i] = (uint16_t)sym_cost(E.cc.base[t][pt][ctx], i);
     costs->br_ready |= 1u << 31;
   }
-  cdf_t (*br)[5] = E.cc.br[t][pt];
+  cdf_t (*br)[5] = E.cc.br[t > 3 ? 3 : t][pt];
   const TxScan &s = tx_scan(lw, lh, type);
-  const auto end_cost = [&](int end) { sink_t k = {0, 0}; code_end(&k, pt, lw, lh, s.line, end); return k.cost; };
+  const auto end_cost = [&](int end) { sink_t k = {0, 0}; code_end(&k, pt, t, lw, lh, s.line, end); return k.cost; };
   if (lam > 0) WK(rdoq_coef, eob);
   TxLevels levels(s, lw, lh);
   int total = 0, best_end = eob, best_rate = 0, nonzero = 0;
