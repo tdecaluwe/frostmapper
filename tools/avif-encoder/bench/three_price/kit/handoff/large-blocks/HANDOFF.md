@@ -120,7 +120,8 @@ belongs at `divisible` and at the call of `search_whole64()`.
 - Buffers and copies are not the cause. With the 64-wide work switched off the build is .2 to .4 % slower than the base (one build each). Two byte-identical changes brought nothing: `NodeState` kept per part and only what the
   part overwrites (-.08 % at .5, +.15 at 1), and buffers of rect_code() and rect_forward() as large as the block (-.08, +.30); both together -.05, +.34. Not merged.
 - Profile at .5: the halves take 80 of 3900 ms, nearly all in prediction, transforms and coefficient costs. All `NodeState` copies together take 13 ms, 4 of them for 64x64.
-- To win time back, fewer or better priced trials are needed, and that changes files: a charge about a quarter higher for the halves at q60, fitted on WASM time instead of modelled time.
+- To win time back, fewer or better priced trials are needed, and that changes files. A first step would be to fit the charge on WASM time instead of modelled time:
+  of 121 ms extra on these tiles the counter sees 89 (q20 72 of 86, q60 17 of 35). Not tried.
 
 ### Two single tiles that looked bad
 
