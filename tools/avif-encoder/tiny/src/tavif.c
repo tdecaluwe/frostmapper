@@ -43,6 +43,7 @@ void tiny_tp_hidden_tail(unsigned n);
 void tiny_lossy_gbr(int on);
 void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, tiny_quality quality, tiny_quality alpha_quality, const double *speed);
 int tiny_qindex(tiny_quality quality);
+int tiny_subsample_requested(void);
 #endif
 
 static void read_buffer(void *context, int x, int y, int w, int h, uint8_t *rgba, int stride);
@@ -92,13 +93,17 @@ static Opacity measure_opacity(const tiny_source *source) {
   return o;
 }
 
-static TINY_WASM_SIZE void write_av1c(buf *b, const av1_payload *a, int mono, int subsample) {
+static TINY_WASM_SIZE void write_av1c(buf *b, const av1_payload *a, int mono, int halved) {
   size_t at = box(b, "av1C");
   u8(b, 0x81); // marker + version 1
   u8(b, (a->profile << 5) | a->level);
   // tier, high_bitdepth, twelve_bit, monochrome, subsampling_x, subsampling_y, chroma_sample_position(2)
-  int ss = mono ? 1 : subsample;
-  u8(b, (a->tier << 7) | ((a->depth > 8) << 6) | (mono << 4) | (ss << 3) | (ss << 2));
+#ifdef TINY_THREE_PRICE
+  const int ss_x = mono || halved, ss_y = mono || halved == 2;
+#else
+  const int ss_x = mono ? 1 : halved, ss_y = ss_x;
+#endif
+  u8(b, (a->tier << 7) | ((a->depth > 8) << 6) | (mono << 4) | (ss_x << 3) | (ss_y << 2));
   u8(b, 0); // no initial_presentation_delay
   // configOBUs left empty, as libavif does: the sequence header is in the item data.
   end(b, at);
@@ -114,7 +119,7 @@ static TINY_WASM_SIZE void write_pixi(buf *b, int channels, int depth) {
 }
 
 static TINY_WASM_SIZE TINY_WASM_NOINLINE long write_avif(buf *f, uint8_t **out, int w, int h, const av1_payload *color, const av1_payload *alpha,
-                       int matrix, int subsample, int cmono, int exact) {
+                       int matrix, int halved, int cmono, int exact) {
   // Monochrome color and alpha can share descriptions and, when their
   // AV1 samples match, the same extent in mdat.
   const int shared_format = exact && alpha && cmono && color->profile == alpha->profile &&
@@ -170,7 +175,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE long write_avif(buf *f, uint8_t **out, 
   // auxC is property 5 with sharing and property 7 otherwise.
   write_ispe(f, w, h);
   write_pixi(f, cmono ? 1 : 3, color->depth);
-  write_av1c(f, color, cmono, subsample);
+  write_av1c(f, color, cmono, halved);
   at = box(f, "colr"); cc(f, "nclx");
   u16(f, 1); u16(f, 13); u16(f, cmono ? 2 : matrix); u8(f, 0x80);
   end(f, at);
@@ -341,7 +346,8 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, tiny_quality qualit
 #ifdef TINY_THREE_PRICE
   tiny_quality color_quality = quality;
   if (!opaque && tiny_qindex(quality) <= TP_EXACT_PALETTE_QINDEX && small_visible_palette(source)) color_quality.lossless = 1;
-  const bool gbr = tiny_lossy(color_quality) && rgb_is_smaller(source);
+  // Only brightness and colour can be subsampled: G, B and R count alike.
+  const bool gbr = tiny_lossy(color_quality) && tiny_subsample_requested() == TINY_444 && rgb_is_smaller(source);
   tiny_lossy_gbr(gbr);
   // An error in Y reaches all three channels, one in G, B or R stays there: at 2.92 times the squared error per sample,
   // 3.8 dB on this scale, the image is as close to its source.
@@ -382,7 +388,12 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, tiny_quality qualit
                               &color.data, speed, color_filter_adjustment, alpha_work);
   if (n <= 0) { tiny_output_abort(); return n; }
   cmono = tiny_mono();
-  color.profile = cmono ? 0 : 1; color.level = tiny_level(w, h); color.tier = 0;
+#ifdef TINY_THREE_PRICE
+  const int halved = cmono ? 0 : tiny_subsampled();   // chroma's sides
+#else
+  constexpr int halved = 0;
+#endif
+  color.profile = cmono || halved == 2 ? 0 : 1 + halved; color.level = tiny_level(w, h); color.tier = 0;
   if (!opaque) {
     if (!alpha_done) {
 #ifdef TINY_WIDE_LOSSLESS
@@ -399,7 +410,7 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, tiny_quality qualit
 #ifdef TINY_WIDE_LOSSLESS
   if (depth == 10) matrix = lossless_color == TINY_LOSSLESS_GBR10 ? 0 : 16;
 #endif
-  const long result = write_avif(&f, &g_out, w, h, &color, opaque ? NULL : &alpha, matrix, 0, cmono, tiny_exact_100(quality));
+  const long result = write_avif(&f, &g_out, w, h, &color, opaque ? NULL : &alpha, matrix, halved, cmono, tiny_exact_100(quality));
   if (result < 0) tiny_output_abort();
   *out = g_out;
   return result;

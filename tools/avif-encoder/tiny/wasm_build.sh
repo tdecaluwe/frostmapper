@@ -25,7 +25,7 @@ for unit in av1 tavif; do
 done
 "${LLVM_AR:-llvm-ar}" rcs "$object_dir/encoder.a" "$object_dir/av1.o" "$object_dir/tavif.o"
 compile "-DTINY_MAX_MEMORY=$max_memory" "$driver" -o "$object_dir/driver.o"
-set -- --no-entry --export-if-defined=fm_encode_tuned --export-if-defined=fm_encode_db --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release --export=fm_grey_mono --export-if-defined=fm_effort \
+set -- --no-entry --export-if-defined=fm_encode_tuned --export-if-defined=fm_encode_db --export=fm_alloc --export=fm_dealloc --export=fm_result --export=fm_release --export=fm_grey_mono --export-if-defined=fm_effort --export-if-defined=fm_subsample \
   --initial-memory="$initial_memory" --max-memory="$max_memory" -z stack-size=1048576 --stack-first --gc-sections --strip-all --compress-relocations
 if [ "${WIDE:-1}" = 1 ]; then
   set -- "$@" --export=fm_encode_lossless

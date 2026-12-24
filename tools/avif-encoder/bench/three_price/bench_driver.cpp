@@ -75,6 +75,8 @@ int main(int argc, char **argv) {
   // TP_EFFORT=1: the settings are effort instead of speed. TP_WITH_EFFORT=x: this effort beside the speeds.
   const bool effort_alone = std::getenv("TP_EFFORT"); const char *with_effort = std::getenv("TP_WITH_EFFORT");
   if (with_effort) tiny_effort(atof(with_effort), 0);
+  // TP_SUBSAMPLE=422|420: chroma subsampling, 444 without it.
+  if (const char *mode = std::getenv("TP_SUBSAMPLE")) tiny_subsample(!strcmp(mode, "420") ? TINY_420 : !strcmp(mode, "422") ? TINY_422 : TINY_444);
 #endif
   const int reps = atoi(argv[4]);
   const std::string out = argv[5];

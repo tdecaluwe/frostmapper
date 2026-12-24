@@ -48,6 +48,9 @@ static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample
   const pal_sample_t *lc = left ? left->pc + plane * 8 : NULL;
   return merge_palette_cache(ac, above ? above->pn[pl] : 0, lc, left ? left->pn[pl] : 0, cache);
 }
+static int plane_cache(int plane, int x, int y, pal_sample_t *cache) {   // (x, y) in the plane
+  return pal_cache(mi_lvl, plane ? SBX + (x - SBX) * (1 << ss_x) : x, plane ? SBY + (y - SBY) * (1 << ss_y) : y, plane, cache);
+}
 static void delta_colors(sink_t *k, const int *col, int num, int min_val, int depth) {
   if (num <= 0) return;
   lit(k, col[0], depth);
@@ -364,7 +367,7 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
       pal_colors(k, cache, nc, b->pc, b->pn[0], 1, g_sample_depth);
     }
   }
-  if (!E.mono && b->uvmode == DC_PRED) {
+  if (!E.mono && has_chroma(x, y, n, PALETTE_ROWS(n)) && b->uvmode == DC_PRED) {
     S(k, E.mc.pal_uv_mode[b->pn[0] > 0], b->pn[1] > 0, 2);
     if (b->pn[1]) {
       pal_sample_t cache[16];
@@ -422,9 +425,32 @@ static TINY_WASM_NOINLINE void copy_palette_map(uint8_t *dst, int dst_stride, co
     memcpy(dst + row * dst_stride, src + row * src_stride, n);
 }
 
+// The chroma map of the block at luma position (x, y).
+static void chroma_pal_map(sink_t *k, int x, int y, int n, int m) {
+#ifdef TINY_THREE_PRICE
+  const int kept = palette_height;
+  palette_height = PALETTE_ROWS(n) >> ss_y;
+#endif
+  pal_map(k, 1, plane_x(1, x), plane_y(1, y), n >> ss_x, m);
+#ifdef TINY_THREE_PRICE
+  palette_height = kept;
+#endif
+}
 static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
   pal_map(k, 0, x, y, n, b->pn[0]);
-  pal_map(k, 1, x, y, n, b->pn[1]);
+  chroma_pal_map(k, x, y, n, b->pn[1]);
+}
+// The map of a square block: kept beside the window and put back.
+static void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
+  uint8_t *const live = &E.pm[q][plane_y(q, y)][plane_x(q, x)];
+  const int w = q ? n >> ss_x : n;
+#ifdef TINY_THREE_PRICE
+  palette_height = q ? n >> ss_y : 0;
+#endif
+  if (restore) copy_palette_map(live, FW, map, w, w); else copy_palette_map(map, w, live, FW, w);
+#ifdef TINY_THREE_PRICE
+  palette_height = 0;
+#endif
 }
 
 // ---------------------------------------------------------------- encoder side
@@ -594,7 +620,7 @@ static v128_t luma_cluster_limits(const int centers[8][2], int count, uint8_t or
 static void prefer_cached_centers(int cen[8][2], const int sum[8][2], const int cnt[8],
                                   int m, int plane, float saved_bits) {
   pal_sample_t cache[16];
-  const int cached = pal_cache(mi_lvl, ptag_x, ptag_y, plane, cache);
+  const int cached = plane_cache(plane, ptag_x, ptag_y, cache);
   WK(pal_build_ops, cached * m);
   for (int q = 0; q < m && cached; ++q) {
     if (!cnt[q]) continue;
@@ -1208,7 +1234,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
   static uint8_t best_map[64 * 64];
   static PaletteSizes sizes;
   pal_sample_t cache[16], cols[16] = {};
-  const int cached = pal_cache(mi_lvl, x, y, uv, cache);
+  const int cached = plane_cache(uv, x, y, cache);
   int best_m = 0, seen = 1, size = 0;
   float best = 1e30f;
   bool exact = false;
