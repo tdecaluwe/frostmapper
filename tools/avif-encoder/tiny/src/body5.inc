@@ -247,6 +247,24 @@ static inline int accurate_error() {
   return E.settings->et;
 #endif
 }
+#ifdef TINY_THREE_PRICE
+// Whether an error too small to see one by one leaves something to code: a mean, over the block or a quarter of it, that a
+// DC coefficient of that size would carry (half a step or more). A flat sky three levels off is not accurate.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
+  const int h = n >> 1;
+  for (int p = 0; p < (E.mono ? 1 : 3); ++p) {
+    int all = 0; WK(sad_px, n * n);
+    for (int q = 0; q < 4; ++q) {
+      const int bx = x + (q & 1) * h, by = y + (q >> 1) * h; int sum = 0;
+      for (int r = 0; r < h; ++r) for (int c = 0; c < h; ++c) sum += E.src[p][by + r][bx + c] - E.rec[p][by + r][bx + c];
+      if (16 * abs(sum) >= E.dcq * h) return true;
+      all += sum;
+    }
+    if (16 * abs(all) >= E.dcq * n) return true;
+  }
+  return false;
+}
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
@@ -403,7 +421,11 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
-  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= accurate_error() && !bb->pn[0] && !bb->pn[1]) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
+  if (!E.lossless && try_none && !bad_alpha_parent) { blk_t *bb = &E.bl[idx]; if (E.settings->et > 0 && bb->skip && E.last_sse <= accurate_error() && !bb->pn[0] && !bb->pn[1]
+#ifdef TINY_THREE_PRICE
+      && !offset_left(x, y, n)
+#endif
+      ) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; } }
 #ifdef TINY_CPP_FEEDBACK
   const bool check_palette_rate = try_none && lvl == 2 && E.split_probe_share > 0 &&
       (E.bl[idx].pn[0] || E.bl[idx].pn[1]) &&
