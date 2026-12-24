@@ -552,16 +552,14 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
 static bool exact_palettes_only;   // of the lossless luma block at hand
 #endif
 static int pal_prep(int uv, int x, int y, int n) {
-#ifdef TINY_THREE_PRICE
-  if (PH(ph_pal) && !E.lossless) {
-#else
+#ifndef TINY_THREE_PRICE   // there every palette is a priced trial, whatever the image
   if (PH(ph_pal)) {
-#endif
 #ifdef TINY_STATS
     if (E.settings->ph_pal >= 0) return 0;
 #endif
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
+#endif
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
 #ifdef TINY_THREE_PRICE
   const int limit = !uv && E.lossless && (exact_palettes_only || !E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
@@ -573,11 +571,13 @@ static int pal_prep(int uv, int x, int y, int n) {
     return pnu;
   }
   palette_seed_count = 0;
-  if (PH(ph_pal) && !E.lossless && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
+#ifndef TINY_THREE_PRICE
+  if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
     ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n; ptag_limit = limit;
     pnu = pnu_cur = 0;
     return 0;
   }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   if (g_sample_depth == 10) pnu = pal_collect(wide_source, uv, x, y, n, limit);
   else
