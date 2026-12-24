@@ -291,14 +291,14 @@ struct PricedTrial {
     for (int i = 1; i < n; ++i) { const float d = tp_sb_kind[i] - seen[i] / seen_count; far += d * d; }
     near = half / (half + far);
   }
+  float yield() const { return prior + near * (saved * count / (offered * work) - prior); }
   // A trial that is not run teaches nothing: once a few poor results put the expected saving below the price, the
   // estimate could never recover and the rest of the tile went without. With `explore`, one block in 16, chosen by
   // the dither's cheapest draws, pays 1/32 of the price, so the estimate keeps following the content.
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(float bytes, int x, int y, int lvl, bool explore = false) const {
     const unsigned draw = search_draw(x, y, lvl) >> (tuning::activation_bits - 6);
     const int64_t at = tp_blocks.trial_price * tuning::three_price::dither.q16[draw] >> (explore && draw < 4 ? 21 : 16);
-    const float yield = prior + near * (saved * count / (offered * work) - prior);
-    return bytes > 0 && bytes * yield * 4294967296.0f > float(at);
+    return bytes > 0 && bytes * yield() * 4294967296.0f > float(at);
   }
   void learn(float bytes, float gain, uint64_t start) { learn(bytes, gain, int64_t((tp_work - start) >> 12)); }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float bytes, float gain, int64_t units) {
@@ -317,34 +317,45 @@ static PricedTrial tp_approximate_palette[2], tp_further_sizes[4], tp_exact_spli
 // saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
 // so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,
 // fitted by bench/three_price/fit_trials.py), corrected by what the tile's own trials bring.
-enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, direction_trial, small_split_trial, leaf_trial_kinds };
+enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, direction_trial, small_split_trial,
+  // A palette trial is bought in three steps, each when the one before has shown what is left to win: counting the colours
+  // (palette_trial), searching sizes and maps, and smoothing and coding the best one. The next kind is chroma's in each.
+  palette_search_trial, chroma_palette_search_trial, palette_code_trial, chroma_palette_code_trial, leaf_trial_kinds };
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
+// What the tile's palette trials returned against their forecast, by step, plane and 8x8 or larger: a content where they
+// fail does so in every class, and each class alone would need too many failures to learn it.
+struct PaletteReturns {
+  float real, forecast;   // bytes
+  float factor() const { return (8 + real) / (8 + forecast); }
+  void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
+};
+static PaletteReturns tp_palette_returns[6][2];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
   const int *const knot = leaf_trial_knots;
   const int i = E.qidx < knot[1], span = knot[i] - knot[i + 1];
   const int t = E.qidx > knot[0] ? 0 : E.qidx < knot[2] ? span : knot[i] - E.qidx;
   const auto at = [&](const auto (&curve)[3], int scale) { return (curve[i] * (span - t) + curve[i + 1] * t) * scale / span; };
   for (unsigned k = 0; k < leaf_trial_kinds; ++k) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 8; ++c) {
-    int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
-    // On photographs few colours often mean a smooth block, which a transform codes as well. Where palettes do pay, as on
-    // screenshots, the first trials show it.
-    if (g_photo && (k == palette_trial || k == chroma_palette_trial)) level -= 48;
+    const int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
     tp_leaf_trials[k][s][c].reset(tuning::three_price::scale_exp2(1 << 20, level) * (1.0f / (1 << 20)),
-                                  float(at(leaf_trial_work[k], 1) << (2 * s)) / (k == cfl_trial || k == dc_trial || k == direction_trial || k == chroma_palette_trial ? 1 << (ss_x + ss_y) : 1));
+                                  float(at(leaf_trial_work[k], 1) << (2 * s)) / (k == cfl_trial || k == dc_trial || k == direction_trial || k == chroma_palette_trial || k == chroma_palette_search_trial || k == chroma_palette_code_trial ? 1 << (ss_x + ss_y) : 1));
   }
+  memset(tp_palette_returns, 0, sizeof tp_palette_returns);
 }
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
 static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
-  float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
-                                         // blocks that take one stay in the partition, and their neighbours reuse the colours.
+  PaletteReturns *returns = nullptr;
+  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), for palettes
+                                         // see palette_weight.
 #ifdef TP_TRIAL_LOG
   int id[4];
 #endif
-  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial ? 1.0f : 0.5f), start(tp_work) {
+  LeafOffer() : trial(nullptr), bytes(0), weight(0), start(0) {}   // nothing to try
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.5f), start(tp_work) {
     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
@@ -353,15 +364,20 @@ struct LeafOffer {
 #endif
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
-#ifdef TP_TRIAL_LOG
-    return true;
+#ifdef TP_TRIAL_LOG   // 2: buys every step of a palette, the rest as usual
+    if (TP_TRIAL_LOG < 2 || id[0] == palette_trial || id[0] == chroma_palette_trial || id[0] >= palette_search_trial) return true;
 #endif
-    return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
+    return !trial || trial->pays(bytes * (returns ? weight * returns->factor() : weight), x, y, 31 - __builtin_clz(n) - 2);
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
-    if (weight == 1) tp_palette_work += tp_work - start;
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
-    trial->learn(bytes, saved / (8 * E.lambda), start);
+    const float gain = saved / (8 * E.lambda);
+    if (returns) {
+      const float forecast = bytes * trial->yield() * trial->work / trial->count;
+      returns->forecast += forecast < 64 ? forecast : 64;
+      returns->real += gain < 0 ? 0 : gain < 64 ? gain : 64;
+    }
+    trial->learn(bytes, gain, start);
 #ifdef TP_TRIAL_LOG
     fprintf(stderr, "TPT %d %d %d %d %.3f %.3f %d\n", id[0], id[1], id[2], id[3], bytes, saved > 0 ? saved / (8 * E.lambda) : 0, int((tp_work - start) >> 12));
 #endif
