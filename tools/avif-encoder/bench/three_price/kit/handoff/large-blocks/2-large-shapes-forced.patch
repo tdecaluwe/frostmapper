@@ -1,0 +1,364 @@
+diff --git a/tools/avif-encoder/tiny/src/body1.inc b/tools/avif-encoder/tiny/src/body1.inc
+index e33bea4..04a0a36 100644
+--- a/tools/avif-encoder/tiny/src/body1.inc
++++ b/tools/avif-encoder/tiny/src/body1.inc
+@@ -475,6 +475,9 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
+ #endif
+ 
+ static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
++#include <stdlib.h>
++#include <stdio.h>
++#define XP(name, d) ([]{ static const float v = getenv(name) ? atof(getenv(name)) : d; return v; }())
+ static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
+ static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
+ 
+diff --git a/tools/avif-encoder/tiny/src/body5.inc b/tools/avif-encoder/tiny/src/body5.inc
+index 5d4fad5..acbf2f8 100644
+--- a/tools/avif-encoder/tiny/src/body5.inc
++++ b/tools/avif-encoder/tiny/src/body5.inc
+@@ -862,7 +862,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
+     // its allowance is spent; mu decides which blocks buy them.
+     const bool previous_limited = E.block_work_limited;
+     E.block_work_limited = tp::limited(chosen);
+-    const bool divisible = lvl && lvl < 4 && !E.lossless && !E.aux;
++    const bool divisible = lvl && (lvl < 4 || XP("R64", 3) > 0) && !E.lossless && !E.aux;
+     if (divisible) open_node(x, y, lvl);
+     float cost = decide_block(x, y, lvl);
+     if (divisible) cost = decide_rect(x, y, lvl, cost);
+diff --git a/tools/avif-encoder/tiny/src/rect.inc b/tools/avif-encoder/tiny/src/rect.inc
+index 250c325..5567f91 100644
+--- a/tools/avif-encoder/tiny/src/rect.inc
++++ b/tools/avif-encoder/tiny/src/rect.inc
+@@ -3,13 +3,35 @@
+ #endif
+ // ================================================================ blocks with sides of different length (three-price colour frames)
+ // See RectSplit. Plain scalar code.
+-enum { RECT_AREA = 512 };
++enum { RECT_AREA = 2048 };
+ // ---- transforms
+ static bool vertical_adst(int type) { return type == TX_ADST_DCT || type == TX_ADST_ADST; }
+ static bool horizontal_adst(int type) { return type == TX_DCT_ADST || type == TX_ADST_ADST; }
++// With a side of 64 the 32 lowest frequencies along it are kept: coef[k * min(h, 32) + l].
++static void rect_forward64(const float *res, int lw, int lh, float *coef) {
++  const int w = 1 << lw, h = 1 << lh, cw = w > 32 ? 32 : w, ch = h > 32 ? 32 : h;
++  static float rows[64 * 32]; v4 in[64], out[64];
++  constexpr float dc = 0.125f, ac = 0.1767767f;
++  for (int r = 0; r < h; r += 4) {
++    if (w == 64) {
++      for (int i = 0; i < 64; ++i) in[i] = (v4){res[r * 64 + i], res[r * 64 + 64 + i], res[r * 64 + 128 + i], res[r * 64 + 192 + i]};
++      lee4_64(in, out);
++      for (int k = 0; k < 32; ++k) for (int j = 0; j < 4; ++j) rows[(r + j) * 32 + k] = out[k][j] * (k ? ac : dc);
++    } else for (int j = r; j < r + 4; ++j) for (int k = 0; k < w; ++k) { float s = 0; for (int i = 0; i < w; ++i) s += res[j * w + i] * dctmT[lw - 2][i][k]; rows[j * cw + k] = s; }
++  }
++  for (int k = 0; k < cw; k += 4) {
++    if (h == 64) {
++      for (int r = 0; r < 64; ++r) in[r] = *(const v4fu *)(rows + r * cw + k);
++      lee4_64(in, out);
++      for (int l = 0; l < 32; ++l) out[l] = out[l] * (l ? ac : dc);
++    } else for (int l = 0; l < h; ++l) { v4 s = {}; for (int r = 0; r < h; ++r) s = s + *(const v4fu *)(rows + r * cw + k) * dctmT[lh - 2][r][l]; out[l] = s; }
++    for (int l = 0; l < ch; ++l) for (int j = 0; j < 4; ++j) coef[(k + j) * ch + l] = 8 * out[l][j];
++  }
++}
+ static void rect_forward(const float *res, int lw, int lh, int type, float *coef) {   // 8 x an orthonormal transform
+   const int w = 1 << lw, h = 1 << lh, tw = lw - 2, th = lh - 2;
+   WK(tx_px, w * h);
++  if (lw > 5 || lh > 5) { rect_forward64(res, lw, lh, coef); return; }
+   if (type == TX_IDTX) { for (int r = 0; r < h; ++r) for (int c = 0; c < w; ++c) coef[c * h + r] = 8 * res[r * w + c]; return; }
+   const float *mh = horizontal_adst(type) ? &admT[tw][0][0] : &dctmT[tw][0][0], *mv = vertical_adst(type) ? &admT[th][0][0] : &dctmT[th][0][0];
+   const int sh = horizontal_adst(type) ? 16 : 32, sv = vertical_adst(type) ? 16 : 32;
+@@ -23,18 +45,18 @@ static void rect_forward(const float *res, int lw, int lh, int type, float *coef
+   for (int k = 0; k < w; ++k) for (int l = 0; l < h; ++l) coef[k * h + l] = 8 * columns[l * w + k];
+ }
+ static void rect_inverse_add(const int16_t *lev, int lw, int lh, int type, int dc_q, int ac_q, uint8_t *dst, int stride) {   // as inv_txfm_add()
+-  const int w = 1 << lw, h = 1 << lh, tw = lw - 2, th = lh - 2, groups = h >> 2;
++  const int w = 1 << lw, h = 1 << lh, tw = lw - 2, th = lh - 2, groups = h >> 2, cw = w > 32 ? 32 : w, ch = h > 32 ? 32 : h;
+   const bool twice = (lw + lh) & 1;   // sides of 2:1 scale by 1 / sqrt 2
+-  const int large = lw + lh > 8, shift = lw + lh < 6 ? 0 : lw + lh == 8 ? 2 : 1;
++  const int large = lw + lh > 10 ? 2 : lw + lh > 8, shift = lw + lh < 6 ? 0 : lw + lh == 8 || lw + lh == 10 ? 2 : 1;
+   WK(itx_px, w * h);
+   const bool id = type == TX_IDTX;
+-  const vf1d rows = id || type == TX_V_DCT ? v_iid_f[tw] : horizontal_adst(type) ? v_iadst_f[tw] : v_idct_f[tw];
+-  const vf1d columns = id || type == TX_H_DCT ? v_iid_f[th] : vertical_adst(type) ? v_iadst_f[th] : v_idct_f[th];
+-  v4i half[RECT_AREA / 4], in[32], out[32];   // half[c * groups + g]: column c of rows 4g to 4g + 3
+-  for (int g = 0; g < groups; ++g) {
+-    for (int c = 0; c < w; ++c) {
++  const vf1d rows = lw > 5 ? (vf1d)v_idct64 : id || type == TX_V_DCT ? v_iid_f[tw] : horizontal_adst(type) ? v_iadst_f[tw] : v_idct_f[tw];
++  const vf1d columns = lh > 5 ? (vf1d)v_idct64 : id || type == TX_H_DCT ? v_iid_f[th] : vertical_adst(type) ? v_iadst_f[th] : v_idct_f[th];
++  v4i half[RECT_AREA / 4] = {}, in[64] = {}, out[64];   // half[c * groups + g]: column c of rows 4g to 4g + 3
++  for (int g = 0; g < ch >> 2; ++g) {
++    for (int c = 0; c < cw; ++c) {
+       for (int i = 0; i < 4; ++i) {
+-        const int pos = c * h + 4 * g + i, m = ((abs(lev[pos]) * (pos ? ac_q : dc_q)) & 0xffffff) >> large;
++        const int pos = c * ch + 4 * g + i, m = ((abs(lev[pos]) * (pos ? ac_q : dc_q)) & 0xffffff) >> large;
+         in[c][i] = lev[pos] < 0 ? -m : m;
+       }
+       in[c] = vclamp(in[c], -32768, 32767);
+@@ -64,7 +86,8 @@ struct RectBlock {
+   bool tall() const { return split & 1; }
+   bool quarter() const { return split > TALL_HALVES; }
+   bool angles() const { return lw + lh > 5; }   // the format has angle offsets from 8x8 on
+-  bool palettes() const { return lw > 2 && lh > 2; }   // tried; the format has them for 16x4 and 4x16 as well
++  bool inner = false;   // one of several transforms of a chroma block
++  bool palettes() const { return longest() < 6 && lw > 2 && lh > 2; }   // tried; the format has them for 16x4 and 4x16 as well
+   int cell() const { return rect_cell(lw, lh); }
+   int longest() const { return lw > lh ? lw : lh; }
+   // Width of the square luma transforms of a depth, 0 where there are none (quarters pass through halves first).
+@@ -123,7 +146,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
+   for (int r = 0; r < b.h; ++r) for (int c = 0; c < b.w; ++c) { const int d = E.src[p][b.y + r][b.x + c] - pred[r * b.w + c]; res[r * b.w + c] = float(d); whole += d * d; }
+   sse = float(whole);
+   if (target.weight > 0) sse = target.error(p, b.x, b.y, b.w, pred, res, nullptr, b.h);
+-  const int skip_ctx = p ? 7 : 0;
++  const int skip_ctx = p ? b.inner ? 10 : 7 : 0, coded = (b.w > 32 ? 32 : b.w) * (b.h > 32 ? 32 : b.h);
+   const float empty = sse + E.lambda * sym_cost(E.cc.txb_skip[tx_context(b.lw, b.lh)][skip_ctx], 1) / 256.0f;
+   best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, sizeof best.lev);
+   const float dead = (E.dcq < ac ? E.dcq : ac) * (1.0f - E.settings->qr);
+@@ -138,7 +161,9 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
+     int eob = 0; float error = 0;
+     const TxScan &s = tx_scan(b.lw, b.lh, types[i]);
+     v4fu errors = {};
+-    for (int k = 0; k < b.w * b.h; k += 4) {
++    float kept = 0;
++    for (int k = 0; k < coded; k += 4) {
++      if (b.longest() > 5) { const v4fu v = *(const v4fu *)(coef + k), s = v * v; kept += s[0] + s[1] + s[2] + s[3]; }
+       v4fu step = {steps[1], steps[1], steps[1], steps[1]}; if (!k) step[0] = steps[0];
+       const v4fu v = *(const v4fu *)(coef + k), a = v < 0 ? -v : v;
+       const v4i l = __builtin_convertvector(a / step + E.settings->qr, v4i), z = v < 0 ? -l : l;
+@@ -146,14 +171,15 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
+       for (int i = 0; i < 4; ++i) lev[k + i] = int16_t(z[i]);
+     }
+     for (int i = 0; i < 4; ++i) error += errors[i];
+-    for (int c = b.w * b.h; c-- && !eob;) if (lev[s.pos[c]]) eob = c + 1;
++    if (b.longest() > 5) { const float lost = sse * 64 - kept; if (lost > 0) error += lost; }
++    for (int c = coded; c-- && !eob;) if (lev[s.pos[c]]) eob = c + 1;
+     float weight = E.settings->rq;
+     if (p && E.budget_floor) weight *= 1.0f + E.chroma_rate_increase;
+     if (eob && weight > 0) coefficient_rate(lev, b.lw, b.lh, p > 0, types[i], eob, E.lambda * weight / 4, BLOCK_COUNT(rqe, b.x, b.y, b.lvl), coef, steps, error);   // 64 / 256
+     sink_t k = {0, 0};
+     code_coefficients(&k, p, b.lw, b.lh, lev, eob, types[i], ymode, skip_ctx, 0);
+     const float cost = error / 64 + E.lambda * k.cost / 256.0f;
+-    if (cost < best.cost) { best.cost = cost; best.eob = eob; best.type = eob ? types[i] : TX_DCT; memcpy(best.lev, lev, b.w * b.h * sizeof *lev); }
++    if (cost < best.cost) { best.cost = cost; best.eob = eob; best.type = eob ? types[i] : TX_DCT; memcpy(best.lev, lev, coded * sizeof *lev); }
+   }
+   if (best.eob && empty < best.cost) { best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, sizeof best.lev); }
+ }
+@@ -170,7 +196,7 @@ static void rect_mode_info(sink_t *k, const uint8_t (*L)[MI], const uint8_t (*ym
+   S(k, E.mc.kf_y[intra_ctx[above]][intra_ctx[left]], t.ymode, 13);
+   if (is_directional(t.ymode) && b.angles()) S(k, E.mc.angle_delta[t.ymode - 1], t.ad + 3, 7);
+   if (!E.mono) {
+-    S(k, E.mc.uv[1][t.ymode], t.uvmode, 14);
++    S(k, E.mc.uv[b.longest() < 6][t.ymode], t.uvmode, b.longest() < 6 ? 14 : 13);
+     if (t.uvmode == UV_CFL) cfl_alpha_symbols(k, t.cfl_js, t.cfl_idx);
+     if (is_directional(t.uvmode) && b.angles()) S(k, E.mc.angle_delta[t.uvmode - 1], t.uad + 3, 7);
+   }
+@@ -261,7 +287,48 @@ struct RectMap {   // the kept palette's map, while other palettes use E.pm
+ 
+ static constexpr float rect_lesson = 8;   // the weight of what trials bring: see rect_trials
+ #include "rect_search.inc"
++// Chroma of a shape with a side of 64: transforms end at 32, each predicted from what the one before it left.
++static float rect_chroma_large(const RectBlock &b, blk_t &t, const blk_t *const *from, int count) {
++  const float base = rect_mode_cost(b, t);
++  RectBlock s = b; s.inner = true;
++  if (s.lw > 5) s.lw = 5;
++  if (s.lh > 5) s.lh = 5;
++  s.w = 1 << s.lw; s.h = 1 << s.lh;
++  static struct { int16_t lev[2][RECT_AREA]; uint8_t rec[2][RECT_AREA]; int eob[2]; } now, best;
++  float cost = 1e30f; const blk_t plain = t;
++  uint32_t seen = 0;
++  for (int i = -1; i < count; ++i) {
++    blk_t c = plain;
++    if (i >= 0) { c.uvmode = from[i]->uvmode; c.uad = from[i]->uad; if (c.uvmode == UV_CFL) continue; }
++    if (seen >> c.uvmode & 1) continue;
++    seen |= 1u << c.uvmode;
++    float J = rect_mode_cost(b, c) - base;
++    for (int p = 1; p < 3 && J < cost; ++p) {
++      now.eob[p - 1] = 0;
++      for (int k = 0; k < b.w * b.h / (s.w * s.h); ++k) {
++        s.x = b.x + (b.w > 32 ? 32 * k : 0); s.y = b.y + (b.w > 32 ? 0 : 32 * k);
++        edges_t e; uint8_t pr[RECT_AREA]; RectResidual own; const int type[1] = {TX_DCT};
++        rect_edges(b, p, s.x, s.y, s.w, s.h, ((s.y - b.y) >> 2) * (b.w >> 2) + ((s.x - b.x) >> 2), e);
++        predict_e(&e, s.w, c.uvmode, c.uad, pr);
++        rect_code(p, s, pr, t.ymode, type, 1, own);
++        for (int r = 0; r < s.h; ++r) memcpy(&E.rec[p][s.y + r][s.x], pr + r * s.w, s.w);
++        if (own.eob) rect_inverse_add(own.lev, s.lw, s.lh, TX_DCT, E.dcq, E.uv_acq, &E.rec[p][s.y][s.x], FW);
++        memcpy(now.lev[p - 1] + k * s.w * s.h, own.lev, s.w * s.h * sizeof *own.lev);
++        now.eob[p - 1] |= own.eob; J += own.cost;
++      }
++      for (int r = 0; r < b.h; ++r) memcpy(now.rec[p - 1] + r * b.w, &E.rec[p][b.y + r][b.x], b.w);
++    }
++    if (J < cost) { cost = J; t = c; best = now; }
++  }
++  for (int p = 1; p < 3; ++p) {
++    t.eob[p] = int16_t(best.eob[p - 1]);
++    for (int r = 0; r < b.h; ++r) memcpy(&E.rec[p][b.y + r][b.x], best.rec[p - 1] + r * b.w, b.w);
++    memcpy(b.levels(p), best.lev[p - 1], b.w * b.h * sizeof(int16_t));
++  }
++  return cost;
++}
+ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from, int count, float limit) {
++  if (b.longest() > 5) return rect_chroma_large(b, t, from, count);
+   const float base = rect_mode_cost(b, t);   // plain DC chroma, already charged
+   const int area = b.w * b.h;
+   uint8_t dc[2][RECT_AREA], trial[2][RECT_AREA], best_pred[2][RECT_AREA];
+@@ -361,7 +428,7 @@ static float rect_cut(const RectBlock &b, const blk_t &t, float limit, RectCut &
+   for (int i = 0; i < b.w * b.h / (n * n); ++i) {
+     if (J >= limit) return 1e30f;
+     const int c = i % across, r = i / across, x = b.x + c * n, y = b.y + r * n;
+-    edges_t e; uint8_t pr[256];
++    edges_t e; uint8_t pr[1024];
+     const int cell = (r * (b.w >> 2) + c) * (n >> 2);
+     rect_edges(b, 0, x, y, n, n, cell, e);
+     predict_e(&e, n, t.ymode, t.ad, pr);
+@@ -459,9 +526,9 @@ static float eval_rect(const RectBlock &b, float limit) {
+ 
+ // What a search of the node may overwrite.
+ struct NodeState {
+-  uint8_t rec[3][1024], map[2][1024], cells[4][64];
+-  int16_t levels[3][1024];
+-  blk_t blocks[64];
++  uint8_t rec[3][4096], map[2][4096], cells[4][256];
++  int16_t levels[3][4096];
++  blk_t blocks[256];
+   void copy(int x, int y, int lvl, bool restore) {
+     const int n = 4 << lvl, m = 1 << lvl;
+     const auto move = [&](void *kept, void *live, size_t n) { restore ? memcpy(live, kept, n) : memcpy(kept, live, n); };
+@@ -490,7 +557,7 @@ static constexpr uint8_t rect_plain[4] = {5, 4, 3, 0}, rect_mapped[3] = {2, 0, 3
+ static constexpr uint16_t rect_units[RECT_KINDS][8] = {{637, 637, 637, 1056, 1690, 2592, 3732, 5218}, {843, 843, 843, 1274, 1889, 2777, 3841, 5516}, {937, 937, 937, 1176, 1411, 1706, 2074, 2490}, {1163, 1163, 1163, 1125, 1634, 2378, 3324, 4499}, {940, 940, 940, 1139, 1520, 2052, 2566, 3102}};
+ // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
+ // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
+-static PricedTrial rect_trials[RECT_KINDS];
++static PricedTrial rect_trials[RECT_KINDS + 2];
+ // The share of a predicted saving that counts, the same for every shape, from size at equal work with .3, .45 and .65.
+ static constexpr float rect_keep = 0.65f;
+ // Modelled time per counted unit beyond what more work on the squares takes, in 32nds (fit_trial_work.py).
+@@ -515,8 +582,9 @@ static float decide_rect(int x, int y, int lvl, float cost) {
+   bool saved = false;
+   static NodeState kept;
+   for (int thin = 0; thin < (lvl > 1 ? 2 : 1); ++thin) {   // halves, then quarters
+-    const int kind = thin ? lvl + 1 : lvl - 1;
+-    PricedTrial &trial = rect_trials[kind];
++    if (lvl == 4 && !(int(XP("R64", 3)) >> thin & 1)) continue;
++    const int kind = lvl == 4 ? 2 + 2 * thin : thin ? lvl + 1 : lvl - 1;
++    PricedTrial &trial = rect_trials[lvl == 4 ? 5 + thin : kind];
+     const float lasts = rect_lasts(lvl, cost);
+     if (!lasts) break;
+     const float whole = cost, bytes = cost / (8 * E.lambda);
+@@ -524,7 +592,7 @@ static float decide_rect(int x, int y, int lvl, float cost) {
+     const float units = rect_units[kind][density] << 2 * (lvl - 1);
+     int quarters = rect_yield[kind][density];
+     const auto gain = [&] { return bytes * tuning::three_price::scale_exp2(1 << 20, -4 * quarters) * (1.0f / (1 << 20)); };
+-    const auto pays = [&] { return trial.pays(gain() * lasts * rect_keep / units, x, y, lvl); };
++    const auto pays = [&] { return lvl == 4 || trial.pays(gain() * lasts * rect_keep / units, x, y, lvl); };
+     if (band < 0) {
+       if (!pays()) continue;   // even in the best case
+       int count = 0;
+diff --git a/tools/avif-encoder/tiny/src/rect_search.inc b/tools/avif-encoder/tiny/src/rect_search.inc
+index 8639f9f..cdf0876 100644
+--- a/tools/avif-encoder/tiny/src/rect_search.inc
++++ b/tools/avif-encoder/tiny/src/rect_search.inc
+@@ -72,7 +72,7 @@ struct FurtherOffer {
+   // `cost`: of what the trial would improve; `spent`: of the whole block so far; `limit`: where the block has lost.
+   TINY_WASM_SIZE TINY_WASM_NOINLINE bool pays(RectFurther k, const RectBlock &b, float cost, float spent, float limit) {
+     if (!(cost > 0)) return false;
+-    const int shape = b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
++    const int shape = b.lvl == 4 ? b.quarter() ? 4 : 2 : b.split > TALL_HALVES ? b.lvl + 1 : b.lvl - 1, area = b.lw + b.lh;
+     const float bytes = cost / (8 * E.lambda);
+     const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + 5 - area);
+     kind = k; before = cost;
+diff --git a/tools/avif-encoder/tiny/src/rect_write.inc b/tools/avif-encoder/tiny/src/rect_write.inc
+index a580717..d870884 100644
+--- a/tools/avif-encoder/tiny/src/rect_write.inc
++++ b/tools/avif-encoder/tiny/src/rect_write.inc
+@@ -16,6 +16,22 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
+   for (int p = 0; p < 3; ++p) {
+     if (t.skip) { memset(&w_aec[p][x4], 0, b.w >> 2); memset(&w_lec[p][y4], 0, b.h >> 2); continue; }
+     if (p && E.mono) break;
++    if (p && b.longest() > 5) {   // chroma transforms end at 32
++      const int lw = b.lw > 5 ? 5 : b.lw, lh = b.lh > 5 ? 5 : b.lh, w = 1 << (lw - 2), h = 1 << (lh - 2);
++      for (int i = 0; i < b.w * b.h >> (lw + lh); ++i) {
++        uint8_t *a = &w_aec[p][x4 + (b.w > 32 ? 8 * i : 0)], *l = &w_lec[p][y4 + (b.w > 32 ? 0 : 8 * i)];
++        int sign = 0, top = 0, left = 0;
++        for (int j = 0; j < w; ++j) { sign += (a[j] >> 3 == 2) - (a[j] >> 3 == 1); top |= a[j] != 0; }
++        for (int j = 0; j < h; ++j) { sign += (l[j] >> 3 == 2) - (l[j] >> 3 == 1); left |= l[j] != 0; }
++        const int16_t *lev = b.levels(p) + (i << (lw + lh));
++        const TxScan &s = tx_scan(lw, lh, TX_DCT);
++        int eob = 1 << (lw + lh);
++        while (eob && !lev[s.pos[eob - 1]]) --eob;
++        const int state = code_coefficients(&k, p, lw, lh, lev, eob, TX_DCT, t.ymode, 10 + top + left, sign < 0 ? 1 : sign ? 2 : 0);
++        memset(a, state, w); memset(l, state, h);
++      }
++      continue;
++    }
+     const int n = p ? 0 : b.cut(t.txsp), cuts = n ? b.w * b.h / (n * n) : 1, w = (n ? n : b.w) >> 2, h = (n ? n : b.h) >> 2, across = (b.w >> 2) / w;
+     for (int i = 0; i < cuts; ++i) {
+       uint8_t *a = &w_aec[p][x4 + i % across * w], *l = &w_lec[p][y4 + i / across * h];
+diff --git a/tools/avif-encoder/tiny/src/txb.inc b/tools/avif-encoder/tiny/src/txb.inc
+index 08363fd..145a16c 100644
+--- a/tools/avif-encoder/tiny/src/txb.inc
++++ b/tools/avif-encoder/tiny/src/txb.inc
+@@ -7,10 +7,13 @@ struct TxScan {
+   bool line;            // transformed along one axis: runs across the lines of equal frequency
+ };
+ static TINY_WASM_SIZE TINY_WASM_NOINLINE const TxScan &tx_scan(int lw, int lh, int type) {
+-  static TxScan scans[4][4][3];
+-  static uint8_t store[4 * (16 + 64 + 256 + 1024 + 2 * (32 + 64 + 128 + 256 + 512) + 2 * (16 + 64 + 2 * (32 + 64 + 128)))], *next_free = store;
++  static TxScan scans[5][5][3];
++  static uint8_t store[4 * (3 * 1024 + 2 * 512 + 16 + 64 + 256 + 1024 + 2 * (32 + 64 + 128 + 256 + 512) + 2 * (16 + 64 + 2 * (32 + 64 + 128)))], *next_free = store;
+   TxScan &s = scans[lw - 2][lh - 2][type == TX_V_DCT ? 1 : type == TX_H_DCT ? 2 : 0];
+   if (s.pos) return s;
++  const bool square = lw == lh, upright = lh > lw;   // offsets follow the real shape, everything else the corner coded
++  if (lw > 5) lw = 5;
++  if (lh > 5) lh = 5;
+   const int w = 1 << lw, h = 1 << lh, size = w * h;
+   s.pos = (uint16_t *)next_free; s.base = next_free + 2 * size; s.br = s.base + size; next_free += 4 * size;
+   s.line = line_type(type);
+@@ -23,8 +26,8 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE const TxScan &tx_scan(int lw, int lh, i
+   for (int c = 0; c < size; ++c) {
+     if (s.line) s.pos[c] = uint16_t(across ? c : c % line * h + c / line);
+     else if (w == h) s.pos[c] = scan_tab[lw - 2][c];
+-    const int col = s.pos[c] >> lh, row = s.pos[c] & (h - 1), f = c / line, along = h > w ? row : col, other = h > w ? col : row;
+-    s.base[c] = uint8_t(s.line ? f > 1 ? 36 : 26 + 5 * f : !c ? 0 : w != h && along < 2 ? (h > w ? 11 : 16) : w == h && along + other < 2 ? 1 : along + other < 4 && (w == h || other < 2) ? 6 : 21);
++    const int col = s.pos[c] >> lh, row = s.pos[c] & (h - 1), f = c / line, along = upright ? row : col, other = upright ? col : row;
++    s.base[c] = uint8_t(s.line ? f > 1 ? 36 : 26 + 5 * f : !c ? 0 : !square && along < 2 ? (upright ? 11 : 16) : square && along + other < 2 ? 1 : along + other < 4 && (square || other < 2) ? 6 : 21);
+     s.br[c] = uint8_t(!c ? 0 : (s.line ? !f : row < 2 && col < 2) ? 7 : 14);
+   }
+   const uint8_t near[5] = {1, uint8_t(column), uint8_t(s.line ? 2 * step : column + 1), uint8_t(s.line ? 3 * step : 2), uint8_t(s.line ? 4 * step : 2 * column)};
+@@ -64,8 +67,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void code_end(sink_t *k, int pt, int t,
+ // for the neighbours.
+ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int plane, int lw, int lh, const int16_t *lev, int eob, int type, int ymode, int skip_ctx, int dcs_ctx) {
+   CoefCtx &cc = E.cc;
+-  const int pt = plane > 0, t = tx_context(lw, lh);
+-  if (lw > 5) lw = lh = 5;
++  const int pt = plane > 0, t = tx_context(lw, lh), rw = lw, rh = lh;
++  if (lw > 5) lw = 5;
++  if (lh > 5) lh = 5;
+   const int least = lw < lh ? lw : lh;
+   S(k, cc.txb_skip[t][skip_ctx], eob == 0, 2);
+   if (!eob) return 0;
+@@ -75,7 +79,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
+     const int symbol = line_type(type) ? type - 8 : type == TX_IDTX ? 0 : type == TX_DCT ? 1 : lines + (type == TX_ADST_ADST ? 2 : type == TX_ADST_DCT ? 3 : 4);
+     S(k, E.mc.intra_ext_tx[lines ? 1 : 2][least - 2][ymode], symbol, 5 + lines);
+   }
+-  const TxScan &s = tx_scan(lw, lh, type);
++  const TxScan &s = tx_scan(rw, rh, type);
+   code_end(k, pt, t, lw, lh, s.line, eob);
+   TxLevels levels(s, lw, lh);
+   for (int c = eob - 1; c >= 0; --c) {
+@@ -104,7 +108,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
+ static TINY_WASM_SIZE TINY_WASM_NOINLINE int coefficient_rate(int16_t *lev, int lw, int lh, int pt, int type, int &eob, float lam, int tail_limit,
+                                                               const float *coef, const float *steps, float &error) {
+   const int t = tx_context(lw, lh);
+-  if (lw > 5) lw = lh = 5;
++  const TxScan &s = tx_scan(lw, lh, type);
++  if (lw > 5) lw = 5;
++  if (lh > 5) lh = 5;
+   rdoq_costs *costs = rdoq_cost_table(t, pt);
+   if (!(costs->br_ready >> 31)) {   // the contexts rdoq() has no use for, filled on first use
+     for (int ctx = 11; ctx < 41; ctx = ctx == 20 ? 26 : ctx + 1)
+@@ -112,7 +118,6 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int coefficient_rate(int16_t *lev, int
+     costs->br_ready |= 1u << 31;
+   }
+   cdf_t (*br)[5] = E.cc.br[t > 3 ? 3 : t][pt];
+-  const TxScan &s = tx_scan(lw, lh, type);
+   const auto end_cost = [&](int end) { sink_t k = {0, 0}; code_end(&k, pt, t, lw, lh, s.line, end); return k.cost; };
+   if (lam > 0) WK(rdoq_coef, eob);
+   TxLevels levels(s, lw, lh);

@@ -117,7 +117,20 @@ static int rect_sse(int p, const RectBlock &b, const uint8_t *pred) {
 // Work beside the counted kernels, in units (three_price_work.inc): per transform tried, per search for palettes, per trial
 // for keeping the node. From modelled time against counted work of whole trials (28 tiles).
 static void rect_work(int units) { tp_work += uint64_t(units) << 12; }
+// The bits before a block's levels: whether there are any, and their transform's type (see code_coefficients).
+static TINY_WASM_SIZE int rect_head(int p, int lw, int lh, int eob, int type, int ymode, int skip_ctx) {
+  sink_t k = {0, 0};
+  const int least = lw < lh ? lw : lh;
+  S(&k, E.cc.txb_skip[tx_context(lw, lh)][skip_ctx], eob == 0, 2);
+  if (eob && !p && lw <= 4 && lh <= 4) {
+    const int lines = least < 4 ? 2 : 0;
+    const int symbol = line_type(type) ? type - 8 : type == TX_IDTX ? 0 : type == TX_DCT ? 1 : lines + (type == TX_ADST_ADST ? 2 : type == TX_ADST_DCT ? 3 : 4);
+    S(&k, E.mc.intra_ext_tx[lines ? 1 : 2][least - 2][ymode], symbol, 5 + lines);
+  }
+  return k.cost;
+}
 static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode, const int *types, int count, RectResidual &best) {
+  const float rival = take_rival();
   float res[RECT_AREA], sse;
   const int ac = p ? E.uv_acq : E.acq;
   WK(cp, 1);
@@ -153,10 +166,17 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
     if (any[0] | any[1] | any[2] | any[3]) for (eob = b.w * b.h; !lev[s.pos[eob - 1]];) --eob;
     float weight = E.settings->rq;
     if (p && E.budget_floor) weight *= 1.0f + E.chroma_rate_increase;
-    if (eob && weight > 0) coefficient_rate(lev, b.lw, b.lh, p > 0, types[i], eob, E.lambda * weight / 4, BLOCK_COUNT(rqe, b.x, b.y, b.lvl), coef, steps, error);   // 64 / 256
-    sink_t k = {0, 0};
-    code_coefficients(&k, p, b.lw, b.lh, lev, eob, types[i], ymode, skip_ctx, 0);
-    const float cost = error / 64 + E.lambda * k.cost / 256.0f;
+    FinishOffer finish;
+    if (eob && weight > 0) finish = FinishOffer(rival < best.cost ? rival : best.cost, sse, error / 64, lev, p, b.lw + b.lh, types[i], eob);
+    if (!finish.pays(b.x, b.y, b.longest() > 4 ? 32 : 16)) continue;
+    // The refinement returns the bits of the levels it leaves; only without it they are counted again.
+    int rate = 0;
+    const bool refined = eob && weight > 0;
+    if (refined) rate = coefficient_rate(lev, b.lw, b.lh, p > 0, types[i], eob, E.lambda * weight / 4, BLOCK_COUNT(rqe, b.x, b.y, b.lvl), coef, steps, error);   // 64 / 256
+    if (refined) rate += rect_head(p, b.lw, b.lh, eob, types[i], ymode, skip_ctx);
+    else { sink_t k = {0, 0}; code_coefficients(&k, p, b.lw, b.lh, lev, eob, types[i], ymode, skip_ctx, 0); rate = k.cost; }
+    const float cost = error / 64 + E.lambda * rate / 256.0f;
+    finish.learn(cost);
     if (cost < best.cost) { best.cost = cost; best.eob = eob; best.type = eob ? types[i] : TX_DCT; memcpy(best.lev, lev, b.w * b.h * sizeof *lev); }
   }
   if (best.eob && empty < best.cost) { best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, b.w * b.h * 2); }

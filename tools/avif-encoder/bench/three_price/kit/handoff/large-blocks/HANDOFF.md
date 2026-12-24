@@ -1,0 +1,160 @@
+# 64x64 transform and blocks with a side of 64: hand-over
+
+All in `tools/avif-encoder` (below `enc/`), three-price build only. Both patches are against 9f02195e. Nothing is merged.
+
+## Goal
+
+On dark, smooth film frames SVT-AV1 was 12 to 19 % smaller at equal luma PSNR. The encoder had 64x64 blocks but only
+predicted them, without a residual. The task: real 64-point transforms, then 64x32, 32x64, 64x16 and 16x64 blocks, bought like
+every other candidate.
+
+Decided by the user or the coordinator:
+- Only the priced trial decides; no separate rule for small ranges (it brought nothing on top).
+- The four-32x32-transforms variant of a 64x64 block is dropped.
+- All of this belongs to the slow-end part that loads later: behind one call, in its own file. It must never harm settings 1 to .7.
+
+## Rules
+
+- A candidate has an expected saving and a true charge, and the price decides, per block, from what is already computed. No
+  image-wide probe, no decision by content class, no gate by setting, no fallback. Do not change prices to hide a problem.
+- Compare at equal modelled time (`bq.py run --ir`) or equal work, at equal PSNR, never at equal settings.
+- Maps and Kodak must stay level, per layer.
+- Every file must decode, with a real decoder, to exactly the encoder's reconstruction.
+- The build without TINY_THREE_PRICE stays byte-identical. Freestanding: no C or C++ standard library.
+- Never commit or publish the film and game clips, crops of them or encoded copies. Clip names are fine; a script of the kit
+  downloads them for research.
+
+## State
+
+| | patch 1: 64x64 transform | patch 2: large shapes, FORCED |
+|---|---|---|
+| file | 1-transform-64x64.patch | 2-large-shapes-forced.patch, on top of 1 |
+| what | luma as one 64-point transform (32x32 corner coded), chroma as four 32x32, a priced trial | 64x32, 32x64, 64x16, 16x64 with their transforms, tried on every 64x64 node; switch in the environment |
+| gain | about 5 to 6 % on smooth clips, .3 to .6 % on others, 0 on maps and Kodak | NOT MEASURED |
+| gzip on 9f02195e | 137343 -> 141367 (+4024) | 142543 (+1176) with the switch compiled out |
+| decoding | exact, see below | exact, see below |
+| ready | works; still inside eval_leaf(), not yet a separate later part | experiment for the estimate only, not mergeable |
+
+After applying a patch run `enc/tiny/build_av1.sh`: the generated `av1.c` is left out.
+
+## How patch 1 works
+
+- `tx64.inc`: forward transform (fdct64), exact inverse (v_idct64, butterflies of the specification 7.13.2.3), `code_plane64` (luma),
+  `code_chroma64` (4:4:4 chroma: the format has no 64-point chroma transform, so four 32x32 per plane).
+- `eval_leaf()`: after the mode loop the residual of the winning prediction is coded, unless its energy is below the smallest coefficient.
+  This has no price of its own: it happens whenever a 64x64 block is tried whole.
+- `whole64_pays()` in body5.inc is the priced trial: is a 64x64 block tried whole before its quarters? Expected saving = modelled bytes of the
+  block x a yield by luma range in quantiser steps (8 classes of half an octave). Charge: 400 units per 8x8 block. The quarters
+  are always searched as well after such a trial (`tried64`): the split-stop model stopped too readily after one and lost 1 to
+  1.5 % on clips at q60 and above.
+- The table is fixed, not corrected by the tile's own trials: wins are too rare for that.
+- `default_cdfs.txt` had zeros for the coefficient contexts of transform size 4; the true defaults are added. pack_cdfs.py now writes
+  two tables, so the ordinary build keeps its old one.
+- Also in the patch: two zero tests for 32x32 blocks compared with 2 steps where .5 is right. No measurable effect.
+
+## Results
+
+Base commits differ, and dc0945f5 later changed what a speed setting means. **Nothing was measured on 9f02195e except size and
+decoding.** Read the numbers as an estimate.
+
+Seven smooth clips (nocturne, Skater227, cosmos, meridian, sintel, Crosswalk, sunflower; grey, full size), mean size change at equal
+work. They were chosen because they are smooth.
+
+| base | 1 | .8 | .5 | .25 | 0 |
+|---|---|---|---|---|---|
+| b253d4eb + flat-offset fix, rule only | -4.9 | -4.9 | -4.6 | -4.5 | -4.1 |
+| same, rule + trial | -4.7 | -5.0 | -5.0 | -4.9 | -4.9 |
+| same, trial only (chosen) | -4.8 | -5.0 | -4.9 | -4.9 | -5.0 |
+| 3ea3f246, trial only | -5.2 | -5.7 | -5.6 | -5.8 | -5.8 |
+
+- By clip on 3ea3f246 at .5: nocturne -10.8, cosmos -8.6, sintel -5.3, Skater227 -5.2, Crosswalk -4.3, meridian -3.4, sunflower -1.6.
+- Work at the same setting falls to .77 at .5 and .89 at 0: a good whole block stops the search inside it.
+- Seven other clips, trial only, first base: -.6 / -.3 / -.5 at 1 / .5 / 0. The other 15 clips were not run.
+- The first estimate, -13 % on the smooth clips, was mostly a separate bug: blocks with a flat offset counted as accurate. Its fix
+  (0cd632de, merged) alone gives -6.4 / -8.4 / -8.5 % at 1 / .8 / .5.
+
+78 tiles (12 map layers, 6 Mapterhorn crops, Kodak), trial only, b253d4eb + flat-offset fix, equal work:
+
+| | 1 | .8 | .5 | .25 | 0 |
+|---|---|---|---|---|---|
+| maps | -.03 | .00 | +.11 | +.02 | +.01 |
+| kartverket | -.03 | +.22 | +.25 | -.02 | +.11 |
+| Kodak | .00 | +.02 | +.06 | +.02 | -.06 |
+| bas | -.32 | -.01 | -.03 | -.16 | -.20 |
+| ngi | +.01 | +.05 | +.56 | +.79 | +.65 |
+| nve-steep | +.19 | +.25 | -.07 | +.01 | +.01 |
+| Mapterhorn | -.10 | +.01 | +.35 | +.25 | +.21 |
+
+- **Maps gain nothing.** Per tile the changes go both ways with a median of 0; the ngi and Mapterhorn losses come mostly from a few
+  tiles. That reading rests on 78 tiles, so check ngi, kartverket and nve-steep on the full set, above all at 1 to .7.
+- The trial costs 1 % more work on maps at .5 and 5 % at 0 (Kodak 7 %), for no gain there.
+- libaom at cpu-used 4 loses .12 % on 78 grey tiles without 64-point transforms (bas 1.7 %), and 2.5 % on 17 clip crops. So a gain of 0 on maps is
+  what to expect.
+- The four-32x32 variant: +.3 % on maps and +.9 % on Kodak on top of the 64-point one, and no gain on clips.
+
+Size: with the search stubbed out, +895 bytes gzip remain (writer, contexts, cost table; 567 bytes of that before compression are the
+default CDFs), measured on 3ea3f246 where the whole patch cost 4004. So about 3.1 KB can load later. Memory: +64 KB at every size tried, up to
+4096x2304 (on 3ea3f246).
+
+## Decoder checks (libaom, exact reconstruction, colour and grey, alpha, noise, flat, palettes)
+
+- Patch 1 as in this folder: 592 encodes, 0 failures. 416 of them with every 64x64 block tried whole. Sizes 1x65 to 1024x70, and two clip crops.
+- The same code on 3ea3f246: 2176 encodes, 0 failures.
+- Patch 2 as in this folder, shapes forced: 304 encodes, 0 failures, of which 128 on four clip crops. On crops like these thousands of the
+  shapes were chosen; on the synthetic pictures of size_check almost none, so always include smooth crops.
+- Address and undefined-behaviour sanitizer: nothing new from either patch. 9f02195e itself has one: `RectBlock::cut()` shifts by -1 for depth 0
+  (harmless, the result is not used).
+- NOT run: the full default sweep of bench/test_sizes.sh, sizes such as 1x5000 or 4096x65, thousands of encodes on 9f02195e.
+
+## Not measured
+
+- **Everything about the gain and work of the large shapes.** The runs were queued and never got a turn.
+- Both patches at equal modelled time (`--ir`): no such run was ever made. The charge of 400 units is the logged work of whole trials
+  (maps 487, clips 278), not fitted to time.
+- Patch 1 on the new controller (dc0945f5 and later), on the full tile set, on full 512x512 Mapterhorn tiles, on colour clips
+  (all clip runs were grey), on the 15 remaining clips.
+- WASM memory and stack with patch 2. It raises RECT_AREA from 512 to 2048, and several buffers of that size are on the stack.
+
+## Pitfalls
+
+- 4:4:4 chroma transforms end at 32: a 64x32 block has two 32x32 per plane, 64x16 two 32x16. Their skip context starts at 10, not 7.
+  Chroma from luma is not allowed with a side of 64 and the chroma mode then uses the CDF without it.
+- 64x32 is coded like 32x32, but its base context offsets follow the real shape (as 2:1), and the transform context too. 64x64 uses those
+  of 32x32. Range contexts of size 4 use size 3.
+- `tx_scan()` has a fixed store. The first version was too small by one scan, overwrote memory, and showed only on larger pictures.
+- Dequantiser shift and the shift after the rows: 64x64 2 and 2, 64x32 2 and 1, 64x16 1 and 2.
+- The high frequencies that are not coded are an error too: rect_code() adds them from the energy.
+- `r_model` is in 2^-32 bytes. Read as 2^-16 it made the first trials look 65536 times better and taught the tile nonsense.
+- g++ is stricter about vector types than clang. The module is built with clang, but bench/test_sizes.sh uses g++ by default.
+- Equal PSNR needs a curve per clip: scripts/equal_work.py. The scorer of bq.py takes 256x256 tiles only.
+- After q was replaced by a target in dB, the benches still take q through bench/quality_scale.
+
+## Next steps, in order
+
+1. Estimate the large shapes with patch 2: environment R64 = 0 off, 1 halves, 2 quarters, 3 both, on the seven smooth clips, seven others and
+   about 13 map and Kodak tiles. Reference R64=0 at .8, .5 and .35; candidates at .5 (commands below). Report gain, work and KB before anything
+   else. libaom loses 16 to 34 % on nocturne, Skater227, cosmos and sintel without rectangles, but that is all rectangles, not the large ones.
+2. Repeat patch 1 on the current commit: smooth clips at 1, .7, .5 and 0, then all tiles at the same settings, then `--ir` on 28 tiles. Refit the
+   charge to modelled time. If a layer loses at 1 to .7, the forecast is wrong; look at ngi, kartverket and nve-steep first.
+3. Put it behind one call in its own file for the later part, following the progressive-loading hand-over. Now three functions are called from
+   shared code: whole64_pays, code_plane64 and code_chroma64. Until the part is loaded, 64x64 blocks stay predicted only, as today. The first part needs the writer,
+   the contexts and the CDFs. The transforms can be shared with the large shapes.
+4. If the estimate is good: give the large shapes their own kinds in rect_trials with fitted yields and charges (they borrow the 32x32 rows now),
+   palettes, and a check of the WASM stack. They plug into decide_rect(), open_node(), reset_rect_trials() and approach().
+5. Full decoder sweep, memory, ordinary build, gzip.
+
+## Files
+
+- `log-whole-blocks.patch` (on top of patch 1): tries every 64x64 and 32x32 block whole, searches the split fully too, and prints one line per block to stderr.
+  `scripts/fit_yield.py` makes the table of whole64_pays() from it. From the old logs it gives 28 35 35 35 35 38 48 54; the patch has 29 35 35 35 35 39 49 54
+  from the same logs with small ranges left out.
+- `scripts/frames.py`, `scripts/equal_work.py`: clips. `scripts/tiles_equal_work.py`: tiles, on rows of bq.py.
+- `results/`: the tables behind the numbers above.
+
+Native bench: `enc/bench/three_price/build.sh enc/tiny/src OUT -DTINY_THREE_PRICE`. Work counts and files come from it; modelled time needs bq.py with `--ir`.
+
+    for v in 0 1 2 3; do python3 scripts/frames.py BENCH nocturne.txt 25,40,55,70 0.5 runs/r${v}_0.5.nocturne R64=$v; done
+    python3 scripts/frames.py BENCH nocturne.txt 25,40,55,70 0.8 runs/r0_0.8.nocturne R64=0      # and 0.35
+    python3 scripts/equal_work.py runs r0 r1,r2,r3 0.8,0.5,0.35 nocturne,cosmos
+
+To force every 64x64 trial for decoder checks, remove `&& whole64_pays(x, y)` in body5.inc.

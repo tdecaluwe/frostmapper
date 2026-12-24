@@ -1,6 +1,6 @@
 # Progressive loading of the three-price WASM encoder: hand-over
 
-Base: commit 9f02195e, branch claude/any-size-three-price. Everything is in tools/avif-encoder (below: `enc/`).
+Base: commit 9f02195e. Everything is in tools/avif-encoder (below: `enc/`).
 Nothing here is merged or committed. State: the design is measured except for the points under "Not measured".
 
 ## Task, as given
@@ -157,7 +157,7 @@ The missing ablation runs, for each mask 0, 65536, 2048, 32768, 16384, 12288 and
 
     sh enc/bench/three_price/build.sh enc/tiny/src bench -DTINY_THREE_PRICE
     BQ=bq.py sh both.sh bench TILES 20,40,60,80 "1 .9 .8 .7 .5 0" cut_MASK.jsonl --env TP_CUT=MASK
-    python3 eqt.py -w cut_0.jsonl cut_MASK.jsonl
+    python3 eqt.py cut_0.jsonl cut_MASK.jsonl -w
     # equal time: add --ir and drop -w
 
 TILES has lines "layer__name path-to-256x256-rgba". Write settings the same way in every run (1, not 1.0), and run about 100 tiles over all
