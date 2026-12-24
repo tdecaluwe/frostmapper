@@ -73,7 +73,8 @@ def task(spec_path):
       row.update(time_model.counts(open(p).read())); row['ms'] = time_model.ms(row)
   paths = dict(spec['tiles'])
   for row in rows:
-    src = np.fromfile(paths[row['id']], np.uint8).reshape(256, 256, 4)
+    p, *size = paths[row['id']].split(' '); w, h = map(int, size[0].split('x')) if size else (256, 256)
+    src = np.fromfile(p, np.uint8).reshape(h, w, 4)
     row.update(measure_file(row['file'], src, row.get('ss')))
     if spec['files']: keep = os.path.join(spec['out'], os.path.basename(row['file'])); os.replace(row['file'], keep); row['file'] = keep
     else: row['file'] = ''   # goes with the task's folder
@@ -267,6 +268,7 @@ def main():
   if files: os.makedirs(P('out', build), exist_ok=True)
   rows = [l.split() for l in open(tiles) if l.strip()]
   submit(dict(kind='ir' if ir else 'run', bin=keep, build=build, set=env, out=P('out', build), dest=os.path.abspath(dest), who=who, wasm=wasm and os.path.abspath(wasm), files=files, measures=measures,
-              what=f'{os.path.basename(binary)} {len(rows)} tiles q{q} s{s}', tiles=[(i, os.path.abspath(p), digest(p)) for i, p in rows],
+              what=f'{os.path.basename(binary)} {len(rows)} tiles q{q} s{s}', tiles=[(i, ' '.join([os.path.abspath(p), *size]), digest(p)) for i, p, *size in rows]   # size: WxH, 256x256 without
+             ,
               q=[int(x) for x in q.split(',')], s=[printed(float(x)) for x in s.split(',')]))
 main()
