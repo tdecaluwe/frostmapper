@@ -2232,11 +2232,8 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     for (int p = 1; p < 3; p++) {
 #ifdef TINY_THREE_PRICE
       if (tall && ln < 64) {
-        RectResidual coded;
-        memcpy(coded.lev, won->lev[p - 1], n * h * 2);
-        coded.eob = won->eob[p - 1]; coded.type = won->tx[p - 1];
-        rect_reconstruct(p, *tall, won->pred[p - 1], coded);
-        b->eob[p] = (int16_t)coded.eob;
+        rect_reconstruct(p, *tall, won->pred[p - 1], won->lev[p - 1], won->eob[p - 1], won->tx[p - 1]);
+        b->eob[p] = (int16_t)won->eob[p - 1];
         continue;
       }
 #endif

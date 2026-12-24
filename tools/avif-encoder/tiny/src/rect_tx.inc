@@ -7,53 +7,33 @@ enum { RECT_AREA = 512 };
 // ---- transforms
 static bool vertical_adst(int type) { return type == TX_ADST_DCT || type == TX_ADST_ADST; }
 static bool horizontal_adst(int type) { return type == TX_DCT_ADST || type == TX_ADST_ADST; }
-// The rounding of 4:4:4's luma is that of plain matrix products; subsampled chroma takes the fast transform.
-static void lee4_side4(const v4 *x, v4 *X) { lee4_4(x, X); }
-static void rect_forward(const float *res, int lw, int lh, int type, float *coef, bool fast) {   // 8 x an orthonormal transform
-  static void (*const lee[4])(const v4 *, v4 *) = {lee4_side4, lee4_8, lee4_16, lee4_32};
-  const int w = 1 << lw, h = 1 << lh, tw = lw - 2, th = lh - 2;
-  WK(tx_px, w * h);
-  if (type == TX_IDTX) { for (int r = 0; r < h; ++r) for (int c = 0; c < w; ++c) coef[c * h + r] = 8 * res[r * w + c]; return; }
-  // One axis after the other, four lines at a time. Between them the lines are turned, so that both read along the vectors.
-  float turned[RECT_AREA];
-  const auto axis = [&](const float *from, int step, int n, int t, bool adst, bool pass, v4 *out) {
-    if (!pass && fast && !adst) {
-      v4 in[32];
-      for (int i = 0; i < n; ++i) in[i] = *(const v4fu *)(from + i * step);
-      lee[t](in, out);
-      for (int k = 0; k < n; ++k) out[k] *= lee_scale[t][k];
-      return;
-    }
-    const float *m = adst ? &admT[t][0][0] : &dctmT[t][0][0]; const int row = adst ? 16 : 32;
-    for (int k = 0; k < n; ++k) {
-      v4 sum = {};
-      if (pass) sum = *(const v4fu *)(from + k * step);
-      else for (int i = 0; i < n; ++i) sum += *(const v4fu *)(from + i * step) * m[i * row + k];
-      out[k] = sum;
-    }
-  };
-  v4 out[32];
+// One axis of w x h values, four rows at a time: transformed along the rows (`kind` -1: as they are) and turned.
+// The rounding of 4:4:4 is that of plain matrix products; subsampled chroma takes the fast transform (`fast`).
+static void rect_turn(const float *from, int lw, int h, int kind, bool fast, float gain, float *to) {
+  const int w = 1 << lw, t = lw - 2;
   for (int r = 0; r < h; r += 4) {
-    float lines[4 * 32];
+    v4 in[32], out[32];
     for (int c = 0; c < w; c += 4) {
-      const float *a = res + r * w + c; v4fu *q = (v4fu *)(lines + 4 * c);
-      TR4(*(const v4fu *)a, *(const v4fu *)(a + w), *(const v4fu *)(a + 2 * w), *(const v4fu *)(a + 3 * w), q[0], q[1], q[2], q[3])
+      const v4fu *const a = (const v4fu *)(from + r * w + c); const int row = w >> 2;
+      TR4(a[0], a[row], a[2 * row], a[3 * row], in[c], in[c + 1], in[c + 2], in[c + 3])
     }
-    axis(lines, 4, w, tw, horizontal_adst(type), type == TX_V_DCT, out);
-    for (int k = 0; k < w; ++k) *(v4fu *)(turned + k * h + r) = out[k];
-  }
-  for (int k = 0; k < w; k += 4) {
-    float lines[4 * 32];
-    for (int r = 0; r < h; r += 4) {
-      const float *a = turned + k * h + r; v4fu *q = (v4fu *)(lines + 4 * r);
-      TR4(*(const v4fu *)a, *(const v4fu *)(a + h), *(const v4fu *)(a + 2 * h), *(const v4fu *)(a + 3 * h), q[0], q[1], q[2], q[3])
-    }
-    axis(lines, 4, h, th, vertical_adst(type), type == TX_H_DCT, out);
-    for (int l = 0; l < h; l += 4) {
-      float *to = coef + k * h + l;
-      TR4(out[l] * 8, out[l + 1] * 8, out[l + 2] * 8, out[l + 3] * 8, *(v4fu *)to, *(v4fu *)(to + h), *(v4fu *)(to + 2 * h), *(v4fu *)(to + 3 * h))
+    fast &= kind == 0 && t > 0;
+    if (fast) (t == 1 ? lee4_8 : t == 2 ? lee4_16 : lee4_32)(in, out);
+    for (int k = 0; k < w; ++k) {
+      v4 sum = {};
+      if (fast) sum = out[k] * lee_scale[t][k];
+      else if (kind < 0) sum = in[k];
+      else for (int i = 0; i < w; ++i) sum += in[i] * (kind ? admT[t][i & 15][k & 15] : dctmT[t][i][k]);
+      *(v4fu *)(to + k * h + r) = sum * gain;
     }
   }
+}
+static void rect_forward(const float *res, int lw, int lh, int type, float *coef, bool fast) {   // 8 x an orthonormal transform
+  float half[RECT_AREA], turned[RECT_AREA];
+  WK(tx_px, 1 << (lw + lh));
+  rect_turn(res, lw, 1 << lh, type == TX_IDTX || type == TX_V_DCT ? -1 : horizontal_adst(type), fast, 1, half);
+  rect_turn(half, lh, 1 << lw, type == TX_IDTX || type == TX_H_DCT ? -1 : vertical_adst(type), fast, 1, turned);
+  rect_turn(turned, lw, 1 << lh, -1, false, 8, coef);
 }
 static void rect_inverse_add(const int16_t *lev, int lw, int lh, int type, int dc_q, int ac_q, uint8_t *dst, int stride) {
   int32_t in[RECT_AREA];
@@ -94,8 +74,8 @@ struct RectBlock {
   int longest() const { return lw > lh ? lw : lh; }
   // Width of the square luma transforms of a depth, 0 where there are none (quarters pass through halves first).
   int cut(int depth) const {
-    const int n = (w < h ? w : h) >> (depth - 1 - quarter());
-    return !depth || (quarter() && depth < 2) || n < 4 ? 0 : n;
+    const int less = depth - 1 - quarter(), n = less < 0 ? 0 : (w < h ? w : h) >> less;
+    return n < 4 ? 0 : n;
   }
   blk_t &record() const { return rect_block(x, y, cell()); }
   int16_t *levels(int p) const { return qcoef(p, nx, ny) + (x - plane_x(p, nx)) * h + (y - plane_y(p, ny)) * w; }
@@ -181,10 +161,10 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
   }
   if (best.eob && empty < best.cost) { best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, b.w * b.h * 2); }
 }
-static void rect_reconstruct(int p, const RectBlock &b, const uint8_t *pred, const RectResidual &r) {
+static void rect_reconstruct(int p, const RectBlock &b, const uint8_t *pred, const int16_t *lev, int eob, int type) {
   for (int i = 0; i < b.h; ++i) memcpy(&E.rec[p][b.y + i][b.x], pred + i * b.w, b.w);
-  if (r.eob) rect_inverse_add(r.lev, b.lw, b.lh, r.type, E.dcq, p ? E.uv_acq : E.acq, &E.rec[p][b.y][b.x], FW);
-  memcpy(b.levels(p), r.lev, b.w * b.h * sizeof *r.lev);
+  if (eob) rect_inverse_add(lev, b.lw, b.lh, type, E.dcq, p ? E.uv_acq : E.acq, &E.rec[p][b.y][b.x], FW);
+  memcpy(b.levels(p), lev, b.w * b.h * sizeof *lev);
 }
 
 #if defined(__wasm__) && defined(__clang__) && !defined(TINY_BENCH_BUILD)

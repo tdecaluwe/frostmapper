@@ -1208,8 +1208,10 @@ static TINY_WASM_SIZE void write_plane(sink_t *k, int p, int x, int y, int w, in
   if (!skip) {
     count(a, w >> 2, top); count(l, h >> 2, left);
     const int dctx = sign < 0 ? 1 : sign ? 2 : 0;
-    state = context < 0 ? code_txb(k, 0, ilog2(w), lev, eob, type, ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dctx)
-                        : code_coefficients(k, p, ilog2(w), ilog2(h), lev, eob, type, ymode, p ? context + top + left : 0, dctx);
+    context = context < 0 ? txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left] : p ? context + top + left : 0;
+    state = E.lossless ? write_lossless_txb(k, p, x, y, lev, eob, ymode, context, dctx)
+          : w == h ? code_txb(k, p, ilog2(w), lev, eob, type, ymode, context, dctx)
+                   : code_coefficients(k, p, ilog2(w), ilog2(h), lev, eob, type, ymode, context, dctx);
   }
   memset(a, state, w >> 2); memset(l, state, h >> 2);
 }
@@ -1268,6 +1270,11 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   fi_syntax(&k, n, b);
   pal_maps(&k, x, y, n, b);
   tx_depth_sym(&k, w_tx, x, y, n, b->txsp);
+#ifdef TINY_THREE_PRICE
+  const bool skipped = b->skip;
+#else
+  constexpr bool skipped = false;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   const bool record_rate = record_identity_baseline && !b->skip && n <= 16 && (n == 4 || b->pn[0]);
   const uint32_t start_rate = record_rate ? lossless_rate_position(rc) : 0;
@@ -1280,13 +1287,19 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
     memset(w_lec[0] + y4, state, u);
   } else
 #endif
-  if (!b->skip) {
+#ifndef TINY_THREE_PRICE
+  if (!b->skip)
+#endif
+  {
     for (int p = 0; p < (E.mono || !has_chroma(x, y, n) ? 1 : 3); p++) {
-      if (E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
+      if (E.lossless && n > 4 && !skipped) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
         for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
           int cx = x4 + c4, cy = y4 + r4;
           const int16_t *lev = qcoef(p, cx * 4, cy * 4);
           int eob = wht_eob(lev);
+#ifdef TINY_THREE_PRICE
+          write_plane(&k, p, cx * 4, cy * 4, 4, 4, lev, eob, 0, b->ymode, false, p ? 10 : -1);   // chroma: block larger than its transform
+#else
           uint8_t *a = &w_aec[p][cx], *l = &w_lec[p][cy];
           int sa = *a >> 3, sl = *l >> 3, dcs = (sa == 1 ? -1 : sa == 2 ? 1 : 0) + (sl == 1 ? -1 : sl == 2 ? 1 : 0);
           int top = *a & 7, left = *l & 7;
@@ -1294,9 +1307,19 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
           int cul = write_lossless_txb(&k, p, cx * 4, cy * 4, lev, eob, b->ymode, sctx,
                                       dcs < 0 ? 1 : dcs == 0 ? 0 : 2);
           *a = cul; *l = cul;
+#endif
         }
         continue;
       }
+#ifdef TINY_THREE_PRICE
+      if (p && ss_x) write_chroma(&k, x, y, n, p, *b);
+      else if (!p && b->txsp && !skipped) for (int i = 0; i < 4; ++i) {   // luma as four transform blocks
+        const int h = n >> 1, cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
+        write_plane(&k, 0, cx, cy, h, h, qcoef(0, cx, cy), b->eob4[i], b->tt4[i], b->ymode, false, -1);
+      } else write_plane(&k, p, x, y, n, n, qcoef(p, x, y), b->eob[p], p ? uv_txtype(b->uvmode, lg) : b->txtype, b->ymode, skipped, 7);
+    }
+  }
+#else
       if (p == 0 && b->txsp) {                        // luma of an 8x8 block as four 4x4 transform blocks (raster order)
         for (int i = 0; i < 4; i++) {
           const int h4 = u >> 1;
@@ -1313,9 +1336,6 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
         }
         continue;
       }
-#ifdef TINY_THREE_PRICE
-      if (p && ss_x) { write_chroma(&k, x, y, n, p, *b); continue; }
-#endif
       const int16_t *lev = qcoef(p, x, y);
       uint8_t *a = &w_aec[p][x4], *l = &w_lec[p][y4];
       int dcs = 0;
@@ -1329,11 +1349,9 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
       for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
     }
   } else {
-#ifdef TINY_THREE_PRICE
-    if (ss_x && has_chroma(x, y, n)) for (int p = 1; p < 3; p++) write_chroma(&k, x, y, n, p, *b);
-#endif
-    for (int p = 0; p < (ss_x ? 1 : 3); p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
+    for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
   }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   if (record_rate) identity_baseline_bits[y4][x4] = lossless_rate_position(rc) - start_rate;
 #endif

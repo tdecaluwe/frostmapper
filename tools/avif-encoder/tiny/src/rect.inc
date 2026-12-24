@@ -189,7 +189,7 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
     });
     if (t.pn[1]) map.put(1, area);
   }
-  for (int p = 0; p < 2; ++p) { t.eob[p + 1] = int16_t(best[p].eob); rect_reconstruct(p + 1, area, best_pred[p], best[p]); }
+  for (int p = 0; p < 2; ++p) { t.eob[p + 1] = int16_t(best[p].eob); rect_reconstruct(p + 1, area, best_pred[p], best[p].lev, best[p].eob, best[p].type); }
   return cost;
 }
 
@@ -288,7 +288,7 @@ static float eval_rect(const RectBlock &b, float limit) {
     for (int r = 0; r < b.h; ++r) memcpy(&E.rec[0][b.y + r][b.x], cuts.rec + r * b.w, b.w);
   } else {
     best.eob[0] = int16_t(residual.eob); best.txtype = uint8_t(residual.type);
-    rect_reconstruct(0, b, chosen, residual);
+    rect_reconstruct(0, b, chosen, residual.lev, residual.eob, residual.type);
   }
   if (cost < limit && b.coloured()) { const float luma = cost; cost += rect_chroma(b, best, from, count, limit - luma); }
   best.skip = !best.eob[0] && !best.eob[1] && !best.eob[2];
