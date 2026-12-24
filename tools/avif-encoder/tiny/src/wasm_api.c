@@ -24,6 +24,8 @@ EXPORT void fm_grey_mono(int on) { tiny_grey_mono(on); }
 #ifdef TINY_THREE_PRICE
 // fm_effort(0 to 1, 0): buy work when the speed given to fm_encode_db or this effort would; (0 to 1, 1): effort alone; (-1, 0): speed alone
 EXPORT void fm_effort(double effort, int alone) { tiny_effort(effort, alone); }
+// fm_subsample(0: 4:4:4, 1: 4:2:2, 2: 4:2:0): chroma samples of lossy colour, until changed (av1.h)
+EXPORT void fm_subsample(int mode) { tiny_subsample(mode); }
 #endif
 EXPORT uint8_t *fm_result(void) { return last_out; }
 EXPORT void fm_release(void) { last_out = 0; top = 0; }

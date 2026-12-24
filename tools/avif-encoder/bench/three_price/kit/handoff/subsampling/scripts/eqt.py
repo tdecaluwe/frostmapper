@@ -7,8 +7,8 @@ import collections, glob, json, math, os, re
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 ROOT = os.environ['SUB_WORK'] + '/r/'
-PHOTOS = 'kodak', 'ch-winter', 'ign-ortho', 'swisstopo'
-load = lambda name: [json.loads(l) for l in open(ROOT + name + '.j')]
+PHOTOS = 'kodak', 'ch-winter', 'ign-ortho', 'swisstopo'   # the Swiss two are shaded map drawings, stored as JPEG
+load = lambda name: [r for r in map(json.loads, open(ROOT + name + '.j')) if r.get('work', 1)]   # no work: turned lossless
 layer = lambda i: i.split('__')[0] if '__' in i else 'kodak'
 key = lambda s: round(float(s), 3)
 

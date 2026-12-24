@@ -33,12 +33,12 @@ static int stop_gate(int x, int y, int n) {
     int mn = 255, mx = 0; long se = 0, s1 = 0, s2 = 0, es[3] = {0, 0, 0};
     for (int r = 0; r < b; r++) for (int c = 0; c < b; c++) {
       int v = E.src[0][y + by + r][x + bx + c]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; s1 += v; s2 += v * v;
-      for (int p = 0; p < 3; p++) { int d = E.src[p][y + by + r][x + bx + c] - E.rec[p][y + by + r][x + bx + c]; se += d * d; es[p] += d; }
+      for (int p = 0; p < 3; p++) if (stored(p, r, c)) { int d = E.src[p][plane_y(p, y + by + r)][plane_x(p, x + bx + c)] - E.rec[p][plane_y(p, y + by + r)][plane_x(p, x + bx + c)]; se += d * d; es[p] += d; }
     }
     if (mx - mn > E.settings->sgr) continue;
-    float e = E.settings->sgd ? (float)(es[0] * es[0] + es[1] * es[1] + es[2] * es[2]) / bb : (float)se;
+    float e = E.settings->sgd ? (float)(es[0] * es[0] + (es[1] * es[1] + es[2] * es[2]) * (1 << (ss_x + ss_y))) / bb : (float)se;
     float var = ((float)s2 - (float)s1 * s1 / bb) / bb;
-    if (e > E.settings->sge * 3 * bb + E.settings->sgf * var * 3 * bb) return 1;
+    if (e > E.settings->sge * stored_planes() * bb + E.settings->sgf * var * stored_planes() * bb) return 1;
   }
   return 0;
 }
@@ -204,7 +204,7 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
     for (int r = 0; r < n; ++r) memcpy(&recon[r * n], &E.rec[0][y + r][x], n);
     memcpy(levels, qcoef(0, x, y), sizeof levels);
   }
-  copy_palette_map(map, n, &E.pm[1][y][x], FW, n);
+  keep_palette_map(map, 1, x, y, n, false);
   blk_t *b = &E.bl[bl_index(lvl, x, y)];
   const blk_t own = *b;
   for (int i = 0; i < 4; ++i) {
@@ -228,7 +228,7 @@ static float eval_merged(int x, int y, int lvl, float split_cost, float none_cos
   trial.learn(offered, (limit - cost) / (8 * E.lambda), start);
   if (cost + none_cost >= split_cost) {
     *b = own;
-    copy_palette_map(&E.pm[1][y][x], FW, map, n, n);
+    keep_palette_map(map, 1, x, y, n, true);
     if (!same) {
       for (int r = 0; r < n; ++r) memcpy(&E.rec[0][y + r][x], &recon[r * n], n);
       memcpy(qcoef(0, x, y), levels, sizeof levels);
@@ -474,14 +474,14 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
       int ox = x + (i & 1) * h, oy = y + (i >> 1) * h; long qs = 0; float m = 0;
       for (int r = 0; r < h; r++) for (int c = 0; c < h; c++) {
         int v = E.src[0][oy + r][ox + c]; m += v; var += (float)v * v;
-        for (int p = 0; p < 3; p++) { int d = E.src[p][oy + r][ox + c] - E.rec[p][oy + r][ox + c]; qs += d * d; }
+        for (int p = 0; p < 3; p++) if (stored(p, r, c)) { int d = E.src[p][plane_y(p, oy + r)][plane_x(p, ox + c)] - E.rec[p][plane_y(p, oy + r)][plane_x(p, ox + c)]; qs += d * d; }
       }
       qmu[i] = m / (h * h); mu += m; se += qs; qx = qs > qx ? qs : qx;
     }
     mu /= n * n; var = var / (n * n) - mu * mu;
     float bv = 0; for (int i = 0; i < 4; i++) bv += (qmu[i] - mu) * (qmu[i] - mu);
     float q = (float)E.acq * (1.0f / 8);
-    float f[6] = {se / (q * q * n * n * 3 / 12.0f), (jn - se) / E.lambda / (n * n), activity(x, y, n), se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0, jn};
+    float f[6] = {se / (q * q * n * n * stored_planes() / 12.0f), (jn - se) / E.lambda / (n * n), activity(x, y, n), se ? (float)qx / se : 0.25f, var > 1 ? bv / 4 / var : 0, jn};
     static const float wm[7] = {5.9280f, -0.3580f, -0.4645f, 7.2614f, 3.6878f, 0.5922f, -8.4552f},   // fitted on map tiles
                        wp[7] = {-6.2368f, 1.8480f, -0.1794f, 3.5993f, 3.2912f, 0.1435f, -4.1278f};  // fitted on photo tiles
     const float *w = photo_stop ? wp : wm;
@@ -499,9 +499,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   if (!E.lossless && !photo_stop && try_none && !bad_alpha_parent && lvl >= 1 && lvl <= E.settings->spl && (lvl == 1 ? E.settings->sp8 : E.settings->sp) && (lvl != 2 || !E.settings->sm)) {     // good-enough block: do not search smaller partitions
     long se = 0;
-    for (int p = 0; p < 3; p++) for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; se += d * d; }
+    for (int p = 0; p < 3; p++) for (int r = 0; r < n >> shift_y(p); r++) for (int c = 0; c < n >> shift_x(p); c++) { int d = E.src[p][plane_y(p, y) + r][plane_x(p, x) + c] - E.rec[p][plane_y(p, y) + r][plane_x(p, x) + c]; se += d * d; }
     float q = (float)E.acq * (1.0f / 8);
-    if ((float)se * 100.0f <= (lvl == 1 ? E.settings->sp8 : E.settings->sp) * q * q * (n * n) * 3 / 12.0f && (E.settings->spm <= 0 || E.last_sse <= E.settings->spm * q) && (E.settings->spa <= 0 || activity(x, y, n) <= E.settings->spa * 16) && (E.settings->spr <= 0 || lvl == 1 || jn - (float)se <= E.settings->spr * E.lambda * (n * n)) && !stop_gate(x, y, n)
+    if ((float)se * 100.0f <= (lvl == 1 ? E.settings->sp8 : E.settings->sp) * q * q * (n * n) * stored_planes() / 12.0f && (E.settings->spm <= 0 || E.last_sse <= E.settings->spm * q) && (E.settings->spa <= 0 || activity(x, y, n) <= E.settings->spa * 16) && (E.settings->spr <= 0 || lvl == 1 || jn - (float)se <= E.settings->spr * E.lambda * (n * n)) && !stop_gate(x, y, n)
 #ifdef TINY_CPP_FEEDBACK
         && can_stop(se)
 #endif
@@ -582,11 +582,11 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   if (try_none) {
     for (int p = 0; p < planes; p++) {
       if (save_recon)
-        for (int r = 0; r < n; r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][y + r][x], n);
-      memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2);
+        for (int r = 0; r < n >> shift_y(p); r++) memcpy(&sr[lvl][p][r * n], &E.rec[p][plane_y(p, y) + r][plane_x(p, x)], n >> shift_x(p));
+      memcpy(sq[lvl][p], qcoef(p, x, y), n * n * 2 >> (p ? ss_x + ss_y : 0));
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
-      copy_palette_map(spm[lvl][q], n, &E.pm[q][y][x], FW, n);
+      keep_palette_map(spm[lvl][q], q, x, y, n, false);
   }
   sink_t k2 = {0, 0};
   S(&k2, E.mc.partition[pc], 3, nsym);
@@ -701,11 +701,11 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     E.split[idx] = 0;
     for (int p = 0; p < planes; p++) {
       if (save_recon)
-        for (int r = 0; r < n; r++) memcpy(&E.rec[p][y + r][x], &sr[lvl][p][r * n], n);
-      memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2);
+        for (int r = 0; r < n >> shift_y(p); r++) memcpy(&E.rec[p][plane_y(p, y) + r][plane_x(p, x)], &sr[lvl][p][r * n], n >> shift_x(p));
+      memcpy(qcoef(p, x, y), sq[lvl][p], n * n * 2 >> (p ? ss_x + ss_y : 0));
     }
     for (int q = 0; q < 2; q++) if (parent->pn[q])
-      copy_palette_map(&E.pm[q][y][x], FW, spm[lvl][q], n, n);
+      keep_palette_map(spm[lvl][q], q, x, y, n, true);
     set_mi(x, y, n, parent->skip, parent->ymode, parent->txsp ? n >> 1 : n);
     set_lvl(x, y, n, lvl);
     return jn;
@@ -1187,13 +1187,38 @@ static TINY_WASM_SIZE int choose_cdef(const fhdr_t &f) {
     ++taken;
     const int planes = E.mono || E.grey ? 1 : 3;
     int strength = f.cdef_y_pri;
-    const int dir = strength | f.cdef_uv_pri ? direction(&E.rec[0][y][x], strength) : 0;
+    static const uint8_t halved[8] = {7, 0, 2, 4, 5, 6, 6, 6};   // the direction where only the width is halved
+    const int dir = strength | f.cdef_uv_pri ? direction(&E.rec[0][y][x], strength) : 0, chroma_dir = ss_x > ss_y ? halved[dir] : dir;
     for (int p = 0; p < planes; ++p)
-      change += error_change(&E.rec[p][y][x], &E.src[p][y][x], p ? f.cdef_uv_pri : strength, p ? f.cdef_uv_sec : f.cdef_y_sec,
-                             f.damping_minus_3 + (p ? 2 : 3), (p ? f.cdef_uv_pri : f.cdef_y_pri) ? dir : 0);
+      change += error_change(&E.rec[p][plane_y(p, y)][plane_x(p, x)], &E.src[p][plane_y(p, y)][plane_x(p, x)], p ? 8 >> ss_x : 8, p ? 8 >> ss_y : 8, p ? f.cdef_uv_pri : strength, p ? f.cdef_uv_sec : f.cdef_y_sec,
+                             f.damping_minus_3 + (p ? 2 : 3), !(p ? f.cdef_uv_pri : f.cdef_y_pri) ? 0 : p ? chroma_dir : dir);
     WK(sad_px, 130 + 100 * planes);
   }
   return change > 0;
+}
+#endif
+
+#ifdef TINY_THREE_PRICE
+// Coefficients and contexts of one transform block of w x h samples at (x, y) in plane p; a skipped block only clears the contexts.
+// `context`: the first of the all-zero flag's contexts for chroma, below 0 for a luma block's further split transforms.
+static TINY_WASM_SIZE void write_plane(sink_t *k, int p, int x, int y, int w, int h, const int16_t *lev, int eob, int type, int ymode, bool skip, int context) {
+  uint8_t *const a = &w_aec[p][x >> 2], *const l = &w_lec[p][y >> 2];
+  int sign = 0, top = 0, left = 0, state = 0;
+  const auto count = [&](const uint8_t *c, int n, int &any) { for (int j = 0; j < n; ++j) { const int s = c[j] >> 3; sign += s == 1 ? -1 : s == 2; any |= p ? c[j] != 0 : c[j] & 7; } };
+  if (!skip) {
+    count(a, w >> 2, top); count(l, h >> 2, left);
+    const int dctx = sign < 0 ? 1 : sign ? 2 : 0;
+    state = context < 0 ? code_txb(k, 0, ilog2(w), lev, eob, type, ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dctx)
+                        : code_coefficients(k, p, ilog2(w), ilog2(h), lev, eob, type, ymode, p ? context + top + left : 0, dctx);
+  }
+  memset(a, state, w >> 2); memset(l, state, h >> 2);
+}
+// Subsampled chroma of the n x n block at luma position (x, y).
+static TINY_WASM_SIZE void write_chroma(sink_t *k, int x, int y, int n, int p, const blk_t &b) {
+  const RectBlock c = RectBlock(ss_x ? x & ~7 : x, ss_y ? y & ~7 : y, ilog2(n) - 2).chroma();
+  const int parts = c.h > 32 ? 2 : 1;   // no transform is taller
+  for (int i = 0; i < parts; ++i)
+    write_plane(k, p, c.x, c.y + 32 * i, c.w, c.h / parts, c.levels(p), b.eob[p], uv_txtype(b.uvmode, ilog2(c.h)), b.ymode, b.skip, parts > 1 ? 10 : 7);
 }
 #endif
 
@@ -1236,8 +1261,8 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   S(&k, E.mc.kf_y[intra_ctx[am]][intra_ctx[lm]], b->ymode, 13);
   if (n >= 8 && is_directional(b->ymode)) S(&k, E.mc.angle_delta[b->ymode - 1], b->ad + 3, 7);
   int cfl_ok = E.lossless ? n == 4 : n <= 32;   // lossless 4:4:4: CfL only where the chroma residual is 4x4
-  if (!E.mono) S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
-  if (!E.mono && b->uvmode == UV_CFL) cfl_alpha_symbols(&k, b->cfl_js, b->cfl_idx);
+  if (!E.mono && has_chroma(x, y, n)) S(&k, E.mc.uv[cfl_ok][b->ymode], b->uvmode, cfl_ok ? 14 : 13);
+  if (!E.mono && has_chroma(x, y, n) && b->uvmode == UV_CFL) cfl_alpha_symbols(&k, b->cfl_js, b->cfl_idx);
   if (!E.mono && n >= 8 && is_directional(b->uvmode)) S(&k, E.mc.angle_delta[b->uvmode - 1], b->uad + 3, 7);
   pal_info(&k, w_lvl, x, y, n, b);
   fi_syntax(&k, n, b);
@@ -1256,7 +1281,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   } else
 #endif
   if (!b->skip) {
-    for (int p = 0; p < (E.mono ? 1 : 3); p++) {
+    for (int p = 0; p < (E.mono || !has_chroma(x, y, n) ? 1 : 3); p++) {
       if (E.lossless && n > 4) {           // lossless palette block with residual: 4x4 WHT blocks in raster order
         for (int r4 = 0; r4 < u; r4++) for (int c4 = 0; c4 < u; c4++) {
           int cx = x4 + c4, cy = y4 + r4;
@@ -1288,6 +1313,9 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
         }
         continue;
       }
+#ifdef TINY_THREE_PRICE
+      if (p && ss_x) { write_chroma(&k, x, y, n, p, *b); continue; }
+#endif
       const int16_t *lev = qcoef(p, x, y);
       uint8_t *a = &w_aec[p][x4], *l = &w_lec[p][y4];
       int dcs = 0;
@@ -1301,7 +1329,10 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
       for (int i = 0; i < u; i++) { a[i] = cul; l[i] = cul; }
     }
   } else {
-    for (int p = 0; p < 3; p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
+#ifdef TINY_THREE_PRICE
+    if (ss_x && has_chroma(x, y, n)) for (int p = 1; p < 3; p++) write_chroma(&k, x, y, n, p, *b);
+#endif
+    for (int p = 0; p < (ss_x ? 1 : 3); p++) for (int i = 0; i < u; i++) { w_aec[p][x4 + i] = 0; w_lec[p][y4 + i] = 0; }
   }
 #ifdef TINY_WIDE_LOSSLESS
   if (record_rate) identity_baseline_bits[y4][x4] = lossless_rate_position(rc) - start_rate;
@@ -1371,8 +1402,8 @@ static WriterLine main_line;
 static WriterLine *writer_line = &main_line;
 
 template<typename T>
-static void shift_columns(T (*plane)[FW]) {   // the last superblock's right column and top corner become the left neighbours
-  for (int r = SBY - 1; r < SBY + 64; ++r) plane[r][SBX - 1] = plane[r][SBX + 63];
+static void shift_columns(T (*plane)[FW], int last = SBX + 63) {   // the last superblock's right column and top corner become the left neighbours
+  for (int r = SBY - 1; r < SBY + 64; ++r) plane[r][SBX - 1] = plane[r][last];
 }
 static TINY_WASM_SIZE void enter_cells(uint8_t (*cells)[MI], const uint8_t *line) {
   for (int r = SBY / 4 - 1; r < SBY / 4 + SB4; ++r) cells[r][SBX / 4 - 1] = cells[r][SBX / 4 + SB4 - 1];
@@ -1388,7 +1419,7 @@ static TINY_WASM_SIZE void enter_writer(void) {
 #ifdef TINY_WIDE_LOSSLESS
   if (writing_identity_trial) enter_cells(lossless_segments, line.segment);
 #endif
-  for (int p = 0; p < 3; ++p) memcpy(w_aec[p] + SBX / 4, line.aec[p] + sb_left / 4, SB4);
+  for (int p = 0; p < 3; ++p) memcpy(w_aec[p] + SBX / 4, line.aec[p] + (sb_left >> shift_x(p)) / 4, SB4);
   memcpy(above_palette + SBX / 4, line.palette + sb_left / 4, SB4);
   if (sb_left == 0) memset(w_lec, 0, sizeof w_lec);
 }
@@ -1398,7 +1429,7 @@ static TINY_WASM_SIZE void leave_writer(void) {
 #ifdef TINY_WIDE_LOSSLESS
   if (writing_identity_trial) leave_cells(lossless_segments, line.segment);
 #endif
-  for (int p = 0; p < 3; ++p) memcpy(line.aec[p] + sb_left / 4, w_aec[p] + SBX / 4, SB4);
+  for (int p = 0; p < 3; ++p) memcpy(line.aec[p] + (sb_left >> shift_x(p)) / 4, w_aec[p] + SBX / 4, SB4 >> shift_x(p));
   for (int c = SBX / 4; c < SBX / 4 + SB4; ++c)
     line.palette[c - SBX / 4 + sb_left / 4] = blk_at(w_lvl, c, SBY / 4 + SB4 - 1)->pn[0] > 0;
   // Read all records first: blk_at takes the left ones from left_blocks.
@@ -1408,8 +1439,8 @@ static TINY_WASM_SIZE void enter_superblock(int x, int y) {
   place_superblock(x, y);
   ptag_uv = -1;   // the prepared palette block belongs to the last superblock's coordinates
   for (int p = 0; p < (E.mono ? 1 : 3); ++p) {
-    shift_columns(E.rec[p]);
-    memcpy(&E.rec[p][SBY - 1][SBX], line_rec[p] + x, 128);
+    shift_columns(E.rec[p], plane_x(p, SBX + 63));
+    memcpy(&E.rec[p][SBY - 1][SBX], line_rec[p] + (x >> shift_x(p)), 128);
   }
   enter_cells(E.mi_skip, main_line.skip); enter_cells(E.mi_ymode, main_line.ymode); enter_cells(E.mi_tx, main_line.tx);
   enter_cells(mi_lvl, main_line.lvl);
@@ -1417,11 +1448,14 @@ static TINY_WASM_SIZE void enter_superblock(int x, int y) {
   load_source(frame_reader);
 }
 static TINY_WASM_SIZE void leave_superblock(void) {
-  for (int p = 0; p < (E.mono ? 1 : 3); ++p) memcpy(line_rec[p] + sb_left, &E.rec[p][SBY + 63][SBX], 64);
+  for (int p = 0; p < (E.mono ? 1 : 3); ++p) memcpy(line_rec[p] + (sb_left >> shift_x(p)), &E.rec[p][plane_y(p, SBY + 63)][SBX], 64 >> shift_x(p));
   leave_writer();
 #ifdef TINY_KEEP_RECON
-  if (g_sample_depth == 8) for (int p = 0; p < (E.mono ? 1 : 3); ++p) for (int r = 0; r < visible_height(); ++r)
-    memcpy(kept_recon[E.aux] + ((size_t)p * frame_h + sb_top + r) * frame_w + sb_left, &E.rec[p][SBY + r][SBX], visible_width());
+  if (g_sample_depth == 8) for (int p = 0; p < (E.mono ? 1 : 3); ++p) {   // smaller planes keep the stride
+    const int sx = shift_x(p), sy = shift_y(p);
+    for (int r = 0; r < (visible_height() + sy) >> sy; ++r)
+      memcpy(kept_recon[E.aux] + ((size_t)p * frame_h + (sb_top >> sy) + r) * frame_w + (sb_left >> sx), &E.rec[p][SBY + r][SBX], (visible_width() + sx) >> sx);
+  }
 #endif
 }
 
@@ -1595,6 +1629,13 @@ static TINY_WASM_SIZE void measure_lossy(FrameStats &stats) {
   tp_ctl.gather(sb_columns() * sb_rows(), E.aux);
   measure_frame(stats, want, [] { tp_ctl.add(superblock_index(), superblock_features()); });
 }
+static int subsampling, coded_subsampling;   // for the next images; of the last colour frame
+extern "C" void tiny_subsample(int mode) { subsampling = mode; }
+static void set_subsampling(bool colour) { ss_x = colour && subsampling != TINY_444; ss_y = colour && subsampling == TINY_420; }
+extern "C" int tiny_subsampled(void) { return coded_subsampling; }
+// What the same choices take with fewer chroma samples: 7/8 of 4:4:4's work in 4:2:0, 15/16 in 4:2:2 (work at equal prices on 29
+// photo tiles, settings 1 to .5). Only the time target follows it.
+static int64_t sampled_work(int64_t work) { return work * (16 - ss_x - ss_y) >> 4; }
 static double effort_setting = -1;   // three_price.hpp; below 0: speed alone
 static bool effort_alone;
 extern "C" void tiny_effort(double effort, int alone) { effort_setting = effort; effort_alone = effort >= 0 && alone; }
@@ -1602,7 +1643,7 @@ extern "C" void tiny_effort(double effort, int alone) { effort_setting = effort;
 static TINY_WASM_SIZE void start_controller(double speed, int64_t spent, bool keep_price) {
   namespace tp = tuning::three_price;
   // Effort alone has a price and no target.
-  const int64_t budget = effort_alone ? 0 : tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536;
+  const int64_t budget = effort_alone ? 0 : sampled_work(tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536);
   const int price = tp::effort_exponent(speed);
   tp_ctl.dearest = effort_setting >= 0 ? tp::effort_exponent(effort_setting) : tp::price_end;
   tp_ctl.cheapest = (price < tp_ctl.dearest ? price : tp_ctl.dearest) - 80;
@@ -1699,6 +1740,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   alpha_exact = true;
   // alpha: monochrome frame, lossless by default, else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
+#ifdef TINY_THREE_PRICE
+  set_subsampling(!alpha && !identity && tiny_lossy(quality));
+#endif
   E.aux = alpha; E.lossless = tiny_exact(quality);   // colour: lossless needs the identity matrix (tiny_encode_rgba)
 #ifndef TINY_THREE_PRICE
   E.quality = quality;
@@ -1758,6 +1802,10 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   }
   E.grey = stats.grey;   // grey colour frame (R = G = B: both chroma planes exactly 128): DC chroma is exact, other chroma modes cannot win
   E.mono = alpha || (g_sample_depth == 8 && !identity && E.settings->gmono && E.grey);
+#ifdef TINY_THREE_PRICE
+  if (E.mono) set_subsampling(false);
+  if (!alpha) coded_subsampling = ss_x + ss_y;
+#endif
   memset(&main_line, 0, sizeof main_line);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
   reset_tree_writer(bucket);
@@ -2518,6 +2566,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     else rdoq_tables_ready = 0;
     pal_map_rates_ready = 0;
+#ifdef TINY_THREE_PRICE
+    if (ss_x && !E.mono) subsample_source();
+#endif
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     if (f.cdef_choice) cdef_index = choose_cdef(f);
@@ -2640,6 +2691,7 @@ static void set_input(const FrameInput &input) {
 #ifdef TINY_THREE_PRICE
 static bool lossy_gbr;   // lossy colour as G, B, R planes (rgb_is_smaller() in tavif.c)
 void tiny_lossy_gbr(int on) { lossy_gbr = on; }
+int tiny_subsample_requested(void) { return subsampling; }
 
 // Before the frames of an image are coded. A lossy alpha frame shares its budget and price with colour, which is coded
 // first: its cells join the plan. A lossless one is coded first and buys its trials at the price colour starts with, so
@@ -2659,6 +2711,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   measure_lossy(tp_stats);
   tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
   tp::Features::context_per_unit = tp::colour_context(int(tp_stats.colours));
+  set_subsampling(!tp::Features::grey);
   tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
   tp_measured = true;
