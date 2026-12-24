@@ -42,8 +42,11 @@ static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED
 #ifdef TINY_THREE_PRICE
 // Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
 static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+  if (p) {   // subsampled: the cell whose block holds the colour
+    const int r = (SBY + ((y - SBY) << ss_y)) >> 2, c = (SBX + ((x - SBX) << ss_x)) >> 2;
+    return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c | ss_x])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r | ss_y][c - 1]));
+  }
   const int r = y >> 2, c = x >> 2;
-  if (p) return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r][c - 1]));
   return (has_above(y) && is_smooth_mode(E.mi_ymode[r - 1][c])) || (has_left(x) && is_smooth_mode(E.mi_ymode[r][c - 1]));
 }
 static int with_smooth_chroma(int v, const blk_t &b) { return is_smooth_mode(b.uvmode) ? v | (v & 128 ? 64 : 1) : v; }
