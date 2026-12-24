@@ -370,10 +370,11 @@ static void open_node(int x, int y, int lvl) {
 enum { RECT_KINDS = 6 };   // halves of 8x8, 16x16 and 32x32 nodes, quarters of 16x16 and 32x32, halves of 64x64 (its quarters bring nothing)
 // Expected yield of a trial, in quarter octaves below 1 per byte of the node's cost so far: by shape and octaves of bits per
 // pixel; added to it by how much the luma changes along rows against columns (which also picks the direction), and when
-// some or all of the node is coded with palettes. The work per 8x8 block. Fitted on 82 tiles (q20 to 80).
-static constexpr uint8_t rect_yield[RECT_KINDS][8] = {{25, 25, 25, 40, 30, 23, 21, 23}, {24, 24, 24, 16, 16, 19, 21, 25}, {19, 19, 19, 20, 23, 26, 32, 34}, {32, 32, 32, 37, 31, 29, 29, 37}, {32, 32, 32, 28, 29, 34, 39, 51}, {38, 20, 13, 13, 15, 18, 23, 39}};
+// some or all of the node is coded with palettes. The work per 8x8 block. Fitted on 82 tiles (q20 to 80). Halves of 64x64 have a
+// forecast of their own (halves64_forecast).
+static constexpr uint8_t rect_yield[RECT_KINDS - 1][8] = {{25, 25, 25, 40, 30, 23, 21, 23}, {24, 24, 24, 16, 16, 19, 21, 25}, {19, 19, 19, 20, 23, 26, 32, 34}, {32, 32, 32, 37, 31, 29, 29, 37}, {32, 32, 32, 28, 29, 34, 39, 51}};
 static constexpr uint8_t rect_plain[4] = {5, 4, 3, 0}, rect_mapped[3] = {2, 0, 3};
-static constexpr uint16_t rect_units[RECT_KINDS][8] = {{637, 637, 637, 1056, 1690, 2592, 3732, 5218}, {843, 843, 843, 1274, 1889, 2777, 3841, 5516}, {937, 937, 937, 1176, 1411, 1706, 2074, 2490}, {1163, 1163, 1163, 1125, 1634, 2378, 3324, 4499}, {940, 940, 940, 1139, 1520, 2052, 2566, 3102}, {60, 270, 330, 360, 365, 380, 440, 520}};
+static constexpr uint16_t rect_units[RECT_KINDS][8] = {{637, 637, 637, 1056, 1690, 2592, 3732, 5218}, {843, 843, 843, 1274, 1889, 2777, 3841, 5516}, {937, 937, 937, 1176, 1411, 1706, 2074, 2490}, {1163, 1163, 1163, 1125, 1634, 2378, 3324, 4499}, {940, 940, 940, 1139, 1520, 2052, 2566, 3102}, {64, 159, 191, 232, 261, 273, 295, 360}};
 // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
 // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
 static PricedTrial rect_trials[RECT_KINDS];
@@ -408,8 +409,9 @@ static float decide_rect(int x, int y, int lvl, float cost) {
     const float whole = cost, bytes = cost / (8 * E.lambda);
     const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + (lvl == 4 ? -4 : 1 - 2 * lvl));   // octaves of bits per pixel
     const float units = rect_units[kind][density] << 2 * (lvl - 1);
-    int quarters = rect_yield[kind][density];
-    const auto gain = [&] { return bytes * tuning::three_price::scale_exp2(1 << 20, -4 * quarters) * (1.0f / (1 << 20)); };
+    int quarters = lvl == 4 ? 0 : rect_yield[kind][density];
+    const float share = lvl == 4 ? halves64_forecast(x, y, bytes) : bytes;
+    const auto gain = [&] { return share * tuning::three_price::scale_exp2(1 << 20, -4 * quarters) * (1.0f / (1 << 20)); };
     const auto pays = [&] { return trial.pays(gain() * lasts * rect_keep / units, x, y, lvl); };
     if (band < 0) {
       if (!pays()) continue;   // even in the best case
@@ -430,7 +432,7 @@ static float decide_rect(int x, int y, int lvl, float cost) {
       band = abs(ratio) >> 2 > 3 ? 3 : abs(ratio) >> 2;
     }
     if (ratio > 0 && ss_x > ss_y) break;   // 4:2:2 has no tall blocks
-    quarters += rect_plain[band] + rect_mapped[palettes];
+    if (lvl < 4) quarters += rect_plain[band] + rect_mapped[palettes];
     if (!pays()) continue;
     const int split = WIDE_HALVES + (ratio > 0) + 2 * thin;
     const uint64_t start = tp_work;

@@ -1849,9 +1849,6 @@ struct chroma_trial_t {
 // `merge`: cost before the chroma, cost beside the block and the cost to beat. A merge that loses writes nothing but
 // its palette map, and is charged the work it leaves out, so that the prices stay as they are.
 #ifdef TINY_THREE_PRICE
-// Set while search_whole64() buys a 64x64 block for its residual: palettes are left to the quarters. Theirs share colours and
-// maps, so they are coded in up to a third fewer bytes than the prices at the start of the superblock say, one large map is not.
-static bool residual_wanted;
 #include "slow.inc"
 #endif
 // (lx, ly) and ln are the block's luma position and size; x, y, n and h its chroma's.
@@ -2174,7 +2171,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     const float uv_before = (c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir);
     // The class: how much of the block its cells' four commonest colours cover, and whether luma took a palette.
     const uint64_t palette_start = tp_work;
-    const bool uv_possible = n >= 8 && !residual_wanted && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
+    const bool uv_possible = n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
     LeafOffer uv_offer = !uv_possible ? LeafOffer() : palette_offer_of(palette_trial, 1, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(lx), sb_y(ly), ln) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, lx, ly, ln);
     const bool uv_paid = uv_possible && uv_offer.pays(lx, ly, ln);
     const auto height = [&](bool set) { palette_height = set && tall ? h : 0; };
@@ -2694,7 +2691,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   // The class: how much of the block its cells' four commonest colours cover, in eighths.
   const uint64_t palette_start = tp_work;
-  const bool palette_possible = n >= 8 && !residual_wanted && bestY > E.lambda * E.settings->pmin;
+  const bool palette_possible = n >= 8 && bestY > E.lambda * E.settings->pmin;
   LeafOffer palette_offer = !palette_possible ? LeafOffer() : palette_offer_of(palette_trial, 0, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
   const float palette_before = bestY;
   const bool palette_paid = palette_possible && palette_offer.pays(x, y, n);

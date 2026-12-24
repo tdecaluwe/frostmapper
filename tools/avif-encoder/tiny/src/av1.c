@@ -5319,9 +5319,6 @@ struct chroma_trial_t {
 // `merge`: cost before the chroma, cost beside the block and the cost to beat. A merge that loses writes nothing but
 // its palette map, and is charged the work it leaves out, so that the prices stay as they are.
 #ifdef TINY_THREE_PRICE
-// Set while search_whole64() buys a 64x64 block for its residual: palettes are left to the quarters. Theirs share colours and
-// maps, so they are coded in up to a third fewer bytes than the prices at the start of the superblock say, one large map is not.
-static bool residual_wanted;
 #include "slow.inc"
 #endif
 // (lx, ly) and ln are the block's luma position and size; x, y, n and h its chroma's.
@@ -5644,7 +5641,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     const float uv_before = (c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir);
     // The class: how much of the block its cells' four commonest colours cover, and whether luma took a palette.
     const uint64_t palette_start = tp_work;
-    const bool uv_possible = n >= 8 && !residual_wanted && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
+    const bool uv_possible = n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
     LeafOffer uv_offer = !uv_possible ? LeafOffer() : palette_offer_of(palette_trial, 1, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(lx), sb_y(ly), ln) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, lx, ly, ln);
     const bool uv_paid = uv_possible && uv_offer.pays(lx, ly, ln);
     const auto height = [&](bool set) { palette_height = set && tall ? h : 0; };
@@ -6164,7 +6161,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   // The class: how much of the block its cells' four commonest colours cover, in eighths.
   const uint64_t palette_start = tp_work;
-  const bool palette_possible = n >= 8 && !residual_wanted && bestY > E.lambda * E.settings->pmin;
+  const bool palette_possible = n >= 8 && bestY > E.lambda * E.settings->pmin;
   LeafOffer palette_offer = !palette_possible ? LeafOffer() : palette_offer_of(palette_trial, 0, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
   const float palette_before = bestY;
   const bool palette_paid = palette_possible && palette_offer.pays(x, y, n);
@@ -7680,15 +7677,9 @@ static void set_lvl(int x, int y, int n, int lvl) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) mi_lvl[(y >> 2) + r][(x >> 2) + c] = lvl;
 }
 
-#ifdef TINY_THREE_PRICE
-static int block_range;   // luma range of the block coarse_ok() saw last
-#endif
 static int coarse_ok(int x, int y, int n) {
   int mn = 255, mx = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
-#ifdef TINY_THREE_PRICE
-  block_range = mx - mn;
-#endif
   if (mx - mn <= E.settings->rng) return 1;
 #ifdef TINY_THREE_PRICE
   // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a smaller block one that spans 3: one
@@ -8008,12 +7999,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
-  bool tried64 = false;   // for a price: then the quarters are searched as without it, whatever the forecast, and it teaches nothing about other blocks
-  if (lvl == 4 && tp_blocks.active && !E.lossless && !E.aux) {
-    jn = search_whole64(x, y, jn);
-    tried64 = !try_none && jn < 1e29f;
-    if (tried64) try_none = 1;
-  }
+  if (lvl == 4 && try_none && tp_blocks.active && !E.lossless && !E.aux) jn = search_whole64(x, y, jn);
   // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
   const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
 #endif
@@ -8251,12 +8237,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // dither) so the expected work stays continuous in the saving.
     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
                                                                 tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
-    if (!tried64 && (priced_saving < priced_work || share < int64_t(floor_draw))) {
+    if (priced_saving < priced_work || share < int64_t(floor_draw)) {
       E.split[idx] = 0;
       set_lvl(x, y, n, lvl);
       return jn;
     }
-    if (!tried64 && priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
+    if (priced_saving < priced_work << tp::split_cheap_octaves) child_search = ChildTransformSearch::CheapPartition;
   }
 #endif
 #ifndef TINY_THREE_PRICE
@@ -8322,7 +8308,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // A block not tried whole passes its own scale on.
     int64_t scale = lvl < 4 ? tp_blocks.rate_scale[lvl] : 65536;
     const double model = double(tp_blocks.r_model[lvl]) / 65536;
-    if (try_none && !tried64 && jn < 1e29f && E.lambda > 0 && model > 1) {
+    if (try_none && jn < 1e29f && E.lambda > 0 && model > 1) {
       const double real = jn / (8.0 * E.lambda);
       tp_blocks.real_sum += real; tp_blocks.model_sum += model;
       const double rel = (real / model) / (tp_blocks.real_sum / tp_blocks.model_sum);
@@ -8366,7 +8352,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   E.child_transform_search = saved_transform_search;
 #endif
 #ifdef TINY_THREE_PRICE
-  if (tp_split_tally && !tried64) {
+  if (tp_split_tally) {
     const float gain = jn - js;
     tp_split_loop.tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
@@ -8419,9 +8405,6 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[idx] = 0;
-#ifdef TINY_THREE_PRICE
-    if (tried64) rect_work(570);
-#endif
     for (int p = 0; p < planes; p++) {
       if (save_recon)
         for (int r = 0; r < n >> shift_y(p); r++) memcpy(&E.rec[p][plane_y(p, y) + r][plane_x(p, x)], &sr[lvl][p][r * n], n >> shift_x(p));

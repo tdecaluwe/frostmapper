@@ -190,28 +190,14 @@ static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int1
   return float(prediction_sse(0, x, y, 64, rec)) + scale * (rate + txb_head(0, 6, TX_DCT, 0, 0));
 }
 
-// Whether trying a 64x64 block whole before its quarters is worth its price. What it saves of the block's modelled size falls
-// with its range in quantiser steps, here in half octaves from 1.4 steps up (quarter octaves below 1; outcomes of 20000 blocks
-// of maps and video frames). Wins are too rare for a tile's own trials to correct that. The size is that of all planes, so the
-// plane with the widest range counts: elevation tiles are flat in luma where chroma takes thousands of bytes.
-static TINY_WASM_SIZE bool whole64_pays(int x, int y) {
-  static const uint8_t yield[8] = {29, 35, 35, 35, 35, 39, 49, 54};
-  int range = block_range;
-  for (int p = 0;; ++p) {
-    const int octaves = (tuning::three_price::log2_16(16 * range + 1) - tuning::three_price::log2_16(E.acq)) >> 3;
-    PricedTrial trial;
-    trial.reset(tuning::three_price::scale_exp2(1 << 20, -4 * yield[trial_class(octaves - 3)]) * (1.0f / (1 << 20)), 400 * 64);
-    if (!trial.pays(float(tp_blocks.r_model[4]) * (1.0f / 4294967296.0f), x, y, 4)) return false;
-    if (p == (E.grey || E.mono ? 0 : 2)) return true;
-    int low = 255, high = 0;
-    const int w = 64 >> ss_x, h = 64 >> ss_y;
-    WK(sad_px, w * h);
-    for (int r = 0; r < h; ++r) for (int c = 0; c < w; ++c) {
-      const int v = E.src[p + 1][plane_y(1, y) + r][plane_x(1, x) + c];
-      low = v < low ? v : low; high = v > high ? v : high;
-    }
-    range = high - low > range ? high - low : range;
-  }
+// ---- the forecast of the halves of a 64x64 block: the share of its bytes that they save, from what the block holds, in the form
+// of split_log2(). Fitted on every such block of 168 tiles and of crops of 10 clips, at settings .8, .5 and .2 and four qualities.
+static constexpr tuning::three_price::SplitReturn halves64_saving{-29, {-40199, -8470, -149188, -28815, -49100, 40398, -9277, -57189, 67546}, 0, -2780, -8005};
+static TINY_WASM_SIZE TINY_WASM_NOINLINE float halves64_forecast(int x, int y, float bytes) {
+  int32_t f[tuning::three_price::feature_count];
+  tp_features->block(sb_x(x), sb_y(y), 64, f);
+  const int e = tuning::three_price::split_log2(halves64_saving, f, 4, E.qidx, int64_t(bytes * 65536));
+  return bytes * tuning::three_price::scale_exp2(1 << 20, e < -16 ? e : -16) * (1.0f / (1 << 20));
 }
 
 // Back to predicted chroma.
@@ -223,17 +209,10 @@ static TINY_WASM_SIZE void dc64(int x, int y) {
   }
 }
 
-// `cost`: of the block as eval_leaf() left it, predicted only, or 1e30 where that was not tried: then it is, if the price allows.
+// `cost`: of the block as eval_leaf() left it, predicted only. Blocks that go straight to their quarters are not tried whole:
+// halves save on the same blocks, and with them the trial of the whole block brought nothing more at equal work.
 // Adds the residual of each plane where that costs less.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, float cost) {
-  if (cost >= 1e29f) {
-    if (!whole64_pays(x, y)) return cost;
-    residual_wanted = true;
-    const uint64_t start = tp_work;
-    cost = eval_leaf(x, y, 4);
-    recount(start, 11, 570);   // most modes of so large a block are flat; the state kept while the quarters are searched
-    residual_wanted = false;
-  }
   blk_t *b = &E.bl[bl_index(4, x, y)];
   const float scale = E.lambda * (1.0f / 256);
   const cdf_t *skip = E.mc.skip[(has_above(y) ? E.mi_skip[(y >> 2) - 1][x >> 2] : 0) + (has_left(x) ? E.mi_skip[y >> 2][(x >> 2) - 1] : 0)];
