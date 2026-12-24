@@ -179,6 +179,9 @@ static inline int level_above(int v) { return v & 128 ? (v >> 3 & 7) - 2 : v; }
 static inline int level_left(int v) { return v & 128 ? (v & 7) - 2 : v; }
 static inline int tx_above(int v) { return v & 128 ? 1 << (v >> 3 & 7) : v; }
 static inline int tx_left(int v) { return v & 128 ? 1 << (v & 7) : v; }
+// The same records say whether the block's chroma has a smooth mode, for the edge filter of its neighbours' chroma: in bit 6
+// beside a cell's shape, in bit 0 of a width (always a multiple of four).
+static inline int tx_smooth_chroma(int v) { return v & (v & 128 ? 64 : 1); }
 #else
 #define level_above(v) (v)
 #define level_left(v) (v)
@@ -305,6 +308,16 @@ struct PricedTrial {
     offered += bytes; saved += gain > 0 ? gain : 0; work += float(units); count += 1;
     for (int i = 1; i < tuning::three_price::feature_count; ++i) seen[i] += tp_sb_kind[i];
     seen_count += 1; approach();
+  }
+};
+// Trials whose gain is forecast from the block, in bytes and in work: one level per kind, learned from the tile.
+struct ForecastTrial {
+  static constexpr float lesson = 8;   // the weight of a trial: a tile starts as if it had seen gains of 8 bytes
+  PricedTrial level;
+  void reset() { level.reset(1, 64); }
+  bool pays(float gain, float units, int x, int y, int n) const { return level.pays(gain * 32 / units, x, y, 31 - __builtin_clz(n) - 2); }   // half of a gain lasts
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float gain, float units, float saved, uint64_t start) {
+    level.learn(gain * lesson, saved * lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
   }
 };
 static PricedTrial tp_merge_trial[2];   // four 8x8 blocks as one 16x16: luma kept, luma coded again

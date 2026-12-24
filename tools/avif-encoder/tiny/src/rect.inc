@@ -296,7 +296,7 @@ static float eval_rect(const RectBlock &b, float limit) {
   best.skip = !best.eob[0] && !best.eob[1] && !best.eob[2];
   out = best;
   rect_fill(E.mi_skip, b, best.skip); rect_fill(E.mi_ymode, b, best.ymode);
-  rect_fill(E.mi_tx, b, best.txsp ? b.cut(best.txsp) : b.cell()); rect_fill(mi_lvl, b, b.cell());
+  rect_fill(E.mi_tx, b, b.tx_record(best)); rect_fill(mi_lvl, b, b.cell());
   return cost;
 }
 
