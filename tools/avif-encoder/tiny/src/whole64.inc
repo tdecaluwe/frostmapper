@@ -7,11 +7,16 @@
 LEE_FN(64, 6, 32, TINY_WASM_SIZE __attribute__((noinline)))
 constexpr float gain_dct64 = 2;   // the inverse returns half of the orthonormal coefficient, and a quantiser step counts a quarter
 
+// Work, in units of three_price_work.inc. The kernels here are counted by the call, and what shared code counts in a block of
+// this size is corrected: `share` 32nds of what was counted since `start`, and `units`. From the modelled time of each step
+// (28 tiles, crops of 10 clips) at 10.5 ns a unit, what the rest of the encoder takes.
+static TINY_WASM_SIZE void recount(uint64_t start, int share, int units) { tp_work = start + ((tp_work - start) * unsigned(share) >> 5) + (uint64_t(units) << 12); }
+
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void fdct64(const float *res, float *coef) {
   alignas(16) static float tmp[64 * 32];
   static v4 in[64], out[64];
   constexpr float dc = 0.125f, ac = 0.1767767f;   // orthonormal
-  WK(tx_px, 64 * 64);
+  rect_work(620);
   for (int r = 0; r < 64; r += 4) {
     for (int i = 0; i < 64; i += 4) {
       const v4 a = *(const v4fu *)(res + r * 64 + i), b = *(const v4fu *)(res + r * 64 + 64 + i);
@@ -74,7 +79,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void v_idct64(const v4i *in, v4i *out) 
 static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
   static v4i between[64][8];
   v4i in[32], out[64];
-  WK(itx_px, 64 * 64);
+  int filled = 0;
   const v4i two = {2, 2, 2, 2};
   for (int g = 0; g < 8; ++g) {
     v4i any = {0, 0, 0, 0};
@@ -84,9 +89,11 @@ static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int
       in[c] = v; any |= v;
     }
     if (!(any[0] | any[1] | any[2] | any[3])) { for (auto &column : between) column[g] = any; continue; }
+    ++filled;
     v_idct64(in, out);
     for (int c = 0; c < 64; ++c) between[c][g] = vclamp((out[c] + two) >> 2, -32768, 32767);
   }
+  rect_work(530 + 100 * filled);
   for (int c = 0; c < 64; c += 4) {
     for (int g = 0; g < 8; ++g) {
       v4 q[4];
@@ -175,7 +182,9 @@ static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int1
   if (!eob) return 1e30f;
   memcpy(rec, pred, 64 * 64);
   const float scale = E.lambda * (1.0f / 256);
+  uint64_t start = tp_work;
   const int rate = coefficient_rate(lev, 6, 6, 0, TX_DCT, eob, scale * E.settings->rq * gain_dct64 * gain_dct64, BLOCK_COUNT(rqe, x, y, 4), q_cf, q_st, error);
+  recount(start, 23, 200);   // and what quantising took
   if (!eob) return 1e30f;
   dequant_recon64(lev, rec, 64);
   return float(prediction_sse(0, x, y, 64, rec)) + scale * (rate + txb_head(0, 6, TX_DCT, 0, 0));
@@ -220,7 +229,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
   if (cost >= 1e29f) {
     if (!whole64_pays(x, y)) return cost;
     residual_wanted = true;
+    const uint64_t start = tp_work;
     cost = eval_leaf(x, y, 4);
+    recount(start, 11, 570);   // most modes of so large a block are flat; the state kept while the quarters are searched
     residual_wanted = false;
   }
   blk_t *b = &E.bl[bl_index(4, x, y)];
@@ -263,7 +274,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
       part(i, bx, by);
       uint8_t pred[32 * 32];
       predict_dc(p + 1, bx, by, 32, pred);
+      const uint64_t start = tp_work;
       with += code_plane(p + 1, bx, by, 32, pred, levels[p][i], &eob, &type, DC_PRED, 0, context);
+      recount(start, 25, 40);
       coded[p] |= eob;
     }
     if (with < plain && (coded[0] | coded[1])) {

@@ -12,7 +12,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_types(const RectBlock
   RectResidual trial;
   const float mode_cost = rect_mode_cost(b, l.best);
   if (n) rect_code(0, b, l.pred, l.best.ymode, types, n, trial); else return;
-  if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual = trial; }
+  if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual.keep(trial, b.w * b.h); }
 }
 // The `count` best of the modes in `todo` by squared prediction error over the given planes.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked) {
@@ -39,7 +39,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock
     if (mode_cost >= l.cost) continue;
     predict_e(&e, b.w, t.ymode, 0, pred);
     rect_code(0, b, pred, t.ymode, types, types[1] == TX_DCT ? 1 : 2, trial);
-    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual = trial; memcpy(l.pred, pred, sizeof pred); }
+    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual.keep(trial, b.w * b.h); memcpy(l.pred, pred, b.w * b.h); }
   }
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlock &b, const RectBlock &area, const edges_t *e, int ymode, uint32_t todo, int count, uint8_t &mode, RectResidual (&best)[2], uint8_t (&pred)[2][RECT_AREA], const blk_t &plain) {
@@ -52,7 +52,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlo
     float J = rect_mode_cost(b, c);
     const int type[1] = {uv_txtype(ranked[i], area.longest())};
     for (int p = 0; p < 2; ++p) { predict_e(&e[p], area.w, ranked[i], 0, pr[p]); rect_code(p + 1, area, pr[p], ymode, type, 1, own[p]); J += own[p].cost; }
-    if (J < least) { least = J; mode = ranked[i]; memcpy(best, own, sizeof own); memcpy(pred, pr, sizeof pr); }
+    if (J < least) { least = J; mode = ranked[i]; for (int p = 0; p < 2; ++p) { best[p].keep(own[p], area.w * area.h); memcpy(pred[p], pr[p], area.w * area.h); } }
   }
   return least;
 }

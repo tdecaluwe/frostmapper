@@ -126,7 +126,7 @@ static float rect_chroma_large(const RectBlock &b, blk_t &t, const blk_t *const 
         predict_e(&e, s.w, c.uvmode, c.uad, pr);
         rect_code(p, s, pr, t.ymode, type, 1, own);
         put_pred(p, s.x, s.y, 32, pr);
-        if (own.eob) rect_inverse_add(own.lev, 5, 5, TX_DCT, E.dcq, E.uv_acq, &E.rec[p][s.y][s.x], FW);
+        if (own.eob) dequant_recon(own.lev, own.eob, 5, TX_DCT, E.dcq, E.uv_acq, &E.rec[p][s.y][s.x], FW);
         memcpy(now.lev[p - 1] + k * 32 * 32, own.lev, 32 * 32 * sizeof *own.lev);
         now.eob[p - 1] |= own.eob; J += own.cost;
       }
@@ -157,12 +157,12 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
     rect_code(p, area, dc[p - 1], t.ymode, dct, 1, best[p - 1]);
     cost += best[p - 1].cost; sse_dc += rect_sse(p, area, dc[p - 1]);
   }
-  memcpy(best_pred, dc, sizeof dc);
+  for (int p = 0; p < 2; ++p) memcpy(best_pred[p], dc[p], size);
   const blk_t plain = t;
   const bool empty = !best[0].eob && !best[1].eob;
   const auto offer = [&](const blk_t &c, float J) {
     J += rect_mode_cost(b, c) - base;
-    if (J < cost) { cost = J; t = c; memcpy(best, own, sizeof own); memcpy(best_pred, trial, sizeof trial); return true; }
+    if (J < cost) { cost = J; t = c; for (int p = 0; p < 2; ++p) { best[p].keep(own[p], size); memcpy(best_pred[p], trial[p], size); } return true; }
     return false;
   };
   bool cfl = false; const blk_t *turned = nullptr;
@@ -184,7 +184,7 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
         WK(cfl_px, size);
         for (int i = 0; i < size; ++i) pr[i] = uint8_t(clampi(dc[p - 1][i] + round_signed6(a * ac[i]), 0, 255));
         const int s = rect_sse(p, area, pr);
-        if (s < least) { least = s; alpha[p - 1] = a; memcpy(trial[p - 1], pr, sizeof pr); }
+        if (s < least) { least = s; alpha[p - 1] = a; memcpy(trial[p - 1], pr, size); }
       }
       sse_cfl += least;
     }
@@ -235,7 +235,10 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
 }
 
 // Luma cut into square transforms, each predicted from the ones before it.
-struct RectCut { int16_t lev[RECT_AREA]; int eob[8], type[8]; uint8_t rec[RECT_AREA]; };
+struct RectCut {
+  int16_t lev[RECT_AREA]; int eob[8], type[8]; uint8_t rec[RECT_AREA];
+  void keep(const RectCut &o, int area) { memcpy(lev, o.lev, area * sizeof *lev); memcpy(eob, o.eob, sizeof eob); memcpy(type, o.type, sizeof type); memcpy(rec, o.rec, area); }
+};
 static float rect_cut(const RectBlock &b, const blk_t &t, float limit, RectCut &out) {
   float J = rect_mode_cost(b, t);
   const int n = b.cut(t.txsp), across = b.w / n;
@@ -292,7 +295,7 @@ static float eval_rect(const RectBlock &b, float limit) {
     const float mode_cost = rect_mode_cost(b, offered[i]);
     if (mode_cost >= cost) continue;
     rect_code(0, b, pr, offered[i].ymode, types, n, trial);
-    if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = offered[i]; residual = trial; memcpy(chosen, pr, sizeof pr); }
+    if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = offered[i]; residual.keep(trial, b.w * b.h); memcpy(chosen, pr, b.w * b.h); }
     if (!offered[i].ad) l.modes |= 1u << offered[i].ymode;
     for (int j = 0; j < n; ++j) l.types |= 1u << types[j];
   }
@@ -307,7 +310,7 @@ static float eval_rect(const RectBlock &b, float limit) {
       if (!b.cut(depth)) continue;
       blk_t t = uncut; t.txsp = uint8_t(depth);
       const float J = rect_cut(b, t, cost, tried);
-      if (J < cost) { cost = J; best = t; cut = true; cuts = tried; }
+      if (J < cost) { cost = J; best = t; cut = true; cuts.keep(tried, b.w * b.h); }
     }
   }
   if (b.palettes() && cost > E.lambda * E.settings->pmin) {
@@ -319,7 +322,7 @@ static float eval_rect(const RectBlock &b, float limit) {
       palette_height = b.h; pal_pred(0, b.x, b.y, b.w, &t, pr); palette_height = 0;
       const int types[2] = {TX_DCT, TX_IDTX};
       rect_code(0, b, pr, DC_PRED, types, b.longest() < 5 ? 2 : 1, trial);
-      if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = t; residual = trial; memcpy(chosen, pr, sizeof pr); cut = false; map.keep(0, b); }
+      if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = t; residual.keep(trial, b.w * b.h); memcpy(chosen, pr, b.w * b.h); cut = false; map.keep(0, b); }
     });
     if (best.pn[0]) map.put(0, b);
   }
@@ -377,7 +380,7 @@ static PricedTrial rect_trials[RECT_KINDS];
 // The share of a predicted saving that counts, the same for every shape, from size at equal work with .3, .45 and .65.
 static constexpr float rect_keep = 0.65f;
 // Modelled time per counted unit beyond what more work on the squares takes, in 32nds (fit_trial_work.py).
-static constexpr uint8_t rect_extra[RECT_KINDS] = {13, 5, 5, 8, 9, 8};
+static constexpr int8_t rect_extra[RECT_KINDS] = {13, 5, 5, 8, 9, -6};
 static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); reset_further_trials(); }
 // Against the larger blocks around: nothing lasts when the blocks inside one cost more than it already, half as much when
 // they are about to.
@@ -432,13 +435,13 @@ static float decide_rect(int x, int y, int lvl, float cost) {
     const int split = WIDE_HALVES + (ratio > 0) + 2 * thin;
     const uint64_t start = tp_work;
     if (lvl == 4) large_contexts();
-    if (!saved) { rect_work(21 + (n * n >> 2)); kept.copy(x, y, lvl, false); saved = true; }
+    if (!saved) { rect_work(lvl == 4 ? 1650 : 21 + (n * n >> 2)); kept.copy(x, y, lvl, false); saved = true; }
     float J = E.lambda * sym_cost(E.mc.partition[part_ctx_dec(x, y, lvl)], rect_partition(split)) / 256.0f;
     for (int part = 0; part < rect_parts(split) && J < cost; ++part) J += eval_rect(RectBlock(x, y, lvl, split, part), cost - J);
     if (J < cost) { cost = J; E.split[idx] = uint8_t(split); saved = false; }
-    else kept.copy(x, y, lvl, true);
+    else { if (lvl == 4) rect_work(1650); kept.copy(x, y, lvl, true); }
     ptag_uv = -1;
-    tp_work += (tp_work - start) * rect_extra[kind] >> 5;
+    tp_work += int64_t(tp_work - start) * rect_extra[kind] >> 5;
     trial.learn(gain() * rect_lesson, (whole - cost) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
   }
   return cost;

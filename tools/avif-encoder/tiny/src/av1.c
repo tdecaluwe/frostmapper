@@ -8301,6 +8301,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   if (try_none && !bad_alpha_parent && jn <= js) {
     E.split[idx] = 0;
+#ifdef TINY_THREE_PRICE
+    if (tried64) rect_work(570);
+#endif
     for (int p = 0; p < planes; p++) {
       if (save_recon)
         for (int r = 0; r < n >> shift_y(p); r++) memcpy(&E.rec[p][plane_y(p, y) + r][plane_x(p, x)], &sr[lvl][p][r * n], n >> shift_x(p));

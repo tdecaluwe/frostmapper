@@ -11,7 +11,7 @@ static void rect_inverse64(const int16_t *lev, int lw, int lh, int dc_q, int ac_
 static bool vertical_adst(int type) { return type == TX_ADST_DCT || type == TX_ADST_ADST; }
 static bool horizontal_adst(int type) { return type == TX_DCT_ADST || type == TX_ADST_ADST; }
 // One axis of w x h values, four rows at a time: transformed along the rows (`kind` -1: as they are) and turned.
-// The rounding of 4:4:4 is that of plain matrix products; subsampled chroma takes the fast transform (`fast`).
+// The rounding of 4:4:4 is that of plain matrix products; subsampled chroma and that of 64x32 takes the fast transform (`fast`).
 static void rect_turn(const float *from, int lw, int h, int kind, bool fast, float gain, float *to) {
   const int w = 1 << lw, t = lw - 2;
   for (int r = 0; r < h; r += 4) {
@@ -114,7 +114,11 @@ static void rect_edges(const RectBlock &b, int p, int x, int y, int w, int h, in
   for (int i = 0; i < w; ++i) e.left[1 + h + i] = i < down ? plane[y + h + i][x - 1] : e.left[h + down];
 }
 // ---- search
-struct RectResidual { int16_t lev[RECT_AREA]; int eob, type; float cost; };
+// Buffers fit the largest shape; most blocks are far smaller, so copies move only `area` of them.
+struct RectResidual {
+  int16_t lev[RECT_AREA]; int eob, type; float cost;
+  void keep(const RectResidual &o, int area) { eob = o.eob; type = o.type; cost = o.cost; memcpy(lev, o.lev, area * sizeof *lev); }
+};
 static int rect_sse(int p, const RectBlock &b, const uint8_t *pred) {
   WK(sad_px, b.w * b.h);
   return squared_error(p, b.x, b.y, b.w, pred, b.h);
@@ -144,7 +148,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
     rect_work(16 + (b.w * b.h >> 2));
     float coef[RECT_AREA];
     int16_t lev[RECT_AREA];
-    rect_forward(res, b.lw, b.lh, types[i], coef, b.sx);
+    rect_forward(res, b.lw, b.lh, types[i], coef, b.sx || b.inner);
     int eob = 0; float error = 0;
     const TxScan &s = tx_scan(b.lw, b.lh, types[i]);
     v4fu errors = {}, kept = {}; v4i any = {};
