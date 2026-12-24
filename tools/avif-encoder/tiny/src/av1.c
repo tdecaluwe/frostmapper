@@ -613,7 +613,9 @@ static uint32_t search_draw(int x, int y, int lvl);
 // An optional trial, bought where it is expected to pay. What a trial saved per byte it could have saved and
 // what it cost are measured on the tile as it is coded, starting from a prior; a block runs the trial when the
 // expected saving beats the expected work at the block's dithered mu, like every option and split. Trials inside
-// a leaf count half of it: two thirds of what they save belongs to leaves that are still in the final partition.
+// a leaf count .8 of it: that much of what they save at setting 1 belongs to leaves that are still in the final partition. Slower
+// settings keep less, .4 at .5 and .25 at 0, but there the weight changes nothing at equal work, nor does knowing that the
+// block's surroundings are about to lose.
 #ifndef TP_TRIAL_NEAR
 #define TP_TRIAL_NEAR 16
 #endif
@@ -706,13 +708,13 @@ static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
   PaletteReturns *returns = nullptr;
-  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), for palettes
+  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. See PricedTrial, for palettes
                                          // see palette_weight.
 #ifdef TP_TRIAL_LOG
   int id[4];
 #endif
   LeafOffer() : trial(nullptr), bytes(0), weight(0), start(0) {}   // nothing to try
-  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.5f), start(tp_work) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.8f), start(tp_work) {
     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
