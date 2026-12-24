@@ -1305,10 +1305,28 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void finish_palette(int uv, int x, int 
   const int cached = pal_cache(mi_lvl, x, y, uv, cache);
   recentre_palette(uv, x, y, n, cols, m, cache, cached);
 }
+// What a byte saved in the block by a palette is worth in the file. Of an 8x8 block's saving a third is left, because the
+// partition search often had another shape as good. A larger block that takes one stays whole and spares its blocks the
+// question. And where the blocks above and to the left use palettes, those to come reuse the colours.
+static TINY_WASM_SIZE float palette_weight(int x, int y, int n) {
+  return tp_blocks.active ? (n > 8 ? 2.0f : 0.35f) + 1.5f * palette_context(mi_lvl, x, y) : 1;
+}
+// The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
+// five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
+  LeafOffer offer(LeafTrial(kind + uv), cls, cost, x, y, n);
+  float dear = offer.bytes / float(4 * n);
+  dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
+  offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
+  offer.weight = palette_weight(x, y, n);
+  return offer;
+}
 // Whether to smooth and code the ranked palette. The class: its cost over the block's, in quarter octaves from a half.
 static TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, float ranked, float limit, float cost, int x, int y, int n) {
   const int64_t a = int64_t(ranked) + 1, b = int64_t(limit) + 1;
-  return LeafOffer(LeafTrial(palette_code_trial + uv), (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
+  LeafOffer offer(LeafTrial(palette_code_trial + uv), (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
+  offer.weight = palette_weight(x, y, n);
+  return offer;
 }
 #endif
 template<typename Sample>

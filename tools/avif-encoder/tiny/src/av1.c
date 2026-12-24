@@ -635,12 +635,13 @@ static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
-  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), but double for a
-                                         // palette: blocks that take one stay whole, and their neighbours reuse the colours.
+  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), for palettes
+                                         // see palette_weight.
 #ifdef TP_TRIAL_LOG
   int id[4];
 #endif
-  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial || kind >= palette_search_trial ? 2.0f : 0.5f), start(tp_work) {
+  LeafOffer() : trial(nullptr), bytes(0), weight(0), start(0) {}   // nothing to try
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.5f), start(tp_work) {
     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
@@ -650,7 +651,7 @@ struct LeafOffer {
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
 #ifdef TP_TRIAL_LOG   // 2: buys every step of a palette, the rest as usual
-    if (TP_TRIAL_LOG < 2 || weight > 1) return true;
+    if (TP_TRIAL_LOG < 2 || id[0] == palette_trial || id[0] == chroma_palette_trial || id[0] >= palette_search_trial) return true;
 #endif
     return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
   }
@@ -662,15 +663,6 @@ struct LeafOffer {
 #endif
   }
 };
-// The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
-// five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
-static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
-  LeafOffer offer(LeafTrial(kind + uv), cls, cost, x, y, n);
-  float dear = offer.bytes / float(4 * n);
-  dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
-  offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
-  return offer;
-}
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
@@ -3287,10 +3279,28 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void finish_palette(int uv, int x, int 
   const int cached = pal_cache(mi_lvl, x, y, uv, cache);
   recentre_palette(uv, x, y, n, cols, m, cache, cached);
 }
+// What a byte saved in the block by a palette is worth in the file. Of an 8x8 block's saving a third is left, because the
+// partition search often had another shape as good. A larger block that takes one stays whole and spares its blocks the
+// question. And where the blocks above and to the left use palettes, those to come reuse the colours.
+static TINY_WASM_SIZE float palette_weight(int x, int y, int n) {
+  return tp_blocks.active ? (n > 8 ? 2.0f : 0.35f) + 1.5f * palette_context(mi_lvl, x, y) : 1;
+}
+// The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
+// five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
+  LeafOffer offer(LeafTrial(kind + uv), cls, cost, x, y, n);
+  float dear = offer.bytes / float(4 * n);
+  dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
+  offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
+  offer.weight = palette_weight(x, y, n);
+  return offer;
+}
 // Whether to smooth and code the ranked palette. The class: its cost over the block's, in quarter octaves from a half.
 static TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, float ranked, float limit, float cost, int x, int y, int n) {
   const int64_t a = int64_t(ranked) + 1, b = int64_t(limit) + 1;
-  return LeafOffer(LeafTrial(palette_code_trial + uv), (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
+  LeafOffer offer(LeafTrial(palette_code_trial + uv), (tuning::three_price::log2_16(uint64_t(a)) - tuning::three_price::log2_16(uint64_t(b)) + 16) >> 2, cost, x, y, n);
+  offer.weight = palette_weight(x, y, n);
+  return offer;
 }
 #endif
 template<typename Sample>
@@ -5400,8 +5410,9 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
     const float uv_before = (c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir);
     // The class: how much of the block its cells' four commonest colours cover, and whether luma took a palette.
     const uint64_t palette_start = tp_work;
-    LeafOffer uv_offer = palette_offer_of(palette_trial, 1, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, x, y, n);
-    const bool uv_paid = uv_before >= 1e29f || uv_offer.pays(x, y, n);
+    const bool uv_possible = n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
+    LeafOffer uv_offer = !uv_possible ? LeafOffer() : palette_offer_of(palette_trial, 1, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, x, y, n);
+    const bool uv_paid = uv_possible && (uv_before >= 1e29f || uv_offer.pays(x, y, n));
     if (uv_paid)
 #endif
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!chroma_palette_needs_luma() || b->pn[0]) && pal_prep(1, x, y, n)) {
@@ -5465,7 +5476,7 @@ static TINY_WASM_SIZE float eval_chroma(int x, int y, int lvl, blk_t *b, const f
 #endif
     }
 #ifdef TINY_THREE_PRICE
-    if (uv_paid && n >= 8 && !E.grey && uv_before < 1e29f) uv_offer.learn(uv_before - c_pal);
+    if (uv_paid && uv_before < 1e29f) uv_offer.learn(uv_before - c_pal);
     if (!E.lossless) tp_palette_work += tp_work - palette_start;
 #endif
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
@@ -5877,9 +5888,10 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   // The class: how much of the block its cells' four commonest colours cover, in eighths.
   const uint64_t palette_start = tp_work;
-  LeafOffer palette_offer = palette_offer_of(palette_trial, 0, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
+  const bool palette_possible = n >= 8 && bestY > E.lambda * E.settings->pmin;
+  LeafOffer palette_offer = !palette_possible ? LeafOffer() : palette_offer_of(palette_trial, 0, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
   const float palette_before = bestY;
-  const bool palette_paid = bestY >= 1e29f || palette_offer.pays(x, y, n);
+  const bool palette_paid = palette_possible && (bestY >= 1e29f || palette_offer.pays(x, y, n));
   if (palette_paid)
 #endif
   if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
@@ -5988,7 +6000,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   }
 #ifdef TINY_THREE_PRICE
   if (!E.lossless) tp_palette_work += tp_work - palette_start;
-  if (palette_paid && n >= 8 && palette_before < 1e29f) palette_offer.learn(palette_before - bestY);
+  if (palette_paid && palette_before < 1e29f) palette_offer.learn(palette_before - bestY);
 #endif
   // An unsplit candidate does not feed another prediction until it wins.
   if (n == 64) put_pred(0, x, y, n, bpred);

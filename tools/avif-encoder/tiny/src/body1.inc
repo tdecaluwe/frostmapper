@@ -314,12 +314,13 @@ static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
-  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), but double for a
-                                         // palette: blocks that take one stay whole, and their neighbours reuse the colours.
+  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), for palettes
+                                         // see palette_weight.
 #ifdef TP_TRIAL_LOG
   int id[4];
 #endif
-  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial || kind >= palette_search_trial ? 2.0f : 0.5f), start(tp_work) {
+  LeafOffer() : trial(nullptr), bytes(0), weight(0), start(0) {}   // nothing to try
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.5f), start(tp_work) {
     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
@@ -329,7 +330,7 @@ struct LeafOffer {
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
 #ifdef TP_TRIAL_LOG   // 2: buys every step of a palette, the rest as usual
-    if (TP_TRIAL_LOG < 2 || weight > 1) return true;
+    if (TP_TRIAL_LOG < 2 || id[0] == palette_trial || id[0] == chroma_palette_trial || id[0] >= palette_search_trial) return true;
 #endif
     return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
   }
@@ -341,15 +342,6 @@ struct LeafOffer {
 #endif
   }
 };
-// The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
-// five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
-static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
-  LeafOffer offer(LeafTrial(kind + uv), cls, cost, x, y, n);
-  float dear = offer.bytes / float(4 * n);
-  dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
-  offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
-  return offer;
-}
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
