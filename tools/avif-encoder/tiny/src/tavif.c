@@ -221,49 +221,6 @@ static uint8_t *g_out;
 #endif
 void tavif_free(void) { free(g_out); g_out = NULL; }
 
-#ifdef TINY_THREE_PRICE
-// Colour coordinates belong to the whole image. Flat maps are coded as palettes, one index map for the first plane and
-// one for the other two: count the neighbours each map would tell apart as G|BR and as Y|UV. RGB wins clearly where
-// two common colours share green or both others (yellow and orange differ in green alone). Images with more colours than
-// this leave after a few rows.
-struct ImageColours { unsigned count; bool gbr; };
-static TINY_WASM_SIZE ImageColours image_colours(const tiny_source *source) {
-  enum { MOST = 64 };
-  struct Colour { uint32_t rgb; uint8_t luma; uint16_t chroma; } colours[MOST];
-  unsigned count = 0, gbr = 0, ycc = 0;
-  const auto find = [&](const uint8_t *p) TINY_WASM_SIZE -> unsigned {
-    const int r = p[0], g = p[1], b = p[2];
-    const uint32_t rgb = uint32_t(r << 16 | g << 8 | b);
-    unsigned j = 0;
-    while (j < count && colours[j].rgb != rgb) ++j;
-    if (j == count && count < MOST) {   // as the frame reader converts them
-      const int y = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16;
-      const int u = (-11059 * r - 21709 * g + 32768 * b + 32768) >> 16, v = (32768 * r - 27439 * g - 5329 * b + 32768) >> 16;
-      colours[count++] = {rgb, uint8_t(y), uint16_t((u + 128) << 8 | ((v + 128) & 255))};
-    }
-    return j;
-  };
-  bool few = true;
-  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int x, int y, int w, int h) TINY_WASM_SIZE {
-    for (int r = 0; r < h; ++r, pixel += stride) for (int c = 0; c < w; ++c) {
-      const uint32_t *const p = (const uint32_t *)pixel + c;
-      const uint32_t *const near[2] = {x + c ? p - 1 : p, y + r ? p - stride / 4 : p};
-      if (*p == *near[0] && *p == *near[1]) continue;
-      for (const uint32_t *q : near) {
-        if (*q == *p || !(*q >> 24) || !(*p >> 24)) continue;
-        const unsigned here = find((const uint8_t *)p), there = find((const uint8_t *)q);
-        if (here == MOST || there == MOST) return few = false;
-        const Colour &a = colours[here], &b = colours[there];
-        const uint32_t change = a.rgb ^ b.rgb;
-        gbr += ((change & 0xff00) != 0) + ((change & 0xff00ff) != 0);
-        ycc += (a.luma != b.luma) + (a.chroma != b.chroma);
-      }
-    }
-    return true;
-  });
-  return {few ? count : MOST + 1, few && gbr * 16 < ycc * 15};
-}
-#else
 static TINY_WASM_SIZE bool small_visible_palette(const tiny_source *source) {
   uint32_t colors[5];
   unsigned count = 0;
@@ -284,6 +241,33 @@ static TINY_WASM_SIZE bool small_visible_palette(const tiny_source *source) {
   return small;
 }
 
+#ifdef TINY_THREE_PRICE
+// AV1 has one colour format per image: brightness and two colour differences, or G, B and R as they are. The first is
+// smaller where the channels move together, as in pictures; the second where they do not, as in elevation data or flat maps
+// whose colours differ in one channel. What a plane costs follows the square root of its RMS gradient, block by block, at
+// any quality. One 8x8 block in eight is enough. Hidden pixels do not count; close calls stay with brightness and colour.
+static TINY_WASM_SIZE bool rgb_is_smaller(const tiny_source *source) {
+  float cost[2] = {};
+  tuning::visit_blocks(source, [&](const uint8_t *pixel, int stride, int, int, int w, int h) TINY_WASM_SIZE {
+    for (int top = 0; top < h; top += 16) for (int left = top >> 1 & 24; left < w; left += 32) {
+      unsigned energy[6] = {};
+      for (int y = top; y < top + 8 && y < h; ++y) for (int x = left; x < left + 8 && x < w; ++x) {
+        const uint8_t *const p = pixel + y * stride + 4 * x;
+          const uint8_t *const near[2] = {x > left ? p - 4 : p, y > top ? p - stride : p};
+          for (const uint8_t *q : near) {
+          if (q == p || !p[3] || !q[3]) continue;
+          const int r = p[0] - q[0], g = p[1] - q[1], b = p[2] - q[2];
+          const int change[] = {16 * g, 16 * b, 16 * r, (77 * r + 150 * g + 29 * b) >> 4, (-43 * r - 85 * g + 128 * b) >> 4, (128 * r - 107 * g - 21 * b) >> 4};
+          for (int k = 0; k < 6; ++k) energy[k] += unsigned(change[k] * change[k]);
+        }
+      }
+      for (int k = 0; k < 6; ++k) cost[k > 2] += __builtin_sqrtf(__builtin_sqrtf(float(energy[k])));
+    }
+    return true;
+  });
+  return cost[0] < .9f * cost[1];
+}
+#else
 static int filter_luma(const uint8_t *pixel) {
   return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2] + 128) >> 8;
 }
@@ -355,10 +339,13 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, tiny_quality qualit
   int color_filter_adjustment = 0;
   // A tiny visible palette can be coded exactly without lossy mode search.
 #ifdef TINY_THREE_PRICE
-  const ImageColours colours = tiny_lossy(quality) ? image_colours(source) : ImageColours{};
   tiny_quality color_quality = quality;
-  if (!opaque && tiny_qindex(quality) <= TP_EXACT_PALETTE_QINDEX && colours.count <= 5) color_quality.lossless = 1;
-  tiny_lossy_gbr(colours.gbr);
+  if (!opaque && tiny_qindex(quality) <= TP_EXACT_PALETTE_QINDEX && small_visible_palette(source)) color_quality.lossless = 1;
+  const bool gbr = tiny_lossy(color_quality) && rgb_is_smaller(source);
+  tiny_lossy_gbr(gbr);
+  // An error in Y reaches all three channels, one in G, B or R stays there: at 2.92 times the squared error per sample,
+  // 3.8 dB on this scale, the image is as close to its source.
+  if (gbr) color_quality.db -= 3.8;
 #else
   const int color_quality = !opaque && quality >= 65 &&
       small_visible_palette(source) ? 100 : quality;

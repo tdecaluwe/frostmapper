@@ -9823,8 +9823,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       rect_trial.approach();
       // Start from the frame or AQ value so the adjustment never accumulates.
       E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
+      // Rounding only blurs samples converted from RGB: planes stored as G, B, R are exact and have another formula.
       // Skip the RGB reads when even 64 supporting samples give zero weight.
-      const float share = !E.grey && cell.precision_share(qs, 64) > 0
+      const float share = !E.grey && frame_input.samples == SamplesYcc && cell.precision_share(qs, 64) > 0
           ? cell.precision_share(qs, TransformTarget::fine_chroma(SBX, SBY)) : 0;
       target.prepare(SBX, SBY, share);
     }
@@ -9961,7 +9962,7 @@ static void set_input(const FrameInput &input) {
 }
 
 #ifdef TINY_THREE_PRICE
-static bool lossy_gbr;   // lossy colour as G, B, R planes (image_colours() in tavif.c)
+static bool lossy_gbr;   // lossy colour as G, B, R planes (rgb_is_smaller() in tavif.c)
 void tiny_lossy_gbr(int on) { lossy_gbr = on; }
 
 // Before the frames of an image are coded. A lossy alpha frame shares its budget and price with colour, which is coded
