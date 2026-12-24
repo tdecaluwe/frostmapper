@@ -57,8 +57,10 @@ pictures behind it:
 
 - Time per counted unit on them: crops +.68 / +.33 / +.19 / -.46 %, tiles +.34 / +.48 / +.29 / -.11 %. So the tables at equal work are good to about .1 % in size.
 - Worst single pictures at equal time: crop fr24 +.45 at .8, kodim23 +.43 at .7.
-- Single pictures swing more. Cosmos (colour crop) loses .7 to 1.6 % from .8 to .5 at equal work: its files are 4 to 5 % smaller at the same setting, but the base's
-  curve is steep there, and the halves do not quite earn their price.
+- Cosmos as a colour crop seemed to lose .7 to 1.6 % from .8 to .5. That was the scoring: size/PSNR curves were compared with the base's fastest setting over the range each
+  pair shares. Here the candidate starts at 37.2 dB and the base at 36.5, where that setting is very poor, so the base got credit for a range the candidate lacks. Over one range for
+  all curves (scripts/equal_work_common.py) it is -3.4 / -3.5 / -3.6 / -3.9 / -3.9 % from .8 to 0. The means of that scoring: 14 grey frames -5.33 / -2.69 / -3.04 /
+  -2.83 / -2.75 / -2.77, 10 colour crops of the fit -4.15 / -2.25 / -2.10 / -1.81 / -1.67 / -1.49, 19 unseen ones -.26 / -.63 / -.52 / -.43 / -.29 / -.22.
 
 ### Checks
 
@@ -77,6 +79,18 @@ pictures behind it:
 | single module | 143068 | 149868 (+6800) |
 | first part | 135142 | 136053 (+911) |
 | later part | 9800 | 15547 (+5747) |
+
+**The first part grows by 392 bytes raw; most of the 911 is the order of the functions.** gzip looks back 32 KB. The linker put v_idct32 next to v_idct4 to 16 in the base and 200 KB away from
+them here: the same bytes, +370 after gzip. split-order.patch lets split_wasm.py put similar functions next to each other (5 seconds at most, no change to the encoder):
+
+| | base | with large blocks |
+|---|---|---|
+| single module | 141682 | 148186 (+6504) |
+| first part | 134298 | 134435 (+137) |
+| later part | 9736 | 15470 (+5734) |
+
+Checked: 380 encodes of tiles and crops, single and in parts, same files as the linker's module, same speed. What is left in the first part is the writer for several chroma transforms, the two
+calls into the later part and the wider scans; moving those as well cannot win more than the 137.
 
 Entries for split_wasm.py: decide_rect, open_node, reset_rect_trials, chroma_modes, cfl_slopes, and for this branch search_whole64, rect_forward64,
 rect_inverse64. The last two because the first part's rectangle coder also serves subsampled chroma and names them. The loader's `shapes_for_sale` test
@@ -236,6 +250,7 @@ default CDFs), measured on 3ea3f246 where the whole patch cost 4004. So about 3.
 - `log-whole-blocks.patch` (on top of patch 1): tries every 64x64 and 32x32 block whole, searches the split fully too, and prints one line per block to stderr.
   `scripts/fit_yield.py` makes the table of whole64_pays() from it. From the old logs it gives 28 35 35 35 35 38 48 54; the patch has 29 35 35 35 35 39 49 54
   from the same logs with small ranges left out.
+- `split-order.patch`: order of the functions, for split_wasm.py of the hand-over loading-in-parts.
 - `scripts/fit_halves64.py`: the forecast of the halves in the final version.
 - `scripts/frames.py`, `scripts/equal_work.py`: clips. `scripts/tiles_equal_work.py`: tiles, on rows of bq.py.
 - `results/`: the tables behind the numbers above.

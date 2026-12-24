@@ -1,0 +1,36 @@
+--- a/tools/avif-encoder/tiny/split_wasm.py
++++ b/tools/avif-encoder/tiny/split_wasm.py
+@@ -11,6 +11,25 @@
+ "e" the exports of the parts before it."""
+ import re, sys, zlib, collections
+ 
++def alike(code):
++  """An order of function bodies in which similar ones are neighbours: deflate looks back 32 KB, the linker's order puts relatives
++  (the inverse transforms, say) further apart. Joins chains, the pair with the largest saving first."""
++  def size(c, d=b''): return len(c.compress(d)) + len(c.flush())
++  large = [i for i, d in enumerate(code) if len(d) >= 60]; alone = {i: size(zlib.compressobj(9), code[i]) for i in large}; pairs = []
++  for i in large:
++    c = zlib.compressobj(9); start = len(c.compress(code[i][-32000:])); before = start + size(c.copy())
++    pairs += [(before + alone[j] - start - size(c.copy(), code[j]), i, j) for j in large if i != j]
++  after = {}; first = {}; chain = list(range(len(code))); out = []
++  def head(i):
++    while chain[i] != i: i = chain[i]
++    return i
++  for saving, i, j in sorted(pairs, key=lambda x: (-x[0], x[1], x[2])):
++    if saving > 0 and i not in after and j not in first and head(i) != head(j): after[i] = j; first[j] = i; chain[head(j)] = head(i)
++  for i in range(len(code)):
++    if i not in first:
++      while i is not None: out.append(i); i = after.get(i)
++  return out
++
+ def main(path, prefix, parts):
+   b = open(path, 'rb').read(); names = {}; sec = {}; relocs = {}; symbols = []; segment_names = []
+ 
+@@ -140,6 +159,7 @@
+   forward = sorted({g for f in range(F) for g in calls[f] if part[g] > part[f]} - set(slot))
+   for f in forward: slot[f] = base + len(elem) + forward.index(f)
+   table_size = base + len(elem) + len(forward)
++  members = [[m[i] for i in alike([bytes(b[slice(*bodies[f])]) for f in m])] for m in members]
+   digits = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+   short = lambda i: digits[i % 52] + (short(i // 52 - 1) if i >= 52 else '')
+   backward = sorted({g for f in range(F) for g in calls[f] if part[g] < part[f]})
