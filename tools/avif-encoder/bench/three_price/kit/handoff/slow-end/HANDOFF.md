@@ -30,6 +30,23 @@ sections are history.
 - To test that nothing changes where nothing is bought, make `saved > 0` impossible. A large minimum share does not do it: the
   estimate of a superblock's bytes can be negative.
 
+### CDEF strength per 64x64 unit: built, does not pay
+
+Tried: four strengths in the frame header, from a table by quality, and a 2-bit index per superblock chosen by measured error over 8,
+16 or all 36 inner 8x8 cells (instead of the frame's strength or none). Costs .7 KB gzip or less and .3 to 5 % work.
+
+- The ceiling misleads. Best strength per unit in finished files (deblocking and Wiener included) at .8, 36 tiles and 4 film clips, q40/60/80:
+  maps -1.1/-.9/-.8 %, Kodak -1.2/-1.1/-.6, film -2.1/-1.7/-1.8. A set of four, chosen with hindsight, keeps about half of that; chosen by the
+  error the encoder can measure while coding (undeblocked) a third or less.
+- What is left belongs to the pictures the table was fitted on. Fitted on 24 map tiles: -.47/-.06/-.23 % there, -.14/-.00/-.17 on the rest.
+  Fitted on 182 tiles, on the other 182 at .8, q30/40/50/60/70/80/90: maps 0/-.06/+.19/+.01/+.01/-.19/-.21, mostly from grey layers at the end;
+  Kodak 0/+.18/+.25/+.04/+.13/+.06/+.63; swisstopo up to +.44.
+- Film at the same setting (1/.8/.5, up to 13/4/1 % more work): three clips -.3 to -.7 %, Skater +2.4/+.4/-.5, all on clips that were part
+  of the fit. Leaving a clip out of the fit: q40 -.3 to -.9 %, q60 -.4 to +.8, q80 only Skater gains.
+- A stronger or weaker loop filter for the whole frame (x1.5, x2, none) does not help film as a class either: only Skater wants x1.5 (-.4 % at q40,
+  -1.0 at q80), the other clips lose up to 1 %.
+A table fitted on far more film could change this for q40 and below; four clips cannot settle it.
+
 ## Goal
 Setting x means 30^(1-x) times the work of the fastest search. Useful candidates should reach 10-15x, later 30x, with
 files that keep getting smaller; the aim is to match libaom cpu 0. This track covers everything that is not a block shape.
