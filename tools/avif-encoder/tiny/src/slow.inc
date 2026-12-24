@@ -22,8 +22,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
     return E.lambda * k.cost * (1.0f / 256);
   };
   uint8_t pred[32 * 32]; int16_t lev[32 * 32];
-  for (int p = 0; p < 2; ++p) for (int out = 0, moved = 0; out < 2 && !moved; ++out) for (;;) {
-    const int own = alpha[p], next = own + ((own > 0) == (out != 0) ? 1 : -1);
+  // One way per walk, also past none: two slopes of the same cost cannot take turns.
+  for (int p = 0; p < 2; ++p) for (int out = 0, moved = 0; out < 2 && !moved; ++out) for (const int way = (alpha[p] > 0) == (out != 0) ? 1 : -1;;) {
+    const int own = alpha[p], next = own + way;
     if (abs(next) > 16 || (!next && !alpha[!p])) break;
     const float bytes = cfl.cost[p] / (8 * E.lambda);
     if (bytes <= 0) break;
@@ -37,7 +38,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
     g_nowr = 1; finish_rival = cfl.cost[p] + signal_cost(p, own) - signal_cost(p, next);
     const float cost = code_plane(p + 1, x, y, n, pred, lev, &eob, &tx, DC_PRED, 0, 7);
     g_nowr = 0;
-    const float saved = cfl.cost[p] + signal_cost(p, own) - cost - signal_cost(p, next);
+    const float saved = (cfl.cost[p] - cost) + (signal_cost(p, own) - signal_cost(p, next));   // 0 for a tie
     tp_work += (tp_work - start) * 10 / 16;   // a trial takes 1.6 times the time of its counted work
     slope_trial.learn(gain, units, (saved > 0 ? saved : 0) / (8 * E.lambda), start);
     if (saved <= 0) break;
