@@ -20,7 +20,8 @@
   Waiting lowers a job's rank value, so long jobs are not starved.
 - An encode is keyed by (binary contents, TP_/TINY_ settings, tile contents, quality, speed): work already done
   or in progress for another caller is shared. The binary is copied at submission and may be rebuilt at once.
-- Callers named in $BQ_HOME/first go before everything else, in that order.
+- Batches of a minute or less go before everything else, together with those of --who main.
+- Then callers named in $BQ_HOME/first, in that order.
 - Jobs of --who main (what the user waits for) and batches older than 20 minutes go first, on half of the cores.
 - With less than 1 GB of free disk nothing new starts (status says so).
 - A job is dropped when its client exits. "ms" of a run without --ir is CPU time under load: not for comparisons.
@@ -29,6 +30,7 @@ BQ_HOME holds the state (required), BQ_CORES limits the cores.
 import collections, ctypes, fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, time
 
 HOME = os.environ['BQ_HOME']
+SMALL = 60   # core-seconds
 CORES = int(os.environ.get('BQ_CORES', os.cpu_count()))
 MIN_FREE, KEEP_SECONDS = 1 << 30, 3 * 3600
 TASK_SECONDS, MAX_ITEMS, AGING = 8.0, {'run': 80, 'ir': 12}, 300.0
@@ -173,7 +175,8 @@ def serve():
     except OSError: ahead = []
     place = lambda b: ahead.index(b[0][1]['who']) if b[0][1]['who'] in ahead else len(ahead)
     first = lambda b: b[0][1]['who'] == 'main' or now - b[0][1]['at'] > 1200   # the user's own requests, and whatever waited 20 minutes, go first
-    batch_rank = lambda b: (place(b), not first(b), sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING))
+    small = lambda b: sum(remaining(j) for _, j in b) <= SMALL   # a build or a quick check: somebody's next step waits for it
+    batch_rank = lambda b: (b[0][1]['who'] != 'main' and not small(b), place(b), not first(b), sum(remaining(j) for _, j in b) / (1 + (now - b[0][1]['at']) / AGING))
     order = [x for b in sorted(batches.values(), key=batch_rank) for x in sorted(b, key=lambda x: rank(x[1])) if alive(x[1]['pid'])]   # nothing new for a caller that left
     load = lambda who: sum(j['busy'] for j in jobs.values() if j['who'] == who)
     # First pass: at most half of the cores per caller. Second: whatever is still free.
