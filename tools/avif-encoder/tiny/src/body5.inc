@@ -2306,7 +2306,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   bits_align(&b);
   rc_t rc; rc_init(&rc);
 #ifdef TINY_THREE_PRICE
-  const bool restoring = three_price && !alpha && !E.lossless && !ss_x   // offered where chroma has as many samples as luma
+  const bool restoring = three_price && !alpha && !E.lossless
 #ifdef TINY_KEEP_RECON
       && !tiny_no_filters
 #endif

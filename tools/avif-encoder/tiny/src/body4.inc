@@ -2189,10 +2189,10 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     }
 #ifdef TINY_THREE_PRICE
     if (direction_paid) direction_offer.learn(c_plain - c_dir);
-    if (priced && n <= 32 && !E.grey && !(ss_x | ss_y)) {
+    if (priced) {
       const float best = c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir;
       const chroma_trial_t &from = best == c_dc ? dc : best == c_cfl ? cfl : dir;
-      const ChromaChoice other = chroma_modes(x, y, n, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
+      const ChromaChoice other = chroma_modes(x, y, n, tall, ln >= 8, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
       if (other.mode >= 0) { c_dir = other.cost + mb_dc; dir_m = other.mode; dir_a = other.angle; }
     }
 #endif
@@ -2289,7 +2289,7 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     } else if (ln < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
 #ifdef TINY_THREE_PRICE
-      if (priced && !(ss_x | ss_y)) {
+      if (priced && !ss_x) {   // slopes gain nothing at equal work where chroma is subsampled
         Jc -= cfl_slopes(x, y, n, pred_dc, alpha_sel, cfl, slope_pixels);
         cfl_signal(alpha_sel, cfl_js, cfl_idx);
       }
