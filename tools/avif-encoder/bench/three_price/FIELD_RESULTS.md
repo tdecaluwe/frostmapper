@@ -156,7 +156,8 @@ larger, and TP is smaller on average at every speed from 0.3 to 1. The remaining
   - luma and chroma gradient energy, on a 2×2 subsampled grid;
   - edges and flat pixels;
   - distinct colours;
-  - tile palette context, log2 of the tile's colour count;
+  - tile palette context, log2 of the tile's colour count: the option tables were fitted with it, but it is now a constant (10,000
+    colours), since no decision depends on a count over the whole image; a new calibration should leave it out;
   - grey (mono);
   - palette coverage, the pixels covered by the unit's top-4 colours;
   - `mixed`, palette coverage × colour count. This one is new on this branch. It captures antialiased
@@ -1641,8 +1642,9 @@ Against 40743e3, sizes at equal PSNR:
   4. Features (`TP_FEATURES=1`).
   5. `calibrate.py`, which selects 16 hull options and writes `three_price_tables.inc` with budgets and
      held-out regret.
-  6. The split rule: encode the calibration tiles with a `-DTP_SPLIT_LOG` build (every split tried, one
-     `TPS` line per decision), then `fit_split.py` writes `three_price_split.inc`.
+  6. The split rule: encode the calibration tiles with a `-DTP_SPLIT_LOG` build at settings 1, .8, .5 and .25
+     (every block with and without its split, one `TPS` line each), then `fit_split.py` writes
+     `three_price_split.inc`.
   7. `tiny/build_av1.sh`.
 - **Check a change before the long run.**
   - Offline gates for model changes: `logmodel_gate.py`, `pairs_gate.py`. These are necessary, not

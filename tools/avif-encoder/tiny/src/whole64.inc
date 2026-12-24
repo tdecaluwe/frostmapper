@@ -192,11 +192,11 @@ static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int1
 
 // ---- the forecast of the halves of a 64x64 block: the share of its bytes that they save, from what the block holds, in the form
 // of split_log2(). Fitted on every such block of 168 tiles and of crops of 10 clips, at settings .8, .5 and .2 and four qualities.
-static constexpr tuning::three_price::SplitReturn halves64_saving{-29, {-40199, -8470, -149188, -28815, -49100, 40398, -9277, -57189, 67546}, 0, -2780, -8005};
+static constexpr tuning::three_price::SplitReturn halves64_saving{-29, {-40199, -8470, -149188, -28815, -49100, 40398, -9277, -57189, 67546}, -2780, -8005, 0, 0};
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float halves64_forecast(int x, int y, float bytes) {
   int32_t f[tuning::three_price::feature_count];
   tp_features->block(sb_x(x), sb_y(y), 64, f);
-  const int e = tuning::three_price::split_log2(halves64_saving, f, 4, E.qidx, int64_t(bytes * 65536));
+  const int e = tuning::three_price::split_log2(&halves64_saving, f, 1, E.qidx, int64_t(bytes * 65536), 1, 0);
   return bytes * tuning::three_price::scale_exp2(1 << 20, e < -16 ? e : -16) * (1.0f / (1 << 20));
 }
 

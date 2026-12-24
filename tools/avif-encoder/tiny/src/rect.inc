@@ -190,7 +190,7 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
     }
     if ((alpha[0] || alpha[1]) && !cfl_over_limit(sse_cfl, sse_dc, E.settings->cg)) {
       float J = 0;
-      for (int p = 0; p < 2; ++p) { rect_code(p + 1, area, trial[p], t.ymode, dct, 1, own[p]); J += own[p].cost; }
+      for (int p = 0; p < 2; ++p) { finish_rival = cost - J; rect_code(p + 1, area, trial[p], t.ymode, dct, 1, own[p]); J += own[p].cost; }
       blk_t c = plain;
       const auto sign = [](int a) { return !a ? 0 : a < 0 ? 1 : 2; };
       c.uvmode = UV_CFL; c.cfl_js = uint8_t(sign(alpha[0]) * 3 + sign(alpha[1]) - 1);
@@ -202,7 +202,7 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
     float J = 0;
     const int type[1] = {uv_txtype(turned->uvmode, area.longest())};
     const int8_t uad = b.angles() ? turned->uad : 0;
-    for (int p = 0; p < 2; ++p) { predict_e(&e[p], area.w, turned->uvmode, uad, trial[p]); rect_code(p + 1, area, trial[p], t.ymode, type, 1, own[p]); J += own[p].cost; }
+    for (int p = 0; p < 2; ++p) { predict_e(&e[p], area.w, turned->uvmode, uad, trial[p]); finish_rival = cost - J; rect_code(p + 1, area, trial[p], t.ymode, type, 1, own[p]); J += own[p].cost; }
     blk_t c = plain; c.uvmode = turned->uvmode; c.uad = uad;
     offer(c, J);
   }
@@ -225,7 +225,7 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
       palette_height = area.h;
       for (int p = 0; p < 2; ++p) pal_pred(p + 1, area.x, area.y, area.w, &c, trial[p]);
       palette_height = 0;
-      for (int p = 0; p < 2; ++p) { rect_code(p + 1, area, trial[p], t.ymode, dct, 1, own[p]); J += own[p].cost; }
+      for (int p = 0; p < 2; ++p) { finish_rival = cost - J; rect_code(p + 1, area, trial[p], t.ymode, dct, 1, own[p]); J += own[p].cost; }
       if (offer(c, J)) map.keep(1, area);
     });
     if (t.pn[1]) map.put(1, area);
@@ -254,6 +254,7 @@ static float rect_cut(const RectBlock &b, const blk_t &t, float limit, RectCut &
     if (r) above = state[i - across]; else if (has_above(y)) above = !E.mi_skip[(y >> 2) - 1][x >> 2];
     if (c) left = state[i - 1]; else if (has_left(x)) left = !E.mi_skip[y >> 2][(x >> 2) - 1];
     int16_t *lev = out.lev + i * n * n;
+    finish_rival = limit - J;
     J += code_plane(0, x, y, n, pr, lev, &out.eob[i], &out.type[i], t.ymode, 1, txb_skip_ctx4[above][left]);
     int sum = 0; for (int j = 0; j < n * n; ++j) sum += abs(lev[j]);
     state[i] = sum > 4 ? 4 : sum;
@@ -294,6 +295,7 @@ static float eval_rect(const RectBlock &b, float limit) {
     predict_e(&e, b.w, offered[i].ymode, offered[i].ad, pr);
     const float mode_cost = rect_mode_cost(b, offered[i]);
     if (mode_cost >= cost) continue;
+    if (i) finish_rival = cost - mode_cost;
     rect_code(0, b, pr, offered[i].ymode, types, n, trial);
     if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = offered[i]; residual.keep(trial, b.w * b.h); memcpy(chosen, pr, b.w * b.h); }
     if (!offered[i].ad) l.modes |= 1u << offered[i].ymode;
@@ -321,6 +323,7 @@ static float eval_rect(const RectBlock &b, float limit) {
       if (mode_cost >= cost) return;
       palette_height = b.h; pal_pred(0, b.x, b.y, b.w, &t, pr); palette_height = 0;
       const int types[2] = {TX_DCT, TX_IDTX};
+      finish_rival = cost - mode_cost;
       rect_code(0, b, pr, DC_PRED, types, b.longest() < 5 ? 2 : 1, trial);
       if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = t; residual.keep(trial, b.w * b.h); memcpy(chosen, pr, b.w * b.h); cut = false; map.keep(0, b); }
     });

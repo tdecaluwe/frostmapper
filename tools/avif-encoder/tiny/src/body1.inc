@@ -287,11 +287,13 @@ static uint32_t search_draw(int x, int y, int lvl);
 // An optional trial, bought where it is expected to pay. What a trial saved per byte it could have saved and
 // what it cost are measured on the tile as it is coded, starting from a prior; a block runs the trial when the
 // expected saving beats the expected work at the block's dithered mu, like every option and split. Trials inside
-// a leaf count half of it: two thirds of what they save belongs to leaves that are still in the final partition.
+// a leaf count .8 of it: that much of what they save at setting 1 belongs to leaves that are still in the final partition. Slower
+// settings keep less, .4 at .5 and .25 at 0, but there the weight changes nothing at equal work, nor does knowing that the
+// block's surroundings are about to lose.
 #ifndef TP_TRIAL_NEAR
 #define TP_TRIAL_NEAR 16
 #endif
-// What superblocks taught holds for superblocks like them (as in SplitLoop): away from the mean features of the
+// What superblocks taught holds for superblocks like them only: away from the mean features of the
 // superblocks that ran trials, the learnt yield returns to the prior.
 static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
 // The split loops being searched, per level: the cost of the block whole (0: not known), of the blocks before this one, its number.
@@ -380,13 +382,13 @@ static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
   PaletteReturns *returns = nullptr;
-  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), for palettes
+  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. See PricedTrial, for palettes
                                          // see palette_weight.
 #ifdef TP_TRIAL_LOG
   int id[4];
 #endif
   LeafOffer() : trial(nullptr), bytes(0), weight(0), start(0) {}   // nothing to try
-  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.5f), start(tp_work) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(0.8f), start(tp_work) {
     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
@@ -421,6 +423,40 @@ struct LeafOffer {
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
+// Whether a 16x16 block is tried whole before it is split. What the try brings beyond the split and the blocks merged from
+// it falls with the range of the luma and grows with the share of flat pixels, and differs widely between images: that is learnt.
+struct WholeTrial {
+  float block_bytes, block_units;   // the block at hand: modelled rate and work
+  int range;                        // its luma's
+  float real, forecast;   // bytes the tries seemed to bring, and were expected to
+  float work, units;      // their work, and that of the reference search of their blocks
+  float seeming;          // the forecast for the block at hand
+  void reset() { *this = {}; work = 7.2f; units = 8; }
+  TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y) {
+    // Per 10,000 bytes of the block, by half octaves of the range in quantiser steps, and the multiple by quarters of flat
+    // pixels (in eighths): what a try brings, measured by coding blocks both ways, and what it seems to bring to the encoder.
+    static constexpr uint8_t brings[7] = {188, 144, 107, 105, 39, 28, 10}, flat_brings[4] = {8, 29, 32, 40};
+    static constexpr uint8_t seems[7] = {203, 169, 150, 121, 71, 54, 51}, flat_seems[4] = {8, 15, 18, 21};
+    int32_t f[tuning::three_price::feature_count];
+    tp_features->block(sb_x(x), sb_y(y), 16, f);
+    int flat = f[tuning::three_price::flat] >> 6, at = ((tuning::three_price::log2_16(range) - tuning::three_price::log2_16(E.acq) + 48) >> 3) - 3;
+    if (flat > 3) flat = 3;
+    at = at < 0 ? 0 : at > 6 ? 6 : at;
+    const float bytes = block_bytes * (1 / 80000.0f);
+    seeming = bytes * (seems[at] * flat_seems[flat]);
+    if (seeming > 64) seeming = 64;
+    const unsigned draw = search_draw(x, y, 2) >> (tuning::activation_bits - 6);
+    const float price = float(tp_blocks.trial_price) * (1 / 4294967296.0f) * tuning::three_price::dither.q16[draw] * (0.5f / 65536);
+    // One block in 64 pays a 32nd of the price, so that the image can change its mind; four more a quarter before the first
+    // tries, and fewer with each.
+    const float part = !draw ? 1 / 32.0f : float(draw - 1) * (units - 6) < 8 ? 0.25f : 1;
+    return bytes * (brings[at] * flat_brings[flat]) * (4 + real) * units > (4 + forecast) * work * price * block_units * part;
+  }
+  void tried(int64_t own) { forecast += seeming; work += float(own) / block_units; units += 1; }
+  void learn(float bytes) { real += bytes < 0 ? 0 : bytes < 64 ? bytes : 64; }
+  void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
+};
+static WholeTrial tp_whole_trial;
 static int32_t tp_last_features[tuning::three_price::feature_count];
 // The last colour tile's feature sums (calibration: tile totals are the sums of the block terms).
 extern "C" const int32_t *tiny_tp_features(void) { return tp_last_features; }
