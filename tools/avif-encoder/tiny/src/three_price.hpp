@@ -52,7 +52,7 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 //   edges     luma steps >= 48 (line art, labels)
 //   flat      pixels equal to their left and upper neighbour in all planes (palette / flat areas)
 //   colours   distinct colours in the unit (up to 16) x 4
-//   context   area x log2(1 + distinct colours of the tile) / 4: the tile's palette size, continuous
+//   context   area x 13.25 / 4, a constant: log2(1 + distinct colours of the tile) when the option tables were fitted
 //   mono      area of a greyscale tile
 //   palette   pixels covered by the unit's four most frequent colours, counted until a 17th distinct colour
 //             appears: the complement of the residual a 4-colour palette leaves (maps fit, photos do not)
@@ -337,18 +337,14 @@ TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int qindex
 inline constexpr int gradient_step = 4;   // divides the 8-pixel unit
 static_assert(unit % gradient_step == 0);
 
-// log2(1 + colours) in sixteenths, linear between powers of two: the context feature of 64 pixels.
-inline int32_t colour_context(int tile_colours) {
-  int lg = 0;
-  while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
-  return 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
+constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
+  int e = 63 - __builtin_clzll(v);
+  return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
 }
 
 struct Features {
   int32_t sat[feature_count][units + 1][units + 1];
-  // Frame-wide: monochrome, and the colour context, known once the whole frame has been seen.
-  static inline bool grey;
-  static inline int32_t context_per_unit;
+  static inline bool grey;   // the frame is monochrome
 
   // `p0`..`p2`: the superblock's planes, of which `width` x `height` pixels are inside the frame. The planes are readable
   // one pixel further on every side. `has_left` / `has_above`: whether those neighbours belong to the frame.
@@ -450,9 +446,10 @@ struct Features {
     return (sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux]) * 8 / (n * n);
   }
 
-  // The two frame-wide features follow from the area.
+  // These follow from the area. The options take every image for one of 10,000 colours: its count, which their tables were
+  // fitted with, gains nothing (.2 % lost at slow settings).
   static void add_frame_features(int32_t out[feature_count]) {
-    out[context] = context_per_unit * out[area] / (unit * unit);
+    out[context] = 212 * out[area] / (unit * unit);
     out[mono] = grey ? out[area] : 0;
   }
 
@@ -519,20 +516,17 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
 // trial as a multiple of the work the block's own evaluation just took. The split is tried when
 // saving > mu x work. Both are fitted per block and level, log-linear in the block's content and measured cost:
-// log2 = constant + sum_i c_i log2(1 + 16 x_i) + c_q qindex + c_d log2(cost per pixel) + c_w log2(own work per pixel), x_i the
-// per-pixel features. Fitted on blocks coded both ways as two Poisson regressions with the block's cost and own work as
-// exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
-struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16; };
+// log2 = constant + sum_i c_i log2(1 + 16 x_i) + c_q qindex + c_d log2(cost per pixel) + c_w log2(own work per pixel) +
+// c_e min(0, log2(error / 4 %)), x_i the per-pixel features, the error the whole block's in per cent of a uniform quantiser's: a
+// block coded almost exactly has little to gain. Fitted on blocks coded both ways as two Poisson regressions with the block's
+// cost and own work as exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16, error_q16; };
 #include "three_price_split.inc"
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
 inline constexpr int split_bias_sixteenths = 28;
-constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
-  int e = 63 - __builtin_clzll(v);
-  return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
-}
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
-// cost_q16 its coded cost in Q16 bytes, work what coding it whole took.
-inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work) {
+// cost_q16 its coded cost in Q16 bytes, work what coding it whole took, error as in the formula.
+inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error) {
   const SplitReturn &m = levels[lvl > 3 ? 2 : lvl - 1];
   const int area = log2_16(uint64_t(f[0]));
   int64_t e = m.constant + (int64_t(m.qindex_q16) * qindex >> 16);
@@ -540,39 +534,32 @@ inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int 
     e += (int64_t(m.feature_q16[i - 1]) * (log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area)) >> 16;
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
   e += (int64_t(m.work_q16) * (log2_16(uint64_t(work > 1 ? work : 1)) - area)) >> 16;
+  e += (int64_t(m.error_q16) * error) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
-// Savings loop for the split rule: within the tile, the realised saving and work of every split tried
-// against the two models' predictions. The log ratio (saving over work), damped by the number of
-// observations n as n / (n + split_loop_prior), corrects the share for the blocks still to come.
-#ifndef TP_SPLIT_LOOP_PRIOR
-#define TP_SPLIT_LOOP_PRIOR 16   // held out with the band: -0.61 % / 68 cells (no loop: -0.60 / 70); screen 16: -0.07 %, 64: -0.05, 256: -0.01
-#endif
-inline constexpr int64_t split_loop_prior = TP_SPLIT_LOOP_PRIOR;
-// What a tried block taught holds for blocks like it: the loop also keeps the mean of the tried blocks' features
-// (log2 densities, sixteenths), and a block's correction shrinks with its distance from that mean.
-#ifndef TP_SPLIT_NEAR
-#define TP_SPLIT_NEAR 16   // distance that halves the correction, sixteenths of an octave per feature
-#endif
+// A block's features as log2 densities, in sixteenths.
+inline void log_densities(const int32_t *f, int16_t *k) {
+  const int area = log2_16(uint64_t(f[0]));
+  for (unsigned i = 1; i < feature_count; ++i) k[i] = int16_t(log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area);
+}
+// In-image loop of the split stop: what the splits tried saved and took against their forecasts corrects the ratio for the blocks
+// still to come: by a share n / (n + 4) of the logarithm after n tries, less the further a block's features are from the mean of
+// those tried (halved at two octaves per feature).
 struct SplitLoop {
   int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
-  int32_t seen[feature_count];                                   // sums over the n tried blocks
+  int32_t seen[feature_count];                                   // sums over the n tries
   void reset() { *this = {}; }
-  static void kind(const int32_t *f, int16_t *k) {
-    const int area = log2_16(uint64_t(f[0]));
-    for (unsigned i = 1; i < feature_count; ++i) k[i] = int16_t(log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area);
-  }
   int correction(const int16_t *k) const {   // sixteenths
-    if (n == 0 || split_loop_prior < 0) return 0;
+    if (n == 0) return 0;
     const int lr = (log2_16(uint64_t(real_saving + 65536)) - log2_16(uint64_t(model_saving + 65536))) -
                    (log2_16(uint64_t(real_work + 64)) - log2_16(uint64_t(model_work + 64)));
-    int64_t far = 0;   // summed squared distance
+    int64_t far = 0;
     for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - seen[i] / int32_t(n); far += d * d; }
-    constexpr int64_t half = int64_t(TP_SPLIT_NEAR) * TP_SPLIT_NEAR * (feature_count - 1);
-    return int(int64_t(lr) * n / (n + split_loop_prior) * half / (half + far));
+    constexpr int64_t half = 32 * 32 * (feature_count - 1);
+    return int(int64_t(lr) * n / (n + 4) * half / (half + far));
   }
-  void tally(const int16_t *k, int64_t saving_q16, int64_t model_saving_q16, int64_t work, int64_t model_work_units) {
-    real_saving += saving_q16; model_saving += model_saving_q16; real_work += work; model_work += model_work_units; ++n;
+  void tally(const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
+    real_saving += saving_q16; model_saving += forecast_q16; real_work += work; model_work += forecast_work; ++n;
     for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };

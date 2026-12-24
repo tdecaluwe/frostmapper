@@ -156,7 +156,8 @@ larger, and TP is smaller on average at every speed from 0.3 to 1. The remaining
   - luma and chroma gradient energy, on a 2×2 subsampled grid;
   - edges and flat pixels;
   - distinct colours;
-  - tile palette context, log2 of the tile's colour count;
+  - tile palette context, log2 of the tile's colour count: the option tables were fitted with it, but it is now a constant (10,000
+    colours), since no decision depends on a count over the whole image; a new calibration should leave it out;
   - grey (mono);
   - palette coverage, the pixels covered by the unit's top-4 colours;
   - `mixed`, palette coverage × colour count. This one is new on this branch. It captures antialiased

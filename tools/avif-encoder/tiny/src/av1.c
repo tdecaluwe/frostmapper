@@ -617,7 +617,7 @@ static uint32_t search_draw(int x, int y, int lvl);
 #ifndef TP_TRIAL_NEAR
 #define TP_TRIAL_NEAR 16
 #endif
-// What superblocks taught holds for superblocks like them (as in SplitLoop): away from the mean features of the
+// What superblocks taught holds for superblocks like them only: away from the mean features of the
 // superblocks that ran trials, the learnt yield returns to the prior.
 static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
 // The split loops being searched, per level: the cost of the block whole (0: not known), of the blocks before this one, its number.
@@ -7873,7 +7873,7 @@ static float decide(int x, int y, int lvl);
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-struct SplitLog { int x, y, lvl; bool copy, stopped; float cost, result; int64_t own, work; };
+struct SplitLog { int x, y, lvl; bool copy, stopped; float cost, error, result; int64_t own, work; };
 static SplitLog split_log = {0, 0, -1};
 #endif
 static uint32_t search_draw(int x, int y, int lvl);
@@ -8264,9 +8264,16 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     int32_t f[tp::feature_count];
     tp_features->block(sb_x(x), sb_y(y), n, f);
-    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work);
-    const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work);
-    tp::SplitLoop::kind(f, tp_kind);
+    int64_t squares = 0;
+    for (int p = 0; p < stored_planes(); p++) for (int r = 0; r < n >> shift_y(p); r++) for (int c = 0; c < n >> shift_x(p); c++) {
+      const int d = E.src[p][plane_y(p, y) + r][plane_x(p, x) + c] - E.rec[p][plane_y(p, y) + r][plane_x(p, x) + c]; squares += d * d;
+    }
+    // In per cent, a twentieth more, over 4: sixteenths of an octave below that.
+    const float error = float(squares) * 64 * 1200 / (float(E.acq) * E.acq * (n * n) * stored_planes());
+    const int exact = error < 3.95f ? tp::log2_16(uint64_t((error + 0.05f) * 65536)) - 18 * 16 : 0;
+    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact);
+    const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact);
+    tp::log_densities(f, tp_kind);
     int e = es - ew + tp::split_bias_sixteenths + tp_split_loop.correction(tp_kind);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
@@ -8284,7 +8291,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     bool stop = priced_saving < priced_work || share < int64_t(floor_draw);
 #ifdef TP_SPLIT_LOG
     if (split_log.lvl == lvl && split_log.x == x && split_log.y == y) {
-      split_log.stopped = stop; split_log.cost = float(cost_q16) / 65536; split_log.own = tp_own_work;
+      split_log.stopped = stop; split_log.cost = float(cost_q16) / 65536; split_log.own = tp_own_work; split_log.error = error;
       if (split_log.copy) stop = !stop;
       split_log.lvl = -1;
     }
@@ -8530,7 +8537,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float decide_crossing(int x, int y, int
 #ifdef TP_SPLIT_LOG
 static TINY_WASM_SIZE float decide_once(int x, int y, int lvl);
 // Calibration: every block from 8x8 on is coded by a copy of the process too, which stops where this one splits and splits
-// where it stops. One line each: level, qindex, bytes and work of the whole block, bytes the split saves, work it adds, features.
+// where it stops. One line each: level, qindex, bytes, work and error of the whole block, bytes the split saves, work it adds, features.
 static float decide(int x, int y, int lvl) {
   if (!tp_blocks.active || E.lossless || E.aux || lvl < 1 || lvl > 3 || split_log.copy) return decide_once(x, y, lvl);
   static SplitLog *copy = (SplitLog *)mmap(0, sizeof(SplitLog), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -8549,7 +8556,7 @@ static float decide(int x, int y, int lvl) {
     const int64_t more = (int64_t(tp_work - start) >> 12) - other.work;
     int32_t f[tuning::three_price::feature_count];
     tp_features->block(sb_x(x), sb_y(y), 4 << lvl, f);
-    fprintf(stderr, "TPS %d %d %.4f %lld %.4f %lld", lvl, E.qidx, other.cost, (long long)other.own,
+    fprintf(stderr, "TPS %d %d %.4f %lld %.3f %.4f %lld", lvl, E.qidx, other.cost, (long long)other.own, other.error,
             (other.stopped ? cost - other.result : other.result - cost) / (8 * E.lambda), (long long)(other.stopped ? -more : more));
     for (int v : f) fprintf(stderr, " %d", v);
     fprintf(stderr, "\n");
@@ -9638,9 +9645,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   memset(tiny_st[alpha], 0, sizeof tiny_st[alpha]);
 #endif
   int nu = 0;
-#ifdef TINY_THREE_PRICE
-  int tp_tile_colours = alpha && !E.lossless ? int(stats.colours) : 0;
-#endif
   if (!alpha && (E.settings->photo || E.settings->ief == 2)) {      // count distinct colours: maps have a few thousand, photographs tens of thousands
     nu = int(stats.colours);
     // Greyscale tiles have at most 256 colours, so the colour count cannot tell a scanned / shaded relief from a flat map:
@@ -9671,9 +9675,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
 #endif
     }
-#ifdef TINY_THREE_PRICE
-    tp_tile_colours = nu;
-#endif
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
   tuning::SearchSettings choices;
@@ -9912,7 +9913,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   if (three_price) {
     tp_last_class = E.mono;
     tp::Features::grey = E.mono;
-    tp::Features::context_per_unit = tp::colour_context(tp_tile_colours);
     tp_ctl.totals(tp_last_features);
     tp::interpolate(tp_model, E.qidx, tp_blocks.proposal_work, tp_blocks.proposal_saving);
     const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
@@ -10366,7 +10366,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       const auto &cell = content;
       int32_t features[tuning::three_price::feature_count];
       tp_features->block(0, 0, 64, features);
-      tuning::three_price::SplitLoop::kind(features, tp_sb_kind);
+      tuning::three_price::log_densities(features, tp_sb_kind);
       for (int i = 0; i < 2; ++i) { tp_merge_trial[i].approach(); tp_type_trial[i].approach(); }
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
@@ -10533,7 +10533,6 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   for (auto &plane : E.src) memset(plane, 128, sizeof plane);
   measure_lossy(tp_stats);
   tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
-  tp::Features::context_per_unit = tp::colour_context(int(tp_stats.colours));
   set_subsampling(!tp::Features::grey);
   tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
