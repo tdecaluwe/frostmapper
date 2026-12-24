@@ -1133,8 +1133,7 @@ static TINY_WASM_SIZE __attribute__((noinline)) int palette_edge_rate(const uint
 // that saves, in its own symbol and in the three it is context for, are worth more than the error it adds.
 // Returns whether any entry changed. Works on a copy with a margin that repeats the outer entries, so every
 // entry has four neighbours.
-// Returns what that saves, in 1/1024 squared error.
-static TINY_WASM_NOINLINE int64_t smooth_palette_map(int uv, int x, int y, int n, const pal_sample_t *cols, int m, bool exact) {
+static TINY_WASM_NOINLINE bool smooth_palette_map(int uv, int x, int y, int n, const pal_sample_t *cols, int m, bool exact) {
   const int height = PALETTE_ROWS(n);
   init_pal_contexts();
   const uint16_t *rates = pal_map_rate_table(uv, m, uv ? E.mc.pal_uv_color[m - 2] : E.mc.pal_y_color[m - 2]);
@@ -1148,9 +1147,9 @@ static TINY_WASM_NOINLINE int64_t smooth_palette_map(int uv, int x, int y, int n
       const int d = cols[i] - cols[j], e = uv ? cols[8 + i] - cols[8 + j] : 0;
       if (d * d + e * e < closest) closest = d * d + e * e;
     }
-    if (int64_t(closest) << 10 >= lambda * 4 * dearest) return 0;
+    if (int64_t(closest) << 10 >= lambda * 4 * dearest) return false;
   }
-  int64_t saved = 0;
+  bool changed = false;
   constexpr int stride = 80;
   static uint8_t map[66 * stride];
   uint8_t *const first = map + stride + 8;
@@ -1182,7 +1181,6 @@ static TINY_WASM_NOINLINE int64_t smooth_palette_map(int uv, int x, int y, int n
         return int64_t(d * d + e * e) << 10;
       };
       int64_t best = error(own) + lambda * rate();
-      saved += best;
       const int near[4] = {left, up, right, down};
       int chosen = own;
       for (int i = 0; i < 4; ++i) {
@@ -1195,14 +1193,15 @@ static TINY_WASM_NOINLINE int64_t smooth_palette_map(int uv, int x, int y, int n
         const int64_t cost = added + lambda * rate();
         if (cost < best) { best = cost; chosen = q; }
       }
-      saved -= best;
+      changed |= chosen != own;
       *at = (uint8_t)chosen;
     }
   }
   for (int r = 0; r < height; ++r) memcpy(&E.pm[uv][y + r][x], first + r * stride, n);
   WK(palette_smooth, n * height / 4 + 5 * looked + 4 * tried);
-  return saved;
+  return changed;
 }
+
 
 // Put each coded colour back on the mean of the pixels that now use it, or on a colour of a neighbouring
 // block's palette where the flag that costs instead of a value outweighs the error.
@@ -1327,20 +1326,10 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
   return best_m;
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void finish_palette(int uv, int x, int y, int n, pal_sample_t *cols, int m) {
-  bool exact = best_palette_exact;
+  if (!smooth_palette_map(uv, x, y, n, cols, m, best_palette_exact) && best_palette_exact) return;
   pal_sample_t cache[16];
   const int cached = plane_cache(uv, x, y, cache);
-  for (bool repeated = false;; exact = false, repeated = true) {
-    const uint64_t start = tp_work;
-    const int64_t saved = smooth_palette_map(uv, x, y, n, cols, m, exact);
-    if (saved || !exact) recentre_palette(uv, x, y, n, cols, m, cache, cached);
-    // The moved entries and colours change what their neighbours cost: another pass where its share of this one's
-    // saving pays for as much work again.
-    // A pass takes 1.6 times the time that its counted work stands for: the next one is charged that.
-    const uint64_t pass = (tp_work - start) * 13 / 8;
-    if (repeated) tp_work = start + pass;
-    if (!tp_blocks.active || !saved || !tp_pays(float(saved) * (palette_pass_share / 8192) / E.lambda, tp_work - pass, x, y, n)) break;
-  }
+  recentre_palette(uv, x, y, n, cols, m, cache, cached);
 }
 // What a byte saved in the block by a palette is worth in the file. A block above 8x8 that takes one stays whole and spares
 // its parts the question, and where the blocks above and to the left use palettes, those to come reuse the colours.
