@@ -459,13 +459,17 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
   const int block_local_stop = E.settings->sm == 2;
   const int photo_stop = !block_local_stop && PH(ph_part);
+#ifdef TINY_THREE_PRICE
+  const bool priced_split = tp_blocks.active && try_none && !bad_alpha_parent && E.lambda > 0 && tp_own_work > 0;
+  bool good_enough = false;
+#endif
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
 #endif
 #ifdef TINY_THREE_PRICE
-  // The learned score knows neither price and grows with lambda, so at high quality it stops blocks whose children
-  // pay. Block-local options have the measured, priced split stop below and use only that.
-  if (!(tp_blocks.active && block_local_stop))
+  // The learned score of a 16x16 block knows neither price and grows with lambda, so at high quality it stops blocks whose
+  // children pay: there the measured, priced split stop below decides alone. At 8x8 a stop is one of its terms.
+  if (!tp_blocks.active || (photo_stop && lvl == 1))
 #endif
   if (!E.lossless && try_none && !bad_alpha_parent && lvl == (photo_stop ? 1 : 2) &&
       (photo_stop ? E.settings->smp > -50 : E.settings->sm)) {
@@ -492,7 +496,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
         && can_stop(se, cutoff - sc, f[1])
 #endif
-    ) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    ) {
+#ifdef TINY_THREE_PRICE
+      if (priced_split) good_enough = true; else
+#endif
+      { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    }
   }
 #ifdef TINY_CPP_FEEDBACK
   if (!floor_split_bought)
@@ -505,7 +514,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_CPP_FEEDBACK
         && can_stop(se)
 #endif
-    ) { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    ) {
+#ifdef TINY_THREE_PRICE
+      if (priced_split && lvl == 1) good_enough = true; else
+#endif
+      { E.split[idx] = 0; set_lvl(x, y, n, lvl); return jn; }
+    }
   }
   int pc = part_ctx_dec(x, y, lvl), nsym = lvl == 1 ? 4 : 10;
   sink_t k = {0, 0};
@@ -517,13 +531,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int16_t tp_kind[tuning::three_price::feature_count] = {};
   // Measured split tiers (three_price.hpp): stop when saving < mu x work; search the children with
   // one transform mode while the saving is within 2^split_cheap_octaves of that; else the full trial.
-  if (tp_blocks.active && try_none && !bad_alpha_parent && !E.lossless && lvl >= 1 && E.lambda > 0 && tp_own_work > 0) {
+  if (priced_split && !E.lossless) {
     namespace tp = tuning::three_price;
     const int64_t cost_q16 = int64_t(jn / (8 * E.lambda) * 65536.0f);
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     int32_t f[tp::feature_count];
     tp_features->block(sb_x(x), sb_y(y), n, f);
-    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16);
+    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16) + (good_enough ? tp::good_enough_sixteenths : 0);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16);
     tp::SplitLoop::kind(f, tp_kind);
     int e = es - ew + TP_SPLIT_BIAS_SIXTEENTHS + tp_split_loop.correction(tp_kind);
