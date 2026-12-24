@@ -80,17 +80,26 @@ pictures behind it:
 | first part | 135142 | 136053 (+911) |
 | later part | 9800 | 15547 (+5747) |
 
-**The first part grows by 392 bytes raw; most of the 911 is the order of the functions.** gzip looks back 32 KB. The linker put v_idct32 next to v_idct4 to 16 in the base and 200 KB away from
-them here: the same bytes, +370 after gzip. split-order.patch lets split_wasm.py put similar functions next to each other (5 seconds at most, no change to the encoder):
+**The first part grows by about .3 to .7 KB; gzip cannot say it closer.** Raw it is 392 bytes. After gzip the result depends on where the program ends its blocks: the same files
+differ by up to 1 KB between `gzip -9` and zlib. So neither the +911 above nor any other single number is the cost. First part, bytes, with the split tool of
+claude/avif-loading-in-parts, whose list of entries leaves the chroma modes in the first part:
 
-| | base | with large blocks |
-|---|---|---|
-| single module | 141682 | 148186 (+6504) |
-| first part | 134298 | 134435 (+137) |
-| later part | 9736 | 15470 (+5734) |
+| | raw | gzip -9 | zlib | brotli 11 |
+|---|---|---|---|---|
+| base | 302395 | 136987 | 137249 | 118022 |
+| with large blocks | 302803 (+408) | 138426 (+1439) | 138086 (+837) | 118354 (+332) |
+| base, functions ordered | 302421 | 135327 | 135906 | 117230 |
+| with large blocks, functions ordered | 302991 (+570) | 137600 (+2273) | 136574 (+668) | 117795 (+565) |
 
-Checked: 380 encodes of tiles and crops, single and in parts, same files as the linker's module, same speed. What is left in the first part is the writer for several chroma transforms, the two
-calls into the later part and the wider scans; moving those as well cannot win more than the 137.
+Later part, brotli: 6906 -> 12000 (ordered).
+
+- What stays first is the writer for several chroma transforms (184 bytes compressed), the wider scan and coefficient code (about 200) and the two calls into the later part. All of the
+  search, the transforms and the coefficient tables are in the later part. The writer could follow, for 200 bytes at most, but then the first part could no longer write every block by
+  itself. Not worth it.
+- **Ordered functions make every first part smaller, with or without this branch**: by .6 to 1.7 KB in the table, about .5 % with brotli. gzip looks back 32 KB, and the linker leaves relatives apart (v_idct32 was 200 KB from v_idct16:
+  +370 bytes for the same code). split-order.patch adds this to split_wasm.py of claude/avif-loading-in-parts; 5 seconds, no change to the encoder. That branch's
+  bench/test_parts.sh passes with it, on its encoder and on this one; 380 more encodes of tiles and crops give the same files at the same speed.
+- The patch also mends a race in bench/test_parts_browser.cjs: it loaded the later part when a counter of two workers was exactly 3, and ran for ever when it jumped past.
 
 Entries for split_wasm.py: decide_rect, open_node, reset_rect_trials, chroma_modes, cfl_slopes, and for this branch search_whole64, rect_forward64,
 rect_inverse64. The last two because the first part's rectangle coder also serves subsampled chroma and names them. The loader's `shapes_for_sale` test
@@ -250,7 +259,7 @@ default CDFs), measured on 3ea3f246 where the whole patch cost 4004. So about 3.
 - `log-whole-blocks.patch` (on top of patch 1): tries every 64x64 and 32x32 block whole, searches the split fully too, and prints one line per block to stderr.
   `scripts/fit_yield.py` makes the table of whole64_pays() from it. From the old logs it gives 28 35 35 35 35 38 48 54; the patch has 29 35 35 35 35 39 49 54
   from the same logs with small ranges left out.
-- `split-order.patch`: order of the functions, for split_wasm.py of the hand-over loading-in-parts.
+- `split-order.patch`: order of the functions, against claude/avif-loading-in-parts.
 - `scripts/fit_halves64.py`: the forecast of the halves in the final version.
 - `scripts/frames.py`, `scripts/equal_work.py`: clips. `scripts/tiles_equal_work.py`: tiles, on rows of bq.py.
 - `results/`: the tables behind the numbers above.

@@ -1,36 +1,60 @@
+--- a/tools/avif-encoder/bench/test_parts_browser.cjs
++++ b/tools/avif-encoder/bench/test_parts_browser.cjs
+@@ -28,7 +28,7 @@
+       check(same(file, (complete ? whole : alone)[i]), `job ${i} differs ${complete ? 'with both parts' : 'with the first part alone'}`)
+       ++count[complete ? 'complete' : 'first']; after += complete
+       const image = await createImageBitmap(new Blob([file], {type: 'image/avif'})); check(image.width === jobs[i].options.width && image.height === jobs[i].options.height, 'decoded size')
+-      if (count.first === 3) last ??= compile('/later.wasm').then(m => { arrived = m })
++      if (count.first >= 3) last ??= compile('/later.wasm').then(m => { arrived = m })
+     }
+   }))
+   workers.forEach(w => w.worker.terminate())
 --- a/tools/avif-encoder/tiny/split_wasm.py
 +++ b/tools/avif-encoder/tiny/split_wasm.py
-@@ -11,6 +11,25 @@
- "e" the exports of the parts before it."""
- import re, sys, zlib, collections
+@@ -3,11 +3,11 @@
  
-+def alike(code):
-+  """An order of function bodies in which similar ones are neighbours: deflate looks back 32 KB, the linker's order puts relatives
+ LINKED comes from wasm-ld --emit-relocs, which keeps symbols and relocations. A NAME is a function that starts later work, or a flag:
+ a variable the first part reads, zero until the later part is there. FIRST has every function it can reach without passing a NAME,
+-LATER has the rest, and the constants only that rest reads. The code is the linker's; only indices change:
++LATER has the rest, and the constants only that rest reads. The code is the linker's; only its order (see alike) and indices change:
+   - FIRST calls a NAME through a new slot of the function table, which LATER fills when it is instantiated;
+   - LATER calls functions of FIRST as imports, and imports its memory, table and stack pointer.
+ The table's export is named by a hash of the build, so parts of different builds do not link. See PARTS.md."""
+-import hashlib, re, sys
++import hashlib, re, sys, zlib
+ 
+ FUNCTION, TABLE_SLOT, TABLE_SLOT_DATA, ADDRESS_LEB, ADDRESS_SLEB, ADDRESS_DATA, TYPE, GLOBAL = range(8)   # relocations
+ CALL, I32_CONST, CALL_INDIRECT, END = b'\x10', b'\x41', b'\x11', b'\x0b'
+@@ -70,6 +70,24 @@
+     return at, kind, symbol
+   return sorted(r.vec(relocation))
+ 
++def alike(functions, code):
++  """The functions in an order that puts similar ones next to each other: deflate looks back 32 KB, and the linker may leave relatives
 +  (the inverse transforms, say) further apart. Joins chains, the pair with the largest saving first."""
-+  def size(c, d=b''): return len(c.compress(d)) + len(c.flush())
-+  large = [i for i, d in enumerate(code) if len(d) >= 60]; alone = {i: size(zlib.compressobj(9), code[i]) for i in large}; pairs = []
-+  for i in large:
-+    c = zlib.compressobj(9); start = len(c.compress(code[i][-32000:])); before = start + size(c.copy())
-+    pairs += [(before + alone[j] - start - size(c.copy(), code[j]), i, j) for j in large if i != j]
-+  after = {}; first = {}; chain = list(range(len(code))); out = []
-+  def head(i):
-+    while chain[i] != i: i = chain[i]
-+    return i
-+  for saving, i, j in sorted(pairs, key=lambda x: (-x[0], x[1], x[2])):
-+    if saving > 0 and i not in after and j not in first and head(i) != head(j): after[i] = j; first[j] = i; chain[head(j)] = head(i)
-+  for i in range(len(code)):
-+    if i not in first:
-+      while i is not None: out.append(i); i = after.get(i)
-+  return out
++  def size(c, data=b''): return len(c.compress(data)) + len(c.flush())
++  large = [f for f in functions if len(code[f]) >= 60]; alone = {f: size(zlib.compressobj(9), code[f]) for f in large}; pairs = []
++  for f in large:
++    c = zlib.compressobj(9); start = len(c.compress(code[f][-32000:])); before = size(c.copy())
++    pairs += [(size(c.copy(), code[g]) - before - alone[g], f, g) for g in large if f != g]
++  after, first, chain, order = {}, {}, {f: f for f in functions}, []
++  def head(f):
++    while chain[f] != f: f = chain[f]
++    return f
++  for change, f, g in sorted(pairs):
++    if change < 0 and f not in after and g not in first and head(f) != head(g): after[f] = g; first[g] = f; chain[head(g)] = head(f)
++  for f in functions:
++    while f is not None and (f not in first or order and first[f] == order[-1]): order.append(f); f = after.get(f)
++  return order
 +
- def main(path, prefix, parts):
-   b = open(path, 'rb').read(); names = {}; sec = {}; relocs = {}; symbols = []; segment_names = []
+ def split(module, names):
+   sections = read_sections(module); symbols = read_symbols(sections['linking'])
+   r = Reader(sections[3]); types = r.vec(r.u)
+@@ -103,6 +121,7 @@
+   parts = [f for f in range(len(bodies)) if f in first], [f for f in range(len(bodies)) if f not in first]
+   slot = {f: base + i for i, f in enumerate(table)}
+   for f in sorted(set().union(*map(calls, first)) - first - set(slot)): slot[f] = base + len(slot)
++  parts = [alike(p, [code[slice(*b)] for b in bodies]) for p in parts]; check(sorted(parts[0] + parts[1]) == list(range(len(bodies))), 'a function got lost')
+   shared = sorted(set().union(*map(calls, parts[1])) & first)
+   index = {f: i for i, f in enumerate(parts[0])}, {f: i for i, f in enumerate(shared + parts[1])}
  
-@@ -140,6 +159,7 @@
-   forward = sorted({g for f in range(F) for g in calls[f] if part[g] > part[f]} - set(slot))
-   for f in forward: slot[f] = base + len(elem) + forward.index(f)
-   table_size = base + len(elem) + len(forward)
-+  members = [[m[i] for i in alike([bytes(b[slice(*bodies[f])]) for f in m])] for m in members]
-   digits = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
-   short = lambda i: digits[i % 52] + (short(i // 52 - 1) if i >= 52 else '')
-   backward = sorted({g for f in range(F) for g in calls[f] if part[g] < part[f]})
