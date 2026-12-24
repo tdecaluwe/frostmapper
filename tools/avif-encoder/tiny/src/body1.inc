@@ -167,6 +167,7 @@ static uint8_t above_palette[MI];                 // whether the 4x4 cell above 
 static int g_txsel;
 static int g_dq_cur, g_dq_sb, g_dq_pending;
 static cdf_t g_dq_cdf[5];
+static int g_photo, g_lowcol;                           // photographic tile, tile of few colours
 #ifdef TINY_STATS
 #define PH(key) (E.settings->key < 0 ? g_photo : E.settings->key)
 #else
@@ -292,7 +293,10 @@ static PricedTrial tp_approximate_palette[2], tp_further_sizes[4], tp_exact_spli
 // saves differs a hundredfold between blocks and shows beforehand in a quantity the block has at hand (its class),
 // so each kind, block size and class has its own expectation: a compile-time prior (three_price_trials.inc,
 // fitted by bench/three_price/fit_trials.py), corrected by what the tile's own trials bring.
-enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, direction_trial, small_split_trial, leaf_trial_kinds };
+enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, palette_trial, chroma_palette_trial, line_trial, size_trial, further_mode_trial, direction_trial, small_split_trial,
+  // A palette trial is bought in three steps, each when the one before has shown what is left to win: counting the colours
+  // (palette_trial), searching sizes and maps, and smoothing and coding the best one. The next kind is chroma's in each.
+  palette_search_trial, chroma_palette_search_trial, palette_code_trial, chroma_palette_code_trial, leaf_trial_kinds };
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
@@ -307,14 +311,15 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
 }
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
+static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
-  float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
-                                         // blocks that take one stay in the partition, and their neighbours reuse the colours.
+  float bytes, weight; uint64_t start;   // weight: what a saving here is worth in the file. Half (see PricedTrial), but double for a
+                                         // palette: blocks that take one stay whole, and their neighbours reuse the colours.
 #ifdef TP_TRIAL_LOG
   int id[4];
 #endif
-  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial ? 1.0f : 0.5f), start(tp_work) {
+  TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer(LeafTrial kind, int cls, float cost, int x, int y, int n) : trial(nullptr), bytes(cost / (8 * E.lambda)), weight(kind == palette_trial || kind == chroma_palette_trial || kind >= palette_search_trial ? 2.0f : 0.5f), start(tp_work) {
     // A wrong 0 or 255 in alpha is priced out of reach: beyond two bytes per pixel the cost says nothing about bytes.
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
@@ -323,8 +328,8 @@ struct LeafOffer {
 #endif
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
-#ifdef TP_TRIAL_LOG
-    return true;
+#ifdef TP_TRIAL_LOG   // 2: buys every step of a palette, the rest as usual
+    if (TP_TRIAL_LOG < 2 || weight > 1) return true;
 #endif
     return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
   }
@@ -336,6 +341,15 @@ struct LeafOffer {
 #endif
   }
 };
+// The offer of a palette, before its colours are counted and again before the search. No palette costs less than about
+// five bytes, and what is dear per pixel leaves more to win than its size says: luma by the root of that, chroma in proportion.
+static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_offer_of(LeafTrial kind, int uv, int cls, float cost, int x, int y, int n) {
+  LeafOffer offer(LeafTrial(kind + uv), cls, cost, x, y, n);
+  float dear = offer.bytes / float(4 * n);
+  dear = dear < 1.0f / 32 ? 1.0f / 32 : dear > 16 ? 16 : dear;
+  offer.bytes = offer.bytes > 5 ? (offer.bytes - 5) * (uv ? dear : __builtin_sqrtf(dear)) : 0;
+  return offer;
+}
 static tuning::three_price::SplitLoop tp_split_loop;
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
@@ -475,7 +489,6 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
 #endif
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
-static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
