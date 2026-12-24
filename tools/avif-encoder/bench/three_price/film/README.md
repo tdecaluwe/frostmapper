@@ -132,6 +132,6 @@ Against 147df9db, all 364 tiles in 4:4:4:
 | 1 | +.01 | -.2 | -.5 | -.09 | +.2 |
 | .8 | .00 | -3.3 | -3.0 | | |
 | .5 | -.02 | -4.5 | -3.1 | -.19 | -1.5 |
-| 0 | .00 | -6.7 | not finished | -.10 | -4.3 |
+| 0 | .00 | -6.7 | -7.2 | -.10 | -4.3 |
 
 Worst layer +.32 % (mapterhorn, six tiles, at .8), next +.18 %. Lossless files are the same size and exact. Compiled size +.7 kB (gzip); the ordinary build is unchanged.
