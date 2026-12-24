@@ -35,7 +35,7 @@ import sys, json, math, os, re, zlib, collections, statistics
 import numpy as np
 
 QUALITIES = [35, 45, 55, 65, 75, 85, 95]
-KNOTS = [35, 65, 95]   # three_price.hpp knot_quality: each coefficient is linear in quality between these
+KNOTS = [35, 65, 95]   # three_price.hpp knot_qindex, on the scale of ../quality_scale.h: each coefficient is linear in quality between these
 REF, MAX_OPTIONS = 128, int(os.environ.get("TP_OPTIONS", "16"))  # the reference is the cheapest search (configuration 128)
 FEATURES = ['area', 'grad_y', 'grad_c', 'edges', 'flat', 'colours', 'context', 'mono', 'palette', 'mixed']
 RIDGE = float(os.environ.get("TP_RIDGE", "1e-3"))          # reference rate and work

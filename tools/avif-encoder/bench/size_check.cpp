@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "av1.h"
+#include "quality_scale.h"
 #include <aom/aom_decoder.h>
 #include <aom/aomdx.h>
 
@@ -122,13 +123,13 @@ static double filter_change(const Frame &f, const uint8_t *recon, int superblock
 }
 static long run(const Image &im, int q, int aq, double speed, const char *save) {
   uint8_t *out = nullptr;
-  long n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
+  long n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, quality_of(q), quality_of(aq), &out, speed);
   ++encodes;
   if (!check(n > 0, "encode")) return 0;
   const Bytes normal(out, out + n);
   Pull p = {&im, 0, 0};
   const tiny_source source = {im.w, im.h, pull, &p};
-  n = tavif_encode_source(&source, q, aq, &out, speed);
+  n = tavif_encode_source(&source, quality_of(q), quality_of(aq), &out, speed);
   check(!p.bad, "read outside the image");
   check(n == (long)normal.size() && !memcmp(out, normal.data(), n), "pull source gives other bytes");
   if (save) { FILE *f = fopen(save, "wb"); fwrite(normal.data(), 1, normal.size(), f); fclose(f); }
@@ -158,7 +159,7 @@ static long run(const Image &im, int q, int aq, double speed, const char *save) 
   inspect(normal, true);
   if (q < 100) {
     tiny_no_filters = 1;
-    n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, q, aq, &out, speed);
+    n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, quality_of(q), quality_of(aq), &out, speed);
     tiny_no_filters = 0;
     if (check(n > 0, "encode without filters")) inspect(Bytes(out, out + n), false);
   }
@@ -219,7 +220,7 @@ int main(int argc, char **argv) {
   uint8_t dot[4] = {0}, *o;
   for (const auto [w, h] : {std::pair{0, 5}, {5, 0}, {-1, 5}, {4097, 1}, {1, 65537}, {4096, 2305}}) {
     label = "size " + std::to_string(w) + "x" + std::to_string(h);
-    check(tavif_encode_tuned(dot, w, h, 60, 100, &o, 0.5) == TAVIF_BAD_SIZE, "not rejected");
+    check(tavif_encode_tuned(dot, w, h, quality_of(60), quality_of(100), &o, 0.5) == TAVIF_BAD_SIZE, "not rejected");
   }
   for (const auto [w, h] : sizes) for (int k = 0; k < 8; ++k) {
     if (!only.empty() && ("," + only + ",").find(std::string(",") + contents[k] + ",") == std::string::npos) continue;

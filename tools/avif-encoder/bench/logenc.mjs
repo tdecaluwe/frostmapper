@@ -11,6 +11,7 @@
 //   {"cmd":"enc","key":K,"q":75,"aq":100,"out":path|null}  -> {"ms":..,"cpu_ms":..,"bytes":n,"sha":hex,"stats":{colour:[..],alpha:[..]}|null,
 //                                                               "work":[work counters, colour + alpha]|null}
 // SPDX-License-Identifier: BSD-2-Clause
+import {encode as encodeAt} from './quality_scale.mjs'
 import fs from 'fs'
 import crypto from 'crypto'
 import readline from 'readline'
@@ -47,7 +48,7 @@ function encode(pool, q, aq, speed = 49 / 99) {
   const t0 = performance.now(), u0 = process.cpuUsage()
   const input = x.fm_alloc(tile.length)
   new Uint8Array(x.memory.buffer, input, tile.length).set(tile)
-  const n = x.fm_encode_tuned ? x.fm_encode_tuned(input, 256, 256, q, aq, speed) : x.fm_encode(input, 256, 256, q, aq)
+  const n = x.fm_encode_tuned || x.fm_encode_db ? encodeAt(x, input, 256, 256, q, aq, speed) : x.fm_encode(input, 256, 256, q, aq)
   x.fm_dealloc(input)
   const r = x.fm_result()
   if (n <= 0 || !r) throw new Error('encode failed')

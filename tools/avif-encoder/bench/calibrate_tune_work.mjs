@@ -2,6 +2,7 @@
 // Estimate marginal native instructions per tile from paired Tiny stats encodes.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {encode} from './quality_scale.mjs'
 
 const wasmPath = process.argv[2]
 if (!wasmPath) throw new Error('Usage: node bench/calibrate_tune_work.mjs tiny-stats.wasm')
@@ -17,7 +18,7 @@ const encoder = config => {
     .decode(new Uint8Array(wasm.memory.buffer, wasm.fm_work_names(), 1024)).split('\0')[0].split(',')
   return (rgba, quality) => {
     new Uint8Array(wasm.memory.buffer, input, rgba.length).set(rgba)
-    assert(wasm.fm_encode_tuned(input, 256, 256, quality, 100, 0) > 0)
+    assert(encode(wasm, input, 256, 256, quality, 100, 0) > 0)
     const counters = new BigUint64Array(wasm.memory.buffer, wasm.fm_work(), wasm.fm_work_count())
     const instructions = counters.reduce(
       (sum, value, i) => sum + Number(value) * (weights[workNames[i]] ?? 0), 0)

@@ -118,7 +118,10 @@ typedef struct {
 #endif
   bool block_work_limited;
 #endif
-  int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
+  int qidx, dcq, acq, uv_acq, uv_ac_delta;
+#ifndef TINY_THREE_PRICE
+  int quality;
+#endif
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
@@ -293,8 +296,8 @@ enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, pal
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
   const int *const knot = leaf_trial_knots;
-  const int i = E.quality > knot[1], span = knot[i + 1] - knot[i];
-  const int t = E.quality < knot[0] ? 0 : E.quality > knot[2] ? span : E.quality - knot[i];
+  const int i = E.qidx < knot[1], span = knot[i] - knot[i + 1];
+  const int t = E.qidx > knot[0] ? 0 : E.qidx < knot[2] ? span : knot[i] - E.qidx;
   const auto at = [&](const auto (&curve)[3], int scale) { return (curve[i] * (span - t) + curve[i + 1] * t) * scale / span; };
   for (unsigned k = 0; k < leaf_trial_kinds; ++k) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 8; ++c) {
     const int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
@@ -315,7 +318,7 @@ struct LeafOffer {
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
 #ifdef TP_TRIAL_LOG
-    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.quality;
+    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.qidx;
 #endif
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
@@ -469,8 +472,10 @@ static inline __attribute__((always_inline)) void S(sink_t *k, cdf_t *cdf, int v
 static inline void BIT(sink_t *k, int b) { if (k->rc) rc_literal_bit(k->rc, b); else k->cost += 256; }
 
 // ================================================================ quantiser / transforms
+#ifndef TINY_THREE_PRICE
 static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
+#endif
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
 static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF

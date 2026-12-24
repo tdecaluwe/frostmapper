@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Exercise the public speed curve and repeated-frame isolation.
+import {options} from './quality_scale.mjs'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createEncoder} from '../src/fmavif.js'
@@ -19,28 +20,28 @@ const fixtures = [
     for (let x = 0; x < 256; x++) rgba.set(pixel(x, y), 4 * (y * 256 + x))
   return rgba
 })
-const lossless = {quality: 100, speedTune: 0.995}
+const lossless = {...options(100), speedTune: 0.995}
 const before = await first.encodeTile(fixtures[0], lossless)
 for (const rgba of fixtures) {
   for (const quality of [75, 100]) {
-    const slow = await encoder.encodeTile(rgba, {quality, speedTune: 0})
-    const defaultSpeed = await encoder.encodeTile(rgba, {quality})
-    const s50 = await encoder.encodeTile(rgba, {quality, speedTune: 50 / 99})
+    const slow = await encoder.encodeTile(rgba, {...options(quality), speedTune: 0})
+    const defaultSpeed = await encoder.encodeTile(rgba, options(quality))
+    const s50 = await encoder.encodeTile(rgba, {...options(quality), speedTune: 50 / 99})
     assert(Buffer.from(s50).equals(defaultSpeed), 'Omitted speedTune must use s50')
-    const plateau = await encoder.encodeTile(rgba, {quality, speedTune: 0.5})
+    const plateau = await encoder.encodeTile(rgba, {...options(quality), speedTune: 0.5})
     assert(Buffer.from(plateau).equals(slow), 'Fully active search must hold at Best')
     for (const speedTune of quality === 100 ? [0.995] : [0.574, 0.60, 0.9]) {
-      const mixed = {quality, speedTune}
+      const mixed = {...options(quality), speedTune}
       const mid = await encoder.encodeTile(rgba, mixed)
-      await encoder.encodeTile(rgba, {quality, speedTune: 1})
+      await encoder.encodeTile(rgba, {...options(quality), speedTune: 1})
       const repeat = await encoder.encodeTile(rgba, mixed)
       assert(Buffer.from(mid).equals(repeat), 'Mixed block activation must be deterministic')
     }
   }
 }
 // These nearby values are inside the active part of the fixed scale.
-const slightlySlower = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.896})
-const slightlyFaster = await encoder.encodeTile(fixtures[1], {quality: 75, speedTune: 0.904})
+const slightlySlower = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.896})
+const slightlyFaster = await encoder.encodeTile(fixtures[1], {...options(75), speedTune: 0.904})
 assert(!Buffer.from(slightlySlower).equals(slightlyFaster), 'Fractional speed must reach the block selector')
 const after = await encoder.encodeTile(fixtures[0], lossless)
 assert(Buffer.from(before).equals(after), 'Lossless output must be independent of prior frames')
@@ -52,7 +53,7 @@ for (let i = 0; i < noise.length; ++i) {
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0
   noise[i] = state >>> 24
 }
-const noisyLossless = await encoder.encodeTile(noise, {quality: 100, speedTune: 1})
+const noisyLossless = await encoder.encodeTile(noise, {...options(100), speedTune: 1})
 assert(noisyLossless.byteLength > 0, 'Lossless color and alpha must fit in the WASM arena')
 
 await assert.rejects(encoder.encodeTile(fixtures[0], {speedTune: 1.01}), /speedTune/)

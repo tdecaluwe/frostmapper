@@ -73,7 +73,7 @@ const [publicPath, statsPath, wide, ...tiles] = process.argv.slice(1)
 for (const path of [publicPath, statsPath]) {
   const wasm = new WebAssembly.Module(fs.readFileSync(path))
   const names = new Set(WebAssembly.Module.exports(wasm).map(({name}) => name))
-  assert(names.has('fm_encode_tuned'))
+  assert(names.has('fm_encode_tuned') || names.has('fm_encode_db'))
   assert(!names.has('fm_encode'))
   assert.equal(names.has('fm_encode_lossless'), wide === '1')
   assert.equal(names.has('fm_config'), path === statsPath)

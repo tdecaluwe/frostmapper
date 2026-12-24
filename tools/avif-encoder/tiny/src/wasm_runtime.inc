@@ -101,12 +101,23 @@ static void encode_begin_tuned(void (*prepare)(void)) {
   if (prepare) prepare();
 }
 
+#ifdef TINY_THREE_PRICE
+// lossless: 1 the image, 2 its alpha alone. db and alpha_db price the parts that are not.
+static long wasm_encode_db(const uint8_t *rgba, int w, int h, double db, double alpha_db, int lossless,
+                           double speed, void (*prepare)(void)) {
+  if (!(speed >= 0 && speed <= 1) || db != db || alpha_db != alpha_db || (unsigned)lossless > 3) return -1;
+  encode_begin_tuned(prepare);
+  const tiny_quality quality = {db, lossless & 1}, alpha = {alpha_db, lossless >> 1};
+  return tavif_encode_tuned(rgba, w, h, quality, alpha, &last_out, speed);
+}
+#else
 static long wasm_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                               double speed, void (*prepare)(void)) {
   if (!(speed >= 0 && speed <= 1) || quality < 0 || quality > 100) return -1;
   encode_begin_tuned(prepare);
   return tavif_encode_tuned(rgba, w, h, quality, alpha_quality, &last_out, speed);
 }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
 static long wasm_encode_lossless(const uint8_t *rgba, int w, int h, double speed, int color, void (*prepare)(void)) {
   encode_begin_tuned(prepare);

@@ -49,10 +49,16 @@ __attribute__((export_name("fm_work"))) uint64_t *fm_work(void) { return tiny_wo
 __attribute__((export_name("fm_work_count"))) int fm_work_count(void) { return tiny_work_count(); }
 __attribute__((export_name("fm_work_names"))) const char *fm_work_names(void) { return tiny_work_names(); }
 
+#ifdef TINY_THREE_PRICE
+EXPORT long fm_encode_db(const uint8_t *rgba, int w, int h, double db, double alpha_db, int lossless, double speed) {
+  return wasm_encode_db(rgba, w, h, db, alpha_db, lossless, speed, stats_apply);
+}
+#else
 EXPORT long fm_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
                             double speed) {
   return wasm_encode_tuned(rgba, w, h, quality, alpha_quality, speed, stats_apply);
 }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
 EXPORT long fm_encode_lossless(const uint8_t *rgba, int w, int h, double speed, int color) {
   return wasm_encode_lossless(rgba, w, h, speed, color, stats_apply);

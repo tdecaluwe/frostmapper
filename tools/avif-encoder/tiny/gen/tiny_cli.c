@@ -13,6 +13,7 @@
 #include <string.h>
 #include <time.h>
 #include "../src/output.hpp"
+#include "../../bench/quality_scale.h"
 void tiny_print_gains(void);
 int *tiny_stats(void); int tiny_stats_count(void); const char *tiny_stats_names(void); void tiny_stats_reset(void);
 uint64_t *tiny_work(void); int tiny_work_count(void); const char *tiny_work_names(void);
@@ -52,21 +53,21 @@ int main(int argc, char **argv) {
   const char *avif = getenv("TINY_AVIF");
   struct timespec t0, t1, c0, c1;
   int cg = getenv("TINY_CG") != 0;
-  if (cg) { uint8_t *w = (uint8_t *)malloc(256 * 256 * 4), *o; memset(w, 128, 256 * 256 * 4); for (int i = 3; i < 256 * 256 * 4; i += 4) w[i] = 255; tavif_encode_tuned(w, 256, 256, 50, 100, &o, speed); free(w); }
+  if (cg) { uint8_t *w = (uint8_t *)malloc(256 * 256 * 4), *o; memset(w, 128, 256 * 256 * 4); for (int i = 3; i < 256 * 256 * 4; i += 4) w[i] = 255; tavif_encode_tuned(w, 256, 256, quality_of(50), quality_of(100), &o, speed); free(w); }
   tiny_stats_reset();
   if (cg) CG_TOGGLE();
   clock_gettime(CLOCK_MONOTONIC, &t0); clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
   const int quality = atoi(argv[2]);
   if (avif) {
     const int aq = atoi(avif);
-    n = tavif_encode_tuned(rgba, width, height, quality, aq > 1 ? aq : 100, &out, speed);
+    n = tavif_encode_tuned(rgba, width, height, quality_of(quality), quality_of(aq > 1 ? aq : 100), &out, speed);
   } else if (!tiny_output_begin(tiny_output_limit(width, height, quality >= 100 ? TINY_OUTPUT_LOSSLESS : TINY_OUTPUT_LOSSY, 0))) {
     return 3;
   } else if (getenv("TINY_ALPHA")) {
     const int aq = atoi(getenv("TINY_ALPHA"));
-    n = tiny_encode_alpha(&source, aq > 1 ? aq : 100, &frame, &speed, NULL);
+    n = tiny_encode_alpha(&source, quality_of(aq > 1 ? aq : 100), &frame, &speed, NULL);
   } else {
-    n = tiny_encode_rgba_search(&source, 0, 0, quality, &frame, &speed, 0, 0);
+    n = tiny_encode_rgba_search(&source, 0, 0, quality_of(quality), &frame, &speed, 0, 0);
   }
   if (!avif && n > 0) { const tiny_frame *const frames[1] = {&frame}; size_t size; out = tiny_output_finish(NULL, 0, frames, 1, &size); n = (long)size; }
   clock_gettime(CLOCK_MONOTONIC, &t1); clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);

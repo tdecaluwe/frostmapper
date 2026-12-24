@@ -41,7 +41,8 @@ typedef struct { tiny_frame data; int profile, level, tier, depth; } av1_payload
 #ifdef TINY_THREE_PRICE
 void tiny_tp_hidden_tail(unsigned n);
 void tiny_lossy_gbr(int on);
-void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, int quality, int alpha_quality, const double *speed);
+void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, tiny_quality quality, tiny_quality alpha_quality, const double *speed);
+int tiny_qindex(tiny_quality quality);
 #endif
 
 static void read_buffer(void *context, int x, int y, int w, int h, uint8_t *rgba, int stride);
@@ -215,6 +216,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE long write_avif(buf *f, uint8_t **out, 
 
 
 static uint8_t *g_out;
+#ifndef TP_EXACT_PALETTE_QINDEX
+#define TP_EXACT_PALETTE_QINDEX 88
+#endif
 void tavif_free(void) { free(g_out); g_out = NULL; }
 
 #ifdef TINY_THREE_PRICE
@@ -325,9 +329,8 @@ TINY_WASM_SIZE int tavif_size_supported(int w, int h) {
   return w >= 1 && h >= 1 && w <= 4096 && h <= 65536 && ((w + 63) / 64) * ((h + 63) / 64) <= 2304;
 }
 
-// RGBA -> AVIF. quality 0..100 (libavif scale); alpha_quality 100 = lossless alpha (default), lower = lossy alpha
-// on the same scale. Returns size, < 0 on error.
-static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int alpha_quality,
+// RGBA -> AVIF. Returns size, < 0 on error.
+static TINY_WASM_SIZE long encode(const tiny_source *source, tiny_quality quality, tiny_quality alpha_quality,
                    uint8_t **out, const double *speed, int lossless_color) {
 #ifdef TINY_WIDE_LOSSLESS
   const int depth = lossless_color > TINY_LOSSLESS_GBR8 ? 10 : 8;
@@ -340,16 +343,21 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
   if (!tavif_size_supported(source->width, source->height)) return TAVIF_BAD_SIZE;
   const int w = source->width, h = source->height;
   const Opacity opacity = measure_opacity(source);
-  const bool opaque = opacity.opaque, fill_hidden = opacity.hidden && quality < 100;
+  const bool opaque = opacity.opaque, fill_hidden = opacity.hidden && tiny_lossy(quality);
   int cmono, matrix;
   buf f = {0};
   av1_payload color = {0}, alpha = {0};
+#ifdef TINY_THREE_PRICE
+  const tiny_quality aq = alpha_quality;
+#else
   const int aq = alpha_quality < 0 ? 0 : alpha_quality > 100 ? 100 : alpha_quality;
+#endif
   int color_filter_adjustment = 0;
   // A tiny visible palette can be coded exactly without lossy mode search.
 #ifdef TINY_THREE_PRICE
-  const ImageColours colours = quality < 100 ? image_colours(source) : ImageColours{};
-  const int color_quality = !opaque && quality >= 65 && colours.count <= 5 ? 100 : quality;
+  const ImageColours colours = tiny_lossy(quality) ? image_colours(source) : ImageColours{};
+  tiny_quality color_quality = quality;
+  if (!opaque && tiny_qindex(quality) <= TP_EXACT_PALETTE_QINDEX && colours.count <= 5) color_quality.lossless = 1;
   tiny_lossy_gbr(colours.gbr);
 #else
   const int color_quality = !opaque && quality >= 65 &&
@@ -357,7 +365,7 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
 #endif
   double alpha_work = 0;
   bool alpha_done = false;
-  tiny_output_mode mode = quality >= 100 ? TINY_OUTPUT_LOSSLESS : TINY_OUTPUT_LOSSY;
+  tiny_output_mode mode = tiny_exact(quality) ? TINY_OUTPUT_LOSSLESS : TINY_OUTPUT_LOSSY;
 #ifdef TINY_WIDE_LOSSLESS
   if (lossless_color == TINY_LOSSLESS_GBR10) mode = TINY_OUTPUT_LOSSLESS_GBR10;
 #endif
@@ -365,7 +373,7 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
 #ifdef TINY_THREE_PRICE
   tiny_tp_plan(source, opaque, fill_hidden, color_quality, aq, speed);
 #endif
-  if (!opaque && color_quality < 100 && aq == 100 && tiny_share_alpha_budget(*speed)) {
+  if (!opaque && tiny_lossy(color_quality) && tiny_exact_100(aq) && tiny_share_alpha_budget(*speed)) {
     // Price the auxiliary frame's actual work before allocating color search.
     const long size = tiny_encode_alpha(source, aq, &alpha.data, speed, &alpha_work);
     if (size <= 0) { tiny_output_abort(); return size; }
@@ -377,13 +385,13 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
   else if (quality >= 76 && quality <= 86 && fill_hidden)
     color_filter_adjustment = 3;
 #else
-  tiny_tp_hidden_tail(aq == 100 && color_quality < 100 && fill_hidden ? opacity.hidden_tail : 0);
+  tiny_tp_hidden_tail(tiny_exact_100(aq) && tiny_lossy(color_quality) && fill_hidden ? opacity.hidden_tail : 0);
 #endif
   long n =
 #ifdef TINY_WIDE_LOSSLESS
       depth == 10 ? tiny_encode_wide_lossless(source, 0, lossless_color, &color.data, speed) :
 #endif
-      tiny_encode_rgba_search(source, !opaque && (color_quality >= 100 || alpha_work > 0), fill_hidden, color_quality,
+      tiny_encode_rgba_search(source, !opaque && (tiny_exact(color_quality) || alpha_work > 0), fill_hidden, color_quality,
                               &color.data, speed, color_filter_adjustment, alpha_work);
   if (n <= 0) { tiny_output_abort(); return n; }
   cmono = tiny_mono();
@@ -404,19 +412,19 @@ static TINY_WASM_SIZE long encode(const tiny_source *source, int quality, int al
 #ifdef TINY_WIDE_LOSSLESS
   if (depth == 10) matrix = lossless_color == TINY_LOSSLESS_GBR10 ? 0 : 16;
 #endif
-  const long result = write_avif(&f, &g_out, w, h, &color, opaque ? NULL : &alpha, matrix, 0, cmono, quality == 100);
+  const long result = write_avif(&f, &g_out, w, h, &color, opaque ? NULL : &alpha, matrix, 0, cmono, tiny_exact_100(quality));
   if (result < 0) tiny_output_abort();
   *out = g_out;
   return result;
 }
 
-long tavif_encode_source(const tiny_source *source, int quality, int alpha_quality, uint8_t **out, double speed) {
+long tavif_encode_source(const tiny_source *source, tiny_quality quality, tiny_quality alpha_quality, uint8_t **out, double speed) {
 #ifdef TINY_WIDE_LOSSLESS
-  if (quality == 100) return tavif_encode_lossless_source(source, out, speed, TINY_LOSSLESS_AUTO);
+  if (tiny_exact_100(quality)) return tavif_encode_lossless_source(source, out, speed, TINY_LOSSLESS_AUTO);
 #endif
-  return encode(source, quality, quality == 100 ? 100 : alpha_quality, out, &speed, 0);
+  return encode(source, quality, tiny_exact_100(quality) ? quality : alpha_quality, out, &speed, 0);
 }
-long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+long tavif_encode_tuned(const uint8_t *rgba, int w, int h, tiny_quality quality, tiny_quality alpha_quality,
                        uint8_t **out, double speed) {
   if (!rgba) return -1;
   BufferSource buffer(rgba, w, h);
@@ -430,7 +438,12 @@ TINY_WASM_SIZE long tavif_encode_lossless_source(const tiny_source *source, uint
   if (!tavif_size_supported(source->width, source->height)) return TAVIF_BAD_SIZE;
   if (color == TINY_LOSSLESS_AUTO) color = tiny_choose_lossless_color(source);
   tiny_enable_lossless_search(1);
-  const long result = encode(source, 100, 100, out, &speed, color);
+#ifdef TINY_THREE_PRICE
+  constexpr tiny_quality exact = {0, 1};
+#else
+  constexpr tiny_quality exact = 100;
+#endif
+  const long result = encode(source, exact, exact, out, &speed, color);
   tiny_enable_lossless_search(0);
   return result;
 }

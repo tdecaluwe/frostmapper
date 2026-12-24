@@ -15,6 +15,9 @@
 // Tiny quality 100 preserves RGBA, including RGB under zero alpha.
 // losslessColor optionally overrides automatic color selection in wide Tiny at quality 100:
 // 'auto', 'gbr8', 'ycgco-re10', or 'gbr10'. Preserves RGB beneath zero alpha.
+// The three-price build takes no quality but dB: db (default 38.5) and alphaDb (default: alpha stays exact), any number, more
+// is better. It is what a hard tile gets; easy ones come out higher. lossless: true keeps every RGBA value. A slider of 0 to
+// 100 belongs to the caller: 20 + slider * 0.28 covers what is useful.
 // Returns Uint8Array | null.
 
 const BUILDS = new Map([
@@ -74,26 +77,31 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
   if (!url) throw new Error(`fmavif: unknown encoder variant "${variant}"`)
   const module = await compile(source ?? url)
   let x = instantiate(module)
-  const tuned = typeof x.fm_encode_tuned === 'function'
+  const priced = typeof x.fm_encode_db === 'function', tuned = priced || typeof x.fm_encode_tuned === 'function'
   if (variant !== 'libaom' && !tuned) throw new Error('fmavif: Tiny requires the speedTune WASM ABI')
   const uniform = new Map() // RGBA colour of a uniform tile -> encoded bytes (deterministic)
   return {
     get exports() { return x }, // for tooling (profiling)
     async encodeTile(rgba, options = {}) {
-      const {quality = 75, alphaQuality = 100, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune, effort, losslessColor} = options
-      if (effort !== undefined && (!(effort >= 0 && effort <= 1) || quality === 100 || typeof x.fm_effort !== 'function'))
+      const {quality = 75, alphaQuality = 100, db = 38.5, alphaDb, lossless = false, keepRatio = 0, originalBytes = 0, width = 256, height = 256, greyMono = true, speedTune, effort, losslessColor} = options
+      if (priced && (!Number.isFinite(db) || (alphaDb !== undefined && !Number.isFinite(alphaDb)) || (options.quality !== undefined && options.db === undefined && !lossless)))
+        throw new Error('fmavif: this build takes its quality in dB (db, alphaDb) or lossless: true')
+      if (!priced && (options.db !== undefined || alphaDb !== undefined || lossless) && options.quality === undefined)
+        throw new Error('fmavif: db, alphaDb and lossless require the three-price build')
+      const exact = priced ? lossless : quality === 100
+      if (effort !== undefined && (!(effort >= 0 && effort <= 1) || exact || typeof x.fm_effort !== 'function'))
         throw new Error('fmavif: effort requires the three-price build, a number from 0 to 1 and a lossy quality')
       const speed = speedTune !== undefined ? speedTune : effort ?? (tuned ? DEFAULT_SPEED_TUNE : undefined)
       if (speed !== undefined && (!tuned ||
           !Number.isFinite(speed) || speed < 0 || speed > 1 ||
-          !Number.isInteger(quality) || quality < 0 || quality > 100))
+          (!priced && (!Number.isInteger(quality) || quality < 0 || quality > 100))))
         throw new Error('fmavif: speedTune requires the C++ build, a number from 0 to 1, and integer quality from 0 to 100')
       let colorMode
       if (losslessColor !== undefined) {
         colorMode = LOSSLESS_COLORS.get(losslessColor)
         if (colorMode === undefined || typeof x.fm_encode_lossless !== 'function' ||
-            quality !== 100)
-          throw new Error('fmavif: losslessColor requires the wide Tiny build and quality 100')
+            !exact)
+          throw new Error('fmavif: losslessColor requires the wide Tiny build and a lossless encode')
       }
       if (!ArrayBuffer.isView(rgba) || rgba.BYTES_PER_ELEMENT !== 1)
         throw new Error('fmavif: expected a byte array of RGBA pixels')
@@ -106,9 +114,10 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
           Math.ceil(width / 64) * Math.ceil(height / 64) > 2304))
         throw new Error(`fmavif: tiny encoders do not support ${width}×${height} pixels (at most 4096 wide and 4096×2304 in all)`)
 
-      const aq = tuned && quality === 100 ? 100 : alphaQuality
+      const aq = tuned && exact ? 100 : alphaQuality
+      const scale = priced ? exact ? 'exact' : `${db}dB:${alphaDb}` : `${quality}:${aq}`
       const key = uniformPixel(rgba, pixelCount)
-      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${quality}:${aq}:${greyMono ? 1 : 0}:${speed ?? 'preset'}${effort === undefined ? '' : `e${effort}${speedTune === undefined ? '' : '+'}`}${colorMode === undefined ? '' : `:color${colorMode}`}`
+      const cacheKey = key === undefined ? undefined : `${key}:${width}x${height}:${scale}:${greyMono ? 1 : 0}:${speed ?? 'preset'}${effort === undefined ? '' : `e${effort}${speedTune === undefined ? '' : '+'}`}${colorMode === undefined ? '' : `:color${colorMode}`}`
       const cached = uniform.get(cacheKey)
       if (cached) return keep(cached, originalBytes, keepRatio)?.slice() ?? null
       let out
@@ -121,6 +130,7 @@ export async function createEncoder(source, {variant = 'libaom'} = {}) {
         x.fm_effort?.(effort ?? -1, speedTune === undefined ? 1 : 0)
         let n
         if (colorMode !== undefined) n = x.fm_encode_lossless(input, width, height, speed, colorMode)
+        else if (priced) n = x.fm_encode_db(input, width, height, db, alphaDb ?? 0, exact ? 1 : alphaDb === undefined ? 2 : 0, speed)
         else if (tuned) n = x.fm_encode_tuned(input, width, height, quality, aq, speed)
         else n = x.fm_encode(input, width, height, quality, aq)
         x.fm_dealloc(input)

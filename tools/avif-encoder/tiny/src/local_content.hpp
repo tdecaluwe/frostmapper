@@ -39,20 +39,20 @@ struct LocalContent {
   }
 };
 
-// The frame's deblocking level and CDEF setting follow from the quality alone. They leave the least total size at equal
-// PSNR on map tiles and photo crops without a layer paying for the others. Between the fitted qualities they are
-// interpolated; a tie stays with the lower quality, so that at 85 one chroma strength ends where the other begins.
-// Deblocking ends at quality 93: above it, even level 1 blurs what is coded nearly exactly.
+// The frame's deblocking level and CDEF setting follow from the quantizer alone. They leave the least total size at equal
+// PSNR on map tiles and photo crops without a layer paying for the others. Between the fitted points they are
+// interpolated; a tie stays with the coarser one. Deblocking ends at qindex 18: below it, even level 1 blurs what is
+// coded nearly exactly.
 struct FrameFilters { int loop, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
-inline FrameFilters frame_filters(int quality) {
-  static constexpr int8_t fitted[][6] = {   // quality 20, 30, ... 100
+inline FrameFilters frame_filters(int qindex) {
+  static constexpr int8_t fitted[][6] = {   // qindex 200, 175, ... 0
     {16, 6, 15, 3, 7, 1}, {14, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
     {4, 4, 1, 1, 1, 0}, {1, 4, 0, 1, 1, 0}, {1, 4, 0, 0, 0, 1}, {-1, 4, 0, 0, 0, 1},
   };
-  const int at = quality < 20 ? 0 : quality > 99 ? 79 : quality - 20, i = at / 10, t = at % 10;
+  const int at = qindex > 200 ? 0 : qindex < 1 ? 199 : 200 - qindex, i = at / 25, t = at % 25;
   const auto mix = [&](int k) {
     const int rise = (fitted[i + 1][k] - fitted[i][k]) * t;
-    return fitted[i][k] + (rise + (rise > 0 ? 4 : -4)) / 10;
+    return fitted[i][k] + (rise + (rise > 0 ? 10 : -10)) / 25;
   };
   return {mix(0) > 0 ? mix(0) : 0, mix(1), mix(2), mix(3), mix(4), mix(5)};
 }

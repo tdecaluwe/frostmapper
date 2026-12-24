@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "output.hpp"
+#include "quality_scale.h"
 
 enum Kind { Noise, Extremes, Speckle, Switching, Smooth, Kinds };
 static const char *const names[] = {"noise", "0 or 255", "speckle", "switching", "smooth"};
@@ -45,11 +46,11 @@ int main(int argc, char **argv) {
         uint8_t *out;
 #ifdef TINY_WIDE_LOSSLESS
         for (int color = TINY_LOSSLESS_AUTO; color <= (atoi(q) == 100 ? TINY_LOSSLESS_GBR10 : TINY_LOSSLESS_AUTO); ++color) {
-        const long n = color ? tavif_encode_lossless_source(&source, &out, speed, color) : tavif_encode_source(&source, atoi(q), aq, &out, speed);
+        const long n = color ? tavif_encode_lossless_source(&source, &out, speed, color) : tavif_encode_source(&source, quality_of(atoi(q)), quality_of(aq), &out, speed);
 #else
         {
         const int color = 0;
-        const long n = tavif_encode_source(&source, atoi(q), aq, &out, speed);
+        const long n = tavif_encode_source(&source, quality_of(atoi(q)), quality_of(aq), &out, speed);
 #endif
         const double pixels = double(w) * h, limit = tiny_output_limit(w, h, atoi(q) < 100 ? TINY_OUTPUT_LOSSY : color == 3 ? TINY_OUTPUT_LOSSLESS_GBR10 : TINY_OUTPUT_LOSSLESS, !alpha);
         const double peak = double(tiny_output.fresh) * TINY_CHUNK, use = peak / limit;

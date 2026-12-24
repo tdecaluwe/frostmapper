@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 import fs from 'fs'
 import crypto from 'crypto'
+import {encode as encodeAt} from './quality_scale.mjs'
 
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
 const mods = cfg.modules.map(m => {
@@ -26,7 +27,7 @@ function encode(m, tile, q) {
   const t0 = performance.now(), c0 = cpuMs()
   const input = x.fm_alloc(tile.length)
   new Uint8Array(x.memory.buffer, input, tile.length).set(tile)
-  const n = x.fm_encode_tuned(input, 256, 256, q, 100, m.speed ?? 49 / 99)
+  const n = encodeAt(x, input, 256, 256, q, 100, m.speed ?? 49 / 99)
   x.fm_dealloc(input)
   const r = x.fm_result()
   if (n <= 0 || !r) throw new Error('encode failed')

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import {mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {encode as encodeAt} from './quality_scale.mjs'
 
 const [wasmPath, tilesDir, mode, qualityText = '75', outputsDir] = process.argv.slice(2)
 if (!wasmPath || !tilesDir || !['speed', 'all'].includes(mode))
@@ -41,7 +42,7 @@ const trials = speedSteps.map(step => ({step}))
 function encode(rgba, trial, tile) {
   new Uint8Array(wasm.memory.buffer, input, rgba.length).set(rgba)
   const start = performance.now()
-  const bytes = wasm.fm_encode_tuned(input, 256, 256, quality, 100, trial.step / 98)
+  const bytes = encodeAt(wasm, input, 256, 256, quality, 100, trial.step / 98)
   const ms = performance.now() - start
   assert(bytes > 0)
   const work = new BigUint64Array(wasm.memory.buffer, wasm.fm_work(), workNames.length)

@@ -1,6 +1,7 @@
 // Interleaved wasm timing: all encoders run in one process, round-robin per tile and round (the encoder order rotates
 // every round), so machine-load changes hit every encoder equally. Reports the best of `rounds` per encoder and tile.
 //   node time_interleaved.mjs quality rounds list.txt name=module.wasm [name=module.wasm ...]
+import {options as qualityOptions} from './quality_scale.mjs'
 import fs from 'fs'
 import path from 'path'
 import {createEncoder} from '../src/fmavif.js'
@@ -10,7 +11,7 @@ const encs = []
 for (const m of mods) {
   const i = m.indexOf('='), name = m.slice(0, i)
   encs.push({name, enc: await createEncoder(fs.readFileSync(m.slice(i + 1))),
-    options: {quality: +quality, speedTune: speeds[name]}})
+    options: {...qualityOptions(+quality), speedTune: speeds[name]}})
 }
 const files = fs.readFileSync(list, 'utf8').split('\n').filter(Boolean)
 const tiles = files.map(f => new Uint8Array(fs.readFileSync(f)))

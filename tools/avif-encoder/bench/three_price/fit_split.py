@@ -54,7 +54,7 @@ for lam in [0.5, 1, 2, 4, 8, 16, 32]:
         'lam x%-4g ' % lam + '  '.join(out) + '  best const %.0f (k %.4f)  oracle %.0f' % (best_k[0], best_k[1], oracle))
 np.save('/tmp/claude-0/s/595657644601/scratchpad/split_fit.npy', np.r_[a - b, mu_, sd_])
 # emit the integer tables: log2 E[saving]/C and log2 E[work]/W, each = constant + sum_j c_j x_j, x in sixteenths
-# of log2 (features, density), level and quality in plain units; c in Q16
+# of log2 (features, density), level and qindex in plain units; c in Q16
 def emit(th):
   c = th / sd_ / np.log(2); b0 = -(c * mu_).sum() + th[0] / np.log(2)
   cq = c.copy(); cq[0] = 0

@@ -1,11 +1,12 @@
 // Encodes RGBA tiles with a wasm module in one Node process and reports per-tile times.
 //   node enc_batch.mjs module.wasm quality list.txt outdir [speedTune]      (list.txt: one .rgba path per line)
+import {options as qualityOptions} from './quality_scale.mjs'
 import fs from 'fs'
 import path from 'path'
 import {createEncoder} from '../src/fmavif.js'
 const [wasm, quality, list, outdir, speed] = process.argv.slice(2)
 const enc = await createEncoder(fs.readFileSync(wasm))
-const options = {quality: +quality, speedTune: speed === undefined ? undefined : +speed}
+const options = {...qualityOptions(+quality), speedTune: speed === undefined ? undefined : +speed}
 const files = fs.readFileSync(list, 'utf8').split('\n').filter(Boolean)
 fs.mkdirSync(outdir, {recursive: true})
 const warm = new Uint8Array(fs.readFileSync(files[0]))

@@ -18,7 +18,7 @@ page = open(os.path.join(HERE, 'index.html')).read()
 page = re.sub(r'^<!doctype html>\s*<html[^>]*>\s*<meta charset="utf-8">\s*', '', page)   # the host adds the document skeleton
 page = page.replace('</html>', '').replace('<title>', '<meta name="wasm-dir" content="wasm/">\n<title>', 1)
 open(os.path.join(out, 'index.html'), 'w').write(page)
-w = open(os.path.join(HERE, 'encode-worker.js')).read().replace("'../../src/fmavif.js'", "'./fmavif.js'")
+w = open(os.path.join(HERE, 'encode-worker.js')).read().replace("'../../src/fmavif.js'", "'./fmavif.js'").replace("'../quality_scale.mjs'", "'./quality_scale.mjs'")
 open(os.path.join(out, 'encode-worker.js'), 'w').write(w)
 def tile_list():
   per = []
@@ -35,7 +35,7 @@ def tile_list():
       if int((i - 1) * len(L) / n) != k or i == 0: out.append(L[k]) if k < len(L) else None
   return out
 json.dump(tile_list(), open(os.path.join(HERE, 'tiles.json'), 'w'), separators=(',', ':'))
-for f in ('score-worker.js', 'metrics.js', 'tiles.json'): shutil.copy(os.path.join(HERE, f), out)
+for f in ('score-worker.js', 'metrics.js', 'tiles.json', '../quality_scale.mjs', '../quality_scale.inc'): shutil.copy(os.path.join(HERE, f), out)
 shutil.copy(os.path.join(HERE, '..', '..', 'src', 'fmavif.js'), out)
 shutil.copy(os.path.join(HERE, '..', '..', 'dist', 'tiny-wide.wasm'), os.path.join(out, 'wasm'))
 # libaom is the reference only: the unstripped build (LIBAOM_WASM, default the build.sh output) runs every quality

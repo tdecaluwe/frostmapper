@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Three-price speed control: every block minimises D + lambda R + mu W.
-//   lambda (price of bits) comes from quality, as before.
+//   lambda (price of bits) is the caller's: the quality in dB (error_price in body5.inc).
 //   speedTune sets an absolute tile work budget B in work units: the fitted sum of the kernel counters
 //     (three_price_work.inc), so effort never depends on a clock, a machine or its load.
 //   mu (price of work) is internal and shared by every block of the tile, so every block makes the same
 //     marginal trade-off and the blocks' choices add up to the tile's optimal allocation (Everett).
 // Content enters through continuous, additive features of 8x8 units (summed-area tables give any block's
 // features in O(1)). Each search option's rate change and work change are linear in those features, with
-// coefficients fitted offline (bench/three_price/calibrate.py) per quality grid point and interpolated
-// linearly in quality. A block picks the option with the least  rho * dR(f) + mu * beta * dW(f);
+// coefficients fitted offline (bench/three_price/calibrate.py) per qindex grid point and interpolated
+// linearly in qindex. A block picks the option with the least  rho * dR(f) + mu * beta * dW(f);
 // rho and beta are the tile's measured rate and work over the model's prediction (closed loop), and mu is
 // re-solved after every superblock so the remaining blocks spend the remaining budget.
 // Every quantity a decision depends on is an integer (features, Q32 coefficients, Q12 work, Q16 ratios,
@@ -62,12 +62,12 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 enum Feature : unsigned { area, grad_y, grad_c, edges, flat, colours, context, mono, palette, mixed, feature_count };
 inline constexpr int unit = 8, units = 64 / unit;
 
-inline constexpr int quality_grid[] = {35, 45, 55, 65, 75, 85, 95};
-inline constexpr unsigned quality_count = sizeof(quality_grid) / sizeof(quality_grid[0]);
-// The calibration measures every point of quality_grid. The model is a curve through that data for each coefficient,
-// linear between these qualities and constant outside: held out, it chooses options as well as a fit per grid point.
-inline constexpr int knot_quality[] = {35, 65, 95};
-inline constexpr unsigned knot_count = sizeof(knot_quality) / sizeof(knot_quality[0]);
+inline constexpr int qindex_grid[] = {164, 140, 112, 88, 64, 36, 12};   // from coarse to fine
+inline constexpr unsigned grid_count = sizeof(qindex_grid) / sizeof(qindex_grid[0]);
+// The calibration measures every point of qindex_grid. The model is a curve through that data for each coefficient,
+// linear between these knots and constant outside: held out, it chooses options as well as a fit per grid point.
+inline constexpr int knot_qindex[] = {164, 88, 12};
+inline constexpr unsigned knot_count = sizeof(knot_qindex) / sizeof(knot_qindex[0]);
 inline constexpr unsigned max_options = 16;
 
 // Per quality knot: rate (equivalent bytes) and work (units) of the reference option (option 0,
@@ -140,18 +140,18 @@ inline void apply_proposal(tiny_settings &settings, unsigned p) {
 
 struct Measured {
   ProposalId id;
-  uint8_t quality;   // index into quality_grid
+  uint8_t point;   // index into qindex_grid
   Estimate value;
 };
 inline constexpr Measured measured[] = {
-#define TP_MEASURED(name, quality, work, saving) {ProposalId::name, quality, {work, saving}},
+#define TP_MEASURED(name, point, work, saving) {ProposalId::name, point, {work, saving}},
 #include "three_price_measured.def"
 #undef TP_MEASURED
     {ProposalId::Count, 0, {0, 0}}};
 
-constexpr Estimate price(unsigned p, unsigned quality) {
+constexpr Estimate price(unsigned p, unsigned point) {
   for (const auto &m : measured)
-    if (unsigned(m.id) == p && m.quality == quality) return m.value;
+    if (unsigned(m.id) == p && m.point == point) return m.value;
   return proposals[p].estimate;
 }
 
@@ -166,7 +166,7 @@ constexpr Prices prices() {
   Prices p{};
   for (unsigned q = 0; q < knot_count; ++q) {
     unsigned at = 0;
-    while (at + 1 < quality_count && quality_grid[at] < knot_quality[q]) ++at;
+    while (at + 1 < grid_count && qindex_grid[at] > knot_qindex[q]) ++at;
     for (unsigned i = 0; i < proposal_count; ++i) {
       const Estimate e = price(i, at);
       p.work[q][i] = q16(e.work); p.saving[q][i] = q16(e.saving);
@@ -309,12 +309,12 @@ constexpr Options make_options() {
 }
 inline constexpr Options options = make_options();
 
-// The model at any quality: linear interpolation between the neighbouring knots (continuous).
-TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int quality, int32_t proposal_work[], int32_t proposal_saving[]) {
+// The model at any qindex: linear interpolation between the neighbouring knots (continuous).
+TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int qindex, int32_t proposal_work[], int32_t proposal_saving[]) {
   unsigned i = 0;
-  while (i + 2 < knot_count && quality > knot_quality[i + 1]) ++i;
-  const int span = knot_quality[i + 1] - knot_quality[i];
-  const int t = quality < knot_quality[i] ? 0 : quality > knot_quality[i + 1] ? span : quality - knot_quality[i];
+  while (i + 2 < knot_count && qindex < knot_qindex[i + 1]) ++i;
+  const int span = knot_qindex[i] - knot_qindex[i + 1];
+  const int t = qindex > knot_qindex[i] ? 0 : qindex < knot_qindex[i + 1] ? span : knot_qindex[i] - qindex;
   static_assert(sizeof(Model) / sizeof(int64_t) == model_rows * feature_count);
   int64_t *const model = &out.r0[0];
   const uint8_t *from = packed_models.plane[0];
@@ -532,10 +532,10 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 #define TP_CEILING_OCTAVES 3   // screen of 119 tiles against 27eb02e: objective -0.57 % (2: -0.50 %)
 #endif
 // The split's saving share over its work multiple, log-linear in the block's content and measured cost:
-// log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q quality + c_d log2(cost per pixel),
+// log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q qindex + c_d log2(cost per pixel),
 // x_i the per-pixel features. Fitted as two Poisson regressions with the block's cost and own work as
 // exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
-struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t level_q16, quality_q16, density_q16; };
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t level_q16, qindex_q16, density_q16; };
 #include "three_price_split.inc"
 constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
   int e = 63 - __builtin_clzll(v);
@@ -543,9 +543,9 @@ constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between p
 }
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
 // cost_q16 its coded cost in Q16 bytes.
-inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int quality, int64_t cost_q16) {
+inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int qindex, int64_t cost_q16) {
   const int area = log2_16(uint64_t(f[0]));
-  int64_t e = m.constant + ((int64_t(m.level_q16) * lvl + int64_t(m.quality_q16) * quality) >> 16);
+  int64_t e = m.constant + ((int64_t(m.level_q16) * lvl + int64_t(m.qindex_q16) * qindex) >> 16);
   for (unsigned i = 1; i < feature_count; ++i)
     e += (int64_t(m.feature_q16[i - 1]) * (log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area)) >> 16;
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
@@ -665,7 +665,7 @@ public:
     return c;
   }
 
-  // The gathered frame's cells at its own quality.
+  // The gathered frame's cells at its own qindex.
   TINY_WASM_NOINLINE TINY_WASM_SIZE void model_cells(const Model &m, unsigned option_count) {
     model = &m;
     count = option_count;

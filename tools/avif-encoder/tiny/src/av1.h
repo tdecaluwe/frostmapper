@@ -18,15 +18,34 @@ typedef struct tiny_source {
   void (*read)(void *context, int x, int y, int w, int h, uint8_t *rgba, int stride);
   void *context;
 } tiny_source;
+// How closely a frame follows its source.
+#ifdef TINY_THREE_PRICE
+// `db` is a price of error, not a target: the same number makes every image pay the same for a bit, in squared error over
+// all stored samples; 2.5 dB more halve the error a bit has to save. Most images reach that PSNR, but it is no guarantee:
+// of the test tiles nine in ten do, flat maps by far, while of dense text maps two in five miss it and of photos one in
+// four, mostly by about 1 dB, noise by up to 5. Any number works, but 8-bit Y'CbCr itself is only 53 dB from the usual RGB
+// photo: above 48 to 50 dB little is gained, and from 53 on the finest quantizer stays. It never turns into lossless,
+// which is asked for with `lossless`.
+#define TINY_DB_QUALITY 1   // for the benchmarks, which also build older sources
+typedef struct tiny_quality { double db; int lossless; } tiny_quality;
+#define tiny_exact(q) ((q).lossless)
+#define tiny_lossy(q) (!(q).lossless)
+#define tiny_exact_100 tiny_exact
+#else
+typedef int tiny_quality;   // 0 to 100, 100: lossless
+#define tiny_exact(q) ((q) >= 100)
+#define tiny_lossy(q) ((q) < 100)
+#define tiny_exact_100(q) ((q) == 100)
+#endif
 int tiny_share_alpha_budget(double speed);
 // The compressed frame stays in the encoder's output block (output.hpp).
 struct tiny_frame;
-long tiny_encode_alpha(const tiny_source *source, int quality, struct tiny_frame *out, const double *speed, double *frame_work);
+long tiny_encode_alpha(const tiny_source *source, tiny_quality quality, struct tiny_frame *out, const double *speed, double *frame_work);
 // fill_hidden: colours under fully transparent pixels may be replaced.
-long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fill_hidden, int quality, struct tiny_frame *out,
+long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fill_hidden, tiny_quality quality, struct tiny_frame *out,
                              const double *speed, int color_filter_adjustment, double alpha_work);
 int tiny_level(int w, int h);   // seq_level_idx of a frame
-int tiny_ident(void);                      // last colour encode used the identity matrix (lossless colour, quality 100)
+int tiny_ident(void);                      // last colour encode used the identity matrix (lossless colour)
 int tiny_mono(void);                       // last encode was monochrome (alpha frame, or grey colour frame with gmono=1)
 void tiny_dump_recon(const char *path);
 #if defined(TINY_DEV) || defined(TINY_RECON)
@@ -50,7 +69,7 @@ int tiny_work_count(void);
 const char *tiny_work_names(void);
 void tiny_print_gains(void);
 
-long tavif_encode_tuned(const uint8_t *rgba, int w, int h, int quality, int alpha_quality,
+long tavif_encode_tuned(const uint8_t *rgba, int w, int h, tiny_quality quality, tiny_quality alpha_quality,
                        uint8_t **out, double speed);
 // The frame is one AV1 tile: at most 4096 pixels wide, 65536 high and 2304 superblocks of 64x64 (4096x2304, 256x36864).
 // Other sizes return TAVIF_BAD_SIZE. An encode that would need more than its memory limit returns TAVIF_OVER_LIMIT.
@@ -81,7 +100,7 @@ static inline size_t tiny_memory_limit(int w, int h, enum tiny_output_mode mode,
   return TINY_FIXED_MEMORY - TINY_OUTPUT_FIXED + (size_t)w * h * TINY_INPUT_RATE / 16 + tiny_output_limit(w, h, mode, opaque);
 }
 int tavif_size_supported(int w, int h);
-long tavif_encode_source(const tiny_source *source, int quality, int alpha_quality, uint8_t **out, double speed);
+long tavif_encode_source(const tiny_source *source, tiny_quality quality, tiny_quality alpha_quality, uint8_t **out, double speed);
 #ifdef TINY_WIDE_LOSSLESS
 enum tiny_lossless_color {
   TINY_LOSSLESS_AUTO,

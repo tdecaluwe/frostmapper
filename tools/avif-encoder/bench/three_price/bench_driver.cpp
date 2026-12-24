@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "av1.h"
+#include "../quality_scale.h"
 #ifdef TINY_THREE_PRICE
 extern "C" void tiny_tp_force(int config);
 extern "C" void tiny_tp_force_mask(uint32_t mask);
@@ -27,6 +28,14 @@ extern "C" int tiny_wk_profile_count(void);
 
 // Forgets prices kept from earlier images, so an encode costs the same whatever ran before it. Absent in old sources.
 extern "C" __attribute__((weak)) void tiny_bench_cold_start(void);
+
+// TP_DB=1: the qualities are tenths of a dB (not in older sources).
+static auto setting(double q) {
+#ifdef TINY_DB_QUALITY
+  if (getenv("TP_DB")) return tiny_quality{q / 10, 0};
+#endif
+  return quality_of(q);
+}
 
 static double cpu_ms() {
   timespec t;
@@ -70,8 +79,9 @@ int main(int argc, char **argv) {
   const int reps = atoi(argv[4]);
   const std::string out = argv[5];
   const int alpha_q = argc > 6 ? atoi(argv[6]) : 0;   // 0: alpha quality follows colour quality
+  const auto alpha_quality = [&](double q) { return alpha_q == 100 ? quality_of(100) : setting(alpha_q ? alpha_q : q); };
   // Warm the one-time tables so the first measured encode is not charged for them.
-  { uint8_t *o; tavif_encode_tuned(tiles[0].rgba.data(), tiles[0].w, tiles[0].h, 70, 100, &o, 0.75); }
+  { uint8_t *o; tavif_encode_tuned(tiles[0].rgba.data(), tiles[0].w, tiles[0].h, quality_of(70), quality_of(100), &o, 0.75); }
 #ifdef TINY_THREE_PRICE
   // Calibration: TP_CONFIGS=N encodes configs 0..N-1 forced on every superblock (speeds then lists one speed).
   // TP_LIST="c:mask,c:mask,..." instead encodes exactly those (configuration, proposal mask) pairs.
@@ -82,7 +92,7 @@ int main(int argc, char **argv) {
     for (const auto &t : tiles) {
       uint8_t *o = nullptr;
       tiny_tp_force(0);
-      tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(qualities[0]), alpha_q ? alpha_q : int(qualities[0]), &o, speeds[0]);
+      tavif_encode_tuned(t.rgba.data(), t.w, t.h, setting(qualities[0]), alpha_quality(qualities[0]), &o, speeds[0]);
       printf("{\"id\":\"%s\",\"f\":[", t.id.c_str());
       for (int i = 0; i < tiny_tp_feature_count(); ++i) printf("%s%d", i ? "," : "", tiny_tp_features()[i]);
       printf("]}\n");
@@ -118,7 +128,7 @@ int main(int argc, char **argv) {
         memset(tiny_wk_profile(), 0, sizeof(uint64_t) * tiny_wk_profile_count());
 #endif
         const double t0 = cpu_ms();
-        n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(q), alpha_q ? alpha_q : int(q), &o, speeds[0]);
+        n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, setting(q), alpha_quality(q), &o, speeds[0]);
         if (cpu_ms() - t0 < ms) ms = cpu_ms() - t0;
       }
       if (n <= 0) return 3;
@@ -163,7 +173,7 @@ int main(int argc, char **argv) {
 #ifdef TINY_THREE_PRICE
       if (effort_alone) tiny_effort(s, 1);
 #endif
-      n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, int(q), alpha_q ? alpha_q : int(q), &o, s);
+      n = tavif_encode_tuned(t.rgba.data(), t.w, t.h, setting(q), alpha_quality(q), &o, s);
       const double dt = cpu_ms() - t0;
       if (n <= 0) { fprintf(stderr, "encode failed %s q%g s%g\n", t.id.c_str(), q, s); return 3; }
       if (dt < best) best = dt;

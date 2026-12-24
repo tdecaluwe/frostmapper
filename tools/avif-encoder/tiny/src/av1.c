@@ -438,7 +438,10 @@ typedef struct {
 #endif
   bool block_work_limited;
 #endif
-  int qidx, dcq, acq, uv_acq, uv_ac_delta, quality;
+  int qidx, dcq, acq, uv_acq, uv_ac_delta;
+#ifndef TINY_THREE_PRICE
+  int quality;
+#endif
   float lambda, last_sse;
   int mono, lossless, grey, aux;   // aux: alpha frame (mono is also set for grey colour frames coded as monochrome)                   // alpha frame: luma only, qidx 0
   // decision-pass neighbourhood
@@ -613,8 +616,8 @@ enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, pal
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
   const int *const knot = leaf_trial_knots;
-  const int i = E.quality > knot[1], span = knot[i + 1] - knot[i];
-  const int t = E.quality < knot[0] ? 0 : E.quality > knot[2] ? span : E.quality - knot[i];
+  const int i = E.qidx < knot[1], span = knot[i] - knot[i + 1];
+  const int t = E.qidx > knot[0] ? 0 : E.qidx < knot[2] ? span : knot[i] - E.qidx;
   const auto at = [&](const auto (&curve)[3], int scale) { return (curve[i] * (span - t) + curve[i + 1] * t) * scale / span; };
   for (unsigned k = 0; k < leaf_trial_kinds; ++k) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 8; ++c) {
     const int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
@@ -635,7 +638,7 @@ struct LeafOffer {
     if (E.aux && bytes > 2 * n * n) bytes = 2 * n * n;
     if (tp_blocks.active && n >= 8) trial = &tp_leaf_trials[kind][31 - __builtin_clz(n) - 3][trial_class(cls)];
 #ifdef TP_TRIAL_LOG
-    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.quality;
+    id[0] = kind; id[1] = n; id[2] = trial_class(cls); id[3] = E.qidx;
 #endif
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE bool pays(int x, int y, int n) const {
@@ -789,8 +792,10 @@ static inline __attribute__((always_inline)) void S(sink_t *k, cdf_t *cdf, int v
 static inline void BIT(sink_t *k, int b) { if (k->rc) rc_literal_bit(k->rc, b); else k->cost += 256; }
 
 // ================================================================ quantiser / transforms
+#ifndef TINY_THREE_PRICE
 static const uint8_t q_to_qidx_hi[2] = {249, 255};
 static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q - 62]; }
+#endif
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
 static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
@@ -7803,8 +7808,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     int32_t f[tp::feature_count];
     tp_features->block(sb_x(x), sb_y(y), n, f);
-    const int es = tp::split_log2(tp::split_saving_model, f, lvl, int(E.quality), cost_q16);
-    const int ew = tp::split_log2(tp::split_work_model, f, lvl, int(E.quality), cost_q16);
+    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16);
+    const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16);
     tp::SplitLoop::kind(f, tp_kind);
     int e = es - ew + TP_SPLIT_BIAS_SIXTEENTHS + tp_split_loop.correction(tp_kind);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
@@ -7936,7 +7941,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   if (tp_blocks.active && try_none && !E.lossless && lvl >= 1 && E.lambda > 0) {   // calibration: features, cost, outcome
     int32_t f[tuning::three_price::feature_count];
     tp_features->block(sb_x(x), sb_y(y), n, f);
-    fprintf(stderr, "TPS %d %d %d %d %.3f %.3f %lld %lld", int(E.quality), lvl, x, y, jn / (8 * E.lambda), js >= 1e29f ? -1.0f : js / (8 * E.lambda),
+    fprintf(stderr, "TPS %d %d %d %d %.3f %.3f %lld %lld", E.qidx, lvl, x, y, jn / (8 * E.lambda), js >= 1e29f ? -1.0f : js / (8 * E.lambda),
             (long long)tp_own_work, (long long)((tp_work - tp_split_start) >> 12));
     for (unsigned i = 0; i < tuning::three_price::feature_count; ++i) fprintf(stderr, " %d", f[i]);
     fprintf(stderr, "\n");
@@ -8926,7 +8931,27 @@ static int64_t optional_trial_price() {
 // Lossless has no controller: the price of work follows from the setting alone.
 static int lossless_price_exponent(double speed) { return -176 - int(144 * (1 - speed)); }
 #endif
-static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, tiny_frame *out,
+#ifdef TINY_THREE_PRICE
+// The error a bit must save, relative to the squared DC step, that belongs to a quantizer. From qindex 152 up it rises to
+// twice as much at 252: with coarse steps the coefficients that are left are few and dear.
+static TINY_WASM_SIZE float relative_price(int qindex) { return 0.0286f * (qindex > 152 ? float(qindex - 52) / 100 : 1); }
+struct ErrorPrice { int qindex; float lambda; };   // lambda: before the setting `lam`
+// The one front end of the quality scale: dB -> price of a bit in squared error -> the quantizer that goes with that price.
+// The price is continuous; between two quantizers it does the rest. Everything else in the encoder follows from the two.
+static TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
+  if (tiny_exact(quality)) return {0, 1};
+  constexpr double octave = 2.46, one = 55.0;   // dB per factor 2; where the price is 1
+  double e = (one - quality.db) / octave;
+  e = e < 0.87 ? 0.87 : e > 16.66 ? 16.66 : e;   // of the finest and the coarsest quantizer
+  const float lambda = float(tuning::exp2_delta(e));
+  const auto usual = [](int i) { return relative_price(i) * dc_q[i] * dc_q[i]; };
+  int i = 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
+  while (i < 255 && usual(i) * usual(i + 1) < lambda * lambda) ++i;
+  return {i, lambda};
+}
+int tiny_qindex(tiny_quality quality) { return error_price(quality).qindex; }
+#endif
+static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality quality, tiny_frame *out,
                          const double *speed,
                          int color_filter_adjustment, double alpha_work, double *frame_work,
                          bool check_palette_edges) {
@@ -8936,7 +8961,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #ifdef TINY_THREE_PRICE
   target.weight = 0;
 #endif
+#ifdef TINY_THREE_PRICE
+  const ErrorPrice price = error_price(quality);
+  E.qidx = price.qindex;
+  E.cfl_dc_trial_share = float(tuning::Ramp{0, 1, {100, 140}}(E.qidx));
+#else
   E.cfl_dc_trial_share = float(tuning::Ramp{1, 0, {44, 60}}(quality));
+#endif
 #ifdef TINY_CPP_FEEDBACK
   E.budget_floor = nullptr;
 #ifndef TINY_THREE_PRICE
@@ -8983,19 +9014,20 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
   WK(frames, 1);
   alpha_exact = true;
-  // alpha: monochrome frame, lossless at quality 100 (default), else lossy through the normal search with the two absent
+  // alpha: monochrome frame, lossless by default, else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
-  E.aux = alpha; E.lossless = quality >= 100; E.quality = quality;   // colour: lossless needs the identity matrix (tiny_encode_rgba)
+  E.aux = alpha; E.lossless = tiny_exact(quality);   // colour: lossless needs the identity matrix (tiny_encode_rgba)
+#ifndef TINY_THREE_PRICE
+  E.quality = quality;
   int q = ((100 - quality) * 63 + 50) / 100;
   E.qidx = E.lossless ? 0 : quantizer_to_qindex(q) > 1 ? quantizer_to_qindex(q) : 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
+#endif
   E.dcq = dc_q[E.qidx]; E.acq = ac_q[E.qidx];
   E.uv_ac_delta = 0; E.uv_acq = E.acq;
-  E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
 #ifdef TINY_THREE_PRICE
-  // Below quality 40 a bit is worth more error, up to twice as much at quality 0: with coarse steps the coefficients
-  // that are left are few and dear.
-  constexpr int bit_price_knee = 40;
-  if (!E.lossless && !alpha && quality < bit_price_knee) E.lambda *= float(2 * bit_price_knee - quality) / bit_price_knee;
+  E.lambda = E.lossless ? 1.0f : price.lambda * E.settings->lam;   // SSE per bit
+#else
+  E.lambda = E.lossless ? 1.0f : 0.0286f * E.dcq * E.dcq * E.settings->lam;      // SSE per bit
 #endif
   // First pass: what the whole frame looks like.
   FrameStats stats;
@@ -9166,38 +9198,41 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   }
 #ifdef TINY_CPP_FEEDBACK
   const unsigned superblocks = sb_columns() * sb_rows();
+#ifdef TINY_THREE_PRICE
+  // Shares of the choices that depend on how coarse the quantizer is.
+  const double coarse = tuning::Ramp{0, 1, {100, 152}}(E.qidx);
+  const double coarse_parent_trials = tuning::Ramp{0, 4, {120, 141}}(E.qidx);
+  const double fine = tuning::Ramp{1, 0, {56, 85}}(E.qidx);
+#else
   const double lower_quality = tuning::Ramp{1, 0, {40, 60}}(E.quality);
   const double low_quality_parent_share = tuning::Ramp{1, 0, {44, 56}}(E.quality);
   const double high_quality_parent_share = tuning::Ramp{0, 1, {66, 78}}(E.quality);
   const double low_quality_trials = E.quality < 47 ? 4 : 2;
   constexpr int mid_quality_chroma_ac_offset = 8;
   constexpr int high_quality_chroma_ac_offset = 8;
-#ifndef TINY_THREE_PRICE
   E.reserve_candidates = E.quality >= 76;
 #endif
   E.child_transform_search = ChildTransformSearch::Normal;
 #ifdef TINY_THREE_PRICE
-  // Quality-dependent coding choices keep their full-strength form at every budget; only the search
+  // Coding choices that follow the quantizer keep their full-strength form at every budget; only the search
   // placement depends on speed.
   const double transform_setup_share = three_price
-      ? tuning::Ramp{0, 1, {46, 56}}(E.quality) * tuning::Ramp{1, 0, {64, 74}}(E.quality) : 0;
-  const unsigned parent_trial_limit = unsigned(low_quality_trials * low_quality_parent_share +
-      2 * high_quality_parent_share + 3 * transform_setup_share + 0.5);
+      ? tuning::Ramp{1, 0, {111, 136}}(E.qidx) * tuning::Ramp{0, 1, {66, 91}}(E.qidx) : 0;
+  const unsigned parent_trial_limit = unsigned(coarse_parent_trials + 2 * fine + 3 * transform_setup_share + 0.5);
   E.transform_setup_cost = unsigned(256 * transform_setup_share + 0.5);
-  E.chroma_rate_increase = float(0.1 * high_quality_parent_share);
-  const double coefficient_rate_weight = 0.86 - 0.05 * lower_quality;
-  const double coefficient_search = tuning::Ramp{0, 1, {20, 40}}(E.quality);
+  E.chroma_rate_increase = float(0.1 * fine);
+  const double coefficient_rate_weight = 0.86 - 0.05 * coarse;
+  const double coefficient_search = tuning::Ramp{1, 0, {152, 200}}(E.qidx);
   E.split_score_margin = E.split_probe_share = E.chroma_angle_share = 0;
   if (three_price) {
-    const double chroma_ac_offset = mid_quality_chroma_ac_offset * transform_setup_share +
-                                    high_quality_chroma_ac_offset * high_quality_parent_share;
+    const double chroma_ac_offset = 8 * (transform_setup_share + fine);
     if (!E.mono && chroma_ac_offset > 0) {
       E.uv_ac_delta = int(chroma_ac_offset + 0.5);
       E.uv_acq = ac_q[clampi(E.qidx + E.uv_ac_delta, 0, 255)];
     }
-    E.split_score_margin = float(tuning::Ramp{0, 1.1f, {48, 80}}(E.quality));
-    E.split_probe_share = float(lower_quality);
-    E.chroma_angle_share = float(tuning::Ramp{0, 1, {50, 60}}(E.quality));
+    E.split_score_margin = float(tuning::Ramp{1.1f, 0, {50, 131}}(E.qidx));
+    E.split_probe_share = float(coarse);
+    E.chroma_angle_share = float(tuning::Ramp{1, 0, {100, 126}}(E.qidx));
   }
 #else
   double coherent_filter_strength = 0;
@@ -9332,7 +9367,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
     tp::Features::grey = E.mono;
     tp::Features::context_per_unit = tp::colour_context(tp_tile_colours);
     tp_ctl.totals(tp_last_features);
-    tp::interpolate(tp_model, E.quality, tp_blocks.proposal_work, tp_blocks.proposal_saving);
+    tp::interpolate(tp_model, E.qidx, tp_blocks.proposal_work, tp_blocks.proposal_saving);
     const double extra_coefficients = coefficient_search * (1 - transform_setup_share);
     const auto resolve = [&](tiny_settings &s, tp::Config c) {
       s = local_base;
@@ -9384,6 +9419,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
   seq_header(&o, frame_w, frame_h, E.mono, identity);
+#ifdef TINY_THREE_PRICE
+  fhdr_t f = {.qidx = E.qidx, .sct = 1, .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
+#else
   // Post-filter strengths fade out at high quality, where the quantiser keeps the detail they would smooth (CDEF sweep on
   // 26 tiles, PSNR + glyph + ringing: primary strength helps up to ~q60 and hurts from ~q80, secondary up to ~q80).
   int fq = E.settings->fq ? E.quality : 0;
@@ -9392,7 +9430,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
   fhdr_t f = {.qidx = E.qidx, .lf0 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .lf1 = (PH(ph_lf) ? E.settings->plf : E.settings->lf) * lf_s / 6, .sct = 1, .cdef_y_pri = (PH(ph_cdef) ? E.settings->pyp : E.settings->ypri) * pri_s / 6, .cdef_y_sec = ((PH(ph_cdef) ? E.settings->pys : E.settings->ysec) < sec_m ? (PH(ph_cdef) ? E.settings->pys : E.settings->ysec) : sec_m), .cdef_uv_pri = (PH(ph_cdef) ? E.settings->puvp : E.settings->uvpri) * pri_s / 6, .cdef_uv_sec = ((PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) < sec_m ? (PH(ph_cdef) ? E.settings->puvs : E.settings->uvsec) : sec_m), .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
   f.lf_uv = f.lf0;
 #ifdef TINY_CPP_FEEDBACK
-#ifndef TINY_THREE_PRICE
   const bool opacity_aq = frame_input.translucent && E.split_work_price > tuning::fast_color_trial_price && E.qidx > 0;
   if (opacity_aq) {
     f.dq = true;
@@ -9443,14 +9480,14 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, int quality, ti
 #endif
 #ifdef TINY_THREE_PRICE
   if (three_price) {
-    // One setting per quality for the whole frame: nothing about the content is decided per image.
-    const tuning::FrameFilters filters = tuning::frame_filters(E.quality);
+    // One setting per quantizer for the whole frame: nothing about the content is decided per image.
+    const tuning::FrameFilters filters = tuning::frame_filters(E.qidx);
     f.lf0 = f.lf1 = f.lf_uv = filters.loop;
     f.cdef_y_pri = filters.primary; f.cdef_y_sec = filters.secondary;
     f.cdef_uv_pri = filters.chroma_primary; f.cdef_uv_sec = filters.chroma_secondary;
     f.damping_minus_3 = filters.damping - 3;
-    // At lower qualities CDEF helps nearly everywhere, and the choice would not earn its bit.
-    f.cdef_choice = E.quality >= 45 && !alpha && !E.lossless && (f.cdef_y_pri | f.cdef_y_sec | f.cdef_uv_pri | f.cdef_uv_sec);
+    // With coarser steps CDEF helps nearly everywhere, and the choice would not earn its bit.
+    f.cdef_choice = E.qidx <= 140 && !alpha && !E.lossless && (f.cdef_y_pri | f.cdef_y_sec | f.cdef_uv_pri | f.cdef_uv_sec);
   }
 #endif
 #ifdef TINY_STATS
@@ -9930,13 +9967,13 @@ void tiny_lossy_gbr(int on) { lossy_gbr = on; }
 // Before the frames of an image are coded. A lossy alpha frame shares its budget and price with colour, which is coded
 // first: its cells join the plan. A lossless one is coded first and buys its trials at the price colour starts with, so
 // colour is measured here and not again in its own frame.
-TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, int quality, int alpha_quality, const double *speed) {
+TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill_hidden, tiny_quality quality, tiny_quality alpha_quality, const double *speed) {
   namespace tp = tuning::three_price;
   tp_last_work = 0;
   tp_measured = false;
   memset(tp_ctl.remaining, 0, sizeof tp_ctl.remaining);
-  const bool alpha = alpha_quality < 100;
-  if (opaque || !speed || (!alpha && quality >= 100)) return;
+  const bool alpha = tiny_lossy(alpha_quality);
+  if (opaque || !speed || (!alpha && tiny_exact(quality))) return;
   if (alpha) quality = alpha_quality;
   set_input({source, alpha ? SamplesAlpha : lossy_gbr ? SamplesGbr : SamplesYcc, !alpha && fill_hidden, true});
   E.settings = &base_settings;
@@ -9945,7 +9982,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   measure_lossy(tp_stats);
   tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
   tp::Features::context_per_unit = tp::colour_context(int(tp_stats.colours));
-  tp::interpolate(tp_model, quality, tp_blocks.proposal_work, tp_blocks.proposal_saving);
+  tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
   tp_measured = true;
   start_controller(*speed, 0, 0);
@@ -9953,15 +9990,15 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
 }
 #endif
 
-long tiny_encode_alpha(const tiny_source *source, int quality, tiny_frame *out, const double *speed, double *frame_work) {
+long tiny_encode_alpha(const tiny_source *source, tiny_quality quality, tiny_frame *out, const double *speed, double *frame_work) {
   set_input({source, SamplesAlpha, false, true});
 #ifdef TINY_THREE_PRICE
-  const double colour_work = quality < 100 ? tp_last_work : 0;   // lossy alpha comes last
+  const double colour_work = tiny_lossy(quality) ? tp_last_work : 0;   // lossy alpha comes last
 #else
   constexpr double colour_work = 0;
 #endif
   const long n = encode_frame(1, 0, quality, out, speed, 0, colour_work, frame_work, false);
-  return n > 0 && quality < 100 && !alpha_exact ? -1 : n;
+  return n > 0 && tiny_lossy(quality) && !alpha_exact ? -1 : n;
 }
 
 int tiny_mono(void) { return E.mono; }
@@ -9982,11 +10019,11 @@ static TINY_WASM_SIZE bool grey_source(const tiny_source *source) {
   return grey;
 }
 
-// RGBA -> BT.601 full-range YCbCr 4:4:4, then encode. Quality 100 is lossless: colour tiles use the
+// RGBA -> BT.601 full-range YCbCr 4:4:4, then encode. Lossless colour tiles use the
 // identity matrix (Y = G, Cb = B, Cr = R, exact), grey tiles (R = G = B) the BT.601 planes (Y = grey, chroma 128, exact).
-long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fill_hidden, int quality, tiny_frame *out,
+long tiny_encode_rgba_search(const tiny_source *source, int translucent, int fill_hidden, tiny_quality quality, tiny_frame *out,
                              const double *speed, int color_filter_adjustment, double alpha_work) {
-  const bool lossless = quality >= 100;
+  const bool lossless = tiny_exact(quality);
   g_ident = lossless && !grey_source(source);
 #ifdef TINY_THREE_PRICE
   if (!lossless && lossy_gbr) {
@@ -10078,7 +10115,13 @@ long tiny_encode_wide_lossless(const tiny_source *source, int alpha, int color, 
   set_input({source, alpha ? SamplesWideAlpha : identity ? SamplesWideGbr : SamplesWideYcgco, false, true});
   wide_chroma_re = !alpha && !identity;
   g_sample_depth = 10;
-  const long result = encode_frame(alpha, identity, 100, out, speed, 0, 0, NULL, false);
+  const long result = encode_frame(alpha, identity,
+#ifdef TINY_THREE_PRICE
+                                   {0, 1},
+#else
+                                   100,
+#endif
+                                   out, speed, 0, 0, NULL, false);
   g_sample_depth = 8;
   return result;
 }
