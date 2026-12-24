@@ -518,35 +518,30 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // Measured split stop: before a block tries its split, the saving the split can still buy is taken as a
 // share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
 // trial as a multiple of the work the block's own evaluation just took. The split is tried when
-// saving > mu x work. Share and multiple are fitted per block (split_log2 below); the bias is an
-// overall level in sixteenths of an octave on their ratio.
-#ifndef TP_SPLIT_BIAS_SIXTEENTHS
-#define TP_SPLIT_BIAS_SIXTEENTHS 16   // +1 octave: screen -0.33 % (0: -0.31, +2: -0.29, -1: +0.08)
-#endif
-// The split's saving share over its work multiple, log-linear in the block's content and measured cost:
-// log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q qindex + c_d log2(cost per pixel),
-// x_i the per-pixel features. Fitted as two Poisson regressions with the block's cost and own work as
+// saving > mu x work. Both are fitted per block and level, log-linear in the block's content and measured cost:
+// log2 = constant + sum_i c_i log2(1 + 16 x_i) + c_q qindex + c_d log2(cost per pixel) + c_w log2(own work per pixel), x_i the
+// per-pixel features. Fitted on blocks coded both ways as two Poisson regressions with the block's cost and own work as
 // exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
-struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t level_q16, qindex_q16, density_q16; };
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16; };
 #include "three_price_split.inc"
+// Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
+inline constexpr int split_bias_sixteenths = 28;
 constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
   int e = 63 - __builtin_clzll(v);
   return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
 }
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
-// cost_q16 its coded cost in Q16 bytes.
-inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int qindex, int64_t cost_q16) {
+// cost_q16 its coded cost in Q16 bytes, work what coding it whole took.
+inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work) {
+  const SplitReturn &m = levels[lvl > 3 ? 2 : lvl - 1];
   const int area = log2_16(uint64_t(f[0]));
-  int64_t e = m.constant + ((int64_t(m.level_q16) * lvl + int64_t(m.qindex_q16) * qindex) >> 16);
+  int64_t e = m.constant + (int64_t(m.qindex_q16) * qindex >> 16);
   for (unsigned i = 1; i < feature_count; ++i)
     e += (int64_t(m.feature_q16[i - 1]) * (log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area)) >> 16;
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
+  e += (int64_t(m.work_q16) * (log2_16(uint64_t(work > 1 ? work : 1)) - area)) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
-// An 8x8 block whose error is within the quantiser's own, or that a fitted score finds good enough, hardly needs four 4x4 blocks:
-// that lowers the saving forecast by this many sixteenths of an octave. (Accurate blocks without a residual still stop: over
-// 46000 of them no split saved anything.)
-inline constexpr int good_enough_sixteenths = -56;   // at -16 these splits cost photographs .3 % at equal work
 // Savings loop for the split rule: within the tile, the realised saving and work of every split tried
 // against the two models' predictions. The log ratio (saving over work), damped by the number of
 // observations n as n / (n + split_loop_prior), corrects the share for the blocks still to come.
@@ -581,10 +576,6 @@ struct SplitLoop {
     for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };
-#ifndef TP_SPLIT_CHEAP_OCTAVES
-#define TP_SPLIT_CHEAP_OCTAVES 2
-#endif
-inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-mode child trial band above the stop
 
 class Controller {
 public:
