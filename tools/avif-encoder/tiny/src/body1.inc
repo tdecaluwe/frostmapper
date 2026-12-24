@@ -29,6 +29,31 @@ static inline int frame_x(int x) { return x - SBX + sb_left; }
 static inline int frame_y(int y) { return y - SBY + sb_top; }
 static inline int sb_x(int x) { return x - SBX; }
 static inline int sb_y(int y) { return y - SBY; }
+// Chroma subsampling of the frame being coded, as shifts. The chroma planes keep the window's origin and stride: plane_x()
+// and plane_y() give the sample of plane p that covers the luma position.
+#ifdef TINY_THREE_PRICE
+static int ss_x, ss_y;
+static inline int shift_x(int p) { return p ? ss_x : 0; }
+static inline int shift_y(int p) { return p ? ss_y : 0; }
+static inline int plane_x(int p, int x) { return p ? SBX + ((x - SBX) >> ss_x) : x; }
+static inline int plane_y(int p, int y) { return p ? SBY + ((y - SBY) >> ss_y) : y; }
+// Does plane p store a sample at this offset from an even luma position?
+static inline bool stored(int p, int r, int c) { return !p || !((r & ss_y) | (c & ss_x)); }
+static inline float stored_planes(void) { return 1 + 2.0f / (1 << (ss_x + ss_y)); }   // samples per pixel
+// Where chroma has fewer samples, the chroma of blocks with a side of 4 comes with the last of those that share it.
+static inline bool has_chroma(int x, int y, int w, int h) { return (w > 4 || !ss_x || x & 4) && (h > 4 || !ss_y || y & 4); }
+static inline bool has_chroma(int x, int y, int n) { return has_chroma(x, y, n, n); }
+static inline int large_chroma() { return 4 >> (ss_x + ss_y); }   // 32x32 transforms per chroma plane of a 64x64 block
+#else
+enum { ss_x = 0, ss_y = 0 };
+#define shift_x(p) 0
+#define shift_y(p) 0
+#define plane_x(p, x) (x)
+#define plane_y(p, y) (y)
+#define stored(p, r, c) true
+#define stored_planes() 3
+#define has_chroma(...) true
+#endif
 // Whether a w x h block has one value, w a multiple of 8.
 template<typename Sample>
 static TINY_WASM_NOINLINE TINY_WASM_SIZE bool uniform(const Sample *first, int w, int h) {
@@ -306,7 +331,8 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
     // On photographs few colours often mean a smooth block, which a transform codes as well. Where palettes do pay, as on
     // screenshots, the first trials show it.
     if (g_photo && (k == palette_trial || k == chroma_palette_trial)) level -= 48;
-    tp_leaf_trials[k][s][c].reset(tuning::three_price::scale_exp2(1 << 20, level) * (1.0f / (1 << 20)), float(at(leaf_trial_work[k], 1) << (2 * s))); 
+    tp_leaf_trials[k][s][c].reset(tuning::three_price::scale_exp2(1 << 20, level) * (1.0f / (1 << 20)),
+                                  float(at(leaf_trial_work[k], 1) << (2 * s)) / (k == cfl_trial || k == dc_trial || k == direction_trial || k == chroma_palette_trial ? 1 << (ss_x + ss_y) : 1));
   }
 }
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
@@ -414,7 +440,7 @@ static inline unsigned spread_cell(unsigned cell) {
 static inline int morton(int x4, int y4) {
   return spread_cell(x4) | (spread_cell(y4) << 1);
 }
-static inline int16_t *qcoef(int p, int x, int y) { return E.qc[p] + morton(sb_x(x) >> 2, sb_y(y) >> 2) * 16; }
+static inline int16_t *qcoef(int p, int x, int y) { return E.qc[p] + (morton(sb_x(x) >> 2, sb_y(y) >> 2) * 16 >> (p ? ss_x + ss_y : 0)); }   // of the block at luma position (x, y)
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 // Continuous knobs over discrete settings: v = 1.3 gives step 1 on 70 % and step 2 on 30 % of the blocks, chosen by a hash of
 // the block position (deterministic, spatially uncorrelated), so size and time move smoothly with v.
@@ -558,26 +584,34 @@ static void inv_dct4_add(const int32_t *coef, uint8_t *dst, int stride) {
 }
 
 // Inverse 2-D transform of libaom-layout coefficients, added to dst (n x n, stride ds).
+// Three-price: of n x 2^lh where lh is given.
+#ifdef TINY_THREE_PRICE
+static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds, int lh = 0) {
+  if (!lh) lh = lg;
+  const int h = 1 << lh;
+#else
 static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *dst, int ds) {
-  WK(itx_px, n * n);
-  if (lg == 2 && type == TX_DCT) {
+  const int h = n, lh = lg;
+#endif
+  WK(itx_px, n * h);
+  if (lg == 2 && h == n && type == TX_DCT) {
     inv_dct4_add(coef, dst, ds);
     return;
   }
   v4i buf[32 * 8], tin[32], tout[32];       // buf[c * ng + g]: row-pass output of column c for rows 4g..4g+3 (one per lane)
-  int tl = lg - 2, ng = n >> 2;
-  vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = f;
+  int tl = lg - 2, ng = h >> 2, tv = lh - 2;
+  vf1d f = type == TX_IDTX ? v_iid_f[tl] : v_idct_f[tl], fc = tv == tl ? f : type == TX_IDTX ? v_iid_f[tv] : v_idct_f[tv];
 #ifdef TINY_THREE_PRICE
   if (type == TX_V_DCT) f = v_iid_f[tl];
-  if (type == TX_H_DCT) fc = v_iid_f[tl];
+  if (type == TX_H_DCT) fc = v_iid_f[tv];
 #endif
-  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = v_iadst_f[tl];       // vertical
+  if (type == TX_ADST_DCT || type == TX_ADST_ADST) fc = v_iadst_f[tv];       // vertical
   if (type == TX_DCT_ADST || type == TX_ADST_ADST) f = v_iadst_f[tl];         // horizontal
-  int sh = -inv_shift0[tl];
+  int sh = tv == tl ? -inv_shift0[tl] : lg + lh < 6 ? 0 : lg + lh == 8 ? 2 : 1;
   v4i rnd = {0, 0, 0, 0}; if (sh) rnd += 1 << (sh - 1);
   for (int g = 0; g < ng; g++) {
     v4i nz = {0, 0, 0, 0};
-    for (int c = 0; c < n; c++) { v4i v = vclamp(*(const v4iu *)(coef + c * n + 4 * g), -32768, 32767); tin[c] = v; nz |= v; }
+    for (int c = 0; c < n; c++) { v4i v = vclamp(*(const v4iu *)(coef + c * h + 4 * g), -32768, 32767); tin[c] = v; nz |= v; }
     if (!(nz[0] | nz[1] | nz[2] | nz[3])) { for (int c = 0; c < n; c++) buf[c * ng + g] = (v4i){0, 0, 0, 0}; continue; }   // all-zero rows stay zero
     f(tin, tout);
     for (int c = 0; c < n; c++) buf[c * ng + g] = (tout[c] + rnd) >> sh;
@@ -593,7 +627,7 @@ static void inv_txfm_add(const int32_t *coef, int type, int lg, int n, uint8_t *
       tin[4 * g + 3] = vclamp(__builtin_shufflevector(t1, t3, 2, 3, 6, 7), -32768, 32767);
     }
     fc(tin, tout);
-    for (int r = 0; r < n; r++) {
+    for (int r = 0; r < h; r++) {
       uint8_t *d = dst + r * ds + c0;
       v4b px; memcpy(&px, d, 4);
       v4i v = vclamp(__builtin_convertvector(px, v4i) + ((tout[r] + 8) >> 4), 0, 255);

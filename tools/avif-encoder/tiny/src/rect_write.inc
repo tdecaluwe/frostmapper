@@ -13,35 +13,11 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
     if (a) BIT(&k, d < 0);
   }
   rect_mode_info(&k, w_lvl, w_ymode, w_tx, b, t);
-  for (int p = 0; p < 3; ++p) {
-    if (t.skip) { memset(&w_aec[p][x4], 0, b.w >> 2); memset(&w_lec[p][y4], 0, b.h >> 2); continue; }
-    if (p && E.mono) break;
-    if (p && b.longest() > 5) {   // chroma transforms end at 32
-      for (int i = 0; i < 2; ++i) {
-        uint8_t *a = &w_aec[p][x4 + (b.w > 32 ? 8 * i : 0)], *l = &w_lec[p][y4 + (b.w > 32 ? 0 : 8 * i)];
-        int sign = 0, top = 0, left = 0;
-        for (int j = 0; j < 8; ++j) { sign += (a[j] >> 3 == 2) - (a[j] >> 3 == 1) + (l[j] >> 3 == 2) - (l[j] >> 3 == 1); top |= a[j] != 0; left |= l[j] != 0; }
-        const int16_t *lev = b.levels(p) + i * 1024;
-        int eob = 1024;
-        while (eob && !lev[scan_tab[3][eob - 1]]) --eob;
-        const int state = code_coefficients(&k, p, 5, 5, lev, eob, TX_DCT, t.ymode, 10 + top + left, sign < 0 ? 1 : sign ? 2 : 0);
-        memset(a, state, 8); memset(l, state, 8);
-      }
-      continue;
-    }
-    const int n = p ? 0 : b.cut(t.txsp), cuts = n ? b.w * b.h / (n * n) : 1, w = (n ? n : b.w) >> 2, h = (n ? n : b.h) >> 2, across = (b.w >> 2) / w;
-    for (int i = 0; i < cuts; ++i) {
-      uint8_t *a = &w_aec[p][x4 + i % across * w], *l = &w_lec[p][y4 + i / across * h];
-      int sign = 0, top = 0, left = 0;
-      const auto count = [&](const uint8_t *c, int n, int &any) { for (int j = 0; j < n; ++j) { const int s = c[j] >> 3; sign += s == 1 ? -1 : s == 2; any |= p ? c[j] != 0 : c[j] & 7; } };
-      count(a, w, top); count(l, h, left);
-      const int dctx = sign < 0 ? 1 : sign ? 2 : 0;
-      const int16_t *lev = b.levels(p) + i * n * n;
-      const int state = n ? code_txb(&k, 0, ilog2(n), lev, t.eob4[i], t.tt4[i], t.ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dctx)
-                          : code_coefficients(&k, p, b.lw, b.lh, lev, t.eob[p], p ? uv_txtype(t.uvmode, b.longest()) : t.txtype, t.ymode, p ? 7 + top + left : 0, dctx);
-      memset(a, state, w); memset(l, state, h);
-    }
-  }
+  const int side = t.skip ? 0 : b.cut(t.txsp);
+  if (side) for (int i = 0; i < b.w * b.h / (side * side); ++i)
+    write_plane(&k, 0, b.x + i * side % b.w, b.y + i * side / b.w * side, side, side, b.levels(0) + i * side * side, t.eob4[i], t.tt4[i], t.ymode, false, -1);
+  if (!side) write_plane(&k, 0, b.x, b.y, b.w, b.h, b.levels(0), t.eob[0], t.txtype, t.ymode, t.skip, 7);
+  if (b.coloured()) for (int p = 1; p < 3; ++p) write_chroma(&k, b.chroma(), p, t);
   rect_fill(w_lvl, b, b.cell()); rect_fill(w_skip, b, t.skip); rect_fill(w_ymode, b, t.ymode);
   rect_fill(w_tx, b, t.txsp ? b.cut(t.txsp) : b.cell());
 }

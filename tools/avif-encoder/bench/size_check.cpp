@@ -16,6 +16,7 @@
 #include <aom/aom_decoder.h>
 #include <aom/aomdx.h>
 
+static int subsampling;   // 0: 4:4:4, 1: 4:2:2, 2: 4:2:0
 static bool effort_alone; static double with_effort = -1;
 #ifdef TINY_THREE_PRICE
 static void apply_effort(double speed) { tiny_effort(effort_alone ? speed : with_effort, effort_alone); }
@@ -42,7 +43,7 @@ static void pull(void *context, int x, int y, int w, int h, uint8_t *rgba, int s
 }
 
 // ---- decoding
-struct Frame { int w = 0, h = 0, depth = 0, mono = 0; std::vector<uint16_t> plane[3]; };
+struct Frame { int w = 0, h = 0, depth = 0, mono = 0, sx = 0, sy = 0; std::vector<uint16_t> plane[3]; };   // subsampled planes keep the stride
 static bool decode(const uint8_t *data, size_t size, Frame &f) {
   aom_codec_ctx_t codec;
   if (aom_codec_dec_init(&codec, aom_codec_av1_dx(), nullptr, 0)) return false;
@@ -51,10 +52,10 @@ static bool decode(const uint8_t *data, size_t size, Frame &f) {
   const aom_image_t *im = ok ? aom_codec_get_frame(&codec, &it) : nullptr;
   if (!im) { printf("  libaom: %s %s\n", aom_codec_error(&codec), aom_codec_error_detail(&codec) ? aom_codec_error_detail(&codec) : ""); ok = false; }
   else {
-    f.w = im->d_w; f.h = im->d_h; f.depth = im->bit_depth; f.mono = im->monochrome;
+    f.w = im->d_w; f.h = im->d_h; f.depth = im->bit_depth; f.mono = im->monochrome; f.sx = im->x_chroma_shift; f.sy = im->y_chroma_shift;
     for (int p = 0; p < (im->monochrome ? 1 : 3); ++p) {
       f.plane[p].resize((size_t)f.w * f.h);
-      for (int y = 0; y < f.h; ++y) for (int x = 0; x < f.w; ++x) {
+      for (int y = 0; y < (p ? (f.h + f.sy) >> f.sy : f.h); ++y) for (int x = 0; x < (p ? (f.w + f.sx) >> f.sx : f.w); ++x) {
         const uint8_t *row = im->planes[p] + (size_t)y * im->stride[p];
         f.plane[p][(size_t)y * f.w + x] = im->fmt & AOM_IMG_FMT_HIGHBITDEPTH ? ((const uint16_t *)row)[x] : row[x];
       }
@@ -68,11 +69,11 @@ static const uint8_t *find(const Bytes &f, const char *type) {
   for (size_t i = 0; i + 4 <= f.size() && i < 600; ++i) if (!memcmp(&f[i], type, 4)) return &f[i + 4];
   return nullptr;
 }
-struct Avif { int w, h, level; Frame colour, alpha; bool has_alpha; int matrix; };
+struct Avif { int w, h, level, sampling; Frame colour, alpha; bool has_alpha; int matrix; };
 static bool open_avif(const Bytes &f, Avif &a) {
   const uint8_t *ispe = find(f, "ispe"), *iloc = find(f, "iloc"), *av1c = find(f, "av1C"), *colr = find(f, "nclx");
   if (!ispe || !iloc || !av1c || !colr) return false;
-  a.w = be32(ispe + 4); a.h = be32(ispe + 8); a.level = av1c[1] & 31; a.matrix = colr[4] << 8 | colr[5];
+  a.w = be32(ispe + 4); a.h = be32(ispe + 8); a.level = av1c[1] & 31; a.sampling = av1c[1] >> 5 | (av1c[2] & 28) << 1; a.matrix = colr[4] << 8 | colr[5];
   const int items = iloc[6] << 8 | iloc[7];
   a.has_alpha = items == 2;
   for (int i = 0; i < items; ++i) {
@@ -102,9 +103,14 @@ static bool lossless_colour(const Image &im, const Avif &a) {
 }
 static bool same_recon(const Frame &f, const uint8_t *recon, int superblocks = 1 << 30) {
   const size_t n = (size_t)f.w * f.h;
-  for (int p = 0; p < (f.mono ? 1 : 3); ++p) for (size_t i = 0; i < n; ++i) if (int(i / f.w / 64 * ((f.w + 63) / 64) + i % f.w / 64) < superblocks && f.plane[p][i] != recon[p * n + i]) {
-    if (failures < 50) printf("  first difference: plane %d at %d,%d: %d, encoder %d\n", p, int(i % f.w), int(i / f.w), f.plane[p][i], recon[p * n + i]);
-    return false;
+  for (int p = 0; p < (f.mono ? 1 : 3); ++p) {
+    const int sx = p ? f.sx : 0, sy = p ? f.sy : 0;
+    for (int y = 0; y << sy < f.h; ++y) for (int x = 0; x << sx < f.w; ++x) {
+      const size_t i = (size_t)y * f.w + x;
+      if ((y << sy) / 64 * ((f.w + 63) / 64) + (x << sx) / 64 >= superblocks || f.plane[p][i] == recon[p * n + i]) continue;
+      if (failures < 50) printf("  first difference: plane %d at %d,%d: %d, encoder %d\n", p, x, y, f.plane[p][i], recon[p * n + i]);
+      return false;
+    }
   }
   return true;
 }
@@ -116,7 +122,8 @@ static double filter_change(const Frame &f, const uint8_t *recon, int superblock
   for (int p = 0; p < (f.mono ? 1 : 3); ++p) for (int by = 0, k = 0; by < f.h; by += 64) for (int bx = 0; bx < f.w; bx += 64) {
     if (k++ >= superblocks) break;
     double sum = 0; int count = 0;
-    for (int y = by; y < f.h && y < by + 64; ++y) for (int x = bx; x < f.w && x < bx + 64; ++x, ++count) sum += abs(f.plane[p][(size_t)y * f.w + x] - recon[p * n + (size_t)y * f.w + x]);
+    const int sx = p ? f.sx : 0, sy = p ? f.sy : 0;
+    for (int y = by >> sy; y << sy < f.h && y << sy < by + 64; ++y) for (int x = bx >> sx; x << sx < f.w && x << sx < bx + 64; ++x, ++count) sum += abs(f.plane[p][(size_t)y * f.w + x] - recon[p * n + (size_t)y * f.w + x]);
     if (sum / count > worst) worst = sum / count;
   }
   return worst;
@@ -140,6 +147,8 @@ static long run(const Image &im, int q, int aq, double speed, const char *save) 
     if (!check(open_avif(file, a), "decode")) return;
     check(a.w == im.w && a.h == im.h && a.colour.w == im.w && a.colour.h == im.h, "colour size");
     check(a.has_alpha == transparent, "alpha item");
+    check(a.colour.mono || a.colour.sx + a.colour.sy == (a.matrix == 0 || q == 100 ? 0 : subsampling), "chroma subsampling");
+    check(a.sampling == (a.colour.mono ? 7 << 3 : a.colour.sy ? 3 << 3 : a.colour.sx ? 2 << 3 | 2 : 1), "av1C");
     if (a.has_alpha) {
       check(a.alpha.w == im.w && a.alpha.h == im.h, "alpha size");
       if (aq == 100 || q == 100) {
@@ -211,6 +220,7 @@ int main(int argc, char **argv) {
     else if (a == "--s") speeds = numbers(argv[++i]);
 #ifdef TINY_THREE_PRICE
     else if (a == "--effort") effort_alone = true;   // the settings are effort
+    else if (a == "--subsample") tiny_subsample(subsampling = atoi(argv[++i]));   // 0: 4:4:4, 1: 4:2:2, 2: 4:2:0
     else if (a == "--with-effort") with_effort = atof(argv[++i]);   // beside the speeds
 #endif
     else if (a == "--content") only = argv[++i];

@@ -42,16 +42,16 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock
     if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual = trial; memcpy(l.pred, pred, sizeof pred); }
   }
 }
-static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlock &b, const edges_t *e, int ymode, uint32_t todo, int count, uint8_t &mode, RectResidual (&best)[2], uint8_t (&pred)[2][RECT_AREA], const blk_t &plain) {
+static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlock &b, const RectBlock &area, const edges_t *e, int ymode, uint32_t todo, int count, uint8_t &mode, RectResidual (&best)[2], uint8_t (&pred)[2][RECT_AREA], const blk_t &plain) {
   uint8_t ranked[8], pr[2][RECT_AREA];
   RectResidual own[2];
   float least = 1e30f;
-  const int n = rect_rank(b, e, 1, 2, todo, count, ranked);
+  const int n = rect_rank(area, e, 1, 2, todo, count, ranked);
   for (int i = 0; i < n; ++i) {
     blk_t c = plain; c.uvmode = ranked[i];
     float J = rect_mode_cost(b, c);
-    const int type[1] = {uv_txtype(ranked[i], b.longest())};
-    for (int p = 0; p < 2; ++p) { predict_e(&e[p], b.w, ranked[i], 0, pr[p]); rect_code(p + 1, b, pr[p], ymode, type, 1, own[p]); J += own[p].cost; }
+    const int type[1] = {uv_txtype(ranked[i], area.longest())};
+    for (int p = 0; p < 2; ++p) { predict_e(&e[p], area.w, ranked[i], 0, pr[p]); rect_code(p + 1, area, pr[p], ymode, type, 1, own[p]); J += own[p].cost; }
     if (J < least) { least = J; mode = ranked[i]; memcpy(best, own, sizeof own); memcpy(pred, pr, sizeof pr); }
   }
   return least;

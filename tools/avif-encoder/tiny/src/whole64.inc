@@ -2,7 +2,7 @@
 // Everything behind the one call search_whole64(), so that it can be loaded later: without it such blocks are predicted only.
 // The rest of the encoder needs to know no more than how to write them (code_coefficients(), write_block()).
 // Luma is one 64-point transform of which the 32x32 low-frequency corner is coded, in the layout of a 32x32 one: horizontal
-// frequency * 32 + vertical frequency. Chroma transforms end at 32x32.
+// frequency * 32 + vertical frequency. Chroma transforms end at 32x32: four a plane, two in 4:2:2, one in 4:2:0.
 #include "large_cdfs.h"
 LEE_FN(64, 6, 32, TINY_WASM_SIZE __attribute__((noinline)))
 constexpr float gain_dct64 = 2;   // the inverse returns half of the orthonormal coefficient, and a quantiser step counts a quarter
@@ -99,6 +99,41 @@ static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int
 }
 
 
+// 64x32 and 32x64. With a side of 64 the 32 lowest frequencies along it are kept: coef[k * min(h, 32) + l]. 8 x an orthonormal one.
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_forward64(const float *res, int lw, int lh, float *coef) {
+  const int w = 1 << lw, h = 1 << lh;
+  static float rows[64 * 32]; v4 in[64], out[64];
+  constexpr float dc = 0.125f, ac = 0.1767767f;
+  for (int r = 0; r < h; r += 4) {
+    for (int i = 0; i < w; ++i) in[i] = (v4){res[r * w + i], res[(r + 1) * w + i], res[(r + 2) * w + i], res[(r + 3) * w + i]};
+    (w == 64 ? lee4_64 : lee4_32)(in, out);
+    for (int k = 0; k < 32; ++k) for (int j = 0; j < 4; ++j) rows[(r + j) * 32 + k] = out[k][j] * (w == 64 ? k ? ac : dc : lee_scale[3][k]);
+  }
+  for (int k = 0; k < 32; k += 4) {
+    for (int r = 0; r < h; ++r) in[r] = *(const v4fu *)(rows + r * 32 + k);
+    (h == 64 ? lee4_64 : lee4_32)(in, out);
+    for (int l = 0; l < 32; ++l) for (int j = 0; j < 4; ++j) coef[(k + j) * 32 + l] = 8 * out[l][j] * (h == 64 ? l ? ac : dc : lee_scale[3][l]);
+  }
+}
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_inverse64(const int16_t *lev, int lw, int lh, int dc_q, int ac_q, uint8_t *dst, int stride) {
+  const int w = 1 << lw, h = 1 << lh, groups = h >> 2;
+  WK(itx_px, w * h);
+  v4i half[RECT_AREA / 4] = {}, in[64] = {}, out[64];   // half[c * groups + g]: column c of rows 4g to 4g + 3
+  for (int g = 0; g < 8; ++g) {
+    for (int c = 0; c < 32; ++c) {
+      for (int i = 0; i < 4; ++i) { const int at = c * 32 + 4 * g + i; in[c][i] = dequant_sparse_level(lev[at], at ? ac_q : dc_q, 2); }
+      in[c] = (vclamp(in[c], -32768, 32767) * 2896 + 2048) >> 12;   // sides of 2:1 scale by 1 / sqrt 2
+    }
+    (w == 64 ? (vf1d)v_idct64 : v_idct_f[3])(in, out);
+    for (int c = 0; c < w; ++c) half[c * groups + g] = vclamp((out[c] + 1) >> 1, -32768, 32767);
+  }
+  for (int c = 0; c < w; c += 4) {
+    for (int r = 0; r < h; ++r) in[r] = (v4i){half[c * groups + (r >> 2)][r & 3], half[(c + 1) * groups + (r >> 2)][r & 3], half[(c + 2) * groups + (r >> 2)][r & 3], half[(c + 3) * groups + (r >> 2)][r & 3]};
+    (h == 64 ? (vf1d)v_idct64 : v_idct_f[3])(in, out);
+    for (int r = 0; r < h; ++r) add_row4(dst + r * stride + c, out[r]);
+  }
+}
+
 // The contexts only a transform with a side of 64 uses start each frame empty. No frame codes one before it has tried one.
 static TINY_WASM_SIZE void large_contexts(void) {
   if (E.cc.base[4][0][0][0]) return;
@@ -160,12 +195,22 @@ static TINY_WASM_SIZE bool whole64_pays(int x, int y) {
     if (!trial.pays(float(tp_blocks.r_model[4]) * (1.0f / 4294967296.0f), x, y, 4)) return false;
     if (p == (E.grey || E.mono ? 0 : 2)) return true;
     int low = 255, high = 0;
-    WK(sad_px, 64 * 64);
-    for (int r = 0; r < 64; ++r) for (int c = 0; c < 64; ++c) {
-      const int v = E.src[p + 1][y + r][x + c];
+    const int w = 64 >> ss_x, h = 64 >> ss_y;
+    WK(sad_px, w * h);
+    for (int r = 0; r < h; ++r) for (int c = 0; c < w; ++c) {
+      const int v = E.src[p + 1][plane_y(1, y) + r][plane_x(1, x) + c];
       low = v < low ? v : low; high = v > high ? v : high;
     }
     range = high - low > range ? high - low : range;
+  }
+}
+
+// Back to predicted chroma.
+static TINY_WASM_SIZE void dc64(int x, int y) {
+  for (int p = 1; p < 3; p++) for (int i = 0; i < large_chroma(); ++i) {
+    const int cx = SBX + (i & 1 && !ss_x ? 32 : 0), cy = SBY + 32 * (i >> !ss_x);
+    uint8_t pp[32 * 32]; predict(p, cx, cy, 32, DC_PRED, 0, pp);
+    put_pred(p, cx, cy, 32, pp);
   }
 }
 
@@ -181,8 +226,10 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
   blk_t *b = &E.bl[bl_index(4, x, y)];
   const float scale = E.lambda * (1.0f / 256);
   const cdf_t *skip = E.mc.skip[(has_above(y) ? E.mi_skip[(y >> 2) - 1][x >> 2] : 0) + (has_left(x) ? E.mi_skip[y >> 2][(x >> 2) - 1] : 0)];
+  const int parts = large_chroma(), context = parts > 1 ? 10 : 7;
+  const auto part = [&](int i, int &bx, int &by) { bx = plane_x(1, x) + (ss_x ? 0 : (i & 1) * 32); by = plane_y(1, y) + (ss_x ? i : i >> 1) * 32; };
   // A block with any residual says so, and then for every transform whether it has one.
-  float flags = scale * (sym_cost(skip, 0) - sym_cost(skip, 1) + sym_cost(E.cc.txb_skip[4][0], 1) + (E.mono ? 0 : 8 * sym_cost(E.cc.txb_skip[3][10], 1)));
+  float flags = scale * (sym_cost(skip, 0) - sym_cost(skip, 1) + sym_cost(E.cc.txb_skip[4][0], 1) + (E.mono ? 0 : 2 * parts * sym_cost(E.cc.txb_skip[3][context], 1)));
   static int16_t levels[2][4][32 * 32];
   const auto copy = [&](uint8_t *kept) { for (int r = 0; r < 64; ++r) memcpy(kept + r * 64, &E.rec[0][y + r][x], 64); };
   if (!b->pn[0]) {
@@ -201,27 +248,29 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
       }
     }
   }
-  if (!E.grey && !E.mono && !b->pn[1]) {   // four transforms per plane, each predicted from what the ones before it left
+  if (!E.grey && !E.mono && !b->pn[1]) {   // each transform is predicted from what the ones before it left
     float plain = 0;
-    for (int p = 1; p < 3; ++p) for (int i = 0; i < 4; ++i) {
-      const int bx = x + (i & 1) * 32, by = y + (i >> 1) * 32; uint8_t pred[32 * 32];
+    for (int p = 1; p < 3; ++p) for (int i = 0; i < parts; ++i) {
+      int bx, by; uint8_t pred[32 * 32];
+      part(i, bx, by);
       for (int r = 0; r < 32; ++r) memcpy(pred + r * 32, &E.rec[p][by + r][bx], 32);
       plain += float(prediction_sse(p, bx, by, 32, pred));
     }
-    float with = flags - 8 * scale * sym_cost(E.cc.txb_skip[3][10], 1);
+    float with = flags - 2 * parts * scale * sym_cost(E.cc.txb_skip[3][context], 1);
     int coded[2] = {0, 0};
-    for (int p = 0; p < 2; ++p) for (int i = 0; i < 4 && with < plain; ++i) {
-      const int bx = x + (i & 1) * 32, by = y + (i >> 1) * 32; int eob, type;
+    for (int p = 0; p < 2; ++p) for (int i = 0; i < parts && with < plain; ++i) {
+      int bx, by, eob, type;
+      part(i, bx, by);
       uint8_t pred[32 * 32];
       predict_dc(p + 1, bx, by, 32, pred);
-      with += code_plane(p + 1, bx, by, 32, pred, levels[p][i], &eob, &type, DC_PRED, 0, 10);
+      with += code_plane(p + 1, bx, by, 32, pred, levels[p][i], &eob, &type, DC_PRED, 0, context);
       coded[p] |= eob;
     }
     if (with < plain && (coded[0] | coded[1])) {
       cost += with - plain;
       for (int p = 0; p < 2; ++p) {
         b->eob[p + 1] = int16_t(coded[p]);
-        memcpy(qcoef(p + 1, x, y), levels[p], sizeof levels[p]);
+        memcpy(qcoef(p + 1, x, y), levels[p], parts * sizeof levels[p][0]);
       }
     } else dc64(x, y);
   }
