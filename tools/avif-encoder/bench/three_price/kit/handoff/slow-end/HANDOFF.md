@@ -33,11 +33,12 @@ sections are history.
 ### CDEF strength per 64x64 unit: built, does not pay
 
 Tried: four strengths in the frame header, from a table by quality, and a 2-bit index per superblock chosen by measured error over 8,
-16 or all 36 inner 8x8 cells (instead of the frame's strength or none). Costs .7 KB gzip or less and .3 to 5 % work.
+16 or all 36 inner 8x8 cells (instead of the frame's strength or none). Costs .3 KB gzip and, on maps, .1 to 2 % work.
 
 - The ceiling misleads. Best strength per unit in finished files (deblocking and Wiener included) at .8, 36 tiles and 4 film clips, q40/60/80:
-  maps -1.1/-.9/-.8 %, Kodak -1.2/-1.1/-.6, film -2.1/-1.7/-1.8. A set of four, chosen with hindsight, keeps about half of that; chosen by the
-  error the encoder can measure while coding (undeblocked) a third or less.
+  maps -1.1/-.9/-.8 %, Kodak -1.2/-1.1/-.6, film -2.1/-1.7/-1.8. A set of four keeps -.6/-.4/-.5 on maps and
+  -1.1/-1.0/-1.4 on film when chosen with hindsight, and -.4/-.2/-.3 and -.7/-.1/-1.3 when chosen by the error the encoder can measure while
+  coding (undeblocked).
 - What is left belongs to the pictures the table was fitted on. Fitted on 24 map tiles: -.47/-.06/-.23 % there, -.14/-.00/-.17 on the rest.
   Fitted on 182 tiles, on the other 182 at .8, q30/40/50/60/70/80/90: maps 0/-.06/+.19/+.01/+.01/-.19/-.21, mostly from grey layers at the end;
   Kodak 0/+.18/+.25/+.04/+.13/+.06/+.63; swisstopo up to +.44.
