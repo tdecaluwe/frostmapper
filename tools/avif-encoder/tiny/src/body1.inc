@@ -167,6 +167,7 @@ static uint8_t above_palette[MI];                 // whether the 4x4 cell above 
 static int g_txsel;
 static int g_dq_cur, g_dq_sb, g_dq_pending;
 static cdf_t g_dq_cdf[5];
+static int g_photo, g_lowcol;                           // photographic tile, tile of few colours
 #ifdef TINY_STATS
 #define PH(key) (E.settings->key < 0 ? g_photo : E.settings->key)
 #else
@@ -301,12 +302,16 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
   const int t = E.qidx > knot[0] ? 0 : E.qidx < knot[2] ? span : knot[i] - E.qidx;
   const auto at = [&](const auto (&curve)[3], int scale) { return (curve[i] * (span - t) + curve[i + 1] * t) * scale / span; };
   for (unsigned k = 0; k < leaf_trial_kinds; ++k) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 8; ++c) {
-    const int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
+    int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
+    // On photographs few colours often mean a smooth block, which a transform codes as well. Where palettes do pay, as on
+    // screenshots, the first trials show it.
+    if (g_photo && (k == palette_trial || k == chroma_palette_trial)) level -= 48;
     tp_leaf_trials[k][s][c].reset(tuning::three_price::scale_exp2(1 << 20, level) * (1.0f / (1 << 20)), float(at(leaf_trial_work[k], 1) << (2 * s))); 
   }
 }
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
+static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
   float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
@@ -329,6 +334,7 @@ struct LeafOffer {
     return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
+    if (weight == 1) tp_palette_work += tp_work - start;
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
     trial->learn(bytes, saved / (8 * E.lambda), start);
 #ifdef TP_TRIAL_LOG
@@ -475,7 +481,6 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
 #endif
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
-static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i

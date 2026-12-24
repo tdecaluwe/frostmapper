@@ -20,9 +20,9 @@ static int coarse_ok(int x, int y, int n) {
 #endif
   if (mx - mn <= E.settings->rng) return 1;
 #ifdef TINY_THREE_PRICE
-  // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a 16x16 block one that spans 2: one
+  // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a smaller block one that spans 3: one
   // transform is the likely winner.
-  if (!E.lossless && !E.aux && n <= 32 && 16 * (mx - mn) <= (n == 32 ? 5 : 4) * E.acq) return 1;
+  if (!E.lossless && !E.aux && n <= 32 && 16 * (mx - mn) <= (n == 32 ? 5 : 6) * E.acq) return 1;
   int nu = tp_blocks.active && !concentrated_palette_sample(0, x, y, n, TP_PALETTE_COVERAGE) ? 0 : pal_prep(0, x, y, n);
 #else
   int nu = pal_prep(0, x, y, n);
@@ -331,7 +331,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   if (minimum_eight && lvl == 1) try_none = 1;
 #endif
 #ifdef TINY_THREE_PRICE
-  const uint64_t tp_eval_start = tp_work;
+  const uint64_t tp_eval_start = tp_work, tp_palette_start = tp_palette_work;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
@@ -341,7 +341,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tried64 = !try_none && jn < 1e29f;
     if (tried64) try_none = 1;
   }
-  const int64_t tp_own_work = int64_t((tp_work - tp_eval_start) >> 12);
+  // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
+  const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
 #endif
   const int bad_alpha_parent = try_none && alpha_constrained(0) &&
       alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
@@ -2683,6 +2684,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   tp_last_work = 0;
   tp_measured = false;
   memset(tp_ctl.pixels, 0, sizeof tp_ctl.pixels);
+  tp_ctl.price = 0;
   const bool alpha = tiny_lossy(alpha_quality);
   if (opaque || !speed || (!alpha && tiny_exact(quality))) return;
   if (alpha) quality = alpha_quality;

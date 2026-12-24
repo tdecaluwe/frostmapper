@@ -488,6 +488,7 @@ static uint8_t above_palette[MI];                 // whether the 4x4 cell above 
 static int g_txsel;
 static int g_dq_cur, g_dq_sb, g_dq_pending;
 static cdf_t g_dq_cdf[5];
+static int g_photo, g_lowcol;                           // photographic tile, tile of few colours
 #ifdef TINY_STATS
 #define PH(key) (E.settings->key < 0 ? g_photo : E.settings->key)
 #else
@@ -622,12 +623,16 @@ static TINY_WASM_SIZE void reset_leaf_trials(void) {
   const int t = E.qidx > knot[0] ? 0 : E.qidx < knot[2] ? span : knot[i] - E.qidx;
   const auto at = [&](const auto (&curve)[3], int scale) { return (curve[i] * (span - t) + curve[i + 1] * t) * scale / span; };
   for (unsigned k = 0; k < leaf_trial_kinds; ++k) for (unsigned s = 0; s < 4; ++s) for (unsigned c = 0; c < 8; ++c) {
-    const int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
+    int level = at(leaf_trial_level[k][s], 4) - 4 * leaf_trial_yield[k][s][c];   // sixteenths of an octave
+    // On photographs few colours often mean a smooth block, which a transform codes as well. Where palettes do pay, as on
+    // screenshots, the first trials show it.
+    if (g_photo && (k == palette_trial || k == chroma_palette_trial)) level -= 48;
     tp_leaf_trials[k][s][c].reset(tuning::three_price::scale_exp2(1 << 20, level) * (1.0f / (1 << 20)), float(at(leaf_trial_work[k], 1) << (2 * s))); 
   }
 }
 static inline int trial_class(int v) { return v < 0 ? 0 : v > 7 ? 7 : v; }
 // One offer: `cost` is what the block costs without the trial (squared error plus lambda x bits).
+static uint64_t tp_palette_work;   // spent on lossy palette trials
 struct LeafOffer {
   PricedTrial *trial;
   float bytes, weight; uint64_t start;   // weight: the part of a saving that lasts. Half (see PricedTrial), but all of a palette's:
@@ -650,6 +655,7 @@ struct LeafOffer {
     return !trial || trial->pays(bytes * weight, x, y, 31 - __builtin_clz(n) - 2);
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE void learn(float saved) {   // in the units of `cost`
+    if (weight == 1) tp_palette_work += tp_work - start;
     if (!trial || (E.aux && saved >= alpha_endpoint_penalty)) return;   // it repaired such a sample
     trial->learn(bytes, saved / (8 * E.lambda), start);
 #ifdef TP_TRIAL_LOG
@@ -796,7 +802,6 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
 #endif
 
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
-static int g_photo, g_lowcol;                           // photographic tile: no palette, no CDEF
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
 static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
@@ -2499,16 +2504,14 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
 static bool exact_palettes_only;   // of the lossless luma block at hand
 #endif
 static int pal_prep(int uv, int x, int y, int n) {
-#ifdef TINY_THREE_PRICE
-  if (PH(ph_pal) && !E.lossless) {
-#else
+#ifndef TINY_THREE_PRICE   // there every palette is a priced trial, whatever the image
   if (PH(ph_pal)) {
-#endif
 #ifdef TINY_STATS
     if (E.settings->ph_pal >= 0) return 0;
 #endif
     if (E.lossless || E.aux || !(E.settings->p4 > 0)) return 0;
   }
+#endif
   // Where only exact luma palettes are allowed, the ninth color rules out the leaf.
 #ifdef TINY_THREE_PRICE
   const int limit = !uv && E.lossless && (exact_palettes_only || !E.settings->llr || n > (4 << E.settings->llm)) ? 8 : 128;
@@ -2520,11 +2523,13 @@ static int pal_prep(int uv, int x, int y, int n) {
     return pnu;
   }
   palette_seed_count = 0;
-  if (PH(ph_pal) && !E.lossless && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
+#ifndef TINY_THREE_PRICE
+  if (PH(ph_pal) && !concentrated_palette_sample(uv, x, y, n, E.settings->p4)) {
     ptag_uv = uv; ptag_x = x; ptag_y = y; ptag_n = n; ptag_limit = limit;
     pnu = pnu_cur = 0;
     return 0;
   }
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   if (g_sample_depth == 10) pnu = pal_collect(wide_source, uv, x, y, n, limit);
   else
@@ -7313,9 +7318,9 @@ static int coarse_ok(int x, int y, int n) {
 #endif
   if (mx - mn <= E.settings->rng) return 1;
 #ifdef TINY_THREE_PRICE
-  // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a 16x16 block one that spans 2: one
+  // A 32x32 block whose luma spans 2.5 quantiser steps leaves few coefficients, a smaller block one that spans 3: one
   // transform is the likely winner.
-  if (!E.lossless && !E.aux && n <= 32 && 16 * (mx - mn) <= (n == 32 ? 5 : 4) * E.acq) return 1;
+  if (!E.lossless && !E.aux && n <= 32 && 16 * (mx - mn) <= (n == 32 ? 5 : 6) * E.acq) return 1;
   int nu = tp_blocks.active && !concentrated_palette_sample(0, x, y, n, TP_PALETTE_COVERAGE) ? 0 : pal_prep(0, x, y, n);
 #else
   int nu = pal_prep(0, x, y, n);
@@ -7624,7 +7629,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   if (minimum_eight && lvl == 1) try_none = 1;
 #endif
 #ifdef TINY_THREE_PRICE
-  const uint64_t tp_eval_start = tp_work;
+  const uint64_t tp_eval_start = tp_work, tp_palette_start = tp_palette_work;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
@@ -7634,7 +7639,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tried64 = !try_none && jn < 1e29f;
     if (tried64) try_none = 1;
   }
-  const int64_t tp_own_work = int64_t((tp_work - tp_eval_start) >> 12);
+  // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
+  const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
 #endif
   const int bad_alpha_parent = try_none && alpha_constrained(0) &&
       alpha_endpoint_errors(x, y, n, &E.rec[0][y][x], FW);
@@ -9976,6 +9982,7 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   tp_last_work = 0;
   tp_measured = false;
   memset(tp_ctl.pixels, 0, sizeof tp_ctl.pixels);
+  tp_ctl.price = 0;
   const bool alpha = tiny_lossy(alpha_quality);
   if (opaque || !speed || (!alpha && tiny_exact(quality))) return;
   if (alpha) quality = alpha_quality;
