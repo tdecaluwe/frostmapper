@@ -4149,6 +4149,7 @@ static float luma_offer;   // the block's luma cost so far, for the trials of it
 static float finish_rival = 1e30f;
 static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
 #include "finish.inc"
+#include "rank.inc"
 #endif
 #ifdef TINY_THREE_PRICE
 // Alpha samples of 0 and 255 have to come out exact, by clipping. Coded as they are they mostly do.
@@ -4974,10 +4975,15 @@ struct SplitModeSad {
     }
   }
 
+#ifdef TINY_THREE_PRICE
+  const bool transformed = tp_blocks.active;
+#else
+  static constexpr bool transformed = false;
+#endif
   int score(int mode, int delta) const {
     int score = 0;
     for (int i = 0; i < 4; ++i) {
-      if (flat_sad[i] >= 0) {
+      if (flat_sad[i] >= 0 && !transformed) {
         count_constant_prediction(edges + i, 4, mode, delta);
         WK(sad_px, 16);
         score += flat_sad[i];
@@ -4985,6 +4991,9 @@ struct SplitModeSad {
       }
       uint8_t predicted[16];
       predict_e(edges + i, 4, mode, delta, predicted);
+#ifdef TINY_THREE_PRICE
+      if (transformed) { score += transformed_difference(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, 4, predicted); continue; }
+#endif
 #ifdef __wasm_simd128__
       WK(sad_px, 16);
       score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
@@ -5922,6 +5931,10 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
   }
 #endif
+#ifdef TINY_THREE_PRICE
+  const bool by_transform = tp_blocks.active && !flat && n < 64;
+  if (by_transform) for (int i = 0; i < nc; ++i) cand[i].sad = transformed_difference(0, x, y, n, n, cpred[cand[i].mode]) + mode_rate[cand[i].mode] * RANK_BITS / 2;
+#endif
   int K = E.settings->k;
 #ifdef TINY_CPP_FEEDBACK
   const bool cheap_partition = E.child_transform_search == ChildTransformSearch::CheapPartition;
@@ -5998,7 +6011,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       }
       int bs = cand[pick].sad;
 #ifdef TINY_THREE_PRICE
-      bs -= mode_rate[m];
+      bs -= by_transform ? mode_rate[m] * RANK_BITS / 2 : mode_rate[m];
 #endif
       if (!flat) {
         // Keep the winning prediction in its buffer while the other
@@ -6006,7 +6019,11 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         uint8_t *scratch = apred;
         for (int a = -3; a <= 3; ++a) if (a) {
           predict_e(&edy, n, m, a, scratch);
+#ifdef TINY_THREE_PRICE
+          const int sad = by_transform ? transformed_difference(0, x, y, n, n, scratch) : sad_pred(x, y, n, scratch);
+#else
           const int sad = sad_pred(x, y, n, scratch);
+#endif
           if (sad < bs) {
             bs = sad;
             ad = a;
@@ -6149,12 +6166,17 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
       const SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
-      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
+#ifdef TINY_THREE_PRICE
+      const auto rate = [&](int m) { return tp_blocks.active ? int(rank_rate(E.lambda * plain_mode_cost.price(m, 0, 1) / 256.0f)) : 0; };
+#else
+      const auto rate = [](int) { return 0; };
+#endif
+      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0) + rate(m); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
         int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
         int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
         int m = om[k2], ad = 0;
-        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2] - rate(m); for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
         if (m == sm[0] && ad == sa[0]) continue;
         sm[ns] = m; sa[ns++] = ad;
       }
