@@ -323,6 +323,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
 #ifdef TINY_THREE_PRICE
   const uint64_t tp_eval_start = tp_work, tp_palette_start = tp_palette_work;
+  for (auto &step : tp_palette_returns) for (auto &size : step) size.block = 0;
 #endif
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
@@ -622,6 +623,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #endif
 #ifdef TINY_THREE_PRICE
   const uint64_t tp_split_start = tp_work;
+  float palette_credit[6];
+  for (int i = 0; i < 6; ++i) palette_credit[i] = tp_palette_returns[i][lvl > 1].block;
 #if TP_PARENT_RATE
   if (tp_blocks.active && lvl >= 2) {
     // Parent cost: the block's coded cost against its modelled reference rate, relative to the tile's
@@ -655,6 +658,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     children = i + 1;
   }
 #ifdef TINY_THREE_PRICE
+  // A palette is worth no more than the whole block's lead over the split: a block that is split anyway used none of it.
+  // The children stop where they have lost: the rest is taken to cost as much.
+  if (try_none && !E.lossless && children) {
+    float lead = (js * 4 / children - jn) / (8 * E.lambda);
+    if (lead < 0) lead = 0;
+    for (int i = 0; i < 6; ++i) if (palette_credit[i] > lead) tp_palette_returns[i][lvl > 1].real -= palette_credit[i] - lead;
+  }
   if (exact_split) split_trial.learn(jn / (8 * E.lambda), (jn - js) / (8 * E.lambda), tp_split_start);
   // The children stop where they have lost: the rest is taken to cost as much.
   // Half of it lasts. Sixteen times both: the prior weighs two trials, for tiles differ so much.

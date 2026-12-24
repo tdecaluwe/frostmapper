@@ -327,6 +327,7 @@ static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 // fail does so in every class, and each class alone would need too many failures to learn it.
 struct PaletteReturns {
   float real, forecast;   // bytes
+  float block;   // of real: what the block being decided added
   float factor() const { return (8 + real) / (8 + forecast); }
   void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
 };
@@ -375,7 +376,9 @@ struct LeafOffer {
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;
       returns->forecast += forecast < 64 ? forecast : 64;
-      returns->real += gain < 0 ? 0 : gain < 64 ? gain : 64;
+      const float real = gain < 0 ? 0 : gain < 64 ? gain : 64;
+      returns->real += real;
+      returns->block += real;
     }
     trial->learn(bytes, gain, start);
 #ifdef TP_TRIAL_LOG
