@@ -13,21 +13,12 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
     if (a) BIT(&k, d < 0);
   }
   rect_mode_info(&k, w_lvl, w_ymode, w_tx, b, t);
-  for (int p = 0; p < 3; ++p) {
-    if (t.skip) { memset(&w_aec[p][x4], 0, b.w >> 2); memset(&w_lec[p][y4], 0, b.h >> 2); continue; }
-    if (p && E.mono) break;
-    const int n = p ? 0 : b.cut(t.txsp), cuts = n ? b.w * b.h / (n * n) : 1, w = (n ? n : b.w) >> 2, h = (n ? n : b.h) >> 2, across = (b.w >> 2) / w;
-    for (int i = 0; i < cuts; ++i) {
-      uint8_t *a = &w_aec[p][x4 + i % across * w], *l = &w_lec[p][y4 + i / across * h];
-      int sign = 0, top = 0, left = 0;
-      const auto count = [&](const uint8_t *c, int n, int &any) { for (int j = 0; j < n; ++j) { const int s = c[j] >> 3; sign += s == 1 ? -1 : s == 2; any |= p ? c[j] != 0 : c[j] & 7; } };
-      count(a, w, top); count(l, h, left);
-      const int dctx = sign < 0 ? 1 : sign ? 2 : 0;
-      const int16_t *lev = b.levels(p) + i * n * n;
-      const int state = n ? code_txb(&k, 0, ilog2(n), lev, t.eob4[i], t.tt4[i], t.ymode, txb_skip_ctx4[top > 4 ? 4 : top][left > 4 ? 4 : left], dctx)
-                          : code_coefficients(&k, p, b.lw, b.lh, lev, t.eob[p], p ? uv_txtype(t.uvmode, b.longest()) : t.txtype, t.ymode, p ? 7 + top + left : 0, dctx);
-      memset(a, state, w); memset(l, state, h);
-    }
+  const int side = t.skip ? 0 : b.cut(t.txsp);
+  if (side) for (int i = 0; i < b.w * b.h / (side * side); ++i)
+    write_plane(&k, 0, b.x + i * side % b.w, b.y + i * side / b.w * side, side, side, b.levels(0) + i * side * side, t.eob4[i], t.tt4[i], t.ymode, false, -1);
+  for (int p = side != 0; p < (b.coloured() ? 3 : 1); ++p) {
+    const RectBlock area = p ? b.chroma() : b;
+    write_plane(&k, p, area.x, area.y, area.w, area.h, area.levels(p), t.eob[p], p ? uv_txtype(t.uvmode, area.longest()) : t.txtype, t.ymode, t.skip, 7);
   }
   rect_fill(w_lvl, b, b.cell()); rect_fill(w_skip, b, t.skip); rect_fill(w_ymode, b, t.ymode);
   rect_fill(w_tx, b, b.tx_record(t));

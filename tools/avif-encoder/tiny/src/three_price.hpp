@@ -659,10 +659,10 @@ public:
     }
   }
 
-  // `keep_price`: a lossy alpha frame goes on at colour's price, which already allows for it.
+  // `keep_price`: a lossy alpha frame goes on at colour's price, which already allows for it. Lossless colour sets none (0).
   TINY_WASM_NOINLINE TINY_WASM_SIZE void start(const Model &m, unsigned option_count, int64_t frame_budget, bool keep_price) {
     model_cells(m, option_count);
-    if (!keep_price) solve(frame_budget);
+    if (!keep_price || !price) solve(frame_budget);
   }
 
   unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }

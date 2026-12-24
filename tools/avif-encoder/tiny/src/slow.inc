@@ -48,7 +48,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
   return won;
 }
 
-// ---- Chroma modes. The usual search knows vertical, horizontal and the luma mode, all by a threshold. This ranks every
+// ---- Chroma modes, where chroma has as many samples as luma. The usual search knows vertical, horizontal and the luma mode, all by a threshold. This ranks every
 // mode, and the angles of the best direction, by prediction error and signal, and codes the first ones that promise a gain.
 // Quarter octaves, by size (4 to 32): the screen by how far another chroma mode beat DC; coding by the promise, the last two for a second mode
 // (close to the first, or not); its work by bits per pixel. From all offers taken on 91 tiles at the price of setting .3.
@@ -109,7 +109,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE ChromaChoice chroma_modes(int x, int y,
     if (n >= 8 && is_directional(c.mode)) bits += sym_cost(E.mc.angle_delta[c.mode - 1], c.angle + 3);
     if (n >= 8) bits -= sym_cost(E.mc.pal_uv_mode[t.pn[0] != 0], 0);
     g_ftx = uv_txtype(c.mode, lg);
-    const float cost = one.code(x, y, n) + E.lambda * bits / 256.0f, saved = choice.cost - cost;
+    const float cost = one.code(x, y, n, nullptr, nullptr) + E.lambda * bits / 256.0f, saved = choice.cost - cost;
     g_ftx = -1;
     uv_code.learn(code_gain, code_units, (saved > 0 ? saved : 0) / (8 * E.lambda), code_start);
     known = c.score;

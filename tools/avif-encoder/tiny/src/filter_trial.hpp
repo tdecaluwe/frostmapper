@@ -32,13 +32,13 @@ static TINY_WASM_SIZE int direction(const uint8_t *s, int &strength) {
   return best;
 }
 
-// By how much the filter raises the squared error of an 8x8 cell. secondary: the header's code.
-static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source, int primary, int secondary, int damping, int dir) {
+// By how much the filter raises the squared error of a cell of 8x8 luma pixels, w x h samples. secondary: the header's code.
+static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source, int w, int h, int primary, int secondary, int damping, int dir) {
   static const int offsets[8][2] = {{-FW + 1, -2 * FW + 2}, {1, -FW + 2}, {1, 2}, {1, FW + 2},
                                     {FW + 1, 2 * FW + 2}, {FW, 2 * FW + 1}, {FW, 2 * FW}, {FW, 2 * FW - 1}};
   const int strength[2] = {primary, secondary + (secondary == 3)};
   int total = 0;
-  for (int r = 0; r < 8; ++r, at += FW, source += FW) {
+  for (int r = 0; r < h; ++r, at += FW, source += FW) {
     const row x = load(at), target = load(source) - x;
     row low = {}, high = {}, sum = {};
     for (int turn = 0; turn < 3; ++turn) {   // the primary taps, then both secondary lines
@@ -55,7 +55,8 @@ static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source,
       }
     }
     const row change = smaller(larger((sum + int16_t(8) + (sum >> 15)) >> 4, low), high);
-    const row delta = change * (change - int16_t(2) * target);   // (change - target)^2 - target^2
+    row delta = change * (change - int16_t(2) * target);   // (change - target)^2 - target^2
+    if (w < 8) delta &= row{-1, -1, -1, -1};
     for (int e = 0; e < 8; ++e) total += delta[e];
   }
   return total;
