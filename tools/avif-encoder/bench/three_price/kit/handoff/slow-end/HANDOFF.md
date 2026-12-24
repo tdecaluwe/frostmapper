@@ -1,8 +1,45 @@
 # Slow end of the three-price encoder: hand-over
 
-Everything is relative to commit 9f02195e ("Three-price: all 2:1 shapes and the 1:4 shapes the slow end uses").
-**Nothing here has been measured on that commit.** All patches apply to it and pass a syntax check (three-price and
-ordinary build), alone and stacked in the order 1, 2, 3, 4a, 4b, 5. The numbers below come from the older bases named with them.
+"Status" is current. The sections after it are the first draft, written against commit 9f02195e ("Three-price: all 2:1 shapes and
+the 1:4 shapes the slow end uses") and not measured on it: their numbers come from the older bases named with them.
+
+## Status
+Items 1, 3, 4b and 5 are done and part of this branch; their numbers are in the commit messages. Their patches here are the old
+drafts. Item 2 is finished but waits for a decision (below). 4a does not pay. The notes under "Next steps" and the items' older
+sections are history.
+
+- Item 4a, more types on runner-up modes: .02 to .12 % on maps for 1 KB gzip. Types in split 16x16 blocks: nothing at equal work.
+- Forecasts of gain do not last fully in the file. `ForecastTrial::pays` therefore takes a share (`uv_lasting`, `child_lasting`); the
+  share must not be put into the tables, since `learn` would take it out again.
+- A smooth chroma mode changes the edge filter of angled chroma in the blocks beside and below: `tx_record` keeps it per cell.
+  Rectangular blocks still leave these modes out, a chance not taken.
+- Not offered with 4:2:2 and 4:2:0 yet: chroma slopes, the new chroma modes, the Wiener filter.
+- Modelled ms moves by about 1 % with code layout alone (simulated branch predictor: same source, other function alignment).
+  Compare instruction counts per function before believing a difference of that size.
+- The setting and trial-share tables were refitted with item 1 only, not after the others.
+
+### Item 2, the open decision
+`patches/2_wiener__on_52dd48c8.patch` applies to the merge commit 52dd48c8 (`git apply`, then `sh tiny/build_av1.sh`).
+`-DTP_RESTORE_MARGIN=X`: a 64x64 unit must save more than X % of its superblock's bytes. The bytes are estimated from the search's
+cost without its distortion, within 7 to 12 % of the real ones.
+
+Size at equal work, 364 tiles, %, on 52dd48c8 with X = 0:
+
+| setting | maps | Kodak | swisstopo | ch-winter | ngi | ign | kv-grey | kartverket | ch-relief |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | -.08 | 0 | -.36 | -.25 | -.05 | -.08 | +.01 | +.02 | +.02 |
+| .8 | -.60 | -.16 | -2.08 | -1.80 | -.74 | -.55 | -.37 | -.21 | -.09 |
+| .5 | -.59 | -.26 | -1.90 | -1.72 | -.68 | -.56 | -.37 | -.25 | -.10 |
+| 0 (beyond base) | -.60 | -.19 | -1.98 | -1.79 | -.69 | -.56 | -.35 | -.25 | -.11 |
+
+Margins, on item 1 (07677754), maps at 1/.8/.5/0: X=0 -.18/-.56/-.56/-.54, X=1 -.10/-.36/-.39/-.37, X=2 -.04/-.22/-.25/-.23,
+X=4 +.02/-.10/-.12/-.12.
+Decoding time at setting .8, % more in dav1d / libaom (native, 91 tiles, q40/60/80, noise 1 to 2 %), measured on an earlier build on
+item 1; a repeat on the final build is not in yet. X=0: maps +.7/+2.8, Kodak +1.9/+3.9, swisstopo +.4/+3.6, ch-winter +1.3/+4.5.
+X=1: maps 0/+.8, swisstopo -.2/+1.8, ch-winter 0/+2.2. X=2 and 4: within noise. Modelled ms on the final build: not in yet.
+Cost: +7.4 KB gzip (150.5 KB), 1.3 MB more static memory. Lossless and ordinary build unchanged. With nothing bought the file is
+byte-identical (1638 pairs). Sizes and decoder check, structure and alpha of 364 files, memory_check: all pass.
+Until the first purchase the symbols are noted, which costs time: this ends when it has cost more than the filters promise.
 
 ## Goal
 Setting x means 30^(1-x) times the work of the fastest search. Useful candidates should reach 10-15x, later 30x, with
@@ -54,7 +91,7 @@ The same setting does more work: about +20 % at .9 and +7 % at 0, so the tables 
 NOT done: whether the gain survives next to the shapes (they change the same splits), modelled ms, all372, held-out, decode
 check, lossless identity, gap to libaom, any table refit. A refit was started and stopped without a result.
 
-## Item 2: Wiener loop restoration per 64x64 unit  (`patches/2_...`, file restore.inc)
+## Item 2: Wiener loop restoration per 64x64 unit  (first draft; see Status)
 A trial per superblock and plane, between `decide` and `write_tree`. It fits a separable 7-tap (chroma 5-tap) filter on every third
 row of the decided superblock, then measures the chosen filter on all samples and buys it if the gain pays for the taps.
 Until the first purchase a second range coder (`rc_t::twin`) writes the same symbols with the unit flags; if nothing is bought it is
