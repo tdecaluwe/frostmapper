@@ -287,6 +287,6 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
       }
     } else dc64(x, y);
   }
-  if (b->eob[0] || b->eob[1] || b->eob[2]) { b->skip = 0; set_mi(x, y, 64, 0, b->ymode, 64); }
+  if (b->eob[0] || b->eob[1] || b->eob[2]) { b->skip = 0; set_mi(x, y, 64, 0, b->ymode, block_tx_record(*b, 64)); }
   return cost;
 }

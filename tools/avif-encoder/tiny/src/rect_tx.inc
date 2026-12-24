@@ -77,6 +77,7 @@ struct RectBlock {
   bool inner = false;   // one of several transforms of a chroma block
   bool palettes() const { return lw > 2 && lh > 2 && longest() < 6; }   // tried; the format has them for 16x4 and 4x16 as well
   int cell() const { return rect_cell(lw, lh); }
+  int tx_record(const blk_t &t) const { return with_smooth_chroma(t.txsp ? cut(t.txsp) : cell(), t); }
   int longest() const { return lw > lh ? lw : lh; }
   // Width of the square luma transforms of a depth, 0 where there are none (quarters pass through halves first).
   int cut(int depth) const {
@@ -104,7 +105,7 @@ static void rect_edges(const RectBlock &b, int p, int x, int y, int w, int h, in
   const auto *plane = E.rec[p];
   const int ha = has_above(y), hl = has_left(x);
   e.ha = ha; e.hl = hl; e.height = h; e.gen = ++g_egen; e.kept = nullptr;
-  e.ft = !p && ((has_above(b.y) && is_smooth_mode(E.mi_ymode[(b.y >> 2) - 1][b.x >> 2])) || (has_left(b.x) && is_smooth_mode(E.mi_ymode[b.y >> 2][(b.x >> 2) - 1])));
+  e.ft = smooth_neighbour(p, b.x, b.y);
   for (int i = 0; i < w; ++i) e.above[1 + i] = ha ? plane[y - 1][x + i] : hl ? plane[y][x - 1] : 127;
   for (int i = 0; i < h; ++i) e.left[1 + i] = hl ? plane[y + i][x - 1] : ha ? plane[y - 1][x] : 129;
   e.above[0] = e.left[0] = ha && hl ? plane[y - 1][x - 1] : ha ? plane[y - 1][x] : hl ? plane[y][x - 1] : 128;

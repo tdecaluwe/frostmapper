@@ -39,6 +39,18 @@ static inline int edge_mean(const edges_t *, int n) { return n; }
 static unsigned g_egen;
 static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transform blocks of a split 8x8 (filter type comes from the block's neighbours)
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
+#ifdef TINY_THREE_PRICE
+// Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
+static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+  const int r = y >> 2, c = x >> 2;
+  if (p) return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r][c - 1]));
+  return (has_above(y) && is_smooth_mode(E.mi_ymode[r - 1][c])) || (has_left(x) && is_smooth_mode(E.mi_ymode[r][c - 1]));
+}
+static int with_smooth_chroma(int v, const blk_t &b) { return is_smooth_mode(b.uvmode) ? v | (v & 128 ? 64 : 1) : v; }
+static int block_tx_record(const blk_t &b, int n) { return with_smooth_chroma(b.txsp ? n >> 1 : n, b); }
+#else
+#define block_tx_record(b, n) ((b).txsp ? (n) >> 1 : (n))
+#endif
 template<typename Sample>
 static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed, int sx = 0, int sy = 0) {
@@ -73,9 +85,13 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
 
 static void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
+#ifdef TINY_THREE_PRICE
+  const int filter_type = smooth_neighbour(p, ox, oy);
+#else
   const int filter_type = !p &&
       ((has_above(oy) && is_smooth_mode(E.mi_ymode[(oy >> 2) - 1][ox >> 2])) ||
        (has_left(ox) && is_smooth_mode(E.mi_ymode[oy >> 2][(ox >> 2) - 1])));
+#endif
   get_prediction_edges(E.rec[p], x, y, n, 128, filter_type, ed, shift_x(p), shift_y(p));
 }
 
