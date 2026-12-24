@@ -161,3 +161,21 @@ Used for blocks, angles, split children and rectangles (`tiny/src/rank.inc`), ag
 
 Counted work overstates the saving: go by the modelled time.
 A first version charged 90/4096 unit per pixel for a sum that costs 100 to 330, and looked faster than it was.
+
+On the merged base (0c80a799) the ranking gives -.58 / -.04 / -.04 / -.09 % on the 364 tiles at 1/.8/.5/0, worst layer +.24 %.
+
+## Mode and transform type together: the ceiling
+
+The mode is chosen with one transform type or its own, the other types are tried on the winner only.
+What trying them together could bring, with the extra trials not charged (setting .5; nothing of this is built):
+
+| extra trials | 91 tiles, size | 6 film frames, size |
+|---|---|---|
+| squares to 16x16: every mode with every type | -.51 | -.37 |
+| squares to 16x16: the 3 best ranked modes with every type | -.44 | -.21 |
+| rectangles to 16: every type for the modes offered | -.09 | -.42 |
+| rectangles: 8 further modes, with every type to 16 | -.10 | -.50 |
+| all of it | -.67 | -1.31 |
+
+Three modes have most of what the squares hold on tiles; on film the rectangles hold more.
+Charged trials will bring less than these numbers.
