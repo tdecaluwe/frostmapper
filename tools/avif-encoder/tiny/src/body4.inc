@@ -731,7 +731,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   uint8_t best_alpha4[16];
   int16_t alternate[32 * 32];
 #ifdef TINY_THREE_PRICE
-  int types[6], ntypes = 0;
+  int types[8], ntypes = 0;
 #else
   int types[5], ntypes = 0;
 #endif
@@ -745,6 +745,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   if (g_ftx >= 0) types[ntypes++] = g_ftx;
   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
+#ifdef TINY_THREE_PRICE
+  else if (allow_idtx == 3) for (; ntypes < 7; ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
+#endif
   else {
     types[ntypes++] = TX_DCT;
     if (p == 0 && lg <= 4 && E.settings->adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
@@ -2525,12 +2528,31 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         sm[ns] = m; sa[ns++] = ad;
       }
     }
+#ifdef TINY_THREE_PRICE
+    float split_cost = 1e30f, before_types = 0; int split_pick = 0;
+    ChildOffer child_offer;
+    for (int ci = 0; ci <= ns; ci++) {   // the last round: every type, for the split that came closest
+      if (ci == ns) {
+        if (split8) small_offer.learn(unsplit - bestY);
+        if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
+        if (n != 8 || !tp_blocks.active || E.aux || split_cost >= 1e30f || bestY <= 0) break;
+        child_offer.set(split_cost > bestY ? split_cost : bestY, bestY);
+        if (!child_offer.pays(x, y)) break;
+        before_types = bestY; sm[ns] = sm[split_pick]; sa[ns] = sa[split_pick];
+      }
+#else
     for (int ci = 0; ci < ns; ci++) {
+#endif
 #ifdef TINY_CPP_FEEDBACK
       if (ci && reserves_candidates() && !candidate_affordable(2200)) break;
 #endif
       int m = sm[ci], ad = sa[ci];
       const float mode_cost = E.lambda * plain_mode_cost.price(m, ad, 1) * (1.0f / 256);
+#ifdef TINY_THREE_PRICE
+      const int child_types = ci == ns ? 3 : split16 ? 0 : 1;
+#else
+      const int child_types = split16 ? 0 : 1;
+#endif
       float J = 0; int16_t lv4[256]; int e4[4], t4[4], cul[4];
       int i = 0;
       for (; i < 4; i++) {
@@ -2539,16 +2561,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         int sx = x + (i & 1) * sub, sy = y + (i >> 1) * sub;
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
-        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, child_types, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
         // The last transform has no following neighbour in this split.
         if (i < 3) {
           const int16_t *levels = lv4 + sub * sub * i;
           const uint16_t *scan = scan_tab[lvl - 1];
           int sum = 0;
-          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[line_type(t4[i]) ? line_position(j, 2, t4[i]) : scan[j]]);
+          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[line_type(t4[i]) ? line_position(j, lvl + 1, t4[i]) : scan[j]]);
           cul[i] = sum > 4 ? 4 : sum;
         }
       }
+#ifdef TINY_THREE_PRICE
+      if (i && ci < ns && J * 4 / i + mode_cost < split_cost) { split_cost = J * 4 / i + mode_cost; split_pick = ci; }
+#endif
       if (i != 4) continue;
       J += mode_cost;
       if (J < bestY) {
@@ -2561,8 +2586,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     g_eox = -1;
 #ifdef TINY_THREE_PRICE
-    if (split8) small_offer.learn(unsplit - bestY);
-    if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
+    if (before_types > 0) child_offer.learn(before_types - bestY);
 #endif
   }
   // ---- luma palette candidates (DC_PRED only)

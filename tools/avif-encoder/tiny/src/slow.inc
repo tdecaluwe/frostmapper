@@ -121,3 +121,23 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE ChromaChoice chroma_modes(int x, int y,
   uv_screen.learn(gain, units, (best - choice.cost) / (8 * E.lambda), start);
   return choice;
 }
+
+// ---- The four transforms of a split 8x8 block with every type (code_plane's allow_idtx 3): the split loop's last round. On split
+// 16x16 blocks this gains nothing at equal work.
+// Quarter octaves: gain below 1 per byte of the block, by distance of the split; work by bits per pixel.
+static constexpr uint8_t child_yield[8] = {25, 25, 27, 32, 38, 45, 43, 53}, child_units[8] = {23, 26, 30, 33, 36, 39, 40, 36};
+static constexpr float child_lasting = .4f;   // as uv_lasting
+static ForecastTrial child_trial;
+struct ChildOffer {
+  float gain, units; uint64_t start;
+  TINY_WASM_NOINLINE TINY_WASM_SIZE void set(float split, float best) {   // split: the split block's cost, estimated where its coding was stopped
+    const auto quarters = [](int v) { return tuning::three_price::scale_exp2(1 << 20, 4 * v) * (1.0f / (1 << 20)); };
+    const float bytes = best / (8 * E.lambda);
+    const float over = (split - best) / best * 128;
+    const int behind = trial_class(tuning::three_price::log2_16(uint64_t(over < 1e6f ? over : 1e6f) + 1) / 16 + (split > best)),
+      density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 - 2);
+    gain = bytes * quarters(-child_yield[behind]); units = quarters(child_units[density]); start = tp_work;
+  }
+  bool pays(int x, int y) const { return child_trial.pays(gain * child_lasting, units, x, y, 8); }
+  void learn(float saved) const { child_trial.learn(gain, units, saved / (8 * E.lambda), start); }
+};
