@@ -1216,6 +1216,7 @@ static TINY_WASM_SIZE int choose_cdef(const fhdr_t &f) {
   }
   return change > 0;
 }
+#include "restore.inc"
 #endif
 
 #ifdef TINY_THREE_PRICE
@@ -2188,6 +2189,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   const float frame_lambda = E.lambda;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
+#ifdef TINY_THREE_PRICE
+  restored = false;
+#endif
   seq_header(&o, frame_w, frame_h, E.mono, identity);
 #ifdef TINY_THREE_PRICE
   fhdr_t f = {.qidx = E.qidx, .sct = 1, .txsel = g_txsel, .dq = E.settings->aq > 0 && !E.lossless && E.qidx > 0};
@@ -2278,6 +2282,13 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   frame_header(&b, &f, E.mono);
   bits_align(&b);
   rc_t rc; rc_init(&rc);
+#ifdef TINY_THREE_PRICE
+  const bool restoring = three_price && !alpha && !E.lossless && !ss_x   // offered where chroma has as many samples as luma
+#ifdef TINY_KEEP_RECON
+      && !tiny_no_filters
+#endif
+      ;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
   record_identity_baseline = explicit_lossless_search && E.lossless && E.mono &&
       g_sample_depth == 8
@@ -2407,6 +2418,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       const int whole = bl_index(4, SBX, SBY);
       const int last = crosses_frame(SBX, SBY, 4) ? BL_COUNT - 1 : whole;
       for (int i = whole; i <= last; ++i) { E.split[i] = 0; E.bl[i] = {}; E.bl[i].skip = 1; }
+      if (restoring) restoration::superblock(rc, f, false);
       write_tree(&rc, SBX, SBY, 4);
       leave_superblock();
 #ifdef TINY_KEEP_RECON
@@ -2612,6 +2624,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     if (f.cdef_choice) cdef_index = choose_cdef(f);
+    if (restoring) restoration::superblock(rc, f, true);
 #endif
     write_tree(&rc, SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
@@ -2655,6 +2668,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
 #endif
   }
+#ifdef TINY_THREE_PRICE
+  if (restored) {   // the headers again, with restoration
+    o = {}; seq_header(&o, frame_w, frame_h, E.mono, identity);
+    b = {}; frame_header(&b, &f, E.mono); bits_align(&b);
+  }
+#endif
   rc_finish(&rc);
 #ifdef TINY_THREE_PRICE
   if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
