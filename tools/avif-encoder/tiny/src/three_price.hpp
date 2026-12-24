@@ -543,6 +543,11 @@ inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int 
   e += (int64_t(m.price_q16) * price) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
+// Below this share of its cost per multiple of its own work a split is tried at random only: 2 % where work is dear, a quarter
+// of that at 2^-15 bytes per unit and below. Q16; price in sixteenths of an octave.
+TINY_WASM_NOINLINE inline uint32_t split_floor(int price) {
+  return uint32_t(scale_exp2(1310, price > -11 * 16 ? 0 : price < -15 * 16 ? -32 : (price + 11 * 16) / 2));
+}
 // A block's features as log2 densities, in sixteenths.
 inline void log_densities(const int32_t *f, int16_t *k) {
   const int area = log2_16(uint64_t(f[0]));
@@ -550,10 +555,11 @@ inline void log_densities(const int32_t *f, int16_t *k) {
 }
 // In-image loop of the split stop: what the splits tried saved and took against their forecasts corrects the ratio for the blocks
 // still to come: by a share n / (n + 4) of the logarithm after n tries, less the further a block's features are from the mean of
-// those tried (halved at two octaves per feature).
+// those tried (halved at two octaves per feature). Tries in a row that saved nothing lower it further: by an octave after eight.
 struct SplitLoop {
   int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
   int32_t seen[feature_count];                                   // sums over the n tries
+  int32_t dry;                                                   // tries since the last that saved
   void reset() { *this = {}; }
   int correction(const int16_t *k) const {   // sixteenths
     if (n == 0) return 0;
@@ -562,10 +568,11 @@ struct SplitLoop {
     int64_t far = 0;
     for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - seen[i] / int32_t(n); far += d * d; }
     constexpr int64_t half = 32 * 32 * (feature_count - 1);
-    return int(int64_t(lr) * n / (n + 4) * half / (half + far));
+    return int((int64_t(lr) * n / (n + 4) - (log2_16(uint64_t(8 + dry)) - 3 * 16)) * half / (half + far));
   }
   void tally(const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
     real_saving += saving_q16; model_saving += forecast_q16; real_work += work; model_work += forecast_work; ++n;
+    dry = saving_q16 > 0 ? 0 : dry + 1;
     for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };

@@ -579,13 +579,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tp_split_model_work = tp::scale_exp2(tp_own_work, ew);
     tp_split_tally = cost_q16 < (int64_t(f[0]) << 17);   // a penalised unsplit (beyond 2 bytes per pixel) teaches nothing
     const int64_t priced_saving = cost_q16 * share, priced_work = at * tp_own_work;   // Q32 bytes
-    // A split is tried with probability min(1, share / 2 %), whatever the price of work: when work is free
-    // (mu <= 0) a positive price no longer screens out the splits the savings loop has learnt not to pay.
+    // A split is tried with probability min(1, share / split_floor): where work is nearly free its price no longer
+    // screens out the splits that hardly pay, yet they would take most of the time.
     // Relative to the block's own cost, so it holds for a 300-byte tile as for a 30 KB one (an absolute
     // byte floor dropped every split of the smallest tiles), and drawn per block (independent of the price
     // dither) so the expected work stays continuous in the saving.
     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
-                                                                tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
+                                                                tuning::Knob::linear_work)) * tp::split_floor(price)) >> 32);   // Q16, uniform from 0
     bool stop = priced_saving < priced_work || share < int64_t(floor_draw);
 #ifdef TP_SPLIT_LOG
     if (split_log.lvl == lvl && split_log.x == x && split_log.y == y) {
