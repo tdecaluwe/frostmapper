@@ -89,7 +89,9 @@ template<typename Try> static void rect_palettes(int uv, const RectBlock &b, con
   pal_sample_t cols[16] = {};
   palette_height = b.h; ptag_uv = -1;
   const bool ready = pal_prep(uv, b.x, b.y, b.w) && (uv || (pnu > 1 && pnu <= E.settings->pnmax && (pnu <= 8 || pnu <= E.settings->pa)));
-  const int m = ready ? best_palette(uv, b.x, b.y, b.w, limit, cols) : 0;
+  float ranked;
+  const int m = ready ? best_palette(uv, b.x, b.y, b.w, limit, cols, ranked) : 0;
+  if (m) finish_palette(uv, b.x, b.y, b.w, cols, m);
   palette_height = 0; ptag_uv = -1;
   if (m) try_one(cols, m);
 }
