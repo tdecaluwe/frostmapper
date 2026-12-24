@@ -1,126 +1,109 @@
-# Chroma subsampling in the three-price AVIF encoder: hand-over
+# Chroma subsampling in the three-price AVIF encoder
 
-State: the code is complete on commit 9f02195e of claude/any-size-three-price and passes the short exactness checks. The large
-size matrix and the measurements at equal time have not been run on it. Nothing is committed or pushed.
+State: done, in the tree. `tiny_subsample(TINY_444 | TINY_422 | TINY_420)` (av1.h), `fm_subsample(0 | 1 | 2)` in the module,
+`TP_SUBSAMPLE=444|422|420` for the benchmark driver, `--subsample 0|1|2` for size_check. 4:4:4 is the default.
 
-## Goal and rules
+## Rules
 
-- Subsampling is an option the caller sets: 4:4:4 (default), 4:2:2, 4:2:0. The encoder never chooses it from the image.
-- The encoder weighs every stored sample the same. So luma : Cb : Cr is 1:1:1 in 4:4:4, 2:1:1 in 4:2:2, 4:1:1 in 4:2:0 (per pixel).
-  No further weighting. measure.py calls the matching measure `opsnr`. 6:1:1 (`wpsnr`) is only a fixed ruler for reports. Give RGB
-  PSNR beside it.
-- Compare modes at equal modelled time, never at equal setting.
-- Prices do not change with the mode. The budget may: one factor, in one place (`sampled_work` in body5.inc), applied to the
-  speed budget and to nothing else.
-- 4:4:4 output stays byte-identical to the base, lossy and lossless. The ordinary build (without TINY_THREE_PRICE) stays
-  byte-identical. No C or C++ standard library in the module.
-- Report 4:2:2's share of the module separately. About +2.4 KB for 4:2:0 was accepted earlier; the total should come down.
-- Photos matter most (Kodak, ch-winter, ign-ortho, swisstopo). Maps are expected to lose from subsampling.
+- The caller sets the mode. The encoder never chooses it from the image.
+- Every stored sample weighs the same: luma : Cb : Cr is 1:1:1 in 4:4:4, 2:1:1 in 4:2:2, 4:1:1 in 4:2:0 (per pixel); `opsnr` in
+  measure.py. 6:1:1 (`wpsnr`) is only the fixed ruler of the reports, with RGB PSNR beside it.
+- Prices do not change with the mode. The time target does, by one factor in one place: `sampled_work` in body5.inc, 7/8 for 4:2:0 and
+  15/16 for 4:2:2. It is the work at equal prices against 4:4:4 (29 photo tiles, settings 1 / .8 / .5): .82 / .86 / .93 and .94 / .95 / .92.
+- 4:4:4, lossless files and the ordinary build stay byte-identical to 9f02195e, but for the fix below.
 
-## What the patch does
+## Results (56 tiles, both knobs together; b = base 9f02195e)
 
-`git apply subsample-9f02195e.patch` on 9f02195e. tiny/src/av1.c is generated: edit the .inc files, then run
-`sh tiny/build_av1.sh` in tools/avif-encoder.
+Size in % against our own 4:4:4 at EQUAL MODELLED TIME, settings 1 / .8 / .5:
 
-- API: `tiny_subsample(TINY_444 | TINY_422 | TINY_420)` (av1.h), `fm_subsample(0 | 1 | 2)` in the module, `TP_SUBSAMPLE=444|422|420`
-  for the benchmark driver, `--subsample 0|1|2` for size_check.
+|            | 4:2:0, 4:1:1       | 4:2:0, 6:1:1       | 4:2:0, RGB PSNR    | 4:2:2, 2:1:1       | 4:2:2, 6:1:1       | 4:2:2, RGB PSNR    |
+|------------|--------------------|--------------------|--------------------|--------------------|--------------------|--------------------|
+| Kodak      | -3.9 / -2.6 / -2.1 | -5.3 / -4.0 / -3.5 | +3.5 / +4.8 / +5.5 | +.3 / +.9 / +1.5   | -2.7 / -2.2 / -1.8 | +1.1 / +1.7 / +2.4 |
+| ch-winter  | -3.1 / -2.8 / -2.9 | -3.9 / -3.7 / -3.8 | +1.1 / +1.8 / +2.2 | -.3 / -.5 / -.4    | -1.9 / -2.2 / -2.3 | +.2 / +.1 / +.3    |
+| ign-ortho  | -1.3 / -1.0 / -.6  | -2.0 / -1.6 / -1.2 | +3.1 / +3.1 / +3.6 | +.3 / -.4 / +.1    | -.6 / -1.0 / -.7   | +.9 / .0 / +.5     |
+| swisstopo  | -4.7 / -3.7 / -3.7 | -5.5 / -4.7 / -4.7 | -.3 / +1.5 / +1.8  | -1.1 / -.7 / -.7   | -2.6 / -2.5 / -2.6 | -.2 / +.3 / +.5    |
+| four, mean | -3.3 / -2.5 / -2.3 | -4.2 / -3.5 / -3.3 | +1.8 / +2.8 / +3.3 | -.2 / -.2 / +.1    | -2.0 / -2.0 / -1.8 | +.5 / +.5 / +.9    |
+| maps, mean | +3.0 / +4.1 / +4.5 | +.4 / +1.3 / +1.5  | +14 / +18 / +19    | +7.4 / +7.3 / +6.7 | see eqt.py         | +13 / +12 / +12    |
+
+ch-winter and swisstopo are shaded map drawings stored as JPEG, not camera pictures.
+
+- 4:2:2 breaks even on its own weighting. That is the format, not this encoder: libaom's 4:2:2 against its own 4:4:4 gives -.4 / -.2 / +.1 on
+  the same four layers at speeds 9 / 7 / 6. libaom's 4:2:0 gains 2.4 / 2.3 / 2.7 there, ours as much.
+- Time against 4:4:4 at equal settings 1 / .8 / .5, all 16 tiles, then photos. Modelled: 4:2:0 .81 / .70 / .81, 4:2:2 .94 / .83 / .83.
+  Real, in WASM: 4:2:0 .84 / .73 / .82 and .90 / .73 / .83; 4:2:2 1.00 / .87 / .85 and 1.08 / .94 / .93. So 4:2:2 costs photos 8 % more
+  time than 4:4:4 at setting 1: its tall chroma goes through rect_tx.inc, compiled for size. Without that attribute: 1.5 to 3 % faster, +760 bytes.
+- Against libaom 3.15.3 in the same mode at equal modelled time (speeds 9 / 7 / 6: 6.7 / 21 / 50 ms in 4:4:4), size in %, on the mode's weights:
+
+|            | 4:4:4                 | 4:2:0                 | 4:2:2                 |
+|------------|-----------------------|-----------------------|-----------------------|
+| Kodak      | -1.5 / -.1 / -.6      | -.8 / .0 / -.3        | -.7 / +.3 / +.7       |
+| ch-winter  | -14.9 / -2.3 / -2.7   | -15.6 / -3.1 / -3.8   | -15.0 / -2.8 / -3.9   |
+| ign-ortho  | -11.8 / -3.9 / -2.1   | -11.3 / -2.3 / -1.2   | -11.3 / -3.2 / -1.4   |
+| swisstopo  | -15.7 / -3.4 / -2.9   | -17.6 / -4.0 / -4.9   | -16.3 / -3.6 / -4.4   |
+| four, mean | -11.1 / -2.4 / -2.1   | -11.6 / -2.4 / -2.6   | -11.0 / -2.4 / -2.3   |
+| maps, mean | -55 / -19 / -20       | -39 / -13 / -13       | -42 / -14 / -15       |
+
+  libaom's speed 5 (157 ms in 4:4:4, 128 in 4:2:0) is beyond our setting 0 (110 and 90 ms). At .7 of its time we are +.3 % (4:4:4) and -.7 %
+  (4:2:0) on the four layers, Kodak +1.9 and +1.3. The front end of libaom here halves chroma by plain means of 2 x 2 pixels, which costs it part of this.
+  mapterhorn (heights in RGB) looks 9 to 36 % worse than libaom in 4:2:0. There subsampling itself holds opsnr at 22 to 26 dB whatever
+  the size, so a size at equal opsnr says nothing.
+- Quality reached less the dB asked for (30 / 35 / 40 / 45), photo mean at setting 1: 4:4:4 +1.5 / 2.3 / 2.3 / 1.4, 4:2:0 +1.8 / 2.7 / 3.0 / 2.6, 4:2:2 +1.6 / 2.4 /
+  2.7 / 1.8. Tiles below the request, of 29: 9 / 2 / 2 / 9, 8 / 1 / 1 / 1, 8 / 2 / 2 / 5, by at most 1.6 dB, in 4:2:2 at 45 dB 2.4. Stored planes
+  against the encoder's own source (reach.py) give the same picture, so no mode needs a shift of its own. On maps opsnr can stay 20 dB below a
+  request of 45: colour that subsampling throws away.
+- Planes: 4:4:4 still chooses between Y'CbCr and G, B, R (`rgb_is_smaller`), subsampled modes always code Y'CbCr. Both forced on 56 tiles, settings
+  1 and .5: no photo chooses RGB, which would cost them 16 to 23 %; 6 map tiles do, and gain 32 %; wrong choices cost the maps 1.2 to 1.4 %, the
+  photos nothing. The 3.8 dB shift fits less well: at equal request RGB files end 2.2 to 3.5 dB below Y'CbCr ones on photos, level to 1.2 dB below on maps. Neither is new with subsampling.
+  Tiles that would choose RGB lose much more by subsampling itself than by the planes. The caller asked for the mode, so it is not overruled.
+- Module, gzip -9: 137,343 -> 138,726 (+1,383; the first version +3,468): 4:2:0 alone +960, 4:2:2 +423.
+- 4:4:4 against b in real time, one module per process: +1.6 / +1.2 / +.6 % at settings 1 / .8 / .5 (first version +2.6 / +1.9 / +1.2). About half is
+  the shifts being variables. For the rest no single cause was found: giving back the old square inverse, rectangle transforms, block
+  writer or chroma search, one at a time, won back no more than .2 %.
+
+## Checks on the final code
+
+- 4:4:4 against b: 3,640 module encodes (364 tiles, ten settings, three of them lossless) and 210 native files, 0 differ. Ordinary module identical.
+- Size matrix with transparency (exact.sh full, 34 jobs): 10,746 encodes in 4:2:0 and 4:2:2, 0 failures. Short set: 0 failures.
+- Address and undefined-behaviour sanitizer on the short set, 1,264 encodes per mode: 0 failures, no reports.
+- dav1d and libaom decode the same planes: 228 files per mode, 1x1 to 256x256, odd sizes, with and without alpha.
+- test_speed_curve.mjs passes. test_cfl.sh does not build its WASM half, on b neither: it lacks -DTINY_MAX_MEMORY. With it, it passes.
+- Bug in b, fixed: `tp_race` kept the last image's values, and blocks cut by the image's edge read them. So bytes could depend on the
+  image encoded before. Files of images whose sides are not multiples of 64 can differ from b's for this reason alone.
+
+## How it works
+
 - Lossless, alpha and grey frames stay as they are. A small transparent palette can still turn the image lossless, then it is 4:4:4.
-- `rgb_is_smaller()` is skipped when subsampling is requested: G, B, R planes cannot be subsampled.
 - Header: profile 0 / 1 / 2, chroma sample position 0 (unknown), av1C bits. 4:2:2 is profile 2, so it gets neither profile brand.
-- Downsampling: [-1, 5, 5, -1] / 8 in each halved direction (`subsample_source` in frame.inc).
-- Chroma planes keep the window's origin and stride; `plane_x`, `plane_y`, `has_chroma` in body1.inc convert positions.
-- rect_tx.inc is new: transforms, `RectBlock` and residual coding, moved out of rect.inc, so that the chroma of square blocks in
-  4:2:2 (twice as high as wide) can use them. `RectBlock::chroma()` gives the chroma block of any shape.
-- A side of 4 shares its chroma with the block before it (8x4, 4x8, 16x4, 4x16 in 4:2:0; 4x4 in both modes). The chroma comes with
-  the second block, is predicted from the luma of both, and the first block writes no chroma symbols and leaves the chroma contexts.
-- 4:2:2 tries no tall shapes: the format has no chroma block for them (Subsampled_Size is BLOCK_INVALID).
-- Chroma palettes in rectangles are tried only where the chroma block is at least 8x8. The format allows them from 8x8 luma on.
-
-## Proven on 9f02195e with this patch
-
-- 4:4:4: 210 files equal the base's (q15/45/75/100 at speed .4 and 1; q40/60 at speed 1 with effort 1). An earlier set of 200 with
-  some transparent images was equal too.
-- Ordinary module: byte-identical.
-- Exactness, short set: 1,279 encodes per mode, 0 failures: libaom's planes equal the encoder's reconstruction (1x1 to 384x256, odd
-  sizes, five kinds of source, speeds 0 to 1).
-- dav1d gives the same planes as libaom: 6 files per mode here; 216 per mode, with odd sizes and alpha, on 1d768eb3.
-- Coverage (scripts/shapes.sh, 21 tiles): 4:2:0 chooses all ten shapes, 4:2:2 all five wide ones, with DC, angled and
-  chroma-from-luma prediction and with coefficients. 4:2:2's tall blocks are all in grey images.
-- Sanitizer (address, undefined), reduced set of 182 encodes per mode, 1x1 to 129x127: 0 failures and one report, which is in the base
-  too: `RectBlock::cut()` shifts by -1 at depth 0 and throws the value away (rect.inc:72 in 9f02195e). Not fixed here.
-- Module, gzip -9: 137,343 -> 140,811 (+3,468): 4:2:0 alone +2,538, 4:2:2 +930.
-
-## Measured on older bases: take as expectation, not as result
-
-- Work at equal price against 4:4:4 (counted work, 15 photo tiles, mean of three settings, 34c00d74): 4:2:0 .927, 4:2:2 .910. Hence
-  the factor 59/64 for both. On dc0945f5 at one quality: 4:2:0 .835 (setting 1), .924 (.6); 4:2:2 .921, .937.
-- Scaling the controller's forecast as well as the budget: 0.1 to 0.2 % smaller for about 5 % more work at .6 (dc0945f5). It only moves
-  along the curve, so the rule above stands.
-- 15 photo tiles, mean of settings 1 and .6, equal SETTING, dc0945f5: 4:2:0 -2.6 % on 4:1:1 (Kodak -2.5, ch-winter -2.9, ign-ortho -1.1,
-  swisstopo -3.8). 4:2:2 -.25 % on 2:1:1 (Kodak +1.1, the others -.3 to -1.5).
-- libaom 3.15.3 speed 6, 4:2:0 against its own 4:4:4, 4:1:1, 29 photo tiles: -2.5 % (Kodak -3.0, ch-winter -2.4, ign-ortho -1.6, swisstopo -3.1).
-- Maps lose: 6 to 9 % on 6:1:1 for three map layers (first version of the code). Photos lose 4 to 8 % on RGB PSNR there.
-- Filter, 4:2:0 at equal 4:1:1: the plain mean of 2 is .5 % larger; [-2, 6, 6, -2] .16 % smaller but worse for decoders that repeat samples.
-  Chromium's decode of one 4:2:0 file equalled dav1d with libyuv's bilinear upsampling.
-- Chroma step offset, chroma rate weight, deblocking and chroma CDEF refitted per mode: all within about .3 %, so 4:4:4's values stay.
-- measure.py: right mode for 432 files; its opsnr is within .05 dB of one computed from dav1d's planes (6 tiles).
-
-## Not proven
-
-1. Any size at equal modelled time, for either mode. A trial run of the scripts on two to six tiles is no result, but it showed one
-   thing to check first: at setting 1, 4:2:2 took MORE modelled time than 4:4:4 (5.0 against 4.4 ms, two tiles) although its counted
-   work is lower. The probable cause is the plain scalar transform code for tall chroma blocks. That is a guess.
-2. How far the reached opsnr is from the dB asked for. In the trial (6 photo tiles) the mean was 2 to 3.7 dB above the request in all
-   three modes, 4:2:0 highest.
-3. The large size matrix, and the sanitizer on the full short set.
-4. Our 4:2:0 against libaom's 4:2:0 at equal time.
-5. The span of times between setting 1 and 0 per mode.
-6. libaom 4:2:2: the reference encoder's front end has only 4:4:4 and 4:2:0.
-
-## Next steps
-
-Set the variables in scripts/env.sh, then in scripts/: `. ./env.sh; sh mklists.sh`.
-Budget the coordinator gave for the measurements: about 2,500 core-seconds in all. The numbers below are estimates.
-
-1. `sh build.sh $SUB_NEW new; sh build.sh $SUB_BASE base; sh identity.sh; sh exact.sh build; sh exact.sh short 2; sh exact.sh short 1` (a few minutes).
-2. `sh exact.sh full` (34 jobs, est. 340). `sh exact.sh build san; queued 240 sh exact.sh short 2 san`, the same with 1.
-3. `sh measure.sh ours` (est. 700), `python3 eqt.py`. Look at the modelled ms of 4:2:2 first (point 1 above). If they do not agree with
-   counted work, count that work properly or make the code faster; do not hide it in `sampled_work`. Confirm 59/64 in ms.
-4. `sh measure.sh db` (est. 170), `python3 db.py`. The price counts squared error over all stored samples, so it already follows each
-   mode's weights; the question is only how far off it lands.
-5. `sh measure.sh aom` (est. 900), `python3 eqt.py`: libaom's own gain and ours against it. If ours gains clearly less than libaom's
-   on photos, find out why before running more.
-6. Plane decisions: 4:4:4 keeps `rgb_is_smaller()` with its 3.8 dB shift, subsampled modes never use RGB planes. Check on the photos and
-   the maps that skipping it costs only what subsampling itself costs; the caller asked for the mode, so it is not overruled.
-7. Shrink the module (`sh share422.sh` after each step). Where it grew most, in bytes of code before compression: eval_chroma +1,070,
-   encode_frame +730, decide_block +490, cfl_ac_chroma +290, write_plane and write_chroma +500, RectBlock helpers +500. Ideas not tried: write_block's
-   own coefficient loops through write_plane; one squared-error function with width and height; one chroma-from-luma average.
+- Downsampling: [-1, 5, 5, -1] / 8 in each halved direction (`subsample_source` in frame.inc). The plain mean of 2 is .5 % larger.
+- Chroma planes keep the window's origin and stride; `plane_x`, `plane_y`, `has_chroma` in body1.inc convert positions. In the ordinary build they
+  are constants or macros.
+- rect_tx.inc: transforms, `RectBlock` and residual coding for blocks whose sides differ, also the chroma of square blocks in 4:2:2 (twice as
+  high as wide). `RectBlock::chroma()` gives the chroma block of any shape. 4:4:4 must keep the rounding of plain matrix products there;
+  subsampled chroma takes the fast transform (`fast`).
+- A side of 4 shares its chroma with the block before it. The chroma comes with the second block, is predicted from the luma of both, and
+  the first block writes no chroma symbols and leaves the chroma contexts.
+- 4:2:2 tries no tall shapes: the format has no chroma block for them. It has its own direction map for chroma CDEF, chroma transforms up to
+  16x32, and a 64x64 block's chroma is two 32x32 transforms whose all-zero contexts start at 10 instead of 7.
+- Chroma palettes in rectangles are tried only where the chroma block is at least 8x8.
 
 ## Pitfalls
 
 - Never compare `opsnr` of files in different modes: its weights follow the file. eqt.py converts both sides to the same weights.
-- A halved budget for 4:2:0 cost it its whole gain at setting .8. The budget must follow the work of the same choices.
-- 4:2:2 has a direction map for chroma CDEF, chroma transforms up to 16x32, and a 64x64 block's chroma is two 32x32 transforms
-  whose all-zero contexts start at 10 instead of 7.
-- In 4:2:2 the 1:2 chroma sides scale by 1 / sqrt 2; blocks above 256 samples have half the step.
-- The ordinary build stays identical only because `ss_x`, `plane_x`, `has_chroma` and others are constants or macros there (body1.inc).
-  The gzip size without -n includes the file name; compare modules with cmp.
-- bq.py: jobs submitted within 10 s are one batch. A small job sent together with large ones waits with them.
-- Times without --ir are taken under load and are not comparable.
-- TP_DB=1 makes the driver read qualities as tenths of a dB; without it they are the old 0 to 100 scale (bench/quality_scale.h).
-- Lists: k1 to k22 are 256x256 centre crops of the Kodak photos of that number, the rest are map or aerial tiles by layer and z_x_y.
-  The tile set may name some differently: mklists.sh prints what is missing. exact.sh takes tiles 11, 14 and 18 of L1 as sources.
+- Modelled time comes from a native build at -O2, but rect_tx.inc is compiled for size in the module. So the model flatters 4:2:2 by up to
+  7 % on photos at setting 1.
+- Real time: one module per process (wasm_ms.sh). Modules that share a process speed each other up, the more alike the more.
+- bq.py: jobs submitted within 10 s are one batch. Times without --ir are taken under load and are not comparable.
+- k1 to k22 are 256x256 centre crops of the Kodak photos of that number, the rest are map or aerial tiles by layer and z_x_y. Eight of them and four
+  mapterhorn tiles were fetched again for these results and may differ from earlier ones. exact.sh takes tiles 11, 14 and 18 of L1.
 
-## Files
+## Scripts
 
-- subsample-9f02195e.patch: `git diff --binary` against 9f02195e.
-- scripts/env.sh: variables, and `queued SECONDS COMMAND`. scripts/lists/*.ids: L4 56 tiles, all layers; T1 16 for modelled time;
-  L1 21 for checks; P4, P2, P1: 29, 15 and 6 photos.
-- scripts/build.sh, identity.sh, exact.sh, dav1d.py, shapes.sh, share422.sh: builds and checks. scripts/measure.sh, aomr.py, aom_cli.c, eqt.py,
-  db.py: measurements.
-- aom_cli.c is the reference encoder's front end: link it with tools/avif-encoder/src/fmavif.c and a native libaom 3.15.3 (version and
-  checksum in tools/avif-encoder/build.sh).
-- Needs besides the repository: clang with wasm-ld, SIMDe, libaom with a decoder, ffmpeg with dav1d and libaom, valgrind, Python with numpy,
-  scipy and an AVIF-capable Pillow.
+Set the variables in scripts/env.sh, then in scripts/: `. ./env.sh; sh mklists.sh; sh build.sh $SUB_NEW new; sh build.sh $SUB_BASE base`.
 
-All scripts were run on a small sample except `exact.sh full`, `exact.sh short` with san and measure.sh at full size.
+- Checks: identity.sh, exact.sh (build, short, full; san), dav1d.py, wasm_same.mjs, shapes.sh. Size: share422.sh.
+- Measurements: measure.sh with eqt.py (`ours`, `aom`), db.py and reach.py (`db`); wasm_ms.sh.
+- aom_cli.c is libaom's front end: link it with tools/avif-encoder/src/fmavif.c and a native libaom 3.15.3 (version and checksum in
+  tools/avif-encoder/build.sh). For 4:2:2 apply fmavif_422.patch to a copy of fmavif.c.
+- Lists: L4 56 tiles, all layers; T1 16 for modelled time; L1 21 for checks; P4, P2, P1: 29, 15 and 6 photos.
+- Needs clang with wasm-ld, SIMDe, libaom with a decoder, ffmpeg with dav1d and libaom, valgrind, Node, Python with numpy, scipy and an
+  AVIF-capable Pillow.

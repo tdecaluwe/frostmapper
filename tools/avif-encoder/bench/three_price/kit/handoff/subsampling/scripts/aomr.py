@@ -1,4 +1,4 @@
-# aomr.py LIST QUALITIES SPEED SUBSAMPLE(0: 4:4:4, 1: 4:2:0) OUT [ir]: libaom through aom_cli.c, with our measures. ir: modelled ms too
+# aomr.py LIST QUALITIES SPEED SUBSAMPLE(0: 4:4:4, 1: 4:2:0, 2: 4:2:2 with fmavif_422.patch) OUT [ir]: libaom through aom_cli.c, with our measures. ir: modelled ms too
 # (callgrind around aom_codec_encode alone, as for our encoder). Rows as bq.py's, in $SUB_WORK/r/OUT.j.
 import json, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.join(os.environ['SUB_BASE'], 'bench/three_price'))
