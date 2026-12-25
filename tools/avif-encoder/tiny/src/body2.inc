@@ -55,7 +55,7 @@ static int block_tx_record(const blk_t &b, int n) { return with_smooth_chroma(b.
 #define block_tx_record(b, n) ((b).txsp ? (n) >> 1 : (n))
 #endif
 template<typename Sample>
-static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
+static TINY_TP_SIZE inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed, int sx = 0, int sy = 0) {
 #ifdef TINY_THREE_PRICE
   ed->height = n;
@@ -157,7 +157,7 @@ static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 // Filtered / upsampled copy of one edge (side 0 above, 1 left) for a directional prediction, cached per block:
 // the result depends only on (zone 2 or not, strength, upsampling), which the mode / angle-delta search repeats.
 static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
-static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
+static TINY_TP_SIZE const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
   const int *src = side ? ed->left : ed->above;
   const int mean = edge_mean(ed, n), corner = z2 && 2 * mean >= 24;
   int st = (side ? ed->hl : ed->ha) ? edge_strength(mean, delta, ed->ft) : 0, up = edge_upsample(mean, delta, ed->ft);

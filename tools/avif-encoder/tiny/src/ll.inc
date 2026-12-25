@@ -72,7 +72,7 @@ static inline void residual_wht4(const Sample (*src)[FW], int x, const Sample *p
 
 // Build a lossless palette residual directly from four rows of map indices.
 template<typename Sample>
-static inline int palette_wht4(const Sample (*source)[FW], int uv, int x, int y,
+static TINY_TP_APART inline int palette_wht4(const Sample (*source)[FW], int uv, int x, int y,
                                const pal_sample_t *colors, int16_t *levels) {
   TP_WK(ll_test, 1);
 #ifdef __wasm_simd128__
