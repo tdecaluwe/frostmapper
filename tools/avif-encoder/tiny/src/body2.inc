@@ -495,6 +495,25 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
     if constexpr (sizeof(*dst) == 1) {
     }
 #endif
+#if defined(TINY_THREE_PRICE) && defined(__wasm_simd128__)
+    if constexpr (sizeof(*dst) == 2) {   // 4x4 without angle, filter or upsampling: the same places and weights as for 8 bits
+      const bool mixed = need_a && need_l;
+      const auto &table = projection_geometry(mode, 0, angle, dx, dy, 0, 0);
+      const auto pack = [&](const int *e) { return wasm_i16x8_narrow_i32x4(wasm_v128_load(e - mixed), wasm_v128_load(e - mixed + 4)); };
+      const v128_t edge = pack(need_a ? a : l), side = pack(l);
+      const auto take = [&](const uint8_t *places) {   // eight samples; a swizzle gives zero for places outside its edge
+        const v128_t at = wasm_i8x16_shl(wasm_v128_load64_zero(places), 1), pair = wasm_i8x16_add(wasm_i8x16_shuffle(at, at,
+            0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7), wasm_i16x8_splat(256));
+        const v128_t top = wasm_i8x16_swizzle(edge, pair);
+        return mixed ? wasm_v128_or(top, wasm_i8x16_swizzle(side, wasm_i8x16_sub(pair, wasm_i8x16_splat(32)))) : top;
+      };
+      for (int i = 0; i < 16; i += 8) {
+        const v128_t first = take(table.first + i), weight = wasm_i16x8_shl(wasm_u16x8_load8x8(table.weight + i), 10);
+        wasm_v128_store(dst + i, wasm_i16x8_add(first, wasm_i16x8_q15mulr_sat(wasm_i16x8_sub(take(table.second + i), first), weight)));
+      }
+      return;
+    }
+#endif
     if (ua | ul) dr_zones(a, l, n, h, angle, dx, dy, ua, ul, dst);
     else dr_zones(a, l, n, h, angle, dx, dy, 0, 0, dst);
   }
