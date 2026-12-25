@@ -384,8 +384,8 @@ At 0 the second copy was off by more: tiles read +1.1 and +1.4 % with it at -.6 
 
 Before the hand-over the three were gone over once more, picture by picture, and four things changed. The table above is from before that.
 
-- The error of 32x32 transforms is again measured on the clipped pixels, as before. Without it the average was a little smaller, but single tiles at quality 10 to 25 grew by 4 to 17 %.
-- The late whole trial forecasts with the luma range too: at 32x32 it was 3 to 5 times too low at moderate ranges, and up to 20 times too high at wide ones.
+- The error of 32x32 transforms is again measured on the clipped pixels, as before. Without it the average was a little smaller, but at setting 1 some tiles grew by 4 to 17 % at one quality, mostly 10 to 40.
+- The late whole trial forecasts with the luma range too: at 32x32 it was 3 to 5 times too low at moderate ranges, and up to 25 times too high at wide ones.
 - Four CDEF settings are offered up to qindex 184 and setting .9 only. Coarser, the two bits a superblock cost more than they bring (+.5 % of a film frame at qindex 200).
   Faster, a superblock takes the frame's filter or none, one bit, as before; the weaker deblocking goes with the four settings only.
 - A CDEF trial filters every second row, for about half the time.
@@ -394,10 +394,10 @@ Against 47a2ea1c, size at equal PSNR, % (tiles: 364 with Kodak, 4:4:4, quality 1
 
 | setting | tiles, size | tiles, work | worst tile | frames, size | frames, CPU | worst frame |
 |---|---|---|---|---|---|---|
-| 1 | -.07 | +.1 | +.5 | -.12 | 0 | under +.7 |
-| .8 | -.14 | +.9 | +.7 | -.50 | +1.8 | under +.7 |
-| .5 | -.18 | +1.3 | +.7 | -.47 | +2.0 | under +.7 |
-| 0 | -.13 | +1.3 | +.7 | -.29 | +1.2 | under +.7 |
+| 1 | -.07 | +.1 | +.5 | -.12 | 0 | 0 |
+| .8 | -.14 | +.9 | +.7 | -.50 | +1.8 | +.1 |
+| .5 | -.18 | +1.3 | +.7 | -.47 | +2.0 | 0 |
+| 0 | -.13 | +1.3 | +.7 | -.29 | +1.2 | +.2 |
 
 Single qualities over +3 %: one tile (ign z16/34031/23341 at 25: the same bytes, -.10 dB) at every setting, one more at .5, and one frame at .8 (cosmos at 40, +3.3 %).
 Real WebAssembly time on 46 tiles, order shuffled, only runs with the second copy of the base within .3 %: +.6 and +.9 % at 1, +1.5 % at .8, +1.6 and +2.1 % at .5; at 0, on 12 tiles, +.9 %.
