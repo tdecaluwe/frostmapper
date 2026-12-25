@@ -47,7 +47,7 @@ struct LocalContent {
 struct FrameFilters { int loop, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
 TINY_TP_SIZE inline FrameFilters frame_filters(int qindex) {
   static constexpr int8_t fitted[][6] = {   // qindex 250, 225, ... 0
-    {56, 6, 15, 3, 7, 1}, {48, 6, 15, 3, 7, 1}, {24, 6, 15, 3, 7, 1}, {15, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
+    {56, 6, 15, 3, 7, 1}, {48, 6, 15, 3, 7, 1}, {30, 6, 15, 3, 7, 1}, {15, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
     {4, 4, 1, 1, 1, 0}, {1, 4, 0, 1, 1, 0}, {1, 4, 0, 0, 0, 1}, {-1, 4, 0, 0, 0, 1},
   };
   const int at = qindex > 250 ? 0 : qindex < 1 ? 249 : 250 - qindex, i = at / 25, t = at % 25;
