@@ -234,7 +234,7 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
 //           0.2 to 0.4 % less in total than a price relative to the tile's own bytes and work.
 //   both    work is bought when either would buy it: a tile pays the lower of the two prices, so it gets the larger of the two
 //           amounts of work, and the average is above that of either alone.
-// Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py).
+// Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py, fit_budgets.py).
 inline constexpr int curve_knots = 9;       // x = 1, 7/8 .. 0
 #include "three_price_settings.inc"
 constexpr int curve_at(const int16_t (&knot)[curve_knots], double setting) {
@@ -535,7 +535,7 @@ constexpr int price_log2(int64_t price_q32) {
 // 182 tiles (q10 to 60, 4:4:4 and 4:2:0) and 16 film frames (q4 to 46), coded whole and split, at settings 1, .8, .5 and 0.
 inline constexpr SplitReturn
   split_saving64{5, {-32932, 196, 9258, -11648, 7358, 0, -439, 15439, -15440}, 8243, 31800, 17143, 17674},
-  split_work64{45, {1581, -8354, -3174, 9911, -16372, 0, -6952, -3011, -16148}, -2069, 24310, 14355, 3920},
+  split_work64{41, {1581, -8354, -3174, 9911, -16372, 0, -6952, -3011, -16148}, -2069, 24310, 14355, 3920},
   whole64_bytes{-48, {31664, 7399, 46852, 45241, 133555, 0, 4993, 61648, -81435}, -33676, 33384, 0, 0};
 inline constexpr int split_excess64_q16 = 33678;
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
@@ -634,6 +634,7 @@ public:
   int64_t pixels[cell_count];         // of each cell; 0: not coded
   unsigned superblocks;
   const Model *model;
+  int qindex;                         // of colour
 
   unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
 
@@ -709,16 +710,22 @@ public:
   }
 
   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
-  // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
-  static constexpr uint16_t trial_share[2][14] = {{1419, 1249, 1126, 937, 806, 622, 475, 403, 363, 288, 215, 183, 182, 156},
-                                                 {520, 479, 504, 465, 445, 442, 396, 389, 362, 288, 215, 183, 182, 156}};
+  // (Q8) by octaves of price x work / bytes, from -12 to 1. Colour's work also falls with a coarser quantiser than the last one the
+  // options were fitted at, by 2^(-1/70) a step, and grows with the bytes per pixel, a sixth for twice as many from 1/16 on:
+  // sixteenths of an octave in 256ths. Fitted together (fit_image_work.py). Alpha, from 72 tiles, has no rectangles.
+  static constexpr int coarser_step = -59, denser_step = 61;
+  static constexpr uint16_t trial_share[2][14] = {{1695, 1330, 1066, 862, 678, 518, 389, 297, 234, 203, 187, 178, 173, 167},
+                                                 {675, 664, 704, 591, 564, 505, 447, 400, 360, 290, 238, 188, 170, 120}};
   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
     const int64_t w = work >> 32, r = rate >> 32;
     int x = log2_16(uint64_t(at) + 1) - 512 + log2_16(uint64_t(w > 0 ? w : 0) + 1) - log2_16(uint64_t(r > 0 ? r : 0) + 1) + 192;
     x = x < 0 ? 0 : x > 207 ? 207 : x;
     const auto &t = trial_share[alpha];
-    return w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
+    const int64_t all = w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
+    if (alpha) return all;
+    const int coarser = qindex > knot_qindex[0] ? qindex - knot_qindex[0] : 0;
+    return scale_exp2(all, (coarser * coarser_step + (log2_16(uint64_t(r > 0 ? r : 0) + 1) - 96) * denser_step) >> 8);
   }
 
   // Forecast work of the image at a price.

@@ -9,7 +9,7 @@ the source itself only changes with --write (then run tiny/build_av1.sh).
    (rect.inc), so that a unit costs the same time wherever it is spent.
 2. trial_share (three_price.hpp): real over modelled work by octaves of price x work / bytes, at fixed prices (effort 1
    to 0, q30/60/85). Second row: the same without the work of rectangles, for a lossy alpha frame. Error: with each
-   eighth of the tiles left out.
+   eighth of the tiles left out. --write only takes the second row: colour's comes from fit_image_work.py.
 The second step depends on the first: with --write, step 2 runs with the new factor.
 """
 import argparse, collections, glob, json, os, re, shutil, subprocess, sys, tempfile
@@ -145,7 +145,7 @@ def share():
   text = ['{' + ', '.join(str(round(256 * v)) for v in t) + '}' for t in rows]
   print('trial_share, now:     ', '{' + ' '.join(m[1].split()) + '}' if m else 'none'); print('trial_share, proposed:', text[0]); print('           alpha row:', text[1])
   if a.write and m:
-    s = s[:m.start()] + 'trial_share[2][14] = {' + text[0] + ',\n                                                 ' + text[1] + '};' + s[m.end():]
+    s = s[:m.start()] + 'trial_share[2][14] = {{' + m[1] + '},\n                                                 ' + text[1] + '};' + s[m.end():]
     open(src + '/three_price.hpp', 'w').write(s); print('written; run tiny/build_av1.sh')
 
 if a.time_tiles: charge()

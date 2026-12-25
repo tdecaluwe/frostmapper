@@ -7,7 +7,7 @@
 static constexpr uint8_t slope_yield[2][4][8] = {
   {{10, 16, 22, 24, 22, 21, 22, 22}, {13, 22, 25, 24, 24, 26, 25, 23}, {21, 28, 29, 25, 25, 27, 29, 29}, {26, 29, 27, 26, 23, 25, 25, 26}},
   {{14, 21, 27, 27, 22, 24, 24, 24}, {25, 29, 29, 25, 24, 22, 27, 25}, {29, 30, 27, 23, 19, 24, 24, 30}, {28, 27, 25, 23, 25, 25, 25, 25}}},
-  slope_units[4][8] = {{18, 19, 19, 20, 21, 22, 20, 20}, {23, 24, 25, 26, 27, 28, 29, 25}, {30, 31, 32, 33, 34, 35, 36, 37}, {38, 39, 40, 41, 41, 42, 43, 44}};
+  slope_units[4][8] = {{17, 18, 18, 19, 20, 21, 19, 19}, {22, 23, 24, 25, 26, 27, 28, 24}, {29, 30, 31, 32, 33, 34, 35, 36}, {37, 38, 39, 40, 40, 41, 42, 43}};
 static ForecastTrial slope_trial;
 static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, const uint8_t (*flat)[32 * 32], int *alpha, chroma_trial_t &cfl, uint8_t (*pixels)[32 * 32]) {
   const int lg = 31 - __builtin_clz(n);
@@ -39,7 +39,6 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
     const float cost = code_plane(p + 1, x, y, n, pred, lev, &eob, &tx, DC_PRED, 0, 7);
     g_nowr = 0;
     const float saved = (cfl.cost[p] - cost) + (signal_cost(p, own) - signal_cost(p, next));   // 0 for a tie
-    tp_work += (tp_work - start) * 10 / 16;   // a trial takes 1.6 times the time of its counted work
     slope_trial.learn(gain, units, (saved > 0 ? saved : 0) / (8 * E.lambda), start);
     if (saved <= 0) break;
     moved = 1; alpha[p] = next; won += saved;
@@ -54,9 +53,9 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
 // Quarter octaves, by size (4 to 32): the screen by how far another chroma mode beat DC; coding by the promise, the last two for a second mode
 // (close to the first, or not); its work by bits per pixel. From all offers taken on 91 tiles at the price of setting .3.
 static constexpr uint8_t uv_screen_yield[4][4] = {{10, 12, 16, 17}, {16, 17, 21, 25}, {19, 22, 28, 33}, {23, 27, 35, 35}},
-  uv_screen_units[4] = {31, 37, 43, 51},
+  uv_screen_units[4] = {30, 36, 42, 50},
   uv_code_yield[4][8] = {{10, 9, 11, 16, 20, 33, 26, 28}, {16, 14, 15, 20, 24, 35, 32, 33}, {19, 18, 19, 22, 27, 40, 38, 38}, {24, 19, 21, 26, 38, 54, 41, 45}},
-  uv_code_units[4][8] = {{20, 21, 22, 23, 24, 25, 26, 23}, {22, 25, 26, 28, 29, 30, 31, 32}, {27, 32, 33, 34, 36, 37, 38, 39}, {29, 40, 42, 43, 44, 44, 45, 46}};
+  uv_code_units[4][8] = {{23, 24, 25, 26, 27, 28, 29, 26}, {25, 28, 29, 31, 32, 33, 34, 35}, {30, 35, 36, 37, 39, 40, 41, 42}, {32, 43, 45, 46, 47, 47, 48, 49}};
 // Later blocks lose more of these gains than of others. Without this, settings 1 to .8 lose; from .6 on it matters little.
 static constexpr float uv_lasting = .25f;
 static ForecastTrial uv_screen, uv_code;
@@ -129,7 +128,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE ChromaChoice chroma_modes(int x, int y,
 // ---- The four transforms of a split 8x8 block with every type (code_plane's allow_idtx 3): the split loop's last round. On split
 // 16x16 blocks this gains nothing at equal work.
 // Quarter octaves: gain below 1 per byte of the block, by distance of the split; work by bits per pixel.
-static constexpr uint8_t child_yield[8] = {25, 25, 27, 32, 38, 45, 43, 53}, child_units[8] = {23, 26, 30, 33, 36, 39, 40, 36};
+static constexpr uint8_t child_yield[8] = {25, 25, 27, 32, 38, 45, 43, 53}, child_units[8] = {24, 27, 31, 34, 37, 40, 41, 37};
 static constexpr float child_lasting = .4f;   // as uv_lasting
 static ForecastTrial child_trial;
 struct ChildOffer {

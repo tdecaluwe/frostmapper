@@ -20,8 +20,8 @@ static inline hadamard_row larger_size(hadamard_row a, hadamard_row b) {   // ha
   a = a < 0 ? -a : a; b = b < 0 ? -b : b;
   return a > b ? a : b;
 }
-// Work in 1/4096 units, counted in instructions: per pixel and per call.
-static constexpr int RANK_PIXEL = 85, RANK_SMALL_PIXEL = 160, RANK_CALL = 2560;
+// Work in 1/4096 units (fit_real_time.py): per pixel and per call.
+static constexpr int RANK_PIXEL = 274, RANK_SMALL_PIXEL = 68, RANK_CALL = 3133;
 static TINY_WASM_NOINLINE int transformed_difference(int p, int x, int y, int w, int h, const uint8_t *pred) {   // pred: rows of w
   typedef uint8_t bytes __attribute__((vector_size(8)));
   typedef uint8_t pixels __attribute__((vector_size(16)));
