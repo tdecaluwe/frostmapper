@@ -152,7 +152,7 @@ static uint16_t pal_map_rates[2][7][5 * 8];
 static uint8_t binary_palette_rates[2][2][16];
 #endif
 
-static const uint16_t *pal_map_rate_table(int uv, int m, const cdf_t (*cdf)[9]) {
+static TINY_TP_SIZE TINY_TP_APART const uint16_t *pal_map_rate_table(int uv, int m, const cdf_t (*cdf)[9]) {
   const unsigned bit = 1u << (uv * 7 + m - 2);
   uint16_t *rates = pal_map_rates[uv][m - 2];
   if (!(pal_map_rates_ready & bit)) {
@@ -343,7 +343,7 @@ static void pal_uv_entries(sink_t *k, int bctx, const pal_sample_t *cache, int n
   pal_colors_v(k, colors + 8, m, g_sample_depth);
 }
 // How many of the blocks above and to the left use a luma palette.
-static int palette_context(const uint8_t (*L)[MI], int x, int y) {
+static TINY_TP_SIZE TINY_TP_APART int palette_context(const uint8_t (*L)[MI], int x, int y) {
   const int x4 = x >> 2, y4 = y >> 2;
   int ctx = 0;
   if (has_above(y)) ctx += sb_y(y) ? blk_at(L, x4, y4 - 1)->pn[0] > 0 : above_palette[x4];
@@ -522,7 +522,7 @@ static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
 }
 
 template<typename Sample>
-static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
+static TINY_TP_SIZE TINY_TP_APART int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
   const int height = PALETTE_ROWS(n);
 #ifndef TINY_THREE_PRICE
   WK(pal_prep_px, n * height);

@@ -675,7 +675,7 @@ public:
   }
 
   unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }
-  unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
+  TINY_TP_SIZE TINY_TP_APART unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {

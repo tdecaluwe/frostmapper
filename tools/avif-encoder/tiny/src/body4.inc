@@ -415,7 +415,7 @@ static TINY_TP_APART int alpha_endpoint_errors(int x, int y, int n, const uint8_
   }
   return errors;
 }
-static int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
+static TINY_TP_SIZE TINY_TP_APART int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
   int cost = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     const int a = E.src[0][y+r][x+c], d = a - dst[r*stride+c];
@@ -1080,7 +1080,7 @@ static TINY_WASM_NOINLINE int squared_error(int p, int x, int y, int n, const ui
 }
 
 template<typename Sample>
-static void cfl_predict_samples(const Sample *dc, const int16_t *ac, int n, int alpha, int max_sample, Sample *dst) {
+static TINY_TP_SIZE TINY_TP_APART void cfl_predict_samples(const Sample *dc, const int16_t *ac, int n, int alpha, int max_sample, Sample *dst) {
   WK(cfl_px, n * n);
 #ifdef __wasm_simd128__
   if (sizeof *dst == 1) {
@@ -1416,7 +1416,7 @@ static inline v128_t sad_pairs(v128_t a, v128_t b) {
 }
 #endif
 
-static int sad_pred(int x, int y, int n, const uint8_t *pred) {
+static TINY_TP_SIZE int sad_pred(int x, int y, int n, const uint8_t *pred) {
   WK(sad_px, n * n);
 #ifdef __wasm_simd128__
   const uint8_t *src = (const uint8_t *)&E.src[0] + y * FW + x;
@@ -1724,7 +1724,7 @@ static void score_smooth_paeth(const edges_t *ed, int x, int y, int n,
 
 // Only the adjacent samples contribute to DC. Leave the extended
 // reference arrays and directional filters for an actual angle search.
-static void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
+static TINY_TP_SIZE TINY_TP_APART void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
   int sum = 0;
   if (has_left(x)) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
   if (has_above(y)) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
@@ -1737,7 +1737,7 @@ static void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
 // Chroma in a skipped 64x64 block uses four 32x32 transforms. An
 // internal edge is just a copy of the previous DC value. Keep the four
 // values until palette selection instead of materializing two planes.
-static int chroma_dc32(int p, int x, int y, int sub, uint8_t dc[4]) {
+static TINY_TP_SIZE TINY_TP_APART int chroma_dc32(int p, int x, int y, int sub, uint8_t dc[4]) {
   int sum = 0;
   if (sub & 1) sum += 32 * dc[sub - 1];
   else if (has_left(x)) for (int r = y; r < y + 32; ++r) sum += E.rec[p][r][x - 1];

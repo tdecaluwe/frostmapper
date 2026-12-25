@@ -1088,7 +1088,7 @@ static void inverse_wht4(const int16_t *levels, int *residual) {
   }
 }
 
-static void forward_endpoint_wht(const int *residual, int16_t *levels) {
+static TINY_TP_SIZE TINY_TP_APART void forward_endpoint_wht(const int *residual, int16_t *levels) {
 #ifdef __wasm_simd128__
   v128_t rows[4];
   for (int r = 0; r < 4; ++r) {
