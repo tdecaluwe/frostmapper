@@ -7,8 +7,8 @@ import collections, glob, json, math, os, re
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 ROOT = os.environ['SUB_WORK'] + '/r/'
-PHOTOS = 'kodak', 'ch-winter', 'ign-ortho', 'swisstopo'
-load = lambda name: [json.loads(l) for l in open(ROOT + name + '.j')]
+PHOTOS = 'kodak', 'ch-winter', 'ign-ortho', 'swisstopo'   # the Swiss two are shaded map drawings, stored as JPEG
+load = lambda name: [r for r in map(json.loads, open(ROOT + name + '.j')) if r.get('work', 1)]   # no work: turned lossless
 layer = lambda i: i.split('__')[0] if '__' in i else 'kodak'
 key = lambda s: round(float(s), 3)
 
@@ -73,14 +73,19 @@ if speeds:
   aom = {(x, s): load(f'aom{x}-{s}') for x in (0, 1) for s in speeds}
   ms = {k: float(np.mean([math.log(r['ms']) for r in load(f'taom{k[0]}-{k[1]}')])) for k in aom}
   print('\nlibaom modelled ms, 444 and 420 by speed', {s: (round(math.exp(ms[0, s]), 1), round(math.exp(ms[1, s]), 1)) for s in speeds})
-  own, against = [], []
-  B = curves(FULL['420'], 4, '420')
+  own = []
   for s in speeds:
-    a, b = curves(aom[0, s], 4, '444'), curves(aom[1, s], 4, '420'); o, g = collections.defaultdict(list), collections.defaultdict(list)
+    a, b = curves(aom[0, s], 4, '444'), curves(aom[1, s], 4, '420'); o = collections.defaultdict(list)
     for k in a:
       if (l := loss(a[k], b[k])) is not None: o[layer(k[0])].append(l)
-      points = [(MEAN['420'][t], l) for t in MEAN['420'] if (l := loss(b[k], B[k[0], t])) is not None]
-      if (l := at_time(points, ms[1, s])) is not None: g[layer(k[0])].append(l)
-    own.append(o); against.append(g)
+    own.append(o)
   table('libaom 420 against its 444 at the same speed, 4:1:1: size %', [f'speed {s}' for s in speeds], own)
-  table('our 420 against libaom 420 at equal modelled time, 4:1:1: size % ("-": outside our range of times)', [f'speed {s}' for s in speeds], against)
+  for x, m, weight, name in (1, '420', 4, '4:1:1'), (0, '444', 0, 'RGB PSNR'):
+    B, against = curves(FULL[m], weight, m), []
+    for s in speeds:
+      a, g = curves(aom[x, s], weight, m), collections.defaultdict(list)
+      for k in a:
+        points = [(MEAN[m][t], l) for t in MEAN[m] if (l := loss(a[k], B[k[0], t])) is not None]
+        if (l := at_time(points, ms[x, s])) is not None: g[layer(k[0])].append(l)
+      against.append(g)
+    table(f'our {m} against libaom {m} at equal modelled time, {name}: size % ("-": outside our range of times)', [f'speed {s}' for s in speeds], against)

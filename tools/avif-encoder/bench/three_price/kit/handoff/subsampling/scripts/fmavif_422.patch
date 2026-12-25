@@ -1,0 +1,54 @@
+--- src/fmavif.c
++++ src/fmavif.c
+@@ -135,7 +135,7 @@
+   if (aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_ALL_INTRA)) { FMLOG("enc_config_default failed"); return -1; }
+   cfg.g_w = w; cfg.g_h = h;
+   cfg.g_bit_depth = AOM_BITS_8; cfg.g_input_bit_depth = 8;
+-  cfg.g_profile = (!mono && !subsample) ? 1 : 0;
++  cfg.g_profile = mono ? 0 : subsample == 2 ? 2 : !subsample;
+   cfg.g_threads = 1;
+   cfg.g_limit = 1;           // still_picture + reduced_still_picture_header
+   cfg.g_lag_in_frames = 0;
+@@ -277,12 +277,12 @@
+         V[sv * y + x] = clamp8((int)((cr + (128 << 16) + 32768) >> 16));
+       }
+   } else {
+-    for (int y = 0; y < (h + 1) / 2; y++)
++    for (int y = 0; y < (subsample == 2 ? h : (h + 1) / 2); y++)
+       for (int x = 0; x < (w + 1) / 2; x++) {
+         long long cb = 0, cr = 0; int n = 0;
+-        for (int dy = 0; dy < 2; dy++)
++        for (int dy = 0; dy < (subsample == 2 ? 1 : 2); dy++)
+           for (int dx = 0; dx < 2; dx++) {
+-            int xx = 2 * x + dx, yy = 2 * y + dy;
++            int xx = 2 * x + dx, yy = subsample == 2 ? y : 2 * y + dy;
+             if (xx >= w || yy >= h) continue;
+             const uint8_t *s = rgb + 3 * (w * yy + xx);
+             int l = yv[w * yy + xx];
+@@ -303,7 +303,7 @@
+   u8(b, (a->profile << 5) | a->level);
+   // tier, high_bitdepth, twelve_bit, monochrome, subsampling_x, subsampling_y, chroma_sample_position(2)
+   int ss = mono ? 1 : subsample;
+-  u8(b, (a->tier << 7) | (mono << 4) | (ss << 3) | (ss << 2));
++  u8(b, (a->tier << 7) | (mono << 4) | (!!ss << 3) | ((ss == 1) << 2));
+   u8(b, 0); // no initial_presentation_delay
+   // configOBUs left empty, as libavif does: the sequence header is in the item data.
+   end(b, at);
+@@ -405,7 +405,7 @@
+                    long original_bytes, uint8_t **out) {
+   fmavif_free();
+   if (w <= 0 || h <= 0 || !rgba) return -1;
+-  int subsample = p->subsample ? 1 : 0;
++  int subsample = p->subsample;
+   int matrix = p->matrix;
+   if (matrix == FMAVIF_MATRIX_IDENTITY) subsample = 0;
+   size_t np = (size_t)w * h;
+@@ -424,7 +424,7 @@
+   long result = -1;
+   av1_payload color = {0}, alpha = {0};
+   aom_image_t img;
+-  if (!aom_img_alloc(&img, subsample ? AOM_IMG_FMT_I420 : AOM_IMG_FMT_I444, w, h, 16)) goto done;
++  if (!aom_img_alloc(&img, subsample == 2 ? AOM_IMG_FMT_I422 : subsample ? AOM_IMG_FMT_I420 : AOM_IMG_FMT_I444, w, h, 16)) goto done;
+   img.range = AOM_CR_FULL_RANGE;
+   img.mc = matrix; img.cp = AOM_CICP_CP_BT_709; img.tc = AOM_CICP_TC_SRGB;
+   img.monochrome = 0;

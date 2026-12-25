@@ -1,6 +1,6 @@
 # Source this first: . ./env.sh   Set the variables below in the shell, or edit your own copy.
-: "${SUB_NEW:?tools/avif-encoder of a tree with the patch}"
-: "${SUB_BASE:?tools/avif-encoder of a tree at 9f02195e, without it}"
+: "${SUB_NEW:?tools/avif-encoder of the tree to test}"
+: "${SUB_BASE:?tools/avif-encoder of a tree at 09effbae, before subsampling}"
 : "${SUB_TILES:?directory with ID.rgba, 256x256 RGBA, 8 bits}"
 : "${SUB_WORK:?directory for builds and results}"
 : "${BQ_HOME:?state directory of bq.py}"
