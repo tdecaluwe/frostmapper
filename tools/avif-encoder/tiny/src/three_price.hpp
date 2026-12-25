@@ -547,9 +547,9 @@ inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int 
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
 // Below this share of its cost per multiple of its own work a split is tried at random only: 2 % where work is dear, a quarter
-// of that at 2^-15 bytes per unit and below. Q16; price in sixteenths of an octave.
+// of that from 2^-15 bytes per unit on, and falling as the price does below 2^-20, where it alone would refuse splits. Q16; price in sixteenths of an octave.
 TINY_WASM_NOINLINE inline uint32_t split_floor(int price) {
-  return uint32_t(scale_exp2(1310, price > -11 * 16 ? 0 : price < -15 * 16 ? -32 : (price + 11 * 16) / 2));
+  return uint32_t(scale_exp2(1310, price > -11 * 16 ? 0 : price < -20 * 16 ? price + 18 * 16 : price < -15 * 16 ? -32 : (price + 11 * 16) / 2));
 }
 // What coding the block whole left of its luma: the error of the worst and of the best quarter against their mean and the error
 // per pixel, as logs in sixteenths, and whether it took a palette. The spread of the content itself tells nothing more.
