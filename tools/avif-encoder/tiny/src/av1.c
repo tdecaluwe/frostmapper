@@ -9686,6 +9686,7 @@ struct ErrorPrice { int qindex; float lambda; };   // lambda: before the setting
 // The one front end of the quality scale: dB -> price of a bit in squared error -> the quantizer that goes with that price.
 // The price is continuous; between two quantizers it does the rest. Everything else in the encoder follows from the two.
 static TINY_TP_APART TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
+  if (!dc_q[0]) fill_quantizers();   // every encode comes by here before it needs them
   if (tiny_exact(quality)) return {0, 1};
   constexpr double octave = 2.46, one = 55.0;   // dB per factor 2; where the price is 1
   double e = (one - quality.db) / octave;
