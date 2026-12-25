@@ -63,3 +63,10 @@ struct FinishOffer {
     if (gain > 0) finish_trial.learn(gain, units, J < rival ? (rival - J) / (8 * E.lambda) : 0, start);
   }
 };
+// Whether a residual cannot pay, before any transform: its squared error is no more than what one level of 1 in the
+// first place costs beyond a skipped block.
+static inline bool residual_hopeless(int p, int lg, float sse, int skip_ctx) {
+  if (sse > 8 * E.lambda || !tp_blocks.active) return false;
+  const cdf_t *const skip = E.cc.txb_skip[lg - 2][skip_ctx];
+  return sse * 256 <= E.lambda * (eob_cost(lg, p > 0, 1) + sym_cost(E.cc.base_eob[lg - 2][p > 0][0], 0) + 256 + sym_cost(skip, 0) - sym_cost(skip, 1));
+}
