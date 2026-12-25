@@ -360,25 +360,25 @@ struct Features {
       // makes the feature pass about half as costly. Colours stay dense: thin lines fall between sparse
       // samples (kv-grey +0.8 % with colours on every other pixel). In the frame's first column and row no
       // pixel counts as flat.
-      int32_t row_gy[units] = {}, row_gc[units] = {}, row_ed[units] = {}, row_fl[units] = {};
+      static_assert(gradient_step == 4 && unit == 8);
+      typedef int32_t Four __attribute__((vector_size(16)));
+      typedef int32_t Bytes __attribute__((vector_size(16), aligned(1)));
+      Four sum_gy[units / 2] = {}, sum_gc[units / 2] = {}, sum_ed[units / 2] = {}, sum_fl[units / 2] = {};   // two samples a unit
       const int y0 = uy * unit, y1 = y0 + unit < height ? y0 + unit : height;
-      for (int y = y0; y < y1; y += gradient_step) {
-        const uint8_t *l0 = src[0] + y * stride, *l1 = src[1] + y * stride, *l2 = src[2] + y * stride;
-        const uint8_t *d0 = l0 + stride, *d1 = l1 + stride, *d2 = l2 + stride;
-        const uint8_t *u0 = l0 - stride, *u1 = l1 - stride, *u2 = l2 - stride;
-        const bool row_above = y || has_above;
-        for (int x = 0; x < width; x += gradient_step) {
-          const int l = l0[x], dx = l0[x + 1] - l, dy = d0[x] - l;
-          const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-          const int u = l1[x], v = l2[x];
-          const int ux1 = l1[x + 1] - u, uy1 = d1[x] - u, vx1 = l2[x + 1] - v, vy1 = d2[x] - v;
-          const int xp = x - 1;
-          row_gy[x / unit] += ax + ay;
-          row_ed[x / unit] += (ax >= 48) + (ay >= 48);
-          row_gc[x / unit] += (ux1 < 0 ? -ux1 : ux1) + (uy1 < 0 ? -uy1 : uy1) + (vx1 < 0 ? -vx1 : vx1) + (vy1 < 0 ? -vy1 : vy1);
-          row_fl[x / unit] += (x || has_left) & row_above & (l0[xp] == l) & (u0[x] == l) & (l1[xp] == u) &
-                              (u1[x] == u) & (l2[xp] == v) & (u2[x] == v);
+      for (int y = y0; y < y1; y += gradient_step) for (int x = 0; x < width; x += 16) {
+        // Four samples at once: each lane of a load holds four pixels of which the first ones are needed.
+        const Four place = Four{0, 4, 8, 12} + x, inside = place < width;
+        Four same = inside & ((place > 0) | -int32_t(has_left)) & -int32_t(y || has_above), change[2] = {};
+        for (int p = 0; p < 3; ++p) {
+          const uint8_t *const at = src[p] + y * stride + x;
+          const Four row = *(const Bytes *)(at - 1), pixel = row >> 8 & 255;
+          Four across = (row >> 16 & 255) - pixel, down = (*(const Bytes *)(at + stride) & 255) - pixel;
+          across = (across ^ across >> 31) - (across >> 31); down = (down ^ down >> 31) - (down >> 31);
+          change[p > 0] += across + down;
+          if (!p) sum_ed[x / 16] -= inside & ((across >= 48) + (down >= 48));
+          same &= ((row & 255) == pixel) & ((*(const Bytes *)(at - stride) & 255) == pixel);
         }
+        sum_gy[x / 16] += inside & change[0]; sum_gc[x / 16] += inside & change[1]; sum_fl[x / 16] -= same;
       }
       for (int ux = 0; ux < units; ++ux) {
         int32_t v[feature_count] = {};
@@ -388,7 +388,8 @@ struct Features {
         uint32_t seen[16];
         int count[16] = {};
         int k = 0, last = 0;
-        const int32_t gy = row_gy[ux], gc = row_gc[ux], ed = row_ed[ux], fl = row_fl[ux];
+        const auto of = [&](const Four *sum) { return sum[ux / 2][ux % 2 * 2] + sum[ux / 2][ux % 2 * 2 + 1]; };
+        const int32_t gy = of(sum_gy), gc = of(sum_gc), ed = of(sum_ed), fl = of(sum_fl);
         constexpr int32_t scale = gradient_step * gradient_step;
         v[grad_y] = scale * gy; v[grad_c] = scale * gc; v[edges] = scale * ed; v[flat] = scale * fl;
         // A unit of one colour (flat areas, the bulk of map tiles) in 24 row compares; the same result as
@@ -427,12 +428,12 @@ struct Features {
           }
         if (k > 16) k = 16;
         v[colours] = 4 * k * pixels / (unit * unit);
-        for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
-          int best = 0;
-          for (int i = 1; i < k; ++i) if (count[i] > count[best]) best = i;   // counts past k are zero
-          v[palette] += count[best];
-          count[best] = 0;
+        int top[4] = {};   // the four largest counts, in order
+        for (int i = 0; i < k; ++i) {
+          int c = count[i];
+          if (c > top[3]) for (int &t : top) if (c > t) { const int less = t; t = c; c = less; }
         }
+        for (int t : top) v[palette] += t;
         v[mixed] = v[palette] * k / 16;
         for (unsigned f = 0; f < feature_count; ++f)
           sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
@@ -687,7 +688,7 @@ public:
   }
 
   unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }
-  unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
+  TINY_TP_SIZE TINY_TP_APART unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {
