@@ -41,7 +41,7 @@ static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transfo
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
 #ifdef TINY_THREE_PRICE
 // Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
-static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+static TINY_TP_APART TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
   if (p) {   // subsampled: the cell whose block holds the colour
     const int r = (SBY + ((y - SBY) << ss_y)) >> 2, c = (SBX + ((x - SBX) << ss_x)) >> 2;
     return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c | ss_x])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r | ss_y][c - 1]));
@@ -86,7 +86,7 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   }
 }
 
-static void get_edges(int p, int x, int y, int n, edges_t *ed) {
+static TINY_TP_APART void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
 #ifdef TINY_THREE_PRICE
   const int filter_type = smooth_neighbour(p, ox, oy);

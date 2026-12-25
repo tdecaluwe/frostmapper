@@ -31,7 +31,7 @@ struct Slant {
 };
 // A line of n samples counts sum^2 x 840 / n; lines as far from both corners are as long. The slanted ones at the corners
 // count as if they had the length the specification gives them.
-static inline int diagonal_cost(const Slant &s) {   // 15 lines
+static TINY_TP_APART inline int diagonal_cost(const Slant &s) {   // 15 lines
   const row b = __builtin_shufflevector(s.b, s.b, 6, 5, 4, 3, 2, 1, 0, 7), u = low_pairs(s.a, b), v = high_pairs(s.a, b);
   return sum4(dot(u, u) * wide{840, 420, 280, 210} + dot(v, v) * wide{168, 140, 120, 105});
 }

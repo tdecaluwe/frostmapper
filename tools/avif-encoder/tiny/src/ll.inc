@@ -216,7 +216,7 @@ static int ll_flat_uv_dc(int x, int y, int n, int midpoint, const Sample (*recon
 }
 
 // Palette trials keep one contiguous coefficient block per 4x4 transform.
-static TINY_WASM_NOINLINE void commit_palette_levels(int plane, int x, int y, int n, const int16_t *levels) {
+static TINY_TP_SIZE TINY_WASM_NOINLINE void commit_palette_levels(int plane, int x, int y, int n, const int16_t *levels) {
   const int units = n / 4;
   if (levels) {
     for (int r = 0; r < units; ++r) for (int c = 0; c < units; ++c) {

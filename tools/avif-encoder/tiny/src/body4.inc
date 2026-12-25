@@ -139,7 +139,7 @@ static void init_eob_index(void) {
     eob_index[e] = (uint8_t)(2 * token + extra);
   }
 }
-static void eob_tab_init(void) {
+static TINY_TP_SIZE void eob_tab_init(void) {
   rdoq_tables_ready = 0;
 #ifdef TINY_THREE_PRICE
   memset(end_prices, 0, sizeof end_prices);
@@ -407,7 +407,7 @@ static inline int alpha_has_endpoints(int x,int y,int n) {
   return alpha_endpoints[(b+h)*stride+a+h] + alpha_endpoints[b*stride+a] !=
          alpha_endpoints[(b+h)*stride+a] + alpha_endpoints[b*stride+a+h];
 }
-static int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
+static TINY_TP_APART int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
   int errors = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     const int a = E.src[0][y+r][x+c];
@@ -429,7 +429,7 @@ static int sse_block(int p, int x, int y, int n) {
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; s += d * d; }
   return s;
 }
-static void put_pred(int p, int x, int y, int n, const uint8_t *pred) {
+static TINY_TP_SIZE void put_pred(int p, int x, int y, int n, const uint8_t *pred) {
 #ifdef __wasm_simd128__
   if (n == 8) {
     for (int r = 0; r < 8; ++r)
@@ -459,7 +459,7 @@ static float flog2(float x) {                     // x >= 1
   return e + m * (1.3466f - 0.3466f * m);
 }
 // Coefficient-rate model fitted to the real coder (corr > 0.98): bits from eob / non-zero count / magnitudes.
-static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int eob) {
+static TINY_TP_APART float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int eob) {
   int nnz = 0, sa = 0, l2 = 0;
   for (int i = 0; i < cnt; i++) { int a = abs(lev[i]); nnz += a != 0; sa += a; l2 += a > 1; }
   float lsa = flog2(1.0f + sa), leob = flog2(eob + 1.0f), r;
@@ -586,7 +586,7 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred TINY_R
 static int squared_error(int p, int x, int y, int n, const uint8_t *pred TINY_ROWS(int rows = 0));
 // 4x4 IDTX is spatially separable: one coefficient controls one sample.
 // Exact integer reconstruction, matching the two identity passes.
-static int alpha_idtx4_delta(int level, int q) {
+static TINY_TP_APART int alpha_idtx4_delta(int level, int q) {
   int v = clampi(level * q, -32768, 32767);
   v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
   v = clampi(v, -32768, 32767);
@@ -1818,7 +1818,7 @@ static bool chroma_palette_needs_luma() { return E.settings->uvp; }
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
 #ifdef TINY_THREE_PRICE
-static TINY_WASM_SIZE void cfl_signal(const int *alpha, int &js, int &idx) {
+static TINY_TP_APART TINY_WASM_SIZE void cfl_signal(const int *alpha, int &js, int &idx) {
   const auto sign = [](int a) { return a ? a < 0 ? 1 : 2 : 0; };
   const auto size = [](int a) { return a ? abs(a) - 1 : 0; };
   js = sign(alpha[0]) * 3 + sign(alpha[1]) - 1; idx = size(alpha[0]) << 4 | size(alpha[1]);

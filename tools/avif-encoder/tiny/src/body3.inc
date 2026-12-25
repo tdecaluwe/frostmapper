@@ -22,7 +22,7 @@ static inline void clear_coeff_contexts(const uint32_t *scan, int n, int eob) {
 
 // Zero coefficients per context offset (0 / 1 / 6; the rest is 21) before each scan position, 16x16 and 32x32.
 static uint16_t zero_run_base[2][1025][3];
-static void init_iscan(void) {
+static TINY_TP_SIZE void init_iscan(void) {
   // The default scans zig-zag over anti-diagonals; the context offset depends on min(row, 4) and min(col, 4) only.
   static const int8_t off[5][5] = {{0, 1, 6, 6, 21}, {1, 6, 6, 21, 21}, {6, 6, 21, 21, 21}, {6, 21, 21, 21, 21}, {21, 21, 21, 21, 21}};
   for (int t = 0; t < 4; t++) {

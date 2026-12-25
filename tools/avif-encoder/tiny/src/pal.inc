@@ -87,7 +87,7 @@ static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col
   delta_colors(k, out, no, min_val, depth);
 }
 template<typename Sample>
-static void pal_colors_v(sink_t *k, const Sample *v, int n, int depth) {
+static TINY_TP_SIZE void pal_colors_v(sink_t *k, const Sample *v, int n, int depth) {
   const int range = 1 << depth, min_bits = depth - 4;
   int maxd = 0, zero = 0;
   for (int i = 1; i < n; i++) {
@@ -377,7 +377,7 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
   }
 }
 static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2(m) in 1/256 bit
-static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
+static TINY_TP_SIZE TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
   const int height = PALETTE_ROWS(n);
   int ch = 0;
   for (int r = 1; r < height; r++) {                    // row 0 and column 0 never count
@@ -441,7 +441,7 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
   chroma_pal_map(k, x, y, n, b->pn[1]);
 }
 // The map of a square block: kept beside the window and put back.
-static void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
+static TINY_TP_APART void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
   uint8_t *const live = &E.pm[q][plane_y(q, y)][plane_x(q, x)];
   const int w = q ? n >> ss_x : n;
 #ifdef TINY_THREE_PRICE
