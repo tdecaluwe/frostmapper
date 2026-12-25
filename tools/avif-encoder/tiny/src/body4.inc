@@ -139,7 +139,7 @@ static void init_eob_index(void) {
     eob_index[e] = (uint8_t)(2 * token + extra);
   }
 }
-static void eob_tab_init(void) {
+static TINY_TP_SIZE void eob_tab_init(void) {
   rdoq_tables_ready = 0;
 #ifdef TINY_THREE_PRICE
   memset(end_prices, 0, sizeof end_prices);
@@ -407,7 +407,7 @@ static inline int alpha_has_endpoints(int x,int y,int n) {
   return alpha_endpoints[(b+h)*stride+a+h] + alpha_endpoints[b*stride+a] !=
          alpha_endpoints[(b+h)*stride+a] + alpha_endpoints[b*stride+a+h];
 }
-static int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
+static TINY_TP_APART int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int stride) {
   int errors = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     const int a = E.src[0][y+r][x+c];
@@ -415,7 +415,7 @@ static int alpha_endpoint_errors(int x, int y, int n, const uint8_t *dst, int st
   }
   return errors;
 }
-static int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
+static TINY_TP_SIZE TINY_TP_APART int alpha_distortion(int x, int y, int n, const uint8_t *dst, int stride) {
   int cost = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
     const int a = E.src[0][y+r][x+c], d = a - dst[r*stride+c];
@@ -429,7 +429,7 @@ static int sse_block(int p, int x, int y, int n) {
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int d = E.src[p][y + r][x + c] - E.rec[p][y + r][x + c]; s += d * d; }
   return s;
 }
-static void put_pred(int p, int x, int y, int n, const uint8_t *pred) {
+static TINY_TP_SIZE void put_pred(int p, int x, int y, int n, const uint8_t *pred) {
 #ifdef __wasm_simd128__
   if (n == 8) {
     for (int r = 0; r < 8; ++r)
@@ -459,7 +459,7 @@ static float flog2(float x) {                     // x >= 1
   return e + m * (1.3466f - 0.3466f * m);
 }
 // Coefficient-rate model fitted to the real coder (corr > 0.98): bits from eob / non-zero count / magnitudes.
-static float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int eob) {
+static TINY_TP_APART float proxy_bits(int chroma, int idtx, const int16_t *lev, int cnt, int eob) {
   int nnz = 0, sa = 0, l2 = 0;
   for (int i = 0; i < cnt; i++) { int a = abs(lev[i]); nnz += a != 0; sa += a; l2 += a > 1; }
   float lsa = flog2(1.0f + sa), leob = flog2(eob + 1.0f), r;
@@ -586,7 +586,7 @@ static int prediction_sse(int p, int x, int y, int n, const uint8_t *pred TINY_R
 static int squared_error(int p, int x, int y, int n, const uint8_t *pred TINY_ROWS(int rows = 0));
 // 4x4 IDTX is spatially separable: one coefficient controls one sample.
 // Exact integer reconstruction, matching the two identity passes.
-static int alpha_idtx4_delta(int level, int q) {
+static TINY_TP_APART int alpha_idtx4_delta(int level, int q) {
   int v = clampi(level * q, -32768, 32767);
   v = round_shift((int64_t)v * NewSqrt2, NewSqrt2Bits);
   v = clampi(v, -32768, 32767);
@@ -671,12 +671,12 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
+#ifdef TINY_THREE_PRICE
+  const float rival = take_rival();
+#endif
   WK(cp, 1); WK(cp_px, n * n);
 #ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
-#endif
-#ifdef TINY_THREE_PRICE
-  const float rival = take_rival();
 #endif
   float res[32 * 32];
   int ei = 0;
@@ -781,6 +781,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   }
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
+#ifdef TINY_THREE_PRICE
+  if (!constrained && !E.lossless && (p || lg == 2) && residual_hopeless(p, lg, residual_sse, skip_ctx)) mask = 0;
+#endif
   {
     float e = 0;
     if (ei <= (1 << 24)) e = residual_sse;               // every partial float sum of these integers is exact: same value as the sequential float loop
@@ -1077,7 +1080,7 @@ static TINY_WASM_NOINLINE int squared_error(int p, int x, int y, int n, const ui
 }
 
 template<typename Sample>
-static void cfl_predict_samples(const Sample *dc, const int16_t *ac, int n, int alpha, int max_sample, Sample *dst) {
+static TINY_TP_SIZE TINY_TP_APART void cfl_predict_samples(const Sample *dc, const int16_t *ac, int n, int alpha, int max_sample, Sample *dst) {
   WK(cfl_px, n * n);
 #ifdef __wasm_simd128__
   if (sizeof *dst == 1) {
@@ -1413,7 +1416,7 @@ static inline v128_t sad_pairs(v128_t a, v128_t b) {
 }
 #endif
 
-static int sad_pred(int x, int y, int n, const uint8_t *pred) {
+static TINY_TP_SIZE int sad_pred(int x, int y, int n, const uint8_t *pred) {
   WK(sad_px, n * n);
 #ifdef __wasm_simd128__
   const uint8_t *src = (const uint8_t *)&E.src[0] + y * FW + x;
@@ -1721,7 +1724,7 @@ static void score_smooth_paeth(const edges_t *ed, int x, int y, int n,
 
 // Only the adjacent samples contribute to DC. Leave the extended
 // reference arrays and directional filters for an actual angle search.
-static void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
+static TINY_TP_SIZE TINY_TP_APART void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
   int sum = 0;
   if (has_left(x)) for (int r = y; r < y + n; ++r) sum += E.rec[p][r][x - 1];
   if (has_above(y)) for (int c = x; c < x + n; ++c) sum += E.rec[p][y - 1][c];
@@ -1734,7 +1737,7 @@ static void predict_dc(int p, int x, int y, int n, uint8_t *dst) {
 // Chroma in a skipped 64x64 block uses four 32x32 transforms. An
 // internal edge is just a copy of the previous DC value. Keep the four
 // values until palette selection instead of materializing two planes.
-static int chroma_dc32(int p, int x, int y, int sub, uint8_t dc[4]) {
+static TINY_TP_SIZE TINY_TP_APART int chroma_dc32(int p, int x, int y, int sub, uint8_t dc[4]) {
   int sum = 0;
   if (sub & 1) sum += 32 * dc[sub - 1];
   else if (has_left(x)) for (int r = y; r < y + 32; ++r) sum += E.rec[p][r][x - 1];
@@ -1815,7 +1818,7 @@ static bool chroma_palette_needs_luma() { return E.settings->uvp; }
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
 #ifdef TINY_THREE_PRICE
-static TINY_WASM_SIZE void cfl_signal(const int *alpha, int &js, int &idx) {
+static TINY_TP_APART TINY_WASM_SIZE void cfl_signal(const int *alpha, int &js, int &idx) {
   const auto sign = [](int a) { return a ? a < 0 ? 1 : 2 : 0; };
   const auto size = [](int a) { return a ? abs(a) - 1 : 0; };
   js = sign(alpha[0]) * 3 + sign(alpha[1]) - 1; idx = size(alpha[0]) << 4 | size(alpha[1]);
