@@ -21,7 +21,8 @@ static inline int coded_h(void) { return (frame_h + 7) & ~7; }
 #define TINY_KEEP_RECON
 int tiny_recon_superblocks;         // how many of the last frame have one: hidden superblocks at the end do not
 static uint8_t *kept_recon[2];      // [alpha]: the last frame's planes before the in-loop filters, for checks
-int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon()
+int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon(); 2: CDEF alone, see tiny_cdef
+struct tiny_cdef_check tiny_cdef;
 #endif
 static inline int superblock_index(void) { return (sb_top >> 6) * sb_columns() + (sb_left >> 6); }
 // frame_x / frame_y give the position in the frame, sb_x / sb_y the one inside the superblock.
