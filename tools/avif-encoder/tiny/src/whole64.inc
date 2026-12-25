@@ -196,7 +196,7 @@ static constexpr tuning::three_price::SplitReturn halves64_saving{-29, {-40199, 
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float halves64_forecast(int x, int y, float bytes) {
   int32_t f[tuning::three_price::feature_count];
   tp_features->block(sb_x(x), sb_y(y), 64, f);
-  const int e = tuning::three_price::split_log2(&halves64_saving, f, 1, E.qidx, int64_t(bytes * 65536), 1, 0, 0);
+  const int e = tuning::three_price::split_log2(&halves64_saving, f, 1, E.qidx, int64_t(bytes * 65536), 1, 0);
   return bytes * tuning::three_price::scale_exp2(1 << 20, e < -16 ? e : -16) * (1.0f / (1 << 20));
 }
 
