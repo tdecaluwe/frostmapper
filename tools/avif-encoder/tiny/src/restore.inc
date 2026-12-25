@@ -387,7 +387,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void decide_units(rc_t &rc, const fhdr_
 static TINY_WASM_NOINLINE TINY_WASM_SIZE void superblock(rc_t &rc, const fhdr_t &f, bool coded) {
   if (!sb_left && !sb_top) reset();
   if (!offered) return;
-  const bool smooth = coded && (f.cdef_y_pri | f.cdef_y_sec | f.cdef_uv_pri | f.cdef_uv_sec) && !(f.cdef_choice && cdef_index == 1);
+  const bool smooth = coded && (f.cdef_y_pri | f.cdef_y_sec | f.cdef_uv_pri | f.cdef_uv_sec);
   decide_units(rc, f, coded, smooth);
   if (!restored && rc.noted && sb_left + 64 >= frame_w && sb_top + 64 >= frame_h) give_up(rc);
   if (offered) { keep_rows(smooth); spend(KEEP_UNITS); }

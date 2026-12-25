@@ -46,7 +46,7 @@ struct LocalContent {
 struct FrameFilters { int loop, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
 inline FrameFilters frame_filters(int qindex) {
   static constexpr int8_t fitted[][6] = {   // qindex 200, 175, ... 0
-    {16, 6, 15, 3, 7, 1}, {14, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
+    {16, 6, 15, 3, 15, 2}, {14, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
     {4, 4, 1, 1, 1, 0}, {1, 4, 0, 1, 1, 0}, {1, 4, 0, 0, 0, 1}, {-1, 4, 0, 0, 0, 1},
   };
   const int at = qindex > 200 ? 0 : qindex < 1 ? 199 : 200 - qindex, i = at / 25, t = at % 25;
@@ -55,6 +55,22 @@ inline FrameFilters frame_filters(int qindex) {
     return fitted[i][k] + (rise + (rise > 0 ? 10 : -10)) / 25;
   };
   return {mix(0) > 0 ? mix(0) : 0, mix(1), mix(2), mix(3), mix(4), mix(5)};
+}
+// Up to qindex 204 each superblock takes one of four CDEF settings (luma primary and secondary, chroma primary and secondary;
+// header codes): the sets that together leave the least error where every superblock takes its best one, on 40 film frames, 91
+// tiles and 12 photo crops of equal weight, fitted at qindex 12, 37, 75, 112, 152 and 188. The first is for a superblock where
+// nothing can be measured. With coarser steps one setting is best nearly everywhere.
+enum { CDEF_CHOICE_LIMIT = 204 };
+struct CdefSetting { uint8_t primary, secondary, chroma_primary, chroma_secondary; };
+inline const CdefSetting &cdef_setting(int qindex, int i) {
+  static constexpr CdefSetting sets[6][4] = {
+    {{0, 0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0, 2}, {0, 1, 1, 0}},
+    {{0, 0, 0, 1}, {0, 0, 8, 0}, {0, 1, 0, 3}, {0, 2, 1, 0}},
+    {{1, 2, 1, 1}, {0, 3, 6, 0}, {1, 0, 1, 0}, {0, 1, 0, 3}},
+    {{3, 0, 2, 0}, {0, 2, 0, 3}, {0, 3, 3, 0}, {3, 2, 3, 2}},
+    {{4, 3, 6, 2}, {3, 2, 1, 3}, {10, 0, 3, 0}, {10, 3, 15, 2}},
+    {{8, 3, 3, 3}, {15, 3, 15, 3}, {4, 3, 3, 0}, {15, 0, 15, 0}}};
+  return sets[qindex < 25 ? 0 : qindex < 56 ? 1 : qindex < 94 ? 2 : qindex < 132 ? 3 : qindex < 170 ? 4 : 5][i];
 }
 
 // What the 3x3 neighbourhood needs to know of a superblock.

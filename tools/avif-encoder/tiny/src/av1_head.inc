@@ -288,7 +288,7 @@ static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int 
 typedef struct {
   int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3;
 #ifdef TINY_THREE_PRICE
-  int cdef_choice;   // superblocks may go without the filter
+  int cdef_choice;   // superblocks choose among four settings
 #endif
 } fhdr_t;
 
@@ -339,10 +339,18 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, identity_segment ? 0 : f->lf0, 6); bits(b, identity_segment ? 0 : f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
-    bits(b, f->damping_minus_3, 2); bits(b, cdef_choice, 2);      // cdef damping-3, cdef_bits
+    bits(b, f->damping_minus_3, 2); bits(b, 2 * cdef_choice, 2);      // cdef damping-3, cdef_bits
+#ifdef TINY_THREE_PRICE
+    if (cdef_choice) for (int i = 0; i < 4; ++i) {
+      const tuning::CdefSetting &c = tuning::cdef_setting(f->qidx, i);
+      bits(b, c.primary, 4); bits(b, c.secondary, 2);
+      if (!mono) { bits(b, c.chroma_primary, 4); bits(b, c.chroma_secondary, 2); }
+    } else
+#endif
+    {
     bits(b, identity_segment ? 0 : f->cdef_y_pri, 4); bits(b, identity_segment ? 0 : f->cdef_y_sec, 2);
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
-    if (cdef_choice) bits(b, 0, mono ? 6 : 12);   // the second setting: none
+    }
 #ifdef TINY_THREE_PRICE
     if (restored) {   // Wiener in units of 64 x 64 pixels; 4:2:2 has none for chroma
       const int halved = mono ? 0 : tiny_subsampled();
