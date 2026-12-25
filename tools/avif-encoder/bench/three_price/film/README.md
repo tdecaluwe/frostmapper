@@ -211,3 +211,37 @@ Refitting both mode tables on all offers at 1, .8 and .5, tiles and film togethe
 
 The log showed two faults in that learning, both fixed, neither visible in size (364 tiles +.01/.00/.00/.00 %):
 an identity transform offered before any other type was finished counted as a saving of 1e28 bytes and taught a yield of 100 % (28000 times on the six frames at .8), and the first mode of a small split could learn a negative amount of work, wrapped to 2^52 units.
+
+## Second baseline: large blocks, Wiener filter, ranking (a2b2c2dd)
+Size as before (40 tuning frames); time on 12 of them, 3 qualities, the best of 3 interleaved repeats (the second best lies 2 % above), over preset 4.
+
+| | size, % | .05-.2 | .2-.6 | .6-2 | time as shipped | against SSE4.2 |
+|---|---|---|---|---|---|---|
+| SVT 6 | +8.3 | +10.7 | +7.5 | +5.4 | .26 | .24 |
+| SVT 4 | 0 | 0 | 0 | 0 | 1 | 1 |
+| SVT 3 | -2.5 | -3.1 | -2.2 | -2.0 | 1.91 | 1.82 |
+| SVT 2 | -3.8 | -4.9 | -3.4 | -3.0 | 3.40 | 3.21 |
+| ours 1 | +23.8 | +29.3 | +22.8 | +15.0 | .11 | .08 |
+| ours .8 | +9.0 | +10.5 | +9.2 | +7.5 | .39 | .27 |
+| ours .5 | +2.9 | +4.6 | +2.5 | +1.3 | 1.16 | .82 |
+| ours .25 | +.3 | +1.8 | -.5 | -.9 | 2.67 | 1.88 |
+| ours 0 | +.2 | +1.8 | -.6 | -1.0 | 2.97 | 2.10 |
+
+With the further modes at their right price (next section): +9.1 at .8 and +3.0 at .5, for 2 and 8 % less time.
+So preset 4's size is reached, in twice its time with the same SIMD width. Below .2 bit per pixel we lose, above it we win slightly.
+
+## Is every kind of trial bought at the same price?
+If the forecasts are right, buying more or less of one kind trades size for work as moving the price of all does.
+Each kind's forecast times 3 and times 1/3, setting .5, 91 tiles and 6 film frames. "Net" is the size left after paying for the work at the rate of all kinds together.
+Only the further luma modes (beyond the usual ones, `further_mode_trial`) stood out:
+
+| forecast | tiles: size, work, net | film: size, work, net |
+|---|---|---|
+| x 3 | -.13, +5.0, -.04 | -.21, +9.9, +.14 |
+| x 1/3 | +.02, -5.1, -.12 | +.02, -6.5, -.31 |
+
+What one of them saves in its block, other trials would mostly have found: a fifth of it now counts as lasting, not four fifths.
+The other 23 kinds lie within about twice their standard error of the common rate, but for the chroma screen on tiles (x 3: -.13 % for +2.3 % work, net -.08), which is open.
+
+Against a2b2c2dd: 40 film frames +.12 % at .8 and +.11 % at .5 for 2.2 and 7.9 % less real time;
+364 tiles .00/+.12/+.04 % at 1/.8/.5, and in WebAssembly (122 tiles) 0/-3.6/-4.7 % real time. Setting 0 does not change.
