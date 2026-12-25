@@ -360,25 +360,25 @@ struct Features {
       // makes the feature pass about half as costly. Colours stay dense: thin lines fall between sparse
       // samples (kv-grey +0.8 % with colours on every other pixel). In the frame's first column and row no
       // pixel counts as flat.
-      int32_t row_gy[units] = {}, row_gc[units] = {}, row_ed[units] = {}, row_fl[units] = {};
+      static_assert(gradient_step == 4 && unit == 8);
+      typedef int32_t Four __attribute__((vector_size(16)));
+      typedef int32_t Bytes __attribute__((vector_size(16), aligned(1)));
+      Four sum_gy[units / 2] = {}, sum_gc[units / 2] = {}, sum_ed[units / 2] = {}, sum_fl[units / 2] = {};   // two samples a unit
       const int y0 = uy * unit, y1 = y0 + unit < height ? y0 + unit : height;
-      for (int y = y0; y < y1; y += gradient_step) {
-        const uint8_t *l0 = src[0] + y * stride, *l1 = src[1] + y * stride, *l2 = src[2] + y * stride;
-        const uint8_t *d0 = l0 + stride, *d1 = l1 + stride, *d2 = l2 + stride;
-        const uint8_t *u0 = l0 - stride, *u1 = l1 - stride, *u2 = l2 - stride;
-        const bool row_above = y || has_above;
-        for (int x = 0; x < width; x += gradient_step) {
-          const int l = l0[x], dx = l0[x + 1] - l, dy = d0[x] - l;
-          const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-          const int u = l1[x], v = l2[x];
-          const int ux1 = l1[x + 1] - u, uy1 = d1[x] - u, vx1 = l2[x + 1] - v, vy1 = d2[x] - v;
-          const int xp = x - 1;
-          row_gy[x / unit] += ax + ay;
-          row_ed[x / unit] += (ax >= 48) + (ay >= 48);
-          row_gc[x / unit] += (ux1 < 0 ? -ux1 : ux1) + (uy1 < 0 ? -uy1 : uy1) + (vx1 < 0 ? -vx1 : vx1) + (vy1 < 0 ? -vy1 : vy1);
-          row_fl[x / unit] += (x || has_left) & row_above & (l0[xp] == l) & (u0[x] == l) & (l1[xp] == u) &
-                              (u1[x] == u) & (l2[xp] == v) & (u2[x] == v);
+      for (int y = y0; y < y1; y += gradient_step) for (int x = 0; x < width; x += 16) {
+        // Four samples at once: each lane of a load holds four pixels of which the first ones are needed.
+        const Four place = Four{0, 4, 8, 12} + x, inside = place < width;
+        Four same = inside & ((place > 0) | -int32_t(has_left)) & -int32_t(y || has_above), change[2] = {};
+        for (int p = 0; p < 3; ++p) {
+          const uint8_t *const at = src[p] + y * stride + x;
+          const Four row = *(const Bytes *)(at - 1), pixel = row >> 8 & 255;
+          Four across = (row >> 16 & 255) - pixel, down = (*(const Bytes *)(at + stride) & 255) - pixel;
+          across = (across ^ across >> 31) - (across >> 31); down = (down ^ down >> 31) - (down >> 31);
+          change[p > 0] += across + down;
+          if (!p) sum_ed[x / 16] -= inside & ((across >= 48) + (down >= 48));
+          same &= ((row & 255) == pixel) & ((*(const Bytes *)(at - stride) & 255) == pixel);
         }
+        sum_gy[x / 16] += inside & change[0]; sum_gc[x / 16] += inside & change[1]; sum_fl[x / 16] -= same;
       }
       for (int ux = 0; ux < units; ++ux) {
         int32_t v[feature_count] = {};
@@ -388,7 +388,8 @@ struct Features {
         uint32_t seen[16];
         int count[16] = {};
         int k = 0, last = 0;
-        const int32_t gy = row_gy[ux], gc = row_gc[ux], ed = row_ed[ux], fl = row_fl[ux];
+        const auto of = [&](const Four *sum) { return sum[ux / 2][ux % 2 * 2] + sum[ux / 2][ux % 2 * 2 + 1]; };
+        const int32_t gy = of(sum_gy), gc = of(sum_gc), ed = of(sum_ed), fl = of(sum_fl);
         constexpr int32_t scale = gradient_step * gradient_step;
         v[grad_y] = scale * gy; v[grad_c] = scale * gc; v[edges] = scale * ed; v[flat] = scale * fl;
         // A unit of one colour (flat areas, the bulk of map tiles) in 24 row compares; the same result as
@@ -427,12 +428,12 @@ struct Features {
           }
         if (k > 16) k = 16;
         v[colours] = 4 * k * pixels / (unit * unit);
-        for (int t = 0; t < 4; ++t) {   // the four largest counts (partial selection, k <= 16)
-          int best = 0;
-          for (int i = 1; i < k; ++i) if (count[i] > count[best]) best = i;   // counts past k are zero
-          v[palette] += count[best];
-          count[best] = 0;
+        int top[4] = {};   // the four largest counts, in order
+        for (int i = 0; i < k; ++i) {
+          int c = count[i];
+          if (c > top[3]) for (int &t : top) if (c > t) { const int less = t; t = c; c = less; }
         }
+        for (int t : top) v[palette] += t;
         v[mixed] = v[palette] * k / 16;
         for (unsigned f = 0; f < feature_count; ++f)
           sat[f][uy + 1][ux + 1] = v[f] + sat[f][uy][ux + 1] + sat[f][uy + 1][ux] - sat[f][uy][ux];
@@ -520,14 +521,22 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // c_e min(0, log2(error / 4 %)), x_i the per-pixel features, the error the whole block's in per cent of a uniform quantiser's: a
 // block coded almost exactly has little to gain. Fitted on blocks coded both ways as two Poisson regressions with the block's
 // cost and own work as exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
-struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16, error_q16; };
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16, error_q16, price_q16; int32_t more[4]; };
+// log2 of the price of work, bytes per unit, in sixteenths; the forecasts know 2^-22 to 2^-7.
+constexpr int price_log2(int64_t price_q32) {
+  const int p = log2_16(uint64_t(price_q32 > 1 ? price_q32 : 1)) - 32 * 16;
+  return p < -22 * 16 ? -22 * 16 : p > -7 * 16 ? -7 * 16 : p;
+}
 #include "three_price_split.inc"
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
 inline constexpr int split_bias_sixteenths = 28;
+// At 64x64 more: a split tried in vain costs little there, one refused up to half the picture. Not a part of the forecast, which
+// the in-image loop compares with what splits saved.
+inline constexpr int split_bias64_sixteenths = 12;
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
 // cost_q16 its coded cost in Q16 bytes, work what coding it whole took, error as in the formula.
-inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error) {
-  const SplitReturn &m = levels[lvl > 3 ? 2 : lvl - 1];
+inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error, int price) {
+  const SplitReturn &m = levels[lvl - 1];
   const int area = log2_16(uint64_t(f[0]));
   int64_t e = m.constant + (int64_t(m.qindex_q16) * qindex >> 16);
   for (unsigned i = 1; i < feature_count; ++i)
@@ -535,7 +544,27 @@ inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int 
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
   e += (int64_t(m.work_q16) * (log2_16(uint64_t(work > 1 ? work : 1)) - area)) >> 16;
   e += (int64_t(m.error_q16) * error) >> 16;
+  e += (int64_t(m.price_q16) * price) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
+}
+// Below this share of its cost per multiple of its own work a split is tried at random only: 2 % where work is dear, a quarter
+// of that from 2^-15 bytes per unit on, and falling as the price does below 2^-20, where it alone would refuse splits. Q16; price in sixteenths of an octave.
+TINY_WASM_NOINLINE inline uint32_t split_floor(int price) {
+  return uint32_t(scale_exp2(1310, price > -11 * 16 ? 0 : price < -20 * 16 ? price + 18 * 16 : price < -15 * 16 ? -32 : (price + 11 * 16) / 2));
+}
+// What coding the block whole left of its luma: the error of the worst and of the best quarter against their mean and the error
+// per pixel, as logs in sixteenths, and whether it took a palette. The spread of the content itself tells nothing more.
+TINY_WASM_NOINLINE inline void residual_shape(const int32_t *quarter, int area, bool palette, int *out) {
+  int64_t sum = 0, most = 0, least = int64_t(1) << 40;
+  for (int i = 0; i < 4; ++i) { const int64_t q = quarter[i]; sum += q; if (q > most) most = q; if (q < least) least = q; }
+  const int64_t floor = area * 20;   // .02 per pixel, in thousandths
+  const int all = log2_16(uint64_t(sum * 1000 + floor));
+  out[0] = log2_16(uint64_t(most * 4000 + floor)) - all; out[1] = log2_16(uint64_t(least * 4000 + floor)) - all;
+  out[2] = log2_16(uint64_t(sum * 1000 + area * 50)) - log2_16(uint64_t(area) * 1000); out[3] = palette;
+}
+// What that adds to a forecast: three slopes in Q16, and sixteenths for a palette.
+inline int more_log2(const SplitReturn &m, const int *x) {
+  return int((int64_t(m.more[0]) * x[0] + int64_t(m.more[1]) * x[1] + int64_t(m.more[2]) * x[2]) >> 16) + m.more[3] * x[3];
 }
 // A block's features as log2 densities, in sixteenths.
 inline void log_densities(const int32_t *f, int16_t *k) {
@@ -544,22 +573,37 @@ inline void log_densities(const int32_t *f, int16_t *k) {
 }
 // In-image loop of the split stop: what the splits tried saved and took against their forecasts corrects the ratio for the blocks
 // still to come: by a share n / (n + 4) of the logarithm after n tries, less the further a block's features are from the mean of
-// those tried (halved at two octaves per feature).
+// those tried (halved at two octaves per feature). Tries in a row that saved nothing lower it further, for blocks of their
+// size and like them (halved at an octave): by an octave after eight at 8x8, and at each larger size after half as many, as a
+// picture has fewer of them. A block coded whole with more error than those is not like them: error, its log2 in sixteenths, counts
+// as four features. Without it tiles of thin lines lost 6 to 12 dB at high qualities for 3 % of the bytes.
 struct SplitLoop {
   int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
   int32_t seen[feature_count];                                   // sums over the n tries
+  struct Dry { int32_t n, seen[feature_count], error; } dry[4];   // per size: tries since the last that saved, their sums
   void reset() { *this = {}; }
-  int correction(const int16_t *k) const {   // sixteenths
+  int correction(const int16_t *k, int lvl, int error) const {   // sixteenths
     if (n == 0) return 0;
     const int lr = (log2_16(uint64_t(real_saving + 65536)) - log2_16(uint64_t(model_saving + 65536))) -
                    (log2_16(uint64_t(real_work + 64)) - log2_16(uint64_t(model_work + 64)));
     int64_t far = 0;
     for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - seen[i] / int32_t(n); far += d * d; }
     constexpr int64_t half = 32 * 32 * (feature_count - 1);
-    return int(int64_t(lr) * n / (n + 4) * half / (half + far));
+    const Dry &run = dry[lvl - 1];
+    int64_t apart = 0;
+    if (run.n) {
+      for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - run.seen[i] / run.n; apart += d * d; }
+      const int64_t d = error - run.error / run.n;
+      if (d > 0) apart += 4 * d * d;
+    }
+    return int(int64_t(lr) * n / (n + 4) * half / (half + far) -
+               int64_t(log2_16(uint64_t(8 + (run.n << (lvl - 1)))) - 3 * 16) * (half / 4) / (half / 4 + apart));
   }
-  void tally(const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
+  void tally(int lvl, int error, const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
     real_saving += saving_q16; model_saving += forecast_q16; real_work += work; model_work += forecast_work; ++n;
+    Dry &run = dry[lvl - 1];
+    if (saving_q16 > 0) run = {};
+    else { ++run.n; run.error += error; for (unsigned i = 1; i < feature_count; ++i) run.seen[i] += k[i]; }
     for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };
@@ -644,7 +688,7 @@ public:
   }
 
   unsigned option(unsigned c, int64_t at) const { return option(dr[c], dw[c], at); }
-  unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
+  TINY_TP_SIZE TINY_TP_APART unsigned option(const int64_t *dr, const int64_t *dw, int64_t at) const {
     unsigned best = 0;
     int64_t best_cost = 0;
     for (unsigned o = 1; o < count; ++o) {

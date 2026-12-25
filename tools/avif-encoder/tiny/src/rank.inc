@@ -67,7 +67,7 @@ static TINY_WASM_NOINLINE int transformed_difference(int p, int x, int y, int w,
   return (total[0] + total[1] + total[2] + total[3]) >> 2;
 }
 // The rate of a mode on that scale, from its cost in units of the squared error.
-static float rank_rate(float cost) {
+static TINY_TP_APART float rank_rate(float cost) {
   static float of, scale;   // lambda changes once per frame
   if (of != E.lambda) { of = E.lambda; scale = of > 0 ? RANK_BITS * .5f / fsqrt(of) : 0; }
   return cost * scale;

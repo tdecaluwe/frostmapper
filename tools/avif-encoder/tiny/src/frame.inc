@@ -288,7 +288,7 @@ struct ColourCounter {
   unsigned superblocks, distinct; int64_t pixels; double sum, weight;
   void reset() { sum = weight = 0; clear(); }
   void clear() { memset(seen, 0, sizeof seen); superblocks = distinct = 0; pixels = 0; }
-  void close() {
+  TINY_TP_APART void close() {
     if (!pixels) return;
     const double area = double(pixels) / 65536, quarter = __builtin_sqrt(__builtin_sqrt(area));
     sum += area == 1 ? distinct : distinct * quarter;   // area x (distinct / area^(3/4))
@@ -353,7 +353,7 @@ static TINY_WASM_SIZE float superblock_visibility(void) {
 // it; in a larger frame it measures them again. The results are the same.
 enum { MEASURED = 16 };
 static struct { int key; tuning::three_price::Features table; } feature_cache[MEASURED];
-static const tuning::three_price::Features &superblock_features(void) {
+static TINY_TP_APART const tuning::three_price::Features &superblock_features(void) {
   const int index = superblock_index();
   auto &slot = feature_cache[index % MEASURED];
   if (slot.key != index) {
