@@ -41,13 +41,13 @@ struct LocalContent {
 
 // The frame's deblocking level and CDEF setting follow from the quantizer alone. They leave the least total size at equal
 // PSNR on map tiles and photo crops without a layer paying for the others. Between the fitted points they are
-// interpolated; a tie stays with the coarser one. Deblocking ends at qindex 18: below it, even level 1 blurs what is
+// interpolated; a tie stays with the coarser one. Deblocking ends at qindex 56: below it, even level 1 blurs what is
 // coded nearly exactly.
 struct FrameFilters { int loop, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
 inline FrameFilters frame_filters(int qindex) {
   static constexpr int8_t fitted[][6] = {   // qindex 200, 175, ... 0
-    {16, 6, 15, 3, 15, 2}, {14, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {6, 5, 2, 1, 1, 0},
-    {4, 4, 1, 1, 1, 0}, {1, 4, 0, 1, 1, 0}, {1, 4, 0, 0, 0, 1}, {-1, 4, 0, 0, 0, 1},
+    {30, 6, 15, 3, 15, 2}, {16, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {5, 5, 2, 1, 1, 0},
+    {2, 4, 1, 1, 1, 0}, {0, 4, 0, 1, 1, 0}, {0, 4, 0, 0, 0, 1}, {-1, 4, 0, 0, 0, 1},
   };
   const int at = qindex > 200 ? 0 : qindex < 1 ? 199 : 200 - qindex, i = at / 25, t = at % 25;
   const auto mix = [&](int k) {
