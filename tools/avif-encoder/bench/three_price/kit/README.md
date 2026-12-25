@@ -14,6 +14,8 @@ builds the bench of this checkout as `WORK_DIR/tip` and scores three tiles. Keep
 - Real WASM time: `python3 kit/time_layouts.py TILES BASE_DIR OTHER_DIR.. [--settings 1,.8,.5]` (folders tools/avif-encoder). Builds each side with four stack sizes, runs all in turns, and times BASE twice as a control.
   Believe only runs that are not marked DISTURBED, and repeat them: differences below about .2 % are noise.
 - Compressed size per function and table: `python3 kit/size_table.py`. How to keep new code small, and what the marks `TINY_TP_SIZE` and `TINY_TP_APART` mean: `kit/size_marks.md`.
+- Compare compressed sizes with zlib (`python3 -c "import zlib,sys; c=zlib.compressobj(9,8,31,8); print(len(c.compress(open(sys.argv[1],'rb').read())+c.flush()))" FILE`), not with the `gzip` program the build prints: on some modules that is 1.2 KB off.
+- `kit/order_functions.py IN OUT` reorders a finished module's functions so that it compresses better (about 2 KB). Not part of the build.
 - `test_correctness.py`, `test_speed_curve.mjs` and the size/alpha tests in `bench/` must keep passing. Decoder check: every size, transparency, lossless.
 
 ## The model

@@ -1,0 +1,64 @@
+--- a/tools/avif-encoder/tiny/src/guided.inc
++++ b/tools/avif-encoder/tiny/src/guided.inc
+@@ -25,12 +25,11 @@
+ typedef int16_t quarter __attribute__((vector_size(8)));
+ static inline wide widened(const int16_t *p) { quarter q; __builtin_memcpy(&q, p, 8); return __builtin_convertvector(q, wide); }
+ static inline void narrowed(int16_t *p, wide v) { const quarter q = __builtin_convertvector(v, quarter); __builtin_memcpy(p, &q, 8); }
+-template <int reach> static TINY_WASM_NOINLINE void window_sums(int rows, int columns) {
++static TINY_WASM_NOINLINE void window_sums(int reach, int rows, int columns) {
+   int32_t (*const squares)[GUIDED_WIDTH] = scratch[0], (*const line)[GUIDED_WIDTH] = scratch[1];   // of one row of the window
+-  constexpr int size = (2 * reach + 1) * (2 * reach + 1);
++  const int size = reach > 1 ? 25 : 9;
+   for (int y = 2 - reach; y < rows + 4 + reach; ++y) for (int x = 0; x < columns; x += 4) {
+     wide a = {}, b = {};
+-#pragma clang loop unroll(full)
+     for (int d = 2 - reach; d <= 2 + reach; ++d) {
+       const wide v = widened(decoded[y] + x + d);
+       a += v * v; b += v;
+@@ -39,14 +38,13 @@
+   }
+   for (int y = 0; y < rows + 2; y += reach) for (int x = 0; x < columns; x += 4) {   // of the 5x5 windows, every other row is used
+     wide a = {}, b = {};
+-#pragma clang loop unroll(full)
+     for (int d = 2 - reach; d <= 2 + reach; ++d) { a += load(squares[y + d] + x); b += load(line[y + d] + x); }
+     store(spread[reach - 1][y] + x, a * size - b * b); narrowed(sums[reach - 1][y] + x, b + 128 * size);
+   }
+ }
+-template <int reach> static TINY_WASM_NOINLINE void smooth_picture(int strength, int rows, int span, int16_t (*out)[64]) {
++static TINY_WASM_NOINLINE void smooth_picture(int reach, int strength, int rows, int span, int16_t (*out)[64]) {
+   int32_t (*const weight)[GUIDED_WIDTH] = scratch[0], (*const mean)[GUIDED_WIDTH] = scratch[1];   // of the sample, of 256; of the rest x 256
+-  constexpr int size = (2 * reach + 1) * (2 * reach + 1), one = (4096 + size / 2) / size;
++  const int one = reach > 1 ? 164 : 455;
+   typedef uint32_t bits __attribute__((vector_size(16)));
+   for (int y = 0; y < rows + 2; y += reach) for (int x = 0; x < span + 2; x += 4) {
+     const wide z = (wide)(((bits)load(spread[reach - 1][y] + x) * uint32_t(strength) + (1u << 19)) >> 20);
+@@ -72,7 +70,7 @@
+   const float later = float((SET_UNITS * 3) >> 2 * r.half);
+   uint64_t start = 0;
+   spend(SMOOTH_UNITS >> 2 * r.half);
+-  window_sums<2>(rows, span + 4); window_sums<1>(rows, span + 4);
++  window_sums(2, rows, span + 4); window_sums(1, rows, span + 4);
+   for (int i = 0; i < 5; ++i) {
+     if (i == 1) {   // what the others add, from how the first compares (182 tiles); all of it lasts, not half as pays() takes it
+       const float ahead = saved - rival, near = 1 + ahead * (1.0f / 3);
+@@ -82,8 +80,7 @@
+     const int set = order[i];
+     const uint16_t *const strength = guided_strength[set];
+     spend(SET_UNITS >> (2 * r.half + (!strength[0] || !strength[1])));
+-    if (strength[0]) smooth_picture<2>(strength[0], rows, span, part[0]); else memset(part[0], 0, sizeof part[0]);
+-    if (strength[1]) smooth_picture<1>(strength[1], rows, span, part[1]); else memset(part[1], 0, sizeof part[1]);
++    for (int k = 0; k < 2; ++k) if (strength[k]) smooth_picture(2 - k, strength[k], rows, span, part[k]); else memset(part[k], 0, sizeof part[k]);
+     float sum[5] = {};   // products of the two differences and the error
+     for (int y = 0; y < rows; ++y) {
+       wide s[5] = {};
+--- a/tools/avif-encoder/tiny/src/restore.inc
++++ b/tools/avif-encoder/tiny/src/restore.inc
+@@ -11,7 +11,7 @@
+ enum { KEEP_UNITS = 75, ERROR_UNITS = 24, GATHER_UNITS = 320, MEASURE_UNITS = 210, LUMA_UNITS = 520, CHROMA_UNITS = 255, CELL_UNITS = 3, FILTER_UNITS = 13 };
+ enum { SMOOTH_UNITS = 1150, SET_UNITS = 1750 };   // of the self-guided filter, for a whole unit: window sums, one set
+ static constexpr float NOTE_UNITS = 0.15f, NOTING_UNITS = 0.2f;   // of a symbol coded again, and of noting it
+-static void spend(int units) { tp_work += uint64_t(units) << 12; }
++static TINY_TP_APART void spend(int units) { tp_work += uint64_t(units) << 12; }
+ enum { FIT_ROWS = 0x66 };   // of eight, odd and even ones alike: photographs with once subsampled chroma differ between them
+ struct Taps { int8_t at[2][3]; };   // vertical, horizontal
+ // What is left of a fitted gain in the decoded picture, by luma and chroma: colours leave the RGB range and are cut off there.

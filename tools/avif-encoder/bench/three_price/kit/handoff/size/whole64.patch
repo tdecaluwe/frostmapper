@@ -1,0 +1,60 @@
+--- a/tools/avif-encoder/tiny/src/whole64.inc
++++ b/tools/avif-encoder/tiny/src/whole64.inc
+@@ -50,7 +50,7 @@
+   v_idct_large(all, out, 64);
+ }
+ 
+-static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
++static TINY_WASM_SIZE TINY_TP_APART void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
+   static v4i between[64][8];
+   v4i in[32], out[64];
+   int filled = 0;
+@@ -134,7 +134,7 @@
+ 
+ // Codes the residual of a predicted 64x64 luma block as one transform. Returns the squared error and the coefficients' price;
+ // `rec` receives the reconstruction.
+-static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int &eob, uint8_t *rec) {
++static TINY_WASM_SIZE TINY_TP_APART float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int &eob, uint8_t *rec) {
+   static float res[64 * 64];
+   if (target.weight > 0) { int peak = 0; target.error(0, x, y, 64, pred, res, &peak); }
+   else {
+--- a/tools/avif-encoder/tiny/src/whole64_search.inc
++++ b/tools/avif-encoder/tiny/src/whole64_search.inc
+@@ -85,6 +85,13 @@
+   for (int p = 0; p < 2; ++p) for (int i = 0; i < h; ++i) memcpy(&E.rec[p + 1][plane_y(1, y) + i][plane_x(1, x)], chroma[p] + i * w, w);
+   return least;
+ }
++// The block with its levels, as the frame has them.
++static TINY_WASM_SIZE TINY_WASM_NOINLINE void keep64(int x, int y, blk_t b) {
++  for (int p = 0; p < 3; ++p) if (b.eob[p]) memcpy(qcoef(p, x, y), levels64[p], (p ? large_chroma() : 1) * sizeof levels64[p][0]);
++  b.skip = !(b.eob[0] | b.eob[1] | b.eob[2]);
++  set_mi(x, y, 64, b.skip, b.ymode, block_tx_record(b, 64));
++  E.bl[bl_index(4, x, y)] = b;
++}
+ // Leaves everything as it was unless the block costs less than `limit`, what the search of its parts found, 1e30 if there was
+ // none. `bytes`: what it is expected to cost.
+ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, float limit, float bytes) {
+@@ -127,10 +134,8 @@
+   put_pred(0, x, y, 64, luma);
+   if (!E.mono) cost += chroma64(x, y, best, flags, bytes);
+   if (cost >= limit) { rect_work(1650); node_kept.copy(x, y, 4, true); return limit; }
+-  for (int p = 0; p < 3; ++p) if (best.eob[p]) memcpy(qcoef(p, x, y), levels64[p], (p ? parts : 1) * sizeof levels64[p][0]);
+-  best.skip = !(best.eob[0] | best.eob[1] | best.eob[2]);
+-  E.bl[bl_index(4, x, y)] = best; E.split[bl_index(4, x, y)] = 0;
+-  set_mi(x, y, 64, best.skip, best.ymode, block_tx_record(best, 64));
++  keep64(x, y, best);
++  E.split[bl_index(4, x, y)] = 0;
+   set_lvl(x, y, 64, 4);
+   return cost;
+ }
+@@ -147,9 +152,7 @@
+   }
+   large_contexts();
+   cost += chroma64(x, y, b, flags64(x, y), cost / (8 * E.lambda));
+-  for (int p = 1; p < 3; ++p) if (b.eob[p]) memcpy(qcoef(p, x, y), levels64[p], large_chroma() * sizeof levels64[p][0]);
+-  b.skip = !(b.eob[1] | b.eob[2]);
+-  set_mi(x, y, 64, b.skip, b.ymode, block_tx_record(b, 64));
++  keep64(x, y, b);
+   return cost;
+ }
+ 

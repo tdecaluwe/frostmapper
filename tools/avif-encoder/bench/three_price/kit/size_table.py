@@ -4,7 +4,7 @@ usage: size_table.py [AVIF_ENCODER_DIR] [--top 60] [--rows FILE]
 
 A function's body is replaced by a trap, a table's bytes by zeros, in the finished module, and all of it compressed again. Shares
 overlap (repeated code costs little), so they do not add up. `raw` is the size before compression."""
-import argparse, os, re, shutil, subprocess, sys, tempfile
+import argparse, os, re, shutil, subprocess, sys, tempfile, zlib
 from concurrent.futures import ProcessPoolExecutor
 a = argparse.ArgumentParser(usage=__doc__); a.add_argument('dir', nargs='?', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../..'))
 a.add_argument('--top', type=int, default=60); a.add_argument('--rows'); a = a.parse_args()
@@ -18,7 +18,7 @@ def enc(v):
   while True:
     o.append(v & 127 | (128 if v > 127 else 0)); v >>= 7
     if not v: return bytes(o)
-def gz(b): return len(subprocess.run(['gzip', '-9cn'], input=b, stdout=subprocess.PIPE, check=True).stdout)
+def gz(b): c = zlib.compressobj(9, 8, 31, 8); return len(c.compress(b) + c.flush())   # the gzip program is up to 1.2 KB off, at random
 def sections(b):
   i = 8
   while i < len(b):
