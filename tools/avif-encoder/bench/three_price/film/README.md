@@ -382,23 +382,36 @@ The first two rows are over 12 frames, on which the CDEF sets and the trial's ta
 Real WebAssembly time of all three on 5ee96e6e, interleaved, with a second copy of the base within .3 %: 12 tiles +.5 to +.7 % at 1, +1.4 % at .8, +1.3 % at .5; two film frames -1.6 % at .8 and -2.8 % at .5.
 At 0 the second copy was off by more: tiles read +1.1 and +1.4 % with it at -.6 and -.5 %. 1203 bytes more gzipped; lossless files of 46 tiles and the ordinary build unchanged.
 
-Before the hand-over the three were gone over once more, picture by picture, and four things changed. The table above is from before that.
+Of these three only the first half of the first row and one number of the second went in; the table above is from before what follows.
 
-- The error of 32x32 transforms is again measured on the clipped pixels, as before. Without it the average was a little smaller, but at setting 1 some tiles grew by 4 to 17 % at one quality, mostly 10 to 40.
-- The late whole trial forecasts with the luma range too: at 32x32 it was 3 to 5 times too low at moderate ranges, and up to 25 times too high at wide ones.
-- Four CDEF settings are offered up to qindex 184 and setting .9 only. Coarser, the two bits a superblock cost more than they bring (+.5 % of a film frame at qindex 200).
-  Faster, a superblock takes the frame's filter or none, one bit, as before; the weaker deblocking goes with the four settings only.
-- A CDEF trial filters every second row, for about half the time.
+### What went in, on 2a78d244
+**16x16 and 32x32 whole after their parts.** The forecast first used here was fitted on logs in which 47 to 100 % of the lines came from the warm-up encode every bench process
+starts with, at qindex 75. File sizes were never affected, but at other quantisers the forecast was up to 6 times too high. It is fitted again without those lines, with a saving counted only where the
+block is part of the result: by bits per pixel and by how the parts came out. The luma range as a further input saved .1 to .2 % of the work and no bytes, so it is left out.
 
-Against 47a2ea1c, size at equal PSNR, % (tiles: 364 with Kodak, 4:4:4, quality 10 to 95; frames: 29, 4:2:0, average of three ranges of quality), and counted work or CPU time, %:
+**Deblocking.** The base has its own fit from qindex 175 up. Against it, this one lost at qualities 10 to 18 and won on film at 20 to 34. One number of the base's table changes: level 30 for 24 at qindex 200.
 
-| setting | tiles, size | tiles, work | worst tile | frames, size | frames, CPU | worst frame |
-|---|---|---|---|---|---|---|
-| 1 | -.07 | +.1 | +.5 | -.12 | 0 | 0 |
-| .8 | -.14 | +.9 | +.7 | -.50 | +1.8 | +.1 |
-| .5 | -.18 | +1.3 | +.7 | -.47 | +2.0 | 0 |
-| 0 | -.13 | +1.3 | +.7 | -.29 | +1.2 | +.2 |
+**Four CDEF settings a superblock: left out.** Against the filter or none, with the work of the choice following the price:
 
-Single qualities over +3 %: one tile (ign z16/34031/23341 at 25: the same bytes, -.10 dB) at every setting, one more at .5, and one frame at .8 (cosmos at 40, +3.3 %).
-Real WebAssembly time on 46 tiles, order shuffled, only runs with the second copy of the base within .3 %: +.6 and +.9 % at 1, +1.5 % at .8, +1.6 and +2.1 % at .5; at 0, on 12 tiles, +.9 %.
-So at 1 the tiles pay about what they gain. No run on film frames had a good enough control. Decoding with dav1d: no difference beyond the noise, which was 2 %. 1627 bytes more gzipped.
+| setting | 364 tiles, size | 12 frames, size | 12 crops of film, real time |
+|---|---|---|---|
+| 1 | 0 | +.14 | +1.5 |
+| .8 | -.03 | -.04 | +1.9 |
+| .5 | -.04 | -.08 | +1.2 |
+| 0 | -.03 | -.09 | nothing beyond the noise |
+
+More time by the setting would buy .06 to .1 % at .8 and .03 to .04 % at .5. By quality it gains .2 % at 50 and loses about .1 % at most others, so what is left at the slow end is some hundredths of a percent.
+
+Both changes together, size at equal PSNR and counted work, %; tiles are 364 with Kodak at 22 qualities from 10 to 94, 4:4:4, each quality weighing the same; frames are 29 at 14 qualities from 25 to 90, 4:2:0, without the deblocking:
+
+| setting | tiles, size | tiles, work | tiles over +.5 % | tiles under -.5 % | frames, size | frames, work | worst frame |
+|---|---|---|---|---|---|---|---|
+| 1 | -.01 | 0 | 0 | 1 | 0, the same files | 0 | 0 |
+| .8 | -.02 | +.1 | 0 | 6 | -.09 | +.5 | under +.2 |
+| .5 | -.08 | +.9 | 0 | 17 | -.23 | +1.4 | under +.2 |
+| 0, without the deblocking | -.05 | +1.3 | 0 | 5 | -.09 | +1.0 | under +.2 |
+
+The new deblocking level alone, on 29 frames at qualities 14 to 32: -.13/-.09/-.06 % at 1/.8/.5. On the 364 tiles at the same qualities: -.04/-.01/+.02 %, one tile over +.5 % (kartverket z16/34934/18586, +.57 at 1).
+Real WebAssembly time on 46 tiles, order shuffled, with a second copy of the base within .2 %: +.4 to +.7 % at 1, +.2 % at .8; no valid run at .5. At 1 the files are the same but for the deblocking, and a module that never calls the trial
+reads +.2 to +.4 % too, so that is where the code lands and not the forecast. On 12 crops of film +.2/+.5/+.7 % at 1/.8/.5.
+Lossless files and the ordinary build are unchanged; 535 bytes more gzipped.
