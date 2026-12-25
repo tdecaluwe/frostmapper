@@ -555,7 +555,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   S(&k, E.mc.partition[pc], 0, nsym);
   jn += E.lambda * k.cost / 256.0f;
 #ifdef TINY_THREE_PRICE
-  int64_t tp_split_model_saving = 0, tp_split_model_work = 0;
+  int64_t tp_split_model_saving = 0, tp_split_model_work = 0; int tp_split_error = 0;
   bool tp_split_tally = false;
   int16_t tp_kind[tuning::three_price::feature_count] = {};
   // Measured split stop (three_price.hpp): stop when saving < mu x work.
@@ -574,11 +574,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // In per cent, a twentieth more, over 4: sixteenths of an octave below that.
     const float error = float(squares) * 64 * 1200 / (float(E.acq) * E.acq * (n * n) * stored_planes());
     const int exact = error < 3.95f ? tp::log2_16(uint64_t((error + 0.05f) * 65536)) - 18 * 16 : 0;
+    tp_split_error = tp::log2_16(uint64_t((error + 0.05f) * 65536));
     const int price = tp::price_log2(tp_blocks.price);
     const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price) + tp::more_log2(tp::split_saving_model[lvl - 1], extra);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price) + tp::more_log2(tp::split_work_model[lvl - 1], extra);
     tp::log_densities(f, tp_kind);
-    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind, lvl == 4 ? 8 : 1);
+    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind, lvl, tp_split_error);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
@@ -719,7 +720,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (tp_split_tally) {
     const float gain = jn - js;
-    tp_split_loop[lvl == 4].tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
+    tp_split_loop[lvl == 4].tally(lvl, tp_split_error, tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
   }
 #endif
@@ -1947,8 +1948,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
   }
   bytes_t o = {0};
-  g_photo = 0;
 #ifndef TINY_THREE_PRICE
+  g_photo = 0;
   g_lowcol = 0;
 #endif
 #ifdef TINY_STATS
@@ -1979,12 +1980,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #ifdef TINY_STATS
     tiny_st[0][TS_gphoto] = gphoto; tiny_st[0][TS_ncolours] = nu;
 #endif
+#ifndef TINY_THREE_PRICE
     if (E.settings->photo) {
       g_photo = nu > E.settings->photo || gphoto || aphoto;
-#ifndef TINY_THREE_PRICE
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
-#endif
     }
+#endif
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
   tuning::SearchSettings choices;

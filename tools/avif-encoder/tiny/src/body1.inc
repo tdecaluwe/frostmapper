@@ -195,8 +195,10 @@ static uint8_t above_palette[MI];                 // whether the 4x4 cell above 
 static int g_txsel;
 static int g_dq_cur, g_dq_sb, g_dq_pending;
 static cdf_t g_dq_cdf[5];
+#ifdef TINY_THREE_PRICE
+static constexpr int g_photo = 0;                       // no choice hangs on the kind of image
+#else
 static int g_photo;                                     // photographic tile
-#ifndef TINY_THREE_PRICE
 static int g_lowcol;                                    // tile of few colours
 #endif
 #ifdef TINY_STATS
