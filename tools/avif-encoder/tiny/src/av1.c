@@ -8935,6 +8935,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
     if (divisible) cost = decide_rect(x, y, lvl, cost);
+    if (divisible && (lvl == 2 || lvl == 3)) cost = late_whole(x, y, lvl, cost);
     if (divisible && lvl == 4 && !whole64_done) whole64_level.learn(cost / (8 * E.lambda));
     if (divisible && lvl == 4 && !whole64_done) cost = offer_whole64(x, y, cost);
     E.settings = previous;

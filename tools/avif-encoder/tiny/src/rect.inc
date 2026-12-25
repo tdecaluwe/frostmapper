@@ -39,7 +39,11 @@ enum : uint8_t { rect_untried = 255 };
 static int rect_sources(const RectBlock &b, const blk_t *(&from)[3]) {
   int count = 0;
   const auto add = [&](const blk_t &t) { if (t.ymode != rect_untried) from[count++] = &t; };
-  for (int i = 0; i < 2 && b.lvl > 1; ++i) add(E.bl[bl_index(b.lvl - 1, b.x + (b.tall() ? 0 : i << (b.lvl + 1)), b.y + (b.tall() ? i << (b.lvl + 1) : 0))]);
+  if (!b.split) {   // the whole node, after its parts
+    const int was = E.split[bl_index(b.lvl, b.nx, b.ny)];
+    if (was == WIDE_HALVES || was == TALL_HALVES) { for (int i = 0; i < 2; ++i) from[count++] = &RectBlock(b.nx, b.ny, b.lvl, was, i).record(); return count; }
+  }
+  for (int i = 0; i < 2 && b.lvl > 1; ++i) add(E.bl[bl_index(b.lvl - 1, b.x + (b.tall() ? 0 : i << (b.lvl + 1)), b.y + (b.tall() || !b.split ? i << (b.lvl + 1) : 0))]);
   add(E.bl[bl_index(b.lvl, b.nx, b.ny)]);
   return count;
 }
@@ -293,7 +297,7 @@ static float eval_rect(const RectBlock &b, float limit) {
   if (!offers) offered[offers++] = {};   // plain DC
   for (int i = 0; i < offers; ++i) {
     int types[4] = {TX_DCT}, n = 1;
-    for (int k = 0; k < count && b.longest() < 5; ++k) if (!from[k]->txsp && from[k]->eob[0]) {
+    for (int k = 0; k < count && b.longest() < 5; ++k) if (!from[k]->txsp && from[k]->eob[0] && !(line_type(from[k]->txtype) && b.lw + b.lh == 8)) {
       bool seen = false;
       for (int j = 0; j < n; ++j) seen |= types[j] == from[k]->txtype;
       if (!seen) types[n++] = from[k]->txtype;
@@ -312,7 +316,7 @@ static float eval_rect(const RectBlock &b, float limit) {
   if (b.longest() < 5 && further.pays(FURTHER_TYPES, b, cost, cost, limit)) { rect_further_types(b, l); further.learn(cost); }
   bool cut = false;
   static RectCut cuts, tried;
-  if (g_txsel && residual.eob && further.pays(FURTHER_CUT, b, cost, cost, limit)) {
+  if (g_txsel && residual.eob && b.split && further.pays(FURTHER_CUT, b, cost, cost, limit)) {
     const blk_t uncut = best;
     for (int depth = 1; depth <= (cut_children || b.quarter() ? 2 : 1); ++depth) {
       if (!b.cut(depth)) continue;
@@ -393,7 +397,7 @@ static constexpr uint16_t rect_units[RECT_KINDS][8] = {{637, 637, 637, 1056, 169
 static constexpr uint8_t rect_turned[2][4] = {{8, 10, 11, 13}, {4, 8, 10, 15}};
 // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
 // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
-static PricedTrial rect_trials[RECT_KINDS];
+static PricedTrial rect_trials[RECT_KINDS + 2];   // the last two: late_whole
 // The share of a predicted saving that counts, the same for every shape, from size at equal work with .3, .45 and .65.
 static constexpr float rect_keep = 0.65f;
 // Modelled time per counted unit beyond what more work on the squares takes, in 32nds (fit_trial_work.py).
@@ -468,6 +472,40 @@ static float decide_rect(int x, int y, int lvl, float cost) {
       quarters += rect_turned[won][band];
     }
   }
+  return cost;
+}
+// A 16x16 or 32x32 node that was never tried in one piece, because its luma spans too much, once its parts are known. What it saves
+// per byte of the node, in quarter octaves below 1: by octaves of bits per pixel; added to it where quarters won, or after a split
+// by how many of the four squares stayed whole. Fitted on every such node of 12 film frames and 91 tiles at eight qualities; a saving
+// counts where the node is part of the result. On 64x64 the trials gain as well, but the files do not.
+static constexpr uint8_t late_yield[2][8] = {{24, 24, 24, 26, 28, 31, 33, 35}, {28, 26, 23, 23, 24, 25, 27, 29}};
+static constexpr uint8_t late_split[2][5] = {{9, 9, 8, 6, 2}, {28, 20, 14, 10, 6}}, late_quarters[2] = {5, 13};
+static constexpr uint8_t late_units[2][8] = {{27, 27, 27, 27, 33, 56, 75, 112}, {81, 84, 86, 102, 116, 126, 147, 222}};   // in 64
+// The node in one piece against its parts.
+static TINY_WASM_SIZE float late_whole(int x, int y, int lvl, float cost) {
+  const int n = 4 << lvl, idx = bl_index(lvl, x, y), kind = lvl - 2, was = E.split[idx];
+  if (cost >= 1e29f || !tp_blocks.active || !was || E.bl[idx].ymode != rect_untried || !rect_lasts(lvl, cost)) return cost;
+  int whole = 0;
+  if (was == 1) for (int i = 0; i < 4; ++i) whole += !E.split[bl_index(lvl - 1, x + (i & 1) * n / 2, y + (i >> 1) * n / 2)];
+  const float before = cost, bytes = cost / (8 * E.lambda);
+  const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + 1 - 2 * lvl);
+  const int quarters = late_yield[kind][density] + (was == 1 ? late_split[kind][whole] : was > TALL_HALVES ? late_quarters[kind] : 0);
+  const float units = late_units[kind][density] << 6;
+  const float gain = bytes * tuning::three_price::scale_exp2(1 << 20, -4 * quarters) * (1.0f / (1 << 20));
+  PricedTrial &trial = rect_trials[RECT_KINDS + kind];
+  if (!trial.pays(gain * 64 * rect_keep / units, x, y, lvl)) return cost;
+  const uint64_t start = tp_work;
+  rect_work(21 + (n * n >> 2)); node_kept.copy(x, y, lvl, false);
+  const float partition = E.lambda * sym_cost(E.mc.partition[part_ctx_dec(x, y, lvl)], 0) / 256.0f;
+  const RectBlock b(x, y, lvl);
+  const float J = partition + eval_rect(b, cost - partition);
+  if (J < cost) {
+    blk_t &t = E.bl[idx];
+    cost = J; t = b.record(); E.split[idx] = 0;
+    set_mi(x, y, n, t.skip, t.ymode, block_tx_record(t, n)); set_lvl(x, y, n, lvl);
+  } else node_kept.copy(x, y, lvl, true);
+  ptag_uv = -1;
+  trial.learn(gain * rect_lesson, (before - cost) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
   return cost;
 }
 #if defined(__wasm__) && defined(__clang__) && !defined(TINY_BENCH_BUILD)
