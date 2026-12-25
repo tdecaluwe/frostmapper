@@ -1777,11 +1777,16 @@ static void init_iscan(void) {
 // Default CDFs, unpacked once from default_cdfs.h (written by gen/pack_cdfs.py, which holds the same model).
 // A value is predicted from the row above in its field, or from the same row of the coefficient bucket before, moved by
 // the difference of the entries to the left. The error's bit length (unary, adaptive, by the length before it), sign and
-// lower bits go through a binary range coder.
+// lower bits go through a binary range coder. The three-price build predicts the share of what the entry to the left leaves,
+// takes the length by the prediction's distance from the ends too, and the sign by the one before it.
 static ModeCtx def_mc;
 static CoefCtx def_cc[4];
 struct CdfUnpacker {
+#ifdef TINY_THREE_PRICE
+  struct Bit { int p, seen; } length[16][4][16], empty[2], sign[3];   // p: chance of a 1 in 1/65536, less one half
+#else
   struct Bit { int p, seen; } length[2][8][16], empty[2];   // p: chance of a 1 in 1/65536, less one half
+#endif
   const uint8_t *in = packed_cdfs;
   uint32_t range = 0, code = 0;
 
@@ -1803,6 +1808,23 @@ struct CdfUnpacker {
     for (int f = 0; f < fields; f++) for (int r = 0, w = shape[f][1]; r < shape[f][0]; r++, d += w) {
       if ((was_empty = bit(empty[was_empty]))) continue;
       const cdf_t *near = bucket ? d - bucket : r ? d - w : none;
+#ifdef TINY_THREE_PRICE
+      for (int i = 0, last = 8, way = 0; i < w - 2; i++) {
+        const int top = i ? d[i - 1] : 32768, of = i ? near[i - 1] : 32768, guess = of ? near[i] * top / of : top / 2;
+        const int least = guess < top - guess ? guess : top - guess;
+        Bit *const place = length[(i > 0) * 8 + ((32 - __builtin_clz(least | 1) & -(least > 0)) >> 1)][last >> 2];
+        int size = 0;
+        while (bit(place[size])) size++;
+        last = size;
+        if (!size) { way = 0; d[i] = cdf_t(guess); continue; }
+        way = 1 + bit(sign[way]);
+        refill();
+        range >>= size - 1;
+        const int low = int(code / range), error = low + (1 << size >> 1);
+        code -= low * range;
+        d[i] = cdf_t(way > 1 ? guess - error : guess + error);
+      }
+#else
       for (int i = 0, last = 8; i < w - 2; i++) {
         const int top = i ? d[i - 1] : 32768, guess = clampi(near[i] + (i ? top - near[i - 1] : 0), 0, top);
         int size = 0;
@@ -1815,6 +1837,7 @@ struct CdfUnpacker {
         code -= low * range;
         d[i] = (cdf_t)(low & 1 ? guess - error : guess + error);
       }
+#endif
     }
   }
 };
