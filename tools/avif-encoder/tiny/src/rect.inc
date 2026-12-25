@@ -167,7 +167,8 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
   };
   bool cfl = false; const blk_t *turned = nullptr;
   for (int i = 0; i < count; ++i) { cfl |= from[i]->uvmode == UV_CFL && b.longest() < 6; if (is_directional(from[i]->uvmode)) turned = from[i]; }
-  if (cfl && (!empty || !E.settings->cs)) {   // chroma from luma
+  const auto from_luma = [&] {
+    if (empty && E.settings->cs) return;
     int xx = 0, alpha[2];
     int16_t ac[RECT_AREA];
     cfl_ac_chroma(ss_x ? b.x & ~7 : b.x, ss_y ? b.y & ~7 : b.y, area.w, area.h, ac);
@@ -197,7 +198,8 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
       c.cfl_idx = uint8_t((alpha[0] ? abs(alpha[0]) - 1 : 0) << 4 | (alpha[1] ? abs(alpha[1]) - 1 : 0));
       offer(c, J);
     }
-  }
+  };
+  if (cfl) from_luma();
   if (!empty && turned) {
     float J = 0;
     const int type[1] = {uv_txtype(turned->uvmode, area.longest())};
@@ -208,11 +210,12 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
   }
   FurtherOffer further;
   if (further.pays(FURTHER_CHROMA, area, cost, cost, limit)) {
-    // The smooth modes would change the edge filter of angled chroma next to them.
-    uint32_t todo = 1u << V_PRED | 1u << H_PRED | 0x1f8 | 1u << PAETH_PRED;
+    const float before = cost;
+    if (!cfl && b.longest() < 6) from_luma();
+    uint32_t todo = 0x1ffe;   // all but DC
     if (turned && !turned->uad) todo &= ~(1u << turned->uvmode);
     blk_t c = plain;
-    const float before = cost, J = rect_further_chroma(b, area, e, t.ymode, todo, 2, c.uvmode, own, trial, plain) - rect_mode_cost(b, c);
+    const float J = rect_further_chroma(b, area, e, t.ymode, todo, 2, c.uvmode, own, trial, plain) - rect_mode_cost(b, c);
     offer(c, J);
     further.learn(cost < before ? cost : before);
   }
@@ -378,6 +381,9 @@ enum { RECT_KINDS = 6 };   // halves of 8x8, 16x16 and 32x32 nodes, quarters of 
 static constexpr uint8_t rect_yield[RECT_KINDS - 1][8] = {{25, 25, 25, 40, 30, 23, 21, 23}, {24, 24, 24, 16, 16, 19, 21, 25}, {19, 19, 19, 20, 23, 26, 32, 34}, {32, 32, 32, 37, 31, 29, 29, 37}, {32, 32, 32, 28, 29, 34, 39, 51}};
 static constexpr uint8_t rect_plain[4] = {5, 4, 3, 0}, rect_mapped[3] = {2, 0, 3};
 static constexpr uint16_t rect_units[RECT_KINDS][8] = {{637, 637, 637, 1056, 1690, 2592, 3732, 5218}, {843, 843, 843, 1274, 1889, 2777, 3841, 5516}, {937, 937, 937, 1176, 1411, 1706, 2074, 2490}, {1163, 1163, 1163, 1125, 1634, 2378, 3324, 4499}, {940, 940, 940, 1139, 1520, 2052, 2566, 3102}, {64, 159, 191, 232, 261, 273, 295, 360}};
+// The same halves in the other direction, against the first pair: tried to the end and lost, or won; by rect_plain's classes. Where
+// the first pair lost before its second block, and for quarters and 64x64 blocks, the other direction brings nothing.
+static constexpr uint8_t rect_turned[2][4] = {{8, 10, 11, 13}, {4, 8, 10, 15}};
 // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
 // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
 static PricedTrial rect_trials[RECT_KINDS];
@@ -409,7 +415,7 @@ static float decide_rect(int x, int y, int lvl, float cost) {
     PricedTrial &trial = rect_trials[kind];
     const float lasts = rect_lasts(lvl, cost);
     if (!lasts) break;
-    const float whole = cost, bytes = cost / (8 * E.lambda);
+    const float bytes = cost / (8 * E.lambda);
     const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + (lvl == 4 ? -4 : 1 - 2 * lvl));   // octaves of bits per pixel
     const float units = rect_units[kind][density] << 2 * (lvl - 1);
     int quarters = lvl == 4 ? 0 : rect_yield[kind][density];
@@ -434,20 +440,27 @@ static float decide_rect(int x, int y, int lvl, float cost) {
       ratio = tuning::three_price::log2_16(along) - tuning::three_price::log2_16(across);   // sixteenths of an octave
       band = abs(ratio) >> 2 > 3 ? 3 : abs(ratio) >> 2;
     }
-    if (ratio > 0 && ss_x > ss_y) break;   // 4:2:2 has no tall blocks
+    bool tall = ratio > 0;
+    if (tall && ss_x > ss_y) break;   // 4:2:2 has no tall blocks
     if (lvl < 4) quarters += rect_plain[band] + rect_mapped[palettes];
-    if (!pays()) continue;
-    const int split = WIDE_HALVES + (ratio > 0) + 2 * thin;
-    const uint64_t start = tp_work;
-    if (lvl == 4) large_contexts();
-    if (!saved) { rect_work(lvl == 4 ? 1650 : 21 + (n * n >> 2)); kept.copy(x, y, lvl, false); saved = true; }
-    float J = E.lambda * sym_cost(E.mc.partition[part_ctx_dec(x, y, lvl)], rect_partition(split)) / 256.0f;
-    for (int part = 0; part < rect_parts(split) && J < cost; ++part) J += eval_rect(RectBlock(x, y, lvl, split, part), cost - J);
-    if (J < cost) { cost = J; E.split[idx] = uint8_t(split); saved = false; }
-    else { if (lvl == 4) rect_work(1650); kept.copy(x, y, lvl, true); }
-    ptag_uv = -1;
-    tp_work += int64_t(tp_work - start) * rect_extra[kind] >> 5;
-    trial.learn(gain() * rect_lesson, (whole - cost) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
+    for (int turned = 0; turned < 2 && pays() && !(tall && ss_x > ss_y); ++turned, tall = !tall) {
+      const int split = WIDE_HALVES + tall + 2 * thin, parts = rect_parts(split);
+      const float before = cost;
+      const uint64_t start = tp_work;
+      if (lvl == 4) large_contexts();
+      if (!saved) { rect_work(lvl == 4 ? 1650 : 21 + (n * n >> 2)); kept.copy(x, y, lvl, false); saved = true; }
+      float J = E.lambda * sym_cost(E.mc.partition[part_ctx_dec(x, y, lvl)], rect_partition(split)) / 256.0f;
+      int part = 0;
+      for (; part < parts && J < cost; ++part) J += eval_rect(RectBlock(x, y, lvl, split, part), cost - J);
+      const bool won = J < cost;
+      if (won) { cost = J; E.split[idx] = uint8_t(split); saved = false; }
+      else { if (lvl == 4) rect_work(1650); kept.copy(x, y, lvl, true); }
+      ptag_uv = -1;
+      tp_work += int64_t(tp_work - start) * rect_extra[kind] >> 5;
+      trial.learn(gain() * rect_lesson, (before - cost) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
+      if (thin || lvl == 4 || part < parts) break;
+      quarters += rect_turned[won][band];
+    }
   }
   return cost;
 }

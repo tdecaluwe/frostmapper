@@ -127,7 +127,9 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
 // per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
 static int q_rate;
 static int eob_tab[4][2][24];
+#ifndef TINY_THREE_PRICE
 static uint8_t eob_index[1025];
+#endif
 
 static void init_eob_index(void) {
   for (int e = 1; e <= 1024; e++) {
@@ -139,6 +141,9 @@ static void init_eob_index(void) {
 }
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
+#ifdef TINY_THREE_PRICE
+  memset(end_prices, 0, sizeof end_prices);
+#endif
   for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
     const cdf_t *cdf = eob_cdf(t + 2, pt);
     int *table = eob_tab[t][pt];
@@ -822,8 +827,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     int type = types[ti];
 #ifdef TINY_THREE_PRICE
     const bool offered = ti && type == TX_IDTX;
-    const float before = bestJ;
-    LeafOffer offer(identity_trial, spikes, offered ? bestJ : 0, x, y, n);
+    const float before = bestJ < 1e29f ? bestJ : rival;   // no type may have been finished yet: see FinishOffer
+    LeafOffer offer(identity_trial, spikes, offered ? before : 0, x, y, n);
     if (offered && !offer.pays(x, y, n)) continue;
 #endif
     int eob = quantise(res, lg, type, tmp, E.dcq, plane_acq);
@@ -2684,7 +2689,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       }
     }
 #ifdef TINY_THREE_PRICE
-    small_offer.start += tp_work - split_start;   // it learns from its first mode alone
+    small_offer.start = tp_work;   // it learns from its first mode alone
     float split_cost = 1e30f, before_types = 0; int split_pick = 0;
     ChildOffer child_offer;
     for (int ci = 0; ci <= ns; ci++) {   // the last round: every type, for the split that came closest
