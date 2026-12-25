@@ -41,20 +41,20 @@ struct LocalContent {
 
 // The frame's deblocking level and CDEF setting follow from the quantizer alone. They leave the least total size at equal
 // PSNR on map tiles and photo crops without a layer paying for the others. Between the fitted points they are
-// interpolated; a tie stays with the coarser one. Deblocking ends at qindex 56: below it, even level 1 blurs what is
-// coded nearly exactly.
-struct FrameFilters { int loop, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
+// interpolated; a tie stays with the coarser one. Deblocking ends at qindex 18: below it, even level 1 blurs what is
+// coded nearly exactly. `loop_beside`: weaker, where superblocks choose among four CDEF settings that do a part of it.
+struct FrameFilters { int loop, loop_beside, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
 inline FrameFilters frame_filters(int qindex) {
-  static constexpr int8_t fitted[][6] = {   // qindex 200, 175, ... 0
-    {30, 6, 15, 3, 15, 2}, {16, 6, 15, 2, 3, 1}, {12, 6, 6, 2, 3, 1}, {9, 6, 4, 1, 2, 0}, {5, 5, 2, 1, 1, 0},
-    {2, 4, 1, 1, 1, 0}, {0, 4, 0, 1, 1, 0}, {0, 4, 0, 0, 0, 1}, {-1, 4, 0, 0, 0, 1},
+  static constexpr int8_t fitted[][7] = {   // qindex 200, 175, ... 0
+    {30, 30, 6, 15, 3, 15, 2}, {16, 16, 6, 15, 2, 3, 1}, {12, 12, 6, 6, 2, 3, 1}, {9, 9, 6, 4, 1, 2, 0}, {6, 5, 5, 2, 1, 1, 0},
+    {4, 2, 4, 1, 1, 1, 0}, {1, 0, 4, 0, 1, 1, 0}, {1, 0, 4, 0, 0, 0, 1}, {-1, -1, 4, 0, 0, 0, 1},
   };
   const int at = qindex > 200 ? 0 : qindex < 1 ? 199 : 200 - qindex, i = at / 25, t = at % 25;
   const auto mix = [&](int k) {
     const int rise = (fitted[i + 1][k] - fitted[i][k]) * t;
     return fitted[i][k] + (rise + (rise > 0 ? 10 : -10)) / 25;
   };
-  return {mix(0) > 0 ? mix(0) : 0, mix(1), mix(2), mix(3), mix(4), mix(5)};
+  return {mix(0) > 0 ? mix(0) : 0, mix(1) > 0 ? mix(1) : 0, mix(2), mix(3), mix(4), mix(5), mix(6)};
 }
 // Up to qindex 184 each superblock takes one of four CDEF settings (luma primary and secondary, chroma primary and secondary;
 // header codes): the sets that together leave the least error where every superblock takes its best one, on 40 film frames, 91
@@ -62,6 +62,9 @@ inline FrameFilters frame_filters(int qindex) {
 // nothing can be measured. With coarser steps the index costs more than it saves: 2 bits a superblock were +.5 % of a film frame
 // at qindex 200 and +.25 % at 192, even at 180.
 enum { CDEF_CHOICE_LIMIT = 184 };
+// Faster than this setting four pay neither for the index nor for their work: the choice is the filter above or none, up to qindex 140.
+inline constexpr double CDEF_CHOICE_SPEED = 0.9;
+enum { CDEF_ONE_BIT_LIMIT = 140 };
 struct CdefSetting { uint8_t primary, secondary, chroma_primary, chroma_secondary; };
 inline const CdefSetting &cdef_setting(int qindex, int i) {
   static constexpr CdefSetting sets[6][4] = {

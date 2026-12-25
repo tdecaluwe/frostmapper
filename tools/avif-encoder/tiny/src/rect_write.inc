@@ -4,7 +4,7 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
   sink_t k = {rc, 0};
   const int x4 = b.x >> 2, y4 = b.y >> 2;
   S(&k, E.mc.skip[(has_above(b.y) ? w_skip[y4 - 1][x4] : 0) + (has_left(b.x) ? w_skip[y4][x4 - 1] : 0)], t.skip, 2);
-  if (!t.skip && cdef_index >= 0) { BIT(&k, cdef_index >> 1); BIT(&k, cdef_index & 1); cdef_index = -1; }
+  if (!t.skip && cdef_index >= 0) { if (cdef_bits == 2) BIT(&k, cdef_index >> 1); BIT(&k, cdef_index & 1); cdef_index = -1; }
   if (g_dq_pending) {
     g_dq_pending = 0;
     const int d = g_dq_sb - g_dq_cur, a = abs(d); g_dq_cur = g_dq_sb;

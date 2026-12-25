@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Loop filters per superblock: the frame's setting or none. Whether a filter helps is measured, not guessed from the
+// Loop filters per superblock: which of the settings on offer, or none. Whether a filter helps is measured, not guessed from the
 // content: a part of the finished superblock is filtered the way the decoder will, and the smaller squared error decides.
 namespace filter_trial {
 typedef int16_t row __attribute__((vector_size(16)));
@@ -69,8 +69,8 @@ static TINY_WASM_NOINLINE int direction(const uint8_t *s, int &strength, int str
   return best;
 }
 
-// Filters the cell of w (4 or 8) x h samples at `at` into `out`, both with rows of `stride` samples. secondary: the header's code.
-static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int stride, int primary, int secondary, int damping, int dir, int w = 8, int h = 8) {
+// Filters the cell of w (4 or 8) x h samples at `at` into `out`, both with rows of `stride` samples; only one row in `every`. secondary: the header's code.
+static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int stride, int primary, int secondary, int damping, int dir, int w = 8, int h = 8, int every = 1) {
   static const int8_t steps[8][2][2] = {{{-1, 1}, {-2, 2}}, {{0, 1}, {-1, 2}}, {{0, 1}, {0, 2}}, {{0, 1}, {1, 2}},   // down, right
                                         {{1, 1}, {2, 2}}, {{1, 0}, {2, 1}}, {{1, 0}, {2, 0}}, {{1, 0}, {2, -1}}};
   if (secondary == 3) secondary = 4;
@@ -78,7 +78,7 @@ static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int 
   for (int k = 0; k < 6; ++k) { const int8_t *const v = steps[(dir + (k < 2 ? 0 : k < 4 ? 2 : 6)) & 7][k & 1]; step[k] = v[0] * stride + v[1]; }
   const auto shift = [&](int limit) { const int reach = limit ? damping - (31 - __builtin_clz(limit)) : 0; return int16_t(reach < 0 ? 0 : reach); };
   const int16_t shifts[2] = {shift(primary), shift(secondary)};
-  for (int r = 0; r < h; ++r, at += stride, out += stride) {
+  for (int r = 0; r < h; r += every, at += every * stride, out += stride) {
     const row x = load(at);
     row low = {}, high = {}, sum = {};
     for (int k = primary ? 0 : 2; k < (secondary ? 6 : 2); ++k) {
@@ -97,15 +97,21 @@ static TINY_WASM_NOINLINE void filter_cell(const int16_t *at, int16_t *out, int 
   }
 }
 
-// By how much the filter raises the squared error of a cell of 8x8 luma pixels, w x h samples.
-static TINY_WASM_SIZE int error_change(const uint8_t *at, const uint8_t *source, int w, int h, int primary, int secondary, int damping, int dir) {
-  int16_t cell[12][16], out[8][16];
+// A cell with the two samples around it that the filter reads.
+struct Cell {
+  int16_t sample[12][16];
+  void load_from(const uint8_t *at) {
+    for (int y = 0; y < 12; ++y) for (int x = 0; x < 16; x += 8) { const row v = load(at + (y - 2) * FW + x - 2); __builtin_memcpy(sample[y] + x, &v, 16); }
+  }
+};
+// By how much the filter raises the squared error of a cell of w x h samples, on every second row.
+static TINY_WASM_SIZE int error_change(const Cell &cell, const uint8_t *source, int w, int h, int primary, int secondary, int damping, int dir) {
+  int16_t out[4][16];
   wide total = {};
-  for (int y = 0; y < 12; ++y) for (int x = 0; x < 16; x += 8) { const row v = load(at + (y - 2) * FW + x - 2); __builtin_memcpy(cell[y] + x, &v, 16); }
-  filter_cell(cell[2] + 2, out[0], 16, primary, secondary, damping, dir, w, h);
-  for (int y = 0; y < h; ++y) {
+  filter_cell(cell.sample[2] + 2, out[0], 16, primary, secondary, damping, dir, w, h, 2);
+  for (int y = 0; y < h; y += 2) {
     const row to = load(source + y * FW);
-    row was = load(at + y * FW) - to, is = load(out[y]) - to;
+    row was = load(cell.sample[2 + y] + 2) - to, is = load(out[y / 2]) - to;
     if (w < 8) { was &= row{-1, -1, -1, -1}; is &= row{-1, -1, -1, -1}; }
     total += dot(is, is) - dot(was, was);
   }

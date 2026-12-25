@@ -288,7 +288,7 @@ static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int 
 typedef struct {
   int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3;
 #ifdef TINY_THREE_PRICE
-  int cdef_choice;   // superblocks choose among four settings
+  int cdef_bits;   // 1: superblocks take the filter or none, 2: one of the four settings for the quantizer
 #endif
 } fhdr_t;
 
@@ -296,11 +296,18 @@ typedef struct {
 static bool writing_identity_trial;
 #endif
 
+#ifdef TINY_THREE_PRICE
+static TINY_WASM_SIZE tuning::CdefSetting cdef_setting(const fhdr_t &f, int i) {
+  if (f.cdef_bits == 2) return tuning::cdef_setting(f.qidx, i);
+  if (i) return {};
+  return {uint8_t(f.cdef_y_pri), uint8_t(f.cdef_y_sec), uint8_t(f.cdef_uv_pri), uint8_t(f.cdef_uv_sec)};
+}
+#endif
 static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
 #ifdef TINY_THREE_PRICE
-  const int cdef_choice = f->cdef_choice;
+  const int cdef_bits = f->cdef_bits;
 #else
-  const int cdef_choice = 0;
+  const int cdef_bits = 0;
 #endif
 #ifdef TINY_WIDE_LOSSLESS
   const bool identity_segment = writing_identity_trial;
@@ -339,10 +346,10 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, identity_segment ? 0 : f->lf0, 6); bits(b, identity_segment ? 0 : f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
-    bits(b, f->damping_minus_3, 2); bits(b, 2 * cdef_choice, 2);      // cdef damping-3, cdef_bits
+    bits(b, f->damping_minus_3, 2); bits(b, cdef_bits, 2);      // cdef damping-3, cdef_bits
 #ifdef TINY_THREE_PRICE
-    if (cdef_choice) for (int i = 0; i < 4; ++i) {
-      const tuning::CdefSetting &c = tuning::cdef_setting(f->qidx, i);
+    if (cdef_bits) for (int i = 0; i < 1 << cdef_bits; ++i) {
+      const tuning::CdefSetting c = cdef_setting(*f, i);
       bits(b, c.primary, 4); bits(b, c.secondary, 2);
       if (!mono) { bits(b, c.chroma_primary, 4); bits(b, c.chroma_secondary, 2); }
     } else
@@ -9126,7 +9133,7 @@ static int lossless_identity_candidate(int x, int y, int n, const blk_t *block,
 
 #ifdef TINY_THREE_PRICE
 #include "filter_trial.hpp"
-static int cdef_index = -1;   // to be written with the superblock's first coded block; -1: none (left)
+static int cdef_index = -1, cdef_bits;   // to be written with the superblock's first coded block; -1: none (left)
 // The decided block at (x, y) of the superblock and its size as a level.
 static TINY_WASM_SIZE const blk_t &leaf(int x, int y, int &lvl) {
   for (lvl = 4;; --lvl) {
@@ -9142,8 +9149,9 @@ static TINY_WASM_SIZE int choose_cdef(const fhdr_t &f, float cost) {
   int change[4] = {};
   const int parts = E.mono || E.grey ? 1 : 2;   // luma, and in turn one of the chroma planes for both
   // Of the 36 inner cells as many as pay: what a choice from n of them misses falls as 1 / n, its work grows as n.
+  // The one-bit choice has cheaper cells, and one of them alone would often take the filter away wrongly.
   const float price = float(tp_blocks.trial_price) * (1 / 4294967296.0f), bytes = cost / (8 * E.lambda);
-  const float cells = 1 + (price > 0 ? __builtin_sqrtf(3e-4f * bytes / price) : 35);
+  const float cells = (f.cdef_bits > 1 ? 1 : 8) + (price > 0 ? __builtin_sqrtf(3e-4f * bytes / price) : 35);
   const int most = cells < 36 ? int(cells) : 36;
   for (int i = 0, at = 7, taken = 0; i < 36 && taken < most; ++i, at = (at + 17) % 36) {
     const int cx = 8 + at % 6 * 8, cy = 8 + at / 6 * 8, x = SBX + cx, y = SBY + cy;
@@ -9154,20 +9162,22 @@ static TINY_WASM_SIZE int choose_cdef(const fhdr_t &f, float cost) {
     int weight = 240;   // of the luma's primary strength, in 240ths
     const int dir = direction(&E.rec[0][y][x], weight), chroma_dir = ss_x > ss_y ? halved[dir] : dir;
     WK(sad_px, 130);
-    for (int i = 0; i < 4; ++i) {
-      const tuning::CdefSetting &c = tuning::cdef_setting(f.qidx, i);
-      for (int part = 0; part < parts; ++part) {
-        const int p = part ? 1 + (taken & 1) : 0;
+    for (int part = 0; part < parts; ++part) {
+      const int p = part ? 1 + (taken & 1) : 0;
+      Cell cell;
+      cell.load_from(&E.rec[p][plane_y(p, y)][plane_x(p, x)]);
+      for (int i = 0; i < 1 << f.cdef_bits; ++i) {
+        const tuning::CdefSetting c = cdef_setting(f, i);
         const int primary = p ? c.chroma_primary : c.primary, secondary = p ? c.chroma_secondary : c.secondary;
         if (!(primary | secondary)) continue;
-        change[i] += (1 + part) * error_change(&E.rec[p][plane_y(p, y)][plane_x(p, x)], &E.src[p][plane_y(p, y)][plane_x(p, x)], p ? 8 >> ss_x : 8, p ? 8 >> ss_y : 8,
+        change[i] += (1 + part) * error_change(cell, &E.src[p][plane_y(p, y)][plane_x(p, x)], p ? 8 >> ss_x : 8, p ? 8 >> ss_y : 8,
                                   p ? primary : (weight / 15 * primary + 8) >> 4, secondary, f.damping_minus_3 + (p ? 2 : 3), !primary ? 0 : p ? chroma_dir : dir);
         WK(sad_px, p ? 100 >> (ss_x + ss_y) : 100);
       }
     }
   }
   int best = 0;
-  for (int i = 1; i < 4; ++i) if (change[i] < change[best]) best = i;
+  for (int i = 1; i < 1 << f.cdef_bits; ++i) if (change[i] < change[best]) best = i;
   return best;
 }
 #include "restore.inc"
@@ -9209,7 +9219,7 @@ static TINY_WASM_SIZE void write_block(rc_t *rc, int x, int y, int lvl) {
   int sc = (has_above(y) ? w_skip[y4 - 1][x4] : 0) + (has_left(x) ? w_skip[y4][x4 - 1] : 0);
   S(&k, E.mc.skip[sc], b->skip, 2);
 #ifdef TINY_THREE_PRICE
-  if (!b->skip && cdef_index >= 0) { BIT(&k, cdef_index >> 1); BIT(&k, cdef_index & 1); cdef_index = -1; }
+  if (!b->skip && cdef_index >= 0) { if (cdef_bits == 2) BIT(&k, cdef_index >> 1); BIT(&k, cdef_index & 1); cdef_index = -1; }
 #endif
 #ifdef TINY_WIDE_LOSSLESS
   int16_t identity_levels[16 * 16];
@@ -10213,11 +10223,11 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   if (three_price) {
     // One setting per quantizer for the whole frame: nothing about the content is decided per image.
     const tuning::FrameFilters filters = tuning::frame_filters(E.qidx);
-    f.lf0 = f.lf1 = f.lf_uv = filters.loop;
     f.cdef_y_pri = filters.primary; f.cdef_y_sec = filters.secondary;
     f.cdef_uv_pri = filters.chroma_primary; f.cdef_uv_sec = filters.chroma_secondary;
     f.damping_minus_3 = filters.damping - 3;
-    f.cdef_choice = E.qidx <= tuning::CDEF_CHOICE_LIMIT && !alpha && !E.lossless;
+    f.cdef_bits = alpha || E.lossless ? 0 : speed && *speed > tuning::CDEF_CHOICE_SPEED ? E.qidx <= tuning::CDEF_ONE_BIT_LIMIT : E.qidx <= tuning::CDEF_CHOICE_LIMIT ? 2 : 0;
+    f.lf0 = f.lf1 = f.lf_uv = f.cdef_bits == 2 ? filters.loop_beside : filters.loop;
   }
 #endif
 #ifdef TINY_STATS
@@ -10241,7 +10251,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   if (tiny_no_filters == 1) {
     f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = 0;
 #ifdef TINY_THREE_PRICE
-    f.cdef_choice = 0;
+    f.cdef_bits = 0;
 #endif
   }
   if (!alpha) {
@@ -10249,7 +10259,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     const uint8_t own[4] = {uint8_t(f.cdef_y_pri), uint8_t(f.cdef_y_sec), uint8_t(f.cdef_uv_pri), uint8_t(f.cdef_uv_sec)};
     for (int i = 0; i < 4; ++i) memcpy(tiny_cdef.strengths[i], own, 4);
 #ifdef TINY_THREE_PRICE
-    if (f.cdef_choice) for (int i = 0; i < 4; ++i) memcpy(tiny_cdef.strengths[i], &tuning::cdef_setting(f.qidx, i), 4);
+    for (int i = 0; i < 1 << f.cdef_bits; ++i) { const tuning::CdefSetting c = cdef_setting(f, i); memcpy(tiny_cdef.strengths[i], &c, 4); }
 #endif
   }
 #endif
@@ -10602,7 +10612,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
-    if (f.cdef_choice) cdef_index = choose_cdef(f, superblock_cost);
+    cdef_bits = f.cdef_bits;
+    if (cdef_bits) cdef_index = choose_cdef(f, superblock_cost);
 #endif
 #ifdef TINY_KEEP_RECON
     if (!alpha) {
@@ -10616,8 +10627,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #ifdef TINY_THREE_PRICE
     if (restoring) {
       fhdr_t own = f;
-      if (f.cdef_choice) {
-        const tuning::CdefSetting &c = tuning::cdef_setting(f.qidx, cdef_index);
+      if (f.cdef_bits) {
+        const tuning::CdefSetting c = cdef_setting(f, cdef_index);
         own.cdef_y_pri = c.primary; own.cdef_y_sec = c.secondary; own.cdef_uv_pri = c.chroma_primary; own.cdef_uv_sec = c.chroma_secondary;
       }
       restoration::superblock(rc, own, true);

@@ -288,7 +288,7 @@ static TINY_WASM_SIZE void seq_header(bytes_t *out, int w, int h, int mono, int 
 typedef struct {
   int qidx, lf0, lf1, lf_uv, sct, cdef_y_pri, cdef_y_sec, cdef_uv_pri, cdef_uv_sec, txsel, dq, uv_ac_delta, damping_minus_3;
 #ifdef TINY_THREE_PRICE
-  int cdef_choice;   // superblocks choose among four settings
+  int cdef_bits;   // 1: superblocks take the filter or none, 2: one of the four settings for the quantizer
 #endif
 } fhdr_t;
 
@@ -296,11 +296,18 @@ typedef struct {
 static bool writing_identity_trial;
 #endif
 
+#ifdef TINY_THREE_PRICE
+static TINY_WASM_SIZE tuning::CdefSetting cdef_setting(const fhdr_t &f, int i) {
+  if (f.cdef_bits == 2) return tuning::cdef_setting(f.qidx, i);
+  if (i) return {};
+  return {uint8_t(f.cdef_y_pri), uint8_t(f.cdef_y_sec), uint8_t(f.cdef_uv_pri), uint8_t(f.cdef_uv_sec)};
+}
+#endif
 static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
 #ifdef TINY_THREE_PRICE
-  const int cdef_choice = f->cdef_choice;
+  const int cdef_bits = f->cdef_bits;
 #else
-  const int cdef_choice = 0;
+  const int cdef_bits = 0;
 #endif
 #ifdef TINY_WIDE_LOSSLESS
   const bool identity_segment = writing_identity_trial;
@@ -339,10 +346,10 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     bits(b, identity_segment ? 0 : f->lf0, 6); bits(b, identity_segment ? 0 : f->lf1, 6);
     if (!mono && (f->lf0 || f->lf1)) { bits(b, f->lf_uv, 6); bits(b, f->lf_uv, 6); }
     bits(b, 0, 3); bits(b, 0, 1);      // sharpness, delta enabled
-    bits(b, f->damping_minus_3, 2); bits(b, 2 * cdef_choice, 2);      // cdef damping-3, cdef_bits
+    bits(b, f->damping_minus_3, 2); bits(b, cdef_bits, 2);      // cdef damping-3, cdef_bits
 #ifdef TINY_THREE_PRICE
-    if (cdef_choice) for (int i = 0; i < 4; ++i) {
-      const tuning::CdefSetting &c = tuning::cdef_setting(f->qidx, i);
+    if (cdef_bits) for (int i = 0; i < 1 << cdef_bits; ++i) {
+      const tuning::CdefSetting c = cdef_setting(*f, i);
       bits(b, c.primary, 4); bits(b, c.secondary, 2);
       if (!mono) { bits(b, c.chroma_primary, 4); bits(b, c.chroma_secondary, 2); }
     } else
