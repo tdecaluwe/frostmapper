@@ -298,6 +298,7 @@ static uint32_t search_draw(int x, int y, int lvl);
 static int16_t tp_sb_kind[tuning::three_price::feature_count];   // the current superblock's features, log2 densities in sixteenths
 // The split loops being searched, per level: the cost of the block whole (0: not known), of the blocks before this one, its number.
 static struct { float whole, sum; int child; } tp_race[5];
+static struct { float whole, child[4]; int children; } rect_node[5];   // what the open node of each level cost whole and in quarters
 struct PricedTrial {
   float saved, offered, work, count, prior, near;   // prior: saving per byte and unit; near: weight of the lessons here
   float seen[tuning::three_price::feature_count], seen_count;
