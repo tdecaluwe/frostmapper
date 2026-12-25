@@ -8,7 +8,7 @@ struct RectLuma { blk_t best; RectResidual residual; uint8_t pred[RECT_AREA]; fl
 static constexpr uint8_t rect_tried_types[7] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST, TX_IDTX, TX_V_DCT, TX_H_DCT};
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_types(const RectBlock &b, RectLuma &l) {
   int types[7], n = 0;
-  for (int t : rect_tried_types) if (!(l.types >> t & 1)) types[n++] = t;   // of all types, 0 to 15, only these occur
+  for (int t : rect_tried_types) if (!(l.types >> t & 1) && !(line_type(t) && b.lw + b.lh == 8)) types[n++] = t;   // of all types, 0 to 15, only these occur
   RectResidual trial;
   const float mode_cost = rect_mode_cost(b, l.best);
   if (!n) return;

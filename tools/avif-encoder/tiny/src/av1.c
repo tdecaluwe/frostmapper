@@ -4433,7 +4433,12 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     float sse = q_err / (gg * gg);
     uint8_t alpha4[16];
     if (lg == 5 && !constrained && !eob) sse = residual_sse;   // the prediction itself
-    else if (lg == 5 || constrained) {                  // measure actual clipped reconstruction for biased alpha
+#ifdef TINY_THREE_PRICE   // the transform's own error for every size: the rounding of pixels would count against 32x32 alone
+    else if (constrained) {
+#else
+    else if (lg == 5 || constrained) {
+#endif
+      // Measure the actual clipped reconstruction, for biased alpha.
       uint8_t cur[32 * 32];
       for (int r = 0; r < n; r++) memcpy(cur + r * n, pred + r * n, n);
       if (eob) dequant_recon(tmp, eob, lg, type, E.dcq, plane_acq, cur, n);
@@ -10525,6 +10530,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       tp_split_trial.approach();
       for (auto &kind : tp_leaf_trials) for (auto &size : kind) for (auto &trial : size) trial.approach();
       for (auto &trial : rect_trials) trial.approach();
+      for (auto &trial : late_trials) trial.approach();
       for (auto &step : tp_palette_returns) for (auto &size : step) size.fade();
       tp_whole_trial.fade();
       for (auto &trial : further_trials) trial.approach();
