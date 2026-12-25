@@ -362,6 +362,23 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
   const int pt = plane > 0;
   rdoq_costs *costs = rdoq_cost_table(0, pt);
   cdf_t (*br_cdf)[5] = E.cc.br[0][pt];
+#ifdef TINY_THREE_PRICE
+  const int last = scan4_bytes[eob - 1], last_level = abs(lev[last]);
+  int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
+  cost += costs->last[eob == 1 ? 0 : eob <= 3 ? 1 : eob <= 5 ? 2 : 3][(last_level > 3 ? 3 : last_level) - 1];
+  static_assert(sizeof costs->base[0] == 4 * sizeof costs->base[0][0]);
+  uint8_t place[16];   // in the table of the base costs
+  wasm_v128_store(place, wasm_i8x16_add(base, wasm_i8x16_shl(wasm_v128_load(base_ctx), 2)));
+  const uint16_t *const prices = (const uint16_t *)costs->base;
+  for (int c = eob - 1; --c >= 0;) cost += prices[place[scan4_bytes[c]]];
+  for (unsigned large = wasm_i8x16_bitmask(wasm_i8x16_eq(base, wasm_i8x16_splat(3))); large; large &= large - 1) {
+    const int pos = __builtin_ctz(large), ctx = br_ctx[pos];
+    cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), abs(lev[pos]));
+  }
+  const int nnz = __builtin_popcount(wasm_i8x16_bitmask(wasm_i8x16_gt(base, wasm_i8x16_splat(0))));
+  const v128_t sums = wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(br)), half = wasm_i64x2_add(sums, wasm_i64x2_shr(sums, 32));
+  const int cul = wasm_i32x4_extract_lane(half, 0) + wasm_i32x4_extract_lane(half, 2);   // of levels up to 63: only up to 7 counts
+#else
   int cul = 0, nnz = 0;
   int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
   for (int c = eob - 1; c >= 0; c--) {
@@ -378,6 +395,7 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
       cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), level);
     }
   }
+#endif
   const int dc = lev[0];
   cost += 256 * nnz;
   if (dc) cost += sym_cost(E.cc.dc_sign[pt][dcs_ctx], dc < 0) - 256;
