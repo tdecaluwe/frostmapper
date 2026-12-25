@@ -10,33 +10,33 @@ static void rect_inverse64(const int16_t *lev, int lw, int lh, int dc_q, int ac_
 // ---- transforms
 static bool vertical_adst(int type) { return type == TX_ADST_DCT || type == TX_ADST_ADST; }
 static bool horizontal_adst(int type) { return type == TX_DCT_ADST || type == TX_ADST_ADST; }
-// One axis of w x h values, four rows at a time: transformed along the rows (`kind` -1: as they are) and turned.
-static void rect_turn(const float *from, int lw, int h, int kind, float gain, float *to) {
-  const int w = 1 << lw, t = lw - 2;
+// One axis of w x h values, four lanes at a time: the columns where they are, or then the rows, turned as coefficients are stored.
+// `kind`: 0 DCT, 1 ADST, -1 as they are.
+static void rect_pass(const float *from, int lw, int lh, int kind, bool rows, float *to) {
+  const int w = 1 << lw, h = 1 << lh, n = rows ? w : h, t = (rows ? lw : lh) - 2, lanes = rows ? h : w;
   const bool fast = kind == 0 && t > 0;
-  for (int r = 0; r < h; r += 4) {
+  for (int r = 0; r < lanes; r += 4) {
     v4 in[32], out[32];
-    for (int c = 0; c < w; c += 4) {
+    if (rows) for (int c = 0; c < w; c += 4) {
       const v4fu *const a = (const v4fu *)(from + r * w + c); const int row = w >> 2;
       TR4(a[0], a[row], a[2 * row], a[3 * row], in[c], in[c + 1], in[c + 2], in[c + 3])
-    }
+    } else for (int k = 0; k < h; ++k) in[k] = *(const v4fu *)(from + k * w + r);
     if (fast) (t == 1 ? lee4_8 : t == 2 ? lee4_16 : lee4_32)(in, out);
-    for (int k = 0; k < w; ++k) {
+    for (int k = 0; k < n; ++k) {
       v4 sum = {};
       if (fast) sum = out[k] * lee_scale[t][k];
       else if (kind < 0) sum = in[k];
-      else for (int i = 0; i < w; ++i) sum += in[i] * (kind ? admT[t][i & 15][k & 15] : dctmT[t][i][k]);
-      *(v4fu *)(to + k * h + r) = sum * gain;
+      else for (int i = 0; i < n; ++i) sum += in[i] * (kind ? admT[t][i & 15][k & 15] : dctmT[t][i][k]);
+      *(v4fu *)(to + k * lanes + r) = rows ? sum * 8 : sum;
     }
   }
 }
 static void rect_forward(const float *res, int lw, int lh, int type, float *coef) {   // 8 x an orthonormal transform
   if (lw > 5 || lh > 5) { rect_forward64(res, lw, lh, coef); return; }
-  float half[RECT_AREA], turned[RECT_AREA];
+  float half[1024];
   WK(tx_px, 1 << (lw + lh));
-  rect_turn(res, lw, 1 << lh, type == TX_IDTX || type == TX_V_DCT ? -1 : horizontal_adst(type), 1, half);
-  rect_turn(half, lh, 1 << lw, type == TX_IDTX || type == TX_H_DCT ? -1 : vertical_adst(type), 1, turned);
-  rect_turn(turned, lw, 1 << lh, -1, 8, coef);
+  rect_pass(res, lw, lh, type == TX_IDTX || type == TX_H_DCT ? -1 : vertical_adst(type), false, half);
+  rect_pass(half, lw, lh, type == TX_IDTX || type == TX_V_DCT ? -1 : horizontal_adst(type), true, coef);
 }
 static void rect_inverse_add(const int16_t *lev, int lw, int lh, int type, int dc_q, int ac_q, uint8_t *dst, int stride) {
   if (lw > 5 || lh > 5) { rect_inverse64(lev, lw, lh, dc_q, ac_q, dst, stride); return; }
