@@ -174,7 +174,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
     }
     for (int i = 0; i < 4; ++i) error += errors[i];
     if (b.longest() > 5) { const float lost = sse * 64 - (kept[0] + kept[1] + kept[2] + kept[3]); if (lost > 0) error += lost; }
-    if (any[0] | any[1] | any[2] | any[3]) for (eob = coded; !lev[s.pos[eob - 1]];) --eob;
+    if (any[0] | any[1] | any[2] | any[3]) for (eob = coded; !lev[s.pos(eob - 1)];) --eob;
     float weight = E.settings->rq;
     if (p && E.budget_floor) weight *= 1.0f + E.chroma_rate_increase;
     FinishOffer finish;   // of 64x32 only the lower 32x32 frequencies are coded

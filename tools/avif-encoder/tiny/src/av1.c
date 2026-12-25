@@ -3699,7 +3699,9 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
 // per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
 static int q_rate;
 static int eob_tab[4][2][24];
+#ifndef TINY_THREE_PRICE
 static uint8_t eob_index[1025];
+#endif
 
 static void init_eob_index(void) {
   for (int e = 1; e <= 1024; e++) {
@@ -3711,6 +3713,9 @@ static void init_eob_index(void) {
 }
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
+#ifdef TINY_THREE_PRICE
+  memset(end_prices, 0, sizeof end_prices);
+#endif
   for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
     const cdf_t *cdf = eob_cdf(t + 2, pt);
     int *table = eob_tab[t][pt];
