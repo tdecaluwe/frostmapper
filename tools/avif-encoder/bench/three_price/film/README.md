@@ -453,6 +453,6 @@ Causes of the tiles that lost with bd5e68b9, each part alone on 5084357c:
 | 1 | -.07 % | +.9 % | +2.3 % | 55 / 3 |
 | .8 | -.26 % | +2.2 % | +2.3 % | 51 / 11 |
 | .5 | -.31 % | +2.4 % | +3.0 % | 43 / 6 |
-| 0 | not measured | not measured | -8.6 % | |
+| 0 (91 tiles) | -.10 % | -11.0 % | -8.6 % | 17 / 5 |
 
-40 film frames, 4:2:0: -.99 % at .8 (counted work +3.8 %), -.09 % at .5 (-3.5 %).
+40 film frames, 4:2:0: -.99 % at .8 (counted work +3.8 %), -.09 % at .5 (-3.5 %). Six low-rate frames at 0: +.07 %.
