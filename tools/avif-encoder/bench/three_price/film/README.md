@@ -245,3 +245,5 @@ The other 23 kinds lie within about twice their standard error of the common rat
 
 Against a2b2c2dd: 40 film frames +.12 % at .8 and +.11 % at .5 for 2.2 and 7.9 % less real time;
 364 tiles .00/+.12/+.04 % at 1/.8/.5, and in WebAssembly (122 tiles) 0/-3.6/-4.7 % real time. Setting 0 does not change.
+
+On the next base (f1092248) the same change gives, on 91 tiles, +.14 % at .8 and +.04 % at .5 for 2.5 and 3.4 % less WebAssembly time, and on 6 film frames +.05 and +.12 % for 5 % less work: a gain at .5, even at .8 on tiles.

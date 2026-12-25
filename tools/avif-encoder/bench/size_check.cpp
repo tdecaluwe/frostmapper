@@ -124,6 +124,7 @@ static double filter_change(const Frame &f, const uint8_t *recon, int superblock
     double sum = 0; int count = 0;
     const int sx = p ? f.sx : 0, sy = p ? f.sy : 0;
     for (int y = by >> sy; y << sy < f.h && y << sy < by + 64; ++y) for (int x = bx >> sx; x << sx < f.w && x << sx < bx + 64; ++x, ++count) sum += abs(f.plane[p][(size_t)y * f.w + x] - recon[p * n + (size_t)y * f.w + x]);
+    if (count < 64) count = 64;   // slivers at the right and bottom edge: deblocking may change every sample of one row
     if (sum / count > worst) worst = sum / count;
   }
   return worst;
