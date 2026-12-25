@@ -85,6 +85,8 @@ the residual's squared error is below what the cheapest coded block costs beyond
 
 Later cut to one test of 190 bytes gzip, on chroma and 4x4 luma squares only, with one level of 1 as the cheapest coded block:
 fewer instructions than the version above (16 tiles, q30: -.7 % at 1, -1.8 % at .5; 3 film crops -1.3, -1.8 %). `already_lost()` brought nothing.
+Against the tip at equal counted work, 1 / .8 / .5 / 0: 364 tiles -.02 -.03 -.01 -.01 %, 29 film frames -.02 -.19 -.09 -.03 %; no picture over
++1 %, two single qualities over +3 % at the same setting (+4.1, +3.7 %). Real time: no difference at 1; 3 film crops at .5 -1.3 % beside a control of -.3 %.
 
 ## Fewer transforms: nothing to leave out
 
