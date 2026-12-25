@@ -412,6 +412,6 @@ Both changes together, size at equal PSNR and counted work, %; tiles are 364 wit
 | 0, without the deblocking | -.05 | +1.3 | 0 | 5 | -.09 | +1.0 | under +.2 |
 
 The new deblocking level alone, on 29 frames at qualities 14 to 32: -.13/-.09/-.06 % at 1/.8/.5. On the 364 tiles at the same qualities: -.04/-.01/+.02 %, one tile over +.5 % (kartverket z16/34934/18586, +.57 at 1).
-Real WebAssembly time on 46 tiles, order shuffled, with a second copy of the base within .2 %: +.4 to +.7 % at 1, +.2 % at .8; no valid run at .5. At 1 the files are the same but for the deblocking, and a module that never calls the trial
+Real WebAssembly time on 46 tiles, order shuffled, with a second copy of the base within .2 %: +.4 to +.7 % at 1, +.2 % at .8, +1.0 % at .5 (three parts of the tiles: +1.3, +1.5, +.3); no valid run at 0. At 1 the files are the same but for the deblocking, and a module that never calls the trial
 reads +.2 to +.4 % too, so that is where the code lands and not the forecast. On 12 crops of film +.2/+.5/+.7 % at 1/.8/.5.
 Lossless files and the ordinary build are unchanged; 535 bytes more gzipped.
