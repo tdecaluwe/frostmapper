@@ -262,10 +262,10 @@ Share of all counted work, 30 to 46 tiles and 6 film frames, qualities 20, 50 an
 
 An oracle that skipped every losing trial would save 24 % on tiles and 38 % on film; that is the ceiling for "fewer full codings".
 
-- Coding a mode with one of its two transform types first, and the second only by offer: no gain (tiles +.02 %, film +.02 % for +.4/-1.4 % work at .5; stricter: film +.09 to +.3 %).
-  The refinement is already skipped for 42 to 68 % of the losing 4x4 codings, so the second type costs little where it is hopeless. Dropped.
+- Coding a mode with one of its two transform types first, and the second only by offer: no gain (tiles +.02 %, film +.02 % for +.4/-1.4 % work at .5; stricter: film +.05 to +.31 %).
+  The refinement is already skipped for 42 (tiles) and 61 % (film) of the losing 4x4 codings, so the second type costs little where it is hopeless. Dropped.
 - Stopping a rectangle after its first part, by a forecast of the rest (its share of the node's error and activity): 1.1 to 1.6 % of film's work for .5 to 1 % of what rectangles bring. Small; not built.
-- The share of a further luma mode's saving that lasts depends neither on the block size (8, 16, 32) nor on the setting (.8, .5, .25): .05 and .5 against .2 stay within noise in 16 of 18 cases on tiles.
+- The share of a further luma mode's saving that lasts depends neither on the block size (8, 16, 32) nor on the setting (.8, .5, .25): .05 and .5 instead of .2 leave at most .04 % net on tiles, and on 16 film frames at most .15 % (standard error .07), without a pattern.
 - Two trials inside a rectangle ran unpriced: cutting its luma into square transforms (film 5.7 % of all work, a win in 10 %), and searching a palette where no block around has one (film 2.7 % of all work for no gain, tiles .9 %).
   Both are offers now (`FURTHER_CUT`, `FURTHER_PALETTE`). What a cut brings per work grows a thousandfold with the bits per pixel, which its forecast knows.
 
