@@ -2475,6 +2475,39 @@ static int binary_palette_interior_rate(const uint8_t (*rows)[FW], int x, int n,
 }
 #endif
 
+#ifdef TINY_THREE_PRICE
+// How often each symbol of a palette map occurs in each of the five contexts, eight entries a context.
+static void palette_map_symbols(const uint8_t (*rows)[FW], int x, int n, int height, int m, int *seen) {
+  memset(seen, 0, 5 * 8 * sizeof *seen);
+  for (int c = x + 1; c < x + n; ++c) ++seen[pal_promote(rows[0][c], rows[0][c - 1])];
+  for (int r = 1; r < height; ++r) ++seen[pal_promote(rows[r][x], rows[r - 1][x])];
+#ifdef __wasm_simd128__
+  if (m == 2) {   // the 16 patterns of an entry and its three neighbours, counted by symbol: contexts 2 to 4, common and rare
+    const v128_t skip = n == 8 ? wasm_i64x2_make(0xff, -1) : wasm_i64x2_make(0xff, 0);
+    int rare[3] = {}, all[3] = {};
+    for (int r = 1; r < height; ++r) for (int c = 0; c < n; c += 16) {
+      const uint8_t *row = rows[r] + x + c, *above = rows[r - 1] + x + c;
+      const auto load = [&](const uint8_t *at) { return n == 8 ? wasm_v128_load64_zero(at) : wasm_v128_load(at); };
+      const v128_t own = load(row), left = load(row - 1), top = load(above), diagonal = load(above - 1);
+      const v128_t sides = wasm_i8x16_ne(left, top), corner = wasm_v128_andnot(wasm_i8x16_ne(diagonal, left), sides);
+      // Where the sides differ, the diagonal's colour comes first, else the sides'.
+      const v128_t first = wasm_v128_bitselect(diagonal, left, sides), odd = wasm_i8x16_ne(own, first);
+      const v128_t off = c ? wasm_i32x4_splat(0) : skip;
+      const unsigned valid = ~wasm_i8x16_bitmask(off) & 0xffff, two = wasm_i8x16_bitmask(sides) & valid,
+                     three = wasm_i8x16_bitmask(corner) & valid, miss = wasm_i8x16_bitmask(odd) & valid;
+      all[0] += __builtin_popcount(two); all[1] += __builtin_popcount(three); all[2] += __builtin_popcount(valid & ~two & ~three);
+      rare[0] += __builtin_popcount(two & miss); rare[1] += __builtin_popcount(three & miss); rare[2] += __builtin_popcount(miss & ~two & ~three);
+    }
+    for (int i = 0; i < 3; ++i) { seen[8 * (i + 2)] += all[i] - rare[i]; seen[8 * (i + 2) + 1] += rare[i]; }
+    return;
+  }
+#endif
+  for (int r = 1; r < height; ++r) {
+    const uint8_t *row = rows[r], *above = rows[r - 1];
+    for (int c = x + 1; c < x + n; ++c) ++seen[pal_contexts[row[c - 1]][above[c]][above[c - 1]][row[c]]];
+  }
+}
+#endif
 static uint64_t map_price_key[512];   // prices of 64x64 palette maps; kept from one image to the next
 static int map_price[512];
 #ifdef TINY_BENCH
@@ -2491,8 +2524,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
     // A 64x64 block is priced by prediction and mode bits alone, and its map is most of those bits. Over 4095
     // symbols the range coder's per-symbol CDF adaptation makes a flat map far cheaper than its first symbols'
     // probabilities say (frozen CDFs overcharged such maps by about a third and split them needlessly), so these
-    // maps are priced as the coder codes them: same scan, same adaptation on a local copy. Smaller maps keep the
-    // frozen price, which is within a few percent there. Identical maps recur (the same block priced again, flat
+    // maps are priced as the coder codes them: same scan, same adaptation on a local copy. Smaller maps are
+    // priced from their symbol counts below (three-price), or by the frozen CDFs. Identical maps recur (the same block priced again, flat
     // maps anywhere), so prices are cached by the map's content and the CDFs it starts from.
     uint64_t h = 0x9e3779b97f4a7c15ull * (uint64_t)(n * 16 + m * 2 + uv + 1);
     for (int i = 0; i < 5; i++)
@@ -2565,6 +2598,30 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
   if (!k->rc) {
     // Decision-time CDFs are fixed. Row order keeps reads contiguous and
     // produces the same integer sum as the range coder's diagonal scan.
+#ifdef TINY_THREE_PRICE
+    // The coder adapts to a map while it codes it, so tables that others taught badly make it dear only at first.
+    // Priced as they stand, one noisy palette could price all later ones out of the picture. The excess over the map's own
+    // entropy fades with the symbols of a context, and learning costs some bits. Fitted to replays: an error of 12 bits
+    // instead of 74 on contexts of 256 symbols and more.
+    // Luma only, and not in lossless files, whose trials are fitted to the plain price. Chroma maps priced so, or by an exact
+    // replay, won blocks that made some pictures 1 to 2 % larger and gained nothing on average.
+    const uint16_t *rates = pal_map_rate_table(uv, m, cdf);
+    int seen[5 * 8];
+    palette_map_symbols(rows, x, n, height, m, seen);
+    float bits = 0;
+    for (int ctx = 0; ctx < 5; ++ctx) {
+      const int *of = seen + 8 * ctx, learnt = cdf[ctx][m];
+      int total = 0, frozen = 0, own = 0;
+      for (int i = 0; i < m; ++i) total += of[i], frozen += of[i] * rates[8 * ctx + i];
+      if (!total) continue;
+      if (E.lossless || uv) { bits += float(frozen); continue; }   // as the tables stand: see above
+      for (int i = 0; i < m; ++i) if (of[i]) own += of[i] * cost_tab[(of[i] * 1024 + total / 2) / total];
+      const float fade = 29 + 0.1f * float(learnt), excess = float(frozen > own ? frozen - own : 0);
+      bits += float(own) + excess * fade / (fade + float(total)) + 0.247f * float((m - 1) * cost_tab[8 * 1024 / (8 + total)]);
+    }
+    k->cost += int(bits);
+    return;
+#else
     const uint16_t *costs = pal_map_rate_table(uv, m, cdf);
     int sum = 0;
     for (int c = x + 1; c < x + n; c++)
@@ -2586,6 +2643,7 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
     }
     k->cost += sum;
     return;
+#endif
   }
   for (int kk = 1; kk < n + height - 1; kk++)
     for (int j = kk < n - 1 ? kk : n - 1; j >= (kk - height + 1 > 0 ? kk - height + 1 : 0); j--) {
