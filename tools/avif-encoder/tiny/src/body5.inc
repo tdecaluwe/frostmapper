@@ -1946,8 +1946,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
   }
   bytes_t o = {0};
-  g_photo = 0;
 #ifndef TINY_THREE_PRICE
+  g_photo = 0;
   g_lowcol = 0;
 #endif
 #ifdef TINY_STATS
@@ -1978,12 +1978,12 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #ifdef TINY_STATS
     tiny_st[0][TS_gphoto] = gphoto; tiny_st[0][TS_ncolours] = nu;
 #endif
+#ifndef TINY_THREE_PRICE
     if (E.settings->photo) {
       g_photo = nu > E.settings->photo || gphoto || aphoto;
-#ifndef TINY_THREE_PRICE
       g_lowcol = nu <= 300;                 // palette-quantised source (e.g. OpenTopoMap): fewer palette candidates are enough
-#endif
     }
+#endif
     nu = gphoto || aphoto ? 1 << 30 : nu;   // greyscale and low-colour aerial photo tiles also get the intra edge filter
   }
   tuning::SearchSettings choices;
