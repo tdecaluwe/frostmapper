@@ -27,7 +27,7 @@ What is not in, and why:
 - Work of each step from its own modelled time (whole64.inc: `rect_work()`, `recount()`). New steps against the rest of the encoder, ns per unit on 10
   colour crops: 10.25 / 10.09 / 9.99 against 10.47 / 10.24 / 10.17 at .8 / .5 / .2.
 - Buffers of the rectangles had grown fourfold with 64x32 and every small rectangle copied them whole. Copies now have the size of the block, which makes the
-  small shapes 3.5 to 6 % faster than in the base; their `rect_extra` falls by as much (13 5 5 8 9 -> 11 3 4 6 7).
+  small shapes 3.5 to 6 % faster than in the base in modelled time; their `rect_extra` falls by as much (13 5 5 8 9 -> 11 3 4 6 7). Real WASM time does not confirm it, see below.
 - Time per counted unit against the base at .8 / .5 / .2 / 0: 10 tiles +.29 / +.07 / -.05 / +.09 %; 3 colour crops +.49 / -1.00 / -.74 / -.74; 10 crops -.91 / -.88 /
   -1.09. What is left on frames is not the new steps but the small shapes, which gained more there than on tiles.
 - `trial_share` was not refitted. fit_trial_work.py proposes 5 to 10 % more for the base as well, so that is not of this branch.
@@ -107,21 +107,23 @@ belongs at `divisible` and at the call of `search_whole64()`.
 
 ### Real WASM time, 4d2a9043 (without) against 66854839 (with large blocks)
 
-16 tiles, q 20 and 60, median of interleaved runs in random order, two pinned processes. **One build per variant cannot show 1 to 2 % at settings 1 and .8**: the same source with its data moved
-(`-z stack-size=` 1048576, 1049616, 1050672, 1052000) spreads over 2 % there, at .5 over .2 %. So every number here is the mean of these four builds.
+16 tiles, q 20 and 60, kit/time_layouts.py, only runs whose control stayed within .4 %. Change in time by the large blocks, mean of the tiles:
 
 | | 1 | .8 | .5 |
 |---|---|---|---|
-| time, mean of the tiles | +.04 (layouts +-1) | +4.4 | +5.6 |
-| time where the files are the same | -.29 | +1.7 | +1.9 |
+| quiet runs | 4 | 1 | 1 |
+| all tiles | +.45 (.38 to .50) | +3.5 | +5.6 |
+| tiles whose file kept its size | +.13 | +.6 | +2.1 |
 
-- At 1 there is no slowdown beyond the layout of one build. At .5, as sums, time grows by 3.6 % and counted work by 2.7 %: three quarters is search that was bought and counted, on few tiles (ngi z10 at q20: +87 %
-  time, +84 % work, -12 % bytes). **The counter misses the other .9 %**, more at q60 (half of the extra time) than at q20 (a sixth).
-- Buffers and copies are not the cause. With the 64-wide work switched off the build is .2 to .4 % slower than the base (one build each). Two byte-identical changes brought nothing: `NodeState` kept per part and only what the
-  part overwrites (-.08 % at .5, +.15 at 1), and buffers of rect_code() and rect_forward() as large as the block (-.08, +.30); both together -.05, +.34. Not merged.
-- Profile at .5: the halves take 80 of 3900 ms, nearly all in prediction, transforms and coefficient costs. All `NodeState` copies together take 13 ms, 4 of them for 64x64.
-- To win time back, fewer or better priced trials are needed, and that changes files. A first step would be to fit the charge on WASM time instead of modelled time:
-  of 121 ms extra on these tiles the counter sees 89 (q20 72 of 86, q60 17 of 35). Not tried.
+- **The charge of the 64-wide work is right.** Same code at .5, that work switched on or off: time +3.43 %, counted work +3.48 % (sums). It is search that was bought, on few tiles.
+- **The surcharge of the small rectangles is too low in WASM.** With the 64-wide work off, against 4d2a9043: time +.2 %, counted work -.7 %. rect_extra went from 13 5 5 8 9 to 11 3 4 6 7 because modelled time showed the small
+  shapes 3.5 to 6 % faster after their copies became smaller; real time does not show it. That is the .9 % the counter misses at .5. Refit it on WASM time.
+- Per tile, with the counted units: results/wasm_time_per_tile_66854839.txt. The units are of the native build; in 6 of the 96 encodes its file has another size than the WASM one.
+- Buffers and copies are not the cause. Two byte-identical changes brought nothing (four quiet runs at 1, one at .8, one at .5): buffers of rect_code() and rect_forward() as large as the block +.05 / +.03 / -.03 %, together with
+  `NodeState` kept per part, only what the part overwrites, -.02 / -.08 / -.04 %. Not merged.
+
+Two ways to be wrong, both of which happened here: on this shared machine the same code differs by up to 2 % from itself in a disturbed run, which looks like an effect of the memory layout; and V8 shares the machine code of
+byte-identical modules, so a base that is loaded twice looks .5 % faster than everything else. The script has a control for the first and names every module differently against the second.
 
 ### Two single tiles that looked bad
 
