@@ -23,6 +23,13 @@ So blocks, modes, transforms and quantisation together are level with preset 3 f
 | the price of a bit is raised per superblock by content (`rate_weight`, +40 to 48 % on three of four frames looked at); one price 1.2 times the base is better | -.65 (.02-.1: -1.1) | -.29/-.11 at .8, low/high quality, with 3.7/1.6 % less work; -.2 at 0 | encoded |
 | deblocking too weak, CDEF's strengths too high for film | -.9 before the Wiener filter, -.2 after today's | +.2 to +.3: the maps pay | encoded |
 | CDEF by superblock (claude/avif-film-tools) | -.3, but +1.2 below .1, where it lacks the newer deblocking | see there | encoded |
+| no transform split inside blocks of 32x32 and 64x64 | -.95 / -.6 at .1-.2 / .2-.4; below .1 -1.35 to -1.85 | not measured | forced in ours, exact streams, 40 frames; work not charged (the session on rates below .1) |
+| filter intra is never chosen on film at setting 0 | SVT loses .5 without it; `claude/avif-film-tools` found -.1 per block size in ours for 7 % work | not measured | SVT with it off |
+
+The gains overlap in part and were not all measured together: do not simply add them.
+
+Not a cause: chroma's share. At equal size our U and V are .3 to .4 dB lower and luma up to .1 higher, with filters or without; without them the sum is level with preset 3 (+.01 dB,
+`planes.py`), and quantising chroma 6 steps finer or coarser changes the size by -.05 / +.1 %. At equal luma PSNR the gap looks smaller for that reason only.
 
 Not causes: strength of the coefficient refinement (.88: +.2, 1.12: 0), chroma quantiser (-6: -.05, +6: +.1). SVT's lead of preset 2 over 3 (1.4 %) is its deeper search.
 
