@@ -576,7 +576,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price);
     tp::log_densities(f, tp_kind);
-    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind);
+    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind, lvl == 4 ? 8 : 1);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
