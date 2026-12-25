@@ -136,7 +136,7 @@ struct rc_t : ByteStream {
   uint32_t low, rng;
   int cnt;
 #ifdef TINY_THREE_PRICE
-  bool noted;   // its symbols may have to be coded again (restore.inc)
+  bool noted;   // its symbols wait for the filters that stand before them (restore.inc)
 #endif
 };
 static void rc_init(rc_t *r) { memset(r, 0, sizeof *r); r->first = r->last = NO_CHUNK; r->rng = 0x8000; r->cnt = -9; }
@@ -162,11 +162,14 @@ static void rc_norm(rc_t *r, uint32_t low, unsigned rng) {
 }
 #ifdef TINY_THREE_PRICE
 static const cdf_t even_cdf[2] = {16384, 0};
-static void rc_note(int s, const cdf_t *icdf, int nsyms);   // restore.inc
+static void rc_note(rc_t *r, int s, const cdf_t *icdf, int nsyms);   // restore.inc
 #endif
 // Encode symbol s of an nsyms-ary alphabet; icdf = libaom-style inverse CDF (32768 - cdf).
 static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
   WK(rc_sym, 1);
+#ifdef TINY_THREE_PRICE
+  if (r->noted) { rc_note(r, s, icdf, nsyms); return; }
+#endif
   uint32_t l = r->low, rng = r->rng;
   unsigned fl = s > 0 ? icdf[s - 1] : 32768, fh = icdf[s];
   int N = nsyms - 1;
@@ -178,21 +181,18 @@ static void rc_sym(rc_t *r, int s, const cdf_t *icdf, int nsyms) {
     rng -= ((rng >> 8) * (fh >> 6) >> 1) + 4 * (N - s);
   }
   rc_norm(r, l, rng);
-#ifdef TINY_THREE_PRICE
-  if (r->noted) rc_note(s, icdf, nsyms);
-#endif
 }
 #ifdef TINY_THREE_PRICE
 TINY_WASM_NOINLINE
 #endif
 static void rc_literal_bit(rc_t *r, int bit) {  // equiprobable bit
   WK(rc_sym, 1);
+#ifdef TINY_THREE_PRICE
+  if (r->noted) { rc_note(r, bit, even_cdf, 2); return; }
+#endif
   const uint32_t upper = ((r->rng >> 8) << 7) + 4;
   const uint32_t lower = r->rng - upper;
   rc_norm(r, r->low + (bit ? lower : 0), bit ? upper : lower);
-#ifdef TINY_THREE_PRICE
-  if (r->noted) rc_note(bit, even_cdf, 2);
-#endif
 }
 static TINY_WASM_SIZE void rc_finish(rc_t *r) {
   uint32_t m = 0x3FFF, l = r->low;
@@ -355,10 +355,9 @@ static TINY_WASM_SIZE void frame_header(bitw_t *b, const fhdr_t *f, int mono) {
     if (!mono) { bits(b, f->cdef_uv_pri, 4); bits(b, f->cdef_uv_sec, 2); }
     if (cdef_choice) bits(b, 0, mono ? 6 : 12);   // the second setting: none
 #ifdef TINY_THREE_PRICE
-    if (restored) {   // Wiener in units of 64 x 64 pixels; 4:2:2 has none for chroma
-      const int halved = mono ? 0 : tiny_subsampled();
-      bits(b, mono ? 2 : halved == 1 ? 32 : 42, mono ? 2 : 6); bits(b, 0, 1);
-      if (halved == 2) bits(b, 1, 1);
+    if (restored) {   // Wiener in units of 256 x 256 pixels
+      bits(b, mono ? 2 : 42, mono ? 2 : 6); bits(b, 3, 2);
+      if (!mono && tiny_subsampled() == 2) bits(b, 1, 1);
     }
 #endif
     bits(b, f->txsel, 1);              // tx_mode_select (0: largest transform per block, 1: per-block tx_depth)

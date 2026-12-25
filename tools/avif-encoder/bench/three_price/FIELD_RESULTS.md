@@ -2196,3 +2196,47 @@ The forecasts did not lean on the weight: moving that of the splits by half an o
 -.02 / +.01 at .5 (down / up), that of the trials +.38 / -.16, -.04 / +.02, +.08 / -.03. Nothing was refitted.
 
 Three-price gzip 149.9 -> 148.3 KB; the ordinary build is the same file; lossless files are the same.
+
+## Wiener units of 256x256
+
+Loop restoration used 64x64 units, each fitted to its own superblock. Units are now 256x256 samples (128x128 for 4:2:0 chroma), fitted
+to sums over all their superblocks after CDEF. A unit's filter stands in the stream before its first superblock, so the symbols
+are noted until the open units are complete and coded then; there is no second coding or picture. A unit whose superblocks do not
+promise to pay for their sums is given up as a whole.
+
+Against the section above, 364 tiles, 23 qualities, size at equal PSNR and equal work, in brackets the change of work:
+
+| setting | q 8-28 | 28-60 | 60-96 | all | tiles over +1 / under -1 |
+|---|---|---|---|---|---|
+| 1 | -.30 (+1.8) | -.14 (+1.4) | +.08 (0) | -.12 | 0 / 17 |
+| .8 | -.52 (+1.5) | -.27 (+.7) | +.01 (+1.0) | -.26 | 1 / 8 |
+| .5 | -.52 (+.5) | -.26 (0) | -.02 (+.2) | -.26 | 0 / 4 |
+| 0 | -.55 (+.1) | -.26 (0) | -.02 (0) | -.27 | 0 / 8 |
+
+Worst: bas z13_4070_4239 +1.0 at .8, ign-ortho z16_33648_23376 +.8 at 1.
+
+40 film frames, 4:2:0, .1-.4 bits per pixel, equal PSNR: -.16 / -1.31 / -1.23 / -1.22 % at 1 / .8 / .5 / 0 for +.8 / +2.1 / +.7 / +.1 %
+of work; no frame loses more than .05 %.
+
+Pictures smaller than a unit (crops of 113 tiles, .8 / 0): 192x192 -.23 / -.22 %, 128x128 -.16 / -.11 %, 64x64 +.07 / +.08 % (none over
++.5): there the taps cost what they save.
+
+Real time in WASM, 28 tiles: +3.3 / +3.2 / +1.1 % at setting 1 (q 25 / 40 / 70), +1.4 % at .8, +.2 % at .5 and -2 to +.4 % at 0, the last two
+measured before units were given up at once. Static memory +4 KB. Notes take 1 MB as before; larger pictures use the
+free end of the output space, which the coded symbols never reach (tightest gap 768 KB on noise at quality 99). Without that,
+notes ran out on film at high quality and .3 % of the gain at .4-.8 bits per pixel was lost.
+Three-price gzip 148.3 -> 147.8 KB; the ordinary build and lossless files are the same.
+
+What went wrong on the way, all of one kind: a filter does harm where its fit has not looked.
+- Only a band of rows per superblock summed: a letterbox edge was missed and smeared, +16 % on one frame.
+- Superblocks bought one by one: the filter then also ran over the unbought ones, up to +20 % on single tiles at setting 1.
+- The columns at the right end of the frame left out of the sums: +14 % on one frame with a sharp edge there.
+- Rounding of the decoded samples costs 1/12 per changed sample; without that term gains are overestimated at high quality.
+Every third row is enough if the first one shifts from superblock to superblock: all rows gain .06 % more on film.
+
+## Split forecasts after a failed trial (nothing changed)
+
+One failed 32x32 trial lowers the later split forecasts of a picture by 1.5 to 2 octaves; on swisstopo z14_8580_5737 at .8, q 12 to 14,
+the palettes below are then never reached. Trying splits without the learnt correction on 1/16, 1/8 or 1/4 of the blocks, or always
+at 32 and above: the two rare ones leave that dip, the last cures it in part (21.8 -> 22.5 dB for 6233 -> 6356 bytes), and on 113
+tiles every variant loses .01 to .14 %, with nve-steep z11_1064_570 up to +14 %.
