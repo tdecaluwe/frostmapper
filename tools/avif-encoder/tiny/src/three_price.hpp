@@ -234,7 +234,7 @@ constexpr int64_t scale_exp2(int64_t x, int e) {
 //           0.2 to 0.4 % less in total than a price relative to the tile's own bytes and work.
 //   both    work is bought when either would buy it: a tile pays the lower of the two prices, so it gets the larger of the two
 //           amounts of work, and the average is above that of either alone.
-// Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py).
+// Both tables hold what gives the curve's work on average over the calibration tiles (settings_curve.py, fit_budgets.py).
 inline constexpr int curve_knots = 9;       // x = 1, 7/8 .. 0
 #include "three_price_settings.inc"
 constexpr int curve_at(const int16_t (&knot)[curve_knots], double setting) {

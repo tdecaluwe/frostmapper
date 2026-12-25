@@ -2220,3 +2220,33 @@ Time moves from high to low qualities, where the bytes are few: the sum of all b
 doubling of the time saves is now nearly the same at every quality: 1.0 to 1.2 % on tiles at .5 to .35, before .9 to 1.7.
 
 The plan for a lossless alpha frame's price is made before colour's quantiser is set, so `start_controller` is given it.
+
+## The settings curve refitted, both readings together
+Speed and effort at the same setting (the default) now spend 9.2 ms x 30^(1 - setting) of counted work on average over 91 tiles at
+q10 to 90. The prices come from `settings_curve.py`, corrected by encodes with both readings, but for the first three; the budgets
+from `fit_budgets.py`, which reproduces them. The steps are even, about 1.5x
+an eighth; the last one is shorter, as little is left to try, so 0 takes about 23x as long as 1 by count.
+
+Near setting 1 the balance of the two counts. With the curve's own prices (-119, -147, -167) high qualities lost time and single
+small map tiles up to 13 %; with prices of -128, -151, -168 and a smaller budget to pay for them, at most 2.6 % (182 tiles).
+A still lower price and budget (-130, budget 10) costs .1 to .2 % more in total.
+
+Real time of the module in ms, 91 tiles and 8 film crops, q10 to 90, settings 1 / .9 / .75 / .5; a second copy of the base within 1.1 %:
+
+| | tiles | film |
+|---|---|---|
+| 9f02195e | 9.5 / 13.7 / 22.6 / 51.6 | 17.2 / 22.8 / 39.3 / 128.2 |
+| 2a78d244 | 9.9 / 14.4 / 26.3 / 63.7 | 17.0 / 23.6 / 48.7 / 164.9 |
+| now | 9.5 / 12.7 / 21.3 / 48.4 | 16.8 / 21.8 / 38.8 / 80.6 |
+
+At 0: 231 ms, 21x setting 1 (film 33x); 9f02195e 173 ms. Film at .5 takes 59 to 100 ms from q10 to q90, before 37 to 392.
+
+364 tiles at equal work against 2a78d244, with the new work weights and forecasts, mean size in %:
+
+| setting | .94 | .9 | .8 | .65 | .5 | .25 | 0 |
+|---|---|---|---|---|---|---|---|
+| all | -.34 | -.20 | -.22 | -.26 | -.21 | -.20 | -.01 |
+| worst layer | +.06 kv-grey | +.57 mapterhorn (6 tiles) | +.01 kv-grey | +.09 kv-grey | -.05 kv-grey | +.03 mapterhorn | +.01 swisstopo |
+| tiles over +1 % | 6 | 11 | 6 | 3 | 4 | 5 | 5 |
+
+29 held-out frames in 4:2:0: -1.29/-1.11/-1.04/-.97 % at .9/.8/.65/.5, one over +1 % (+1.1).
