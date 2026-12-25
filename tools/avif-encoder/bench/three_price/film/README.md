@@ -247,3 +247,27 @@ Against a2b2c2dd: 40 film frames +.12 % at .8 and +.11 % at .5 for 2.2 and 7.9 %
 364 tiles .00/+.12/+.04 % at 1/.8/.5, and in WebAssembly (122 tiles) 0/-3.6/-4.7 % real time. Setting 0 does not change.
 
 On the next base (f1092248) the same change gives, on 91 tiles, +.14 % at .8 and +.04 % at .5 for 2.5 and 3.4 % less WebAssembly time, and on 6 film frames +.05 and +.12 % for 5 % less work: a gain at .5, even at .8 on tiles.
+
+## Where the losing work is, and what of it can be saved (setting .5)
+Share of all counted work, 30 to 46 tiles and 6 film frames, qualities 20, 50 and 75.
+
+| | tiles, % | film, % |
+|---|---|---|
+| squares: codings that improved their block | 13.9 | 12.5 |
+| squares: codings that lost | 14.1 | 14.6 |
+| squares: the first coding of a block | 8.1 | 6.2 |
+| squares: chroma | 6.7 | 2.9 |
+| rectangles that lost | 10 | 24 |
+| rectangles that won | 3 | 14 |
+
+An oracle that skipped every losing trial would save 24 % on tiles and 38 % on film; that is the ceiling for "fewer full codings".
+
+- Coding a mode with one of its two transform types first, and the second only by offer: no gain (tiles +.02 %, film +.02 % for +.4/-1.4 % work at .5; stricter: film +.09 to +.3 %).
+  The refinement is already skipped for 42 to 68 % of the losing 4x4 codings, so the second type costs little where it is hopeless. Dropped.
+- Stopping a rectangle after its first part, by a forecast of the rest (its share of the node's error and activity): 1.1 to 1.6 % of film's work for .5 to 1 % of what rectangles bring. Small; not built.
+- The share of a further luma mode's saving that lasts depends neither on the block size (8, 16, 32) nor on the setting (.8, .5, .25): .05 and .5 against .2 stay within noise in 16 of 18 cases on tiles.
+- Two trials inside a rectangle ran unpriced: cutting its luma into square transforms (film 5.7 % of all work, a win in 10 %), and searching a palette where no block around has one (film 2.7 % of all work for no gain, tiles .9 %).
+  Both are offers now (`FURTHER_CUT`, `FURTHER_PALETTE`). What a cut brings per work grows a thousandfold with the bits per pixel, which its forecast knows.
+
+The two offers: 40 film frames -.11/-.23/+.01 % size at .8/.5/.25, real time -2.2/-3.7 % at .8/.5;
+364 tiles .00/+.01/.00/+.01 % at 1/.8/.5/0 for 0/-.2/-.8/-1.2 % counted work, WebAssembly time unchanged; lossless identical.
