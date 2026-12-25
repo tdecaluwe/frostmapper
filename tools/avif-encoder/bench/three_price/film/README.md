@@ -456,3 +456,30 @@ Causes of the tiles that lost with bd5e68b9, each part alone on 5084357c:
 | 0 (91 tiles) | -.10 % | -11.0 % | -8.6 % | 17 / 5 |
 
 40 film frames, 4:2:0: -.99 % at .8 (counted work +3.8 %), -.09 % at .5 (-3.5 %). Six low-rate frames at 0: +.07 %.
+
+## With the corrected work weights and the halves of 64x64 forecast like the others (c1dbbaeb)
+Against ae66551b: 40 film frames -.35 % at .8 (counted work +2.8 %), -.06 % at .5 (-.1 %); 364 tiles 0 / -.05 / -.02 % at 1 / .8 / .5 (+.2 / +1.5 / +1.8 %).
+Real WASM time, control within 1 %: tiles +2.1 / +.3 %, film crops +7.0 / +1.7 % at .8 / .5; counted work on the same crops +7.3 / +2.8 %.
+
+Average size at equal PSNR against SVT-AV1, 40 tuning frames / 20 frames kept aside, used here for the first time:
+
+| setting | preset 4 | preset 3 | preset 2 |
+|---|---|---|---|
+| .8 | +7.2 / +7.2 % | +10.2 / +10.0 | +11.9 / +11.7 |
+| .5 | +2.3 / +2.5 | +5.2 / +5.1 | +6.8 / +6.7 |
+| 0 | -.6 / -.4 | +2.1 / +2.2 | +3.7 / +3.7 |
+
+Size and single-threaded CPU time over SVT's at the PSNR our file reaches (`time_at_psnr.py`): 12 frames, four qualities, native builds, best of 2 repeats, interleaved.
+Time over SVT as shipped / limited to SSE4.2. The machine was not quiet: the second repeat is 13 % above the best (median). A copy of our encoder as control: 0 % on average, -4 to +7 % by quality.
+
+| ours | against | quality 76 | 52 | 28 | 16 | all |
+|---|---|---|---|---|---|---|
+| .5 | preset 4 | +1.7 % at 1.32 / 1.02 | +2.5 at .88 / .55 | +4.9 at .65 / .39 | +5.5 at .45 / .26 | +3.6 % at .77 / .49 |
+| 0 | preset 4 | -.6 at 4.94 / 3.83 | -.8 at 4.20 / 2.60 | +2.0 at 2.74 / 1.62 | +1.7 at 1.93 / 1.12 | +.6 at 3.24 / 2.06 |
+| .5 | preset 3 | +3.4 at .71 / .58 | +4.7 at .44 / .32 | +7.6 at .33 / .22 | +9.4 at .22 / .14 | +6.3 at .39 / .27 |
+| 0 | preset 3 | +1.2 at 2.65 / 2.18 | +1.4 at 2.09 / 1.53 | +4.6 at 1.39 / .92 | +5.6 at .92 / .59 | +3.2 at 1.63 / 1.16 |
+| .5 | preset 2 | +4.5 at .49 / .40 | +5.7 at .24 / .18 | +9.4 at .14 / .09 | +12.3 at .07 / .04 | +8.0 at .19 / .13 |
+| 0 | preset 2 | +2.2 at 1.84 / 1.50 | +2.5 at 1.14 / .85 | +6.3 at .61 / .39 | +8.6 at .30 / .18 | +4.9 at .78 / .55 |
+
+`swisstopo__z14_8580_5737` at .8, 1.1 dB worse at quality 14 since 86f81016: the first 32x32 split misses by 9 bytes instead of gaining 3, and `SplitLoop::correction` then lowers all later split forecasts by 1.5 to 2 octaves, so nothing is split and no palette tried.
+A softer start (prior of two trials that came true) cures it, but costs over all tiles about what it saves.
