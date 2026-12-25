@@ -1366,11 +1366,22 @@ static void edge_up(int *p, int sz, int max_sample) {                      // p[
   for (int i = 0; i < sz; i++) in[i + 2] = p[i];
   in[sz + 2] = p[sz - 1];
   p[-2] = in[0];
+#ifdef TINY_THREE_PRICE
+  const v4i zero = {0, 0, 0, 0}, most = zero + max_sample;
+  for (int i = 0; i < sz; i += 4) {   // sz is a multiple of four
+    const v4i kept = *(const v4iu *)(in + i + 2);
+    v4i s = (9 * (*(const v4iu *)(in + i + 1) + kept) - *(const v4iu *)(in + i) - *(const v4iu *)(in + i + 3) + 8) >> 4;
+    s &= s > zero; s = (s & (s < most)) | (most & (s >= most));
+    *(v4iu *)(p + 2 * i - 1) = __builtin_shufflevector(s, kept, 0, 4, 1, 5);
+    *(v4iu *)(p + 2 * i + 3) = __builtin_shufflevector(s, kept, 2, 6, 3, 7);
+  }
+#else
   for (int i = 0; i < sz; i++) {
     int s = (-in[i] + 9 * in[i + 1] + 9 * in[i + 2] - in[i + 3] + 8) >> 4;
     p[2 * i - 1] = s < 0 ? 0 : s > max_sample ? max_sample : s;
     p[2 * i] = in[i + 2];
   }
+#endif
 }
 
 static const uint16_t dr_deriv[90] = {0,0,0,1023,0,0,547,0,0,372,0,0,0,0,273,0,0,215,0,0,178,0,0,151,0,0,132,0,0,116,0,0,102,0,0,0,90,0,0,80,0,0,71,0,0,64,0,0,57,0,0,51,0,0,45,0,0,0,40,0,0,35,0,0,31,0,0,27,0,0,23,0,0,19,0,0,15,0,0,0,0,11,0,0,7,0,0,3,0,0};
