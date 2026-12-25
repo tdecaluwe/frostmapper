@@ -280,7 +280,7 @@ From its source (Source/Lib/Codec) and an instrumented build; 16 film frames, cr
   DC (`inject_intra_candidates_pd0`, mode_decision.c) from *source* neighbours (`pd0_use_src_samples`), luma only, one DCT, quantised, estimated coefficient rate, no refinement (`full_loop_core_pd0`). No ranking of modes, no other shapes.
   All-intra presets 0 to 8 use this same pass (`set_pic_pd0_lvl_allintra`: level 0 or 1); from 9 on an even lighter one.
 - **Second depth**, `perform_pred_depth_refinement` (enc_dec_process.c), level by preset in `svt_aom_sig_deriv_mode_decision_config_allintra`: presets 0 to 4 the same level 6, preset 5 level 9, preset 6 and up level 10 = the first pass decides alone.
-  Level 6 adds at most one depth up and one down, each only where the first pass's costs are close: parent within 15 % of four times the block, children within 15 % of it (scaled with qp);
+  Level 6 adds at most one depth up and one down, each only where the first pass's costs are close: parent within 15 % of four times the block, children within 15 % of it (only the children's limit is scaled with qp);
   no parent above the superblock's largest chosen size and no child below its smallest; no child where the split flag alone costs over 3 % of the block.
 - **Early exit** going down, `test_split_partition` and `_pd0`: before each quarter, stop when the split's cost so far reaches the parent's; before the first already when the split flag costs 5 % of it (`set_depth_early_exit_ctrls` level 1).
 - Presets 4 and up code no rectangles in still pictures (`svt_aom_get_nsq_search_level_allintra`: 0).
