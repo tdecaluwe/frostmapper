@@ -355,12 +355,17 @@ enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, pal
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 // What the tile's palette trials returned against their forecast, by step, plane and 8x8 or larger: a content where they
-// fail does so in every class, and each class alone would need too many failures to learn it.
+// fail does so in every class, and each class alone would need too many failures to learn it. It starts as if it had seen the
+// forecast come true for 8 bytes and two trials of the mean size: against 8 bytes alone three failures on large blocks ended all
+// palettes of a tile, for up to 4 dB at low qualities.
 struct PaletteReturns {
-  float real, forecast;   // bytes
+  float real, forecast, tries;   // bytes
   float block;   // of real: what the block being decided added
-  float factor() const { return (8 + real) / (8 + forecast); }
-  void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
+  float factor() const {
+    const float prior = 8 + (tries > 0 ? 2 * forecast / tries : 0);
+    return (prior + real) / (prior + forecast);
+  }
+  void fade() { real *= 0.97f; forecast *= 0.97f; tries *= 0.97f; }   // per superblock
 };
 static PaletteReturns tp_palette_returns[6][2];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
@@ -413,6 +418,7 @@ struct LeafOffer {
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;
       returns->forecast += forecast < 64 ? forecast : 64;
+      returns->tries += 1;
       const float real = gain < 0 ? 0 : gain < 64 ? gain : 64;
       returns->real += real;
       returns->block += real;
