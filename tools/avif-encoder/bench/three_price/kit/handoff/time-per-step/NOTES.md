@@ -66,3 +66,19 @@ Bound: squared error <= lambda x (cheapest rate of a coded block - rate of a ski
   The bound catches 1.0 / 1.4 / 1.6 % on film and .2 / .7 / .7 % on tiles. (Clock reads included, so a little too high.)
 - It works on squares of 4x4 in luma (7.1 % of the calls) and on chroma up to 256 pixels (8 to 19 %). On luma rectangles and from 8x8 up it catches 1 % or less, on 32x32 nothing.
 - It would not leave the files alone as it is: a skipped calculation is not counted as work and the offers do not learn from it.
+
+## No transform where it cannot pay (built)
+
+Two tests, `already_lost()` and `residual_hopeless()`: what was coded before the block already costs as much as the rival; or
+the residual's squared error is below what the cheapest coded block costs beyond a skipped one.
+
+- Size at equal counted work at 1 / .8 / .5 / 0: 364 tiles (q10-95) -.02 -.04 -.03 -.02 %, 29 film frames (q20-70) -.03 -.11 -.03 -.09 %.
+  No picture over +1 %. Seven single qualities of 11,900 over +3 % at the same setting (worst +6.0 %), as many as far below.
+- Counted work at the same setting: tiles -.2 -.3 -.5 -1.4 %, film -.3 -.8 -1.3 -3.2 %.
+- Instructions (native, 8 tiles, q20): +.16 % at 1, -1.3 % at .5. WASM time at 1 on 16 tiles: +.6 % beside a control of +.1 %;
+  the other settings could not be timed, the machine was disturbed.
+- Learning of the other trials (yield relative to its start, end of each superblock): finishing, merge and type trials within
+  5 % of before, number of trials within 3 %. The mean yield of the split trial on film rose (3.6 to 4.8 at .5, 3.1 to 3.9 at 0), its count did not.
+- Dropped: the same as a priced offer above the bound, forecast from the distance to it. At most .08 % more gain below setting 1,
+  but +.24 % size on 91 tiles and +2.6 % on 3 film crops at 1 (extrapolated: its work lies below that of setting 1).
+- Beware of filling tables for a cheap test: the bound of every size and context per superblock cost 1 % at setting 1.
