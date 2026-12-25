@@ -7860,11 +7860,15 @@ static void set_lvl(int x, int y, int n, int lvl) {
   for (int r = 0; r < n >> 2; r++) for (int c = 0; c < n >> 2; c++) mi_lvl[(y >> 2) + r][(x >> 2) + c] = lvl;
 }
 
+#ifdef TINY_THREE_PRICE
+static uint8_t late_span[3];   // luma range of the 8x8, 16x16 and 32x32 node last entered
+#endif
 static int coarse_ok(int x, int y, int n) {
   int mn = 255, mx = 0;
   for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) { int v = E.src[0][y + r][x + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
 #ifdef TINY_THREE_PRICE
   tp_whole_trial.range = mx - mn;
+  if (n < 64) late_span[n >> 4] = uint8_t(mx - mn);
 #endif
   if (mx - mn <= E.settings->rng) return 1;
 #ifdef TINY_THREE_PRICE

@@ -403,9 +403,11 @@ static constexpr float rect_keep = 0.65f;
 static constexpr int8_t rect_extra[RECT_KINDS] = {11, 3, 4, 6, 7, -5};
 // A 16x16 or 32x32 node that was never tried in one piece, because its luma spans too much, once its parts are known. Expected
 // yield as above, by octaves of bits per pixel; added to it where halves or quarters won, or after a split by how many of the
-// four squares stayed whole. Fitted on 12 film frames and 28 tiles. On 64x64 the trials gain as well, but the files do not.
+// four squares stayed whole, and by half octaves of the luma range in quantiser steps, from 2 on. Fitted on 12 film frames
+// and 91 tiles. On 64x64 the trials gain as well, but the files do not.
 static constexpr uint8_t late_yield[2][8] = {{18, 18, 19, 19, 20, 26, 29, 31}, {18, 18, 18, 22, 24, 28, 28, 30}};
 static constexpr uint8_t late_split[2][5] = {{9, 9, 8, 5, 2}, {24, 17, 11, 7, 3}}, late_quarters[2] = {5, 12};
+static constexpr int8_t late_range[2][8] = {{-1, -1, 0, 2, 3, 5, 3, 4}, {-5, -6, -10, -9, -6, -2, 3, 6}};
 static constexpr uint16_t late_units[2] = {5850, 13300};
 static PricedTrial late_trials[2];
 static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); for (auto &trial : late_trials) trial.reset(1, 64); reset_further_trials(); }
@@ -429,7 +431,8 @@ static void late_whole(int x, int y, int lvl, float &cost, NodeState &kept, bool
   PricedTrial &trial = late_trials[kind];
   const float before = cost, bytes = cost / (8 * E.lambda), units = late_units[kind];
   const int density = trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 + 1 - 2 * lvl);
-  const int quarters = late_yield[kind][density] + (was == 1 ? late_split[kind][whole] : was > TALL_HALVES ? late_quarters[kind] : 0);
+  const int quarters = late_yield[kind][density] + (was == 1 ? late_split[kind][whole] : was > TALL_HALVES ? late_quarters[kind] : 0)
+      + late_range[kind][trial_class(tuning::three_price::log2_16(uint32_t(late_span[kind + 1]) * 512 / E.acq + 1) / 8 - 14)];
   const float gain = bytes * tuning::three_price::scale_exp2(1 << 20, -4 * quarters) * (1.0f / (1 << 20));
   if (!trial.pays(gain * rect_lasts(lvl, cost) * rect_keep / units, x, y, lvl)) return;
   const uint64_t start = tp_work;
