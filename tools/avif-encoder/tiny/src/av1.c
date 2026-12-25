@@ -9769,7 +9769,7 @@ static TINY_WASM_SIZE void start_controller(double speed, int64_t spent, bool ke
 
 #ifdef TINY_THREE_PRICE
 // Lossless has no controller: the price of work follows from the setting alone.
-static int lossless_price_exponent(double speed) { return -176 - int(144 * (1 - speed)); }
+static int lossless_price_exponent(double speed) { return -178 - int(142 * (1 - speed)); }
 #endif
 #ifdef TINY_THREE_PRICE
 // The error a bit must save, relative to the squared DC step, that belongs to a quantizer. From qindex 152 up it rises to

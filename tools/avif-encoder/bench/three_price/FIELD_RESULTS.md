@@ -2189,3 +2189,8 @@ Counted work against real time on 2a78d244, 46 tiles and 10 film crops, median e
 | now, 4:2:0 | +1 / +2 / 0 | +6 / +4 / -2 / -2 | -10 / -8 / -5 / -3 | 9.0 |
 
 One unit stays 10.6 ns, so settings and option prices keep their meaning.
+
+The forecasts of work follow: those of the trials inside a leaf, of shapes, of the further trials and of a 64x64 block's trial
+by the ratio of new to old units in the same trials, the splits' work model and `trial_share` fitted anew. The splits' saving
+model stays, as does their work model at 64x64, but for a constant: a fit there rests on too few pictures. Lossless keeps its
+time and size with a price 2 to 0 sixteenths of an octave lower.

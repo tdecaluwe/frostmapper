@@ -388,7 +388,7 @@ enum { RECT_KINDS = 6 };   // halves of 8x8, 16x16 and 32x32 nodes, quarters of 
 // forecast of their own (halves64_forecast).
 static constexpr uint8_t rect_yield[RECT_KINDS - 1][8] = {{25, 25, 25, 40, 30, 23, 21, 23}, {24, 24, 24, 16, 16, 19, 21, 25}, {19, 19, 19, 20, 23, 26, 32, 34}, {32, 32, 32, 37, 31, 29, 29, 37}, {32, 32, 32, 28, 29, 34, 39, 51}};
 static constexpr uint8_t rect_plain[4] = {5, 4, 3, 0}, rect_mapped[3] = {2, 0, 3};
-static constexpr uint16_t rect_units[RECT_KINDS][8] = {{637, 637, 637, 1056, 1690, 2592, 3732, 5218}, {843, 843, 843, 1274, 1889, 2777, 3841, 5516}, {937, 937, 937, 1176, 1411, 1706, 2074, 2490}, {1163, 1163, 1163, 1125, 1634, 2378, 3324, 4499}, {940, 940, 940, 1139, 1520, 2052, 2566, 3102}, {64, 159, 191, 232, 261, 273, 295, 360}};
+static constexpr uint16_t rect_units[RECT_KINDS][8] = {{554, 554, 554, 918, 1469, 2252, 3243, 4534}, {786, 786, 786, 1187, 1760, 2588, 3579, 5140}, {740, 740, 740, 929, 1115, 1348, 1638, 1967}, {1041, 1041, 1041, 1007, 1462, 2128, 2974, 4026}, {781, 781, 781, 947, 1263, 1705, 2132, 2578}, {69, 172, 206, 251, 282, 295, 319, 389}};
 // The same halves in the other direction, against the first pair: tried to the end and lost, or won; by rect_plain's classes. Where
 // the first pair lost before its second block, and for quarters and 64x64 blocks, the other direction brings nothing.
 static constexpr uint8_t rect_turned[2][4] = {{8, 10, 11, 13}, {4, 8, 10, 15}};

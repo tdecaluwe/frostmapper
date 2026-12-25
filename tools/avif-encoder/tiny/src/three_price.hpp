@@ -535,7 +535,7 @@ constexpr int price_log2(int64_t price_q32) {
 // 182 tiles (q10 to 60, 4:4:4 and 4:2:0) and 16 film frames (q4 to 46), coded whole and split, at settings 1, .8, .5 and 0.
 inline constexpr SplitReturn
   split_saving64{5, {-32932, 196, 9258, -11648, 7358, 0, -439, 15439, -15440}, 8243, 31800, 17143, 17674},
-  split_work64{45, {1581, -8354, -3174, 9911, -16372, 0, -6952, -3011, -16148}, -2069, 24310, 14355, 3920},
+  split_work64{41, {1581, -8354, -3174, 9911, -16372, 0, -6952, -3011, -16148}, -2069, 24310, 14355, 3920},
   whole64_bytes{-48, {31664, 7399, 46852, 45241, 133555, 0, 4993, 61648, -81435}, -33676, 33384, 0, 0};
 inline constexpr int split_excess64_q16 = 33678;
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
@@ -710,8 +710,8 @@ public:
 
   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
   // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
-  static constexpr uint16_t trial_share[2][14] = {{1419, 1249, 1126, 937, 806, 622, 475, 403, 363, 288, 215, 183, 182, 156},
-                                                 {520, 479, 504, 465, 445, 442, 396, 389, 362, 288, 215, 183, 182, 156}};
+  static constexpr uint16_t trial_share[2][14] = {{1614, 1343, 1306, 1054, 841, 647, 514, 421, 365, 290, 238, 188, 170, 120},
+                                                 {675, 664, 704, 591, 564, 505, 447, 400, 360, 290, 238, 188, 170, 120}};
   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
     const int64_t w = work >> 32, r = rate >> 32;

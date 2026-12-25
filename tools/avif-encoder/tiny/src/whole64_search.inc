@@ -192,7 +192,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float whole64_first(int x, int y, int r
 // the node is split (into quarters of which none or one, two or three, or all four are one block; into halves) and octaves of
 // bytes from 8; and its work. Fitted on the same blocks.
 static constexpr uint8_t whole64_yield[4][8] = {{20, 24, 28, 33, 38, 42, 60, 60}, {20, 24, 28, 33, 37, 42, 46, 60}, {6, 13, 18, 24, 29, 36, 41, 60}, {15, 20, 26, 31, 35, 38, 40, 60}};
-static constexpr uint16_t whole64_units[8] = {12800, 13500, 14300, 15300, 15600, 15600, 15000, 14000};
+static constexpr uint16_t whole64_units[8] = {16000, 16900, 18900, 19400, 19500, 19000, 17700, 16800};
 static ForecastTrial whole64_trial;
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float offer_whole64(int x, int y, float cost) {
   const int split = E.split[bl_index(4, x, y)];
