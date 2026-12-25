@@ -82,3 +82,21 @@ the residual's squared error is below what the cheapest coded block costs beyond
 - Dropped: the same as a priced offer above the bound, forecast from the distance to it. At most .08 % more gain below setting 1,
   but +.24 % size on 91 tiles and +2.6 % on 3 film crops at 1 (extrapolated: its work lies below that of setting 1).
 - Beware of filling tables for a cheap test: the bound of every size and context per superblock cost 1 % at setting 1.
+
+Later cut to one test of 190 bytes gzip, on chroma and 4x4 luma squares only, with one level of 1 as the cheapest coded block:
+fewer instructions than the version above (16 tiles, q30: -.7 % at 1, -1.8 % at .5; 3 film crops -1.3, -1.8 %). `already_lost()` brought nothing.
+
+## Fewer transforms: nothing to leave out
+
+Every transform of 30 tiles and 3 film crops logged (q 10 30 60 90), with its time and the bits it saved against the best so far.
+Transforms with their refinement take 22 / 48 / 50 % of the time on tiles at 1 / .5 / 0, on film 28 / 43 / 46 % (logging included).
+
+- No type or size never wins. The later types of a block win 5 to 50 % of their calls. Going price, from size and work between
+  two settings: about .03 (tiles) and .015 (film) bits per 1000 cycles at .5, .004 at 0. The later types save .2 to 5 on tiles
+  and .1 to 2.3 on film: 10 to 100 times the price. Savings are against the best so far, so part of them does not last.
+- Below or near the price: identity and one-axis transforms in rectangles on film (0 to .1), 2.6 % of the transform time at .5.
+  An offer of their own, learned per picture: film -.04 % size at .8 and .5, tiles 0, setting 0 unchanged (there everything
+  is bought), 176 bytes. Dropped.
+- Repeats: 13 to 18 % of the calls at .5 and 0 (5 to 7 % at 1) transform a residual that was there before, same place and type. They take
+  2.7 to 4.4 % of the time at .5 and 0. A memo of the finished levels up to 16x16, by a hash of the residual: instructions -1.0 % on
+  tiles at .5, but +.7 to +.9 % at 1; on film no clear gain. Dropped.
