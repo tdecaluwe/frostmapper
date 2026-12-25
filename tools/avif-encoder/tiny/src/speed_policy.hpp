@@ -207,7 +207,7 @@ struct SearchSettings {
     values[count] = best;
   }
 
-  void prepare(const tiny_settings &base, const SearchAllocation &allocation) {
+  TINY_TP_SIZE void prepare(const tiny_settings &base, const SearchAllocation &allocation) {
     constexpr unsigned levels[] = {
         partition_work.samples.segments, chroma_palette_work.samples.segments,
         luma_transform_work.samples.segments, lossless_work.samples.segments,

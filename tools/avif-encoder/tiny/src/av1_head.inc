@@ -206,9 +206,20 @@ static TINY_WASM_SIZE void rc_finish(rc_t *r) {
 
 static void adapt(cdf_t *cdf, int val, int nsyms) {
   int count = cdf[nsyms], rate = 4 + (count >> 4) + (nsyms > 3);
+#if defined(TINY_THREE_PRICE) && defined(__wasm_simd128__)
+  v128_t place = wasm_i16x8_const(0, 1, 2, 3, 4, 5, 6, 7);
+  for (int i = 0; i < nsyms - 1; i += 8) {   // what lies behind the last place is written back as it was
+    const v128_t old = wasm_v128_load(cdf + i), below = wasm_i16x8_lt(place, wasm_i16x8_splat(val));
+    const v128_t up = wasm_i16x8_add(old, wasm_u16x8_shr(wasm_i16x8_sub(wasm_i16x8_splat(-32768), old), rate));
+    const v128_t next = wasm_v128_bitselect(up, wasm_i16x8_sub(old, wasm_u16x8_shr(old, rate)), below);
+    wasm_v128_store(cdf + i, wasm_v128_bitselect(next, old, wasm_i16x8_lt(place, wasm_i16x8_splat(nsyms - 1))));
+    place = wasm_i16x8_add(place, wasm_i16x8_splat(8));
+  }
+#else
   for (int i = 0; i < nsyms - 1; i++) {
     if (i < val) cdf[i] += (32768 - cdf[i]) >> rate; else cdf[i] -= cdf[i] >> rate;
   }
+#endif
   cdf[nsyms] += count < 32;
 }
 // Symbol with CDF adaptation.

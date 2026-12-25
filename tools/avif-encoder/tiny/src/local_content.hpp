@@ -44,7 +44,7 @@ struct LocalContent {
 // interpolated; a tie stays with the coarser one. Deblocking ends at qindex 18: below it, even level 1 blurs what is
 // coded nearly exactly. `loop_beside`: weaker, where superblocks choose among four CDEF settings that do a part of it.
 struct FrameFilters { int loop, loop_beside, damping, primary, secondary, chroma_primary, chroma_secondary; };   // secondary: header code
-inline FrameFilters frame_filters(int qindex) {
+TINY_TP_SIZE inline FrameFilters frame_filters(int qindex) {
   static constexpr int8_t fitted[][7] = {   // qindex 200, 175, ... 0
     {30, 30, 6, 15, 3, 15, 2}, {16, 16, 6, 15, 2, 3, 1}, {12, 12, 6, 6, 2, 3, 1}, {9, 9, 6, 4, 1, 2, 0}, {6, 5, 5, 2, 1, 1, 0},
     {4, 2, 4, 1, 1, 1, 0}, {1, 0, 4, 0, 1, 1, 0}, {1, 0, 4, 0, 0, 0, 1}, {-1, -1, 4, 0, 0, 0, 1},

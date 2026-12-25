@@ -51,7 +51,7 @@ static int stop_gate(int x, int y, int n) {
   return 0;
 }
 
-static float activity(int x, int y, int n) {
+static TINY_TP_SIZE float activity(int x, int y, int n) {
 #ifdef __wasm_simd128__
   if (n >= 8) return gradient_sums<false>(x, y, n) * 16 / (n * n);
 #endif
@@ -559,7 +559,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   S(&k, E.mc.partition[pc], 0, nsym);
   jn += E.lambda * k.cost / 256.0f;
 #ifdef TINY_THREE_PRICE
-  int64_t tp_split_model_saving = 0, tp_split_model_work = 0;
+  int64_t tp_split_model_saving = 0, tp_split_model_work = 0; int tp_split_error = 0;
   bool tp_split_tally = false;
   int16_t tp_kind[tuning::three_price::feature_count] = {};
   // Measured split stop (three_price.hpp): stop when saving < mu x work.
@@ -578,11 +578,12 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // In per cent, a twentieth more, over 4: sixteenths of an octave below that.
     const float error = float(squares) * 64 * 1200 / (float(E.acq) * E.acq * (n * n) * stored_planes());
     const int exact = error < 3.95f ? tp::log2_16(uint64_t((error + 0.05f) * 65536)) - 18 * 16 : 0;
+    tp_split_error = tp::log2_16(uint64_t((error + 0.05f) * 65536));
     const int price = tp::price_log2(tp_blocks.price);
     const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price) + tp::more_log2(tp::split_saving_model[lvl - 1], extra);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price) + tp::more_log2(tp::split_work_model[lvl - 1], extra);
     tp::log_densities(f, tp_kind);
-    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind, lvl == 4 ? 8 : 1);
+    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind, lvl, tp_split_error);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
@@ -723,7 +724,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (tp_split_tally) {
     const float gain = jn - js;
-    tp_split_loop[lvl == 4].tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
+    tp_split_loop[lvl == 4].tally(lvl, tp_split_error, tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
   }
 #endif
@@ -1070,7 +1071,7 @@ static uint8_t w_aec[3][MI], w_lec[3][MIH];      // above / left entropy context
 #ifdef TINY_WIDE_LOSSLESS
 static bool writing_endpoint_trial;
 
-static void inverse_wht_lift(int a, int c, int d, int b, int *out, int stride) {
+static TINY_TP_APART void inverse_wht_lift(int a, int c, int d, int b, int *out, int stride) {
   a += c;
   d -= b;
   const int e = (a - d) >> 1;
@@ -1092,7 +1093,7 @@ static void inverse_wht4(const int16_t *levels, int *residual) {
   }
 }
 
-static void forward_endpoint_wht(const int *residual, int16_t *levels) {
+static TINY_TP_SIZE TINY_TP_APART void forward_endpoint_wht(const int *residual, int16_t *levels) {
 #ifdef __wasm_simd128__
   v128_t rows[4];
   for (int r = 0; r < 4; ++r) {
@@ -1105,7 +1106,7 @@ static void forward_endpoint_wht(const int *residual, int16_t *levels) {
 #endif
 }
 
-static TINY_WASM_NOINLINE int write_clipped_txb(sink_t *writer, int plane, unsigned lower, unsigned upper,
+static TINY_TP_SIZE TINY_WASM_NOINLINE int write_clipped_txb(sink_t *writer, int plane, unsigned lower, unsigned upper,
                                               const int16_t *levels, int eob, int mode, int skip_ctx, int sign_ctx) {
   const unsigned endpoints = lower | upper;
 
@@ -1186,7 +1187,7 @@ static int write_endpoint_txb(sink_t *writer, int plane, const Sample (*source)[
 
 #endif
 
-static int write_lossless_txb(sink_t *writer, int plane, int x, int y, const int16_t *levels,
+static TINY_TP_APART int write_lossless_txb(sink_t *writer, int plane, int x, int y, const int16_t *levels,
                               int eob, int mode, int skip_ctx, int sign_ctx) {
 #ifdef TINY_WIDE_LOSSLESS
   if (writing_endpoint_trial && eob) {
@@ -1227,7 +1228,7 @@ static int lossless_dc_sign(int above, int left) {
          ((left >> 3) == 2) - ((left >> 3) == 1);
 }
 
-static int lossless_identity_candidate(int x, int y, int n, const blk_t *block,
+static TINY_TP_SIZE int lossless_identity_candidate(int x, int y, int n, const blk_t *block,
                                         const cdf_t *segment, int predicted, int16_t *levels, int &sign) {
   if (block->skip || n > 16 || (n != 4 && !block->pn[0])) return 0;
   const int x4 = x / 4, y4 = y / 4, units = n / 4, lg = ilog2(n);
@@ -1718,7 +1719,7 @@ static TINY_WASM_SIZE void replay_superblocks(size_t limit) {
 }
 // Only the smallest coding goes on when the space left could run out before the next group is written: another
 // coding of 16 superblocks takes at most 25 chunks. The frame's own coder keeps counting, its contexts steer the search.
-static void thin_lossless_trials(rc_t &rc) {
+static TINY_TP_SIZE void thin_lossless_trials(rc_t &rc) {
   ByteStream *all[3] = {&rc, &lossless_trials[0].rc, &lossless_trials[1].rc}, *best = nullptr;
   bool alive[3] = {!rc.lost, lossless_trials[0].active, lossless_trials[1].active};
   unsigned count = 0;
@@ -1811,7 +1812,8 @@ static TINY_WASM_SIZE float relative_price(int qindex) { return 0.0286f * (qinde
 struct ErrorPrice { int qindex; float lambda; };   // lambda: before the setting `lam`
 // The one front end of the quality scale: dB -> price of a bit in squared error -> the quantizer that goes with that price.
 // The price is continuous; between two quantizers it does the rest. Everything else in the encoder follows from the two.
-static TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
+static TINY_TP_APART TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
+  if (!dc_q[0]) fill_quantizers();   // every encode comes by here before it needs them
   if (tiny_exact(quality)) return {0, 1};
   constexpr double octave = 2.46, one = 55.0;   // dB per factor 2; where the price is 1
   double e = (one - quality.db) / octave;
