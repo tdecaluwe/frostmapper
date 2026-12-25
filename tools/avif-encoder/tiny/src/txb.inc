@@ -115,8 +115,6 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_coefficients(sink_t *k, int pl
 // Prices of the end positions of a transform size (by the sum of its sides' logarithms) and class, filled on first use.
 static uint8_t eob_index[1025];
 static uint16_t end_prices[9][2][2][24];
-// Squared error up to which a residual cannot pay, by the same size, plane and skip context; 1e30: not known yet.
-static float least_residual[9][2][13];
 static TINY_WASM_SIZE const uint16_t *end_price(int pt, int t, int size, int lw, int lh, int line) {
   uint16_t *const prices = end_prices[size - 4][line][pt];
   if (!prices[2]) for (int end = 1; end <= 1 << (lw + lh);) {   // the first of each kind

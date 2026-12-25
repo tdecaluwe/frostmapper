@@ -142,7 +142,7 @@ static void init_eob_index(void) {
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
 #ifdef TINY_THREE_PRICE
-  memset(end_prices, 0, sizeof end_prices); for (auto &size : least_residual) for (auto &plane : size) for (float &cost : plane) cost = 1e30f;
+  memset(end_prices, 0, sizeof end_prices);
 #endif
   for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
     const cdf_t *cdf = eob_cdf(t + 2, pt);
@@ -655,8 +655,6 @@ static float luma_offer;   // the block's luma cost so far, for the trials of it
 // What the transform being priced has to beat, set by the search loops for one call of code_plane.
 static float finish_rival = 1e30f;
 static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
-// What was coded before this block already costs as much as the whole rival: nothing here can win any more.
-static inline bool already_lost(float rival) { return rival <= 0 && E.lambda > 0 && tp_blocks.active; }
 #include "finish.inc"
 #include "rank.inc"
 #endif
@@ -784,7 +782,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
 #ifdef TINY_THREE_PRICE
-  if (!constrained && !E.lossless && residual_hopeless(p, lg, lg, residual_sse, skip_ctx)) mask = 0;
+  if (!constrained && !E.lossless && (p || lg == 2) && residual_hopeless(p, lg, residual_sse, skip_ctx)) mask = 0;
 #endif
   {
     float e = 0;
@@ -986,7 +984,6 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #undef code_plane
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
-  if (already_lost(finish_rival) && !alpha_constrained(p)) { take_rival(); *eob_out = 0; *txtype = TX_DCT; return 1e30f; }
   const float cost = code_plane_once(p, x, y, n, pred, lev, eob_out, txtype, ymode, allow_idtx, skip_ctx);
   if (!alpha_constrained(p) || cost < alpha_endpoint_penalty || cost > 1e29f) return cost;
   alpha_bias = alpha_bias16;
