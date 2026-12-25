@@ -816,7 +816,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
   return ll_block4(x, y, midpoint, b, source, recon);
 }
 
-static float eval_ll(int x, int y, int lvl) {
+static TINY_TP_SIZE TINY_TP_APART float eval_ll(int x, int y, int lvl) {
 #ifdef TINY_WIDE_LOSSLESS
   // Lossless prediction can read the source as reconstruction once the
   // existing partition traversal has made the neighboring samples available.
