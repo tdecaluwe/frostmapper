@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Loop restoration: a Wiener filter per 64x64 unit and plane, a priced trial like any other. It is fitted to the decided
+// Loop restoration: per 64x64 unit and plane a Wiener filter or the self-guided one of guided.inc, priced trials like any other. They are fitted to the decided
 // superblock, with CDEF applied (deblocking changes too little to matter), on samples whose whole neighbourhood lies
 // inside, so no second picture is kept.
 // The stream carries a flag per unit only when some unit is filtered. Which it will be is not known while the first ones
@@ -9,20 +9,22 @@ namespace restoration {
 static constexpr int8_t least[3] = {-5, -23, -17}, most[3] = {10, 8, 46}, start[3] = {3, -7, 15};   // taps at distance 3, 2, 1
 // Work: of a whole unit, but LUMA and CHROMA of the first fit; the second one takes half as much again. KEEP of a superblock.
 enum { KEEP_UNITS = 75, ERROR_UNITS = 24, GATHER_UNITS = 320, MEASURE_UNITS = 210, LUMA_UNITS = 520, CHROMA_UNITS = 255, CELL_UNITS = 3, FILTER_UNITS = 13 };
+enum { SMOOTH_UNITS = 1150, SET_UNITS = 1750 };   // of the self-guided filter, for a whole unit: window sums, one set
 static constexpr float NOTE_UNITS = 0.15f, NOTING_UNITS = 0.2f;   // of a symbol coded again, and of noting it
 static void spend(int units) { tp_work += uint64_t(units) << 12; }
 enum { FIT_ROWS = 0x66 };   // of eight, odd and even ones alike: photographs with once subsampled chroma differ between them
 struct Taps { int8_t at[2][3]; };   // vertical, horizontal
-struct Unit { bool used; Taps taps; };
 // What is left of a fitted gain in the decoded picture, by luma and chroma: colours leave the RGB range and are cut off there.
-static constexpr float lasting[2] = {1, 0.75f};
+static constexpr float lasting[2] = {1, 0.75f}, guided_halved = 0.35f;   // the self-guided filter's part of it with 4:2:0 chroma, measured
 static bool offered;
 static float found;                 // bytes filters could have saved so far
 static float hoped, upkeep;         // what they were expected to save beyond their trials, and what being ready for them cost, in bytes
 static float flag_bits;             // what the flags written so far cost
-static cdf_t flag_cdf[3];
+static cdf_t flag_cdf[4];           // none, Wiener, self-guided
 static Taps reference[3];
-static PricedTrial trial[2];        // luma, chroma
+static int8_t guided_reference[3][2];
+static PricedTrial trial[2], guided_trial[2];        // luma, chroma
+static ForecastTrial guided_more;   // the self-guided filter's later sets
 // What offering `bytes` is expected to leave once the trial's work is paid.
 static TINY_WASM_SIZE float worth(const PricedTrial &t, float bytes, float price) {
   const float left = bytes * t.saved / t.offered - price * t.work / t.count;
@@ -44,20 +46,23 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void code_notes(void) {
 
 static TINY_WASM_SIZE void reset(void) {
   offered = true; flag_bits = 0;
-  flag_cdf[0] = 32768 - 11570; flag_cdf[1] = flag_cdf[2] = 0;
+  flag_cdf[0] = 32768 - 9413; flag_cdf[1] = 32768 - 22581; flag_cdf[2] = flag_cdf[3] = 0;
+  for (auto &g : guided_reference) { g[0] = -32; g[1] = 31; }
   for (Taps &r : reference) for (auto &pass : r.at) for (int i = 0; i < 3; ++i) pass[i] = start[i];
   // What a unit's filter saves of its error's price, by quality: brightness gains while little of it is coded, colour later.
   static const uint8_t knot[4] = {200, 152, 100, 52}, share[2][4] = {{19, 16, 3, 1}, {11, 29, 33, 36}};   // thousandths
+  static const uint8_t guided_share[2][4] = {{1, 7, 9, 19}, {1, 7, 11, 5}};
   int i = 0;
   while (i < 2 && E.qidx < knot[i + 1]) ++i;
   const float at = float(clampi(knot[i] - E.qidx, 0, knot[i] - knot[i + 1])) / float(knot[i] - knot[i + 1]);
+  for (int p = 0; p < 2; ++p) guided_trial[p].reset((guided_share[p][i] + (guided_share[p][i + 1] - guided_share[p][i]) * at) * 0.001f, float(SMOOTH_UNITS + SET_UNITS * 2));
+  guided_more.reset();
   for (int p = 0; p < 2; ++p) trial[p].reset((share[p][i] + (share[p][i + 1] - share[p][i]) * at) * 0.001f, float((p ? CHROMA_UNITS : LUMA_UNITS) * 2 + ERROR_UNITS + GATHER_UNITS + MEASURE_UNITS + 48 * FILTER_UNITS));
   found = hoped = upkeep = 0;
 }
-// The bits of one tap against its reference; written where there is a coder.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_tap(rc_t *rc, int i, int value, int ref) {
-  const int n = most[i] - least[i] + 1;
-  int v = value - least[i], r = ref - least[i], count = 0;
+// The bits of one number against its reference; written where there is a coder.
+static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_near(rc_t *rc, int k, int low, int n, int value, int ref) {   // one of n values from `low` on
+  int v = value - low, r = ref - low, count = 0;
   if (2 * r > n) { v = n - 1 - v; r = n - 1 - r; }
   v = v > 2 * r ? v : v >= r ? 2 * (v - r) : 2 * (r - v) - 1;
   const auto literal = [&](int bits_value, int bits) {
@@ -65,7 +70,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_tap(rc_t *rc, int i, int value
     if (rc) while (bits--) rc_literal_bit(rc, bits_value >> bits & 1);
   };
   for (int round = 0, base = 0;; ++round) {
-    const int width = i + 1 + (round ? round - 1 : 0), size = 1 << width;
+    const int width = k + (round ? round - 1 : 0), size = 1 << width;
     if (n <= base + 3 * size) {
       const int left = n - base, w = 32 - __builtin_clz(left), short_codes = (1 << w) - left;
       v -= base;
@@ -80,7 +85,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int code_tap(rc_t *rc, int i, int value
 }
 static TINY_WASM_SIZE int code_taps(rc_t *rc, int p, const Taps &t) {
   int count = 0;
-  for (int pass = 0; pass < 2; ++pass) for (int i = p > 0; i < 3; ++i) count += code_tap(rc, i, t.at[pass][i], reference[p].at[pass][i]);
+  for (int pass = 0; pass < 2; ++pass) for (int i = p > 0; i < 3; ++i) count += code_near(rc, i + 1, least[i], most[i] - least[i] + 1, t.at[pass][i], reference[p].at[pass][i]);
   return count;
 }
 // 4:2:2 chroma is left out: a unit would span two superblocks, and the second is not decided when the filter is written.
@@ -308,13 +313,19 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float solve_unit(int p, float (&sum)[16
   }
   return saved;
 }
+// How far decoded[] is: gathered, CDEF on the rows of the first fit, on all.
+enum Samples { NOTHING, GATHERED, PART, ALL };
+static Samples samples;
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void prepare(int p, const fhdr_t &f, const Region &area, Samples until) {
+  if (samples < GATHERED) { gather(p, area); spend(GATHER_UNITS >> 2 * area.half); samples = GATHERED; }
+  for (; samples < until; samples = Samples(samples + 1)) smooth_samples(p, f, area, samples == GATHERED);
+}
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float fit(int p, const fhdr_t &f, const Region &area, Taps &best) {
   float sum[16][16] = {};
   const float scale = lasting[p > 0] / (8 * E.lambda);
   const int cells = (area.bottom - area.top) >> (3 - area.half), units = p ? CHROMA_UNITS >> 2 * area.half : LUMA_UNITS;
-  gather(p, area); spend(GATHER_UNITS >> 2 * area.half);
   for (int first = 1; first >= 0; --first) {
-    smooth_samples(p, f, area, first);
+    prepare(p, f, area, first ? PART : ALL);
     correlate(p ? 2 : 3, area, first, sum);
     spend(first ? units : units + units / 2);
     const float saved = solve_unit(p, sum, scale * float(area.bottom - area.top) / float((4 >> area.half) * (first ? cells < 2 ? 1 : (cells + 1) / 3 : cells)), best);
@@ -323,6 +334,8 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float fit(int p, const fhdr_t &f, const
   // A photograph's border or a line of text in the rows not summed can cost more than all the rest gains.
   return measure(area, best) * scale - code_taps(nullptr, p, best) * 0.125f;
 }
+#include "guided.inc"
+struct Unit { int kind; Taps taps; Guided guided; };   // kind: 0 none, 1 Wiener, 2 self-guided
 static TINY_WASM_SIZE void give_up(rc_t &rc) { rc.noted = false; tiny_output_drop(flagged); offered = false; }
 // Decides the superblock's units and writes them.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void decide_units(rc_t &rc, const fhdr_t &f, bool coded, bool smooth) {
@@ -346,21 +359,30 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void decide_units(rc_t &rc, const fhdr_
   const Region luma = region(0), chroma = region(planes - 1);
   const bool whole = coded && luma.width && chroma.width;
   float gain = 0;
-  const float bits_no = flog2(32768.0f / (32768 - flag_cdf[0])), bits_yes = flog2(32768.0f / flag_cdf[0]);
+  const auto kind_bits = [](int kind) { return flog2(32768.0f / float((kind ? flag_cdf[kind - 1] : 32768) - flag_cdf[kind] + 3)); };   // 3: the coder's least, for a kind long unused
+  const float bits_no = kind_bits(0);
   bool cells = false;
   float bytes[3] = {};   // an offer: what the unit's error costs
-  if (whole) for (int p = first; p < planes; ++p) { bytes[p] = error(p) / (8 * E.lambda); hoped += worth(trial[p > 0], bytes[p], price); }
+  if (whole) for (int p = first; p < planes; ++p) { bytes[p] = error(p) / (8 * E.lambda); hoped += worth(trial[p > 0], bytes[p], price) + worth(guided_trial[p > 0], bytes[p], price); }
   // Being ready for a first purchase costs time at every symbol: that ends when it has cost more than the filters promised.
   if (!restored && line * columns + column >= 2 && upkeep > hoped) { give_up(rc); return; }
   if (whole) for (int p = first; p < planes; ++p) {
-    PricedTrial &t = trial[p > 0];
-    const uint64_t begin = tp_work;
-    if (!t.pays(bytes[p], SBX + p * 4, SBY, 4, true)) continue;
-    if (!cells) { find_cells(f, luma, smooth); cells = true; }
-    const float saved = fit(p, f, p ? chroma : luma, unit[p].taps) - (bits_yes - bits_no) * 0.125f;
-    unit[p].used = saved > 0;
-    if (unit[p].used) gain += saved;
-    t.learn(bytes[p], unit[p].used ? saved : 0, begin);
+    float saved = 0;
+    samples = NOTHING;
+    for (int kind = 1; kind < 3; ++kind) {   // the second for what it saves beyond the first
+      PricedTrial &t = (kind == 1 ? trial : guided_trial)[p > 0];
+      const uint64_t begin = tp_work;
+      const float offer = saved > 0 ? bytes[p] * 0.4f : bytes[p];   // where the first saves, the second adds less
+      if (!t.pays(offer, SBX + p * 4, SBY, 4, true)) continue;
+      if (!cells) { find_cells(f, luma, smooth); cells = true; }
+      const Region &area = p ? chroma : luma;
+      if (kind == 2) prepare(p, f, area, ALL);
+      const float own = (kind == 1 ? fit(p, f, area, unit[p].taps) : fit_guided(p, area, (chroma.half ? guided_halved : 1) * lasting[p > 0] / (8 * E.lambda), saved, unit[p].guided)) - (kind_bits(kind) - bits_no) * 0.125f;
+      const float more = own > saved ? own - saved : 0;
+      if (more > 0) { unit[p].kind = kind; saved = own; }
+      t.learn(offer, more, begin);
+    }
+    gain += saved;
   }
   if (!restored) {
     // The first purchase pays for the flags so far and for coding the notes. The units to come share this: they are taken to save
@@ -370,16 +392,16 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void decide_units(rc_t &rc, const fhdr_
     const float later = done < columns * lines ? found * (columns * lines - done) / done : 0;
     const float again = price * float(notes > NOTES ? 0 : notes) * NOTE_UNITS;
     if (gain > (flag_bits + (planes - first) * bits_no) * 0.125f && gain + later > (flag_bits + (planes - first) * bits_no) * 0.125f + again) restored = true;
-    else for (Unit &u : unit) u.used = false;
+    else for (Unit &u : unit) u.kind = 0;
     if (restored) { tp_work += uint64_t(float(notes) * (NOTE_UNITS * 4096)); code_notes(); tiny_output_drop(rc); rc = flagged; }
   }
   for (int p = first; p < planes; ++p) {
-    flag_bits += flog2(32768.0f / (unit[p].used ? flag_cdf[0] : 32768 - flag_cdf[0]));
-    if (restored) rc_sym(&rc, unit[p].used, flag_cdf, 2); else rc_note(unit[p].used, flag_cdf, 2);
-    adapt(flag_cdf, unit[p].used, 2);
-    if (!unit[p].used) continue;
-    code_taps(&rc, p, unit[p].taps);
-    reference[p] = unit[p].taps;
+    const int kind = unit[p].kind;
+    flag_bits += kind_bits(kind);
+    if (restored) rc_sym(&rc, kind, flag_cdf, 3); else rc_note(kind, flag_cdf, 3);
+    adapt(flag_cdf, kind, 3);
+    if (kind == 1) { code_taps(&rc, p, unit[p].taps); reference[p] = unit[p].taps; }
+    if (kind == 2) code_guided(&rc, p, unit[p].guided);
   }
 }
 // Called for every superblock, decided but not written; `coded`: not left out as transparent. The frame's headers are written
