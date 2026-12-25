@@ -56,11 +56,12 @@ inline FrameFilters frame_filters(int qindex) {
   };
   return {mix(0) > 0 ? mix(0) : 0, mix(1), mix(2), mix(3), mix(4), mix(5)};
 }
-// Up to qindex 204 each superblock takes one of four CDEF settings (luma primary and secondary, chroma primary and secondary;
+// Up to qindex 184 each superblock takes one of four CDEF settings (luma primary and secondary, chroma primary and secondary;
 // header codes): the sets that together leave the least error where every superblock takes its best one, on 40 film frames, 91
 // tiles and 12 photo crops of equal weight, fitted at qindex 12, 37, 75, 112, 152 and 188. The first is for a superblock where
-// nothing can be measured. With coarser steps one setting is best nearly everywhere.
-enum { CDEF_CHOICE_LIMIT = 204 };
+// nothing can be measured. With coarser steps the index costs more than it saves: 2 bits a superblock were +.5 % of a film frame
+// at qindex 200 and +.25 % at 192, even at 180.
+enum { CDEF_CHOICE_LIMIT = 184 };
 struct CdefSetting { uint8_t primary, secondary, chroma_primary, chroma_secondary; };
 inline const CdefSetting &cdef_setting(int qindex, int i) {
   static constexpr CdefSetting sets[6][4] = {
