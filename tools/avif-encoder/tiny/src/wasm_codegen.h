@@ -13,6 +13,15 @@
 #define TINY_WASM_NOINLINE
 #endif
 
+// The same for the three-price build alone.
+#ifdef TINY_THREE_PRICE
+#define TINY_TP_SIZE TINY_WASM_SIZE
+#define TINY_TP_APART TINY_WASM_NOINLINE
+#else
+#define TINY_TP_SIZE
+#define TINY_TP_APART
+#endif
+
 // The wide build keeps ordinary optimization on the remaining header and
 // container helpers, where the compact variant cost lossy encode time.
 #ifdef TINY_WIDE_LOSSLESS

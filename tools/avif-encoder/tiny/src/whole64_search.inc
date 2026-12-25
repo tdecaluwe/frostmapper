@@ -15,7 +15,7 @@ struct RankedModes {
     for (int m = 2; m < 9; ++m) if (list[m].score < list[best].score) best = m;
     for (int a = -3; a <= 3; ++a) if (a) list[count++] = {score(best, a), uint8_t(best), int8_t(a)};
   }
-  Ranked next() {   // each once, the best first
+  TINY_TP_SIZE TINY_TP_APART Ranked next() {   // each once, the best first
     int best = 0;
     for (int i = 1; i < count; ++i) if (list[i].score < list[best].score) best = i;
     const Ranked r = list[best];
@@ -28,13 +28,13 @@ static NodeState node_kept;   // of the node at hand, while a trial overwrites i
 static int16_t levels64[3][4][32 * 32];   // of what the search holds best
 // Each extension saves nearly a hundredth of the bytes (film, setting .5), the two of chroma together twice that, the oblique
 // directions half: with them setting 1 took 11 % more time on film at the lowest rates and saved nothing.
-static bool worth64(float bytes, float share, float units) { return bytes * share * 4294967296.0f > float(tp_blocks.trial_price) * units; }
-static float chroma_empty64() {
+static TINY_TP_SIZE TINY_TP_APART bool worth64(float bytes, float share, float units) { return bytes * share * 4294967296.0f > float(tp_blocks.trial_price) * units; }
+static TINY_TP_SIZE TINY_TP_APART float chroma_empty64() {
   const int parts = large_chroma();
   return E.mono ? 0 : 2 * parts * E.lambda * (1.0f / 256) * sym_cost(E.cc.txb_skip[3][parts > 1 ? 10 : 7], 1);
 }
 // A block with any residual says so, and then for every transform whether it has one: the cost of both if none has.
-static TINY_WASM_SIZE float flags64(int x, int y) {
+static TINY_TP_SIZE TINY_TP_APART float flags64(int x, int y) {
   const cdf_t *skip = E.mc.skip[(has_above(y) ? E.mi_skip[(y >> 2) - 1][x >> 2] : 0) + (has_left(x) ? E.mi_skip[y >> 2][(x >> 2) - 1] : 0)];
   return E.lambda * (1.0f / 256) * (sym_cost(skip, 0) - sym_cost(skip, 1) + sym_cost(E.cc.txb_skip[4][0], 1)) + chroma_empty64();
 }
@@ -45,12 +45,12 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float chroma64(int x, int y, blk_t &bes
   static int16_t trial[2][4][32 * 32];
   const int parts = large_chroma(), context = parts > 1 ? 10 : 7, w = 64 >> ss_x, h = 64 >> ss_y;
   const float scale = E.lambda * (1.0f / 256), chroma_empty = chroma_empty64();
-  const auto part = [&](int i, int &bx, int &by) { bx = plane_x(1, x) + (ss_x ? 0 : (i & 1) * 32); by = plane_y(1, y) + (ss_x ? i : i >> 1) * 32; };
+  const auto part = [&](int i, int &bx, int &by) TINY_TP_SIZE { bx = plane_x(1, x) + (ss_x ? 0 : (i & 1) * 32); by = plane_y(1, y) + (ss_x ? i : i >> 1) * 32; };
   const float known = scale * mode_bits(x, y, 64, &best);
-  const auto chroma_rate = [&](int m, int a) { blk_t c = best; c.uvmode = uint8_t(m); c.uad = int8_t(a); return scale * mode_bits(x, y, 64, &c) - known; };
+  const auto chroma_rate = [&](int m, int a) TINY_TP_SIZE { blk_t c = best; c.uvmode = uint8_t(m); c.uad = int8_t(a); return scale * mode_bits(x, y, 64, &c) - known; };
   const bool more = !E.grey && worth64(bytes, 0.016f, 4000);
   RankedModes modes;
-  modes.fill([&](int m, int a) {
+  modes.fill([&](int m, int a) TINY_TP_SIZE {
     int s = int(rank_rate(chroma_rate(m, a)));
     for (int p = 1; p < 3; ++p) for (int i = 0; i < parts; ++i) { int bx, by; part(i, bx, by); predict(p, bx, by, 32, m, a, pred); s += transformed_difference(p, bx, by, 32, 32, pred); }
     return s;
@@ -85,6 +85,15 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float chroma64(int x, int y, blk_t &bes
   for (int p = 0; p < 2; ++p) for (int i = 0; i < h; ++i) memcpy(&E.rec[p + 1][plane_y(1, y) + i][plane_x(1, x)], chroma[p] + i * w, w);
   return least;
 }
+// As eval_leaf() leaves it for the stop that takes a block without residual if no sample is far off.
+static TINY_TP_SIZE TINY_TP_APART void note_largest_error64(int x, int y) {
+  int largest = 0;
+  for (int p = 0; p < 3; ++p) for (int r = 0; r < 64 >> shift_y(p); ++r) for (int c = 0; c < 64 >> shift_x(p); ++c) {
+    const int error = abs(E.src[p][plane_y(p, y) + r][plane_x(p, x) + c] - E.rec[p][plane_y(p, y) + r][plane_x(p, x) + c]);
+    if (error > largest) largest = error;
+  }
+  E.last_sse = float(largest);
+}
 // Leaves everything as it was unless the block costs less than `limit`, what the search of its parts found, 1e30 if there was
 // none. `bytes`: what it is expected to cost.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, float limit, float bytes) {
@@ -100,9 +109,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
   t.skip = 1;
   edges_t e;
   get_edges(0, x, y, 64, &e);
-  const auto luma_rate = [&](int m, int a) { t.ymode = uint8_t(m); t.ad = int8_t(a); return scale * mode_bits(x, y, 64, &t); };
+  const auto luma_rate = [&](int m, int a) TINY_TP_SIZE { t.ymode = uint8_t(m); t.ad = int8_t(a); return scale * mode_bits(x, y, 64, &t); };
   RankedModes ranked;
-  ranked.fill([&](int m, int a) { predict_e(&e, 64, m, a, pred); return transformed_difference(0, x, y, 64, 64, pred) + int(rank_rate(luma_rate(m, a))); }, 13, worth64(bytes, 0.004f, 1000), worth64(bytes, 0.008f, 1100));
+  ranked.fill([&](int m, int a) TINY_TP_SIZE { predict_e(&e, 64, m, a, pred); return transformed_difference(0, x, y, 64, 64, pred) + int(rank_rate(luma_rate(m, a))); }, 13, worth64(bytes, 0.004f, 1000), worth64(bytes, 0.008f, 1100));
   float cost = 1e30f;
   for (int k = 0, coded = worth64(bytes, 0.008f, 3000) ? 2 : 1; k < coded; ++k) {
     const Ranked r = ranked.next();
@@ -130,6 +139,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
   for (int p = 0; p < 3; ++p) if (best.eob[p]) memcpy(qcoef(p, x, y), levels64[p], (p ? parts : 1) * sizeof levels64[p][0]);
   best.skip = !(best.eob[0] | best.eob[1] | best.eob[2]);
   E.bl[bl_index(4, x, y)] = best; E.split[bl_index(4, x, y)] = 0;
+  if (best.skip) note_largest_error64(x, y);
   set_mi(x, y, 64, best.skip, best.ymode, block_tx_record(best, 64));
   set_lvl(x, y, 64, 4);
   return cost;
@@ -153,13 +163,25 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float finish_leaf64(int x, int y, float
   return cost;
 }
 
+static TINY_WASM_SIZE TINY_WASM_NOINLINE bool flat_chroma64(int x, int y) {   // as the luma of a flat block
+  for (int p = 1; p < 3 && !E.mono; ++p) {
+    int low = 255, high = 0;
+    for (int r = 0; r < 64 >> ss_y; ++r) for (int c = 0; c < 64 >> ss_x; ++c) {
+      const int v = E.src[p][plane_y(1, y) + r][plane_x(1, x) + c];
+      low = v < low ? v : low; high = v > high ? v : high;
+    }
+    if (high - low > E.settings->rng) return false;
+  }
+  return true;
+}
 // The bytes expected of a block that is to be searched whole before its quarters, else 0.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float whole64_first(int x, int y, int range, bool wanted) {
-  if (wanted) return range <= E.settings->rng ? 4 : 0;   // flat; else for a palette
   int32_t f[tuning::three_price::feature_count];
   tp_features->block(sb_x(x), sb_y(y), 64, f);
-  const int e = tuning::three_price::split_log2(&tuning::three_price::whole64_bytes, f, 1, E.qidx, int64_t(range + 1) << 28, 1, 0, 0);
+  whole64_level.forecast = tuning::three_price::split_log2(&tuning::three_price::whole64_bytes, f, 1, E.qidx, int64_t(range + 1) << 28, 1, 0, 0);
+  const int e = whole64_level.forecast + whole64_level.correction();
   // Up to 32 bytes: at 64 the block costs more time than it saves at fast settings.
+  if (wanted) return range <= E.settings->rng && flat_chroma64(x, y) ? 4 : 0;   // flat; else for a palette
   return e < 16 * 5 ? tuning::three_price::scale_exp2(256, e) * (1 / 256.0f) : 0;
 }
 

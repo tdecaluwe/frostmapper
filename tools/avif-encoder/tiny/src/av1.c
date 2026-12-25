@@ -8123,6 +8123,15 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
 #include "whole64.inc"
 #endif
 #ifdef TINY_THREE_PRICE
+// What the blocks so far cost against the forecast, in sixteenths of an octave: a content it misjudges, it misjudges throughout.
+static struct {
+  int forecast; float sum, count;
+  TINY_TP_SIZE TINY_TP_APART void learn(float bytes) {
+    const int e = tuning::three_price::log2_16(uint64_t(bytes * 16) + 1) - 64 - forecast;
+    sum = sum * 0.9f + float(e < -64 ? -64 : e > 64 ? 64 : e); count = count * 0.9f + 1;
+  }
+  int correction() const { return int(sum / (count + 1)); }
+} whole64_level;
 static bool whole64_done;       // the 64x64 block at hand was searched whole before its quarters
 static float whole64_planned;   // the work the plan expects of it, with the option chosen for it
 static float whole64_first(int x, int y, int range, bool wanted);
@@ -8203,6 +8212,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   if (lvl == 4) whole64_done = whole64;
   float jn = !try_none ? 1e30f : E.lossless ? eval_ll(x, y, lvl) : whole64 ? search_whole64(x, y, 1e30f, bytes64) : eval_leaf(x, y, lvl);
   if (lvl == 4 && try_none && !whole64 && tp_blocks.active && !E.lossless && !E.aux) jn = finish_leaf64(x, y, jn);
+  if (whole64) whole64_level.learn(jn / (8 * E.lambda));
 #else
   float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #endif
@@ -8463,6 +8473,8 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // The floor of a block searched whole is on the saving alone: its share of work is not on the scale of the others.
     const int64_t floored = whole64 ? tp::scale_exp2(65536, es + learned) : share;
     bool stop = priced_saving < priced_work || floored < int64_t(floor_draw);
+    // Four times what was expected of a block searched whole: the forecast is not made for these, most are far better split.
+    if (whole64 && cost_q16 >= 64 << 16 && jn >= bytes64 * 32 * E.lambda) stop = false;
 #ifdef TP_SPLIT_LOG
     if (split_log.lvl == lvl && split_log.x == x && split_log.y == y) {
       split_log.stopped = stop; split_log.cost = float(cost_q16) / 65536; split_log.own = tp_own_work; split_log.error = error; memcpy(split_log.extra, extra, sizeof extra);
@@ -8820,6 +8832,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
     if (divisible) cost = decide_rect(x, y, lvl, cost);
+    if (divisible && lvl == 4 && !whole64_done) whole64_level.learn(cost / (8 * E.lambda));
     if (divisible && lvl == 4 && !whole64_done) cost = offer_whole64(x, y, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;

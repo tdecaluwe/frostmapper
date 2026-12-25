@@ -398,7 +398,7 @@ static PricedTrial rect_trials[RECT_KINDS];
 static constexpr float rect_keep = 0.65f;
 // Modelled time per counted unit beyond what more work on the squares takes, in 32nds (fit_trial_work.py).
 static constexpr int8_t rect_extra[RECT_KINDS] = {11, 3, 4, 6, 7, -5};
-static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); reset_further_trials(); whole64_trial.reset(); }
+static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); reset_further_trials(); whole64_trial.reset(); whole64_level = {}; }
 // Against the larger blocks around: nothing lasts when the blocks inside one cost more than it already, half as much when
 // they are about to.
 static float rect_lasts(int lvl, float cost) {
