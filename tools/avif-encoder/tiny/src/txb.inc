@@ -3,6 +3,7 @@
 // among levels with a margin, and the offsets of its base and range contexts.
 struct TxScan {
   uint32_t *info;
+  uint16_t *order;      // one more than each position's place in the scan
   uint8_t near[5];      // the neighbours contexts look at (the first three for ranges), in TxLevels
   bool line;            // transformed along one axis: runs across the lines of equal frequency
   int pos(int c) const { return info[c] & 1023; }
@@ -21,6 +22,8 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE const TxScan &tx_scan(int lw, int lh, i
   if (lh > 5) lh = 5;
   const int w = 1 << lw, h = 1 << lh, size = w * h;
   s.info = next_free; next_free += size;
+  static uint16_t orders[sizeof store / sizeof *store], *next_order = orders;
+  s.order = next_order; next_order += size;
   s.line = line_type(type);
   const int across = type == TX_H_DCT, column = h + 4, step = across ? column : 1, line = across ? h : w;
   int i = 0;
@@ -34,6 +37,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE const TxScan &tx_scan(int lw, int lh, i
     const int base = s.line ? f > 1 ? 36 : 26 + 5 * f : !c ? 0 : !square && along < 2 ? (upright ? 11 : 16) : square && along + other < 2 ? 1 : along + other < 4 && (square || other < 2) ? 6 : 21;
     const int br = !c ? 0 : (s.line ? !f : row < 2 && col < 2) ? 7 : 14;
     s.info[c] = pos | (pos + col * 4) << 10 | base << 21 | br << 27;
+    s.order[pos] = uint16_t(c + 1);
   }
   const uint8_t near[5] = {1, uint8_t(column), uint8_t(s.line ? 2 * step : column + 1), uint8_t(s.line ? 3 * step : 2), uint8_t(s.line ? 4 * step : 2 * column)};
   memcpy(s.near, near, 5);

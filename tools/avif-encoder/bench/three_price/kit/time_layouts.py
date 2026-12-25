@@ -2,7 +2,7 @@
 """Real WASM time of two or more encoders, over four memory layouts of each.
 usage: time_layouts.py LIST BASE OTHER.. [--settings 1,.8,.5] [--qualities 20,60] [--rounds 10] [--cpus 1,3] [--rows FILE] [--tmp DIR]
 
-LIST: lines `id path` of 256x256 RGBA tiles (tiles/*.txt of setup.sh); 16 tiles are enough. BASE, OTHER: tools/avif-encoder folders, which
+LIST: lines `id path [WIDTHxHEIGHT]` of RGBA pixels, 256x256 without a size (tiles/*.txt of setup.sh); 16 tiles are enough. BASE, OTHER: tools/avif-encoder folders, which
 are not changed. Each side is built with four stack sizes, which moves its data (.1 to .3 % on a quiet machine). All builds take turns on
 each encode, in random order, one process per CPU. BASE always runs a second time as "control": the same code. On a shared
 machine a disturbed run shows up to 2 % between them; such a run says nothing, and is marked. Repeat it.
@@ -18,15 +18,15 @@ WORKER = r'''
 import {readFileSync} from 'node:fs'
 const {encode} = await import(process.argv[2]), {tiles, files, settings, qualities, rounds} = JSON.parse(readFileSync(process.argv[3], 'utf8'))
 const X = files.map(f => new WebAssembly.Instance(new WebAssembly.Module(readFileSync(f)), {}).exports), J = []
-for (const s of settings) for (const q of qualities) for (const [id, path] of tiles) J.push({id, s, q, pixels: readFileSync(path), ms: X.map(() => []), bytes: []})
+for (const s of settings) for (const q of qualities) for (const [id, path, size] of tiles) { const [w, h] = (size ?? '256x256').split('x').map(Number); J.push({id, s, q, w, h, pixels: readFileSync(path).subarray(0, w * h * 4), ms: X.map(() => []), bytes: []}) }
 let seed = 1; const random = n => (seed = seed * 48271 % 2147483647) % n
 for (let r = -2; r < rounds; ++r) for (const j of J) {
   const order = X.map((_, v) => v)
   for (let k = order.length - 1; k > 0; --k) { const m = random(k + 1); [order[k], order[m]] = [order[m], order[k]] }
   for (const v of order) {
-    const x = X[v], input = x.fm_alloc(262144); new Uint8Array(x.memory.buffer, input, 262144).set(j.pixels)
+    const x = X[v], input = x.fm_alloc(j.pixels.length); new Uint8Array(x.memory.buffer, input, j.pixels.length).set(j.pixels)
     x.fm_grey_mono?.(1); x.fm_effort?.(j.s, 0)
-    const start = process.hrtime.bigint(); j.bytes[v] = encode(x, input, 256, 256, j.q, 100, j.s); const ms = Number(process.hrtime.bigint() - start) / 1e6
+    const start = process.hrtime.bigint(); j.bytes[v] = encode(x, input, j.w, j.h, j.q, 100, j.s); const ms = Number(process.hrtime.bigint() - start) / 1e6
     if (!(j.bytes[v] > 0)) throw new Error('encode failed')
     if (r >= 0) j.ms[v].push(ms)
     x.fm_dealloc(input); x.fm_release()
@@ -47,7 +47,7 @@ try:
   for i, f in enumerate(files):
     with open(f, 'rb') as m, open(f'{tmp}/{i}.wasm', 'wb') as o: o.write(m.read() + b'\0\4\3' + b'n%02d' % i)
   files = [f'{tmp}/{i}.wasm' for i in range(len(files))]
-  tiles = [l.split()[:2] for l in open(a.list) if l.strip()]; cpus = a.cpus.split(','); open(tmp + '/worker.mjs', 'w').write(WORKER)
+  tiles = [l.split()[:3] for l in open(a.list) if l.strip()]; cpus = a.cpus.split(','); open(tmp + '/worker.mjs', 'w').write(WORKER)
   scale = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../quality_scale.mjs')
   def run(i):
     json.dump(dict(tiles=tiles[i::len(cpus)], files=files, settings=[float(s) for s in a.settings.split(',')], qualities=[int(q) for q in a.qualities.split(',')], rounds=a.rounds), open(f'{tmp}/{i}.json', 'w'))
