@@ -272,3 +272,46 @@ An oracle that skipped every losing trial would save 24 % on tiles and 38 % on f
 The two offers: 40 film frames -.11/-.23/+.01 % size at .8/.5/.25, real time -2.2/-3.7 % at .8/.5;
 364 tiles .00/+.01/.00/+.01 % at 1/.8/.5/0 for 0/-.2/-.8/-1.2 % counted work, WebAssembly time unchanged; lossless identical.
 On the next base (148463c3): 40 film frames +.01/-.19 % at .8/.5 for 1.3 % less counted work, worst frame +2.1 % (Noise_AnimationCrayon at .8); 91 tiles .00/-.01/-.02/.00 % at 1/.8/.5/0. So a gain at .5, no more than a little time at .8.
+
+## How SVT-AV1 4.3 chooses block sizes in still pictures
+From its source (Source/Lib/Codec) and an instrumented build; 16 film frames, crf 15 to 58.
+
+- **First pass (PD0)**, `svt_aom_pick_partition_pd0` and `md_encode_block_pd0` (product_coding_loop.c): every square from 64x64 to 8x8 (4x4 too up to preset 3) with one candidate only,
+  DC (`inject_intra_candidates_pd0`, mode_decision.c) from *source* neighbours (`pd0_use_src_samples`), luma only, one DCT, quantised, estimated coefficient rate, no refinement (`full_loop_core_pd0`). No ranking of modes, no other shapes.
+  All-intra presets 0 to 8 use this same pass (`set_pic_pd0_lvl_allintra`: level 0 or 1); from 9 on an even lighter one.
+- **Second depth**, `perform_pred_depth_refinement` (enc_dec_process.c), level by preset in `svt_aom_sig_deriv_mode_decision_config_allintra`: presets 0 to 4 the same level 6, preset 5 level 9, preset 6 and up level 10 = the first pass decides alone.
+  Level 6 adds at most one depth up and one down, each only where the first pass's costs are close: parent within 15 % of four times the block, children within 15 % of it (scaled with qp);
+  no parent above the superblock's largest chosen size and no child below its smallest; no child where the split flag alone costs over 3 % of the block.
+- **Early exit** going down, `test_split_partition` and `_pd0`: before each quarter, stop when the split's cost so far reaches the parent's; before the first already when the split flag costs 5 % of it (`set_depth_early_exit_ctrls` level 1).
+- Presets 4 and up code no rectangles in still pictures (`svt_aom_get_nsq_search_level_allintra`: 0).
+
+| preset | first pass, share of block search | final size = first pass's, share of the area | area with a second depth |
+|---|---|---|---|
+| 6 | 11 to 18 % (9 % of all time) | 100 % | 0 |
+| 5 | 4 to 7 % | 84 to 99.6 % | 1 to 34 % |
+| 4 | 2 to 3 % | 67 to 80 % | 52 to 89 % |
+| 2 | .4 to 2 % | 63 to 80 % | 52 to 89 % |
+
+At preset 4, 16 frames, equal PSNR: without the second depth 3.2 % larger, with nearly every depth .3 % smaller (block search 1.4 times as long at crf 30). At preset 2 without it 3.0 % larger.
+
+## Would such a light look help our split forecast?
+`split_look/`: a patch to the split log and `evaluate.py`. 101000 blocks of 30 tiles, 298000 of 6 film frames, coded both ways at setting .5; the forecast refitted with and without the look, each group of pictures judged by a fit on the others.
+Look: the block whole and its four quarters, predicted from the encoder's own reconstruction.
+
+| look | units per pixel (16x16) | cycles | savings found with 40 % of the split work, 16x16: tiles / film |
+|---|---|---|---|
+| none | 0 | 0 | 64.3 / 69.1 % |
+| transformed difference, DC | .10 | 5 | 65.3 / 70.6 |
+| transformed difference, best of 13 modes | 2.3 to 2.8 | 47 to 59 | 68.6 / 71.1 |
+| **DC and one DCT, estimated bits (as SVT)** | **.70** | **14 to 16** | **70.5 / 75.4** |
+| the same for the best of 5 modes | about 1.6 (estimated) | | 71.0 / 76.6 |
+
+A 16x16 split costs 64 units per pixel on tiles, 30 on film. Net of its own price, the DC and DCT look is worth, bought only where the free forecast lies within one octave of break-even:
+
+| price of work, about that of | tiles: 8, 16, 32 | film: 8, 16, 32 |
+|---|---|---|
+| setting .5 (5e-5) | .04, .04, .02 % | .00, .04, .02 % |
+| setting .8 (2e-4) | .05, .34, .11 % | .00, .08, .07 % |
+| setting 1 (4e-3) | not evaluated; at 1.5e-3 .01, .00, .16 % | .00, .00, .00 % |
+
+Bought for every block it is worth less, at high prices nothing or a loss. The model counts what a split seems to save, not what lasts in the file, and all blocks were logged at setting .5, so the real gain is still to be shown.
