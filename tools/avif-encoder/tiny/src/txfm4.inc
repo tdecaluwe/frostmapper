@@ -21,6 +21,10 @@
 #define V4_DECL(name) static inline __attribute__((always_inline)) void v_##name##_b(const v4i *, v4i *, int8_t, const int8_t *);
 V4_DECL(idct4) V4_DECL(idct8) V4_DECL(idct16) V4_DECL(idct32) V4_DECL(iadst8) V4_DECL(iadst16)
 #undef V4_DECL
+#ifdef TINY_THREE_PRICE
+static void v_idct8(const v4i *, v4i *);
+static void v_idct16(const v4i *, v4i *);
+#endif
 #include "txfm1d.inc"
 #undef TINY_TXFM_V4
 #undef int32_t
@@ -38,6 +42,12 @@ V4_DECL(idct4) V4_DECL(idct8) V4_DECL(idct16) V4_DECL(idct32) V4_DECL(iadst8) V4
 #define av1_idct32 t_idct32
 #define av1_iadst8 t_iadst8
 #define av1_iadst16 t_iadst16
-#define V4_ENTRY(name) static void v_##name(const v4i *input, v4i *output) { v_##name##_b(input, output, 12, 0); }
+#ifdef TINY_THREE_PRICE
+#define TINY_WASM_SPLIT TINY_WASM_NOINLINE   // the larger transforms call the smaller ones
+#else
+#define TINY_WASM_SPLIT
+#endif
+#define V4_ENTRY(name) static TINY_WASM_SPLIT void v_##name(const v4i *input, v4i *output) { v_##name##_b(input, output, 12, 0); }
 V4_ENTRY(idct4) V4_ENTRY(idct8) V4_ENTRY(idct16) V4_ENTRY(idct32) V4_ENTRY(iadst8) V4_ENTRY(iadst16)
 #undef V4_ENTRY
+#undef TINY_WASM_SPLIT

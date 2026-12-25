@@ -824,9 +824,16 @@ static void init_transforms(void) {
   for (int t = 0; t < 3; t++) {                // ADST basis from the real inverse transform (unit-norm rows)
     int n = 4 << t;
     for (int k = 0; k < n; k++) {
+#ifdef TINY_THREE_PRICE
+      v4i signal[16] = {}, answer[16];   // the vector transforms give the same: no scalar ones only for this
+      signal[k][0] = 1 << 14;
+      v_iadst_f[t](signal, answer);
+      int out[16]; for (int i = 0; i < n; ++i) out[i] = answer[i][0];
+#else
       int32_t in[16] = {0}, out[16];
       in[k] = 1 << 14;
       iadst_f[t](in, out, 12, stage_range24);
+#endif
       float nn = 0;
       for (int i = 0; i < n; i++) nn += (float)out[i] * (float)out[i];
       nn = fsqrt(nn);
