@@ -40,7 +40,7 @@ static int merge_palette_cache(const Sample *ac, int an, const Sample *lc, int l
   return n;
 }
 // Merged, sorted cache of the left and above neighbors (within a superblock row).
-static int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample_t *cache) {
+static TINY_TP_SIZE int pal_cache(const uint8_t (*L)[MI], int x, int y, int plane, pal_sample_t *cache) {
   const int x4 = x >> 2, y4 = y >> 2, pl = plane != 0;
   const blk_t *above = sb_y(y) ? blk_at(L, x4, y4 - 1) : NULL;
   const blk_t *left = has_left(x) ? blk_at(L, x4 - 1, y4) : NULL;
@@ -70,7 +70,7 @@ static void delta_colors(sink_t *k, const int *col, int num, int min_val, int de
 }
 // cache flags + delta-coded remainder for a sorted colour list
 template<typename Sample>
-static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col, int n, int min_val, int depth) {
+static TINY_TP_SIZE void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col, int n, int min_val, int depth) {
   uint8_t found[16] = {0}; int in[8] = {0}, nin = 0, out[8], no = 0;
   // Both lists are sorted, so each cache position can advance one scan.
   int j = 0;
@@ -87,7 +87,7 @@ static void pal_colors(sink_t *k, const Sample *cache, int nc, const Sample *col
   delta_colors(k, out, no, min_val, depth);
 }
 template<typename Sample>
-static void pal_colors_v(sink_t *k, const Sample *v, int n, int depth) {
+static TINY_TP_SIZE void pal_colors_v(sink_t *k, const Sample *v, int n, int depth) {
   const int range = 1 << depth, min_bits = depth - 4;
   int maxd = 0, zero = 0;
   for (int i = 1; i < n; i++) {
@@ -152,7 +152,7 @@ static uint16_t pal_map_rates[2][7][5 * 8];
 static uint8_t binary_palette_rates[2][2][16];
 #endif
 
-static const uint16_t *pal_map_rate_table(int uv, int m, const cdf_t (*cdf)[9]) {
+static TINY_TP_SIZE TINY_TP_APART const uint16_t *pal_map_rate_table(int uv, int m, const cdf_t (*cdf)[9]) {
   const unsigned bit = 1u << (uv * 7 + m - 2);
   uint16_t *rates = pal_map_rates[uv][m - 2];
   if (!(pal_map_rates_ready & bit)) {
@@ -399,7 +399,7 @@ static void pal_uv_entries(sink_t *k, int bctx, const pal_sample_t *cache, int n
   pal_colors_v(k, colors + 8, m, g_sample_depth);
 }
 // How many of the blocks above and to the left use a luma palette.
-static int palette_context(const uint8_t (*L)[MI], int x, int y) {
+static TINY_TP_SIZE TINY_TP_APART int palette_context(const uint8_t (*L)[MI], int x, int y) {
   const int x4 = x >> 2, y4 = y >> 2;
   int ctx = 0;
   if (has_above(y)) ctx += sb_y(y) ? blk_at(L, x4, y4 - 1)->pn[0] > 0 : above_palette[x4];
@@ -407,7 +407,7 @@ static int palette_context(const uint8_t (*L)[MI], int x, int y) {
   return ctx;
 }
 // palette syntax of one block: flags, sizes, colours (phase 0) and colour maps (phase 1)
-static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
+static TINY_TP_SIZE void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, const blk_t *b) {
 #ifdef TINY_THREE_PRICE
   const int bctx = ilog2(n * PALETTE_ROWS(n)) - 6;   // blocks of 64 samples and more
   if (bctx < 0) return;
@@ -433,7 +433,7 @@ static void pal_info(sink_t *k, const uint8_t (*L)[MI], int x, int y, int n, con
   }
 }
 static int pal_log2tab[9] = {0, 0, 256, 406, 512, 594, 662, 720, 768};   // log2(m) in 1/256 bit
-static TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
+static TINY_TP_SIZE TINY_WASM_NOINLINE int palette_map_transitions(int uv, int x, int y, int n) {
   const int height = PALETTE_ROWS(n);
   int ch = 0;
   for (int r = 1; r < height; r++) {                    // row 0 and column 0 never count
@@ -497,7 +497,7 @@ static void pal_maps(sink_t *k, int x, int y, int n, const blk_t *b) {
   chroma_pal_map(k, x, y, n, b->pn[1]);
 }
 // The map of a square block: kept beside the window and put back.
-static void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
+static TINY_TP_APART void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool restore) {
   uint8_t *const live = &E.pm[q][plane_y(q, y)][plane_x(q, x)];
   const int w = q ? n >> ss_x : n;
 #ifdef TINY_THREE_PRICE
@@ -578,7 +578,7 @@ static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
 }
 
 template<typename Sample>
-static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
+static TINY_TP_SIZE TINY_TP_APART int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
   const int height = PALETTE_ROWS(n);
 #ifndef TINY_THREE_PRICE
   WK(pal_prep_px, n * height);
@@ -1000,7 +1000,7 @@ static void pal_map_fill_samples(const Sample (*source)[FH][FW], int uv, int x, 
   if (!E.lossless) pal_est = ch * 1.0f + n * height * 0.03f;
 }
 
-static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
+static TINY_TP_SIZE void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, int m) {
   const int height = PALETTE_ROWS(n);
 #ifndef TINY_THREE_PRICE
   WK(pal_fill_px, n * height);
@@ -1112,7 +1112,7 @@ struct PaletteSizes {
 
   // The neighbours' colours this block uses, at most eight, the least used dropped first. Returns their number, 0 when
   // fewer than two are used, and the squared error in `error`.
-  int reuse(const pal_sample_t *cache, int cached, pal_sample_t *cols, int &error) const {
+  TINY_TP_SIZE int reuse(const pal_sample_t *cache, int cached, pal_sample_t *cols, int &error) const {
     int uses[16], m = cached;
     pal_sample_t colors[16];
     memcpy(colors, cache, sizeof colors);
@@ -1446,7 +1446,7 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE LeafOffer palette_code_offer(int uv, fl
 }
 #endif
 template<typename Sample>
-static void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
+static TINY_TP_SIZE void pal_pred(int plane, int x, int y, int n, const blk_t *b, Sample *pred) {
   const int height = PALETTE_ROWS(n);
   const pal_sample_t *col = b->pc + plane * 8;
 #if defined(__wasm_simd128__) && !defined(TINY_WIDE_LOSSLESS)

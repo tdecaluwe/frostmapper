@@ -47,7 +47,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void stream_carry(const ByteStream &s) 
     if (++*--p) return;
   }
 }
-TINY_WASM_SIZE void tiny_output_drop(ByteStream &s) {
+TINY_TP_APART TINY_WASM_SIZE void tiny_output_drop(ByteStream &s) {
   if (s.lost) return;
   if (s.first != NO_CHUNK) {
     tiny_output.next[s.last] = tiny_output.released;

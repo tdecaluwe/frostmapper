@@ -43,37 +43,11 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void fdct64(const float *res, float *co
   }
 }
 
-// Four 64-point inverse transforms of which only the first 32 inputs are not zero. The even inputs go through the 32-point
-// one, as in the decoder; the odd ones through the butterflies of the AV1 specification (7.13.2.3).
+// Four 64-point inverse transforms of which only the first 32 inputs are not zero.
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void v_idct64(const v4i *in, v4i *out) {
-  v4i even[32], odd[32], half[32];
-  const auto reverse = [](int bits, int v) { int r = 0; while (bits--) { r = r << 1 | (v & 1); v >>= 1; } return r; };
-  const auto rotate = [&](int a, int b, int angle, bool swap) {   // places 32 to 63 of the specification
-    v4i &p = odd[a - 32], &q = odd[b - 32];
-    const int c = cos_idx(angle), s = cos_idx(angle - 64);
-    const v4i vc = {c, c, c, c}, vs = {s, s, s, s}, x = p, y = q;
-    (swap ? q : p) = hb4(vc, x, -vs, y, 12);
-    (swap ? p : q) = hb4(vs, x, vc, y, 12);
-  };
-  const auto sum = [&](int a, int b, bool swap) {
-    v4i &p = odd[(swap ? b : a) - 32], &q = odd[(swap ? a : b) - 32];
-    const v4i x = p, y = q;
-    p = x + y; q = x - y;
-  };
-  const v4i none = {0, 0, 0, 0};
-  for (int i = 0; i < 16; ++i) { even[i] = in[2 * i]; even[16 + i] = none; }
-  v_idct32(even, half);
-  for (int i = 0; i < 32; ++i) { const int k = 2 * reverse(5, i) + 1; odd[i] = k < 32 ? in[k] : none; }
-  for (int i = 0; i < 16; ++i) rotate(32 + i, 63 - i, 63 - 4 * reverse(4, i), false);
-  for (int i = 0; i < 16; ++i) sum(32 + 2 * i, 33 + 2 * i, i & 1);
-  for (int i = 0; i < 4; ++i) for (int j = 0; j < 2; ++j) rotate(62 - 4 * i - j, 33 + 4 * i + j, 60 - 16 * reverse(2, i) + 64 * j, true);
-  for (int i = 0; i < 8; ++i) for (int j = 0; j < 2; ++j) sum(32 + 4 * i + j, 35 + 4 * i - j, i & 1);
-  for (int i = 0; i < 2; ++i) for (int j = 0; j < 4; ++j) rotate(61 - 8 * i - j, 34 + 8 * i + j, 56 - 32 * i + (j >> 1) * 64, true);
-  for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) sum(32 + 8 * i + j, 39 + 8 * i - j, i & 1);
-  for (int i = 0; i < 8; ++i) rotate(59 - i, 36 + i, i < 4 ? 48 : 112, true);
-  for (int i = 0; i < 8; ++i) { sum(32 + i, 47 - i, false); sum(48 + i, 63 - i, true); }
-  for (int i = 0; i < 8; ++i) rotate(55 - i, 40 + i, 32, true);
-  for (int i = 0; i < 32; ++i) { out[i] = half[i] + odd[31 - i]; out[63 - i] = half[i] - odd[31 - i]; }
+  v4i all[64] = {};
+  memcpy(all, in, 32 * sizeof *in);
+  v_idct_large(all, out, 64);
 }
 
 static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {

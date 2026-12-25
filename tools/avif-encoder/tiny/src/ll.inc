@@ -72,7 +72,7 @@ static inline void residual_wht4(const Sample (*src)[FW], int x, const Sample *p
 
 // Build a lossless palette residual directly from four rows of map indices.
 template<typename Sample>
-static inline int palette_wht4(const Sample (*source)[FW], int uv, int x, int y,
+static TINY_TP_APART inline int palette_wht4(const Sample (*source)[FW], int uv, int x, int y,
                                const pal_sample_t *colors, int16_t *levels) {
   TP_WK(ll_test, 1);
 #ifdef __wasm_simd128__
@@ -216,7 +216,7 @@ static int ll_flat_uv_dc(int x, int y, int n, int midpoint, const Sample (*recon
 }
 
 // Palette trials keep one contiguous coefficient block per 4x4 transform.
-static TINY_WASM_NOINLINE void commit_palette_levels(int plane, int x, int y, int n, const int16_t *levels) {
+static TINY_TP_SIZE TINY_WASM_NOINLINE void commit_palette_levels(int plane, int x, int y, int n, const int16_t *levels) {
   const int units = n / 4;
   if (levels) {
     for (int r = 0; r < units; ++r) for (int c = 0; c < units; ++c) {
@@ -816,7 +816,7 @@ static TINY_WASM_SIZE float eval_ll_samples(int x, int y, int lvl, int midpoint,
   return ll_block4(x, y, midpoint, b, source, recon);
 }
 
-static float eval_ll(int x, int y, int lvl) {
+static TINY_TP_SIZE TINY_TP_APART float eval_ll(int x, int y, int lvl) {
 #ifdef TINY_WIDE_LOSSLESS
   // Lossless prediction can read the source as reconstruction once the
   // existing partition traversal has made the neighboring samples available.

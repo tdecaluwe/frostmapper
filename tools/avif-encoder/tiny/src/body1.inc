@@ -168,7 +168,7 @@ static blk_t left_blocks[MIH];                    // block records along the lef
 enum RectSplit { WIDE_HALVES = 2, TALL_HALVES, WIDE_QUARTERS, TALL_QUARTERS };
 static inline int rect_cell(int lw, int lh) { return 128 | lw << 3 | lh; }
 static blk_t rect_blocks[256];                    // by the block's first 4x4 cell in the superblock
-static inline blk_t &rect_block(int x, int y, int cell) {   // that holds the pixel
+static TINY_TP_APART inline blk_t &rect_block(int x, int y, int cell) {   // that holds the pixel
   const int lw = cell >> 3 & 7, lh = cell & 7;
   return rect_blocks[(sb_y(y) >> lh << lh >> 2) * 16 + (sb_x(x) >> lw << lw >> 2)];
 }
@@ -558,7 +558,7 @@ static inline int ilog2(int v) { return 31 - __builtin_clz(v); }
 
 // ================================================================ bit cost
 static uint16_t cost_tab[1025];       // -log2(p/1024) in 1/16 bit... (see init_costs)
-static void init_costs(void) {
+static TINY_TP_SIZE void init_costs(void) {
   // cost in 1/256 bit units of probability p/1024, computed with an integer log2 (no libm).
   for (int i = 1; i <= 1024; i++) {
     // log2(1024/i) with 8 fractional bits via repeated squaring
@@ -599,7 +599,7 @@ static int quantizer_to_qindex(int q) { return q < 62 ? q * 4 : q_to_qidx_hi[q -
 static float gain_dct[4], gain_id[4];       // coefficient scale so that inverse(coef) ~ residual
 static float dctm[4][32][32], dctmT[4][32][32], admT[3][16][16];               // orthonormal DCT-II matrices (N = 4,8,16,32)
 
-static int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
+static TINY_TP_APART int cos_idx(int i) {                  // cos(i*pi/128) * 4096, any integer i
   i &= 255;
   if (i > 128) i = 256 - i;
   if (i > 64) return -cospi_tab[128 - i];
@@ -768,11 +768,14 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
   r0 = __builtin_shufflevector(t0, t2, 0, 1, 4, 5); r1 = __builtin_shufflevector(t0, t2, 2, 3, 6, 7); \
   r2 = __builtin_shufflevector(t1, t3, 0, 1, 4, 5); r3 = __builtin_shufflevector(t1, t3, 2, 3, 6, 7); }
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
-template <int n, void (*transform)(const v4 *, v4 *)>
-static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g) {
-  constexpr int t = n == 8 ? 1 : n == 16 ? 2 : 3;
-  alignas(16) static float tmp[n * n];
-  v4 in[n], out[n];
+// Three-price: 16 and 32 points share a body (size and transform 0 here, given on the call); 8 points are the busiest.
+template <int size, void (*fixed)(const v4 *, v4 *)>
+static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g, int given = 0, void (*any)(const v4 *, v4 *) = 0) {
+  constexpr int most = size ? size : 32;
+  const int n = size ? size : given, t = n == 8 ? 1 : n == 16 ? 2 : 3;
+  void (*const transform)(const v4 *, v4 *) = size ? fixed : any;
+  alignas(16) static float tmp[most * most];
+  v4 in[most], out[most];
   // The orthonormal scale is constant across all nonzero frequencies.
   const float first_dc = lee_scale[t][0], first_ac = lee_scale[t][1];
   const float second_dc = first_dc * g, second_ac = first_ac * g;
@@ -807,11 +810,15 @@ static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, f
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   WK(fdct_lee, (1 << (2 * lg)) * lg);
   if (lg == 3) fdct2d_lee_fixed<8, lee4_8>(res, coef, g);
+#ifdef TINY_THREE_PRICE
+  else fdct2d_lee_fixed<0, nullptr>(res, coef, g, 1 << lg, lg == 4 ? lee4_16 : lee4_32);
+#else
   else if (lg == 4) fdct2d_lee_fixed<16, lee4_16>(res, coef, g);
   else fdct2d_lee_fixed<32, lee4_32>(res, coef, g);
+#endif
 }
 
-static void init_transforms(void) {
+static TINY_TP_SIZE void init_transforms(void) {
   for (int lg = 1; lg <= 6; lg++) for (int i = 0; i < (1 << (lg - 1)); i++) lee_c[lg][i] = 1.0f / (2.0f * cos_idx((2 * i + 1) * 64 / (1 << lg)) * (1.0f / 4096));
   for (int t = 0; t < 5; t++) for (int k = 0; k < (4 << t); k++) lee_scale[t][k] = fsqrt(k ? 2.0f / (4 << t) : 1.0f / (4 << t));
   for (int t = 0; t < 4; t++) {
@@ -827,9 +834,16 @@ static void init_transforms(void) {
   for (int t = 0; t < 3; t++) {                // ADST basis from the real inverse transform (unit-norm rows)
     int n = 4 << t;
     for (int k = 0; k < n; k++) {
+#ifdef TINY_THREE_PRICE
+      v4i signal[16] = {}, answer[16];   // the vector transforms give the same: no scalar ones only for this
+      signal[k][0] = 1 << 14;
+      v_iadst_f[t](signal, answer);
+      int out[16]; for (int i = 0; i < n; ++i) out[i] = answer[i][0];
+#else
       int32_t in[16] = {0}, out[16];
       in[k] = 1 << 14;
       iadst_f[t](in, out, 12, stage_range24);
+#endif
       float nn = 0;
       for (int i = 0; i < n; i++) nn += (float)out[i] * (float)out[i];
       nn = fsqrt(nn);

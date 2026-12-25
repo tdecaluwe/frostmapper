@@ -41,7 +41,7 @@ static int g_eox = -1, g_eoy;   // block origin while predicting the 4x4 transfo
 static int is_smooth_mode(int m) { return m >= SMOOTH_PRED && m <= SMOOTH_H_PRED; }
 #ifdef TINY_THREE_PRICE
 // Whether a neighbour above or left of (x, y) has a smooth mode, in luma or chroma.
-static TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
+static TINY_TP_APART TINY_WASM_SIZE int smooth_neighbour(int p, int x, int y) {
   if (p) {   // subsampled: the cell whose block holds the colour
     const int r = (SBY + ((y - SBY) << ss_y)) >> 2, c = (SBX + ((x - SBX) << ss_x)) >> 2;
     return (has_above(y) && tx_smooth_chroma(E.mi_tx[r - 1][c | ss_x])) || (has_left(x) && tx_smooth_chroma(E.mi_tx[r | ss_y][c - 1]));
@@ -55,7 +55,7 @@ static int block_tx_record(const blk_t &b, int n) { return with_smooth_chroma(b.
 #define block_tx_record(b, n) ((b).txsp ? (n) >> 1 : (n))
 #endif
 template<typename Sample>
-static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
+static TINY_TP_SIZE inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y, int n,
                                         int midpoint, int filter_type, edges_t *ed, int sx = 0, int sy = 0) {
 #ifdef TINY_THREE_PRICE
   ed->height = n;
@@ -86,7 +86,7 @@ static inline void get_prediction_edges(const Sample (*plane)[FW], int x, int y,
   }
 }
 
-static void get_edges(int p, int x, int y, int n, edges_t *ed) {
+static TINY_TP_APART void get_edges(int p, int x, int y, int n, edges_t *ed) {
   const int ox = g_eox >= 0 ? g_eox : x, oy = g_eox >= 0 ? g_eoy : y;
 #ifdef TINY_THREE_PRICE
   const int filter_type = smooth_neighbour(p, ox, oy);
@@ -142,11 +142,22 @@ static void edge_up(int *p, int sz, int max_sample) {                      // p[
   for (int i = 0; i < sz; i++) in[i + 2] = p[i];
   in[sz + 2] = p[sz - 1];
   p[-2] = in[0];
+#ifdef TINY_THREE_PRICE
+  const v4i zero = {0, 0, 0, 0}, most = zero + max_sample;
+  for (int i = 0; i < sz; i += 4) {   // sz is a multiple of four
+    const v4i kept = *(const v4iu *)(in + i + 2);
+    v4i s = (9 * (*(const v4iu *)(in + i + 1) + kept) - *(const v4iu *)(in + i) - *(const v4iu *)(in + i + 3) + 8) >> 4;
+    s &= s > zero; s = (s & (s < most)) | (most & (s >= most));
+    *(v4iu *)(p + 2 * i - 1) = __builtin_shufflevector(s, kept, 0, 4, 1, 5);
+    *(v4iu *)(p + 2 * i + 3) = __builtin_shufflevector(s, kept, 2, 6, 3, 7);
+  }
+#else
   for (int i = 0; i < sz; i++) {
     int s = (-in[i] + 9 * in[i + 1] + 9 * in[i + 2] - in[i + 3] + 8) >> 4;
     p[2 * i - 1] = s < 0 ? 0 : s > max_sample ? max_sample : s;
     p[2 * i] = in[i + 2];
   }
+#endif
 }
 
 static const uint16_t dr_deriv[90] = {0,0,0,1023,0,0,547,0,0,372,0,0,0,0,273,0,0,215,0,0,178,0,0,151,0,0,132,0,0,116,0,0,102,0,0,0,90,0,0,80,0,0,71,0,0,64,0,0,57,0,0,51,0,0,45,0,0,0,40,0,0,35,0,0,31,0,0,27,0,0,23,0,0,19,0,0,15,0,0,0,0,11,0,0,7,0,0,3,0,0};
@@ -157,7 +168,7 @@ static int is_directional(int m) { return m >= V_PRED && m <= D67_PRED; }
 // Filtered / upsampled copy of one edge (side 0 above, 1 left) for a directional prediction, cached per block:
 // the result depends only on (zone 2 or not, strength, upsampling), which the mode / angle-delta search repeats.
 static int g_ec[2][16][136]; static unsigned g_ec_gen, g_ec_valid[2];
-static const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
+static TINY_TP_SIZE const int *dir_edge(const edges_t *ed, int side, int z2, int delta, int n, int max_sample) {
   const int *src = side ? ed->left : ed->above;
   const int mean = edge_mean(ed, n), corner = z2 && 2 * mean >= 24;
   int st = (side ? ed->hl : ed->ha) ? edge_strength(mean, delta, ed->ft) : 0, up = edge_upsample(mean, delta, ed->ft);
@@ -493,6 +504,25 @@ static void predict_intra(const edges_t *ed, int n, int mode, int ad, int midpoi
       }
     }
     if constexpr (sizeof(*dst) == 1) {
+    }
+#endif
+#if defined(TINY_THREE_PRICE) && defined(__wasm_simd128__)
+    if constexpr (sizeof(*dst) == 2) {   // 4x4 without angle, filter or upsampling: the same places and weights as for 8 bits
+      const bool mixed = need_a && need_l;
+      const auto &table = projection_geometry(mode, 0, angle, dx, dy, 0, 0);
+      const auto pack = [&](const int *e) { return wasm_i16x8_narrow_i32x4(wasm_v128_load(e - mixed), wasm_v128_load(e - mixed + 4)); };
+      const v128_t edge = pack(need_a ? a : l), side = pack(l);
+      const auto take = [&](const uint8_t *places) {   // eight samples; a swizzle gives zero for places outside its edge
+        const v128_t at = wasm_i8x16_shl(wasm_v128_load64_zero(places), 1), pair = wasm_i8x16_add(wasm_i8x16_shuffle(at, at,
+            0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7), wasm_i16x8_splat(256));
+        const v128_t top = wasm_i8x16_swizzle(edge, pair);
+        return mixed ? wasm_v128_or(top, wasm_i8x16_swizzle(side, wasm_i8x16_sub(pair, wasm_i8x16_splat(32)))) : top;
+      };
+      for (int i = 0; i < 16; i += 8) {
+        const v128_t first = take(table.first + i), weight = wasm_i16x8_shl(wasm_u16x8_load8x8(table.weight + i), 10);
+        wasm_v128_store(dst + i, wasm_i16x8_add(first, wasm_i16x8_q15mulr_sat(wasm_i16x8_sub(take(table.second + i), first), weight)));
+      }
+      return;
     }
 #endif
     if (ua | ul) dr_zones(a, l, n, h, angle, dx, dy, ua, ul, dst);
