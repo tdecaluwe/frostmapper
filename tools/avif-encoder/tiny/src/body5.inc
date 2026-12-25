@@ -572,8 +572,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // In per cent, a twentieth more, over 4: sixteenths of an octave below that.
     const float error = float(squares) * 64 * 1200 / (float(E.acq) * E.acq * (n * n) * stored_planes());
     const int exact = error < 3.95f ? tp::log2_16(uint64_t((error + 0.05f) * 65536)) - 18 * 16 : 0;
-    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact);
-    const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact);
+    const int price = tp::price_log2(tp_blocks.price);
+    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price);
+    const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price);
     tp::log_densities(f, tp_kind);
     int e = es - ew + tp::split_bias_sixteenths + tp_split_loop.correction(tp_kind);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
@@ -582,13 +583,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     tp_split_model_work = tp::scale_exp2(tp_own_work, ew);
     tp_split_tally = cost_q16 < (int64_t(f[0]) << 17);   // a penalised unsplit (beyond 2 bytes per pixel) teaches nothing
     const int64_t priced_saving = cost_q16 * share, priced_work = at * tp_own_work;   // Q32 bytes
-    // A split is tried with probability min(1, share / 2 %), whatever the price of work: when work is free
-    // (mu <= 0) a positive price no longer screens out the splits the savings loop has learnt not to pay.
+    // A split is tried with probability min(1, share / split_floor): where work is nearly free its price no longer
+    // screens out the splits that hardly pay, yet they would take most of the time.
     // Relative to the block's own cost, so it holds for a 300-byte tile as for a 30 KB one (an absolute
     // byte floor dropped every split of the smallest tiles), and drawn per block (independent of the price
     // dither) so the expected work stays continuous in the saving.
     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
-                                                                tuning::Knob::linear_work)) * 1310) >> 32);   // Q16, uniform in [0, 2 %)
+                                                                tuning::Knob::linear_work)) * tp::split_floor(price)) >> 32);   // Q16, uniform from 0
     bool stop = priced_saving < priced_work || share < int64_t(floor_draw);
 #ifdef TP_SPLIT_LOG
     if (split_log.lvl == lvl && split_log.x == x && split_log.y == y) {
@@ -837,10 +838,11 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float decide_crossing(int x, int y, int
 
 #ifdef TP_SPLIT_LOG
 static TINY_WASM_SIZE float decide_once(int x, int y, int lvl);
-// Calibration: every block from 8x8 on is coded by a copy of the process too, which stops where this one splits and splits
-// where it stops. One line each: level, qindex, bytes, work and error of the whole block, bytes the split saves, work it adds, features.
+// Calibration: every block from level TP_SPLIT_LOG on (1: 8x8, 4: 64x64) is coded by a copy of the process too, which stops where this one splits and splits
+// where it stops. One line each: level, qindex, bytes, work and error of the whole block, bytes the split saves, work it adds, features, log2 of
+// the price of work in sixteenths.
 static float decide(int x, int y, int lvl) {
-  if (!tp_blocks.active || E.lossless || E.aux || lvl < 1 || lvl > 3 || split_log.copy) return decide_once(x, y, lvl);
+  if (!tp_blocks.active || E.lossless || E.aux || lvl < TP_SPLIT_LOG || split_log.copy) return decide_once(x, y, lvl);
   static SplitLog *copy = (SplitLog *)mmap(0, sizeof(SplitLog), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   const uint64_t start = tp_work;
   copy->own = 0;
@@ -860,7 +862,7 @@ static float decide(int x, int y, int lvl) {
     fprintf(stderr, "TPS %d %d %.4f %lld %.3f %.4f %lld", lvl, E.qidx, other.cost, (long long)other.own, other.error,
             (other.stopped ? cost - other.result : other.result - cost) / (8 * E.lambda), (long long)(other.stopped ? -more : more));
     for (int v : f) fprintf(stderr, " %d", v);
-    fprintf(stderr, "\n");
+    fprintf(stderr, " %d\n", tuning::three_price::price_log2(tp_blocks.price));
   }
   return cost;
 }
