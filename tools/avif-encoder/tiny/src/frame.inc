@@ -277,7 +277,7 @@ struct FrameStats {
   unsigned score_low, score_high; int64_t score_sum;
   float visibility_mean;
 };
-struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, content, visibility; unsigned range_cap;
+struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, features, visibility; unsigned range_cap;
   int64_t neutral, flat, hard;                    // the photo decision needs `soft` below this chroma, else flat and hard steps up to these
 };
 
@@ -349,7 +349,7 @@ static TINY_WASM_SIZE float superblock_visibility(void) {
 #endif
 
 #ifdef TINY_THREE_PRICE
-// Features and content of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
+// Features of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
 // it; in a larger frame it measures them again. The results are the same.
 enum { MEASURED = 16 };
 static struct { int key; tuning::three_price::Features table; } feature_cache[MEASURED];
@@ -367,30 +367,6 @@ static TINY_TP_APART const tuning::three_price::Features &superblock_features(vo
 // Calibration: the features of an aligned block of the last encoded 256x256 tile (n a power of two, 8 to 64).
 extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out) {
   feature_cache[(y >> 6) * 4 + (x >> 6)].table.block(x & 63, y & 63, n, out);
-}
-
-// Local content looks at the 3x3 superblocks around each one. Raw measurements are kept for four rows: all of a frame up to
-// 256 pixels high from the first pass; in a higher one the second pass measures again, one row ahead.
-enum { CONTENT_ROWS = 4 };
-static tuning::RawContent raw_content[CONTENT_ROWS][MAX_FRAME_WIDTH / 64];
-static void measure_content(void) {
-  const uint8_t *const plane[3] = {&E.src[0][SBY][SBX], &E.src[1][SBY][SBX], &E.src[2][SBY][SBX]};
-  tuning::measure_superblock(plane, FW, visible_width(), visible_height(), raw_content[sb_top / 64 % CONTENT_ROWS][sb_left / 64]);
-}
-static SuperblockReader ahead_reader;
-// Content of the superblock about to be coded; call before loading it.
-static TINY_WASM_SIZE tuning::LocalContent superblock_content(void) {
-  const int left = sb_left, top = sb_top, column = left / 64, row = top / 64;
-  if (left == 0 && sb_rows() > CONTENT_ROWS) {
-    for (sb_top = top ? top + 64 : 0; sb_top <= top + 64 && sb_top < frame_h; sb_top += 64)
-      for (sb_left = 0; sb_left < frame_w; sb_left += 64) { load_source(ahead_reader); measure_content(); }
-    sb_left = left; sb_top = top;
-  }
-  const tuning::RawContent *near[9];
-  int count = 0;
-  for (int y = row - 1; y <= row + 1; ++y) for (int x = column - 1; x <= column + 1; ++x)
-    if (x >= 0 && y >= 0 && x < sb_columns() && y < sb_rows()) near[count++] = &raw_content[y % CONTENT_ROWS][x];
-  return tuning::local_content(raw_content[row % CONTENT_ROWS][column], near, count);
 }
 #endif
 
@@ -415,6 +391,32 @@ static TINY_WASM_SIZE void subsample_source(void) {
     const auto bytes = __builtin_convertvector(sum, v8b_t);
     memcpy(&E.src[p][SBY + r][SBX + c], &bytes, 8);
   }
+}
+
+// Of the samples of TransformTarget::fine_chroma, how many lie on a plane in every component as they are stored.
+static TINY_WASM_SIZE unsigned exact_samples(int x, int y) {
+  unsigned count = 0;
+  for (int r = y; r < y + visible_height(); r += 8) for (int c = x; c < x + visible_width(); c += 8) {
+    int off = 0;
+    for (int p = 0; p < 3; ++p) {
+      const int h = p ? 2 : 1, bottom = y + visible_height() - 1, right = x + visible_width() - 1;
+      const int row = r + 3 < bottom ? r + 3 : bottom, column = c + 3 < right ? c + 3 : right;
+      const uint8_t *const a = &E.src[p][row][column], *const b = &E.src[p][row + h][column];
+      off |= a[0] - b[0] - a[h] + b[h];
+    }
+    count += !off;
+  }
+  return count;
+}
+// Rounding matters most when small chroma changes are common and survive quantization: from qindex 112 down, in full from 64.
+// Allows for sampling uncertainty above half the samples (two standard errors at p = 1/2).
+static TINY_WASM_SIZE float precision_share(int x, int y, int q) {
+  if (q >= 112) return 0;
+  const float samples = float(((visible_width() + 7) >> 3) * ((visible_height() + 7) >> 3));
+  float t = (TransformTarget::fine_chroma(x, y) / 64.0f - exact_samples(x, y) / samples - .625f) * 4;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const float left = (1 - t) * (1 - t);   // saturates smoothly as evidence grows
+  return (1 - left * left) * (q <= 64 ? 1 : (112 - q) / 48.0f);
 }
 #endif
 
@@ -453,7 +455,7 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
   keep_source = !E.lossless && sb_columns() * sb_rows() <= 16;
   if (keep_source) for (auto &kept : superblock_store.source) kept.index = -1;
 #ifdef TINY_THREE_PRICE
-  if (want.content) for (auto &slot : feature_cache) slot.key = -1;
+  if (want.features) for (auto &slot : feature_cache) slot.key = -1;
 #endif
   for (sb_top = 0; sb_top < frame_h; sb_top += 64) for (sb_left = 0; sb_left < frame_w; sb_left += 64) {
     load_source(frame_reader);
@@ -518,8 +520,6 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       s.score_sum += score;
     }
     if (want.visibility) s.visibility_mean += superblock_visibility();
-#else
-    if (want.content) measure_content();
 #endif
     each();
   }

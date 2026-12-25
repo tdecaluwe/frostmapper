@@ -1638,7 +1638,7 @@ Against 40743e3, sizes at equal PSNR:
 - **Recalibrating after encoder changes** (all scripts in this directory):
   1. Forced encodes of the 131 joint configurations (`TP_CONFIGS=131`) from a `TINY_WK_PROFILE` build.
   2. `score.py`.
-  3. `fit_work.py` (work weights).
+  3. `fit_real_time.py` (work weights, on real WebAssembly time; before 2a78d244 `fit_work.py`, on instructions).
   4. Features (`TP_FEATURES=1`).
   5. `calibrate.py`, which selects 16 hull options and writes `three_price_tables.inc` with budgets and
      held-out regret.
@@ -2168,3 +2168,112 @@ on kartverket, -.20 % on Kodak.
 
 Three-price gzip 135.5 -> 137.3 KB. The whole search of these shapes hangs on `decide_rect()` and is 9.4 KB of that; 8.1 KB
 were there for 16x8.
+
+## Work is priced by real WebAssembly time
+Until 2a78d244 the weights followed instruction counts and modelled native time. In the browser's code the same unit then took
+very different times: least where a frame is nearly free, most in the coefficient search. `fit_real_time.py` fits them on timed
+encodes of the module: 122 pictures, settings 1 to 0, 4:4:4 and 4:2:0, about 7800 encodes, each judged by a fit that has not
+seen its picture.
+
+- A frame costs by the pixel (1.43 units, a quarter for alpha), whatever its size, sampling or colours, no longer one sum.
+- Blocks over 16x16 cost nothing per pixel beyond what their kernels count.
+- No surcharge by shape (`rect_extra`) or on slope trials is left, nor a factor on lossless frames.
+
+Counted work against real time on 2a78d244, 46 tiles and 10 film crops, median error in %; q10 / 30 / 60 / 90 at setting 1:
+
+| | settings 1 / .8 / .5 | all, setting 1 | film, setting 1 | spread |
+|---|---|---|---|---|
+| before, 4:4:4 | -24 / -12 / -5 | -24 / -22 / -24 / -23 | -93 / -47 / -52 / -30 | 26.6 |
+| now, 4:4:4 | +1 / +1 / 0 | +7 / +4 / -2 / -2 | -10 / -3 / -5 / -1 | 8.9 |
+| before, 4:2:0 | -29 / -16 / -9 | -36 / -29 / -29 / -26 | -91 / -50 / -50 / -30 | 25.6 |
+| now, 4:2:0 | +1 / +2 / 0 | +6 / +4 / -2 / -2 | -10 / -8 / -5 / -3 | 9.0 |
+
+One unit stays 10.6 ns, so settings and option prices keep their meaning.
+## One price of a bit for the whole picture
+
+`rate_weight` raised the price of a bit per superblock by its content (pressure, tone, vanishing differences; up to 1.9 times). One
+price, 1.2 times the former base, is better on maps and on film, so the weight and all that measured content for it are gone
+(`local_content.hpp`; the filters' settings are in `frame_filters.hpp`). What the rounding of the input still needs is counted on
+the superblock at hand (`precision_share`). The base is now .0343 of the squared DC step; the quantizer that goes with a quality is the same.
+
+Against 2a78d244, 364 tiles, 23 qualities (8 to 96), size at equal PSNR and equal work, in brackets the change of work:
+
+| setting | q 8-28 | 28-60 | 60-96 | all | tiles over +1 / under -1 |
+|---|---|---|---|---|---|
+| 1 | -.40 (-3.6) | -.19 (-2.2) | -.12 (-1.6) | -.23 | 1 / 7 |
+| .8 | -.29 (-4.2) | -.05 (-2.3) | -.06 (-1.8) | -.13 | 1 / 1 |
+| .5 | -.14 (-3.7) | -.06 (-1.2) | -.04 (-.9) | -.08 | 0 / 1 |
+| 0 | -.13 (-.8) | -.11 (-.2) | -.06 (-.1) | -.09 | 0 / 0 |
+
+Worst: otm z16_33059_22699 +1.4 at .8, mapterhorn z12_2130_1457 +1.2 at 1.
+
+40 film frames, 4:2:0, at .1-.4 bits per pixel, equal PSNR: -.84 / -1.00 / -.73 / -.55 % at 1 / .8 / .5 / 0 for +.2 / +3.8 / +4.0 / +1.9 %
+of work; below .1 -.68 to -.88.
+
+The factor, 113 tiles, all qualities, at 1 / .8 / 0: 1.1 -.09 / -.04 / -.04, 1.2 -.22 / -.07 / -.06, 1.35 -.28 / -.12 / -.04 with
+more tiles over +1; on 16 film frames at 0 1.0 and 1.4 gain -.4 where 1.2 gains -.65.
+The forecasts did not lean on the weight: moving that of the splits by half an octave gives +.08 / +.07 at 1, -.03 / +.05 at .8,
+-.02 / +.01 at .5 (down / up), that of the trials +.38 / -.16, -.04 / +.02, +.08 / -.03. Nothing was refitted.
+
+Three-price gzip 149.9 -> 148.3 KB; the ordinary build is the same file; lossless files are the same.
+
+The forecasts of work follow: those of the trials inside a leaf, of shapes, of the further trials and of a 64x64 block's trial
+by the ratio of new to old units in the same trials, the splits' work model and `trial_share` fitted anew. The splits' saving
+model stays, as does their work model at 64x64, but for a constant: a fit there rests on too few pictures. Lossless keeps its
+time and size with a price 2 to 0 sixteenths of an octave lower.
+
+Below a floor of saving per work, relative to the whole block's own, a split is only tried at random. A whole block that took
+next to nothing made any split many times its work, so splits that paid were refused: single steep-slope tiles lost 5 to 8 %.
+The floor now counts at least 2 units per pixel for the whole block. nve-steep, 28 tiles, q70 to 95, at equal work against the
+version before the refit: +.97/+.72/+.84 % at .8/.65/.5 without it, -.29/-.31/-.26 % with it.
+
+## The forecast of a picture's work knows its quality
+The controller finds the price at which a picture's forecast work meets the budget. The options' own work is fitted at three
+quantisers and held constant beyond the coarsest, qindex 164, while real work keeps falling there. So low qualities were forecast
+too dear and got too little time, and high qualities too much: on film at setting .5, q10 took 37 ms and q90 392 ms per crop.
+
+`with_trials` now also lowers the forecast by 2^(-1/70) for every step of qindex past 164, and raises it by a sixth for twice the
+bytes per pixel. `fit_image_work.py` fits both together with `trial_share`; on other pictures (61 tiles, 8 film crops) the
+constants in use miss by .66 and .56 octaves, a refit there by .59 and .70 when held out, so they stay.
+
+Against the version before, 182 tiles and 20 film crops at the same total time over all qualities:
+
+| setting | 1 | .9 | .8 | .65 | .5 | .35 | .2 |
+|---|---|---|---|---|---|---|---|
+| tiles, mean size % | -.19 | -.21 | -.28 | -.18 | -.15 | -.12 | -.04 |
+| film crops, mean size % | -.15 | -.17 | -.30 | -.37 | -.36 | -.08 | +.02 |
+
+Time moves from high to low qualities, where the bytes are few: the sum of all bytes grows by .1 to .4 % (film .4 to .8). What a
+doubling of the time saves is now nearly the same at every quality: 1.0 to 1.2 % on tiles at .5 to .35, before .9 to 1.7.
+
+The plan for a lossless alpha frame's price is made before colour's quantiser is set, so `start_controller` is given it.
+
+## The settings curve refitted, both readings together
+Speed and effort at the same setting (the default) now spend 9.2 ms x 30^(1 - setting) of counted work on average over 91 tiles at
+q10 to 90. The prices come from `settings_curve.py`, corrected by encodes with both readings, but for the first three; the budgets
+from `fit_budgets.py`, which reproduces them. The steps are even, about 1.5x
+an eighth; the last one is shorter, as little is left to try, so 0 takes about 23x as long as 1 by count.
+
+Near setting 1 the balance of the two counts. With the curve's own prices (-119, -147, -167) high qualities lost time and single
+small map tiles up to 13 %; with prices of -128, -151, -168 and a smaller budget to pay for them, at most 2.6 % (182 tiles).
+A still lower price and budget (-130, budget 10) costs .1 to .2 % more in total.
+
+Real time of the module in ms, 91 tiles and 8 film crops, q10 to 90, settings 1 / .9 / .75 / .5; a second copy of the base within 1.1 %:
+
+| | tiles | film |
+|---|---|---|
+| 9f02195e | 9.5 / 13.7 / 22.6 / 51.6 | 17.2 / 22.8 / 39.3 / 128.2 |
+| 2a78d244 | 9.9 / 14.4 / 26.3 / 63.7 | 17.0 / 23.6 / 48.7 / 164.9 |
+| now | 9.5 / 12.7 / 21.3 / 48.4 | 16.8 / 21.8 / 38.8 / 80.6 |
+
+At 0: 231 ms, 21x setting 1 (film 33x); 9f02195e 173 ms. Film at .5 takes 59 to 100 ms from q10 to q90, before 37 to 392.
+
+364 tiles at equal work against 2a78d244, with the new work weights and forecasts, mean size in %:
+
+| setting | .94 | .9 | .8 | .65 | .5 | .25 | 0 |
+|---|---|---|---|---|---|---|---|
+| all | -.34 | -.20 | -.22 | -.26 | -.21 | -.20 | -.01 |
+| worst layer | +.06 kv-grey | +.57 mapterhorn (6 tiles) | +.01 kv-grey | +.09 kv-grey | -.05 kv-grey | +.03 mapterhorn | +.01 swisstopo |
+| tiles over +1 % | 6 | 11 | 6 | 3 | 4 | 5 | 5 |
+
+29 held-out frames in 4:2:0: -1.29/-1.11/-1.04/-.97 % at .9/.8/.65/.5, one over +1 % (+1.1).
