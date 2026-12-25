@@ -2194,3 +2194,8 @@ The forecasts of work follow: those of the trials inside a leaf, of shapes, of t
 by the ratio of new to old units in the same trials, the splits' work model and `trial_share` fitted anew. The splits' saving
 model stays, as does their work model at 64x64, but for a constant: a fit there rests on too few pictures. Lossless keeps its
 time and size with a price 2 to 0 sixteenths of an octave lower.
+
+Below a floor of saving per work, relative to the whole block's own, a split is only tried at random. A whole block that took
+next to nothing made any split many times its work, so splits that paid were refused: single steep-slope tiles lost 5 to 8 %.
+The floor now counts at least 2 units per pixel for the whole block. nve-steep, 28 tiles, q70 to 95, at equal work against the
+version before the refit: +.97/+.72/+.84 % at .8/.65/.5 without it, -.29/-.31/-.26 % with it.

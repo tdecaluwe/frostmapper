@@ -8577,7 +8577,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
                                                                 tuning::Knob::linear_work)) * tp::split_floor(price)) >> 32);   // Q16, uniform from 0
     // The floor of a block searched whole is on the saving alone: its share of work is not on the scale of the others.
     const int64_t floored = whole64 ? tp::scale_exp2(65536, es + learned) : share;
-    bool stop = priced_saving < priced_work || floored < int64_t(floor_draw);
+    // A whole block that took next to nothing makes any split many times its work: the floor counts 2 units per pixel at least.
+    const int64_t least_work = whole64 || tp_own_work > 2 * n * n ? tp_own_work : 2 * n * n;
+    bool stop = priced_saving < priced_work || floored * least_work < int64_t(floor_draw) * tp_own_work;
     // Four times what was expected of a block searched whole: the forecast is not made for these, most are far better split.
     if (whole64 && cost_q16 >= 64 << 16 && jn >= bytes64 * 32 * E.lambda) stop = false;
 #ifdef TP_SPLIT_LOG
