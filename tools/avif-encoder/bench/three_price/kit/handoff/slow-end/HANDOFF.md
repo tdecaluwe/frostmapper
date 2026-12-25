@@ -48,18 +48,10 @@ Tried: four strengths in the frame header, from a table by quality, and a 2-bit 
   -1.0 at q80), the other clips lose up to 1 %.
 A table fitted on far more film could change this for q40 and below; four clips cannot settle it.
 
-### The self-guided filter: built, does not pay
-
-All 16 parameter sets with fitted weights per 64x64 unit and plane beside the Wiener filter, the better one kept; samples compared with
-the decoder's (they differ only where deblocking acts, which the encoder does not know yet). 53 tiles at 0, not priced or charged, size at equal
-PSNR at q30/60/85: Kodak -.24/-.02/-.01 %, swisstopo -.05/-.10/-.03, ch-winter 0, maps -.60/-.28/-.03. The forecast was .1 to .7 %: like CDEF,
-the filter smooths what deblocking smooths already. Even fitted to the finished picture it could save only (luma + chroma, q30/60) .1/.2 % on
-Kodak, .4/.2 on swisstopo, .3/.1 on ch-winter, .2/.6 on maps, and would then have to be decided after the whole picture.
-
 ### Rectangles searched harder
 
 Trials with each part unlimited, 53 tiles at 0, showed what the search left out: the other direction -.4/-.6/-1.1 % on Kodak and
--.4/-.4/-1.0 on maps (q30/60/85) for 55 % more work; chroma from luma where no square has it -.3/-.4/-.1 on maps for 2 %; smooth chroma -.3 on Kodak
+-.4/-.4/-1.0 on maps (q85/60/30) for 55 % more work; chroma from luma where no square has it -.3/-.4/-.1 on maps for 2 %; smooth chroma -.3 on Kodak
 for nothing; angles of the best direction about -.1 for 3 %. More modes (four instead of two) and every transform type: nothing.
 - The other direction is worth .3 of the first one's forecast when that was tried to the end, .55 when it won, and nothing when it lost
   before its second block. For quarters it takes 40 % of the added work for 7 % of the gain, for halves of 64x64 blocks it finds nothing.
@@ -85,7 +77,7 @@ Measured on 30 tiles, q10/30/75, settings 1/.9/.8/.5/0, before the refit; every 
 Switching tools off one at a time, 53 tiles, high/mid/low rate, libaom at speed 0 (still images) against ours at 0:
 - Rectangles, Kodak +3.1/+3.8/+4.7 % against +2.3/+3.0/+3.7, swisstopo +1.9/+2.3/+4.9 against -.3/+.7/+2.9, ch-winter +1.1/+2.5/+4.9 against
   +.1/+.6/+2.9; the 4:1 shapes on Kodak 1.0 against .3. The shapes are there, they earn less.
-- Restoration on Kodak 1.7 against .4, about equal on swisstopo and ch-winter. Not for want of the self-guided filter (above); libaom has no
+- Restoration on Kodak 1.7 against .4, about equal on swisstopo and ch-winter. libaom has no
   CDEF in this mode, which leaves restoration more to do.
 - Intra block copy: only otm, +4.6 on average over 3 tiles, up to 17 on one. 64x64 blocks: nve-steep 2.9, kartverket 1.0, else little. Filter intra: Kodak .5.
 - libaom uses neither A/B splits nor CDEF in this mode, so this says nothing about their worth to us.
