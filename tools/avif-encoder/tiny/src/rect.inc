@@ -373,6 +373,7 @@ struct NodeState {
     for (int r = 0; r < m; ++r) move(blocks + m * r, &rect_blocks[((sb_y(y) >> 2) + r) * 16 + (sb_x(x) >> 2)], m * sizeof *blocks);
   }
 };
+#include "whole64_search.inc"
 // Before the node's own search: nothing under it has been tried yet.
 static void open_node(int x, int y, int lvl) {
   const int half = 2 << lvl;
@@ -397,7 +398,7 @@ static PricedTrial rect_trials[RECT_KINDS];
 static constexpr float rect_keep = 0.65f;
 // Modelled time per counted unit beyond what more work on the squares takes, in 32nds (fit_trial_work.py).
 static constexpr int8_t rect_extra[RECT_KINDS] = {11, 3, 4, 6, 7, -5};
-static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); reset_further_trials(); }
+static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); reset_further_trials(); whole64_trial.reset(); }
 // Against the larger blocks around: nothing lasts when the blocks inside one cost more than it already, half as much when
 // they are about to.
 static float rect_lasts(int lvl, float cost) {
@@ -415,7 +416,6 @@ static float decide_rect(int x, int y, int lvl, float cost) {
   const int n = 4 << lvl, idx = bl_index(lvl, x, y);
   int ratio = 0, band = -1, palettes = 0;   // the direction: known once some trial could pay
   bool saved = false;
-  static NodeState kept;
   for (int thin = 0; thin < (lvl == 2 || lvl == 3 ? 2 : 1); ++thin) {   // halves, then quarters
     const int kind = lvl == 4 ? 5 : thin ? lvl + 1 : lvl - 1;
     PricedTrial &trial = rect_trials[kind];
@@ -454,13 +454,13 @@ static float decide_rect(int x, int y, int lvl, float cost) {
       const float before = cost;
       const uint64_t start = tp_work;
       if (lvl == 4) large_contexts();
-      if (!saved) { rect_work(lvl == 4 ? 1650 : 21 + (n * n >> 2)); kept.copy(x, y, lvl, false); saved = true; }
+      if (!saved) { rect_work(lvl == 4 ? 1650 : 21 + (n * n >> 2)); node_kept.copy(x, y, lvl, false); saved = true; }
       float J = E.lambda * sym_cost(E.mc.partition[part_ctx_dec(x, y, lvl)], rect_partition(split)) / 256.0f;
       int part = 0;
       for (; part < parts && J < cost; ++part) J += eval_rect(RectBlock(x, y, lvl, split, part), cost - J);
       const bool won = J < cost;
       if (won) { cost = J; E.split[idx] = uint8_t(split); saved = false; }
-      else { if (lvl == 4) rect_work(1650); kept.copy(x, y, lvl, true); }
+      else { if (lvl == 4) rect_work(1650); node_kept.copy(x, y, lvl, true); }
       ptag_uv = -1;
       tp_work += int64_t(tp_work - start) * rect_extra[kind] >> 5;
       trial.learn(gain() * rect_lesson, (before - cost) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
