@@ -16,10 +16,8 @@ static void write_rect(rc_t *rc, const RectBlock &b) {
   const int side = t.skip ? 0 : b.cut(t.txsp);
   if (side) for (int i = 0; i < b.w * b.h / (side * side); ++i)
     write_plane(&k, 0, b.x + i * side % b.w, b.y + i * side / b.w * side, side, side, b.levels(0) + i * side * side, t.eob4[i], t.tt4[i], t.ymode, false, -1);
-  for (int p = side != 0; p < (b.coloured() ? 3 : 1); ++p) {
-    const RectBlock area = p ? b.chroma() : b;
-    write_plane(&k, p, area.x, area.y, area.w, area.h, area.levels(p), t.eob[p], p ? uv_txtype(t.uvmode, area.longest()) : t.txtype, t.ymode, t.skip, 7);
-  }
+  if (!side) write_plane(&k, 0, b.x, b.y, b.w, b.h, b.levels(0), t.eob[0], t.txtype, t.ymode, t.skip, 7);
+  if (b.coloured()) for (int p = 1; p < 3; ++p) write_chroma(&k, b.chroma(), p, t);
   rect_fill(w_lvl, b, b.cell()); rect_fill(w_skip, b, t.skip); rect_fill(w_ymode, b, t.ymode);
-  rect_fill(w_tx, b, t.txsp ? b.cut(t.txsp) : b.cell());
+  rect_fill(w_tx, b, b.tx_record(t));
 }

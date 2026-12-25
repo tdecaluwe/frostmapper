@@ -52,7 +52,7 @@ constexpr bool limited(Config c) { return c.kind == 1 || (c.kind == 0 && !c.extr
 //   edges     luma steps >= 48 (line art, labels)
 //   flat      pixels equal to their left and upper neighbour in all planes (palette / flat areas)
 //   colours   distinct colours in the unit (up to 16) x 4
-//   context   area x log2(1 + distinct colours of the tile) / 4: the tile's palette size, continuous
+//   context   area x 13.25 / 4, a constant: log2(1 + distinct colours of the tile) when the option tables were fitted
 //   mono      area of a greyscale tile
 //   palette   pixels covered by the unit's four most frequent colours, counted until a 17th distinct colour
 //             appears: the complement of the residual a 4-colour palette leaves (maps fit, photos do not)
@@ -337,18 +337,14 @@ TINY_WASM_NOINLINE TINY_WASM_SIZE inline void interpolate(Model &out, int qindex
 inline constexpr int gradient_step = 4;   // divides the 8-pixel unit
 static_assert(unit % gradient_step == 0);
 
-// log2(1 + colours) in sixteenths, linear between powers of two: the context feature of 64 pixels.
-inline int32_t colour_context(int tile_colours) {
-  int lg = 0;
-  while (lg < 30 && (2 << lg) <= 1 + tile_colours) ++lg;
-  return 16 * lg + int32_t((int64_t(1 + tile_colours - (1 << lg)) << 4) >> lg);
+constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
+  int e = 63 - __builtin_clzll(v);
+  return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
 }
 
 struct Features {
   int32_t sat[feature_count][units + 1][units + 1];
-  // Frame-wide: monochrome, and the colour context, known once the whole frame has been seen.
-  static inline bool grey;
-  static inline int32_t context_per_unit;
+  static inline bool grey;   // the frame is monochrome
 
   // `p0`..`p2`: the superblock's planes, of which `width` x `height` pixels are inside the frame. The planes are readable
   // one pixel further on every side. `has_left` / `has_above`: whether those neighbours belong to the frame.
@@ -450,9 +446,10 @@ struct Features {
     return (sat[f][uy + s][ux + s] - sat[f][uy][ux + s] - sat[f][uy + s][ux] + sat[f][uy][ux]) * 8 / (n * n);
   }
 
-  // The two frame-wide features follow from the area.
+  // These follow from the area. The options take every image for one of 10,000 colours: its count, which their tables were
+  // fitted with, gains nothing (.2 % lost at slow settings).
   static void add_frame_features(int32_t out[feature_count]) {
-    out[context] = context_per_unit * out[area] / (unit * unit);
+    out[context] = 212 * out[area] / (unit * unit);
     out[mono] = grey ? out[area] : 0;
   }
 
@@ -518,69 +515,107 @@ inline constexpr int64_t coupling_q16 = int64_t(TP_COUPLING * 65536);
 // Measured split stop: before a block tries its split, the saving the split can still buy is taken as a
 // share of the block's own coded cost (rate plus distortion over lambda, in bytes), and the work of the
 // trial as a multiple of the work the block's own evaluation just took. The split is tried when
-// saving > mu x work. Share and multiple are fitted per block (split_log2 below); the bias is an
-// overall level in sixteenths of an octave on their ratio.
-#ifndef TP_SPLIT_BIAS_SIXTEENTHS
-#define TP_SPLIT_BIAS_SIXTEENTHS 16   // +1 octave: screen -0.33 % (0: -0.31, +2: -0.29, -1: +0.08)
-#endif
-// The split's saving share over its work multiple, log-linear in the block's content and measured cost:
-// log2 ratio = constant + sum_i c_i log2(1 + 16 x_i) + c_lvl lvl + c_q qindex + c_d log2(cost per pixel),
-// x_i the per-pixel features. Fitted as two Poisson regressions with the block's cost and own work as
-// exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
-struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t level_q16, qindex_q16, density_q16; };
-#include "three_price_split.inc"
-constexpr int log2_16(uint64_t v) {   // log2(v) in sixteenths, linear between powers of two; v >= 1
-  int e = 63 - __builtin_clzll(v);
-  return 16 * e + int(e >= 4 ? (v >> (e - 4)) & 15 : (v << (4 - e)) & 15);
+// saving > mu x work. Both are fitted per block and level, log-linear in the block's content and measured cost:
+// log2 = constant + sum_i c_i log2(1 + 16 x_i) + c_q qindex + c_d log2(cost per pixel) + c_w log2(own work per pixel) +
+// c_e min(0, log2(error / 4 %)), x_i the per-pixel features, the error the whole block's in per cent of a uniform quantiser's: a
+// block coded almost exactly has little to gain. Fitted on blocks coded both ways as two Poisson regressions with the block's
+// cost and own work as exposures (fit_split.py); integers throughout: logs and the result in sixteenths of an octave.
+struct SplitReturn { int32_t constant; int32_t feature_q16[feature_count - 1]; int32_t qindex_q16, density_q16, work_q16, error_q16, price_q16; int32_t more[4]; };
+// log2 of the price of work, bytes per unit, in sixteenths; the forecasts know 2^-22 to 2^-7.
+constexpr int price_log2(int64_t price_q32) {
+  const int p = log2_16(uint64_t(price_q32 > 1 ? price_q32 : 1)) - 32 * 16;
+  return p < -22 * 16 ? -22 * 16 : p > -7 * 16 ? -7 * 16 : p;
 }
+#include "three_price_split.inc"
+// The same for a 64x64 block searched by search_whole64(), from what is known of it: the work the plan expects of the block stands
+// in the place of its own, which is the same at every setting, and the number of its luma coefficients in the place of the error.
+// What tells most is error gathered in a few places: the part above twice the mean 8x8 cell, plus 2 %, against the block's cost.
+// Then the bytes such a block costs, with the range of its luma in the place of its cost. Fitted on every 64x64 block of
+// 182 tiles (q10 to 60, 4:4:4 and 4:2:0) and 16 film frames (q4 to 46), coded whole and split, at settings 1, .8, .5 and 0.
+inline constexpr SplitReturn
+  split_saving64{5, {-32932, 196, 9258, -11648, 7358, 0, -439, 15439, -15440}, 8243, 31800, 17143, 17674},
+  split_work64{45, {1581, -8354, -3174, 9911, -16372, 0, -6952, -3011, -16148}, -2069, 24310, 14355, 3920},
+  whole64_bytes{-48, {31664, 7399, 46852, 45241, 133555, 0, 4993, 61648, -81435}, -33676, 33384, 0, 0};
+inline constexpr int split_excess64_q16 = 33678;
+// Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
+inline constexpr int split_bias_sixteenths = 28;
+// At 64x64 more: a split tried in vain costs little there, one refused up to half the picture. Not a part of the forecast, which
+// the in-image loop compares with what splits saved.
+inline constexpr int split_bias64_sixteenths = 12;
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
-// cost_q16 its coded cost in Q16 bytes.
-inline int split_log2(const SplitReturn &m, const int32_t *f, int lvl, int qindex, int64_t cost_q16) {
+// cost_q16 its coded cost in Q16 bytes, work what coding it whole took, error as in the formula.
+inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error, int price) {
+  const SplitReturn &m = levels[lvl - 1];
   const int area = log2_16(uint64_t(f[0]));
-  int64_t e = m.constant + ((int64_t(m.level_q16) * lvl + int64_t(m.qindex_q16) * qindex) >> 16);
+  int64_t e = m.constant + (int64_t(m.qindex_q16) * qindex >> 16);
   for (unsigned i = 1; i < feature_count; ++i)
     e += (int64_t(m.feature_q16[i - 1]) * (log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area)) >> 16;
   e += (int64_t(m.density_q16) * (log2_16(uint64_t(cost_q16 > 1 ? cost_q16 : 1)) - 256 - area)) >> 16;
+  e += (int64_t(m.work_q16) * (log2_16(uint64_t(work > 1 ? work : 1)) - area)) >> 16;
+  e += (int64_t(m.error_q16) * error) >> 16;
+  e += (int64_t(m.price_q16) * price) >> 16;
   return int(e < -32 * 16 ? -32 * 16 : e > 8 * 16 ? 8 * 16 : e);
 }
-// Savings loop for the split rule: within the tile, the realised saving and work of every split tried
-// against the two models' predictions. The log ratio (saving over work), damped by the number of
-// observations n as n / (n + split_loop_prior), corrects the share for the blocks still to come.
-#ifndef TP_SPLIT_LOOP_PRIOR
-#define TP_SPLIT_LOOP_PRIOR 16   // held out with the band: -0.61 % / 68 cells (no loop: -0.60 / 70); screen 16: -0.07 %, 64: -0.05, 256: -0.01
-#endif
-inline constexpr int64_t split_loop_prior = TP_SPLIT_LOOP_PRIOR;
-// What a tried block taught holds for blocks like it: the loop also keeps the mean of the tried blocks' features
-// (log2 densities, sixteenths), and a block's correction shrinks with its distance from that mean.
-#ifndef TP_SPLIT_NEAR
-#define TP_SPLIT_NEAR 16   // distance that halves the correction, sixteenths of an octave per feature
-#endif
+// Below this share of its cost per multiple of its own work a split is tried at random only: 2 % where work is dear, a quarter
+// of that from 2^-15 bytes per unit on, and falling as the price does below 2^-20, where it alone would refuse splits. Q16; price in sixteenths of an octave.
+TINY_WASM_NOINLINE inline uint32_t split_floor(int price) {
+  return uint32_t(scale_exp2(1310, price > -11 * 16 ? 0 : price < -20 * 16 ? price + 18 * 16 : price < -15 * 16 ? -32 : (price + 11 * 16) / 2));
+}
+// What coding the block whole left of its luma: the error of the worst and of the best quarter against their mean and the error
+// per pixel, as logs in sixteenths, and whether it took a palette. The spread of the content itself tells nothing more.
+TINY_WASM_NOINLINE inline void residual_shape(const int32_t *quarter, int area, bool palette, int *out) {
+  int64_t sum = 0, most = 0, least = int64_t(1) << 40;
+  for (int i = 0; i < 4; ++i) { const int64_t q = quarter[i]; sum += q; if (q > most) most = q; if (q < least) least = q; }
+  const int64_t floor = area * 20;   // .02 per pixel, in thousandths
+  const int all = log2_16(uint64_t(sum * 1000 + floor));
+  out[0] = log2_16(uint64_t(most * 4000 + floor)) - all; out[1] = log2_16(uint64_t(least * 4000 + floor)) - all;
+  out[2] = log2_16(uint64_t(sum * 1000 + area * 50)) - log2_16(uint64_t(area) * 1000); out[3] = palette;
+}
+// What that adds to a forecast: three slopes in Q16, and sixteenths for a palette.
+inline int more_log2(const SplitReturn &m, const int *x) {
+  return int((int64_t(m.more[0]) * x[0] + int64_t(m.more[1]) * x[1] + int64_t(m.more[2]) * x[2]) >> 16) + m.more[3] * x[3];
+}
+// A block's features as log2 densities, in sixteenths.
+inline void log_densities(const int32_t *f, int16_t *k) {
+  const int area = log2_16(uint64_t(f[0]));
+  for (unsigned i = 1; i < feature_count; ++i) k[i] = int16_t(log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area);
+}
+// In-image loop of the split stop: what the splits tried saved and took against their forecasts corrects the ratio for the blocks
+// still to come: by a share n / (n + 4) of the logarithm after n tries, less the further a block's features are from the mean of
+// those tried (halved at two octaves per feature). Tries in a row that saved nothing lower it further, for blocks of their
+// size and like them (halved at an octave): by an octave after eight at 8x8, and at each larger size after half as many, as a
+// picture has fewer of them. A block coded whole with more error than those is not like them: error, its log2 in sixteenths, counts
+// as four features. Without it tiles of thin lines lost 6 to 12 dB at high qualities for 3 % of the bytes.
 struct SplitLoop {
   int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
-  int32_t seen[feature_count];                                   // sums over the n tried blocks
+  int32_t seen[feature_count];                                   // sums over the n tries
+  struct Dry { int32_t n, seen[feature_count], error; } dry[4];   // per size: tries since the last that saved, their sums
   void reset() { *this = {}; }
-  static void kind(const int32_t *f, int16_t *k) {
-    const int area = log2_16(uint64_t(f[0]));
-    for (unsigned i = 1; i < feature_count; ++i) k[i] = int16_t(log2_16(uint64_t(f[0]) + 16 * uint64_t(f[i] > 0 ? f[i] : 0)) - area);
-  }
-  int correction(const int16_t *k) const {   // sixteenths
-    if (n == 0 || split_loop_prior < 0) return 0;
+  int correction(const int16_t *k, int lvl, int error) const {   // sixteenths
+    if (n == 0) return 0;
     const int lr = (log2_16(uint64_t(real_saving + 65536)) - log2_16(uint64_t(model_saving + 65536))) -
                    (log2_16(uint64_t(real_work + 64)) - log2_16(uint64_t(model_work + 64)));
-    int64_t far = 0;   // summed squared distance
+    int64_t far = 0;
     for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - seen[i] / int32_t(n); far += d * d; }
-    constexpr int64_t half = int64_t(TP_SPLIT_NEAR) * TP_SPLIT_NEAR * (feature_count - 1);
-    return int(int64_t(lr) * n / (n + split_loop_prior) * half / (half + far));
+    constexpr int64_t half = 32 * 32 * (feature_count - 1);
+    const Dry &run = dry[lvl - 1];
+    int64_t apart = 0;
+    if (run.n) {
+      for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - run.seen[i] / run.n; apart += d * d; }
+      const int64_t d = error - run.error / run.n;
+      if (d > 0) apart += 4 * d * d;
+    }
+    return int(int64_t(lr) * n / (n + 4) * half / (half + far) -
+               int64_t(log2_16(uint64_t(8 + (run.n << (lvl - 1)))) - 3 * 16) * (half / 4) / (half / 4 + apart));
   }
-  void tally(const int16_t *k, int64_t saving_q16, int64_t model_saving_q16, int64_t work, int64_t model_work_units) {
-    real_saving += saving_q16; model_saving += model_saving_q16; real_work += work; model_work += model_work_units; ++n;
+  void tally(int lvl, int error, const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
+    real_saving += saving_q16; model_saving += forecast_q16; real_work += work; model_work += forecast_work; ++n;
+    Dry &run = dry[lvl - 1];
+    if (saving_q16 > 0) run = {};
+    else { ++run.n; run.error += error; for (unsigned i = 1; i < feature_count; ++i) run.seen[i] += k[i]; }
     for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };
-#ifndef TP_SPLIT_CHEAP_OCTAVES
-#define TP_SPLIT_CHEAP_OCTAVES 2
-#endif
-inline constexpr int split_cheap_octaves = TP_SPLIT_CHEAP_OCTAVES;   // the one-mode child trial band above the stop
 
 class Controller {
 public:
@@ -674,8 +709,8 @@ public:
 
   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
   // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
-  static constexpr uint16_t trial_share[2][14] = {{1465, 1339, 1139, 991, 834, 654, 482, 393, 344, 258, 208, 188, 164, 128},
-                                                 {508, 503, 480, 470, 443, 441, 397, 375, 343, 258, 208, 188, 164, 128}};
+  static constexpr uint16_t trial_share[2][14] = {{1419, 1249, 1126, 937, 806, 622, 475, 403, 363, 288, 215, 183, 182, 156},
+                                                 {520, 479, 504, 465, 445, 442, 396, 389, 362, 288, 215, 183, 182, 156}};
   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
     const int64_t w = work >> 32, r = rate >> 32;

@@ -127,7 +127,9 @@ static int quantise(const float *res, int lg, int type, int16_t *lev, int dc_q, 
 // per 1/256 bit. Updates q_err; q_rate = estimated coefficient rate (eob, levels, signs; contexts of the walk).
 static int q_rate;
 static int eob_tab[4][2][24];
+#ifndef TINY_THREE_PRICE
 static uint8_t eob_index[1025];
+#endif
 
 static void init_eob_index(void) {
   for (int e = 1; e <= 1024; e++) {
@@ -139,6 +141,9 @@ static void init_eob_index(void) {
 }
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
+#ifdef TINY_THREE_PRICE
+  memset(end_prices, 0, sizeof end_prices);
+#endif
   for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
     const cdf_t *cdf = eob_cdf(t + 2, pt);
     int *table = eob_tab[t][pt];
@@ -647,6 +652,11 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int line_transform(int n, const float *
 }
 static int line_class;       // the class of the line trial just bought, -1 without one
 static float luma_offer;   // the block's luma cost so far, for the trials of its winning mode
+// What the transform being priced has to beat, set by the search loops for one call of code_plane.
+static float finish_rival = 1e30f;
+static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
+#include "finish.inc"
+#include "rank.inc"
 #endif
 #ifdef TINY_THREE_PRICE
 // Alpha samples of 0 and 255 have to come out exact, by clipping. Coded as they are they mostly do.
@@ -661,6 +671,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
+#ifdef TINY_THREE_PRICE
+  const float rival = take_rival();
+#endif
   WK(cp, 1); WK(cp_px, n * n);
 #ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
@@ -743,7 +756,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   uint8_t best_alpha4[16];
   int16_t alternate[32 * 32];
 #ifdef TINY_THREE_PRICE
-  int types[6], ntypes = 0;
+  int types[8], ntypes = 0;
 #else
   int types[5], ntypes = 0;
 #endif
@@ -757,6 +770,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   if (g_ftx >= 0) types[ntypes++] = g_ftx;
   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
+#ifdef TINY_THREE_PRICE
+  else if (allow_idtx == 3) for (; ntypes < 7; ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
+#endif
   else {
     types[ntypes++] = TX_DCT;
     if (p == 0 && lg <= 4 && E.settings->adst >= 2 && !E.lossless) { types[ntypes++] = TX_ADST_DCT; types[ntypes++] = TX_DCT_ADST; types[ntypes++] = TX_ADST_ADST; }
@@ -765,6 +781,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   }
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
+#ifdef TINY_THREE_PRICE
+  if (!constrained && !E.lossless && (p || lg == 2) && residual_hopeless(p, lg, residual_sse, skip_ctx)) mask = 0;
+#endif
   {
     float e = 0;
     if (ei <= (1 << 24)) e = residual_sse;               // every partial float sum of these integers is exact: same value as the sequential float loop
@@ -811,8 +830,8 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     int type = types[ti];
 #ifdef TINY_THREE_PRICE
     const bool offered = ti && type == TX_IDTX;
-    const float before = bestJ;
-    LeafOffer offer(identity_trial, spikes, offered ? bestJ : 0, x, y, n);
+    const float before = bestJ < 1e29f ? bestJ : rival;   // no type may have been finished yet: see FinishOffer
+    LeafOffer offer(identity_trial, spikes, offered ? before : 0, x, y, n);
     if (offered && !offer.pays(x, y, n)) continue;
 #endif
     int eob = quantise(res, lg, type, tmp, E.dcq, plane_acq);
@@ -827,6 +846,12 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     if (p > 0 && E.budget_floor) coefficient_rate_weight *= 1.0f + E.chroma_rate_increase;
 #endif
 #ifdef TINY_THREE_PRICE
+    // Before its levels are refined, a transform that already looks dearer than its rival has to be worth the work.
+    FinishOffer finish;
+    if (rq && !constrained && tp_blocks.active) {
+      finish = FinishOffer(rival < bestJ ? rival : bestJ, residual_sse, q_err / (gg * gg), tmp, p, 2 * lg, type, eob);
+      if (!finish.pays(x, y, n)) { if (!ti) *eob_out = 0; continue; }
+    }
     if (rq && line_type(type)) {
       WK(txb_coef, eob);
       q_rate = coefficient_rate(tmp, lg, lg, p > 0, type, eob, E.lambda * coefficient_rate_weight * gg * gg * (1.0f / 256),
@@ -873,6 +898,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
       bits = k.cost * (1.0f / 256);
     } else bits = proxy_bits(p > 0, type == TX_IDTX, tmp, n * n, eob);   // only used to pick the transform type
     float J = sse + E.lambda * bits;
+#ifdef TINY_THREE_PRICE
+    finish.learn(J);
+#endif
     if (J < bestJ) {
       bestJ = J; best_type = type; *eob_out = eob;
       if (ti) memcpy(lev, tmp, n * n * 2);
@@ -1457,10 +1485,15 @@ struct SplitModeSad {
     }
   }
 
+#ifdef TINY_THREE_PRICE
+  const bool transformed = tp_blocks.active;
+#else
+  static constexpr bool transformed = false;
+#endif
   int score(int mode, int delta) const {
     int score = 0;
     for (int i = 0; i < 4; ++i) {
-      if (flat_sad[i] >= 0) {
+      if (flat_sad[i] >= 0 && !transformed) {
         count_constant_prediction(edges + i, 4, mode, delta);
         WK(sad_px, 16);
         score += flat_sad[i];
@@ -1468,6 +1501,9 @@ struct SplitModeSad {
       }
       uint8_t predicted[16];
       predict_e(edges + i, 4, mode, delta, predicted);
+#ifdef TINY_THREE_PRICE
+      if (transformed) { score += transformed_difference(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, 4, predicted); continue; }
+#endif
 #ifdef __wasm_simd128__
       WK(sad_px, 16);
       score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
@@ -1570,12 +1606,6 @@ static void set_mi(int x, int y, int n, int skip, int ymode, int txw) {
 }
 
 
-static void dc64(int x, int y) {
-  for (int p = 1; p < 3; p++) for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
-    uint8_t pp[32 * 32]; predict(p, x + sx * 32, y + sy * 32, 32, DC_PRED, 0, pp);
-    put_pred(p, x + sx * 32, y + sy * 32, 32, pp);
-  }
-}
 
 #ifdef TINY_CPP_FEEDBACK
 static double measured_work(tuning::WorkMix mix);
@@ -1787,6 +1817,13 @@ static bool chroma_palette_needs_luma() { return E.settings->uvp; }
 #endif
 // Chroma of a block whose luma is decided and reconstructed: fills b's chroma fields, writes reconstruction and
 // coefficients, returns the cost beyond the luma search's (which priced the mode bits of plain DC chroma).
+#ifdef TINY_THREE_PRICE
+static TINY_WASM_SIZE void cfl_signal(const int *alpha, int &js, int &idx) {
+  const auto sign = [](int a) { return a ? a < 0 ? 1 : 2 : 0; };
+  const auto size = [](int a) { return a ? abs(a) - 1 : 0; };
+  js = sign(alpha[0]) * 3 + sign(alpha[1]) - 1; idx = size(alpha[0]) << 4 | size(alpha[1]);
+}
+#endif
 struct chroma_trial_t {
   const uint8_t *pred[2];
   int16_t lev[2][32 * 32];
@@ -1802,7 +1839,7 @@ struct chroma_trial_t {
   // it had been coded again.
   // `tall`: the block, where its sides differ.
 #ifdef TINY_THREE_PRICE
-  TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done, const RectBlock *tall) {
+  TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done, const RectBlock *tall, float limit = 1e30f) {   // limit: what it has to beat
     const int rows = tall ? tall->h : n;
 #else
   TINY_WASM_NOINLINE float code(int x, int y, int n, const chroma_trial_t *done) {
@@ -1817,8 +1854,12 @@ struct chroma_trial_t {
         sample_work += done->samples[p]; coding_work += done->coding[p]; tp_work += done->priced[p];
         prefix_rdoq_work += done->coefficients[p]; ++transform_calls;
         J += done->cost[p];
+#ifdef TINY_THREE_PRICE
+        cost[p] = done->cost[p];
+#endif
         continue;
       }
+      if (limit < 1e29f) finish_rival = limit - J;
       samples[p] = sample_work; coding[p] = coding_work; priced[p] = tp_work; coefficients[p] = prefix_rdoq_work;
       if (tall) {
         const int type = g_ftx < 0 ? int(TX_DCT) : g_ftx;
@@ -1841,6 +1882,9 @@ struct chroma_trial_t {
 };
 // `merge`: cost before the chroma, cost beside the block and the cost to beat. A merge that loses writes nothing but
 // its palette map, and is charged the work it leaves out, so that the prices stay as they are.
+#ifdef TINY_THREE_PRICE
+#include "slow.inc"
+#endif
 // (lx, ly) and ln are the block's luma position and size; x, y, n and h its chroma's.
 static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const float *merge = nullptr) {
   const int ln = 4 << lvl;
@@ -1855,6 +1899,9 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
 #define TINY_TALL
 #endif
   uint8_t pred[64 * 64];
+#ifdef TINY_THREE_PRICE
+  uint8_t slope_pixels[2][32 * 32];
+#endif
   // ---- chroma: DC or CfL
   float Jc = 0; int uvmode = DC_PRED, cfl_js = 0, cfl_idx = 0;
   float c_dir = 1e30f; int dir_m = 0, dir_a = 0;
@@ -2132,10 +2179,19 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
           dir.pred[p] = pred_dir[p];
         }
         g_ftx = uv_txtype(bm, h > n ? lg + 1 : lg);
-        const float J = dir.code(x, y, n, nullptr TINY_TALL);
+#ifdef TINY_THREE_PRICE
+        blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
+        const float mode_cost = E.lambda * mode_bits_cached(lx, ly, ln, &t, luma_map.cost) / 256.0f;
+        const float J = dir.code(x, y, n, nullptr, tall, (c_dc < c_cfl ? c_dc : c_cfl) - mode_cost);
+        g_ftx = -1;
+        c_dir = J + mode_cost;
+#else
+        const float J = dir.code(x, y, n, nullptr);
         g_ftx = -1;
         blk_t t = tb; t.uvmode = (uint8_t)bm; t.uad = (int8_t)ba;
-        c_dir = J + E.lambda * mode_bits_cached(lx, ly, ln, &t, luma_map.cost) / 256.0f; dir_m = bm; dir_a = ba;
+        c_dir = J + E.lambda * mode_bits_cached(lx, ly, ln, &t, luma_map.cost) / 256.0f;
+#endif
+        dir_m = bm; dir_a = ba;
 #ifdef TINY_DEV
         if (E.settings->uvlog) { float o = c_dc < c_cfl ? c_dc : c_cfl; fprintf(stderr, "UVD %d %ld %ld %d %d %g %g %d %d %d\n", n, bs_dc, bs, dc.eob[0], dc.eob[1], c_dir, o, g_photo, bm == b->ymode, ba); }
         if (E.settings->uvlog && (bs > bs_dc * E.settings->uvr || bs_dc < (long)(E.settings->uve * 2 * n * h))) c_dir = 1e30f;   // logged only: keep the shipped decision
@@ -2144,6 +2200,12 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     }
 #ifdef TINY_THREE_PRICE
     if (direction_paid) direction_offer.learn(c_plain - c_dir);
+    if (priced) {
+      const float best = c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir;
+      const chroma_trial_t &from = best == c_dc ? dc : best == c_cfl ? cfl : dir;
+      const ChromaChoice other = chroma_modes(x, y, n, tall, ln >= 8, tb, best - mb_dc, from, c_dc - best, dir, pred_dir);
+      if (other.mode >= 0) { c_dir = other.cost + mb_dc; dir_m = other.mode; dir_a = other.angle; }
+    }
 #endif
     // ---- chroma palette candidates
     float c_pal = 1e30f; int best_pn1 = 0; pal_sample_t best_upc[16] = {0};
@@ -2151,15 +2213,25 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
 #ifdef TINY_THREE_PRICE
     const float uv_before = (c_dc < c_cfl ? c_dc < c_dir ? c_dc : c_dir : c_cfl < c_dir ? c_cfl : c_dir);
     // The class: how much of the block its cells' four commonest colours cover, and whether luma took a palette.
-    LeafOffer uv_offer(chroma_palette_trial, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(lx), sb_y(ly), ln) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, lx, ly, ln);
-    const bool uv_paid = uv_before >= 1e29f || uv_offer.pays(lx, ly, ln);
+    const uint64_t palette_start = tp_work;
+    const bool uv_possible = n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) > E.lambda * E.settings->pmin;
+    LeafOffer uv_offer = !uv_possible ? LeafOffer() : palette_offer_of(palette_trial, 1, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(lx), sb_y(ly), ln) / 2 + 4 * (b->pn[0] != 0) : 0, uv_before - mb_dc, lx, ly, ln);
+    const bool uv_paid = uv_possible && uv_offer.pays(lx, ly, ln);
     const auto height = [&](bool set) { palette_height = set && tall ? h : 0; };
     height(uv_paid);
     if (uv_paid)
 #endif
     if (n >= 8 && !E.grey && (c_dc < c_cfl ? c_dc : c_cfl) - J_dc * 0 > E.lambda * E.settings->pmin && (!chroma_palette_needs_luma() || b->pn[0]) && pal_prep(1, x, y, n)) {
 #ifdef TINY_THREE_PRICE
-      best_pn1 = best_palette(1, x, y, n, c_dc < c_cfl ? c_dc : c_cfl, best_upc);
+      LeafOffer search = palette_offer_of(palette_search_trial, 1, palette_search_class(n), uv_before - mb_dc, lx, ly, ln);
+      const float limit = c_dc < c_cfl ? c_dc : c_cfl;
+      float ranked;
+      best_pn1 = search.pays(lx, ly, ln) ? best_palette(1, x, y, n, limit, best_upc, ranked) : -1;
+      const bool searched = best_pn1 >= 0;
+      LeafOffer code = palette_code_offer(1, best_pn1 > 0 ? ranked : limit, limit, uv_before - mb_dc, lx, ly, ln);
+      const bool coded = best_pn1 > 0 && code.pays(lx, ly, ln);
+      if (!coded) best_pn1 = 0;
+      if (best_pn1) finish_palette(1, x, y, n, best_upc, best_pn1);
       height(false);
       if (best_pn1) {
         blk_t t = tb; t.uvmode = DC_PRED; t.cfl_js = t.cfl_idx = 0; t.pn[1] = (uint8_t)best_pn1; memcpy(t.pc + 8, best_upc, sizeof best_upc);
@@ -2178,6 +2250,8 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
           c_pal = J + mode_cost;
         }
       }
+      if (coded) code.learn(uv_before - c_pal);
+      if (searched) search.learn(uv_before - c_pal);
 #else
       static const uint8_t ks[4] = {0, 3, 5, 8}; int seen = 0;
       for (int ki = 0; ki < 4; ki++) {
@@ -2210,7 +2284,8 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
     }
 #ifdef TINY_THREE_PRICE
     height(false);
-    if (uv_paid && n >= 8 && !E.grey && uv_before < 1e29f) uv_offer.learn(uv_before - c_pal);
+    if (uv_paid) uv_offer.learn(uv_before - c_pal);
+    if (!E.lossless) tp_palette_work += tp_work - palette_start;
 #endif
     if (best_pn1 && c_pal < c_dc && c_pal < c_cfl && c_pal < c_dir) {
       Jc = c_pal - mb_dc;   // only the incremental mode bits count
@@ -2224,6 +2299,12 @@ static TINY_WASM_SIZE float eval_chroma(int lx, int ly, int lvl, blk_t *b, const
       won = &dir;
     } else if (ln < 64 && c_cfl < c_dc) {
       uvmode = UV_CFL; Jc = c_cfl - mb_dc;
+#ifdef TINY_THREE_PRICE
+      if (priced && !ss_x) {   // slopes gain nothing at equal work where chroma is subsampled
+        Jc -= cfl_slopes(x, y, n, pred_dc, alpha_sel, cfl, slope_pixels);
+        cfl_signal(alpha_sel, cfl_js, cfl_idx);
+      }
+#endif
       won = &cfl;
     } else Jc = J_dc;
     if (merge && merge[0] + Jc + merge[1] >= merge[2]) {
@@ -2315,6 +2396,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   PlainModeCost plain_mode_cost(x, y, n);
   const bool flat = constant_edges(&edy, n);
+#ifdef TINY_THREE_PRICE
+  const bool by_transform = tp_blocks.active && !flat && n < 64;
+#endif
   if (flat) {
     // Every mode produces the corner value, including filtered directions.
     memset(pred, edy.above[0], n * n);
@@ -2331,12 +2415,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     if (m == SMOOTH_PRED && n >= 8) {
       int scores[4] = {};
       score_smooth_paeth(&edy, x, y, n, cpred + m, scores);
+#ifdef TINY_THREE_PRICE
+      if (by_transform) for (int i = 0; i < 4; ++i) scores[i] = transformed_difference(0, x, y, n, n, cpred[m + i]);
+#endif
       for (int i = 0; i < 4; ++i) { cand[nc].sad = scores[i]; cand[nc].mode = m + i; cand[nc].ad = 0; ++nc; }
       break;
     }
 #endif
     predict_e(&edy, n, m, 0, cpred[m]);
-    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
+#ifdef TINY_THREE_PRICE
+    if (by_transform) cand[nc].sad = transformed_difference(0, x, y, n, n, cpred[m]); else
+#endif
+    cand[nc].sad = sad_pred(x, y, n, cpred[m]);
+    cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
 #ifdef TINY_THREE_PRICE
   // Ranked by prediction error and the rate of the mode itself, in units of absolute error: sqrt(lambda) per bit.
@@ -2349,7 +2440,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     const cdf_t *cdf = E.mc.kf_y[intra_ctx[above]][intra_ctx[left]];
     for (int i = 0; i < nc; ++i) {
       const int m = cand[i].mode;
-      mode_rate[m] = int(per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
+      mode_rate[m] = int((by_transform ? RANK_BITS * .5f : 1) * per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
       cand[i].sad += mode_rate[m];
     }
   }
@@ -2393,7 +2484,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       if (cheap_partition) break;
       if (pick < K + 3)
 #endif
-      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && ((PH(ph_xm) ? E.settings->pxs : E.settings->xm) >> cand[i].mode & 1)) { bi = i; break; }
+      for (int i = pick; i < nc; i++) if (n >= E.settings->xn && (FORCED_MODES >> cand[i].mode & 1)) { bi = i; break; }
 #ifdef TINY_CPP_FEEDBACK
       // Keep the normal shortlist and forced trials. Spend on one mode
       // that would otherwise go untested, using the best ranked SAD as reference.
@@ -2438,7 +2529,11 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         uint8_t *scratch = apred;
         for (int a = -3; a <= 3; ++a) if (a) {
           predict_e(&edy, n, m, a, scratch);
+#ifdef TINY_THREE_PRICE
+          const int sad = by_transform ? transformed_difference(0, x, y, n, n, scratch) : sad_pred(x, y, n, scratch);
+#else
           const int sad = sad_pred(x, y, n, scratch);
+#endif
           if (sad < bs) {
             bs = sad;
             ad = a;
@@ -2453,6 +2548,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     if (n == 64) {                                  // 64x64 blocks are prediction only
       J = (float)prediction_sse(0, x, y, n, selected_prediction);
     } else {
+#ifdef TINY_THREE_PRICE
+      finish_rival = bestY - E.lambda * plain_mode_cost.price(m, ad) * (1.0f / 256);
+#endif
       g_norec = 1; J = code_plane(0, x, y, n, selected_prediction, lev, &eob, &tx, m, E.settings->ts ? 0 : 1, 0); g_norec = 0;
     }
     const int mb = plain_mode_cost.price(m, ad);
@@ -2472,6 +2570,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     int16_t lev[32 * 32]; int eob = 0, tx = 0;
 #ifdef TINY_THREE_PRICE
     luma_offer = bestY;
+    finish_rival = bestY - E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
 #endif
     g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 2, 0); g_norec = 0;
     J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
@@ -2501,6 +2600,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       const int type = v && hz ? TX_ADST_ADST : v ? TX_ADST_DCT : hz ? TX_DCT_ADST : TX_DCT;
       if (type != ytx) {
         int16_t lev[32 * 32]; int eob = 0, tx = 0;
+        finish_rival = bestY - E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
         g_ftx = type; g_norec = 1; float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 0, 0); g_norec = 0; g_ftx = -1;
         J += E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
         if (J < bestY) { bestY = J; eob_y = eob; ytx = tx; memcpy(q_y, lev, n * n * 2); }
@@ -2512,7 +2612,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     int16_t lev[64]; int eob = 0, tx = 0;
     const uint64_t start = tp_work;
     luma_offer = bestY; line_class = -1;
-    g_ftx = TX_LINE; g_norec = 1;
+    g_ftx = TX_LINE; g_norec = 1; finish_rival = bestY - E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     const float J = code_plane(0, x, y, n, bpred, lev, &eob, &tx, bestb.ymode, 0, 0) +
                     E.lambda * plain_mode_cost.price(bestb.ymode, bestb.ad) * (1.0f / 256);
     g_norec = 0; g_ftx = -1;
@@ -2541,8 +2641,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       !split_probe && E.child_transform_search == ChildTransformSearch::Normal && !transform_split_enabled(E.settings->txs, g_photo);
   LeafOffer small_offer(small_split_trial, offered_split ? small_split_class(x, y, bpred) : 0, bestY, x, y, n);
   const bool split8 = offered_split && small_offer.pays(x, y, n), split_same_mode = split16 || split8;
+  const bool more_split_modes = split8 && E.settings->txs && small_offer.extends(TP_MORE_MODES, x, y, n);
 #else
-  constexpr bool split16 = false, split_same_mode = false;
+  constexpr bool split16 = false, split_same_mode = false, more_split_modes = false;
 #endif
   if (g_txsel && (n == 8 || split16) && bestY < 1e29f
 #ifdef TINY_CPP_FEEDBACK
@@ -2562,7 +2663,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     sm[0] = bestb.ymode; sa[0] = bestb.ad;
     const int txk =
 #ifdef TINY_CPP_FEEDBACK
-        (split_same_mode || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
+        ((split_same_mode && !more_split_modes) || split_probe || E.child_transform_search == ChildTransformSearch::BestMode) ? 1 :
 #endif
         BLOCK_COUNT(txk, x, y, lvl);
     if (txk > 1
@@ -2575,22 +2676,47 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
       const SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
-      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
+#ifdef TINY_THREE_PRICE
+      const auto rate = [&](int m) { return tp_blocks.active ? int(rank_rate(E.lambda * plain_mode_cost.price(m, 0, 1) / 256.0f)) : 0; };
+#else
+      const auto rate = [](int) { return 0; };
+#endif
+      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0) + rate(m); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
         int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
         int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
         int m = om[k2], ad = 0;
-        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2] - rate(m); for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
         if (m == sm[0] && ad == sa[0]) continue;
         sm[ns] = m; sa[ns++] = ad;
       }
     }
+#ifdef TINY_THREE_PRICE
+    small_offer.start = tp_work;   // it learns from its first mode alone
+    float split_cost = 1e30f, before_types = 0; int split_pick = 0;
+    ChildOffer child_offer;
+    for (int ci = 0; ci <= ns; ci++) {   // the last round: every type, for the split that came closest
+      if (ci == 1 && split8) small_offer.learn(unsplit - bestY);
+      if (ci == ns) {
+        if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
+        if (n != 8 || !tp_blocks.active || E.aux || split_cost >= 1e30f || bestY <= 0) break;
+        child_offer.set(split_cost > bestY ? split_cost : bestY, bestY);
+        if (!child_offer.pays(x, y)) break;
+        before_types = bestY; sm[ns] = sm[split_pick]; sa[ns] = sa[split_pick];
+      }
+#else
     for (int ci = 0; ci < ns; ci++) {
+#endif
 #ifdef TINY_CPP_FEEDBACK
       if (ci && reserves_candidates() && !candidate_affordable(2200)) break;
 #endif
       int m = sm[ci], ad = sa[ci];
       const float mode_cost = E.lambda * plain_mode_cost.price(m, ad, 1) * (1.0f / 256);
+#ifdef TINY_THREE_PRICE
+      const int child_types = ci == ns ? 3 : split16 ? 0 : 1;
+#else
+      const int child_types = split16 ? 0 : 1;
+#endif
       float J = 0; int16_t lv4[256]; int e4[4], t4[4], cul[4];
       int i = 0;
       for (; i < 4; i++) {
@@ -2599,16 +2725,22 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         int sx = x + (i & 1) * sub, sy = y + (i >> 1) * sub;
         uint8_t p4[64]; predict(0, sx, sy, sub, m, ad, p4);
         int top = i & 2 ? cul[i - 2] : ext_a, left = i & 1 ? cul[i - 1] : ext_l;
-        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, split16 ? 0 : 1, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
+#ifdef TINY_THREE_PRICE
+        finish_rival = bestY - J - mode_cost;
+#endif
+        J += code_plane(0, sx, sy, sub, p4, lv4 + sub * sub * i, &e4[i], &t4[i], m, child_types, txb_skip_ctx4[top][left]);   // writes E.rec (needed by the next 4x4)
         // The last transform has no following neighbour in this split.
         if (i < 3) {
           const int16_t *levels = lv4 + sub * sub * i;
           const uint16_t *scan = scan_tab[lvl - 1];
           int sum = 0;
-          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[line_type(t4[i]) ? line_position(j, 2, t4[i]) : scan[j]]);
+          for (int j = 0; j < e4[i] && sum < 4; ++j) sum += abs(levels[line_type(t4[i]) ? line_position(j, lvl + 1, t4[i]) : scan[j]]);
           cul[i] = sum > 4 ? 4 : sum;
         }
       }
+#ifdef TINY_THREE_PRICE
+      if (i && ci < ns && J * 4 / i + mode_cost < split_cost) { split_cost = J * 4 / i + mode_cost; split_pick = ci; }
+#endif
       if (i != 4) continue;
       J += mode_cost;
       if (J < bestY) {
@@ -2621,33 +2753,40 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     g_eox = -1;
 #ifdef TINY_THREE_PRICE
-    if (split8) small_offer.learn(unsplit - bestY);
-    if (split16) tp_split_trial.learn(unsplit / (8 * E.lambda), (unsplit - bestY) / (8 * E.lambda), split_start);
+    if (before_types > 0) child_offer.learn(before_types - bestY);
 #endif
   }
   // ---- luma palette candidates (DC_PRED only)
   int best_pn0 = 0; pal_sample_t best_pc[24] = {0};
 #ifdef TINY_THREE_PRICE
   // The class: how much of the block its cells' four commonest colours cover, in eighths.
-  LeafOffer palette_offer(palette_trial, tp_blocks.active && n >= 8 ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
+  const uint64_t palette_start = tp_work;
+  const bool palette_possible = n >= 8 && bestY > E.lambda * E.settings->pmin;
+  LeafOffer palette_offer = !palette_possible ? LeafOffer() : palette_offer_of(palette_trial, 0, tp_blocks.active ? tp_features->share(tuning::three_price::palette, sb_x(x), sb_y(y), n) : 0, bestY, x, y, n);
   const float palette_before = bestY;
-  const bool palette_paid = bestY >= 1e29f || palette_offer.pays(x, y, n);
+  const bool palette_paid = palette_possible && palette_offer.pays(x, y, n);
   if (palette_paid)
 #endif
   if (n >= 8 && bestY > E.lambda * E.settings->pmin && pal_prep(0, x, y, n) && pnu <= E.settings->pnmax) {
+#ifdef TINY_THREE_PRICE
+    LeafOffer search = palette_offer_of(palette_search_trial, 0, palette_search_class(n), bestY, x, y, n), code = search;
+    bool coded = false, searched = false;
+#endif
     static const uint8_t ksA[] = {0, 2, 3, 4, 6, 8}, ksB[] = {0, 3, 5, 8},
                      ksC[] = {0, 4, 8}, ksD[] = {0, 5};
     int palette_cap = E.settings->pa, kvm = E.settings->kv;
 #ifndef TINY_THREE_PRICE
     if (cheap_policy() && dith(E.palette_search_share, x, y, lvl)) {
       kvm = E.budget_floor->kv;
-      if (pnu > 16 && top_four_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
+      if (pnu > 16 && top_palette_count(pcnt, pnu) * 5 >= 2 * n * n)
         palette_cap = E.budget_floor->pa;
     }
 #endif
     if (!kvm) {
       int level = dith(E.settings->pld, x, y, lvl);
+#ifndef TINY_THREE_PRICE
       if (g_lowcol && level < 1) level = 1;
+#endif
       kvm = level >= 2 ? 3 : level == 1 ? 2 : 0;
     }
     const uint8_t *ks = kvm == 1 ? ksA : kvm == 2 ? ksC : kvm == 3 ? ksD : ksB;
@@ -2658,7 +2797,14 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
     // Blocks with more colours than the cap keep the loop below, where nothing is left to try.
     if (pnu > 1 && (pnu <= 8 || pnu <= palette_cap)) {
-      sw_m = best_palette(0, x, y, n, bestY, sw_cols);
+      searched = search.pays(x, y, n);
+      float ranked;
+      sw_m = searched ? best_palette(0, x, y, n, bestY, sw_cols, ranked) : 0;
+      if (sw_m) {
+        code = palette_code_offer(0, ranked, bestY, bestY, x, y, n);
+        coded = code.pays(x, y, n);
+        if (coded) finish_palette(0, x, y, n, sw_cols, sw_m); else sw_m = 0;
+      }
       only = 0; nks = sw_m > 0;
     } else
 #endif
@@ -2720,9 +2866,14 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       }
     }
     if (best_pn0) copy_palette_map(&E.pm[0][y][x], FW, best_pm[0], n, n);
+#ifdef TINY_THREE_PRICE
+    if (coded) code.learn(palette_before - bestY);
+    if (searched) search.learn(palette_before - bestY);
+#endif
   }
 #ifdef TINY_THREE_PRICE
-  if (palette_paid && n >= 8 && palette_before < 1e29f) palette_offer.learn(palette_before - bestY);
+  if (!E.lossless) tp_palette_work += tp_work - palette_start;
+  if (palette_paid) palette_offer.learn(palette_before - bestY);
 #endif
   // An unsplit candidate does not feed another prediction until it wins.
   if (n == 64) put_pred(0, x, y, n, bpred);
@@ -2756,6 +2907,6 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     }
     E.last_sse = (float)max_error;
   }
-  set_mi(x, y, n, b->skip, b->ymode, b->txsp ? n >> 1 : n);
+  set_mi(x, y, n, b->skip, b->ymode, block_tx_record(*b, n));
   return bestJ;
 }

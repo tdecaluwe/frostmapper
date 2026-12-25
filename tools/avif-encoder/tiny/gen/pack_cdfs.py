@@ -36,32 +36,39 @@ class Coder:   # carry-propagating binary range coder
       self.out[i] += 1; self.low &= 0xffffffff
     self.out.append(self.low >> 24); self.low = (self.low & 0xffffff) << 8
 
-code, at = Coder(), 0
-length = [[[[32768, 0] for _ in range(16)] for _ in range(8)] for _ in range(2)]
-empty = [[32768, 0], [32768, 0]]
-before = None
-for table in range(5):
-  now, was_empty = [], 0
-  for field, (rows, width) in enumerate(shapes[table > 0]):
-    for r in range(rows):
-      n = width - 2; none = values[at] == 0
-      row = [0] * n if none else values[at:at + n]; at += 1 if none else n
-      code.bit(empty[was_empty], int(none)); was_empty = int(none)
-      near = before[len(now)] if table > 1 else now[-1] if r else [0] * n
-      now.append(row)
-      if none: continue
-      last = 8
-      for i, x in enumerate(row):
-        top = row[i - 1] if i else 32768
-        guess = min(max(near[i] + (top - near[i - 1] if i else 0), 0), top)
-        size = abs(x - guess).bit_length()
-        for k in range(size + 1): code.bit(length[i > 0][last >> 1][k], int(k < size))
-        last = size
-        if size: code.plain((abs(x - guess) * 2 & (1 << size) - 1) | int(x < guess), size)
-  before = now
-assert at == len(values)
-for _ in range(4): code.shift()
-with open(D + '/../src/default_cdfs.h', 'w') as f:
-  f.write('// Written by gen/pack_cdfs.py from gen/default_cdfs.txt.\nstatic const uint8_t packed_cdfs[] = {')
-  f.write(''.join(('\n' if i % 32 == 0 else '') + f'{b},' for i, b in enumerate(code.out)) + '\n};\n')
-print(len(values), 'values', len(code.out), 'bytes')
+def pack(values, tables):   # tables: per table its fields as (rows, row width); the second table on starts from the one before it
+  code, at = Coder(), 0
+  length = [[[[32768, 0] for _ in range(16)] for _ in range(8)] for _ in range(2)]
+  empty = [[32768, 0], [32768, 0]]
+  before = None
+  for table, fields in enumerate(tables):
+    now, was_empty = [], 0
+    for rows, width in fields:
+      for r in range(rows):
+        n = width - 2; none = values[at] == 0
+        row = [0] * n if none else values[at:at + n]; at += 1 if none else n
+        code.bit(empty[was_empty], int(none)); was_empty = int(none)
+        near = before[len(now)] if before else now[-1] if r else [0] * n
+        now.append(row)
+        if none: continue
+        last = 8
+        for i, x in enumerate(row):
+          top = row[i - 1] if i else 32768
+          guess = min(max(near[i] + (top - near[i - 1] if i else 0), 0), top)
+          size = abs(x - guess).bit_length()
+          for k in range(size + 1): code.bit(length[i > 0][last >> 1][k], int(k < size))
+          last = size
+          if size: code.plain((abs(x - guess) * 2 & (1 << size) - 1) | int(x < guess), size)
+    before = now if table or tables[0] is tables[1] else None   # the mode table tells nothing about coefficients
+  assert at == len(values)
+  for _ in range(4): code.shift()
+  return code.out
+def write(name, array, source, out):
+  with open(D + '/../src/' + name, 'w') as f:
+    f.write(f'// Written by gen/pack_cdfs.py from gen/{source}.\nstatic const uint8_t {array}[] = {{')
+    f.write(''.join(('\n' if i % 32 == 0 else '') + f'{b},' for i, b in enumerate(out)) + '\n};\n')
+  print(name, len(out), 'bytes')
+write('default_cdfs.h', 'packed_cdfs', 'default_cdfs.txt', pack(values, [shapes[0]] + [shapes[1]] * 4))
+# Transforms with a side of 64 (three-price build), per bucket: base_eob and the base contexts 0 to 25, brightness only.
+large = [int(x) for x in re.findall(r'\d+', open(D + '/large_cdfs.txt').read())]
+write('large_cdfs.h', 'packed_large_cdfs', 'large_cdfs.txt', pack(large, [[(4, 4), (26, 5)]] * 4))
