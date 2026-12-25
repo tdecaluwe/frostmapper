@@ -324,3 +324,30 @@ A 16x16 split costs 64 units per pixel on tiles, 30 on film. Net of its own pric
 | setting 1 (4e-3) | not evaluated; at 1.5e-3 .01, .00, .16 % | .00, .00, .00 % |
 
 Bought for every block it is worth less, at high prices nothing or a loss. The model counts what a split seems to save, not what lasts in the file, and all blocks were logged at setting .5, so the real gain is still to be shown.
+
+## Which blocks try a rectangle (`RectInputs` in `rect.inc`, `fit_rect.py`)
+Logged for every node what each shape would have saved and cost, and whether the node was still there once the superblock was decided (91 tiles, 16 film frames).
+On film 38 (setting .5) to 52 % (.8) of the work on halves of 16x16 went to nodes a larger block then replaced.
+The old forecast knew the bits per pixel, rows against columns of the source, palettes, and three classes of the race with the blocks around.
+
+Net value of halves of 16x16, saving minus priced work, % of the bytes, on pictures the fit had not seen (simulation):
+
+| inputs | tiles .5 | film .5 | tiles .8 | film .8 |
+|---|---|---|---|---|
+| the old forecast in the encoder, with what it learns in the picture | .166 | .787 | .011 | .264 |
+| all 46 inputs, no learning in the picture | .208 | .919 | .043 | .376 |
+| without the node's own race of whole and quarters | .171 | .884 | .032 | .332 |
+| without rows against columns of the source | .193 | .813 | .034 | .301 |
+| without the content densities | .165 | .911 | .042 | .360 |
+| without: palettes, steps of the residual, error by half, the block's mode | within .003 of all | | | |
+
+- One regression for "saves and lasts" beats a saving times a chance of lasting. What a trial teaches the picture counts only if its node lasted, so lessons wait for the end of the superblock.
+- If one direction fails at its first part, the other is 2 to 3 times as likely to pay at 16x16 as forecast alone; if it fails at the end or wins, half or a quarter.
+- Quarters add nothing in simulation at .5 and .8, but at 0 the encoder without them is .2 % larger and 12 to 15 % slower.
+- Setting 0: work is nearly free, so everything was tried. A random floor (`RECT_FLOOR`) removes what hardly pays.
+- `RECT_KEEP` .8: .65 and 1 are no better at equal work at .5 and .8 together.
+- WebAssembly time follows the counted work if both runs use the same mode: `both`, not `effort`, in the jobs of `time_encodes.mjs` equals `TP_WITH_EFFORT`.
+
+Against 40c85256: 364 tiles -.01/-.15/-.19/+.04 % at 1/.8/.5/0 for +.6/+2.1/-.1/-15.6 % counted work; 40 film frames -1.12/-.21 % at .8/.5 for +6.0/-2.9 %.
+Of these 24 were not in the fit: -1.12/-.19 %. Real time on film, one base earlier (12 frames, 3 repeats, control +.2/+.4 %): +4.8 % at .8, -8.2 % at .5. 2451 bytes more gzipped.
+Against SVT-AV1 4.3: .5 is 2.5 % larger than preset 4 in .96 of its time, 5.3 % larger than preset 3 and 6.8 % than preset 2; .8 is 2.2 % smaller than preset 6 in 1.35 times its time.
