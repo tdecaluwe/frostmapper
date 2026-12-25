@@ -43,3 +43,26 @@ Same input seen before in the same image, share of the pixels or coefficients: r
 - Leaving a refinement early when its cost passes the rival: not tried. The offers learn from the final cost, so the files would change.
 
 `same_files.mjs` compares two builds byte for byte and times them. On this machine separate runs differ by 20 %: judge a step only with both builds in one process.
+
+## Skipping blocks whose residual is too small to pay: the log
+
+Native build, 30 tiles (ir28.txt) and 3 film crops, q 10 30 60 90, only calls of `code_plane_once` and `rect_code` that get past today's test ("every coefficient quantises to zero").
+Bound: squared error <= lambda x (cheapest rate of a coded block - rate of a skipped one), the cheapest from the current costs over all ends and last levels, with one sign.
+"Ends at 0": the full calculation finds no level worth coding. Time is the share of these two functions.
+
+| | calls | end at 0: calls, time | bound catches: calls, time | 2x bound: calls (of them coded) | 4x | 8x |
+|---|---|---|---|---|---|---|
+| film luma, .5 | 693 k | 22.6, 8.4 % | 8.3, 2.1 % | 14.3 (.6) % | 20.2 (8.2) % | 25.2 (18.7) % |
+| film chroma, .5 | 261 k | 35.9, 23.2 % | 15.0, 6.9 % | 27.3 (6.6) % | 40.0 (17.8) % | 52.1 (29.6) % |
+| film luma, 0 | 1 550 k | 23.9, 7.9 % | 7.6, 1.6 % | 13.3 (.6) % | 19.1 (8.9) % | 24.4 (19.6) % |
+| film chroma, 0 | 707 k | 48.0, 30.3 % | 24.7, 10.7 % | 37.9 (4.3) % | 50.8 (12.6) % | 63.1 (22.2) % |
+| tiles luma, .5 | 2 819 k | 14.4, 6.4 % | 3.3, .8 % | 6.0 (.4) % | 9.1 (5.8) % | 12.7 (17.8) % |
+| tiles chroma, .5 | 1 098 k | 31.1, 21.4 % | 11.1, 5.1 % | 19.4 (4.5) % | 29.5 (13.6) % | 40.5 (23.4) % |
+| tiles luma, 0 | 5 287 k | 14.8, 5.5 % | 2.9, .6 % | 5.5 (.5) % | 8.6 (6.5) % | 12.1 (19.1) % |
+| tiles chroma, 0 | 2 409 k | 36.7, 23.6 % | 14.8, 6.4 % | 23.6 (3.4) % | 33.3 (10.9) % | 43.9 (19.8) % |
+
+- The bound is never wrong: no caught call was coded, in 15.4 million calls.
+- Of the whole encoding time, at 1 / .5 / 0: calls that end at 0 take 4.4 / 5.0 / 5.8 % on film and 2.2 / 3.9 / 4.1 % on tiles. That is the most any such test can save directly.
+  The bound catches 1.0 / 1.4 / 1.6 % on film and .2 / .7 / .7 % on tiles. (Clock reads included, so a little too high.)
+- It works on squares of 4x4 in luma (7.1 % of the calls) and on chroma up to 256 pixels (8 to 19 %). On luma rectangles and from 8x8 up it catches 1 % or less, on 32x32 nothing.
+- It would not leave the files alone as it is: a skipped calculation is not counted as work and the offers do not learn from it.
