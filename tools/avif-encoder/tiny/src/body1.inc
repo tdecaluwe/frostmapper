@@ -765,11 +765,14 @@ typedef float v4fu __attribute__((vector_size(16), aligned(4)));
   r0 = __builtin_shufflevector(t0, t2, 0, 1, 4, 5); r1 = __builtin_shufflevector(t0, t2, 2, 3, 6, 7); \
   r2 = __builtin_shufflevector(t1, t3, 0, 1, 4, 5); r3 = __builtin_shufflevector(t1, t3, 2, 3, 6, 7); }
 // Orthonormal 2-D DCT * g, transposed layout coef[k * n + l] (k = horizontal, l = vertical frequency). n >= 8.
-template <int n, void (*transform)(const v4 *, v4 *)>
-static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g) {
-  constexpr int t = n == 8 ? 1 : n == 16 ? 2 : 3;
-  alignas(16) static float tmp[n * n];
-  v4 in[n], out[n];
+// Three-price: 16 and 32 points share a body (size and transform 0 here, given on the call); 8 points are the busiest.
+template <int size, void (*fixed)(const v4 *, v4 *)>
+static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, float g, int given = 0, void (*any)(const v4 *, v4 *) = 0) {
+  constexpr int most = size ? size : 32;
+  const int n = size ? size : given, t = n == 8 ? 1 : n == 16 ? 2 : 3;
+  void (*const transform)(const v4 *, v4 *) = size ? fixed : any;
+  alignas(16) static float tmp[most * most];
+  v4 in[most], out[most];
   // The orthonormal scale is constant across all nonzero frequencies.
   const float first_dc = lee_scale[t][0], first_ac = lee_scale[t][1];
   const float second_dc = first_dc * g, second_ac = first_ac * g;
@@ -804,8 +807,12 @@ static TINY_WASM_NOINLINE void fdct2d_lee_fixed(const float *res, float *coef, f
 static void fdct2d_lee(const float *res, int lg, float *coef, float g) {
   WK(fdct_lee, (1 << (2 * lg)) * lg);
   if (lg == 3) fdct2d_lee_fixed<8, lee4_8>(res, coef, g);
+#ifdef TINY_THREE_PRICE
+  else fdct2d_lee_fixed<0, nullptr>(res, coef, g, 1 << lg, lg == 4 ? lee4_16 : lee4_32);
+#else
   else if (lg == 4) fdct2d_lee_fixed<16, lee4_16>(res, coef, g);
   else fdct2d_lee_fixed<32, lee4_32>(res, coef, g);
+#endif
 }
 
 static void init_transforms(void) {
