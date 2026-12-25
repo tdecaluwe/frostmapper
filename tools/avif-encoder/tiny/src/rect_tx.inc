@@ -162,19 +162,25 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
     float coef[RECT_AREA];
     int16_t lev[RECT_AREA];
     rect_forward(res, b.lw, b.lh, types[i], coef);
-    int eob = 0; float error = 0;
+    float error = 0;
     const TxScan &s = tx_scan(b.lw, b.lh, types[i]);
-    v4fu errors = {}, kept = {}; v4i any = {};
+    // Levels and errors, and the end: the last place in the scan of any level.
+    typedef uint16_t v4us __attribute__((vector_size(8), aligned(2)));
+    typedef int16_t v4ss __attribute__((vector_size(8), aligned(2)));
+    v4fu errors = {}, kept = {}, step = {steps[0], steps[1], steps[1], steps[1]}; v4i end = {};
+    const float qr = E.settings->qr;
     for (int k = 0; k < coded; k += 4) {
-      v4fu step = {steps[1], steps[1], steps[1], steps[1]}; if (!k) step[0] = steps[0];
-      const v4fu v = *(const v4fu *)(coef + k), a = v < 0 ? -v : v;
-      const v4i l = __builtin_convertvector(a / step + E.settings->qr, v4i), z = v < 0 ? -l : l;
-      const v4fu d = a - __builtin_convertvector(l, v4fu) * step; errors += d * d; kept += v * v; any |= l;
-      for (int i = 0; i < 4; ++i) lev[k + i] = int16_t(z[i]);
+      const v4fu v = *(const v4fu *)(coef + k), a = (v4fu)((v4i)v & 0x7fffffff);
+      const v4i l = __builtin_convertvector(a / step + qr, v4i), sign = (v4i)v >> 31;
+      const v4fu d = a - __builtin_convertvector(l, v4fu) * step; errors += d * d; kept += v * v;
+      *(v4ss *)(lev + k) = __builtin_convertvector((l ^ sign) - sign, v4ss);
+      const v4i place = __builtin_convertvector(*(const v4us *)(s.order + k), v4i) & (l != 0);
+      end = place > end ? place : end;
+      step = {steps[1], steps[1], steps[1], steps[1]};
     }
-    for (int i = 0; i < 4; ++i) error += errors[i];
+    int eob = 0;
+    for (int i = 0; i < 4; ++i) { error += errors[i]; if (end[i] > eob) eob = end[i]; }
     if (b.longest() > 5) { const float lost = sse * 64 - (kept[0] + kept[1] + kept[2] + kept[3]); if (lost > 0) error += lost; }
-    if (any[0] | any[1] | any[2] | any[3]) for (eob = coded; !lev[s.pos[eob - 1]];) --eob;
     float weight = E.settings->rq;
     if (p && E.budget_floor) weight *= 1.0f + E.chroma_rate_increase;
     FinishOffer finish;   // of 64x32 only the lower 32x32 frequencies are coded
