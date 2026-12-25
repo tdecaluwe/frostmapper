@@ -419,3 +419,21 @@ One kind of offer at a time at a sixteenth of its price, setting .5, qualities 1
 | setting 0 | -6.21 / +423 | -3.73 / +515 | -3.60 / +385 |
 
 The halves of 64x64 are worth their work on this frame five times over and hardly on `blue_sky`: their forecast (`halves64_forecast`) does not know which.
+
+## Halves of 64x64 in the rectangle forecast (prepared; final fit after the new work weights)
+Base: claude/any-size-three-price 5084357c, the rectangle and palette steps, claude/avif-subsampling 4943fe7d. A row of `rect_forecast.inc` replaces `halves64_forecast` and its table: -239 bytes gzip.
+Fitted on 91 tiles and 16 film frames, 4 or 3 qualities, .5 and .8, 71000 nodes of 64x64 (`fit_rect.py` with a `TP_RECT_LOG` build).
+Same sizes for more or less the same work, so far: 40 film frames -.23 % at .8 with +3.5 % counted work, +.03 % at .5 with -.4 %; 91 tiles 0, -.02, 0, 0 % at 1, .8, .5, 0 with +.5, +.7, +.4, -.9 %.
+
+The halves are no longer what `tears_6200` lacks. At a sixteenth of their price they save .5 % there and .2 % over 40 frames (counted work +14 %), where they saved 2 % before whole 64x64 blocks were searched with several modes.
+
+By bits per pixel of SVT (`rate_bands.py`, 40 frames, mean over the common PSNR range, which weights low rates more than the averages above):
+
+| against | setting | .02-.05 | -.1 | -.2 | -.4 | -.8 | -2 |
+|---|---|---|---|---|---|---|---|
+| preset 4 | .5 | +5.3 | +4.0 | +2.9 | +1.5 | +1.3 | +1.4 |
+| preset 4 | 0 | +1.5 | +.5 | -.2 | -1.6 | -1.8 | -1.3 |
+| preset 3 | .5 | +9.6 | +7.9 | +5.8 | +4.1 | +3.5 | +2.9 |
+| preset 3 | 0 | +5.7 | +4.3 | +2.6 | +1.0 | +.3 | +.2 |
+| preset 2 | .5 | +12.5 | +10.0 | +7.5 | +5.5 | +4.6 | +3.9 |
+| preset 2 | 0 | +8.5 | +6.3 | +4.3 | +2.3 | +1.3 | +1.2 |
