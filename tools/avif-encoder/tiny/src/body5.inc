@@ -1002,6 +1002,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     if (divisible) cost = decide_rect(x, y, lvl, cost);
     if (divisible && lvl == 4 && !whole64_done) whole64_level.learn(cost / (8 * E.lambda));
     if (divisible && lvl == 4 && !whole64_done) cost = offer_whole64(x, y, cost);
+    if (divisible && lvl > 2) cost = decide_cut(x, y, lvl, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
@@ -2760,6 +2761,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
+#ifdef TP_CUT_LOG
+    print_cut_log();
+#endif
     learn_rects(SBX, SBY);
     if (f.cdef_choice) cdef_index = choose_cdef(f);
     if (restoring) restoration::superblock(rc, f, true);

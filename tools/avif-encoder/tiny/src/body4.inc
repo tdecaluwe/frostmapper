@@ -771,7 +771,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   if (g_ftx >= 0) types[ntypes++] = g_ftx;
   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
 #ifdef TINY_THREE_PRICE
-  else if (allow_idtx == 3) for (; ntypes < 7; ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
+  else if (allow_idtx == 3) for (; ntypes < (lg == 5 ? 1 : lg == 4 ? 5 : 7); ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
 #endif
   else {
     types[ntypes++] = TX_DCT;

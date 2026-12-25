@@ -242,11 +242,10 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
 
 // Luma cut into square transforms, each predicted from the ones before it.
 struct RectCut {
-  int16_t lev[RECT_AREA]; int eob[8], type[8]; uint8_t rec[RECT_AREA];
+  int16_t lev[64 * 64]; int eob[8], type[8]; uint8_t rec[64 * 64];
   void keep(const RectCut &o, int area) { memcpy(lev, o.lev, area * sizeof *lev); memcpy(eob, o.eob, sizeof eob); memcpy(type, o.type, sizeof type); memcpy(rec, o.rec, area); }
 };
-static float rect_cut(const RectBlock &b, const blk_t &t, float limit, RectCut &out) {
-  float J = rect_mode_cost(b, t);
+static float rect_cut(const RectBlock &b, const blk_t &t, float J, float limit, int types, RectCut &out) {   // `J`: of the mode; `types`: see code_plane()
   const int n = b.cut(t.txsp), across = b.w / n;
   int state[8];
   for (int i = 0; i < b.w * b.h / (n * n); ++i) {
@@ -261,7 +260,7 @@ static float rect_cut(const RectBlock &b, const blk_t &t, float limit, RectCut &
     if (c) left = state[i - 1]; else if (has_left(x)) left = !E.mi_skip[y >> 2][(x >> 2) - 1];
     int16_t *lev = out.lev + i * n * n;
     finish_rival = limit - J;
-    J += code_plane(0, x, y, n, pr, lev, &out.eob[i], &out.type[i], t.ymode, 1, txb_skip_ctx4[above][left]);
+    J += code_plane(0, x, y, n, pr, lev, &out.eob[i], &out.type[i], t.ymode, types, txb_skip_ctx4[above][left]);
     int sum = 0; for (int j = 0; j < n * n; ++j) sum += abs(lev[j]);
     state[i] = sum > 4 ? 4 : sum;
   }
@@ -318,7 +317,7 @@ static float eval_rect(const RectBlock &b, float limit) {
     for (int depth = 1; depth <= (cut_children || b.quarter() ? 2 : 1); ++depth) {
       if (!b.cut(depth)) continue;
       blk_t t = uncut; t.txsp = uint8_t(depth);
-      const float J = rect_cut(b, t, cost, tried);
+      const float J = rect_cut(b, t, rect_mode_cost(b, t), cost, 1, tried);
       if (J < cost) { cost = J; best = t; cut = true; cuts.keep(tried, b.w * b.h); }
     }
     further.learn(cost);
@@ -469,7 +468,7 @@ static int rect_shapes(int lvl) { return lvl == 2 || lvl == 3 ? 4 : 2; }
 static int rect_kind(int lvl, int shape) { return lvl == 4 ? 5 : shape < 2 ? lvl - 1 : lvl + 1; }
 // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
 // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
-static PricedTrial rect_trials[RECT_KINDS];
+static PricedTrial rect_trials[RECT_KINDS + 2];   // the last two: decide_cut()
 // The share of a predicted saving that counts.
 #ifndef RECT_KEEP
 #define RECT_KEEP 0.8f
@@ -484,7 +483,7 @@ static void print_rect_log(void);
 #endif
 // What a trial brought is known once the superblock is decided: nothing where a larger block won.
 struct RectLesson { float forecast, saved; int units; uint8_t kind, lvl, x, y; };
-static RectLesson rect_lessons[4 * (64 + 16 + 4 + 1)];
+static RectLesson rect_lessons[4 * (64 + 16 + 4 + 1) + 4 + 1];
 static int rect_lesson_count;
 static TINY_WASM_SIZE void learn_rects(int x, int y) {
 #ifdef TP_RECT_LOG
@@ -492,7 +491,7 @@ static TINY_WASM_SIZE void learn_rects(int x, int y) {
 #endif
   for (int i = 0; i < rect_lesson_count; ++i) {
     const RectLesson &l = rect_lessons[i];
-    bool alive = l.lvl < 4 || E.split[bl_index(4, x, y)];   // or the block coded whole after all
+    bool alive = l.lvl < 4 || l.kind >= RECT_KINDS || E.split[bl_index(4, x, y)];   // or the block coded whole after all
     for (int above = l.lvl + 1; above < 5; ++above) alive &= E.split[bl_index(above, x + l.x, y + l.y)] == 1;
     rect_trials[l.kind].learn(l.forecast * rect_lesson, alive ? l.saved * rect_lesson : 0, int64_t(l.units));
   }
@@ -587,6 +586,7 @@ static TINY_WASM_SIZE float decide_rect(int x, int y, int lvl, float cost) {
   }
   return cost;
 }
+#include "cut.inc"
 #if defined(__wasm__) && defined(__clang__) && !defined(TINY_BENCH_BUILD)
 #pragma clang attribute pop
 #endif

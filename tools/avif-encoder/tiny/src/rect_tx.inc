@@ -80,7 +80,7 @@ struct RectBlock {
   int longest() const { return lw > lh ? lw : lh; }
   // Width of the square luma transforms of a depth, 0 where there are none (quarters pass through halves first).
   int cut(int depth) const {
-    const int less = depth - 1 - quarter(), n = less < 0 ? 0 : (w < h ? w : h) >> less;
+    const int less = split ? depth - 1 - quarter() : depth, n = less < 0 ? 0 : (w < h ? w : h) >> less;
     return n < 4 ? 0 : n;
   }
   blk_t &record() const { return rect_block(x, y, cell()); }

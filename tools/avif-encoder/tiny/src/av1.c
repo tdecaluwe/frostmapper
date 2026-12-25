@@ -4506,7 +4506,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   if (g_ftx >= 0) types[ntypes++] = g_ftx;
   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
 #ifdef TINY_THREE_PRICE
-  else if (allow_idtx == 3) for (; ntypes < 7; ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
+  else if (allow_idtx == 3) for (; ntypes < (lg == 5 ? 1 : lg == 4 ? 5 : 7); ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
 #endif
   else {
     types[ntypes++] = TX_DCT;
@@ -9009,6 +9009,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     if (divisible) cost = decide_rect(x, y, lvl, cost);
     if (divisible && lvl == 4 && !whole64_done) whole64_level.learn(cost / (8 * E.lambda));
     if (divisible && lvl == 4 && !whole64_done) cost = offer_whole64(x, y, cost);
+    if (divisible && lvl > 2) cost = decide_cut(x, y, lvl, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
@@ -10767,6 +10768,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
+#ifdef TP_CUT_LOG
+    print_cut_log();
+#endif
     learn_rects(SBX, SBY);
     if (f.cdef_choice) cdef_index = choose_cdef(f);
     if (restoring) restoration::superblock(rc, f, true);

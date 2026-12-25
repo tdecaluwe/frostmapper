@@ -1,7 +1,7 @@
 # The gap to SVT-AV1 presets 3 and 2 below .1 bits per pixel
 
 Encoder 2a78d244 at setting 0, SVT-AV1 4.3.0 with its all-intra presets, 4:2:0, the 40 tuning frames, size at equal PSNR in percent (minus: smaller).
-Bands by the reference's bits per pixel. Nothing here is built. The other half of the analysis (filters, chroma, bit price, refinement; .1 to .4) is in
+Bands by the reference's bits per pixel. The first level in 32x32 and 64x64 has since been built as a priced trial (`cut.inc`, end of `FIELD_RESULTS.md`); the rest is not. The other half of the analysis (filters, chroma, bit price, refinement; .1 to .4) is in
 `handoff/svt_gap` on claude/avif-photo-part2; "one bit price" and "stronger deblocking, half CDEF" below are its switches.
 
 ## What closes the gap
@@ -22,7 +22,7 @@ Forced in ours by exhaustive trials, extra work not charged; PSNR from the decod
 |---|---|---|
 | no transform split in blocks of 32x32 and 64x64: luma in 2x2 or 4x4 transforms, one mode, each transform predicted from the ones before it | -2.2 / -1.85 / -1.35 / -.95 / -.6 / -.25 | forced |
 | .. one level only (2x2) | -1.6 / -1.35 / -.95 / -.7 / -.4 / -.1 | forced |
-| .. DCT only in them | -1.6 / -1.3 / -.85 / -.5 / -.3 / -.1 | forced |
+| .. only the types an unsplit block tries at that setting | -1.6 / -1.3 / -.85 / -.5 / -.3 / -.1 | forced |
 | .. 64x64 only | -1.3 / -.75 / -.25 / -.1 / 0 / 0 | forced |
 | the same in 8x8 and 16x16, every mode and type by true cost | a further -.35 / -.35 / -.45 / -.5 / -.55 / -.5 | forced |
 | the bit price raised per superblock by content; one price, 1.2 times the base | a further -.9 / -.75 / -.4 / -.05 / -.65 / -.2 on top of the split: the two add up | encoded |
@@ -56,5 +56,5 @@ split of 32x32 and 64x64 takes 2.1 to 2.5 times the time of setting 0. A forecas
 
 ## Files
 `forced.patch`: apply in tools/avif-encoder of 2a78d244 (`patch -p1`), then `tiny/build_av1.sh`. Native research builds only (it reads the environment): K_CUT=1, 2 or 3 (depths),
-K_CUTLVL=4 (64x64 only), K_CUTS=1 (8x8 and 16x16 too), K_CUTT=0 (DCT only), K_CUT0=1 (unsplit blocks exhaustively too).
+K_CUTLVL=4 (64x64 only), K_CUTS=1 (8x8 and 16x16 too), K_CUTT=0 (only the types an unsplit block tries), K_CUT0=1 (unsplit blocks exhaustively too).
 `svt_switches.patch`: SVT-AV1 4.3.0 with K_TXD64/32/16, K_R64/32/16, K_Q64, K_FI, K_TXT, K_TXTS from the environment. `band.py`: the tables, from runs of `film/film.py`.

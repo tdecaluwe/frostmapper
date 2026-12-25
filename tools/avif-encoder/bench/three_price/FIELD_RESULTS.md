@@ -2277,3 +2277,42 @@ At 0: 231 ms, 21x setting 1 (film 33x); 9f02195e 173 ms. Film at .5 takes 59 to 
 | tiles over +1 % | 6 | 11 | 6 | 3 | 4 | 5 | 5 |
 
 29 held-out frames in 4:2:0: -1.29/-1.11/-1.04/-.97 % at .9/.8/.65/.5, one over +1 % (+1.1).
+
+## 32x32 and 64x64 blocks in four luma transforms
+
+One mode for the block, each quarter with a transform type of its own and predicted from the quarters before it (`cut.inc`, squares of 32x32 and 64x64, one
+level). A priced trial after all others of the node. The forecast (`cut_forecast.inc`, from `fit_cut.py`) gives saving and work; the steps are bought one by one: the
+block's own mode with cosine transforms, all types, up to three more modes by transformed difference, chroma. Fitted on 91 tiles and 40 film frames.
+
+Against e2ec9e0c. Film: 20 frames neither fitted nor tuned on, 4:2:0, bands by bits per pixel. Size at equal PSNR / counted work / size at equal work, %:
+
+| setting | < .02 | .02-.05 | .05-.2 | .2-.6 | .6-2 | frames, equal PSNR |
+|---|---|---|---|---|---|---|
+| 0 | -1.29 / +16 / -1.22 | -1.31 / +11 / -1.20 | -.78 / +9 / -.72 | -.24 / +6 / -.22 | -.09 / +4 / -.07 | -.92 |
+| .5 | -1.02 / +11 / -.47 | -1.54 / +13 / -.93 | -.86 / +11 / -.44 | -.01 / +2 / +.05 | 0 / 0 / +.01 | -.89 |
+| .8 | -.60 / +3 / -.34 | -.88 / +8 / -.03 | -.10 / +2 / +.06 | +.01 / 0 / +.01 | 0 | -.33 |
+| 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+364 tiles, mean of the map layers and of the photo layers, the same three figures; in the last columns the worst layer at equal work and all tiles over +.5 % at equal PSNR:
+
+| setting | mode | maps | photos | worst layer | tiles over +.5 % |
+|---|---|---|---|---|---|
+| 0 | 4:2:0 | -.08 / +4.1 / -.02 | -.05 / +2.5 / -.03 | +.05 kv-grey | ngi z16_33277_21911 +.72, kv-grey z16_34124_18958 +.63 |
+| 0 | 4:4:4 | +.01 / +3.6 / +.05 | -.05 / +2.9 / -.03 | +.33 mapterhorn (6 tiles) | mapterhorn 12_2130_1457 +1.47, otm z15_17029_9120 +.74, kv-grey z16_34124_18958 +.63 |
+| .5 | 4:2:0 | -.03 / +1.2 / +.01 | -.03 / +.5 / -.02 | +.08 otm | otm z16_34198_18044 +1.42, bas z11_1017_1059 +.69, otm z16_34058_18241 +.66, ngi z16_33277_21911 +.60 |
+| .5 | 4:4:4 | -.01 / +1.0 / +.02 | -.04 / +.7 / -.02 | +.06 kartverket | otm z16_34058_18241 +.84, bas z11_1017_1059 +.69 |
+| .8 | both | 0 / +.1 / +.01 | 0 | +.04 bas | none |
+| 1 | both | 0 | 0 | +.01 bas | none |
+
+So a tool for film at low rates; tiles are level. No held-out frame is over +.5 %. The tiles that are, mostly are so by one or two qualities of a file of 300 to 1,100 bytes.
+mapterhorn 12_2130_1457 was traced (quality 20, -.93 dB for -3.9 %): one split won a near-tie (.2 % of its cost) in the first superblock with 47 bytes less for more error,
+and later superblocks then decide otherwise. That picture gains about twice what a bit is priced at, so fewer bytes at more error lose on its curve. The others were not traced.
+
+Proven: 10,746 encodes in 4:2:0 and 4:2:2 decode to the encoder's own reconstruction, the short set (1,264 encodes each) in 4:4:4 and 4:2:0 in a sanitised build too; no file or work depends on
+the picture before it (1,092 encodes); lossless sizes unchanged on all tiles; the ordinary build is byte-identical. Module 317,649 to 321,720 bytes, with gzip -9 149,330 to
+150,458 (+1,128; Python's zlib says +2,508).
+
+Open:
+- Time grows more than counted work on film: +12 % against +9 % at 0, +13 % against +10 % at .5 (native build, 5 frames, best of 3). Not measured in WebAssembly.
+- `cut_keep` 1.2 was chosen on 10 of the tuning frames and 91 tiles, on the state before e2ec9e0c, and not looked at again after the refit.
+- The second level (4x4 transforms) and the fuller search in 8x8 and 16x16: `kit/handoff/transform_split`. Not begun as priced trials.
