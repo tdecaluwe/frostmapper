@@ -13,6 +13,7 @@ builds the bench of this checkout as `WORK_DIR/tip` and scores three tiles. Keep
 - WASM: in `tiny/`, `EXTRA=-DTINY_THREE_PRICE sh build_wasm.sh OUT`. Without EXTRA it is the ordinary build, which must stay byte-identical to the tip's.
 - Real WASM time: `python3 kit/time_layouts.py TILES BASE_DIR OTHER_DIR.. [--settings 1,.8,.5]` (folders tools/avif-encoder). Builds each side with four stack sizes, runs all in turns, and times BASE twice as a control.
   Believe only runs that are not marked DISTURBED, and repeat them: differences below about .2 % are noise.
+- Compressed size per function and table: `python3 kit/size_table.py`. How to keep new code small, and what the marks `TINY_TP_SIZE` and `TINY_TP_APART` mean: `kit/size_marks.md`.
 - `test_correctness.py`, `test_speed_curve.mjs` and the size/alpha tests in `bench/` must keep passing. Decoder check: every size, transparency, lossless.
 
 ## The model
