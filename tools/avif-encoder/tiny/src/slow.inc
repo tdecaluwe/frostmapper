@@ -39,7 +39,6 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float cfl_slopes(int x, int y, int n, c
     const float cost = code_plane(p + 1, x, y, n, pred, lev, &eob, &tx, DC_PRED, 0, 7);
     g_nowr = 0;
     const float saved = (cfl.cost[p] - cost) + (signal_cost(p, own) - signal_cost(p, next));   // 0 for a tie
-    tp_work += (tp_work - start) * 10 / 16;   // a trial takes 1.6 times the time of its counted work
     slope_trial.learn(gain, units, (saved > 0 ? saved : 0) / (8 * E.lambda), start);
     if (saved <= 0) break;
     moved = 1; alpha[p] = next; won += saved;

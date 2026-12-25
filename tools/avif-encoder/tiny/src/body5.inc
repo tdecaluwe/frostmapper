@@ -1906,7 +1906,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   (void)alpha_work;
   (void)frame_work;
 #endif
+#ifndef TINY_THREE_PRICE
   WK(frames, 1);
+#endif
   alpha_exact = true;
   // alpha: monochrome frame, lossless by default, else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
@@ -1975,6 +1977,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #ifdef TINY_THREE_PRICE
   if (E.mono) set_subsampling(false);
   if (!alpha) coded_subsampling = ss_x + ss_y;
+  WK(frames, alpha ? frame_pixels / 4 : frame_pixels);
 #endif
   memset(&main_line, 0, sizeof main_line);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
@@ -2809,7 +2812,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
   rc_finish(&rc);
 #ifdef TINY_THREE_PRICE
-  if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
+  if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix);
 #endif
 #ifdef TINY_WIDE_LOSSLESS
   record_identity_baseline = false;
@@ -2850,9 +2853,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
 #ifdef TINY_CPP_FEEDBACK
   if (frame_work) *frame_work = measured_work(tuning::tile_work_mix) - initial_work;
-#ifdef TINY_THREE_PRICE
-  if (frame_work && E.lossless) *frame_work *= lossless_work_scale;
-#endif
 #endif
   E.settings = NULL;
   E.speed_choices = NULL;

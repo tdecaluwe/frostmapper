@@ -2356,7 +2356,11 @@ static TINY_WASM_SIZE int small_split_class(int x, int y, const uint8_t *pred) {
 #endif
 static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
-  WK(leaf, 1); WK(leaf_px, n * n);
+  WK(leaf, 1);
+#ifdef TINY_THREE_PRICE
+  if (n <= 16)   // in real time larger ones cost nothing per pixel beyond what their kernels count
+#endif
+  WK(leaf_px, n * n);
   blk_t *b = &E.bl[bl_index(lvl, x, y)];
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;

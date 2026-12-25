@@ -27,7 +27,7 @@
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
 // deterministic search budgeting without consulting a clock.
-//   frames: frames coded; leaf / leaf_px: eval_leaf calls and n*n; ll_px: lossless leaves (eval_ll) n*n;
+//   frames: frames coded, in the three-price encoder their pixels, a quarter of alpha's; leaf / leaf_px: eval_leaf calls and n*n, there up to 16x16 only; ll_px: lossless leaves (eval_ll) n*n;
 //   pred / pred_px / pred_dir_px: predict_e calls, n*n, n*n of directional modes; edge_px: dir_edge filter / upsample samples;
 //   cp / cp_px: code_plane calls and n*n; tx_px: quantise n*n per transform type tried; fdct_lee: Lee DCT n*n*log2(n);
 //   fmm_ops: matrix forward transforms (ADST / small DCT) n^3, identity n^2; rdoq_coef: rdoq scan positions;
@@ -80,15 +80,14 @@ static uint32_t transform_calls, tiny_transform_calls;
 #ifdef TINY_THREE_PRICE
 // Three-price work: one weighted sum of every kernel counter, in integers (Q12: 4096 per work unit), so it
 // is exactly the same on every machine and in every build. The weights (three_price_work.inc) are fitted
-// offline by bench/three_price/fit_work.py: least squares of reference CPU time on the counters; the
+// offline by bench/three_price/fit_real_time.py: least squares of real WebAssembly time on the counters; the
 // encoder itself never reads a clock. A zero weight folds away.
 #include "three_price_work.inc"
 static uint64_t tp_work;
 #define TP_WK(f, v) (wkw_##f != 0 ? (void)(tp_work += uint64_t(wkw_##f) * (uint64_t)(v)) : (void)0)
 // A lossless frame's 4x4 candidates, Q12: a transform with its estimate, and an exact price. Fitted with the weights
-// above held at their ratios, which count that frame's other work about twice: lossless_work_scale brings it back.
+// above held at their ratios.
 static constexpr uint32_t wkw_ll_test = 21050, wkw_ll_price = 33960;
-static constexpr double lossless_work_scale = 0.513;
 #else
 #define TP_WK(f, v) ((void)0)
 #endif
@@ -6033,7 +6032,11 @@ static TINY_WASM_SIZE int small_split_class(int x, int y, const uint8_t *pred) {
 #endif
 static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   int n = 4 << lvl, lg = lvl + 2;
-  WK(leaf, 1); WK(leaf_px, n * n);
+  WK(leaf, 1);
+#ifdef TINY_THREE_PRICE
+  if (n <= 16)   // in real time larger ones cost nothing per pixel beyond what their kernels count
+#endif
+  WK(leaf_px, n * n);
   blk_t *b = &E.bl[bl_index(lvl, x, y)];
   uint8_t pred[64 * 64];
   float bestJ = 1e30f;
@@ -9851,7 +9854,9 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   (void)alpha_work;
   (void)frame_work;
 #endif
+#ifndef TINY_THREE_PRICE
   WK(frames, 1);
+#endif
   alpha_exact = true;
   // alpha: monochrome frame, lossless by default, else lossy through the normal search with the two absent
   // chroma planes held at 128, so every chroma candidate codes nothing and costs nothing (no chroma syntax is written).
@@ -9920,6 +9925,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #ifdef TINY_THREE_PRICE
   if (E.mono) set_subsampling(false);
   if (!alpha) coded_subsampling = ss_x + ss_y;
+  WK(frames, alpha ? frame_pixels / 4 : frame_pixels);
 #endif
   memset(&main_line, 0, sizeof main_line);
   int bucket = E.qidx <= 20 ? 0 : E.qidx <= 60 ? 1 : E.qidx <= 120 ? 2 : 3;
@@ -10754,7 +10760,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
   rc_finish(&rc);
 #ifdef TINY_THREE_PRICE
-  if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix) - frame_work_start;
+  if (three_price) tp_last_work = alpha_work + measured_work(tuning::tile_work_mix);
 #endif
 #ifdef TINY_WIDE_LOSSLESS
   record_identity_baseline = false;
@@ -10795,9 +10801,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
 #ifdef TINY_CPP_FEEDBACK
   if (frame_work) *frame_work = measured_work(tuning::tile_work_mix) - initial_work;
-#ifdef TINY_THREE_PRICE
-  if (frame_work && E.lossless) *frame_work *= lossless_work_scale;
-#endif
 #endif
   E.settings = NULL;
   E.speed_choices = NULL;

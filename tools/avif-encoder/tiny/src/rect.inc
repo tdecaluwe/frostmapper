@@ -78,7 +78,7 @@ static int rect_palette(int uv, const RectBlock &b, const blk_t *const *from, in
 static bool rect_offers(int uv, const blk_t *const *from, int count) { bool any = false; for (int i = 0; i < count; ++i) any |= from[i]->pn[uv] > 0; return any; }
 // Runs try_one(colours, count) for the whole block's palette, the two squares' together and, asked for, a search of its own.
 template<typename Try> static void rect_palettes(int uv, const RectBlock &b, const blk_t *const *from, int count, float limit, Try &&try_one) {
-  rect_work(40 + b.w * b.h);
+  rect_work((40 + b.w * b.h) * 5 >> 5);
   for (int i = 0; i < 2; ++i) {
     pal_sample_t cols[16] = {};
     const int children = count - (count && from[count - 1] == &E.bl[bl_index(b.lvl, b.nx, b.ny)]);
@@ -273,7 +273,8 @@ static float eval_rect(const RectBlock &b, float limit) {
   blk_t &out = b.record();
   static RectLuma l; l.best = {}; l.cost = 1e30f; l.modes = 0; l.types = 0;
   blk_t &best = l.best; float &cost = l.cost; RectResidual &residual = l.residual; uint8_t (&chosen)[RECT_AREA] = l.pred;
-  WK(leaf, 1); WK(leaf_px, b.w * b.h);
+  WK(leaf, 1);
+  if (b.w * b.h <= 256) WK(leaf_px, b.w * b.h);   // as in eval_leaf
   const blk_t *from[3];
   const int count = rect_sources(b, from);
   edges_t e;
@@ -396,8 +397,6 @@ static constexpr uint8_t rect_turned[2][4] = {{8, 10, 11, 13}, {4, 8, 10, 15}};
 static PricedTrial rect_trials[RECT_KINDS];
 // The share of a predicted saving that counts, the same for every shape, from size at equal work with .3, .45 and .65.
 static constexpr float rect_keep = 0.65f;
-// Modelled time per counted unit beyond what more work on the squares takes, in 32nds (fit_trial_work.py).
-static constexpr int8_t rect_extra[RECT_KINDS] = {11, 3, 4, 6, 7, -5};
 static TINY_WASM_SIZE void reset_rect_trials(void) { for (auto &trial : rect_trials) trial.reset(1, 64); reset_further_trials(); whole64_trial.reset(); whole64_level = {}; }
 // Against the larger blocks around: nothing lasts when the blocks inside one cost more than it already, half as much when
 // they are about to.
@@ -462,7 +461,6 @@ static float decide_rect(int x, int y, int lvl, float cost) {
       if (won) { cost = J; E.split[idx] = uint8_t(split); saved = false; }
       else { if (lvl == 4) rect_work(1650); node_kept.copy(x, y, lvl, true); }
       ptag_uv = -1;
-      tp_work += int64_t(tp_work - start) * rect_extra[kind] >> 5;
       trial.learn(gain() * rect_lesson, (before - cost) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
       if (thin || lvl == 4 || part < parts) break;
       quarters += rect_turned[won][band];
