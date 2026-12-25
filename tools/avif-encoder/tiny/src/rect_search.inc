@@ -1,8 +1,9 @@
 // ================================================================ further search inside a block with sides of different length
-// What the modes and transform types of the squares leave to gain. Three priced trials, one call per block each: the other
-// transform types of the best luma mode, luma modes nobody offered, chroma modes nobody offered. Modes are ranked by
+// What the modes and transform types of the squares leave to gain. Priced trials, one call per block each: the other
+// transform types of the best luma mode, luma modes nobody offered, chroma modes nobody offered. Two more price what is not
+// ranked: luma cut into square transforms, and searching palettes where no block around has one. Modes are ranked by
 // transformed difference and the first few coded.
-enum RectFurther { FURTHER_TYPES, FURTHER_MODES, FURTHER_CHROMA, FURTHER_KINDS };
+enum RectFurther { FURTHER_TYPES, FURTHER_MODES, FURTHER_CHROMA, FURTHER_CUT, FURTHER_PALETTE, FURTHER_KINDS };
 struct RectLuma { blk_t best; RectResidual residual; uint8_t pred[RECT_AREA]; float cost; uint32_t modes, types; };   // modes, types: tried, a bit each
 
 static constexpr uint8_t rect_tried_types[7] = {TX_DCT, TX_ADST_DCT, TX_DCT_ADST, TX_ADST_ADST, TX_IDTX, TX_V_DCT, TX_H_DCT};
@@ -69,11 +70,14 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlo
 // ---- their price. Expected saving in quarter octaves below 1 per byte of the plane's cost so far, by the shape (halves of
 // 8x8, 16x16, 32x32, quarters of 16x16, 32x32) and octaves of bits per pixel; work in units per 128 pixels. Fitted on 72
 // tiles. One level per kind of trial corrects them by what the tile's trials bring.
-static constexpr uint8_t further_yield[3][5][8] = {{{80, 40, 58, 31, 19, 16, 15, 16}, {80, 39, 26, 22, 20, 17, 17, 18}, {80, 39, 28, 23, 20, 17, 16, 17}, {80, 57, 30, 22, 19, 17, 16, 18}, {80, 39, 28, 23, 20, 17, 16, 17}},
+static constexpr uint8_t further_yield[FURTHER_KINDS][5][8] = {{{80, 40, 58, 31, 19, 16, 15, 16}, {80, 39, 26, 22, 20, 17, 17, 18}, {80, 39, 28, 23, 20, 17, 16, 17}, {80, 57, 30, 22, 19, 17, 16, 18}, {80, 39, 28, 23, 20, 17, 16, 17}},
   {{20, 20, 23, 16, 16, 16, 18, 18}, {36, 22, 20, 23, 24, 23, 23, 24}, {21, 23, 23, 23, 24, 25, 28, 31}, {20, 37, 22, 18, 19, 20, 21, 21}, {18, 17, 18, 18, 19, 21, 24, 27}},
-  {{10, 18, 17, 15, 14, 14, 15, 17}, {22, 20, 18, 18, 21, 22, 22, 24}, {22, 22, 22, 24, 28, 29, 32, 38}, {20, 22, 18, 16, 17, 17, 18, 20}, {21, 19, 19, 19, 21, 23, 26, 31}}};
-static constexpr uint16_t further_units[3][8] = {{20, 286, 347, 627, 1098, 1559, 2145, 2862}, {225, 306, 382, 561, 789, 1000, 1206, 1441}, {587, 864, 1030, 1181, 1326, 1512, 1698, 2043}};
-static constexpr float further_keep[FURTHER_KINDS] = {0.13f, 0.28f, 0.5f};   // see rect_keep
+  {{10, 18, 17, 15, 14, 14, 15, 17}, {22, 20, 18, 18, 21, 22, 22, 24}, {22, 22, 22, 24, 28, 29, 32, 38}, {20, 22, 18, 16, 17, 17, 18, 20}, {21, 19, 19, 19, 21, 23, 26, 31}},
+  {{30, 28, 26, 25, 25, 25, 24, 23}, {30, 27, 26, 26, 25, 23, 21, 20}, {29, 27, 23, 20, 18, 16, 11, 6}, {29, 27, 25, 25, 26, 26, 23, 16}, {29, 26, 25, 23, 20, 18, 14, 9}},
+  {{44, 56, 56, 54, 51, 49, 49, 49}, {44, 56, 56, 54, 51, 49, 49, 49}, {44, 56, 56, 54, 51, 49, 49, 49}, {44, 56, 56, 54, 51, 49, 49, 49}, {44, 56, 56, 54, 51, 49, 49, 49}}};
+static constexpr uint16_t further_units[FURTHER_KINDS][8] = {{20, 286, 347, 627, 1098, 1559, 2145, 2862}, {225, 306, 382, 561, 789, 1000, 1206, 1441}, {587, 864, 1030, 1181, 1326, 1512, 1698, 2043},
+  {77, 111, 134, 180, 251, 330, 448, 458}, {257, 257, 270, 330, 350, 350, 350, 350}};
+static constexpr float further_keep[FURTHER_KINDS] = {0.13f, 0.28f, 0.5f, 0.12f, 0.5f};   // see rect_keep
 static PricedTrial further_trials[FURTHER_KINDS];
 static TINY_WASM_SIZE void reset_further_trials(void) { for (auto &trial : further_trials) trial.reset(1, 64); }
 struct FurtherOffer {
@@ -87,7 +91,7 @@ struct FurtherOffer {
     kind = k; before = cost;
     gain = bytes * tuning::three_price::scale_exp2(1 << 20, -4 * further_yield[k][shape][density]) * (1.0f / (1 << 20));
     units = float(further_units[k][density]) * float(1 << area) * (1.0f / 128);
-    if (spent - gain * 8 * E.lambda >= limit) return false;   // the rectangle has lost even with it
+    if (k != FURTHER_CUT && spent - gain * 8 * E.lambda >= limit) return false;   // the rectangle has lost even with it
     start = tp_work;
     return further_trials[k].pays(gain * further_keep[k] * 64 / units, b.x, b.y, b.lvl);
   }
