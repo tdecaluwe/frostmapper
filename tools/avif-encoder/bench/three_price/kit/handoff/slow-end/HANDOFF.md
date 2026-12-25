@@ -30,22 +30,6 @@ sections are history.
 - To test that nothing changes where nothing is bought, make `saved > 0` impossible. A large minimum share does not do it: the
   estimate of a superblock's bytes can be negative.
 
-### The self-guided filter (tiny/src/guided.inc)
-
-The format's other restoration filter, offered per unit after the Wiener filter for what it saves beyond it.
-- It gains at high quality, on drawn maps. Same setting .5, 182 tiles, q30/45/60/75/90: maps +.01/-.08/-.13/-.17/-.24 %, kartverket
-  +.04/-.18/-.39/-.66/-.94, Kodak +.03/+.03/-.10/-.08/-.15. Equal work, 364 tiles, q20 to 80: the commit message.
-- Five of the sixteen sets keep 89 % of the gain, three (0, 9, 13) keep 82, set 0 alone 54, sets with one window 15 to 54. Fewer sets save no code:
-  three cost 4 bytes less, take .3 % less work and give .01 to .06 % less at 0. All sixteen unpriced: about a third more gain on maps at high quality.
-- Each set is measured with rounding and clipping. Ranking them by the sums alone lost .09 % on maps.
-- 3.0 KB gzip: .6 are the stream's side and the shared loop, 2.4 are `fit_guided`, which only the search calls and which can load later.
-  One function for both windows instead of the template saves .3 KB and takes .6 % more time at .5.
-- With 4:2:0 only a third of the forecast lasts, luma included (`guided_halved`): at 1 kartverket lost .2 %, film .05 %. It gains next to nothing
-  there but on grey maps. The same factor on the Wiener filter changes nothing clear.
-- The price of a flag has a floor, the coder's least probability. Without it a long stretch without filters, as in a frame that starts with
-  sky, made the first Wiener filter cost 128 bits, and large pictures went without (+.7 % on one).
-- dav1d takes 1.5 % longer for the files that change.
-
 ### CDEF strength per 64x64 unit: built, does not pay
 
 Tried: four strengths in the frame header, from a table by quality, and a 2-bit index per superblock chosen by measured error over 8,
