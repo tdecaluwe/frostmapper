@@ -9758,8 +9758,9 @@ static double effort_setting = -1;   // three_price.hpp; below 0: speed alone
 static bool effort_alone;
 extern "C" void tiny_effort(double effort, int alone) { effort_setting = effort; effort_alone = effort >= 0 && alone; }
 // `spent`: work of an exact alpha frame coded before, off the budget. `keep_price`: colour set it.
-static TINY_WASM_SIZE void start_controller(double speed, int64_t spent, bool keep_price) {
+static TINY_WASM_SIZE void start_controller(double speed, int qindex, int64_t spent, bool keep_price) {
   namespace tp = tuning::three_price;
+  tp_ctl.qindex = qindex;
   // Effort alone has a price and no target.
   const int64_t budget = effort_alone ? 0 : sampled_work(tp::budget(speed) * (int64_t(frame_w) * frame_h) / 65536);
   const int price = tp::effort_exponent(speed);
@@ -10444,7 +10445,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   for (auto &loop : tp_split_loop) loop.reset();
   if (three_price) {
     // The image's budget covers both frames. Required coding still runs below it.
-    start_controller(*speed, int64_t(alpha_work), alpha);
+    start_controller(*speed, E.qidx, int64_t(alpha_work), alpha);
   }
 #endif
 #ifdef TINY_WIDE_LOSSLESS
@@ -10854,10 +10855,11 @@ TINY_WASM_SIZE void tiny_tp_plan(const tiny_source *source, int opaque, int fill
   measure_lossy(tp_stats);
   tp::Features::grey = alpha || (g_sample_depth == 8 && E.settings->gmono && tp_stats.grey);
   set_subsampling(!tp::Features::grey);
-  tp::interpolate(tp_model, error_price(quality).qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
+  const int qindex = error_price(quality).qindex;
+  tp::interpolate(tp_model, qindex, tp_blocks.proposal_work, tp_blocks.proposal_saving);
   if (alpha) { tp_ctl.model_cells(tp_model, tp::calibration.option_count); return; }
   tp_measured = true;
-  start_controller(*speed, 0, false);
+  start_controller(*speed, qindex, 0, false);
 }
 #endif
 

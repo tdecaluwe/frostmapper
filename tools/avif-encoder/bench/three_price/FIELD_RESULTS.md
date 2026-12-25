@@ -2199,3 +2199,24 @@ Below a floor of saving per work, relative to the whole block's own, a split is 
 next to nothing made any split many times its work, so splits that paid were refused: single steep-slope tiles lost 5 to 8 %.
 The floor now counts at least 2 units per pixel for the whole block. nve-steep, 28 tiles, q70 to 95, at equal work against the
 version before the refit: +.97/+.72/+.84 % at .8/.65/.5 without it, -.29/-.31/-.26 % with it.
+
+## The forecast of a picture's work knows its quality
+The controller finds the price at which a picture's forecast work meets the budget. The options' own work is fitted at three
+quantisers and held constant beyond the coarsest, qindex 164, while real work keeps falling there. So low qualities were forecast
+too dear and got too little time, and high qualities too much: on film at setting .5, q10 took 37 ms and q90 392 ms per crop.
+
+`with_trials` now also lowers the forecast by 2^(-1/70) for every step of qindex past 164, and raises it by a sixth for twice the
+bytes per pixel. `fit_image_work.py` fits both together with `trial_share`; on other pictures (61 tiles, 8 film crops) the
+constants in use miss by .66 and .56 octaves, a refit there by .59 and .70 when held out, so they stay.
+
+Against the version before, 182 tiles and 20 film crops at the same total time over all qualities:
+
+| setting | 1 | .9 | .8 | .65 | .5 | .35 | .2 |
+|---|---|---|---|---|---|---|---|
+| tiles, mean size % | -.19 | -.21 | -.28 | -.18 | -.15 | -.12 | -.04 |
+| film crops, mean size % | -.15 | -.17 | -.30 | -.37 | -.36 | -.08 | +.02 |
+
+Time moves from high to low qualities, where the bytes are few: the sum of all bytes grows by .1 to .4 % (film .4 to .8). What a
+doubling of the time saves is now nearly the same at every quality: 1.0 to 1.2 % on tiles at .5 to .35, before .9 to 1.7.
+
+The plan for a lossless alpha frame's price is made before colour's quantiser is set, so `start_controller` is given it.

@@ -15,7 +15,7 @@ builds the bench of this checkout as `WORK_DIR/tip` and scores three tiles. Keep
 
 ## The model
 Every optional piece of work (a trial) has an expected yield in bytes and a charge in work units. It is bought when yield/charge beats one price, the same for the whole image. Speed is a budget
-from which that price follows; effort is the price itself; the default is both at 1. Tables: `settings_curve.py`, `fit_trial_work.py`, `three_price_settings.inc`.
+from which that price follows; effort is the price itself; the default is both at 1. Tables: `settings_curve.py`, `fit_trial_work.py`, `fit_image_work.py`, `three_price_settings.inc`.
 
 ## Rules
 - Compare at EQUAL modelled time, never at equal settings. Work units alone have hidden losses before; judge at modelled ms from the first test on. Sizes at equal PSNR, by each tile's own size/PSNR curve.

@@ -634,6 +634,7 @@ public:
   int64_t pixels[cell_count];         // of each cell; 0: not coded
   unsigned superblocks;
   const Model *model;
+  int qindex;                         // of colour
 
   unsigned group(unsigned sb) const { return superblocks <= groups ? sb : unsigned(uint64_t(sb) * groups / superblocks); }
 
@@ -709,8 +710,11 @@ public:
   }
 
   // The options' work leaves out the trials bought inside them, which grow as the price falls: real over modelled work
-  // (Q8) by octaves of price x work / bytes, from -12 to 1. From 72 tiles at fixed prices. Alpha has no rectangles.
-  static constexpr uint16_t trial_share[2][14] = {{1614, 1343, 1306, 1054, 841, 647, 514, 421, 365, 290, 238, 188, 170, 120},
+  // (Q8) by octaves of price x work / bytes, from -12 to 1. Colour's work also falls with a coarser quantiser than the last one the
+  // options were fitted at, by 2^(-1/70) a step, and grows with the bytes per pixel, a sixth for twice as many from 1/16 on:
+  // sixteenths of an octave in 256ths. Fitted together (fit_image_work.py). Alpha, from 72 tiles, has no rectangles.
+  static constexpr int coarser_step = -59, denser_step = 61;
+  static constexpr uint16_t trial_share[2][14] = {{1695, 1330, 1066, 862, 678, 518, 389, 297, 234, 203, 187, 178, 173, 167},
                                                  {675, 664, 704, 591, 564, 505, 447, 400, 360, 290, 238, 188, 170, 120}};
   // `work`, `rate`: Q32, for a cell, at price `at`; work units with the trials.
   TINY_WASM_NOINLINE TINY_WASM_SIZE int64_t with_trials(int64_t work, int64_t rate, int64_t at, bool alpha) const {
@@ -718,7 +722,10 @@ public:
     int x = log2_16(uint64_t(at) + 1) - 512 + log2_16(uint64_t(w > 0 ? w : 0) + 1) - log2_16(uint64_t(r > 0 ? r : 0) + 1) + 192;
     x = x < 0 ? 0 : x > 207 ? 207 : x;
     const auto &t = trial_share[alpha];
-    return w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
+    const int64_t all = w * (t[x >> 4] * (16 - (x & 15)) + t[(x >> 4) + 1] * (x & 15)) >> 12;
+    if (alpha) return all;
+    const int coarser = qindex > knot_qindex[0] ? qindex - knot_qindex[0] : 0;
+    return scale_exp2(all, (coarser * coarser_step + (log2_16(uint64_t(r > 0 ? r : 0) + 1) - 96) * denser_step) >> 8);
   }
 
   // Forecast work of the image at a price.
