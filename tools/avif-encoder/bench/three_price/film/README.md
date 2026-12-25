@@ -271,3 +271,4 @@ An oracle that skipped every losing trial would save 24 % on tiles and 38 % on f
 
 The two offers: 40 film frames -.11/-.23/+.01 % size at .8/.5/.25, real time -2.2/-3.7 % at .8/.5;
 364 tiles .00/+.01/.00/+.01 % at 1/.8/.5/0 for 0/-.2/-.8/-1.2 % counted work, WebAssembly time unchanged; lossless identical.
+On the next base (148463c3): 40 film frames +.01/-.19 % at .8/.5 for 1.3 % less counted work, worst frame +2.1 % (Noise_AnimationCrayon at .8); 91 tiles .00/-.01/-.02/.00 % at 1/.8/.5/0. So a gain at .5, no more than a little time at .8.
