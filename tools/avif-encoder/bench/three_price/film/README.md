@@ -400,3 +400,22 @@ Size at equal PSNR and CPU time over that of preset 4 (12 frames, native, best o
 | 16 | +8.5 at .41 | +6.0 at .71 | +5.2 at 1.21 | +4.9 at 1.85 |
 
 One setting spends 1.35 times the time of preset 4 at quality 76 and .4 times at 16. At low quality 3 to 5 % remain whatever is bought: tools or decisions we lack there.
+
+### Which blocks lose on `tears_6200`
+Setting .5 against 0, same quality index, costs by superblock: halves of 64x64 blocks cover 45 / 35 / 32 % of the picture at 0 and .3 / .8 / about 1.5 % at .5 (quality 16 / 28 / 40).
+The quarter of the superblocks with the least change between pixels has 10 % of the cost and 20 % of the gain; the rest of the gain is spread evenly.
+
+One kind of offer at a time at a sixteenth of its price, setting .5, qualities 10 to 52 (size % / counted work %):
+
+| offers | tears_6200 | blue_sky | mean of 6 low-rate frames |
+|---|---|---|---|
+| halves of 64x64 | -1.96 / +7 | -.22 / +10 | -.43 / +5 |
+| other rectangles | -1.59 / +75 | -1.32 / +108 | -1.43 / +87 |
+| modes, palettes and types of squares | -.62 / +14 | -.40 / +38 | -.54 / +27 |
+| finishing a transform | -.15 / 0 | -.17 / +4 | -.15 / +1 |
+| further search of a rectangle | -.10 / +2 | -.22 / +5 | -.19 / +5 |
+| chroma | -.04 / +7 | -.13 / +13 | -.17 / +8 |
+| both kinds of rectangles | -4.57 / +142 | -2.48 / +197 | -2.53 / +149 |
+| setting 0 | -6.21 / +423 | -3.73 / +515 | -3.60 / +385 |
+
+The halves of 64x64 are worth their work on this frame five times over and hardly on `blue_sky`: their forecast (`halves64_forecast`) does not know which.

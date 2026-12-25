@@ -518,13 +518,8 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float halves64(int x, int y, float cost
   static constexpr uint16_t work[8] = {64, 159, 191, 232, 261, 273, 295, 360};
   const float units = work[trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 - 4)] << 6;
   if (!trial.pays(gain * 64 * 0.65f / units, x, y, 4)) return cost;
-  WK(sad_px, 2 * 64 * 64);
-  int along = 1, across = 1;
-  for (int r = 0; r < 64; ++r) for (int c = 0; c < 64; ++c) {
-    const uint8_t *s = &E.src[0][y + r][x + c];
-    if (c) along += abs(s[0] - s[-1]);
-    if (r) across += abs(s[0] - s[-FW]);
-  }
+  if (!rect_steps_ready) sum_steps(x, y); else WK(sad_px, 2 * 64 * 64);   // the units are fitted with it
+  const int along = rect_steps[0][16][16] + 1, across = rect_steps[1][16][16] + 1;
   const bool tall = tuning::three_price::log2_16(along) > tuning::three_price::log2_16(across);
   if (tall && ss_x > ss_y) return cost;   // 4:2:2 has no tall blocks
   const uint64_t start = tp_work;
