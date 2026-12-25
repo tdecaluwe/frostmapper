@@ -10,7 +10,7 @@ static constexpr int8_t least[3] = {-5, -23, -17}, most[3] = {10, 8, 46}, start[
 // Work: of a whole unit, but LUMA and CHROMA of the first fit; the second one takes half as much again. KEEP of a superblock.
 enum { KEEP_UNITS = 75, ERROR_UNITS = 24, GATHER_UNITS = 320, MEASURE_UNITS = 210, LUMA_UNITS = 520, CHROMA_UNITS = 255, CELL_UNITS = 3, FILTER_UNITS = 13 };
 static constexpr float NOTE_UNITS = 0.15f, NOTING_UNITS = 0.2f;   // of a symbol coded again, and of noting it
-static void spend(int units) { tp_work += uint64_t(units) << 12; }
+static TINY_TP_APART void spend(int units) { tp_work += uint64_t(units) << 12; }
 enum { FIT_ROWS = 0x66 };   // of eight, odd and even ones alike: photographs with once subsampled chroma differ between them
 struct Taps { int8_t at[2][3]; };   // vertical, horizontal
 struct Unit { bool used; Taps taps; };

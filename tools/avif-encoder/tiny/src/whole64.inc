@@ -1,5 +1,5 @@
 // ================================================================ 64x64 blocks with a residual (three-price colour frames)
-// Everything behind the one call search_whole64(), so that it can be loaded later: without it such blocks are predicted only.
+// Behind the search (whole64_search.inc) and that of 64x32 and 32x64 blocks, so that it can be loaded later.
 // The rest of the encoder needs to know no more than how to write them (code_coefficients(), write_block()).
 // Luma is one 64-point transform of which the 32x32 low-frequency corner is coded, in the layout of a 32x32 one: horizontal
 // frequency * 32 + vertical frequency. Chroma transforms end at 32x32: four a plane, two in 4:2:2, one in 4:2:0.
@@ -50,7 +50,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void v_idct64(const v4i *in, v4i *out) 
   v_idct_large(all, out, 64);
 }
 
-static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
+static TINY_WASM_SIZE TINY_TP_APART void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
   static v4i between[64][8];
   v4i in[32], out[64];
   int filled = 0;
@@ -134,7 +134,7 @@ static TINY_WASM_SIZE void large_contexts(void) {
 
 // Codes the residual of a predicted 64x64 luma block as one transform. Returns the squared error and the coefficients' price;
 // `rec` receives the reconstruction.
-static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int &eob, uint8_t *rec) {
+static TINY_WASM_SIZE TINY_TP_APART float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int &eob, uint8_t *rec) {
   static float res[64 * 64];
   if (target.weight > 0) { int peak = 0; target.error(0, x, y, 64, pred, res, &peak); }
   else {
@@ -172,74 +172,4 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float halves64_forecast(int x, int y, f
   tp_features->block(sb_x(x), sb_y(y), 64, f);
   const int e = tuning::three_price::split_log2(&halves64_saving, f, 1, E.qidx, int64_t(bytes * 65536), 1, 0, 0);
   return bytes * tuning::three_price::scale_exp2(1 << 20, e < -16 ? e : -16) * (1.0f / (1 << 20));
-}
-
-// Back to predicted chroma.
-static TINY_WASM_SIZE void dc64(int x, int y) {
-  for (int p = 1; p < 3; p++) for (int i = 0; i < large_chroma(); ++i) {
-    const int cx = SBX + (i & 1 && !ss_x ? 32 : 0), cy = SBY + 32 * (i >> !ss_x);
-    uint8_t pp[32 * 32]; predict(p, cx, cy, 32, DC_PRED, 0, pp);
-    put_pred(p, cx, cy, 32, pp);
-  }
-}
-
-// `cost`: of the block as eval_leaf() left it, predicted only. Blocks that go straight to their quarters are not tried whole:
-// halves save on the same blocks, and with them the trial of the whole block brought nothing more at equal work.
-// Adds the residual of each plane where that costs less.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, float cost) {
-  blk_t *b = &E.bl[bl_index(4, x, y)];
-  const float scale = E.lambda * (1.0f / 256);
-  const cdf_t *skip = E.mc.skip[(has_above(y) ? E.mi_skip[(y >> 2) - 1][x >> 2] : 0) + (has_left(x) ? E.mi_skip[y >> 2][(x >> 2) - 1] : 0)];
-  const int parts = large_chroma(), context = parts > 1 ? 10 : 7;
-  const auto part = [&](int i, int &bx, int &by) { bx = plane_x(1, x) + (ss_x ? 0 : (i & 1) * 32); by = plane_y(1, y) + (ss_x ? i : i >> 1) * 32; };
-  // A block with any residual says so, and then for every transform whether it has one.
-  float flags = scale * (sym_cost(skip, 0) - sym_cost(skip, 1) + sym_cost(E.cc.txb_skip[4][0], 1) + (E.mono ? 0 : 2 * parts * sym_cost(E.cc.txb_skip[3][context], 1)));
-  static int16_t levels[2][4][32 * 32];
-  const auto copy = [&](uint8_t *kept) { for (int r = 0; r < 64; ++r) memcpy(kept + r * 64, &E.rec[0][y + r][x], 64); };
-  if (!b->pn[0]) {
-    static uint8_t pred[64 * 64], rec[64 * 64];
-    copy(pred);
-    const float plain = float(prediction_sse(0, x, y, 64, pred)), smallest = float(E.dcq < E.acq ? E.dcq : E.acq) * (1 - E.settings->qr);
-    int eob = 0;
-    if (plain * 64 >= smallest * smallest) {   // else it has less energy than the smallest coefficient
-      large_contexts();
-      const float with = code_plane64(x, y, pred, levels[0][0], eob, rec) + flags - scale * sym_cost(E.cc.txb_skip[4][0], 1);
-      if (with < plain) {
-        cost += with - plain; flags = 0;
-        b->eob[0] = int16_t(eob); b->txtype = TX_DCT;
-        memcpy(qcoef(0, x, y), levels[0][0], sizeof levels[0][0]);
-        put_pred(0, x, y, 64, rec);
-      }
-    }
-  }
-  if (!E.grey && !E.mono && !b->pn[1]) {   // each transform is predicted from what the ones before it left
-    float plain = 0;
-    for (int p = 1; p < 3; ++p) for (int i = 0; i < parts; ++i) {
-      int bx, by; uint8_t pred[32 * 32];
-      part(i, bx, by);
-      for (int r = 0; r < 32; ++r) memcpy(pred + r * 32, &E.rec[p][by + r][bx], 32);
-      plain += float(prediction_sse(p, bx, by, 32, pred));
-    }
-    float with = flags - 2 * parts * scale * sym_cost(E.cc.txb_skip[3][context], 1);
-    int coded[2] = {0, 0};
-    for (int p = 0; p < 2; ++p) for (int i = 0; i < parts && with < plain; ++i) {
-      int bx, by, eob, type;
-      part(i, bx, by);
-      uint8_t pred[32 * 32];
-      predict_dc(p + 1, bx, by, 32, pred);
-      const uint64_t start = tp_work;
-      with += code_plane(p + 1, bx, by, 32, pred, levels[p][i], &eob, &type, DC_PRED, 0, context);
-      recount(start, 25, 40);
-      coded[p] |= eob;
-    }
-    if (with < plain && (coded[0] | coded[1])) {
-      cost += with - plain;
-      for (int p = 0; p < 2; ++p) {
-        b->eob[p + 1] = int16_t(coded[p]);
-        memcpy(qcoef(p + 1, x, y), levels[p], parts * sizeof levels[p][0]);
-      }
-    } else dc64(x, y);
-  }
-  if (b->eob[0] || b->eob[1] || b->eob[2]) { b->skip = 0; set_mi(x, y, 64, 0, b->ymode, block_tx_record(*b, 64)); }
-  return cost;
 }
