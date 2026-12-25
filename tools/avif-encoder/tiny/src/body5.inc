@@ -722,6 +722,9 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   }
 #endif
 #endif
+#ifdef TINY_THREE_PRICE
+  rect_node[lvl].whole = try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0;
+#endif
   int children = 0;
   for (int i = 0; i < 4; i++) {
 #ifdef TINY_DEV
@@ -733,7 +736,13 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
     if (tp_blocks.active || E.lossless) tp_race[lvl] = {try_none && !bad_alpha_parent && jn < 1e29f ? jn : 0, js, i};
 #endif
+#ifdef TINY_THREE_PRICE
+    const float child = decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+    js += child;
+    rect_node[lvl].child[i] = child; rect_node[lvl].children = i + 1;
+#else
     js += decide(x + (i & 1) * h, y + (i >> 1) * h, lvl - 1);
+#endif
     children = i + 1;
   }
 #ifdef TINY_THREE_PRICE
@@ -2756,6 +2765,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
+    learn_rects(SBX, SBY);
     if (f.cdef_choice) cdef_index = choose_cdef(f);
     if (restoring) restoration::superblock(rc, f, true);
 #endif
