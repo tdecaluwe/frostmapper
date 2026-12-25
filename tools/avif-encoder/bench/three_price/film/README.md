@@ -351,3 +351,36 @@ Net value of halves of 16x16, saving minus priced work, % of the bytes, on pictu
 Against 40c85256: 364 tiles -.01/-.15/-.19/+.04 % at 1/.8/.5/0 for +.6/+2.1/-.1/-15.6 % counted work; 40 film frames -1.12/-.21 % at .8/.5 for +6.0/-2.9 %.
 Of these 24 were not in the fit: -1.12/-.19 %. Real time on film, one base earlier (12 frames, 3 repeats, control +.2/+.4 %): +4.8 % at .8, -8.2 % at .5. 2451 bytes more gzipped.
 Against SVT-AV1 4.3: .5 is 2.5 % larger than preset 4 in .96 of its time, 5.3 % larger than preset 3 and 6.8 % than preset 2; .8 is 2.2 % smaller than preset 6 in 1.35 times its time.
+
+### The same forecast with fewer inputs
+What each input is worth (net value as above, sum over node sizes, half of the blocks; refitted without it) and its bytes gzipped:
+
+| left out | tiles | film | bytes |
+|---|---|---|---|
+| nothing | .058 | .414 | |
+| rows against columns | .044 | .304 | not measured |
+| race of whole and quarters | .048 | .390 | not measured |
+| imbalance of the quarters | .053 | .404 | 136 |
+| content densities | .051 | .405 | 190 |
+| activity imbalance | .057 | .407 | 200 |
+| equal modes of quarters | .047 | .415 | 238 |
+| the block around | .058 | .412 | 86 |
+| error, quantiser, how near the block around is to winning | .059 | .419 | 206 |
+| own slopes for quarters (they keep a constant) | .051 | .422 | |
+
+Kept: bits, race, imbalance, equal modes, rows against columns, shared slopes: 746 bytes less. 91 tiles -.04/.00 %, 40 film frames +.10/+.07 % for 2.2/1.0 % less work at .8/.5.
+
+## The price of a palette map (`pal_map_code`)
+kv-grey z14_8515_4600 lost 1.3 dB at quality 20, setting .5: one 8x8 palette, worth half a byte, had a noisy map. It taught the map tables that colours
+change often, and every later 32x32 palette was priced at two to three times its cost: 17.9 bytes in one run, 45.9 in the other, same block, same two colours.
+The coder adapts within a few dozen symbols; the price did not. Only 64x64 maps were replayed.
+Now all maps are priced from their symbol counts: own entropy, plus the excess of the tables as they stand fading with the symbols, plus learning.
+Against replays the error on contexts of 256 symbols and more is 12 bits instead of 74. Replaying every map costs 7 to 13 % real time on tiles, this none we could measure.
+Lossless keeps the old price: with the new one its files were .02 % larger.
+
+## Four qualities do not judge a picture (`fine_ladder.py`)
+Tiles with few colours have curves jagged by 2 to 4 %, with every version. At 20/40/60/80 the previous step had 0/4/4 tiles over +1 % at 1/.8/.5; over 22 qualities it has none.
+Tiles named as worst: kv-grey z14_8515_4600 +3.2 % is +.1 %, kartverket z16_34060_18403 +2.1 % is +.2 %.
+
+Both steps with the rectangle forecast, against 40c85256: 364 tiles over 22 qualities -.10/-.30/-.30 % at 1/.8/.5 (3 tiles over +1 % at each, 14/41/23 under -1 %), over four qualities .00 % at 0,
+for +1.6/+1.8/+2.7/-9.9 % counted work. 40 film frames -1.03/-.11 % at .8/.5; real time on 12 of them +2.8/-8.0 %, control -.8/+.7 %. 1634 bytes more gzipped.

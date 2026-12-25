@@ -381,11 +381,10 @@ static void open_node(int x, int y, int lvl) {
   E.bl[bl_index(lvl, x, y)].ymode = rect_untried;
 }
 enum { RECT_KINDS = 6 };   // halves of 8x8, 16x16 and 32x32 nodes, quarters of 16x16 and 32x32, halves of 64x64 (its quarters bring nothing)
-// What the node knows before a rectangle is tried, in sixteenths of an octave (or of one), those with steep slopes times 2, 4 or 16. From the search of its squares: bits
-// per pixel, how close the race between whole and quarters was, how the quarters differ and agree, how close the block
-// around is to losing (then nothing of the saving lasts). From its pixels: the error left, and how much the luma changes along
-// rows against columns.
-enum { RECT_NODE = 25, RECT_INPUTS = 33, RECT_ERROR = 4, RECT_ALONG = RECT_NODE, RECT_ACTIVITY = RECT_NODE + 6 };
+// What the node knows before a rectangle is tried, in sixteenths of an octave (or of one), the race times 16. From the search of its
+// squares: bits per pixel, how close the race between whole and quarters was, how the quarters differ and agree. From its
+// pixels: how much the luma changes along rows against columns. What else was tried is in film/README.md, with its worth.
+enum { RECT_NODE = 7, RECT_INPUTS = 13, RECT_ALONG = RECT_NODE };
 #include "rect_forecast.inc"
 // The sums of absolute steps along rows and down columns in the superblock above and left of every fourth pixel.
 static int32_t rect_steps[2][17][17];
@@ -435,19 +434,8 @@ struct RectInputs {
     const bool split = E.split[idx] == 1, all = node.children == 4, both = all && node.whole > 0;
     const int bits = clip(log2(cost * 32) - 32 * lvl - 64 - 160, -160, 1 << 14);
     const int race = both ? clip(abs(log2(sum) - log2(node.whole)), 0, 16) : 0;
-    const auto &around = tp_race[lvl + 1];
-    const bool known = around.whole > 0;
-    const float so_far = around.sum + cost;
-    const int trend = known ? clip(log2(so_far * 4 / float(around.child + 1)) - log2(around.whole), -32, 32) : 0;
-    const float reached = known ? 16 * so_far / around.whole : 0;
-    const int near = reached < 32 ? int(reached) : 32;
-    *v++ = 0; *v++ = int16_t(bits); *v++ = int16_t(bits > 0 ? bits : 0); *v++ = int16_t(bits > 32 ? 4 * (bits - 32) : 0); *v++ = 0;
-    *v++ = 16 * split; *v++ = 16 * both; *v++ = int16_t(16 * race); *v++ = int16_t(split ? 16 * race : 0); *v++ = 32 * (split && !both);
-    *v++ = 32 * known; *v++ = int16_t(trend > 0 ? 4 * trend : 0); *v++ = int16_t(trend < 0 ? 4 * trend : 0); *v++ = int16_t(4 * near); *v++ = int16_t(near > 12 ? 4 * (near - 12) : 0);
-    *v++ = int16_t(E.qidx >> 2);
-    int32_t f[tp::feature_count]; int16_t density[tp::feature_count] = {};
-    tp_features->block(sb_x(x), sb_y(y), n, f); tp::log_densities(f, density);
-    for (unsigned i = 1; i < tp::feature_count; ++i) *v++ = int16_t(2 * density[i]);
+    *v++ = 0; *v++ = int16_t(bits); *v++ = int16_t(bits > 0 ? bits : 0); *v++ = int16_t(bits > 32 ? 4 * (bits - 32) : 0);
+    *v++ = 16 * split; *v++ = 16 * both; *v++ = int16_t(16 * race);
     memcpy(of[1], of[0], sizeof of[0]);
     const auto apart = [&](int a, int b) { return all ? clip(abs(log2(node.child[a] + node.child[a ^ b], 128) - log2(node.child[3 - a] + node.child[(3 - a) ^ b], 128)), 0, 64) : 0; };
     pair(RECT_NODE + 2, apart(0, 1), apart(0, 2));
@@ -458,33 +446,21 @@ struct RectInputs {
     };
     pair(RECT_NODE + 4, agree(0, 1) + agree(2, 3), agree(0, 2) + agree(1, 3));
     if (!rect_steps_ready) sum_steps(x - sb_x(x), y - sb_y(y));
-    int along[4], across[4];   // by quarter
-    for (int i = 0; i < 4; ++i) {
-      const int half = n >> 3, left = (sb_x(x) >> 2) + (i & 1) * half, top = (sb_y(y) >> 2) + (i >> 1) * half;
-      const auto sum = [&](const int32_t (&of)[17][17]) { return of[top + half][left + half] - of[top][left + half] - of[top + half][left] + of[top][left]; };
-      along[i] = sum(rect_steps[0]); across[i] = sum(rect_steps[1]);
-    }
-    const auto whole = [](int v) { return tp::log2_16(uint64_t(v)); };
-    const int area = n * n, error = whole(sse_block(0, x, y, n) * 50 + area) - whole(area);
-    of[0][RECT_ERROR] = of[1][RECT_ERROR] = int16_t(4 * (error < 160 ? error : 160));
-    int ratio = whole(along[0] + along[1] + along[2] + along[3] + 1) - whole(across[0] + across[1] + across[2] + across[3] + 1);
+    const int side = n >> 2, left = sb_x(x) >> 2, top = sb_y(y) >> 2;
+    const auto change = [&](const int32_t (&of)[17][17]) { return tp::log2_16(uint64_t(of[top + side][left + side] - of[top][left + side] - of[top + side][left] + of[top][left] + 1)); };
+    int ratio = change(rect_steps[0]) - change(rect_steps[1]);
     ratio = ratio < -32 ? -32 : ratio > 32 ? 32 : ratio;
     of[1][RECT_ALONG] = int16_t(ratio); of[0][RECT_ALONG] = int16_t(-ratio);
     of[1][RECT_ALONG + 1] = int16_t(ratio > 0 ? ratio : 0); of[0][RECT_ALONG + 1] = int16_t(ratio < 0 ? -ratio : 0);
-    const auto uneven = [&](int b) {
-      const auto busy = [&](int i) { return along[i] + across[i] + along[i ^ b] + across[i ^ b] + (area >> 2); };
-      const int d = abs(whole(busy(0)) - whole(busy(3)));
-      return d < 64 ? d : 64;
-    };
-    pair(RECT_ACTIVITY, uneven(1), uneven(2));
   }
   TINY_WASM_NOINLINE TINY_WASM_SIZE int forecast(const int8_t (&slope)[RECT_INPUTS], int constant, bool tall) const {   // sixteenths of an octave
     int e = 0;
     for (int i = 1; i < RECT_INPUTS; ++i) e += slope[i] * of[tall][i];
     return (e >> 6) + constant;
   }
-  int saving(int kind, bool tall) const { return forecast(rect_yield[kind], rect_constant[0][kind], tall); }
-  int work(int kind, bool tall) const { return forecast(rect_units[kind], rect_constant[1][kind], tall); }
+  // Halves and quarters of a node share the slopes and differ in the constant.
+  int saving(int lvl, int kind, bool tall) const { return forecast(rect_yield[lvl - 1], rect_constant[0][kind], tall); }
+  int work(int lvl, int kind, bool tall) const { return forecast(rect_units[lvl - 1], rect_constant[1][kind], tall); }
 };
 // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
 // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
@@ -615,7 +591,7 @@ static TINY_WASM_SIZE float decide_rect(int x, int y, int lvl, float cost) {
   const float floor = RECT_FLOOR * float(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 32}, tuning::Knob::linear_work) >> 16) * (1 / 65536.0f);
   float gain[4] = {}, units[4], rate[4] = {};   // rate: with what the tile's trials taught
   for (int s = 0; s < count; ++s) if (!(s & 1) || ss_x <= ss_y) {   // 4:2:2 has no tall blocks
-    gain[s] = bytes * of(in.saving(kind_of(s), s & 1)); units[s] = float(16 << 2 * lvl) * of(in.work(kind_of(s), s & 1));
+    gain[s] = bytes * of(in.saving(lvl, kind_of(s), s & 1)); units[s] = float(16 << 2 * lvl) * of(in.work(lvl, kind_of(s), s & 1));
     rate[s] = gain[s] / units[s] * rect_trials[kind_of(s)].yield();
   }
   bool saved = false;
@@ -630,7 +606,7 @@ static TINY_WASM_SIZE float decide_rect(int x, int y, int lvl, float cost) {
     cost = try_rect(x, y, lvl, kind, WIDE_HALVES + s, cost, saved, &outcome);
     rect_lessons[rect_lesson_count++] = {gain[s], (before - cost) / (8 * E.lambda), int(float((tp_work - start) >> 12) * 64 / units[s]), uint8_t(kind), uint8_t(lvl), uint8_t(sb_x(x)), uint8_t(sb_y(y))};
     rate[s] = 0;
-    for (int i = 0; i < count; ++i) if (i != s) { const float left = rect_after[lvl - 1][(i ^ s) - 1][outcome]; gain[i] *= left; rate[i] *= left; }
+    for (int i = 0; i < count; ++i) if (i != s) { const float left = rect_after[lvl - 1][(i ^ s) - 1][outcome] * (1 / 32.0f); gain[i] *= left; rate[i] *= left; }
   }
   return cost;
 }
