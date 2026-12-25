@@ -723,12 +723,17 @@ enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, pal
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 // What the tile's palette trials returned against their forecast, by step, plane and 8x8 or larger: a content where they
-// fail does so in every class, and each class alone would need too many failures to learn it.
+// fail does so in every class, and each class alone would need too many failures to learn it. It starts as if it had seen the
+// forecast come true for 8 bytes and two trials of the mean size: against 8 bytes alone three failures on large blocks ended all
+// palettes of a tile, for up to 4 dB at low qualities.
 struct PaletteReturns {
-  float real, forecast;   // bytes
+  float real, forecast, tries;   // bytes
   float block;   // of real: what the block being decided added
-  float factor() const { return (8 + real) / (8 + forecast); }
-  void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
+  float factor() const {
+    const float prior = 8 + (tries > 0 ? 2 * forecast / tries : 0);
+    return (prior + real) / (prior + forecast);
+  }
+  void fade() { real *= 0.97f; forecast *= 0.97f; tries *= 0.97f; }   // per superblock
 };
 static PaletteReturns tp_palette_returns[6][2];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
@@ -781,6 +786,7 @@ struct LeafOffer {
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;
       returns->forecast += forecast < 64 ? forecast : 64;
+      returns->tries += 1;
       const float real = gain < 0 ? 0 : gain < 64 ? gain : 64;
       returns->real += real;
       returns->block += real;
@@ -2134,6 +2140,23 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
   const int pt = plane > 0;
   rdoq_costs *costs = rdoq_cost_table(0, pt);
   cdf_t (*br_cdf)[5] = E.cc.br[0][pt];
+#ifdef TINY_THREE_PRICE
+  const int last = scan4_bytes[eob - 1], last_level = abs(lev[last]);
+  int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
+  cost += costs->last[eob == 1 ? 0 : eob <= 3 ? 1 : eob <= 5 ? 2 : 3][(last_level > 3 ? 3 : last_level) - 1];
+  static_assert(sizeof costs->base[0] == 4 * sizeof costs->base[0][0]);
+  uint8_t place[16];   // in the table of the base costs
+  wasm_v128_store(place, wasm_i8x16_add(base, wasm_i8x16_shl(wasm_v128_load(base_ctx), 2)));
+  const uint16_t *const prices = (const uint16_t *)costs->base;
+  for (int c = eob - 1; --c >= 0;) cost += prices[place[scan4_bytes[c]]];
+  for (unsigned large = wasm_i8x16_bitmask(wasm_i8x16_eq(base, wasm_i8x16_splat(3))); large; large &= large - 1) {
+    const int pos = __builtin_ctz(large), ctx = br_ctx[pos];
+    cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), abs(lev[pos]));
+  }
+  const int nnz = __builtin_popcount(wasm_i8x16_bitmask(wasm_i8x16_gt(base, wasm_i8x16_splat(0))));
+  const v128_t sums = wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(br)), half = wasm_i64x2_add(sums, wasm_i64x2_shr(sums, 32));
+  const int cul = wasm_i32x4_extract_lane(half, 0) + wasm_i32x4_extract_lane(half, 2);   // of levels up to 63: only up to 7 counts
+#else
   int cul = 0, nnz = 0;
   int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
   for (int c = eob - 1; c >= 0; c--) {
@@ -2150,6 +2173,7 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
       cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), level);
     }
   }
+#endif
   const int dc = lev[0];
   cost += 256 * nnz;
   if (dc) cost += sym_cost(E.cc.dc_sign[pt][dcs_ctx], dc < 0) - 256;

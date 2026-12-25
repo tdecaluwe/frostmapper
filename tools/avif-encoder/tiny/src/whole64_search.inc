@@ -26,6 +26,13 @@ struct RankedModes {
 static NodeState node_kept;   // of the node at hand, while a trial overwrites it
 
 static int16_t levels64[3][4][32 * 32];   // of what the search holds best
+// The block with its levels, as the frame has them.
+static TINY_WASM_SIZE TINY_WASM_NOINLINE void keep64(int x, int y, blk_t b) {
+  for (int p = 0; p < 3; ++p) if (b.eob[p]) memcpy(qcoef(p, x, y), levels64[p], (p ? large_chroma() : 1) * sizeof levels64[p][0]);
+  b.skip = !(b.eob[0] | b.eob[1] | b.eob[2]);
+  set_mi(x, y, 64, b.skip, b.ymode, block_tx_record(b, 64));
+  E.bl[bl_index(4, x, y)] = b;
+}
 // Each extension saves nearly a hundredth of the bytes (film, setting .5), the two of chroma together twice that, the oblique
 // directions half: with them setting 1 took 11 % more time on film at the lowest rates and saved nothing.
 static TINY_TP_SIZE TINY_TP_APART bool worth64(float bytes, float share, float units) { return bytes * share * 4294967296.0f > float(tp_blocks.trial_price) * units; }
@@ -136,11 +143,9 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float search_whole64(int x, int y, floa
   put_pred(0, x, y, 64, luma);
   if (!E.mono) cost += chroma64(x, y, best, flags, bytes);
   if (cost >= limit) { rect_work(1650); node_kept.copy(x, y, 4, true); return limit; }
-  for (int p = 0; p < 3; ++p) if (best.eob[p]) memcpy(qcoef(p, x, y), levels64[p], (p ? parts : 1) * sizeof levels64[p][0]);
-  best.skip = !(best.eob[0] | best.eob[1] | best.eob[2]);
-  E.bl[bl_index(4, x, y)] = best; E.split[bl_index(4, x, y)] = 0;
-  if (best.skip) note_largest_error64(x, y);
-  set_mi(x, y, 64, best.skip, best.ymode, block_tx_record(best, 64));
+  keep64(x, y, best);
+  E.split[bl_index(4, x, y)] = 0;
+  if (E.bl[bl_index(4, x, y)].skip) note_largest_error64(x, y);
   set_lvl(x, y, 64, 4);
   return cost;
 }
@@ -157,9 +162,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float finish_leaf64(int x, int y, float
   }
   large_contexts();
   cost += chroma64(x, y, b, flags64(x, y), cost / (8 * E.lambda));
-  for (int p = 1; p < 3; ++p) if (b.eob[p]) memcpy(qcoef(p, x, y), levels64[p], large_chroma() * sizeof levels64[p][0]);
-  b.skip = !(b.eob[1] | b.eob[2]);
-  set_mi(x, y, 64, b.skip, b.ymode, block_tx_record(b, 64));
+  keep64(x, y, b);
   return cost;
 }
 
