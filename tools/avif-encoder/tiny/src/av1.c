@@ -22,7 +22,7 @@
 #include "work_feedback.hpp"
 #ifdef TINY_THREE_PRICE
 #include "three_price.hpp"
-#include "local_content.hpp"
+#include "frame_filters.hpp"
 #endif
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
@@ -7692,7 +7692,7 @@ struct FrameStats {
   unsigned score_low, score_high; int64_t score_sum;
   float visibility_mean;
 };
-struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, content, visibility; unsigned range_cap;
+struct StatsWanted { bool blocks, colours, noise, edges, endpoints, scores, features, visibility; unsigned range_cap;
   int64_t neutral, flat, hard;                    // the photo decision needs `soft` below this chroma, else flat and hard steps up to these
 };
 
@@ -7764,7 +7764,7 @@ static TINY_WASM_SIZE float superblock_visibility(void) {
 #endif
 
 #ifdef TINY_THREE_PRICE
-// Features and content of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
+// Features of recent superblocks. The second pass finds a frame of 16 superblocks here as the first one left
 // it; in a larger frame it measures them again. The results are the same.
 enum { MEASURED = 16 };
 static struct { int key; tuning::three_price::Features table; } feature_cache[MEASURED];
@@ -7782,30 +7782,6 @@ static TINY_TP_APART const tuning::three_price::Features &superblock_features(vo
 // Calibration: the features of an aligned block of the last encoded 256x256 tile (n a power of two, 8 to 64).
 extern "C" void tiny_tp_block_features(int x, int y, int n, int32_t *out) {
   feature_cache[(y >> 6) * 4 + (x >> 6)].table.block(x & 63, y & 63, n, out);
-}
-
-// Local content looks at the 3x3 superblocks around each one. Raw measurements are kept for four rows: all of a frame up to
-// 256 pixels high from the first pass; in a higher one the second pass measures again, one row ahead.
-enum { CONTENT_ROWS = 4 };
-static tuning::RawContent raw_content[CONTENT_ROWS][MAX_FRAME_WIDTH / 64];
-static void measure_content(void) {
-  const uint8_t *const plane[3] = {&E.src[0][SBY][SBX], &E.src[1][SBY][SBX], &E.src[2][SBY][SBX]};
-  tuning::measure_superblock(plane, FW, visible_width(), visible_height(), raw_content[sb_top / 64 % CONTENT_ROWS][sb_left / 64]);
-}
-static SuperblockReader ahead_reader;
-// Content of the superblock about to be coded; call before loading it.
-static TINY_WASM_SIZE tuning::LocalContent superblock_content(void) {
-  const int left = sb_left, top = sb_top, column = left / 64, row = top / 64;
-  if (left == 0 && sb_rows() > CONTENT_ROWS) {
-    for (sb_top = top ? top + 64 : 0; sb_top <= top + 64 && sb_top < frame_h; sb_top += 64)
-      for (sb_left = 0; sb_left < frame_w; sb_left += 64) { load_source(ahead_reader); measure_content(); }
-    sb_left = left; sb_top = top;
-  }
-  const tuning::RawContent *near[9];
-  int count = 0;
-  for (int y = row - 1; y <= row + 1; ++y) for (int x = column - 1; x <= column + 1; ++x)
-    if (x >= 0 && y >= 0 && x < sb_columns() && y < sb_rows()) near[count++] = &raw_content[y % CONTENT_ROWS][x];
-  return tuning::local_content(raw_content[row % CONTENT_ROWS][column], near, count);
 }
 #endif
 
@@ -7830,6 +7806,32 @@ static TINY_WASM_SIZE void subsample_source(void) {
     const auto bytes = __builtin_convertvector(sum, v8b_t);
     memcpy(&E.src[p][SBY + r][SBX + c], &bytes, 8);
   }
+}
+
+// Of the samples of TransformTarget::fine_chroma, how many lie on a plane in every component as they are stored.
+static TINY_WASM_SIZE unsigned exact_samples(int x, int y) {
+  unsigned count = 0;
+  for (int r = y; r < y + visible_height(); r += 8) for (int c = x; c < x + visible_width(); c += 8) {
+    int off = 0;
+    for (int p = 0; p < 3; ++p) {
+      const int h = p ? 2 : 1, bottom = y + visible_height() - 1, right = x + visible_width() - 1;
+      const int row = r + 3 < bottom ? r + 3 : bottom, column = c + 3 < right ? c + 3 : right;
+      const uint8_t *const a = &E.src[p][row][column], *const b = &E.src[p][row + h][column];
+      off |= a[0] - b[0] - a[h] + b[h];
+    }
+    count += !off;
+  }
+  return count;
+}
+// Rounding matters most when small chroma changes are common and survive quantization: from qindex 112 down, in full from 64.
+// Allows for sampling uncertainty above half the samples (two standard errors at p = 1/2).
+static TINY_WASM_SIZE float precision_share(int x, int y, int q) {
+  if (q >= 112) return 0;
+  const float samples = float(((visible_width() + 7) >> 3) * ((visible_height() + 7) >> 3));
+  float t = (TransformTarget::fine_chroma(x, y) / 64.0f - exact_samples(x, y) / samples - .625f) * 4;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const float left = (1 - t) * (1 - t);   // saturates smoothly as evidence grows
+  return (1 - left * left) * (q <= 64 ? 1 : (112 - q) / 48.0f);
 }
 #endif
 
@@ -7868,7 +7870,7 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
   keep_source = !E.lossless && sb_columns() * sb_rows() <= 16;
   if (keep_source) for (auto &kept : superblock_store.source) kept.index = -1;
 #ifdef TINY_THREE_PRICE
-  if (want.content) for (auto &slot : feature_cache) slot.key = -1;
+  if (want.features) for (auto &slot : feature_cache) slot.key = -1;
 #endif
   for (sb_top = 0; sb_top < frame_h; sb_top += 64) for (sb_left = 0; sb_left < frame_w; sb_left += 64) {
     load_source(frame_reader);
@@ -7933,8 +7935,6 @@ static TINY_WASM_SIZE void measure_frame(FrameStats &s, const StatsWanted &want,
       s.score_sum += score;
     }
     if (want.visibility) s.visibility_mean += superblock_visibility();
-#else
-    if (want.content) measure_content();
 #endif
     each();
   }
@@ -9732,7 +9732,7 @@ static bool tp_measured;
 static TINY_WASM_SIZE void measure_lossy(FrameStats &stats) {
   const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
   StatsWanted want = {};
-  want.content = true;
+  want.features = true;
   want.colours = E.aux || E.settings->photo || E.settings->ief == 2;
   if (!E.aux) {
     want.neutral = (int64_t)(E.settings->gcd * frame_w * frame_h);
@@ -9771,16 +9771,16 @@ static int lossless_price_exponent(double speed) { return -176 - int(144 * (1 - 
 #ifdef TINY_THREE_PRICE
 // The error a bit must save, relative to the squared DC step, that belongs to a quantizer. From qindex 152 up it rises to
 // twice as much at 252: with coarse steps the coefficients that are left are few and dear.
-static TINY_WASM_SIZE float relative_price(int qindex) { return 0.0286f * (qindex > 152 ? float(qindex - 52) / 100 : 1); }
+static TINY_WASM_SIZE float relative_price(int qindex) { return 0.0343f * (qindex > 152 ? float(qindex - 52) / 100 : 1); }
 struct ErrorPrice { int qindex; float lambda; };   // lambda: before the setting `lam`
 // The one front end of the quality scale: dB -> price of a bit in squared error -> the quantizer that goes with that price.
 // The price is continuous; between two quantizers it does the rest. Everything else in the encoder follows from the two.
 static TINY_TP_APART TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
   if (!dc_q[0]) fill_quantizers();   // every encode comes by here before it needs them
   if (tiny_exact(quality)) return {0, 1};
-  constexpr double octave = 2.46, one = 55.0;   // dB per factor 2; where the price is 1
+  constexpr double octave = 2.46, one = 55.65;   // dB per factor 2; where the price is 1
   double e = (one - quality.db) / octave;
-  e = e < 0.87 ? 0.87 : e > 16.66 ? 16.66 : e;   // of the finest and the coarsest quantizer
+  e = e < 1.13 ? 1.13 : e > 16.92 ? 16.92 : e;   // of the finest and the coarsest quantizer
   const float lambda = float(tuning::exp2_delta(e));
   const auto usual = [](int i) { return relative_price(i) * dc_q[i] * dc_q[i]; };
   int i = 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
@@ -10259,7 +10259,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
 #else
   if (three_price) g_txsel = 1;   // options with and without transform-size search share the frame syntax
-  const float frame_lambda = E.lambda;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
 #ifdef TINY_THREE_PRICE
@@ -10472,10 +10471,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     }
 #endif
-#ifdef TINY_THREE_PRICE
-    tuning::LocalContent content;
-    if (three_price) { sb_left = sx; sb_top = sy; content = superblock_content(); }
-#endif
     enter_superblock(sx, sy);
 #ifdef TINY_CPP_FEEDBACK
 #ifndef TINY_THREE_PRICE
@@ -10671,7 +10666,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     }
 #ifdef TINY_THREE_PRICE
     if (three_price) {
-      const auto &cell = content;
       int32_t features[tuning::three_price::feature_count];
       tp_features->block(0, 0, 64, features);
       tuning::three_price::log_densities(features, tp_sb_kind);
@@ -10682,13 +10676,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       for (auto &step : tp_palette_returns) for (auto &size : step) size.fade();
       tp_whole_trial.fade();
       for (auto &trial : further_trials) trial.approach();
-      // Start from the frame or AQ value so the adjustment never accumulates.
-      E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Rounding only blurs samples converted from RGB: planes stored as G, B, R are exact and have another formula.
-      // Skip the RGB reads when even 64 supporting samples give zero weight.
-      const float share = !E.grey && frame_input.samples == SamplesYcc && cell.precision_share(qs, 64) > 0
-          ? cell.precision_share(qs, TransformTarget::fine_chroma(SBX, SBY)) : 0;
-      target.prepare(SBX, SBY, share);
+      target.prepare(SBX, SBY, !E.grey && frame_input.samples == SamplesYcc ? precision_share(SBX, SBY, qs) : 0);
     }
     if (E.settings->rq > 0 || tp_blocks.active) eob_tab_init();
 #else

@@ -1787,7 +1787,7 @@ static bool tp_measured;
 static TINY_WASM_SIZE void measure_lossy(FrameStats &stats) {
   const int64_t steps = int64_t(frame_w - 1) * frame_h + int64_t(frame_w) * (frame_h - 1);   // between neighbours
   StatsWanted want = {};
-  want.content = true;
+  want.features = true;
   want.colours = E.aux || E.settings->photo || E.settings->ief == 2;
   if (!E.aux) {
     want.neutral = (int64_t)(E.settings->gcd * frame_w * frame_h);
@@ -1826,16 +1826,16 @@ static int lossless_price_exponent(double speed) { return -176 - int(144 * (1 - 
 #ifdef TINY_THREE_PRICE
 // The error a bit must save, relative to the squared DC step, that belongs to a quantizer. From qindex 152 up it rises to
 // twice as much at 252: with coarse steps the coefficients that are left are few and dear.
-static TINY_WASM_SIZE float relative_price(int qindex) { return 0.0286f * (qindex > 152 ? float(qindex - 52) / 100 : 1); }
+static TINY_WASM_SIZE float relative_price(int qindex) { return 0.0343f * (qindex > 152 ? float(qindex - 52) / 100 : 1); }
 struct ErrorPrice { int qindex; float lambda; };   // lambda: before the setting `lam`
 // The one front end of the quality scale: dB -> price of a bit in squared error -> the quantizer that goes with that price.
 // The price is continuous; between two quantizers it does the rest. Everything else in the encoder follows from the two.
 static TINY_TP_APART TINY_WASM_SIZE ErrorPrice error_price(tiny_quality quality) {
   if (!dc_q[0]) fill_quantizers();   // every encode comes by here before it needs them
   if (tiny_exact(quality)) return {0, 1};
-  constexpr double octave = 2.46, one = 55.0;   // dB per factor 2; where the price is 1
+  constexpr double octave = 2.46, one = 55.65;   // dB per factor 2; where the price is 1
   double e = (one - quality.db) / octave;
-  e = e < 0.87 ? 0.87 : e > 16.66 ? 16.66 : e;   // of the finest and the coarsest quantizer
+  e = e < 1.13 ? 1.13 : e > 16.92 ? 16.92 : e;   // of the finest and the coarsest quantizer
   const float lambda = float(tuning::exp2_delta(e));
   const auto usual = [](int i) { return relative_price(i) * dc_q[i] * dc_q[i]; };
   int i = 1;   // qindex 0 without lossless coding is invalid (decoders treat it as lossless)
@@ -2314,7 +2314,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   if (use_feedback && (coefficient_search < 1 || E.split_probe_share > 0)) g_txsel = 1;
 #else
   if (three_price) g_txsel = 1;   // options with and without transform-size search share the frame syntax
-  const float frame_lambda = E.lambda;
 #endif
   g_ief_on = E.lossless ? 0 : E.settings->ief == 2 ? !alpha && nu > E.settings->iefc : E.settings->ief;   // lossless 4x4 prediction does not model the edge filter
 #ifdef TINY_THREE_PRICE
@@ -2527,10 +2526,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
     }
 #endif
-#ifdef TINY_THREE_PRICE
-    tuning::LocalContent content;
-    if (three_price) { sb_left = sx; sb_top = sy; content = superblock_content(); }
-#endif
     enter_superblock(sx, sy);
 #ifdef TINY_CPP_FEEDBACK
 #ifndef TINY_THREE_PRICE
@@ -2726,7 +2721,6 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     }
 #ifdef TINY_THREE_PRICE
     if (three_price) {
-      const auto &cell = content;
       int32_t features[tuning::three_price::feature_count];
       tp_features->block(0, 0, 64, features);
       tuning::three_price::log_densities(features, tp_sb_kind);
@@ -2737,13 +2731,8 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
       for (auto &step : tp_palette_returns) for (auto &size : step) size.fade();
       tp_whole_trial.fade();
       for (auto &trial : further_trials) trial.approach();
-      // Start from the frame or AQ value so the adjustment never accumulates.
-      E.lambda = (superblock_quantizer ? E.lambda : frame_lambda) * tuning::rate_weight(cell, qs);
       // Rounding only blurs samples converted from RGB: planes stored as G, B, R are exact and have another formula.
-      // Skip the RGB reads when even 64 supporting samples give zero weight.
-      const float share = !E.grey && frame_input.samples == SamplesYcc && cell.precision_share(qs, 64) > 0
-          ? cell.precision_share(qs, TransformTarget::fine_chroma(SBX, SBY)) : 0;
-      target.prepare(SBX, SBY, share);
+      target.prepare(SBX, SBY, !E.grey && frame_input.samples == SamplesYcc ? precision_share(SBX, SBY, qs) : 0);
     }
     if (E.settings->rq > 0 || tp_blocks.active) eob_tab_init();
 #else

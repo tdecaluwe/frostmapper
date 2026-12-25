@@ -2168,3 +2168,31 @@ on kartverket, -.20 % on Kodak.
 
 Three-price gzip 135.5 -> 137.3 KB. The whole search of these shapes hangs on `decide_rect()` and is 9.4 KB of that; 8.1 KB
 were there for 16x8.
+
+## One price of a bit for the whole picture
+
+`rate_weight` raised the price of a bit per superblock by its content (pressure, tone, vanishing differences; up to 1.9 times). One
+price, 1.2 times the former base, is better on maps and on film, so the weight and all that measured content for it are gone
+(`local_content.hpp`; the filters' settings are in `frame_filters.hpp`). What the rounding of the input still needs is counted on
+the superblock at hand (`precision_share`). The base is now .0343 of the squared DC step; the quantizer that goes with a quality is the same.
+
+Against 2a78d244, 364 tiles, 23 qualities (8 to 96), size at equal PSNR and equal work, in brackets the change of work:
+
+| setting | q 8-28 | 28-60 | 60-96 | all | tiles over +1 / under -1 |
+|---|---|---|---|---|---|
+| 1 | -.40 (-3.6) | -.19 (-2.2) | -.12 (-1.6) | -.23 | 1 / 7 |
+| .8 | -.29 (-4.2) | -.05 (-2.3) | -.06 (-1.8) | -.13 | 1 / 1 |
+| .5 | -.14 (-3.7) | -.06 (-1.2) | -.04 (-.9) | -.08 | 0 / 1 |
+| 0 | -.13 (-.8) | -.11 (-.2) | -.06 (-.1) | -.09 | 0 / 0 |
+
+Worst: otm z16_33059_22699 +1.4 at .8, mapterhorn z12_2130_1457 +1.2 at 1.
+
+40 film frames, 4:2:0, at .1-.4 bits per pixel, equal PSNR: -.84 / -1.00 / -.73 / -.55 % at 1 / .8 / .5 / 0 for +.2 / +3.8 / +4.0 / +1.9 %
+of work; below .1 -.68 to -.88.
+
+The factor, 113 tiles, all qualities, at 1 / .8 / 0: 1.1 -.09 / -.04 / -.04, 1.2 -.22 / -.07 / -.06, 1.35 -.28 / -.12 / -.04 with
+more tiles over +1; on 16 film frames at 0 1.0 and 1.4 gain -.4 where 1.2 gains -.65.
+The forecasts did not lean on the weight: moving that of the splits by half an octave gives +.08 / +.07 at 1, -.03 / +.05 at .8,
+-.02 / +.01 at .5 (down / up), that of the trials +.38 / -.16, -.04 / +.02, +.08 / -.03. Nothing was refitted.
+
+Three-price gzip 149.9 -> 148.3 KB; the ordinary build is the same file; lossless files are the same.
