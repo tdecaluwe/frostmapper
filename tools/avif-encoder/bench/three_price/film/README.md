@@ -273,6 +273,15 @@ The two offers: 40 film frames -.11/-.23/+.01 % size at .8/.5/.25, real time -2.
 364 tiles .00/+.01/.00/+.01 % at 1/.8/.5/0 for 0/-.2/-.8/-1.2 % counted work, WebAssembly time unchanged; lossless identical.
 On the next base (148463c3): 40 film frames +.01/-.19 % at .8/.5 for 1.3 % less counted work, worst frame +2.1 % (Noise_AnimationCrayon at .8); 91 tiles .00/-.01/-.02/.00 % at 1/.8/.5/0. So a gain at .5, no more than a little time at .8.
 
+Repeated on 04d800af, whose rectangles search harder: 40 film frames -.02/-.27 % at .8/.5, real time -3.6/-2.4 % (12 frames, 3 repeats, second copy of the base -.1/-.1 %);
+364 tiles .00/+.01/.00/+.01 % at 1/.8/.5/0, work .0/-.2/-.9/-1.7 %, worst layer mapterhorn +.28 % at .5; lossless files of 91 tiles and the ordinary build unchanged, 203 bytes more gzipped.
+Against SVT-AV1 4.3 at equal PSNR (40 frames for size, 12 for time):
+
+| setting | against preset 6: size, time | against preset 4: size, time |
+|---|---|---|
+| .8 | -1.1 %, 1.42 | +8.8 %, .37 |
+| .5 | -6.6 %, 4.05 | +2.7 %, 1.06 |
+
 ## How SVT-AV1 4.3 chooses block sizes in still pictures
 From its source (Source/Lib/Codec) and an instrumented build; 16 film frames, crf 15 to 58.
 
