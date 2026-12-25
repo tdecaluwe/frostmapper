@@ -483,3 +483,20 @@ Time over SVT as shipped / limited to SSE4.2. The machine was not quiet: the sec
 
 `swisstopo__z14_8580_5737` at .8, 1.1 dB worse at quality 14 since 86f81016: the first 32x32 split misses by 9 bytes instead of gaining 3, and `SplitLoop::correction` then lowers all later split forecasts by 1.5 to 2 octaves, so nothing is split and no palette tried.
 A softer start (prior of two trials that came true) cures it, but costs over all tiles about what it saves.
+
+### The 29 frames of `kit/frames.lst` (never tuned on), 4:2:0
+c1dbbaeb against the tip 2a78d244 (four commits, corrected weights included; time not measured on these frames), nine qualities: +.14 / -1.16 / -.37 / -.09 % at 1 / .8 / .5 / 0.
+Frames over +1 %: STARCRAFT +1.5 and sintel_trailer +1.2 at setting 1, Crosswalk +1.3 at .8. With 19 qualities STARCRAFT is +1.3, nearly all of it from the corrected weights (ae66551b), and Crosswalk +.6, from c1dbbaeb.
+
+Average size at equal PSNR against SVT-AV1, all 29 frames / the 22 without games and screen content:
+
+| setting | preset 4 | preset 3 | preset 2 |
+|---|---|---|---|
+| .8 | +6.1 / +6.8 % | +9.3 / +9.6 | +11.1 / +11.2 |
+| .5 | +.3 / +1.2 | +3.3 / +3.8 | +5.1 / +5.3 |
+| 0 | -2.4 / -1.5 | +.5 / +1.1 | +2.2 / +2.5 |
+
+The extremes are no film: MissionControlClip3 (screen) +18.5 %, CSGO (game) -14.0 % at .5 against preset 4.
+
+### Memory (`memory.mjs`, WASM, a fresh module per encode)
+Same as the tip in all 42 cases: 7.0 to 7.2 MB at 300x200, 20.9 to 27.6 MB at 1920x1080, 71.8 to 102.2 MB at 4096x2304, the largest size allowed. The most is lossless with alpha. All 84 files decode.
