@@ -2610,7 +2610,11 @@ static void keep_palette_map(uint8_t *map, int q, int x, int y, int n, bool rest
 
 // ---------------------------------------------------------------- encoder side
 // Distinct (Y) or (U,V) values of the block with pixel counts; nu = 0 when too many to be worth a palette.
+#ifdef TINY_THREE_PRICE
+static int pu[128 + 64][2], pcnt[128 + 64], pnu, pnu_cur;   // the limit is checked after every row
+#else
 static int pu[128][2], pcnt[128], pnu, pnu_cur;
+#endif
 #ifdef TINY_WIDE_LOSSLESS
 static uint8_t ptab[512 * 512];
 #else
@@ -2644,7 +2648,11 @@ static bool concentrated_palette_sample(int uv, int x, int y, int n, float cover
   unsigned colors[16], distinct = 0;
   int counts[16]{};
   const int stride = n / 4, down = height / 4;
+#ifdef TINY_THREE_PRICE
+  WK(pal_prep_px, 96);
+#else
   WK(pal_prep_px, 16);
+#endif
   for (int r = down / 2; r < height; r += down) {
     for (int c = stride / 2; c < n; c += stride) {
       unsigned color = E.src[uv ? 1 : 0][y + r][x + c];
@@ -2671,7 +2679,9 @@ static inline int palette_slot(int uv, int chroma_re, int shift, int a, int b) {
 template<typename Sample>
 static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int n, int limit) {
   const int height = PALETTE_ROWS(n);
+#ifndef TINY_THREE_PRICE
   WK(pal_prep_px, n * height);
+#endif
   const int shift = sizeof(Sample) > 1 ? 2 : 0;
 #ifdef TINY_WIDE_LOSSLESS
   const int chroma_re = shift && uv && wide_chroma_re;
@@ -2685,6 +2695,25 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
     memset(pidx, 0, n * PALETTE_ROWS(n));
     return 1;
   }
+#ifdef TINY_THREE_PRICE
+  // Whether a pixel's colour is new follows no pattern: no branch on it.
+  memset(pcnt, 0, (limit + n) * sizeof *pcnt);
+  int row = 0;
+  for (; row < height && ok; ++row) {
+    for (int c = 0; c < n; ++c) {
+      const int a = source[uv ? 1 : 0][y + row][x + c], b = uv ? source[2][y + row][x + c] : 0;
+      uint8_t *entry = &ptab[palette_slot(uv, chroma_re, shift, a, b)];
+      const int known = *entry, t = known ? known : nu + 1;
+      pu[nu][0] = a; pu[nu][1] = b;
+      *entry = uint8_t(t);
+      nu += !known;
+      ++pcnt[t - 1];
+      pidx[row * n + c] = uint8_t(t - 1);
+    }
+    ok = nu <= limit;
+  }
+  WK(pal_prep_px, n * row);
+#else
   for (int r = 0; r < height && ok; r++) for (int c = 0; c < n; c++) {
     const int a = source[uv ? 1 : 0][y + r][x + c];
     const int b = uv ? source[2][y + r][x + c] : 0;
@@ -2701,6 +2730,7 @@ static int pal_collect(const Sample (*source)[FH][FW], int uv, int x, int y, int
     pcnt[t]++;
     pidx[r * n + c] = (uint8_t)t;
   }
+#endif
   // Clear the occupied entries even when the palette exceeded its limit.
   for (int i = 0; i < nu; i++) ptab[palette_slot(uv, chroma_re, shift, pu[i][0], pu[i][1])] = 0;
   return ok ? nu : 0;
@@ -3076,7 +3106,7 @@ static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, 
 #endif
   if (pnu > 0 && ptag_uv == uv && ptag_x == x && ptag_y == y && ptag_n == n) {
 #ifdef TINY_THREE_PRICE
-    WK(pal_fill_px, pnu <= 32 ? n * height / 4 : 3 * n * height / 2);   // up to 32 colours are looked up 16 pixels at a time
+    WK(pal_fill_px, (pnu <= 32 ? n * height / 4 : 3 * n * height / 2) >> !E.lossless);   // up to 32 colours are looked up 16 pixels at a time; lossless prices are fitted to the full count
 #endif
     pal_map_fill_prepared(uv, x, y, n, cols, m);
     return;
@@ -3100,57 +3130,44 @@ static void pal_map_fill(int uv, int x, int y, int n, const pal_sample_t *cols, 
 // interval bounds then finish each size without looking at the pixels again.
 struct PaletteSizes {
   int values, sorted[128], count[129], sum[129], square[129];
+  uint32_t occupied[33];                              // the values, a bit each
+  uint8_t before[33];                                 // how many of them the words before hold
   uint8_t seed[9][9];                                 // seed[m]: the m + 1 bounds of the m intervals
 
+  // How many values are no larger than v.
+  int rank(int v) const { const unsigned next = unsigned(v + 1); return before[next >> 5] + __builtin_popcount(occupied[next >> 5] & ((1u << (next & 31)) - 1)); }
   TINY_WASM_SIZE void prepare() {
     values = pnu;
-    WK(pal_build_ops, 4 * pnu);
+    WK(pal_build_ops, 8 * pnu);
+    const int groups = 1 << (g_sample_depth - 5);
+    int weight[1024];
+    memset(occupied, 0, sizeof occupied);
+    for (int i = 0; i < pnu; ++i) {
+      const unsigned value = pu[i][0];
+      occupied[value >> 5] |= 1u << (value & 31);
+      weight[value] = pcnt[i];
+    }
     count[0] = sum[0] = square[0] = 0;
-    if (g_sample_depth == 8 && pnu >= 16) {
-      // Distinct eight-bit luma values have a unique order. Iterate
-      // occupied values without shifting entries from earlier inserts.
-      uint32_t occupied[8] = {};
-      int weight_by_value[256];
-      for (int i = 0; i < pnu; ++i) {
-        const unsigned value = pu[i][0];
-        occupied[value >> 5] |= 1u << (value & 31);
-        weight_by_value[value] = pcnt[i];
-      }
-      int i = 0;
-      for (int group = 0; group < 8; ++group) {
-        for (uint32_t remaining = occupied[group]; remaining; remaining &= remaining - 1) {
-          const int value = 32 * group + __builtin_ctz(remaining);
-          const int weight = weight_by_value[value];
-          sorted[i] = value;
-          count[i + 1] = count[i] + weight;
-          sum[i + 1] = sum[i] + weight * value;
-          square[i + 1] = square[i] + weight * value * value;
-          ++i;
-        }
-      }
-    } else
-    {
-      int weight[128];
-      for (int i = 0; i < pnu; ++i) {
-        const int v = pu[i][0], w = pcnt[i];
-        int j = i;
-        while (j && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; weight[j] = weight[j - 1]; --j; }
-        sorted[j] = v; weight[j] = w;
-      }
-      for (int i = 0; i < pnu; ++i) {
-        count[i + 1] = count[i] + weight[i];
-        sum[i + 1] = sum[i] + weight[i] * sorted[i];
-        square[i + 1] = square[i] + weight[i] * sorted[i] * sorted[i];
+    int i = 0;
+    for (int group = 0; group < groups; ++group) {
+      before[group] = uint8_t(i);
+      for (uint32_t remaining = occupied[group]; remaining; remaining &= remaining - 1, ++i) {
+        const int value = 32 * group + __builtin_ctz(remaining), pixels = weight[value];
+        sorted[i] = value;
+        count[i + 1] = count[i] + pixels;
+        sum[i + 1] = sum[i] + pixels * value;
+        square[i + 1] = square[i] + pixels * value * value;
       }
     }
+    before[groups] = uint8_t(i);
     if (pnu <= 8) for (int i = 0; i <= pnu; ++i) seed[pnu][i] = (uint8_t)i;
   }
 
   // Seeds the sizes down to the smallest whose squared error stays within the limit and returns that size, 9
   // when no palette of up to 8 colours does.
   TINY_WASM_SIZE int merge(float limit) {
-    uint8_t bound[129];
-    float cost[128];
+    uint8_t bound[129 + 16];
+    float cost[128 + 4];
     for (int i = 0; i <= pnu; ++i) bound[i] = (uint8_t)i;
     const auto merge_cost = [&](int i) {              // intervals i and i + 1
       const int a = bound[i], b = bound[i + 1], c = bound[i + 2];
@@ -3164,12 +3181,28 @@ struct PaletteSizes {
       if (m <= 8) memcpy(seed[m], bound, m + 1);
       if (m == 2) return 2;
       int best = 0;
+#ifdef __wasm_simd128__
+      cost[m - 1] = cost[m] = cost[m + 1] = 1e30f;    // a whole vector of them
+      v128_t least = wasm_v128_load(cost);
+      for (int i = 4; i + 1 < m; i += 4) least = wasm_f32x4_pmin(least, wasm_v128_load(cost + i));
+      least = wasm_f32x4_pmin(least, wasm_i32x4_shuffle(least, least, 2, 3, 0, 1));
+      least = wasm_f32x4_pmin(least, wasm_i32x4_shuffle(least, least, 1, 0, 3, 2));
+      int same;
+      while (!(same = wasm_i32x4_bitmask(wasm_f32x4_eq(least, wasm_v128_load(cost + best))))) best += 4;
+      best += __builtin_ctz(same);
+#else
       for (int i = 1; i + 1 < m; ++i) if (cost[i] < cost[best]) best = i;
+#endif
       WK(pal_build_ops, 13 * m / 8 + 13);
       error += cost[best];
       if (error > limit) return m <= 8 ? m : 9;
+#ifdef __wasm_simd128__
+      for (int i = best + 1; i < m; i += 16) wasm_v128_store(bound + i, wasm_v128_load(bound + i + 1));
+      for (int i = best; i + 2 < m; i += 4) wasm_v128_store(cost + i, wasm_v128_load(cost + i + 1));
+#else
       for (int i = best + 1; i < m; ++i) bound[i] = bound[i + 1];
       for (int i = best; i + 2 < m; ++i) cost[i] = cost[i + 1];
+#endif
       if (best) cost[best - 1] = merge_cost(best - 1);
       if (best + 2 < m) cost[best] = merge_cost(best);
     }
@@ -3183,15 +3216,14 @@ struct PaletteSizes {
     pal_sample_t colors[16];
     memcpy(colors, cache, sizeof colors);
     for (;;) {
-      memset(uses, 0, sizeof uses);
       error = 0;
-      for (int i = 0, q = 0; i < values; ++i) {
-        while (q + 1 < m && sorted[i] > (colors[q] + colors[q + 1]) >> 1) ++q;
-        const int pixels = count[i + 1] - count[i], d = sorted[i] - colors[q];
-        uses[q] += pixels;
-        error += d * d * pixels;
+      for (int q = 0, a = 0, b; q < m; ++q, a = b) {
+        b = q + 1 < m ? rank((colors[q] + colors[q + 1]) >> 1) : values;
+        const int c = colors[q];
+        uses[q] = count[b] - count[a];
+        error += square[b] - square[a] - c * (2 * (sum[b] - sum[a]) - c * uses[q]);
       }
-      WK(pal_build_ops, 7 * (values + m) / 2);
+      WK(pal_build_ops, 6 * m);
       int least = 0;
       for (int q = 1; q < m; ++q) if (uses[q] < uses[least]) least = q;
       if (m <= 8 && uses[least]) break;
@@ -3208,11 +3240,12 @@ struct PaletteSizes {
             pal_sample_t *cols) const {
     int bound[9], center[8];
     for (int q = 0; q <= m; ++q) bound[q] = seed[m][q];
-    WK(pal_build_ops, 8 * m);
+    WK(pal_build_ops, 24 * m);
     const auto assign = [&]() {                       // a value halfway between two colours takes the lower one
       for (int q = 1, i = 0; q < m; ++q) {
         const int limit = (center[q - 1] + center[q]) >> 1;
-        while (i < values && sorted[i] <= limit) ++i;
+        const int below = rank(limit);
+        if (below > i) i = below;
         bound[q] = i;
       }
     };
@@ -3226,12 +3259,12 @@ struct PaletteSizes {
         center[q] = c;
       }
       if (same || round == rounds) break;
-      WK(pal_build_ops, values / 2 + 2 * m);
+      WK(pal_build_ops, 16 * m);
       assign();
     }
     // A colour of a neighbouring palette costs a flag instead of a coded value.
     if (cached) {
-      WK(pal_build_ops, cached * m / 2);
+      WK(pal_build_ops, 2 * cached * m);
       const float saved = 6 * E.lambda;
       for (int q = 0; q < m; ++q) {
         const int w = count[bound[q + 1]] - count[bound[q]], s = sum[bound[q + 1]] - sum[bound[q]];
@@ -3418,7 +3451,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int best_palette(int uv, int x, int y, 
   bool exact = false;
   const auto color_bits = [&](int m) {
     sink_t colors = {0, 0};
-    WK(pal_build_ops, m * (cached + 4) << uv);
+    WK(pal_build_ops, 2 * m * (cached + 4) << uv);
     pal_colors(&colors, cache, cached, cols, m, uv ? 0 : 1, 8);
     if (uv) pal_colors_v(&colors, cols + 8, m, 8);
     return colors.cost * (1.0f / 256);
@@ -4190,6 +4223,7 @@ static float luma_offer;   // the block's luma cost so far, for the trials of it
 static float finish_rival = 1e30f;
 static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
 #include "finish.inc"
+#include "rank.inc"
 #endif
 #ifdef TINY_THREE_PRICE
 // Alpha samples of 0 and 255 have to come out exact, by clipping. Coded as they are they mostly do.
@@ -5015,10 +5049,15 @@ struct SplitModeSad {
     }
   }
 
+#ifdef TINY_THREE_PRICE
+  const bool transformed = tp_blocks.active;
+#else
+  static constexpr bool transformed = false;
+#endif
   int score(int mode, int delta) const {
     int score = 0;
     for (int i = 0; i < 4; ++i) {
-      if (flat_sad[i] >= 0) {
+      if (flat_sad[i] >= 0 && !transformed) {
         count_constant_prediction(edges + i, 4, mode, delta);
         WK(sad_px, 16);
         score += flat_sad[i];
@@ -5026,6 +5065,9 @@ struct SplitModeSad {
       }
       uint8_t predicted[16];
       predict_e(edges + i, 4, mode, delta, predicted);
+#ifdef TINY_THREE_PRICE
+      if (transformed) { score += transformed_difference(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, 4, predicted); continue; }
+#endif
 #ifdef __wasm_simd128__
       WK(sad_px, 16);
       score += sum_i32x4(sad_pairs(source[i], wasm_v128_load(predicted)));
@@ -5918,6 +5960,9 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
   static uint8_t cpred[13][64 * 64], apred[64 * 64], bpred[64 * 64];   // scan predictions, reused by the RD picks
   PlainModeCost plain_mode_cost(x, y, n);
   const bool flat = constant_edges(&edy, n);
+#ifdef TINY_THREE_PRICE
+  const bool by_transform = tp_blocks.active && !flat && n < 64;
+#endif
   if (flat) {
     // Every mode produces the corner value, including filtered directions.
     memset(pred, edy.above[0], n * n);
@@ -5934,12 +5979,19 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     if (m == SMOOTH_PRED && n >= 8) {
       int scores[4] = {};
       score_smooth_paeth(&edy, x, y, n, cpred + m, scores);
+#ifdef TINY_THREE_PRICE
+      if (by_transform) for (int i = 0; i < 4; ++i) scores[i] = transformed_difference(0, x, y, n, n, cpred[m + i]);
+#endif
       for (int i = 0; i < 4; ++i) { cand[nc].sad = scores[i]; cand[nc].mode = m + i; cand[nc].ad = 0; ++nc; }
       break;
     }
 #endif
     predict_e(&edy, n, m, 0, cpred[m]);
-    cand[nc].sad = sad_pred(x, y, n, cpred[m]); cand[nc].mode = m; cand[nc].ad = 0; nc++;
+#ifdef TINY_THREE_PRICE
+    if (by_transform) cand[nc].sad = transformed_difference(0, x, y, n, n, cpred[m]); else
+#endif
+    cand[nc].sad = sad_pred(x, y, n, cpred[m]);
+    cand[nc].mode = m; cand[nc].ad = 0; nc++;
   }
 #ifdef TINY_THREE_PRICE
   // Ranked by prediction error and the rate of the mode itself, in units of absolute error: sqrt(lambda) per bit.
@@ -5952,7 +6004,7 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
     const cdf_t *cdf = E.mc.kf_y[intra_ctx[above]][intra_ctx[left]];
     for (int i = 0; i < nc; ++i) {
       const int m = cand[i].mode;
-      mode_rate[m] = int(per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
+      mode_rate[m] = int((by_transform ? RANK_BITS * .5f : 1) * per_bit * (sym_cost(cdf, m) + (n >= 8 && is_directional(m) ? 512 : 0)));   // two bits for the angle
       cand[i].sad += mode_rate[m];
     }
   }
@@ -6041,7 +6093,11 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
         uint8_t *scratch = apred;
         for (int a = -3; a <= 3; ++a) if (a) {
           predict_e(&edy, n, m, a, scratch);
+#ifdef TINY_THREE_PRICE
+          const int sad = by_transform ? transformed_difference(0, x, y, n, n, scratch) : sad_pred(x, y, n, scratch);
+#else
           const int sad = sad_pred(x, y, n, scratch);
+#endif
           if (sad < bs) {
             bs = sad;
             ad = a;
@@ -6184,12 +6240,17 @@ static TINY_WASM_SIZE float eval_leaf(int x, int y, int lvl) {
       for (int i = 0; i < 4; i++) get_edges(0, x + (i & 1) * 4, y + (i >> 1) * 4, 4, &e4[i]);
       const SplitModeSad mode_sad(e4, x, y);
       int os[13], om[13];
-      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0); om[m] = m; }
+#ifdef TINY_THREE_PRICE
+      const auto rate = [&](int m) { return tp_blocks.active ? int(rank_rate(E.lambda * plain_mode_cost.price(m, 0, 1) / 256.0f)) : 0; };
+#else
+      const auto rate = [](int) { return 0; };
+#endif
+      for (int m = 0; m < 13; m++) { os[m] = mode_sad.score(m, 0) + rate(m); om[m] = m; }
       for (int k2 = 0; k2 < 13 && ns < txk; k2++) {
         int bi = k2; for (int i = k2 + 1; i < 13; i++) if (os[i] < os[bi]) bi = i;
         int t = os[bi]; os[bi] = os[k2]; os[k2] = t; t = om[bi]; om[bi] = om[k2]; om[k2] = t;
         int m = om[k2], ad = 0;
-        if (E.settings->txa && is_directional(m)) { int bs = os[k2]; for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
+        if (E.settings->txa && is_directional(m)) { int bs = os[k2] - rate(m); for (int a = -3; a <= 3; a++) if (a) { int s = mode_sad.score(m, a); if (s < bs) { bs = s; ad = a; } } }
         if (m == sm[0] && ad == sa[0]) continue;
         sm[ns] = m; sa[ns++] = ad;
       }

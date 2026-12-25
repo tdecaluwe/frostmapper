@@ -1,7 +1,7 @@
 // ================================================================ further search inside a block with sides of different length
 // What the modes and transform types of the squares leave to gain. Three priced trials, one call per block each: the other
 // transform types of the best luma mode, luma modes nobody offered, chroma modes nobody offered. Modes are ranked by
-// squared prediction error and the first few coded.
+// transformed difference and the first few coded.
 enum RectFurther { FURTHER_TYPES, FURTHER_MODES, FURTHER_CHROMA, FURTHER_KINDS };
 struct RectLuma { blk_t best; RectResidual residual; uint8_t pred[RECT_AREA]; float cost; uint32_t modes, types; };   // modes, types: tried, a bit each
 
@@ -16,14 +16,14 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_types(const RectBlock
   rect_code(0, b, l.pred, l.best.ymode, types, n, trial);
   if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual.keep(trial, b.w * b.h); }
 }
-// The `count` best of the modes in `todo` by squared prediction error over the given planes.
-static TINY_WASM_SIZE TINY_WASM_NOINLINE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked) {
+// The `count` best of the modes in `todo` by transformed difference and rate over the given planes.
+template <class Rate> static TINY_WASM_SIZE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked, const Rate &rate) {
   int error[8], n = 0;
   uint8_t pred[RECT_AREA];
   for (; todo; todo &= todo - 1) {
     const int m = __builtin_ctz(todo);
-    int s = 0;
-    for (int p = 0; p < planes; ++p) { predict_e(e + p, b.w, m, 0, pred); s += rect_sse(first + p, b, pred); }
+    int s = int(rank_rate(rate(m)));
+    for (int p = 0; p < planes; ++p) { predict_e(e + p, b.w, m, 0, pred); s += transformed_difference(first + p, b.x, b.y, b.w, b.h, pred); }
     int at = n < count ? n++ : count;
     for (; at && error[at - 1] > s; --at) if (at < count) { error[at] = error[at - 1]; ranked[at] = ranked[at - 1]; }
     if (at < count) { error[at] = s; ranked[at] = uint8_t(m); }
@@ -32,7 +32,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE int rect_rank(const RectBlock &b, const
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock &b, const edges_t &e, RectLuma &l, int count) {
   uint8_t ranked[8], pred[RECT_AREA];
-  const int n = rect_rank(b, &e, 0, 1, 0x1fff & ~l.modes, count, ranked);
+  const int n = rect_rank(b, &e, 0, 1, 0x1fff & ~l.modes, count, ranked, [&](int m) { blk_t t = {}; t.ymode = uint8_t(m); return rect_mode_cost(b, t); });
   const int types[2] = {TX_DCT, l.residual.type};
   RectResidual trial;
   for (int i = 0; i < n; ++i) {
@@ -49,7 +49,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlo
   uint8_t ranked[8], pr[2][RECT_AREA];
   RectResidual own[2];
   float least = 1e30f;
-  const int n = rect_rank(area, e, 1, 2, todo, count, ranked);
+  const int n = rect_rank(area, e, 1, 2, todo, count, ranked, [&](int m) { blk_t c = plain; c.uvmode = uint8_t(m); return rect_mode_cost(b, c); });
   for (int i = 0; i < n; ++i) {
     blk_t c = plain; c.uvmode = ranked[i];
     float J = rect_mode_cost(b, c);
