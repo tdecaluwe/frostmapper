@@ -777,7 +777,7 @@ struct LeafOffer {
 #endif
   }
 };
-static tuning::three_price::SplitLoop tp_split_loop;
+static tuning::three_price::SplitLoop tp_split_loop[2];   // [1]: of 64x64 blocks, whose saving is too uneven to teach the smaller ones
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 // Whether a 16x16 block is tried whole before it is split. What the try brings beyond the split and the blocks merged from
@@ -8408,7 +8408,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price);
     const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price);
     tp::log_densities(f, tp_kind);
-    int e = es - ew + tp::split_bias_sixteenths + tp_split_loop.correction(tp_kind);
+    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind);
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
@@ -8549,7 +8549,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (tp_split_tally) {
     const float gain = jn - js;
-    tp_split_loop.tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
+    tp_split_loop[lvl == 4].tally(tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
   }
 #endif
@@ -10275,7 +10275,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
 #endif
 #ifdef TINY_THREE_PRICE
   const double frame_work_start = E.budget_floor ? measured_work(tuning::tile_work_mix) : 0;
-  tp_split_loop.reset();
+  for (auto &loop : tp_split_loop) loop.reset();
   if (three_price) {
     // The image's budget covers both frames. Required coding still runs below it.
     start_controller(*speed, int64_t(alpha_work), alpha);

@@ -529,6 +529,9 @@ constexpr int price_log2(int64_t price_q32) {
 #include "three_price_split.inc"
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
 inline constexpr int split_bias_sixteenths = 28;
+// At 64x64 more: a split tried in vain costs little there, one refused up to half the picture. Not a part of the forecast, which
+// the in-image loop compares with what splits saved.
+inline constexpr int split_bias64_sixteenths = 12;
 // log2 of one model's prediction for a block, in sixteenths: f its summed features (f[0] the area),
 // cost_q16 its coded cost in Q16 bytes, work what coding it whole took, error as in the formula.
 inline int split_log2(const SplitReturn *levels, const int32_t *f, int lvl, int qindex, int64_t cost_q16, int64_t work, int error, int price) {
