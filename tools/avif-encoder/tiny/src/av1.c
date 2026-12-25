@@ -386,7 +386,8 @@ static inline int coded_h(void) { return (frame_h + 7) & ~7; }
 #define TINY_KEEP_RECON
 int tiny_recon_superblocks;         // how many of the last frame have one: hidden superblocks at the end do not
 static uint8_t *kept_recon[2];      // [alpha]: the last frame's planes before the in-loop filters, for checks
-int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon()
+int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon(); 2: CDEF alone, see tiny_cdef
+struct tiny_cdef_check tiny_cdef;
 #endif
 static inline int superblock_index(void) { return (sb_top >> 6) * sb_columns() + (sb_left >> 6); }
 // frame_x / frame_y give the position in the frame, sb_x / sb_y the one inside the superblock.
@@ -9450,6 +9451,8 @@ static TINY_WASM_SIZE void leave_superblock(void) {
     const int sx = shift_x(p), sy = shift_y(p);
     for (int r = 0; r < (visible_height() + sy) >> sy; ++r)
       memcpy(kept_recon[E.aux] + ((size_t)p * frame_h + (sb_top >> sy) + r) * frame_w + (sb_left >> sx), &E.rec[p][SBY + r][SBX], (visible_width() + sx) >> sx);
+    if (!E.aux) for (int r = 0; r < 64 >> sy; ++r) if ((sb_top >> sy) + r < tiny_cdef.rows >> sy)
+      memcpy(tiny_cdef.plane[p] + ((sb_top >> sy) + r) * tiny_cdef.stride + (sb_left >> sx), &E.rec[p][SBY + r][SBX], ((visible_width() + 7) & ~7) >> sx);
   }
 #endif
 }
@@ -10234,7 +10237,21 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
   bitw_t b = {0};
   f.uv_ac_delta = E.uv_ac_delta;
 #ifdef TINY_KEEP_RECON
-  if (tiny_no_filters) f.lf0 = f.lf1 = f.lf_uv = f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = f.cdef_choice = 0;
+  if (tiny_no_filters) f.lf0 = f.lf1 = f.lf_uv = 0;
+  if (tiny_no_filters == 1) {
+    f.cdef_y_pri = f.cdef_y_sec = f.cdef_uv_pri = f.cdef_uv_sec = 0;
+#ifdef TINY_THREE_PRICE
+    f.cdef_choice = 0;
+#endif
+  }
+  if (!alpha) {
+    tiny_cdef.damping = f.damping_minus_3 + 3;
+    const uint8_t own[4] = {uint8_t(f.cdef_y_pri), uint8_t(f.cdef_y_sec), uint8_t(f.cdef_uv_pri), uint8_t(f.cdef_uv_sec)};
+    for (int i = 0; i < 4; ++i) memcpy(tiny_cdef.strengths[i], own, 4);
+#ifdef TINY_THREE_PRICE
+    if (f.cdef_choice) for (int i = 0; i < 4; ++i) memcpy(tiny_cdef.strengths[i], &tuning::cdef_setting(f.qidx, i), 4);
+#endif
+  }
 #endif
   frame_header(&b, &f, E.mono);
   bits_align(&b);
@@ -10586,6 +10603,17 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     decide(SBX, SBY, 4);
 #ifdef TINY_THREE_PRICE
     if (f.cdef_choice) cdef_index = choose_cdef(f, superblock_cost);
+#endif
+#ifdef TINY_KEEP_RECON
+    if (!alpha) {
+#ifdef TINY_THREE_PRICE
+      if (cdef_index > 0) tiny_cdef.index[index] = uint8_t(cdef_index);
+#endif
+      for (int y = 0; y < 64 && sb_top + y < tiny_cdef.rows; y += 4) for (int x = 0; x < 64 && sb_left + x < tiny_cdef.stride; x += 4)
+        tiny_cdef.skip[(sb_top + y) / 4 * (tiny_cdef.stride / 4) + (sb_left + x) / 4] = E.mi_skip[(SBY + y) >> 2][(SBX + x) >> 2];
+    }
+#endif
+#ifdef TINY_THREE_PRICE
     if (restoring) {
       fhdr_t own = f;
       if (f.cdef_choice) {
@@ -10713,6 +10741,12 @@ static void set_input(const FrameInput &input) {
   const int alpha = input.samples == SamplesAlpha || input.samples == SamplesWideAlpha;
   kept_recon[alpha] = (uint8_t *)realloc(kept_recon[alpha], (size_t)frame_w * frame_h * 3);
   memset(kept_recon[alpha], 128, (size_t)frame_w * frame_h * 3);
+  if (!alpha) {
+    const int stride = tiny_cdef.stride = (frame_w + 7) & ~7, rows = tiny_cdef.rows = (frame_h + 7) & ~7;
+    for (auto &plane : tiny_cdef.plane) { plane = (uint8_t *)realloc(plane, (size_t)stride * rows); memset(plane, 128, (size_t)stride * rows); }
+    tiny_cdef.skip = (uint8_t *)realloc(tiny_cdef.skip, (size_t)stride * rows / 16); memset(tiny_cdef.skip, 1, (size_t)stride * rows / 16);
+    tiny_cdef.index = (uint8_t *)realloc(tiny_cdef.index, (size_t)sb_columns() * sb_rows()); memset(tiny_cdef.index, 0, (size_t)sb_columns() * sb_rows());
+  }
 #endif
 }
 

@@ -50,7 +50,11 @@ int tiny_mono(void);                       // last encode was monochrome (alpha 
 void tiny_dump_recon(const char *path);
 #if defined(TINY_DEV) || defined(TINY_RECON)
 extern int tiny_recon_superblocks;         // tiny_recon() holds this many superblocks
-extern int tiny_no_filters;                // checks: signal no in-loop filters
+extern int tiny_no_filters;                // checks: signal no in-loop filters; 2: CDEF alone
+// The colour frame before CDEF, in whole 8x8 cells of rows of `stride` samples, and what CDEF was told: per superblock the index
+// of its strengths (luma, chroma; primary, secondary code), and per 4x4 cell of `stride` / 4 whether its block is skipped.
+struct tiny_cdef_check { int stride, rows, damping; uint8_t strengths[4][4], *plane[3], *index, *skip; };
+extern struct tiny_cdef_check tiny_cdef;
 const uint8_t *tiny_recon(int alpha);      // the last lossy frame before the in-loop filters
 #endif
 void tiny_param(const char *name, double v);
