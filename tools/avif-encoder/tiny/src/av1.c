@@ -4246,12 +4246,12 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
+#ifdef TINY_THREE_PRICE
+  const float rival = take_rival();
+#endif
   WK(cp, 1); WK(cp_px, n * n);
 #ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
-#endif
-#ifdef TINY_THREE_PRICE
-  const float rival = take_rival();
 #endif
   float res[32 * 32];
   int ei = 0;
@@ -4356,6 +4356,9 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   }
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
+#ifdef TINY_THREE_PRICE
+  if (!constrained && !E.lossless && (p || lg == 2) && residual_hopeless(p, lg, residual_sse, skip_ctx)) mask = 0;
+#endif
   {
     float e = 0;
     if (ei <= (1 << 24)) e = residual_sse;               // every partial float sum of these integers is exact: same value as the sequential float loop
