@@ -528,6 +528,16 @@ constexpr int price_log2(int64_t price_q32) {
   return p < -22 * 16 ? -22 * 16 : p > -7 * 16 ? -7 * 16 : p;
 }
 #include "three_price_split.inc"
+// The same for a 64x64 block searched by search_whole64(), from what is known of it: the work the plan expects of the block stands
+// in the place of its own, which is the same at every setting, and the number of its luma coefficients in the place of the error.
+// What tells most is error gathered in a few places: the part above twice the mean 8x8 cell, plus 2 %, against the block's cost.
+// Then the bytes such a block costs, with the range of its luma in the place of its cost. Fitted on every 64x64 block of
+// 182 tiles (q10 to 60, 4:4:4 and 4:2:0) and 16 film frames (q4 to 46), coded whole and split, at settings 1, .8, .5 and 0.
+inline constexpr SplitReturn
+  split_saving64{5, {-32932, 196, 9258, -11648, 7358, 0, -439, 15439, -15440}, 8243, 31800, 17143, 17674},
+  split_work64{45, {1581, -8354, -3174, 9911, -16372, 0, -6952, -3011, -16148}, -2069, 24310, 14355, 3920},
+  whole64_bytes{-48, {31664, 7399, 46852, 45241, 133555, 0, 4993, 61648, -81435}, -33676, 33384, 0, 0};
+inline constexpr int split_excess64_q16 = 33678;
 // Work brings one to two octaves less than its price at fast settings (measured between 1 and .8), where the stop matters.
 inline constexpr int split_bias_sixteenths = 28;
 // At 64x64 more: a split tried in vain costs little there, one refused up to half the picture. Not a part of the forecast, which

@@ -21,8 +21,7 @@ static inline int coded_h(void) { return (frame_h + 7) & ~7; }
 #define TINY_KEEP_RECON
 int tiny_recon_superblocks;         // how many of the last frame have one: hidden superblocks at the end do not
 static uint8_t *kept_recon[2];      // [alpha]: the last frame's planes before the in-loop filters, for checks
-int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon(); 2: CDEF alone, see tiny_cdef
-struct tiny_cdef_check tiny_cdef;
+int tiny_no_filters;                // 1: signal no in-loop filters, so a decoder's output must equal tiny_recon()
 #endif
 static inline int superblock_index(void) { return (sb_top >> 6) * sb_columns() + (sb_left >> 6); }
 // frame_x / frame_y give the position in the frame, sb_x / sb_y the one inside the superblock.
@@ -356,12 +355,17 @@ enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, pal
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 // What the tile's palette trials returned against their forecast, by step, plane and 8x8 or larger: a content where they
-// fail does so in every class, and each class alone would need too many failures to learn it.
+// fail does so in every class, and each class alone would need too many failures to learn it. It starts as if it had seen the
+// forecast come true for 8 bytes and two trials of the mean size: against 8 bytes alone three failures on large blocks ended all
+// palettes of a tile, for up to 4 dB at low qualities.
 struct PaletteReturns {
-  float real, forecast;   // bytes
+  float real, forecast, tries;   // bytes
   float block;   // of real: what the block being decided added
-  float factor() const { return (8 + real) / (8 + forecast); }
-  void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
+  float factor() const {
+    const float prior = 8 + (tries > 0 ? 2 * forecast / tries : 0);
+    return (prior + real) / (prior + forecast);
+  }
+  void fade() { real *= 0.97f; forecast *= 0.97f; tries *= 0.97f; }   // per superblock
 };
 static PaletteReturns tp_palette_returns[6][2];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
@@ -414,6 +418,7 @@ struct LeafOffer {
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;
       returns->forecast += forecast < 64 ? forecast : 64;
+      returns->tries += 1;
       const float real = gain < 0 ? 0 : gain < 64 ? gain : 64;
       returns->real += real;
       returns->block += real;
@@ -424,7 +429,7 @@ struct LeafOffer {
 #endif
   }
 };
-static tuning::three_price::SplitLoop tp_split_loop[2];   // [1]: of 64x64 blocks, whose saving is too uneven to teach the smaller ones
+static tuning::three_price::SplitLoop tp_split_loop[3];   // [1]: of 64x64 blocks, whose saving is too uneven to teach the smaller ones; [2]: of those search_whole64() took
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 // Whether a 16x16 block is tried whole before it is split. What the try brings beyond the split and the blocks merged from

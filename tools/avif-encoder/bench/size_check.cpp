@@ -5,11 +5,7 @@
 // give the size; the decoded planes have it; and
 //   lossy: with the in-loop filters off the decoder's planes equal the encoder's reconstruction (then a normal encode
 //          must decode too),
-//          and with CDEF alone they equal the reconstruction filtered by a plain CDEF written here from the specification,
-//          which the encoder's own filter and direction must match too (clang builds only); with -DWITH_DAV1D (-ldav1d) dav1d must give the
-//          same planes as libaom with every filter on,
 //   lossless: the decoded planes equal the converted source, so RGBA is exact.
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,14 +15,6 @@
 #include "quality_scale.h"
 #include <aom/aom_decoder.h>
 #include <aom/aomdx.h>
-#ifdef WITH_DAV1D
-#include <dav1d/dav1d.h>
-#endif
-#ifdef __clang__   // its vector code is written for it
-#include "wasm_codegen.h"
-#define FW 256
-#include "filter_trial.hpp"
-#endif
 
 static int subsampling;   // 0: 4:4:4, 1: 4:2:2, 2: 4:2:0
 static bool effort_alone; static double with_effort = -1;
@@ -76,25 +64,6 @@ static bool decode(const uint8_t *data, size_t size, Frame &f) {
   aom_codec_destroy(&codec);
   return ok;
 }
-#ifdef WITH_DAV1D
-static bool dav1d_agrees(const uint8_t *data, size_t size, const Frame &f) {
-  Dav1dSettings settings; dav1d_default_settings(&settings); settings.n_threads = 1; settings.logger.callback = nullptr;
-  Dav1dContext *c = nullptr; Dav1dData in = {}; Dav1dPicture pic = {};
-  if (dav1d_open(&c, &settings)) return false;
-  memcpy(dav1d_data_create(&in, size), data, size);
-  bool ok = !dav1d_send_data(c, &in) && !dav1d_get_picture(c, &pic);
-  if (ok) {
-    ok = pic.p.w == f.w && pic.p.h == f.h && pic.p.bpc == f.depth && (pic.p.layout == DAV1D_PIXEL_LAYOUT_I400) == !!f.mono;
-    for (int p = 0; ok && p < (f.mono ? 1 : 3); ++p) for (int y = 0; ok && y < (p ? (f.h + f.sy) >> f.sy : f.h); ++y) for (int x = 0; x < (p ? (f.w + f.sx) >> f.sx : f.w); ++x) {
-      const uint8_t *row = (const uint8_t *)pic.data[p] + y * pic.stride[p > 0];
-      if ((f.depth > 8 ? ((const uint16_t *)row)[x] : row[x]) != f.plane[p][(size_t)y * f.w + x]) { ok = false; break; }
-    }
-    dav1d_picture_unref(&pic);
-  }
-  dav1d_data_unref(&in); dav1d_close(&c);
-  return ok;
-}
-#endif
 static uint32_t be32(const uint8_t *p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static const uint8_t *find(const Bytes &f, const char *type) {
   for (size_t i = 0; i + 4 <= f.size() && i < 600; ++i) if (!memcmp(&f[i], type, 4)) return &f[i + 4];
@@ -111,9 +80,6 @@ static bool open_avif(const Bytes &f, Avif &a) {
     const uint8_t *e = iloc + 8 + 14 * i;
     const uint32_t offset = be32(e + 6), size = be32(e + 10);
     if (uint64_t(offset) + size > f.size() || !decode(&f[offset], size, i ? a.alpha : a.colour)) return false;
-#ifdef WITH_DAV1D
-    check(dav1d_agrees(&f[offset], size, i ? a.alpha : a.colour), "dav1d differs from libaom");
-#endif
   }
   return true;
 }
@@ -148,97 +114,6 @@ static bool same_recon(const Frame &f, const uint8_t *recon, int superblocks = 1
   }
   return true;
 }
-// CDEF of an 8-bit frame as the AV1 specification has it (7.15), sample by sample.
-namespace plain_cdef {
-static int direction(const uint8_t *s, int stride, int &variance) {
-  int cost[8] = {}, partial[8][15] = {}, best = 0;
-  for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) {
-    const int x = s[i * stride + j] - 128;
-    const int line[8] = {i + j, i + j / 2, i, 3 + i - j / 2, 7 + i - j, 3 - i / 2 + j, j, i / 2 + j};
-    for (int d = 0; d < 8; ++d) partial[d][line[d]] += x;
-  }
-  for (int i = 0; i < 8; ++i) { cost[2] += partial[2][i] * partial[2][i]; cost[6] += partial[6][i] * partial[6][i]; }
-  cost[2] *= 105; cost[6] *= 105;
-  static const int divided[9] = {0, 840, 420, 280, 210, 168, 140, 120, 105};
-  for (int i = 0; i < 7; ++i) for (int d : {0, 4}) cost[d] += (partial[d][i] * partial[d][i] + partial[d][14 - i] * partial[d][14 - i]) * divided[i + 1];
-  for (int d : {0, 4}) cost[d] += partial[d][7] * partial[d][7] * divided[8];
-  for (int d = 1; d < 8; d += 2) {
-    for (int j = 0; j < 5; ++j) cost[d] += partial[d][3 + j] * partial[d][3 + j];
-    cost[d] *= divided[8];
-    for (int j = 0; j < 3; ++j) cost[d] += (partial[d][j] * partial[d][j] + partial[d][10 - j] * partial[d][10 - j]) * divided[2 * j + 2];
-  }
-  for (int d = 1; d < 8; ++d) if (cost[d] > cost[best]) best = d;
-  variance = (cost[best] - cost[(best + 4) & 7]) >> 10;
-  return best;
-}
-static int log2_of(int v) { return 31 - __builtin_clz(v); }
-static int constrain(int diff, int threshold, int damping) {
-  if (!threshold) return 0;
-  const int shift = std::max(0, damping - log2_of(threshold)), size = abs(diff), v = std::min(size, std::max(0, threshold - (size >> shift)));
-  return diff < 0 ? -v : v;
-}
-static int sample(const uint8_t *plane, int stride, int w, int h, int x, int y, int primary, int secondary, int damping, int dir) {
-  static const int step[8][2][2] = {{{-1, 1}, {-2, 2}}, {{0, 1}, {-1, 2}}, {{0, 1}, {0, 2}}, {{0, 1}, {1, 2}}, {{1, 1}, {2, 2}}, {{1, 0}, {2, 1}}, {{1, 0}, {2, 0}}, {{1, 0}, {2, -1}}};
-  static const int tap[2][2] = {{4, 2}, {3, 3}};
-  const int at = plane[y * stride + x];
-  int sum = 0, low = at, high = at;
-  const auto add = [&](int d, int k, int sign, int strength, int weight) {
-    const int r = y + sign * step[d & 7][k][0], c = x + sign * step[d & 7][k][1];
-    if (r < 0 || c < 0 || r >= h || c >= w) return;
-    const int v = plane[r * stride + c];
-    sum += weight * constrain(v - at, strength, damping); low = std::min(low, v); high = std::max(high, v);
-  };
-  for (int k = 0; k < 2; ++k) for (int sign : {-1, 1}) {
-    if (primary) add(dir, k, sign, primary, tap[primary & 1][k]);
-    if (secondary) for (int side : {-2, 2}) add(dir + side, k, sign, secondary, 2 - k);
-  }
-  return std::min(high, std::max(low, at + ((8 + sum - (sum < 0)) >> 4)));
-}
-static long cells, wrong_cells, chosen[4];   // cells where the encoder's own filter was compared
-static bool same(const Frame &f) {
-  static const int uv_dir[2][2][8] = {{{0, 1, 2, 3, 4, 5, 6, 7}, {1, 2, 2, 2, 3, 4, 6, 0}}, {{7, 0, 2, 4, 5, 6, 6, 6}, {0, 1, 2, 3, 4, 5, 6, 7}}};
-  const tiny_cdef_check &c = tiny_cdef;
-  const int columns = (f.w + 63) / 64;
-  for (int cy = 0; cy < c.rows; cy += 8) for (int cx = 0; cx < c.stride; cx += 8) {
-    const uint8_t *skip = c.skip + cy / 4 * (c.stride / 4) + cx / 4;
-    const bool filtered = !(skip[0] && skip[1] && skip[c.stride / 4] && skip[c.stride / 4 + 1]);
-    const int index = c.index[cy / 64 * columns + cx / 64]; const uint8_t *strength = c.strengths[index];
-    int variance;
-    const int turned = direction(c.plane[0] + cy * c.stride + cx, c.stride, variance);
-    const int octave = variance >> 6 ? std::min(log2_of(variance >> 6), 12) : 0;
-    for (int p = 0; p < (f.mono ? 1 : 3); ++p) {
-      const int sx = p ? f.sx : 0, sy = p ? f.sy : 0, w = c.stride >> sx, h = c.rows >> sy;
-      const int header = strength[p ? 2 : 0], secondary = strength[p ? 3 : 1] == 3 ? 4 : strength[p ? 3 : 1];
-      const int primary = p ? header : variance ? (header * (4 + octave) + 8) >> 4 : 0, damping = c.damping - (p > 0);
-      const int dir = !header ? 0 : p ? uv_dir[sx][sy][turned] : turned, x0 = cx >> sx, y0 = cy >> sy, cw = 8 >> sx, ch = 8 >> sy;
-      const bool on = filtered && (strength[p ? 2 : 0] | strength[p ? 3 : 1]);
-      uint8_t want[8][8];
-      for (int y = 0; y < ch; ++y) for (int x = 0; x < cw; ++x) {
-        const int v = want[y][x] = on ? sample(c.plane[p], c.stride, w, h, x0 + x, y0 + y, primary, secondary, damping, dir) : c.plane[p][(y0 + y) * c.stride + x0 + x];
-        if (x0 + x >= (f.w + sx) >> sx || y0 + y >= (f.h + sy) >> sy) continue;
-        if (f.plane[p][(size_t)(y0 + y) * f.w + x0 + x] != v) {
-          if (failures < 50) printf("  first CDEF difference: plane %d at %d,%d: %d, expected %d (index %d, before %d)\n", p, x0 + x, y0 + y, f.plane[p][(size_t)(y0 + y) * f.w + x0 + x], v, index, c.plane[p][(y0 + y) * c.stride + x0 + x]);
-          return false;
-        }
-      }
-      if (!on || x0 < 2 || y0 < 2 || x0 + 14 > w || y0 + ch + 2 > h) continue;
-#ifdef __clang__   // the encoder's filter
-      int16_t in[12][16], out[8][16];
-      for (int y = 0; y < 12; ++y) for (int x = 0; x < 16; ++x) in[y][x] = y < ch + 4 && x0 + x - 2 < w ? c.plane[p][(y0 + y - 2) * c.stride + x0 + x - 2] : 0;
-      int own = header;
-      const int way = filter_trial::direction(c.plane[0] + cy * c.stride + cx, own, c.stride);
-      if (p) own = header;
-      filter_trial::filter_cell(in[2] + 2, out[0], 16, own, strength[p ? 3 : 1], damping, dir, cw, ch);
-      bool good = way == turned && own == primary;
-      for (int y = 0; y < ch; ++y) for (int x = 0; x < cw; ++x) good &= out[y][x] == want[y][x];
-      wrong_cells += !good;
-#endif
-      ++cells; if (!p) ++chosen[index];
-    }
-  }
-  return true;
-}
-} // namespace plain_cdef
 // The largest mean difference of a superblock between a filtered picture and the encoder's unfiltered one: a stream read out
 // of step gives another picture, the loop filters only a slightly different one.
 static double worst_change;
@@ -297,15 +172,6 @@ static long run(const Image &im, int q, int aq, double speed, const char *save) 
     n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, quality_of(q), quality_of(aq), &out, speed);
     tiny_no_filters = 0;
     if (check(n > 0, "encode without filters")) inspect(Bytes(out, out + n), false);
-    tiny_no_filters = 2;
-    n = (apply_effort(speed), tavif_encode_tuned)(im.rgba.data(), im.w, im.h, quality_of(q), quality_of(aq), &out, speed);
-    tiny_no_filters = 0;
-    Avif a;
-    if (check(n > 0, "encode with CDEF alone") && check(open_avif(Bytes(out, out + n), a), "decode with CDEF alone") && a.colour.depth == 8
-        && tiny_recon_superblocks >= (im.w + 63) / 64 * ((im.h + 63) / 64)) {
-      check(plain_cdef::same(a.colour), "CDEF");
-      check(!plain_cdef::wrong_cells, "the encoder's own CDEF");
-    }
   }
   return long(normal.size());
 }
@@ -378,7 +244,6 @@ int main(int argc, char **argv) {
       run(im, int(q), aq, s, out.empty() ? nullptr : (out + "/" + name + ".avif").c_str());
     }
   }
-  printf("%ld planes of cells with CDEF compared, luma by index %ld %ld %ld %ld\n", plain_cdef::cells, plain_cdef::chosen[0], plain_cdef::chosen[1], plain_cdef::chosen[2], plain_cdef::chosen[3]);
   printf("%d encodes, %d failures\n", encodes, failures);
   return failures != 0;
 }

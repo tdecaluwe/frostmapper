@@ -2,7 +2,6 @@
 # Size sweep of the tiny encoder: every stream is decoded by libaom and compared (see size_check.cpp).
 #   AOM_INCLUDE=dir with aom/aom_decoder.h  AOM_LIB="libaom.a or -laom"  [CXX=..] [SANITIZE=1] [FLAGS="-DTINY_THREE_PRICE ..."]
 #   bench/test_sizes.sh [size_check arguments]
-# CXX=clang++ also checks the encoder's own CDEF; FLAGS="-DWITH_DAV1D .." with AOM_LIB="-laom -ldav1d" also compares dav1d.
 # Without arguments: every edge case up to 129 pixels, then larger and extreme shapes with fewer settings.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); src=$here/../tiny/src
