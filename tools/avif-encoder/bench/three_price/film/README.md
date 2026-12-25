@@ -381,3 +381,24 @@ Three things did pay. Size at equal PSNR, %, and counted work, %:
 The first two rows are over 12 frames, on which the CDEF sets and the trial's tables were also fitted. Modelled time of the first row on 30 tiles: -.6/+.3/-.3 % at 1/.8/.5.
 Real WebAssembly time of all three on 5ee96e6e, interleaved, with a second copy of the base within .3 %: 12 tiles +.5 to +.7 % at 1, +1.4 % at .8, +1.3 % at .5; two film frames -1.6 % at .8 and -2.8 % at .5.
 At 0 the second copy was off by more: tiles read +1.1 and +1.4 % with it at -.6 and -.5 %. 1203 bytes more gzipped; lossless files of 46 tiles and the ordinary build unchanged.
+
+Before the hand-over the three were gone over once more, picture by picture, and four things changed. The table above is from before that.
+
+- The error of 32x32 transforms is again measured on the clipped pixels, as before. Without it the average was a little smaller, but single tiles at quality 10 to 25 grew by 4 to 17 %.
+- The late whole trial forecasts with the luma range too: at 32x32 it was 3 to 5 times too low at moderate ranges, and up to 20 times too high at wide ones.
+- Four CDEF settings are offered up to qindex 184 and setting .9 only. Coarser, the two bits a superblock cost more than they bring (+.5 % of a film frame at qindex 200).
+  Faster, a superblock takes the frame's filter or none, one bit, as before; the weaker deblocking goes with the four settings only.
+- A CDEF trial filters every second row, for about half the time.
+
+Against 47a2ea1c, size at equal PSNR, % (tiles: 364 with Kodak, 4:4:4, quality 10 to 95; frames: 29, 4:2:0, average of three ranges of quality), and counted work or CPU time, %:
+
+| setting | tiles, size | tiles, work | worst tile | frames, size | frames, CPU | worst frame |
+|---|---|---|---|---|---|---|
+| 1 | -.07 | +.1 | +.5 | -.12 | 0 | under +.7 |
+| .8 | -.14 | +.9 | +.7 | -.50 | +1.8 | under +.7 |
+| .5 | -.18 | +1.3 | +.7 | -.47 | +2.0 | under +.7 |
+| 0 | -.13 | +1.3 | +.7 | -.29 | +1.2 | under +.7 |
+
+Single qualities over +3 %: one tile (ign z16/34031/23341 at 25: the same bytes, -.10 dB) at every setting, one more at .5, and one frame at .8 (cosmos at 40, +3.3 %).
+Real WebAssembly time on 46 tiles, order shuffled, only runs with the second copy of the base within .3 %: +.6 and +.9 % at 1, +1.5 % at .8, +1.6 and +2.1 % at .5; at 0, on 12 tiles, +.9 %.
+So at 1 the tiles pay about what they gain. No run on film frames had a good enough control. Decoding with dav1d: no difference beyond the noise, which was 2 %. 1637 bytes more gzipped.

@@ -10306,7 +10306,7 @@ static TINY_WASM_SIZE long encode_frame(int alpha, int identity, tiny_quality qu
     f.cdef_y_pri = filters.primary; f.cdef_y_sec = filters.secondary;
     f.cdef_uv_pri = filters.chroma_primary; f.cdef_uv_sec = filters.chroma_secondary;
     f.damping_minus_3 = filters.damping - 3;
-    f.cdef_bits = alpha || E.lossless ? 0 : speed && *speed > tuning::CDEF_CHOICE_SPEED ? E.qidx <= tuning::CDEF_ONE_BIT_LIMIT : E.qidx <= tuning::CDEF_CHOICE_LIMIT ? 2 : 0;
+    f.cdef_bits = alpha || E.lossless ? 0 : speed && *speed > tuning::CDEF_CHOICE_SPEED && !(effort_setting >= 0 && effort_setting <= tuning::CDEF_CHOICE_SPEED) ? E.qidx <= tuning::CDEF_ONE_BIT_LIMIT : E.qidx <= tuning::CDEF_CHOICE_LIMIT ? 2 : 0;
     f.lf0 = f.lf1 = f.lf_uv = f.cdef_bits == 2 ? filters.loop_beside : filters.loop;
   }
 #endif
