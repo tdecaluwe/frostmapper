@@ -158,7 +158,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
   best.cost = 1e30f;
   const float steps[2] = {float(E.dcq), float(ac)};
   for (int i = 0; i < count; ++i) {
-    rect_work(16 + (b.w * b.h >> 2));
+    rect_work(22 + (b.w * b.h * 9 >> 5));
     float coef[RECT_AREA];
     int16_t lev[RECT_AREA];
     rect_forward(res, b.lw, b.lh, types[i], coef);

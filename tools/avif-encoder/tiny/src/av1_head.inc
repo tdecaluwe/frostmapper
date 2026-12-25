@@ -27,7 +27,7 @@
 // Count calls, samples and coding operations in the hot kernels. The stats build
 // exposes the complete set. The C++ encoder keeps the counters it needs for
 // deterministic search budgeting without consulting a clock.
-//   frames: frames coded; leaf / leaf_px: eval_leaf calls and n*n; ll_px: lossless leaves (eval_ll) n*n;
+//   frames: frames coded, in the three-price encoder their pixels, a quarter of alpha's; leaf / leaf_px: eval_leaf calls and n*n, there up to 16x16 only; ll_px: lossless leaves (eval_ll) n*n;
 //   pred / pred_px / pred_dir_px: predict_e calls, n*n, n*n of directional modes; edge_px: dir_edge filter / upsample samples;
 //   cp / cp_px: code_plane calls and n*n; tx_px: quantise n*n per transform type tried; fdct_lee: Lee DCT n*n*log2(n);
 //   fmm_ops: matrix forward transforms (ADST / small DCT) n^3, identity n^2; rdoq_coef: rdoq scan positions;
@@ -80,15 +80,14 @@ static uint32_t transform_calls, tiny_transform_calls;
 #ifdef TINY_THREE_PRICE
 // Three-price work: one weighted sum of every kernel counter, in integers (Q12: 4096 per work unit), so it
 // is exactly the same on every machine and in every build. The weights (three_price_work.inc) are fitted
-// offline by bench/three_price/fit_work.py: least squares of reference CPU time on the counters; the
+// offline by bench/three_price/fit_real_time.py: least squares of real WebAssembly time on the counters; the
 // encoder itself never reads a clock. A zero weight folds away.
 #include "three_price_work.inc"
 static uint64_t tp_work;
 #define TP_WK(f, v) (wkw_##f != 0 ? (void)(tp_work += uint64_t(wkw_##f) * (uint64_t)(v)) : (void)0)
 // A lossless frame's 4x4 candidates, Q12: a transform with its estimate, and an exact price. Fitted with the weights
-// above held at their ratios, which count that frame's other work about twice: lossless_work_scale brings it back.
+// above held at their ratios.
 static constexpr uint32_t wkw_ll_test = 21050, wkw_ll_price = 33960;
-static constexpr double lossless_work_scale = 0.513;
 #else
 #define TP_WK(f, v) ((void)0)
 #endif
