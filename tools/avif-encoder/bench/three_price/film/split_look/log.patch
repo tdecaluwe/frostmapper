@@ -1,0 +1,67 @@
+--- a/tiny/src/body5.inc
++++ b/tiny/src/body5.inc
+@@ -170,8 +170,37 @@
+ #include <sys/mman.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+-struct SplitLog { int x, y, lvl; bool copy, stopped; float cost, error, result; int64_t own, work; };
+-static SplitLog split_log = {0, 0, -1};
++struct LightCost { float v[2][5]; };   // whole, quarters: hadamard of DC, of 5 modes, of 13 modes; DCT cost of DC, of the best of 5
++static void light_costs(int x, int y, int n, LightCost &out) {
++  static const int order[13] = {DC_PRED, V_PRED, H_PRED, SMOOTH_PRED, PAETH_PRED, 3, 4, 5, 6, 7, 8, SMOOTH_PRED + 1, SMOOTH_PRED + 2};
++  for (int split = 0; split < 2; ++split) {
++    const int m = split ? n / 2 : n, lg = __builtin_ctz(m);
++    for (float &v : out.v[split]) v = 0;
++    for (int i = 0; i < (split ? 4 : 1); ++i) {
++      const int bx = x + (i & 1) * m, by = y + (i >> 1) * m;
++      edges_t e; uint8_t pred[1024], best_pred[1024], dc[1024]; float dcost = 0, best = 1e30f;
++      get_edges(0, bx, by, m, &e);
++      for (int k = 0; k < 13; ++k) {
++        predict_e(&e, m, order[k], 0, pred);
++        const float h = float(transformed_difference(0, bx, by, m, m, pred));
++        if (!k) { dcost = h; memcpy(dc, pred, m * m); }
++        if (h < best) { best = h; if (k < 5) memcpy(best_pred, pred, m * m); }
++        if (k == 4) out.v[split][1] += best;
++      }
++      out.v[split][0] += dcost; out.v[split][2] += best;
++      for (int k = 0; k < 2; ++k) {
++        const uint8_t *q = k ? best_pred : dc; float res[1024], sse = 0; int16_t lev[1024];
++        for (int r = 0; r < m; ++r) for (int c = 0; c < m; ++c) { const float d = float(E.src[0][by + r][bx + c] - q[r * m + c]); res[r * m + c] = d; sse += d * d; }
++        const int eob = quantise(res, lg, TX_DCT, lev, E.dcq, E.acq);
++        const float g = transform_gain(TX_DCT, lg - 2);
++        const float J = eob ? q_err / (g * g) + E.lambda * finish_bits(0, 0, lev, m * m, eob) : sse;
++        out.v[split][3 + k] += J < sse ? J : sse;
++      }
++    }
++  }
++}
++struct SplitLog { LightCost light; double price; int x, y, lvl; bool copy, stopped; float cost, error, result; int64_t own, work; };
++static SplitLog split_log = {{}, 0, 0, 0, -1};
+ #endif
+ static uint32_t search_draw(int x, int y, int lvl);
+ #ifdef TINY_THREE_PRICE
+@@ -594,6 +623,7 @@
+     if (split_log.lvl == lvl && split_log.x == x && split_log.y == y) {
+       split_log.stopped = stop; split_log.cost = float(cost_q16) / 65536; split_log.own = tp_own_work; split_log.error = error;
+       if (split_log.copy) stop = !stop;
++      { const auto w = tp_work; const float qe = q_err; light_costs(x, y, n, split_log.light); split_log.price = double(tp_blocks.price) / 4294967296.0; tp_work = w; q_err = qe; }
+       split_log.lvl = -1;
+     }
+ #endif
+@@ -846,7 +876,7 @@
+   copy->own = 0;
+   const pid_t child = fork();
+   if (!child) {
+-    split_log = {x, y, lvl, true};
++    split_log = {{}, 0, x, y, lvl, true};
+     const float cost = decide_once(x, y, lvl);
+     split_log.result = cost; split_log.work = int64_t(tp_work - start) >> 12; *copy = split_log; _exit(0);
+   }
+@@ -860,6 +890,7 @@
+     fprintf(stderr, "TPS %d %d %.4f %lld %.3f %.4f %lld", lvl, E.qidx, other.cost, (long long)other.own, other.error,
+             (other.stopped ? cost - other.result : other.result - cost) / (8 * E.lambda), (long long)(other.stopped ? -more : more));
+     for (int v : f) fprintf(stderr, " %d", v);
++    fprintf(stderr, " %.9f", other.price); for (const auto &a : other.light.v) for (float v : a) fprintf(stderr, " %.1f", v); fprintf(stderr, " %.4f", 8 * E.lambda);
+     fprintf(stderr, "\n");
+   }
+   return cost;
