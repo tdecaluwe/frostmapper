@@ -3715,7 +3715,7 @@ static void init_eob_index(void) {
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
 #ifdef TINY_THREE_PRICE
-  memset(end_prices, 0, sizeof end_prices); memset(least_residual, 0, sizeof least_residual);
+  memset(end_prices, 0, sizeof end_prices); for (auto &size : least_residual) for (auto &plane : size) for (float &cost : plane) cost = 1e30f;
 #endif
   for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
     const cdf_t *cdf = eob_cdf(t + 2, pt);
@@ -4248,7 +4248,6 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int lg = ilog2(n);
 #ifdef TINY_THREE_PRICE
   const float rival = take_rival();
-  if (already_lost(rival) && !alpha_constrained(p)) { *eob_out = 0; *txtype = TX_DCT; return 1e30f; }
 #endif
   WK(cp, 1); WK(cp_px, n * n);
 #ifndef TINY_THREE_PRICE
@@ -4358,7 +4357,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
 #ifdef TINY_THREE_PRICE
-  const bool skipped = !constrained && !E.lossless && residual_hopeless(p, lg, lg, residual_sse, skip_ctx);
+  if (!constrained && !E.lossless && residual_hopeless(p, lg, lg, residual_sse, skip_ctx)) mask = 0;
 #endif
   {
     float e = 0;
@@ -4366,11 +4365,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
-    if (
-#ifdef TINY_THREE_PRICE
-        skipped ||
-#endif
-        ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) &&
+    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) &&
         (!(mask & 2) ||
 #ifdef TINY_THREE_PRICE
          (covered ? float(target_peak) * gi < qm * 0.98f :
@@ -4380,7 +4375,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
          )
 #endif
         ) &&
-        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n)))) {   // every coefficient quantises to zero
+        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n))) {   // every coefficient quantises to zero
       float sse = constrained ? (float)alpha_distortion(x, y, n, pred, n) : ei > (1 << 24) ? (float)(int)(e + 0.5f) : e;
       memset(lev, 0, n * n * 2);
       WK(txb_cost, 1);
@@ -4564,6 +4559,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #undef code_plane
 static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t *lev, int *eob_out, int *txtype,
                         int ymode, int allow_idtx, int skip_ctx) {
+  if (already_lost(finish_rival) && !alpha_constrained(p)) { take_rival(); *eob_out = 0; *txtype = TX_DCT; return 1e30f; }
   const float cost = code_plane_once(p, x, y, n, pred, lev, eob_out, txtype, ymode, allow_idtx, skip_ctx);
   if (!alpha_constrained(p) || cost < alpha_endpoint_penalty || cost > 1e29f) return cost;
   alpha_bias = alpha_bias16;

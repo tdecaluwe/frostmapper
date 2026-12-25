@@ -65,22 +65,16 @@ struct FinishOffer {
 };
 // Whether a residual cannot pay, before any transform: its squared error is no more than what the cheapest coded block
 // costs beyond a skipped one, with the cheapest end, last level and a sign.
-static TINY_WASM_NOINLINE TINY_WASM_SIZE bool residual_unpaid(int p, int lw, int lh, float sse, int skip_ctx) {
+static TINY_WASM_NOINLINE TINY_WASM_SIZE float least_residual_cost(int p, int lw, int lh, int skip_ctx) {
   const int t = tx_context(lw, lh), pt = p > 0;
-  uint16_t &least = least_residual[lw + lh - 4][pt];
-  if (!least) {
-    const uint16_t *const ends = end_price(pt, t, lw + lh, lw > 5 ? 5 : lw, lh > 5 ? 5 : lh, 0);
-    int end = 1 << 15, last = 1 << 15;
-    for (int i = 2; i < 24; ++i) if (ends[i] && ends[i] < end) end = ends[i];
-    for (const auto &place : rdoq_cost_table(t, pt)->last) for (const int price : place) if (price < last) last = price;
-    least = uint16_t(end + last + 256);
-  }
+  const uint16_t *const ends = end_price(pt, t, lw + lh, lw > 5 ? 5 : lw, lh > 5 ? 5 : lh, 0);
+  int end = 1 << 15, last = 1 << 15;
+  for (int i = 2; i < 24; ++i) if (ends[i] && ends[i] < end) end = ends[i];
+  for (const auto &place : rdoq_cost_table(t, pt)->last) for (const int price : place) if (price < last) last = price;
   const cdf_t *const skip = E.cc.txb_skip[t][skip_ctx];
-  return sse <= E.lambda * (least + sym_cost(skip, 0) - sym_cost(skip, 1)) * (1.0f / 256);
+  return least_residual[lw + lh - 4][pt][skip_ctx] = tp_blocks.active && E.lambda > 0 ? E.lambda * (end + last + 256 + sym_cost(skip, 0) - sym_cost(skip, 1)) * (1.0f / 256) : -1;
 }
 static inline bool residual_hopeless(int p, int lw, int lh, float sse, int skip_ctx) {
-  if (!tp_blocks.active || E.lambda <= 0) return false;
-  const int least = least_residual[lw + lh - 4][p > 0];
-  if (least && sse > E.lambda * (least + 16 * 256) * (1.0f / 256)) return false;   // no symbol costs more than 16 bits
-  return residual_unpaid(p, lw, lh, sse, skip_ctx);
+  const float least = least_residual[lw + lh - 4][p > 0][skip_ctx];
+  return sse <= least && (least < 1e29f || (sse <= 12 * E.lambda && sse <= least_residual_cost(p, lw, lh, skip_ctx)));   // hardly ever above 10 bits
 }
