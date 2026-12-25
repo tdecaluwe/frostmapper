@@ -3715,7 +3715,7 @@ static void init_eob_index(void) {
 static void eob_tab_init(void) {
   rdoq_tables_ready = 0;
 #ifdef TINY_THREE_PRICE
-  memset(end_prices, 0, sizeof end_prices);
+  memset(end_prices, 0, sizeof end_prices); memset(least_residual, 0, sizeof least_residual);
 #endif
   for (int t = 0; t < 4; ++t) for (int pt = 0; pt < 2; ++pt) {
     const cdf_t *cdf = eob_cdf(t + 2, pt);
@@ -4228,6 +4228,8 @@ static float luma_offer;   // the block's luma cost so far, for the trials of it
 // What the transform being priced has to beat, set by the search loops for one call of code_plane.
 static float finish_rival = 1e30f;
 static float take_rival() { const float rival = finish_rival; finish_rival = 1e30f; return rival; }
+// What was coded before this block already costs as much as the whole rival: nothing here can win any more.
+static inline bool already_lost(float rival) { return rival <= 0 && E.lambda > 0 && tp_blocks.active; }
 #include "finish.inc"
 #include "rank.inc"
 #endif
@@ -4244,12 +4246,13 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
 #endif
   const int plane_acq = p ? E.uv_acq : E.acq;
   int lg = ilog2(n);
+#ifdef TINY_THREE_PRICE
+  const float rival = take_rival();
+  if (already_lost(rival) && !alpha_constrained(p)) { *eob_out = 0; *txtype = TX_DCT; return 1e30f; }
+#endif
   WK(cp, 1); WK(cp_px, n * n);
 #ifndef TINY_THREE_PRICE
   if (n == 4 && E.tiny_transform_setup_cost) WK(cp4, 1);
-#endif
-#ifdef TINY_THREE_PRICE
-  const float rival = take_rival();
 #endif
   float res[32 * 32];
   int ei = 0;
@@ -4354,13 +4357,20 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
   }
   int mask = 0;
   for (int i = 0; i < ntypes; i++) mask |= types[i] == TX_IDTX ? 2 : 1;
+#ifdef TINY_THREE_PRICE
+  const bool skipped = !constrained && !E.lossless && residual_hopeless(p, lg, lg, residual_sse, skip_ctx);
+#endif
   {
     float e = 0;
     if (ei <= (1 << 24)) e = residual_sse;               // every partial float sum of these integers is exact: same value as the sequential float loop
     else for (int i = 0; i < n * n; i++) e += res[i] * res[i];
     float qm = (E.dcq < plane_acq ? E.dcq : plane_acq) * (lg == 5 ? 2.0f : 1.0f) * (1.0f - E.settings->qr);
     float gd = gain_dct[lg - 2], gi = gain_id[lg - 2];
-    if ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) &&
+    if (
+#ifdef TINY_THREE_PRICE
+        skipped ||
+#endif
+        ((!(mask & 1) || e * gd * gd < qm * qm * 0.98f) &&
         (!(mask & 2) ||
 #ifdef TINY_THREE_PRICE
          (covered ? float(target_peak) * gi < qm * 0.98f :
@@ -4370,7 +4380,7 @@ static float code_plane(int p, int x, int y, int n, const uint8_t *pred, int16_t
          )
 #endif
         ) &&
-        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n))) {   // every coefficient quantises to zero
+        !(constrained && n == 4 && alpha_endpoint_errors(x,y,n,pred,n)))) {   // every coefficient quantises to zero
       float sse = constrained ? (float)alpha_distortion(x, y, n, pred, n) : ei > (1 << 24) ? (float)(int)(e + 0.5f) : e;
       memset(lev, 0, n * n * 2);
       WK(txb_cost, 1);

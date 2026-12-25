@@ -141,6 +141,7 @@ static TINY_WASM_SIZE int rect_head(int p, int lw, int lh, int eob, int type, in
 }
 static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode, const int *types, int count, RectResidual &best) {
   const float rival = take_rival();
+  if (already_lost(rival)) { best.eob = 0; best.type = TX_DCT; best.cost = 1e30f; return; }
   float res[RECT_AREA], sse;
   const int ac = p ? E.uv_acq : E.acq;
   WK(cp, 1);
@@ -154,7 +155,7 @@ static void rect_code(int p, const RectBlock &b, const uint8_t *pred, int ymode,
   const float empty = sse + E.lambda * sym_cost(E.cc.txb_skip[tx_context(b.lw, b.lh)][skip_ctx], 1) / 256.0f;
   best.eob = 0; best.type = TX_DCT; best.cost = empty; memset(best.lev, 0, b.w * b.h * 2);
   const float dead = (E.dcq < ac ? E.dcq : ac) * (1.0f - E.settings->qr);
-  if (sse * 64 < dead * dead * 0.98f) return;
+  if (sse * 64 < dead * dead * 0.98f || residual_hopeless(p, b.lw, b.lh, sse, skip_ctx)) return;
   best.cost = 1e30f;
   const float steps[2] = {float(E.dcq), float(ac)};
   for (int i = 0; i < count; ++i) {
