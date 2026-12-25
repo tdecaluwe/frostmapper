@@ -75,6 +75,7 @@ static int rect_palette(int uv, const RectBlock &b, const blk_t *const *from, in
   recentre_palette(uv, b.x, b.y, b.w, cols, kept, cache, cached);
   return kept;
 }
+static bool rect_offers(int uv, const blk_t *const *from, int count) { bool any = false; for (int i = 0; i < count; ++i) any |= from[i]->pn[uv] > 0; return any; }
 // Runs try_one(colours, count) for the whole block's palette, the two squares' together and, asked for, a search of its own.
 template<typename Try> static void rect_palettes(int uv, const RectBlock &b, const blk_t *const *from, int count, float limit, Try &&try_one) {
   rect_work(40 + b.w * b.h);
@@ -219,8 +220,9 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
     offer(c, J);
     further.learn(cost < before ? cost : before);
   }
-  if (b.palettes() && area.palettes() && cost > E.lambda * E.settings->pmin) {
-    RectMap map;
+  const bool palettes = rect_offers(1, from, count);
+  if (b.palettes() && area.palettes() && cost > E.lambda * E.settings->pmin && (palettes || further.pays(FURTHER_PALETTE, area, cost, cost, limit))) {
+    RectMap map; const float before = cost;
     rect_palettes(1, area, from, count, cost, [&](const pal_sample_t *cols, int m) {
       blk_t c = plain; c.uvmode = DC_PRED; c.pn[1] = uint8_t(m); memcpy(c.pc + 8, cols, 16 * sizeof *cols);
       if (rect_mode_cost(b, c) - base >= cost) return;
@@ -232,6 +234,7 @@ static float rect_chroma(const RectBlock &b, blk_t &t, const blk_t *const *from,
       if (offer(c, J)) map.keep(1, area);
     });
     if (t.pn[1]) map.put(1, area);
+    if (!palettes) further.learn(cost < before ? cost : before);
   }
   for (int p = 0; p < 2; ++p) { t.eob[p + 1] = int16_t(best[p].eob); rect_reconstruct(p + 1, area, best_pred[p], best[p].lev, best[p].eob, best[p].type); }
   return cost;
@@ -309,7 +312,7 @@ static float eval_rect(const RectBlock &b, float limit) {
   if (b.longest() < 5 && further.pays(FURTHER_TYPES, b, cost, cost, limit)) { rect_further_types(b, l); further.learn(cost); }
   bool cut = false;
   static RectCut cuts, tried;
-  if (g_txsel && residual.eob) {
+  if (g_txsel && residual.eob && further.pays(FURTHER_CUT, b, cost, cost, limit)) {
     const blk_t uncut = best;
     for (int depth = 1; depth <= (cut_children || b.quarter() ? 2 : 1); ++depth) {
       if (!b.cut(depth)) continue;
@@ -317,9 +320,11 @@ static float eval_rect(const RectBlock &b, float limit) {
       const float J = rect_cut(b, t, cost, tried);
       if (J < cost) { cost = J; best = t; cut = true; cuts.keep(tried, b.w * b.h); }
     }
+    further.learn(cost);
   }
-  if (b.palettes() && cost > E.lambda * E.settings->pmin) {
-    RectMap map;
+  const bool palettes = rect_offers(0, from, count);
+  if (b.palettes() && cost > E.lambda * E.settings->pmin && (palettes || further.pays(FURTHER_PALETTE, b, cost, cost, limit))) {
+    RectMap map; const float before = cost;
     rect_palettes(0, b, from, count, cost, [&](const pal_sample_t *cols, int m) {
       blk_t t = {}; t.pn[0] = uint8_t(m); memcpy(t.pc, cols, 8 * sizeof *cols);
       const float mode_cost = rect_mode_cost(b, t);
@@ -331,6 +336,7 @@ static float eval_rect(const RectBlock &b, float limit) {
       if (trial.cost + mode_cost < cost) { cost = trial.cost + mode_cost; best = t; residual.keep(trial, b.w * b.h); memcpy(chosen, pr, b.w * b.h); cut = false; map.keep(0, b); }
     });
     if (best.pn[0]) map.put(0, b);
+    if (!palettes) further.learn(cost < before ? cost : before);
   }
   if (cut) {
     for (int i = 0; i < b.w * b.h / (b.cut(best.txsp) * b.cut(best.txsp)); ++i) { best.eob4[i] = int16_t(cuts.eob[i]); best.tt4[i] = uint8_t(cuts.type[i]); best.eob[0] |= int16_t(cuts.eob[i]); }
