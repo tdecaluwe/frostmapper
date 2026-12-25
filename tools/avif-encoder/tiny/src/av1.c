@@ -724,12 +724,17 @@ enum LeafTrial : unsigned { identity_trial, mode_trial, cfl_trial, dc_trial, pal
 #include "three_price_trials.inc"
 static PricedTrial tp_leaf_trials[leaf_trial_kinds][4][8];
 // What the tile's palette trials returned against their forecast, by step, plane and 8x8 or larger: a content where they
-// fail does so in every class, and each class alone would need too many failures to learn it.
+// fail does so in every class, and each class alone would need too many failures to learn it. It starts as if it had seen the
+// forecast come true for 8 bytes and two trials of the mean size: against 8 bytes alone three failures on large blocks ended all
+// palettes of a tile, for up to 4 dB at low qualities.
 struct PaletteReturns {
-  float real, forecast;   // bytes
+  float real, forecast, tries;   // bytes
   float block;   // of real: what the block being decided added
-  float factor() const { return (8 + real) / (8 + forecast); }
-  void fade() { real *= 0.97f; forecast *= 0.97f; }   // per superblock
+  float factor() const {
+    const float prior = 8 + (tries > 0 ? 2 * forecast / tries : 0);
+    return (prior + real) / (prior + forecast);
+  }
+  void fade() { real *= 0.97f; forecast *= 0.97f; tries *= 0.97f; }   // per superblock
 };
 static PaletteReturns tp_palette_returns[6][2];
 static TINY_WASM_SIZE void reset_leaf_trials(void) {
@@ -782,6 +787,7 @@ struct LeafOffer {
     if (returns) {
       const float forecast = bytes * trial->yield() * trial->work / trial->count;
       returns->forecast += forecast < 64 ? forecast : 64;
+      returns->tries += 1;
       const float real = gain < 0 ? 0 : gain < 64 ? gain : 64;
       returns->real += real;
       returns->block += real;
@@ -2597,6 +2603,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
     // Priced as they stand, one noisy palette could price all later ones out of the picture. The excess over the map's own
     // entropy fades with the symbols of a context, and learning costs some bits. Fitted to replays: an error of 12 bits
     // instead of 74 on contexts of 256 symbols and more.
+    // Luma only, and not in lossless files, whose trials are fitted to the plain price. Chroma maps priced so, or by an exact
+    // replay, won blocks that made some pictures 1 to 2 % larger and gained nothing on average.
     const uint16_t *rates = pal_map_rate_table(uv, m, cdf);
     int seen[5 * 8];
     palette_map_symbols(rows, x, n, height, m, seen);
@@ -2606,7 +2614,7 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       int total = 0, frozen = 0, own = 0;
       for (int i = 0; i < m; ++i) total += of[i], frozen += of[i] * rates[8 * ctx + i];
       if (!total) continue;
-      if (E.lossless) { bits += float(frozen); continue; }   // its trials are fitted to the price as the tables stand
+      if (E.lossless || uv) { bits += float(frozen); continue; }   // as the tables stand: see above
       for (int i = 0; i < m; ++i) if (of[i]) own += of[i] * cost_tab[(of[i] * 1024 + total / 2) / total];
       const float fade = 29 + 0.1f * float(learnt), excess = float(frozen > own ? frozen - own : 0);
       bits += float(own) + excess * fade / (fade + float(total)) + 0.247f * float((m - 1) * cost_tab[8 * 1024 / (8 + total)]);

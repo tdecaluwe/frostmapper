@@ -437,3 +437,22 @@ By bits per pixel of SVT (`rate_bands.py`, 40 frames, mean over the common PSNR 
 | preset 3 | 0 | +5.7 | +4.3 | +2.6 | +1.0 | +.3 | +.2 |
 | preset 2 | .5 | +12.5 | +10.0 | +7.5 | +5.5 | +4.6 | +3.9 |
 | preset 2 | 0 | +8.5 | +6.3 | +4.3 | +2.3 | +1.3 | +1.2 |
+
+## The rectangle and palette steps on tip 2a78d244 (f1750fe8, 86f81016)
+Without the row for the halves of 64x64, which is parked in 63c5d685 until the work weights are corrected.
+
+Causes of the tiles that lost with bd5e68b9, each part alone on 5084357c:
+- Setting 1, and most at .8: the new price of palette maps, and there chroma maps. An exact replay of the adaptation loses on the same tiles, so the price is not wrong for the block; what the extra chroma palettes do to the rest of the picture is not understood.
+  With luma maps only the mean over 364 tiles stays (-.08 / -.26 % at 1 / .8) and the sure losers over .7 % go from 2 to 1 and from 6 to 0.
+- Setting .5: the rectangle forecast, where it spends 6 to 12 % less work (`mapterhorn__10_533_358`, `kartverket__z16_35061_18453`, `kv-grey__z15_17099_9022`). With twice the offers they lose .3, .7 and -.1 % at +5, -4 and +6 % work.
+
+364 tiles, 44 qualities from 6 to 92, size at equal PSNR with each quality counted once; real time in WASM, 16 tiles, control within .35 %:
+
+| setting | size | counted work | real time | over 1 dB better / worse at the same quality |
+|---|---|---|---|---|
+| 1 | -.07 % | +.9 % | +2.3 % | 55 / 3 |
+| .8 | -.26 % | +2.2 % | +2.3 % | 51 / 11 |
+| .5 | -.31 % | +2.4 % | +3.0 % | 43 / 6 |
+| 0 | not measured | not measured | -8.6 % | |
+
+40 film frames, 4:2:0: -.99 % at .8 (counted work +3.8 %), -.09 % at .5 (-3.5 %).

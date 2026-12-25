@@ -342,6 +342,8 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
     // Priced as they stand, one noisy palette could price all later ones out of the picture. The excess over the map's own
     // entropy fades with the symbols of a context, and learning costs some bits. Fitted to replays: an error of 12 bits
     // instead of 74 on contexts of 256 symbols and more.
+    // Luma only, and not in lossless files, whose trials are fitted to the plain price. Chroma maps priced so, or by an exact
+    // replay, won blocks that made some pictures 1 to 2 % larger and gained nothing on average.
     const uint16_t *rates = pal_map_rate_table(uv, m, cdf);
     int seen[5 * 8];
     palette_map_symbols(rows, x, n, height, m, seen);
@@ -351,7 +353,7 @@ static void pal_map_code(sink_t *k, int uv, int x, int y, int n, int m) {
       int total = 0, frozen = 0, own = 0;
       for (int i = 0; i < m; ++i) total += of[i], frozen += of[i] * rates[8 * ctx + i];
       if (!total) continue;
-      if (E.lossless) { bits += float(frozen); continue; }   // its trials are fitted to the price as the tables stand
+      if (E.lossless || uv) { bits += float(frozen); continue; }   // as the tables stand: see above
       for (int i = 0; i < m; ++i) if (of[i]) own += of[i] * cost_tab[(of[i] * 1024 + total / 2) / total];
       const float fade = 29 + 0.1f * float(learnt), excess = float(frozen > own ? frozen - own : 0);
       bits += float(own) + excess * fade / (fade + float(total)) + 0.247f * float((m - 1) * cost_tab[8 * 1024 / (8 + total)]);

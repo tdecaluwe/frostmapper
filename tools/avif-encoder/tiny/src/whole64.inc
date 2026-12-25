@@ -50,7 +50,7 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void v_idct64(const v4i *in, v4i *out) 
   v_idct_large(all, out, 64);
 }
 
-static TINY_WASM_SIZE void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
+static TINY_WASM_SIZE TINY_TP_APART void dequant_recon64(const int16_t *lev, uint8_t *dst, int stride) {
   static v4i between[64][8];
   v4i in[32], out[64];
   int filled = 0;
@@ -134,7 +134,7 @@ static TINY_WASM_SIZE void large_contexts(void) {
 
 // Codes the residual of a predicted 64x64 luma block as one transform. Returns the squared error and the coefficients' price;
 // `rec` receives the reconstruction.
-static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int &eob, uint8_t *rec) {
+static TINY_WASM_SIZE TINY_TP_APART float code_plane64(int x, int y, const uint8_t *pred, int16_t *lev, int &eob, uint8_t *rec) {
   static float res[64 * 64];
   if (target.weight > 0) { int peak = 0; target.error(0, x, y, 64, pred, res, &peak); }
   else {
@@ -164,3 +164,12 @@ static TINY_WASM_SIZE float code_plane64(int x, int y, const uint8_t *pred, int1
   return float(prediction_sse(0, x, y, 64, rec)) + scale * (rate + txb_head(0, 6, TX_DCT, 0, 0));
 }
 
+// ---- the forecast of the halves of a 64x64 block: the share of its bytes that they save, from what the block holds, in the form
+// of split_log2(). Fitted on every such block of 168 tiles and of crops of 10 clips, at settings .8, .5 and .2 and four qualities.
+static constexpr tuning::three_price::SplitReturn halves64_saving{-29, {-40199, -8470, -149188, -28815, -49100, 40398, -9277, -57189, 67546}, -2780, -8005, 0, 0, 0, {}};
+static TINY_WASM_SIZE TINY_WASM_NOINLINE float halves64_forecast(int x, int y, float bytes) {
+  int32_t f[tuning::three_price::feature_count];
+  tp_features->block(sb_x(x), sb_y(y), 64, f);
+  const int e = tuning::three_price::split_log2(&halves64_saving, f, 1, E.qidx, int64_t(bytes * 65536), 1, 0, 0);
+  return bytes * tuning::three_price::scale_exp2(1 << 20, e < -16 ? e : -16) * (1.0f / (1 << 20));
+}
