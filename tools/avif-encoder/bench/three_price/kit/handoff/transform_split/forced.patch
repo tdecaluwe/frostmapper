@@ -1,0 +1,127 @@
+--- a/tiny/src/body1.inc
++++ b/tiny/src/body1.inc
+@@ -88,7 +88,7 @@
+ #endif
+ 
+ #ifdef TINY_THREE_PRICE
+-enum { RECT_CUTS = 8 };   // a 16x8 or 32x16 block has up to eight luma transforms
++enum { RECT_CUTS = 16 };   // a 16x8 or 32x16 block has up to eight luma transforms
+ #else
+ enum { RECT_CUTS = 4 };
+ #endif
+--- a/tiny/src/body2.inc
++++ b/tiny/src/body2.inc
+@@ -50,7 +50,7 @@
+   return (has_above(y) && is_smooth_mode(E.mi_ymode[r - 1][c])) || (has_left(x) && is_smooth_mode(E.mi_ymode[r][c - 1]));
+ }
+ static int with_smooth_chroma(int v, const blk_t &b) { return is_smooth_mode(b.uvmode) ? v | (v & 128 ? 64 : 1) : v; }
+-static int block_tx_record(const blk_t &b, int n) { return with_smooth_chroma(b.txsp ? n >> 1 : n, b); }
++static int block_tx_record(const blk_t &b, int n) { return with_smooth_chroma(n >> b.txsp, b); }
+ #else
+ #define block_tx_record(b, n) ((b).txsp ? (n) >> 1 : (n))
+ #endif
+--- a/tiny/src/body4.inc
++++ b/tiny/src/body4.inc
+@@ -771,7 +771,7 @@
+   if (g_ftx >= 0) types[ntypes++] = g_ftx;
+   else if (allow_idtx == 2) types[ntypes++] = TX_IDTX;
+ #ifdef TINY_THREE_PRICE
+-  else if (allow_idtx == 3) for (; ntypes < 7; ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
++  else if (allow_idtx == 3) for (; ntypes < (lg == 5 ? 1 : lg == 4 ? 5 : 7); ++ntypes) types[ntypes] = ntypes < 4 ? ntypes : ntypes + 5;   // all
+ #endif
+   else {
+     types[ntypes++] = TX_DCT;
+--- a/tiny/src/body5.inc
++++ b/tiny/src/body5.inc
+@@ -991,6 +991,7 @@
+     if (divisible) cost = decide_rect(x, y, lvl, cost);
+     if (divisible && lvl == 4 && !whole64_done) whole64_level.learn(cost / (8 * E.lambda));
+     if (divisible && lvl == 4 && !whole64_done) cost = offer_whole64(x, y, cost);
++    if (divisible) cost = offer_cut(x, y, lvl, cost);
+     E.settings = previous;
+     E.split_probe_share = previous_probe;
+     E.chroma_angle_share = previous_angle;
+@@ -1463,9 +1464,9 @@
+       }
+ #ifdef TINY_THREE_PRICE
+       if (p && (ss_x || n == 64)) write_chroma(&k, RectBlock(ss_x ? x & ~7 : x, ss_y ? y & ~7 : y, lvl).chroma(), p, *b);
+-      else if (!p && b->txsp && !skipped) for (int i = 0; i < 4; ++i) {   // luma as four transform blocks
+-        const int h = n >> 1, cx = x + (i & 1) * h, cy = y + (i >> 1) * h;
+-        write_plane(&k, 0, cx, cy, h, h, qcoef(0, cx, cy), b->eob4[i], b->tt4[i], b->ymode, false, -1);
++      else if (!p && b->txsp && !skipped) for (int i = 0; i < 1 << 2 * b->txsp; ++i) {   // luma as four transform blocks
++        const int h = n >> b->txsp, cx = x + (i & ((1 << b->txsp) - 1)) * h, cy = y + (i >> b->txsp) * h;
++        write_plane(&k, 0, cx, cy, h, h, qcoef(0, x, y) + i * h * h, b->eob4[i], b->tt4[i], b->ymode, false, -1);
+       } else write_plane(&k, p, x, y, n, n, qcoef(p, x, y), b->eob[p], p ? uv_txtype(b->uvmode, lg) : b->txtype, b->ymode, skipped, 7);
+     }
+   }
+--- a/tiny/src/cut_trial.inc
++++ b/tiny/src/cut_trial.inc
+@@ -0,0 +1,58 @@
++// Experiment: a whole 32x32 or 64x64 block with its luma in 2x2 or 4x4 transforms, tried by true cost in every mode.
++#include <stdlib.h>
++static int cut_knob(const char *n, int d) { const char *t = getenv(n); return t ? atoi(t) : d; }
++static float offer_cut(int x, int y, int lvl, float cost) {
++  static const int depths = cut_knob("K_CUT", 0), least = cut_knob("K_CUTLVL", 3), types = cut_knob("K_CUTT", 3), angles = cut_knob("K_CUTA", 1), modes = cut_knob("K_CUTM", 13), full = cut_knob("K_CUT0", 0), small = cut_knob("K_CUTS", 0);
++  if (!(depths | full) || lvl < (full | small ? 1 : least) || cost >= 1e29f || !g_txsel || E.mono || !tp_blocks.active) return cost;
++  const uint64_t start = tp_work;
++  const int n = 4 << lvl, idx = bl_index(lvl, x, y);
++  static NodeState kept; static int16_t lev[64 * 64], best_lev[64 * 64]; static uint8_t best_rec[64 * 64];
++  if (lvl == 4) large_contexts();
++  kept.copy(x, y, lvl, false);
++  const blk_t own = E.bl[idx]; const int own_split = E.split[idx]; const float own_sse = E.last_sse;
++  const RectBlock b(x, y, lvl);
++  blk_t best = {}; float luma = cost; bool won = false;
++  uint32_t straight = 0; int turn = -1;
++  for (int depth = 0; depth <= (lvl == 1 ? 1 : 2); ++depth) if (depth ? depths >> (depth - 1) & 1 && (lvl > 2 || small) : full) {
++    const int s = n >> depth, across = 1 << depth;
++    if (s > 32) continue;
++    float turned = 1e30f; turn = -1;
++    for (int k = 0; k < 13 + 6; ++k) {
++      if (k == 13 && (turn < 0 || !angles)) break;
++      blk_t t = {}; t.txsp = uint8_t(depth);
++      if (k < 13) { if (k >= modes) continue; t.ymode = uint8_t(k); } else { t.ymode = uint8_t(turn); static const int8_t step[6] = {-3, -2, -1, 1, 2, 3}; t.ad = step[k - 13]; }
++      float J = E.lambda * mode_bits(x, y, n, &t) * (1.0f / 256);
++      int state[16], i = 0;
++      for (; i < across * across && J < luma; ++i) {
++        const int c = i % across, r = i / across, px = x + c * s, py = y + r * s;
++        edges_t e; uint8_t pr[32 * 32];
++        rect_edges(b, 0, px, py, s, s, (r * (n >> 2) + c) * (s >> 2), e);
++        predict_e(&e, s, t.ymode, t.ad, pr);
++        int above = 0, left = 0;
++        if (r) above = state[i - across]; else if (has_above(y)) above = !E.mi_skip[(py >> 2) - 1][px >> 2];
++        if (c) left = state[i - 1]; else if (has_left(x)) left = !E.mi_skip[py >> 2][(px >> 2) - 1];
++        int eob, type;
++        J += code_plane(0, px, py, s, pr, lev + i * s * s, &eob, &type, t.ymode, types, depth ? txb_skip_ctx4[above][left] : 0);
++        t.txtype = uint8_t(type);
++        t.eob4[i] = int16_t(eob); t.tt4[i] = uint8_t(type); t.eob[0] |= int16_t(eob);
++        int sum = 0; for (int j = 0; j < s * s; ++j) sum += abs(lev[i * s * s + j]);
++        state[i] = sum > 4 ? 4 : sum;
++      }
++      if (i == across * across && J < turned && is_directional(t.ymode) && k < 13) { turned = J; turn = k; }
++      if (i < across * across || J >= luma || !t.eob[0]) continue;
++      luma = J; best = t; won = true; memcpy(best_lev, lev, n * n * sizeof *lev);
++      for (int r = 0; r < n; ++r) memcpy(best_rec + r * n, &E.rec[0][y + r][x], n);
++    }
++  }
++  float J = luma;
++  if (won) {
++    for (int r = 0; r < n; ++r) memcpy(&E.rec[0][y + r][x], best_rec + r * n, n);
++    if (lvl == 4) { J += chroma64(x, y, best, 0, cost / (8 * E.lambda)); if (J < cost) keep64(x, y, best); }
++    else { J += eval_chroma(x, y, lvl, &best); best.skip = 0; if (J < cost) { set_mi(x, y, n, 0, best.ymode, block_tx_record(best, n)); E.bl[idx] = best; } }
++  }
++  if (won && J < cost) { cost = J; memcpy(qcoef(0, x, y), best_lev, n * n * sizeof *lev); E.split[idx] = 0; set_lvl(x, y, n, lvl); }
++  else { kept.copy(x, y, lvl, true); E.bl[idx] = own; E.split[idx] = uint8_t(own_split); }
++  E.last_sse = own_sse; ptag_uv = -1;
++  tp_work = start;
++  return cost;
++}
+--- a/tiny/src/rect.inc
++++ b/tiny/src/rect.inc
+@@ -374,6 +374,7 @@
+   }
+ };
+ #include "whole64_search.inc"
++#include "cut_trial.inc"
+ // Before the node's own search: nothing under it has been tried yet.
+ static void open_node(int x, int y, int lvl) {
+   const int half = 2 << lvl;

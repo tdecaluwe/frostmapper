@@ -1,0 +1,71 @@
+--- a/Source/Lib/Codec/enc_dec_process.c
++++ b/Source/Lib/Codec/enc_dec_process.c
+@@ -33,6 +33,9 @@
+ #include "pack_unpack_c.h"
+ #include "deblocking_filter.h"
+ 
++#include <stdlib.h>
++#define KNOB(name, def) ({ static int v = -1000000; if (v == -1000000) { const char *t = getenv("K_" name); v = t ? atoi(t) : (def); } v; })
++
+ static void copy_mv_rate(PictureControlSet* pcs, MdRateEstimationContext* dst_rate) {
+     FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
+ 
+@@ -1429,6 +1432,8 @@
+             (part == PART_HA || part == PART_HB || part == PART_VA || part == PART_VB)) {
+             continue;
+         }
++        if (part != PART_N && !(sq_size == 64 ? KNOB("R64", 1) : sq_size == 32 ? KNOB("R32", 1) : KNOB("R16", 1))) continue;
++        if (part != PART_N && sq_size == 64 && !KNOB("Q64", 1) && (part == PART_H4 || part == PART_V4)) continue;
+         if (!ctx->nsq_geom_ctrls.allow_HV4 && (part == PART_H4 || part == PART_V4)) {
+             continue;
+         }
+--- a/Source/Lib/Codec/product_coding_loop.c
++++ b/Source/Lib/Codec/product_coding_loop.c
+@@ -43,6 +43,9 @@
+ #include "adaptive_mv_pred.h"
+ #include "segmentation.h"
+ 
++#include <stdlib.h>
++#define KNOB(name, def) ({ static int v = -1000000; if (v == -1000000) { const char *t = getenv("K_" name); v = t ? atoi(t) : (def); } v; })
++
+ #define INIT_BIT_EST 6000
+ #define DIVIDE_AND_ROUND(x, y) (((x) + ((y) >> 1)) / (y))
+ uint64_t svt_spatial_full_distortion_ssim_kernel(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
+@@ -4575,7 +4578,7 @@
+     const bool is_inter = (is_inter_mode(cand_bf->cand->block_mi.mode) || cand_bf->cand->block_mi.use_intrabc) ? true
+                                                                                                                : false;
+     // Do not turn ON TXT search beyond this point
+-    const uint8_t only_dct_dct = search_dct_dct_only(pcs, ctx, cand_bf, ctx->tx_depth, is_inter) || tx_search_skip_flag;
++    const uint8_t only_dct_dct = search_dct_dct_only(pcs, ctx, cand_bf, ctx->tx_depth, is_inter) || tx_search_skip_flag || !KNOB("TXT", 1) || (ctx->tx_depth && MAX(ctx->blk_geom->bwidth, ctx->blk_geom->bheight) >= 32 && !KNOB("TXTS", 1));
+     const TxSetType tx_set_type       = get_ext_tx_set_type(tx_size, is_inter, pcs->ppcs->frm_hdr.reduced_tx_set);
+     const double    effective_ac_bias = get_effective_ac_bias(
+         pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
+@@ -6740,6 +6743,8 @@
+         (is_intra_mode(cand->block_mi.mode)
+              ? (ctx->shape == PART_N ? txs_ctrls->intra_class_max_depth_sq : txs_ctrls->intra_class_max_depth_nsq)
+              : (ctx->shape == PART_N ? txs_ctrls->inter_class_max_depth_sq : txs_ctrls->inter_class_max_depth_nsq)));
++    { const int big = MAX(blk_geom->bwidth, blk_geom->bheight), most = big == 64 ? KNOB("TXD64", 2) : big == 32 ? KNOB("TXD32", 2) : big == 16 ? KNOB("TXD16", 2) : 2;
++      *end_tx_depth = MIN(*end_tx_depth, most); }
+     // Force the use of TX_4X4 for 8x8 block(s)
+     if (pcs->mimic_only_tx_4x4 && ctx->blk_geom->sq_size == 8) {
+         *start_tx_depth = *end_tx_depth = 1;
+--- a/Source/Lib/Codec/enc_mode_config.c
++++ b/Source/Lib/Codec/enc_mode_config.c
+@@ -7,6 +7,9 @@
+ #include "coding_loop.h"
+ #include "deblocking_filter.h"
+ 
++#include <stdlib.h>
++#define KNOB(name, def) ({ static int v = -1000000; if (v == -1000000) { const char *t = getenv("K_" name); v = t ? atoi(t) : (def); } v; })
++
+ #define LOW_8x8_DIST_VAR_TH 25000
+ #define HIGH_8x8_DIST_VAR_TH 50000
+ 
+@@ -6391,6 +6394,7 @@
+ }
+ 
+ static void set_filter_intra_ctrls(ModeDecisionContext* ctx, uint8_t fi_lvl) {
++    if (!KNOB("FI", 1)) fi_lvl = 0;
+     FilterIntraCtrls* filter_intra_ctrls = &ctx->filter_intra_ctrls;
+ 
+     switch (fi_lvl) {
