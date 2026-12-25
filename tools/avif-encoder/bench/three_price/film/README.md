@@ -245,3 +245,58 @@ The other 23 kinds lie within about twice their standard error of the common rat
 
 Against a2b2c2dd: 40 film frames +.12 % at .8 and +.11 % at .5 for 2.2 and 7.9 % less real time;
 364 tiles .00/+.12/+.04 % at 1/.8/.5, and in WebAssembly (122 tiles) 0/-3.6/-4.7 % real time. Setting 0 does not change.
+
+## What SVT-AV1's tools bring it, and what they would bring us
+SVT with one tool switched at a time (three source changes read switches; without any its files equal the unmodified ones). 12 tuning frames, size at equal PSNR / CPU time against the
+same preset, %. Time: 6 frames, 2 qualities, SSE4.2, each run against the unswitched runs just before and after it, median; good to about 3 to 6 %.
+
+| | preset 4 | 3 | 2 |
+|---|---|---|---|
+| filter intra off | +.31 / +1 | +.40 / -0 | +.38 / -2 |
+| filter intra, all five kinds | -.13 / +5 | -.07 / -2 | -.18 / +0 |
+| smaller transforms inside a block off | +1.45 / -17 | +2.13 / -38 | +2.23 / -49 |
+| smaller transforms, one depth only |  | +.39 / -19 | +.49 / -25 |
+| rectangles off |  | +1.16 / -22 | +1.50 / -34 |
+| 4:1 rectangles off |  | +.08 / -4 | +.06 / -1 |
+| A/B partitions on |  | -.04 / -1 | -.05 / +1 |
+| rectangles down to 16 on | -.51 / +19 |  |  |
+| intra edge filter on | -.18 / +4 | -.15 / +1 | -.20 / +1 |
+| DCT only | +2.57 / -15 | +3.38 / -32 | +3.69 / -40 |
+| all transform types tried | -.07 / +11 | -.15 / +26 | -.10 / +23 |
+| chroma from luma off | +2.78 / -8 | +2.85 / -4 | +2.76 / -7 |
+| chroma from luma, finer search | -.33 / +8 |  | -.23 / +6 |
+| largest block 32 | +.13 / +2 | +.38 / +2 | +.35 / +1 |
+| superblocks of 128 | -.13 / -0 | -.03 / +0 | -.09 / -3 |
+| 4x4 off |  | +.05 / -2 | -.01 / -3 |
+| 4x4 on | -.04 / -1 |  |  |
+| CDEF off | +1.26 / -3 | +1.17 / -1 | +1.06 / -4 |
+| Wiener filter off | +1.06 / -3 | +1.18 / -2 | +1.18 / +1 |
+| self-guided filter on | -.11 / +32 |  | -.05 / +5 |
+| coefficient refinement off | +4.56 / -12 | +4.05 / -9 | +3.99 / -15 |
+| palettes on | -.03 / +49 |  | +.01 / +22 |
+| smaller transforms, two depths | -1.02 / +32 |  |  |
+| angled modes off | +3.69 / -34 |  | +3.87 / -25 |
+| smaller transforms of rectangles, full search off |  | +.31 / -10 | +.54 / -16 |
+
+So its slower presets gain by the depth of the search for transform sizes and types and for rectangles, not by tools we lack. The most that the ones we lack or use less could bring in our
+encoder, bought everywhere at setting .25 on these frames, against a control that does the same work without the tool (moving the setting buys .023 % per 1 % work):
+
+| | size, % | work, % | |
+|---|---|---|---|
+| A/B partitions | -.70 | +91 | no |
+| filter intra, all kinds, 8x8 to 32x32 | -.10 per size | +7 per size | no |
+| transforms of 16x16 cut to 4x4 | -.03 | +3 | no |
+| transforms of 32x32 cut to 16x16 and 8x8 | -.10 | +2.7 | small, not built |
+| Wiener filter forced everywhere | -.04 | 0 | nothing is lost there |
+| 64x64 whole after its split | gains in the trials, none in the files | +3 | no |
+
+Three things did pay. Size at equal PSNR, %, and counted work, %:
+
+| | film, .5 | film, .25 | film, 0 | 20 held frames, .5 | 364 tiles, 1/.8/.5/0 |
+|---|---|---|---|---|---|
+| 16x16 and 32x32 whole after their parts, and four CDEF settings a superblock | -.61, +.7 | -.50, +.2 | -.42, +.4 | -.57, -.1 | -.08/-.09/-.13/-.11, -.5/+.5/+.9/+1.3 |
+| the same on top of the harder rectangle search | -.52, +.2 | -.38, -.2 | -.35, -.1 | | |
+| deblocking stronger at coarse steps, weaker at fine ones | -.18, 0 | | | -.21, 0 | -.07/-.09/-.08/not run, 0 |
+
+The first two rows are over 12 frames, on which the CDEF sets and the trial's tables were also fitted. Modelled time of the first row on 30 tiles: -.6/+.3/-.3 % at 1/.8/.5; at 0 it was not measured, and
+real WebAssembly time there had no valid run (it read +2.3 % with the control at +.5 %).
