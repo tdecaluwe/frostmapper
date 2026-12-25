@@ -1638,7 +1638,7 @@ Against 40743e3, sizes at equal PSNR:
 - **Recalibrating after encoder changes** (all scripts in this directory):
   1. Forced encodes of the 131 joint configurations (`TP_CONFIGS=131`) from a `TINY_WK_PROFILE` build.
   2. `score.py`.
-  3. `fit_work.py` (work weights).
+  3. `fit_real_time.py` (work weights, on real WebAssembly time; before 2a78d244 `fit_work.py`, on instructions).
   4. Features (`TP_FEATURES=1`).
   5. `calibrate.py`, which selects 16 hull options and writes `three_price_tables.inc` with budgets and
      held-out regret.
@@ -2168,3 +2168,24 @@ on kartverket, -.20 % on Kodak.
 
 Three-price gzip 135.5 -> 137.3 KB. The whole search of these shapes hangs on `decide_rect()` and is 9.4 KB of that; 8.1 KB
 were there for 16x8.
+
+## Work is priced by real WebAssembly time
+Until 2a78d244 the weights followed instruction counts and modelled native time. In the browser's code the same unit then took
+very different times: least where a frame is nearly free, most in the coefficient search. `fit_real_time.py` fits them on timed
+encodes of the module: 122 pictures, settings 1 to 0, 4:4:4 and 4:2:0, about 7800 encodes, each judged by a fit that has not
+seen its picture.
+
+- A frame costs by the pixel (1.43 units, a quarter for alpha), whatever its size, sampling or colours, no longer one sum.
+- Blocks over 16x16 cost nothing per pixel beyond what their kernels count.
+- No surcharge by shape (`rect_extra`) or on slope trials is left, nor a factor on lossless frames.
+
+Counted work against real time on 2a78d244, 46 tiles and 10 film crops, median error in %; q10 / 30 / 60 / 90 at setting 1:
+
+| | settings 1 / .8 / .5 | all, setting 1 | film, setting 1 | spread |
+|---|---|---|---|---|
+| before, 4:4:4 | -24 / -12 / -5 | -24 / -22 / -24 / -23 | -93 / -47 / -52 / -30 | 26.6 |
+| now, 4:4:4 | +1 / +1 / 0 | +7 / +4 / -2 / -2 | -10 / -3 / -5 / -1 | 8.9 |
+| before, 4:2:0 | -29 / -16 / -9 | -36 / -29 / -29 / -26 | -91 / -50 / -50 / -30 | 25.6 |
+| now, 4:2:0 | +1 / +2 / 0 | +6 / +4 / -2 / -2 | -10 / -8 / -5 / -3 | 9.0 |
+
+One unit stays 10.6 ns, so settings and option prices keep their meaning.
