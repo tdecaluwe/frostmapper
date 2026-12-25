@@ -797,7 +797,7 @@ struct LeafOffer {
 #endif
   }
 };
-static tuning::three_price::SplitLoop tp_split_loop[2];   // [1]: of 64x64 blocks, whose saving is too uneven to teach the smaller ones
+static tuning::three_price::SplitLoop tp_split_loop[3];   // [1]: of 64x64 blocks, whose saving is too uneven to teach the smaller ones; [2]: of those search_whole64() took
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 // Whether a 16x16 block is tried whole before it is split. What the try brings beyond the split and the blocks merged from
@@ -2140,6 +2140,23 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
   const int pt = plane > 0;
   rdoq_costs *costs = rdoq_cost_table(0, pt);
   cdf_t (*br_cdf)[5] = E.cc.br[0][pt];
+#ifdef TINY_THREE_PRICE
+  const int last = scan4_bytes[eob - 1], last_level = abs(lev[last]);
+  int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
+  cost += costs->last[eob == 1 ? 0 : eob <= 3 ? 1 : eob <= 5 ? 2 : 3][(last_level > 3 ? 3 : last_level) - 1];
+  static_assert(sizeof costs->base[0] == 4 * sizeof costs->base[0][0]);
+  uint8_t place[16];   // in the table of the base costs
+  wasm_v128_store(place, wasm_i8x16_add(base, wasm_i8x16_shl(wasm_v128_load(base_ctx), 2)));
+  const uint16_t *const prices = (const uint16_t *)costs->base;
+  for (int c = eob - 1; --c >= 0;) cost += prices[place[scan4_bytes[c]]];
+  for (unsigned large = wasm_i8x16_bitmask(wasm_i8x16_eq(base, wasm_i8x16_splat(3))); large; large &= large - 1) {
+    const int pos = __builtin_ctz(large), ctx = br_ctx[pos];
+    cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), abs(lev[pos]));
+  }
+  const int nnz = __builtin_popcount(wasm_i8x16_bitmask(wasm_i8x16_gt(base, wasm_i8x16_splat(0))));
+  const v128_t sums = wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(br)), half = wasm_i64x2_add(sums, wasm_i64x2_shr(sums, 32));
+  const int cul = wasm_i32x4_extract_lane(half, 0) + wasm_i32x4_extract_lane(half, 2);   // of levels up to 63: only up to 7 counts
+#else
   int cul = 0, nnz = 0;
   int cost = sym_cost(E.cc.txb_skip[0][skip_ctx], 0) + eob_cost(2, pt, eob);
   for (int c = eob - 1; c >= 0; c--) {
@@ -2156,6 +2173,7 @@ static TINY_WASM_NOINLINE int lossless_txb4_cost(sink_t *k, int plane, const int
       cost += rdoq_br_cost(rdoq_br_table(costs, br_cdf[ctx], ctx), level);
     }
   }
+#endif
   const int dc = lev[0];
   cost += 256 * nnz;
   if (dc) cost += sym_cost(E.cc.dc_sign[pt][dcs_ctx], dc < 0) - 256;
@@ -8206,6 +8224,22 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE bool offset_left(int x, int y, int n) {
 #ifdef TINY_THREE_PRICE
 #include "whole64.inc"
 #endif
+#ifdef TINY_THREE_PRICE
+// What the blocks so far cost against the forecast, in sixteenths of an octave: a content it misjudges, it misjudges throughout.
+static struct {
+  int forecast; float sum, count;
+  TINY_TP_SIZE TINY_TP_APART void learn(float bytes) {
+    const int e = tuning::three_price::log2_16(uint64_t(bytes * 16) + 1) - 64 - forecast;
+    sum = sum * 0.9f + float(e < -64 ? -64 : e > 64 ? 64 : e); count = count * 0.9f + 1;
+  }
+  int correction() const { return int(sum / (count + 1)); }
+} whole64_level;
+static bool whole64_done;       // the 64x64 block at hand was searched whole before its quarters
+static float whole64_planned;   // the work the plan expects of it, with the option chosen for it
+static float whole64_first(int x, int y, int range, bool wanted);
+static float search_whole64(int x, int y, float limit, float bytes);
+static float finish_leaf64(int x, int y, float cost);
+#endif
 static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   int n = 4 << lvl, idx = bl_index(lvl, x, y);
 #ifdef TINY_CPP_FEEDBACK
@@ -8273,9 +8307,18 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
   const uint64_t tp_eval_start = tp_work, tp_palette_start = tp_palette_work;
   for (auto &step : tp_palette_returns) for (auto &size : step) size.block = 0;
 #endif
-  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
 #ifdef TINY_THREE_PRICE
-  if (lvl == 4 && try_none && tp_blocks.active && !E.lossless && !E.aux) jn = search_whole64(x, y, jn);
+  const float bytes64 = lvl == 4 && tp_blocks.active && !E.lossless && !E.aux ? whole64_first(x, y, tp_whole_trial.range, try_none) : 0;
+  const bool whole64 = bytes64 > 0;
+  if (whole64) try_none = 1;
+  if (lvl == 4) whole64_done = whole64;
+  float jn = !try_none ? 1e30f : E.lossless ? eval_ll(x, y, lvl) : whole64 ? search_whole64(x, y, 1e30f, bytes64) : eval_leaf(x, y, lvl);
+  if (lvl == 4 && try_none && !whole64 && tp_blocks.active && !E.lossless && !E.aux) jn = finish_leaf64(x, y, jn);
+  if (whole64) whole64_level.learn(jn / (8 * E.lambda));
+#else
+  float jn = try_none ? (E.lossless ? eval_ll(x, y, lvl) : eval_leaf(x, y, lvl)) : 1e30f;
+#endif
+#ifdef TINY_THREE_PRICE
   // The forecast of a split's work scales with this. A palette the whole block tried says nothing about the children's work.
   const int64_t tp_own_work = int64_t((tp_work - tp_eval_start - (tp_palette_work - tp_palette_start)) >> 12);
   if (whole) tp_whole_trial.tried(tp_own_work);
@@ -8492,27 +8535,36 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     const int64_t at = tp_blocks.price * tp::dither.q16[search_draw(x, y, lvl) >> (tuning::activation_bits - 6)] >> 16;
     int32_t f[tp::feature_count];
     tp_features->block(sb_x(x), sb_y(y), n, f);
-    int64_t squares = 0; int32_t quarter[4] = {};
+    int64_t squares = 0, cells[64] = {}; int32_t quarter[4] = {};
     for (int p = 0; p < stored_planes(); p++) for (int r = 0; r < n >> shift_y(p); r++) for (int c = 0; c < n >> shift_x(p); c++) {
       const int d = E.src[p][plane_y(p, y) + r][plane_x(p, x) + c] - E.rec[p][plane_y(p, y) + r][plane_x(p, x) + c]; squares += d * d;
+      if (whole64) cells[(r << shift_y(p) >> 3) * 8 + (c << shift_x(p) >> 3)] += d * d;
       if (!p) quarter[(r >= n / 2) * 2 + (c >= n / 2)] += d * d;
     }
     int extra[4]; tp::residual_shape(quarter, n * n, E.bl[idx].pn[0] > 0, extra);
     // In per cent, a twentieth more, over 4: sixteenths of an octave below that.
     const float error = float(squares) * 64 * 1200 / (float(E.acq) * E.acq * (n * n) * stored_planes());
-    const int exact = error < 3.95f ? tp::log2_16(uint64_t((error + 0.05f) * 65536)) - 18 * 16 : 0;
+    const int exact = whole64 ? tp::log2_16(uint64_t(E.bl[idx].eob[0]) + 1) : error < 3.95f ? tp::log2_16(uint64_t((error + 0.05f) * 65536)) - 18 * 16 : 0;
     tp_split_error = tp::log2_16(uint64_t((error + 0.05f) * 65536));
     const int price = tp::price_log2(tp_blocks.price);
-    const int es = tp::split_log2(tp::split_saving_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price) + tp::more_log2(tp::split_saving_model[lvl - 1], extra);
-    const int ew = tp::split_log2(tp::split_work_model, f, lvl, E.qidx, cost_q16, tp_own_work, exact, price) + tp::more_log2(tp::split_work_model[lvl - 1], extra);
+    const int64_t work_base = !whole64 ? tp_own_work : whole64_planned > 1024 ? int64_t(whole64_planned) : 1024;
+    const tp::SplitReturn &saving_model = whole64 ? tp::split_saving64 : tp::split_saving_model[lvl - 1], &work_model = whole64 ? tp::split_work64 : tp::split_work_model[lvl - 1];
+    int es = tp::split_log2(&saving_model, f, 1, E.qidx, cost_q16, work_base, exact, price) + tp::more_log2(saving_model, extra);
+    const int ew = tp::split_log2(&work_model, f, 1, E.qidx, cost_q16, work_base, exact, price) + tp::more_log2(work_model, extra);
+    if (whole64) {
+      int64_t excess = 0;
+      for (int64_t cell : cells) if (cell * 32 > squares) excess += cell - squares / 32;
+      es += tp::split_excess64_q16 * (tp::log2_16(uint64_t((float(excess) / jn + 0.02f) * 65536)) - 256) >> 16;
+    }
     tp::log_densities(f, tp_kind);
-    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + tp_split_loop[lvl == 4].correction(tp_kind, lvl, tp_split_error);
+    const int learned = tp_split_loop[whole64 ? 2 : lvl == 4].correction(tp_kind, lvl, tp_split_error);
+    int e = es - ew + tp::split_bias_sixteenths + (lvl == 4 ? tp::split_bias64_sixteenths : 0) + learned;
     e = e < -24 * 16 ? -24 * 16 : e > 6 * 16 ? 6 * 16 : e;
     const int64_t share = tp::scale_exp2(65536, e);
     tp_split_model_saving = tp::scale_exp2(cost_q16, es);
-    tp_split_model_work = tp::scale_exp2(tp_own_work, ew);
+    tp_split_model_work = tp::scale_exp2(work_base, ew);
     tp_split_tally = cost_q16 < (int64_t(f[0]) << 17);   // a penalised unsplit (beyond 2 bytes per pixel) teaches nothing
-    const int64_t priced_saving = cost_q16 * share, priced_work = at * tp_own_work;   // Q32 bytes
+    const int64_t priced_saving = cost_q16 * share, priced_work = at * work_base;   // Q32 bytes
     // A split is tried with probability min(1, share / split_floor): where work is nearly free its price no longer
     // screens out the splits that hardly pay, yet they would take most of the time.
     // Relative to the block's own cost, so it holds for a 300-byte tile as for a 30 KB one (an absolute
@@ -8520,7 +8572,11 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
     // dither) so the expected work stays continuous in the saving.
     const uint32_t floor_draw = uint32_t((uint64_t(tuning::hash(tuning::BlockKey{uint32_t(frame_x(x)), uint32_t(frame_y(y)), uint32_t(lvl) + 16},
                                                                 tuning::Knob::linear_work)) * tp::split_floor(price)) >> 32);   // Q16, uniform from 0
-    bool stop = priced_saving < priced_work || share < int64_t(floor_draw);
+    // The floor of a block searched whole is on the saving alone: its share of work is not on the scale of the others.
+    const int64_t floored = whole64 ? tp::scale_exp2(65536, es + learned) : share;
+    bool stop = priced_saving < priced_work || floored < int64_t(floor_draw);
+    // Four times what was expected of a block searched whole: the forecast is not made for these, most are far better split.
+    if (whole64 && cost_q16 >= 64 << 16 && jn >= bytes64 * 32 * E.lambda) stop = false;
 #ifdef TP_SPLIT_LOG
     if (split_log.lvl == lvl && split_log.x == x && split_log.y == y) {
       split_log.stopped = stop; split_log.cost = float(cost_q16) / 65536; split_log.own = tp_own_work; split_log.error = error; memcpy(split_log.extra, extra, sizeof extra);
@@ -8647,7 +8703,7 @@ static TINY_WASM_SIZE float decide_block(int x, int y, int lvl) {
 #ifdef TINY_THREE_PRICE
   if (tp_split_tally) {
     const float gain = jn - js;
-    tp_split_loop[lvl == 4].tally(lvl, tp_split_error, tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
+    tp_split_loop[whole64 ? 2 : lvl == 4].tally(lvl, tp_split_error, tp_kind, gain > 0 ? int64_t(gain / (8 * E.lambda) * 65536.0f) : 0, tp_split_model_saving,
                         int64_t((tp_work - tp_split_start) >> 12), tp_split_model_work);
   }
 #endif
@@ -8864,6 +8920,7 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
       }
     }
     tp_blocks.parent_choice[lvl] = best;
+    if (lvl == 4) whole64_planned = float((w_ref + best_w) >> 32);
     const tp::Config chosen = tp::config(tp::options.config[best]);
     const double extras = chosen.extras;
     E.split_probe_share = float(tp_blocks.probe_share * extras);
@@ -8877,6 +8934,8 @@ static TINY_WASM_SIZE float decide(int x, int y, int lvl) {
     if (divisible) open_node(x, y, lvl);
     float cost = decide_block(x, y, lvl);
     if (divisible) cost = decide_rect(x, y, lvl, cost);
+    if (divisible && lvl == 4 && !whole64_done) whole64_level.learn(cost / (8 * E.lambda));
+    if (divisible && lvl == 4 && !whole64_done) cost = offer_whole64(x, y, cost);
     E.settings = previous;
     E.split_probe_share = previous_probe;
     E.chroma_angle_share = previous_angle;
