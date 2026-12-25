@@ -464,6 +464,9 @@ struct RectInputs {
   int saving(int lvl, int kind, bool tall) const { return forecast(rect_yield[lvl - 1], rect_constant[0][kind], tall); }
   int work(int lvl, int kind, bool tall) const { return forecast(rect_units[lvl - 1], rect_constant[1][kind], tall); }
 };
+// Wide and tall halves, wide and tall quarters: how many of them a node may try, and their kind.
+static int rect_shapes(int lvl) { return lvl == 2 || lvl == 3 ? 4 : 2; }
+static int rect_kind(int lvl, int shape) { return lvl == 4 ? 5 : shape < 2 ? lvl - 1 : lvl + 1; }
 // What the tile's trials bring against that expectation, in bytes and in work: one level per kind for all classes, which
 // starts as if trials had already met an expectation of 32 / rect_lesson bytes.
 static PricedTrial rect_trials[RECT_KINDS];
@@ -481,7 +484,7 @@ static void print_rect_log(void);
 #endif
 // What a trial brought is known once the superblock is decided: nothing where a larger block won.
 struct RectLesson { float forecast, saved; int units; uint8_t kind, lvl, x, y; };
-static RectLesson rect_lessons[4 * (64 + 16 + 4)];
+static RectLesson rect_lessons[4 * (64 + 16 + 4 + 1)];
 static int rect_lesson_count;
 static TINY_WASM_SIZE void learn_rects(int x, int y) {
 #ifdef TP_RECT_LOG
@@ -489,7 +492,7 @@ static TINY_WASM_SIZE void learn_rects(int x, int y) {
 #endif
   for (int i = 0; i < rect_lesson_count; ++i) {
     const RectLesson &l = rect_lessons[i];
-    bool alive = true;
+    bool alive = l.lvl < 4 || E.split[bl_index(4, x, y)];   // or the block coded whole after all
     for (int above = l.lvl + 1; above < 5; ++above) alive &= E.split[bl_index(above, x + l.x, y + l.y)] == 1;
     rect_trials[l.kind].learn(l.forecast * rect_lesson, alive ? l.saved * rect_lesson : 0, int64_t(l.units));
   }
@@ -508,27 +511,11 @@ static TINY_WASM_NOINLINE TINY_WASM_SIZE float try_rect(int x, int y, int lvl, i
   ptag_uv = -1;
   return cost;
 }
-static TINY_WASM_NOINLINE TINY_WASM_SIZE float halves64(int x, int y, float cost) {
-  PricedTrial &trial = rect_trials[RECT_KINDS - 1];
-  const float bytes = cost / (8 * E.lambda), gain = halves64_forecast(x, y, bytes);
-  static constexpr uint16_t work[8] = {64, 159, 191, 232, 261, 273, 295, 360};
-  const float units = work[trial_class(tuning::three_price::log2_16(uint64_t(bytes * 8) + 1) / 16 - 4)] << 6;
-  if (!trial.pays(gain * 64 * 0.65f / units, x, y, 4)) return cost;
-  if (!rect_steps_ready) sum_steps(x, y); else WK(sad_px, 2 * 64 * 64);   // the units are fitted with it
-  const int along = rect_steps[0][16][16] + 1, across = rect_steps[1][16][16] + 1;
-  const bool tall = tuning::three_price::log2_16(along) > tuning::three_price::log2_16(across);
-  if (tall && ss_x > ss_y) return cost;   // 4:2:2 has no tall blocks
-  const uint64_t start = tp_work;
-  bool saved = false;
-  const float after = try_rect(x, y, 4, WIDE_HALVES + tall, cost, saved);
-  trial.learn(gain * rect_lesson, (cost - after) / (8 * E.lambda) * rect_lesson, int64_t(float((tp_work - start) >> 12) * 64 / units));
-  return after;
-}
 #ifdef TP_RECT_LOG   // -DTP_RECT_LOG=1 -include stdio.h: every shape of every node, for fit_rect.py; the encode stays as it is
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-static struct { int x, y, lvl; char text[640]; } rect_log[64 + 16 + 4];
+static struct { int x, y, lvl, split; char text[640]; } rect_log[64 + 16 + 4 + 1];
 static int rect_log_count;
 static void log_rect(int x, int y, int lvl, float cost) {
   static char *shared = (char *)mmap(NULL, 640, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -540,7 +527,7 @@ static void log_rect(int x, int y, int lvl, float cost) {
     for (int tall = 0; tall < 2; ++tall) for (int i = tall ? RECT_NODE : 1; i < RECT_INPUTS; ++i) to += sprintf(to, " %d", in.of[tall][i]);
     for (int s = 0; s < 4; ++s) {   // saved, units, outcome
       bool saved = false; int outcome = 0; const uint64_t start = tp_work;
-      if (lvl == 1 && s > 1) { to += sprintf(to, " 0 0 0"); continue; }
+      if (s >= rect_shapes(lvl)) { to += sprintf(to, " 0 0 0"); continue; }
       const int8_t split = E.split[bl_index(lvl, x, y)];
       const float J = try_rect(x, y, lvl, WIDE_HALVES + s, cost, saved, &outcome);
       to += sprintf(to, " %.4f %.0f %d", (cost - J) * bytes, float(tp_work - start) / 4096, outcome);
@@ -549,11 +536,11 @@ static void log_rect(int x, int y, int lvl, float cost) {
     _exit(0);
   }
   waitpid(child, NULL, 0);
-  auto &row = rect_log[rect_log_count++]; row.x = x; row.y = y; row.lvl = lvl; strcpy(row.text, shared);
+  auto &row = rect_log[rect_log_count++]; row.x = x; row.y = y; row.lvl = lvl; row.split = E.split[bl_index(lvl, x, y)]; strcpy(row.text, shared);
 }
 static void print_rect_log(void) {   // last: whether the node is part of the superblock as coded
   for (int i = 0; i < rect_log_count; ++i) {
-    bool alive = true;
+    bool alive = rect_log[i].lvl < 4 || !rect_log[i].split || E.split[bl_index(4, rect_log[i].x, rect_log[i].y)];
     for (int above = rect_log[i].lvl + 1; above < 5; ++above) alive &= E.split[bl_index(above, rect_log[i].x, rect_log[i].y)] == 1;
     fprintf(stderr, "%s %d\n", rect_log[i].text, alive);
   }
@@ -562,18 +549,17 @@ static void print_rect_log(void) {   // last: whether the node is part of the su
 #endif
 static TINY_WASM_SIZE float decide_rect(int x, int y, int lvl, float cost) {
   if (cost >= 1e29f || !tp_blocks.active) return cost;
-  if (lvl == 4) return halves64(x, y, cost);
 #ifdef TP_RECT_LOG
   log_rect(x, y, lvl, cost);
 #endif
-  if (tp_race[lvl + 1].whole > 0 && tp_race[lvl + 1].sum + cost >= tp_race[lvl + 1].whole) return cost;   // the block around has won
+  if (lvl < 4 && tp_race[lvl + 1].whole > 0 && tp_race[lvl + 1].sum + cost >= tp_race[lvl + 1].whole) return cost;   // the block around has won
   namespace tp = tuning::three_price;
-  const int count = lvl == 1 ? 2 : 4;   // wide and tall halves, wide and tall quarters
-  const auto kind_of = [&](int shape) { return shape < 2 ? lvl - 1 : lvl + 1; };
+  const int count = rect_shapes(lvl);
+  const auto kind_of = [&](int shape) { return rect_kind(lvl, shape); };
   const auto of = [](int sixteenths) { return tp::scale_exp2(int64_t(1) << 40, sixteenths) * (1.0f / float(int64_t(1) << 40)); };
   const float bytes = cost / (8 * E.lambda);
   // Few nodes promise more than this per unit, whatever their size: most need no closer look where work is dear.
-  const float most = bytes * (64 * rect_keep / 80000);
+  const float most = bytes * (64 * rect_keep / 45000);
   if (!rect_trials[kind_of(0)].pays(most, x, y, lvl) && !rect_trials[kind_of(count - 1)].pays(most, x, y, lvl)) return cost;
   RectInputs in(x, y, lvl, cost);
   rect_work(14);
