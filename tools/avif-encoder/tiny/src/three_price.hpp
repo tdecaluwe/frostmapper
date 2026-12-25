@@ -572,25 +572,37 @@ inline void log_densities(const int32_t *f, int16_t *k) {
 }
 // In-image loop of the split stop: what the splits tried saved and took against their forecasts corrects the ratio for the blocks
 // still to come: by a share n / (n + 4) of the logarithm after n tries, less the further a block's features are from the mean of
-// those tried (halved at two octaves per feature). Tries in a row that saved nothing lower it further: by an octave after eight,
-// or after one 64x64 block (each = 8), of which a tile has few.
+// those tried (halved at two octaves per feature). Tries in a row that saved nothing lower it further, for blocks of their
+// size and like them (halved at an octave): by an octave after eight at 8x8, and at each larger size after half as many, as a
+// picture has fewer of them. A block coded whole with more error than those is not like them: error, its log2 in sixteenths, counts
+// as four features. Without it tiles of thin lines lost 6 to 12 dB at high qualities for 3 % of the bytes.
 struct SplitLoop {
   int64_t real_saving, model_saving, real_work, model_work, n;   // Q16 bytes, Q16 bytes, units, units
   int32_t seen[feature_count];                                   // sums over the n tries
-  int32_t dry;                                                   // tries since the last that saved
+  struct Dry { int32_t n, seen[feature_count], error; } dry[4];   // per size: tries since the last that saved, their sums
   void reset() { *this = {}; }
-  int correction(const int16_t *k, int each) const {   // sixteenths
+  int correction(const int16_t *k, int lvl, int error) const {   // sixteenths
     if (n == 0) return 0;
     const int lr = (log2_16(uint64_t(real_saving + 65536)) - log2_16(uint64_t(model_saving + 65536))) -
                    (log2_16(uint64_t(real_work + 64)) - log2_16(uint64_t(model_work + 64)));
     int64_t far = 0;
     for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - seen[i] / int32_t(n); far += d * d; }
     constexpr int64_t half = 32 * 32 * (feature_count - 1);
-    return int((int64_t(lr) * n / (n + 4) - (log2_16(uint64_t(8 + dry * each)) - 3 * 16)) * half / (half + far));
+    const Dry &run = dry[lvl - 1];
+    int64_t apart = 0;
+    if (run.n) {
+      for (unsigned i = 1; i < feature_count; ++i) { const int64_t d = k[i] - run.seen[i] / run.n; apart += d * d; }
+      const int64_t d = error - run.error / run.n;
+      if (d > 0) apart += 4 * d * d;
+    }
+    return int(int64_t(lr) * n / (n + 4) * half / (half + far) -
+               int64_t(log2_16(uint64_t(8 + (run.n << (lvl - 1)))) - 3 * 16) * (half / 4) / (half / 4 + apart));
   }
-  void tally(const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
+  void tally(int lvl, int error, const int16_t *k, int64_t saving_q16, int64_t forecast_q16, int64_t work, int64_t forecast_work) {
     real_saving += saving_q16; model_saving += forecast_q16; real_work += work; model_work += forecast_work; ++n;
-    dry = saving_q16 > 0 ? 0 : dry + 1;
+    Dry &run = dry[lvl - 1];
+    if (saving_q16 > 0) run = {};
+    else { ++run.n; run.error += error; for (unsigned i = 1; i < feature_count; ++i) run.seen[i] += k[i]; }
     for (unsigned i = 1; i < feature_count; ++i) seen[i] += k[i];
   }
 };
