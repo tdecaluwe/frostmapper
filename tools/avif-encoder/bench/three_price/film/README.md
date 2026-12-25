@@ -384,3 +384,19 @@ Tiles named as worst: kv-grey z14_8515_4600 +3.2 % is +.1 %, kartverket z16_3406
 
 Both steps with the rectangle forecast, against 40c85256: 364 tiles over 22 qualities -.10/-.30/-.30 % at 1/.8/.5 (3 tiles over +1 % at each, 14/41/23 under -1 %), over four qualities .00 % at 0,
 for +1.6/+1.8/+2.7/-9.9 % counted work. 40 film frames -1.03/-.11 % at .8/.5; real time on 12 of them +2.8/-8.0 %, control -.8/+.7 %. 1634 bytes more gzipped.
+
+## The gap by rate
+40 frames, setting .5 against preset 4, by the bits per pixel of preset 4: under .05 +11.2 %, to .1 +3.7, to .2 +2.7, to .4 +1.6, above +1.3 to +1.5.
+`tears_6200`, the largest gap (+8.2 %), is mostly a low-rate frame: +12.0, +9.7, +6.9, +3.0 % in the first four.
+Its gap and those of `blue_sky` and `city_4cif` under .1 bits per pixel fall by a third to two thirds at setting 0: trials that are not bought at .5.
+
+Size at equal PSNR and CPU time over that of preset 4 (12 frames, native, best of 2; its time interpolated at the same PSNR), by our quality and setting:
+
+| quality | .5 | .35 | .25 | 0 |
+|---|---|---|---|---|
+| 76 | +1.6 % at 1.35 | +.1 at 2.46 | -.4 at 3.69 | -.6 at 4.74 |
+| 52 | +2.6 at .79 | +.4 at 1.46 | -.3 at 2.52 | -.5 at 3.92 |
+| 28 | +5.8 at .60 | +3.9 at 1.01 | +3.4 at 1.68 | +3.1 at 2.49 |
+| 16 | +8.5 at .41 | +6.0 at .71 | +5.2 at 1.21 | +4.9 at 1.85 |
+
+One setting spends 1.35 times the time of preset 4 at quality 76 and .4 times at 16. At low quality 3 to 5 % remain whatever is bought: tools or decisions we lack there.
