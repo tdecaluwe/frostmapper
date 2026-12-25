@@ -117,10 +117,9 @@ static uint8_t eob_index[1025];
 static uint16_t end_prices[9][2][2][24];
 static TINY_WASM_SIZE const uint16_t *end_price(int pt, int t, int size, int lw, int lh, int line) {
   uint16_t *const prices = end_prices[size - 4][line][pt];
-  if (!prices[2]) for (int end = 1 << (lw + lh); end; --end) {   // the first of each kind stays
-    const int token = end < 3 ? end : 33 - __builtin_clz(end - 1);
-    if (end > 2 && (end - eob_start[token]) & ((1 << (eob_bits[token] - 1)) - 1)) continue;
+  if (!prices[2]) for (int end = 1; end <= 1 << (lw + lh);) {   // the first of each kind
     sink_t k = {0, 0}; code_end(&k, pt, t, lw, lh, line, end); prices[eob_index[end]] = uint16_t(k.cost);
+    end += end < 3 ? 1 : 1 << (eob_bits[33 - __builtin_clz(end - 1)] - 1);
   }
   return prices;
 }

@@ -378,6 +378,6 @@ Three things did pay. Size at equal PSNR, %, and counted work, %:
 | deblocking stronger at coarse steps, weaker at fine ones | -.18, 0 | | | -.21, 0 | -.07/-.09/-.08/not run, 0 |
 | all three on 5ee96e6e | -.77, +.6 | | -.58, -.1 | | 91 tiles: -.12/-.21/-.23/not run, -.7/+1.1/+.7 |
 
-The first two rows are over 12 frames, on which the CDEF sets and the trial's tables were also fitted.Modelled time of the first row on 30 tiles: -.6/+.3/-.3 % at 1/.8/.5.
+The first two rows are over 12 frames, on which the CDEF sets and the trial's tables were also fitted. Modelled time of the first row on 30 tiles: -.6/+.3/-.3 % at 1/.8/.5.
 Real WebAssembly time of all three on 5ee96e6e, interleaved, with a second copy of the base within .3 %: 12 tiles +.5 to +.7 % at 1, +1.4 % at .8, +1.3 % at .5; two film frames -1.6 % at .8 and -2.8 % at .5.
 At 0 the second copy was off by more: tiles read +1.1 and +1.4 % with it at -.6 and -.5 %. 1203 bytes more gzipped; lossless files of 46 tiles and the ordinary build unchanged.
