@@ -401,4 +401,4 @@ Against 47a2ea1c, size at equal PSNR, % (tiles: 364 with Kodak, 4:4:4, quality 1
 
 Single qualities over +3 %: one tile (ign z16/34031/23341 at 25: the same bytes, -.10 dB) at every setting, one more at .5, and one frame at .8 (cosmos at 40, +3.3 %).
 Real WebAssembly time on 46 tiles, order shuffled, only runs with the second copy of the base within .3 %: +.6 and +.9 % at 1, +1.5 % at .8, +1.6 and +2.1 % at .5; at 0, on 12 tiles, +.9 %.
-So at 1 the tiles pay about what they gain. No run on film frames had a good enough control. Decoding with dav1d: no difference beyond the noise, which was 2 %. 1637 bytes more gzipped.
+So at 1 the tiles pay about what they gain. No run on film frames had a good enough control. Decoding with dav1d: no difference beyond the noise, which was 2 %. 1627 bytes more gzipped.
