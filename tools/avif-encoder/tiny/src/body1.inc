@@ -195,8 +195,10 @@ static uint8_t above_palette[MI];                 // whether the 4x4 cell above 
 static int g_txsel;
 static int g_dq_cur, g_dq_sb, g_dq_pending;
 static cdf_t g_dq_cdf[5];
+#ifdef TINY_THREE_PRICE
+static constexpr int g_photo = 0;                       // no choice hangs on the kind of image
+#else
 static int g_photo;                                     // photographic tile
-#ifndef TINY_THREE_PRICE
 static int g_lowcol;                                    // tile of few colours
 #endif
 #ifdef TINY_STATS
@@ -421,7 +423,7 @@ struct LeafOffer {
 #endif
   }
 };
-static tuning::three_price::SplitLoop tp_split_loop;
+static tuning::three_price::SplitLoop tp_split_loop[2];   // [1]: of 64x64 blocks, whose saving is too uneven to teach the smaller ones
 static tuning::three_price::Controller tp_ctl;   // the image's price controller
 static const tuning::three_price::Features *tp_features;   // of the superblock being coded
 // Whether a 16x16 block is tried whole before it is split. What the try brings beyond the split and the blocks merged from
