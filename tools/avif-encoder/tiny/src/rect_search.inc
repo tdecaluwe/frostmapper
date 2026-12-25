@@ -18,13 +18,13 @@ static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_types(const RectBlock
   if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.residual.keep(trial, b.w * b.h); }
 }
 // The `count` best of the modes in `todo` by transformed difference and rate over the given planes.
-template <class Rate> static TINY_WASM_SIZE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked, const Rate &rate) {
+template <class Rate> static TINY_WASM_SIZE int rect_rank(const RectBlock &b, const edges_t *e, int first, int planes, uint32_t todo, int count, uint8_t *ranked, const Rate &rate, int direction = 0) {   // `direction`: its angles, not modes
   int error[8], n = 0;
   uint8_t pred[RECT_AREA];
   for (; todo; todo &= todo - 1) {
     const int m = __builtin_ctz(todo);
     int s = int(rank_rate(rate(m)));
-    for (int p = 0; p < planes; ++p) { predict_e(e + p, b.w, m, 0, pred); s += transformed_difference(first + p, b.x, b.y, b.w, b.h, pred); }
+    for (int p = 0; p < planes; ++p) { predict_e(e + p, b.w, direction ? direction : m, direction ? m - 3 : 0, pred); s += transformed_difference(first + p, b.x, b.y, b.w, b.h, pred); }
     int at = n < count ? n++ : count;
     for (; at && error[at - 1] > s; --at) if (at < count) { error[at] = error[at - 1]; ranked[at] = ranked[at - 1]; }
     if (at < count) { error[at] = s; ranked[at] = uint8_t(m); }
@@ -33,17 +33,23 @@ template <class Rate> static TINY_WASM_SIZE int rect_rank(const RectBlock &b, co
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE void rect_further_modes(const RectBlock &b, const edges_t &e, RectLuma &l, int count) {
   uint8_t ranked[8], pred[RECT_AREA];
-  const int n = rect_rank(b, &e, 0, 1, 0x1fff & ~l.modes, count, ranked, [&](int m) { blk_t t = {}; t.ymode = uint8_t(m); return rect_mode_cost(b, t); });
-  const int types[2] = {TX_DCT, l.residual.type};
   RectResidual trial;
-  for (int i = 0; i < n; ++i) {
-    blk_t t = {}; t.ymode = ranked[i];
-    const float mode_cost = rect_mode_cost(b, t);
-    if (mode_cost >= l.cost) continue;
-    predict_e(&e, b.w, t.ymode, 0, pred);
-    finish_rival = l.cost - mode_cost;
-    rect_code(0, b, pred, t.ymode, types, types[1] == TX_DCT ? 1 : 2, trial);
-    if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual.keep(trial, b.w * b.h); memcpy(l.pred, pred, b.w * b.h); }
+  for (int direction = 0;;) {   // the modes, then the angles of the best one
+    const auto candidate = [&](int m) { blk_t t = {}; t.ymode = uint8_t(direction ? direction : m); t.ad = int8_t(direction ? m - 3 : 0); return t; };
+    const uint32_t todo = direction ? 0x7f & ~(1u << (l.best.ad + 3)) : 0x1fff & ~l.modes;
+    const int n = rect_rank(b, &e, 0, 1, todo, count, ranked, [&](int m) { return rect_mode_cost(b, candidate(m)); }, direction);
+    const int types[2] = {TX_DCT, l.residual.type};
+    for (int i = 0; i < n; ++i) {
+      const blk_t t = candidate(ranked[i]);
+      const float mode_cost = rect_mode_cost(b, t);
+      if (mode_cost >= l.cost) continue;
+      predict_e(&e, b.w, t.ymode, t.ad, pred);
+      finish_rival = l.cost - mode_cost;
+      rect_code(0, b, pred, t.ymode, types, types[1] == TX_DCT ? 1 : 2, trial);
+      if (trial.cost + mode_cost < l.cost) { l.cost = trial.cost + mode_cost; l.best = t; l.residual.keep(trial, b.w * b.h); memcpy(l.pred, pred, b.w * b.h); }
+    }
+    if (direction || !b.angles() || !is_directional(l.best.ymode)) return;
+    direction = l.best.ymode;
   }
 }
 static TINY_WASM_SIZE TINY_WASM_NOINLINE float rect_further_chroma(const RectBlock &b, const RectBlock &area, const edges_t *e, int ymode, uint32_t todo, int count, uint8_t &mode, RectResidual (&best)[2], uint8_t (&pred)[2][RECT_AREA], const blk_t &plain) {
