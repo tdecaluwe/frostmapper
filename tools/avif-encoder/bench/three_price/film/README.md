@@ -506,23 +506,39 @@ The port (avifenc, 4:2:0, qualities 24 to 52 dB in steps of 4) with its Wiener u
 The planes are the same byte for byte in all 60 frames. The port aims at the samples before rounding, SVT at the rounded planes that are measured: that costs the port
 up to 2.5 % on dark frames (.1 to 1 on most) and is not a loss in the picture. Time: 12 frames, 3 qualities, one core, interleaved, the best of 2, over preset 4.
 
-| | size, 40 tuning frames | .05-.2 | .2-.6 | .6-2 | 20 held | time as shipped | against SSE4.2 |
-|---|---|---|---|---|---|---|---|
-| SVT 4 | 0 | 0 | 0 | 0 | 0 | 1 | 1 |
-| SVT 3 | -2.5 | -3.1 | -2.2 | -2.0 | -2.3 | 1.83 | 1.8 |
-| SVT 2 | -3.8 | -4.9 | -3.4 | -3.0 | -3.5 | 3.22 | 3.2 |
-| port .5 before | +3.1 | +2.4 | +3.3 | +3.4 | | | |
-| port .5 | +2.1 | +.8 | +2.3 | +3.2 | +1.9 | .60 | .44 |
-| port .25 | -1.4 | -2.1 | -1.8 | -.5 | | 1.65 | 1.19 |
-| port 0 before | -1.0 | -.9 | -1.4 | -1.1 | | | |
-| port 0 | -2.0 | -2.5 | -2.4 | -1.3 | -1.9 | 3.28 | 2.37 |
+Size: SVT at 19 qualities, CRF 5 to 62, the port at 11, 22 to 52 dB in steps of 3. An earlier version of this table had 8 points for SVT. On dark frames one step went from 31 to 174 KB
+there, and the curve drawn through it flattered SVT: by .7 to .9 % on average at preset 4, by 7 % on the worst frame. Times are from before the last changes of the port.
+
+| | size, 40 tuning frames | .05-.2 | .2-.6 | .6-2 | time as shipped | against SSE4.2 |
+|---|---|---|---|---|---|---|
+| SVT 4 | 0 | 0 | 0 | 0 | 1 | 1 |
+| SVT 3 | -2.4 | -3.1 | -2.2 | -1.9 | 1.83 | 1.8 |
+| SVT 2 | -3.6 | -4.9 | -3.4 | -2.7 | 3.22 | 3.2 |
+| port .5 | +1.2 | +.3 | +1.3 | +1.8 | .60 | .44 |
+| port 0 | -2.7 | -2.7 | -3.5 | -2.3 | 3.28 | 2.37 |
+
+At equal PSNR the port at 0 is .4 % smaller than preset 3 and .8 % larger than preset 2; at .5 it is 3.6 and 4.8 % larger.
+
+**Filters of the slow presets**, forced into preset 4 (29 frames up to 1080p; instructions of one SD frame, AVX2):
+
+| | presets | size | instructions |
+|---|---|---|---|
+| deblocking level searched per plane from the start (1 for 2) | 3 to -1 | -.02 | +1.3 |
+| Wiener taps refined (3 for 4) | 3 to -1 | -.03 | +.4 |
+| CDEF: more strengths (3 for 5) | 3 to 1 | -.17 | +3 |
+| CDEF: more still (2) | 0 | -.23 | +10 |
+| CDEF: all strengths (1) | -1 | -.27 | +25 |
+| self-guided filter, all sets | -1 | -.18 | +11 |
+| all of preset 0 | 0 | -.28 | +12 |
+| all of preset -1 | -1 | -.40 | +38 |
 
 What presets 3 and 2 add to preset 4, by its source: blocks of 4 to 1 and of 4x4, both of which the port has; probabilities updated at every block of the search rather than less often;
 more candidates coded in full (preset 2). The self-guided filter and the partitions into three come only with its research presets.
 
 What is left, by expected gain per work (values from the ablations above, not new measurements unless said):
-1. Dark scenes: Dancers +6.7 % at setting 0, nocturne_23820 +3.6, BarScene +2.8, DinnerScene (held) +5.7, where the mean is -2. The target above explains .7 to 2.5 of it, the rest is not explained.
-2. Deblocking by block (the format has a level per superblock): film wants 1.5 times the level, -.2 to -.5 % for no work in the search, maps do not.
+1. Dark scenes: most of what stood here came from the few points of SVT's curve. Against dense points at setting 0: Dancers +3.7 % (luma alone -.4), nocturne_23820 +1.3 (-9.9), BarScene +.2 (-2.7):
+   what is left is colour.
+2. Deblocking by block: not promising any more. With the new filters the best level for each picture saves .09 % on 30 tiles and .05 % on 10 film crops at setting .5.
 3. Filter intra: worth .35 % to SVT for no measurable time; the port has the code switched off, since the flag cost the tiles what it saved.
 4. Probabilities updated within a superblock: 1.0 % for 4 % of the time is what SVT gains over none at all; the port follows them from superblock to superblock, so expect a part.
 5. Every transform type for the modes that rectangles try: -.42 % on film for 13 % more work at .5.
