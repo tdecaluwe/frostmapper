@@ -2265,3 +2265,32 @@ over all, from the one price of a bit. Between q 38 and 44 the encoder there goe
 later and as abruptly; at .4-.8 bits per pixel that costs 3.4 %, below .4 it gains 2.8 % (18 qualities).
 
 Three-price gzip 147.8 KB as before; the ordinary build and lossless files are the same.
+
+### How the 256x256 Wiener units work (207e04df), for a port
+
+All of it is in `tiny/src/restore.inc`; `superblock()` is called for every superblock once it is decided, before the next.
+
+1. **Units.** Per plane, 256x256 samples, 128x128 for 4:2:0 chroma. A plane has max(1, round(size / unit)) units each way, so the last
+   one is up to one and a half long. A unit begins at the first superblock that holds its corner.
+2. **Noting.** Where a unit begins, a mark goes into the notes, and from there every symbol of the tile is noted (its two
+   cumulative frequencies and its place, 4 bytes) and not coded. The adaptation of the frequencies runs on as usual.
+3. **Buying the sums.** Per superblock and plane the squared error is taken from every fifth row and turned into bytes. The mean per
+   superblock so far goes to the priced trial, with one random draw per unit. Once it says no, the unit is given up for good.
+4. **Summing.** The superblock is gathered with 6 rows and columns of its neighbours, CDEF is applied to the copy, and the products of the error
+   and of 15 second differences are added up: 136 pairs for luma, 45 for chroma, every third row, shifted per superblock.
+   Deblocking is not in the samples; it was found to change too little.
+5. **Solving.** When every open unit is complete or given up (or 48 are open, or the notes are full): three rounds of least squares in turn
+   for the taps across and down, clamped and rounded; the plane's last filter is tried too. A filter is used if the
+   bytes saved, less rounding (1/12 per changed sample), exceed its taps and flag. Then the notes are coded, each mark as flag and taps.
+6. **Header.** It is written again if any unit is filtered. If no unit is and no more can follow, restoration is off and has no flags.
+
+**What must match the decoder.** The syntax: flag and taps in front of the superblock where the unit begins, planes in order; taps down before
+those across; distance 3, 2, 1, without 3 for chroma; coded against the plane's last used filter, which starts at 3, -7, 15. The encoder
+never runs the filter, so its result need not match. The fit differs from the decoder in these points, on purpose:
+- The decoder's units and its stripes of 64 rows (halved for 4:2:0) lie 8 luma rows higher than the superblocks. The fit uses superblocks.
+- Across a stripe's edge the decoder reads two deblocked rows without CDEF and repeats the outer one. The fit reads on in the picture with CDEF.
+- At the picture's edges both repeat the last sample.
+An encoder that has the filtered rows at hand can fit to them and spare the copy, the CDEF of step 4 and the first two differences.
+
+**Memory.** Fixed: notes 1 MB, neighbours' rows 152 KB (for a width of 4096) and columns 3 KB, units 52 KB, samples 35 KB. Per picture: nothing of
+its own; notes beyond 1 MB use the last two thirds of the unused output space.
