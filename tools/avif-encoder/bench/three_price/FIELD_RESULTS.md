@@ -2240,3 +2240,28 @@ One failed 32x32 trial lowers the later split forecasts of a picture by 1.5 to 2
 the palettes below are then never reached. Trying splits without the learnt correction on 1/16, 1/8 or 1/4 of the blocks, or always
 at 32 and above: the two rare ones leave that dip, the last cures it in part (21.8 -> 22.5 dB for 6233 -> 6356 bytes), and on 113
 tiles every variant loses .01 to .14 %, with nve-steep z11_1064_570 up to +14 %.
+
+## Filter strengths fitted on tiles and film together
+
+Each strength was moved on its own at setting .8, on 113 tiles and 40 film frames, 12 qualities. With the Wiener units above the
+deblocking level is right for both: 1.5 times costs +.10 % on tiles and +.14 % on film, half +.04 and +.16 (film alone had
+asked for 1.8 times before). Luma CDEF was too strong in the middle: the primary strength goes from 15, 6, 4, 2 to
+8, 4, 2, 1 at qindex 175, 150, 125, 100, the secondary one of chroma from 1 to 0 at 150. The rest of the table stays.
+
+Size at equal PSNR against the section above, same work:
+
+| | 1 | .8 | .5 | 0 |
+|---|---|---|---|---|
+| 364 tiles | +.04 | -.01 | -.04 | -.04 |
+| 40 film frames, .1-.4 bits per pixel | +.15 | -.28 | -.34 | -.35 |
+| 20 film frames outside every fit | | -.33 | | -.43 |
+
+No tile loses more than .4 %. Layers at 0: -.18 (ign-ortho) to +.06 (swisstopo); at 1 swisstopo +.20, ch-winter +.18, Kodak +.14.
+At setting 1 film loses, worst frames +1.2 and +1.0; probably because the Wiener filter, which takes over from CDEF, is rarely bought there (not measured).
+The filters follow the quality alone, so the setting does not enter.
+
+All three sections together on the 20 unseen film frames, against 2a78d244: -2.32 / -2.04 % at .8 / 0. One loses: Noise_Soccer +5.5 %
+over all, from the one price of a bit. Between q 38 and 44 the encoder there goes from smoothing the noise to coding it, now a little
+later and as abruptly; at .4-.8 bits per pixel that costs 3.4 %, below .4 it gains 2.8 % (18 qualities).
+
+Three-price gzip 147.8 KB as before; the ordinary build and lossless files are the same.
