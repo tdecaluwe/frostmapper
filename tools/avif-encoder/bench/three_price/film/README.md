@@ -500,3 +500,31 @@ The extremes are no film: MissionControlClip3 (screen) +18.5 %, CSGO (game) -14.
 
 ### Memory (`memory.mjs`, WASM, a fresh module per encode)
 Same as the tip in all 42 cases: 7.0 to 7.2 MB at 300x200, 20.9 to 27.6 MB at 1920x1080, 71.8 to 102.2 MB at 4096x2304, the largest size allowed. The most is lossless with alpha. All 84 files decode.
+
+## The Rust port with filters after coding, December 2026
+The port (avifenc, 4:2:0, qualities 24 to 52 dB in steps of 4) with its Wiener units of 256, self-guided filter and CDEF by block, against the same SVT files.
+The planes are the same byte for byte in all 60 frames. The port aims at the samples before rounding, SVT at the rounded planes that are measured: that costs the port
+up to 2.5 % on dark frames (.1 to 1 on most) and is not a loss in the picture. Time: 12 frames, 3 qualities, one core, interleaved, the best of 2, over preset 4.
+
+| | size, 40 tuning frames | .05-.2 | .2-.6 | .6-2 | 20 held | time as shipped | against SSE4.2 |
+|---|---|---|---|---|---|---|---|
+| SVT 4 | 0 | 0 | 0 | 0 | 0 | 1 | 1 |
+| SVT 3 | -2.5 | -3.1 | -2.2 | -2.0 | -2.3 | 1.83 | 1.8 |
+| SVT 2 | -3.8 | -4.9 | -3.4 | -3.0 | -3.5 | 3.22 | 3.2 |
+| port .5 before | +3.1 | +2.4 | +3.3 | +3.4 | | | |
+| port .5 | +2.1 | +.8 | +2.3 | +3.2 | +1.9 | .60 | .44 |
+| port .25 | -1.4 | -2.1 | -1.8 | -.5 | | 1.65 | 1.19 |
+| port 0 before | -1.0 | -.9 | -1.4 | -1.1 | | | |
+| port 0 | -2.0 | -2.5 | -2.4 | -1.3 | -1.9 | 3.28 | 2.37 |
+
+What presets 3 and 2 add to preset 4, by its source: blocks of 4 to 1 and of 4x4, both of which the port has; probabilities updated at every block of the search rather than less often;
+more candidates coded in full (preset 2). The self-guided filter and the partitions into three come only with its research presets.
+
+What is left, by expected gain per work (values from the ablations above, not new measurements unless said):
+1. Dark scenes: Dancers +6.7 % at setting 0, nocturne_23820 +3.6, BarScene +2.8, DinnerScene (held) +5.7, where the mean is -2. The target above explains .7 to 2.5 of it, the rest is not explained.
+2. Deblocking by block (the format has a level per superblock): film wants 1.5 times the level, -.2 to -.5 % for no work in the search, maps do not.
+3. Filter intra: worth .35 % to SVT for no measurable time; the port has the code switched off, since the flag cost the tiles what it saved.
+4. Probabilities updated within a superblock: 1.0 % for 4 % of the time is what SVT gains over none at all; the port follows them from superblock to superblock, so expect a part.
+5. Every transform type for the modes that rectangles try: -.42 % on film for 13 % more work at .5.
+6. More chroma modes: -.35 % with all of them, work not measured.
+7. More candidates in full: .64 % for 20 % of the time to SVT.
