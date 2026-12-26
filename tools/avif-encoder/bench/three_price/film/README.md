@@ -523,7 +523,7 @@ At equal PSNR the port at 0 is .4 % smaller than preset 3 and .8 % larger than p
 
 | | presets | size | instructions |
 |---|---|---|---|
-| deblocking level searched per plane from the start (1 for 2) | 3 to -1 | -.02 | +1.3 |
+| deblocking level searched without early exit (1 for 2) | 3 to -1 | -.02 | +1.3 |
 | Wiener taps refined (3 for 4) | 3 to -1 | -.03 | +.4 |
 | CDEF: more strengths (3 for 5) | 3 to 1 | -.17 | +3 |
 | CDEF: more still (2) | 0 | -.23 | +10 |
@@ -538,7 +538,7 @@ more candidates coded in full (preset 2). The self-guided filter and the partiti
 What is left, by expected gain per work (values from the ablations above, not new measurements unless said):
 1. Dark scenes: most of what stood here came from the few points of SVT's curve. Against dense points at setting 0: Dancers +3.7 % (luma alone -.4), nocturne_23820 +1.3 (-9.9), BarScene +.2 (-2.7):
    what is left is colour.
-2. Deblocking by block: not promising any more. With the new filters the best level for each picture saves .09 % on 30 tiles and .05 % on 10 film crops at setting .5.
+2. Deblocking by block: not promising any more. With the new filters the best level for each picture saves .09 % on 30 tiles and .05 % on 40 film crops at setting .5.
 3. Filter intra: worth .35 % to SVT for no measurable time; the port has the code switched off, since the flag cost the tiles what it saved.
 4. Probabilities updated within a superblock: 1.0 % for 4 % of the time is what SVT gains over none at all; the port follows them from superblock to superblock, so expect a part.
 5. Every transform type for the modes that rectangles try: -.42 % on film for 13 % more work at .5.
