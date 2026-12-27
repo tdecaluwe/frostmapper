@@ -1,0 +1,1311 @@
+diff --git a/docs/tafjordfjella-bounded-routing.md b/docs/tafjordfjella-bounded-routing.md
+new file mode 100644
+index 0000000..e2fed16
+--- /dev/null
++++ b/docs/tafjordfjella-bounded-routing.md
+@@ -0,0 +1,42 @@
++# Bounded-memory exact routing prototype
++
++This native CLI routes between arbitrary longitude/latitude pins on the existing 50 km Tafjordfjella terrain and writes a GPX track. It uses the same 8 m sampled graph and fixed ski-style benchmark metric as the extent-index study. All comparison tolerances and baseline definitions remain the same. This is a single-query-worker Linux prototype. It does not use Frostmapper's full production smoothing and edge sampling, and it has not been deployed to or timed on an iPhone or an Android device.
++
++## Search and storage
++
++The exact shortcut archive is unchanged. Twelve waypoint-independent landmarks add interval bounds at the shared portals. A bound stores a binary64 lower distance and a 16-bit outward rounding offset. Directed rounding gives a lower distance from Dijkstra and an upper distance from its witness path. When the upper offset cannot fit, that component is conservatively unbounded. The triangle inequality makes the maximum interval separation over landmarks admissible. Local finish connectors extend those bounds from the portals to an arbitrary destination. Grouping destination connectors by cost gives an additional bound from their interval envelopes. Taking the minimum across groups keeps all connectors eligible. Taking the maximum of that result, the ordinary landmark bound, and the geometric bound further tightens the estimate. The query allows a label to reopen.
++
++Each route pays one start and one finish connector, so their common minimum costs can be removed from the search and restored at the end. This is a constant shift on every candidate route. A direct route within one block is included when determining that shift, so reduced connector costs stay nonnegative. Removing common endpoint costs prevents a compulsory, extremely expensive edge from erasing meaningful differences between the remaining corridors in binary64 arithmetic. The selected shortcut chain is unpacked and rescored against the original terrain.
++
++Data are paged rather than loaded for the full extent. Portal coordinates come from arithmetic grid IDs, tile geometry is only materialized while its record is decoded, and query labels are allocated in pages only when used. Shortcut records have a configurable LRU limit. Landmark pages have a separate fixed LRU. The underlying height raster is mapped read-only, slope penalties are computed and cached locally, and the process releases mapped terrain pages during reconstruction and between routes. The limit on decoded shortcuts and the limit on decoded landmark pages stay fixed with area. Query labels and the heap can still grow with the search.
++
++The routing index consists of 379,481,193 bytes of exact shortcuts and 52,565,112 bytes of landmark intervals and heights. The combined **432,046,305 bytes (412.0 MiB)** are **50.12% smaller** than the source PMTiles extract. The CLI additionally reads the 156,300,132-byte sampled height raster, which is the common terrain input for both benchmark solvers. The CLI does not need the original PMTiles file at query time. If another app keeps that file too, the raster is extra storage.
++
++## Full-grid verification
++
++All 12 unrelated start/end queries matched the fine-grid minimum cost within the relative tolerance of 1e-10. Every indexed route was reconstructed and rescored. Both cache configurations expanded **3,384,629 nodes** including local work, versus **163,148,562** for fine-grid A*. The aggregate reduction was **97.93%** and the mean per-route reduction was **93.64%**.
++
++| Full 50 km workload | Query total | Whole process peak RSS | Decoded shortcut cache |
++|---|---:|---:|---:|
++| Fine-grid A* reference | 151.81 s | Not measured | — |
++| Paged index | 11.61 s | 196.3 MiB | 48 MiB |
++| Paged index after requesting file-cache eviction | 24.00 s | 178.1 MiB | 24 MiB |
++
++The colder test used one query worker under a 420 MiB virtual address-space limit and requested eviction of the input files through POSIX fadvise. The operating system controls whether it grants that request. Adding its 0.51 s index open to the 24.00 s queries still gives **83.9% lower elapsed time** than the reference. The 48 MiB cache run was **92.4% faster**. These are desktop Linux timings with memory constraints, independent of phone CPU, storage and browser behavior. They exclude the offline build. The exact shortcut archive took 260.2 s in the previous experiment and the 12 landmark computations took about 40.8 s here. The build used a larger workstation cache and is not a handset operation.
++
++## Coverage scaling
++
++With identical coordinates and cache limits, the 25 km crop and full 50 km extent produced **byte-identical GPX files** and the same cost of 17,045.1216522. The grid grew from 3,073² to 6,251² nodes, or **4.14× the area at the same spacing**. Process RSS for that route grew from **48.6 to 54.4 MiB**, about 12%. The full workloads had different endpoints and longer routes in the larger area. Their respective peaks were 117.5 and 196.3 MiB. This demonstrates sublinear peak growth on the measured workloads. There is no constant-memory guarantee for arbitrarily difficult routes.
++
++## Run
++
++```sh
++g++ -O3 -march=native -fopenmp -std=c++17 experiments/routing-compact-index.cpp -lzstd -o /tmp/frostmapper-route
++FROSTMAPPER_CACHE_MIB=48 FROSTMAPPER_PORTAL_BOUNDS=tafjordfjella-portal-landmarks.dat \
++  /tmp/frostmapper-route tafjordfjella-8m.npy 6251 192 tafjordfjella-compact-b192.fmrc \
++  route 7.58716970 61.98385556 7.80624397 61.94358414 result.gpx
++```
++
++The raster's companion JSON supplies the projected grid origin and spacing. Waypoints snap to grid nodes. Use the matching terrain, shortcut archive, and landmark file for this fixed metric. The sample command's geographic pins produced a valid 1,586-point GPX track. To reproduce the workload timings, use `query` in place of `route ...`, and compare the raw log with the full-extent A* reference using `compare-compact-routing.py --extra-index tafjordfjella-portal-landmarks.dat`.
++
++The independent crop reference also matched all 12 crop queries. The indexed time was 3.00 s versus 34.56 s for fine-grid A*. On the full dataset, the separately exported 14.67 km GPX track has 1,586 finite points, valid snapped endpoints, and no step longer than 12 m in the lattice.
+diff --git a/experiments/compare-compact-routing.py b/experiments/compare-compact-routing.py
+new file mode 100644
+index 0000000..03efd3f
+--- /dev/null
++++ b/experiments/compare-compact-routing.py
+@@ -0,0 +1,48 @@
++"""Check compact index size, query costs, and visits against the extent benchmark."""
++import argparse
++import math
++import re
++import statistics
++from pathlib import Path
++
++
++def parse(log):
++    routes = {}
++    for line in log.read_text().splitlines():
++        fields = dict(re.findall(r"([a-z_]+)=([^ ]+)", line))
++        if "pair" in fields:
++            routes[int(fields["pair"])] = fields
++    return routes
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    for name in ("terrain", "archive", "reference", "compact"):
++        parser.add_argument(name, type=Path)
++    parser.add_argument("--extra-index", action="append", type=Path, default=[])
++    args = parser.parse_args()
++    reference, compact = parse(args.reference), parse(args.compact)
++    if set(reference) != set(compact) or len(reference) != 12:
++        parser.error("expected the same 12 complete queries in both logs")
++    for idx, row in reference.items():
++        other = compact[idx]
++        if row["start"] != other["start"] or row["goal"] != other["goal"]:
++            parser.error(f"waypoints differ on pair {idx}")
++        if not math.isclose(float(row["cost"]), float(other["cost"]), rel_tol=1e-10):
++            parser.error(f"minimum route costs differ on pair {idx}")
++    original_bytes = args.terrain.stat().st_size
++    indexed_bytes = args.archive.stat().st_size + sum(path.stat().st_size for path in args.extra_index)
++    base_nodes = sum(int(row["base_nodes"]) for row in reference.values())
++    compact_nodes = sum(int(row["index_nodes"]) for row in compact.values())
++    mean = statistics.fmean(1 - int(compact[idx]["index_nodes"]) / int(row["base_nodes"])
++                            for idx, row in reference.items())
++    base_time = sum(float(row["base_ms"]) for row in reference.values())
++    compact_time = sum(float(row["index_ms"]) for row in compact.values())
++    print(f"{len(reference)} minimum costs matched")
++    print(f"Terrain {original_bytes:,} bytes; archive {indexed_bytes:,} bytes; "
++          f"{1 - indexed_bytes / original_bytes:.2%} smaller")
++    print(f"Node visits {base_nodes:,} -> {compact_nodes:,}; "
++          f"aggregate reduction {1 - compact_nodes / base_nodes:.2%}; mean per route {mean:.2%}")
++    print(f"Total query time {base_time / 1000:.2f} s -> {compact_time / 1000:.2f} s")
++    if 2 * indexed_bytes > original_bytes:
++        parser.error("archive exceeds half of the terrain download size")
+diff --git a/experiments/routing-compact-index.cpp b/experiments/routing-compact-index.cpp
+new file mode 100644
+index 0000000..d76317c
+--- /dev/null
++++ b/experiments/routing-compact-index.cpp
+@@ -0,0 +1,752 @@
++// Exact symmetric tiled routing with witness pruning and lossless storage.
++#define FROSTMAPPER_EXTENT_NO_MAIN
++#include "routing-extent-index.cpp"
++#include <zstd.h>
++#include <list>
++#include <unordered_map>
++#include <sys/resource.h>
++
++using Bytes=std::vector<std::uint8_t>;
++using Cuts=std::vector<std::uint32_t>;
++size_t cacheLimit(){
++ const char* value=std::getenv("FROSTMAPPER_CACHE_MIB");
++ return (value?std::stoull(value):256ULL)<<20;
++}
++
++template<class T> void append(Bytes& bytes,T value){
++ const auto* p=reinterpret_cast<const std::uint8_t*>(&value);
++ bytes.insert(bytes.end(),p,p+sizeof(T));
++}
++template<class T> T read(const Bytes& bytes,size_t offset){
++ if(offset+sizeof(T)>bytes.size())throw std::runtime_error("Truncated shortcut record");
++ T value;
++ std::memcpy(&value,bytes.data()+offset,sizeof(value));
++ return value;
++}
++
++Bytes compress(const Bytes& plain){
++ Bytes output(ZSTD_compressBound(plain.size()));
++ const size_t size=ZSTD_compress(output.data(),output.size(),plain.data(),plain.size(),5);
++ if(ZSTD_isError(size))throw std::runtime_error(ZSTD_getErrorName(size));
++ output.resize(size);
++ return output;
++}
++
++Bytes pack(const Tile& tile){
++ const size_t n=tile.portals.size();
++ std::vector<std::uint8_t> remove(n*n);
++ for(size_t k=0;k<n;k++)for(size_t i=0;i<n;i++){
++  const double a=tile.arcs[i*n+k];
++  if(k==i||!std::isfinite(a))continue;
++  #pragma omp simd
++  for(size_t j=i+1;j<n;j++){
++   const double b=tile.arcs[k*n+j],c=tile.arcs[i*n+j];
++   const double sum=a+b;
++   // FastTwoSum: at equality the error must be nonpositive as well.
++   const double error=(std::max(a,b)-sum)+std::min(a,b);
++   if(a<c&&b<c&&(sum<c||(sum==c&&error<=0)))remove[i*n+j]=1;
++  }
++ }
++ Cuts cuts{0};
++ std::vector<std::uint16_t> targets;
++ std::vector<std::uint64_t> keys;
++ for(size_t i=0;i<n;i++){
++  for(size_t j=i+1;j<n;j++){
++   const double c=tile.arcs[i*n+j];
++   if(remove[i*n+j]||!std::isfinite(c))continue;
++   targets.push_back(j);
++   keys.push_back(bits(c));
++  }
++  cuts.push_back(targets.size());
++ }
++ Bytes first,second;
++ const size_t m=keys.size();
++ append(first,std::uint8_t(0));
++ for(const auto value:cuts)append(first,value);
++ for(const auto value:targets)append(first,value);
++ second=first;
++ first.resize(first.size()+m*8);
++ second.resize(second.size()+m*8);
++ const size_t offset=first.size()-m*8;
++ second[0]=1;
++ for(size_t i=0;i<m;i++){
++  const auto bits=keys[i],delta=bits^(i?keys[i-1]:0);
++  for(int byte=0;byte<8;byte++){
++   first[offset+m*byte+i]=bits>>(8*byte);
++   second[offset+m*byte+i]=delta>>(8*byte);
++  }
++ }
++ auto a=compress(first),b=compress(second);
++ return a.size()<=b.size()?std::move(a):std::move(b);
++}
++
++struct Rows {
++ std::vector<int> compact;
++ Cuts cuts;
++ std::vector<std::uint16_t> targets;
++ std::vector<double> costs;
++ size_t bytes() const{return compact.size()*sizeof(compact[0])+cuts.size()*sizeof(cuts[0])+targets.size()*sizeof(targets[0])+costs.size()*sizeof(costs[0]);}
++};
++
++Rows unpack(const Bytes& packed,size_t n){
++ const auto size=ZSTD_getFrameContentSize(packed.data(),packed.size());
++ constexpr size_t maxRecord=96ULL<<20;
++ if(size>maxRecord)throw std::runtime_error("Invalid shortcut record size");
++ Bytes plain(size);
++ if(ZSTD_decompress(plain.data(),plain.size(),packed.data(),packed.size())!=size)
++  throw std::runtime_error("Could not decompress shortcuts");
++ const bool delta=read<std::uint8_t>(plain,0);
++ Cuts upper(n+1);
++ for(size_t i=0;i<=n;i++)upper[i]=read<std::uint32_t>(plain,1+4*i);
++ const size_t m=upper[n],targetBase=1+4*(n+1),weightBase=targetBase+2*m;
++ if(weightBase+8*m!=size)throw std::runtime_error("Invalid shortcut arrays");
++ Rows result;
++ result.cuts.resize(n+1);
++ result.targets.resize(2*m);
++ result.costs.resize(2*m);
++ for(size_t i=0;i<n;i++){
++  result.cuts[i+1]+=upper[i+1]-upper[i];
++  for(size_t e=upper[i];e<upper[i+1];e++){
++   const auto j=read<std::uint16_t>(plain,targetBase+2*e);
++   if(j>=n||j<=i)throw std::runtime_error("Invalid shortcut target");
++   result.cuts[j+1]++;
++  }
++ }
++ for(size_t i=0;i<n;i++)result.cuts[i+1]+=result.cuts[i];
++ auto cursor=result.cuts;
++ std::uint64_t previous=0;
++ for(size_t i=0;i<n;i++)for(size_t e=upper[i];e<upper[i+1];e++){
++  const auto j=read<std::uint16_t>(plain,targetBase+2*e);
++  std::uint64_t key=0;
++  for(int byte=0;byte<8;byte++)key|=std::uint64_t(plain[weightBase+m*byte+e])<<(8*byte);
++  if(delta)key^=previous;
++  previous=key;
++  double cost;
++  std::memcpy(&cost,&key,sizeof(key));
++  const auto a=cursor[i]++,b=cursor[j]++;
++  result.targets[a]=j; result.targets[b]=i;
++  result.costs[a]=cost; result.costs[b]=cost;
++ }
++ return result;
++}
++
++struct PackedTile {
++ Tile geometry;
++ Bytes packed;
++ std::uint64_t offset=0;
++ std::uint32_t length=0;
++};
++
++int gridPortalId(int u,int n,int side,int across);
++
++struct Cache {
++ using Entry=std::pair<Rows,std::list<int>::iterator>;
++ const std::vector<PackedTile>& tiles;
++ std::ifstream archive;
++ const int width,side,across;
++ std::list<int> order;
++ std::unordered_map<int,Entry> rows;
++ size_t used=0,peak=0,loads=0,limit=cacheLimit();
++ Cache(const std::vector<PackedTile>& all,const char* filename,int n,int step,int count)
++  :tiles(all),archive(filename,std::ios::binary),width(n),side(step),across(count){
++  if(!archive)throw std::runtime_error("Cannot open shortcut archive");
++ }
++ const Rows& get(int i){
++  auto found=rows.find(i);
++  if(found!=rows.end()){
++   order.splice(order.begin(),order,found->second.second);
++   return found->second.first;
++  }
++  const auto& tile=tiles[i];
++  Bytes compressed(tile.length);
++  archive.seekg(tile.offset);
++  archive.read(reinterpret_cast<char*>(compressed.data()),tile.length);
++  if(!archive)throw std::runtime_error("Truncated shortcut file");
++  const auto& t=tile.geometry;
++  auto boundary=rect(t.x0,t.y0,t.x1,t.y1,width);
++  auto decoded=unpack(compressed,boundary.portals.size());
++  decoded.compact.reserve(boundary.portals.size());
++  for(int v:boundary.portals)decoded.compact.push_back(gridPortalId(v,width,side,across));
++  loads++;
++  if(loads%5000==0)std::cerr<<"Decoded records so far: "<<loads<<std::endl;
++  const size_t bytes=decoded.bytes();
++  while(!order.empty()&&used+bytes>limit){
++   const int old=order.back();
++   order.pop_back();
++   used-=rows.at(old).first.bytes();
++   rows.erase(old);
++  }
++  used+=bytes;
++  peak=std::max(peak,used);
++  order.push_front(i);
++  return rows.emplace(i,Entry{std::move(decoded),order.begin()}).first->second.first;
++ }
++};
++
++double roundedAdd(double a,double b,bool up){
++ const double sum=a+b;
++ if(!std::isfinite(sum))return sum;
++ const double error=(std::max(a,b)-sum)+std::min(a,b);
++ if(up&&error>0)return std::nextafter(sum,INF);
++ if(!up&&error<0)return std::nextafter(sum,0.0);
++ return sum;
++}
++
++struct PortalBounds {
++ struct Page {
++  std::vector<float> height;
++  std::vector<double> lo;
++  std::vector<std::uint16_t> delta;
++  std::list<size_t>::iterator recent;
++ };
++ static constexpr size_t pageSize=2048;
++ static constexpr size_t pageLimit=96;
++ int count=0;
++ size_t portals=0;
++ std::vector<double> lo;
++ std::vector<std::uint16_t> delta;
++ std::vector<float> heights;
++ mutable std::ifstream input;
++ mutable std::list<size_t> recent;
++ mutable std::unordered_map<size_t,Page> pages;
++ mutable size_t pageLoads=0;
++
++ const Page& page(size_t index)const{
++  auto found=pages.find(index);
++  if(found!=pages.end()){
++   recent.splice(recent.begin(),recent,found->second.recent);
++   return found->second;
++  }
++  if(pages.size()>=pageLimit){
++   pages.erase(recent.back());
++   recent.pop_back();
++  }
++  const size_t first=index*pageSize*count;
++  const size_t length=std::min(pageSize,portals-index*pageSize)*count;
++  recent.push_front(index);
++  Page record{{},{},{},recent.begin()};
++  record.height.resize(length/count);
++  input.seekg(3*sizeof(std::uint64_t)+(first/count)*sizeof(float));
++  input.read(reinterpret_cast<char*>(record.height.data()),record.height.size()*sizeof(float));
++  record.lo.resize(length);
++  record.delta.resize(length);
++  const size_t base=3*sizeof(std::uint64_t)+portals*sizeof(float);
++  input.seekg(base+first*sizeof(double));
++  input.read(reinterpret_cast<char*>(record.lo.data()),length*sizeof(double));
++  input.seekg(base+portals*count*sizeof(double)+first*sizeof(std::uint16_t));
++  input.read(reinterpret_cast<char*>(record.delta.data()),length*sizeof(std::uint16_t));
++  if(!input)throw std::runtime_error("Cannot read portal landmark page");
++  pageLoads++;
++  return pages.emplace(index,std::move(record)).first->second;
++ }
++ float height(int v)const{return page(size_t(v)/pageSize).height[size_t(v)%pageSize];}
++ void get(int v,std::array<std::pair<double,double>,12>& result)const{
++  const auto& p=page(size_t(v)/pageSize);
++  size_t i=(size_t(v)%pageSize)*count;
++  for(int l=0;l<count;l++,i++){
++   const double lower=p.lo[i];
++   if(p.delta[i]==65535){result[l]={lower,INF};continue;}
++   const auto upperBits=bits(lower)+p.delta[i];
++   double upper;
++   std::memcpy(&upper,&upperBits,sizeof(upper));
++   result[l]={lower,upper};
++  }
++ }
++ void save(const char* filename)const{
++  std::ofstream out(filename,std::ios::binary);
++  const std::uint64_t header[]={0x314c54524f504d46ULL,portals,std::uint64_t(count)};
++  out.write(reinterpret_cast<const char*>(header),sizeof(header));
++  out.write(reinterpret_cast<const char*>(heights.data()),heights.size()*sizeof(float));
++  out.write(reinterpret_cast<const char*>(lo.data()),lo.size()*sizeof(double));
++  out.write(reinterpret_cast<const char*>(delta.data()),delta.size()*sizeof(std::uint16_t));
++  if(!out)throw std::runtime_error("Cannot save portal landmarks");
++ }
++ void load(const char* filename,size_t expected) {
++  input.open(filename,std::ios::binary);
++  std::uint64_t header[3]{};
++  input.read(reinterpret_cast<char*>(header),sizeof(header));
++  if(header[0]!=0x314c54524f504d46ULL||header[1]!=expected||header[2]<1||header[2]>12)
++   throw std::runtime_error("Mismatched portal landmark archive");
++  portals=expected;count=header[2];
++  input.seekg(0,std::ios::end);
++  const size_t expectedSize=sizeof(header)+portals*(sizeof(float)+count*(sizeof(double)+sizeof(std::uint16_t)));
++  if(!input||size_t(input.tellg())!=expectedSize)throw std::runtime_error("Truncated portal landmark archive");
++ }
++};
++
++struct QueryLabels {
++ struct Label {
++  double cost=INF,h=-1;
++  int previous=-1,via=-1;
++  bool settled=false;
++ };
++ static constexpr int stride=256;
++ using Page=std::array<Label,stride>;
++ std::unordered_map<int,std::unique_ptr<Page>> pages;
++ int activePage=-1;
++ Page* active=nullptr;
++ Label& at(int v) {
++  const int p=v/stride;
++  if(p!=activePage){
++   auto& slot=pages[p];
++   if(!slot)slot=std::make_unique<Page>();
++   active=slot.get();activePage=p;
++  }
++  return (*active)[v%stride];
++ }
++ const Label& read(int v) const {
++  return (*pages.at(v/stride))[v%stride];
++ }
++};
++
++int gridPortalId(int u,int n,int side,int across){
++ const int x=u%n,y=u/n;
++ const bool onRow=y%side==0||y==n-1;
++ if(!onRow&&x%side&&x!=n-1)return -1;
++ const int thickRows=(y+side-1)/side;
++ const int base=thickRows*n+(y-thickRows)*(across+1);
++ return base+(onRow?x:x==n-1?across:x/side);
++}
++
++struct Compact {
++ const Terrain& t;
++ int side,across;
++ std::vector<PackedTile> tiles;
++ int portalCount=0;
++
++ Compact(const Terrain& terrain,int step)
++  :t(terrain),side(step),across((t.width-2+step)/step),tiles(across*across){
++  portalCount=portalId(int(t.size()-1))+1;
++ }
++ int portalId(int u)const{return gridPortalId(u,t.width,side,across);}
++ int portalNode(int v)const{
++  const int n=t.width,k=across+1,span=n+(side-1)*k;
++  const int group=std::min(v/span,across-1),y0=group*side;
++  int offset=v-group*span;
++  if(offset<n)return y0*n+offset;
++  offset-=n;
++  const int endRows=n-2-y0;
++  if(group==across-1&&offset>=endRows*k)return (n-1)*n+offset-endRows*k;
++  const int y=y0+offset/k+1,col=offset%k;
++  return y*n+(col==across?n-1:col*side);
++ }
++ Tile geometry(int i) const{
++  const int x=i%across*side,y=i/across*side;
++  return rect(x,y,std::min(x+side,t.width-1),std::min(y+side,t.width-1),t.width);
++ }
++ // The archive is a fixed 24-byte header and consecutive length-prefixed tile records.
++ void build(const char* filename){
++  #pragma omp parallel for schedule(dynamic,2)
++  for(int i=0;i<int(tiles.size());i++){
++   auto bounds=geometry(i);
++   auto dense=buildTile(t,bounds.x0,bounds.y0,bounds.x1,bounds.y1);
++   tiles[i].packed=pack(dense);
++  }
++  std::ofstream stream(filename,std::ios::binary);
++  const std::uint64_t header[]={0x31504d4f43524d46ULL,std::uint64_t(t.width),std::uint64_t(side)};
++  stream.write(reinterpret_cast<const char*>(header),sizeof(header));
++  for(auto& tile:tiles){
++   const auto length=std::uint32_t(tile.packed.size());
++   stream.write(reinterpret_cast<const char*>(&length),sizeof(length));
++   stream.write(reinterpret_cast<const char*>(tile.packed.data()),length);
++  }
++  if(!stream)throw std::runtime_error("Archive write failed");
++ }
++ void load(const char* filename){
++  std::ifstream stream(filename,std::ios::binary);
++  std::uint64_t header[3]{};
++  stream.read(reinterpret_cast<char*>(header),sizeof(header));
++  if(header[0]!=0x31504d4f43524d46ULL||header[1]!=std::uint64_t(t.width)||header[2]!=std::uint64_t(side))
++   throw std::runtime_error("Mismatched shortcut archive");
++  stream.seekg(0,std::ios::end);
++  const auto fileSize=std::uint64_t(stream.tellg());
++  stream.seekg(sizeof(header));
++  for(int i=0;i<int(tiles.size());i++){
++   auto& tile=tiles[i];
++   stream.read(reinterpret_cast<char*>(&tile.length),sizeof(tile.length));
++   tile.offset=std::uint64_t(stream.tellg());
++   if(!stream||tile.length>(16U<<20)||tile.offset+tile.length>fileSize)
++    throw std::runtime_error("Invalid tile record size");
++   stream.seekg(tile.length,std::ios::cur);
++   const int x=i%across*side,y=i/across*side;
++   tile.geometry=Tile{x,y,std::min(x+side,t.width-1),std::min(y+side,t.width-1),{}, {}, {}};
++  }
++  if(!stream||std::uint64_t(stream.tellg())!=fileSize)throw std::runtime_error("Invalid archive size");
++ }
++ std::array<int,4> incident(int x,int y) const{
++  const int cx=std::min(x/side,across-1),cy=std::min(y/side,across-1);
++  const bool lx=x>0&&x%side==0&&x/side<across,ly=y>0&&y%side==0&&y/side<across;
++  return {cy*across+cx,lx?cy*across+cx-1:-1,ly?(cy-1)*across+cx:-1,lx&&ly?(cy-1)*across+cx-1:-1};
++ }
++
++ PortalBounds buildLandmarks(Cache& cache)const{
++  PortalBounds result;
++  result.portals=portalCount;result.count=12;
++  result.lo.resize(result.portals*result.count);
++  result.delta.resize(result.lo.size());
++  result.heights.reserve(result.portals);
++  for(int u=0;u<portalCount;u++)result.heights.push_back(t.elevation(portalNode(u)));
++  const int xs[]={0,across/3,2*across/3,across};
++  const int ys[]={0,across/2,across};
++  const int n=t.width;
++  int landmark=0;
++  for(int y:ys) for(int x:xs){
++   const auto began=Clock::now();
++   const int start=portalId(std::min(y*side,n-1)*n+std::min(x*side,n-1));
++   std::vector<double> lo(portalCount,INF),hi(portalCount,INF);
++   Queue q;
++   hi[start]=0;q.emplace(lo[start]=0,start);
++   while(!q.empty()){
++    const auto [d,u]=q.top();q.pop();
++    if(d!=lo[u])continue;
++    for(int k:incident(portalNode(u)%n,portalNode(u)/n)){
++     if(k<0)continue;
++     const auto& tile=tiles[k].geometry;
++     const int p=tile.perimeterIndex(portalNode(u)%n,portalNode(u)/n);
++     const auto& row=cache.get(k);
++     for(size_t e=row.cuts[p];e<row.cuts[p+1];e++){
++      const int v=row.compact[row.targets[e]];
++      if(d>=lo[v])continue;
++      const double next=roundedAdd(d,row.costs[e],false);
++      if(next<lo[v]){
++       hi[v]=roundedAdd(hi[u],row.costs[e],true);
++       q.emplace(lo[v]=next,v);
++      }
++     }
++    }
++   }
++   for(size_t v=0;v<portalCount;v++){
++    const size_t i=v*result.count+landmark;
++    result.lo[i]=lo[v];
++    result.delta[i]=std::min<std::uint64_t>(65535,bits(hi[v])-bits(lo[v]));
++   }
++   std::cout<<"portal_landmark="<<landmark++<<" prep_ms="<<milliseconds(began)<<std::endl;
++  }
++  return result;
++ }
++
++ Results query(int sx,int sy,int gx,int gy,Cache& cache,const PortalBounds* bounds=nullptr,
++               std::vector<int>* trace=nullptr) const{
++  const auto began=Clock::now();
++  const int n=t.width,start=sy*n+sx,goal=gy*n+gx,terminal=portalCount;
++  if(trace)trace->assign(1,start);
++  if(start==goal)return {0,0,milliseconds(began)};
++  QueryLabels labels;
++  struct Finish {double cost=INF;int tile=-1;};
++  std::unordered_map<int,Finish> finish;
++  using Event=std::tuple<double,double,double,int>;
++  std::priority_queue<Event,std::vector<Event>,std::greater<>> q;
++  int visits=0;
++  if(portalId(goal)>=0)finish[portalId(goal)]={0,-1};
++  else for(int i:incident(gx,gy)){
++   if(i<0)continue;
++   const auto tile=geometry(i);
++   const auto local=localSearch(t,tile,goal);
++   visits+=local.expanded;
++   const int pitch=tile.x1-tile.x0+1;
++   for(int u:tile.portals){
++    const int v=portalId(u);
++    const double cost=local.dist[(u/n-tile.y0)*pitch+u%n-tile.x0];
++    if(cost<finish[v].cost)finish[v]={cost,i};
++   }
++  }
++  struct Connector {int node,tile;double cost;};
++  std::vector<Connector> beginnings,ends;
++  double direct=INF;
++  int directTile=-1;
++  if(portalId(start)>=0)beginnings.push_back({portalId(start),-1,0});
++  else for(int i:incident(sx,sy)){
++   if(i<0)continue;
++   const auto tile=geometry(i);
++   const auto local=localSearch(t,tile,start);
++   visits+=local.expanded;
++   const int pitch=tile.x1-tile.x0+1;
++   for(int u:tile.portals)beginnings.push_back({portalId(u),i,local.dist[(u/n-tile.y0)*pitch+u%n-tile.x0]});
++   if(gx>=tile.x0&&gx<=tile.x1&&gy>=tile.y0&&gy<=tile.y1) {
++    const double d=local.dist[(gy-tile.y0)*pitch+gx-tile.x0];
++    if(d<direct){direct=d;directTile=i;}
++   }
++  }
++  double startBase=direct;
++  for(const auto& c:beginnings)startBase=std::min(startBase,c.cost);
++  double finishBase=direct-startBase;
++  for(const auto& [v,end]:finish){
++   finishBase=std::min(finishBase,end.cost);
++   ends.push_back({v,end.tile,end.cost});
++  }
++  std::cerr<<"Endpoint offsets "<<startBase<<" "<<finishBase<<std::endl;
++  for(auto& c:ends)finish[c.node].cost=c.cost-=finishBase;
++  for(auto& c:beginnings)c.cost-=startBase;
++
++  struct Group{
++   double base;
++   std::vector<std::pair<double,double>> limits;
++  };
++  std::vector<Group> groups;
++  std::vector<std::pair<double,double>> classic(bounds?bounds->count:0,{INF,INF});
++  if(bounds){
++   std::sort(ends.begin(),ends.end(),[](const Connector& a,const Connector& b){return a.cost<b.cost;});
++   size_t from=0,span=1;
++   while(from<ends.size()){
++    const auto to=std::min(from+span,ends.size());
++    Group group{ends[from].cost,std::vector<std::pair<double,double>>(bounds->count,{INF,0})};
++    for(size_t j=from;j<to;j++){
++     std::array<std::pair<double,double>,12> intervals;
++     bounds->get(ends[j].node,intervals);
++     for(int l=0;l<bounds->count;l++){
++      const auto [a,b]=intervals[l];
++      auto& envelope=group.limits[l];
++      envelope.first=std::min(envelope.first,a);
++      envelope.second=std::max(envelope.second,b);
++      const double attachment=ends[j].cost+finishBase;
++      const double gap=attachment*1e-10;
++      classic[l].first=std::min(classic[l].first,roundedAdd(a,std::max(0.0,attachment-gap),false));
++      classic[l].second=std::min(classic[l].second,roundedAdd(b,attachment+gap,true));
++     }
++    }
++    groups.push_back(std::move(group));from=to;span*=3;
++   }
++  }
++  const double goalHeight=t.elevation(goal);
++  const auto lower=[&](int v,QueryLabels::Label& label){
++   if(label.h>=0)return label.h;
++   const int x=portalNode(v)%n,y=portalNode(v)/n;
++   if(!bounds)return std::max(0.0,t.geometric(x,y,gx,gy)-finishBase);
++   const int dx=std::abs(gx-x),dy=std::abs(gy-y),diag=std::min(dx,dy);
++   const double geometry=diag*DIAG+(std::max(dx,dy)-diag)*STEP+ELEVATION*std::abs(double(bounds->height(v))-goalHeight);
++   double regional=INF;
++   std::array<std::pair<double,double>,12> distances;
++   bounds->get(v,distances);
++   double original=geometry;
++   for(int l=0;l<bounds->count;l++){
++    const auto [lo,hi]=distances[l];
++    const auto [a,b]=classic[l];
++    original=std::max(original,std::max(lo-b,a-hi));
++   }
++   for(const auto& group:groups){
++    if(group.base>=regional)continue;
++    double h=0;
++    for(int l=0;l<bounds->count;l++){
++     const auto [lo,hi]=distances[l];
++     const auto [a,b]=group.limits[l];
++     h=std::max(h,std::max(lo-b,a-hi));
++    }
++    regional=std::min(regional,roundedAdd(group.base,h,false));
++   }
++   return label.h=std::max({0.0,original-finishBase,regional});
++  };
++  const auto offer=[&](int v,double cost,int prev,int tile){
++   auto& label=labels.at(v);
++   if(cost>=label.cost)return;
++   label.settled=false;
++   label.cost=cost;label.previous=prev;label.via=tile;
++   const double h=v==terminal?0:lower(v,label);
++   q.emplace(cost+h,h,cost,v);
++  };
++  for(const auto& c:beginnings)offer(c.node,c.cost,-1,c.tile);
++  if(std::isfinite(direct))offer(terminal,(direct-startBase)-finishBase,-1,directTile);
++  while(!q.empty()){
++   const auto [priority,remaining,cost,v]=q.top();q.pop();
++   auto& label=labels.at(v);
++   if(cost!=label.cost||label.settled)continue;
++   label.settled=true;
++   visits++;
++   if(v==terminal)break;
++   if(const auto end=finish.find(v);end!=finish.end())offer(terminal,cost+end->second.cost,v,end->second.tile);
++   const int x=portalNode(v)%n,y=portalNode(v)/n;
++   for(int i:incident(x,y)){
++    if(i<0)continue;
++    const auto& tile=tiles[i].geometry;
++    const int p=tile.perimeterIndex(x,y);
++    if(p<0)throw std::runtime_error("Invalid portal");
++    const auto& row=cache.get(i);
++    for(size_t e=row.cuts[p];e<row.cuts[p+1];e++){
++     const int u=row.compact[row.targets[e]];
++     offer(u,cost+row.costs[e],v,i);
++    }
++   }
++  }
++  if(!std::isfinite(labels.at(terminal).cost))throw std::runtime_error("Compact overlay found no route");
++  std::cerr<<"Unpacking route after "<<visits<<" search visits"<<std::endl;
++  return verify(start,goal,terminal,visits,(labels.at(terminal).cost+finishBase)+startBase,labels,began,trace);
++ }
++ Results verify(int start,int goal,int terminal,int visits,double optimum,
++  const QueryLabels& labels,Clock::time_point began,std::vector<int>* trace) const;
++};
++
++Results exactLocal(const Terrain& t,const Tile& tile,int start,int goal,double& sum,std::vector<int>* trace){
++ const auto begin=Clock::now();
++ const int n=t.width,w=tile.x1-tile.x0+1,h=tile.y1-tile.y0+1,gx=goal%n,gy=goal/n;
++ const auto ix=[&](int x,int y){return (y-tile.y0)*w+x-tile.x0;};
++ std::vector<double> cost(w*h,INF);
++ std::vector<int> prev(w*h,-1);
++ std::vector<bool> done(w*h);
++ using Event=std::tuple<double,double,int>;
++ std::priority_queue<Event,std::vector<Event>,std::greater<>> q;
++ q.emplace(t.geometric(start%n,start/n,gx,gy),cost[ix(start%n,start/n)]=0,start);
++ int visited=0;
++ while(!q.empty()){
++  const auto [f,g,u]=q.top();q.pop();
++  const int x=u%n,y=u/n,index=ix(x,y);
++  if(g!=cost[index]||done[index])continue;
++  done[index]=true;
++  visited++;
++  if(u==goal){
++   std::vector<double> steps;
++   std::vector<int> nodes;
++   for(int a=goal;a!=start;){
++    if(trace)nodes.push_back(a);
++    const int b=prev[ix(a%n,a/n)];
++    if(b<0||steps.size()>cost.size())throw std::runtime_error("Invalid local witness");
++    steps.push_back(t.cost(a,b,a%n!=b%n&&a/n!=b/n?DIAG:STEP));
++    a=b;
++   }
++   for(auto it=steps.rbegin();it!=steps.rend();++it)sum+=*it;
++   if(trace)trace->insert(trace->end(),nodes.rbegin(),nodes.rend());
++   return {g,visited,milliseconds(begin)};
++  }
++  for(int k=0;k<8;k++){
++   const int xx=x+DX[k],yy=y+DY[k];
++   if(xx<tile.x0||xx>tile.x1||yy<tile.y0||yy>tile.y1)continue;
++   const int i=ix(xx,yy);
++   if(g>=cost[i])continue;
++   const int v=yy*n+xx;
++   const double next=g+t.cost(u,v,k%4<2?STEP:DIAG);
++   if(next>=cost[i])continue;
++   if(done[i]){
++    if(cost[i]-next>1e-12*cost[i])throw std::runtime_error("Significant local settled-label improvement");
++    continue;
++   }
++   cost[i]=next;prev[i]=u;
++   q.emplace(next+t.geometric(xx,yy,gx,gy),next,v);
++  }
++ }
++ throw std::runtime_error("Missing local witness");
++}
++
++Results Compact::verify(int start,int goal,int terminal,int visits,double optimum,
++ const QueryLabels& labels,Clock::time_point began,std::vector<int>* trace) const{
++ std::vector<std::array<int,3>> legs;
++ for(int v=terminal;v>=0;v=labels.read(v).previous){
++  const auto& label=labels.read(v);
++  const int tile=label.via,p=label.previous;
++  if(tile>=0)legs.push_back({p<0?start:portalNode(p),v==terminal?goal:portalNode(v),tile});
++  if(legs.size()>portalCount)throw std::runtime_error("Overlay witness cycle");
++ }
++ double sum=0;
++ int unpacked=0;
++ for(auto it=legs.rbegin();it!=legs.rend();){
++  const auto [a,firstEnd,i]=*it++;
++  int b=firstEnd;
++  while(it!=legs.rend()&&(*it)[2]==i&&(*it)[0]==b)b=(*it++)[1];
++  visits+=exactLocal(t,tiles[i].geometry,a,b,sum,trace).expanded;
++  if(++unpacked%8==0)t.releaseTerrainPages();
++ }
++ if(std::abs(sum-optimum)>1e-10*optimum)throw std::runtime_error("Unpacked compact cost disagrees");
++ return {optimum,visits,milliseconds(began)};
++}
++
++struct Coordinates{
++ static constexpr double radius=6378137.0,rad=3.14159265358979323846/180.0;
++ double x,y,step;
++ int width;
++ Coordinates(const char* raster,int size):width(size){
++  std::ifstream file(std::string(raster)+".json");
++  const std::string meta{std::istreambuf_iterator<char>(file),{}};
++  const auto number=[&](const std::string& key){
++   const size_t at=meta.find("\""+key+"\"");
++   if(at==std::string::npos)throw std::runtime_error("Missing raster metadata field: "+key);
++   return std::stod(meta.substr(meta.find(':',at)+1));
++  };
++  x=radius*number("center_lon")*rad;
++  y=radius*std::asinh(std::tan(number("center_lat")*rad));
++  step=number("mercator_spacing_m");
++  if(!std::isfinite(step)||step<=0)throw std::runtime_error("Invalid raster spacing");
++ }
++ std::pair<int,int> snap(double lon,double lat)const{
++  if(!std::isfinite(lon)||!std::isfinite(lat)||std::abs(lat)>=85)
++   throw std::runtime_error("Invalid waypoint coordinates");
++  const double px=(radius*lon*rad-x)/step+(width-1)*.5;
++  const double py=(y-radius*std::asinh(std::tan(lat*rad)))/step+(width-1)*.5;
++  if(px<=-.5||py<=-.5||px>=width-.5||py>=width-.5)
++   throw std::runtime_error("Waypoint outside the routing extent");
++  return {std::lround(px),std::lround(py)};
++ }
++ void write(const char* pathname,const Terrain& t,const std::vector<int>& trace)const{
++  std::ofstream gpx(pathname);
++  gpx<<"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++     <<"<gpx version=\"1.1\" creator=\"Frostmapper routing prototype\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>\n";
++  gpx<<std::fixed<<std::setprecision(8);
++  for(int u:trace){
++   const int row=u/width,col=u%width;
++   const double lon=(x+(col-(width-1)*.5)*step)/(radius*rad);
++   const double lat=std::atan(std::sinh((y-(row-(width-1)*.5)*step)/radius))/rad;
++   gpx<<"<trkpt lat=\""<<lat<<"\" lon=\""<<lon<<"\"><ele>"<<t.elevation(u)<<"</ele></trkpt>\n";
++  }
++  gpx<<"</trkseg></trk></gpx>\n";
++  if(!gpx)throw std::runtime_error("Cannot write GPX output");
++ }
++};
++
++#ifndef FROSTMAPPER_COMPACT_NO_MAIN
++int main(int argc,char** argv){
++ if(argc<6){std::cerr<<"usage: routing-compact raster.npy width side archive build|landmarks|query [count [start]]\n"
++                            "       routing-compact raster.npy width side archive route startLon startLat endLon endLat output.gpx\n";return 2;}
++ const std::string mode=argv[5];
++ if((mode=="route"&&argc!=11)||(mode!="route"&&argc>8))return 2;
++ const int n=std::stoi(argv[2]),side=std::stoi(argv[3]),count=mode=="query"&&argc>=7?std::stoi(argv[6]):12,start=mode=="query"&&argc==8?std::stoi(argv[7]):0;
++ if(n<2||side<2||side>512||count<1||count>12||start<0||start>=count)return 2;
++ Terrain t(argv[1],n,mode!="build");
++ Compact index(t,side);
++ const auto began=Clock::now();
++ if(std::string(argv[5])=="build"){
++  index.build(argv[4]);
++  std::cout<<"build_ms="<<milliseconds(began)<<std::endl;
++  return 0;
++ }
++ index.load(argv[4]);
++ std::cout<<"load_ms="<<milliseconds(began)<<" portals="<<index.portalCount<<std::endl;
++ const int pairs[][4]={{10,33,90,66},{33,10,66,90},{16,50,83,50},
++  {83,15,15,80},{12,12,84,85},{17,81,89,32},{31,42,49,54},{73,27,61,41},
++  {18,75,39,64},{56,76,79,85},{27,15,65,34},{78,49,46,74}};
++ Cache cache(index.tiles,argv[4],n,side,index.across);
++ const char* landmarkFile=std::getenv("FROSTMAPPER_PORTAL_BOUNDS");
++ PortalBounds bounds;
++ if(mode=="landmarks"){
++  if(!landmarkFile)throw std::runtime_error("Set FROSTMAPPER_PORTAL_BOUNDS to the output filename");
++  bounds=index.buildLandmarks(cache);
++  bounds.save(landmarkFile);
++  return 0;
++ }
++ if(landmarkFile)bounds.load(landmarkFile,index.portalCount);
++ t.releaseTerrainPages();
++ if(mode=="route"){
++  Coordinates coordinates(argv[1],n);
++  const auto [sx,sy]=coordinates.snap(std::stod(argv[6]),std::stod(argv[7]));
++  const auto [gx,gy]=coordinates.snap(std::stod(argv[8]),std::stod(argv[9]));
++  std::vector<int> trace;
++  const auto result=index.query(sx,sy,gx,gy,cache,landmarkFile?&bounds:nullptr,&trace);
++  coordinates.write(argv[10],t,trace);
++  struct rusage stats{};getrusage(RUSAGE_SELF,&stats);
++  std::cout<<std::setprecision(12)<<"cost="<<result.cost<<" points="<<trace.size()<<" nodes="<<result.expanded
++   <<" query_ms="<<result.ms<<" process_peak_kib="<<stats.ru_maxrss<<" gpx="<<argv[10]<<std::endl;
++  return 0;
++ }
++ if(mode!="query")return 2;
++ for(int i=start;i<count;i++){
++  const auto& e=pairs[i];
++  const int sx=e[0]*(n-1)/100,sy=e[1]*(n-1)/100,gx=e[2]*(n-1)/100,gy=e[3]*(n-1)/100;
++  std::cerr<<"Pair "<<i<<": indexed search"<<std::endl;
++  const auto loaded=cache.loads;
++  const auto result=index.query(sx,sy,gx,gy,cache,landmarkFile?&bounds:nullptr);
++  t.releaseTerrainPages();
++  std::cout<<std::setprecision(12)<<"pair="<<i<<" start="<<sx<<","<<sy<<" goal="<<gx<<","<<gy
++   <<" index_nodes="<<result.expanded<<" index_ms="<<result.ms
++   <<" cost="<<result.cost<<" decoded_tiles="<<cache.loads-loaded<<std::endl;
++ }
++ struct rusage usage{};
++ getrusage(RUSAGE_SELF,&usage);
++ std::cout<<"cache_peak_bytes="<<cache.peak<<" portal_page_loads="<<bounds.pageLoads<<" process_peak_kib="<<usage.ru_maxrss<<std::endl;
++}
++
++#endif
+diff --git a/experiments/routing-quantized-bound.cpp b/experiments/routing-quantized-bound.cpp
+new file mode 100644
+index 0000000..ab264d6
+--- /dev/null
++++ b/experiments/routing-quantized-bound.cpp
+@@ -0,0 +1,445 @@
++// C++17. Reads the float32 NumPy raster produced by prepare-routing-terrain.py.
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <fstream>
++#include <iomanip>
++#include <iostream>
++#include <limits>
++#include <map>
++#include <memory>
++#include <queue>
++#include <stdexcept>
++#include <string>
++#include <tuple>
++#include <utility>
++#include <vector>
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++using Clock = std::chrono::steady_clock;
++constexpr double INF = std::numeric_limits<double>::infinity();
++constexpr double STEP = 8, DIAG = STEP * 1.4142135623730950488, ELEVATION = 24;
++constexpr double GRADE_THRESHOLD = 26.79491924311227; // tan(15 degrees) * 100
++constexpr int DX[] = {1, 0, 1, -1, -1, 0, -1, 1};
++constexpr int DY[] = {0, 1, 1, 1, 0, -1, -1, -1};
++
++double milliseconds(Clock::time_point time) {
++ return std::chrono::duration<double, std::milli>(Clock::now() - time).count();
++}
++
++struct Terrain {
++ int width;
++ std::vector<float> height;
++ std::vector<double> penalty, lowerPenalty;
++ const float* mapped=nullptr;
++ void* mapping=nullptr;
++ size_t mappingSize=0;
++ struct SlopeEntry {int node=-1;double cost=0;};
++ mutable std::vector<SlopeEntry> slopeCache;
++
++ Terrain(const char* filename, int n,bool light=false) : width(n), height(light?0:size_t(n)*n),
++   penalty(height.size()), lowerPenalty(height.size()) {
++  std::ifstream input(filename, std::ios::binary);
++  unsigned char header[10];
++  input.read(reinterpret_cast<char*>(header), 10);
++  if (!input || header[0] != 0x93 || header[6] != 1) throw std::runtime_error("Expected NumPy v1 raster");
++  const int length = header[8] + 256 * header[9];
++  std::string description(length, ' ');
++  input.read(description.data(), length);
++  if (description.find("'<f4'") == std::string::npos ||
++      description.find("False") == std::string::npos ||
++      description.find(std::to_string(n) + ", " + std::to_string(n)) == std::string::npos)
++   throw std::runtime_error("Expected square row-major little-endian float32 raster");
++  if(light){
++   const auto offset=static_cast<size_t>(input.tellg());
++   input.seekg(0,std::ios::end);
++   mappingSize=static_cast<size_t>(input.tellg());
++   if(mappingSize<offset+size()*sizeof(float))throw std::runtime_error("Truncated terrain");
++   const int fd=open(filename,O_RDONLY);
++   if(fd<0)throw std::runtime_error("Cannot open terrain");
++   mapping=mmap(nullptr,mappingSize,PROT_READ,MAP_PRIVATE,fd,0);
++   close(fd);
++   if(mapping==MAP_FAILED)throw std::runtime_error("Cannot map terrain");
++   mapped=reinterpret_cast<const float*>(static_cast<char*>(mapping)+offset);
++   madvise(mapping,mappingSize,MADV_RANDOM);
++   slopeCache.resize(1<<17);
++   return;
++  }
++  input.read(reinterpret_cast<char*>(height.data()), height.size() * sizeof(float));
++  if (!input) throw std::runtime_error("Truncated raster");
++  #pragma omp parallel for
++  for (int y=0; y<n; y++) for (int x=0; x<n; x++) {
++   const int u = y*n+x;
++   const int xm = std::max(0,x-1), xp = std::min(n-1,x+1);
++   const int ym = std::max(0,y-1), yp = std::min(n-1,y+1);
++   const double dx = (double(height[y*n+xp])-height[y*n+xm]) / ((xp-xm)*STEP);
++   const double dy = (double(height[yp*n+x])-height[ym*n+x]) / ((yp-ym)*STEP);
++   const double grade = 100*std::hypot(dx,dy);
++   const auto surcharge = [](double percent) {
++    const double q = percent / GRADE_THRESHOLD;
++    return std::expm1(std::min(650.0, std::log(2.0)*q*q*q*q));
++   };
++   penalty[u] = surcharge(grade);
++   lowerPenalty[u] = surcharge(2 * std::floor(grade/2));
++  }
++ }
++ ~Terrain(){if(mapped)munmap(mapping,mappingSize);}
++ Terrain(const Terrain&)=delete;
++ Terrain& operator=(const Terrain&)=delete;
++ size_t size()const{return size_t(width)*width;}
++ double elevation(int u)const{return mapped?mapped[u]:height[u];}
++ void releaseTerrainPages()const{if(mapped)madvise(mapping,mappingSize,MADV_DONTNEED);}
++ double terrainPenalty(int u)const{
++  if(!mapped)return penalty[u];
++  auto& pair=slopeCache[std::uint32_t(u)*2654435761U>>(32-17)];
++  if(pair.node==u)return pair.cost;
++  const int n=width,x=u%n,y=u/n;
++  const int xm=std::max(0,x-1),xp=std::min(n-1,x+1),ym=std::max(0,y-1),yp=std::min(n-1,y+1);
++  const double dx=(elevation(y*n+xp)-elevation(y*n+xm))/((xp-xm)*STEP);
++  const double dy=(elevation(yp*n+x)-elevation(ym*n+x))/((yp-ym)*STEP);
++  const double q=100*std::hypot(dx,dy)/GRADE_THRESHOLD;
++  pair={u,std::expm1(std::min(650.0,std::log(2.0)*q*q*q*q))};
++  return pair.cost;
++ }
++ double base(int u,int v,double length) const {
++  return length + ELEVATION*std::abs(elevation(u)-elevation(v));
++ }
++ double cost(int u,int v,double length) const {
++  return base(u,v,length)*(1 + (terrainPenalty(u)+terrainPenalty(v))/2);
++ }
++ double quantizedCost(int u,int v,double length) const {
++  const double vertical = std::floor(std::abs(double(height[u])-height[v]));
++  const double cost = (length+ELEVATION*vertical)*(1+(lowerPenalty[u]+lowerPenalty[v])/2);
++  return std::floor(cost);
++ }
++ double geometric(int x,int y,int gx,int gy) const {
++  const int dx=std::abs(gx-x), dy=std::abs(gy-y), diag=std::min(dx,dy);
++  return base(y*width+x,gy*width+gx,diag*DIAG+(std::max(dx,dy)-diag)*STEP);
++ }
++};
++
++struct Results {double cost; int expanded; double ms;};
++using Queue = std::priority_queue<std::pair<double,int>,std::vector<std::pair<double,int>>,std::greater<>>;
++struct TriangleBound {
++ int side, across, width;
++ std::vector<double> residual;
++ int region(int x,int y) const {
++  return 2*((y/side)*across+x/side)+(x%side < y%side);
++ }
++ double get(int x,int y) const {return residual[region(x,y)];}
++ TriangleBound(const Terrain& t,int gx,int gy,int cell)
++  : side(cell), across((t.width+cell-1)/cell), width(t.width), residual(2*across*across,INF) {
++  const int n=width;
++  std::vector<std::map<int,double>> reverse(residual.size());
++  auto insert = [&](int a,int b,double cost) {
++   auto& row=reverse[b];
++   const auto [it, fresh]=row.try_emplace(a,cost);
++   if (!fresh && cost<it->second) it->second=cost;
++  };
++  for (int y=0; y<n; y++) for (int x=0; x<n; x++) {
++   const int a=x%side,b=y%side;
++   // All four forward directions stay inside if away from the square
++   // boundaries and farther than two nodes from the diagonal.
++   if (a>0 && a<side-1 && b<side-1 && std::abs(a-b)>2) continue;
++   const int r=region(x,y),u=y*n+x;
++   const double pu=t.geometric(x,y,gx,gy);
++   for(int k=0;k<4;k++){
++    const int xx=x+DX[k], yy=y+DY[k];
++    if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++    const int s=region(xx,yy);
++    if(r==s)continue;
++    const double pv=t.geometric(xx,yy,gx,gy);
++    const double lower=t.quantizedCost(u,yy*n+xx,k<2?STEP:DIAG);
++    // Subtract a roundoff margin before adding either directed residual.
++    insert(r,s,std::max(0.0,lower+pv-pu-1e-7));
++    insert(s,r,std::max(0.0,lower+pu-pv-1e-7));
++   }
++  }
++  Queue queue;
++  const int finish=region(gx,gy);
++  queue.emplace(residual[finish]=0,finish);
++  while(!queue.empty()){
++   const auto [cost,u]=queue.top(); queue.pop();
++   if(cost != residual[u])continue;
++   for(const auto& [v,edge]:reverse[u]){
++    const double next=cost+edge;
++    if(next<residual[v])queue.emplace(residual[v]=next,v);
++   }
++  }
++  for(auto& value:residual)if(!std::isfinite(value))value=0;
++ }
++};
++
++struct Landmark {
++ using Key = std::uint64_t;
++ using Entry = std::pair<Key,int>;
++ constexpr static Key LIMIT = 1000000000000ULL;
++ std::vector<Key> distance;
++ Landmark(const Terrain& t,int sx,int sy) : distance(t.height.size(),UINT64_MAX) {
++  std::vector<Entry> buckets[65];
++  Key last=0;
++  size_t pending=0;
++  const auto bin=[&](Key key) {const Key x=key^last; return x?64-__builtin_clzll(x):0;};
++  const auto push=[&](Key key,int node){buckets[bin(key)].emplace_back(key,node);pending++;};
++  const int n=t.width, start=sy*n+sx;
++  push(distance[start]=0,start);
++  while(pending){
++   if(buckets[0].empty()){
++    int i=1;
++    while(buckets[i].empty())i++;
++    last=std::min_element(buckets[i].begin(),buckets[i].end())->first;
++    for(const auto& entry:buckets[i])buckets[bin(entry.first)].push_back(entry);
++    buckets[i].clear();
++   }
++   const auto [cost,u]=buckets[0].back(); buckets[0].pop_back(); pending--;
++   if(cost!=distance[u])continue;
++   const int x=u%n,y=u/n;
++   for(int k=0;k<8;k++){
++    const int xx=x+DX[k], yy=y+DY[k];
++    if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++    const int v=yy*n+xx;
++    if(cost>=distance[v])continue;
++    const Key step=static_cast<Key>(std::min(double(LIMIT),t.quantizedCost(u,v,k%4<2?STEP:DIAG)));
++    if(cost+step<distance[v])push(distance[v]=cost+step,v);
++   }
++  }
++ }
++ double get(int u,int target) const {
++  const Key a=distance[u], b=distance[target];
++  return (a>b?a-b:b-a);
++ }
++};
++
++// Nonnegative IEEE double keys have the same ordering as their bit patterns.
++std::uint64_t bits(double value) {
++ std::uint64_t key;
++ std::memcpy(&key,&value,sizeof(key));
++ return key;
++}
++
++struct DestinationBound {
++ using Entry=std::pair<double,int>;
++ std::vector<double> distance;
++ double ms;
++ int expanded=0;
++ DestinationBound(const Terrain& t,int gx,int gy,bool tighter): distance(t.height.size(),INF) {
++  const auto began=Clock::now();
++  std::vector<Entry> buckets[65];
++  std::uint64_t last=0;
++  size_t pending=0;
++  const auto bin=[&](double value){
++   const auto x=bits(value)^last;
++   return x?64-__builtin_clzll(x):0;
++  };
++  const auto push=[&](double value,int node){buckets[bin(value)].emplace_back(value,node);pending++;};
++  const int n=t.width,goal=gy*n+gx;
++  push(distance[goal]=0,goal);
++  while(pending){
++   if(buckets[0].empty()){
++    int i=1;
++    while(buckets[i].empty())i++;
++    last=bits(std::min_element(buckets[i].begin(),buckets[i].end())->first);
++    for(const auto& e:buckets[i])buckets[bin(e.first)].push_back(e);
++    buckets[i].clear();
++   }
++   const auto [cost,u]=buckets[0].back(); buckets[0].pop_back(); pending--;
++   if(cost!=distance[u])continue;
++   expanded++;
++   const int x=u%n,y=u/n;
++   for(int k=0;k<8;k++){
++    const int xx=x+DX[k],yy=y+DY[k];
++    if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++    const int v=yy*n+xx;
++    if(cost>=distance[v])continue;
++    const double edge=t.cost(u,v,k%4<2?STEP:DIAG);
++    // The tight mode keeps the edge metric and rounds only sums downward.
++    // FastTwoSum finds the sign of the exact rounding error.
++    double next;
++    if(tighter){
++     const double sum=cost+edge;
++     const double error=(std::max(cost,edge)-sum)+std::min(cost,edge);
++     next=error<0?std::nextafter(sum,0.0):sum;
++    }else{
++     const double lower=std::nextafter(edge*(1.0-1e-9),0.0);
++     next=std::max(cost,std::nextafter(cost+lower,0.0));
++    }
++    if(next<distance[v])push(distance[v]=next,v);
++   }
++  }
++  ms=milliseconds(began);
++ }
++};
++
++Results bidirectional(const Terrain& t,int sx,int sy,int gx,int gy) {
++ const auto began=Clock::now();
++ const int n=t.width,start=sy*n+sx,goal=gy*n+gx;
++ if(start==goal)return {0,0,milliseconds(began)};
++ std::vector<double> forward(t.height.size(),INF),backward(t.height.size(),INF);
++ Queue a,b;
++ a.emplace(forward[start]=0,start);
++ b.emplace(backward[goal]=0,goal);
++ double upper=INF;
++ int expanded=0;
++ const auto clean=[](Queue& q,const auto& d) {
++  while(!q.empty()&&q.top().first!=d[q.top().second])q.pop();
++ };
++ for(;;){
++  clean(a,forward);clean(b,backward);
++  if(a.empty()||b.empty()||a.top().first+b.top().first>=upper)break;
++  const bool f=a.top().first<=b.top().first;
++  auto& q=f?a:b;
++  auto& d=f?forward:backward;
++  const auto& other=f?backward:forward;
++  const auto [cost,u]=q.top(); q.pop(); expanded++;
++  const int x=u%n,y=u/n;
++  for(int k=0;k<8;k++){
++   const int xx=x+DX[k],yy=y+DY[k];
++   if(xx<0||yy<0||xx>=n||yy>=n)continue;
++   const int v=yy*n+xx;
++   const double next=cost+t.cost(u,v,k%4<2?STEP:DIAG);
++   if(next<d[v])q.emplace(d[v]=next,v);
++   upper=std::min(upper,next+other[v]);
++  }
++ }
++ return {upper,expanded,milliseconds(began)};
++}
++
++Results route(const Terrain& t,int sx,int sy,int gx,int gy,const TriangleBound* bound,const Landmark* landmark=nullptr,const DestinationBound* destination=nullptr,bool noHeuristic=false) {
++ const auto started=Clock::now();
++ const int n=t.width,start=sy*n+sx,goal=gy*n+gx;
++ std::vector<double> costs(t.height.size(),INF);
++ const auto estimate=[&](int x,int y){
++  if(noHeuristic)return 0.0;
++  const double base=t.geometric(x,y,gx,gy)+(bound?bound->get(x,y):0);
++  if(destination)return std::max(base,destination->distance[y*n+x]);
++  return landmark?std::max(base,landmark->get(y*n+x,goal)):base;
++ };
++ using Item=std::tuple<double,double,double,int>;
++ const double tie=destination?-1:1;
++ std::priority_queue<Item,std::vector<Item>,std::greater<>> queue;
++ queue.push({estimate(sx,sy),costs[start]=0,0,start});
++ int expanded=0;
++ while(!queue.empty()){
++  const auto [f,tieCost,heuristicTie,u]=queue.top(); queue.pop();
++  const double cost=tie*tieCost;
++  if(cost!=costs[u])continue;
++  expanded++;
++  if(u==goal)return {cost,expanded,milliseconds(started)};
++  if(destination && size_t(expanded)>2*t.height.size()){
++   std::vector<double>().swap(costs);
++   decltype(queue)().swap(queue);
++   auto exact=route(t,sx,sy,gx,gy,nullptr,nullptr,nullptr,true);
++   exact.expanded+=expanded;
++   exact.ms=milliseconds(started);
++   return exact;
++  }
++  const int x=u%n,y=u/n;
++  for(int k=0;k<8;k++){
++   const int xx=x+DX[k],yy=y+DY[k];
++   if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++   const int v=yy*n+xx;
++   if(cost>=costs[v])continue;
++   const double next=cost+t.cost(u,v,k%4<2?STEP:DIAG);
++   if(next<costs[v]){costs[v]=next;const double h=estimate(xx,yy);queue.emplace(next+h,tie*next,destination?h:0,v);}
++  }
++ }
++ throw std::runtime_error("No route");
++}
++
++int main(int argc,char** argv) {
++ if(argc<3 || argc>4){std::cerr<<"usage: routing-bound raster.npy width [landmark|destination|destination-tight|amortized]\n";return 2;}
++ const int n=std::stoi(argv[2]);
++ const auto started=Clock::now();
++ Terrain terrain(argv[1],n);
++ std::cout<<"grid="<<n<<"x"<<n<<" terrain_ms="<<milliseconds(started)<<std::endl;
++ if(argc==4 && std::string(argv[3])=="amortized"){
++  const int gx=n*9/10,gy=n*2/3;
++  DestinationBound destination(terrain,gx,gy,true);
++  std::cout<<"destination_prep_nodes="<<destination.expanded
++   <<" destination_prep_ms="<<destination.ms<<std::endl;
++  constexpr int count=20;
++  std::vector<Results> baseline(count),warm(count);
++  const auto batch=[&](std::vector<Results>& results,const DestinationBound* bound){
++   const auto started=Clock::now();
++   #pragma omp parallel for schedule(dynamic,1)
++   for(int i=0;i<count;i++){
++    const int x=n/10+(i%3-1)*(n/64),y=n/3+(i-9)*(n/96);
++    results[i]=route(terrain,x,y,gx,gy,nullptr,nullptr,bound);
++   }
++   return milliseconds(started);
++  };
++  const double baselineWall=batch(baseline,nullptr);
++  const double warmWall=batch(warm,&destination);
++  for(int i=0;i<count;i++){
++   const auto& a=baseline[i]; const auto& b=warm[i];
++   if(std::abs(a.cost-b.cost)>1e-10*a.cost)
++    throw std::runtime_error("Amortized benchmark costs disagree");
++   std::cout<<std::setprecision(12)<<"edit="<<i
++    <<" start="<<n/10+(i%3-1)*(n/64)<<","<<n/3+(i-9)*(n/96)
++    <<" base_nodes="<<a.expanded<<" query_nodes="<<b.expanded
++    <<" base_ms="<<a.ms<<" query_ms="<<b.ms
++    <<" reference_cost="<<a.cost<<" query_cost="<<b.cost<<std::endl;
++  }
++  std::cout<<"batch_baseline_wall_ms="<<baselineWall<<" batch_query_wall_ms="<<warmWall
++   <<" batch_prep_and_query_wall_ms="<<destination.ms+warmWall<<std::endl;
++  return 0;
++ }
++ const auto landmarkStart=Clock::now();
++ const bool useLandmark=argc==4 && std::string(argv[3])=="landmark";
++ const bool tighter=argc==4 && std::string(argv[3])=="destination-tight";
++ const bool compareDestination=tighter || (argc==4 && std::string(argv[3])=="destination");
++ std::unique_ptr<Landmark> landmark;
++ if(useLandmark){
++  landmark=std::make_unique<Landmark>(terrain,n/8,n/4);
++  std::cout<<"landmark_ms="<<milliseconds(landmarkStart)
++   <<" landmark_bytes="<<landmark->distance.size()*sizeof(Landmark::Key)<<std::endl;
++ }
++ const int endpoints[3][4]={{n/10,n/3,n*9/10,n*2/3},{n/3,n/10,n*2/3,n*9/10},
++  {n/6,n/2,n*5/6,n/2}};
++ for(const auto& e:endpoints){
++  const auto before=Clock::now();
++  TriangleBound bound(terrain,e[2],e[3],64);
++  const double bound_ms=milliseconds(before);
++  const auto baseline=route(terrain,e[0],e[1],e[2],e[3],nullptr);
++  const auto accelerated=route(terrain,e[0],e[1],e[2],e[3],&bound);
++  if(std::abs(baseline.cost-accelerated.cost)>1e-6)
++   throw std::runtime_error("Optimal costs disagree");
++  std::cout<<std::setprecision(12)<<"cost="<<baseline.cost
++   <<" baseline_h="<<terrain.geometric(e[0],e[1],e[2],e[3])
++   <<" extra_h="<<bound.get(e[0],e[1])
++   <<" baseline_nodes="<<baseline.expanded<<" accelerated_nodes="<<accelerated.expanded
++   <<" baseline_ms="<<baseline.ms<<" accelerated_ms="<<accelerated.ms
++   <<" bound_ms="<<bound_ms<<std::endl;
++  if(compareDestination) {
++   if(!tighter){
++    const auto bi=bidirectional(terrain,e[0],e[1],e[2],e[3]);
++    if(std::abs(baseline.cost-bi.cost)>1e-10*baseline.cost)throw std::runtime_error("Bidirectional costs disagree");
++    std::cout<<"bidirectional_nodes="<<bi.expanded<<" bidirectional_ms="<<bi.ms<<std::endl;
++   }
++   DestinationBound destination(terrain,e[2],e[3],tighter);
++   std::cout<<"destination_prep_nodes="<<destination.expanded<<" destination_prep_ms="<<destination.ms<<std::endl;
++   for(int offset:{0, -n/32, n/32}) {
++    const int x=e[0],y=e[1]+offset;
++    const auto reference=offset?route(terrain,x,y,e[2],e[3],nullptr):baseline;
++    const auto target=route(terrain,x,y,e[2],e[3],nullptr,nullptr,&destination);
++    if(std::abs(reference.cost-target.cost)>1e-10*reference.cost)
++     throw std::runtime_error("Destination bounds: optimal costs disagree");
++    std::cout<<"destination y_offset="<<offset<<" start="<<x<<","<<y
++     <<" base_nodes="<<reference.expanded<<" query_nodes="<<target.expanded
++     <<" base_ms="<<reference.ms<<" query_ms="<<target.ms
++     <<" reference_cost="<<reference.cost<<" query_cost="<<target.cost<<std::endl;
++   }
++  }
++  if (landmark) {
++   const auto guided=route(terrain,e[0],e[1],e[2],e[3],nullptr,landmark.get());
++   if(std::abs(baseline.cost-guided.cost)>1e-6)throw std::runtime_error("Landmark: optimal costs disagree");
++   std::cout<<"landmark_h="<<landmark->get(e[1]*n+e[0],e[3]*n+e[2])
++    <<" landmark_nodes="<<guided.expanded<<" landmark_query_ms="<<guided.ms<<std::endl;
++  }
++ }
++ return 0;
++}

@@ -1,0 +1,521 @@
+diff --git a/docs/tafjordfjella-compact-index.md b/docs/tafjordfjella-compact-index.md
+new file mode 100644
+index 0000000..ab215a5
+--- /dev/null
++++ b/docs/tafjordfjella-compact-index.md
+@@ -0,0 +1,39 @@
++# Compact exact Tafjordfjella routing index
++
++The comparison budget is half of the actual 866,124,273-byte Mapterhorn zoom-15 PMTiles download, or at most 433,062,136 bytes. It includes the complete derived routing archive. The predecessor dense overlay stored 5,006,040,320 bytes of shortcut weights.
++
++The compact prototype uses 192-interval blocks. Blocks overlap on their shared boundary vertices, which remain explicit in the graph. It computes interior shortcut costs as in the exact full-extent study. The waypoint-independent archive has a 24-byte header and a four-byte size followed by a compressed record for each block, including partial edge blocks. The geometry and global portal IDs are derived from the extent and block size. A block record holds upper-triangle adjacency offsets, target indices, and the retained binary64 costs. It uses byte planes, with an optional reversible XOR transform, and Zstandard compression. The query reads records directly from disk and expands their symmetric adjacency on demand in a 256 MiB decoded-record cache. The existing terrain working set and search allocations are separate.
++
++## Why pruning is safe
++
++For a shortcut a→b of cost c with a finite two-shortcut witness a→v→b, discard the direct shortcut if the witness costs at most c and each of its two arcs is strictly cheaper than c. Every discarded witness arc can be expanded in the same way through strictly decreasing shortcut weights. This terminates at retained arcs and preserves an equal or cheaper route. Comparing the rounded sum and the sign of its exact binary64 rounding error avoids accepting a rounded equality when the represented witness costs sum to a greater number. The original model is symmetric. As with the dense prototype, the comparison to the original graph includes floating-point tolerance.
++
++The index has no approximate or quantized shortcut costs. It retains every geometric boundary crossing. At query time the start and finish connect through local shortest paths. The selected stretches are unpacked and rescored on the original edges. Consecutive shortcuts through the same block can share an unpacking search because the globally shortest result cannot be improved by a cheaper in-block connection.
++
++## Reproduce
++
++```sh
++g++ -O3 -march=native -fopenmp -std=c++17 experiments/routing-compact-index.cpp -lzstd -o /tmp/frostmapper-compact
++OMP_NUM_THREADS=4 /tmp/frostmapper-compact tafjordfjella-8m.npy 6251 192 tafjordfjella-compact.fmrc build
++OMP_NUM_THREADS=4 /tmp/frostmapper-compact tafjordfjella-8m.npy 6251 192 tafjordfjella-compact.fmrc query
++```
++
++Compare the twelve returned costs with the independent fine-grid reference in the full-extent benchmark. Query expansions include local endpoint searches and route unpacking. Measured query time includes storage reads and decompression. Index construction is a separate offline step. The model and numerical tolerances are the same as the initial full-extent test, not Frostmapper's full production terrain pipeline.
++
++## Full-extent result
++
++The on-disk archive is **379,481,193 bytes (361.9 MiB)**, or **56.19% smaller** than the PMTiles download. It is also below half the 866,101,994 bytes of unique source tile payloads, excluding PMTiles headers and padding. The archive covers all 1,089 blocks and all 423,912 distinct portals. Building it took 260.2 seconds. Opening its directory and constructing the in-memory portal metadata took 24.8 milliseconds in the full query run.
++
++All twelve shortest-path costs matched the fine-grid reference within the same numerical tolerance. They also passed the separate witness reconstruction check. The compact overlay visited **6,091,101 nodes**, including endpoint searches and unpacking, versus **163,148,562** with fine-grid reference A*. The aggregate reduction was **96.27%** and the mean of the twelve per-route reductions was **92.41%**.
++
++With a workstation cache large enough to retain the decoded sparse index, total query time was **18.32 s** versus **151.81 s** for reference A*. That run's decoded-record cache peaked at **2,346,647,756 bytes (2.19 GiB)**, excluding terrain and other state. The query time includes the initial archive reads, decompression, and reconstruction, but excludes the 260.2-second offline build.
++
++The 256 MiB cache run matched the first five route costs. One long route took 102.4 s, compared with 28.3 s for fine-grid reference A*, and decoded 45,106 records due to evictions and reloads. The smaller-cache run was stopped during the sixth route after recording this failure mode. Batching some tile expansions on that hard route reduced the reloads to 38,528 and took 82.7 s, which also lost to reference A*. The compact disk budget is demonstrated. Comparable latency within a phone-sized memory budget remains unresolved.
++
++```sh
++FROSTMAPPER_CACHE_MIB=3072 OMP_NUM_THREADS=4 /tmp/frostmapper-compact \
++  tafjordfjella-8m.npy 6251 192 tafjordfjella-compact.fmrc query
++python experiments/compare-compact-routing.py \
++  tafjordfjella-z15.pmtiles tafjordfjella-compact.fmrc \
++  tafjordfjella-extent-index-b32.txt tafjordfjella-compact-b192-workstation.txt
++```
+diff --git a/experiments/compare-compact-routing.py b/experiments/compare-compact-routing.py
+new file mode 100644
+index 0000000..b208abd
+--- /dev/null
++++ b/experiments/compare-compact-routing.py
+@@ -0,0 +1,47 @@
++"""Check compact index size, query costs, and visits against the extent benchmark."""
++import argparse
++import math
++import re
++import statistics
++from pathlib import Path
++
++
++def parse(log):
++    routes = {}
++    for line in log.read_text().splitlines():
++        fields = dict(re.findall(r"([a-z_]+)=([^ ]+)", line))
++        if "pair" in fields:
++            routes[int(fields["pair"])] = fields
++    return routes
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    for name in ("terrain", "archive", "reference", "compact"):
++        parser.add_argument(name, type=Path)
++    args = parser.parse_args()
++    reference, compact = parse(args.reference), parse(args.compact)
++    if set(reference) != set(compact) or len(reference) != 12:
++        parser.error("expected the same 12 complete queries in both logs")
++    for idx, row in reference.items():
++        other = compact[idx]
++        if row["start"] != other["start"] or row["goal"] != other["goal"]:
++            parser.error(f"waypoints differ on pair {idx}")
++        if not math.isclose(float(row["cost"]), float(other["cost"]), rel_tol=1e-10):
++            parser.error(f"minimum route costs differ on pair {idx}")
++    original_bytes = args.terrain.stat().st_size
++    indexed_bytes = args.archive.stat().st_size
++    base_nodes = sum(int(row["base_nodes"]) for row in reference.values())
++    compact_nodes = sum(int(row["index_nodes"]) for row in compact.values())
++    mean = statistics.fmean(1 - int(compact[idx]["index_nodes"]) / int(row["base_nodes"])
++                            for idx, row in reference.items())
++    base_time = sum(float(row["base_ms"]) for row in reference.values())
++    compact_time = sum(float(row["index_ms"]) for row in compact.values())
++    print(f"{len(reference)} minimum costs matched")
++    print(f"Terrain {original_bytes:,} bytes; archive {indexed_bytes:,} bytes; "
++          f"{1 - indexed_bytes / original_bytes:.2%} smaller")
++    print(f"Node visits {base_nodes:,} -> {compact_nodes:,}; "
++          f"aggregate reduction {1 - compact_nodes / base_nodes:.2%}; mean per route {mean:.2%}")
++    print(f"Total query time {base_time / 1000:.2f} s -> {compact_time / 1000:.2f} s")
++    if 2 * indexed_bytes > original_bytes:
++        parser.error("archive exceeds half of the terrain download size")
+diff --git a/experiments/routing-compact-index.cpp b/experiments/routing-compact-index.cpp
+new file mode 100644
+index 0000000..9b298e9
+--- /dev/null
++++ b/experiments/routing-compact-index.cpp
+@@ -0,0 +1,417 @@
++// Exact symmetric tiled routing with witness pruning and lossless storage.
++#define FROSTMAPPER_EXTENT_NO_MAIN
++#include "routing-extent-index.cpp"
++#include <zstd.h>
++#include <list>
++#include <unordered_map>
++
++using Bytes=std::vector<std::uint8_t>;
++using Cuts=std::vector<std::uint32_t>;
++size_t cacheLimit(){
++ const char* value=std::getenv("FROSTMAPPER_CACHE_MIB");
++ return (value?std::stoull(value):256ULL)<<20;
++}
++
++template<class T> void append(Bytes& bytes,T value){
++ const auto* p=reinterpret_cast<const std::uint8_t*>(&value);
++ bytes.insert(bytes.end(),p,p+sizeof(T));
++}
++template<class T> T read(const Bytes& bytes,size_t offset){
++ if(offset+sizeof(T)>bytes.size())throw std::runtime_error("Truncated shortcut record");
++ T value;
++ std::memcpy(&value,bytes.data()+offset,sizeof(value));
++ return value;
++}
++
++Bytes compress(const Bytes& plain){
++ Bytes output(ZSTD_compressBound(plain.size()));
++ const size_t size=ZSTD_compress(output.data(),output.size(),plain.data(),plain.size(),5);
++ if(ZSTD_isError(size))throw std::runtime_error(ZSTD_getErrorName(size));
++ output.resize(size);
++ return output;
++}
++
++Bytes pack(const Tile& tile){
++ const size_t n=tile.portals.size();
++ std::vector<std::uint8_t> remove(n*n);
++ for(size_t k=0;k<n;k++)for(size_t i=0;i<n;i++){
++  const double a=tile.arcs[i*n+k];
++  if(k==i||!std::isfinite(a))continue;
++  #pragma omp simd
++  for(size_t j=i+1;j<n;j++){
++   const double b=tile.arcs[k*n+j],c=tile.arcs[i*n+j];
++   const double sum=a+b;
++   // FastTwoSum: at equality the error must be nonpositive as well.
++   const double error=(std::max(a,b)-sum)+std::min(a,b);
++   if(a<c&&b<c&&(sum<c||(sum==c&&error<=0)))remove[i*n+j]=1;
++  }
++ }
++ Cuts cuts{0};
++ std::vector<std::uint16_t> targets;
++ std::vector<std::uint64_t> keys;
++ for(size_t i=0;i<n;i++){
++  for(size_t j=i+1;j<n;j++){
++   const double c=tile.arcs[i*n+j];
++   if(remove[i*n+j]||!std::isfinite(c))continue;
++   targets.push_back(j);
++   keys.push_back(bits(c));
++  }
++  cuts.push_back(targets.size());
++ }
++ Bytes first,second;
++ const size_t m=keys.size();
++ append(first,std::uint8_t(0));
++ for(const auto value:cuts)append(first,value);
++ for(const auto value:targets)append(first,value);
++ second=first;
++ first.resize(first.size()+m*8);
++ second.resize(second.size()+m*8);
++ const size_t offset=first.size()-m*8;
++ second[0]=1;
++ for(size_t i=0;i<m;i++){
++  const auto bits=keys[i],delta=bits^(i?keys[i-1]:0);
++  for(int byte=0;byte<8;byte++){
++   first[offset+m*byte+i]=bits>>(8*byte);
++   second[offset+m*byte+i]=delta>>(8*byte);
++  }
++ }
++ auto a=compress(first),b=compress(second);
++ return a.size()<=b.size()?std::move(a):std::move(b);
++}
++
++struct Rows {
++ Cuts cuts;
++ std::vector<std::uint16_t> targets;
++ std::vector<double> costs;
++ size_t bytes() const{return cuts.size()*sizeof(cuts[0])+targets.size()*sizeof(targets[0])+costs.size()*sizeof(costs[0]);}
++};
++
++Rows unpack(const Bytes& packed,size_t n){
++ const auto size=ZSTD_getFrameContentSize(packed.data(),packed.size());
++ constexpr size_t maxRecord=96ULL<<20;
++ if(size>maxRecord)throw std::runtime_error("Invalid shortcut record size");
++ Bytes plain(size);
++ if(ZSTD_decompress(plain.data(),plain.size(),packed.data(),packed.size())!=size)
++  throw std::runtime_error("Could not decompress shortcuts");
++ const bool delta=read<std::uint8_t>(plain,0);
++ Cuts upper(n+1);
++ for(size_t i=0;i<=n;i++)upper[i]=read<std::uint32_t>(plain,1+4*i);
++ const size_t m=upper[n],targetBase=1+4*(n+1),weightBase=targetBase+2*m;
++ if(weightBase+8*m!=size)throw std::runtime_error("Invalid shortcut arrays");
++ Rows result;
++ result.cuts.resize(n+1);
++ result.targets.resize(2*m);
++ result.costs.resize(2*m);
++ for(size_t i=0;i<n;i++){
++  result.cuts[i+1]+=upper[i+1]-upper[i];
++  for(size_t e=upper[i];e<upper[i+1];e++){
++   const auto j=read<std::uint16_t>(plain,targetBase+2*e);
++   if(j>=n||j<=i)throw std::runtime_error("Invalid shortcut target");
++   result.cuts[j+1]++;
++  }
++ }
++ for(size_t i=0;i<n;i++)result.cuts[i+1]+=result.cuts[i];
++ auto cursor=result.cuts;
++ std::uint64_t previous=0;
++ for(size_t i=0;i<n;i++)for(size_t e=upper[i];e<upper[i+1];e++){
++  const auto j=read<std::uint16_t>(plain,targetBase+2*e);
++  std::uint64_t key=0;
++  for(int byte=0;byte<8;byte++)key|=std::uint64_t(plain[weightBase+m*byte+e])<<(8*byte);
++  if(delta)key^=previous;
++  previous=key;
++  double cost;
++  std::memcpy(&cost,&key,sizeof(key));
++  const auto a=cursor[i]++,b=cursor[j]++;
++  result.targets[a]=j; result.targets[b]=i;
++  result.costs[a]=cost; result.costs[b]=cost;
++ }
++ return result;
++}
++
++struct PackedTile {
++ Tile geometry;
++ Bytes packed;
++ std::uint64_t offset=0;
++ std::uint32_t length=0;
++};
++
++struct Cache {
++ using Entry=std::pair<Rows,std::list<int>::iterator>;
++ const std::vector<PackedTile>& tiles;
++ std::ifstream archive;
++ std::list<int> order;
++ std::unordered_map<int,Entry> rows;
++ size_t used=0,peak=0,loads=0,limit=cacheLimit();
++ Cache(const std::vector<PackedTile>& all,const char* filename):tiles(all),archive(filename,std::ios::binary){
++  if(!archive)throw std::runtime_error("Cannot open shortcut archive");
++ }
++ const Rows& get(int i){
++  auto found=rows.find(i);
++  if(found!=rows.end()){
++   order.splice(order.begin(),order,found->second.second);
++   return found->second.first;
++  }
++  const auto& tile=tiles[i];
++  Bytes compressed(tile.length);
++  archive.seekg(tile.offset);
++  archive.read(reinterpret_cast<char*>(compressed.data()),tile.length);
++  if(!archive)throw std::runtime_error("Truncated shortcut file");
++  auto decoded=unpack(compressed,tile.geometry.portals.size());
++  loads++;
++  if(loads%5000==0)std::cerr<<"Decoded records so far: "<<loads<<std::endl;
++  const size_t bytes=decoded.bytes();
++  while(!order.empty()&&used+bytes>limit){
++   const int old=order.back();
++   order.pop_back();
++   used-=rows.at(old).first.bytes();
++   rows.erase(old);
++  }
++  used+=bytes;
++  peak=std::max(peak,used);
++  order.push_front(i);
++  return rows.emplace(i,Entry{std::move(decoded),order.begin()}).first->second.first;
++ }
++};
++
++struct Compact {
++ const Terrain& t;
++ int side,across;
++ std::vector<PackedTile> tiles;
++ std::vector<int> node;
++
++ Compact(const Terrain& terrain,int step)
++  :t(terrain),side(step),across((t.width-2+step)/step),tiles(across*across){}
++ int portalId(int u) const{
++  const int x=u%t.width,y=u/t.width;
++  const bool onRow=y%side==0||y==t.width-1;
++  if(!onRow&&x%side&&x!=t.width-1)return -1;
++  const int thickRows=(y+side-1)/side;
++  const int base=thickRows*t.width+(y-thickRows)*(across+1);
++  return base+(onRow?x:x==t.width-1?across:x/side);
++ }
++ Tile geometry(int i) const{
++  const int x=i%across*side,y=i/across*side;
++  return rect(x,y,std::min(x+side,t.width-1),std::min(y+side,t.width-1),t.width);
++ }
++ // The archive is a fixed 24-byte header and consecutive length-prefixed tile records.
++ void build(const char* filename){
++  #pragma omp parallel for schedule(dynamic,2)
++  for(int i=0;i<int(tiles.size());i++){
++   auto bounds=geometry(i);
++   auto dense=buildTile(t,bounds.x0,bounds.y0,bounds.x1,bounds.y1);
++   tiles[i].packed=pack(dense);
++  }
++  std::ofstream stream(filename,std::ios::binary);
++  const std::uint64_t header[]={0x31504d4f43524d46ULL,std::uint64_t(t.width),std::uint64_t(side)};
++  stream.write(reinterpret_cast<const char*>(header),sizeof(header));
++  for(auto& tile:tiles){
++   const auto length=std::uint32_t(tile.packed.size());
++   stream.write(reinterpret_cast<const char*>(&length),sizeof(length));
++   stream.write(reinterpret_cast<const char*>(tile.packed.data()),length);
++  }
++  if(!stream)throw std::runtime_error("Archive write failed");
++ }
++ void load(const char* filename){
++  std::ifstream stream(filename,std::ios::binary);
++  std::uint64_t header[3]{};
++  stream.read(reinterpret_cast<char*>(header),sizeof(header));
++  if(header[0]!=0x31504d4f43524d46ULL||header[1]!=std::uint64_t(t.width)||header[2]!=std::uint64_t(side))
++   throw std::runtime_error("Mismatched shortcut archive");
++  stream.seekg(0,std::ios::end);
++  const auto fileSize=std::uint64_t(stream.tellg());
++  stream.seekg(sizeof(header));
++  node.resize(portalId(int(t.height.size()-1))+1);
++  for(int i=0;i<int(tiles.size());i++){
++   auto& tile=tiles[i];
++   stream.read(reinterpret_cast<char*>(&tile.length),sizeof(tile.length));
++   tile.offset=std::uint64_t(stream.tellg());
++   if(!stream||tile.length>(16U<<20)||tile.offset+tile.length>fileSize)
++    throw std::runtime_error("Invalid tile record size");
++   stream.seekg(tile.length,std::ios::cur);
++   tile.geometry=geometry(i);
++   for(int u:tile.geometry.portals){
++    const int id=portalId(u);
++    node[id]=u;
++    tile.geometry.compact.push_back(id);
++   }
++  }
++  if(!stream||std::uint64_t(stream.tellg())!=fileSize)throw std::runtime_error("Invalid archive size");
++ }
++ std::array<int,4> incident(int x,int y) const{
++  const int cx=std::min(x/side,across-1),cy=std::min(y/side,across-1);
++  const bool lx=x>0&&x%side==0&&x/side<across,ly=y>0&&y%side==0&&y/side<across;
++  return {cy*across+cx,lx?cy*across+cx-1:-1,ly?(cy-1)*across+cx:-1,lx&&ly?(cy-1)*across+cx-1:-1};
++ }
++
++ Results query(int sx,int sy,int gx,int gy,Cache& cache) const{
++  const auto began=Clock::now();
++  const int n=t.width,start=sy*n+sx,goal=gy*n+gx,terminal=node.size();
++  if(start==goal)return {0,0,milliseconds(began)};
++  std::vector<double> costs(terminal+1,INF),finish(terminal,INF);
++  std::vector<int> previous(terminal+1,-1),via(terminal+1,-1),finishTile(terminal,-1);
++  std::vector<bool> settled(terminal+1);
++  using Event=std::tuple<double,double,int>;
++  std::priority_queue<Event,std::vector<Event>,std::greater<>> q;
++  int visits=0;
++  const auto lower=[&](int v){return t.geometric(node[v]%n,node[v]/n,gx,gy);};
++  const auto offer=[&](int v,double cost,int prev,int tile){
++   if(cost>=costs[v])return;
++   if(settled[v]){
++    if(costs[v]-cost>1e-12*costs[v])throw std::runtime_error("Significant settled-label improvement");
++    return;
++   }
++   costs[v]=cost;previous[v]=prev;via[v]=tile;
++   q.emplace(cost+(v==terminal?0:lower(v)),cost,v);
++  };
++  if(portalId(start)>=0)offer(portalId(start),0,-1,-1);
++  else for(int i:incident(sx,sy)){
++   if(i<0)continue;
++   const auto& tile=tiles[i].geometry;
++   const auto local=localSearch(t,tile,start);
++   visits+=local.expanded;
++   const int pitch=tile.x1-tile.x0+1;
++   for(int u:tile.portals)offer(portalId(u),local.dist[(u/n-tile.y0)*pitch+u%n-tile.x0],-1,i);
++   if(gx>=tile.x0&&gx<=tile.x1&&gy>=tile.y0&&gy<=tile.y1)
++    offer(terminal,local.dist[(gy-tile.y0)*pitch+gx-tile.x0],-1,i);
++  }
++  if(portalId(goal)>=0)finish[portalId(goal)]=0;
++  else for(int i:incident(gx,gy)){
++   if(i<0)continue;
++   const auto& tile=tiles[i].geometry;
++   const auto local=localSearch(t,tile,goal);
++   visits+=local.expanded;
++   const int pitch=tile.x1-tile.x0+1;
++   for(int u:tile.portals){
++    const int v=portalId(u);
++    const double cost=local.dist[(u/n-tile.y0)*pitch+u%n-tile.x0];
++    if(cost<finish[v]){finish[v]=cost;finishTile[v]=i;}
++   }
++  }
++  while(!q.empty()){
++   const auto [priority,cost,v]=q.top();q.pop();
++   if(cost!=costs[v]||settled[v])continue;
++   settled[v]=true;
++   visits++;
++   if(v==terminal)break;
++   if(std::isfinite(finish[v]))offer(terminal,cost+finish[v],v,finishTile[v]);
++   const int x=node[v]%n,y=node[v]/n;
++   for(int i:incident(x,y)){
++    if(i<0)continue;
++    const auto& tile=tiles[i].geometry;
++    const int p=tile.perimeterIndex(x,y);
++    if(p<0)throw std::runtime_error("Invalid portal");
++    const auto& row=cache.get(i);
++    for(size_t e=row.cuts[p];e<row.cuts[p+1];e++){
++     const int u=tile.compact[row.targets[e]];
++     if(cost>=costs[u])continue;
++     offer(u,cost+row.costs[e],v,i);
++    }
++   }
++  }
++  if(!std::isfinite(costs[terminal]))throw std::runtime_error("Compact overlay found no route");
++  std::cerr<<"Unpacking route after "<<visits<<" search visits"<<std::endl;
++  return verify(start,goal,terminal,visits,costs[terminal],previous,via,began);
++ }
++ Results verify(int start,int goal,int terminal,int visits,double optimum,
++  const std::vector<int>& previous,const std::vector<int>& via,Clock::time_point began) const;
++};
++
++Results exactLocal(const Terrain& t,const Tile& tile,int start,int goal,double& sum){
++ const auto begin=Clock::now();
++ const int n=t.width,w=tile.x1-tile.x0+1,h=tile.y1-tile.y0+1,gx=goal%n,gy=goal/n;
++ const auto ix=[&](int x,int y){return (y-tile.y0)*w+x-tile.x0;};
++ std::vector<double> cost(w*h,INF);
++ std::vector<int> prev(w*h,-1);
++ std::vector<bool> done(w*h);
++ using Event=std::tuple<double,double,int>;
++ std::priority_queue<Event,std::vector<Event>,std::greater<>> q;
++ q.emplace(t.geometric(start%n,start/n,gx,gy),cost[ix(start%n,start/n)]=0,start);
++ int visited=0;
++ while(!q.empty()){
++  const auto [f,g,u]=q.top();q.pop();
++  const int x=u%n,y=u/n,index=ix(x,y);
++  if(g!=cost[index]||done[index])continue;
++  done[index]=true;
++  visited++;
++  if(u==goal){
++   std::vector<double> steps;
++   for(int a=goal;a!=start;){
++    const int b=prev[ix(a%n,a/n)];
++    if(b<0||steps.size()>cost.size())throw std::runtime_error("Invalid local witness");
++    steps.push_back(t.cost(a,b,a%n!=b%n&&a/n!=b/n?DIAG:STEP));
++    a=b;
++   }
++   for(auto it=steps.rbegin();it!=steps.rend();++it)sum+=*it;
++   return {g,visited,milliseconds(begin)};
++  }
++  for(int k=0;k<8;k++){
++   const int xx=x+DX[k],yy=y+DY[k];
++   if(xx<tile.x0||xx>tile.x1||yy<tile.y0||yy>tile.y1)continue;
++   const int i=ix(xx,yy);
++   if(g>=cost[i])continue;
++   const int v=yy*n+xx;
++   const double next=g+t.cost(u,v,k%4<2?STEP:DIAG);
++   if(next>=cost[i])continue;
++   if(done[i]){
++    if(cost[i]-next>1e-12*cost[i])throw std::runtime_error("Significant local settled-label improvement");
++    continue;
++   }
++   cost[i]=next;prev[i]=u;
++   q.emplace(next+t.geometric(xx,yy,gx,gy),next,v);
++  }
++ }
++ throw std::runtime_error("Missing local witness");
++}
++
++Results Compact::verify(int start,int goal,int terminal,int visits,double optimum,
++ const std::vector<int>& previous,const std::vector<int>& via,Clock::time_point began) const{
++ std::vector<std::array<int,3>> legs;
++ for(int v=terminal;v>=0;v=previous[v]){
++  const int tile=via[v],p=previous[v];
++  if(tile>=0)legs.push_back({p<0?start:node[p],v==terminal?goal:node[v],tile});
++  if(legs.size()>node.size())throw std::runtime_error("Overlay witness cycle");
++ }
++ double sum=0;
++ for(auto it=legs.rbegin();it!=legs.rend();){
++  const auto [a,firstEnd,i]=*it++;
++  int b=firstEnd;
++  while(it!=legs.rend()&&(*it)[2]==i&&(*it)[0]==b)b=(*it++)[1];
++  visits+=exactLocal(t,tiles[i].geometry,a,b,sum).expanded;
++ }
++ if(std::abs(sum-optimum)>1e-10*optimum)throw std::runtime_error("Unpacked compact cost disagrees");
++ return {optimum,visits,milliseconds(began)};
++}
++
++#ifndef FROSTMAPPER_COMPACT_NO_MAIN
++int main(int argc,char** argv){
++ if(argc<6||argc>8){std::cerr<<"usage: routing-compact raster.npy width side archive build|query [count [start]]\n";return 2;}
++ const int n=std::stoi(argv[2]),side=std::stoi(argv[3]),count=argc>=7?std::stoi(argv[6]):12,start=argc==8?std::stoi(argv[7]):0;
++ if(n<2||side<2||side>512||count<1||count>12||start<0||start>=count)return 2;
++ Terrain t(argv[1],n);
++ Compact index(t,side);
++ const auto began=Clock::now();
++ if(std::string(argv[5])=="build"){
++  index.build(argv[4]);
++  std::cout<<"build_ms="<<milliseconds(began)<<std::endl;
++  return 0;
++ }
++ index.load(argv[4]);
++ std::cout<<"load_ms="<<milliseconds(began)<<" portals="<<index.node.size()<<std::endl;
++ const int pairs[][4]={{10,33,90,66},{33,10,66,90},{16,50,83,50},
++  {83,15,15,80},{12,12,84,85},{17,81,89,32},{31,42,49,54},{73,27,61,41},
++  {18,75,39,64},{56,76,79,85},{27,15,65,34},{78,49,46,74}};
++ Cache cache(index.tiles,argv[4]);
++ for(int i=start;i<count;i++){
++  const auto& e=pairs[i];
++  const int sx=e[0]*(n-1)/100,sy=e[1]*(n-1)/100,gx=e[2]*(n-1)/100,gy=e[3]*(n-1)/100;
++  std::cerr<<"Pair "<<i<<": indexed search"<<std::endl;
++  const auto loaded=cache.loads;
++  const auto result=index.query(sx,sy,gx,gy,cache);
++  std::cout<<std::setprecision(12)<<"pair="<<i<<" start="<<sx<<","<<sy<<" goal="<<gx<<","<<gy
++   <<" index_nodes="<<result.expanded<<" index_ms="<<result.ms
++   <<" cost="<<result.cost<<" decoded_tiles="<<cache.loads-loaded<<std::endl;
++ }
++ std::cout<<"cache_peak_bytes="<<cache.peak<<std::endl;
++}
++
++#endif

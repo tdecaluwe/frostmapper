@@ -1,0 +1,299 @@
+diff --git a/index.html b/index.html
+index 8af0f19..b2af7e1 100644
+--- a/index.html
++++ b/index.html
+@@ -1,3 +1,3 @@
+ <!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Frostmapper</title><link rel="icon" type="image/svg+xml" href="./favicon.svg"><script>performance.setResourceTimingBufferSize?.(10000)</script><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Frostmapper"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.6.1/ol.css"><link rel="stylesheet" href="./src/styles/main.css?v=debug-readout-v1"><script type="importmap">{"imports":{"ol/":"https://esm.sh/ol@10.6.1/","proj4":"https://esm.sh/proj4@2.19.10","lit":"https://esm.sh/lit@3.3.1","lit/":"https://esm.sh/lit@3.3.1/"}}</script></head><body>
+-<div id="map" tabindex="0" aria-label="Map"></div><div id="navigation" role="group" aria-label="Map toolbar"></div><div id="map-controls" role="group" aria-label="Map orientation and zoom"></div><aside><details class="layer-menu" id="menu-map"><summary aria-label="Map layers" title="Map layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 8.5l9 4.5 9-4.5z"/><path d="m3 12.5 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg></summary><div class="options-content"><h2 class="menu-title">Map layers</h2><div class="map-layer-grid" id="base-map-cards" role="radiogroup" aria-label="Basemap"></div><h3 class="map-layer-heading">National maps</h3><div class="map-layer-grid" id="layers-map"></div><h3 class="map-layer-heading">Polar maps</h3><div class="map-layer-grid" id="layers-polar"></div><label for="projection">Projection</label><select id="projection"><option value="EPSG:3857">Web Mercator</option><option value="EPSG:3031">Antarctic Polar Stereographic</option><option value="EPSG:3035">ETRS89 / LAEA Europe</option><option value="FROST:TRIPTYCHIAL">Grieger Triptychial</option></select></div></details><details class="layer-menu" id="menu-data"><summary aria-label="Data layers" title="Data layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="m9.5 4.5 2.5 2 2.5-2M9.5 19.5l2.5-2 2.5 2M4.5 11l3 1-1 3M19.5 13l-3-1 1-3"/></svg></summary><div class="options-content"><h2 class="menu-title">Data layers</h2><div class="layer-list" id="layers-data"></div></div></details><details class="layer-menu" id="menu-property"><summary aria-label="Property layers" title="Property layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></summary><div class="options-content"><h2 class="menu-title">Property layers</h2><div class="layer-list" id="layers-property"></div></div></details><details class="layer-menu" id="menu-routes"><summary aria-label="Routes and GeoJSON" title="Routes and GeoJSON"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></summary><div class="options-content"><h2 class="menu-title">Routes and GeoJSON</h2><div class="layer-list" id="layers-routes"></div></div></details><details class="layer-menu" id="menu-debug" hidden><summary aria-label="Debug tools" title="Debug tools"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="6" width="9" height="13" rx="4.5"/><path d="M7.5 10.5h9M12 10.5V19M9.5 6.7 7.5 4.5m7 2.2 2-2.2M7.5 10.5 4.5 9m3 4.5H4m3.9 2.8L5 18.5m11.5-8L19.5 9m-3 4.5H20m-3.9 2.8 2.9 2.2"/></svg></summary><div class="options-content"><h2 class="menu-title">Debug tools</h2><div class="layer-list" id="layers-debug"></div></div></details></aside><div id="scale" aria-label="Scale"><span id="scale-label"></span><div id="scale-bar"></div></div><script type="module" src="./src/app.js?v=download-wake-status-v1"></script></body></html>
++<div id="map" tabindex="0" aria-label="Map"></div><div id="navigation" role="group" aria-label="Map toolbar"></div><div id="map-controls" role="group" aria-label="Map orientation and zoom"></div><aside><details class="layer-menu" id="menu-map"><summary aria-label="Map layers" title="Map layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 8.5l9 4.5 9-4.5z"/><path d="m3 12.5 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg></summary><div class="options-content"><h2 class="menu-title">Map layers</h2><div class="map-layer-grid" id="base-map-cards" role="radiogroup" aria-label="Basemap"></div><h3 class="map-layer-heading">National maps</h3><div class="map-layer-grid" id="layers-map"></div><h3 class="map-layer-heading">Polar maps</h3><div class="map-layer-grid" id="layers-polar"></div><label for="projection">Projection</label><select id="projection"><option value="EPSG:3857">Web Mercator</option><option value="EPSG:3031">Antarctic Polar Stereographic</option><option value="EPSG:3035">ETRS89 / LAEA Europe</option><option value="FROST:TRIPTYCHIAL">Grieger Triptychial</option></select></div></details><details class="layer-menu" id="menu-data"><summary aria-label="Data layers" title="Data layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="m9.5 4.5 2.5 2 2.5-2M9.5 19.5l2.5-2 2.5 2M4.5 11l3 1-1 3M19.5 13l-3-1 1-3"/></svg></summary><div class="options-content"><h2 class="menu-title">Data layers</h2><div class="layer-list" id="layers-data"></div></div></details><details class="layer-menu" id="menu-property"><summary aria-label="Property layers" title="Property layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></summary><div class="options-content"><h2 class="menu-title">Property layers</h2><div class="layer-list" id="layers-property"></div></div></details><details class="layer-menu" id="menu-routes"><summary aria-label="Routes and GeoJSON" title="Routes and GeoJSON"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></summary><div class="options-content"><h2 class="menu-title">Routes and GeoJSON</h2><div class="layer-list" id="layers-routes"></div></div></details><details class="layer-menu" id="menu-debug" hidden><summary aria-label="Debug tools" title="Debug tools"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="6" width="9" height="13" rx="4.5"/><path d="M7.5 10.5h9M12 10.5V19M9.5 6.7 7.5 4.5m7 2.2 2-2.2M7.5 10.5 4.5 9m3 4.5H4m3.9 2.8L5 18.5m11.5-8L19.5 9m-3 4.5H20m-3.9 2.8 2.9 2.2"/></svg></summary><div class="options-content"><h2 class="menu-title">Debug tools</h2><div class="layer-list" id="layers-debug"></div></div></details></aside><div id="scale" aria-label="Scale"><span id="scale-label"></span><div id="scale-bar"></div></div><script type="module" src="./src/app.js?v=adaptive-search-v1"></script></body></html>
+diff --git a/src/app.js b/src/app.js
+index 8e23ddf..b735cb3 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -116,7 +116,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
+  }
+ })
+ 
+-import {RoutePlanner} from './map/planner/editor.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {RoutePlanner} from './map/planner/editor.js?v=adaptive-search-v1'
+ const planner=new RoutePlanner(map, navigation)
+ 
+ import {addSteepnessLayer} from './map/layers/steepness.js?v=warp-queue-v4'
+diff --git a/src/map/planner/editor.js b/src/map/planner/editor.js
+index df2650d..2229fa2 100644
+--- a/src/map/planner/editor.js
++++ b/src/map/planner/editor.js
+@@ -38,7 +38,7 @@ function routingStorage() {
+   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
+  }
+ }
+-const ROUTE_JOB = new URL('./route-job.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1', import.meta.url).href
++const ROUTE_JOB = new URL('./route-job.js?v=adaptive-search-v1', import.meta.url).href
+ const ROUTES_RESET = 1
+ 
+ const PRESET_ICONS = [
+diff --git a/src/map/planner/refine-leg.js b/src/map/planner/refine-leg.js
+index 514f588..c212571 100644
+--- a/src/map/planner/refine-leg.js
++++ b/src/map/planner/refine-leg.js
+@@ -1,5 +1,5 @@
+ import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=presets-v2'
+-import {corridorProgress, directLeg, groundDistance} from './routing.js?v=route-speed-v1'
++import {corridorProgress, directLeg, groundDistance} from './routing.js?v=adaptive-search-v1'
+ 
+ const MAX_TRACE_STEPS = 1024
+ 
+diff --git a/src/map/planner/route-job.js b/src/map/planner/route-job.js
+index 76fb3d2..efa6afb 100644
+--- a/src/map/planner/route-job.js
++++ b/src/map/planner/route-job.js
+@@ -4,15 +4,16 @@
+ // page's shared elevation level (elevation-level.js), and waiting for them
+ // releases the worker; a newer request cancels this one (ctx.signal).
+ import {elevation} from '../terrain/elevation.js?v=dedup-tags-v1'
+-import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=route-speed-v1'
++import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=adaptive-search-v1'
+ import {isDirect} from './cost.js?v=presets-v2'
+-import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
++import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=adaptive-search-v1'
+ import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
+ import {smoothedField} from '../terrain/terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+ 
+ const legs = new Map()
+ const MAX_TERRAIN_ZOOM = 15
+ const MAX_CORRIDOR_TILES = 64
++const MAX_COARSE_PASSES = 4
+ const METERS_PER_PIXEL = 156543.03392804097
+ const NEIGHBOURS = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
+ const SMOOTHED_TILES = 32
+@@ -163,10 +164,20 @@ function pixelSampler(tiles, size) {
+ }
+ 
+ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {
+- let corridor = makeCorridor(a, b)
+- let field = await terrain(corridor, cancelled, loadTile, true, smoothed)
+- if (cancelled()) return null
+- let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
++ let search = makeCorridor(a, b)
++ let corridor, field, path
++ for (let pass = 0; search && pass < MAX_COARSE_PASSES; pass++) {
++  const sampled = await terrain(search, cancelled, loadTile, true, smoothed)
++  if (cancelled()) return null
++  const frontier = new Set()
++  const candidate = findLeg(search, sampled.heights, sampled.grades, weights, makeEdgeScorer(search, sampled, weights), frontier)
++  if (candidate) {
++   corridor = search
++   field = sampled
++   path = candidate
++  }
++  if (pass + 1 < MAX_COARSE_PASSES) search = expandCorridor(search, frontier)
++ }
+  if (!path) return null
+ 
+  const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
+diff --git a/src/map/planner/routing.js b/src/map/planner/routing.js
+index 74931a7..1614d72 100644
+--- a/src/map/planner/routing.js
++++ b/src/map/planner/routing.js
+@@ -32,35 +32,60 @@ export function directLeg(a, b, steps = 32) {
+  return {points, length: angle * R, at: t => offset(angle * t, bearing), offset}
+ }
+ 
+-export function makeCorridor(a, b) {
++const MAX_COARSE_NODES = 24_000
++const MAX_REFINEMENT_NODES = 18_000
++
++export function makeCorridor(a, b, margins) {
+  const length = directLeg(a, b, 1).length
+- const columns = Math.max(2, Math.min(96, Math.ceil(length / 40))) + 1
+- const {points, offset} = directLeg(a, b, columns - 1)
+- const spacing = length / (columns - 1)
+- const half = Math.max(1, Math.min(24, Math.ceil(0.3 * (columns - 1))))
+- const rows = 2 * half + 1
++ const intervals = Math.max(2, Math.min(96, Math.ceil(length / 40)))
++ const spacing = length / intervals
++ const half = Math.min(24, Math.ceil(0.3 * intervals))
++ const cap = Math.min(8, Math.ceil(0.1 * intervals))
++ margins ??= [cap, cap, half, half]
++ const [before, after, left, right] = margins
++ const columns = before + intervals + after + 1, rows = left + right + 1
++ const {at, offset} = directLeg(a, b, 1)
+  const nodes = []
+  for (let col = 0; col < columns; col++) {
+-  const p = points[col]
+-  const q = points[col === columns - 1 ? col - 1 : col + 1]
++  const step = col - before
++  const p = step === 0 ? a : step === intervals ? b : at(step / intervals)
++  const q = at((step + 1) / intervals)
+   const phi = p[1] * RAD, psi = q[1] * RAD, delta = wrap(q[0] - p[0]) * RAD
+   const bearing = Math.atan2(Math.sin(delta) * Math.cos(psi),
+    Math.cos(phi) * Math.sin(psi) - Math.sin(phi) * Math.cos(psi) * Math.cos(delta))
+-  for (let row = -half; row <= half; row++) {
+-   nodes.push(row === 0 ? p : offset(row * spacing / R, bearing + (col === columns - 1 ? -1 : 1) * Math.PI / 2, [p[0] * RAD, phi]))
++  for (let row = -left; row <= right; row++) {
++   nodes.push(row === 0 ? p : offset(row * spacing / R, bearing + Math.PI / 2, [p[0] * RAD, phi]))
+   }
+  }
+- return {columns, rows, nodes, spacing, start: half, end: (columns - 1) * rows + half}
++ return {columns, rows, nodes, spacing, margins, start: before * rows + left, end: (before + intervals) * rows + left}
+ }
+ 
+-const MAX_REFINEMENT_NODES = 18_000
++// Grow only sides reached by A* before it settles the finish. Keep existing
++// grid locations at the same resolution so a wider pass can reuse the terrain
++// tiles and still consider the path from the narrower pass.
++export function expandCorridor(corridor, frontier) {
++ if (!frontier.size) return null
++ const {nodes, columns, rows, margins, start, end} = corridor
++ const intervals = columns - 1 - margins[0] - margins[1]
++ const growth = margins.map((size, side) => frontier.has(side) ? Math.max(size, 4) : 0)
++ while (growth.some(Boolean)) {
++  const next = margins.map((size, side) => size + growth[side])
++  if ((intervals + 1 + next[0] + next[1]) * (1 + next[2] + next[3]) <= MAX_COARSE_NODES) {
++   return makeCorridor(nodes[start], nodes[end], next)
++  }
++  for (let side = 0; side < growth.length; side++) growth[side] = Math.floor(growth[side] / 2)
++ }
++ return null
++}
+ 
+ function gridIndex(corridor, index) {
+  return corridor.gridIndices?.[index] ?? index
+ }
+ 
+ export function corridorProgress(corridor, index) {
+- return Math.floor(gridIndex(corridor, index) / corridor.rows) / (corridor.columns - 1)
++ const column = i => Math.floor(gridIndex(corridor, i) / corridor.rows)
++ const start = column(corridor.start), end = column(corridor.end)
++ return end === start ? 0 : Math.max(0, Math.min(1, (column(index) - start) / (end - start)))
+ }
+ 
+ function interpolateNode(corridor, col, row) {
+@@ -147,7 +172,7 @@ class MinHeap {
+  }
+ }
+ 
+-export function findLeg(corridor, heights, grades, weights, traceEdge) {
++export function findLeg(corridor, heights, grades, weights, traceEdge, frontier) {
+  const {nodes, rows, columns, start, end, indexByCell} = corridor
+  if (!Number.isFinite(heights[start]) || !Number.isFinite(heights[end])) return null
+ 
+@@ -169,21 +194,32 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
+  const lengths = new Float64Array(nodes.length).fill(Infinity)
+  const previous = new Int32Array(nodes.length).fill(-1)
+  const settled = new Uint8Array(nodes.length)
+- // A*: every step costs at least its length (traverse legs excepted), so
+- // the straight-line distance to the end never overestimates.
++ // Distance and net elevation change are lower bounds on the remaining
++ // travel cost. Traverse has no such cost bound, but optimizes distance
++ // among equal-cost paths, so distance still guides the tie-breaker.
+  const estimates = new Float64Array(nodes.length).fill(NaN)
+- const useHeuristic = !weights.traverse
+- const estimate = index => useHeuristic ? (Number.isNaN(estimates[index]) ? estimates[index] = groundDistance(nodes[index], nodes[end]) : estimates[index]) : 0
++ const enqueue = (index, length, cost) => {
++  let distance = estimates[index]
++  if (Number.isNaN(distance)) estimates[index] = distance = groundDistance(nodes[index], nodes[end])
++  const remaining = weights.traverse ? 0 : distance + weights.elevation * Math.abs(heights[index] - heights[end])
++  queue.push([cost + remaining, length + distance, index, cost, length])
++ }
+  const queue = new MinHeap()
+  costs[start] = lengths[start] = 0
+- queue.push([estimate(start), 0, start, 0])
++ enqueue(start, 0, 0)
+  while (queue.items.length) {
+-  const [, length, index, cost] = queue.pop()
++  const [, , index, cost, length] = queue.pop()
+   if (cost !== costs[index] || length !== lengths[index]) continue
+   if (index === end) break
+   settled[index] = 1
+   const cell = gridIndex(corridor, index)
+   const col = Math.floor(cell / rows), row = cell % rows
++  if (frontier) {
++   if (col === 0) frontier.add(0)
++   if (col === columns - 1) frontier.add(1)
++   if (row === 0) frontier.add(2)
++   if (row === rows - 1) frontier.add(3)
++  }
+   for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
+    if ((!dc && !dr) || col + dc < 0 || col + dc >= columns || row + dr < 0 || row + dr >= rows) continue
+    const nextCell = cell + dc * rows + dr
+@@ -204,7 +240,7 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
+    costs[next] = nextCost
+    lengths[next] = nextLength
+    previous[next] = index
+-   queue.push([nextCost + estimate(next), nextLength, next, nextCost])
++   enqueue(next, nextLength, nextCost)
+   }
+  }
+  if (previous[end] < 0) return null
+diff --git a/tests/route-refinement-node.mjs b/tests/route-refinement-node.mjs
+index 51e0607..a6acdcf 100644
+--- a/tests/route-refinement-node.mjs
++++ b/tests/route-refinement-node.mjs
+@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
+ import test from 'node:test'
+ import {PRESETS} from '../src/map/planner/cost.js'
+ import {makeEdgeScorer, makeSegmentScorer, refineLeg} from '../src/map/planner/refine-leg.js'
+-import {directLeg, findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
++import {directLeg, findLeg, groundDistance, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+ 
+ const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
+ const path = [start, corner, end]
+@@ -56,7 +56,7 @@ test('a staircase across a flat lake becomes one straight line', () => {
+ 
+ test('a long route finds a narrow gentle passage between the original grid rows', () => {
+  const base = makeCorridor([0, 0], [.18, 0])
+- const rough = base.nodes.filter((_, i) => i % base.rows === base.start)
++ const rough = base.nodes.filter((_, i) => i >= base.start && i <= base.end && (i - base.start) % base.rows === 0)
+  assert.ok(base.spacing > 200)
+  const first = makeRefinementCorridor(base, rough, 8)
+  const middle = first.nodes.filter((_, i) => first.gridIndices[i] % first.rows === first.gridIndices[first.start] % first.rows)
+@@ -82,6 +82,47 @@ test('edge scoring detects a steep strip with flat endpoint samples', () => {
+  assert.ok(score(0, 2).cost > score(0, 1).cost + score(1, 2).cost)
+ })
+ 
++test('a flat leg reaches the goal without exploring the search boundary', () => {
++ const grid = makeCorridor([0, 0], [.135, 0])
++ const flat = new Float64Array(grid.nodes.length)
++ for (const weights of [PRESETS.skitour, PRESETS.traverse]) {
++  const frontier = new Set()
++  assert.ok(findLeg(grid, flat, flat, weights, undefined, frontier))
++  assert.equal(frontier.size, 0)
++ }
++})
++
++test('a 15 km hut-to-hut leg discovers a 25 km detour beyond the initial grid', async () => {
++ const {planRoute} = await import('../src/map/planner/route-job.js')
++ const points = [[0, 0], [.135, 0]]
++ const west = .066, east = .069, south = -.115, north = .092
++ const heights = new Float32Array(65536).fill(800)
++ const smoothed = async (z, x, y) => {
++  const size = 256 * 2 ** z
++  const grades = new Float32Array(65536)
++  for (let row = 0; row < 256; row++) {
++   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (256 * y + row + .5) / size))) * 180 / Math.PI
++   if (lat <= south || lat >= north) continue
++   for (let col = 0; col < 256; col++) {
++    const lon = 360 * (256 * x + col + .5) / size - 180
++    if (lon > west && lon < east) grades[row * 256 + col] = .55
++   }
++  }
++  return {heights, grades}
++ }
++ const initial = makeCorridor(...points)
++ assert.ok(initial.nodes.every(([, lat]) => lat < north && lat > south))
++ const {paths: [track], failed} = await planRoute(points, PRESETS.skitour, {
++  loadTile: async () => heights, smoothed, cache: new Map(),
++ })
++ assert.deepEqual(failed, [false])
++ assert.deepEqual([track[0], track.at(-1)], points)
++ // Allow for the bilinear DEM transition at the edge of the steep band.
++ assert.ok(dense(track).every(([lon, lat]) => lon <= west || lon >= east || lat >= north - .00005))
++ const length = track.slice(1).reduce((sum, point, i) => sum + groundDistance(track[i], point), 0)
++ assert.ok(length >= 25_000 && length < 28_000, `detour length: ${length} m`)
++})
++
+ test('a route plans each leg with its own weights; crow-fly legs are straight with heights', async () => {
+  const {planRoute} = await import('../src/map/planner/route-job.js')
+  // A ridge across the middle leg's way, flat elsewhere at 100 m.

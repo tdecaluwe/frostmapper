@@ -1,0 +1,739 @@
+diff --git a/docs/routing-bounds.md b/docs/routing-bounds.md
+new file mode 100644
+index 0000000..5c14048
+--- /dev/null
++++ b/docs/routing-bounds.md
+@@ -0,0 +1,21 @@
++# Cached terrain bounds for routing
++
++Each smoothed elevation tile can also store a 3 KiB routing summary in its existing tile record. Each 16 × 16 pixel block stores its minimum grade and, when all pixels have the same finite height and grade, those two values. The first route that uses a legacy tile adds the summary under the same tile lock. The summary is built from the decoded, quantized tile that the router actually reads. This is one CPU pass over data already available after GPU or CPU terrain generation, with no additional GPU dispatch or readback. Route changes can reuse the summary because it does not contain preset weights or waypoints.
++
++## What the search can prove
++
++For a segment, the enclosing blocks include every pixel that could contribute to its bilinear samples. A bilinear interpolation is a convex combination, so none of its grades can be below the minimum of those blocks. If a tile is missing or the rectangle is too large to inspect cheaply, the router uses the existing sampler.
++
++For the non-Traverse profiles, let *d* be segment length, *Δz* the absolute endpoint height difference, *w* the nonnegative elevation weight, and *s* the terrain surcharge at the minimum grade. Then the edge cost is at least
++
++```text
++(d + w × Δz) × (1 + s)
++```
++
++The distances sum to *d*, the sum of absolute sampled height changes is at least *Δz*, the terrain surcharge is monotone, and the track steepness surcharge is nonnegative. The router skips a trace only when this lower bound makes the edge a strict loser against an already discovered path to the same node, with a margin for floating-point rounding. When the enclosing blocks all agree on height and grade, every sample has those values and the router can evaluate the cost directly. Traverse still samples its height-relative cost.
++
++For non-Traverse profiles the A* heuristic is straight-line distance plus *w* times net elevation change to the finish. Both obey the triangle inequality and together are bounded by every edge cost, so a settled goal is optimal on that search graph, within floating-point precision. Traverse uses zero as its cost heuristic, with a distance lower bound for ties.
++
++If the goal settles before A* reaches any boundary, no cheaper route can leave that grid on the same lattice with fixed DEM samples and edge availability. Every such route would first cross a boundary node whose best in-grid prefix plus admissible remaining cost was below the goal cost, so A* would have settled it first. If a boundary does settle first, the search can widen. The pass, node and tile budgets can end widening before this condition holds.
++
++These results concern the sampled graph and its edge cost. The coarse and fine grids can use different DEM resolutions, fine routing searches a band about a coarse candidate, and final path smoothing can change costs. The planner does not certify a globally best continuous route or a finest-resolution optimum outside the searched band. A feature mesh can propose paths for a future search, but dropping areas solely because a mesh labels them as ridges or walls would lose the sampled-graph guarantee.
+diff --git a/index.html b/index.html
+index 8af0f19..bf5ab09 100644
+--- a/index.html
++++ b/index.html
+@@ -1,3 +1,3 @@
+ <!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Frostmapper</title><link rel="icon" type="image/svg+xml" href="./favicon.svg"><script>performance.setResourceTimingBufferSize?.(10000)</script><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Frostmapper"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.6.1/ol.css"><link rel="stylesheet" href="./src/styles/main.css?v=debug-readout-v1"><script type="importmap">{"imports":{"ol/":"https://esm.sh/ol@10.6.1/","proj4":"https://esm.sh/proj4@2.19.10","lit":"https://esm.sh/lit@3.3.1","lit/":"https://esm.sh/lit@3.3.1/"}}</script></head><body>
+-<div id="map" tabindex="0" aria-label="Map"></div><div id="navigation" role="group" aria-label="Map toolbar"></div><div id="map-controls" role="group" aria-label="Map orientation and zoom"></div><aside><details class="layer-menu" id="menu-map"><summary aria-label="Map layers" title="Map layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 8.5l9 4.5 9-4.5z"/><path d="m3 12.5 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg></summary><div class="options-content"><h2 class="menu-title">Map layers</h2><div class="map-layer-grid" id="base-map-cards" role="radiogroup" aria-label="Basemap"></div><h3 class="map-layer-heading">National maps</h3><div class="map-layer-grid" id="layers-map"></div><h3 class="map-layer-heading">Polar maps</h3><div class="map-layer-grid" id="layers-polar"></div><label for="projection">Projection</label><select id="projection"><option value="EPSG:3857">Web Mercator</option><option value="EPSG:3031">Antarctic Polar Stereographic</option><option value="EPSG:3035">ETRS89 / LAEA Europe</option><option value="FROST:TRIPTYCHIAL">Grieger Triptychial</option></select></div></details><details class="layer-menu" id="menu-data"><summary aria-label="Data layers" title="Data layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="m9.5 4.5 2.5 2 2.5-2M9.5 19.5l2.5-2 2.5 2M4.5 11l3 1-1 3M19.5 13l-3-1 1-3"/></svg></summary><div class="options-content"><h2 class="menu-title">Data layers</h2><div class="layer-list" id="layers-data"></div></div></details><details class="layer-menu" id="menu-property"><summary aria-label="Property layers" title="Property layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></summary><div class="options-content"><h2 class="menu-title">Property layers</h2><div class="layer-list" id="layers-property"></div></div></details><details class="layer-menu" id="menu-routes"><summary aria-label="Routes and GeoJSON" title="Routes and GeoJSON"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></summary><div class="options-content"><h2 class="menu-title">Routes and GeoJSON</h2><div class="layer-list" id="layers-routes"></div></div></details><details class="layer-menu" id="menu-debug" hidden><summary aria-label="Debug tools" title="Debug tools"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="6" width="9" height="13" rx="4.5"/><path d="M7.5 10.5h9M12 10.5V19M9.5 6.7 7.5 4.5m7 2.2 2-2.2M7.5 10.5 4.5 9m3 4.5H4m3.9 2.8L5 18.5m11.5-8L19.5 9m-3 4.5H20m-3.9 2.8 2.9 2.2"/></svg></summary><div class="options-content"><h2 class="menu-title">Debug tools</h2><div class="layer-list" id="layers-debug"></div></div></details></aside><div id="scale" aria-label="Scale"><span id="scale-label"></span><div id="scale-bar"></div></div><script type="module" src="./src/app.js?v=download-wake-status-v1"></script></body></html>
++<div id="map" tabindex="0" aria-label="Map"></div><div id="navigation" role="group" aria-label="Map toolbar"></div><div id="map-controls" role="group" aria-label="Map orientation and zoom"></div><aside><details class="layer-menu" id="menu-map"><summary aria-label="Map layers" title="Map layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 8.5l9 4.5 9-4.5z"/><path d="m3 12.5 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg></summary><div class="options-content"><h2 class="menu-title">Map layers</h2><div class="map-layer-grid" id="base-map-cards" role="radiogroup" aria-label="Basemap"></div><h3 class="map-layer-heading">National maps</h3><div class="map-layer-grid" id="layers-map"></div><h3 class="map-layer-heading">Polar maps</h3><div class="map-layer-grid" id="layers-polar"></div><label for="projection">Projection</label><select id="projection"><option value="EPSG:3857">Web Mercator</option><option value="EPSG:3031">Antarctic Polar Stereographic</option><option value="EPSG:3035">ETRS89 / LAEA Europe</option><option value="FROST:TRIPTYCHIAL">Grieger Triptychial</option></select></div></details><details class="layer-menu" id="menu-data"><summary aria-label="Data layers" title="Data layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="m9.5 4.5 2.5 2 2.5-2M9.5 19.5l2.5-2 2.5 2M4.5 11l3 1-1 3M19.5 13l-3-1 1-3"/></svg></summary><div class="options-content"><h2 class="menu-title">Data layers</h2><div class="layer-list" id="layers-data"></div></div></details><details class="layer-menu" id="menu-property"><summary aria-label="Property layers" title="Property layers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></summary><div class="options-content"><h2 class="menu-title">Property layers</h2><div class="layer-list" id="layers-property"></div></div></details><details class="layer-menu" id="menu-routes"><summary aria-label="Routes and GeoJSON" title="Routes and GeoJSON"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></summary><div class="options-content"><h2 class="menu-title">Routes and GeoJSON</h2><div class="layer-list" id="layers-routes"></div></div></details><details class="layer-menu" id="menu-debug" hidden><summary aria-label="Debug tools" title="Debug tools"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="6" width="9" height="13" rx="4.5"/><path d="M7.5 10.5h9M12 10.5V19M9.5 6.7 7.5 4.5m7 2.2 2-2.2M7.5 10.5 4.5 9m3 4.5H4m3.9 2.8L5 18.5m11.5-8L19.5 9m-3 4.5H20m-3.9 2.8 2.9 2.2"/></svg></summary><div class="options-content"><h2 class="menu-title">Debug tools</h2><div class="layer-list" id="layers-debug"></div></div></details></aside><div id="scale" aria-label="Scale"><span id="scale-label"></span><div id="scale-bar"></div></div><script type="module" src="./src/app.js?v=routing-bounds-v1"></script></body></html>
+diff --git a/src/app.js b/src/app.js
+index 8e23ddf..0e6b7ad 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -116,10 +116,10 @@ document.querySelector('#projection').addEventListener('change',event=>{
+  }
+ })
+ 
+-import {RoutePlanner} from './map/planner/editor.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {RoutePlanner} from './map/planner/editor.js?v=routing-bounds-v1'
+ const planner=new RoutePlanner(map, navigation)
+ 
+-import {addSteepnessLayer} from './map/layers/steepness.js?v=warp-queue-v4'
++import {addSteepnessLayer} from './map/layers/steepness.js?v=routing-bounds-v1'
+ addSteepnessLayer(map,contourReprojection)
+ import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=warp-queue-v4'
+ addWinterSunLayer(map,contourReprojection)
+diff --git a/src/map/layers/steepness.js b/src/map/layers/steepness.js
+index ee18bf7..6f457c4 100644
+--- a/src/map/layers/steepness.js
++++ b/src/map/layers/steepness.js
+@@ -9,13 +9,13 @@ import {SLOPE_BANDS} from '../terrain/slope.js?v=feature-smoothing-v1'
+ import {workerPool} from '../../workers/pool.js?v=responsive-v7'
+ import {elevationTiles} from '../terrain/elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+ import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=dedup-tags-v1'
+-import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=routing-bounds-v1'
+ 
+ // Steepness tiles are computed by pool jobs from the shared elevation level
+ // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
+ // worker and its decoded elevation. The storage overview counts the
+ // elevation level under this layer.
+-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1',import.meta.url).href
++const SLOPE_JOB=new URL('../terrain/slope-job.js?v=routing-bounds-v1',import.meta.url).href
+ 
+ export function addSteepnessLayer(map,contourReprojection){
+  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')
+diff --git a/src/map/planner/editor.js b/src/map/planner/editor.js
+index df2650d..2aaf3c2 100644
+--- a/src/map/planner/editor.js
++++ b/src/map/planner/editor.js
+@@ -17,13 +17,13 @@ import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-in
+ import {persist, savedState} from '../state/persisted.js?v=app-state-v1'
+ import {createMapView} from '../projections/view.js?v=viewport-model'
+ import {RouteDetailsPanel} from '../layers/route-details.js?v=route-collection-v1'
+-import {directLeg, groundDistance} from './routing.js?v=route-speed-v1'
++import {directLeg, groundDistance} from './routing.js?v=routing-bounds-v1'
+ import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-speed-v1'
+ import {RouteList} from './route-list.js?v=route-speed-v1'
+ import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
+ import {workerPool} from '../../workers/pool.js?v=responsive-v7'
+ import {elevationTiles} from '../terrain/elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+-import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=routing-bounds-v1'
+ import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
+ 
+ // Route planning's storage: the smoothed terrain and elevation tiles its
+@@ -38,7 +38,7 @@ function routingStorage() {
+   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
+  }
+ }
+-const ROUTE_JOB = new URL('./route-job.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1', import.meta.url).href
++const ROUTE_JOB = new URL('./route-job.js?v=routing-bounds-v1', import.meta.url).href
+ const ROUTES_RESET = 1
+ 
+ const PRESET_ICONS = [
+diff --git a/src/map/planner/refine-leg.js b/src/map/planner/refine-leg.js
+index 514f588..8becedd 100644
+--- a/src/map/planner/refine-leg.js
++++ b/src/map/planner/refine-leg.js
+@@ -1,22 +1,24 @@
+ import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=presets-v2'
+-import {corridorProgress, directLeg, groundDistance} from './routing.js?v=route-speed-v1'
++import {corridorProgress, directLeg, groundDistance} from './routing.js?v=routing-bounds-v1'
+ 
+ const MAX_TRACE_STEPS = 1024
+ 
+ // Samples along the straight segment a–b at fraction t: in the field's
+ // pixels where it offers them (route-job.js), else along the geodesic.
+-function segmentSampler(field, a, b) {
+- if (field.samplePixel) {
+-  const [ax, ay] = field.toPixel(a), [bx, by] = field.toPixel(b)
+-  return t => field.samplePixel(ax + (bx - ax) * t, ay + (by - ay) * t)
++function pixelSegment(field, a, b) {
++ const [ax, ay] = a, [bx, by] = b
++ const width = field.pixelWidth
++ const x = bx - ax > width / 2 ? bx - width : ax - bx > width / 2 ? bx + width : bx
++ return {
++  bounds: () => field.segmentBounds?.(ax, ay, x, by),
++  sample: t => field.samplePixel(ax + (x - ax) * t, ay + (by - ay) * t),
+  }
+- const {at} = directLeg(a, b, 1)
+- return t => field.sample(at(t))
+ }
+ 
+ export function makeEdgeScorer(corridor, field, weights) {
+  const {traceSpacing, heights, grades} = field
+  const fast = Boolean(field.samplePixel)
++ const pixels = fast ? corridor.nodes.map(field.toPixel) : null
+  const terrainThreshold = doublingGrade(weights.terrain)
+  const travelCost = distanceCost(weights)
+  const startHeight = heights[corridor.start], finishHeight = heights[corridor.end]
+@@ -26,14 +28,28 @@ export function makeEdgeScorer(corridor, field, weights) {
+   ? Math.abs(height - reference)
+   : terrainPenalty(grade)
+ 
+- return (i, j, reserve = () => true) => {
++ return (i, j, reserve = () => true, limit = Infinity) => {
+   const a = corridor.nodes[i], b = corridor.nodes[j]
+   const length = fast ? groundDistance(a, b) : directLeg(a, b, 1).length
+   if (!length) return null
+   const count = Math.ceil(length / traceSpacing)
+   if (count > MAX_TRACE_STEPS || !reserve(count)) return null
+   const step = length / count
+-  const between = segmentSampler(field, a, b)
++  const segment = fast ? pixelSegment(field, pixels[i], pixels[j]) : null
++  if (segment && !weights.traverse) {
++   const bounds = segment.bounds()
++   if (bounds) {
++    const grade = bounds.minimumGrade
++    const penalty = terrainPenalty(grade)
++    const change = Math.abs(heights[j] - heights[i])
++    // Discard only strict losers. Leave a margin for interpolation and sum roundoff.
++    const optimistic = (length + weights.elevation * change) * (1 + penalty)
++    if (optimistic > limit + 1e-9 * optimistic) return null
++    if (Number.isFinite(bounds.uniformGrade)) return {cost: travelCost(length, 0, terrainPenalty(bounds.uniformGrade)), length}
++   }
++  }
++  const at = fast ? null : directLeg(a, b, 1).at
++  const between = segment?.sample ?? (t => field.sample(at(t)))
+   const start = weights.traverse ? reference(i) : 0, end = weights.traverse ? reference(j) : 0
+   let lastHeight = heights[i], cost = 0
+   let lastPenalty = penaltyAt(lastHeight, grades[i], start)
+@@ -74,7 +90,15 @@ export function makeSegmentScorer(corridor, field, weights) {
+   const count = Math.ceil(length / traceSpacing)
+   if (count > MAX_TRACE_STEPS * 8) return null
+   samples += count + 1
+-  const step = length / count, ta = progress(a), tb = progress(b), along = segmentSampler(field, a, b)
++  const segment = fast ? pixelSegment(field, field.toPixel(a), field.toPixel(b)) : null
++  const uniformGrade = weights.traverse ? NaN : segment?.bounds()?.uniformGrade
++  if (Number.isFinite(uniformGrade)) {
++   const penalty = weights.terrain ? steepnessSurcharge(uniformGrade, terrainThreshold) : 0
++   return {cost: travelCost(length, 0, penalty), length}
++  }
++  const at = fast ? null : directLeg(a, b, 1).at
++  const along = segment?.sample ?? (t => field.sample(at(t)))
++  const step = length / count, ta = progress(a), tb = progress(b)
+   let last = along(0)
+   if (!last) return null
+   let lastPenalty = penaltyAt(last, ta), cost = 0
+diff --git a/src/map/planner/route-job.js b/src/map/planner/route-job.js
+index 76fb3d2..747d260 100644
+--- a/src/map/planner/route-job.js
++++ b/src/map/planner/route-job.js
+@@ -4,18 +4,21 @@
+ // page's shared elevation level (elevation-level.js), and waiting for them
+ // releases the worker; a newer request cancels this one (ctx.signal).
+ import {elevation} from '../terrain/elevation.js?v=dedup-tags-v1'
+-import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=route-speed-v1'
++import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=routing-bounds-v1'
+ import {isDirect} from './cost.js?v=presets-v2'
+-import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
++import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=routing-bounds-v1'
+ import {padHeights, slopeField} from '../terrain/slope.js?v=feature-smoothing-v1'
+-import {smoothedField} from '../terrain/terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {ROUTING_BLOCK, summarizeRoutingTile} from '../terrain/routing-summary.js?v=routing-bounds-v1'
++import {smoothedField} from '../terrain/terrain-field.js?v=routing-bounds-v1'
+ 
+ const legs = new Map()
+ const MAX_TERRAIN_ZOOM = 15
+ const MAX_CORRIDOR_TILES = 64
++const MAX_COARSE_PASSES = 4
+ const METERS_PER_PIXEL = 156543.03392804097
+ const NEIGHBOURS = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
+ const SMOOTHED_TILES = 32
++const routingSummaries = new WeakMap()
+ 
+ // Terrain legs route on the steepness layer's terrain: heights smoothed as
+ // in slope.js (feature-preserving, from the tile and its eight neighbours)
+@@ -101,11 +104,11 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
+   if (!sample) return null
+   const {fx, fy, metersPerPixel} = sample
+   const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.heights[index])
+-  const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
++  const height = bilinear(a, b, c, d, fx, fy)
+   if (!Number.isFinite(height)) return null
+   if (sample.pixels.every(([tile]) => tile?.data?.grades)) {
+    const [ga, gb, gc, gd] = sample.pixels.map(([tile, index]) => tile.data.grades[index])
+-   return {height, grade: 100 * ((ga * (1 - fx) + gb * fx) * (1 - fy) + (gc * (1 - fx) + gd * fx) * fy)}
++   return {height, grade: 100 * bilinear(ga, gb, gc, gd, fx, fy)}
+   }
+   // Differentiate the bilinear DEM in both directions for heading-independent slope.
+   const dx = (b - a) * (1 - fy) + (d - c) * fy
+@@ -133,40 +136,88 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
+ // without projecting each sample or allocating per pixel. Segments are then
+ // sampled along a straight line in Web Mercator, within a metre of the
+ // geodesic over a few kilometres.
++function bilinear(a, b, c, d, x, y) {
++ if (a === b && a === c && a === d) return a
++ return (a * (1 - x) + b * x) * (1 - y) + (c * (1 - x) + d * x) * y
++}
++
+ function pixelSampler(tiles, size) {
+- const byKey = new Map()
+- for (const tile of tiles.values()) if (tile.data?.grades) byKey.set(tile.ty * 65536 + tile.tx, tile.data)
+- let lastKey = -1, last = null
+- const value = (px, py, grade) => {
+-  px = ((px % size) + size) % size
+-  py = py < 0 ? 0 : py >= size ? size - 1 : py
+-  const key = (py >> 8) * 65536 + (px >> 8)
+-  if (key !== lastKey) { lastKey = key; last = byKey.get(key) }
+-  if (!last) return NaN
+-  const index = (py & 255) * 256 + (px & 255)
+-  return grade ? last.grades[index] : last.heights[index]
+- }
+- const bilinear = (x, y, grade) => {
+-  const left = Math.floor(x), top = Math.floor(y), fx = x - left, fy = y - top
+-  return (value(left, top, grade) * (1 - fx) + value(left + 1, top, grade) * fx) * (1 - fy)
+-   + (value(left, top + 1, grade) * (1 - fx) + value(left + 1, top + 1, grade) * fx) * fy
++ const byKey = new Map(), summaries = new Map()
++ const mask = size - 1, blocks = 256 / ROUTING_BLOCK
++ const clampY = y => Math.max(0, Math.min(mask, y))
++ const keyOf = (x, y) => (y >> 8) * 65536 + ((x & mask) >> 8)
++ for (const {tx, ty, data} of tiles.values()) {
++  if (!data?.grades) continue
++  const key = ty * 65536 + tx
++  byKey.set(key, data)
++  let summary = data.routingBounds ?? routingSummaries.get(data)
++  if (!summary) {
++   summary = summarizeRoutingTile(data)
++   routingSummaries.set(data, summary)
++  }
++  summaries.set(key, summary)
+  }
++ const interpolate = (a, b, c, d, ix, iy, nextX, nextY, fx, fy) => bilinear(
++  a[ix + iy], b[nextX + iy], c[ix + nextY], d[nextX + nextY], fx, fy,
++ )
+  return {
+-  toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5],
++  pixelWidth: size,
++  toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5, Math.max(0, Math.min(mask, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5))],
+   samplePixel(x, y) {
+-   const height = bilinear(x, y, false)
+-   if (!Number.isFinite(height)) return null
+-   const grade = bilinear(x, y, true)
+-   return Number.isFinite(grade) ? {height, grade: 100 * grade} : null
++   const left = Math.floor(x), top = Math.floor(y), bottom = clampY(top + 1)
++   const key = keyOf(left, top)
++   const a = byKey.get(key)
++   if (!a) return null
++   const ix = left & 255, iy = (top & 255) * 256, nextX = (left + 1) & 255, nextY = (bottom & 255) * 256
++   const b = nextX ? a : byKey.get(keyOf(left + 1, top))
++   const sameRowTile = bottom === top || nextY !== 0
++   const c = sameRowTile ? a : byKey.get(keyOf(left, bottom))
++   const d = sameRowTile ? b : nextX ? c : byKey.get(keyOf(left + 1, bottom))
++   if (!b || !c || !d) return null
++   const fx = x - left, fy = y - top
++   const height = interpolate(a.heights, b.heights, c.heights, d.heights, ix, iy, nextX, nextY, fx, fy)
++   const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ix, iy, nextX, nextY, fx, fy)
++   return Number.isFinite(height) && Number.isFinite(grade) ? {height, grade: 100 * grade} : null
++  },
++  segmentBounds(x, y, endX, endY) {
++   // Enclose all four pixels used by every bilinear sample, including tile seams.
++   const left = Math.floor(Math.min(x, endX) / ROUTING_BLOCK)
++   const right = Math.floor((Math.floor(Math.max(x, endX)) + 1) / ROUTING_BLOCK)
++   const top = Math.floor(Math.min(y, endY) / ROUTING_BLOCK)
++   const bottom = Math.floor(clampY(Math.floor(Math.max(y, endY)) + 1) / ROUTING_BLOCK)
++   if ((right - left + 1) * (bottom - top + 1) > 16) return null
++   let minimum = Infinity, height, grade
++   for (let row = top; row <= bottom; row++) for (let col = left; col <= right; col++) {
++    const px = col * ROUTING_BLOCK, py = row * ROUTING_BLOCK
++    const summary = summaries.get(keyOf(px, py))
++    if (!summary) return null
++    const i = ((py & 255) / ROUTING_BLOCK * blocks + (px & 255) / ROUTING_BLOCK) * 3
++    minimum = Math.min(minimum, summary[i])
++    if (height === undefined) {
++     height = summary[i + 1]
++     grade = summary[i + 2]
++    } else if (height !== summary[i + 1] || grade !== summary[i + 2]) height = NaN
++   }
++   return {minimumGrade: 100 * minimum, uniformGrade: Number.isFinite(height) ? 100 * grade : NaN}
+   },
+  }
+ }
+ 
+ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {
+- let corridor = makeCorridor(a, b)
+- let field = await terrain(corridor, cancelled, loadTile, true, smoothed)
+- if (cancelled()) return null
+- let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
++ let search = makeCorridor(a, b)
++ let corridor, field, path
++ for (let pass = 0; search && pass < MAX_COARSE_PASSES; pass++) {
++  const sampled = await terrain(search, cancelled, loadTile, true, smoothed)
++  if (cancelled()) return null
++  const frontier = new Set()
++  const candidate = findLeg(search, sampled.heights, sampled.grades, weights, makeEdgeScorer(search, sampled, weights), frontier)
++  if (candidate) {
++   corridor = search
++   field = sampled
++   path = candidate
++  }
++  if (pass + 1 < MAX_COARSE_PASSES) search = expandCorridor(search, frontier)
++ }
+  if (!path) return null
+ 
+  const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
+@@ -257,7 +308,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
+ export async function run({points, weights, terrain = {}}, ctx) {
+  const result = await planRoute(points, weights, {
+   cancelled: () => ctx.signal.aborted,
+-  smoothed: (z, x, y) => smoothedField(z, x, y, {ctx, owner: 'routing', ...terrain}),
++  smoothed: (z, x, y) => smoothedField(z, x, y, {ctx, owner: 'routing', ...terrain, routing: true}),
+   loadTile: (z, x, y) => elevation(z, x, y, ctx, 'routing'),
+  })
+  return {result}
+diff --git a/src/map/planner/routing.js b/src/map/planner/routing.js
+index 74931a7..82cde9c 100644
+--- a/src/map/planner/routing.js
++++ b/src/map/planner/routing.js
+@@ -32,35 +32,60 @@ export function directLeg(a, b, steps = 32) {
+  return {points, length: angle * R, at: t => offset(angle * t, bearing), offset}
+ }
+ 
+-export function makeCorridor(a, b) {
++const MAX_COARSE_NODES = 24_000
++const MAX_REFINEMENT_NODES = 18_000
++
++export function makeCorridor(a, b, margins) {
+  const length = directLeg(a, b, 1).length
+- const columns = Math.max(2, Math.min(96, Math.ceil(length / 40))) + 1
+- const {points, offset} = directLeg(a, b, columns - 1)
+- const spacing = length / (columns - 1)
+- const half = Math.max(1, Math.min(24, Math.ceil(0.3 * (columns - 1))))
+- const rows = 2 * half + 1
++ const intervals = Math.max(2, Math.min(96, Math.ceil(length / 40)))
++ const spacing = length / intervals
++ const half = Math.min(24, Math.ceil(0.3 * intervals))
++ const cap = Math.min(8, Math.ceil(0.1 * intervals))
++ margins ??= [cap, cap, half, half]
++ const [before, after, left, right] = margins
++ const columns = before + intervals + after + 1, rows = left + right + 1
++ const {at, offset} = directLeg(a, b, 1)
+  const nodes = []
+  for (let col = 0; col < columns; col++) {
+-  const p = points[col]
+-  const q = points[col === columns - 1 ? col - 1 : col + 1]
++  const step = col - before
++  const p = step === 0 ? a : step === intervals ? b : at(step / intervals)
++  const q = at((step + 1) / intervals)
+   const phi = p[1] * RAD, psi = q[1] * RAD, delta = wrap(q[0] - p[0]) * RAD
+   const bearing = Math.atan2(Math.sin(delta) * Math.cos(psi),
+    Math.cos(phi) * Math.sin(psi) - Math.sin(phi) * Math.cos(psi) * Math.cos(delta))
+-  for (let row = -half; row <= half; row++) {
+-   nodes.push(row === 0 ? p : offset(row * spacing / R, bearing + (col === columns - 1 ? -1 : 1) * Math.PI / 2, [p[0] * RAD, phi]))
++  for (let row = -left; row <= right; row++) {
++   nodes.push(row === 0 ? p : offset(row * spacing / R, bearing + Math.PI / 2, [p[0] * RAD, phi]))
+   }
+  }
+- return {columns, rows, nodes, spacing, start: half, end: (columns - 1) * rows + half}
++ return {columns, rows, nodes, spacing, margins, start: before * rows + left, end: (before + intervals) * rows + left}
+ }
+ 
+-const MAX_REFINEMENT_NODES = 18_000
++// Grow only sides reached by A* before it settles the finish. Keep existing
++// grid locations at the same resolution so a wider pass can reuse the terrain
++// tiles and still consider the path from the narrower pass.
++export function expandCorridor(corridor, frontier) {
++ if (!frontier.size) return null
++ const {nodes, columns, rows, margins, start, end} = corridor
++ const intervals = columns - 1 - margins[0] - margins[1]
++ const growth = margins.map((size, side) => frontier.has(side) ? Math.max(size, 4) : 0)
++ while (growth.some(Boolean)) {
++  const next = margins.map((size, side) => size + growth[side])
++  if ((intervals + 1 + next[0] + next[1]) * (1 + next[2] + next[3]) <= MAX_COARSE_NODES) {
++   return makeCorridor(nodes[start], nodes[end], next)
++  }
++  for (let side = 0; side < growth.length; side++) growth[side] = Math.floor(growth[side] / 2)
++ }
++ return null
++}
+ 
+ function gridIndex(corridor, index) {
+  return corridor.gridIndices?.[index] ?? index
+ }
+ 
+ export function corridorProgress(corridor, index) {
+- return Math.floor(gridIndex(corridor, index) / corridor.rows) / (corridor.columns - 1)
++ const column = i => Math.floor(gridIndex(corridor, i) / corridor.rows)
++ const start = column(corridor.start), end = column(corridor.end)
++ return end === start ? 0 : Math.max(0, Math.min(1, (column(index) - start) / (end - start)))
+ }
+ 
+ function interpolateNode(corridor, col, row) {
+@@ -147,7 +172,7 @@ class MinHeap {
+  }
+ }
+ 
+-export function findLeg(corridor, heights, grades, weights, traceEdge) {
++export function findLeg(corridor, heights, grades, weights, traceEdge, frontier) {
+  const {nodes, rows, columns, start, end, indexByCell} = corridor
+  if (!Number.isFinite(heights[start]) || !Number.isFinite(heights[end])) return null
+ 
+@@ -169,27 +194,38 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
+  const lengths = new Float64Array(nodes.length).fill(Infinity)
+  const previous = new Int32Array(nodes.length).fill(-1)
+  const settled = new Uint8Array(nodes.length)
+- // A*: every step costs at least its length (traverse legs excepted), so
+- // the straight-line distance to the end never overestimates.
++ // Distance and net elevation change are lower bounds on the remaining
++ // travel cost. Traverse has no such cost bound, but optimizes distance
++ // among equal-cost paths, so distance still guides the tie-breaker.
+  const estimates = new Float64Array(nodes.length).fill(NaN)
+- const useHeuristic = !weights.traverse
+- const estimate = index => useHeuristic ? (Number.isNaN(estimates[index]) ? estimates[index] = groundDistance(nodes[index], nodes[end]) : estimates[index]) : 0
++ const enqueue = (index, length, cost) => {
++  let distance = estimates[index]
++  if (Number.isNaN(distance)) estimates[index] = distance = groundDistance(nodes[index], nodes[end])
++  const remaining = weights.traverse ? 0 : distance + weights.elevation * Math.abs(heights[index] - heights[end])
++  queue.push([cost + remaining, length + distance, index, cost, length])
++ }
+  const queue = new MinHeap()
+  costs[start] = lengths[start] = 0
+- queue.push([estimate(start), 0, start, 0])
++ enqueue(start, 0, 0)
+  while (queue.items.length) {
+-  const [, length, index, cost] = queue.pop()
++  const [, , index, cost, length] = queue.pop()
+   if (cost !== costs[index] || length !== lengths[index]) continue
+   if (index === end) break
+   settled[index] = 1
+   const cell = gridIndex(corridor, index)
+   const col = Math.floor(cell / rows), row = cell % rows
++  if (frontier) {
++   if (col === 0) frontier.add(0)
++   if (col === columns - 1) frontier.add(1)
++   if (row === 0) frontier.add(2)
++   if (row === rows - 1) frontier.add(3)
++  }
+   for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
+    if ((!dc && !dr) || col + dc < 0 || col + dc >= columns || row + dr < 0 || row + dr >= rows) continue
+    const nextCell = cell + dc * rows + dr
+    const next = indexByCell ? indexByCell.get(nextCell) : nextCell
+-   if (next === undefined || settled[next] || !Number.isFinite(heights[next])) continue
+-   const traced = traceEdge?.(index, next)
++   if (next === undefined || settled[next] || cost > costs[next] || !Number.isFinite(heights[next])) continue
++   const traced = traceEdge?.(index, next, undefined, costs[next] - cost)
+    if (traceEdge && !traced) continue
+    const distance = traced?.length ?? groundDistance(nodes[index], nodes[next])
+    if (!distance) continue
+@@ -204,7 +240,7 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
+    costs[next] = nextCost
+    lengths[next] = nextLength
+    previous[next] = index
+-   queue.push([nextCost + estimate(next), nextLength, next, nextCost])
++   enqueue(next, nextLength, nextCost)
+   }
+  }
+  if (previous[end] < 0) return null
+diff --git a/src/map/terrain/routing-summary.js b/src/map/terrain/routing-summary.js
+new file mode 100644
+index 0000000..33859e1
+--- /dev/null
++++ b/src/map/terrain/routing-summary.js
+@@ -0,0 +1,22 @@
++// Bounds on the decoded height and grade raster, independent of route weights.
++export const ROUTING_BLOCK = 16
++const BLOCKS = 256 / ROUTING_BLOCK
++
++export function summarizeRoutingTile({heights, grades}) {
++ const bounds = new Float32Array(BLOCKS * BLOCKS * 3)
++ for (let y = 0; y < BLOCKS; y++) for (let x = 0; x < BLOCKS; x++) {
++  const first = y * ROUTING_BLOCK * 256 + x * ROUTING_BLOCK
++  const height = heights[first], grade = grades[first]
++  let minimum = Infinity, uniform = Number.isFinite(height) && Number.isFinite(grade)
++  for (let dy = 0; dy < ROUTING_BLOCK; dy++) for (let dx = 0; dx < ROUTING_BLOCK; dx++) {
++   const i = first + dy * 256 + dx, g = grades[i]
++   minimum = Math.min(minimum, Number.isFinite(g) ? g : 0)
++   uniform &&= heights[i] === height && g === grade
++  }
++  const i = (y * BLOCKS + x) * 3
++  bounds[i] = minimum
++  bounds[i + 1] = uniform ? height : NaN
++  bounds[i + 2] = uniform ? grade : NaN
++ }
++ return bounds
++}
+diff --git a/src/map/terrain/slope-job.js b/src/map/terrain/slope-job.js
+index e172193..762d706 100644
+--- a/src/map/terrain/slope-job.js
++++ b/src/map/terrain/slope-job.js
+@@ -5,7 +5,7 @@
+ // (ctx.wait); jobs of neighbouring tiles share a worker (affinity), so its
+ // caches serve the tiles they have in common.
+ import {bandColors} from './slope.js?v=feature-smoothing-v1'
+-import {smoothedField} from './terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {smoothedField} from './terrain-field.js?v=routing-bounds-v1'
+ 
+ export async function run({z,x,y,owner,terrain={}},ctx){
+  const {grades}=await smoothedField(z,x,y,{ctx,owner,...terrain})
+diff --git a/src/map/terrain/terrain-field.js b/src/map/terrain/terrain-field.js
+index 66f2f70..f78ab6a 100644
+--- a/src/map/terrain/terrain-field.js
++++ b/src/map/terrain/terrain-field.js
+@@ -16,6 +16,7 @@
+ // workers wanting the same tile compute it once) and stored. Values are
+ // always the stored (16-bit) ones, so a tile reads the same however it was
+ // obtained. A neighbour tile that cannot be loaded repeats the tile's edge.
++import {summarizeRoutingTile} from './routing-summary.js?v=routing-bounds-v1'
+ import {FEATURE_SMOOTHING} from './smoothing.js?v=feature-smoothing-v1'
+ import {SLOPE_HALO,padHeights,slopeField} from './slope.js?v=feature-smoothing-v1'
+ import {createSlopeGpu} from './slope-gpu.js?v=terrain-field-v1'
+@@ -87,23 +88,37 @@ const locked=(name,work)=>globalThis.navigator?.locks?navigator.locks.request(na
+  * asking pool job's (waits release its worker; 'page' context goes through
+  * it); `elevation(z, x, y, ctx, owner)` loads heights (default: this
+  * worker's loader); `store` defaults to the shared IndexedDB one. */
+-export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore()}={}){
++export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,routing=false,elevation=workerElevation,store=terrainStore()}={}){
+  const n=2**z
+  x=((x%n)+n)%n
+- if(context==='page'&&ctx?.request)return ctx.request('terrain-field',{z,x,y,owner,device,allowSoftware})
++ if(context==='page'&&ctx?.request)return ctx.request('terrain-field',{z,x,y,owner,device,allowSoftware,routing})
+  const key=`${z}/${x}/${y}`,wait=ctx?.wait??(promise=>promise)
+- if(memory.has(key)){store.touch?.(key,owner);return remember(key,memory.get(key))}
+- const fromStore=async()=>{
++ const cached=memory.get(key)
++ if(cached&&(!routing||cached.routingBounds)){store.touch?.(key,owner);return remember(key,cached)}
++ const fromStore=async(upgrade=false)=>{
+   const record=await wait(store.get(key))
+   if(record?.version!==TERRAIN_VERSION)return null
+-  store.touch?.(key,owner)
+-  return remember(key,decodeField(record.value))
++  let bounds=record.value.routingBounds
++  if(routing&&!bounds&&!upgrade)return null
++  const field=decodeField(record.value)
++  if(routing&&!bounds){
++   bounds=summarizeRoutingTile(field)
++   try{
++    await wait(store.put(key,{version:TERRAIN_VERSION,value:{...record.value,routingBounds:bounds},bytes:4*65536+bounds.byteLength},{owner}))
++   }catch(error){
++    if(error?.name==='AbortError')throw error
++    // A cache write failure should not make an existing DEM tile unusable.
++    store.touch?.(key,owner)
++   }
++  }else store.touch?.(key,owner)
++  if(bounds)field.routingBounds=bounds
++  return remember(key,field)
+  }
+  const stored=await fromStore()
+  if(stored)return stored
+  return wait(locked(`frostmapper-terrain/${key}`,async()=>{
+   // Another worker may have stored it while this one waited.
+-  const done=await fromStore()
++  const done=await fromStore(true)
+   if(done)return done
+   const neighbour=(dx,dy)=>y+dy<0||y+dy>=n?null
+    :elevation(z,x+dx,y+dy,ctx,owner).catch(error=>{if(error?.name==='AbortError')throw error;return null})
+@@ -111,8 +126,10 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
+   const tiles=await Promise.all(NEIGHBOURS.map(([dx,dy])=>dx||dy?neighbour(dx,dy):centre))
+   const engine=await wait(terrainDevice(device,{allowSoftware}))
+   const encoded=encodeField(await wait(engine.field(padHeights(tiles,SLOPE_HALO),z,y)))
+-  await wait(store.put(key,{version:TERRAIN_VERSION,value:encoded,bytes:4*65536},{owner}))
+-  return remember(key,decodeField(encoded))
++  const field=decodeField(encoded)
++  if(routing)encoded.routingBounds=field.routingBounds=summarizeRoutingTile(field)
++  await wait(store.put(key,{version:TERRAIN_VERSION,value:encoded,bytes:4*65536+(encoded.routingBounds?.byteLength??0)},{owner}))
++  return remember(key,field)
+  }))
+ }
+ 
+@@ -126,7 +143,7 @@ let level=null
+ export function terrainFields(pool,{elevationLevel,elevation}){
+  if(pool&&!pools.has(pool)){
+   pools.add(pool)
+-  pool.provide('terrain-field',({z,x,y,owner,device,allowSoftware})=>smoothedField(z,x,y,{owner,device,allowSoftware,elevation}))
++  pool.provide('terrain-field',({z,x,y,owner,device,allowSoftware,routing})=>smoothedField(z,x,y,{owner,device,allowSoftware,routing,elevation}))
+  }
+  const store=terrainStore()
+  level??={
+diff --git a/src/map/terrain/terrain-page.js b/src/map/terrain/terrain-page.js
+index 269035d..98fb582 100644
+--- a/src/map/terrain/terrain-page.js
++++ b/src/map/terrain/terrain-page.js
+@@ -4,7 +4,7 @@
+ //   ?terrainDevice=auto|gpu|cpu    which hardware smooths a missing tile
+ //   ?terrainContext=worker|page    where that runs
+ //   ?terrainSoftware=1             allow a software WebGPU adapter (tests)
+-import {terrainFields} from './terrain-field.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
++import {terrainFields} from './terrain-field.js?v=routing-bounds-v1'
+ import {createElevationLoader} from './elevation.js?v=dedup-tags-v1'
+ import {elevationTiles} from './elevation-level.js?v=cost-evict-v1cost-evict-v1dedup-tags-v1'
+ 
+diff --git a/tests/route-refinement-node.mjs b/tests/route-refinement-node.mjs
+index 51e0607..b7e3ab2 100644
+--- a/tests/route-refinement-node.mjs
++++ b/tests/route-refinement-node.mjs
+@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
+ import test from 'node:test'
+ import {PRESETS} from '../src/map/planner/cost.js'
+ import {makeEdgeScorer, makeSegmentScorer, refineLeg} from '../src/map/planner/refine-leg.js'
+-import {directLeg, findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
++import {directLeg, findLeg, groundDistance, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+ 
+ const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
+ const path = [start, corner, end]
+@@ -56,7 +56,7 @@ test('a staircase across a flat lake becomes one straight line', () => {
+ 
+ test('a long route finds a narrow gentle passage between the original grid rows', () => {
+  const base = makeCorridor([0, 0], [.18, 0])
+- const rough = base.nodes.filter((_, i) => i % base.rows === base.start)
++ const rough = base.nodes.filter((_, i) => i >= base.start && i <= base.end && (i - base.start) % base.rows === 0)
+  assert.ok(base.spacing > 200)
+  const first = makeRefinementCorridor(base, rough, 8)
+  const middle = first.nodes.filter((_, i) => first.gridIndices[i] % first.rows === first.gridIndices[first.start] % first.rows)
+@@ -82,6 +82,88 @@ test('edge scoring detects a steep strip with flat endpoint samples', () => {
+  assert.ok(score(0, 2).cost > score(0, 1).cost + score(1, 2).cost)
+ })
+ 
++test('a flat leg reaches the goal without exploring the search boundary', () => {
++ const grid = makeCorridor([0, 0], [.135, 0])
++ const flat = new Float64Array(grid.nodes.length)
++ for (const weights of [PRESETS.skitour, PRESETS.traverse]) {
++  const frontier = new Set()
++  assert.ok(findLeg(grid, flat, flat, weights, undefined, frontier))
++  assert.equal(frontier.size, 0)
++ }
++})
++
++test('a 15 km hut-to-hut leg discovers a 25 km detour beyond the initial grid', async () => {
++ const {planRoute} = await import('../src/map/planner/route-job.js')
++ const points = [[0, 0], [.135, 0]]
++ const west = .066, east = .069, south = -.115, north = .092
++ const heights = new Float32Array(65536).fill(800)
++ const smoothed = async (z, x, y) => {
++  const size = 256 * 2 ** z
++  const grades = new Float32Array(65536)
++  for (let row = 0; row < 256; row++) {
++   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (256 * y + row + .5) / size))) * 180 / Math.PI
++   if (lat <= south || lat >= north) continue
++   for (let col = 0; col < 256; col++) {
++    const lon = 360 * (256 * x + col + .5) / size - 180
++    if (lon > west && lon < east) grades[row * 256 + col] = .55
++   }
++  }
++  return {heights, grades}
++ }
++ const initial = makeCorridor(...points)
++ assert.ok(initial.nodes.every(([, lat]) => lat < north && lat > south))
++ const {paths: [track], failed} = await planRoute(points, PRESETS.skitour, {
++  loadTile: async () => heights, smoothed, cache: new Map(),
++ })
++ assert.deepEqual(failed, [false])
++ assert.deepEqual([track[0], track.at(-1)], points)
++ // Allow for the bilinear DEM transition at the edge of the steep band.
++ assert.ok(dense(track).every(([lon, lat]) => lon <= west || lon >= east || lat >= north - .00005))
++ const length = track.slice(1).reduce((sum, point, i) => sum + groundDistance(track[i], point), 0)
++ assert.ok(length >= 25_000 && length < 28_000, `detour length: ${length} m`)
++})
++
++test('cached bounds preserve exact edge scores across tile seams', async () => {
++ const {terrain} = await import('../src/map/planner/route-job.js')
++ const points = [[-.004, .004], [-.002, .002], [.002, -.002], [.004, -.004], [.006, -.006]]
++ const grid = {nodes: [...points, [.002, .002], [-.002, -.002]], start: 0, end: 4, spacing: 220}
++ const uniform = {heights: new Float32Array(65536).fill(700), grades: new Float32Array(65536).fill(.15)}
++ const rough = {heights: uniform.heights.slice(), grades: uniform.grades.slice()}
++ for (let i = 0; i < rough.heights.length; i++) {
++  rough.heights[i] += i % 5
++  rough.grades[i] += (i % 7) / 100
++ }
++ const sampled = await terrain(grid, () => false, null, true, async (z, x, y) =>
++  x === 2 ** z / 2 && y === 2 ** z / 2 ? rough : uniform, 14)
++ const exact = makeEdgeScorer(grid, {...sampled, segmentBounds: undefined}, PRESETS.skitour)
++ const cached = makeEdgeScorer(grid, sampled, PRESETS.skitour)
++ for (let i = 0; i < points.length - 1; i++) {
++  const expected = exact(i, i + 1)
++  assert.ok(expected)
++  assert.ok(Math.abs(expected.cost - cached(i, i + 1).cost) < 1e-8 * expected.cost)
++  assert.equal(cached(i, i + 1, undefined, 1), null)
++  assert.ok(cached(i, i + 1, undefined, expected.cost))
++ }
++})
++
++test('routing summaries upgrade legacy terrain tiles in the shared tile store', async () => {
++ const {smoothedField, encodeField, TERRAIN_VERSION} = await import('../src/map/terrain/terrain-field.js')
++ const {MemoryStore} = await import('../src/tiles/stores.js')
++ const store = new MemoryStore()
++ const key = '15/100/100', bytes = 4 * 65536
++ const terrain = {heights: new Float32Array(65536).fill(600), grades: new Float32Array(65536)}
++ await store.put(key, {version: TERRAIN_VERSION, value: encodeField(terrain), bytes}, {owner: 'steepness'})
++ const elevation = async () => assert.fail('the existing tile should be reused')
++ const first = await smoothedField(15, 100, 100, {routing: true, owner: 'routing', store, elevation})
++ const record = await store.get(key)
++ assert.equal(first.routingBounds.length, 16 * 16 * 3)
++ assert.equal(record.bytes, bytes + first.routingBounds.byteLength)
++ assert.deepEqual(Object.keys(record.owners).sort(), ['routing', 'steepness'])
++ const {smoothedField: coldRead} = await import('../src/map/terrain/terrain-field.js?test-cold-cache')
++ const second = await coldRead(15, 100, 100, {routing: true, store, elevation})
++ assert.deepEqual(second.routingBounds, first.routingBounds)
++})
++
+ test('a route plans each leg with its own weights; crow-fly legs are straight with heights', async () => {
+  const {planRoute} = await import('../src/map/planner/route-job.js')
+  // A ridge across the middle leg's way, flat elsewhere at 100 m.

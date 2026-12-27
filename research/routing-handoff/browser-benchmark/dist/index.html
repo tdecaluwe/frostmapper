@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1317">
+  <meta name="description" content="Run twelve exact 8 m terrain routes from scratch on your device.">
+  <title>Terrain routing benchmark · Frostmapper</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./routes.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="container brand"><span class="mark" aria-hidden="true"></span>Frostmapper
+      <a class="nav-link" href="./kernel.html">Shortcut kernel</a>
+    </div>
+  </header>
+  <main class="container">
+    <div class="intro">
+      <h1>Terrain routing benchmark</h1>
+      <p>Run the 12 Tafjordfjella routes on your device. Each run builds fresh tile bounds from the 8 m elevation grid, then certifies the routes on CPU.</p>
+    </div>
+    <section class="panel controls" aria-label="Run controls">
+      <form id="route-form">
+        <label>Tile preprocessing
+          <select id="route-backend">
+            <option value="both">CPU + WebGPU comparison</option>
+            <option value="cpu">CPU only</option>
+            <option value="precompute">Tile preprocessing only</option>
+          </select>
+        </label>
+        <button type="submit" id="route-run" class="primary">Run all 12 routes</button>
+        <button type="button" id="route-stop" class="secondary" hidden>Stop run</button>
+      </form>
+      <p id="route-status" class="muted" role="status">Loads about 80 MiB of terrain. Keep this tab open during the run.</p>
+      <progress id="route-progress" value="0" max="1" aria-label="Current phase progress" hidden></progress>
+    </section>
+    <section class="results" aria-labelledby="map-heading">
+      <div class="section-head">
+        <div><h2 id="map-heading">Route map</h2><p class="muted" id="map-status">50 × 50 km terrain · 8 m samples</p></div>
+        <div class="actions"><button type="button" id="route-reset" class="secondary" disabled>Show all routes</button></div>
+      </div>
+      <div class="route-layout">
+        <div class="panel map-panel">
+          <canvas id="route-map" width="750" height="750" role="img" aria-label="Relief map of Tafjordfjella with computed routes"></canvas>
+          <div class="map-caption"><span>North up</span><a href="https://mapterhorn.com/data-access/">Terrain by Mapterhorn</a></div>
+        </div>
+        <div id="route-legend" class="panel legend" aria-label="Select a route"></div>
+      </div>
+    </section>
+    <section class="results" aria-labelledby="compute-heading">
+      <div class="section-head">
+        <div><h2 id="compute-heading">Compute statistics</h2><p class="muted" id="route-summary">Results appear as routes finish.</p></div>
+        <div class="actions">
+          <button type="button" class="secondary" id="route-copy" disabled>Copy JSON</button>
+          <button type="button" class="secondary" id="route-download" disabled>Download JSON</button>
+          <button type="button" class="secondary" id="route-geo" disabled>Download GeoJSON</button>
+        </div>
+      </div>
+      <div class="stat-grid" id="route-stats"></div>
+      <p id="route-notice" class="muted" role="status"></p>
+      <div class="panel table-wrap results-table">
+        <table aria-label="Per-route results">
+          <thead><tr><th scope="col">Route</th><th scope="col">CPU elapsed</th><th scope="col">Nodes visited</th><th scope="col">Terrain pages read</th><th scope="col">Track length</th><th scope="col">Reference</th></tr></thead>
+          <tbody id="route-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <details class="method">
+      <summary>Workload and timings</summary>
+      <p>All 12 searches use the same 8 m grid and symmetric cost profile as the native raster benchmark. Tile preprocessing measures min/max elevation bounds on identical tiles. CPU validates every GPU bound before routing uses it. Route timing is elapsed time in one browser worker. GPU batches reuse one input buffer and collect all tile bounds in a single readback. GPU device timing is shown when the browser supports timestamp queries. Tile preprocessing only uses a smaller, lossless download. It groups the original elevations by tile and caches the download on your device when supported.</p>
+      <p>The route search uses bidirectional Dijkstra and rescored paths. The map and GeoJSON thin very long paths for display. Exported statistics use the original path and include buffer estimates, terrain loading, queue peaks, and tile pruning. Extreme costs can make many paths tie in binary64. For unusually long tracks, a second pass tries a shorter path and checks it against the certified cost before displaying it. The synthetic shortcut-matrix benchmark is available separately.</p>
+    </details>
+  </main>
+  <script type="module" src="./routes.mjs"></script>
+</body>
+</html>

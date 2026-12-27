@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1317">
+  <meta name="description" content="Compare JavaScript CPU and WebGPU timings for Frostmapper's shortcut matrix kernel.">
+  <title>Shortcut benchmark · Frostmapper</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="container brand"><span class="mark" aria-hidden="true"></span>Frostmapper <a class="nav-link" href="./">Full route benchmark</a></div>
+  </header>
+  <main class="container">
+    <div class="intro">
+      <h1>Shortcut benchmark</h1>
+      <p>Compare your device’s JavaScript CPU and WebGPU performance on the tile shortcut kernel.</p>
+    </div>
+
+    <section class="panel controls" aria-label="Benchmark settings">
+      <form id="settings">
+        <label>Tile size
+          <select id="size">
+            <option value="192,256">192 &amp; 256 cells</option>
+            <option value="192">192 cells</option>
+            <option value="256">256 cells</option>
+            <option value="32">32 cells · quick check</option>
+          </select>
+        </label>
+        <label>Tiles per size
+          <select id="tiles">
+            <option value="1">1 tile</option>
+            <option value="2" selected>2 tiles</option>
+            <option value="4">4 tiles</option>
+          </select>
+        </label>
+        <button type="submit" id="run" class="primary">Run benchmark</button>
+        <button type="button" id="stop" class="secondary" hidden>Stop after tile</button>
+      </form>
+      <p id="device" class="muted" aria-live="polite">Checking WebGPU support…</p>
+    </section>
+
+    <section aria-labelledby="results-title" class="results">
+      <div class="section-head">
+        <div>
+          <h2 id="results-title">Tile results</h2>
+          <p id="progress-text" class="muted" role="status">Choose your settings and run the benchmark.</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" id="copy" disabled>Copy JSON</button>
+          <button type="button" class="secondary" id="download" disabled>Download JSON</button>
+        </div>
+      </div>
+      <progress id="progress" value="0" max="1" aria-label="Tiles finished" hidden></progress>
+      <div class="panel table-wrap" id="results-panel" hidden>
+        <table>
+          <thead><tr><th scope="col">Tile</th><th scope="col">CPU compute</th><th scope="col">GPU compute</th><th scope="col">GPU total</th><th scope="col">Matrix check</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="panel empty" id="empty">Each result appears here as its tile finishes.</div>
+      <p id="export-status" class="muted" aria-live="polite"></p>
+      <details id="inspect" hidden>
+        <summary>View JSON</summary>
+        <textarea id="json" readonly aria-label="Benchmark result JSON" spellcheck="false"></textarea>
+      </details>
+    </section>
+
+    <details class="method">
+      <summary>What this benchmark measures</summary>
+      <p>Both backends eliminate the same separator vertices from deterministic, synthetic tiles shaped like Frostmapper’s shortcut matrices. The fixtures use bounded integer weights so every CPU and GPU matrix entry can be compared exactly.</p>
+      <p>GPU compute includes submitting the work and waiting for it to finish. GPU total also includes buffer setup, upload, command encoding, and readback. The JSON includes the individual timings and GPU timestamps when available.</p>
+      <p>Terrain sampling, full index construction, and compression are outside this kernel benchmark. Results stay in this page until you copy or download them.</p>
+    </details>
+  </main>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

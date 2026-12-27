@@ -1,0 +1,14 @@
+load_ms=0.298105 triangles=0
+pair=0 start=625,2062 goal=5625,4125 index_nodes=10907616 index_ms=31835.150424 cost=3.46306010022e+283 lower_ms=0.009121 fine_pages=22165
+pair=1 start=2062,625 goal=4125,5625 index_nodes=7327752 index_ms=22311.539314 cost=53989518.8744 lower_ms=0.007669 fine_pages=9187
+pair=2 start=1000,3125 goal=5187,3125 index_nodes=8145331 index_ms=31692.37671 cost=13106807.1391 lower_ms=0.005372 fine_pages=9831
+pair=3 start=5187,937 goal=937,5000 index_nodes=12375346 index_ms=38246.554101 cost=250741789.205 lower_ms=0.005557 fine_pages=15020
+pair=4 start=750,750 goal=5250,5312 index_nodes=7898927 index_ms=11026.549042 cost=53976793.3097 lower_ms=0.00686 fine_pages=9872
+pair=5 start=1062,5062 goal=5562,2000 index_nodes=7380192 index_ms=8669.150626 cost=5.66744724234e+52 lower_ms=0.010804 fine_pages=14136
+pair=6 start=1937,2625 goal=3062,3375 index_nodes=806366 index_ms=775.15559 cost=1017019794.13 lower_ms=0.036742 fine_pages=1100
+pair=7 start=4562,1687 goal=3812,2562 index_nodes=8047254 index_ms=15336.352646 cost=105953.520206 lower_ms=0.030179 fine_pages=9753
+pair=8 start=1125,4687 goal=2437,4000 index_nodes=629354 index_ms=963.784584 cost=92861532.2515 lower_ms=0.007411 fine_pages=926
+pair=9 start=3500,4750 goal=4937,5312 index_nodes=1111859 index_ms=962.47549 cost=29114.9951035 lower_ms=0.00515 fine_pages=1357
+pair=10 start=1687,937 goal=4062,2125 index_nodes=10881195 index_ms=18559.657584 cost=53719054.0934 lower_ms=0.006767 fine_pages=13478
+pair=11 start=4875,3062 goal=2875,4625 index_nodes=6751995 index_ms=10507.668027 cost=76192.1047021 lower_ms=0.005714 fine_pages=7916
+process_peak_kib=593052

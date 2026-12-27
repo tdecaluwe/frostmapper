@@ -1,0 +1,231 @@
+diff --git a/docs/long-distance-routing.md b/docs/long-distance-routing.md
+new file mode 100644
+index 0000000..78356c1
+--- /dev/null
++++ b/docs/long-distance-routing.md
+@@ -0,0 +1,35 @@
++# Exact long-distance routing with cached landmark distances
++
++The current terrain graph is generated relative to each leg. Moving a waypoint changes where the grid samples the terrain, so distances cached on that graph cannot be reused across legs. Use a fixed, tiled routing lattice first. Its node IDs, connectivity, interpolation, edge tracing and source terrain versions define one graph. Fix the resolution for a certified result and attach waypoints through explicitly costed connector edges. A finer grid is a new result with its own certificate.
++
++## What to build and cache
++
++1. Decode the versioned smoothed terrain. Generate fixed-grid edges and validate their complete traces, including tile seams. GPU preprocessing can batch the existing terrain work and the independent sampling for these edges. The benchmark leaves shortest-path preprocessing on the CPU.
++2. Choose landmarks near opposite sides of the region and across major divides. Candidate landmarks can come from valley or ridge detection, a mesh, or distance-based farthest-point sampling. Landmark placement changes how much work A* does. It never removes an edge from the graph.
++3. Compute distance fields from the landmarks using the full fixed graph for that region and metric. Start with the built-in symmetric ski touring, cross-country and hiking presets for regions where repeated planning will amortize the cost. Run one Dijkstra per landmark. A region with a fixed, intentionally isolated boundary can be preprocessed directly. If production routes are allowed to leave and re-enter, a distance table built with a closed boundary can overestimate. Use a table from the wider graph or explicitly relax the exterior, for example by linking all admissible boundary crossings to a common exterior vertex at zero cost. Such a relaxation admits every real path at the same or lower cost.
++4. Store landmark distance chunks in the existing tile store and retain them under the routing owner. The experiment uses its MemoryStore interface with one record per 64 × 64 node chunk. The production producer should key records on graph resolution, region and boundary model, landmark set, metric, and terrain dependencies. Publish a versioned manifest only after a consistent set has been built. A change to terrain anywhere in the landmark search can affect a distant record, so invalidation cannot be limited to the changed node chunk. Use the existing persistence and eviction policies for these derived records. Four Float64 distances require 32 bytes per node. Compress only with a lossless representation or explicit error intervals included in the bound.
++5. Keep query graph edges at their exact requested costs. Missing or mismatched distance chunks fall back to the geometric bound. Never use a landmark table built with a metric that can make an edge more expensive than the current request. Custom sliders can use a landmark metric known to be edgewise lower, or the geometric bound if no suitable metric exists. The current Traverse cost depends on the two waypoints, so a normal preset table cannot be reused for it. A directed metric would need both incoming and outgoing landmark distances.
++
++## Proof and interactive behavior
++
++For an undirected landmark metric with edge costs bounded above by the active metric, the triangle inequality gives
++
++```text
++|distance(landmark, goal) − distance(landmark, node)|
++    ≤ distance_in_landmark_metric(node, goal)
++    ≤ distance_in_active_metric(node, goal).
++```
++
++Taking the maximum over landmarks and the geometric bound preserves admissibility. With complete tables and the same landmark metric at every node, the bounds are also consistent. If tables are missing at some nodes, use A* with reopening, as the prototype does. For an off-grid finish, take the minimum of the bound to each connector vertex plus that connector's exact cost. This remains a lower bound on the actual remaining route.
++
++For interactive planning, start with a valid incumbent route of cost U, if available, and run the certifying query in the background. The current adaptive router could supply a candidate after mapping it to legal edges and rescoring it on the same graph. Pending terrain tiles and exits from the loaded region must remain represented in the search frontier with optimistic lower bounds until they are resolved. With L the smallest remaining lower bound, the optimum is between min(L, U) and U. When L ≥ U the incumbent is optimal. A budget or missing coverage leaves a measured gap or an uncertified result. This does not promise a fixed completion time, and the guarantee concerns the fixed sampled graph. Any display smoothing should be identified separately from the certified path.
++
++Add separator shortcuts only if measurements show that landmark A* still visits too many nodes. Exact shortcuts would store shortest distances between every relevant boundary crossing of each region, including diagonal crossings, and unpack through original edges. Dense boundary tables and preset-specific customization make this a larger cache and build-time commitment than landmarks. A reduced mesh is also useful for proposing the incumbent, provided the certifying search still has access to the rest of the graph.
++
++## Smoothing deltas
++
++A smoothing delta is a storage optimization, independent of the search bound. A reversible scheme can keep the current quantized smoothed height code and encode its signed difference from a deterministic predictor made by quantizing the original DEM sample with that same tile's scale and base. Keep the original source identity and decoding version, smoothing parameters, and halo dependencies. If the source tile is evicted or its ancestor fallback changes, reuse requires reloading the same source or rebuilding the derived tile. Compare cache size and cold-read latency against the existing absolute encoding before choosing the format. The routing experiment doesn't depend on this migration.
++
++## Reproduce
++
++Run `node experiments/routing-landmarks.mjs` on a checkout. The experiment compares straight-line A* and landmark A* against Dijkstra on the same 100 m synthetic lattice and verifies the returned path's cost. Four corner landmarks and alternating ridge openings model a long detour. The fixture deliberately uses a fixed artificial metric and already-decoded data. It does not measure live elevation downloads, IndexedDB, GPU performance, a production-resolution lattice, or a phone.
+diff --git a/experiments/routing-landmarks.mjs b/experiments/routing-landmarks.mjs
+new file mode 100644
+index 0000000..fd6976f
+--- /dev/null
++++ b/experiments/routing-landmarks.mjs
+@@ -0,0 +1,184 @@
++import {performance} from 'node:perf_hooks'
++import {pathToFileURL} from 'node:url'
++import assert from 'node:assert/strict'
++import {MemoryStore} from '../src/tiles/stores.js'
++
++class Heap {
++ entries = []
++ push(entry) {
++  const q = this.entries
++  let i = q.length
++  q.push(entry)
++  while (i && entry[0] < q[(i - 1) >> 1][0]) {
++   const parent = (i - 1) >> 1
++   q[i] = q[parent]
++   i = parent
++  }
++  q[i] = entry
++ }
++ pop() {
++  const q = this.entries, first = q[0], last = q.pop()
++  if (!q.length) return first
++  let i = 0
++  while (2 * i + 1 < q.length) {
++   let child = 2 * i + 1
++   if (child + 1 < q.length && q[child + 1][0] < q[child][0]) child++
++   if (q[child][0] >= last[0]) break
++   q[i] = q[child]
++   i = child
++  }
++  q[i] = last
++  return first
++ }
++}
++
++function search(graph, start, goal = -1, heuristic = () => 0) {
++ const dist = new Float64Array(graph.size).fill(Infinity)
++ const previous = goal < 0 ? null : new Int32Array(graph.size).fill(-1)
++ const queue = new Heap()
++ let settled = 0
++ dist[start] = 0
++ queue.push([heuristic(start), 0, start])
++ while (queue.entries.length) {
++  const [, cost, u] = queue.pop()
++  if (dist[u] !== cost) continue
++  settled++
++  if (u === goal) break
++  graph.neighbors(u, (v, weight) => {
++   const next = cost + weight
++   if (next >= dist[v]) return
++   dist[v] = next
++   if (previous) previous[v] = u
++   queue.push([next + heuristic(v), next, v])
++  })
++ }
++ if (!previous) return dist
++ const path = []
++ if (Number.isFinite(dist[goal])) {
++  for (let i = goal; i >= 0; i = previous[i]) path.push(i)
++ }
++ return {cost: dist[goal], path: path.reverse(), settled}
++}
++
++// Prototype tile producer. Build distances over the complete connected study
++// region, then chunk the result for storage. Running one Dijkstra per tile
++// in isolation would give the wrong lower bound near boundaries.
++async function preprocess(graph, landmarks, store, version, tileSize) {
++ const distances = landmarks.map(node => search(graph, node))
++ for (let y = 0; y < graph.width; y += tileSize) for (let x = 0; x < graph.width; x += tileSize) {
++  const rows = Math.min(tileSize, graph.width - y), cols = Math.min(tileSize, graph.width - x)
++  const values = new Float64Array(rows * cols * landmarks.length)
++  let offset = 0
++  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
++   const node = (y + j) * graph.width + x + i
++   for (const table of distances) values[offset++] = table[node]
++  }
++  const key = `${x / tileSize}/${y / tileSize}`
++  await store.put(key, {version, value: {cols, values}, bytes: values.byteLength}, {owner: 'routing'})
++ }
++}
++
++async function loadHeuristic(graph, store, version, tileSize, count, goal) {
++ const across = Math.ceil(graph.width / tileSize)
++ const tiles = new Array(across ** 2)
++ for (const key of await store.keys()) {
++  const record = await store.get(key)
++  const [x, y] = key.split('/').map(Number)
++  if (record?.version === version) tiles[y * across + x] = record.value
++ }
++ const tileAt = (x, y) => tiles[Math.floor(y / tileSize) * across + Math.floor(x / tileSize)]
++ const goalX = goal % graph.width, goalY = Math.floor(goal / graph.width)
++ const target = tileAt(goalX, goalY)
++ if (!target) return node => graph.distance(node, goal)
++ const goalOffset = ((goalY % tileSize) * target.cols + goalX % tileSize) * count
++ return node => {
++  let bound = graph.distance(node, goal)
++  const x = node % graph.width, y = Math.floor(node / graph.width)
++  const tile = tileAt(x, y)
++  if (!tile) return bound
++  const offset = ((y % tileSize) * tile.cols + x % tileSize) * count
++  for (let i = 0; i < count; i++) {
++   const a = tile.values[offset + i], b = target.values[goalOffset + i]
++   if (Number.isFinite(a) && Number.isFinite(b)) bound = Math.max(bound, Math.abs(a - b))
++  }
++  return bound
++ }
++}
++
++function fixture(width, rugged = true) {
++ const step = 100, diagonal = step * Math.SQRT2
++ const passable = new Uint8Array(width * width).fill(1)
++ const terrain = new Float32Array(width * width)
++ for (let y = 0; y < width; y++) for (let x = 0; x < width; x++) {
++  const node = y * width + x
++  const ridge = Math.round(width / 3), block = Math.floor(x / ridge)
++  const within = x % ridge
++  const pass = block % 2 ? y > .72 * width : y < .28 * width
++  if (rugged && within >= ridge - 8 && block < 2 && !pass) passable[node] = 0
++  terrain[node] = rugged ? .65 * Math.abs(Math.sin(x * .03) * Math.cos(y * .021)) : 0
++ }
++ return {
++  width, size: width * width,
++  distance: (a, b) => step * Math.hypot(a % width - b % width, Math.floor(a / width) - Math.floor(b / width)),
++  neighbors(u, visit) {
++   if (!passable[u]) return
++   const x = u % width, y = Math.floor(u / width)
++   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
++    if ((!dx && !dy) || x + dx < 0 || x + dx >= width || y + dy < 0 || y + dy >= width) continue
++    const v = u + dy * width + dx
++    if (passable[v]) visit(v, (dx && dy ? diagonal : step) * (1 + (terrain[u] + terrain[v]) / 2))
++   }
++  },
++ }
++}
++
++async function trial(width, rugged) {
++ const graph = fixture(width, rugged), store = new MemoryStore()
++ const landmarks = [0, width - 1, graph.size - width, graph.size - 1]
++ const start = Math.floor(width / 2) * width + 4, goal = start + width - 9
++ let mark = performance.now()
++ await preprocess(graph, landmarks, store, 'synthetic-v1', 64)
++ const prepMs = performance.now() - mark
++ const usage = await store.usage()
++ mark = performance.now()
++ const heuristic = await loadHeuristic(graph, store, 'synthetic-v1', 64, landmarks.length, goal)
++ const loadMs = performance.now() - mark
++ const baseline = search(graph, start, goal)
++ const run = h => {
++  search(graph, start, goal, h)
++  const times = []
++  let result
++  for (let i = 0; i < 5; i++) {
++   const before = performance.now()
++   result = search(graph, start, goal, h)
++   times.push(performance.now() - before)
++  }
++  assert.ok(Math.abs(baseline.cost - result.cost) < 1e-7)
++  let reconstructed = 0, distance = 0
++  for (let i = 1; i < result.path.length; i++) {
++   let cost = Infinity
++   graph.neighbors(result.path[i - 1], (node, weight) => { if (node === result.path[i]) cost = weight })
++   reconstructed += cost
++   distance += graph.distance(result.path[i - 1], result.path[i])
++  }
++  assert.ok(Math.abs(reconstructed - result.cost) < 1e-7)
++  return {settled: result.settled, routeKm: +(distance / 1000).toFixed(1), ms: +times.sort((a, b) => a - b)[2].toFixed(1)}
++ }
++ const rounded = value => +value.toFixed(1)
++ // A partially available landmark index may change expansion order, not cost.
++ const missingKey = `${Math.floor(width / 2 / 64)}/${Math.floor(width / 2 / 64)}`
++ const partialStore = {keys: async () => (await store.keys()).filter(key => key !== missingKey), get: key => store.get(key)}
++ const partial = await loadHeuristic(graph, partialStore, 'synthetic-v1', 64, landmarks.length, goal)
++ assert.ok(Math.abs(search(graph, start, goal, partial).cost - baseline.cost) < 1e-7)
++ return {
++  straightKm: graph.distance(start, goal) / 1000, rugged,
++  cost: rounded(baseline.cost), prepMs: rounded(prepMs), loadMs: rounded(loadMs), bytes: usage.bytes,
++  straightLineAStar: run(node => graph.distance(node, goal)), landmarkAStar: run(heuristic),
++ }
++}
++
++if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
++ for (const [width, rugged] of [[256, true], [640, true], [640, false]]) {
++  console.log(JSON.stringify(await trial(width, rugged)))
++ }
++}

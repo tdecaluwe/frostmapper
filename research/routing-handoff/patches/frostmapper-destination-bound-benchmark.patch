@@ -1,0 +1,534 @@
+diff --git a/docs/tafjordfjella-routing-benchmark.md b/docs/tafjordfjella-routing-benchmark.md
+new file mode 100644
+index 0000000..eeea2d9
+--- /dev/null
++++ b/docs/tafjordfjella-routing-benchmark.md
+@@ -0,0 +1,75 @@
++# Quantized lower bounds on Tafjordfjella terrain
++
++The zoom-15 Mapterhorn extract has 7,921 tiles and covers bbox 7.045,61.872,8.015,62.328. Its SHA-256 is 67efb12d19956061e1e6be686d9fc8e19d07bd63fd91760ba515e6064c9dff7d. The decoder bilinearly samples the 512-pixel Terrarium source tiles onto a 6,251 × 6,251 lattice with nominal 8 m spacing. Its Web Mercator step is about 16.97 projected metres and was chosen to keep ground spacing around 8 m or less over the area.
++
++The benchmark uses a shared graph and one symmetric ski-style metric for both A* variants. It uses finite-difference slope estimates from the decoded terrain, nominal planar edge lengths, and endpoint terrain penalties. It does not reproduce Frostmapper's production smoothing or all edge trace samples. The results concern this fixed terrain graph and cost model. The exact edge score is evaluated during search. Quantization is used only in the lower bound.
++
++## Triangular quotient
++
++Let p(u) be octile distance plus the elevation weight times absolute net elevation change from u to the target. The per-edge residual c(u,v) + p(v) − p(u) is nonnegative by consistency of p. Partition the grid into squares split along their diagonal. For each direction across a region seam, use the smallest residual lower bound over every fine edge crossing the seam. Ignore the residual inside regions. Ordinary shortest-path distances on the reverse quotient graph give a lower bound r on the residual cost to the target region.
++
++To bound a fine edge's cost, round its total vertical change down to whole metres, both sample grades down to multiples of two percentage points, and the resulting cost down to a whole equivalent metre. Every penalty is monotone in these quantities. Clamp the resulting residual lower bound at zero, since the true residual is nonnegative. Any fine path maps to a quotient walk whose total residual is no greater, so p(u)+r(region(u)) is admissible. It is also consistent because the quotient arc weight is no greater than the corresponding fine-edge residual. All seam edges contribute, including diagonals. The bound can lose most slope information when a single inexpensive crossing lowers the minimum over an entire seam.
++
++## Quantized landmarks
++
++Use the same per-edge quantization as a symmetric, nonnegative landmark metric and additionally cap its edge weights. Compute exact integer shortest-path distances in this lower metric. The absolute difference of two landmark distances is a lower bound by the triangle inequality and because the lower metric is no more expensive edge by edge. Unlike the residual quotient, the resulting table does not depend on the destination. The experiment uses a single landmark at grid coordinates (781,1562), distinct from all timed endpoints.
++
++## Reproduce
++
++```sh
++python experiments/prepare-routing-terrain.py tafjordfjella-z15.pmtiles tafjordfjella-8m.npy
++g++ -std=c++17 -O3 -fopenmp experiments/routing-quantized-bound.cpp -o /tmp/frostmapper-routing-bound
++OMP_NUM_THREADS=4 /tmp/frostmapper-routing-bound tafjordfjella-8m.npy 6251 landmark
++```
++
++The program compares minimum route cost on three waypoint pairs against A* with the geometric and elevation bound. Initialization, bound construction, and query runtime are reported separately.
++
++## Observed results
++
++All three queries returned the same minimum cost with their geometric/elevation, triangular, and landmark bounds.
++
++| Query | Baseline A* | Triangular A* | Landmark A* | Baseline nodes | Landmark nodes |
++|---|---:|---:|---:|---:|---:|
++| 1 | 4.25 s | 3.94 s | 3.89 s | 19,192,593 | 19,186,690 |
++| 2 | 5.11 s | 5.15 s | 5.37 s | 7,254,622 | 7,245,332 |
++| 3 | 4.69 s | 4.99 s | 4.74 s | 6,018,033 | 5,623,868 |
++
++Building each triangular quotient and its residual bounds added about 0.48 s per query. The reusable landmark took 14.0 s to compute and held 298 MiB of integer distances. Although the scalar lower bound was much higher at each start for the landmark, the search expanded almost as many fine nodes. The wall-clock results do not show a consistent speedup. Each timing is one run and excludes terrain initialization, with baseline measured first for each query.
++
++## Destination-bound follow-up
++
++The follow-up kept the same three destinations and tested three starts for each, including the original start and offsets of about 1.56 km north and south. Nothing was removed for a difficult cliff or an unusually large cost. It compares cold bidirectional Dijkstra, a conservatively scaled reverse bound, and a tighter reverse bound. A warm destination table is reusable across starts at the same destination on the same graph and metric.
++
++The reverse search for the tight table starts at the destination and uses the normal edge weights represented as doubles. Each path addition is rounded toward the lower representable value. FastTwoSum detects an addition that rounded up and adjusts only that case. Thus the table lower-bounds the mathematical path cost for the fixed graph. A query combines that table with the original geometric/elevation lower bound, scores edges with the original scorer, and favors lower remaining cost when the priority and prefix cost tie. The approach changes the queue order, and the benchmark compares the returned minimum cost against the original A*. The relative cost tolerance is 1e-10. It does not assert identical geometries across equal-cost paths.
++
++The looser table multiplied each edge by 1 − 1e-9 and rounded every addition down. This proved materially weaker when a single cliff dominated the total price. For the first destination, it expanded 18.43 million and 25.48 million nodes on the two cliff starts; the tighter variant expanded 8,948 and 10,179. Retaining the significant digits in a lower bound can matter far more than retaining a stronger geometric estimate.
++
++```sh
++OMP_NUM_THREADS=4 /tmp/frostmapper-routing-bound tafjordfjella-8m.npy 6251 destination-tight
++python experiments/summarize-routing-visits.py tafjordfjella-destination-tight.txt --expect 9
++```
++
++The dense destination table occupies 298 MiB. Its reverse search visits the full raster once per destination, and the table remains specific to a fixed terrain metric. These costs are reported separately from warm node expansions. This test does not establish faster cold queries, speed after arbitrary slider edits, or memory suitability on a phone.
++
++### Nine-query result
++
++| Variant | Aggregate node visits, warm | Reduction vs. baseline | Visits including table builds |
++|---|---:|---:|---:|
++| Geometric/elevation A* | 149,721,382 | reference | 149,721,382 |
++| Scaled reverse lower bound | 118,299,663 | 21.0% | 235,524,666 |
++| Tight reverse lower bound | 117,491 | 99.92% | 117,342,494 |
++
++For the tight variant the mean of the nine per-query reductions was **99.86%**. All nine minimum costs matched within the checked relative tolerance. The preprocessing accounted for almost all the remaining visits. Including the three table builds, the observed aggregate reduction was **21.63%**. The builds took about 30–33 seconds per destination in this run, with some overlap with the other experiment. On the original three start/goal pairs, the cold bidirectional test expanded 34.83 million, 26.00 million, and 27.46 million nodes. It expanded more than baseline A* on every pair.
++
++A separate 257 × 257 smoke test cropped from the same raster exposed a large queue on one severe floating-point plateau. The final benchmark implementation falls back to Dijkstra if a destination-guided query expands more than twice the grid's node count, and charges all work before and after fallback to that query. The smoke test completed and matched all nine reference costs with that safeguard. The safeguard threshold exceeds every expansion count in the earlier full-grid tight benchmark and would not have affected its results.
++
++### Repeated edits toward one destination
++
++The amortized mode holds the first destination fixed and chooses 20 distinct start positions with deterministic row offsets and a rotating column offset. It times full baseline and warm batches with up to four concurrent queries, checks every minimum cost, and counts the full reverse pass once. It is a separate workload from nine queries sharing three destinations.
++
++```sh
++OMP_NUM_THREADS=4 /tmp/frostmapper-routing-bound tafjordfjella-8m.npy 6251 amortized
++python experiments/summarize-routing-visits.py tafjordfjella-destination-amortized.txt --expect 20
++```
++
++The repeated-edit workload matched the reference minimum cost for **all 20 distinct starts**. Baseline A* expanded 225,381,867 nodes. The reverse pass expanded 39,075,001 nodes and the 20 warm queries expanded 325,685 more, for **82.52% fewer nodes including preprocessing**. The mean warm reduction per edit was **99.81%**. Wall time for the four-thread batch was 45.34 s for baseline versus 26.64 s including the reverse pass and the guided queries, a **41.25% reduction**. The reverse pass alone took 25.46 s. This workload holds the destination and metric fixed, and the cost table is built inside the timed workload. It does not include common terrain loading or repeated table builds after slider edits.
+diff --git a/experiments/routing-quantized-bound.cpp b/experiments/routing-quantized-bound.cpp
+new file mode 100644
+index 0000000..1381481
+--- /dev/null
++++ b/experiments/routing-quantized-bound.cpp
+@@ -0,0 +1,403 @@
++// C++17. Reads the float32 NumPy raster produced by prepare-routing-terrain.py.
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <fstream>
++#include <iomanip>
++#include <iostream>
++#include <limits>
++#include <map>
++#include <memory>
++#include <queue>
++#include <stdexcept>
++#include <string>
++#include <tuple>
++#include <utility>
++#include <vector>
++
++using Clock = std::chrono::steady_clock;
++constexpr double INF = std::numeric_limits<double>::infinity();
++constexpr double STEP = 8, DIAG = STEP * 1.4142135623730950488, ELEVATION = 24;
++constexpr double GRADE_THRESHOLD = 26.79491924311227; // tan(15 degrees) * 100
++constexpr int DX[] = {1, 0, 1, -1, -1, 0, -1, 1};
++constexpr int DY[] = {0, 1, 1, 1, 0, -1, -1, -1};
++
++double milliseconds(Clock::time_point time) {
++ return std::chrono::duration<double, std::milli>(Clock::now() - time).count();
++}
++
++struct Terrain {
++ int width;
++ std::vector<float> height;
++ std::vector<double> penalty, lowerPenalty;
++
++ Terrain(const char* filename, int n) : width(n), height(size_t(n)*n),
++   penalty(height.size()), lowerPenalty(height.size()) {
++  std::ifstream input(filename, std::ios::binary);
++  unsigned char header[10];
++  input.read(reinterpret_cast<char*>(header), 10);
++  if (!input || header[0] != 0x93 || header[6] != 1) throw std::runtime_error("Expected NumPy v1 raster");
++  const int length = header[8] + 256 * header[9];
++  std::string description(length, ' ');
++  input.read(description.data(), length);
++  if (description.find("'<f4'") == std::string::npos ||
++      description.find("False") == std::string::npos ||
++      description.find(std::to_string(n) + ", " + std::to_string(n)) == std::string::npos)
++   throw std::runtime_error("Expected square row-major little-endian float32 raster");
++  input.read(reinterpret_cast<char*>(height.data()), height.size() * sizeof(float));
++  if (!input) throw std::runtime_error("Truncated raster");
++  #pragma omp parallel for
++  for (int y=0; y<n; y++) for (int x=0; x<n; x++) {
++   const int u = y*n+x;
++   const int xm = std::max(0,x-1), xp = std::min(n-1,x+1);
++   const int ym = std::max(0,y-1), yp = std::min(n-1,y+1);
++   const double dx = (double(height[y*n+xp])-height[y*n+xm]) / ((xp-xm)*STEP);
++   const double dy = (double(height[yp*n+x])-height[ym*n+x]) / ((yp-ym)*STEP);
++   const double grade = 100*std::hypot(dx,dy);
++   const auto surcharge = [](double percent) {
++    const double q = percent / GRADE_THRESHOLD;
++    return std::expm1(std::min(650.0, std::log(2.0)*q*q*q*q));
++   };
++   penalty[u] = surcharge(grade);
++   lowerPenalty[u] = surcharge(2 * std::floor(grade/2));
++  }
++ }
++ double base(int u,int v,double length) const {
++  return length + ELEVATION*std::abs(double(height[u])-height[v]);
++ }
++ double cost(int u,int v,double length) const {
++  return base(u,v,length)*(1 + (penalty[u]+penalty[v])/2);
++ }
++ double quantizedCost(int u,int v,double length) const {
++  const double vertical = std::floor(std::abs(double(height[u])-height[v]));
++  const double cost = (length+ELEVATION*vertical)*(1+(lowerPenalty[u]+lowerPenalty[v])/2);
++  return std::floor(cost);
++ }
++ double geometric(int x,int y,int gx,int gy) const {
++  const int dx=std::abs(gx-x), dy=std::abs(gy-y), diag=std::min(dx,dy);
++  return base(y*width+x,gy*width+gx,diag*DIAG+(std::max(dx,dy)-diag)*STEP);
++ }
++};
++
++struct Results {double cost; int expanded; double ms;};
++using Queue = std::priority_queue<std::pair<double,int>,std::vector<std::pair<double,int>>,std::greater<>>;
++struct TriangleBound {
++ int side, across, width;
++ std::vector<double> residual;
++ int region(int x,int y) const {
++  return 2*((y/side)*across+x/side)+(x%side < y%side);
++ }
++ double get(int x,int y) const {return residual[region(x,y)];}
++ TriangleBound(const Terrain& t,int gx,int gy,int cell)
++  : side(cell), across((t.width+cell-1)/cell), width(t.width), residual(2*across*across,INF) {
++  const int n=width;
++  std::vector<std::map<int,double>> reverse(residual.size());
++  auto insert = [&](int a,int b,double cost) {
++   auto& row=reverse[b];
++   const auto [it, fresh]=row.try_emplace(a,cost);
++   if (!fresh && cost<it->second) it->second=cost;
++  };
++  for (int y=0; y<n; y++) for (int x=0; x<n; x++) {
++   const int a=x%side,b=y%side;
++   // All four forward directions stay inside if away from the square
++   // boundaries and farther than two nodes from the diagonal.
++   if (a>0 && a<side-1 && b<side-1 && std::abs(a-b)>2) continue;
++   const int r=region(x,y),u=y*n+x;
++   const double pu=t.geometric(x,y,gx,gy);
++   for(int k=0;k<4;k++){
++    const int xx=x+DX[k], yy=y+DY[k];
++    if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++    const int s=region(xx,yy);
++    if(r==s)continue;
++    const double pv=t.geometric(xx,yy,gx,gy);
++    const double lower=t.quantizedCost(u,yy*n+xx,k<2?STEP:DIAG);
++    // Subtract a roundoff margin before adding either directed residual.
++    insert(r,s,std::max(0.0,lower+pv-pu-1e-7));
++    insert(s,r,std::max(0.0,lower+pu-pv-1e-7));
++   }
++  }
++  Queue queue;
++  const int finish=region(gx,gy);
++  queue.emplace(residual[finish]=0,finish);
++  while(!queue.empty()){
++   const auto [cost,u]=queue.top(); queue.pop();
++   if(cost != residual[u])continue;
++   for(const auto& [v,edge]:reverse[u]){
++    const double next=cost+edge;
++    if(next<residual[v])queue.emplace(residual[v]=next,v);
++   }
++  }
++  for(auto& value:residual)if(!std::isfinite(value))value=0;
++ }
++};
++
++struct Landmark {
++ using Key = std::uint64_t;
++ using Entry = std::pair<Key,int>;
++ constexpr static Key LIMIT = 1000000000000ULL;
++ std::vector<Key> distance;
++ Landmark(const Terrain& t,int sx,int sy) : distance(t.height.size(),UINT64_MAX) {
++  std::vector<Entry> buckets[65];
++  Key last=0;
++  size_t pending=0;
++  const auto bin=[&](Key key) {const Key x=key^last; return x?64-__builtin_clzll(x):0;};
++  const auto push=[&](Key key,int node){buckets[bin(key)].emplace_back(key,node);pending++;};
++  const int n=t.width, start=sy*n+sx;
++  push(distance[start]=0,start);
++  while(pending){
++   if(buckets[0].empty()){
++    int i=1;
++    while(buckets[i].empty())i++;
++    last=std::min_element(buckets[i].begin(),buckets[i].end())->first;
++    for(const auto& entry:buckets[i])buckets[bin(entry.first)].push_back(entry);
++    buckets[i].clear();
++   }
++   const auto [cost,u]=buckets[0].back(); buckets[0].pop_back(); pending--;
++   if(cost!=distance[u])continue;
++   const int x=u%n,y=u/n;
++   for(int k=0;k<8;k++){
++    const int xx=x+DX[k], yy=y+DY[k];
++    if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++    const int v=yy*n+xx;
++    if(cost>=distance[v])continue;
++    const Key step=static_cast<Key>(std::min(double(LIMIT),t.quantizedCost(u,v,k%4<2?STEP:DIAG)));
++    if(cost+step<distance[v])push(distance[v]=cost+step,v);
++   }
++  }
++ }
++ double get(int u,int target) const {
++  const Key a=distance[u], b=distance[target];
++  return (a>b?a-b:b-a);
++ }
++};
++
++// Nonnegative IEEE double keys have the same ordering as their bit patterns.
++std::uint64_t bits(double value) {
++ std::uint64_t key;
++ std::memcpy(&key,&value,sizeof(key));
++ return key;
++}
++
++struct DestinationBound {
++ using Entry=std::pair<double,int>;
++ std::vector<double> distance;
++ double ms;
++ int expanded=0;
++ DestinationBound(const Terrain& t,int gx,int gy,bool tighter): distance(t.height.size(),INF) {
++  const auto began=Clock::now();
++  std::vector<Entry> buckets[65];
++  std::uint64_t last=0;
++  size_t pending=0;
++  const auto bin=[&](double value){
++   const auto x=bits(value)^last;
++   return x?64-__builtin_clzll(x):0;
++  };
++  const auto push=[&](double value,int node){buckets[bin(value)].emplace_back(value,node);pending++;};
++  const int n=t.width,goal=gy*n+gx;
++  push(distance[goal]=0,goal);
++  while(pending){
++   if(buckets[0].empty()){
++    int i=1;
++    while(buckets[i].empty())i++;
++    last=bits(std::min_element(buckets[i].begin(),buckets[i].end())->first);
++    for(const auto& e:buckets[i])buckets[bin(e.first)].push_back(e);
++    buckets[i].clear();
++   }
++   const auto [cost,u]=buckets[0].back(); buckets[0].pop_back(); pending--;
++   if(cost!=distance[u])continue;
++   expanded++;
++   const int x=u%n,y=u/n;
++   for(int k=0;k<8;k++){
++    const int xx=x+DX[k],yy=y+DY[k];
++    if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++    const int v=yy*n+xx;
++    if(cost>=distance[v])continue;
++    const double edge=t.cost(u,v,k%4<2?STEP:DIAG);
++    // The tight mode keeps the edge metric and rounds only sums downward.
++    // FastTwoSum finds the sign of the exact rounding error.
++    double next;
++    if(tighter){
++     const double sum=cost+edge;
++     const double error=(std::max(cost,edge)-sum)+std::min(cost,edge);
++     next=error<0?std::nextafter(sum,0.0):sum;
++    }else{
++     const double lower=std::nextafter(edge*(1.0-1e-9),0.0);
++     next=std::max(cost,std::nextafter(cost+lower,0.0));
++    }
++    if(next<distance[v])push(distance[v]=next,v);
++   }
++  }
++  ms=milliseconds(began);
++ }
++};
++
++Results bidirectional(const Terrain& t,int sx,int sy,int gx,int gy) {
++ const auto began=Clock::now();
++ const int n=t.width,start=sy*n+sx,goal=gy*n+gx;
++ if(start==goal)return {0,0,milliseconds(began)};
++ std::vector<double> forward(t.height.size(),INF),backward(t.height.size(),INF);
++ Queue a,b;
++ a.emplace(forward[start]=0,start);
++ b.emplace(backward[goal]=0,goal);
++ double upper=INF;
++ int expanded=0;
++ const auto clean=[](Queue& q,const auto& d) {
++  while(!q.empty()&&q.top().first!=d[q.top().second])q.pop();
++ };
++ for(;;){
++  clean(a,forward);clean(b,backward);
++  if(a.empty()||b.empty()||a.top().first+b.top().first>=upper)break;
++  const bool f=a.top().first<=b.top().first;
++  auto& q=f?a:b;
++  auto& d=f?forward:backward;
++  const auto& other=f?backward:forward;
++  const auto [cost,u]=q.top(); q.pop(); expanded++;
++  const int x=u%n,y=u/n;
++  for(int k=0;k<8;k++){
++   const int xx=x+DX[k],yy=y+DY[k];
++   if(xx<0||yy<0||xx>=n||yy>=n)continue;
++   const int v=yy*n+xx;
++   const double next=cost+t.cost(u,v,k%4<2?STEP:DIAG);
++   if(next<d[v])q.emplace(d[v]=next,v);
++   upper=std::min(upper,next+other[v]);
++  }
++ }
++ return {upper,expanded,milliseconds(began)};
++}
++
++Results route(const Terrain& t,int sx,int sy,int gx,int gy,const TriangleBound* bound,const Landmark* landmark=nullptr,const DestinationBound* destination=nullptr,bool noHeuristic=false) {
++ const auto started=Clock::now();
++ const int n=t.width,start=sy*n+sx,goal=gy*n+gx;
++ std::vector<double> costs(t.height.size(),INF);
++ const auto estimate=[&](int x,int y){
++  if(noHeuristic)return 0.0;
++  const double base=t.geometric(x,y,gx,gy)+(bound?bound->get(x,y):0);
++  if(destination)return std::max(base,destination->distance[y*n+x]);
++  return landmark?std::max(base,landmark->get(y*n+x,goal)):base;
++ };
++ using Item=std::tuple<double,double,double,int>;
++ const double tie=destination?-1:1;
++ std::priority_queue<Item,std::vector<Item>,std::greater<>> queue;
++ queue.push({estimate(sx,sy),costs[start]=0,0,start});
++ int expanded=0;
++ while(!queue.empty()){
++  const auto [f,tieCost,heuristicTie,u]=queue.top(); queue.pop();
++  const double cost=tie*tieCost;
++  if(cost!=costs[u])continue;
++  expanded++;
++  if(u==goal)return {cost,expanded,milliseconds(started)};
++  if(destination && size_t(expanded)>2*t.height.size()){
++   std::vector<double>().swap(costs);
++   decltype(queue)().swap(queue);
++   auto exact=route(t,sx,sy,gx,gy,nullptr,nullptr,nullptr,true);
++   exact.expanded+=expanded;
++   exact.ms=milliseconds(started);
++   return exact;
++  }
++  const int x=u%n,y=u/n;
++  for(int k=0;k<8;k++){
++   const int xx=x+DX[k],yy=y+DY[k];
++   if(xx<0 || yy<0 || xx>=n || yy>=n)continue;
++   const int v=yy*n+xx;
++   if(cost>=costs[v])continue;
++   const double next=cost+t.cost(u,v,k%4<2?STEP:DIAG);
++   if(next<costs[v]){costs[v]=next;const double h=estimate(xx,yy);queue.emplace(next+h,tie*next,destination?h:0,v);}
++  }
++ }
++ throw std::runtime_error("No route");
++}
++
++int main(int argc,char** argv) {
++ if(argc<3 || argc>4){std::cerr<<"usage: routing-bound raster.npy width [landmark|destination|destination-tight|amortized]\n";return 2;}
++ const int n=std::stoi(argv[2]);
++ const auto started=Clock::now();
++ Terrain terrain(argv[1],n);
++ std::cout<<"grid="<<n<<"x"<<n<<" terrain_ms="<<milliseconds(started)<<std::endl;
++ if(argc==4 && std::string(argv[3])=="amortized"){
++  const int gx=n*9/10,gy=n*2/3;
++  DestinationBound destination(terrain,gx,gy,true);
++  std::cout<<"destination_prep_nodes="<<destination.expanded
++   <<" destination_prep_ms="<<destination.ms<<std::endl;
++  constexpr int count=20;
++  std::vector<Results> baseline(count),warm(count);
++  const auto batch=[&](std::vector<Results>& results,const DestinationBound* bound){
++   const auto started=Clock::now();
++   #pragma omp parallel for schedule(dynamic,1)
++   for(int i=0;i<count;i++){
++    const int x=n/10+(i%3-1)*(n/64),y=n/3+(i-9)*(n/96);
++    results[i]=route(terrain,x,y,gx,gy,nullptr,nullptr,bound);
++   }
++   return milliseconds(started);
++  };
++  const double baselineWall=batch(baseline,nullptr);
++  const double warmWall=batch(warm,&destination);
++  for(int i=0;i<count;i++){
++   const auto& a=baseline[i]; const auto& b=warm[i];
++   if(std::abs(a.cost-b.cost)>1e-10*a.cost)
++    throw std::runtime_error("Amortized benchmark costs disagree");
++   std::cout<<std::setprecision(12)<<"edit="<<i
++    <<" start="<<n/10+(i%3-1)*(n/64)<<","<<n/3+(i-9)*(n/96)
++    <<" base_nodes="<<a.expanded<<" query_nodes="<<b.expanded
++    <<" base_ms="<<a.ms<<" query_ms="<<b.ms
++    <<" reference_cost="<<a.cost<<" query_cost="<<b.cost<<std::endl;
++  }
++  std::cout<<"batch_baseline_wall_ms="<<baselineWall<<" batch_query_wall_ms="<<warmWall
++   <<" batch_prep_and_query_wall_ms="<<destination.ms+warmWall<<std::endl;
++  return 0;
++ }
++ const auto landmarkStart=Clock::now();
++ const bool useLandmark=argc==4 && std::string(argv[3])=="landmark";
++ const bool tighter=argc==4 && std::string(argv[3])=="destination-tight";
++ const bool compareDestination=tighter || (argc==4 && std::string(argv[3])=="destination");
++ std::unique_ptr<Landmark> landmark;
++ if(useLandmark){
++  landmark=std::make_unique<Landmark>(terrain,n/8,n/4);
++  std::cout<<"landmark_ms="<<milliseconds(landmarkStart)
++   <<" landmark_bytes="<<landmark->distance.size()*sizeof(Landmark::Key)<<std::endl;
++ }
++ const int endpoints[3][4]={{n/10,n/3,n*9/10,n*2/3},{n/3,n/10,n*2/3,n*9/10},
++  {n/6,n/2,n*5/6,n/2}};
++ for(const auto& e:endpoints){
++  const auto before=Clock::now();
++  TriangleBound bound(terrain,e[2],e[3],64);
++  const double bound_ms=milliseconds(before);
++  const auto baseline=route(terrain,e[0],e[1],e[2],e[3],nullptr);
++  const auto accelerated=route(terrain,e[0],e[1],e[2],e[3],&bound);
++  if(std::abs(baseline.cost-accelerated.cost)>1e-6)
++   throw std::runtime_error("Optimal costs disagree");
++  std::cout<<std::setprecision(12)<<"cost="<<baseline.cost
++   <<" baseline_h="<<terrain.geometric(e[0],e[1],e[2],e[3])
++   <<" extra_h="<<bound.get(e[0],e[1])
++   <<" baseline_nodes="<<baseline.expanded<<" accelerated_nodes="<<accelerated.expanded
++   <<" baseline_ms="<<baseline.ms<<" accelerated_ms="<<accelerated.ms
++   <<" bound_ms="<<bound_ms<<std::endl;
++  if(compareDestination) {
++   if(!tighter){
++    const auto bi=bidirectional(terrain,e[0],e[1],e[2],e[3]);
++    if(std::abs(baseline.cost-bi.cost)>1e-10*baseline.cost)throw std::runtime_error("Bidirectional costs disagree");
++    std::cout<<"bidirectional_nodes="<<bi.expanded<<" bidirectional_ms="<<bi.ms<<std::endl;
++   }
++   DestinationBound destination(terrain,e[2],e[3],tighter);
++   std::cout<<"destination_prep_nodes="<<destination.expanded<<" destination_prep_ms="<<destination.ms<<std::endl;
++   for(int offset:{0, -n/32, n/32}) {
++    const int x=e[0],y=e[1]+offset;
++    const auto reference=offset?route(terrain,x,y,e[2],e[3],nullptr):baseline;
++    const auto target=route(terrain,x,y,e[2],e[3],nullptr,nullptr,&destination);
++    if(std::abs(reference.cost-target.cost)>1e-10*reference.cost)
++     throw std::runtime_error("Destination bounds: optimal costs disagree");
++    std::cout<<"destination y_offset="<<offset<<" start="<<x<<","<<y
++     <<" base_nodes="<<reference.expanded<<" query_nodes="<<target.expanded
++     <<" base_ms="<<reference.ms<<" query_ms="<<target.ms
++     <<" reference_cost="<<reference.cost<<" query_cost="<<target.cost<<std::endl;
++   }
++  }
++  if (landmark) {
++   const auto guided=route(terrain,e[0],e[1],e[2],e[3],nullptr,landmark.get());
++   if(std::abs(baseline.cost-guided.cost)>1e-6)throw std::runtime_error("Landmark: optimal costs disagree");
++   std::cout<<"landmark_h="<<landmark->get(e[1]*n+e[0],e[3]*n+e[2])
++    <<" landmark_nodes="<<guided.expanded<<" landmark_query_ms="<<guided.ms<<std::endl;
++  }
++ }
++}
+diff --git a/experiments/summarize-routing-visits.py b/experiments/summarize-routing-visits.py
+new file mode 100644
+index 0000000..956f3bb
+--- /dev/null
++++ b/experiments/summarize-routing-visits.py
+@@ -0,0 +1,38 @@
++"""Summarize the cold and warm node costs of the destination-bound benchmark."""
++import argparse
++import json
++import re
++import statistics
++from pathlib import Path
++
++
++def summary(log):
++    rows = re.findall(r"base_nodes=(\d+) query_nodes=(\d+) base_ms=([\d.]+) query_ms=([\d.]+)", log)
++    baseline = sum(int(base) for base, _, _, _ in rows)
++    warm = sum(int(query) for _, query, _, _ in rows)
++    prep = re.findall(r"destination_prep_nodes=(\d+) destination_prep_ms=([\d.]+)", log)
++    preprocessed = sum(int(nodes) for nodes, _ in prep)
++    return {
++        "queries": len(rows),
++        "destinations": len(prep),
++        "baseline_nodes": baseline,
++        "warm_nodes": warm,
++        "preprocessing_nodes": preprocessed,
++        "aggregate_warm_reduction": 1 - warm / baseline,
++        "mean_per_query_reduction": statistics.fmean(1 - int(query) / int(base) for base, query, _, _ in rows),
++        "aggregate_reduction_including_preprocessing": 1 - (warm + preprocessed) / baseline,
++        "baseline_median_ms": statistics.median(float(ms) for _, _, ms, _ in rows),
++        "warm_median_ms": statistics.median(float(ms) for _, _, _, ms in rows),
++        "preprocessing_ms": [float(ms) for _, ms in prep],
++    }
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("log", type=Path)
++    parser.add_argument("--expect", type=int)
++    args = parser.parse_args()
++    result = summary(args.log.read_text())
++    if args.expect is not None and args.expect != result["queries"]:
++        parser.error(f"expected {args.expect} finished queries, found {result['queries']}")
++    print(json.dumps(result, indent=2))
