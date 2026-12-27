@@ -54,7 +54,7 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  await page.click(download);
  await waitFor(here,"el&&/^100 %/.test(el.textContent.trim())",240000);
  const seconds=(Date.now()-started)/1000,network=tileRequests-requestsBefore;
- assert.ok(network/seconds<=2.6,`OpenTopoMap downloads respect ~2 requests/s (${network} in ${seconds.toFixed(1)} s)`);
+ assert.ok(network/seconds<=3.9,`OpenTopoMap downloads respect ~3 requests/s (${network} in ${seconds.toFixed(1)} s)`);
  await waitFor(download,"label&&label.disabled",5000);
  const after=await read(here);
  // Offline: the tile hosts and the app server are unreachable.

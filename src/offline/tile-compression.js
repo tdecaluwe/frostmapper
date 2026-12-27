@@ -1,17 +1,19 @@
 import {workerPool} from '../workers/pool.js?v=scheduler-v1'
 
-const module=new URL('./tile-compression-worker.js?v=aventi36-v1',import.meta.url).href
-const MIN_SPEED=20,MAX_SPEED=50,MAX_PENDING=4
+const module=new URL('./tile-compression-worker.js?v=speed04-v1',import.meta.url).href
+// Encoder speeds (aventi): lower is slower and gives smaller files. About
+// DOUBLING less speed doubles the encode time.
+const SLOWEST=.4,FASTEST=.8,DOUBLING=.2,MAX_PENDING=4
 
 export function canCompressTiles(){
  return typeof Worker==='function'&&typeof OffscreenCanvas==='function'&&typeof createImageBitmap==='function'&&typeof WebAssembly==='object'
 }
 
-/** One background encoder. Adjust its effort to the arrival rate and fall
- * back to the original if encoding would hold up the download queue. */
+/** One background encoder, as slow as the arrival rate allows. Falls back to
+ * the original if encoding would hold up the download queue. */
 export class TileCompression{
  constructor({submit=options=>workerPool().submit(options)}={}){
-  this.submit=submit;this.pending=0;this.speed=35;this.interval=null;this.previous=null;this.available=canCompressTiles()
+  this.submit=submit;this.pending=0;this.speed=SLOWEST;this.interval=null;this.previous=null;this.available=canCompressTiles()
  }
  async encode(blob,provider,signal){
   if(!this.available||signal.aborted||this.pending>=MAX_PENDING)return null
@@ -22,9 +24,10 @@ export class TileCompression{
    this.interval=this.interval===null?interval:.8*this.interval+.2*interval
   }
   this.previous=now
-  const target=Math.max(15,.75*(this.interval??providerInterval))
-  const speed=Math.max(MIN_SPEED,this.speed-5*this.pending)
-  const budget=Math.max(100,target*2)
+  const target=Math.max(15,.9*(this.interval??providerInterval))
+  // One tile waiting is normal; only a longer queue calls for more speed.
+  const speed=Math.min(FASTEST,this.speed+.08*Math.max(0,this.pending-1))
+  const budget=Math.max(500,target*4)
   let job,timer,abort
   this.pending++
   try{
@@ -39,13 +42,13 @@ export class TileCompression{
    ])
    if(result?.unsupported)this.available=false
    if(!result){
-    this.speed=MIN_SPEED
+    if(!signal.aborted)this.speed=Math.min(FASTEST,this.speed+DOUBLING)
     return null
    }
    const elapsed=performance.now()-now
-   // Effort changes logarithmically along the encoder's speed scale.
-   const adjustment=10*Math.log2(target/Math.max(elapsed,1))
-   this.speed=Math.round(Math.max(MIN_SPEED,Math.min(MAX_SPEED,this.speed+Math.max(-8,Math.min(4,adjustment)))))
+   // Encode time grows exponentially as the speed falls.
+   const change=DOUBLING*Math.log2(Math.max(elapsed,1)/target)
+   this.speed=Math.max(SLOWEST,Math.min(FASTEST,this.speed+Math.max(-.15,Math.min(.15,change))))
    return result.blob??null
   }catch{
    return null

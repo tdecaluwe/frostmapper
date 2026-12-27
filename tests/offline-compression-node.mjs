@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {TileCompression} from '../src/offline/tile-compression.js'
 import {TileJobs} from '../src/offline/tile-jobs.js'
 import {tileProvider,supportsTileCompression} from '../src/offline/tile-providers.js'
 import {OUTSIDE,PARTIAL} from '../src/offline/tile-region.js'
@@ -43,4 +44,21 @@ test('downloads stop at zoom 16 even when passed a deeper tile region',async()=>
  const tiles={extraUrls:[],provider:tileProvider(terrain),url:(z,x,y)=>`https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`}
  await jobs.download('terrain',{tiles,region,store,total:2})
  assert.deepEqual(fetched,['https://tiles.mapterhorn.com/15/0/0.webp','https://tiles.mapterhorn.com/16/0/0.webp'])
+})
+
+test('encoding starts slowest, speeds up when it falls behind, and stays within 0.4 to 0.8',async()=>{
+ let delay=0;const speeds=[]
+ const compression=new TileCompression({submit:({payload})=>{
+  speeds.push(payload.speed)
+  return {promise:new Promise(resolve=>setTimeout(()=>resolve({blob:avif}),delay)),cancel(){}}
+ }})
+ compression.available=true
+ const encode=()=>compression.encode(original,{rate:20},new AbortController().signal)
+ await encode()
+ delay=120;for(let i=0;i<5;i++)await encode()
+ delay=0;for(let i=0;i<8;i++)await encode()
+ assert.equal(speeds[0],.4)
+ assert.equal(speeds[6],.8)
+ assert.equal(speeds.at(-1),.4)
+ assert.ok(speeds.every(speed=>speed>=.4&&speed<=.8))
 })

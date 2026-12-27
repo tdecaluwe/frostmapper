@@ -9,7 +9,7 @@ let canvas
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=1
+export const protocol=2
 export async function run({blob,speed},ctx){
  let image,codec
  try{
@@ -23,8 +23,7 @@ export async function run({blob,speed},ctx){
   canvas.clearRect(0,0,256,256)
   canvas.drawImage(image,0,0)
   const {data}=canvas.getImageData(0,0,256,256)
-  // The page's effort, 20 to 50, spans the encoder's speeds 1 down to 0.5.
-  const encoded=codec.encodeTile(data,{decibels:DECIBELS,speed:1-(speed-20)/60})
+  const encoded=codec.encodeTile(data,{decibels:DECIBELS,speed})
   if(encoded.byteLength*2>=blob.size)return {result:{}}
   const compressed=new Blob([encoded],{type:'image/avif'})
   if(!checkedDecoder){
