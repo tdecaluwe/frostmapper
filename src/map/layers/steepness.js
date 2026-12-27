@@ -51,7 +51,7 @@ export function addSteepnessLayer(map,contourReprojection){
  // Created now, not on first use: it gives its owner ('offline:Steepness') the keep-everything policy, and without
  // that policy the elevation level's pruning holds offline tiles to its 1024-tile default and deletes the rest.
  offlineStore()
- const layer=new TileLayer({properties:{storageLabel:'Steepness',storageLevels:[terrainLevel],offlineTiles,offlineStore},source,visible:false,opacity:.65,zIndex:10,preload:0,cacheSize:256})
+ const layer=new TileLayer({properties:{storageLabel:'Steepness',storageLevels:[terrainLevel],offlineTiles,offlineStore},source,visible:false,opacity:.4,zIndex:10,preload:0,cacheSize:256})
  map.addLayer(layer)
  toggle.addEventListener('change',()=>{layer.setVisible(toggle.checked);legend.hidden=!toggle.checked})
  persistToggle('layer:steepness',toggle,{layer})

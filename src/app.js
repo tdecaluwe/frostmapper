@@ -12,7 +12,7 @@ enableOfflineStart()
 import {workerPool} from './workers/pool.js?v=scheduler-v1'
 import {enableJobHotSwap} from './workers/hot-swap.js?v=hot-swap-v1'
 enableJobHotSwap(workerPool())
-import {attachNavigation} from './map/controls/navigation.js?v=scheduler-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=aventi36-v1'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'
@@ -133,7 +133,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
 import {RoutePlanner} from './map/planner/editor.js?v=scheduler-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=scheduler-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=aventi36-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=scheduler-v1'
 addWinterSunLayer(map,contourReprojection)

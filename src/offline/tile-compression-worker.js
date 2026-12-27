@@ -1,7 +1,8 @@
-import {createEncoder} from './avif/fmavif.js?v=offline-avif-v1'
+import {createEncoder} from './avif/aventi.js?v=aventi-v1'
 
 let encoder,checkedDecoder=false
-const wasm=new URL('./avif/tiny-cpp.wasm?v=offline-avif-v1',import.meta.url)
+const wasm=new URL('./avif/aventi.wasm?v=aventi-v1',import.meta.url)
+const DECIBELS=36
 let canvas
 
 // Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
@@ -12,7 +13,7 @@ export const protocol=1
 export async function run({blob,speed},ctx){
  let image,codec
  try{
-  encoder??=createEncoder(wasm,{variant:'tiny-cpp'})
+  encoder??=createEncoder(wasm)
   codec=await ctx.wait(encoder)
  }catch{return {result:{unsupported:true}}}
  try{
@@ -22,9 +23,9 @@ export async function run({blob,speed},ctx){
   canvas.clearRect(0,0,256,256)
   canvas.drawImage(image,0,0)
   const {data}=canvas.getImageData(0,0,256,256)
-  const encoded=await codec.encodeTile(data,{quality:70,speedTune:(100-speed)/99,
-   greyMono:false,originalBytes:blob.size,keepRatio:50})
-  if(!encoded||encoded.byteLength*2>=blob.size)return {result:{}}
+  // The page's effort, 20 to 50, spans the encoder's speeds 1 down to 0.5.
+  const encoded=codec.encodeTile(data,{decibels:DECIBELS,speed:1-(speed-20)/60})
+  if(encoded.byteLength*2>=blob.size)return {result:{}}
   const compressed=new Blob([encoded],{type:'image/avif'})
   if(!checkedDecoder){
    try{(await ctx.wait(createImageBitmap(compressed))).close()}

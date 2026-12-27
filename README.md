@@ -64,19 +64,19 @@ How it fits together (`src/offline/`, `src/map/storage/`):
 
 Downloads include source zooms up to 16, or the layer's native maximum if lower. The overview estimates how much storage a complete download needs from the tile count and a typical stored tile size.
 
-Kartverket Topo and the BAS Antarctic basemap are candidates for q70 AVIF. One background worker adjusts search effort between s20 and s50 based on download throughput and keeps an AVIF only when it is smaller than half the original. If encoding or decoding is unavailable, or the worker cannot keep pace, the original tile is saved. The estimates for those layers use the measured sizes after applying the same per-tile threshold. Mapterhorn stores the lossless WebP supplied by the provider.
+Kartverket Topo and the BAS Antarctic basemap are candidates for AVIF with a 36 dB PSNR target. One background worker adjusts encoder speed between 1 and 0.5 based on download throughput and keeps an AVIF only when it is smaller than half the original. If encoding or decoding is unavailable, or the worker cannot keep pace, the original tile is saved. The estimates for those layers are the sizes measured with the earlier encoder (q70), scaled by how much smaller the current one is on 29 benchmark tiles of each layer. Mapterhorn stores the lossless WebP supplied by the provider.
 
-Rebuild the bundled encoder with `CPP=1 sh tools/avif-encoder/tiny/build_wasm.sh` using Clang and wasm-ld. The encoder source comes from Frostmapper commit `1b314b1`.
+The bundled encoder, `src/offline/avif/aventi.wasm`, is build `b77952d9` of [aventi](https://github.com/tdecaluwe/aventi), as its `tools/build_wasm.sh` makes it.
 
 Policies per provider (`src/offline/tile-providers.js`):
 
 | Provider | Rate | Default tile size | Notes |
 | --- | --- | --- | --- |
 | OpenTopoMap | 2/s | 32 KB (measured) | Volunteer-run; app use welcome, mass downloads not. |
-| Kartverket Topo | 5/s | 8.2 KB with AVIF (30 KB original estimate) | CC BY 4.0, but tiles from zoom 12 contain Geovekst data that may not be copied without the rights holders' permission. |
+| Kartverket Topo | 5/s | 6.6 KB with AVIF (30 KB original estimate) | CC BY 4.0, but tiles from zoom 12 contain Geovekst data that may not be copied without the rights holders' permission. |
 | IGN Géoplateforme | 10/s | 40 KB | Etalab 2.0; no published WMTS limit. |
 | swisstopo | 10/s | 30 KB | Fair use 1,200 WMTS requests/min; the capabilities document is stored too. |
 | Mapterhorn (steepness) | 10/s | 50 KB | Elevation tiles with a one-tile border for slope shading; tiles the server lacks (404) are recorded so the coarser tile is used offline. |
-| BAS / ArcGIS Online | 5/s | 6.2 KB with AVIF (25 KB original estimate) | OGL 3.0. |
+| BAS / ArcGIS Online | 5/s | 5.2 KB with AVIF (25 KB original estimate) | OGL 3.0. |
 
 Tile counts grow about fourfold per zoom level, so wide views quickly become very large and slow downloads (at the OpenTopoMap rate, 100,000 tiles take about 14 hours). Downloaded tiles are not refreshed automatically.
