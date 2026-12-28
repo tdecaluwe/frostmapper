@@ -170,7 +170,7 @@ function pixelSampler(tiles, size) {
  }
 }
 
-async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader) {
+async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, showDraft) {
  let next = makeCorridor(a, b)
  let corridor, field, path
  const search = (grid, sampled, frontier) =>
@@ -189,6 +189,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   next = pass + 1 < MAX_COARSE_PASSES ? expandCorridor(next, frontier) : null
  }
  if (!path) return null
+ showDraft?.(path)
 
  const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
  const minimumSpacing = Math.max(8, METERS_PER_PIXEL * Math.cos(latitude) / 2 ** MAX_TERRAIN_ZOOM)
@@ -240,7 +241,7 @@ async function straightLeg(a, b, cancelled, loadTile) {
  * is either `(z, x, y)` → a smoothed tile {heights, grades} (the shared
  * terrain) or a Map keeping tiles smoothed here between calls (default: one
  * per loadTile). */
-export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed, pause, fineFieldLoader} = {}) {
+export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed, pause, fineFieldLoader, showDraft} = {}) {
  const paths = [], heights = [], failed = []
  const weightsOf = Array.isArray(weights) ? i => weights[i] : () => weights
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
@@ -258,7 +259,8 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
    else if (straight) result = await straightLeg(a, b, cancelled, loadTile)
    else {
     try {
-     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader)
+     const draft = showDraft && (path => showDraft(i, reverse ? path.slice().reverse() : path))
+     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, draft)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    // A straight leg without any heights (offline) is tried again next time.
@@ -282,7 +284,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
 export const protocol=1
-export async function run({points, weights, terrain = {}}, ctx) {
+export async function run({points, weights, terrain = {}, preview}, ctx) {
  let options = {ctx, owner: 'routing', ...terrain}
  const smoothed = async (z, x, y) => {
   try {
@@ -300,6 +302,7 @@ export async function run({points, weights, terrain = {}}, ctx) {
   pause: ctx.yield,
   smoothed,
   fineFieldLoader: () => options.device === 'cpu' ? loadFineField : null,
+  showDraft: preview ? (leg, path) => ctx.notify?.('route-draft', {...preview, leg, path}) : null,
   loadTile,
  })
  return {result}
