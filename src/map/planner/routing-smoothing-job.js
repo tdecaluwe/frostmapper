@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-source-decode-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-prefetch-v1'
 import {slopeFieldSteps} from '../terrain/slope.js?v=route-window-cover-v1'
 
 export const protocol = 1

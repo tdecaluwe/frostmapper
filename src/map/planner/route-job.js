@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
-import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-source-decode-v1'
+import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-prefetch-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-window-cover-v1'
 
 const legs = new Map()
@@ -56,7 +56,7 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 // slope from the bilinear surface. `zoom` asks for that DEM zoom instead of
 // the one matching the node spacing (still lowered to stay within the tile
 // budget).
-export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField) {
+export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch) {
  const {nodes, spacing} = corridor
  const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
  // Aim for DEM samples at least as close as the graph nodes. Reduce source
@@ -86,6 +86,7 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
   samples = nodes.map(node => locate(node, true))
  }
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
+ if (z === MAX_TERRAIN_ZOOM - 1) prefetch?.()
  const requests = [...tiles.values()]
  let cursor = 0
  await Promise.all(Array.from({length: Math.min(loadFineField ? 16 : 8, requests.length)}, async () => {
@@ -170,7 +171,7 @@ function pixelSampler(tiles, size) {
  }
 }
 
-async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, showDraft) {
+async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, showDraft, prefetch) {
  let next = makeCorridor(a, b)
  let corridor, field, path
  const search = (grid, sampled, frontier) =>
@@ -200,7 +201,9 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   // the node spacing (z14 for 8 m) smoothing spans twice the ground, and a
   // steep patch a few metres across, which the map shows at 30°+, reads as
   // 20–25° (Danskehytta, 62.100° N 7.532° E: 32° on the map, 25° at z14).
-  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, fineFieldLoader?.(pass))
+  const loadFineField = fineFieldLoader?.(pass)
+  const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM) : null
+  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, loadFineField, prefetchFinal)
   if (cancelled()) return null
   const finerPath = await search(finer, finerField)
   if (cancelled()) return null
@@ -241,7 +244,7 @@ async function straightLeg(a, b, cancelled, loadTile) {
  * is either `(z, x, y)` → a smoothed tile {heights, grades} (the shared
  * terrain) or a Map keeping tiles smoothed here between calls (default: one
  * per loadTile). */
-export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed, pause, fineFieldLoader, showDraft} = {}) {
+export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed, pause, fineFieldLoader, showDraft, prefetch} = {}) {
  const paths = [], heights = [], failed = []
  const weightsOf = Array.isArray(weights) ? i => weights[i] : () => weights
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
@@ -260,7 +263,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
    else {
     try {
      const draft = showDraft && (path => showDraft(i, reverse ? path.slice().reverse() : path))
-     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, draft)
+     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, draft, prefetch)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    // A straight leg without any heights (offline) is tried again next time.
@@ -332,6 +335,7 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   pause: ctx.yield,
   smoothed,
   fineFieldLoader,
+  prefetch: routingElevation.prefetch,
   showDraft: preview ? (leg, path) => ctx.notify?.('route-draft', {...preview, leg, path}) : null,
   loadTile,
  })

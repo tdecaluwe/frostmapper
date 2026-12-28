@@ -8,12 +8,14 @@ export const ROUTING_BLOCK = 32
 const TILE = 256
 const BLOCKS = TILE / ROUTING_BLOCK
 const HALO = SLOPE_HALO
+const PREFETCH_SOURCES = 8
 const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
 
 // Keep the source image shared while its four elevation quadrants and their
 // halos are being requested. Each route owns its in-flight loads.
 export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const sources = new Map(), pending = new Map(), heights = new Map()
+ const prefetched = new Map()
  const remember = (cache, key, value, limit) => {
   cache.delete(key)
   cache.set(key, value)
@@ -36,13 +38,16 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if (sources.has(key)) return remember(sources, key, sources.get(key), 16)
   let loading = pending.get(key)
   if (!loading) {
-   loading = loadSource(z, x, y).then(result => remember(sources, key, result, 16))
+   const early = prefetched.get(key)
+   prefetched.delete(key)
+   const requested = early ? ctx.wait(early).then(result => result ?? loadSource(z, x, y)) : loadSource(z, x, y)
+   loading = requested.then(result => remember(sources, key, result, 16))
     .finally(() => pending.delete(key))
    pending.set(key, loading)
   }
   return loading
  }
- return async (z, x, y) => {
+ const load = async (z, x, y) => {
   const width = 2 ** z
   x = ((x % width) + width) % width
   y = Math.max(0, Math.min(width - 1, y))
@@ -52,6 +57,25 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   const cached = heights.get(key)
   return cached ?? remember(heights, key, elevationFromSource(pixels, resolved, z, x, y), 64)
  }
+ // The coarse path predicts the beginning of the final fine corridor.
+ // Leave speculative work in the route's job group, with its own bounded
+ // cache so it cannot evict the current pass's decoded source tiles.
+ load.prefetch = (path, z) => {
+  if (!pooled || !ctx.send || ctx.signal.aborted) return
+  const width = 2 ** z
+  for (const [lon, lat] of path) {
+   if (prefetched.size >= PREFETCH_SOURCES) break
+   if (Math.abs(lat) > 85.05112878) continue
+   const col = Math.floor((lon + 180) / 360 * width)
+   const x = ((col % width) + width) % width
+   const row = Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * width / 2)
+   const y = Math.max(0, Math.min(width - 1, row))
+   const key = sourceKeyOf(z, x, y)
+   if (prefetched.has(key) || pending.has(key) || sources.has(key)) continue
+   prefetched.set(key, ctx.send('route-source-decode', {z, x, y}).catch(() => null))
+  }
+ }
+ return load
 }
 
 export function collectRoutingBlocks(tiles, samples, spacing, size) {

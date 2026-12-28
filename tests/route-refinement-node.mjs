@@ -283,3 +283,35 @@ test('a route decodes one source image for concurrent terrain quadrants and pres
  assert.deepEqual(await fallback(2, 2, 2), a)
  assert.deepEqual(retry, ['route-source-decode', 'elevation-tile'])
 })
+
+
+test('a prefetched source is shared by both quadrants and a failed prefetch can retry', async () => {
+ const {createRoutingElevation} = await import('../src/map/planner/routing-terrain.js')
+ const {elevationFromSource} = await import('../src/map/terrain/elevation.js')
+ const pixels = {heights: Float32Array.from({length: 16}, (_, i) => i), size: 4}
+ const response = {pixels, resolved: '0/0/0'}
+ let retries = 0
+ const prefetched = []
+ const ctx = {
+  signal: new AbortController().signal,
+  send: (topic, tile) => {
+   assert.equal(topic, 'route-source-decode')
+   prefetched.push(tile)
+   return tile.x === 0 ? Promise.reject(new Error('prefetch failed')) : Promise.resolve(response)
+  },
+  request: async topic => {
+   assert.equal(topic, 'route-source-decode')
+   retries++
+   return response
+  },
+  wait: promise => promise,
+ }
+ const load = createRoutingElevation(ctx, {pooled: true})
+ load.prefetch([[0, 0], [1, -1], [-179, 0]], 2)
+ assert.deepEqual(prefetched, [{z: 2, x: 2, y: 2}, {z: 2, x: 0, y: 2}])
+ const [a, b, c] = await Promise.all([load(2, 2, 2), load(2, 3, 2), load(2, 0, 2)])
+ assert.equal(retries, 1)
+ assert.deepEqual(a, elevationFromSource(pixels, response.resolved, 2, 2, 2))
+ assert.deepEqual(b, elevationFromSource(pixels, response.resolved, 2, 3, 2))
+ assert.deepEqual(c, elevationFromSource(pixels, response.resolved, 2, 0, 2))
+})
