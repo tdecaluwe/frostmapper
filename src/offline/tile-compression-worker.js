@@ -1,7 +1,7 @@
-import {createEncoder} from './avif/aventi.js?v=aim-psnr-v1'
+import {createEncoder} from './avif/aventi.js?v=aventi-7a5b2e9e'
 
 let encoder,checkedDecoder=false
-const wasm=new URL('./avif/aventi.wasm?v=aventi-099e66d7',import.meta.url)
+const wasm=new URL('./avif/aventi.wasm?v=aventi-7a5b2e9e',import.meta.url)
 let canvas
 
 // Hot swap (src/workers/hot-swap.js): a newer version of this module replaces

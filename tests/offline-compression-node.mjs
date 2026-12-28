@@ -79,5 +79,5 @@ test('each provider names the PSNR its tiles are encoded for',async()=>{
  const compression=new TileCompression({lanes:1,submit:({payload})=>{asked.push(payload.decibels);return {promise:Promise.resolve({blob:avif}),cancel(){}}}})
  compression.available=true
  for(const url of [topo,bas])await compression.encode(original,tileProvider(url),new AbortController().signal)
- assert.deepEqual(asked,[36,38])
+ assert.deepEqual(asked,[36,36])
 })

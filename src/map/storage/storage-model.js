@@ -1,9 +1,9 @@
 import {layerStorageDefinitions,storageLayers} from './layers.js?v=spline-v2'
-import {layerTiles} from '../../offline/layer-tiles.js?v=aim-psnr-v1'
+import {layerTiles} from '../../offline/layer-tiles.js?v=aventi-7a5b2e9e'
 import {tileRegion,viewSnapshot} from '../../offline/tile-region.js?v=offline-v4'
 import {countStored,countTiles} from '../../offline/tile-walk.js?v=tags-aligned-v1'
 import {TileStore} from '../../offline/tile-store.js?v=loader-v1'
-import {offlineDownloadRegion,TileJobs} from '../../offline/tile-jobs.js?v=route-smoothing-pressure-v1'
+import {offlineDownloadRegion,TileJobs} from '../../offline/tile-jobs.js?v=aventi-7a5b2e9e'
 
 // The storage overview as Model–View–Intent (see mvi.js).
 //
