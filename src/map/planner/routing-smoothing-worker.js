@@ -1,6 +1,6 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-block-reuse-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-window-cover-v1'
 
-import {slopeField} from '../terrain/slope.js?v=scheduler-v1'
+import {slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
 
 self.onmessage = async ({data: {id, input, z, y, blocks}}) => {
  try {

@@ -11,7 +11,7 @@
 //    neighbours with a similar smoothed normal, at most `maxChange` metres
 //    from the original height.
 //
-// Heights are a square grid of side n, row-major; spacing[row] is the
+// Heights are an n by height grid, row-major; spacing[row] is the
 // ground distance between pixels of that row (Web Mercator pixels are square
 // on the ground). Missing heights (NaN) stay missing and are left out.
 // slope-gpu.js runs the same steps on the GPU.
@@ -29,11 +29,11 @@ export const smoothHeights=(heights,n,spacing,options)=>drain(smoothingSteps(hei
 const ROWS=64
 /** smoothHeights in synchronous chunks: yields between bands of rows, so a
  * pool job can end its step there (ctx.yield); returns the heights. */
-export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,maxChange}=FEATURE_SMOOTHING){
- const N=n*n,r=window>>1,T=Math.cos(threshold*Math.PI/180)
+export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,maxChange}=FEATURE_SMOOTHING,height=n){
+ const N=n*height,r=window>>1,T=Math.cos(threshold*Math.PI/180)
  // 1. Unit normals (−∂z/∂x, −∂z/∂y, 1)/‖…‖, interleaved.
  const normal=new Float32Array(3*N).fill(NaN)
- for(let y=1;y<n-1;y++){
+ for(let y=1;y<height-1;y++){
   const scale=1/(8*spacing[y])
   if(y%ROWS===0)yield
   for(let x=1;x<n-1;x++){
@@ -45,7 +45,7 @@ export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,m
  // 2. Thresholded, weighted average over the window; the normal itself
  // always counts (n·n = 1 > cos T). NaN normals fail `dot>T`.
  const smooth=new Float32Array(3*N).fill(NaN)
- for(let y=r+1;y<n-r-1;y++){if(y%(ROWS>>2)===0)yield;for(let x=r+1;x<n-r-1;x++){
+ for(let y=r+1;y<height-r-1;y++){if(y%(ROWS>>2)===0)yield;for(let x=r+1;x<n-r-1;x++){
   const c=y*n+x,ax=normal[3*c],ay=normal[3*c+1],az=normal[3*c+2]
   if(!(az>0))continue
   let wx=0,wy=0,wz=0
@@ -61,14 +61,14 @@ export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,m
  }}
  // Rise per pixel along x and y of each smoothed plane.
  const rise=new Float32Array(2*N).fill(NaN)
- for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+ for(let y=0;y<height;y++)for(let x=0;x<n;x++){
   const c=y*n+x,z=smooth[3*c+2];if(!(z>0))continue
   rise[2*c]=-smooth[3*c]/z*spacing[y];rise[2*c+1]=-smooth[3*c+1]/z*spacing[y]
  }
  // 3. Neighbour d's plane predicts z at c as z_d + rise_d·(c − d).
  let z=Float32Array.from(heights),next=Float32Array.from(heights)
  for(let it=0;it<iterations;it++){
-  for(let y=r+2;y<n-r-2;y++){if(y%ROWS===0)yield;for(let x=r+2;x<n-r-2;x++){
+  for(let y=r+2;y<height-r-2;y++){if(y%ROWS===0)yield;for(let x=r+2;x<n-r-2;x++){
    const c=y*n+x,ax=smooth[3*c],ay=smooth[3*c+1],az=smooth[3*c+2]
    let sum=0,count=0
    for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){

@@ -3,13 +3,13 @@
 // usually land on the worker holding the cache. Elevation tiles come from the
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=scheduler-v1'
+import {elevation} from '../terrain/elevation.js?v=route-window-cover-v1'
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=adaptive-route-v1'
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
-import {padHeights, slopeField} from '../terrain/slope.js?v=scheduler-v1'
-import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-block-reuse-v1'
-import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=parallel-route-v1'
+import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
+import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-window-cover-v1'
+import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-window-cover-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15

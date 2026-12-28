@@ -1,8 +1,8 @@
 // Smooth only the terrain cells a fine routing corridor can sample. Each
 // block carries the same halo as a full smoothed tile, including at seams.
-import {smoothingSteps} from '../terrain/smoothing.js?v=scheduler-v1'
-import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=scheduler-v1'
-import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=scheduler-v1'
+import {smoothingSteps} from '../terrain/smoothing.js?v=route-window-cover-v1'
+import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=route-window-cover-v1'
+import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-window-cover-v1'
 
 export const ROUTING_BLOCK = 32
 const TILE = 256
@@ -132,21 +132,86 @@ export async function routingField(z, x, y, blocks, loadTile, pause, schedule, p
  return output
 }
 
+// Minimize the number of padded pixels by recursively splitting the block
+// grid along rows or columns. A window can include gaps when sharing a halo
+// costs less than computing separate windows.
+function windowCover(blocks) {
+ if (blocks.size <= 1) return [...blocks].map(block => ({
+  left: block % BLOCKS, right: block % BLOCKS + 1,
+  top: Math.floor(block / BLOCKS), bottom: Math.floor(block / BLOCKS) + 1,
+ }))
+ const side = BLOCKS + 1
+ const sums = new Uint16Array(side * side)
+ for (let y = 1; y < side; y++) for (let x = 1; x < side; x++) {
+  const cell = y * side + x
+  sums[cell] = sums[cell - 1] + sums[cell - side] - sums[cell - side - 1] +
+   Number(blocks.has((y - 1) * BLOCKS + x - 1))
+ }
+ const totals = new Int32Array(BLOCKS ** 4).fill(-1)
+ const cuts = new Int16Array(totals.length)
+ const key = (left, right, top, bottom) =>
+  (((bottom - 1) * BLOCKS + top) * BLOCKS + right - 1) * BLOCKS + left
+ const cost = (left, right, top, bottom) => {
+  const id = key(left, right, top, bottom)
+  if (totals[id] >= 0) return totals[id]
+  const n = sums[bottom * side + right] - sums[bottom * side + left] -
+   sums[top * side + right] + sums[top * side + left]
+  if (!n) return totals[id] = 0
+  const w = (right - left) * ROUTING_BLOCK + 2 * HALO
+  const h = (bottom - top) * ROUTING_BLOCK + 2 * HALO
+  let best = w * h
+  for (let x = left + 1; x < right; x++) {
+   const split = cost(left, x, top, bottom) + cost(x, right, top, bottom)
+   if (split < best) {
+    best = split
+    cuts[id] = x
+   }
+  }
+  for (let y = top + 1; y < bottom; y++) {
+   const split = cost(left, right, top, y) + cost(left, right, y, bottom)
+   if (split < best) {
+    best = split
+    cuts[id] = -y
+   }
+  }
+  return totals[id] = best
+ }
+ const result = []
+ const trace = (left, right, top, bottom) => {
+  const id = key(left, right, top, bottom)
+  if (!totals[id]) return
+  const cut = cuts[id]
+  if (cut > 0) {
+   trace(left, cut, top, bottom)
+   trace(cut, right, top, bottom)
+  } else if (cut < 0) {
+   trace(left, right, top, -cut)
+   trace(left, right, -cut, bottom)
+  } else {
+   result.push({left, right, top, bottom})
+  }
+ }
+ cost(0, BLOCKS, 0, BLOCKS)
+ trace(0, BLOCKS, 0, BLOCKS)
+ return result
+}
+
 export async function computeRoutingField(input, z, y, blocks, pause) {
  const stride = TILE + 2 * HALO
- const n = ROUTING_BLOCK + 2 * HALO
  const heights = new Float32Array(TILE * TILE).fill(NaN)
  const grades = new Float32Array(TILE * TILE).fill(NaN)
  const spacing = Float32Array.from({length: stride}, (_, row) => groundSpacing(z, y * TILE + row - HALO))
- const window = new Float32Array(n * n)
  let nextYield = performance.now() + 10
- for (const block of blocks) {
-  const left = block % BLOCKS * ROUTING_BLOCK, top = Math.floor(block / BLOCKS) * ROUTING_BLOCK
-  for (let row = 0; row < n; row++) {
+ for (const rect of windowCover(blocks)) {
+  const left = rect.left * ROUTING_BLOCK, top = rect.top * ROUTING_BLOCK
+  const width = (rect.right - rect.left) * ROUTING_BLOCK + 2 * HALO
+  const height = (rect.bottom - rect.top) * ROUTING_BLOCK + 2 * HALO
+  const window = new Float32Array(width * height)
+  for (let row = 0; row < height; row++) {
    const offset = (top + row) * stride + left
-   window.set(input.subarray(offset, offset + n), row * n)
+   window.set(input.subarray(offset, offset + width), row * width)
   }
-  const generator = smoothingSteps(window, n, spacing.subarray(top, top + n))
+  const generator = smoothingSteps(window, width, spacing.subarray(top, top + height), undefined, height)
   let step = generator.next()
   while (!step.done) {
    if (pause && performance.now() >= nextYield) {
@@ -156,16 +221,23 @@ export async function computeRoutingField(input, z, y, blocks, pause) {
    step = generator.next()
   }
   const smoothed = step.value
-  for (let row = 0; row < ROUTING_BLOCK; row++) {
-   const scale = 1 / (8 * spacing[top + row + HALO])
-   for (let col = 0; col < ROUTING_BLOCK; col++) {
-    const i = (top + row) * TILE + left + col
-    const p = (row + HALO) * n + col + HALO
-    const a = smoothed[p-n-1], b = smoothed[p-n], c = smoothed[p-n+1]
-    const d = smoothed[p-1], e = smoothed[p+1]
-    const f = smoothed[p+n-1], g = smoothed[p+n], h = smoothed[p+n+1]
-    heights[i] = smoothed[p]
-    grades[i] = Math.hypot((c+2*e+h)-(a+2*d+f), (f+2*g+h)-(a+2*b+c)) * scale
+  // The halo covers the full stencil dependency, so each requested pixel
+  // is identical to its value in a standalone block. Keep gaps unavailable
+  // to the router even when the window included them.
+  for (let by = rect.top; by < rect.bottom; by++) for (let bx = rect.left; bx < rect.right; bx++) {
+   if (!blocks.has(by * BLOCKS + bx)) continue
+   const offsetX = bx * ROUTING_BLOCK, offsetY = by * ROUTING_BLOCK
+   for (let row = offsetY; row < offsetY + ROUTING_BLOCK; row++) {
+    const scale = 1 / (8 * spacing[row + HALO])
+    for (let col = offsetX; col < offsetX + ROUTING_BLOCK; col++) {
+     const i = row * TILE + col
+     const p = (row - top + HALO) * width + col - left + HALO
+     const a = smoothed[p-width-1], b = smoothed[p-width], c = smoothed[p-width+1]
+     const d = smoothed[p-1], e = smoothed[p+1]
+     const f = smoothed[p+width-1], g = smoothed[p+width], h = smoothed[p+width+1]
+     heights[i] = smoothed[p]
+     grades[i] = Math.hypot((c+2*e+h)-(a+2*d+f), (f+2*g+h)-(a+2*b+c)) * scale
+    }
    }
   }
  }

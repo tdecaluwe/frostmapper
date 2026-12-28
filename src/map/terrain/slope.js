@@ -1,4 +1,4 @@
-import {drain,smoothingMargin,smoothingSteps} from './smoothing.js?v=scheduler-v1'
+import {drain,smoothingMargin,smoothingSteps} from './smoothing.js?v=route-window-cover-v1'
 // HSV: blue-green (165°) to purple (285°), decreasing hue via green/yellow/red.
 export const SLOPE_BANDS=Array.from({length:7},(_,i)=>{
  const hue=(165-i*40+360)%360,saturation=.9,value=.9,c=value*saturation
