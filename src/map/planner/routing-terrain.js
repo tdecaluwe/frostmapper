@@ -1,0 +1,86 @@
+// Smooth only the terrain cells a fine routing corridor can sample. Each
+// block carries the same halo as a full smoothed tile, including at seams.
+import {smoothingSteps} from '../terrain/smoothing.js?v=scheduler-v1'
+import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=scheduler-v1'
+
+export const ROUTING_BLOCK = 32
+const TILE = 256
+const BLOCKS = TILE / ROUTING_BLOCK
+const HALO = SLOPE_HALO
+const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
+
+export function collectRoutingBlocks(tiles, samples, spacing, size) {
+ // Cover each segment between adjacent nodes and the pixels needed by
+ // bilinear interpolation. This also gives the route smoother some room.
+ for (const sample of samples) {
+  if (!sample) continue
+  const pad = Math.ceil(1.5 * spacing / sample.metersPerPixel) + 2
+  const {left, top} = sample
+  for (let y = Math.max(0, Math.floor((top - pad) / ROUTING_BLOCK));
+   y <= Math.min(size / ROUTING_BLOCK - 1, Math.floor((top + pad) / ROUTING_BLOCK)); y++) {
+   for (let x = Math.floor((left - pad) / ROUTING_BLOCK);
+    x <= Math.floor((left + pad) / ROUTING_BLOCK); x++) {
+    const wx = ((x * ROUTING_BLOCK) % size + size) % size
+    const py = y * ROUTING_BLOCK
+    const tile = tiles.get(`${Math.floor(wx / TILE)}/${Math.floor(py / TILE)}`)
+    if (tile) (tile.blocks ??= new Set()).add((y % BLOCKS) * BLOCKS + (wx % TILE) / ROUTING_BLOCK)
+   }
+  }
+ }
+}
+
+export async function routingField(z, x, y, blocks, loadTile, pause) {
+ const edge = new Set()
+ for (const block of blocks) {
+  const col = block % BLOCKS, row = Math.floor(block / BLOCKS)
+  for (const [dx, dy] of neighbours) {
+   if ((!dx || col === (dx < 0 ? 0 : BLOCKS - 1)) && (!dy || row === (dy < 0 ? 0 : BLOCKS - 1)))
+    edge.add((dy + 1) * 3 + dx + 1)
+  }
+ }
+ const tiles = await Promise.all(neighbours.map(([dx, dy], i) => {
+  if (!dx && !dy) return loadTile(z, x, y)
+  if (!edge.has(i) || y + dy < 0 || y + dy >= 2 ** z) return null
+  return loadTile(z, x + dx, y + dy).catch(error => {
+   if (error?.name === 'AbortError') throw error
+   return null
+  })
+ }))
+ const input = padHeights(tiles), stride = TILE + 2 * HALO
+ const n = ROUTING_BLOCK + 2 * HALO
+ const heights = new Float32Array(TILE * TILE).fill(NaN)
+ const grades = new Float32Array(TILE * TILE).fill(NaN)
+ const spacing = Float32Array.from({length: stride}, (_, row) => groundSpacing(z, y * TILE + row - HALO))
+ const window = new Float32Array(n * n)
+ let nextYield = performance.now() + 10
+ for (const block of blocks) {
+  const left = block % BLOCKS * ROUTING_BLOCK, top = Math.floor(block / BLOCKS) * ROUTING_BLOCK
+  for (let row = 0; row < n; row++) {
+   const offset = (top + row) * stride + left
+   window.set(input.subarray(offset, offset + n), row * n)
+  }
+  const generator = smoothingSteps(window, n, spacing.subarray(top, top + n))
+  let step = generator.next()
+  while (!step.done) {
+   if (pause && performance.now() >= nextYield) {
+    await pause()
+    nextYield = performance.now() + 10
+   }
+   step = generator.next()
+  }
+  const smoothed = step.value
+  for (let row = 0; row < ROUTING_BLOCK; row++) {
+   const scale = 1 / (8 * spacing[top + row + HALO])
+   for (let col = 0; col < ROUTING_BLOCK; col++) {
+    const i = (top + row) * TILE + left + col
+    const p = (row + HALO) * n + col + HALO
+    const a = smoothed[p-n-1], b = smoothed[p-n], c = smoothed[p-n+1]
+    const d = smoothed[p-1], e = smoothed[p+1]
+    const f = smoothed[p+n-1], g = smoothed[p+n], h = smoothed[p+n+1]
+    heights[i] = smoothed[p]
+    grades[i] = Math.hypot((c+2*e+h)-(a+2*d+f), (f+2*g+h)-(a+2*b+c)) * scale
+   }
+  }
+ }
+ return {heights, grades}
+}
