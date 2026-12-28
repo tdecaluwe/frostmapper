@@ -10,7 +10,7 @@ import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=route-window-cover-v1'
 
-const MAX_DOWNLOADS=8
+const MAX_DOWNLOADS=16
 const DATABASE='frostmapper-terrain'
 
 export class ElevationTiles extends TileGraph(){

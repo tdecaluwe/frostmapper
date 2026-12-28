@@ -22,8 +22,8 @@ import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint,
 import {RouteList} from './route-list.js?v=route-scoring-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-scoring-v1'
 import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-cache-reads-v1'
-import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=terrain-cache-reads-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-download-concurrency-v1'
+import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=terrain-download-concurrency-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 
 // Route planning's storage: the smoothed terrain and elevation tiles its

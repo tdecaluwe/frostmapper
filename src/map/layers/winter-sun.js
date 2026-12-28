@@ -8,15 +8,15 @@ import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
 import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 import {persistToggle} from '../state/persisted.js?v=app-state-v1'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=terrain-cache-reads-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-cache-reads-v1'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=terrain-download-concurrency-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-download-concurrency-v1'
 import {ELEVATION_ATTRIBUTION} from '../terrain/elevation.js?v=route-window-cover-v1'
 import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
 
 const WINTER_SUN_JOB=new URL('../terrain/winter-sun-job.js?v=route-window-cover-v1',import.meta.url).href
 import {SUN_BANDS} from '../terrain/winter-sun.js?v=scheduler-v1'
 import {MAX_SEASONAL_OPACITY,paintSeasonalLoss} from '../terrain/seasonal-sun.js?v=scheduler-v1'
-import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=terrain-cache-reads-v1'
+import {createSeasonalGpu,SEASONAL_TILE_SIZE,WebGpuUnavailable} from '../terrain/seasonal-sun-gpu.js?v=terrain-download-concurrency-v1'
 
 export function addWinterSunLayer(map,contourReprojection){
  return addSunLayer(map,contourReprojection,{
