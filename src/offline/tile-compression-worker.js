@@ -1,4 +1,4 @@
-import {createEncoder} from './avif/aventi.js?v=aventi-099e66d7'
+import {createEncoder} from './avif/aventi.js?v=aim-psnr-v1'
 
 let encoder,checkedDecoder=false
 const wasm=new URL('./avif/aventi.wasm?v=aventi-099e66d7',import.meta.url)

@@ -1,4 +1,4 @@
-import {tileProvider,supportsTileCompression} from './tile-providers.js?v=aventi36-v1'
+import {tileProvider,supportsTileCompression} from './tile-providers.js?v=aim-psnr-v1'
 
 // What a map layer offers offline: its tile grid and projection, the URL of
 // each tile, the provider policy for its host, and what restricts its tiles:
