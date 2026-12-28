@@ -4,9 +4,9 @@
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=terrain-normal-batches-v1'
-import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scoring-v1'
-import {isDirect} from './cost.js?v=route-scoring-v1'
-import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-local-segment-v1'
+import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
+import {isDirect} from './cost.js?v=route-scorer-combined-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=terrain-normal-batches-v1'
 import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-raw-warm-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-raw-warm-v1'
@@ -144,12 +144,14 @@ function pixelSampler(tiles, size) {
  const keyOf = (x, y) => (y >> 8) * 65536 + ((x & mask) >> 8)
  for (const {tx, ty, data} of tiles.values()) if (data?.grades) byKey.set(ty * 65536 + tx, data)
 
- const interpolate = (a, b, c, d, ai, bi, ci, di, fx, fy) =>
-  (a[ai] * (1 - fx) + b[bi] * fx) * (1 - fy) +
-  (c[ci] * (1 - fx) + d[di] * fx) * fy
+ const interpolate = (a, b, c, d, ai, bi, ci, di, fx, fy, ix, iy) =>
+  (a[ai] * ix + b[bi] * fx) * iy +
+  (c[ci] * ix + d[di] * fx) * fy
 
  return {
   pixelWidth: size,
+  boundedHeights: [...tiles.values()].every(({data}) =>
+   !data?.heights || data.heights instanceof Float32Array),
   toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5,
    clampY((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5)],
   prepareSegmentBlock(ax, ay, dx, dy, block) {
@@ -177,10 +179,11 @@ function pixelSampler(tiles, size) {
    const {tile,originX,originY,offset,stride}=block
    const left=Math.floor(x),top=Math.floor(y)
    const fx=x-left,fy=y-top
+   const oneMinusX = 1 - fx, oneMinusY = 1 - fy
    const a=offset+(top-originY)*stride+left-originX
    const c=a+stride
-   const height=interpolate(tile.heights,tile.heights,tile.heights,tile.heights,a,a+1,c,c+1,fx,fy)
-   const grade=interpolate(tile.grades,tile.grades,tile.grades,tile.grades,a,a+1,c,c+1,fx,fy)
+   const height=interpolate(tile.heights,tile.heights,tile.heights,tile.heights,a,a+1,c,c+1,fx,fy, oneMinusX, oneMinusY)
+   const grade=interpolate(tile.grades,tile.grades,tile.grades,tile.grades,a,a+1,c,c+1,fx,fy, oneMinusX, oneMinusY)
    if(!Number.isFinite(height)||!Number.isFinite(grade))return null
    sample.height=height
    sample.grade=100*grade
@@ -214,8 +217,9 @@ function pixelSampler(tiles, size) {
      if (bi < 0 || ci < 0 || di < 0) return null
     }
    }
-   const height = interpolate(a.heights, b.heights, c.heights, d.heights, ai, bi, ci, di, fx, fy)
-   const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ai, bi, ci, di, fx, fy)
+   const oneMinusX = 1 - fx, oneMinusY = 1 - fy
+   const height = interpolate(a.heights, b.heights, c.heights, d.heights, ai, bi, ci, di, fx, fy, oneMinusX, oneMinusY)
+   const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ai, bi, ci, di, fx, fy, oneMinusX, oneMinusY)
    if (!Number.isFinite(height) || !Number.isFinite(grade)) return null
    sample.height = height
    sample.grade = 100 * grade

@@ -1,4 +1,4 @@
-import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=route-scoring-v1'
+import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=route-scorer-combined-v1'
 
 const R = 6371008.8
 const RAD = Math.PI / 180

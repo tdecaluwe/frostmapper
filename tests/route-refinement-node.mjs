@@ -17,6 +17,28 @@ const field = (sample, nodes = path) => {
  }
 }
 
+test('bounded Float32 heights give the same edge and segment costs', () => {
+ const terrain = field(([lon]) => ({
+  height: Math.fround((lon - .001) * 2 ** 110),
+  grade: 21,
+ }))
+ const bounded = {...terrain, boundedHeights: true}
+ const weights = PRESETS.skitour
+ assert.deepEqual(makeEdgeScorer(corridor, bounded, weights)(0, 1),
+  makeEdgeScorer(corridor, terrain, weights)(0, 1))
+ const baseline = makeSegmentScorer(corridor, terrain, weights)
+ const candidate = makeSegmentScorer(corridor, bounded, weights)
+ assert.deepEqual(candidate(start, end), baseline(start, end))
+ assert.equal(candidate.samples(), baseline.samples())
+})
+
+test('a custom terrain sampler still rejects a non-finite track grade', () => {
+ const terrain = field(([lon]) => ({height: lon < .001 ? 0 : 1e307, grade: 0}))
+ const weights = {elevation: 0, track: 0, terrain: 0, traverse: false}
+ assert.equal(makeEdgeScorer(corridor, terrain, weights)(0, 2), null)
+ assert.equal(makeSegmentScorer(corridor, terrain, weights)(start, end), null)
+})
+
 test('refinement straightens a flat route without moving its waypoints', () => {
  const flat = field(() => ({height: 0, grade: 0}))
  assert.deepEqual(refineLeg(path, flat, corridor, PRESETS.hiking), [start, end])

@@ -1,5 +1,5 @@
-import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=route-scoring-v1'
-import {corridorProgress, directLeg, groundDistance} from './routing.js?v=route-scoring-v1'
+import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=route-scorer-combined-v1'
+import {corridorProgress, directLeg, groundDistance} from './routing.js?v=route-scorer-combined-v1'
 
 const MAX_TRACE_STEPS = 1024
 const wrap = lon => ((lon + 540) % 360) - 180
@@ -30,6 +30,8 @@ export function makeEdgeScorer(corridor, field, weights) {
  const sample = {}, block = {}
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
+ const boundedCost = field.boundedHeights && weights.track === 0
+  ? distanceCost(weights, true) : travelCost
  const startHeight = heights[corridor.start], finishHeight = heights[corridor.end]
  const reference = index => startHeight + corridorProgress(corridor, index) * (finishHeight - startHeight)
  const terrainPenalty = grade => weights.terrain ? steepnessSurcharge(grade, terrainThreshold) : 0
@@ -46,6 +48,9 @@ export function makeEdgeScorer(corridor, field, weights) {
   const count = Math.ceil(length / traceSpacing)
   if (count > MAX_TRACE_STEPS || !reserve(count)) return null
   const step = length / count
+  // The change between two finite interpolated Float32 heights is below
+  // 2^130. At this step length, multiplying by 100 and dividing is finite.
+  const stepCost = step >= 2 ** -800 ? boundedCost : travelCost
   const between = count > 1 ? segmentSampler(field, a, b, pixels && [pixels[i], pixels[j]], sample, block) : null
   const start = weights.traverse ? reference(i) : 0, end = weights.traverse ? reference(j) : 0
   let lastHeight = heights[i], cost = 0
@@ -56,7 +61,7 @@ export function makeEdgeScorer(corridor, field, weights) {
    if (!next) return null
    const nextPenalty = penaltyAt(next.height, next.grade, start + (end - start) * t)
    const mean = (lastPenalty + nextPenalty) / 2
-   cost += weights.traverse ? step * mean : travelCost(step, Math.abs(next.height - lastHeight), mean)
+   cost += weights.traverse ? step * mean : stepCost(step, Math.abs(next.height - lastHeight), mean)
    if (exceeds(cost)) return null
    lastHeight = next.height
    lastPenalty = nextPenalty
@@ -74,6 +79,8 @@ export function makeSegmentScorer(corridor, field, weights) {
  const sample = {}, block = {}
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
+ const boundedCost = field.boundedHeights && weights.track === 0
+  ? distanceCost(weights, true) : travelCost
  const origin = corridor.nodes[corridor.start], finish = corridor.nodes[corridor.end]
  const startHeight = field.heights[corridor.start], finishHeight = field.heights[corridor.end]
  const scale = Math.cos(origin[1] * Math.PI / 180)
@@ -91,6 +98,9 @@ export function makeSegmentScorer(corridor, field, weights) {
   if (count > MAX_TRACE_STEPS * 8) return null
   samples += count + 1
   const step = length / count
+  // The change between two finite interpolated Float32 heights is below
+  // 2^130. At this step length, multiplying by 100 and dividing is finite.
+  const stepCost = step >= 2 ** -800 ? boundedCost : travelCost
   const ta = weights.traverse ? progress(a) : 0, tb = weights.traverse ? progress(b) : 0
   const along = segmentSampler(field, a, b, null, sample, block)
   const last = along(0)
@@ -101,7 +111,7 @@ export function makeSegmentScorer(corridor, field, weights) {
    if (!next) return null
    const nextPenalty = penaltyAt(next, ta + (tb - ta) * t)
    const mean = (lastPenalty + nextPenalty) / 2
-   cost += weights.traverse ? step * mean : travelCost(step, Math.abs(next.height - lastHeight), mean)
+   cost += weights.traverse ? step * mean : stepCost(step, Math.abs(next.height - lastHeight), mean)
    lastHeight = next.height
    lastPenalty = nextPenalty
   }
