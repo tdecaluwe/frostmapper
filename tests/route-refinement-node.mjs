@@ -197,3 +197,43 @@ test('partial CPU terrain matches whole-tile smoothing within a routed block, in
  }
  assert.ok(Number.isNaN(partial.heights[256 / 2]))
 })
+
+test('a route decodes one source image for concurrent terrain quadrants and preserves parent resampling', async t => {
+ const {createRoutingElevation} = await import('../src/map/planner/routing-terrain.js')
+ const {elevationFromSource} = await import('../src/map/terrain/elevation.js')
+ const size = 4
+ const values = Float32Array.from({length: size * size}, (_, i) => i)
+ const rgba = new Uint8ClampedArray(size * size * 4)
+ values.forEach((value, i) => rgba.set([128, value, 0, 255], i * 4))
+ let requests = 0, decodes = 0
+ for (const name of ['createImageBitmap', 'OffscreenCanvas']) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name)
+  t.after(() => {
+   if (original) Object.defineProperty(globalThis, name, original)
+   else delete globalThis[name]
+  })
+ }
+ globalThis.createImageBitmap = async () => {
+  decodes++
+  return {width: size, height: size, close() {}}
+ }
+ globalThis.OffscreenCanvas = class {
+  getContext() { return {drawImage() {}, getImageData() { return {data: rgba} }} }
+ }
+ const ctx = {
+  request: async (topic, {owner}) => {
+   assert.equal(topic, 'elevation-tile')
+   assert.equal(owner, 'routing')
+   requests++
+   return {png: new ArrayBuffer(0), key: '0/0/0'}
+  },
+  wait: promise => promise,
+ }
+ const load = createRoutingElevation(ctx)
+ const [a, b] = await Promise.all([load(2, 2, 2), load(2, 3, 2)])
+ assert.equal(requests, 1)
+ assert.equal(decodes, 1)
+ assert.deepEqual(a, elevationFromSource({heights: values, size}, '0/0/0', 2, 2, 2))
+ assert.deepEqual(b, elevationFromSource({heights: values, size}, '0/0/0', 2, 3, 2))
+ assert.equal(await load(2, -2, 2), a)
+})

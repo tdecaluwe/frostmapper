@@ -2,12 +2,48 @@
 // block carries the same halo as a full smoothed tile, including at seams.
 import {smoothingSteps} from '../terrain/smoothing.js?v=scheduler-v1'
 import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=scheduler-v1'
+import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=scheduler-v1'
 
 export const ROUTING_BLOCK = 32
 const TILE = 256
 const BLOCKS = TILE / ROUTING_BLOCK
 const HALO = SLOPE_HALO
 const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
+
+// Keep the source image shared while its four elevation quadrants and their
+// halos are being requested. Each route owns its in-flight loads.
+export function createRoutingElevation(ctx) {
+ const sources = new Map(), pending = new Map(), heights = new Map()
+ const remember = (cache, key, value, limit) => {
+  cache.delete(key)
+  cache.set(key, value)
+  if (cache.size > limit) cache.delete(cache.keys().next().value)
+  return value
+ }
+ async function source(key, z, x, y) {
+  if (sources.has(key)) return remember(sources, key, sources.get(key), 16)
+  let loading = pending.get(key)
+  if (!loading) {
+   loading = (async () => {
+    const {png, key: resolved} = await ctx.request('elevation-tile', {z, x, y, owner: 'routing'})
+    const pixels = await decodeTerrarium(png, {wait: ctx.wait})
+    return remember(sources, key, {pixels, resolved}, 16)
+   })().finally(() => pending.delete(key))
+   pending.set(key, loading)
+  }
+  return loading
+ }
+ return async (z, x, y) => {
+  const width = 2 ** z
+  x = ((x % width) + width) % width
+  y = Math.max(0, Math.min(width - 1, y))
+  const key = `${z}/${x}/${y}`
+  if (heights.has(key)) return remember(heights, key, heights.get(key), 64)
+  const {pixels, resolved} = await source(sourceKeyOf(z, x, y), z, x, y)
+  const cached = heights.get(key)
+  return cached ?? remember(heights, key, elevationFromSource(pixels, resolved, z, x, y), 64)
+ }
+}
 
 export function collectRoutingBlocks(tiles, samples, spacing, size) {
  // Cover each segment between adjacent nodes and the pixels needed by

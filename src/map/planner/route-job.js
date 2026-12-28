@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=scheduler-v1'
-import {collectRoutingBlocks, routingField} from './routing-terrain.js?v=cpu-routing-v1'
+import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=cold-route-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=scheduler-v1'
 
 const legs = new Map()
@@ -285,7 +285,15 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // storage format the page also reads or writes changes.
 export const protocol=1
 export async function run({points, weights, terrain = {}, preview}, ctx) {
- let options = {ctx, owner: 'routing', ...terrain}
+ const routingElevation = createRoutingElevation(ctx)
+ let nextYield = performance.now() + 8
+ const terrainCtx = {...ctx, async yield() {
+  ctx.signal.throwIfAborted()
+  if (performance.now() < nextYield) return
+  await ctx.yield()
+  nextYield = performance.now() + 8
+ }}
+ let options = {ctx: terrainCtx, elevation: routingElevation, owner: 'routing', ...terrain}
  const smoothed = async (z, x, y) => {
   try {
    return await smoothedField(z, x, y, options)
@@ -296,7 +304,7 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   }
  }
  const loadTile = (z, x, y) => elevation(z, x, y, ctx, 'routing')
- const loadFineField = (z, x, y, blocks) => routingField(z, x, y, blocks, loadTile, ctx.yield)
+ const loadFineField = (z, x, y, blocks) => routingField(z, x, y, blocks, routingElevation, ctx.yield)
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
   pause: ctx.yield,
