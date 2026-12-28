@@ -48,7 +48,7 @@ test('downloads stop at zoom 16 even when passed a deeper tile region',async()=>
 
 test('encoding starts slowest, speeds up when it falls behind, and stays within 0.4 to 0.8',async()=>{
  let delay=0;const speeds=[]
- const compression=new TileCompression({submit:({payload})=>{
+ const compression=new TileCompression({lanes:1,submit:({payload})=>{
   speeds.push(payload.speed)
   return {promise:new Promise(resolve=>setTimeout(()=>resolve({blob:avif}),delay)),cancel(){}}
  }})
@@ -61,4 +61,15 @@ test('encoding starts slowest, speeds up when it falls behind, and stays within 
  assert.equal(speeds[6],.8)
  assert.equal(speeds.at(-1),.4)
  assert.ok(speeds.every(speed=>speed>=.4&&speed<=.8))
+})
+
+test('encodes are free to run on any worker, each allowed the time of all lanes',async()=>{
+ const jobs=[]
+ const compression=new TileCompression({lanes:2,submit:job=>{
+  jobs.push(job)
+  return {promise:new Promise(resolve=>setTimeout(()=>resolve({blob:avif}),70)),cancel(){}}
+ }})
+ compression.available=true
+ for(let i=0;i<4;i++)await compression.encode(original,{rate:20},new AbortController().signal)
+ assert.ok(jobs.every(job=>!job.pinned&&!job.affinity&&job.payload.speed===.4))
 })

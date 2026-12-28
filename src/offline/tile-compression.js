@@ -1,18 +1,20 @@
-import {workerPool} from '../workers/pool.js?v=scheduler-v1'
+import {defaultSize,workerPool} from '../workers/pool.js?v=scheduler-v1'
 
 const module=new URL('./tile-compression-worker.js?v=speed04-v1',import.meta.url).href
 // Encoder speeds (aventi): lower is slower and gives smaller files. About
 // DOUBLING less speed doubles the encode time.
-const SLOWEST=.4,FASTEST=.8,DOUBLING=.2,MAX_PENDING=4
+const SLOWEST=.4,FASTEST=.8,DOUBLING=.2,MAX_PENDING=8
 
 export function canCompressTiles(){
  return typeof Worker==='function'&&typeof OffscreenCanvas==='function'&&typeof createImageBitmap==='function'&&typeof WebAssembly==='object'
 }
 
-/** One background encoder, as slow as the arrival rate allows. Falls back to
- * the original if encoding would hold up the download queue. */
+/** Encoding in the background on any free pool workers (their priority puts
+ * other work first), as slow as the arrival rate allows. Falls back to the
+ * original if encoding would hold up the download queue. */
 export class TileCompression{
- constructor({submit=options=>workerPool().submit(options)}={}){
+ constructor({submit=options=>workerPool().submit(options),lanes=Math.min(4,defaultSize())}={}){
+  this.lanes=lanes
   this.submit=submit;this.pending=0;this.speed=SLOWEST;this.interval=null;this.previous=null;this.available=canCompressTiles()
  }
  async encode(blob,provider,signal){
@@ -24,14 +26,14 @@ export class TileCompression{
    this.interval=this.interval===null?interval:.8*this.interval+.2*interval
   }
   this.previous=now
-  const target=Math.max(15,.9*(this.interval??providerInterval))
-  // One tile waiting is normal; only a longer queue calls for more speed.
-  const speed=Math.min(FASTEST,this.speed+.08*Math.max(0,this.pending-1))
+  const target=Math.max(15,.9*this.lanes*(this.interval??providerInterval))
+  // One tile waiting is normal; only a longer queue than that calls for more speed.
+  const speed=Math.min(FASTEST,this.speed+.08*Math.max(0,this.pending-this.lanes))
   const budget=Math.max(500,target*4)
   let job,timer,abort
   this.pending++
   try{
-   job=this.submit({module,payload:{blob,speed},affinity:'offline-avif',pinned:true})
+   job=this.submit({module,payload:{blob,speed}})
    const result=await Promise.race([
     job.promise,
     new Promise(resolve=>{
