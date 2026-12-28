@@ -20,10 +20,10 @@
 // workers wanting the same tile compute it once) and stored. Values are
 // always the stored (16-bit) ones, so a tile reads the same however it was
 // obtained. A neighbour tile that cannot be loaded repeats the tile's edge.
-import {FEATURE_SMOOTHING} from './smoothing.js?v=route-window-cover-v1'
-import {SLOPE_HALO,padHeights,slopeFieldSteps} from './slope.js?v=route-window-cover-v1'
-import {createSlopeGpu} from './slope-gpu.js?v=route-window-cover-v1'
-import {elevation as workerElevation} from './elevation.js?v=route-window-cover-v1'
+import {FEATURE_SMOOTHING} from './smoothing.js?v=terrain-normal-batches-v1'
+import {SLOPE_HALO,padHeights,slopeFieldSteps} from './slope.js?v=terrain-normal-batches-v1'
+import {createSlopeGpu} from './slope-gpu.js?v=terrain-normal-batches-v1'
+import {elevation as workerElevation} from './elevation.js?v=terrain-normal-batches-v1'
 import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 
 // Stored tiles are valid for this smoothing and encoding only.

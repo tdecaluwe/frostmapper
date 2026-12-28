@@ -1,4 +1,4 @@
-import {decodeTerrarium} from '../terrain/elevation.js?v=route-window-cover-v1'
+import {decodeTerrarium} from '../terrain/elevation.js?v=terrain-normal-batches-v1'
 
 export const protocol = 1
 

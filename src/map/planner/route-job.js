@@ -3,13 +3,13 @@
 // usually land on the worker holding the cache. Elevation tiles come from the
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=route-window-cover-v1'
+import {elevation} from '../terrain/elevation.js?v=terrain-normal-batches-v1'
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scoring-v1'
 import {isDirect} from './cost.js?v=route-scoring-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scoring-v1'
-import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
-import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-packed-fields-v1'
-import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=terrain-cache-reads-v1'
+import {padHeights, slopeField} from '../terrain/slope.js?v=terrain-normal-batches-v1'
+import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=terrain-normal-batches-v1'
+import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=terrain-normal-batches-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15
@@ -196,10 +196,13 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
  const search = (grid, sampled, frontier) =>
   findLegInWorker(grid, sampled, weights, makeEdgeScorer(grid, sampled, weights), frontier, pause, cancelled)
  for (let pass = 0; next && pass < MAX_COARSE_PASSES; pass++) {
+  const before = performance.now()
   const sampled = await terrain(next, cancelled, loadTile, true, smoothed)
+  const loaded = performance.now()
   if (cancelled()) return null
   const frontier = new Set()
   const candidate = await search(next, sampled, frontier)
+  console.log('Router pass time','coarse',pass,Math.round(loaded-before),Math.round(performance.now()-loaded))
   if (cancelled()) return null
   if (candidate) {
    corridor = next
@@ -222,17 +225,22 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   // 20–25° (Danskehytta, 62.100° N 7.532° E: 32° on the map, 25° at z14).
   const loadFineField = fineFieldLoader?.(pass)
   const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM) : null
+  const before = performance.now()
   const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, loadFineField, prefetchFinal)
   if (cancelled()) return null
+  const loaded = performance.now()
   const finerPath = await search(finer, finerField)
+  console.log('Router pass time','fine',pass,Math.round(loaded-before),Math.round(performance.now()-loaded))
   if (cancelled()) return null
   if (!finerPath) break
   corridor = finer
   field = finerField
   path = finerPath
  }
+ const before = performance.now()
  const refined = await refineLegInWorker(path, field, corridor, weights, pause, cancelled)
  if (cancelled()) return null
+ console.log('Router pass time','finish',0,Math.round(performance.now()-before),0)
  // Heights along the drawn path, for the elevation profile.
  return {points: refined, heights: refined.map(point => {
   const height = field.sample(point)?.height

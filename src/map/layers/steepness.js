@@ -2,20 +2,20 @@ import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=terrain-download-concurrency-v1'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=terrain-normal-batches-v1'
 import {LevelTileStore} from '../../offline/level-tile-store.js?v=loader-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
-import {SLOPE_BANDS} from '../terrain/slope.js?v=route-window-cover-v1'
+import {SLOPE_BANDS} from '../terrain/slope.js?v=terrain-normal-batches-v1'
 import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-download-concurrency-v1'
-import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-window-cover-v1'
-import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=terrain-download-concurrency-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=terrain-normal-batches-v1'
+import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=terrain-normal-batches-v1'
+import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=terrain-normal-batches-v1'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
 // worker and its decoded elevation. The storage overview counts the
 // elevation level under this layer.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=terrain-cache-reads-v1',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=terrain-normal-batches-v1',import.meta.url).href
 
 export function addSteepnessLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')

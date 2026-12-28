@@ -1,5 +1,5 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-packed-fields-v1'
-import {slopeFieldSteps} from '../terrain/slope.js?v=route-window-cover-v1'
+import {computeRoutingField} from './routing-terrain.js?v=terrain-normal-batches-v1'
+import {slopeFieldSteps} from '../terrain/slope.js?v=terrain-normal-batches-v1'
 
 export const protocol = 2
 

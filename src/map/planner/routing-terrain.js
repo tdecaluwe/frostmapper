@@ -1,8 +1,8 @@
 // Smooth only the terrain cells a fine routing corridor can sample. Each
 // block carries the same halo as a full smoothed tile, including at seams.
-import {smoothingSteps} from '../terrain/smoothing.js?v=route-window-cover-v1'
-import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=route-window-cover-v1'
-import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-window-cover-v1'
+import {smoothingSteps} from '../terrain/smoothing.js?v=terrain-normal-batches-v1'
+import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=terrain-normal-batches-v1'
+import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=terrain-normal-batches-v1'
 
 export const ROUTING_BLOCK = 32
 const TILE = 256
