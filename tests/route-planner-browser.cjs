@@ -24,6 +24,61 @@ const SEEDS=JSON.parse(fs.readFileSync(path.join(ROOT,'tests/fixtures/planner-ro
  await page.goto(`http://127.0.0.1:${PORT}/?loc=@62.200000,7.650000,10.00z`);await page.waitForFunction(()=>window.__frost?.planner);await page.waitForTimeout(600);
  assert.equal(await page.evaluate(()=>window.__frost.planner.routes.list().length),0);
  assert.ok(await page.$eval('.route-empty',n=>!n.hidden),'the empty list says how to start');
+ // A newly committed terrain edit starts without a debounce. Replacements
+ // in the same task cancel earlier timers and use only the last revision.
+ const changes=await page.evaluate(()=>{
+  const p=window.__frost.planner;
+  const route=p.routes.add({points:[[7.48,62.101],[7.49,62.111]],preset:'skitour'});
+  const finalPoints=[[7.493,62.105],[7.495,62.116]];
+  p.edit(route.id);
+  const setTimer=window.setTimeout, timers=new Map(), fired=[];
+  const schedule=window.queueMicrotask;
+  const test=window.__frost.routeDispatchTest={fired,microtasks:0,firstSkipped:false};
+  window.queueMicrotask=fn=>schedule(()=>{
+   test.microtasks++;
+   fn();
+   test.firstSkipped=!p.jobs.get(route.id)?.job;
+  });
+  window.setTimeout=(fn,ms,...args)=>{
+   if(typeof fn!=='function')return setTimer(fn,ms,...args);
+   const handle=setTimer((...values)=>{fired.push(handle);fn.apply(window,values)},ms,...args);
+   timers.set(handle,ms);
+   return handle;
+  };
+  try {
+   p.ensureComputed(route,{interactive:true});
+   const first=p.jobs.get(route.id).timer;
+   p.routes.update(route.id,{points:[[7.491,62.101],[7.492,62.112]]});
+   const middle=p.jobs.get(route.id).timer;
+   p.routes.update(route.id,{points:finalPoints});
+   const last=p.jobs.get(route.id).timer;
+   return {id:route.id,first,middle,last,finalPoints,delays:[first,middle,last].map(timer=>timers.get(timer)??null)};
+  } finally { window.setTimeout=setTimer; window.queueMicrotask=schedule; }
+ });
+ assert.deepEqual(changes.delays,[null,150,150],'the first edit starts without a timer');
+ await page.waitForFunction(id=>!window.__frost.planner.jobs.has(id),changes.id);
+ const settled=await page.evaluate(({id,first,middle,last})=>{
+  const route=window.__frost.planner.routes.get(id);
+  return {
+   timers:window.__frost.routeDispatchTest.fired.filter(timer=>[first,middle,last].includes(timer)),
+   firstSkipped:window.__frost.routeDispatchTest.firstSkipped,
+   endpoints:[route.paths[0][0],route.paths[0].at(-1)],
+  };
+ },changes);
+ assert.deepEqual(settled.timers,[changes.last],'only the final timer dispatched');
+ assert.equal(settled.firstSkipped,true,'the first queued dispatch respected the newer edit');
+ assert.deepEqual(settled.endpoints,changes.finalPoints);
+ const immediate=await page.evaluate(async id=>{
+  const p=window.__frost.planner;
+  p.routes.update(id,{points:[[7.494,62.107],[7.497,62.119]]});
+  const deferred=!p.jobs.get(id)?.job;
+  await Promise.resolve();
+  return {deferred,started:Boolean(p.jobs.get(id)?.job)};
+ },changes.id);
+ assert.deepEqual(immediate,{deferred:true,started:true},'a fresh edit submits in the next microtask');
+ await page.waitForFunction(id=>!window.__frost.planner.jobs.has(id),changes.id);
+ await page.evaluate(id=>window.__frost.planner.routes.remove(id),changes.id);
+
  // Then saved routes, written before the next start (the page saves its own
  // state when it unloads, so after that).
  await page.addInitScript(routes=>{

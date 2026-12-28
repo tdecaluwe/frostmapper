@@ -280,7 +280,8 @@ export class RoutePlanner {
   })
   const entry = {key, revision: ++this.previewSequence, drafts: new Map()}
   this.jobs.set(route.id, entry)
-  entry.timer = setTimeout(() => {
+  const dispatch = () => {
+   if (this.jobs.get(route.id) !== entry) return
    routingStorage()
    const pool = workerPool()
    if (this.previewPool !== pool) {
@@ -307,7 +308,11 @@ export class RoutePlanner {
     const paths = this.directPaths(route.points)
     this.routes.setResult(route.id, {paths, heights: paths.map(path => path.map(() => null)), failed: weights.map(w => !isDirect(w)), computedFor: null})
    })
-  }, interactive ? 150 : 0)
+  }
+  // Start committed edits after this update. Debounce replacements while
+  // an earlier calculation is still pending.
+  if (interactive && !previous) queueMicrotask(dispatch)
+  else entry.timer = setTimeout(dispatch, interactive ? 150 : 0)
   this.redraw()
   if (route.id === this.activeId) this.updateStatus()
  }
