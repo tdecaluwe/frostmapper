@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-normal-rolling64default-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-source-admission-wide-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-normal-rolling64default-v1'
 
 const legs = new Map()
@@ -89,9 +89,11 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  if (z === MAX_TERRAIN_ZOOM - 1) prefetch?.()
  const requests = [...tiles.values()]
  let cursor = 0
+ const nextRequest = loadFineField?.admit?.(z, requests) ?? (() => requests[cursor++])
  await Promise.all(Array.from({length: Math.min(loadFineField ? 16 : 8, requests.length)}, async () => {
-  while (!cancelled() && cursor < requests.length) {
-   const tile = requests[cursor++]
+  while (!cancelled()) {
+   const tile = nextRequest()
+   if (!tile) break
    try {
     tile.data = !smooth ? {heights: await loadTile(z, tile.tx, tile.ty)}
      : loadFineField ? await loadFineField(z, tile.tx, tile.ty, tile.blocks)
@@ -387,13 +389,15 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
  const fineFieldLoader = pass => {
   if (options.device !== 'cpu') return null
   if (!pass) previousPass = globalThis.WeakRef ? new WeakMap() : null
-  return (z, x, y, blocks) => {
+  const loadField = (z, x, y, blocks) => {
    // The final pass normally reads the finest zoom. Lower-zoom fields from
    // the first pass cannot help and do not need to be retained.
    if (!pass && z < MAX_TERRAIN_ZOOM) previousPass = null
    return routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU,
     z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass, true)
   }
+  if (canPoolTerrain) loadField.admit = (z, requests) => fineFieldAdmission(z, requests, routingElevation.needsSource)
+  return loadField
  }
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,

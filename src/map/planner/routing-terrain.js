@@ -60,6 +60,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   const cached = heights.get(key)
   return cached ?? remember(heights, key, elevationFromSource(pixels, resolved, z, x, y), 64)
  }
+ load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key)
  // Start the raw lookup for known fields while their decoder jobs queue.
  load.warmRaw = (z, tiles) => {
   if (!pooled || !ctx.send || ctx.signal.aborted) return
@@ -165,13 +166,55 @@ function usesNeighbour(block, dx, dy) {
  return (!dx || col === (dx < 0 ? 0 : BLOCKS - 1)) && (!dy || row === (dy < 0 ? 0 : BLOCKS - 1))
 }
 
-export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false, packed = false) {
+function requiredHalo(blocks) {
  const edge = new Set()
  for (const block of blocks) {
   for (const [dx, dy] of neighbours) {
    if (usesNeighbour(block, dx, dy)) edge.add((dy + 1) * 3 + dx + 1)
   }
  }
+ return edge
+}
+
+// In passes waiting for several waves of source tiles, start fields with more
+// untouched sources first. Keep small passes in order to favor nearby overlap.
+export function fineFieldAdmission(z, requests, needsSource) {
+ const width = 2 ** z
+ const untouched = new Set()
+ const remaining = requests.map(tile => {
+  const edge = requiredHalo(tile.blocks ?? [])
+  const keys = new Set([sourceKeyOf(z, tile.tx, tile.ty)])
+  for (const [i, [dx, dy]] of neighbours.entries()) {
+   const y = tile.ty + dy
+   if ((dx || dy) && edge.has(i) && y >= 0 && y < width) {
+    keys.add(sourceKeyOf(z, tile.tx + dx, y))
+   }
+  }
+  for (const key of keys) if (needsSource(key)) untouched.add(key)
+  return {tile, keys, bypasses: 0}
+ })
+ if (untouched.size <= 3 * PREFETCH_SOURCES) return null
+ return () => {
+  if (!remaining.length) return null
+  // Bound lookahead and the number of times the oldest field can be bypassed.
+  if (remaining[0].bypasses >= 12) return remaining.shift().tile
+  let mostSources = -1, chosen = 0
+  const count = Math.min(remaining.length, 24)
+  for (let i = 0; i < count; i++) {
+   let sources = 0
+   for (const key of remaining[i].keys) if (needsSource(key)) sources++
+   if (sources > mostSources) {
+    mostSources = sources
+    chosen = i
+   }
+  }
+  for (let i = 0; i < chosen; i++) remaining[i].bypasses++
+  return remaining.splice(chosen, 1)[0].tile
+ }
+}
+
+export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false, packed = false) {
+ const edge = requiredHalo(blocks)
  loadTile.warmRaw?.(z, [[x,y],...neighbours.filter(([dx,dy],i)=>edge.has(i)&&(dx||dy)&&y+dy>=0&&y+dy<2**z)
   .map(([dx,dy])=>[x+dx,y+dy])])
  const tiles = await Promise.all(neighbours.map(([dx, dy], i) => {
