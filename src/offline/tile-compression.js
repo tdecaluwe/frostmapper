@@ -1,4 +1,4 @@
-import {defaultSize,workerPool} from '../workers/pool.js?v=route-queue-v1'
+import {defaultSize,workerPool} from '../workers/pool.js?v=route-smoothing-pressure-v1'
 
 const module=new URL('./tile-compression-worker.js?v=aim-psnr-v1',import.meta.url).href
 // Encoder speeds (aventi): lower is slower and gives smaller files. About

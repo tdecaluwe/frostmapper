@@ -1,5 +1,5 @@
 import TileState from 'ol/TileState.js'
-import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
+import {workerPool} from '../../workers/pool.js?v=route-smoothing-pressure-v1'
 import {elevationTiles} from './elevation-level.js?v=route-raw-warm-v1'
 import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 

@@ -58,6 +58,30 @@ await test('a job waiting on I/O releases its worker; its continuation is queued
  assert.equal(await b.promise,'B');assert.equal(await a.promise,'A')
  assert.deepEqual(log,['A:start@1','B@1','A:end@1']);assert.equal(p.stats.suspended,1);assert.equal(p.stats.resumed,1)
 })
+await test('smoothing prefers an idle worker with fewer waiting jobs from its own route',()=>{
+ const p=pool(3)
+ try{
+  for(let index=0;index<3;index++)p.spawn()
+  const [parent,decoder,other]=p.workers
+  parent.jobs.set(10,{id:10,state:'resumable'})
+  decoder.jobs.set(11,{id:11,state:'suspended',routeGroup:10,childTopic:'route-source-decode'})
+  other.jobs.set(12,{id:12,state:'suspended',routeGroup:20,childTopic:'route-source-decode'})
+  const item={type:'run',job:{priority:2,rank:0,avoidWorker:parent,routeGroup:10},order:1,since:0}
+  p.queue.push(item)
+  assert.equal(p.pick(parent,1),null)
+  assert.equal(p.pick(decoder,1),null)
+  assert.equal(p.pick(other,1),item)
+  const continuation={type:'resume',job:{priority:1,rank:0},worker:parent,order:2,since:0}
+  p.queue.push(continuation)
+  assert.equal(p.pick(parent,1),continuation)
+  p.queue.pop()
+  other.active={}
+  assert.equal(p.pick(parent,1),item)
+ }finally{
+  // The synthetic jobs are deliberately local to worker queues.
+  p.dispose()
+ }
+})
 await test('a job may wait on several things at once',async()=>{
  const p=pool(1)
  const a=p.submit({module:'many',payload:{label:'A',delays:[30,10,20,10]}}),b=p.submit({module:'compute',payload:{label:'B'}})

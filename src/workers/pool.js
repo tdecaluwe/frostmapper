@@ -92,14 +92,15 @@ export class WorkerPool{
  /** Answers jobs' ctx.request(topic,data) (and receives ctx.notify) on the main thread. */
  provide(topic,provider){this.providers[topic]=provider}
  /** Handles a request by queuing a child job at the parent's priority and rank. */
- provideJob(topic,module,{payloadTransfers,resultTransfers}={}){
-  this.jobProviders.set(topic,{module,payloadTransfers,resultTransfers})
+ provideJob(topic,module,{payloadTransfers,resultTransfers,avoidParentWorker=false}={}){
+  this.jobProviders.set(topic,{module,payloadTransfers,resultTransfers,avoidParentWorker,topic})
  }
- async requestJob(job,worker,{module,payloadTransfers},payload){
+ async requestJob(job,worker,{module,payloadTransfers,avoidParentWorker,topic},payload){
   if(!job||job.worker!==worker)throw Error('Parent job ended')
   const children=job.children??=new Set()
   const child=this.submit({module,payload,transfer:payloadTransfers?.(payload),
-   priority:PRIORITY_NAMES[job.priority],rank:()=>this.rankOf(job,true)})
+   priority:PRIORITY_NAMES[job.priority],rank:()=>this.rankOf(job,true),
+   avoidWorker:avoidParentWorker&&this.size>1?worker:null,routeGroup:job.id,childTopic:topic})
   if(job.worker!==worker||!this.jobs.has(job.id))child.cancel()
   else children.add(child)
   try{return await child.promise}finally{children.delete(child)}
@@ -111,10 +112,10 @@ export class WorkerPool{
   queueMicrotask(()=>{for(const child of children)child.cancel()})
  }
  /** {module,payload,transfer,priority,rank,affinity,pinned} → {id,promise,cancel()} */
- submit({module,payload,transfer=[],priority='background',rank=0,affinity=null,pinned=false}){
+ submit({module,payload,transfer=[],priority='background',rank=0,affinity=null,pinned=false,avoidWorker=null,routeGroup=null,childTopic=null}){
   if(!(priority in PRIORITY))throw Error(`Unknown job priority: ${priority}`)
   const id=++this.sequence
-  const job={id,module,payload,transfer,priority:PRIORITY[priority],rank,affinity,pinned,state:'queued',worker:null,kills:0}
+  const job={id,module,payload,transfer,priority:PRIORITY[priority],rank,affinity,pinned,avoidWorker,routeGroup,childTopic,state:'queued',worker:null,kills:0}
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject})
   this.jobs.set(id,job);this.enqueue({type:'run',job,since:performance.now()});job.order=this.queue.at(-1).order;this.demand();this.dispatch();this.relieve()
   return {id,promise:job.promise,cancel:()=>this.cancel(id)}
@@ -237,11 +238,22 @@ export class WorkerPool{
   const ra=this.rankOf(a.job),rb=this.rankOf(b.job)
   return ra!==rb?ra<rb:a.order<b.order
  }
+ routePressure(worker,group){
+  let count=0
+  for(const pending of worker.jobs.values()){
+   if(pending.state!=='suspended'&&pending.state!=='resumable')continue
+   if(pending.id===group||pending.routeGroup===group&&pending.childTopic==='route-source-decode')count++
+  }
+  return count
+ }
  pick(worker,now){
   let own=null,steal=null;const draining=this.draining(worker)
   for(const item of this.queue){
    if(item.type==='resume'){if(item.worker===worker&&this.better(item,own))own=item;continue}
    if(draining)continue
+   if(item.job.avoidWorker&&this.routePressure(worker,item.job.routeGroup)>0&&
+    this.workers.some(other=>other!==worker&&!other.active&&!this.draining(other)&&
+     this.routePressure(other,item.job.routeGroup)<this.routePressure(worker,item.job.routeGroup)))continue
    const owner=this.bound(item.job.affinity)
    if(!owner||owner===worker){if(this.better(item,own))own=item;continue}
    if(!item.job.pinned&&owner.active&&now-item.since>=STEAL_MS&&this.better(item,steal))steal=item

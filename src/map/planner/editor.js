@@ -21,7 +21,7 @@ import {directLeg, groundDistance} from './routing.js?v=route-scoring-v1'
 import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-scoring-v1'
 import {RouteList} from './route-list.js?v=route-scoring-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-scoring-v1'
-import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
+import {workerPool} from '../../workers/pool.js?v=route-smoothing-pressure-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=route-raw-warm-v1'
 import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=route-raw-warm-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
@@ -34,6 +34,7 @@ function routingStorage() {
  if (!routingRegistered) {
   routingRegistered = true
   pool.provideJob('route-smoothing', ROUTE_SMOOTHING_JOB, {
+   avoidParentWorker: true,
    payloadTransfers: ({input}) => [input.buffer],
    resultTransfers: ({heights, grades, blockOffsets}) => [heights.buffer, grades.buffer, ...(blockOffsets ? [blockOffsets.buffer] : [])],
   })
