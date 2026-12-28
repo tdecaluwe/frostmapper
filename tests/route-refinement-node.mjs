@@ -176,14 +176,14 @@ test('refinement reads the steepness layer\'s zoom (z15), not the one matching i
  assert.ok(!zooms.has(14), 'no pass at z14')
 })
 
-test('partial CPU terrain matches whole-tile smoothing within a routed block, including tile seams', async () => {
+test('packed CPU terrain matches whole-tile smoothing at seams and keeps gaps masked', async () => {
  const {routingField, ROUTING_BLOCK} = await import('../src/map/planner/routing-terrain.js')
  const {padHeights, slopeField} = await import('../src/map/terrain/slope.js')
  const tiles = [-1, 0, 1].flatMap(y => [-1, 0, 1].map(x =>
   Float32Array.from({length: 256 * 256}, (_, i) =>
    700 + 8 * Math.sin((256 * x + i % 256) / 13) + 4 * Math.cos((256 * y + (i >> 8)) / 9))))
  const side = 256 / ROUTING_BLOCK
- const blocks = new Set([0, side - 1, (side >> 1) * side + (side >> 1), side * side - 1])
+ const blocks = new Set([0, 1, 2, side, side + 2, side - 1, (side >> 1) * side + (side >> 1), side * side - 1])
  const z = 14, x = 8410, y = 4570
  const full = slopeField(padHeights(tiles), z, y)
  const partial = await routingField(z, x, y, blocks, async (_, tx, ty) => tiles[(ty - y + 1) * 3 + tx - x + 1])
@@ -195,7 +195,9 @@ test('partial CPU terrain matches whole-tile smoothing within a routed block, in
    assert.equal(partial.grades[i], full.grades[i])
   }
  }
- assert.ok(Number.isNaN(partial.heights[256 / 2]))
+ const hole = ROUTING_BLOCK * 256 + ROUTING_BLOCK
+ assert.ok(Number.isNaN(partial.heights[hole]))
+ assert.ok(Number.isNaN(partial.grades[hole]))
 })
 
 test('fine passes reuse only requested blocks with the same terrain inputs', async () => {
