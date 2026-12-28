@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
-import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-window-cover-v1'
+import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-source-decode-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-window-cover-v1'
 
 const legs = new Map()
@@ -283,9 +283,10 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=2
+export const protocol=3
 export async function run({points, weights, terrain = {}, preview}, ctx) {
- const routingElevation = createRoutingElevation(ctx)
+ const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
+ const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})
  let nextYield = performance.now() + 8
  const terrainCtx = {...ctx, async yield() {
   ctx.signal.throwIfAborted()
@@ -293,7 +294,7 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   await ctx.yield()
   nextYield = performance.now() + 8
  }}
- const computeCPU = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
+ const computeCPU = canPoolTerrain
   ? async (input, z, y, blocks) => {
    try {
     return await ctx.request('route-smoothing', {input, z, y, blocks})

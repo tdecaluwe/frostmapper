@@ -12,7 +12,7 @@ const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
 
 // Keep the source image shared while its four elevation quadrants and their
 // halos are being requested. Each route owns its in-flight loads.
-export function createRoutingElevation(ctx) {
+export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const sources = new Map(), pending = new Map(), heights = new Map()
  const remember = (cache, key, value, limit) => {
   cache.delete(key)
@@ -20,15 +20,24 @@ export function createRoutingElevation(ctx) {
   if (cache.size > limit) cache.delete(cache.keys().next().value)
   return value
  }
+ async function loadSource(z, x, y) {
+  if (pooled) {
+   try {
+    return await ctx.request('route-source-decode', {z, x, y})
+   } catch {
+    ctx.signal.throwIfAborted()
+    pooled = false
+   }
+  }
+  const {png, key: resolved} = await ctx.request('elevation-tile', {z, x, y, owner: 'routing'})
+  return {pixels: await decodeTerrarium(png, {wait: ctx.wait}), resolved}
+ }
  async function source(key, z, x, y) {
   if (sources.has(key)) return remember(sources, key, sources.get(key), 16)
   let loading = pending.get(key)
   if (!loading) {
-   loading = (async () => {
-    const {png, key: resolved} = await ctx.request('elevation-tile', {z, x, y, owner: 'routing'})
-    const pixels = await decodeTerrarium(png, {wait: ctx.wait})
-    return remember(sources, key, {pixels, resolved}, 16)
-   })().finally(() => pending.delete(key))
+   loading = loadSource(z, x, y).then(result => remember(sources, key, result, 16))
+    .finally(() => pending.delete(key))
    pending.set(key, loading)
   }
   return loading

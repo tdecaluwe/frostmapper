@@ -259,4 +259,27 @@ test('a route decodes one source image for concurrent terrain quadrants and pres
  assert.deepEqual(a, elevationFromSource({heights: values, size}, '0/0/0', 2, 2, 2))
  assert.deepEqual(b, elevationFromSource({heights: values, size}, '0/0/0', 2, 3, 2))
  assert.equal(await load(2, -2, 2), a)
+
+ const queued = []
+ const pooled = createRoutingElevation({request: async (topic, tile) => {
+  queued.push({topic, tile})
+  return {pixels: {heights: values, size}, resolved: '0/0/0'}
+ }}, {pooled: true})
+ const [c, d] = await Promise.all([pooled(2, 2, 2), pooled(2, 3, 2)])
+ assert.deepEqual(queued, [{topic: 'route-source-decode', tile: {z: 2, x: 2, y: 2}}])
+ assert.deepEqual([c, d], [a, b])
+ assert.equal(decodes, 1)
+
+ const retry = []
+ const fallback = createRoutingElevation({
+  ...ctx,
+  signal: new AbortController().signal,
+  request: (topic, tile) => {
+   retry.push(topic)
+   if (topic === 'route-source-decode') return Promise.reject(new Error('Decoder unavailable'))
+   return ctx.request(topic, tile)
+  },
+ }, {pooled: true})
+ assert.deepEqual(await fallback(2, 2, 2), a)
+ assert.deepEqual(retry, ['route-source-decode', 'elevation-tile'])
 })

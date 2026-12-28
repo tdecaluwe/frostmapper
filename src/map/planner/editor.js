@@ -37,13 +37,17 @@ function routingStorage() {
    payloadTransfers: ({input}) => [input.buffer],
    resultTransfers: ({heights, grades}) => [heights.buffer, grades.buffer],
   })
+  pool.provideJob('route-source-decode', ROUTE_DECODE_JOB, {
+   resultTransfers: ({pixels}) => [pixels.heights.buffer],
+  })
   level.setPolicy('routing', {maximum: 400})
   terrain.setPolicy('routing', {maximum: 256})
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-window-cover-v1', import.meta.url).href
-const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-window-cover-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-source-decode-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-source-decode-v1', import.meta.url).href
+const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-source-decode-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [
