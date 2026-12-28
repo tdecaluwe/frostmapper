@@ -2,15 +2,14 @@ import {createEncoder} from './avif/aventi.js?v=aim-psnr-v1'
 
 let encoder,checkedDecoder=false
 const wasm=new URL('./avif/aventi.wasm?v=aventi-099e66d7',import.meta.url)
-const DECIBELS=36
 let canvas
 
 // Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=2
-export async function run({blob,speed},ctx){
+export const protocol=3
+export async function run({blob,speed,decibels},ctx){
  let image,codec
  try{
   encoder??=createEncoder(wasm)
@@ -23,7 +22,7 @@ export async function run({blob,speed},ctx){
   canvas.clearRect(0,0,256,256)
   canvas.drawImage(image,0,0)
   const {data}=canvas.getImageData(0,0,256,256)
-  const encoded=codec.encodeTile(data,{decibels:DECIBELS,speed})
+  const encoded=codec.encodeTile(data,{decibels,speed})
   if(encoded.byteLength*2>=blob.size)return {result:{}}
   const compressed=new Blob([encoded],{type:'image/avif'})
   if(!checkedDecoder){

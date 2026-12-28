@@ -33,7 +33,7 @@ export class TileCompression{
   let job,timer,abort
   this.pending++
   try{
-   job=this.submit({module,payload:{blob,speed}})
+   job=this.submit({module,payload:{blob,speed,decibels:provider.decibels}})
    const result=await Promise.race([
     job.promise,
     new Promise(resolve=>{

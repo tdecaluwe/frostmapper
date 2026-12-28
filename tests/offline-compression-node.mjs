@@ -73,3 +73,11 @@ test('encodes are free to run on any worker, each allowed the time of all lanes'
  for(let i=0;i<4;i++)await compression.encode(original,{rate:20},new AbortController().signal)
  assert.ok(jobs.every(job=>!job.pinned&&!job.affinity&&job.payload.speed===.4))
 })
+
+test('each provider names the PSNR its tiles are encoded for',async()=>{
+ const asked=[]
+ const compression=new TileCompression({lanes:1,submit:({payload})=>{asked.push(payload.decibels);return {promise:Promise.resolve({blob:avif}),cancel(){}}}})
+ compression.available=true
+ for(const url of [topo,bas])await compression.encode(original,tileProvider(url),new AbortController().signal)
+ assert.deepEqual(asked,[36,38])
+})
