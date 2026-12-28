@@ -1,0 +1,76 @@
+--- src/decode.rs
++++ src/decode.rs
+@@ -4830,6 +4830,7 @@
+     // We use a blocking lock here because we have rare contention with other
+     // threads.
+     let mut f = fc.data.write();
++    hook_dump(&f);
+     if f.sr_cur.p.data.is_some() {
+         task_thread.error.store(0, Ordering::Relaxed);
+     }
+@@ -5355,3 +5356,39 @@
+ 
+     Ok(())
+ }
++
++/// Everything the filters after deblocking are told.
++fn hook_dump(f: &Rav1dFrameData) {
++    let mut o = crate::src::lib::HOOK_DUMP.lock().unwrap();
++    o.clear();
++    let Some(h) = f.frame_hdr.as_ref() else { return };
++    let h = &***h;
++    let (w, ht) = (f.sr_cur.p.p.w, f.sr_cur.p.p.h);
++    o.extend([w, ht, h.cdef.damping as i32, h.cdef.n_bits as i32]);
++    o.extend(h.cdef.y_strength.iter().map(|&v| v as i32));
++    o.extend(h.cdef.uv_strength.iter().map(|&v| v as i32));
++    for y in 0..(ht + 63) / 64 { for x in 0..(w + 63) / 64 {
++        o.push(f.lf.mask[((y >> 1) * f.sb128w + (x >> 1)) as usize].cdef_idx[((y & 1) * 2 + (x & 1)) as usize].get() as i32);
++    } }
++    for y in 0..(ht + 7) / 8 { for x in 0..(w + 7) / 8 {
++        let r = &f.lf.mask[((y >> 4) * f.sb128w + (x >> 4)) as usize].noskip_mask[(y & 15) as usize];
++        let m = (r[1].get() as u32) << 16 | r[0].get() as u32;
++        o.push((m & 3 << (2 * (x & 15)) != 0) as i32);
++    } }
++    for p in 0..3 {
++        let on = h.restoration.r#type[p] != Rav1dRestorationType::None;
++        o.push(on as i32);
++        if !on { continue }
++        let s = (p != 0) as i32;
++        let u = 1 << h.restoration.unit_size[s as usize];
++        let (pw, ph) = (w + s >> s, ht + s >> s);
++        let (nx, ny) = ((((pw + u / 2) / u).max(1)), (((ph + u / 2) / u).max(1)));
++        o.extend([u, nx, ny]);
++        for y in 0..ny { for x in 0..nx {
++            let (py, px) = (y * u << s, x * u << s);
++            let m = f.lf.lr_mask[((py >> 7) * f.sr_sb128w + (px >> 7)) as usize].lr[p][((py >> 6 & 1) * 2 + (px >> 6 & 1)) as usize].try_read().unwrap();
++            let t = match m.r#type { Rav1dRestorationType::None => -1, Rav1dRestorationType::Wiener => 16, Rav1dRestorationType::SgrProj(i) => i as i32, _ => -2 };
++            o.extend([t, m.filter_v[0] as i32, m.filter_v[1] as i32, m.filter_v[2] as i32, m.filter_h[0] as i32, m.filter_h[1] as i32, m.filter_h[2] as i32, m.sgr_weights[0] as i32, m.sgr_weights[1] as i32]);
++        } }
++    }
++}
+--- src/lib.rs
++++ src/lib.rs
+@@ -935,3 +935,7 @@
+     let props = unsafe { props.as_mut() };
+     let _ = mem::take(props).to::<Rav1dDataProps>();
+ }
++
++pub static HOOK_LF: [std::sync::atomic::AtomicI32; 5] = [const { std::sync::atomic::AtomicI32::new(-1) }; 5];
++pub static HOOK_OWN: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
++pub static HOOK_DUMP: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+--- src/obu.rs
++++ src/obu.rs
+@@ -1316,6 +1316,13 @@
+         }
+     }
+     debug.post(gb, "lpf");
++    let (mut level_y, mut level_u, mut level_v, mut sharpness) = (level_y, level_u, level_v, sharpness);
++    {
++        use std::sync::atomic::Ordering::Relaxed;
++        let o: [i32; 5] = std::array::from_fn(|i| crate::src::lib::HOOK_LF[i].load(Relaxed));
++        crate::src::lib::HOOK_OWN.lock().unwrap().splice(.., [level_y[0], level_y[1], level_u, level_v, sharpness].map(i32::from));
++        if o[0] >= 0 { level_y = [o[0] as u8, o[1] as u8]; level_u = o[2] as u8; level_v = o[3] as u8; sharpness = o[4] as u8; }
++    }
+     Ok(Rav1dFrameHeaderLoopFilter {
+         level_y,
+         level_u,

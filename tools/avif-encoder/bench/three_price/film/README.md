@@ -544,3 +544,22 @@ What is left, by expected gain per work (values from the ablations above, not ne
 5. Every transform type for the modes that rectangles try: -.42 % on film for 13 % more work at .5.
 6. More chroma modes: -.35 % with all of them, work not measured.
 7. More candidates in full: .64 % for 20 % of the time to SVT.
+
+## What perfect filters would give
+
+`filter_ceiling` takes a finished file and finds the best filters for it: deblocking levels, all 64 CDEF strengths for luma and chroma per
+superblock with the best 1, 2, 4 or 8 of them, Wiener and guided restoration with the exact choice per unit. All are chosen with the
+source at hand, and their bits count. It applies a file's own filters to the bit as the decoder does, but for one clip whose size is no multiple of 8.
+
+17 frames of the tuning set at 1080p, kinds alike, size at equal PSNR 4:1:1 in % against the file as it is; ours at speed 0 at the PSNR of
+SVT-AV1 preset 1 at CRF 45, 35 and 25:
+
+| | ours 45 | 35 | 25 | SVT 45 | 35 | 25 |
+|---|---|---|---|---|---|---|
+| no filters | +8.5 | +7.6 | +5.6 | +8.5 | +7.0 | +4.9 |
+| best restoration | -.21 | -.20 | -.18 | -.28 | -.33 | -.35 |
+| and best CDEF | -.45 | -.53 | -.58 | -.38 | -.43 | -.44 |
+| and best deblocking levels, about ten sets tried | -.58 | -.66 | -.81 | -.58 | -.71 | -.80 |
+
+So the filters are not where SVT is ahead. Of our CDEF's part, the frame's best single setting has about .2 and a choice per superblock .02 to
+.2 more. A table fitted without restoration looks .3 % better in the middle, but is no better once restoration follows.

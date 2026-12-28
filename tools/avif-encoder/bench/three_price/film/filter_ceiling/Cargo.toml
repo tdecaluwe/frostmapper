@@ -1,0 +1,11 @@
+# Needs rav1d 1.1.0 in ./rav1d with rav1d.patch applied, and the two source files in ./src.
+[package]
+name = "fceil"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+rav1d = { path = "rav1d", default-features = false, features = ["bitdepth_8", "bitdepth_16", "asm"] }
+[profile.release]
+panic = "abort"
+opt-level = 3
+[workspace]
