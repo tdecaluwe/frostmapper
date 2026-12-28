@@ -1,6 +1,6 @@
 import {createElevationLoader} from './elevation.js?v=scheduler-v1'
 import {elevationTiles} from './elevation-level.js?v=scheduler-v1'
-import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
+import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
 import {EARTH_RADIUS} from './winter-sun.js?v=scheduler-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=scheduler-v1'
 

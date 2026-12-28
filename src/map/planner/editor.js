@@ -21,7 +21,7 @@ import {directLeg, groundDistance} from './routing.js?v=adaptive-route-v1'
 import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=adaptive-route-v1'
 import {RouteList} from './route-list.js?v=adaptive-route-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
-import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
+import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=scheduler-v1'
 import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=parallel-route-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
@@ -30,15 +30,20 @@ import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 // jobs use (owner 'routing'), listed in the storage overview.
 let routingRegistered = false
 function routingStorage() {
- const level = elevationTiles(workerPool()), terrain = sharedTerrain(workerPool())
+ const pool = workerPool(), level = elevationTiles(pool), terrain = sharedTerrain(pool)
  if (!routingRegistered) {
   routingRegistered = true
+  pool.provideJob('route-smoothing', ROUTE_SMOOTHING_JOB, {
+   payloadTransfers: ({input}) => [input.buffer],
+   resultTransfers: ({heights, grades}) => [heights.buffer, grades.buffer],
+  })
   level.setPolicy('routing', {maximum: 400})
   terrain.setPolicy('routing', {maximum: 256})
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=parallel-route-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-queue-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-queue-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

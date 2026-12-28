@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=scheduler-v1'
-import {collectRoutingBlocks, createRoutingElevation, createTerrainWorkers, routingField} from './routing-terrain.js?v=parallel-route-v1'
+import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-queue-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=parallel-route-v1'
 
 const legs = new Map()
@@ -283,7 +283,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=1
+export const protocol=2
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const routingElevation = createRoutingElevation(ctx)
  let nextYield = performance.now() + 8
@@ -293,9 +293,17 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   await ctx.yield()
   nextYield = performance.now() + 8
  }}
- const lanes = createTerrainWorkers(ctx)
+ const computeCPU = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
+  ? async (input, z, y, blocks) => {
+   try {
+    return await ctx.request('route-smoothing', {input, z, y, blocks})
+   } catch {
+    ctx.signal.throwIfAborted()
+    return null
+   }
+  } : null
  let options = {ctx: terrainCtx, elevation: routingElevation, owner: 'routing',
-  computeCPU: lanes?.schedule, ...terrain}
+  computeCPU, ...terrain}
  const smoothed = async (z, x, y) => {
   try {
    return await smoothedField(z, x, y, options)
@@ -306,22 +314,14 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   }
  }
  const loadTile = (z, x, y) => elevation(z, x, y, ctx, 'routing')
- const loadFineField = (z, x, y, blocks) => routingField(z, x, y, blocks, routingElevation, ctx.yield, lanes?.schedule)
- if (lanes) ctx.signal.addEventListener('abort', lanes.dispose, {once: true})
- try {
-  const result = await planRoute(points, weights, {
-   cancelled: () => ctx.signal.aborted,
-   pause: ctx.yield,
-   smoothed,
-   fineFieldLoader: () => options.device === 'cpu' ? loadFineField : null,
-   showDraft: preview ? (leg, path) => ctx.notify?.('route-draft', {...preview, leg, path}) : null,
-   loadTile,
-  })
-  return {result}
- } finally {
-  if (lanes) {
-   ctx.signal.removeEventListener('abort', lanes.dispose)
-   lanes.dispose()
-  }
- }
+ const loadFineField = (z, x, y, blocks) => routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU)
+ const result = await planRoute(points, weights, {
+  cancelled: () => ctx.signal.aborted,
+  pause: ctx.yield,
+  smoothed,
+  fineFieldLoader: () => options.device === 'cpu' ? loadFineField : null,
+  showDraft: preview ? (leg, path) => ctx.notify?.('route-draft', {...preview, leg, path}) : null,
+  loadTile,
+ })
+ return {result}
 }

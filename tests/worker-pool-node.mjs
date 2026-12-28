@@ -24,6 +24,7 @@ const handlers={
  io:{run:async({label,delay,ms=1},ctx)=>{segment(ctx,label+':start',ms);const value=await ctx.wait(sleep(delay).then(()=>label));segment(ctx,label+':end',ms);return {result:value}}},
  cached:{run:async({label,key},ctx)=>{segment(ctx,label);ctx.seen??=null;return {result:ctx.worker}}},
  ask:{run:async({topic},ctx)=>({result:await ctx.request(topic,{n:2})})},
+ double:{run:async({n})=>({result:n*2})},
  // Several waits at once, settling at different times.
  many:{run:async({label,delays},ctx)=>{segment(ctx,label+':start');const values=await Promise.all(delays.map(d=>ctx.wait(sleep(d).then(()=>d))));segment(ctx,label+':end');return {result:values}}},
  crash:{run:async()=>{throw Error('boom')}},
@@ -121,6 +122,34 @@ await test('providers see the requesting job\'s rank',async()=>{
  const p=pool(1,{providers:{double:({n},{rank})=>{seen=rank();return n*2}}})
  assert.equal(await p.submit({module:'ask',payload:{topic:'double'},rank:()=>42}).promise,4)
  assert.equal(seen,42)
+})
+await test('a requested job can run on the parent worker while its parent waits',async()=>{
+ const p=pool(1)
+ p.provideJob('queued-double','double')
+ const parent=p.submit({module:'ask',payload:{topic:'queued-double'},priority:'responsive',rank:3})
+ assert.equal(await parent.promise,4)
+ assert.equal(p.stats.completed,2)
+ assert.equal(p.workers.length,1)
+ p.dispose()
+})
+await test('cancelling a parent cancels its queued or running child work',async()=>{
+ const p=pool(1)
+ p.provideJob('queued-never','never')
+ const parent=p.submit({module:'ask',payload:{topic:'queued-never'},priority:'responsive',rank:3})
+ const failed=assert.rejects(parent.promise,{name:'AbortError'})
+ let child
+ for(let i=0;i<40&&!child;i++){
+  await sleep(5)
+  child=[...p.jobs.values()].find(job=>job.module==='never')
+ }
+ assert.ok(child)
+ assert.equal(child.priority,p.jobs.get(parent.id).priority)
+ assert.equal(p.rankOf(child,true),3)
+ const cancelled=assert.rejects(child.promise,{name:'AbortError'})
+ parent.cancel()
+ await Promise.all([failed,cancelled])
+ assert.equal(p.jobs.size,0)
+ p.dispose()
 })
 await test('requests to main-thread providers suspend the job',async()=>{
  const p=pool(1,{providers:{double:({n})=>sleep(5).then(()=>n*2)}})
