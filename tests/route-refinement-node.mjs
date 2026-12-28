@@ -221,6 +221,29 @@ test('fine passes reuse only requested blocks with the same terrain inputs', asy
  assert.deepEqual(scheduled, [[...first], [7, 36, 63]])
  assert.deepEqual(reused, await routingField(z, x, y, next, load))
 })
+test('packed terrain samples match dense samples between blocks and tiles', async () => {
+ const {terrain} = await import('../src/map/planner/route-job.js')
+ const {routingField} = await import('../src/map/planner/routing-terrain.js')
+ const z = 15, size = 256 * 2 ** z
+ const x = 17000 * 256, y = 9000 * 256
+ const at = (dx, dy) => [
+  (x + dx + .5) * 360 / size - 180,
+  Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + dy + .5) / size))) * 180 / Math.PI,
+ ]
+ const nodes = [at(31.25, 31.5), at(255.5, 255.5), at(256.5, 256.5)]
+ const corridor = {nodes, spacing: 8, start: 0, end: 2}
+ const load = async (_, tx, ty) => Float32Array.from({length: 65536}, (_, i) =>
+  600 + 4 * Math.sin((tx * 256 + i % 256) / 25) + 6 * Math.cos((ty * 256 + (i >> 8)) / 20))
+ const read = packed => terrain(corridor, () => false, load, true, null, z, (z, x, y, blocks) =>
+  routingField(z, x, y, blocks, load, null, null, null, false, packed))
+ const dense = await read(false), packed = await read(true)
+ assert.deepEqual(packed.heights, dense.heights)
+ assert.deepEqual(packed.grades, dense.grades)
+ for (const [dx, dy] of [[30.5, 30.5], [31.5, 31.5], [32.5, 32.5], [255.5, 255.5], [250, 249], [256.5, 256.5], [180, 180]]) {
+  assert.deepEqual(packed.samplePixel(x + dx, y + dy), dense.samplePixel(x + dx, y + dy))
+ }
+})
+
 test('a route decodes one source image for concurrent terrain quadrants and preserves parent resampling', async t => {
  const {createRoutingElevation} = await import('../src/map/planner/routing-terrain.js')
  const {elevationFromSource} = await import('../src/map/terrain/elevation.js')

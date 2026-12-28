@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-prefetch-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-packed-fields-v1'
 
 import {slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
 

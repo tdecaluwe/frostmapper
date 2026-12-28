@@ -7,6 +7,9 @@ import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elev
 export const ROUTING_BLOCK = 32
 const TILE = 256
 const BLOCKS = TILE / ROUTING_BLOCK
+const BLOCK_SHIFT = Math.log2(ROUTING_BLOCK)
+const BLOCK_MASK = ROUTING_BLOCK - 1
+const BLOCK_AREA = ROUTING_BLOCK ** 2
 const HALO = SLOPE_HALO
 const PREFETCH_SOURCES = 8
 const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
@@ -98,13 +101,59 @@ export function collectRoutingBlocks(tiles, samples, spacing, size) {
  }
 }
 
+// Packed fields keep one consecutive array range per requested block.
+export function fieldSampleIndex(field, index) {
+ const offsets = field?.blockOffsets
+ if (!offsets) return index
+ const col = index & 255, row = index >> 8
+ const offset = offsets[(row >> BLOCK_SHIFT) * BLOCKS + (col >> BLOCK_SHIFT)]
+ return offset < 0 ? -1 : offset + ((row & BLOCK_MASK) << BLOCK_SHIFT) + (col & BLOCK_MASK)
+}
+
+function createRoutingField(blocks, packed) {
+ const blockOffsets = packed ? new Int32Array(BLOCKS * BLOCKS).fill(-1) : null
+ let sampleCount = TILE * TILE
+ if (blockOffsets) {
+  let start = 0
+  for (const block of blocks) {
+   blockOffsets[block] = start
+   start += BLOCK_AREA
+  }
+  sampleCount = start
+ }
+ return {
+  heights: blockOffsets ? new Float32Array(sampleCount) : new Float32Array(sampleCount).fill(NaN),
+  grades: blockOffsets ? new Float32Array(sampleCount) : new Float32Array(sampleCount).fill(NaN),
+  ...(blockOffsets ? {blockOffsets} : {}),
+ }
+}
+
+function copyRoutingBlocks(destination, source, blocks) {
+ for (const block of blocks) {
+  if (destination.blockOffsets && source.blockOffsets) {
+   const from = source.blockOffsets[block], to = destination.blockOffsets[block]
+   const end = from + BLOCK_AREA
+   destination.heights.set(source.heights.subarray(from, end), to)
+   destination.grades.set(source.grades.subarray(from, end), to)
+   continue
+  }
+  const left = block % BLOCKS * ROUTING_BLOCK, top = Math.floor(block / BLOCKS) * ROUTING_BLOCK
+  for (let row = top; row < top + ROUTING_BLOCK; row++) {
+   const pixel = row * TILE + left
+   const from = fieldSampleIndex(source, pixel), to = fieldSampleIndex(destination, pixel)
+   destination.heights.set(source.heights.subarray(from, from + ROUTING_BLOCK), to)
+   destination.grades.set(source.grades.subarray(from, from + ROUTING_BLOCK), to)
+  }
+ }
+}
+
 // The halo only touches neighbours of blocks at the tile's edges.
 function usesNeighbour(block, dx, dy) {
  const col = block % BLOCKS, row = Math.floor(block / BLOCKS)
  return (!dx || col === (dx < 0 ? 0 : BLOCKS - 1)) && (!dy || row === (dy < 0 ? 0 : BLOCKS - 1))
 }
 
-export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false) {
+export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false, packed = false) {
  const edge = new Set()
  for (const block of blocks) {
   for (const [dx, dy] of neighbours) {
@@ -121,7 +170,7 @@ export async function routingField(z, x, y, blocks, loadTile, pause, schedule, p
  }))
  const compute = async selected => {
   const padded = padHeights(tiles)
-  return await schedule?.(padded, z, y, selected) ?? computeRoutingField(padded, z, y, selected, pause)
+  return await schedule?.(padded, z, y, selected, packed) ?? computeRoutingField(padded, z, y, selected, pause, packed)
  }
  if (!previousPass) return compute(blocks)
  const centre = tiles[4]
@@ -148,20 +197,10 @@ export async function routingField(z, x, y, blocks, loadTile, pause, schedule, p
  }
  if (!reused.size) return compute(blocks)
  if (!remaining.size && previous.blocks.size === blocks.size) return previous.output
- const output = remaining.size ? await compute(remaining) : {
-  heights: new Float32Array(TILE * TILE).fill(NaN),
-  grades: new Float32Array(TILE * TILE).fill(NaN),
- }
- // Reusing a field must preserve this pass's block mask. Extra samples
- // could make a shortcut legal that the original refinement rejects.
- for (const block of reused) {
-  const left = block % BLOCKS * ROUTING_BLOCK, top = Math.floor(block / BLOCKS) * ROUTING_BLOCK
-  for (let row = top; row < top + ROUTING_BLOCK; row++) {
-   const offset = row * TILE + left
-   output.heights.set(previous.output.heights.subarray(offset, offset + ROUTING_BLOCK), offset)
-   output.grades.set(previous.output.grades.subarray(offset, offset + ROUTING_BLOCK), offset)
-  }
- }
+ const partial = remaining.size ? await compute(remaining) : null
+ const output = packed ? createRoutingField(blocks, true) : partial ?? createRoutingField(blocks, false)
+ if (packed && partial) copyRoutingBlocks(output, partial, remaining)
+ copyRoutingBlocks(output, previous.output, reused)
  return output
 }
 
@@ -229,10 +268,10 @@ function windowCover(blocks) {
  return result
 }
 
-export async function computeRoutingField(input, z, y, blocks, pause) {
+export async function computeRoutingField(input, z, y, blocks, pause, packed = false) {
  const stride = TILE + 2 * HALO
- const heights = new Float32Array(TILE * TILE).fill(NaN)
- const grades = new Float32Array(TILE * TILE).fill(NaN)
+ const output = createRoutingField(blocks, packed)
+ const {heights, grades, blockOffsets} = output
  const spacing = Float32Array.from({length: stride}, (_, row) => groundSpacing(z, y * TILE + row - HALO))
  let nextYield = performance.now() + 10
  for (const rect of windowCover(blocks)) {
@@ -258,12 +297,13 @@ export async function computeRoutingField(input, z, y, blocks, pause) {
   // is identical to its value in a standalone block. Keep gaps unavailable
   // to the router even when the window included them.
   for (let by = rect.top; by < rect.bottom; by++) for (let bx = rect.left; bx < rect.right; bx++) {
-   if (!blocks.has(by * BLOCKS + bx)) continue
+   const block = by * BLOCKS + bx
+   if (!blocks.has(block)) continue
    const offsetX = bx * ROUTING_BLOCK, offsetY = by * ROUTING_BLOCK
    for (let row = offsetY; row < offsetY + ROUTING_BLOCK; row++) {
     const scale = 1 / (8 * spacing[row + HALO])
     for (let col = offsetX; col < offsetX + ROUTING_BLOCK; col++) {
-     const i = row * TILE + col
+     const i = blockOffsets ? blockOffsets[block] + (row - offsetY) * ROUTING_BLOCK + col - offsetX : row * TILE + col
      const p = (row - top + HALO) * width + col - left + HALO
      const a = smoothed[p-width-1], b = smoothed[p-width], c = smoothed[p-width+1]
      const d = smoothed[p-1], e = smoothed[p+1]
@@ -274,5 +314,5 @@ export async function computeRoutingField(input, z, y, blocks, pause) {
    }
   }
  }
- return {heights, grades}
+ return output
 }

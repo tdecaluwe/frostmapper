@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
-import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-prefetch-v1'
+import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-packed-fields-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-window-cover-v1'
 
 const legs = new Map()
@@ -105,11 +105,11 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
  const read = sample => {
   if (!sample) return null
   const {fx, fy, metersPerPixel} = sample
-  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.heights[index])
+  const [a, b, c, d] = sample.pixels.map(([tile, index]) => tile?.data?.heights[fieldSampleIndex(tile?.data, index)])
   const height = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
   if (!Number.isFinite(height)) return null
   if (sample.pixels.every(([tile]) => tile?.data?.grades)) {
-   const [ga, gb, gc, gd] = sample.pixels.map(([tile, index]) => tile.data.grades[index])
+   const [ga, gb, gc, gd] = sample.pixels.map(([tile, index]) => tile.data.grades[fieldSampleIndex(tile.data, index)])
    return {height, grade: 100 * ((ga * (1 - fx) + gb * fx) * (1 - fy) + (gc * (1 - fx) + gd * fx) * fy)}
   }
   // Differentiate the bilinear DEM in both directions for heading-independent slope.
@@ -144,9 +144,9 @@ function pixelSampler(tiles, size) {
  const keyOf = (x, y) => (y >> 8) * 65536 + ((x & mask) >> 8)
  for (const {tx, ty, data} of tiles.values()) if (data?.grades) byKey.set(ty * 65536 + tx, data)
 
- const interpolate = (a, b, c, d, ix, iy, nextX, nextY, fx, fy) =>
-  (a[ix + iy] * (1 - fx) + b[nextX + iy] * fx) * (1 - fy) +
-  (c[ix + nextY] * (1 - fx) + d[nextX + nextY] * fx) * fy
+ const interpolate = (a, b, c, d, ai, bi, ci, di, fx, fy) =>
+  (a[ai] * (1 - fx) + b[bi] * fx) * (1 - fy) +
+  (c[ci] * (1 - fx) + d[di] * fx) * fy
 
  return {
   pixelWidth: size,
@@ -164,8 +164,24 @@ function pixelSampler(tiles, size) {
    const d = sameRowTile ? b : nextX ? c : byKey.get(keyOf(left + 1, bottom))
    if (!b || !c || !d) return null
    const fx = x - left, fy = y - top
-   const height = interpolate(a.heights, b.heights, c.heights, d.heights, ix, iy, nextX, nextY, fx, fy)
-   const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ix, iy, nextX, nextY, fx, fy)
+   let ai = ix + iy, bi = nextX + iy, ci = ix + nextY, di = nextX + nextY
+   if (a.blockOffsets || b.blockOffsets || c.blockOffsets || d.blockOffsets) {
+    ai = fieldSampleIndex(a, ai)
+    if (ai < 0) return null
+    if (a.blockOffsets && ix % ROUTING_BLOCK !== ROUTING_BLOCK - 1 &&
+      ((top % ROUTING_BLOCK) !== ROUTING_BLOCK - 1 || bottom === top)) {
+     bi = ai + 1
+     ci = ai + (bottom === top ? 0 : ROUTING_BLOCK)
+     di = ci + 1
+    } else {
+     bi = fieldSampleIndex(b, bi)
+     ci = fieldSampleIndex(c, ci)
+     di = fieldSampleIndex(d, di)
+     if (bi < 0 || ci < 0 || di < 0) return null
+    }
+   }
+   const height = interpolate(a.heights, b.heights, c.heights, d.heights, ai, bi, ci, di, fx, fy)
+   const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ai, bi, ci, di, fx, fy)
    return Number.isFinite(height) && Number.isFinite(grade) ? {height, grade: 100 * grade} : null
   },
  }
@@ -286,7 +302,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=3
+export const protocol=4
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
  const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})
@@ -298,9 +314,9 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   nextYield = performance.now() + 8
  }}
  const computeCPU = canPoolTerrain
-  ? async (input, z, y, blocks) => {
+  ? async (input, z, y, blocks, packed) => {
    try {
-    return await ctx.request('route-smoothing', {input, z, y, blocks})
+    return await ctx.request('route-smoothing', {input, z, y, blocks, packed})
    } catch {
     ctx.signal.throwIfAborted()
     return null
@@ -327,7 +343,7 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
    // the first pass cannot help and do not need to be retained.
    if (!pass && z < MAX_TERRAIN_ZOOM) previousPass = null
    return routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU,
-    z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass)
+    z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass, true)
   }
  }
  const result = await planRoute(points, weights, {
