@@ -17,10 +17,10 @@ import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-in
 import {persist, savedState} from '../state/persisted.js?v=app-state-v1'
 import {createMapView} from '../projections/view.js?v=viewport-model'
 import {RouteDetailsPanel} from '../layers/route-details.js?v=route-collection-v1'
-import {directLeg, groundDistance} from './routing.js?v=adaptive-route-v1'
-import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=adaptive-route-v1'
-import {RouteList} from './route-list.js?v=adaptive-route-v1'
-import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
+import {directLeg, groundDistance} from './routing.js?v=route-scoring-v1'
+import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-scoring-v1'
+import {RouteList} from './route-list.js?v=route-scoring-v1'
+import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-scoring-v1'
 import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=route-window-cover-v1'
 import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=route-window-cover-v1'
@@ -45,7 +45,7 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-packed-fields-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-scoring-v1', import.meta.url).href
 const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-packed-fields-v1', import.meta.url).href
 const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-native-decode-v1', import.meta.url).href
 const ROUTES_RESET = 1

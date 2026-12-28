@@ -1,4 +1,4 @@
-import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=presets-v2'
+import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=route-scoring-v1'
 
 const R = 6371008.8
 const RAD = Math.PI / 180
@@ -26,7 +26,14 @@ export function directLeg(a, b, steps = 32) {
    Math.cos(distance) - Math.sin(lat) * Math.sin(phi))
   return [wrap(lambda / RAD), phi / RAD]
  }
- const points = Array.from({length: steps + 1}, (_, i) => offset(angle * i / steps, bearing))
+ // The exact endpoints replace the first and last offsets.
+ const wholeSteps = Number.isInteger(steps) && steps >= 0
+ const points = wholeSteps
+  ? new Array(steps + 1)
+  : Array.from({length: steps + 1}, (_, i) => offset(angle * i / steps, bearing))
+ if (wholeSteps) {
+  for (let i = 1; i < steps; i++) points[i] = offset(angle * i / steps, bearing)
+ }
  points[0] = a
  points[steps] = b
  return {points, length: angle * R, at: t => offset(angle * t, bearing), offset}

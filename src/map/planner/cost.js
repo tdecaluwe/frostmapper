@@ -42,6 +42,12 @@ export function isDirect(cost) {
 // both the distance and the climb: steep ground makes every metre of height
 // change dearer too, so avoiding it never pays for itself in extra ascent.
 export function distanceCost(weights) {
+ // With track steepness off, a finite track grade has no surcharge.
+ if (weights.track === 0) return (distance, absoluteChange, terrainSurcharge) => {
+  const grade = 100 * absoluteChange / distance
+  if (!Number.isFinite(grade)) return NaN
+  return distance * (1 + terrainSurcharge) + weights.elevation * absoluteChange * (1 + terrainSurcharge)
+ }
  const trackThreshold = doublingGrade(weights.track)
  return (distance, absoluteChange, terrainSurcharge) =>
   distance * (1 + terrainSurcharge + steepnessSurcharge(100 * absoluteChange / distance, trackThreshold))

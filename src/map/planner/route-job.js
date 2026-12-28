@@ -4,9 +4,9 @@
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=route-window-cover-v1'
-import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=adaptive-route-v1'
-import {isDirect} from './cost.js?v=presets-v2'
-import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
+import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scoring-v1'
+import {isDirect} from './cost.js?v=route-scoring-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scoring-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
 import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-packed-fields-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-window-cover-v1'
@@ -152,7 +152,7 @@ function pixelSampler(tiles, size) {
   pixelWidth: size,
   toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5,
    clampY((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5)],
-  samplePixel(x, y) {
+  samplePixel(x, y, sample = {}) {
    const left = Math.floor(x), top = Math.floor(y), bottom = clampY(top + 1)
    const a = byKey.get(keyOf(left, top))
    if (!a) return null
@@ -182,7 +182,10 @@ function pixelSampler(tiles, size) {
    }
    const height = interpolate(a.heights, b.heights, c.heights, d.heights, ai, bi, ci, di, fx, fy)
    const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ai, bi, ci, di, fx, fy)
-   return Number.isFinite(height) && Number.isFinite(grade) ? {height, grade: 100 * grade} : null
+   if (!Number.isFinite(height) || !Number.isFinite(grade)) return null
+   sample.height = height
+   sample.grade = 100 * grade
+   return sample
   },
  }
 }
