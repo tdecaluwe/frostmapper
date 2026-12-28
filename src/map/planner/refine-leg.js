@@ -6,14 +6,17 @@ const wrap = lon => ((lon + 540) % 360) - 180
 
 // Samples along the straight segment a–b at fraction t: in the field's
 // pixels where it offers them (route-job.js), else along the geodesic.
-function segmentSampler(field, a, b, pixels, sample) {
+function segmentSampler(field, a, b, pixels, sample, block) {
  if (field.samplePixel) {
   const [[ax, ay], [bx, by]] = pixels ?? [field.toPixel(a), field.toPixel(b)]
   const width = field.pixelWidth
   let dx = bx - ax
   if (dx > width / 2) dx -= width
   if (dx < -width / 2) dx += width
-  return t => field.samplePixel(ax + dx * t, ay + (by - ay) * t, sample)
+  const dy=by-ay
+  if(field.prepareSegmentBlock?.(ax,ay,dx,dy,block))
+   return t=>field.sampleSegmentBlock(ax+dx*t,ay+dy*t,block,sample)
+  return t => field.samplePixel(ax + dx * t, ay + dy * t, sample)
  }
  const {at} = directLeg(a, b, 1)
  return t => field.sample(at(t))
@@ -24,7 +27,7 @@ export function makeEdgeScorer(corridor, field, weights) {
  const fast = Boolean(field.samplePixel)
  const pixels = fast ? corridor.nodes.map(field.toPixel) : null
  // The pixel sampler can reuse its result within one synchronous score.
- const sample = {}
+ const sample = {}, block = {}
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
  const startHeight = heights[corridor.start], finishHeight = heights[corridor.end]
@@ -43,7 +46,7 @@ export function makeEdgeScorer(corridor, field, weights) {
   const count = Math.ceil(length / traceSpacing)
   if (count > MAX_TRACE_STEPS || !reserve(count)) return null
   const step = length / count
-  const between = segmentSampler(field, a, b, pixels && [pixels[i], pixels[j]], sample)
+  const between = count > 1 ? segmentSampler(field, a, b, pixels && [pixels[i], pixels[j]], sample, block) : null
   const start = weights.traverse ? reference(i) : 0, end = weights.traverse ? reference(j) : 0
   let lastHeight = heights[i], cost = 0
   let lastPenalty = penaltyAt(lastHeight, grades[i], start)
@@ -68,7 +71,7 @@ export function makeEdgeScorer(corridor, field, weights) {
 export function makeSegmentScorer(corridor, field, weights) {
  const {traceSpacing} = field, fast = Boolean(field.samplePixel)
  // The pixel sampler can reuse its result within one synchronous score.
- const sample = {}
+ const sample = {}, block = {}
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
  const origin = corridor.nodes[corridor.start], finish = corridor.nodes[corridor.end]
@@ -89,7 +92,7 @@ export function makeSegmentScorer(corridor, field, weights) {
   samples += count + 1
   const step = length / count
   const ta = weights.traverse ? progress(a) : 0, tb = weights.traverse ? progress(b) : 0
-  const along = segmentSampler(field, a, b, null, sample)
+  const along = segmentSampler(field, a, b, null, sample, block)
   const last = along(0)
   if (!last) return null
   let lastPenalty = penaltyAt(last, ta), lastHeight = last.height, cost = 0

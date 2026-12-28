@@ -6,7 +6,7 @@
 import {elevation} from '../terrain/elevation.js?v=terrain-normal-batches-v1'
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scoring-v1'
 import {isDirect} from './cost.js?v=route-scoring-v1'
-import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scoring-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-local-segment-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=terrain-normal-batches-v1'
 import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=terrain-normal-batches-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=terrain-normal-batches-v1'
@@ -152,6 +152,40 @@ function pixelSampler(tiles, size) {
   pixelWidth: size,
   toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5,
    clampY((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5)],
+  prepareSegmentBlock(ax, ay, dx, dy, block) {
+   const left=Math.floor(ax),top=Math.floor(ay)
+   const tile=byKey.get(keyOf(left,top))
+   if(!tile)return false
+   const stride=tile.blockOffsets?ROUTING_BLOCK:256
+   const originX=Math.floor(left/stride)*stride,originY=Math.floor(top/stride)*stride
+   const bx=ax+dx,by=ay+dy
+   // Each computed sample lies between the computed endpoints. Both
+   // bilinear corners must stay in the same packed block or dense tile.
+   if(Math.min(ax,bx)<originX || Math.max(ax,bx)>=originX+stride-1 ||
+    Math.min(ay,by)<originY || Math.max(ay,by)>=originY+stride-1)return false
+   const offset=tile.blockOffsets?fieldSampleIndex(tile,(top&255)*256+(left&255))-
+    ((top-originY)*stride+left-originX):0
+   if(offset<0)return false
+   block.tile=tile
+   block.originX=originX
+   block.originY=originY
+   block.offset=offset
+   block.stride=stride
+   return true
+  },
+  sampleSegmentBlock(x,y,block,sample) {
+   const {tile,originX,originY,offset,stride}=block
+   const left=Math.floor(x),top=Math.floor(y)
+   const fx=x-left,fy=y-top
+   const a=offset+(top-originY)*stride+left-originX
+   const c=a+stride
+   const height=interpolate(tile.heights,tile.heights,tile.heights,tile.heights,a,a+1,c,c+1,fx,fy)
+   const grade=interpolate(tile.grades,tile.grades,tile.grades,tile.grades,a,a+1,c,c+1,fx,fy)
+   if(!Number.isFinite(height)||!Number.isFinite(grade))return null
+   sample.height=height
+   sample.grade=100*grade
+   return sample
+  },
   samplePixel(x, y, sample = {}) {
    const left = Math.floor(x), top = Math.floor(y), bottom = clampY(top + 1)
    const a = byKey.get(keyOf(left, top))

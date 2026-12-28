@@ -392,3 +392,49 @@ test('the lossless WebP route decoder preserves Terrarium channels and falls bac
  assert.equal(frameCloses, 2)
  assert.equal(decoderCloses, 2)
 })
+
+test('single-block segment samples match the ordinary pixel sampler at terrain boundaries', async () => {
+ const zoom = 2, width = 2 ** zoom * 256
+ const point = (x, y) => [(x + .5) * 360 / width - 180,
+  Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + .5) / width))) * 180 / Math.PI]
+ const nodes = [point(18, 17), point(36, 34), point(250, 246), point(258, 249),
+  point(-.3, 17), point(1022, 17), point(18, 1022)]
+ const grid = {nodes, start: 0, end: nodes.length - 1, spacing: 8}
+ const dense = (z, x, y) => ({
+  heights: Float32Array.from({length: 256 ** 2}, (_, i) => (i + x - y) / 17),
+  grades: Float32Array.from({length: 256 ** 2}, (_, i) => (i + x + y) % 97 / 80),
+ })
+ const packed = (z, x, y, blocks) => {
+  const source = dense(z, x, y)
+  const blockOffsets = new Int32Array(64).fill(-1)
+  const heights = new Float32Array(blocks.size * 32 ** 2)
+  const grades = new Float32Array(heights.length)
+  let out = 0
+  for (const index of blocks) {
+   blockOffsets[index] = out
+   for (let row = 0; row < 32; row++) {
+    const start = (Math.floor(index / 8) * 32 + row) * 256 + (index % 8) * 32
+    heights.set(source.heights.subarray(start, start + 32), out)
+    grades.set(source.grades.subarray(start, start + 32), out)
+    out += 32
+   }
+  }
+  return {blockOffsets, heights, grades}
+ }
+ const {terrain} = await import('../src/map/planner/route-job.js')
+ for (const usePacked of [false, true]) {
+  const field = await terrain(grid, () => false, undefined, true, dense, zoom, usePacked ? packed : undefined)
+  const block = {}
+  for (const [ax, ay, dx, dy] of [[18.5, 17.25, 10, 4], [35.5, 32.5, 8, 2], [250.75, 246.25, -8, 4]]) {
+   assert.ok(field.prepareSegmentBlock(ax, ay, dx, dy, block))
+   for (const t of [0, .125, .5, .875, 1]) {
+    const x = ax + dx * t, y = ay + dy * t
+    assert.deepEqual(field.sampleSegmentBlock(x, y, block, {}), field.samplePixel(x, y))
+   }
+  }
+  assert.ok(!field.prepareSegmentBlock(253, 246, 4, 0, block), 'tile seam')
+  assert.ok(!field.prepareSegmentBlock(-.3, 17, 1, 0, block), 'antimeridian seam')
+  assert.ok(!field.prepareSegmentBlock(18, 1022, 0, 1, block), 'clamped pole')
+  if (usePacked) assert.ok(!field.prepareSegmentBlock(29, 17, 4, 0, block), 'packed block seam')
+ }
+})
