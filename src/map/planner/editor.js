@@ -47,7 +47,7 @@ function routingStorage() {
 }
 const ROUTE_JOB = new URL('./route-job.js?v=route-packed-fields-v1', import.meta.url).href
 const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-packed-fields-v1', import.meta.url).href
-const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-source-decode-v1', import.meta.url).href
+const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-native-decode-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

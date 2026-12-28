@@ -338,3 +338,57 @@ test('a prefetched source is shared by both quadrants and a failed prefetch can 
  assert.deepEqual(b, elevationFromSource(pixels, response.resolved, 2, 3, 2))
  assert.deepEqual(c, elevationFromSource(pixels, response.resolved, 2, 0, 2))
 })
+
+
+test('the lossless WebP route decoder preserves Terrarium channels and falls back on partial alpha', async t => {
+ const {run} = await import('../src/map/planner/routing-decode-job.js')
+ for (const name of ['ImageDecoder', 'createImageBitmap', 'OffscreenCanvas']) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name)
+  t.after(() => {
+   if (original) Object.defineProperty(globalThis, name, original)
+   else delete globalThis[name]
+  })
+ }
+ const source = new ArrayBuffer(26), header = new DataView(source)
+ header.setUint32(0, 0x52494646)
+ header.setUint32(4, 18, true)
+ header.setUint32(8, 0x57454250)
+ header.setUint32(12, 0x5650384c)
+ header.setUint32(16, 5, true)
+ header.setUint8(20, 0x2f)
+ const bytes = Uint8Array.of(14, 37, 128, 255, 0, 0, 0, 0, 8, 2, 127, 255, 5, 16, 129, 255)
+ let frameCloses = 0, decoderCloses = 0, canvasDecodes = 0
+ globalThis.ImageDecoder = class {
+  close() { decoderCloses++ }
+  async decode() {
+   return {image: {
+    format: 'BGRA', displayWidth: 2, displayHeight: 2,
+    allocationSize: () => bytes.length,
+    copyTo: async target => { target.set(bytes); return [{offset: 0, stride: 8}] },
+    close() { frameCloses++ },
+   }}
+  }
+ }
+ globalThis.createImageBitmap = async () => {
+  canvasDecodes++
+  return {width: 2, height: 2, close() {}}
+ }
+ globalThis.OffscreenCanvas = class {
+  getContext() { return {drawImage() {}, getImageData() {
+   return {data: Uint8ClampedArray.of(128, 37, 14, 255, 0, 0, 0, 0, 127, 2, 8, 255, 129, 16, 5, 120)}
+  }} }
+ }
+ const ctx = {
+  request: async () => ({png: source, key: '0/0/0'}),
+  wait: promise => promise,
+  signal: new AbortController().signal,
+ }
+ const expected = Float32Array.of(37 + 14 / 256, NaN, -254 + 8 / 256, 272 + 5 / 256)
+ assert.deepEqual((await run({z: 1, x: 0, y: 0}, ctx)).result.pixels.heights, expected)
+ assert.equal(canvasDecodes, 0)
+ bytes[15] = 120
+ assert.deepEqual((await run({z: 1, x: 0, y: 0}, ctx)).result.pixels.heights, expected)
+ assert.equal(canvasDecodes, 1)
+ assert.equal(frameCloses, 2)
+ assert.equal(decoderCloses, 2)
+})
