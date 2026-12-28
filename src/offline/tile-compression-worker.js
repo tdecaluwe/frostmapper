@@ -1,7 +1,7 @@
-import {createEncoder} from './avif/aventi.js?v=aventi-v1'
+import {createEncoder} from './avif/aventi.js?v=aventi-099e66d7'
 
 let encoder,checkedDecoder=false
-const wasm=new URL('./avif/aventi.wasm?v=aventi-v1',import.meta.url)
+const wasm=new URL('./avif/aventi.wasm?v=aventi-099e66d7',import.meta.url)
 const DECIBELS=36
 let canvas
 

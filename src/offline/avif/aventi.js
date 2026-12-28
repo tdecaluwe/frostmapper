@@ -1,5 +1,5 @@
 // Loader for aventi.wasm, the AVIF encoder of github.com/tdecaluwe/aventi
-// (build b77952d9), for 256×256 map tiles.
+// (build 099e66d7), for 256×256 map tiles.
 //
 //   const encoder = await createEncoder(wasm)
 //   const avif = encoder.encodeTile(imageData.data, {decibels: 36, speed: 0.75})

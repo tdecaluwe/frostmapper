@@ -66,7 +66,7 @@ Downloads include source zooms up to 16, or the layer's native maximum if lower.
 
 Kartverket Topo and the BAS Antarctic basemap are candidates for AVIF with a 36 dB PSNR target. Free pool workers encode in the background, starting at encoder speed 0.4, the slowest it uses, and speeds up to at most 0.8 only when it cannot keep up with the downloads, and keeps an AVIF only when it is smaller than half the original. If encoding or decoding is unavailable, or the worker cannot keep pace, the original tile is saved. The estimates for those layers are the sizes measured with the earlier encoder (q70), scaled by how much smaller the current one is on 29 benchmark tiles of each layer. Mapterhorn stores the lossless WebP supplied by the provider.
 
-The bundled encoder, `src/offline/avif/aventi.wasm`, is build `b77952d9` of [aventi](https://github.com/tdecaluwe/aventi), as its `tools/build_wasm.sh` makes it.
+The bundled encoder, `src/offline/avif/aventi.wasm`, is build `099e66d7` of [aventi](https://github.com/tdecaluwe/aventi), as its `tools/build_wasm.sh` makes it.
 
 Policies per provider (`src/offline/tile-providers.js`):
 
