@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=presets-v2'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=scheduler-v1'
-import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-queue-v1'
+import {collectRoutingBlocks, createRoutingElevation, routingField} from './routing-terrain.js?v=route-block-reuse-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=parallel-route-v1'
 
 const legs = new Map()
@@ -200,7 +200,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   // the node spacing (z14 for 8 m) smoothing spans twice the ground, and a
   // steep patch a few metres across, which the map shows at 30°+, reads as
   // 20–25° (Danskehytta, 62.100° N 7.532° E: 32° on the map, 25° at z14).
-  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, fineFieldLoader?.())
+  const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, fineFieldLoader?.(pass))
   if (cancelled()) return null
   const finerPath = await search(finer, finerField)
   if (cancelled()) return null
@@ -314,12 +314,23 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   }
  }
  const loadTile = (z, x, y) => elevation(z, x, y, ctx, 'routing')
- const loadFineField = (z, x, y, blocks) => routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU)
+ let previousPass
+ const fineFieldLoader = pass => {
+  if (options.device !== 'cpu') return null
+  if (!pass) previousPass = globalThis.WeakRef ? new WeakMap() : null
+  return (z, x, y, blocks) => {
+   // The final pass normally reads the finest zoom. Lower-zoom fields from
+   // the first pass cannot help and do not need to be retained.
+   if (!pass && z < MAX_TERRAIN_ZOOM) previousPass = null
+   return routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU,
+    z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass)
+  }
+ }
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
   pause: ctx.yield,
   smoothed,
-  fineFieldLoader: () => options.device === 'cpu' ? loadFineField : null,
+  fineFieldLoader,
   showDraft: preview ? (leg, path) => ctx.notify?.('route-draft', {...preview, leg, path}) : null,
   loadTile,
  })

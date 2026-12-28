@@ -65,13 +65,17 @@ export function collectRoutingBlocks(tiles, samples, spacing, size) {
  }
 }
 
-export async function routingField(z, x, y, blocks, loadTile, pause, schedule) {
+// The halo only touches neighbours of blocks at the tile's edges.
+function usesNeighbour(block, dx, dy) {
+ const col = block % BLOCKS, row = Math.floor(block / BLOCKS)
+ return (!dx || col === (dx < 0 ? 0 : BLOCKS - 1)) && (!dy || row === (dy < 0 ? 0 : BLOCKS - 1))
+}
+
+export async function routingField(z, x, y, blocks, loadTile, pause, schedule, previousPass, retain = false) {
  const edge = new Set()
  for (const block of blocks) {
-  const col = block % BLOCKS, row = Math.floor(block / BLOCKS)
   for (const [dx, dy] of neighbours) {
-   if ((!dx || col === (dx < 0 ? 0 : BLOCKS - 1)) && (!dy || row === (dy < 0 ? 0 : BLOCKS - 1)))
-    edge.add((dy + 1) * 3 + dx + 1)
+   if (usesNeighbour(block, dx, dy)) edge.add((dy + 1) * 3 + dx + 1)
   }
  }
  const tiles = await Promise.all(neighbours.map(([dx, dy], i) => {
@@ -82,8 +86,50 @@ export async function routingField(z, x, y, blocks, loadTile, pause, schedule) {
    return null
   })
  }))
- const padded = padHeights(tiles)
- return await schedule?.(padded, z, y, blocks) ?? computeRoutingField(padded, z, y, blocks, pause)
+ const compute = async selected => {
+  const padded = padHeights(tiles)
+  return await schedule?.(padded, z, y, selected) ?? computeRoutingField(padded, z, y, selected, pause)
+ }
+ if (!previousPass) return compute(blocks)
+ const centre = tiles[4]
+ if (retain) {
+  const output = await compute(blocks)
+  // The cache follows the decoded centre's lifetime. The halo references
+  // verify reuse without keeping decoded neighbours alive beyond their LRU.
+  const inputs = tiles.map((tile, i) => i !== 4 && tile ? new WeakRef(tile) : null)
+  previousPass.set(centre, {z, y, blocks, output, inputs})
+  return output
+ }
+ const previous = previousPass.get(centre)
+ previousPass.delete(centre)
+ if (previous?.z !== z || previous.y !== y) return compute(blocks)
+ const unchanged = tiles.map((tile, i) => i === 4 ||
+  (previous.inputs[i] ? previous.inputs[i].deref() === tile : !tile))
+ const reused = new Set()
+ const remaining = new Set()
+ for (const block of blocks) {
+  const matches = previous.blocks.has(block) && neighbours.every(([dx, dy], i) =>
+   unchanged[i] || !usesNeighbour(block, dx, dy))
+  if (matches) reused.add(block)
+  else remaining.add(block)
+ }
+ if (!reused.size) return compute(blocks)
+ if (!remaining.size && previous.blocks.size === blocks.size) return previous.output
+ const output = remaining.size ? await compute(remaining) : {
+  heights: new Float32Array(TILE * TILE).fill(NaN),
+  grades: new Float32Array(TILE * TILE).fill(NaN),
+ }
+ // Reusing a field must preserve this pass's block mask. Extra samples
+ // could make a shortcut legal that the original refinement rejects.
+ for (const block of reused) {
+  const left = block % BLOCKS * ROUTING_BLOCK, top = Math.floor(block / BLOCKS) * ROUTING_BLOCK
+  for (let row = top; row < top + ROUTING_BLOCK; row++) {
+   const offset = row * TILE + left
+   output.heights.set(previous.output.heights.subarray(offset, offset + ROUTING_BLOCK), offset)
+   output.grades.set(previous.output.grades.subarray(offset, offset + ROUTING_BLOCK), offset)
+  }
+ }
+ return output
 }
 
 export async function computeRoutingField(input, z, y, blocks, pause) {

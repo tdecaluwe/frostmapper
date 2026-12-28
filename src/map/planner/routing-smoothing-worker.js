@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-queue-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-block-reuse-v1'
 
 import {slopeField} from '../terrain/slope.js?v=scheduler-v1'
 

@@ -198,6 +198,27 @@ test('partial CPU terrain matches whole-tile smoothing within a routed block, in
  assert.ok(Number.isNaN(partial.heights[256 / 2]))
 })
 
+test('fine passes reuse only requested blocks with the same terrain inputs', async () => {
+ const {computeRoutingField, routingField} = await import('../src/map/planner/routing-terrain.js')
+ const tiles = Array.from({length: 9}, (_, tile) => Float32Array.from({length: 65536}, (_, i) =>
+  i % 6001 === 0 ? NaN : 700 + 4 * Math.sin((i % 256) / 14 + tile) + 2 * Math.cos((i >> 8) / 6 - tile)))
+ const z = 15, x = 16600, y = 8100
+ const load = async (_, tx, ty) => tiles[3 * (ty - y + 1) + tx - x + 1]
+ const cache = new WeakMap()
+ const first = new Set([0, 1, 7, 8, 9, 19, 20, 21, 34, 35, 56])
+ const next = new Set([1, 7, 8, 9, 20, 21, 35, 36, 63])
+ const scheduled = []
+ const schedule = (input, z, y, selected) => {
+  scheduled.push([...selected])
+  return computeRoutingField(input, z, y, selected)
+ }
+ await routingField(z, x, y, first, load, undefined, schedule, cache, true)
+ // Only the top-right block must be redone due to its changed corner halo.
+ tiles[2] = Float32Array.from(tiles[2], height => height + 1)
+ const reused = await routingField(z, x, y, next, load, undefined, schedule, cache)
+ assert.deepEqual(scheduled, [[...first], [7, 36, 63]])
+ assert.deepEqual(reused, await routingField(z, x, y, next, load))
+})
 test('a route decodes one source image for concurrent terrain quadrants and preserves parent resampling', async t => {
  const {createRoutingElevation} = await import('../src/map/planner/routing-terrain.js')
  const {elevationFromSource} = await import('../src/map/terrain/elevation.js')

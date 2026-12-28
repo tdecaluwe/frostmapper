@@ -42,8 +42,8 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-queue-v1', import.meta.url).href
-const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-queue-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-block-reuse-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-block-reuse-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [

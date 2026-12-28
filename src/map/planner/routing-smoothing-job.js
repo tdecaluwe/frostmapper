@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-queue-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-block-reuse-v1'
 import {slopeFieldSteps} from '../terrain/slope.js?v=scheduler-v1'
 
 export const protocol = 1
