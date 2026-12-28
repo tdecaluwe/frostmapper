@@ -9,13 +9,13 @@ import {SLOPE_BANDS} from '../terrain/slope.js?v=scheduler-v1'
 import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=scheduler-v1'
 import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=scheduler-v1'
-import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=scheduler-v1'
+import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=parallel-route-v1'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a
 // worker and its decoded elevation. The storage overview counts the
 // elevation level under this layer.
-const SLOPE_JOB=new URL('../terrain/slope-job.js?v=scheduler-v1',import.meta.url).href
+const SLOPE_JOB=new URL('../terrain/slope-job.js?v=parallel-route-v1',import.meta.url).href
 
 export function addSteepnessLayer(map,contourReprojection){
  const container=document.createElement('div'),label=document.createElement('label'),toggle=document.createElement('input')

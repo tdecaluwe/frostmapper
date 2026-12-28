@@ -65,7 +65,7 @@ export function collectRoutingBlocks(tiles, samples, spacing, size) {
  }
 }
 
-export async function routingField(z, x, y, blocks, loadTile, pause) {
+export async function routingField(z, x, y, blocks, loadTile, pause, schedule) {
  const edge = new Set()
  for (const block of blocks) {
   const col = block % BLOCKS, row = Math.floor(block / BLOCKS)
@@ -82,7 +82,15 @@ export async function routingField(z, x, y, blocks, loadTile, pause) {
    return null
   })
  }))
- const input = padHeights(tiles), stride = TILE + 2 * HALO
+ if (schedule) {
+  const output = await schedule(padHeights(tiles), z, y, blocks)
+  if (output) return output
+ }
+ return computeRoutingField(padHeights(tiles), z, y, blocks, pause)
+}
+
+export async function computeRoutingField(input, z, y, blocks, pause) {
+ const stride = TILE + 2 * HALO
  const n = ROUTING_BLOCK + 2 * HALO
  const heights = new Float32Array(TILE * TILE).fill(NaN)
  const grades = new Float32Array(TILE * TILE).fill(NaN)
@@ -119,4 +127,48 @@ export async function routingField(z, x, y, blocks, loadTile, pause) {
   }
  }
  return {heights, grades}
+}
+
+export function createTerrainWorkers(ctx) {
+ if (!globalThis.Worker || (globalThis.navigator?.hardwareConcurrency ?? 2) < 4) return null
+ const lanes = []
+ let serial = 0, disabled = false
+ const dispose = () => {
+  disabled = true
+  for (const {worker, active} of lanes) {
+   worker.terminate()
+   for (const {resolve} of active.values()) resolve(null)
+   active.clear()
+  }
+ }
+ const schedule = (input, z, y, blocks) => {
+  if (disabled) return null
+  try {
+   if (!lanes.length) for (let i = 0; i < 2; i++) {
+    const worker = new Worker(new URL('./routing-smoothing-worker.js?v=parallel-route-v1', import.meta.url), {type: 'module'})
+    const active = new Map()
+    const slot = {worker, active, work: 0}
+    lanes.push(slot)
+    worker.onerror = worker.onmessageerror = dispose
+    worker.onmessage = ({data: {id, output}}) => {
+     const task = active.get(id)
+     if (!task) return
+     active.delete(id)
+     slot.work -= task.work
+     task.resolve(output)
+    }
+   }
+   const lane = lanes.reduce((best, next) => best.work <= next.work ? best : next)
+   const id = ++serial
+   const work = blocks?.size ?? 64
+   lane.work += work
+   const promise = new Promise(resolve => lane.active.set(id, {resolve, work}))
+   lane.worker.postMessage({id, input, z, y, blocks}, blocks ? [input.buffer] : [])
+   return ctx.wait(promise)
+  } catch {
+   dispose()
+   return null
+  }
+ }
+ return {schedule, dispose}
 }

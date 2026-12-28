@@ -130,10 +130,10 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=cold-route-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=parallel-route-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=aventi36-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=parallel-route-v1'
 addSteepnessLayer(map,contourReprojection)
 import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=scheduler-v1'
 addWinterSunLayer(map,contourReprojection)

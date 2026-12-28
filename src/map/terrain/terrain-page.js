@@ -4,7 +4,7 @@
 //   ?terrainDevice=auto|gpu|cpu    which hardware smooths a missing tile
 //   ?terrainContext=worker|page    where that runs
 //   ?terrainSoftware=1             allow a software WebGPU adapter (tests)
-import {terrainFields} from './terrain-field.js?v=scheduler-v1'
+import {terrainFields} from './terrain-field.js?v=parallel-route-v1'
 import {createElevationLoader} from './elevation.js?v=scheduler-v1'
 import {elevationTiles} from './elevation-level.js?v=scheduler-v1'
 
