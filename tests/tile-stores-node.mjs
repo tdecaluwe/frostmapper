@@ -36,6 +36,53 @@ await test('records are written, read back, replaced and deleted',async()=>{
  await levels.put('a',{version:'v2',value:'x',bytes:2});assert.equal((await levels.get('a')).version,'v2')
  await levels.delete('a');assert.equal(await levels.get('a'),undefined)
 })
+await test('batched reads share a transaction and preserve order around writes',async()=>{
+ const level=store(memoryIndexedDB(),'batch-reads',{batchReads:true})
+ for(let i=0;i<8;i++)await level.put(`tile-${i}`,{version:'original',value:i})
+ const transaction=level.transaction.bind(level)
+ let reads=0
+ level.transaction=(mode,body)=>{
+  if(mode==='readonly')reads++
+  return transaction(mode,body)
+ }
+ const results=await Promise.all(Array.from({length:8},(_,i)=>level.get(`tile-${i}`)))
+ assert.deepEqual(results.map(record=>record.value),[0,1,2,3,4,5,6,7])
+ assert.equal(reads,1)
+ const original=level.get('tile-0')
+ const replace=level.put('tile-0',{version:'updated',value:42})
+ const updated=level.get('tile-0')
+ assert.equal((await original).value,0)
+ await replace
+ assert.equal((await updated).value,42)
+ const missing=level.get('tile-5')
+ const remove=level.delete('tile-5')
+ assert.equal((await missing).value,5)
+ await remove
+ assert.equal(await level.get('tile-5'),undefined)
+})
+await test('an aborted multi-read transaction can recover individual records',async()=>{
+ const level=store(memoryIndexedDB(),'retry-batch',{batchReads:true})
+ await level.put('a',{version:'fresh',value:27})
+ await level.put('b',{version:'fresh',value:31})
+ const transaction=level.transaction.bind(level)
+ let fail=true
+ level.transaction=(mode,body)=>{
+  if(mode==='readonly'&&fail){fail=false;return Promise.reject(Error('aborted batch'))}
+  return transaction(mode,body)
+ }
+ const records=await Promise.all([level.get('a'),level.get('b')])
+ assert.deepEqual(records.map(record=>record.value),[27,31])
+})
+await test('a failed batch read does not prevent a later write',async()=>{
+ const level=store(memoryIndexedDB(),'failed-batch',{batchReads:true})
+ const transaction=level.transaction.bind(level)
+ level.transaction=(mode,body)=>mode==='readonly'?Promise.reject(Error('failed read')):transaction(mode,body)
+ const result=assert.rejects(level.get('key'),/failed read/)
+ await level.put('key',{version:'fresh',value:27})
+ await result
+ level.transaction=transaction
+ assert.equal((await level.get('key')).value,27)
+})
 await test('a new store on the same database sees earlier records (a new session)',async()=>{
  const factory=memoryIndexedDB()
  await store(factory,'years').put('3/2020',{version:'v',value:[1,2],bytes:16})

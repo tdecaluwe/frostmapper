@@ -16,6 +16,7 @@
 // changes by it); a store without one is private to its tab.
 export const ANONYMOUS=''
 const TOUCH_MS=5000,PRUNE_EVERY=32
+const MAX_BATCH_READS=8,READ_BATCH_MS=1
 
 // Shared by both stores: ownership bookkeeping over plain records.
 class Ownership{
@@ -132,10 +133,12 @@ export const metaStoreName=store=>`${store}-meta`
 export class IndexedDBStore{
  // implementation, keyRange and now can be replaced (tests use an in-memory
  // IndexedDB and a controlled clock).
- constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now(),touchMs}){
+ constructor({database,store='tiles',prefix,maximum=Infinity,implementation=globalThis.indexedDB,keyRange=globalThis.IDBKeyRange,now=()=>Date.now(),touchMs,batchReads=false}){
   Object.assign(this,{database,store,prefix,implementation,keyRange});this.meta=metaStoreName(store);this.opening=null
   this.ownership=new Ownership({maximum,now,touchMs,flush:()=>this.flush()})
   this.name=`${database}/${store}/${prefix}`
+  this.pendingReads=batchReads?[]:null
+  this.readTimer=null
  }
  get maximum(){return this.ownership.maximum}
  id(key){return `${this.prefix}/${key}`}
@@ -166,17 +169,51 @@ export class IndexedDBStore{
   })
  }
  async get(key){
-  const found={}
-  await this.transaction('readonly',(store,done,meta)=>{
-   const record=store.get(this.id(key)),info=meta.get(this.id(key))
-   record.onsuccess=()=>{found.record=record.result};info.onsuccess=()=>{found.info=info.result}
+  if(!this.pendingReads){
+   const [record]=await this.readRecords([key])
+   return record
+  }
+  return new Promise((resolve,reject)=>{
+   this.pendingReads.push({key,resolve,reject})
+   if(this.pendingReads.length===MAX_BATCH_READS)this.dispatchReads()
+   else this.readTimer??=setTimeout(()=>this.dispatchReads(),READ_BATCH_MS)
   })
-  const {record,info}=found
-  return record&&{version:info?.version??record.version,value:record.value,bytes:info?.bytes??record.bytes,owners:info?.owners}
+ }
+ dispatchReads(){
+  if(!this.pendingReads?.length)return
+  clearTimeout(this.readTimer);this.readTimer=null
+  const reads=this.pendingReads.splice(0)
+  // A failed read rejects its own callers. A later write can still proceed.
+  return this.readRecords(reads.map(({key})=>key)).then(records=>{
+   reads.forEach(({resolve},i)=>resolve(records[i]))
+  },async error=>{
+   if(reads.length===1){reads[0].reject(error);return}
+   // Recover each result independently if the batched transaction aborts.
+   await Promise.all(reads.map(async ({key,resolve,reject})=>{
+    try{const [record]=await this.readRecords([key]);resolve(record)}
+    catch(failure){reject(failure)}
+   }))
+  })
+ }
+ async readRecords(keys){
+  const found=keys.map(()=>({}))
+  await this.transaction('readonly',(store,done,meta)=>{
+   for(const [i,key] of keys.entries()){
+    const id=this.id(key)
+    const record=store.get(id),info=meta.get(id)
+    record.onsuccess=()=>{found[i].record=record.result}
+    info.onsuccess=()=>{found[i].info=info.result}
+   }
+  })
+  return found.map(({record,info})=>record&&{
+   version:info?.version??record.version,value:record.value,bytes:info?.bytes??record.bytes,owners:info?.owners,
+  })
  }
  /** Stores a record; `owner` (one or several) are added to its owners. */
  async put(key,{version,value,bytes,cost},{owner}={}){
   const time=this.ownership.now(),list=ownerList(owner),id=this.id(key)
+  // Start any queued read transaction before starting this write.
+  this.dispatchReads()
   await this.transaction('readwrite',(store,done,meta)=>{
    store.put({id,version,value,bytes})
    const request=meta.get(id)
@@ -189,15 +226,16 @@ export class IndexedDBStore{
  async flush(){
   const touches=this.ownership.takeTouches();if(!touches.size)return
   const time=this.ownership.now()
+  this.dispatchReads()
   await this.transaction('readwrite',(store,done,meta)=>{
    for(const [key,owners] of touches){const request=meta.get(this.id(key));request.onsuccess=()=>{const record=request.result;if(record){record.owners=withOwners(record.owners,owners,this.ownership.stamp(record.cost,time));meta.put(record)}}}
   })
   if(this.ownership.limited()&&++this.ownership.writes%PRUNE_EVERY===0)await this.prune()
  }
  setPolicy(owner,policy){this.ownership.setPolicy(owner,policy)}
- async delete(key){await this.transaction('readwrite',(store,done,meta)=>{store.delete(this.id(key));meta.delete(this.id(key))})}
+ async delete(key){this.dispatchReads();await this.transaction('readwrite',(store,done,meta)=>{store.delete(this.id(key));meta.delete(this.id(key))})}
  range(start=''){const from=this.id(start);return this.keyRange.bound(from,from+'￿')}
- async clear(){this.ownership.takeTouches();await this.transaction('readwrite',(store,done,meta)=>{store.delete(this.range());meta.delete(this.range())})}
+ async clear(){this.ownership.takeTouches();this.dispatchReads();await this.transaction('readwrite',(store,done,meta)=>{store.delete(this.range());meta.delete(this.range())})}
  /** This level's keys starting with `start`, in order (without loading values). */
  async keys(start=''){
   const keys=await this.transaction('readonly',(store,done)=>{
@@ -227,6 +265,7 @@ export class IndexedDBStore{
  /** Removes `owner` from one record (deleted if no owner is left); true when deleted. */
  async release(key,owner){
   await this.flush()
+  this.dispatchReads()
   return await this.transaction('readwrite',(store,done,meta)=>{
    const request=meta.get(this.id(key))
    request.onsuccess=()=>{
@@ -238,6 +277,7 @@ export class IndexedDBStore{
  }
  // Removes owners beyond their limits from their least recently used records.
  async prune(){
+  this.dispatchReads()
   const changes=this.ownership.pruning(await this.records());if(!changes.length)return
   await this.transaction('readwrite',(store,done,meta)=>{
    for(const {id,owners} of changes){
@@ -249,6 +289,7 @@ export class IndexedDBStore{
  /** Removes `owner` from every record; returns the keys deleted (no owner left). */
  async clearOwner(owner){
   await this.flush()
+  this.dispatchReads()
   const removed=await this.transaction('readwrite',(store,done,meta)=>{
    const keys=[],request=meta.openCursor(this.range())
    request.onsuccess=()=>{

@@ -24,7 +24,7 @@ import {FEATURE_SMOOTHING} from './smoothing.js?v=route-window-cover-v1'
 import {SLOPE_HALO,padHeights,slopeFieldSteps} from './slope.js?v=route-window-cover-v1'
 import {createSlopeGpu} from './slope-gpu.js?v=route-window-cover-v1'
 import {elevation as workerElevation} from './elevation.js?v=route-window-cover-v1'
-import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=tile-meta-v1'
+import {IndexedDBStore,MemoryStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 
 // Stored tiles are valid for this smoothing and encoding only.
 export const TERRAIN_VERSION=`fps-${FEATURE_SMOOTHING.window}-${FEATURE_SMOOTHING.threshold}-${FEATURE_SMOOTHING.iterations}-${FEATURE_SMOOTHING.maxChange}/u16-1`

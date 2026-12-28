@@ -9,7 +9,7 @@ import {isDirect} from './cost.js?v=route-scoring-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scoring-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-window-cover-v1'
 import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-packed-fields-v1'
-import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-window-cover-v1'
+import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=terrain-cache-reads-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15

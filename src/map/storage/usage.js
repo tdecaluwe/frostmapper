@@ -1,4 +1,4 @@
-import {usageOf,metaStoreName} from '../../tiles/stores.js?v=tile-meta-v1'
+import {usageOf,metaStoreName} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 /** Saved payload sizes, not the browser's private database/index allocation. */
 export function savedDataBytes(entry){
  const data=entry?.payload?.data

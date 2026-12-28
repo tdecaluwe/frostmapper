@@ -7,7 +7,7 @@
 // request next time. Pool jobs get tiles through the 'elevation-tile'
 // request (elevation.js), and decode and cache heights on their worker.
 import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
-import {IndexedDBStore} from '../../tiles/stores.js?v=tile-meta-v1'
+import {IndexedDBStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=route-window-cover-v1'
 
 const MAX_DOWNLOADS=8
@@ -56,7 +56,7 @@ const pools=new WeakSet()
  * owner keep up to 1024. */
 export function elevationTiles(pool){
  if(!shared){
-  shared=new ElevationTiles({store:new IndexedDBStore({database:DATABASE,prefix:'mapterhorn',maximum:1024})})
+  shared=new ElevationTiles({store:new IndexedDBStore({database:DATABASE,prefix:'mapterhorn',maximum:1024,batchReads:true})})
   // Terrarium tiles stored by earlier versions are no longer used.
   if(globalThis.indexedDB)new IndexedDBStore({database:DATABASE,prefix:'elevation'}).clear().catch(()=>{})
  }
