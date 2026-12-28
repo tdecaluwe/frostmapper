@@ -35,8 +35,8 @@ function writeUnit(smooth,c,wx,wy,wz) {
 // A complete 7 × 7 window uses four accumulators to share normal reads.
 // Each accumulator still visits its own neighbours in the original order.
 // Rejected finite normals contribute zero without changing the sum.
-function averageCompleteRow(nx,ny,nz,smooth,n,y,T) {
- const rowStart=y*n
+function averageCompleteRow(nx,ny,nz,smooth,n,y,T,destinationY=y) {
+ const rowStart=y*n,destination=destinationY*n
  let x=4
  for(;x+3<n-4;x+=4){
   const c=rowStart+x
@@ -117,10 +117,10 @@ function averageCompleteRow(nx,ny,nz,smooth,n,y,T) {
     wx3+=v3*bx;wy3+=v3*by;wz3+=v3*bz
    }
   }
-  writeUnit(smooth,c+0,wx0,wy0,wz0)
-  writeUnit(smooth,c+1,wx1,wy1,wz1)
-  writeUnit(smooth,c+2,wx2,wy2,wz2)
-  writeUnit(smooth,c+3,wx3,wy3,wz3)
+  writeUnit(smooth,destination+x+0,wx0,wy0,wz0)
+  writeUnit(smooth,destination+x+1,wx1,wy1,wz1)
+  writeUnit(smooth,destination+x+2,wx2,wy2,wz2)
+  writeUnit(smooth,destination+x+3,wx3,wy3,wz3)
  }
  for(;x<n-4;x++){
   const c=rowStart+x,ax=nx[c],ay=ny[c],az=nz[c]
@@ -133,7 +133,7 @@ function averageCompleteRow(nx,ny,nz,smooth,n,y,T) {
     wx+=v0*bx;wy+=v0*by;wz+=v0*bz
    }
   }
-  writeUnit(smooth,c,wx,wy,wz)
+  writeUnit(smooth,destination+x,wx,wy,wz)
  }
 }
 
@@ -242,12 +242,131 @@ function updateHeightRow(z,next,heights,rise,admissions,n,y,r,maxChange,full) {
  }
 }
 
+// Group the rows needed by the seven-row normal window and the
+// three-row plane-admission stencil. Mirror each ring so the stencil can
+// read consecutive rows even when its storage wraps.
+function* prepareDefaultRows(heights,n,spacing,height,T,threshold,maxChange){
+ // Store Float32-rounded normals in wider slots for repeated reads.
+ const nx=new Float64Array(14*n),ny=new Float64Array(14*n),nz=new Float64Array(14*n)
+ const smooth=new Float32Array(6*n*3)
+ const invalid=new Uint8Array(7)
+ const rise=new Float32Array(2*n*height).fill(NaN)
+ const admissions=new Uint8Array(n*height)
+ let incomplete=0,full=threshold===15&&maxChange===.5
+ for(let y=1;y<height-1;y++){
+  if(y%(ROWS>>2)===0)yield
+  const slot=y%7,first=slot*n,replica=first+7*n
+  let bad=0
+  const scale=1/(8*spacing[y])
+  for(let x=1;x<n-1;x++){
+   const c=y*n+x,a=heights[c-n-1],b=heights[c-n],d=heights[c-n+1],l=heights[c-1],rt=heights[c+1],e=heights[c+n-1],f=heights[c+n],g=heights[c+n+1]
+   const gx=((d+2*rt+g)-(a+2*l+e))*scale,gy=((e+2*f+g)-(a+2*b+d))*scale,k=1/Math.sqrt(gx*gx+gy*gy+1)
+   nx[first+x]=nx[replica+x]=Math.fround(-gx*k)
+   ny[first+x]=ny[replica+x]=Math.fround(-gy*k)
+   nz[first+x]=nz[replica+x]=Math.fround(k)
+   if(!(nz[first+x]>0))bad=1
+  }
+  if(bad)full=false
+  incomplete+=bad-invalid[slot]
+  invalid[slot]=bad
+  if(y<7)continue
+  const center=y-3,normalY=slot+4,smoothSlot=center%3
+  if(!incomplete&&Number.isFinite(T)){
+   averageCompleteRow(nx,ny,nz,smooth,n,normalY,T,smoothSlot)
+  }else{
+   for(let x=4;x<n-4;x++){
+    const c=normalY*n+x,ax=nx[c],ay=ny[c],az=nz[c]
+    const output=smoothSlot*n+x
+    if(!(az>0)){
+     smooth[3*output]=smooth[3*output+1]=smooth[3*output+2]=NaN
+     continue
+    }
+    let wx=0,wy=0,wz=0
+    for(let row=normalY-3;row<=normalY+3;row++){
+     for(let d=row*n+x-3,end=d+7;d<end;d++){
+      const bx=nx[d],by=ny[d],bz=nz[d],dot=ax*bx+ay*by+az*bz
+      if(dot>T){const delta=dot-T,w=delta*delta;wx+=w*bx;wy+=w*by;wz+=w*bz}
+     }
+    }
+    writeUnit(smooth,output,wx,wy,wz)
+   }
+  }
+  const smoothBegin=3*smoothSlot*n
+  smooth.copyWithin(smoothBegin+9*n,smoothBegin,smoothBegin+3*n)
+  for(let x=4;x<n-4;x++){
+   const c=center*n+x,i=smoothBegin+3*x,z=smooth[i+2]
+   if(!(z>0))continue
+   rise[2*c]=-smooth[i]/z*spacing[center];rise[2*c+1]=-smooth[i+1]/z*spacing[center]
+   if(full&&(!Number.isFinite(rise[2*c])||!Number.isFinite(rise[2*c+1])||
+    !Number.isFinite(heights[c])||Math.abs(heights[c])>=2**120))full=false
+  }
+  if(center<6)continue
+  const admissionY=center-1,admissionSlot=smoothSlot+2
+  for(let x=5;x<n-5;x++){
+   const c=admissionSlot*n+x,ax=smooth[3*c],ay=smooth[3*c+1],az=smooth[3*c+2]
+   let accepted=0
+    {
+     const d=c-1*n-1
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=1
+    }
+    {
+     const d=c-1*n+0
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=2
+    }
+    {
+     const d=c-1*n+1
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=4
+    }
+    {
+     const d=c+0*n-1
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=8
+    }
+    {
+     const d=c+0*n+1
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=16
+    }
+    {
+     const d=c+1*n-1
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=32
+    }
+    {
+     const d=c+1*n+0
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=64
+    }
+    {
+     const d=c+1*n+1
+     if(ax*smooth[3*d]+ay*smooth[3*d+1]+az*smooth[3*d+2]>T)accepted|=128
+    }
+   admissions[admissionY*n+x]=accepted
+  }
+ }
+ return {rise,admissions,full}
+}
+
+function* updateDefaultRows(heights,n,height,rise,admissions,full,maxChange){
+ const z=Float32Array.from(heights),next=Float32Array.from(heights)
+ // A later iteration needs both adjacent rows from the preceding one.
+ const top=5,bottom=height-5
+ for(let y=top;y<bottom+2;y++){
+  if(y%ROWS===0)yield
+  if(y<bottom)updateHeightRow(z,next,heights,rise,admissions,n,y,3,maxChange,full)
+  if(y>top&&y-1<bottom)updateHeightRow(next,z,heights,rise,admissions,n,y-1,3,maxChange,full)
+  if(y>top+1)updateHeightRow(z,next,heights,rise,admissions,n,y-2,3,maxChange,full)
+ }
+ return next
+}
+
 /** smoothHeights in synchronous chunks: yields between bands of rows, so a
  * pool job can end its step there (ctx.yield); returns the heights. */
 export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,maxChange}=FEATURE_SMOOTHING,height=n){
  const N=n*height,r=window>>1,T=Math.cos(threshold*Math.PI/180)
+ if(window===7&&iterations===3&&height>=18&&n>=9){
+  const {rise,admissions,full}=yield* prepareDefaultRows(heights,n,spacing,height,T,threshold,maxChange)
+  return yield* updateDefaultRows(heights,n,height,rise,admissions,full,maxChange)
+ }
  // 1. Unit normals (−∂z/∂x, −∂z/∂y, 1)/‖…‖, interleaved.
  let complete=true
+ const incompleteRows=new Uint8Array(height)
  const nx=new Float32Array(N).fill(NaN),ny=new Float32Array(N).fill(NaN),nz=new Float32Array(N).fill(NaN)
  for(let y=1;y<height-1;y++){
   const scale=1/(8*spacing[y])
@@ -256,7 +375,7 @@ export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,m
    const c=y*n+x,a=heights[c-n-1],b=heights[c-n],d=heights[c-n+1],l=heights[c-1],rt=heights[c+1],e=heights[c+n-1],f=heights[c+n],g=heights[c+n+1]
    const gx=((d+2*rt+g)-(a+2*l+e))*scale,gy=((e+2*f+g)-(a+2*b+d))*scale,k=1/Math.sqrt(gx*gx+gy*gy+1)
    nx[c]=-gx*k;ny[c]=-gy*k;nz[c]=k
-   if(!(nz[c]>0))complete=false
+   if(!(nz[c]>0)){complete=false;incompleteRows[y]=1}
   }
  }
  // 2. Thresholded, weighted average over the window; the normal itself
@@ -266,10 +385,28 @@ export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,m
   const k=1/Math.sqrt(wx*wx+wy*wy+wz*wz)
   smooth[3*c]=wx*k;smooth[3*c+1]=wy*k;smooth[3*c+2]=wz*k
  }
+ // Keep each just-computed normal row hot while computing its plane rises.
+ let full=complete && window===7 && threshold===15 && maxChange===.5
+ const rise=new Float32Array(2*N).fill(NaN)
+ const riseRow=y=>{
+  for(let x=r+1;x<n-r-1;x++){
+   const c=y*n+x,z=smooth[3*c+2];if(!(z>0))continue
+   rise[2*c]=-smooth[3*c]/z*spacing[y];rise[2*c+1]=-smooth[3*c+1]/z*spacing[y]
+   if(full&&(!Number.isFinite(rise[2*c])||!Number.isFinite(rise[2*c+1])||
+    !Number.isFinite(heights[c])||Math.abs(heights[c])>=2**120))full=false
+  }
+ }
+ let incomplete=0
+ if(!complete&&r===3)for(let y=1;y<2*r+1;y++)incomplete+=incompleteRows[y]
  for(let y=r+1;y<height-r-1;y++){
   if(y%(ROWS>>2)===0)yield
-  if(complete&&r===3&&Number.isFinite(T)){
+  if(!complete&&r===3){
+   incomplete+=incompleteRows[y+r]
+   if(y>r+1)incomplete-=incompleteRows[y-r-1]
+  }
+  if((complete||incomplete===0)&&r===3&&Number.isFinite(T)){
    averageCompleteRow(nx,ny,nz,smooth,n,y,T)
+   riseRow(y)
    continue
   }
   let x=r+1
@@ -285,20 +422,12 @@ export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,m
    }
    normalizedAt(c,wx,wy,wz)
   }
+  riseRow(y)
  }
- // Rise per pixel along x and y of each smoothed plane.
- let full=complete && window===7 && threshold===15 && maxChange===.5
- const rise=new Float32Array(2*N).fill(NaN)
- for(let y=0;y<height;y++)for(let x=0;x<n;x++){
-  const c=y*n+x,z=smooth[3*c+2];if(!(z>0))continue
-  rise[2*c]=-smooth[3*c]/z*spacing[y];rise[2*c+1]=-smooth[3*c+1]/z*spacing[y]
-  if(full&&(!Number.isFinite(rise[2*c])||!Number.isFinite(rise[2*c+1])||
-   !Number.isFinite(heights[c])||Math.abs(heights[c])>=2**120))full=false
- }
+
  // 3. Neighbour d's plane predicts z at c as z_d + rise_d·(c − d).
  const admissions=new Uint8Array(N)
- for(let y=r+2;y<height-r-2;y++){
-  if(y%ROWS===0)yield
+ const admitRow=y=>{
   for(let x=r+2;x<n-r-2;x++){
    const c=y*n+x,ax=smooth[3*c],ay=smooth[3*c+1],az=smooth[3*c+2]
    let accepted=0
@@ -338,6 +467,25 @@ export function* smoothingSteps(heights,n,spacing,{window,threshold,iterations,m
   }
  }
  let z=Float32Array.from(heights),next=Float32Array.from(heights)
+ if(iterations===3){
+  const top=r+2,bottom=height-r-2
+  // The next iteration needs one more row from the previous one. By the
+  // time an older row is overwritten, every consumer of that row ran.
+  for(let y=top;y<bottom+2;y++){
+   if(y%ROWS===0)yield
+   if(y<bottom){
+    admitRow(y)
+    updateHeightRow(z,next,heights,rise,admissions,n,y,r,maxChange,full)
+   }
+   if(y>top&&y-1<bottom)updateHeightRow(next,z,heights,rise,admissions,n,y-1,r,maxChange,full)
+   if(y>top+1)updateHeightRow(z,next,heights,rise,admissions,n,y-2,r,maxChange,full)
+  }
+  return next
+ }
+ for(let y=r+2;y<height-r-2;y++){
+  if(y%ROWS===0)yield
+  admitRow(y)
+ }
  for(let it=0;it<iterations;it++){
   for(let y=r+2;y<height-r-2;y++){
    if(y%ROWS===0)yield
