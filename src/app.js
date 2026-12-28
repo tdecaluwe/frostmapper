@@ -1,7 +1,7 @@
 // Startup report (map/debug/startup-report.js): this runs once every static import has loaded.
 if(globalThis.__startup)globalThis.__startup.graph=performance.now()
 import {enableCanvasMemoryDiagnostic} from './map/debug/canvas-memory.js?v=canvas-debug-v4'
-import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=pan-report-v1'
+import {recordStartup,attachStartupReadout} from './map/debug/startup-report.js?v=route-queue-v1'
 import {recordPanning} from './map/debug/pan-report.js?v=pan-report-v1'
 import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
@@ -9,10 +9,10 @@ import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
 import {enableOfflineStart} from './offline/register.js?v=cache-reset-v1'
 enableOfflineStart()
 // A newer deployed version's pool jobs replace the running ones; the page itself changes at its next start.
-import {workerPool} from './workers/pool.js?v=scheduler-v1'
+import {workerPool} from './workers/pool.js?v=route-queue-v1'
 import {enableJobHotSwap} from './workers/hot-swap.js?v=hot-swap-v1'
 enableJobHotSwap(workerPool())
-import {attachNavigation} from './map/controls/navigation.js?v=speed04-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=offline-speed-v2'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'
@@ -130,12 +130,12 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=scheduler-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=route-block-reuse-v1'
 const planner=new RoutePlanner(map, navigation)
 
-import {addSteepnessLayer} from './map/layers/steepness.js?v=aventi36-v1'
+import {addSteepnessLayer} from './map/layers/steepness.js?v=route-queue-v1'
 addSteepnessLayer(map,contourReprojection)
-import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=scheduler-v1'
+import {addWinterSunLayer,addSeasonalSunLayer} from './map/layers/winter-sun.js?v=route-queue-v1'
 addWinterSunLayer(map,contourReprojection)
 addSeasonalSunLayer(map,contourReprojection)
 
@@ -146,7 +146,7 @@ import {addAntarcticaLayer} from './map/layers/antarctica.js?v=footprint-v1'
 addAntarcticaLayer(map,cards)
 attachArcticImagery(map,aerial,cards)
 
-import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=scheduler-v1'
+import {addSnowSeasonLayer} from './map/layers/snow-season.js?v=route-queue-v1'
 const snowSeasons=addSnowSeasonLayer(map)
 
 import {addCadastreLayer} from './map/layers/cadastre.js?v=footprint-v1'

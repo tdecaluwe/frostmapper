@@ -103,7 +103,7 @@ const acquire=name=>globalThis.navigator?.locks
  * asking pool job's (waits release its worker; 'page' context goes through
  * it); `elevation(z, x, y, ctx, owner)` loads heights (default: this
  * worker's loader); `store` defaults to the shared IndexedDB one. */
-export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore()}={}){
+export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore(),computeCPU}={}){
  const n=2**z
  x=((x%n)+n)%n
  if(context==='page'&&ctx?.request)return ctx.request('terrain-field',{z,x,y,owner,device,allowSoftware})
@@ -134,7 +134,9 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
   const pause=ctx?.yield??(async()=>{})
   await pause()
   const padded=padHeights(tiles,SLOPE_HALO)
-  const field=engine.kind==='cpu'?await engine.field(padded,z,y,ctx?.yield):await wait(engine.field(padded,z,y,ctx?.yield))
+  const field=engine.kind==='cpu'
+  ? await computeCPU?.(padded,z,y) ?? await engine.field(padded,z,y,ctx?.yield)
+  : await wait(engine.field(padded,z,y,ctx?.yield))
   await pause()
   const encoded=encodeField(field)
   await wait(store.put(key,{version:TERRAIN_VERSION,value:encoded,bytes:4*65536},{owner}))

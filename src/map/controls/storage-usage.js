@@ -1,9 +1,9 @@
 import './storage-panel.js?v=tile-meta-v1'
-import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
+import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
 const USAGE_JOB=new URL('../storage/usage-job.js?v=hot-swap-v1',import.meta.url).href
 import {levelLocations,withLevelStorage,clearLayerStorage} from '../storage/level-usage.js?v=tile-meta-v1'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
-import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=speed04-v1'
+import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=offline-speed-v2'
 export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=spline-v2'
 
 // The cache overview: a toggle in the navigation bar and the panel view

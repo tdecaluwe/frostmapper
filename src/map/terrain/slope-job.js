@@ -5,7 +5,7 @@
 // (ctx.wait); jobs of neighbouring tiles share a worker (affinity), so its
 // caches serve the tiles they have in common.
 import {bandColors} from './slope.js?v=scheduler-v1'
-import {isTerrainUnavailable,smoothedField} from './terrain-field.js?v=scheduler-v1'
+import {isTerrainUnavailable,smoothedField} from './terrain-field.js?v=parallel-route-v1'
 
 // Hot swap (src/workers/hot-swap.js): a newer version of this module replaces
 // it in running workers only with the same protocol. Raise it whenever the

@@ -1,14 +1,19 @@
 import {distanceCost, doublingGrade, steepnessSurcharge} from './cost.js?v=presets-v2'
-import {corridorProgress, directLeg, groundDistance} from './routing.js?v=route-speed-v1'
+import {corridorProgress, directLeg, groundDistance} from './routing.js?v=adaptive-route-v1'
 
 const MAX_TRACE_STEPS = 1024
+const wrap = lon => ((lon + 540) % 360) - 180
 
 // Samples along the straight segment a–b at fraction t: in the field's
 // pixels where it offers them (route-job.js), else along the geodesic.
-function segmentSampler(field, a, b) {
+function segmentSampler(field, a, b, pixels) {
  if (field.samplePixel) {
-  const [ax, ay] = field.toPixel(a), [bx, by] = field.toPixel(b)
-  return t => field.samplePixel(ax + (bx - ax) * t, ay + (by - ay) * t)
+  const [[ax, ay], [bx, by]] = pixels ?? [field.toPixel(a), field.toPixel(b)]
+  const width = field.pixelWidth
+  let dx = bx - ax
+  if (dx > width / 2) dx -= width
+  if (dx < -width / 2) dx += width
+  return t => field.samplePixel(ax + dx * t, ay + (by - ay) * t)
  }
  const {at} = directLeg(a, b, 1)
  return t => field.sample(at(t))
@@ -17,6 +22,7 @@ function segmentSampler(field, a, b) {
 export function makeEdgeScorer(corridor, field, weights) {
  const {traceSpacing, heights, grades} = field
  const fast = Boolean(field.samplePixel)
+ const pixels = fast ? corridor.nodes.map(field.toPixel) : null
  const terrainThreshold = doublingGrade(weights.terrain)
  const travelCost = distanceCost(weights)
  const startHeight = heights[corridor.start], finishHeight = heights[corridor.end]
@@ -26,14 +32,16 @@ export function makeEdgeScorer(corridor, field, weights) {
   ? Math.abs(height - reference)
   : terrainPenalty(grade)
 
- return (i, j, reserve = () => true) => {
+ return (i, j, reserve = () => true, limit = Infinity) => {
   const a = corridor.nodes[i], b = corridor.nodes[j]
   const length = fast ? groundDistance(a, b) : directLeg(a, b, 1).length
   if (!length) return null
+  const exceeds = cost => cost > limit && cost - limit > 1e-12 * cost
+  if (!weights.traverse && exceeds(length + weights.elevation * Math.abs(heights[i] - heights[j]))) return null
   const count = Math.ceil(length / traceSpacing)
   if (count > MAX_TRACE_STEPS || !reserve(count)) return null
   const step = length / count
-  const between = segmentSampler(field, a, b)
+  const between = segmentSampler(field, a, b, pixels && [pixels[i], pixels[j]])
   const start = weights.traverse ? reference(i) : 0, end = weights.traverse ? reference(j) : 0
   let lastHeight = heights[i], cost = 0
   let lastPenalty = penaltyAt(lastHeight, grades[i], start)
@@ -44,6 +52,7 @@ export function makeEdgeScorer(corridor, field, weights) {
    const nextPenalty = penaltyAt(next.height, next.grade, start + (end - start) * t)
    const mean = (lastPenalty + nextPenalty) / 2
    cost += weights.traverse ? step * mean : travelCost(step, Math.abs(next.height - lastHeight), mean)
+   if (exceeds(cost)) return null
    lastHeight = next.height
    lastPenalty = nextPenalty
   }
@@ -61,9 +70,9 @@ export function makeSegmentScorer(corridor, field, weights) {
  const origin = corridor.nodes[corridor.start], finish = corridor.nodes[corridor.end]
  const startHeight = field.heights[corridor.start], finishHeight = field.heights[corridor.end]
  const scale = Math.cos(origin[1] * Math.PI / 180)
- const axis = [(finish[0] - origin[0]) * scale, finish[1] - origin[1]], axisLength = axis[0] ** 2 + axis[1] ** 2
+ const axis = [wrap(finish[0] - origin[0]) * scale, finish[1] - origin[1]], axisLength = axis[0] ** 2 + axis[1] ** 2
  const progress = ([lon, lat]) => axisLength
-  ? Math.max(0, Math.min(1, ((lon - origin[0]) * scale * axis[0] + (lat - origin[1]) * axis[1]) / axisLength)) : 0
+  ? Math.max(0, Math.min(1, (wrap(lon - origin[0]) * scale * axis[0] + (lat - origin[1]) * axis[1]) / axisLength)) : 0
  const penaltyAt = (value, t) => weights.traverse
   ? Math.abs(value.height - (startHeight + t * (finishHeight - startHeight)))
   : weights.terrain ? steepnessSurcharge(value.grade, terrainThreshold) : 0
@@ -109,10 +118,25 @@ const SMOOTHING_ALLOWANCE = 0.01 // smoothing may raise the leg's cost by at mos
 //    SMOOTHING_ALLOWANCE of its cost after string pulling. Then points on
 //    straight stretches are dropped.
 export function refineLeg(path, field, corridor, weights) {
+ return refine(path, field, corridor, weights, () => false).next().value
+}
+
+export async function refineLegInWorker(path, field, corridor, weights, pause, cancelled) {
+ let deadline = performance.now() + 12
+ const work = refine(path, field, corridor, weights, () => pause && performance.now() >= deadline)
+ for (let step = work.next(); ; step = work.next()) {
+  if (step.done) return step.value
+  await pause()
+  if (cancelled()) return null
+  deadline = performance.now() + 12
+ }
+}
+
+function* refine(path, field, corridor, weights, checkpoint) {
  if (path.length <= 2) return path
  const score = makeSegmentScorer(corridor, field, weights)
- const pulled = pullString(path, score)
- const smooth = relax(pulled, score, Math.max(2 * field.traceSpacing, Math.min(corridor.spacing ?? 10, 10)))
+ const pulled = yield* pullString(path, score, checkpoint)
+ const smooth = yield* relax(pulled, score, Math.max(2 * field.traceSpacing, Math.min(corridor.spacing ?? 10, 10)), checkpoint)
  // Draw longer geodesic segments faithfully even in curved map projections.
  return smooth.flatMap((point, i) => {
   if (!i) return [point]
@@ -122,10 +146,11 @@ export function refineLeg(path, field, corridor, weights) {
  })
 }
 
-function pullString(path, score) {
+function* pullString(path, score, checkpoint) {
  // Cost of the path itself from its start, edge by edge.
  const prefix = new Float64Array(path.length)
  for (let i = 1; i < path.length; i++) {
+  if (checkpoint()) yield
   const edge = score(path[i - 1], path[i])
   if (!edge) return path // A gap in the elevation samples: keep the grid path.
   prefix[i] = prefix[i - 1] + edge.cost
@@ -139,6 +164,7 @@ function pullString(path, score) {
  }
  const result = [path[0]]
  for (let i = 0; i < last;) {
+  if (checkpoint()) yield
   let j
   if (reaches(i, last)) j = last
   else {
@@ -158,10 +184,11 @@ function pullString(path, score) {
  return result
 }
 
-function relax(path, score, spacing) {
+function* relax(path, score, spacing, checkpoint) {
  // Points at most `spacing` apart, keeping every vertex.
  const points = [path[0]]
  for (let i = 1; i < path.length; i++) {
+  if (checkpoint()) yield
   const {length, at} = directLeg(path[i - 1], path[i], 1)
   const steps = Math.max(1, Math.ceil(length / spacing))
   for (let k = 1; k < steps; k++) points.push(at(k / steps))
@@ -170,6 +197,7 @@ function relax(path, score, spacing) {
  if (points.length <= 2) return points
  const costs = new Float64Array(points.length - 1)
  for (let i = 0; i + 1 < points.length; i++) {
+  if (checkpoint()) yield
   const edge = score(points[i], points[i + 1])
   if (!edge) return path
   costs[i] = edge.cost
@@ -181,8 +209,9 @@ function relax(path, score, spacing) {
   // Alternate odd and even points so each move sees settled neighbours.
   for (const parity of [1, 2]) {
    for (let i = parity; i < points.length - 1; i += 2) {
+    if (checkpoint()) yield
     const a = points[i - 1], p = points[i], b = points[i + 1]
-    const candidate = [p[0] + ((a[0] + b[0]) / 2 - p[0]) / 2, p[1] + ((a[1] + b[1]) / 2 - p[1]) / 2]
+    const candidate = [wrap(p[0] + (wrap(a[0] - p[0]) + wrap(b[0] - p[0])) / 4), p[1] + ((a[1] + b[1]) / 2 - p[1]) / 2]
     const shift = directLeg(p, candidate, 1).length
     if (shift < 0.01) continue
     const before = score(a, candidate), after = before && score(candidate, b)
@@ -211,7 +240,7 @@ function relax(path, score, spacing) {
 
 // Distance in metres from p to the line a–b (local plane).
 function offLine(a, p, b) {
- const scale = Math.cos(p[1] * Math.PI / 180) * 111320, metres = q => [(q[0] - a[0]) * scale, (q[1] - a[1]) * 110540]
+ const scale = Math.cos(p[1] * Math.PI / 180) * 111320, metres = q => [wrap(q[0] - a[0]) * scale, (q[1] - a[1]) * 110540]
  const [bx, by] = metres(b), [px, py] = metres(p), length = Math.hypot(bx, by)
  return length ? Math.abs(bx * py - by * px) / length : Math.hypot(px, py)
 }

@@ -17,28 +17,33 @@ import {registerMapInspection} from '../controls/map-inspection.js?v=seasonal-in
 import {persist, savedState} from '../state/persisted.js?v=app-state-v1'
 import {createMapView} from '../projections/view.js?v=viewport-model'
 import {RouteDetailsPanel} from '../layers/route-details.js?v=route-collection-v1'
-import {directLeg, groundDistance} from './routing.js?v=route-speed-v1'
-import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=route-speed-v1'
-import {RouteList} from './route-list.js?v=route-speed-v1'
+import {directLeg, groundDistance} from './routing.js?v=adaptive-route-v1'
+import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint, removeWaypoint, routeSummary, routesGPX, normalizeRoute} from './routes.js?v=adaptive-route-v1'
+import {RouteList} from './route-list.js?v=adaptive-route-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=presets-v2'
-import {workerPool} from '../../workers/pool.js?v=scheduler-v1'
+import {workerPool} from '../../workers/pool.js?v=route-queue-v1'
 import {elevationTiles} from '../terrain/elevation-level.js?v=scheduler-v1'
-import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=scheduler-v1'
+import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=parallel-route-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 
 // Route planning's storage: the smoothed terrain and elevation tiles its
 // jobs use (owner 'routing'), listed in the storage overview.
 let routingRegistered = false
 function routingStorage() {
- const level = elevationTiles(workerPool()), terrain = sharedTerrain(workerPool())
+ const pool = workerPool(), level = elevationTiles(pool), terrain = sharedTerrain(pool)
  if (!routingRegistered) {
   routingRegistered = true
+  pool.provideJob('route-smoothing', ROUTE_SMOOTHING_JOB, {
+   payloadTransfers: ({input}) => [input.buffer],
+   resultTransfers: ({heights, grades}) => [heights.buffer, grades.buffer],
+  })
   level.setPolicy('routing', {maximum: 400})
   terrain.setPolicy('routing', {maximum: 256})
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=scheduler-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-block-reuse-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-block-reuse-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
 const PRESET_ICONS = [
@@ -108,6 +113,7 @@ export class RoutePlanner {
   this.routes = new RouteCollection()
   this.history = new Map()
   this.jobs = new Map()
+  this.previewSequence = 0
   this.preview = null
   this.activeId = null
   this.inspectedId = null
@@ -213,7 +219,9 @@ export class RoutePlanner {
  changed({type, id, route}) {
   this.save()
   if (type === 'remove') {
-   this.jobs.get(id)?.job.cancel()
+   const entry = this.jobs.get(id)
+   entry?.job?.cancel()
+   clearTimeout(entry?.timer)
    this.jobs.delete(id)
    this.history.delete(id)
    if (this.activeId === id) this.setEditing(false)
@@ -266,12 +274,24 @@ export class RoutePlanner {
    heights: legs.map(leg => leg.heights ?? leg.path.map(() => null)),
    failed: legs.map(() => false),
   })
-  const entry = {key}
+  const entry = {key, revision: ++this.previewSequence, drafts: new Map()}
   this.jobs.set(route.id, entry)
   entry.timer = setTimeout(() => {
    routingStorage()
-   const job = entry.job = workerPool().submit({
-    module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions()}, priority: interactive ? 'responsive' : 'visual-soon', affinity: 'route',
+   const pool = workerPool()
+   if (this.previewPool !== pool) {
+    this.previewPool = pool
+    pool.provide('route-draft', ({id, revision, leg, path}) => {
+     const active = this.jobs.get(id)
+     if (active?.revision !== revision) return
+     active.drafts.set(leg, path)
+     this.drawLines()
+     if (this.activeId === id) this.updateStatus()
+    })
+   }
+   const job = entry.job = pool.submit({
+    module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions(), preview: {id: route.id, revision: entry.revision}},
+    priority: interactive ? 'responsive' : 'visual-soon', affinity: 'route',
    })
    job.promise.then(({paths, heights, failed}) => {
     if (this.jobs.get(route.id) !== entry) return
@@ -434,7 +454,8 @@ export class RoutePlanner {
   for (const route of this.routes.list()) {
    if (!route.visible && route.id !== this.activeId) continue
    const preview = this.preview?.id === route.id ? this.preview : null
-   const paths = preview?.paths ?? route.paths ?? []
+   const drafts = this.jobs.get(route.id)?.drafts
+   const paths = preview?.paths ?? route.paths?.map((path, leg) => drafts?.get(leg) ?? path) ?? []
    const pending = Boolean(preview) || this.isPending(route)
    const emphasis = route.id === this.activeId || route.id === this.inspectedId
    paths.forEach((path, leg) => {
@@ -653,7 +674,8 @@ export class RoutePlanner {
   const route = this.active
   if (!this.editing || !route) return
   const distance = route.points.length > 1 ? ` · ${kilometres(routeSummary(route).distance)}` : ''
-  this.status.textContent = `${route.name}: ` + (this.isPending(route) ? 'calculating terrain route…' : route.failed?.includes(true)
+  const job = this.jobs.get(route.id)
+  this.status.textContent = `${route.name}: ` + (job ? job.drafts.size ? 'refining terrain route…' : 'calculating terrain route…' : route.failed?.includes(true)
    ? `terrain route unavailable on dashed sections${distance}`
    : !route.points.length ? 'tap the map to add a waypoint' : `${route.points.length} waypoints${distance}`)
  }

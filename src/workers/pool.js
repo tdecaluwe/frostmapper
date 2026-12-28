@@ -64,11 +64,12 @@
 //   by the draining ones) and, once it has no jobs (none running or
 //   suspended), is retired. Fresh workers load only current modules.
 export const PRIORITY={frame:0,'frame-visual':1,responsive:2,'visual-soon':3,prefetch:4,background:5}
+const PRIORITY_NAMES=Object.keys(PRIORITY)
 const STEAL_MS=40,MAX_KEYS=1024,KILLS_PER_JOB=2
 
 export class WorkerPool{
  constructor({echo=new MessageChannel(),size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=scheduler-v1',import.meta.url),{type:'module'}),providers={}}={}){
-  this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers
+  this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers;this.jobProviders=new Map()
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0,killed:0,preempted:0,restarted:0,stalled:0,steps:0,longSteps:0,longestStep:0}
   // Per job module: steps, steps over 50 ms, longest, kills (readout only).
@@ -90,6 +91,25 @@ export class WorkerPool{
  }
  /** Answers jobs' ctx.request(topic,data) (and receives ctx.notify) on the main thread. */
  provide(topic,provider){this.providers[topic]=provider}
+ /** Handles a request by queuing a child job at the parent's priority and rank. */
+ provideJob(topic,module,{payloadTransfers,resultTransfers}={}){
+  this.jobProviders.set(topic,{module,payloadTransfers,resultTransfers})
+ }
+ async requestJob(job,worker,{module,payloadTransfers},payload){
+  if(!job||job.worker!==worker)throw Error('Parent job ended')
+  const children=job.children??=new Set()
+  const child=this.submit({module,payload,transfer:payloadTransfers?.(payload),
+   priority:PRIORITY_NAMES[job.priority],rank:()=>this.rankOf(job,true)})
+  if(job.worker!==worker||!this.jobs.has(job.id))child.cancel()
+  else children.add(child)
+  try{return await child.promise}finally{children.delete(child)}
+ }
+ cancelChildren(job){
+  const children=job.children
+  if(!children?.size)return
+  job.children=null
+  queueMicrotask(()=>{for(const child of children)child.cancel()})
+ }
  /** {module,payload,transfer,priority,rank,affinity,pinned} → {id,promise,cancel()} */
  submit({module,payload,transfer=[],priority='background',rank=0,affinity=null,pinned=false}){
   if(!(priority in PRIORITY))throw Error(`Unknown job priority: ${priority}`)
@@ -172,6 +192,7 @@ export class WorkerPool{
    worker.jobs.delete(job.id)
    const loaded=job.using&&worker.modules.get(job.using);if(loaded)loaded.running--
    job.using=null;job.worker=null
+   this.cancelChildren(job)
    if(job===running&&stalled&&++job.kills>=KILLS_PER_JOB){this.stats.stalled++;this.finish(job,'failed',null,Object.assign(new Error(`Job stalled its worker ${job.kills} times: ${job.module}`),{name:'StallError'}));continue}
    if(job.transfer.length){this.finish(job,'failed',null,Object.assign(new Error(`Job killed and cannot start again (transferred payload): ${job.module}`),{name:'StallError'}));continue}
    // From its payload, behind the work already waiting.
@@ -182,6 +203,7 @@ export class WorkerPool{
  finish(job,state,result,error){
   if(!this.jobs.has(job.id))return
   this.jobs.delete(job.id);job.state=state
+  this.cancelChildren(job)
   if(job.worker){
    job.worker.jobs.delete(job.id);if(job.worker.active===job)job.worker.active=null;if(job.worker.step?.job===job)job.worker.step=null
    const loaded=job.using&&job.worker.modules.get(job.using);if(loaded){loaded.running--;loaded.lastUsed=Date.now()}
@@ -263,10 +285,18 @@ export class WorkerPool{
  receive(worker,message){
   const job=this.jobs.get(message.id)
   if(message.type==='request'){
-   const provider=this.providers[message.topic],reply=data=>worker.instance.postMessage({type:'reply',rid:message.rid,...data})
+   const reply=(data,transfer=[])=>worker.instance.postMessage({type:'reply',rid:message.rid,...data},transfer)
+   const reject=error=>reply({error:String(error?.message||error)})
+   const handler=this.jobProviders.get(message.topic)
+   if(handler){
+    this.requestJob(job,worker,handler,message.data)
+     .then(result=>reply({result},handler.resultTransfers?.(result))).catch(reject)
+    return
+   }
+   const provider=this.providers[message.topic]
    if(!provider){reply({error:`No provider for ${message.topic}`});return}
    const rank=job?()=>this.rankOf(job,true):()=>0
-   Promise.resolve().then(()=>provider(message.data,{rank})).then(result=>reply({result}),error=>reply({error:String(error?.message||error)}))
+   Promise.resolve().then(()=>provider(message.data,{rank})).then(result=>reply({result}),reject)
    return
   }
   if(message.type==='swapped'){

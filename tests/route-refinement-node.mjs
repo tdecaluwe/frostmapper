@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {PRESETS} from '../src/map/planner/cost.js'
 import {makeEdgeScorer, makeSegmentScorer, refineLeg} from '../src/map/planner/refine-leg.js'
-import {directLeg, findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+import {directLeg, findLeg, groundDistance, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
 
 const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
 const path = [start, corner, end]
@@ -56,7 +56,7 @@ test('a staircase across a flat lake becomes one straight line', () => {
 
 test('a long route finds a narrow gentle passage between the original grid rows', () => {
  const base = makeCorridor([0, 0], [.18, 0])
- const rough = base.nodes.filter((_, i) => i % base.rows === base.start)
+ const rough = base.nodes.slice(base.start, base.end + 1).filter((_, i) => i % base.rows === 0)
  assert.ok(base.spacing > 200)
  const first = makeRefinementCorridor(base, rough, 8)
  const middle = first.nodes.filter((_, i) => first.gridIndices[i] % first.rows === first.gridIndices[first.start] % first.rows)
@@ -74,6 +74,41 @@ test('a long route finds a narrow gentle passage between the original grid rows'
  const crossing = result.filter(([lon]) => Math.abs(lon - .09) < .0004)
  assert.ok(crossing.length > 0)
  assert.ok(crossing.every(([, lat]) => Math.abs(lat + .00045) <= .00017))
+})
+
+test('a 15 km terrain leg detours outside its initial corridor and yields to the worker pool', async () => {
+ const {planRoute} = await import('../src/map/planner/route-job.js')
+ const a = [0, 0], b = [.135, 0]
+ const initial = makeCorridor(a, b)
+ const wallEnd = .043
+ assert.ok(initial.nodes.every(([, lat]) => Math.abs(lat) < wallEnd))
+ const heights = new Float32Array(256 * 256).fill(300)
+ const flat = {heights, grades: new Float32Array(heights.length)}
+ const smoothed = async (z, x, y) => {
+  const size = 256 * 2 ** z
+  const lon = col => (x * 256 + col + .5) / size * 360 - 180
+  if (lon(255) < .063 || lon(0) > .072) return flat
+  const grades = new Float32Array(heights.length)
+  for (let row = 0; row < 256; row++) {
+   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * 256 + row + .5) / size))) * 180 / Math.PI
+   if (Math.abs(lat) >= wallEnd) continue
+   for (let col = 0; col < 256; col++) if (lon(col) >= .063 && lon(col) <= .072) grades[row * 256 + col] = .95
+  }
+  return {heights, grades}
+ }
+ let yields = 0
+ const cache = new Map()
+ const options = {smoothed, cache, pause: async () => { yields++ }}
+ const result = await planRoute([a, b], PRESETS.skitour, options)
+ assert.deepEqual(result.failed, [false])
+ const route = result.paths[0]
+ assert.deepEqual([route[0], route.at(-1)], [a, b])
+ assert.ok(dense(route).every(([lon, lat]) => lon <= .064 || lon >= .071 || Math.abs(lat) >= wallEnd))
+ const length = route.slice(1).reduce((sum, p, i) => sum + groundDistance(route[i], p), 0)
+ assert.ok(length > 18_000 && length < 27_000, `detour length ${length}`)
+ assert.ok(yields > 0)
+ const reversed = await planRoute([b, a], PRESETS.skitour, options)
+ assert.deepEqual(reversed.paths[0], route.slice().reverse())
 })
 
 test('edge scoring detects a steep strip with flat endpoint samples', () => {
@@ -139,4 +174,87 @@ test('refinement reads the steepness layer\'s zoom (z15), not the one matching i
  await planRoute([[7.5, 62.1], [7.5, 62.115]], PRESETS.skitour, {loadTile, cache: new Map(), smoothed: new Map()})
  assert.ok(zooms.has(15), `zooms read: ${[...zooms].sort((a, b) => a - b)}`)
  assert.ok(!zooms.has(14), 'no pass at z14')
+})
+
+test('partial CPU terrain matches whole-tile smoothing within a routed block, including tile seams', async () => {
+ const {routingField, ROUTING_BLOCK} = await import('../src/map/planner/routing-terrain.js')
+ const {padHeights, slopeField} = await import('../src/map/terrain/slope.js')
+ const tiles = [-1, 0, 1].flatMap(y => [-1, 0, 1].map(x =>
+  Float32Array.from({length: 256 * 256}, (_, i) =>
+   700 + 8 * Math.sin((256 * x + i % 256) / 13) + 4 * Math.cos((256 * y + (i >> 8)) / 9))))
+ const side = 256 / ROUTING_BLOCK
+ const blocks = new Set([0, side - 1, (side >> 1) * side + (side >> 1), side * side - 1])
+ const z = 14, x = 8410, y = 4570
+ const full = slopeField(padHeights(tiles), z, y)
+ const partial = await routingField(z, x, y, blocks, async (_, tx, ty) => tiles[(ty - y + 1) * 3 + tx - x + 1])
+ for (const block of blocks) {
+  const ox = block % side * ROUTING_BLOCK, oy = Math.floor(block / side) * ROUTING_BLOCK
+  for (let row = 0; row < ROUTING_BLOCK; row++) for (let col = 0; col < ROUTING_BLOCK; col++) {
+   const i = (oy + row) * 256 + ox + col
+   assert.equal(partial.heights[i], full.heights[i])
+   assert.equal(partial.grades[i], full.grades[i])
+  }
+ }
+ assert.ok(Number.isNaN(partial.heights[256 / 2]))
+})
+
+test('fine passes reuse only requested blocks with the same terrain inputs', async () => {
+ const {computeRoutingField, routingField} = await import('../src/map/planner/routing-terrain.js')
+ const tiles = Array.from({length: 9}, (_, tile) => Float32Array.from({length: 65536}, (_, i) =>
+  i % 6001 === 0 ? NaN : 700 + 4 * Math.sin((i % 256) / 14 + tile) + 2 * Math.cos((i >> 8) / 6 - tile)))
+ const z = 15, x = 16600, y = 8100
+ const load = async (_, tx, ty) => tiles[3 * (ty - y + 1) + tx - x + 1]
+ const cache = new WeakMap()
+ const first = new Set([0, 1, 7, 8, 9, 19, 20, 21, 34, 35, 56])
+ const next = new Set([1, 7, 8, 9, 20, 21, 35, 36, 63])
+ const scheduled = []
+ const schedule = (input, z, y, selected) => {
+  scheduled.push([...selected])
+  return computeRoutingField(input, z, y, selected)
+ }
+ await routingField(z, x, y, first, load, undefined, schedule, cache, true)
+ // Only the top-right block must be redone due to its changed corner halo.
+ tiles[2] = Float32Array.from(tiles[2], height => height + 1)
+ const reused = await routingField(z, x, y, next, load, undefined, schedule, cache)
+ assert.deepEqual(scheduled, [[...first], [7, 36, 63]])
+ assert.deepEqual(reused, await routingField(z, x, y, next, load))
+})
+test('a route decodes one source image for concurrent terrain quadrants and preserves parent resampling', async t => {
+ const {createRoutingElevation} = await import('../src/map/planner/routing-terrain.js')
+ const {elevationFromSource} = await import('../src/map/terrain/elevation.js')
+ const size = 4
+ const values = Float32Array.from({length: size * size}, (_, i) => i)
+ const rgba = new Uint8ClampedArray(size * size * 4)
+ values.forEach((value, i) => rgba.set([128, value, 0, 255], i * 4))
+ let requests = 0, decodes = 0
+ for (const name of ['createImageBitmap', 'OffscreenCanvas']) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name)
+  t.after(() => {
+   if (original) Object.defineProperty(globalThis, name, original)
+   else delete globalThis[name]
+  })
+ }
+ globalThis.createImageBitmap = async () => {
+  decodes++
+  return {width: size, height: size, close() {}}
+ }
+ globalThis.OffscreenCanvas = class {
+  getContext() { return {drawImage() {}, getImageData() { return {data: rgba} }} }
+ }
+ const ctx = {
+  request: async (topic, {owner}) => {
+   assert.equal(topic, 'elevation-tile')
+   assert.equal(owner, 'routing')
+   requests++
+   return {png: new ArrayBuffer(0), key: '0/0/0'}
+  },
+  wait: promise => promise,
+ }
+ const load = createRoutingElevation(ctx)
+ const [a, b] = await Promise.all([load(2, 2, 2), load(2, 3, 2)])
+ assert.equal(requests, 1)
+ assert.equal(decodes, 1)
+ assert.deepEqual(a, elevationFromSource({heights: values, size}, '0/0/0', 2, 2, 2))
+ assert.deepEqual(b, elevationFromSource({heights: values, size}, '0/0/0', 2, 3, 2))
+ assert.equal(await load(2, -2, 2), a)
 })
