@@ -32,35 +32,60 @@ export function directLeg(a, b, steps = 32) {
  return {points, length: angle * R, at: t => offset(angle * t, bearing), offset}
 }
 
-export function makeCorridor(a, b) {
+const MAX_COARSE_NODES = 24_000
+const MAX_REFINEMENT_NODES = 18_000
+
+export function makeCorridor(a, b, margins) {
  const length = directLeg(a, b, 1).length
- const columns = Math.max(2, Math.min(96, Math.ceil(length / 40))) + 1
- const {points, offset} = directLeg(a, b, columns - 1)
- const spacing = length / (columns - 1)
- const half = Math.max(1, Math.min(24, Math.ceil(0.3 * (columns - 1))))
- const rows = 2 * half + 1
+ const intervals = Math.max(2, Math.min(96, Math.ceil(length / 40)))
+ const spacing = length / intervals
+ const half = Math.min(24, Math.ceil(0.3 * intervals))
+ const cap = Math.min(8, Math.ceil(0.1 * intervals))
+ margins ??= [cap, cap, half, half]
+ const [before, after, left, right] = margins
+ const columns = before + intervals + after + 1, rows = left + right + 1
+ const {at, offset} = directLeg(a, b, 1)
  const nodes = []
  for (let col = 0; col < columns; col++) {
-  const p = points[col]
-  const q = points[col === columns - 1 ? col - 1 : col + 1]
+  const step = col - before
+  const p = step === 0 ? a : step === intervals ? b : at(step / intervals)
+  const q = at((step + 1) / intervals)
   const phi = p[1] * RAD, psi = q[1] * RAD, delta = wrap(q[0] - p[0]) * RAD
   const bearing = Math.atan2(Math.sin(delta) * Math.cos(psi),
    Math.cos(phi) * Math.sin(psi) - Math.sin(phi) * Math.cos(psi) * Math.cos(delta))
-  for (let row = -half; row <= half; row++) {
-   nodes.push(row === 0 ? p : offset(row * spacing / R, bearing + (col === columns - 1 ? -1 : 1) * Math.PI / 2, [p[0] * RAD, phi]))
+  for (let row = -left; row <= right; row++) {
+   nodes.push(row === 0 ? p : offset(row * spacing / R, bearing + Math.PI / 2, [p[0] * RAD, phi]))
   }
  }
- return {columns, rows, nodes, spacing, start: half, end: (columns - 1) * rows + half}
+ return {columns, rows, nodes, spacing, margins, start: before * rows + left, end: (before + intervals) * rows + left}
 }
 
-const MAX_REFINEMENT_NODES = 18_000
+// Grow only sides reached by A* before it settles the finish. Keep existing
+// grid locations at the same resolution so a wider pass can reuse the terrain
+// tiles and still consider the path from the narrower pass.
+export function expandCorridor(corridor, frontier) {
+ if (!frontier.size) return null
+ const {nodes, columns, rows, margins, start, end} = corridor
+ const intervals = columns - 1 - margins[0] - margins[1]
+ const growth = margins.map((size, side) => frontier.has(side) ? Math.max(size, 4) : 0)
+ while (growth.some(Boolean)) {
+  const next = margins.map((size, side) => size + growth[side])
+  if ((intervals + 1 + next[0] + next[1]) * (1 + next[2] + next[3]) <= MAX_COARSE_NODES) {
+   return makeCorridor(nodes[start], nodes[end], next)
+  }
+  for (let side = 0; side < growth.length; side++) growth[side] = Math.floor(growth[side] / 2)
+ }
+ return null
+}
 
 function gridIndex(corridor, index) {
  return corridor.gridIndices?.[index] ?? index
 }
 
 export function corridorProgress(corridor, index) {
- return Math.floor(gridIndex(corridor, index) / corridor.rows) / (corridor.columns - 1)
+ const column = i => Math.floor(gridIndex(corridor, i) / corridor.rows)
+ const start = column(corridor.start), end = column(corridor.end)
+ return end === start ? 0 : Math.max(0, Math.min(1, (column(index) - start) / (end - start)))
 }
 
 function interpolateNode(corridor, col, row) {
@@ -147,7 +172,7 @@ class MinHeap {
  }
 }
 
-export function findLeg(corridor, heights, grades, weights, traceEdge) {
+function* searchLeg(corridor, heights, grades, weights, traceEdge, frontier, sliceMs) {
  const {nodes, rows, columns, start, end, indexByCell} = corridor
  if (!Number.isFinite(heights[start]) || !Number.isFinite(heights[end])) return null
 
@@ -169,27 +194,43 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
  const lengths = new Float64Array(nodes.length).fill(Infinity)
  const previous = new Int32Array(nodes.length).fill(-1)
  const settled = new Uint8Array(nodes.length)
- // A*: every step costs at least its length (traverse legs excepted), so
- // the straight-line distance to the end never overestimates.
+ // Distance and net elevation change are lower bounds on the remaining
+ // travel cost. Traverse has no such cost bound, but optimizes distance
+ // among equal-cost paths, so distance still guides the tie-breaker.
  const estimates = new Float64Array(nodes.length).fill(NaN)
- const useHeuristic = !weights.traverse
- const estimate = index => useHeuristic ? (Number.isNaN(estimates[index]) ? estimates[index] = groundDistance(nodes[index], nodes[end]) : estimates[index]) : 0
+ const enqueue = (index, length, cost) => {
+  let distance = estimates[index]
+  if (Number.isNaN(distance)) estimates[index] = distance = groundDistance(nodes[index], nodes[end])
+  const remaining = weights.traverse ? 0 : distance + weights.elevation * Math.abs(heights[index] - heights[end])
+  queue.push([cost + remaining, length + distance, index, cost, length])
+ }
  const queue = new MinHeap()
  costs[start] = lengths[start] = 0
- queue.push([estimate(start), 0, start, 0])
+ enqueue(start, 0, 0)
+ let pops = 0, deadline = performance.now() + sliceMs
  while (queue.items.length) {
-  const [, length, index, cost] = queue.pop()
+  if (sliceMs !== Infinity && ++pops % 32 === 0 && performance.now() >= deadline) {
+   yield
+   deadline = performance.now() + sliceMs
+  }
+  const [, , index, cost, length] = queue.pop()
   if (cost !== costs[index] || length !== lengths[index]) continue
   if (index === end) break
   settled[index] = 1
   const cell = gridIndex(corridor, index)
   const col = Math.floor(cell / rows), row = cell % rows
+  if (frontier) {
+   if (col === 0) frontier.add(0)
+   if (col === columns - 1) frontier.add(1)
+   if (row === 0) frontier.add(2)
+   if (row === rows - 1) frontier.add(3)
+  }
   for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
    if ((!dc && !dr) || col + dc < 0 || col + dc >= columns || row + dr < 0 || row + dr >= rows) continue
    const nextCell = cell + dc * rows + dr
    const next = indexByCell ? indexByCell.get(nextCell) : nextCell
-   if (next === undefined || settled[next] || !Number.isFinite(heights[next])) continue
-   const traced = traceEdge?.(index, next)
+   if (next === undefined || settled[next] || cost > costs[next] || !Number.isFinite(heights[next])) continue
+   const traced = traceEdge?.(index, next, undefined, costs[next] - cost)
    if (traceEdge && !traced) continue
    const distance = traced?.length ?? groundDistance(nodes[index], nodes[next])
    if (!distance) continue
@@ -204,11 +245,24 @@ export function findLeg(corridor, heights, grades, weights, traceEdge) {
    costs[next] = nextCost
    lengths[next] = nextLength
    previous[next] = index
-   queue.push([nextCost + estimate(next), nextLength, next, nextCost])
+   enqueue(next, nextLength, nextCost)
   }
  }
  if (previous[end] < 0) return null
  const points = []
  for (let i = end; i !== -1; i = previous[i]) points.push(nodes[i])
  return points.reverse()
+}
+
+export function findLeg(corridor, heights, grades, weights, traceEdge, frontier) {
+ return searchLeg(corridor, heights, grades, weights, traceEdge, frontier, Infinity).next().value
+}
+
+export async function findLegInWorker(corridor, field, weights, traceEdge, frontier, pause, cancelled) {
+ const search = searchLeg(corridor, field.heights, field.grades, weights, traceEdge, frontier, pause ? 12 : Infinity)
+ for (let step = search.next(); ; step = search.next()) {
+  if (step.done) return step.value
+  await pause()
+  if (cancelled()) return null
+ }
 }

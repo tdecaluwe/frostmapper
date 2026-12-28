@@ -4,15 +4,16 @@
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=scheduler-v1'
-import {directLeg, makeCorridor, makeRefinementCorridor, findLeg} from './routing.js?v=route-speed-v1'
+import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=adaptive-route-v1'
 import {isDirect} from './cost.js?v=presets-v2'
-import {makeEdgeScorer, refineLeg} from './refine-leg.js?v=route-speed-v1'
+import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=adaptive-route-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=scheduler-v1'
-import {smoothedField} from '../terrain/terrain-field.js?v=scheduler-v1'
+import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=scheduler-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15
 const MAX_CORRIDOR_TILES = 64
+const MAX_COARSE_PASSES = 4
 const METERS_PER_PIXEL = 156543.03392804097
 const NEIGHBOURS = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
 const SMOOTHED_TILES = 32
@@ -134,39 +135,56 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
 // sampled along a straight line in Web Mercator, within a metre of the
 // geodesic over a few kilometres.
 function pixelSampler(tiles, size) {
- const byKey = new Map()
- for (const tile of tiles.values()) if (tile.data?.grades) byKey.set(tile.ty * 65536 + tile.tx, tile.data)
- let lastKey = -1, last = null
- const value = (px, py, grade) => {
-  px = ((px % size) + size) % size
-  py = py < 0 ? 0 : py >= size ? size - 1 : py
-  const key = (py >> 8) * 65536 + (px >> 8)
-  if (key !== lastKey) { lastKey = key; last = byKey.get(key) }
-  if (!last) return NaN
-  const index = (py & 255) * 256 + (px & 255)
-  return grade ? last.grades[index] : last.heights[index]
- }
- const bilinear = (x, y, grade) => {
-  const left = Math.floor(x), top = Math.floor(y), fx = x - left, fy = y - top
-  return (value(left, top, grade) * (1 - fx) + value(left + 1, top, grade) * fx) * (1 - fy)
-   + (value(left, top + 1, grade) * (1 - fx) + value(left + 1, top + 1, grade) * fx) * fy
- }
+ const byKey = new Map(), mask = size - 1
+ const clampY = y => Math.max(0, Math.min(mask, y))
+ const keyOf = (x, y) => (y >> 8) * 65536 + ((x & mask) >> 8)
+ for (const {tx, ty, data} of tiles.values()) if (data?.grades) byKey.set(ty * 65536 + tx, data)
+
+ const interpolate = (a, b, c, d, ix, iy, nextX, nextY, fx, fy) =>
+  (a[ix + iy] * (1 - fx) + b[nextX + iy] * fx) * (1 - fy) +
+  (c[ix + nextY] * (1 - fx) + d[nextX + nextY] * fx) * fy
+
  return {
-  toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5],
+  pixelWidth: size,
+  toPixel: ([lon, lat]) => [((lon + 180) / 360) * size - 0.5,
+   clampY((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5)],
   samplePixel(x, y) {
-   const height = bilinear(x, y, false)
-   if (!Number.isFinite(height)) return null
-   const grade = bilinear(x, y, true)
-   return Number.isFinite(grade) ? {height, grade: 100 * grade} : null
+   const left = Math.floor(x), top = Math.floor(y), bottom = clampY(top + 1)
+   const a = byKey.get(keyOf(left, top))
+   if (!a) return null
+   const ix = left & 255, iy = (top & 255) * 256
+   const nextX = (left + 1) & 255, nextY = (bottom & 255) * 256
+   const b = nextX ? a : byKey.get(keyOf(left + 1, top))
+   const sameRowTile = bottom === top || nextY !== 0
+   const c = sameRowTile ? a : byKey.get(keyOf(left, bottom))
+   const d = sameRowTile ? b : nextX ? c : byKey.get(keyOf(left + 1, bottom))
+   if (!b || !c || !d) return null
+   const fx = x - left, fy = y - top
+   const height = interpolate(a.heights, b.heights, c.heights, d.heights, ix, iy, nextX, nextY, fx, fy)
+   const grade = interpolate(a.grades, b.grades, c.grades, d.grades, ix, iy, nextX, nextY, fx, fy)
+   return Number.isFinite(height) && Number.isFinite(grade) ? {height, grade: 100 * grade} : null
   },
  }
 }
 
-async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {
- let corridor = makeCorridor(a, b)
- let field = await terrain(corridor, cancelled, loadTile, true, smoothed)
- if (cancelled()) return null
- let path = findLeg(corridor, field.heights, field.grades, weights, makeEdgeScorer(corridor, field, weights))
+async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause) {
+ let next = makeCorridor(a, b)
+ let corridor, field, path
+ const search = (grid, sampled, frontier) =>
+  findLegInWorker(grid, sampled, weights, makeEdgeScorer(grid, sampled, weights), frontier, pause, cancelled)
+ for (let pass = 0; next && pass < MAX_COARSE_PASSES; pass++) {
+  const sampled = await terrain(next, cancelled, loadTile, true, smoothed)
+  if (cancelled()) return null
+  const frontier = new Set()
+  const candidate = await search(next, sampled, frontier)
+  if (cancelled()) return null
+  if (candidate) {
+   corridor = next
+   field = sampled
+   path = candidate
+  }
+  next = pass + 1 < MAX_COARSE_PASSES ? expandCorridor(next, frontier) : null
+ }
  if (!path) return null
 
  const latitude = (a[1] + b[1]) / 2 * Math.PI / 180
@@ -180,13 +198,15 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed) {
   // 20–25° (Danskehytta, 62.100° N 7.532° E: 32° on the map, 25° at z14).
   const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM)
   if (cancelled()) return null
-  const finerPath = findLeg(finer, finerField.heights, finerField.grades, weights, makeEdgeScorer(finer, finerField, weights))
+  const finerPath = await search(finer, finerField)
+  if (cancelled()) return null
   if (!finerPath) break
   corridor = finer
   field = finerField
   path = finerPath
  }
- const refined = refineLeg(path, field, corridor, weights)
+ const refined = await refineLegInWorker(path, field, corridor, weights, pause, cancelled)
+ if (cancelled()) return null
  // Heights along the drawn path, for the elevation profile.
  return {points: refined, heights: refined.map(point => {
   const height = field.sample(point)?.height
@@ -217,7 +237,7 @@ async function straightLeg(a, b, cancelled, loadTile) {
  * is either `(z, x, y)` → a smoothed tile {heights, grades} (the shared
  * terrain) or a Map keeping tiles smoothed here between calls (default: one
  * per loadTile). */
-export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed} = {}) {
+export async function planRoute(points, weights, {loadTile, cancelled = () => false, cache = legs, smoothed, pause} = {}) {
  const paths = [], heights = [], failed = []
  const weightsOf = Array.isArray(weights) ? i => weights[i] : () => weights
  for (let i = 0; i + 1 < points.length && !cancelled(); i++) {
@@ -235,7 +255,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
    else if (straight) result = await straightLeg(a, b, cancelled, loadTile)
    else {
     try {
-     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed)
+     result = await solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause)
     } catch (error) { if (error?.name === 'AbortError') throw error }
    }
    // A straight leg without any heights (offline) is tried again next time.
@@ -260,9 +280,20 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // storage format the page also reads or writes changes.
 export const protocol=1
 export async function run({points, weights, terrain = {}}, ctx) {
+ let options = {ctx, owner: 'routing', ...terrain}
+ const smoothed = async (z, x, y) => {
+  try {
+   return await smoothedField(z, x, y, options)
+  } catch (error) {
+   if (!isTerrainUnavailable(error)) throw error
+   options = {...options, device: 'cpu', context: 'worker'}
+   return smoothedField(z, x, y, options)
+  }
+ }
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
-  smoothed: (z, x, y) => smoothedField(z, x, y, {ctx, owner: 'routing', ...terrain}),
+  pause: ctx.yield,
+  smoothed,
   loadTile: (z, x, y) => elevation(z, x, y, ctx, 'routing'),
  })
  return {result}

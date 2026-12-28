@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {PRESETS} from '../src/map/planner/cost.js'
 import {makeEdgeScorer, makeSegmentScorer, refineLeg} from '../src/map/planner/refine-leg.js'
-import {directLeg, findLeg, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+import {directLeg, findLeg, groundDistance, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
 
 const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
 const path = [start, corner, end]
@@ -56,7 +56,7 @@ test('a staircase across a flat lake becomes one straight line', () => {
 
 test('a long route finds a narrow gentle passage between the original grid rows', () => {
  const base = makeCorridor([0, 0], [.18, 0])
- const rough = base.nodes.filter((_, i) => i % base.rows === base.start)
+ const rough = base.nodes.slice(base.start, base.end + 1).filter((_, i) => i % base.rows === 0)
  assert.ok(base.spacing > 200)
  const first = makeRefinementCorridor(base, rough, 8)
  const middle = first.nodes.filter((_, i) => first.gridIndices[i] % first.rows === first.gridIndices[first.start] % first.rows)
@@ -74,6 +74,41 @@ test('a long route finds a narrow gentle passage between the original grid rows'
  const crossing = result.filter(([lon]) => Math.abs(lon - .09) < .0004)
  assert.ok(crossing.length > 0)
  assert.ok(crossing.every(([, lat]) => Math.abs(lat + .00045) <= .00017))
+})
+
+test('a 15 km terrain leg detours outside its initial corridor and yields to the worker pool', async () => {
+ const {planRoute} = await import('../src/map/planner/route-job.js')
+ const a = [0, 0], b = [.135, 0]
+ const initial = makeCorridor(a, b)
+ const wallEnd = .043
+ assert.ok(initial.nodes.every(([, lat]) => Math.abs(lat) < wallEnd))
+ const heights = new Float32Array(256 * 256).fill(300)
+ const flat = {heights, grades: new Float32Array(heights.length)}
+ const smoothed = async (z, x, y) => {
+  const size = 256 * 2 ** z
+  const lon = col => (x * 256 + col + .5) / size * 360 - 180
+  if (lon(255) < .063 || lon(0) > .072) return flat
+  const grades = new Float32Array(heights.length)
+  for (let row = 0; row < 256; row++) {
+   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * 256 + row + .5) / size))) * 180 / Math.PI
+   if (Math.abs(lat) >= wallEnd) continue
+   for (let col = 0; col < 256; col++) if (lon(col) >= .063 && lon(col) <= .072) grades[row * 256 + col] = .95
+  }
+  return {heights, grades}
+ }
+ let yields = 0
+ const cache = new Map()
+ const options = {smoothed, cache, pause: async () => { yields++ }}
+ const result = await planRoute([a, b], PRESETS.skitour, options)
+ assert.deepEqual(result.failed, [false])
+ const route = result.paths[0]
+ assert.deepEqual([route[0], route.at(-1)], [a, b])
+ assert.ok(dense(route).every(([lon, lat]) => lon <= .064 || lon >= .071 || Math.abs(lat) >= wallEnd))
+ const length = route.slice(1).reduce((sum, p, i) => sum + groundDistance(route[i], p), 0)
+ assert.ok(length > 18_000 && length < 27_000, `detour length ${length}`)
+ assert.ok(yields > 0)
+ const reversed = await planRoute([b, a], PRESETS.skitour, options)
+ assert.deepEqual(reversed.paths[0], route.slice().reverse())
 })
 
 test('edge scoring detects a steep strip with flat endpoint samples', () => {
