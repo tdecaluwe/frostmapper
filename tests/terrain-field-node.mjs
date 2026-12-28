@@ -64,3 +64,17 @@ test('a neighbour that cannot be loaded repeats the tile\'s edge', async () => {
  const field=await smoothedField(Z,500,Y,{device:'cpu',elevation,store})
  assert.ok(field.grades.every(Number.isFinite))
 })
+
+test('a CPU coarse field warms exact raw halo keys only after its cache miss',async()=>{
+ const calls=[],store=new MemoryStore()
+ const padded=padHeights([-1,0,1].flatMap(dy=>[-1,0,1].map(dx=>tile(600+dx,Y+dy))),SLOPE_HALO)
+ await store.put(`${Z}/600/${Y}`,{version:TERRAIN_VERSION,value:encodeField(slopeField(padded,Z,Y)),bytes:1})
+ const opts={device:'cpu',store,elevation:async(z,x,y)=>{calls.push(['elevation',z,x,y]);return tile(x,y)},
+  warmRaw:(z,coordinates)=>calls.push(['raw',z,coordinates])}
+ await smoothedField(Z,600,Y,opts)
+ assert.deepEqual(calls,[])
+ await smoothedField(Z,601,Y,opts)
+ assert.deepEqual(calls[0],['raw',Z,[[601,Y],...[-1,0,1].flatMap(dy=>[-1,0,1].filter(dx=>dx||dy).map(dx=>[601+dx,Y+dy]))]])
+ assert.equal(calls.length,10)
+ assert.deepEqual(calls[1],['elevation',Z,601,Y])
+})

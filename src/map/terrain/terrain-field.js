@@ -103,7 +103,7 @@ const acquire=name=>globalThis.navigator?.locks
  * asking pool job's (waits release its worker; 'page' context goes through
  * it); `elevation(z, x, y, ctx, owner)` loads heights (default: this
  * worker's loader); `store` defaults to the shared IndexedDB one. */
-export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore(),computeCPU}={}){
+export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='worker',allowSoftware=false,elevation=workerElevation,store=terrainStore(),computeCPU,warmRaw}={}){
  const n=2**z
  x=((x%n)+n)%n
  if(context==='page'&&ctx?.request)return ctx.request('terrain-field',{z,x,y,owner,device,allowSoftware})
@@ -124,6 +124,8 @@ export async function smoothedField(z,x,y,{ctx,owner,device='auto',context='work
   // Another worker may have stored it while this one waited.
   const done=await fromStore()
   if(done)return done
+  if(device==='cpu'&&warmRaw)
+   warmRaw(z,[[x,y],...NEIGHBOURS.filter(([dx,dy])=>(dx||dy)&&y+dy>=0&&y+dy<n).map(([dx,dy])=>[x+dx,y+dy])])
   const neighbour=(dx,dy)=>y+dy<0||y+dy>=n?null
    :elevation(z,x+dx,y+dy,ctx,owner).catch(error=>{if(error?.name==='AbortError')throw error;return null})
   const centre=await elevation(z,x,y,ctx,owner)

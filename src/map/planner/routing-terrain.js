@@ -18,7 +18,7 @@ const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
 // halos are being requested. Each route owns its in-flight loads.
 export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const sources = new Map(), pending = new Map(), heights = new Map()
- const prefetched = new Map()
+ const prefetched = new Map(), warmed = new Set()
  const remember = (cache, key, value, limit) => {
   cache.delete(key)
   cache.set(key, value)
@@ -59,6 +59,18 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   const {pixels, resolved} = await source(sourceKeyOf(z, x, y), z, x, y)
   const cached = heights.get(key)
   return cached ?? remember(heights, key, elevationFromSource(pixels, resolved, z, x, y), 64)
+ }
+ // Start the raw lookup for known fields while their decoder jobs queue.
+ load.warmRaw = (z, tiles) => {
+  if (!pooled || !ctx.send || ctx.signal.aborted) return
+  const additions=[]
+  for(const [x,y] of tiles){
+   const key=sourceKeyOf(z,x,y)
+   if(warmed.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))continue
+   warmed.add(key)
+   additions.push([x,y])
+  }
+  if(additions.length)ctx.send('route-warm-raw',{z,tiles:additions}).catch(()=>{})
  }
  // The coarse path predicts the beginning of the final fine corridor.
  // Leave speculative work in the route's job group, with its own bounded
@@ -160,6 +172,8 @@ export async function routingField(z, x, y, blocks, loadTile, pause, schedule, p
    if (usesNeighbour(block, dx, dy)) edge.add((dy + 1) * 3 + dx + 1)
   }
  }
+ loadTile.warmRaw?.(z, [[x,y],...neighbours.filter(([dx,dy],i)=>edge.has(i)&&(dx||dy)&&y+dy>=0&&y+dy<2**z)
+  .map(([dx,dy])=>[x+dx,y+dy])])
  const tiles = await Promise.all(neighbours.map(([dx, dy], i) => {
   if (!dx && !dy) return loadTile(z, x, y)
   if (!edge.has(i) || y + dy < 0 || y + dy >= 2 ** z) return null

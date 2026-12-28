@@ -8,8 +8,8 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=route-scoring-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-local-segment-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=terrain-normal-batches-v1'
-import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=terrain-normal-batches-v1'
-import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=terrain-normal-batches-v1'
+import {collectRoutingBlocks, createRoutingElevation, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-raw-warm-v1'
+import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-raw-warm-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15
@@ -347,7 +347,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=4
+export const protocol=5
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
  const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})
@@ -368,7 +368,7 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
    }
   } : null
  let options = {ctx: terrainCtx, elevation: routingElevation, owner: 'routing',
-  computeCPU, ...terrain}
+  computeCPU, warmRaw:routingElevation.warmRaw, ...terrain}
  const smoothed = async (z, x, y) => {
   try {
    return await smoothedField(z, x, y, options)

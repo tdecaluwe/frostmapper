@@ -11,11 +11,12 @@ import {IndexedDBStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
 import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=terrain-normal-batches-v1'
 
 const MAX_DOWNLOADS=16
+const MAX_ROUTE_WARM_DOWNLOADS=8
 const DATABASE='frostmapper-terrain'
 
 export class ElevationTiles extends TileGraph(){
  constructor({store=null,fetchImpl=(...args)=>fetch(...args),maxDownloads=MAX_DOWNLOADS}={}){
-  super();Object.assign(this,{fetchImpl,maxDownloads});this.active=0;this.waiting=[];this.order=0
+  super();Object.assign(this,{fetchImpl,maxDownloads});this.active=0;this.waiting=[];this.order=0;this.warming=new Set()
   this.initGraph({name:'elevation (Mapterhorn)',store,memory:64,size:value=>value?.png?.byteLength??0})
  }
  // A root level: a missing tile is downloaded.
@@ -32,6 +33,20 @@ export class ElevationTiles extends TileGraph(){
    for(let i=0;i<this.waiting.length;i++){const w=this.waiting[i],r=w.rank();if(next<0||r<best||r===best&&w.order<this.waiting[next].order){best=r;next=i}}
    if(next>=0)this.waiting.splice(next,1)[0].resolve();else this.active--
   }
+ }
+ // Admit a few raw sources early while keeping download slots for demand.
+ // The normal resolver still selects ancestors and the pool decodes them.
+ warmRouteSources(z, tiles, rank) {
+  const admitted=[]
+  for (const [x,y] of tiles) {
+   if (this.warming.size>=MAX_ROUTE_WARM_DOWNLOADS) break
+   const key=sourceKeyOf(z,x,y)
+   if(this.graph.memory.has(key)||this.graph.pending.has(key)||this.warming.has(key))continue
+   this.warming.add(key)
+   admitted.push(key)
+   this.fetchTile(key,{owner:'routing',rank:()=>rank()+1000000}).catch(()=>{}).finally(()=>this.warming.delete(key))
+  }
+  return admitted
  }
  /** The source tile serving elevation tile z/x/y (x wraps, y clamps): its
   * own, or the nearest ancestor the server has: {png, key}. Options:
@@ -63,6 +78,7 @@ export function elevationTiles(pool){
  if(pool&&!pools.has(pool)){
   pools.add(pool)
   pool.provide('elevation-tile',({z,x,y,owner},{rank}={})=>shared.source(z,x,y,{owner,rank}))
+  pool.provide('route-warm-raw',({z,tiles},{rank=()=>0}={})=>shared.warmRouteSources(z,tiles,rank))
   pool.provide('elevation-used',({key,owner})=>shared.touchTile(key,owner))
  }
  return shared
