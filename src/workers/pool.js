@@ -68,7 +68,7 @@ const PRIORITY_NAMES=Object.keys(PRIORITY)
 const STEAL_MS=40,MAX_KEYS=1024,KILLS_PER_JOB=2
 
 export class WorkerPool{
- constructor({echo=new MessageChannel(),size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=route-compulsory-cut-decode-ready-release-v1',import.meta.url),{type:'module'}),providers={}}={}){
+ constructor({echo=new MessageChannel(),size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=route-compulsory-cut-shallow-priority-main-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers;this.jobProviders=new Map()
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0,killed:0,preempted:0,restarted:0,stalled:0,steps:0,longSteps:0,longestStep:0}
@@ -236,7 +236,9 @@ export class WorkerPool{
   if(!b)return true
   if(a.job.priority!==b.job.priority)return a.job.priority<b.job.priority
   const ra=this.rankOf(a.job),rb=this.rankOf(b.job)
-  return ra!==rb?ra<rb:a.order<b.order
+  if(ra!==rb)return ra<rb
+  const shallow=Boolean(a.shallowRead),otherShallow=Boolean(b.shallowRead)
+  return shallow!==otherShallow?shallow:a.order<b.order
  }
  routePressure(worker,group){
   let count=0
@@ -328,7 +330,12 @@ export class WorkerPool{
    // After ctx.yield the job continues at once, keeping its place among work of its priority.
    if(message.yielded){job.state='resumable';this.enqueue({type:'resume',job,worker,since:performance.now()},job.order)}
   }
-  else if(message.type==='resumable'){job.state='resumable';this.enqueue({type:'resume',job,worker,since:performance.now()})}
+  else if(message.type==='resumable'){
+   job.state='resumable'
+   const shallowRead=message.shallowRead===true&&job.childTopic==='route-source-decode'&&
+    job.payload.rows>0&&job.payload.rows<=9
+   this.enqueue({type:'resume',job,worker,since:performance.now(),shallowRead})
+  }
   else if(message.type==='done'){this.progress(worker);this.finish(job,'done',message.result)}
   else if(message.type==='error')this.progress(worker),this.finish(job,message.cancelled?'cancelled':'failed',null,Object.assign(new Error(message.error),{name:message.cancelled?'AbortError':'Error'}))
   this.retireIdle()

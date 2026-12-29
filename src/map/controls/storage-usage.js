@@ -1,9 +1,9 @@
 import './storage-panel.js?v=terrain-cache-reads-v1'
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
 const USAGE_JOB=new URL('../storage/usage-job.js?v=terrain-cache-reads-v1',import.meta.url).href
 import {levelLocations,withLevelStorage,clearLayerStorage} from '../storage/level-usage.js?v=terrain-cache-reads-v1'
 import {createStore} from '../storage/mvi.js?v=offline-v4'
-import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {initialState,reducer,storageEffects} from '../storage/storage-model.js?v=route-compulsory-cut-shallow-priority-main-v1'
 export {layerStorageDefinitions,storageLayers} from '../storage/layers.js?v=spline-v2'
 
 // The cache overview: a toggle in the navigation bar and the panel view

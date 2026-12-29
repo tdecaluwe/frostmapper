@@ -66,8 +66,8 @@ export function createRuntime(post,{load=url=>import(url)}={}){
    job.yields.shift()?.resolve()
    idle()
   }
-  const resumable=()=>{if(!job.queued){job.queued=true;post({type:'resumable',id})}}
-  const wait=async promise=>{
+  const resumable=(shallowRead=false)=>{if(!job.queued){job.queued=true;post({type:'resumable',id,shallowRead})}}
+  const wait=async (promise,shallowRead=false)=>{
    if(controller.signal.aborted)throw cancelledError()
    job.outstanding++;idle()
    let outcome
@@ -75,7 +75,7 @@ export function createRuntime(post,{load=url=>import(url)}={}){
    job.outstanding--
    if(controller.signal.aborted)throw cancelledError()
    if(!job.active){
-    await new Promise((resolve,reject)=>{job.settled.push({resolve,reject});resumable()})
+    await new Promise((resolve,reject)=>{job.settled.push({resolve,reject});resumable(shallowRead===true)})
    }
    if(outcome.error)throw outcome.error
    return outcome.value

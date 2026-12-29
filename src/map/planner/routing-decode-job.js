@@ -46,35 +46,50 @@ async function decodeLosslessWebP(bytes, ctx) {
  }
 }
 
+async function readPrefixBatch(reader, remaining) {
+ const chunks=[]
+ while(remaining>0){
+  const {done,value}=await reader.read()
+  if(done)return {done:true,chunks}
+  chunks.push(value)
+  remaining-=value.byteLength
+ }
+ return {done:false,chunks}
+}
+
 async function streamRows(key,rows,ctx) {
- const opened=await ctx.request(rows<=9?'route-stream-shallow-open':'route-stream-open',key)
+ const shallow=rows<=9
+ const opened=await ctx.request(shallow?'route-stream-shallow-open':'route-stream-open',key)
  if(!opened)return null
  const abort=new AbortController()
- let reader
+ let reader,byteLength,target
  try{
   const signal=AbortSignal.any([abort.signal,ctx.signal,AbortSignal.timeout(15000)])
   const url=new URL(sourceUrl(key))
   url.searchParams.set('frostmapper-route-stream','1')
-  const response=await ctx.wait(fetch(url,{signal}))
-  if(!response.ok||!response.body)return null
-  const byteLength=Number(response.headers.get('content-length'))
-  if(!Number.isInteger(byteLength)||byteLength<25||byteLength>2*1024*1024)return null
-  reader=response.body.getReader()
+  const response=fetch(url,{signal})
+  const prepare=value=>{
+   if(!value.ok||!value.body)return false
+   byteLength=Number(value.headers.get('content-length'))
+   if(!Number.isInteger(byteLength)||byteLength<25||byteLength>2*1024*1024)return false
+   const proportional=Math.round(byteLength*rows/512*FIRST_FRACTION)
+   target=Math.min(byteLength,Math.max(shallow?6144:4096,proportional))
+   reader=value.body.getReader()
+   return true
+  }
+  // Combine the header and small body read into one worker suspension.
+  // Only I/O runs while suspended; decoding resumes in the job queue.
+  let first
+  if(shallow){
+   first=await ctx.wait(response.then(value=>prepare(value)?readPrefixBatch(reader,target):null),true)
+   if(!first)return null
+  }else if(!prepare(await ctx.wait(response)))return null
   const decoder=new LosslessTerrainRows()
-  let target=Math.min(byteLength, Math.max(4096,Math.round(byteLength*rows/512*FIRST_FRACTION)))
-  let consumed=0
+  let consumed=0,promoteNext=shallow
   for(;;){
-   const {done,chunks}=await ctx.wait((async()=>{
-    const chunks=[]
-    let remaining=target-consumed
-    while(remaining>0){
-     const {done,value}=await reader.read()
-     if(done)return {done:true,chunks}
-     chunks.push(value)
-     remaining-=value.byteLength
-    }
-    return {done:false,chunks}
-   })())
+   const {done,chunks}=first??await ctx.wait(readPrefixBatch(reader,target-consumed),promoteNext)
+   if(!first)promoteNext=false
+   first=null
    for(const chunk of chunks)decoder.push(chunk)
    consumed=decoder.bytesRead
    const output=decoder.rows(rows)

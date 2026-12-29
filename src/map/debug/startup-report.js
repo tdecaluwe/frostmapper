@@ -3,7 +3,7 @@
 // them, to paste into a bug report. Times are milliseconds from the start of the navigation.
 // index.html's inline script times IndexedDB opens from the very start (window.__startup.idb); app.js marks when
 // its module graph has loaded (graph) and when its setup has run (setup).
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
 import {panningSummary} from './pan-report.js?v=pan-report-v1'
 
 const KEY='frostmapper.startupReports',KEEP=5,SETTLE_MS=60000,QUIET_MS=3000

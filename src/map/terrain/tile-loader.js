@@ -1,5 +1,5 @@
 import TileState from 'ol/TileState.js'
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
 import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {setTileBlob} from '../reprojection/worker-tile-load.js?v=warp-worker-v25'
 

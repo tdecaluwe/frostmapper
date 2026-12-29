@@ -82,6 +82,17 @@ await test('smoothing prefers an idle worker with fewer waiting jobs from its ow
   p.dispose()
  }
 })
+await test('ready shallow terrain reads break ties after priority and rank',()=>{
+ const p=pool(1)
+ try{
+  const waiting={job:{priority:2,rank:0},order:1}
+  const shallow={job:{priority:2,rank:0},order:2,shallowRead:true}
+  assert.equal(p.better(shallow,waiting),true)
+  assert.equal(p.better(shallow,{...waiting,job:{priority:1,rank:0}}),false)
+  assert.equal(p.better(shallow,{...waiting,job:{priority:2,rank:-1}}),false)
+  assert.equal(p.better(shallow,{...waiting,shallowRead:true}),false)
+ }finally{p.dispose()}
+})
 await test('a job may wait on several things at once',async()=>{
  const p=pool(1)
  const a=p.submit({module:'many',payload:{label:'A',delays:[30,10,20,10]}}),b=p.submit({module:'compute',payload:{label:'B'}})
