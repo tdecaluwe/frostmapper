@@ -301,11 +301,11 @@ export class RoutePlanner {
     module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions(), preview: {id: route.id, revision: entry.revision}},
     priority: interactive ? 'responsive' : 'visual-soon', affinity: 'route',
    })
-   if(interactive && route.points.length===2 && !isDirect(weights[0]) &&
+   if(interactive && route.points.length>=2 && !isDirect(weights[0]) &&
       (globalThis.navigator?.hardwareConcurrency ?? 2)>=3) {
     const warmup = new AbortController()
     job.promise.then(()=>warmup.abort(),()=>warmup.abort())
-    void startInitialTerrain(...route.points,terrainStore(),elevationTiles(),warmup.signal).then(keys=>{
+    void startInitialTerrain(route.points[0],route.points[1],terrainStore(),elevationTiles(),warmup.signal).then(keys=>{
      if(keys.length)console.log('Router timeline page initial terrain '+JSON.stringify(keys))
     }).catch(()=>{})
    }
