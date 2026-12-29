@@ -27,19 +27,33 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const decodedWarm=new Map()
  const assignedWarm=new Set()
  let readyPort=null
+ let prefixRefill=null
  function clearDecodeWarm(){
   readyPort?.close()
+  prefixRefill=null
   readyPort=null
   decodedWarm.clear()
   assignedWarm.clear()
  }
  ctx.signal?.addEventListener('abort',clearDecodeWarm,{once:true})
  function queuePrefix(key,rows){
-  if(!ctx.send||ctx.signal.aborted||coveredWarmSources.has(key)||prefixWarm.size>=PREFIX_WARM_LIMIT||
+  if(!ctx.send||ctx.signal.aborted||coveredWarmSources.has(key)||prefixSlots()>=PREFIX_WARM_LIMIT||
      prefixWarm.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))return
   const [z,x,y]=key.split('/').map(Number)
   const promise=ctx.send('route-source-decode',{z:z+1,x:x*2,y:y*2,rows}).catch(()=>null)
   prefixWarm.set(key,{rows,promise})
+ }
+ const prefixSlots=()=>prefixWarm.size+(prefixRefill?.claimed??0)
+ // Once an offered prefix is consumed, refill the slot after its decoder
+ // settles. A claim alone does not expand the active decoder budget.
+ function refillPrefixes(state){
+  if(prefixRefill!==state||!pooled||ctx.signal.aborted)return
+  while(prefixSlots()<PREFIX_WARM_LIMIT){
+   const next=state.entries.next()
+   if(next.done)break
+   const [key,rows]=next.value
+   queuePrefix(key,rows)
+  }
  }
  const remember = (cache, key, value, limit) => {
   cache.delete(key)
@@ -66,7 +80,8 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   let loading = pending.get(key)
   if (!loading) {
    const decoded=decodedWarm.get(key)
-   const early = prefetched.get(key)??prefixWarm.get(key)?.promise??decoded
+   const warmedPrefix=prefixWarm.get(key)
+   const early = prefetched.get(key)??warmedPrefix?.promise??decoded
    prefetched.delete(key)
    prefixWarm.delete(key)
    decodedWarm.delete(key)
@@ -75,6 +90,14 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    loading = requested.then(result => remember(sources, key, result, 16))
     .finally(() => pending.delete(key))
    pending.set(key, loading)
+   if(warmedPrefix&&prefixRefill){
+    const state=prefixRefill
+    state.claimed++
+    void warmedPrefix.promise.then(()=>{
+     state.claimed--
+     refillPrefixes(state)
+    })
+   }
   }
   return loading
  }
@@ -119,17 +142,23 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  // cache so it cannot evict the current pass's decoded source tiles.
  load.prefetch = (path, z, finer) => {
   if (!pooled || !ctx.send || ctx.signal.aborted) return
-  const width = 2 ** z
+  const width = 2 ** z, side = width / 2
+  const offers=new Map()
   for (const [lon, lat] of path) {
-   if (prefetched.size >= PREFETCH_SOURCES) break
+   if (prefetched.size+offers.size >= PREFETCH_SOURCES) break
    if (Math.abs(lat) > 85.05112878) continue
    const col = Math.floor((lon + 180) / 360 * width)
    const x = ((col % width) + width) % width
    const row = Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * width / 2)
    const y = Math.max(0, Math.min(width - 1, row))
    const key = sourceKeyOf(z, x, y)
-   if (prefetched.has(key) || pending.has(key) || sources.has(key) || decodedWarm.has(key)) continue
-   prefetched.set(key, ctx.send('route-source-decode', {z, x, y}).catch(() => null))
+   if (offers.has(key) || prefetched.has(key) || pending.has(key) || sources.has(key) || decodedWarm.has(key)) continue
+   offers.set(key,{x,y,source:(y>>1)*side+(x>>1)})
+  }
+  const compulsory=finer?new Set(centrelineSourceForecast(finer,z,[...offers.values()].map(tile=>tile.source))):null
+  for(const [key,{x,y,source}] of offers){
+   if(compulsory&&!compulsory.has(source))continue
+   prefetched.set(key,ctx.send('route-source-decode',{z,x,y}).catch(()=>null))
   }
   if(finer && KEEP_TERMINAL_WARM)return ()=>{
    const tiles=terminalSourceForecast(path,finer,z)
@@ -182,9 +211,14 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    if(!uncovered.size)coveredWarmSources=new Set(plan.keys())
   }
   const canPrimeDecoders=z===14||(z===15&&priorFineZoom===14)
+  // In a final pass at a new zoom, every planned field has fresh native inputs.
+  // Stop consuming offers if the active fine plan changes or is cancelled.
+  if(!coarse&&z===15&&priorFineZoom===14&&plannedRows.size>PREFIX_WARM_LIMIT)
+   prefixRefill={entries:plannedRows.entries(),claimed:0}
   if(!coarse)priorFineZoom=z
   if(!coarse&&PREFIX_WARM_LIMIT){
-   for(const [key,rows] of plannedRows)queuePrefix(key,rows)
+   if(prefixRefill)refillPrefixes(prefixRefill)
+   else for(const [key,rows] of plannedRows)queuePrefix(key,rows)
   }
   if(!coarse&&FULL_WARM_LIMIT&&ctx.send){
    const keys=[...plan.keys()].filter(key=>!coveredWarmSources.has(key)&&!plannedRows.has(key)&&load.needsSource(key))
@@ -520,12 +554,7 @@ function cutDeepSourceTiles([lon,lat],z,emit){
 // Work backwards from the destination. A path from the start must cross the
 // terminal boundary because every graph edge advances at most one column.
 export function terminalSourceForecast(path,grid,z){
- const {nodes,rows,columns,gridIndices,indexByCell,start,end}=grid
- const startCol=Math.floor(gridIndices[start]/rows),endCol=Math.floor(gridIndices[end]/rows)
- const direction=Math.sign(endCol-startCol),span=Math.min(96,Math.floor(Math.abs(endCol-startCol)/3))
- if(span<2)return []
- const boundary=endCol-span*direction
- const width=2**z,side=width>>1
+ const side=2**(z-1)
  const candidates=new Map()
  for(let i=path.length-1;i>=0&&candidates.size<6;i--){
   const [lon,lat]=path[i]
@@ -535,6 +564,24 @@ export function terminalSourceForecast(path,grid,z){
   const key=y*side+x
   if(!candidates.has(key))candidates.set(key,1<<candidates.size)
  }
+ return deepSourcesAtEnd(grid,z,candidates,grid.end,grid.start)
+  .map(key=>[(key%side)*2,Math.floor(key/side)*2])
+}
+
+// At the starting end of the same graph, use the identical cut test with
+// the traversal reversed. Uncertified hints wait for the exact row plan.
+export function centrelineSourceForecast(grid,z,sources){
+ const candidates=new Map(sources.map((key,index)=>[key,1<<index]))
+ return deepSourcesAtEnd(grid,z,candidates,grid.start,grid.end)
+}
+
+function deepSourcesAtEnd(grid,z,candidates,anchor,far){
+ if(!candidates.size)return []
+ const {nodes,rows,columns,gridIndices,indexByCell}=grid
+ const anchorCol=Math.floor(gridIndices[anchor]/rows),farCol=Math.floor(gridIndices[far]/rows)
+ const direction=Math.sign(anchorCol-farCol),span=Math.min(96,Math.floor(Math.abs(anchorCol-farCol)/3))
+ if(span<2)return []
+ const boundary=anchorCol-span*direction
  const masks=new Uint8Array(nodes.length)
  for(let i=0;i<nodes.length;i++){
   const col=Math.floor(gridIndices[i]/rows)
@@ -544,9 +591,9 @@ export function terminalSourceForecast(path,grid,z){
  const visited=new Uint8Array(nodes.length),stack=new Int32Array(nodes.length),result=[]
  for(const [key,mask] of candidates){
   let length=0,crossed=false
-  if(!(masks[end]&mask)){
-   stack[length++]=end
-   visited[end]=mask
+  if(!(masks[anchor]&mask)){
+   stack[length++]=anchor
+   visited[anchor]=mask
   }
   while(length&&!crossed){
    const cell=gridIndices[stack[--length]]
@@ -560,7 +607,7 @@ export function terminalSourceForecast(path,grid,z){
     stack[length++]=next
    }
   }
-  if(!crossed)result.push([(key%side)*2,Math.floor(key/side)*2])
+  if(!crossed)result.push(key)
  }
  return result
 }
