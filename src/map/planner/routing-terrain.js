@@ -24,6 +24,64 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const prefixWarm=new Map(), heightRows=new Map()
  let plannedRows = new Map(), phase=0, priorFineZoom=null
  let coveredWarmSources=new Set()
+ let budgetedSources=false
+ let sourceBytes=0,prefixBytes=0
+
+ function discardSource(key){
+  const value=sources.get(key)
+  if(!value)return
+  sources.delete(key)
+  if(!budgetedSources)return
+  const bytes=value.pixels.heights.byteLength
+  sourceBytes-=bytes
+  if(value.pixels.validRows)prefixBytes-=bytes
+ }
+ function trimSources(){
+  if(!budgetedSources){
+   while(sources.size>16)sources.delete(sources.keys().next().value)
+   return
+  }
+  while(sourceBytes>SOURCE_BYTE_LIMIT||sources.size>48){
+   let key=sources.keys().next().value
+   // Whole images are normally available again through the raw tile cache.
+   // Keep small prefixes when doing so stays within the protected budget.
+   if(PREFIX_RESERVE&&prefixBytes<=PREFIX_RESERVE){
+    for(const [candidate,value] of sources){
+     if(value.pixels.validRows)continue
+     key=candidate
+     break
+    }
+   }
+   discardSource(key)
+  }
+ }
+ function rememberSource(key,value){
+  if(!budgetedSources)return remember(sources,key,value,16)
+  if(sources.get(key)===value){
+   sources.delete(key)
+   sources.set(key,value)
+   return value
+  }
+  discardSource(key)
+  sources.set(key,value)
+  const bytes=value.pixels.heights.byteLength
+  sourceBytes+=bytes
+  if(value.pixels.validRows)prefixBytes+=bytes
+  trimSources()
+  return value
+ }
+ function setSourceBudget(enabled){
+  if(budgetedSources===enabled)return
+  budgetedSources=enabled
+  sourceBytes=0
+  prefixBytes=0
+  if(enabled)for(const value of sources.values()){
+   const bytes=value.pixels.heights.byteLength
+   sourceBytes+=bytes
+   if(value.pixels.validRows)prefixBytes+=bytes
+  }
+  trimSources()
+ }
  const decodedWarm=new Map()
  const assignedWarm=new Set()
  let readyPort=null
@@ -76,7 +134,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   return {pixels: await decodeTerrarium(png, {wait: ctx.wait}), resolved}
  }
  async function source(key, z, x, y) {
-  if (sources.has(key)) return remember(sources, key, sources.get(key), 16)
+  if(sources.has(key))return rememberSource(key,sources.get(key))
   let loading = pending.get(key)
   if (!loading) {
    const decoded=decodedWarm.get(key)
@@ -87,7 +145,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    decodedWarm.delete(key)
    const requested = early ? ctx.wait(early).then(result=>result&&(!result.pixels.validRows||
        result.pixels.validRows>=(plannedRows.get(key)??512)) ? result : loadSource(z,x,y)) : loadSource(z,x,y)
-   loading = requested.then(result => remember(sources, key, result, 16))
+   loading = requested.then(result => rememberSource(key,result))
     .finally(() => pending.delete(key))
    pending.set(key, loading)
    if(warmedPrefix&&prefixRefill){
@@ -169,7 +227,8 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   for(const key of heightRows.keys())heights.delete(key)
   heightRows.clear()
   clearDecodeWarm()
-  for(const [key,value] of sources)if(value.pixels.validRows)sources.delete(key)
+  for(const [key,value] of sources)if(value.pixels.validRows)discardSource(key)
+  setSourceBudget(false)
   plannedRows=new Map()
   priorFineZoom=null
   coveredWarmSources.clear()
@@ -188,11 +247,13 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   }
   for(const [key,value] of sources){
    if(!value.pixels.validRows||value.pixels.validRows>=(next.get(key)??512))continue
-   sources.delete(key)
+   discardSource(key)
   }
   for(const [key,old] of prefixWarm){
    if(!next.has(key)||old.rows<next.get(key))prefixWarm.delete(key)
   }
+  const sameFineZoom=!coarse&&priorFineZoom===z
+  setSourceBudget(!coarse&&z===15&&(priorFineZoom===null||sameFineZoom))
   plannedRows=next
   coveredWarmSources=new Set()
   if(!coarse&&priorFineZoom===z){
@@ -616,3 +677,6 @@ const PREFIX_WARM_LIMIT=8
 const FULL_WARM_LIMIT=8
 const READY_LIMIT=6
 const KEEP_TERMINAL_WARM=true
+
+const SOURCE_BYTE_LIMIT=16*1024*1024
+const PREFIX_RESERVE=8388608

@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-prefix-refill-release-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-decoded-prefix-release-v1'
 
 import {slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 
