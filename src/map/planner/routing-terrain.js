@@ -19,6 +19,15 @@ const neighbours = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
 export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const sources = new Map(), pending = new Map(), heights = new Map()
  const prefetched = new Map(), warmed = new Set()
+ const prefixWarm=new Map(), heightRows=new Map()
+ let plannedRows = new Map(), phase=0
+ function queuePrefix(key,rows){
+  if(!ctx.send||ctx.signal.aborted||prefixWarm.size>=PREFIX_WARM_LIMIT||
+     prefixWarm.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))return
+  const [z,x,y]=key.split('/').map(Number)
+  const promise=ctx.send('route-source-decode',{z:z+1,x:x*2,y:y*2,rows}).catch(()=>null)
+  prefixWarm.set(key,{rows,promise})
+ }
  const remember = (cache, key, value, limit) => {
   cache.delete(key)
   cache.set(key, value)
@@ -28,7 +37,9 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  async function loadSource(z, x, y) {
   if (pooled) {
    try {
-    return await ctx.request('route-source-decode', {z, x, y})
+    const rows = plannedRows.get(sourceKeyOf(z,x,y))
+    const tile = rows === undefined ? {z, x, y} : {z, x, y, rows}
+    return await ctx.request('route-source-decode', tile)
    } catch {
     ctx.signal.throwIfAborted()
     pooled = false
@@ -41,9 +52,11 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if (sources.has(key)) return remember(sources, key, sources.get(key), 16)
   let loading = pending.get(key)
   if (!loading) {
-   const early = prefetched.get(key)
+   const early = prefetched.get(key)??prefixWarm.get(key)?.promise
    prefetched.delete(key)
-   const requested = early ? ctx.wait(early).then(result => result ?? loadSource(z, x, y)) : loadSource(z, x, y)
+   prefixWarm.delete(key)
+   const requested = early ? ctx.wait(early).then(result=>result&&(!result.pixels.validRows||
+       result.pixels.validRows>=(plannedRows.get(key)??512)) ? result : loadSource(z,x,y)) : loadSource(z,x,y)
    loading = requested.then(result => remember(sources, key, result, 16))
     .finally(() => pending.delete(key))
    pending.set(key, loading)
@@ -56,17 +69,27 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   y = Math.max(0, Math.min(width - 1, y))
   const key = `${z}/${x}/${y}`
   if (heights.has(key)) return remember(heights, key, heights.get(key), 64)
-  const {pixels, resolved} = await source(sourceKeyOf(z, x, y), z, x, y)
+  const requestKey=sourceKeyOf(z,x,y)
+  const {pixels, resolved} = await source(requestKey,z,x,y)
   const cached = heights.get(key)
-  return cached ?? remember(heights, key, elevationFromSource(pixels, resolved, z, x, y), 64)
+  if(cached)return cached
+  const field=remember(heights,key,elevationFromSource(pixels,resolved,z,x,y),64)
+  if(pixels.validRows)heightRows.set(key,{key:requestKey,rows:pixels.validRows})
+  else heightRows.delete(key)
+  if(heightRows.size>64)for(const entry of heightRows.keys())if(!heights.has(entry))heightRows.delete(entry)
+  return field
  }
- load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key)
+ load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key) && !prefixWarm.has(key)
  // Start the raw lookup for known fields while their decoder jobs queue.
  load.warmRaw = (z, tiles) => {
   if (!pooled || !ctx.send || ctx.signal.aborted) return
   const additions=[]
   for(const [x,y] of tiles){
    const key=sourceKeyOf(z,x,y)
+   if(plannedRows.has(key)){
+    if(PREFIX_WARM_LIMIT)queuePrefix(key,plannedRows.get(key))
+    continue
+   }
    if(warmed.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))continue
    warmed.add(key)
    additions.push([x,y])
@@ -90,12 +113,67 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    if (prefetched.has(key) || pending.has(key) || sources.has(key)) continue
    prefetched.set(key, ctx.send('route-source-decode', {z, x, y}).catch(() => null))
   }
-  if(finer)return ()=>{
+  if(finer && KEEP_TERMINAL_WARM)return ()=>{
    const tiles=terminalSourceForecast(path,finer,z)
    if(tiles.length&&!ctx.signal.aborted)ctx.send('route-warm-terminal',{z,tiles}).catch(()=>{})
   }
  }
+ load.clearRows=()=>{
+  for(const key of heightRows.keys())heights.delete(key)
+  heightRows.clear()
+  for(const [key,value] of sources)if(value.pixels.validRows)sources.delete(key)
+  plannedRows=new Map()
+  prefixWarm.clear()
+ }
+ load.planRows=(z,requests,coarse=false)=>{
+  const plan=pooled&&(coarse ? STREAM_COARSE&&z>=3 : z>=14) ? planNativeRows(z,requests,coarse) : new Map()
+  const next=new Map([...plan].filter(([,rows])=>rows<=MAX_PREFIX_ROWS))
+  // Reuse a decoded partial source and the same derived quadrant objects
+  // when the next pass can read all its own stencils from those rows.
+  for(const [coord,dep] of heightRows){
+   if(dep.rows>=(next.get(dep.key)??512))continue
+   heights.delete(coord)
+   heightRows.delete(coord)
+  }
+  for(const [key,value] of sources){
+   if(!value.pixels.validRows||value.pixels.validRows>=(next.get(key)??512))continue
+   sources.delete(key)
+  }
+  for(const [key,old] of prefixWarm){
+   if(!next.has(key)||old.rows<next.get(key))prefixWarm.delete(key)
+  }
+  plannedRows=next
+  if(!coarse&&PREFIX_WARM_LIMIT){
+   for(const [key,rows] of plannedRows)queuePrefix(key,rows)
+  }
+  if(!coarse&&FULL_WARM_LIMIT&&ctx.send){
+   const keys=[...plan.keys()].filter(key=>!plannedRows.has(key)&&load.needsSource(key))
+   if(keys.length){
+    ctx.send('route-warm-plan',{keys,limit:FULL_WARM_LIMIT,phase:++phase}).catch(()=>{})
+   }
+  }
+ }
  return load
+}
+
+// Cover all fine blocks and their full raw halo. The native elevation
+// resampler also reads the succeeding row even for a zero fractional weight.
+function planNativeRows(z,requests,coarse){
+ const tilesWide=2**(z-1),size=512*tilesWide
+ const rowsFor=new Map()
+ const blockSize=coarse?TILE:ROUTING_BLOCK
+ for(const {tx,ty,blocks} of requests)for(const block of (coarse?[0]:blocks)){
+  const left=tx*TILE+(block%BLOCKS)*ROUTING_BLOCK-HALO
+  const top=ty*TILE+Math.floor(block/BLOCKS)*ROUTING_BLOCK-HALO
+  const right=left+blockSize+2*HALO
+  const first=Math.max(0,top)
+  const bottom=Math.min(size,top+blockSize+2*HALO)
+  for(let x=Math.floor(left/512);x<Math.ceil(right/512);x++)for(let y=Math.floor(first/512);y<Math.ceil(bottom/512);y++){
+   const key=(z-1)+'/'+((x+tilesWide)%tilesWide)+'/'+y
+   rowsFor.set(key,Math.max(rowsFor.get(key)??0,Math.min(512,bottom-y*512+1)))
+  }
+ }
+ return rowsFor
 }
 
 export function collectRoutingBlocks(tiles, samples, spacing, size) {
@@ -445,3 +523,9 @@ export function terminalSourceForecast(path,grid,z){
  }
  return result
 }
+
+const STREAM_COARSE=true
+const MAX_PREFIX_ROWS=448
+const PREFIX_WARM_LIMIT=8
+const FULL_WARM_LIMIT=8
+const KEEP_TERMINAL_WARM=true

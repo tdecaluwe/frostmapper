@@ -31,15 +31,19 @@ export class ElevationTiles extends TileGraph(){
   this.terminalWake=null
   this.routeDeliveries=new Map()
   this.networkDeliveries=new Map()
+  this.exactWarmQueue=null
+  this.exactWarmActive=new Set()
+  this.exactWarmReserved=new Set()
+  this.routeStreams=new Map()
+  this.streamChecks=new Set()
   this.initGraph({name:'elevation (Mapterhorn)',store,memory:64,size:value=>value?.png?.byteLength??0})
  }
  // A root level: a missing tile is downloaded.
  // At most maxDownloads at once; waiting downloads start soonest-needed first
  // (rank: from the jobs asking, reprojection/tile-demand.js), then oldest.
  async computeTile(key,values,{signal,rank=()=>0}={}){
-  if(this.active<this.maxDownloads)this.active++
-  else await new Promise(resolve=>this.waiting.push({resolve,rank,order:++this.order}))
-  try{
+  this.exactWarmReserved.delete(key)
+  return this.downloadInSlot(rank,async()=>{
    signal?.throwIfAborted()
    const start=performance.now()
    const png=await fetchSourceTile(key,{fetchImpl:this.fetchImpl,signal})
@@ -51,11 +55,77 @@ export class ElevationTiles extends TileGraph(){
     this.networkDeliveries.set(key,{elapsed:end-start,end})
    }
    return {png}
+  })
+ }
+ async downloadInSlot(rank,download){
+  if(this.active<this.maxDownloads)this.active++
+  else await new Promise(resolve=>this.waiting.push({resolve,rank,order:++this.order}))
+  try{
+   return await download()
   }finally{
    let next=-1,best=Infinity
    for(let i=0;i<this.waiting.length;i++){const w=this.waiting[i],r=w.rank();if(next<0||r<best||r===best&&w.order<this.waiting[next].order){best=r;next=i}}
    if(next>=0)this.waiting.splice(next,1)[0].resolve();else this.active--
    this.pumpTerminal()
+   this.pumpExactWarm()
+  }
+ }
+ async openRouteStream(key,{rank=()=>0,isCurrent=()=>true,group}={}){
+  if(!this.hasSlowRouteDelivery(group))return null
+  if(this.streamChecks.has(key)||!isCurrent())return null
+  const {memory,pending,store}=this.graph
+  if(memory.has(key)||pending.has(key))return null
+  this.streamChecks.add(key)
+  let queued=false
+  try {
+   if(await store?.get(key)||!isCurrent()||memory.has(key)||pending.has(key))return null
+   const token=++this.order
+   queued=true
+   return await new Promise(resolve=>{
+    void this.downloadInSlot(rank,async()=>{
+     if(!isCurrent()||memory.has(key)||pending.has(key))return resolve(null)
+     // The worker owns the partial response. Reserve this download slot
+     // until it reports completion, or release it if the worker is gone.
+     return new Promise(release=>{
+      const close=()=>{
+       if(!this.routeStreams.delete(token))return
+       clearTimeout(timer)
+       release()
+      }
+      const timer=setTimeout(close,15000)
+      this.routeStreams.set(token,close)
+      resolve({token})
+     })
+    }).catch(()=>resolve(null)).finally(()=>this.streamChecks.delete(key))
+   })
+  }finally{
+   if(!queued)this.streamChecks.delete(key)
+  }
+ }
+ closeRouteStream(token){this.routeStreams.get(token)?.()}
+ // Queue only current-pass native keys. A normal demand joins the pending
+ // graph entry and raises its rank with no second download.
+ warmExactPlan(keys,limit,phase,{rank=()=>0,isCurrent=()=>true,group}={}){
+  if(!isCurrent()||!this.hasSlowRouteDelivery(group))return
+  const previous=this.exactWarmQueue
+  if(previous?.group===group&&previous.phase>=phase)return
+  this.exactWarmQueue={group,phase,rank,isCurrent,limit:Math.min(12,limit),keys:keys.slice(0,64)}
+  this.pumpExactWarm()
+ }
+ pumpExactWarm(){
+  const work=this.exactWarmQueue
+  if(!work)return
+  if(!work.isCurrent()){this.exactWarmQueue=null;return}
+  while(work.keys.length&&!this.waiting.length&&this.active+this.exactWarmReserved.size<this.maxDownloads-2&&this.exactWarmActive.size<work.limit){
+   const key=work.keys.shift()
+   if(this.graph.memory.has(key)||this.graph.pending.has(key)||this.streamChecks.has(key))continue
+   this.exactWarmActive.add(key)
+   this.exactWarmReserved.add(key)
+   this.fetchTile(key,{owner:'routing',rank:()=>work.rank()+750000}).catch(()=>{}).finally(()=>{
+    this.exactWarmActive.delete(key)
+    this.exactWarmReserved.delete(key)
+    this.pumpExactWarm()
+   })
   }
  }
  // Admit a few raw sources early while keeping download slots for demand.
@@ -165,7 +235,10 @@ export function elevationTiles(pool){
   pools.add(pool)
   pool.provide('elevation-tile',({z,x,y,owner},ctx)=>shared.routedSource(z,x,y,owner,ctx))
   pool.provide('route-warm-raw',({z,tiles},{rank=()=>0}={})=>shared.warmRouteSources(z,tiles,rank))
+  pool.provide('route-warm-plan',({keys,limit,phase},context)=>shared.warmExactPlan(keys,limit,phase,context))
   pool.provide('route-warm-terminal',({z,tiles},ctx)=>shared.warmTerminalSources(z,tiles,ctx))
+  pool.provide('route-stream-open',(key,ctx)=>shared.openRouteStream(key,ctx))
+  pool.provide('route-stream-close',token=>shared.closeRouteStream(token))
   pool.provide('elevation-used',({key,owner})=>shared.touchTile(key,owner))
  }
  return shared

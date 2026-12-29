@@ -128,6 +128,7 @@ self.addEventListener('fetch',event=>{
  if(request.method!=='GET')return
  // Card thumbnails load directly and do not use the offline tiles.
  if(request.destination==='image'&&url.searchParams.get('frostmapper-preview')==='1')return
+ if(url.hostname==='tiles.mapterhorn.com'&&url.searchParams.get('frostmapper-route-stream')==='1')return
  if(tileHost(url)){
   event.respondWith(loader.load({key:request.url,request,backend:'tiles',versioned:true,priority:PRIORITY.FRAME_VISUAL,store:false}))
   return

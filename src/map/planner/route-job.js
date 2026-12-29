@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-terminalnetworkrelease-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-direct-prefix-release-prep-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-normal-rolling64default-v1'
 
 const legs = new Map()
@@ -56,7 +56,7 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 // slope from the bilinear surface. `zoom` asks for that DEM zoom instead of
 // the one matching the node spacing (still lowered to stay within the tile
 // budget).
-export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch) {
+export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch, planCoarse) {
  const {nodes, spacing} = corridor
  const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
  // Aim for DEM samples at least as close as the graph nodes. Reduce source
@@ -86,8 +86,10 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
   samples = nodes.map(node => locate(node, true))
  }
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
- const warmTerminal = z === MAX_TERRAIN_ZOOM - 1 ? prefetch?.() : null
  const requests = [...tiles.values()]
+ if(loadFineField)loadFineField.planRows?.(z,requests)
+ else planCoarse?.(z,requests,true)
+ const warmTerminal = z === MAX_TERRAIN_ZOOM - 1 ? prefetch?.() : null
  let cursor = 0
  const nextRequest = loadFineField?.admit?.(z, requests) ?? (() => requests[cursor++])
  const loading = Promise.all(Array.from({length: Math.min(loadFineField ? 16 : 8, requests.length)}, async () => {
@@ -233,13 +235,14 @@ function pixelSampler(tiles, size) {
 }
 
 async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pause, fineFieldLoader, showDraft, prefetch) {
+ fineFieldLoader?.clearRows?.()
  let next = makeCorridor(a, b)
  let corridor, field, path
  const search = (grid, sampled, frontier) =>
   findLegInWorker(grid, sampled, weights, makeEdgeScorer(grid, sampled, weights), frontier, pause, cancelled)
  for (let pass = 0; next && pass < MAX_COARSE_PASSES; pass++) {
   const before = performance.now()
-  const sampled = await terrain(next, cancelled, loadTile, true, smoothed)
+  const sampled = await terrain(next, cancelled, loadTile, true, smoothed, undefined, undefined, undefined, fineFieldLoader?.planRows)
   const loaded = performance.now()
   if (cancelled()) return null
   const frontier = new Set()
@@ -355,7 +358,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=6
+export const protocol=7
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
  const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})
@@ -398,9 +401,12 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
    return routingField(z, x, y, blocks, routingElevation, ctx.yield, computeCPU,
     z === MAX_TERRAIN_ZOOM ? previousPass : null, !pass, true)
   }
+  loadField.planRows=routingElevation.planRows
   if (canPoolTerrain) loadField.admit = (z, requests) => fineFieldAdmission(z, requests, routingElevation.needsSource)
   return loadField
  }
+ fineFieldLoader.clearRows=routingElevation.clearRows
+ fineFieldLoader.planRows=routingElevation.planRows
  const result = await planRoute(points, weights, {
   cancelled: () => ctx.signal.aborted,
   pause: ctx.yield,

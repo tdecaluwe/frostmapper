@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-terminalnetworkrelease-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-direct-prefix-release-prep-v1'
 import {slopeFieldSteps} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 
 export const protocol = 2
