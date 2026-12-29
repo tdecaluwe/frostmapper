@@ -492,25 +492,30 @@ export async function computeRoutingField(input, z, y, blocks, pause, packed = f
  return output
 }
 
-// The final grid includes every vertex of the preceding path. At the
-// forecast zoom, the four bilinear corners and their raw smoothing halo
-// give a set of source images which that vertex forces.
-function cutSourceTiles([lon,lat],z,emit){
+// An original-grid vertex on the winning path is retained by refinement.
+// Test only the blocks containing its four bilinear corners. Extra block
+// padding in the final pass can only increase this required row count.
+function cutDeepSourceTiles([lon,lat],z,emit){
  if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lat)>85.05112878)return
- const width=2**z,size=TILE*width,mask=size-1
- const left=Math.floor((lon+180)/360*size-.5)
- const top=Math.floor(Math.max(0,Math.min(mask,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5)))
- const bottom=Math.min(mask,top+1)
- let x0=left>>8,x1=(left+1)>>8,y0=top>>8,y1=bottom>>8
- if((left&255)<ROUTING_BLOCK)x0--
- if(((left+1)&255)>=TILE-ROUTING_BLOCK)x1++
- if((top&255)<ROUTING_BLOCK&&y0>0)y0--
- if((bottom&255)>=TILE-ROUTING_BLOCK&&y1+1<width)y1++
- const side=width>>1
- for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)
-  emit((y>>1)*side+((x&(width-1))>>1))
+ const side=2**(z-1),size=512*side
+ const x=(lon+180)/360*size-.5
+ const y=Math.max(0,Math.min(size-1,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5))
+ const left=Math.floor(x),top=Math.floor(y)
+ const x0=Math.floor(left/ROUTING_BLOCK),x1=Math.floor((left+1)/ROUTING_BLOCK)
+ const y0=Math.floor(top/ROUTING_BLOCK),y1=Math.floor(Math.min(size-1,top+1)/ROUTING_BLOCK)
+ for(let by=y0;by<=y1;by++){
+  const first=Math.max(0,by*ROUTING_BLOCK-HALO)
+  const bottom=Math.min(size,(by+1)*ROUTING_BLOCK+HALO)
+  for(let sy=Math.floor(first/512);sy<Math.ceil(bottom/512);sy++){
+   if(bottom-sy*512+1<=MAX_PREFIX_ROWS)continue
+   for(let bx=x0;bx<=x1;bx++){
+    const lo=Math.floor((bx*ROUTING_BLOCK-HALO)/512)
+    const hi=Math.ceil(((bx+1)*ROUTING_BLOCK+HALO)/512)
+    for(let sx=lo;sx<hi;sx++)emit(sy*side+((sx+side)%side))
+   }
+  }
+ }
 }
-
 
 // Work backwards from the destination. A path from the start must cross the
 // terminal boundary because every graph edge advances at most one column.
@@ -534,7 +539,7 @@ export function terminalSourceForecast(path,grid,z){
  for(let i=0;i<nodes.length;i++){
   const col=Math.floor(gridIndices[i]/rows)
   if((col-boundary)*direction<=0)continue
-  cutSourceTiles(nodes[i],z,key=>{masks[i]|=candidates.get(key)??0})
+  cutDeepSourceTiles(nodes[i],z,key=>{masks[i]|=candidates.get(key)??0})
  }
  const visited=new Uint8Array(nodes.length),stack=new Int32Array(nodes.length),result=[]
  for(const [key,mask] of candidates){

@@ -48,8 +48,8 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-coarse-page-wave-v1', import.meta.url).href
-const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-coarse-page-wave-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-deep-terminal-release-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-deep-terminal-release-v1', import.meta.url).href
 const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-compulsory-cut-compact-prefix-main-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
