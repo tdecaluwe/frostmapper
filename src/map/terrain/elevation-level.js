@@ -70,8 +70,9 @@ export class ElevationTiles extends TileGraph(){
    this.pumpExactWarm()
   }
  }
- async openRouteStream(key,{rank=()=>0,isCurrent=()=>true,group}={}){
-  if(!this.hasSlowRouteDelivery(group))return null
+ async openRouteStream(key,{rank=()=>0,isCurrent=()=>true,group}={},shallow=false){
+  const unsampled=(this.routeDeliveries.get(group)?.size??0)<3
+  if(!this.hasSlowRouteDelivery(group)&&!(shallow&&unsampled))return null
   if(this.streamChecks.has(key)||!isCurrent())return null
   const {memory,pending,store}=this.graph
   if(memory.has(key)||pending.has(key))return null
@@ -238,6 +239,7 @@ export function elevationTiles(pool){
   pool.provide('route-warm-plan',({keys,limit,phase},context)=>shared.warmExactPlan(keys,limit,phase,context))
   pool.provide('route-warm-terminal',({z,tiles},ctx)=>shared.warmTerminalSources(z,tiles,ctx))
   pool.provide('route-stream-open',(key,ctx)=>shared.openRouteStream(key,ctx))
+  pool.provide('route-stream-shallow-open',(key,ctx)=>shared.openRouteStream(key,ctx,true))
   pool.provide('route-stream-close',token=>shared.closeRouteStream(token))
   pool.provide('elevation-used',({key,owner})=>shared.touchTile(key,owner))
  }

@@ -47,7 +47,7 @@ async function decodeLosslessWebP(bytes, ctx) {
 }
 
 async function streamRows(key,rows,ctx) {
- const opened=await ctx.request('route-stream-open',key)
+ const opened=await ctx.request(rows<=9?'route-stream-shallow-open':'route-stream-open',key)
  if(!opened)return null
  const abort=new AbortController()
  let reader

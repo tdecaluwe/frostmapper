@@ -130,6 +130,24 @@ await test('a decoder joining previously warmed bytes observes the HTTP delivery
  assert.equal(level.hasSlowRouteDelivery(group),true)
  assert.equal(s.requests.length,3)
 })
+await test('shallow route streams can start before delivery samples without bypassing cache or slots',async()=>{
+ const level=new ElevationTiles({maxDownloads:1})
+ const key='9/266/143',cold={group:1,isCurrent:()=>true}
+ assert.equal(await level.openRouteStream(key,cold),null)
+ const open=await level.openRouteStream(key,cold,true)
+ assert.ok(open?.token)
+ assert.equal(level.active,1)
+ assert.equal(await level.openRouteStream(key,cold,true),null,'deduplicate a pending stream')
+ level.closeRouteStream(open.token)
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(level.active,0)
+ assert.equal(await level.openRouteStream(key,{...cold,isCurrent:()=>false},true),null)
+
+ for(let i=0;i<3;i++)level.rememberRouteDelivery(2,`9/${i}/0`,10)
+ assert.equal(await level.openRouteStream(key,{group:2},true),null,'sampled fast routes use the full fetch')
+ const cached=new ElevationTiles({store:{get:async()=>({png:new Uint8Array([1])})}})
+ assert.equal(await cached.openRouteStream(key,cold,true),null,'reuse an existing complete image')
+})
 await test('downloads are capped',async()=>{
  const s=server({delay:20}),level=new ElevationTiles({fetchImpl:s.fetch,maxDownloads:3})
  await Promise.all(Array.from({length:10},(_,i)=>level.source(7,2*i,0)))
