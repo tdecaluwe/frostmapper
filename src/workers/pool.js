@@ -308,7 +308,9 @@ export class WorkerPool{
    const provider=this.providers[message.topic]
    if(!provider){reply({error:`No provider for ${message.topic}`});return}
    const rank=job?()=>this.rankOf(job,true):()=>0
-   Promise.resolve().then(()=>provider(message.data,{rank})).then(result=>reply({result}),reject)
+   const group=job?.routeGroup??job?.id
+   const isCurrent=()=>this.jobs.has(group)
+   Promise.resolve().then(()=>provider(message.data,{rank,isCurrent,group})).then(result=>reply({result}),reject)
    return
   }
   if(message.type==='swapped'){

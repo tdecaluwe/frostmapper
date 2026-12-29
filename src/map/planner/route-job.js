@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-source-admission-wide-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-terminalnetworkrelease-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-normal-rolling64default-v1'
 
 const legs = new Map()
@@ -86,11 +86,11 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
   samples = nodes.map(node => locate(node, true))
  }
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
- if (z === MAX_TERRAIN_ZOOM - 1) prefetch?.()
+ const warmTerminal = z === MAX_TERRAIN_ZOOM - 1 ? prefetch?.() : null
  const requests = [...tiles.values()]
  let cursor = 0
  const nextRequest = loadFineField?.admit?.(z, requests) ?? (() => requests[cursor++])
- await Promise.all(Array.from({length: Math.min(loadFineField ? 16 : 8, requests.length)}, async () => {
+ const loading = Promise.all(Array.from({length: Math.min(loadFineField ? 16 : 8, requests.length)}, async () => {
   while (!cancelled()) {
    const tile = nextRequest()
    if (!tile) break
@@ -102,6 +102,8 @@ export async function terrain(corridor, cancelled, loadTile, smooth = true, smoo
    } catch (error) { if (error?.name === 'AbortError') throw error }
   }
  }))
+ if (typeof warmTerminal === 'function') warmTerminal()
+ await loading
  const heights = new Float64Array(samples.length).fill(NaN)
  const grades = new Float64Array(samples.length).fill(NaN)
  const read = sample => {
@@ -264,7 +266,7 @@ async function solveTerrainLeg(a, b, weights, cancelled, loadTile, smoothed, pau
   // steep patch a few metres across, which the map shows at 30°+, reads as
   // 20–25° (Danskehytta, 62.100° N 7.532° E: 32° on the map, 25° at z14).
   const loadFineField = fineFieldLoader?.(pass)
-  const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM) : null
+  const prefetchFinal = !pass && loadFineField && prefetch ? () => prefetch(path, MAX_TERRAIN_ZOOM, finer) : null
   const before = performance.now()
   const finerField = await terrain(finer, cancelled, loadTile, true, smoothed, MAX_TERRAIN_ZOOM, loadFineField, prefetchFinal)
   if (cancelled()) return null
@@ -353,7 +355,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=5
+export const protocol=6
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
  const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})

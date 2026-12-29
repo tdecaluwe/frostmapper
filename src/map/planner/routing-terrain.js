@@ -76,7 +76,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  // The coarse path predicts the beginning of the final fine corridor.
  // Leave speculative work in the route's job group, with its own bounded
  // cache so it cannot evict the current pass's decoded source tiles.
- load.prefetch = (path, z) => {
+ load.prefetch = (path, z, finer) => {
   if (!pooled || !ctx.send || ctx.signal.aborted) return
   const width = 2 ** z
   for (const [lon, lat] of path) {
@@ -89,6 +89,10 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    const key = sourceKeyOf(z, x, y)
    if (prefetched.has(key) || pending.has(key) || sources.has(key)) continue
    prefetched.set(key, ctx.send('route-source-decode', {z, x, y}).catch(() => null))
+  }
+  if(finer)return ()=>{
+   const tiles=terminalSourceForecast(path,finer,z)
+   if(tiles.length&&!ctx.signal.aborted)ctx.send('route-warm-terminal',{z,tiles}).catch(()=>{})
   }
  }
  return load
@@ -372,4 +376,72 @@ export async function computeRoutingField(input, z, y, blocks, pause, packed = f
   }
  }
  return output
+}
+
+// The final grid includes every vertex of the preceding path. At the
+// forecast zoom, the four bilinear corners and their raw smoothing halo
+// give a set of source images which that vertex forces.
+function cutSourceTiles([lon,lat],z,emit){
+ if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lat)>85.05112878)return
+ const width=2**z,size=TILE*width,mask=size-1
+ const left=Math.floor((lon+180)/360*size-.5)
+ const top=Math.floor(Math.max(0,Math.min(mask,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*size/2-.5)))
+ const bottom=Math.min(mask,top+1)
+ let x0=left>>8,x1=(left+1)>>8,y0=top>>8,y1=bottom>>8
+ if((left&255)<ROUTING_BLOCK)x0--
+ if(((left+1)&255)>=TILE-ROUTING_BLOCK)x1++
+ if((top&255)<ROUTING_BLOCK&&y0>0)y0--
+ if((bottom&255)>=TILE-ROUTING_BLOCK&&y1+1<width)y1++
+ const side=width>>1
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)
+  emit((y>>1)*side+((x&(width-1))>>1))
+}
+
+
+// Work backwards from the destination. A path from the start must cross the
+// terminal boundary because every graph edge advances at most one column.
+export function terminalSourceForecast(path,grid,z){
+ const {nodes,rows,columns,gridIndices,indexByCell,start,end}=grid
+ const startCol=Math.floor(gridIndices[start]/rows),endCol=Math.floor(gridIndices[end]/rows)
+ const direction=Math.sign(endCol-startCol),span=Math.min(96,Math.floor(Math.abs(endCol-startCol)/3))
+ if(span<2)return []
+ const boundary=endCol-span*direction
+ const width=2**z,side=width>>1
+ const candidates=new Map()
+ for(let i=path.length-1;i>=0&&candidates.size<6;i--){
+  const [lon,lat]=path[i]
+  if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lat)>85.05112878)continue
+  const x=Math.floor((lon+180)/360*side)&(side-1)
+  const y=Math.max(0,Math.min(side-1,Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*side/2)))
+  const key=y*side+x
+  if(!candidates.has(key))candidates.set(key,1<<candidates.size)
+ }
+ const masks=new Uint8Array(nodes.length)
+ for(let i=0;i<nodes.length;i++){
+  const col=Math.floor(gridIndices[i]/rows)
+  if((col-boundary)*direction<=0)continue
+  cutSourceTiles(nodes[i],z,key=>{masks[i]|=candidates.get(key)??0})
+ }
+ const visited=new Uint8Array(nodes.length),stack=new Int32Array(nodes.length),result=[]
+ for(const [key,mask] of candidates){
+  let length=0,crossed=false
+  if(!(masks[end]&mask)){
+   stack[length++]=end
+   visited[end]=mask
+  }
+  while(length&&!crossed){
+   const cell=gridIndices[stack[--length]]
+   const col=Math.floor(cell/rows),row=cell%rows
+   for(let dx=-1;dx<=1&&!crossed;dx++)for(let dy=-1;dy<=1;dy++){
+    if((!dx&&!dy)||col+dx<0||col+dx>=columns||row+dy<0||row+dy>=rows)continue
+    const next=indexByCell.get(cell+dx*rows+dy)
+    if(next===undefined||visited[next]===mask||(masks[next]&mask))continue
+    if(col+dx===boundary){crossed=true;break}
+    visited[next]=mask
+    stack[length++]=next
+   }
+  }
+  if(!crossed)result.push([(key%side)*2,Math.floor(key/side)*2])
+ }
+ return result
 }

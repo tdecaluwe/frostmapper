@@ -12,11 +12,25 @@ import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './eleva
 
 const MAX_DOWNLOADS=16
 const MAX_ROUTE_WARM_DOWNLOADS=8
+const MAX_TERMINAL_DOWNLOADS=4
+const TERMINAL_QUEUE_LIMIT=12
+const TERMINAL_HEADROOM=4
+const TERMINAL_GRACE_MS=60
+const TERMINAL_LIFETIME_MS=3500
+const TERMINAL_SLOW_MS=120
+const TERMINAL_DELIVERY_SAMPLES=6
+const TERMINAL_NETWORK_SAMPLES=64
+const TERMINAL_NETWORK_MAX_AGE_MS=8000
 const DATABASE='frostmapper-terrain'
 
 export class ElevationTiles extends TileGraph(){
  constructor({store=null,fetchImpl=(...args)=>fetch(...args),maxDownloads=MAX_DOWNLOADS}={}){
   super();Object.assign(this,{fetchImpl,maxDownloads});this.active=0;this.waiting=[];this.order=0;this.warming=new Set()
+  this.terminalQueued=new Map()
+  this.terminalActive=new Set()
+  this.terminalWake=null
+  this.routeDeliveries=new Map()
+  this.networkDeliveries=new Map()
   this.initGraph({name:'elevation (Mapterhorn)',store,memory:64,size:value=>value?.png?.byteLength??0})
  }
  // A root level: a missing tile is downloaded.
@@ -27,11 +41,21 @@ export class ElevationTiles extends TileGraph(){
   else await new Promise(resolve=>this.waiting.push({resolve,rank,order:++this.order}))
   try{
    signal?.throwIfAborted()
-   return {png:await fetchSourceTile(key,{fetchImpl:this.fetchImpl,signal})}
+   const start=performance.now()
+   const png=await fetchSourceTile(key,{fetchImpl:this.fetchImpl,signal})
+   if(png){
+    const end=performance.now()
+    this.networkDeliveries.delete(key)
+    if(this.networkDeliveries.size>=TERMINAL_NETWORK_SAMPLES)
+     this.networkDeliveries.delete(this.networkDeliveries.keys().next().value)
+    this.networkDeliveries.set(key,{elapsed:end-start,end})
+   }
+   return {png}
   }finally{
    let next=-1,best=Infinity
    for(let i=0;i<this.waiting.length;i++){const w=this.waiting[i],r=w.rank();if(next<0||r<best||r===best&&w.order<this.waiting[next].order){best=r;next=i}}
    if(next>=0)this.waiting.splice(next,1)[0].resolve();else this.active--
+   this.pumpTerminal()
   }
  }
  // Admit a few raw sources early while keeping download slots for demand.
@@ -47,6 +71,68 @@ export class ElevationTiles extends TileGraph(){
    this.fetchTile(key,{owner:'routing',rank:()=>rank()+1000000}).catch(()=>{}).finally(()=>this.warming.delete(key))
   }
   return admitted
+ }
+ // Terminal hints expire and use the same queue and store as demand.
+ // Give the current pass time to submit demand, then start a bounded number
+ // only when the download queue is empty and several slots are free.
+ warmTerminalSources(z,tiles,{rank=()=>0,isCurrent=()=>true,group}={}){
+  if(!isCurrent()||!this.hasSlowRouteDelivery(group))return
+  const now=performance.now()
+  for(const [x,y] of tiles){
+   if(this.terminalQueued.size>=TERMINAL_QUEUE_LIMIT)break
+   const key=sourceKeyOf(z,x,y)
+   if(this.graph.memory.has(key)||this.graph.pending.has(key)||this.terminalQueued.has(key))continue
+   this.terminalQueued.set(key,{ready:now+TERMINAL_GRACE_MS,expires:now+TERMINAL_LIFETIME_MS,rank,isCurrent})
+  }
+  this.pumpTerminal()
+ }
+ pumpTerminal(){
+  if(!this.terminalQueued.size)return
+  const now=performance.now()
+  const canStart=()=>!this.waiting.length&&this.terminalActive.size<MAX_TERMINAL_DOWNLOADS&&
+   this.active+this.terminalActive.size<this.maxDownloads-TERMINAL_HEADROOM
+  let nextWake=Infinity
+  for(const [key,hint] of this.terminalQueued){
+   if(hint.expires<=now||!hint.isCurrent()||this.graph.memory.has(key)||this.graph.pending.has(key)){
+    this.terminalQueued.delete(key)
+    continue
+   }
+   if(hint.ready>now||!canStart()){
+    nextWake=Math.min(nextWake,hint.ready>now?hint.ready:hint.expires)
+    continue
+   }
+   this.terminalQueued.delete(key)
+   this.terminalActive.add(key)
+   this.fetchTile(key,{owner:'routing',rank:()=>hint.rank()+1000000})
+    .catch(()=>{}).finally(()=>{this.terminalActive.delete(key);this.pumpTerminal()})
+  }
+  clearTimeout(this.terminalWake)
+  this.terminalWake=Number.isFinite(nextWake)?setTimeout(()=>this.pumpTerminal(),Math.max(0,nextWake-now)):null
+ }
+ hasSlowRouteDelivery(group){
+  const recent=this.routeDeliveries.get(group)
+  if(!recent||recent.size<3)return false
+  let slow=0
+  for(const elapsed of recent.values())if(elapsed>=TERMINAL_SLOW_MS)slow++
+  return slow>recent.size/2
+ }
+ rememberRouteDelivery(group,key,elapsed){
+  if(!this.routeDeliveries.has(group)&&this.routeDeliveries.size>=16)
+   this.routeDeliveries.delete(this.routeDeliveries.keys().next().value)
+  const recent=this.routeDeliveries.get(group)??new Map()
+  recent.delete(key)
+  recent.set(key,elapsed)
+  if(recent.size>TERMINAL_DELIVERY_SAMPLES)recent.delete(recent.keys().next().value)
+  this.routeDeliveries.set(group,recent)
+ }
+ async routedSource(z,x,y,owner,{rank,group,isCurrent}={}){
+  const result=await this.source(z,x,y,{owner,rank})
+  if(owner==='routing'&&group!==undefined&&isCurrent?.()){
+   const delivery=this.networkDeliveries.get(result.key)
+   if(delivery&&performance.now()-delivery.end<=TERMINAL_NETWORK_MAX_AGE_MS)
+    this.rememberRouteDelivery(group,result.key,delivery.elapsed)
+  }
+  return result
  }
  /** The source tile serving elevation tile z/x/y (x wraps, y clamps): its
   * own, or the nearest ancestor the server has: {png, key}. Options:
@@ -77,8 +163,9 @@ export function elevationTiles(pool){
  }
  if(pool&&!pools.has(pool)){
   pools.add(pool)
-  pool.provide('elevation-tile',({z,x,y,owner},{rank}={})=>shared.source(z,x,y,{owner,rank}))
+  pool.provide('elevation-tile',({z,x,y,owner},ctx)=>shared.routedSource(z,x,y,owner,ctx))
   pool.provide('route-warm-raw',({z,tiles},{rank=()=>0}={})=>shared.warmRouteSources(z,tiles,rank))
+  pool.provide('route-warm-terminal',({z,tiles},ctx)=>shared.warmTerminalSources(z,tiles,ctx))
   pool.provide('elevation-used',({key,owner})=>shared.touchTile(key,owner))
  }
  return shared

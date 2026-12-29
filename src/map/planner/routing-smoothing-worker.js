@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-source-admission-wide-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-terminalnetworkrelease-v1'
 
 import {slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 

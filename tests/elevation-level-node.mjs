@@ -79,6 +79,57 @@ await test('an admitted warm source preserves routing ownership and ancestor fal
  assert.deepEqual(await level.source(5,2,2,{owner:'routing'}),source)
  assert.equal(s.requests.length,2)
 })
+await test('terminal warming needs slow delivery and leaves slots for current requests',async()=>{
+ const requests=[],complete=new Map(),tick=()=>new Promise(resolve=>setImmediate(resolve))
+ const level=new ElevationTiles({maxDownloads:8,fetchImpl:url=>new Promise(resolve=>{
+  const key=url.match(/\/(\d+\/\d+\/\d+)\.webp$/)[1]
+  requests.push(key)
+  complete.set(key,()=>resolve(new Response(new Uint8Array([25]))))
+ })})
+ const group=7,options={group,isCurrent:()=>true}
+ const demand=Array.from({length:4},(_,i)=>level.source(5,i*2,0))
+ await tick()
+ const warm=()=>level.warmTerminalSources(5,[[8,0]],options)
+ level.rememberRouteDelivery(group,'4/0/0',150)
+ level.rememberRouteDelivery(group,'4/1/0',120)
+ level.rememberRouteDelivery(group,'4/1/0',125)
+ warm()
+ assert.equal(level.terminalQueued.size,0,'duplicate delivery samples count once')
+ level.rememberRouteDelivery(group,'4/2/0',10)
+ warm()
+ const terminal='4/4/0'
+ level.terminalQueued.get(terminal).ready=0
+ level.pumpTerminal()
+ assert.equal(requests.length,4,'terminal warming keeps capacity for current work')
+
+ complete.get('4/0/0')()
+ await demand[0]
+ await tick()
+ assert.equal(requests.at(-1),terminal)
+ const joined=level.source(5,8,0,{owner:'routing'})
+ complete.get(terminal)()
+ assert.deepEqual(new Uint8Array((await joined).png),new Uint8Array([25]))
+ assert.equal(requests.filter(key=>key===terminal).length,1)
+
+ let current=true
+ level.warmTerminalSources(5,[[10,0]],{group,isCurrent:()=>current})
+ current=false
+ level.pumpTerminal()
+ assert.equal(level.terminalQueued.size,0)
+ assert.equal(requests.length,5)
+ for(let i=1;i<4;i++)complete.get(`4/${i}/0`)()
+ await Promise.all(demand)
+})
+await test('a decoder joining previously warmed bytes observes the HTTP delivery time',async()=>{
+ const s=server({delay:145}),level=new ElevationTiles({fetchImpl:s.fetch})
+ const coords=[[0,0],[2,0],[4,0]],group=9
+ level.warmRouteSources(5,coords,()=>0)
+ await Promise.all(coords.map(([x,y])=>level.source(5,x,y)))
+ assert.equal(level.hasSlowRouteDelivery(group),false)
+ await Promise.all(coords.map(([x,y])=>level.routedSource(5,x,y,'routing',{group,isCurrent:()=>true})))
+ assert.equal(level.hasSlowRouteDelivery(group),true)
+ assert.equal(s.requests.length,3)
+})
 await test('downloads are capped',async()=>{
  const s=server({delay:20}),level=new ElevationTiles({fetchImpl:s.fetch,maxDownloads:3})
  await Promise.all(Array.from({length:10},(_,i)=>level.source(7,2*i,0)))
@@ -114,6 +165,7 @@ await test('pool jobs are served by request, and the overview counts the level o
  const providers={},pool={provide:(topic,fn)=>{providers[topic]=fn}}
  const level=elevationTiles(pool);elevationTiles(pool)
  assert.equal(typeof providers['elevation-tile'],'function')
+ assert.equal(typeof providers['route-warm-terminal'],'function')
  // Steepness and routing both reach it.
  const report=await graphStorage([{id:'steepness',levels:[level]},{id:'routing',levels:[level]}],{usageOf:()=>({bytes:5,entries:1})})
  assert.equal(report.total,5);assert.deepEqual(report.rows.map(row=>row.levels[0].shared),[true,true])
