@@ -22,6 +22,16 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const prefixWarm=new Map(), heightRows=new Map()
  let plannedRows = new Map(), phase=0, priorFineZoom=null
  let coveredWarmSources=new Set()
+ const decodedWarm=new Map()
+ const assignedWarm=new Set()
+ let readyPort=null
+ function clearDecodeWarm(){
+  readyPort?.close()
+  readyPort=null
+  decodedWarm.clear()
+  assignedWarm.clear()
+ }
+ ctx.signal?.addEventListener('abort',clearDecodeWarm,{once:true})
  function queuePrefix(key,rows){
   if(!ctx.send||ctx.signal.aborted||coveredWarmSources.has(key)||prefixWarm.size>=PREFIX_WARM_LIMIT||
      prefixWarm.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))return
@@ -53,9 +63,11 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if (sources.has(key)) return remember(sources, key, sources.get(key), 16)
   let loading = pending.get(key)
   if (!loading) {
-   const early = prefetched.get(key)??prefixWarm.get(key)?.promise
+   const decoded=decodedWarm.get(key)
+   const early = prefetched.get(key)??prefixWarm.get(key)?.promise??decoded
    prefetched.delete(key)
    prefixWarm.delete(key)
+   decodedWarm.delete(key)
    const requested = early ? ctx.wait(early).then(result=>result&&(!result.pixels.validRows||
        result.pixels.validRows>=(plannedRows.get(key)??512)) ? result : loadSource(z,x,y)) : loadSource(z,x,y)
    loading = requested.then(result => remember(sources, key, result, 16))
@@ -71,6 +83,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   const key = `${z}/${x}/${y}`
   if (heights.has(key)) return remember(heights, key, heights.get(key), 64)
   const requestKey=sourceKeyOf(z,x,y)
+  if(readyPort)assignedWarm.add(requestKey)
   const {pixels, resolved} = await source(requestKey,z,x,y)
   const cached = heights.get(key)
   if(cached)return cached
@@ -80,7 +93,8 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if(heightRows.size>64)for(const entry of heightRows.keys())if(!heights.has(entry))heightRows.delete(entry)
   return field
  }
- load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key) && !prefixWarm.has(key)
+ load.needsSource = key => !sources.has(key) && !pending.has(key) && !prefetched.has(key) && !prefixWarm.has(key) && !decodedWarm.has(key)
+ load.finishWarm=clearDecodeWarm
  // Start the raw lookup for known fields while their decoder jobs queue.
  load.warmRaw = (z, tiles) => {
   if (!pooled || !ctx.send || ctx.signal.aborted) return
@@ -92,7 +106,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
     if(PREFIX_WARM_LIMIT)queuePrefix(key,plannedRows.get(key))
     continue
    }
-   if(warmed.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))continue
+   if(warmed.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key)||decodedWarm.has(key))continue
    warmed.add(key)
    additions.push([x,y])
   }
@@ -112,7 +126,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    const row = Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * width / 2)
    const y = Math.max(0, Math.min(width - 1, row))
    const key = sourceKeyOf(z, x, y)
-   if (prefetched.has(key) || pending.has(key) || sources.has(key)) continue
+   if (prefetched.has(key) || pending.has(key) || sources.has(key) || decodedWarm.has(key)) continue
    prefetched.set(key, ctx.send('route-source-decode', {z, x, y}).catch(() => null))
   }
   if(finer && KEEP_TERMINAL_WARM)return ()=>{
@@ -123,6 +137,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  load.clearRows=()=>{
   for(const key of heightRows.keys())heights.delete(key)
   heightRows.clear()
+  clearDecodeWarm()
   for(const [key,value] of sources)if(value.pixels.validRows)sources.delete(key)
   plannedRows=new Map()
   priorFineZoom=null
@@ -130,6 +145,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   prefixWarm.clear()
  }
  load.planRows=(z,requests,coarse=false)=>{
+  clearDecodeWarm()
   const plan=pooled&&(coarse ? STREAM_COARSE&&z>=3 : z>=14) ? planNativeRows(z,requests,coarse) : new Map()
   const next=new Map([...plan].filter(([,rows])=>rows<=MAX_PREFIX_ROWS))
   // Reuse a decoded partial source and the same derived quadrant objects
@@ -163,6 +179,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    // that could evict one of the inputs before a later field accesses it.
    if(!uncovered.size)coveredWarmSources=new Set(plan.keys())
   }
+  const canPrimeDecoders=z===14||(z===15&&priorFineZoom===14)
   if(!coarse)priorFineZoom=z
   if(!coarse&&PREFIX_WARM_LIMIT){
    for(const [key,rows] of plannedRows)queuePrefix(key,rows)
@@ -170,7 +187,23 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   if(!coarse&&FULL_WARM_LIMIT&&ctx.send){
    const keys=[...plan.keys()].filter(key=>!coveredWarmSources.has(key)&&!plannedRows.has(key)&&load.needsSource(key))
    if(keys.length){
-    ctx.send('route-warm-plan',{keys,limit:FULL_WARM_LIMIT,phase:++phase}).catch(()=>{})
+    const request={keys,limit:FULL_WARM_LIMIT,phase:++phase}
+    if(canPrimeDecoders&&globalThis.MessageChannel){
+     const {port1,port2}=new MessageChannel()
+     readyPort=port1
+     const expected=new Set(keys)
+     let offered=0
+     port1.onmessage=({data:key})=>{
+      if(key===null){port1.close();return}
+      if(port1!==readyPort||ctx.signal.aborted||offered>=READY_LIMIT||!expected.has(key)||assignedWarm.has(key)||!load.needsSource(key))return
+      const [zoom,x,y]=key.split('/').map(Number)
+      const promise=ctx.send('route-source-decode',{z:zoom+1,x:x*2,y:y*2}).catch(()=>null)
+      decodedWarm.set(key,promise)
+      offered++
+     }
+     request.readyPort=port2
+     ctx.send('route-warm-plan',request,[port2]).catch(()=>port1.close())
+    }else ctx.send('route-warm-plan',request).catch(()=>{})
    }
   }
  }
@@ -549,4 +582,5 @@ const STREAM_COARSE=true
 const MAX_PREFIX_ROWS=448
 const PREFIX_WARM_LIMIT=8
 const FULL_WARM_LIMIT=8
+const READY_LIMIT=6
 const KEEP_TERMINAL_WARM=true

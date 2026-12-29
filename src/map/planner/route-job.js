@@ -8,7 +8,7 @@ import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLeg
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-same-zoom-ready-quadrants-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-normal-rolling64default-v1'
 
 const legs = new Map()
@@ -358,7 +358,7 @@ export async function planRoute(points, weights, {loadTile, cancelled = () => fa
 // it in running workers only with the same protocol. Raise it whenever the
 // payload, the result, the requests or notifications to the page, or a
 // storage format the page also reads or writes changes.
-export const protocol=7
+export const protocol=8
 export async function run({points, weights, terrain = {}, preview}, ctx) {
  const canPoolTerrain = (globalThis.navigator?.hardwareConcurrency ?? 2) >= 3
  const routingElevation = createRoutingElevation(ctx, {pooled: canPoolTerrain})
@@ -415,6 +415,6 @@ export async function run({points, weights, terrain = {}, preview}, ctx) {
   prefetch: routingElevation.prefetch,
   showDraft: preview ? (leg, path) => ctx.notify?.('route-draft', {...preview, leg, path}) : null,
   loadTile,
- })
+ }).finally(routingElevation.finishWarm)
  return {result}
 }

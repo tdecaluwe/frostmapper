@@ -1,4 +1,4 @@
-import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-same-zoom-ready-quadrants-v1'
+import {computeRoutingField} from './routing-terrain.js?v=route-compulsory-cut-decode-ready-release-v1'
 
 import {slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 

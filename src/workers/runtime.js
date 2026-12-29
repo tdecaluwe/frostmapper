@@ -83,7 +83,7 @@ export function createRuntime(post,{load=url=>import(url)}={}){
   // A request to the page; send() doesn't wait (and so doesn't suspend the
   // job) and may outlive the job: for work shared between jobs, which each
   // wait on it themselves.
-  const send=(topic,data)=>new Promise((resolve,reject)=>{const rid=++nextRequest;replies.set(rid,{resolve,reject});post({type:'request',id,rid,topic,data})})
+  const send=(topic,data,transfer)=>new Promise((resolve,reject)=>{const rid=++nextRequest;replies.set(rid,{resolve,reject});post({type:'request',id,rid,topic,data},transfer)})
   const request=(topic,data)=>wait(send(topic,data))
   // Ends this step: the job continues when the pool resumes it, after more
   // urgent work, before work of its priority queued after it. Between the

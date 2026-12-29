@@ -68,7 +68,7 @@ const PRIORITY_NAMES=Object.keys(PRIORITY)
 const STEAL_MS=40,MAX_KEYS=1024,KILLS_PER_JOB=2
 
 export class WorkerPool{
- constructor({echo=new MessageChannel(),size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=scheduler-v1',import.meta.url),{type:'module'}),providers={}}={}){
+ constructor({echo=new MessageChannel(),size=defaultSize(),createWorker=()=>new Worker(new URL('./pool-worker.js?v=route-compulsory-cut-decode-ready-release-v1',import.meta.url),{type:'module'}),providers={}}={}){
   this.size=Math.max(1,size);this.createWorker=createWorker;this.providers=providers;this.jobProviders=new Map()
   this.workers=[];this.queue=[];this.jobs=new Map();this.keys=new Map();this.sequence=0;this.timer=null
   this.stats={started:0,completed:0,cancelled:0,failed:0,suspended:0,resumed:0,stolen:0,peakQueue:0,retired:0,killed:0,preempted:0,restarted:0,stalled:0,steps:0,longSteps:0,longestStep:0}

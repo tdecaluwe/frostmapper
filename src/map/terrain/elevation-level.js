@@ -106,27 +106,40 @@ export class ElevationTiles extends TileGraph(){
  closeRouteStream(token){this.routeStreams.get(token)?.()}
  // Queue only current-pass native keys. A normal demand joins the pending
  // graph entry and raises its rank with no second download.
- warmExactPlan(keys,limit,phase,{rank=()=>0,isCurrent=()=>true,group}={}){
-  if(!isCurrent()||!this.hasSlowRouteDelivery(group))return
+ warmExactPlan(keys,limit,phase,{rank=()=>0,isCurrent=()=>true,group}={},readyPort){
+  if(!isCurrent()||!this.hasSlowRouteDelivery(group)){readyPort?.close();return}
   const previous=this.exactWarmQueue
-  if(previous?.group===group&&previous.phase>=phase)return
-  this.exactWarmQueue={group,phase,rank,isCurrent,limit:Math.min(12,limit),keys:keys.slice(0,64)}
+  if(previous?.group===group&&previous.phase>=phase){readyPort?.close();return}
+  previous?.readyPort?.close()
+  this.exactWarmQueue={group,phase,rank,isCurrent,limit:Math.min(12,limit),keys:keys.slice(0,64),readyPort,inFlight:0}
   this.pumpExactWarm()
  }
  pumpExactWarm(){
   const work=this.exactWarmQueue
   if(!work)return
-  if(!work.isCurrent()){this.exactWarmQueue=null;return}
+  if(!work.isCurrent()){work.readyPort?.close();this.exactWarmQueue=null;return}
   while(work.keys.length&&!this.waiting.length&&this.active+this.exactWarmReserved.size<this.maxDownloads-2&&this.exactWarmActive.size<work.limit){
    const key=work.keys.shift()
-   if(this.graph.memory.has(key)||this.graph.pending.has(key)||this.streamChecks.has(key))continue
+   if(this.graph.memory.has(key)){
+    if(this.graph.memory.get(key)?.value?.png)work.readyPort?.postMessage(key)
+    continue
+   }
+   if(this.graph.pending.has(key)||this.streamChecks.has(key))continue
    this.exactWarmActive.add(key)
+   work.inFlight++
    this.exactWarmReserved.add(key)
-   this.fetchTile(key,{owner:'routing',rank:()=>work.rank()+750000}).catch(()=>{}).finally(()=>{
+   this.fetchTile(key,{owner:'routing',rank:()=>work.rank()+750000}).then(value=>{
+    if(value?.png&&work.isCurrent()&&work===this.exactWarmQueue)work.readyPort?.postMessage(key)
+   }).catch(()=>{}).finally(()=>{
+    work.inFlight--
     this.exactWarmActive.delete(key)
     this.exactWarmReserved.delete(key)
     this.pumpExactWarm()
    })
+  }
+  if(!work.keys.length&&!work.inFlight&&work.readyPort){
+   work.readyPort.postMessage(null)
+   work.readyPort=null
   }
  }
  // Admit a few raw sources early while keeping download slots for demand.
@@ -236,7 +249,7 @@ export function elevationTiles(pool){
   pools.add(pool)
   pool.provide('elevation-tile',({z,x,y,owner},ctx)=>shared.routedSource(z,x,y,owner,ctx))
   pool.provide('route-warm-raw',({z,tiles},{rank=()=>0}={})=>shared.warmRouteSources(z,tiles,rank))
-  pool.provide('route-warm-plan',({keys,limit,phase},context)=>shared.warmExactPlan(keys,limit,phase,context))
+  pool.provide('route-warm-plan',({keys,limit,phase,readyPort},context)=>shared.warmExactPlan(keys,limit,phase,context,readyPort))
   pool.provide('route-warm-terminal',({z,tiles},ctx)=>shared.warmTerminalSources(z,tiles,ctx))
   pool.provide('route-stream-open',(key,ctx)=>shared.openRouteStream(key,ctx))
   pool.provide('route-stream-shallow-open',(key,ctx)=>shared.openRouteStream(key,ctx,true))

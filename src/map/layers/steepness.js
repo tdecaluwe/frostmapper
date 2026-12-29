@@ -2,14 +2,14 @@ import {persistToggle} from '../state/persisted.js?v=app-state-v1'
 import {layerMenu} from '../controls/layer-menus.js?v=layer-menus-v1'
 import TileLayer from 'ol/layer/Tile.js'
 import XYZ from 'ol/source/XYZ.js'
-import {TerrainTiles} from '../terrain/tile-loader.js?v=route-compulsory-cut-direct-shallow-start-v1'
+import {TerrainTiles} from '../terrain/tile-loader.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {LevelTileStore} from '../../offline/level-tile-store.js?v=loader-v1'
 import {ZoomBandSource} from '../reprojection/zoom-band-source.js?v=warp-queue-v4'
 import {SLOPE_BANDS} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-terminalnetworkrelease-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-direct-shallow-start-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {ELEVATION_ATTRIBUTION,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-normal-rolling64default-v1'
-import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-direct-shallow-start-v1'
+import {sharedTerrain,terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-decode-ready-release-v1'
 
 // Steepness tiles are computed by pool jobs from the shared elevation level
 // (terrain/tile-loader.js); neighbouring tiles (one 8×8 block) share a

@@ -188,4 +188,28 @@ await test('pool jobs are served by request, and the overview counts the level o
  const report=await graphStorage([{id:'steepness',levels:[level]},{id:'routing',levels:[level]}],{usageOf:()=>({bytes:5,entries:1})})
  assert.equal(report.total,5);assert.deepEqual(report.rows.map(row=>row.levels[0].shared),[true,true])
 })
+await test('the exact route warm queue reports only available full images',async()=>{
+ const cached='14/21/32',downloaded='14/22/32',missing='14/23/32'
+ const source=server({missing:key=>key===missing})
+ const level=new ElevationTiles({fetchImpl:source.fetch})
+ await level.fetchTile(cached)
+ const group=17
+ for(let sample=0;sample<3;sample++)level.rememberRouteDelivery(group,String(sample),250)
+ const {port1,port2}=new MessageChannel(),ready=[]
+ try{
+  const completed=new Promise((resolve,reject)=>{
+   const timeout=setTimeout(()=>reject(Error('warm notification did not finish')),2000)
+   port1.onmessage=({data})=>{
+    if(data===null){clearTimeout(timeout);resolve()}
+    else ready.push(data)
+   }
+  })
+  level.warmExactPlan([cached,downloaded,missing],3,1,{group},port2)
+  await completed
+  assert.deepEqual(ready,[cached,downloaded])
+  assert.deepEqual(source.requests,[cached,downloaded,missing])
+  assert.equal((await level.source(15,44,64,{owner:'routing'})).key,downloaded)
+  assert.deepEqual(source.requests,[cached,downloaded,missing])
+ }finally{port1.close();port2.close()}
+})
 console.log(JSON.stringify({passed:tests},null,1))

@@ -1,6 +1,6 @@
 import {createElevationLoader} from './elevation.js?v=route-normal-rolling64default-v1'
-import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-direct-shallow-start-v1'
-import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-terminalnetworkrelease-v1'
+import {elevationTiles} from './elevation-level.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {EARTH_RADIUS} from './winter-sun.js?v=scheduler-v1'
 import {ALTITUDE_STEPS, seasonalDaylight} from './seasonal-sun.js?v=scheduler-v1'
 
