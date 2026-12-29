@@ -32,7 +32,7 @@ The “Ski touring” preset is fixed in `src/map/planner/cost.js`: elevation 24
 
 Tiles fully hidden under a visible, opaque national layer are not requested or drawn; see [hidden tiles](docs/occlusion.md).
 
-The target button below the zoom controls centres the map on your current location (the browser asks for permission on first use), zooms in and marks the position with its accuracy circle. If the current projection cannot show that location, the button turns red and its tooltip says so. `tests/geolocate-browser.cjs` checks it with a simulated position.
+The target button below the zoom controls centres the map on your current location (the browser asks for permission on first use), zooms in and marks the position with its accuracy circle. The mark then follows you while the app is visible; press again to recentre. It works offline with GPS alone, where the first fix can take a few minutes: the search has no time limit. If the current projection cannot show that location, the button turns red and its tooltip says so. `tests/geolocate-browser.cjs` checks it with a simulated position.
 
 The disk button below the zoom controls opens a read-only IndexedDB usage overview by layer. It shows saved payload sizes and item counts, Refresh updates the figures; the separate browser estimate covers all storage on the origin, including database overhead and other caches.
 

@@ -12,7 +12,7 @@ enableOfflineStart()
 import {workerPool} from './workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {enableJobHotSwap} from './workers/hot-swap.js?v=hot-swap-v1'
 enableJobHotSwap(workerPool())
-import {attachNavigation} from './map/controls/navigation.js?v=route-compulsory-cut-decode-ready-release-v1'
+import {attachNavigation} from './map/controls/navigation.js?v=geolocate-watch-v1'
 import './map/projections/index.js?v=arctic-imagery-v1'
 import Map from 'ol/Map.js'
 import TileLayer from 'ol/layer/Tile.js'

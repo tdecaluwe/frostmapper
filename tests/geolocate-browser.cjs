@@ -32,6 +32,14 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  assert.ok(after.zoom>before.zoom+8,`zoomed in: ${before.zoom} → ${after.zoom}`);
  assert.deepEqual(after.mark.sort(),['accuracy','position']);
 
+ // The mark follows the device; the view stays.
+ const position=()=>page.evaluate(async()=>{const {transform}=await import('/modules/ol/proj.js');const map=window.__frost.map;
+  return transform(map.getLayers().getArray().find(l=>l.getZIndex?.()===60).getSource().getFeatures().find(f=>f.get('kind')==='position').getGeometry().getCoordinates(),map.getView().getProjection(),'EPSG:4326')});
+ await context.setGeolocation({latitude:62.101,longitude:7.2,accuracy:30});
+ await page.waitForTimeout(500);
+ assert.ok(Math.abs((await position())[1]-62.101)<1e-4,'mark follows');
+ assert.ok(Math.abs((await state()).lonLat[1]-62.1)<1e-4,'view stays');
+
  // The mark follows a projection switch.
  await page.evaluate(()=>{const s=document.querySelector('#projection');s.value='EPSG:3035';s.dispatchEvent(new Event('change'))});
  await page.waitForTimeout(300);
@@ -44,10 +52,29 @@ const server=http.createServer((req,res)=>{const rel=new URL(req.url,'http://loc
  after=await state();
  assert.equal(after.status,'error');assert.match(after.title,/outside this projection/);assert.deepEqual(after.mark,[]);
 
+ // Offline: the first fix takes longer than any time limit, with a temporary
+ // failure on the way. One search goes on, whatever is pressed meanwhile.
+ await page.evaluate(()=>{const map=window.__frost.map,control=map.getControls().getArray().find(c=>c.locate);
+  control.stopWatch();control.fix=null;control.setStatus('idle');
+  const g=window.__geo={watches:0,cleared:0};
+  control.geolocation={watchPosition(ok,fail,options){g.watches++;Object.assign(g,{ok,fail,options});return g.watches},clearWatch(){g.cleared++}}});
+ const geo=()=>page.evaluate(()=>({watches:__geo.watches,cleared:__geo.cleared,timeout:__geo.options.timeout??null}));
+ await button.click();await button.click();
+ assert.equal((await state()).status,'busy');assert.deepEqual(await geo(),{watches:1,cleared:0,timeout:null});
+ await page.evaluate(()=>__geo.fail({code:2}));
+ after=await state();assert.equal(after.status,'error');assert.match(after.title,/Still trying/);
+ await button.click();assert.equal((await geo()).watches,1,'the search goes on after a temporary failure');
+ await page.evaluate(()=>__geo.ok({coords:{latitude:61,longitude:8,accuracy:20}}));
+ await page.waitForFunction(()=>!window.__frost.map.getView().getAnimating());
+ after=await state();assert.equal(after.status,'found');assert.ok(Math.abs(after.lonLat[1]-61)<1e-4,'centred on the late fix');
+
+ // Not watched in the background; watched again on return.
+ const visibility=value=>page.evaluate(value=>{Object.defineProperty(document,'visibilityState',{configurable:true,value});document.dispatchEvent(new Event('visibilitychange'))},value);
+ await visibility('hidden');assert.equal((await geo()).cleared,1);
+ await visibility('visible');assert.equal((await geo()).watches,2);
+
  // Permission denied.
- await context.clearPermissions();
- await button.click();
- await page.waitForFunction(()=>document.querySelector('.frost-geolocate').dataset.status!=='busy',null,{timeout:10000});
+ await page.evaluate(()=>__geo.fail({code:1}));
  after=await state();assert.equal(after.status,'error');assert.match(after.title,/denied/);
 
  await page.screenshot({path:process.env.SCREENSHOT||'/dev/null'}).catch(()=>{});

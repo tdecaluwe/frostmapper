@@ -3,7 +3,7 @@ import Rotate from 'ol/control/Rotate.js'
 import Attribution from 'ol/control/Attribution.js'
 import {StorageUsageControl} from './storage-usage.js?v=route-compulsory-cut-decode-ready-release-v1'
 import {attachLayerMenus} from './layer-menus.js?v=layer-menus-v1'
-import {GeolocateControl} from './geolocate.js?v=geolocate-v1'
+import {GeolocateControl} from './geolocate.js?v=geolocate-watch-v1'
 
 export function attachNavigation(map) {
  const toolbar = document.querySelector('#navigation')

@@ -13,6 +13,9 @@ import {getDistance} from 'ol/sphere.js'
 // fix is too inaccurate to show at this scale.
 const TARGET_METRES_PER_PIXEL=2
 const ROUND_TRIP_TOLERANCE_METRES=100
+// A press asks for a new fix when the last one is older than this (a device
+// that lies still may report nothing new).
+const FRESH_MS=30000
 
 const ICON='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>'
 
@@ -31,15 +34,18 @@ export function viewCoordinate(lonLat,projection){
  }catch{return null}
 }
 
-// "Go to my location": a button in the map controls bar. A press asks the
-// browser for one position fix, centres the map on it and marks it with a dot
-// and its accuracy circle. The mark follows projection changes and stays until
-// the next press.
+// "Go to my location": a button in the map controls bar. A press centres
+// the map on the position and marks it with a dot and its accuracy circle; from
+// then on the mark follows the device while the page is visible. The position is
+// watched, without a time limit: without a network a phone has only GPS, whose
+// first fix can take minutes, and asking again would start the search over.
 export class GeolocateControl extends Control{
  constructor({target,geolocation=globalThis.navigator?.geolocation}={}){
   const element=document.createElement('div');element.className='frost-geolocate ol-unselectable ol-control'
   super({element,target})
-  this.geolocation=geolocation;this.fix=null;this.pending=false
+  this.geolocation=geolocation;this.fix=null
+  // tracking: the position is wanted; watch: the running watch; centre: the next fix centres the view.
+  this.tracking=false;this.watch=null;this.centre=false
   const button=document.createElement('button');button.type='button';button.innerHTML=ICON
   element.append(button);this.button=button;this.setStatus('idle')
   button.addEventListener('click',()=>this.locate())
@@ -49,32 +55,55 @@ export class GeolocateControl extends Control{
  setMap(map){
   this.viewKey&&this.getMap()?.un('change:view',this.viewKey)
   this.getMap()?.removeLayer(this.layer)
+  if(this.visibility){document.removeEventListener('visibilitychange',this.visibility);this.visibility=null}
   super.setMap(map)
-  if(!map)return
+  if(!map){this.tracking=false;this.stopWatch();return}
   map.addLayer(this.layer)
   this.viewKey=()=>this.draw();map.on('change:view',this.viewKey)
+  // No GPS use in the background; a watch may also not survive it.
+  this.visibility=()=>{if(document.visibilityState==='hidden')this.stopWatch();else if(this.tracking&&!this.watch)this.startWatch()}
+  document.addEventListener('visibilitychange',this.visibility)
  }
  setStatus(status,message){
-  const titles={idle:'Go to my location',busy:'Finding your location…',found:'Go to my location',error:message}
+  const titles={idle:'Go to my location',busy:'Finding your location… Without a network this can take a few minutes',found:'Go to my location',error:message}
   this.button.title=titles[status];this.button.setAttribute('aria-label',this.button.title)
   this.element.dataset.status=status
   if(status==='busy')this.button.setAttribute('aria-busy','true');else this.button.removeAttribute('aria-busy')
  }
  locate(){
-  if(this.pending)return
   if(!this.geolocation){this.setStatus('error','Location is not available in this browser');return}
-  this.pending=true;this.setStatus('busy')
-  this.geolocation.getCurrentPosition(position=>{
-   this.pending=false
-   const {longitude,latitude,accuracy}=position.coords
-   this.fix={lonLat:[longitude,latitude],accuracy:Number.isFinite(accuracy)?accuracy:0}
-   this.draw()
-   if(this.goTo())this.setStatus('found')
-   else this.setStatus('error','Your location is outside this projection. Choose another projection to see it')
+  const fresh=this.watch&&this.fix&&Date.now()-this.fix.time<FRESH_MS
+  if(this.fix)this.showFix(true)
+  if(fresh)return
+  // A search for a first fix goes on; it is not started over.
+  const searching=this.watch&&this.centre
+  this.tracking=true;this.centre=true;this.setStatus('busy')
+  if(!searching)this.startWatch()
+ }
+ startWatch(){
+  this.stopWatch()
+  const watch=this.watch={id:null}
+  watch.id=this.geolocation.watchPosition(position=>{
+   if(this.watch!==watch)return
+   const {longitude,latitude,accuracy}=position.coords,centre=this.centre
+   this.fix={lonLat:[longitude,latitude],accuracy:Number.isFinite(accuracy)?accuracy:0,time:Date.now()}
+   this.centre=false;this.draw();this.showFix(centre)
   },error=>{
-   this.pending=false
-   this.setStatus('error',error.code===1?'Location permission was denied':error.code===3?'Finding your location took too long. Try again':'Your location could not be found. Try again')
-  },{enableHighAccuracy:true,timeout:20000,maximumAge:0})
+   if(this.watch!==watch)return
+   if(error.code===1){this.tracking=false;this.centre=false;this.stopWatch();this.setStatus('error','Location permission was denied');return}
+   // Temporary: the watch goes on, and a later fix clears it.
+   this.setStatus('error','Your location could not be found yet. Still trying')
+  },{enableHighAccuracy:true,maximumAge:10000})
+ }
+ stopWatch(){
+  const watch=this.watch;this.watch=null
+  if(watch?.id!=null)this.geolocation.clearWatch(watch.id)
+ }
+ showFix(centre){
+  const projection=this.getMap()?.getView().getProjection();if(!projection)return
+  const shown=centre?this.goTo():viewCoordinate(this.fix.lonLat,projection)!==null
+  if(shown)this.setStatus('found')
+  else this.setStatus('error','Your location is outside this projection. Choose another projection to see it')
  }
  // Centres the view on the fix, zooming in (only) so its accuracy circle fits.
  goTo(){
