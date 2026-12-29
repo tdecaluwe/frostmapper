@@ -17,6 +17,10 @@
 //   slots and the next requests go to the network, at network speed.
 // - The network is skipped only when the device is provably offline
 //   (`online()` is false: navigator.onLine false is reliable, true is not).
+//   A 'force-cache' request may still be answered by the HTTP cache, but goes
+//   to the network when that has evicted the file, which makes a phone show
+//   its "no connection" message. Offline it is therefore made only when
+//   storage has not proven to answer, does not have the file, or is stuck.
 // - Network requests stop only when they fail, or when a request someone is
 //   waiting for needs the slot of one that only refreshes storage.
 // - Every source has a budget of requests in flight; the rest queue, by
@@ -62,7 +66,7 @@
    * for the answer (precaching does not). `store`: the network answer is kept.
    * `race`: the network starts at once, whatever storage does. `networkCache`:
    * the fetch's cache mode; with 'force-cache' the browser's HTTP cache answers
-   * without a connection, so that request starts even offline.
+   * without a connection, so that request may be made offline (see above).
    */
   function load({key,request=key,backend='app',versioned=false,priority=PRIORITY.RESPONSIVE,awaited=true,store=true,race=false,networkCache=null}){
    stats.requests++
@@ -71,9 +75,11 @@
     read:'queued',readStart:0,missed:false,net:'none',controller:null,networkFailed:null,networkAnswer:null,fallback:false}
    const answer=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject})
    queueRead(entry)
-   if(race?networkCache==='force-cache'||online():(!versioned||!storage.proven)&&online())startNetwork(entry)
+   if(race?online()||(networkCache==='force-cache'&&!storage.proven):(!versioned||!storage.proven)&&online())startNetwork(entry)
    return answer
   }
+
+  const reachable=entry=>online()||entry.networkCache==='force-cache'
 
   // Storage reads.
   function queueRead(entry){
@@ -104,7 +110,7 @@
    }else{
     entry.missed=true
     if(entry.fallback)finish(entry)
-    else if(entry.net==='none'&&(online()||entry.networkCache==='force-cache'))startNetwork(entry)
+    else if(entry.net==='none'&&reachable(entry))startNetwork(entry)
     else finish(entry)
    }
    overtaken(storage)
@@ -112,15 +118,13 @@
   }
   // Every versioned request still waiting on a congested storage also goes to the network.
   function congested(storage){
-   if(!online())return
    for(const entry of [...storage.active,...storage.queue.items.map(({item})=>item)])
-    if(entry.awaited&&!entry.settled&&entry.net==='none')startNetwork(entry)
+    if(entry.awaited&&!entry.settled&&entry.net==='none'&&reachable(entry))startNetwork(entry)
   }
   // A read OVERTAKE later reads have passed goes to the network as well.
   function overtaken(storage){
-   if(!online())return
    for(const entry of storage.active)
-    if(entry.awaited&&!entry.settled&&entry.net==='none'&&storage.completed-entry.readStart>=OVERTAKE)startNetwork(entry)
+    if(entry.awaited&&!entry.settled&&entry.net==='none'&&reachable(entry)&&storage.completed-entry.readStart>=OVERTAKE)startNetwork(entry)
   }
 
   // The network.

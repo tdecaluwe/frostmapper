@@ -22,7 +22,7 @@
 //
 // The loader is imported with a version tag: change the tag when it changes,
 // so this file changes too and browsers install the new worker.
-importScripts('./src/offline/loader-core.js?v=loader-v2')
+importScripts('./src/offline/loader-core.js?v=loader-v3')
 const {createLoader,PRIORITY}=self.FrostLoader
 
 const APP_CACHE='frostmapper-app-v2',TILE_DB='frostmapper-offline'
@@ -117,7 +117,9 @@ const fetchSource=(request,{signal,cache})=>{
  const options=cache?{signal,cache}:{signal}
  return typeof request==='string'||request.mode==='navigate'?fetch(typeof request==='string'?request:request.url,{credentials:'same-origin',...options}):fetch(request,options)
 }
-const loader=createLoader({stores:{app:appStore,tiles:tileStore},fetch:fetchSource,online:()=>self.navigator.onLine!==false,log:(...args)=>console.warn(...args)})
+// False only when the device is certainly offline.
+const online=()=>self.navigator.onLine!==false
+const loader=createLoader({stores:{app:appStore,tiles:tileStore},fetch:fetchSource,online,log:(...args)=>console.warn(...args)})
 
 // Priorities: what the next frame needs first, then tiles, then the rest.
 const BLOCKING=new Set(['document','script','style','worker','sharedworker','font','manifest'])
@@ -125,15 +127,18 @@ const priorityOf=request=>BLOCKING.has(request.destination)?PRIORITY.FRAME:PRIOR
 
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url)
- if(request.method!=='GET')return
+ // What the worker leaves to the browser. Offline it fails here: a request
+ // that reaches the network makes a phone show its "no connection" message.
+ const direct=()=>{if(!online()&&url.origin!==scope.origin&&/^https?:$/.test(url.protocol))event.respondWith(Response.error())}
+ if(request.method!=='GET')return direct()
  // Card thumbnails load directly and do not use the offline tiles.
- if(request.destination==='image'&&url.searchParams.get('frostmapper-preview')==='1')return
- if(url.hostname==='tiles.mapterhorn.com'&&url.searchParams.get('frostmapper-route-stream')==='1')return
+ if(request.destination==='image'&&url.searchParams.get('frostmapper-preview')==='1')return direct()
+ if(url.hostname==='tiles.mapterhorn.com'&&url.searchParams.get('frostmapper-route-stream')==='1')return direct()
  if(tileHost(url)){
   event.respondWith(loader.load({key:request.url,request,backend:'tiles',versioned:true,priority:PRIORITY.FRAME_VISUAL,store:false}))
   return
  }
- if(!cacheable(url))return
+ if(!cacheable(url))return direct()
  if(request.mode==='navigate'){
   const navigation={fetch:Date.now()};timings.navigations=[navigation,...timings.navigations].slice(0,5);step('navigation')
   const answer=loader.load({key:scope.href,request,priority:PRIORITY.FRAME,race:true})

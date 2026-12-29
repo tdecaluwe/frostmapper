@@ -6,7 +6,7 @@ import {recordPanning} from './map/debug/pan-report.js?v=pan-report-v1'
 import {enablePoolUsageReadout} from './map/debug/pool-usage.js?v=hot-swap-v1'
 import {debugFlag,debugActive} from './map/debug/debug-flags.js?v=debug-menu-v8'
 import {attachDebugMenu} from './map/controls/debug-menu.js?v=debug-menu-v8'
-import {enableOfflineStart} from './offline/register.js?v=cache-reset-v1'
+import {enableOfflineStart} from './offline/register.js?v=offline-check-v1'
 enableOfflineStart()
 // A newer deployed version's pool jobs replace the running ones; the page itself changes at its next start.
 import {workerPool} from './workers/pool.js?v=route-compulsory-cut-decode-ready-release-v1'
@@ -24,7 +24,7 @@ import {attachMapLayerCards} from './map/controls/map-layer-cards.js?v=polar-car
 import {attachArcticImagery} from './map/layers/arctic-imagery.js?v=footprint-v1'
 import {createWorldImagery,WORLD_IMAGERY} from './map/layers/aerial-base.js?v=aerial-overzoom-v1'
 import {createOpenTopoMap,createZoomTiles,setDebugTiles} from './map/layers/topographic-base.js?v=debug-menu-v8'
-import {BandReprojection} from './map/reprojection/band-reprojection.js?v=terrain-cache-reads-v1'
+import {BandReprojection} from './map/reprojection/band-reprojection.js?v=offline-check-v1'
 import {enableTileLoadingWhileInteracting} from './map/interactive-tile-loading.js?v=gesture-loads-v1'
 import {handleCancelledTouches} from './map/touch-cancellation.js?v=touch-cancel-v1'
 import {trackReprojectedTiles} from './map/reprojection/reprojected-tiles.js?v=warp-queue-v4'

@@ -6,7 +6,9 @@
 export function enableOfflineStart({delayMs=2000}={}){
  if(!('serviceWorker' in navigator))return
  const root=new URL('../../',import.meta.url)
- navigator.serviceWorker.register(new URL('sw.js',root),{scope:root.href}).then(()=>navigator.serviceWorker.ready).then(registration=>{
+ // Registering checks for a newer worker: offline, the running one is enough.
+ const registered=navigator.onLine===false&&navigator.serviceWorker.controller?Promise.resolve():navigator.serviceWorker.register(new URL('sw.js',root),{scope:root.href})
+ registered.then(()=>navigator.serviceWorker.ready).then(registration=>{
   const send=()=>precacheLoaded(registration)
   if(document.readyState==='complete')setTimeout(send,delayMs)
   else addEventListener('load',()=>setTimeout(send,delayMs),{once:true})

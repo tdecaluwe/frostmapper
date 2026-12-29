@@ -215,6 +215,26 @@ test('racing offline: the force-cache request still starts; a normal one does no
  assert.deepEqual(storage.writes,[['a.js?v=1','cached']])
 })
 
+test('racing offline: once storage has proven to answer, only a missing file asks the network',async()=>{
+ const network=manualNetwork(),store={read:async key=>key==='missing.js?v=1'?null:new Response('stored')}
+ const loader=createLoader({stores:{app:store},fetch:network.fetch,online:()=>false})
+ await loader.load({key:'index'})
+ assert.equal(await text(await loader.load({key:'a.js?v=1',versioned:true,race:true,networkCache:'force-cache'})),'stored')
+ assert.equal(network.calls.length,0)
+ const missing=loader.load({key:'missing.js?v=1',versioned:true,race:true,networkCache:'force-cache'});await settle()
+ assert.deepEqual(network.calls.map(call=>[call.request,call.cache]),[['missing.js?v=1','force-cache']])
+ network.calls[0].resolve(new Response('http cache'));assert.equal(await text(await missing),'http cache')
+})
+
+test('racing offline: a proven storage that gets stuck gives way to the HTTP cache',async()=>{
+ let hang=false
+ const network=manualNetwork(),store={reads:2,read:()=>hang?new Promise(()=>{}):Promise.resolve(new Response('stored'))}
+ const loader=createLoader({stores:{app:store},fetch:network.fetch,online:()=>false})
+ await loader.load({key:'index'});hang=true
+ for(const name of ['a','b','c'])loader.load({key:`${name}.js?v=1`,versioned:true,race:true,networkCache:'force-cache'})
+ await settle();assert.equal(network.calls.length,3)
+})
+
 test('racing: a versioned file storage already has is not written again',async()=>{
  const storage=manualStore(),network=manualNetwork(),loader=createLoader({stores:{app:storage.store},fetch:network.fetch})
  const answer=loader.load({key:'a.js?v=1',versioned:true,race:true,networkCache:'force-cache'});await settle()

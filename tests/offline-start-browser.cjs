@@ -38,6 +38,9 @@ const server=http.createServer((req,res)=>{if(down){req.socket.destroy();return}
  const offline=await page.evaluate(()=>({projection:window.__frost.map.getView().getProjection().getCode(),signature:window.__frost.contourReprojection.signature,layers:window.__frost.map.getLayers().getLength()}));
  if(offline.signature!=='FROST:TRIPTYCHIAL')console.error('OFFLINE SPLINE',JSON.stringify({offline,failed:failed.filter(f=>!/opentopomap|kartverket|geopf|thredds|arcgis|amazonaws|geonorge|geo.admin|xgeo|nve|jsdelivr/.test(f)).slice(0,30)},null,1))
  assert.equal(offline.signature,'FROST:TRIPTYCHIAL','distortion spline ready offline');
+ // Requests the worker does not handle fail in it, without reaching the network.
+ const direct=await page.evaluate(async()=>{const url='https://server.arcgisonline.com/offline-check';return {online:navigator.onLine,controlled:!!navigator.serviceWorker.controller,failed:await fetch(url).then(()=>false,()=>true)}});
+ assert.deepEqual(direct,{online:false,controlled:true,failed:true});
  // The Swiss layer reads its WMTS capabilities from swisstopo at startup; offline it is
  // reported unavailable and disabled (tile caching is not part of offline start).
  assert.deepEqual(errors.filter(e=>!/^Switzerland TypeError: Failed to fetch/.test(e)),[]);
