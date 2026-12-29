@@ -8,7 +8,7 @@
 // request (elevation.js), and decode and cache heights on their worker.
 import {TileGraph} from '../../tiles/graph.js?v=responsive-v7'
 import {IndexedDBStore} from '../../tiles/stores.js?v=terrain-cache-reads-v1'
-import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=route-normal-rolling64default-v1'
+import {elevationTilesOf,fetchSourceTile,sourceKeyOf,sourceParent} from './elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
 const MAX_DOWNLOADS=16
 const MAX_ROUTE_WARM_DOWNLOADS=8

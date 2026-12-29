@@ -73,7 +73,9 @@ function axis(index,f,offset,size){
 export function elevationFromSource({heights,size},key,z,x,y){
  const [sz,sx,sy]=key.split('/').map(Number),f=size*2**sz/(ELEVATION_SIZE*2**z)
  const cols=axis(x,f,sx*size,size),rows=axis(y,f,sy*size,size),out=new Float32Array(ELEVATION_SIZE**2)
- for(let j=0;j<ELEVATION_SIZE;j++){
+ const available=Math.floor(heights.length/size)
+ let j=0
+ for(;j<ELEVATION_SIZE&&rows.high[j]<available;j++){
   const top=rows.low[j]*size,bottom=rows.high[j]*size,v=rows.weight[j]
   for(let i=0;i<ELEVATION_SIZE;i++){
    const l=cols.low[i],h=cols.high[i],u=cols.weight[i]
@@ -82,6 +84,7 @@ export function elevationFromSource({heights,size},key,z,x,y){
    out[j*ELEVATION_SIZE+i]=a+(b-a)*v
   }
  }
+ if(j<ELEVATION_SIZE)out.fill(NaN,j*ELEVATION_SIZE)
  return out
 }
 

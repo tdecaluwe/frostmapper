@@ -2,7 +2,7 @@
 // block carries the same halo as a full smoothed tile, including at seams.
 import {smoothingSteps} from '../terrain/smoothing.js?v=route-normal-rolling64default-v1'
 import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-normal-rolling64default-v1'
+import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
 export const ROUTING_BLOCK = 32
 const TILE = 256

@@ -1,6 +1,6 @@
-import {decodeTerrarium,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-normal-rolling64default-v1'
+import {decodeTerrarium,sourceKeyOf,sourceUrl} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
-export const protocol = 2
+export const protocol = 3
 
 // A bare VP8L image has no animation, colour profile, or orientation
 // metadata. Other containers keep the existing canvas decode.
@@ -62,7 +62,14 @@ async function streamRows(key,rows,ctx) {
  const opened=await ctx.request(shallow?'route-stream-shallow-open':'route-stream-open',key)
  if(!opened)return null
  const abort=new AbortController()
- let reader,byteLength,target
+ let reader,byteLength,target,closed=false
+ const close=()=>{
+  if(closed)return
+  closed=true
+  abort.abort()
+  void reader?.cancel().catch(()=>{})
+  ctx.notify('route-stream-close',opened.token)
+ }
  try{
   const signal=AbortSignal.any([abort.signal,ctx.signal,AbortSignal.timeout(15000)])
   const url=new URL(sourceUrl(key))
@@ -84,7 +91,7 @@ async function streamRows(key,rows,ctx) {
    first=await ctx.wait(response.then(value=>prepare(value)?readPrefixBatch(reader,target):null),true)
    if(!first)return null
   }else if(!prepare(await ctx.wait(response)))return null
-  const decoder=new LosslessTerrainRows()
+  const decoder=new LosslessTerrainRows(rows)
   let consumed=0,promoteNext=shallow
   for(;;){
    const {done,chunks}=first??await ctx.wait(readPrefixBatch(reader,target-consumed),promoteNext)
@@ -92,16 +99,18 @@ async function streamRows(key,rows,ctx) {
    first=null
    for(const chunk of chunks)decoder.push(chunk)
    consumed=decoder.bytesRead
-   const output=decoder.rows(rows)
+   const ready=decoder.hasRows()
    if(decoder.fileSize&&decoder.fileSize!==byteLength)return null
-   if(output||done)return output
+   if(ready){
+    close()
+    return decoder.finish()
+   }
+   if(done)return null
    if(consumed>=byteLength)return null
    target=Math.min(byteLength,consumed+BATCH_BYTES)
   }
  }finally{
-  abort.abort()
-  void reader?.cancel().catch(()=>{})
-  ctx.notify('route-stream-close',opened.token)
+  close()
  }
 }
 export async function run({z, x, y,rows}, ctx) {
@@ -265,7 +274,7 @@ function ceilShift(value, shift) {
  return (value+(1<<shift)-1) >>> shift
 }
 
-function imageHeader(bits, width, height, spatial) {
+function imageHeader(bits, width, height, spatial, retainedRows=height) {
  const cacheBits = bits.read(1) ? bits.read(4) : -1
  if (cacheBits === 0 || cacheBits > 11) invalid('color cache size')
  const cache = cacheBits < 0 ? null : new Int32Array(1 << cacheBits)
@@ -290,7 +299,7 @@ function imageHeader(bits, width, height, spatial) {
  const distances = new Uint16Array(120)
  for (let i = 0; i < 120; i++) distances[i] = Math.max(1,PLANE[2*i] + PLANE[2*i+1]*width)
  return {width,height,cache,cacheShift:32-cacheBits,regionShift,regionWidth,map,codes,distances,
-  output:new Int32Array(width*height), position:0}
+  output:new Int32Array(width*retainedRows), position:0}
 }
 
 function readPixels(bits, image, target) {
@@ -311,8 +320,12 @@ function readPixels(bits, image, target) {
     const count = lzValue(bits,green-256)
     const rawDistance = lzValue(bits,symbol(bits,group[4]))
     const distance = rawDistance <= 120 ? distances[rawDistance-1] : rawDistance-120
-    if (distance > pos || pos+count > output.length) invalid('backward reference range')
-    const end = pos+count
+    let end=pos+count
+    if(distance>pos)invalid('backward reference range')
+    if(end>output.length){
+     if(end>width*image.height)invalid('backward reference range')
+     end=output.length
+    }
     for (; pos < end; pos++) {
      const pixel = output[pos-distance]
      output[pos] = pixel
@@ -432,26 +445,33 @@ class LosslessTerrainRows {
  #image = null
  #transforms = null
  #fileSize = null
+ #requested
+ constructor(rows){this.#requested=rows}
  push(chunk) {
   this.#bits.push(chunk)
  }
  get bytesRead() {return this.#bits.length}
  get fileSize() {return this.#fileSize}
- rows(requested) {
-  if (!Number.isInteger(requested) || requested < 1 || requested > SIDE) invalid('row request')
-  if (!this.#image && !this.#header()) return null
-  const bits = this.#bits, image = this.#image
-  if (!readPixels(bits,image,requested*image.width)) {
-   if (bits.length >= this.#fileSize) invalid('incomplete entropy payload')
-   return null
-  }
-  const pixels = invert(image.output.slice(0,requested*image.width),image.width,requested,this.#transforms)
-  const heights = new Float32Array(SIDE*SIDE)
-  heights.fill(NaN,0)
+ hasRows() {
+  const requested=this.#requested
+  if(!Number.isInteger(requested)||requested<1||requested>SIDE)invalid('row request')
+  if(!this.#image&&!this.#header())return false
+  const {width}=this.#image
+  if(readPixels(this.#bits,this.#image,requested*width))return true
+  if(this.#bits.length>=this.#fileSize)invalid('incomplete entropy payload')
+  return false
+ }
+ finish() {
+  const {width,output}=this.#image,requested=this.#requested
+  // No more rows will be read after this call, so transforms can reuse
+  // the exact prefix buffer instead of copying the entropy output.
+  const pixels=invert(output,width,requested,this.#transforms)
+  const heights=new Float32Array(SIDE*requested)
   for (let i = 0; i < pixels.length; i++) {
    const rgb = pixels[i], alpha = rgb>>>24
    if (alpha === 255) heights[i] = ((rgb&0xffffff)-8388608)/256
-   else if (alpha !== 0) invalid('partially transparent pixel')
+   else if(alpha===0)heights[i]=NaN
+   else invalid('partially transparent pixel')
   }
   return {heights,size:SIDE,validRows:requested}
  }
@@ -494,7 +514,7 @@ class LosslessTerrainRows {
      transforms.push({kind})
     }
    }
-   this.#image = imageHeader(bits,width,height,true)
+   this.#image = imageHeader(bits,width,height,true,this.#requested)
    this.#transforms = transforms
    return true
   } catch (error) {

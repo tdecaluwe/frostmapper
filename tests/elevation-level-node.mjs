@@ -164,6 +164,17 @@ await test('waiting downloads start soonest-needed first (rank), then oldest',as
  await Promise.all(loads)
  assert.deepEqual(s.requests,['4/0/0','4/2/0','4/1/0','4/3/0','4/4/0'])
 })
+await test('compact elevation prefixes retain the missing successor row at tile boundaries',()=>{
+ const size=512,validRows=257
+ const heights=Float32Array.from({length:size*validRows},(_,i)=>i%47===0?NaN:(i%997-498)/256)
+ const padded=new Float32Array(size*size).fill(NaN)
+ padded.set(heights)
+ for(const [z,x,y] of [[5,6,10],[5,7,11],[4,3,5],[6,13,21]]){
+  const expected=elevationFromSource({size,heights:padded},'4/3/5',z,x,y)
+  const actual=elevationFromSource({size,heights,validRows},'4/3/5',z,x,y)
+  assert.deepEqual(new Uint32Array(actual.buffer),new Uint32Array(expected.buffer))
+ }
+})
 await test('elevation tiles from a source tile: quarters copied, z0 averaged, ancestors interpolated',()=>{
  // Source heights = column index + 1000·row index (512×512).
  const size=512,heights=new Float32Array(size*size)

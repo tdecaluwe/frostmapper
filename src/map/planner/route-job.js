@@ -3,13 +3,13 @@
 // usually land on the worker holding the cache. Elevation tiles come from the
 // page's shared elevation level (elevation-level.js), and waiting for them
 // releases the worker; a newer request cancels this one (ctx.signal).
-import {elevation} from '../terrain/elevation.js?v=route-normal-rolling64default-v1'
+import {elevation} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-decode-ready-release-v1'
-import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-normal-rolling64default-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
 const legs = new Map()
 const MAX_TERRAIN_ZOOM = 15
