@@ -5,17 +5,15 @@
 // releases the worker; a newer request cancels this one (ctx.signal).
 import {elevation} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 import {directLeg, makeCorridor, expandCorridor, makeRefinementCorridor, findLegInWorker} from './routing.js?v=route-scorer-combined-v1'
+import {terrainGrid, MAX_TERRAIN_ZOOM, METERS_PER_PIXEL} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {makeEdgeScorer, refineLegInWorker} from './refine-leg.js?v=route-scorer-combined-v1'
 import {padHeights, slopeField} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
-import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {collectRoutingBlocks, createRoutingElevation, fineFieldAdmission, fieldSampleIndex, ROUTING_BLOCK, routingField} from './routing-terrain.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {isTerrainUnavailable, smoothedField} from '../terrain/terrain-field.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
 const legs = new Map()
-const MAX_TERRAIN_ZOOM = 15
-const MAX_CORRIDOR_TILES = 64
 const MAX_COARSE_PASSES = 4
-const METERS_PER_PIXEL = 156543.03392804097
 const NEIGHBOURS = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy]))
 const SMOOTHED_TILES = 32
 
@@ -58,33 +56,7 @@ async function smoothedTile(loadTile, z, x, y, cache = cacheFor(loadTile)) {
 // budget).
 export async function terrain(corridor, cancelled, loadTile, smooth = true, smoothed, zoom, loadFineField, prefetch, planCoarse) {
  const {nodes, spacing} = corridor
- const latitude = (nodes[corridor.start][1] + nodes[corridor.end][1]) / 2 * Math.PI / 180
- // Aim for DEM samples at least as close as the graph nodes. Reduce source
- // zoom for long corridors that would exceed the tile request budget.
- let z = zoom ?? Math.min(MAX_TERRAIN_ZOOM, Math.max(0, Math.ceil(Math.log2(METERS_PER_PIXEL * Math.cos(latitude) / spacing))))
- let size = 256 * 2 ** z
- const tiles = new Map()
- const locate = ([lon, lat], collect = false) => {
-  if (Math.abs(lat) > 85.05112878) return null
-  const x = ((lon + 180) / 360) * size - 0.5
-  const y = Math.max(0, Math.min(size - 1, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * size / 2 - 0.5))
-  const left = Math.floor(x), top = Math.floor(y)
-  const pixels = [[left, top], [left + 1, top], [left, top + 1], [left + 1, top + 1]].map(([px, py]) => {
-   px = (px + size) % size
-   py = Math.min(size - 1, py)
-   const tx = Math.floor(px / 256), ty = Math.floor(py / 256), key = tx + '/' + ty
-   if (collect && !tiles.has(key)) tiles.set(key, {tx, ty})
-   return [tiles.get(key), (py % 256) * 256 + px % 256]
-  })
-  return {pixels, left, top, fx: x - left, fy: y - top, metersPerPixel: METERS_PER_PIXEL * Math.cos(lat * Math.PI / 180) / 2 ** z}
- }
- let samples = nodes.map(node => locate(node, true))
- while (tiles.size > MAX_CORRIDOR_TILES && z > 0) {
-  z--
-  size /= 2
-  tiles.clear()
-  samples = nodes.map(node => locate(node, true))
- }
+ const {z, size, tiles, locate, samples} = terrainGrid(corridor, zoom)
  if (loadFineField) collectRoutingBlocks(tiles, samples, spacing, size)
  const requests = [...tiles.values()]
  if(loadFineField)loadFineField.planRows?.(z,requests)

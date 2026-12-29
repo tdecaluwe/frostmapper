@@ -4,7 +4,9 @@ import {smoothingSteps} from '../terrain/smoothing.js?v=route-normal-rolling64de
 import {groundSpacing, padHeights, SLOPE_HALO} from '../terrain/slope.js?v=route-normal-rolling64default-v1'
 import {decodeTerrarium, elevationFromSource, sourceKeyOf} from '../terrain/elevation.js?v=route-compulsory-cut-compact-prefix-main-v1'
 
-export const ROUTING_BLOCK = 32
+import {ROUTING_BLOCK, STREAM_COARSE, MAX_PREFIX_ROWS, planNativeRows} from './terrain-grid.js?v=route-compulsory-cut-coarse-page-wave-v1'
+
+export {ROUTING_BLOCK}
 const TILE = 256
 const BLOCKS = TILE / ROUTING_BLOCK
 const BLOCK_SHIFT = Math.log2(ROUTING_BLOCK)
@@ -208,26 +210,6 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   }
  }
  return load
-}
-
-// Cover all fine blocks and their full raw halo. The native elevation
-// resampler also reads the succeeding row even for a zero fractional weight.
-function planNativeRows(z,requests,coarse){
- const tilesWide=2**(z-1),size=512*tilesWide
- const rowsFor=new Map()
- const blockSize=coarse?TILE:ROUTING_BLOCK
- for(const {tx,ty,blocks} of requests)for(const block of (coarse?[0]:blocks)){
-  const left=tx*TILE+(block%BLOCKS)*ROUTING_BLOCK-HALO
-  const top=ty*TILE+Math.floor(block/BLOCKS)*ROUTING_BLOCK-HALO
-  const right=left+blockSize+2*HALO
-  const first=Math.max(0,top)
-  const bottom=Math.min(size,top+blockSize+2*HALO)
-  for(let x=Math.floor(left/512);x<Math.ceil(right/512);x++)for(let y=Math.floor(first/512);y<Math.ceil(bottom/512);y++){
-   const key=(z-1)+'/'+((x+tilesWide)%tilesWide)+'/'+y
-   rowsFor.set(key,Math.max(rowsFor.get(key)??0,Math.min(512,bottom-y*512+1)))
-  }
- }
- return rowsFor
 }
 
 export function collectRoutingBlocks(tiles, samples, spacing, size) {
@@ -578,8 +560,6 @@ export function terminalSourceForecast(path,grid,z){
  return result
 }
 
-const STREAM_COARSE=true
-const MAX_PREFIX_ROWS=448
 const PREFIX_WARM_LIMIT=8
 const FULL_WARM_LIMIT=8
 const READY_LIMIT=6

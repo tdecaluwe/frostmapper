@@ -22,8 +22,10 @@ import {RouteCollection, DASHES, routeKey, legCosts, legWeights, insertWaypoint,
 import {RouteList} from './route-list.js?v=route-scorer-combined-v1'
 import {PRESETS, PRESET_LABELS, trackSensitivity, terrainSensitivity, doublingGrade, doublingAngle, isDirect} from './cost.js?v=route-scorer-combined-v1'
 import {workerPool} from '../../workers/pool.js?v=route-compulsory-cut-shallow-priority-main-v1'
-import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-compact-prefix-main-v1'
-import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {elevationTiles} from '../terrain/elevation-level.js?v=route-compulsory-cut-coarse-page-wave-v1'
+import {startInitialTerrain} from './initial-terrain-warmup.js?v=route-compulsory-cut-coarse-page-wave-v1'
+import {terrainStore} from '../terrain/terrain-field.js?v=route-compulsory-cut-compact-prefix-main-v1'
+import {sharedTerrain, terrainOptions} from '../terrain/terrain-page.js?v=route-compulsory-cut-coarse-page-wave-v1'
 import {registerStorageOwner} from '../storage/layers.js?v=spline-v2'
 
 // Route planning's storage: the smoothed terrain and elevation tiles its
@@ -46,8 +48,8 @@ function routingStorage() {
   registerStorageOwner({id: 'routing', label: 'Route planning', levels: [terrain]})
  }
 }
-const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-compact-prefix-main-v1', import.meta.url).href
-const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-compact-prefix-main-v1', import.meta.url).href
+const ROUTE_JOB = new URL('./route-job.js?v=route-compulsory-cut-coarse-page-wave-v1', import.meta.url).href
+const ROUTE_SMOOTHING_JOB = new URL('./routing-smoothing-job.js?v=route-compulsory-cut-coarse-page-wave-v1', import.meta.url).href
 const ROUTE_DECODE_JOB = new URL('./routing-decode-job.js?v=route-compulsory-cut-compact-prefix-main-v1', import.meta.url).href
 const ROUTES_RESET = 1
 
@@ -299,6 +301,14 @@ export class RoutePlanner {
     module: ROUTE_JOB, payload: {points: route.points, weights, terrain: terrainOptions(), preview: {id: route.id, revision: entry.revision}},
     priority: interactive ? 'responsive' : 'visual-soon', affinity: 'route',
    })
+   if(interactive && route.points.length===2 && !isDirect(weights[0]) &&
+      (globalThis.navigator?.hardwareConcurrency ?? 2)>=3) {
+    const warmup = new AbortController()
+    job.promise.then(()=>warmup.abort(),()=>warmup.abort())
+    void startInitialTerrain(...route.points,terrainStore(),elevationTiles(),warmup.signal).then(keys=>{
+     if(keys.length)console.log('Router timeline page initial terrain '+JSON.stringify(keys))
+    }).catch(()=>{})
+   }
    job.promise.then(({paths, heights, failed}) => {
     if (this.jobs.get(route.id) !== entry) return
     this.jobs.delete(route.id)

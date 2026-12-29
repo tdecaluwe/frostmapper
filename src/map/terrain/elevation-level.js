@@ -144,15 +144,16 @@ export class ElevationTiles extends TileGraph(){
  }
  // Admit a few raw sources early while keeping download slots for demand.
  // The normal resolver still selects ancestors and the pool decodes them.
- warmRouteSources(z, tiles, rank) {
+ warmRouteSources(z, tiles, rank, signal) {
   const admitted=[]
+  if(signal?.aborted)return admitted
   for (const [x,y] of tiles) {
    if (this.warming.size>=MAX_ROUTE_WARM_DOWNLOADS) break
    const key=sourceKeyOf(z,x,y)
    if(this.graph.memory.has(key)||this.graph.pending.has(key)||this.warming.has(key))continue
    this.warming.add(key)
    admitted.push(key)
-   this.fetchTile(key,{owner:'routing',rank:()=>rank()+1000000}).catch(()=>{}).finally(()=>this.warming.delete(key))
+   this.fetchTile(key,{owner:'routing',rank:()=>rank()+1000000,signal}).catch(()=>{}).finally(()=>this.warming.delete(key))
   }
   return admitted
  }
