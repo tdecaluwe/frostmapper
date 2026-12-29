@@ -20,9 +20,10 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
  const sources = new Map(), pending = new Map(), heights = new Map()
  const prefetched = new Map(), warmed = new Set()
  const prefixWarm=new Map(), heightRows=new Map()
- let plannedRows = new Map(), phase=0
+ let plannedRows = new Map(), phase=0, priorFineZoom=null
+ let coveredWarmSources=new Set()
  function queuePrefix(key,rows){
-  if(!ctx.send||ctx.signal.aborted||prefixWarm.size>=PREFIX_WARM_LIMIT||
+  if(!ctx.send||ctx.signal.aborted||coveredWarmSources.has(key)||prefixWarm.size>=PREFIX_WARM_LIMIT||
      prefixWarm.has(key)||sources.has(key)||pending.has(key)||prefetched.has(key))return
   const [z,x,y]=key.split('/').map(Number)
   const promise=ctx.send('route-source-decode',{z:z+1,x:x*2,y:y*2,rows}).catch(()=>null)
@@ -86,6 +87,7 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   const additions=[]
   for(const [x,y] of tiles){
    const key=sourceKeyOf(z,x,y)
+   if(coveredWarmSources.has(key))continue
    if(plannedRows.has(key)){
     if(PREFIX_WARM_LIMIT)queuePrefix(key,plannedRows.get(key))
     continue
@@ -123,6 +125,8 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
   heightRows.clear()
   for(const [key,value] of sources)if(value.pixels.validRows)sources.delete(key)
   plannedRows=new Map()
+  priorFineZoom=null
+  coveredWarmSources.clear()
   prefixWarm.clear()
  }
  load.planRows=(z,requests,coarse=false)=>{
@@ -143,11 +147,28 @@ export function createRoutingElevation(ctx, {pooled = false} = {}) {
    if(!next.has(key)||old.rows<next.get(key))prefixWarm.delete(key)
   }
   plannedRows=next
+  coveredWarmSources=new Set()
+  if(!coarse&&priorFineZoom===z){
+   const width=2**z,uncovered=new Set()
+   for(const {tx,ty,blocks} of requests){
+    const edge=requiredHalo(blocks)
+    for(const [i,[dx,dy]] of neighbours.entries()){
+     const y=ty+dy
+     if(((dx||dy)&&!edge.has(i))||y<0||y>=width)continue
+     const x=(tx+dx+width)%width
+     if(!heights.has(z+'/'+x+'/'+y))uncovered.add(sourceKeyOf(z,x,y))
+    }
+   }
+   // This pass only touches cached quadrants. It won't insert a field
+   // that could evict one of the inputs before a later field accesses it.
+   if(!uncovered.size)coveredWarmSources=new Set(plan.keys())
+  }
+  if(!coarse)priorFineZoom=z
   if(!coarse&&PREFIX_WARM_LIMIT){
    for(const [key,rows] of plannedRows)queuePrefix(key,rows)
   }
   if(!coarse&&FULL_WARM_LIMIT&&ctx.send){
-   const keys=[...plan.keys()].filter(key=>!plannedRows.has(key)&&load.needsSource(key))
+   const keys=[...plan.keys()].filter(key=>!coveredWarmSources.has(key)&&!plannedRows.has(key)&&load.needsSource(key))
    if(keys.length){
     ctx.send('route-warm-plan',{keys,limit:FULL_WARM_LIMIT,phase:++phase}).catch(()=>{})
    }

@@ -3,6 +3,7 @@ import test from 'node:test'
 import {PRESETS} from '../src/map/planner/cost.js'
 import {makeEdgeScorer, makeSegmentScorer, refineLeg} from '../src/map/planner/refine-leg.js'
 import {directLeg, findLeg, groundDistance, makeCorridor, makeRefinementCorridor} from '../src/map/planner/routing.js'
+import {createRoutingElevation} from '../src/map/planner/routing-terrain.js'
 
 const start = [0, 0], corner = [.001, .0005], end = [.002, 0]
 const path = [start, corner, end]
@@ -16,6 +17,31 @@ const field = (sample, nodes = path) => {
   sample,
  }
 }
+
+test('a same-zoom fine pass warms raw terrain only if a quadrant is missing or needs more rows', async () => {
+ for (const [x, block, expectedRows] of [[100, 1, [41]], [101, 1, [41, 41]], [100, 33, [41, 169]]]) {
+  const requests = []
+  const request = async (topic, {z, x, y, rows}) => {
+   if (topic !== 'route-source-decode') return
+   const key = [z - 1, x >> 1, y >> 1].join('/')
+   if (key === '14/50/0') requests.push(rows)
+   const heights = new Float32Array(512 ** 2).fill(NaN)
+   heights.fill(700, 0, (rows ?? 512) * 512)
+   return {pixels: {size: 512, heights, validRows: rows}, resolved: key}
+  }
+  const load = createRoutingElevation({request, send: request, wait: promise => promise,
+   signal: new AbortController().signal}, {pooled: true})
+  const plan = Array.from({length: 25}, (_, i) => ({tx: 100 + i * 2, ty: 0, blocks: new Set([1])}))
+  load.planRows(15, plan)
+  // Fill the quadrant cache past the capacity of the decoded source cache.
+  for (const {tx, ty} of plan) await load(15, tx, ty)
+  load.planRows(15, [{tx: x, ty: 0, blocks: new Set([block])}])
+  load.warmRaw(15, [[x, 0]])
+  const heights = await load(15, x, 0)
+  assert.ok(heights)
+  assert.deepEqual(requests, expectedRows)
+ }
+})
 
 test('bounded Float32 heights give the same edge and segment costs', () => {
  const terrain = field(([lon]) => ({

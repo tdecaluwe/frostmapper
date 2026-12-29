@@ -130,7 +130,7 @@ document.querySelector('#projection').addEventListener('change',event=>{
  }
 })
 
-import {RoutePlanner} from './map/planner/editor.js?v=route-compulsory-cut-direct-shallow-start-v1'
+import {RoutePlanner} from './map/planner/editor.js?v=route-compulsory-cut-same-zoom-ready-quadrants-v1'
 const planner=new RoutePlanner(map, navigation)
 
 import {addSteepnessLayer} from './map/layers/steepness.js?v=route-compulsory-cut-direct-shallow-start-v1'
